@@ -15,7 +15,7 @@ use std::path::PathBuf;
 pub trait AgentArtifactsApi {
     /// Store base64 `bytes` under `session`'s tree (51 §8.1): the durable
     /// attachments dir, or the private scratch root — ownership is resolved
-    /// before any byte is written. Same extension / size rules as
+    /// before any byte is written. Same extension rules as
     /// `put_attachment` (`file_ext` ∈ png, jpg, …).
     #[method(name = "put_session_attachment", with_extensions)]
     async fn put_session_attachment(
@@ -26,8 +26,8 @@ pub trait AgentArtifactsApi {
     ) -> RpcResult<PathBuf>;
     /// Store base64 `bytes` as `<data_dir>/attachments/<sha256[..16]>[.<ext>]`
     /// and return the path, for `send_input { files }` or `transcribe`. `ext`
-    /// is empty (extensionless) or a short alphanumeric token; images/svg ≤ 5 MB,
-    /// audio ≤ 16 MB, PDFs and generic files ≤ 32 MB decoded.
+    /// is empty (extensionless) or a short alphanumeric token. There is no size cap
+    /// by kind; the transport's body limit is the only ceiling.
     #[method(name = "put_attachment")]
     async fn put_attachment(&self, bytes: String, ext: String) -> RpcResult<PathBuf>;
 }

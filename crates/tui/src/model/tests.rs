@@ -6704,6 +6704,7 @@
             here,
             cause: None,
             from: None,
+            resume_at: None,
         };
         m.apply(UiEvent::History(
             s,

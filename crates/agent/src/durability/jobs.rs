@@ -871,6 +871,7 @@ mod tests {
             },
             calls: Vec::new(),
             partial: None,
+            resume_at: None,
         };
         let call = |id: &str, name: &str, args: serde_json::Value| JournaledCall {
             call_id: id.into(),
@@ -1022,6 +1023,7 @@ mod tests {
             },
             calls: Vec::new(),
             partial: None,
+            resume_at: None,
         };
         for (name, id) in [
             ("wait", "j2"),

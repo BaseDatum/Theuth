@@ -195,6 +195,7 @@ impl Message<Drain> for Agents {
                     session,
                     turn,
                     reason: m.reason.to_owned(),
+                    resume_at: None,
                 })
                 .await;
             }
@@ -301,6 +302,7 @@ impl Message<SuspendForBackground> for Agents {
                     session,
                     turn,
                     reason: IOS_BACKGROUND_REASON.to_owned(),
+                    resume_at: None,
                 })
                 .await;
             }
@@ -519,7 +521,7 @@ impl Agents {
     /// a banner nor an interrupted partial. With no open turn, the newest
     /// turn's `resume_reports` row (§8.2) keeps the banner's counts until
     /// the next turn starts.
-    pub(super) async fn resume_state(
+    pub(crate) async fn resume_state(
         store: &Store,
         session: SessionId,
         running: bool,
@@ -572,6 +574,7 @@ impl Agents {
                         here,
                         cause: Some(row.cause),
                         from: if moved(row.cause) { from().await } else { None },
+                        resume_at: None,
                     }),
                     None,
                 ),
@@ -608,6 +611,7 @@ impl Agents {
                     } else {
                         None
                     },
+                    resume_at: plan.resume_at,
                 }),
                 plan.partial.map(|p| HistoryEntry::Interrupted {
                     text: crate::loop_::text_of(&p.content),
@@ -742,7 +746,7 @@ mod tests {
             .await
             .unwrap();
         assert!(
-            matches!(ev, Some(AgentEvent::TurnSuspended { session, turn: t, ref reason }) if session == sid && t == turn && reason == "update"),
+            matches!(ev, Some(AgentEvent::TurnSuspended { session, turn: t, ref reason, .. }) if session == sid && t == turn && reason == "update"),
             "{ev:?}"
         );
         assert!(events.try_recv().is_err(), "no TurnSuspended for a's turn");
@@ -972,7 +976,8 @@ mod tests {
                 Some(AgentEvent::TurnSuspended {
                     session,
                     turn: t,
-                    ref reason
+                    ref reason,
+                    ..
                 }) if session == sid && t == turn && reason == IOS_BACKGROUND_REASON
             ),
             "{ev:?}"

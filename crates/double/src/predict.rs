@@ -568,6 +568,8 @@ pub(crate) mod tests {
         pub asks: Mutex<Vec<decision::Ask>>,
         /// Fail every call (the engine is not running).
         pub fail: bool,
+        /// Fail the next call only, then answer normally.
+        pub fail_next: std::sync::atomic::AtomicBool,
     }
 
     impl FakeOracle {
@@ -577,6 +579,7 @@ pub(crate) mod tests {
                 embedding: Mutex::new(embedding),
                 asks: Mutex::new(Vec::new()),
                 fail: false,
+                fail_next: std::sync::atomic::AtomicBool::new(false),
             }
         }
     }
@@ -584,7 +587,11 @@ pub(crate) mod tests {
     #[async_trait::async_trait]
     impl Oracle for FakeOracle {
         async fn decide(&self, ask: decision::Ask) -> anyhow::Result<decision::Decision> {
-            if self.fail {
+            if self.fail
+                || self
+                    .fail_next
+                    .swap(false, std::sync::atomic::Ordering::SeqCst)
+            {
                 anyhow::bail!("decision engine is not running");
             }
             let labels: Vec<String> = match &ask.question {

@@ -609,7 +609,8 @@ impl Codeindex {
     /// root has a map (147 §5, §8). Clears [`RANK_DEFERRED`].
     async fn persist_rank(&self, ri: &RootIndex) -> anyhow::Result<()> {
         let t = Instant::now();
-        let (nodes, iterations) = rank::persist(&ri.pool).await?;
+        let persisted = rank::persist(&ri.pool).await?;
+        let (nodes, iterations) = (persisted.files, persisted.iterations);
         let rank_ms = t.elapsed().as_millis();
         store::set_meta(&ri.pool, "rank_iterations", &iterations.to_string()).await?;
         store::set_meta(&ri.pool, "rank_ms", &rank_ms.to_string()).await?;

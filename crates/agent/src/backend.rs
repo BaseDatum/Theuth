@@ -763,6 +763,31 @@ impl Backend {
         session: SessionId,
         owner_turn_session: Option<SessionId>,
     ) -> Result<EventStream, String> {
+        self.stream_with_context(
+            resolved,
+            req,
+            opts,
+            session,
+            owner_turn_session,
+            crate::limits::LimitsHub::global().clone(),
+            crate::clock::system_clock(),
+        )
+        .await
+    }
+
+    /// Like [`Self::stream_with_owner`], recording response headers into `limits`
+    /// using `clock` so callers with an injectable clock observe matching timestamps.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn stream_with_context(
+        &self,
+        resolved: &Resolved,
+        req: ChatRequest,
+        opts: &ChatOptions,
+        session: SessionId,
+        owner_turn_session: Option<SessionId>,
+        limits: crate::limits::LimitsHub,
+        clock: std::sync::Arc<dyn crate::clock::ParkClock>,
+    ) -> Result<EventStream, String> {
         let gate = match self {
             Backend::Genai { auth, .. } => auth.pause_all.as_ref(),
             Backend::Cursor { pause_all, .. } => pause_all.as_ref(),
@@ -811,6 +836,16 @@ impl Backend {
                 } = genai_request(client, resolved, auth).await?;
                 let mut req = req;
                 crate::frame::sanitize_for_wire(&mut req, kind, Some(&label));
+                // Images over this provider's limit are downscaled in this copy of the
+                // request; the history and the stored attachment stay as they were.
+                if crate::wire_images::needs_fit(&mut req, kind) {
+                    req = tokio::task::spawn_blocking(move || {
+                        crate::wire_images::fit_request(&mut req, kind);
+                        req
+                    })
+                    .await
+                    .map_err(|e| format!("image downscale failed: {e}"))?;
+                }
                 // An Anthropic subscription call is shaped as Claude Code's
                 // (`claude_code::wire`); the reply gets theuth's tool names back.
                 let (req, names) = if subscription {
@@ -819,7 +854,13 @@ impl Backend {
                 } else {
                     (req, None)
                 };
-                let tap = crate::limits::HeaderTap::new(&label, limit_auth, slug(resolved));
+                let tap = crate::limits::HeaderTap::with_hub_and_clock(
+                    &label,
+                    limit_auth,
+                    slug(resolved),
+                    limits,
+                    clock,
+                );
                 // Go with a key: its headers, and its reported charge read off the frames.
                 let go_key = (resolved.provider.as_deref() == Some("opencode-go"))
                     .then(|| auth.opencode_go_key())

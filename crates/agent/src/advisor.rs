@@ -718,6 +718,7 @@ impl Advisors {
                     keep: None,
                     scope: crate::CancelScope::Root,
                     reason: crate::CancelReason::Stop,
+                    hold_queue: false,
                 })
                 .await;
             } else {
@@ -1176,6 +1177,7 @@ impl Message<Detach> for Advisors {
                 keep: None,
                 scope: crate::CancelScope::Root,
                 reason: crate::CancelReason::Stop,
+                hold_queue: false,
             })
             .await;
         }
@@ -1598,6 +1600,7 @@ impl Message<CancelConsult> for Advisors {
                 keep: None,
                 scope: crate::CancelScope::Root,
                 reason: crate::CancelReason::Stop,
+                hold_queue: false,
             })
             .await;
         }
@@ -1671,6 +1674,7 @@ impl Message<AgentEvent> for Advisors {
                             keep: None,
                             scope: crate::CancelScope::Root,
                             reason: crate::CancelReason::Stop,
+                            hold_queue: false,
                         })
                         .await;
                     }
@@ -1723,6 +1727,7 @@ impl Message<AgentEvent> for Advisors {
                         keep: None,
                         scope: crate::CancelScope::Root,
                         reason: crate::CancelReason::Stop,
+                        hold_queue: false,
                     })
                     .await;
                 }

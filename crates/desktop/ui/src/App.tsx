@@ -3,6 +3,7 @@ import { type ErrorComponentProps, RouterProvider, createMemoryHistory, createRo
 import { TrayIcon } from '@tauri-apps/api/tray'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { register, unregister } from '@tauri-apps/plugin-global-shortcut'
+import { bindLinkSettings } from '@/lib/link-settings'
 import { installLinks } from '@/lib/open-link'
 import { openTile } from '@/lib/open-link-tile'
 import { useShortcuts } from '@/lib/shortcuts'
@@ -34,6 +35,7 @@ import { diffViewOpened, fileViewOpened, noteViewOpened, ptyViewOpened, whiteboa
 import { WHITEBOARD_VIEW_OPENED } from '@/components/whiteboard/wire'
 import { closeAllTiles, closeSessionTiles } from '@/lib/tiles'
 import { AgentTileBanner } from '@/components/chat/AgentTileBanner'
+import { LinkMenuHost } from '@/components/chat/LinkMenu'
 import { forgetArtifact } from '@/lib/artifact-cache'
 import { startWebViewAgent } from '@/lib/web-view-agent'
 import { startElementForms } from '@/lib/element-form'
@@ -765,6 +767,8 @@ function Shell({ engine, onRelaunch, onRetry }: { engine: string; onRelaunch(how
   const ready = useConnection((s) => routerMounted(s, refused, POPOUT !== null))
   useInvalidateOn()
   useEffect(() => followConnection(scope(engine).connection), [engine])
+  // "Open links in theuth's browser" is the engine's value (`lib/link-settings.ts`); this window reads it when the engine is usable.
+  useEffect(() => (ISLAND || OVERLAY ? undefined : bindLinkSettings(scope(engine).connection)), [engine])
   usePowerLock()
   useSuffixSync()
   useEventSideEffects(scope(engine))
@@ -1006,6 +1010,8 @@ function Main({ initialConnection }: { initialConnection?: Promise<Connection> }
       )}
       {/* 209 §9: an agent acting on a tile no frame of this window shows, in the windows `startWebViewAgent` runs in. */}
       {!ISLAND && !OVERLAY && <AgentTileBanner />}
+      {/* The touch long-press menu of any routed link (`lib/link-longpress.ts`). */}
+      {!ISLAND && !OVERLAY && <LinkMenuHost />}
       {/* 163 D5: portalled to <body>; it makes everything else there inert while it is up. */}
       {!AUX && isDesktop() && <QuitOverlay />}
       {!AUX && isDesktop() && <PreQuit />}

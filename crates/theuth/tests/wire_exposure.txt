@@ -32,6 +32,8 @@ agent.events#ModelUsageChanged public
 agent.events#ObservedChildChanged public
 agent.events#PartialDropped public
 agent.events#PauseAllChanged public
+agent.events#QueueHeld public
+agent.events#QueueReleased public
 agent.events#ReasoningDelta public
 agent.events#ReasoningDone public
 agent.events#ResumePending public

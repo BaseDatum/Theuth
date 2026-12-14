@@ -3,7 +3,7 @@
 // verified grant holds (read-only in v1: narrowing is editing the manifest), per-placement Hide, tools, stderr tail.
 // `?focus=<name>` (the install card's Review) expands and scrolls to that row.
 import { useQuery } from '@tanstack/react-query'
-import { openPath } from '@tauri-apps/plugin-opener'
+import { openPath } from '@/lib/open-path'
 import { ArrowDown, ArrowUp, ChevronRight, FolderOpen, RefreshCw, RotateCw, ScrollText, Trash2 } from 'lucide-react'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { GrantLines, RISK_WORD, grantedLines, shown } from '@/components/plugins/GrantLines'

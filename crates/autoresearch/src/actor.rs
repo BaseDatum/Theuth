@@ -4769,6 +4769,7 @@ pub async fn control_env(env: &Env, m: Control) -> Result<StudyInfo> {
                         keep: None,
                         scope: agent::CancelScope::Tree,
                         reason: agent::CancelReason::Stop,
+                        hold_queue: false,
                     })
                     .await;
             }
@@ -5619,6 +5620,7 @@ pub async fn recover(env: &Env) -> Result<()> {
                             keep: None,
                             scope: agent::CancelScope::Tree,
                             reason: agent::CancelReason::Stop,
+                            hold_queue: false,
                         })
                         .await;
                 }

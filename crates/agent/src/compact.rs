@@ -61,6 +61,41 @@ const OVERFLOW_NEEDLES: [&str; 17] = [
 /// "too large a burst" is Transient, not Overflow.
 const RATE_LIMIT_NEEDLES: [&str; 2] = ["rate limit", "too many requests"];
 
+/// Substrings (lowercase) that unambiguously identify a provider usage/quota
+/// cap (windowed or plan exhaustion) even without a literal `429` status code.
+const USAGE_LIMIT_STRONG_NEEDLES: [&str; 12] = [
+    "usage limit",
+    "usage_limit",
+    "usage cap",
+    "gousagelimiterror",
+    "out of extra usage",
+    "weekly limit",
+    "5-hour limit",
+    "5-hour, resets",
+    "insufficient_quota",
+    "quota exceeded",
+    "exceeded your current quota",
+    "subscription_sharing_usage_limit_exceeded",
+];
+
+/// Substrings (lowercase) that turn a 429 / rate-limit response into a
+/// [`Failure::UsageLimit`] (as distinct from a plain per-minute rate limit).
+const USAGE_LIMIT_429_NEEDLES: [&str; 13] = [
+    "quota",
+    "resets in",
+    "reset in",
+    "resets at",
+    "reset at",
+    "try again at",
+    "5-hour",
+    "weekly",
+    "hit your",
+    "limit reached",
+    "spending limit",
+    "spend limit",
+    "plan limit",
+];
+
 /// Substrings (lowercase) of an error the same request would hit again (36 §2.1).
 const DETERMINISTIC_NEEDLES: [&str; 8] = [
     "unauthorized",
@@ -509,18 +544,34 @@ pub fn is_reasoning_rejected(err: &str) -> bool {
 pub enum Failure {
     /// The request exceeded the context window: compact and resend (07 §8.5).
     Overflow,
+    /// A usage/quota cap (windowed or plan exhaustion, e.g. a 429 carrying
+    /// "usage limit" / "quota" / "resets in …"): park the turn until the reset
+    /// instead of burning short retries.
+    UsageLimit,
     /// 4xx other than 408/429, auth/config, schema rejection: the same request
     /// gets the same answer, so it is not retried.
     Deterministic,
-    /// Everything else — 408, 429, 5xx, connection errors, dead streams: retry.
+    /// Everything else — 408, plain 429, 5xx, connection errors, dead streams: retry.
     Transient,
 }
 
-/// Classify a provider error message (36 §2.1). Rate-limit phrases and a
-/// `429` code win first, then [`is_overflow`], then anything carrying a 4xx
-/// status (a standalone three-digit `4dd` token, which covers genai's
-/// `status: 4..`, `status code 4..` and `http 4..`) or an auth/schema word;
-/// the rest is transient. Same heuristic as grok `session_compact.rs:145-217`.
+/// Parse a usage-limit reset instant (Unix ms) from provider error text
+/// (`"resets in 3h 12m"`, `"try again at …"`, embedded `retry-after`).
+pub fn parse_reset_ms(err: &str, now_ms: u64) -> Option<u64> {
+    crate::limits::headers::parse_text_reset_ms(err, now_ms)
+}
+
+/// Parse an embedded `retry-after` deadline (Unix ms) from provider error text.
+pub fn parse_retry_after_ms(err: &str, now_ms: u64) -> Option<u64> {
+    crate::limits::headers::parse_text_retry_after_ms(err, now_ms)
+}
+
+/// Classify a provider error message (36 §2.1). Usage-limit caps win over plain
+/// rate limits; rate-limit phrases and a `429` code win next, then [`is_overflow`],
+/// then anything carrying a 4xx status (a standalone three-digit `4dd` token,
+/// which covers genai's `status: 4..`, `status code 4..` and `http 4..`) or an
+/// auth/schema word; the rest is transient. Same heuristic as grok
+/// `session_compact.rs:145-217`.
 pub fn classify(err: &str) -> Failure {
     // Master kill switch (`pause_all`): fail fast without retry across every
     // caller (Turn::call, vision, backend, endless pump).
@@ -544,7 +595,14 @@ pub fn classify(err: &str) -> Failure {
             _ => client = true,
         }
     }
-    if rate || RATE_LIMIT_NEEDLES.iter().any(|n| e.contains(n)) {
+    let is_rate = rate || RATE_LIMIT_NEEDLES.iter().any(|n| e.contains(n));
+    let is_usage_limit = USAGE_LIMIT_STRONG_NEEDLES.iter().any(|n| e.contains(n))
+        || (is_rate && USAGE_LIMIT_429_NEEDLES.iter().any(|n| e.contains(n)))
+        || ((e.contains("hit your") || e.contains("limit reached"))
+            && (e.contains("resets") || e.contains("try again at")));
+    if is_usage_limit {
+        Failure::UsageLimit
+    } else if is_rate {
         Failure::Transient
     } else if OVERFLOW_NEEDLES.iter().any(|n| e.contains(n)) {
         Failure::Overflow
@@ -1051,6 +1109,23 @@ mod tests {
                 "Resolver error for model 'Omlx::x'.\nCause: ApiKeyEnvNotFound { env_name: \"OMLX_API_KEY\" }",
                 Deterministic,
             ),
+            (
+                "429 OpenCode Go usage limit reached (5-hour, resets in 3h 12m)",
+                UsageLimit,
+            ),
+            (
+                "429 OpenCode Go usage limit reached (5-hour, resets in 3h 12m)... (type=GoUsageLimitError)",
+                UsageLimit,
+            ),
+            (
+                "429 You exceeded your current quota, try again at 2026-12-09T17:00:00Z",
+                UsageLimit,
+            ),
+            (
+                "Claude AI usage limit reached · resets 4pm (UTC)",
+                UsageLimit,
+            ),
+            ("429 Too Many Requests (retry-after: 30)", Transient),
         ] {
             assert_eq!(classify(err), want, "{err}");
         }

@@ -1388,11 +1388,6 @@
               "description": "Left the hint shelf for good (a warning whose trigger is gone).",
               "type": "string",
               "const": "retired"
-            },
-            {
-              "description": "Shared procedure/warning written or edited by a non-manager agent,\nawaiting manager or owner approval before being hinted to other agents.",
-              "type": "string",
-              "const": "proposed"
             }
           ]
         }

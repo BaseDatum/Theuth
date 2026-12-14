@@ -28,6 +28,8 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::convert::Infallible;
+use std::future::Future;
+use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -36,8 +38,8 @@ use std::time::{Duration, Instant};
 use crate::repl::MontyPool as Pool;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use futures::StreamExt;
 use futures::future::join_all;
+use futures::{FutureExt, StreamExt};
 use genai::Client;
 use genai::chat::{
     Binary, ChatMessage, ChatRole, ChatStreamEvent, ContentPart, MessageContent, ReasoningEffort,
@@ -56,8 +58,7 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tools::{
     HiddenEpoch, HiddenGroups, Invoke, ListPrompts, ListTools, REGISTRY_ACTOR, Risk,
-    SessionResources,
-    ToolOutput, ToolRegistry, ToolSpec,
+    SessionResources, ToolOutput, ToolRegistry, ToolSpec,
 };
 use uuid::Uuid;
 
@@ -435,6 +436,22 @@ fn bounded(depth: u8, input: &Input) -> bool {
     input.peer.is_some() || (input.scope.is_some() && depth == 0)
 }
 
+/// A person's own input by its structure, never by text shape: no peer, scope, channel,
+/// advisory or passive aside, and an origin of `User` (`None` — an older sender — falls
+/// back to the wake/harness text check unless files came with it).
+fn direct_user_input(input: &Input) -> bool {
+    input.peer.is_none()
+        && input.scope.is_none()
+        && input.channel.is_none()
+        && input.advisory.is_none()
+        && !input.passive
+        && match input.origin {
+            Some(crate::InputOrigin::User) => true,
+            Some(crate::InputOrigin::Wake | crate::InputOrigin::Harness) => false,
+            None => !input.files.is_empty() || !is_wake_or_harness_input(&input.text),
+        }
+}
+
 /// Bytes `a` and `b` share from the start (137 §7.3 `changed_from_byte`).
 fn common_prefix(a: &str, b: &str) -> usize {
     a.bytes().zip(b.bytes()).take_while(|(x, y)| x == y).count()
@@ -444,8 +461,20 @@ fn common_prefix(a: &str, b: &str) -> usize {
 /// `Err("not queued")` when it already entered the context.
 pub struct WithdrawInput(pub InputId);
 
-/// `ask` → `Vec<QueuedInput>`: queued inputs that carry an id.
+/// `ask` → `Vec<QueuedInput>`: queued inputs that carry an id (held ones, `held: true`, first).
 pub struct QueuedInputs;
+
+/// `ask` → `Vec<InputId>`: hand the inputs a `hold_queue` Stop kept back
+/// ([`CancelTurn::hold_queue`]) to the normal drain, in their original order and ahead of
+/// anything queued since. Idle: the drain starts their turn now; a turn in flight takes them at
+/// its next batch boundary like any steer. Replies the ids released (empty = nothing was held).
+/// `ids: None` releases every held input; `Some(ids)` only those (an id that is not held is
+/// skipped), still in their original held order; the rest stay held.
+#[derive(Clone, Debug, Default)]
+pub struct ReleaseHeld {
+    /// The held inputs to release; `None` = all.
+    pub ids: Option<Vec<InputId>>,
+}
 
 /// `ask` → `Result<String, String>`: hide the last turn; `Ok(first line)`.
 /// `Err("turn in flight" | "nothing to undo")`.
@@ -478,6 +507,13 @@ pub struct CancelTurn {
     pub keep: Option<String>,
     /// Discard queued follow-up inputs (default `false` preserves UI Stop).
     pub drain_queue: bool,
+    /// Opt-in (default `false` keeps 50 §6.3: the queue drains after the cancelled turn
+    /// unwinds): keep the queued inputs that carry an id out of the drain. They stay queued with
+    /// `held: true` ([`QueuedInput::held`]) and start no turn until [`ReleaseHeld`]; withdraw or
+    /// `DiscardHeld` drops them. Ignored when `drain_queue` (that discards them) and when no
+    /// turn, compaction included, is in flight to stop. Inputs without an id (peer, harness,
+    /// advisory) are not listable or withdrawable, so they are never held.
+    pub hold_queue: bool,
 }
 
 /// `ask` → `Result<(), String>`: replace the last assistant row of the
@@ -547,7 +583,35 @@ pub struct Titled;
 pub struct UserTitled;
 
 /// `tell`: switch the model; takes effect on the next model call, mid-turn included.
-pub struct SwitchModel(pub Resolved);
+///
+/// The second field is `true` when a person picked it (`/model`, the model
+/// picker): the usage-limit fallback list then never replaces it
+/// ([`FallbackState`]); the roster's configured-model switch sends `false`.
+pub struct SwitchModel(pub Resolved, pub bool);
+
+/// `tell`: the usage-limit fallback list of this session, already resolved
+/// through the catalog, and the model id it was set against (`primary`: the
+/// list applies while the session runs on it). Sent by the supervisor with
+/// [`crate::SetDeskFallback`] and when a desk's configured model changes.
+pub(crate) struct SetFallback {
+    pub(crate) list: Vec<Resolved>,
+    pub(crate) primary: Option<String>,
+}
+
+/// Per-session usage-limit model fallback. The list applies only while the
+/// session runs on `primary` (or on the entry it advanced to itself) and no
+/// person picked a model: `explicit` is set by a user [`SwitchModel`]. Entries
+/// are consumed in order; an exhausted or empty list changes nothing and the
+/// usage-limit park stands.
+#[derive(Default)]
+pub(crate) struct FallbackState {
+    list: Vec<Resolved>,
+    primary: Option<String>,
+    next: usize,
+    explicit: bool,
+    /// The model id this state last advanced the session to.
+    last: Option<String>,
+}
 
 /// `tell` (177 E6): the catalog was reloaded (a provider listing, model
 /// limits). The session's model takes its new entry — its next call sees the
@@ -683,6 +747,59 @@ const BUSY: &str = "Session is busy; wait or stop it, then retry.";
 /// 109 §9.2: the stop reason of a turn cut by a drain — not written as
 /// `turn_finished`; the next start resumes it.
 const SUSPENDED: &str = "suspended";
+
+/// `TurnSuspended.reason` and `turn_steps(suspended).payload.reason` for a
+/// turn parked on a provider usage limit until its reset instant.
+pub(crate) const USAGE_LIMIT_REASON: &str = "usage_limit";
+
+/// Fallback park duration when a usage-limit 429 names no reset in headers or text.
+pub(crate) const DEFAULT_USAGE_LIMIT_PARK_MS: u64 = 60_000;
+
+/// Longest parsed usage-limit reset a park honours: a weekly window (79 h) is
+/// real, so anything within 8 days parks to its reset.
+pub(crate) const MAX_USAGE_LIMIT_PARK_MS: u64 = 8 * 24 * 3_600_000;
+
+/// Park used when a parsed reset is further out than [`MAX_USAGE_LIMIT_PARK_MS`]:
+/// a mis-parse must not sleep a turn for weeks. One hour is short enough to
+/// re-probe a wrong guess, long enough not to hammer the provider.
+pub(crate) const CLAMPED_USAGE_LIMIT_PARK_MS: u64 = 3_600_000;
+
+/// The Unix-ms instant a usage-limit park resumes at: `parsed` when it lies in
+/// `(now_ms, now_ms + MAX_USAGE_LIMIT_PARK_MS]`; [`DEFAULT_USAGE_LIMIT_PARK_MS`]
+/// from now when no reset was named or it is not after `now_ms` (already past,
+/// `resets in 0s`, clock skew: the limit is probably lifting, so re-probe soon;
+/// logged at debug); [`CLAMPED_USAGE_LIMIT_PARK_MS`] from now when it is more
+/// than [`MAX_USAGE_LIMIT_PARK_MS`] out (warns).
+pub(crate) fn bounded_usage_limit_reset_ms(
+    parsed: Option<u64>,
+    now_ms: u64,
+    session: SessionId,
+) -> u64 {
+    let Some(reset_ms) = parsed else {
+        return now_ms.saturating_add(DEFAULT_USAGE_LIMIT_PARK_MS);
+    };
+    if reset_ms <= now_ms {
+        tracing::debug!(
+            %session,
+            reset_ms,
+            now_ms,
+            "usage limit: parsed reset is not after now; parking the default"
+        );
+        return now_ms.saturating_add(DEFAULT_USAGE_LIMIT_PARK_MS);
+    }
+    if reset_ms - now_ms <= MAX_USAGE_LIMIT_PARK_MS {
+        return reset_ms;
+    }
+    tracing::warn!(
+        %session,
+        reset_ms,
+        now_ms,
+        max_ms = MAX_USAGE_LIMIT_PARK_MS,
+        clamp_ms = CLAMPED_USAGE_LIMIT_PARK_MS,
+        "usage limit: parsed reset is more than 8 days out; clamping the park"
+    );
+    now_ms.saturating_add(CLAMPED_USAGE_LIMIT_PARK_MS)
+}
 
 /// `tell` (from the turn task to its own session): the turn ended.
 pub struct TurnDone(SessionState);
@@ -879,6 +996,10 @@ pub struct SessionState {
     pub nudge_plan: Option<NudgePlan>,
     /// Model-directed `trim` / `pin` marks, applied at boundaries (or early payback).
     pub context_marks: crate::context_marks::ContextMarks,
+    /// Set by `Turn::drive` when a turn parks on a provider usage limit:
+    /// published as `AgentEvent::TurnSuspended` in `TurnDone` *after* the
+    /// session actor is idle so a fast resume never races `TurnDone`.
+    pub(crate) parked_event: Option<(TurnId, chrono::DateTime<chrono::Utc>)>,
 }
 
 impl SessionState {
@@ -931,6 +1052,7 @@ impl SessionState {
             budget_note: None,
             nudge_plan: None,
             context_marks: crate::context_marks::ContextMarks::default(),
+            parked_event: None,
         }
     }
 
@@ -1088,6 +1210,11 @@ pub struct Session {
     /// Change B (`pause_all`): watcher task armed when `start_turn` holds inputs
     /// back while paused; tells `DrainPaused` once `pause_all` flips OFF.
     pause_all_waiter: Option<tokio::task::AbortHandle>,
+    /// Inputs a `hold_queue` Stop took out of `shared.steer` ([`CancelTurn::hold_queue`]): no
+    /// drain (turn end, mid-turn batch, `DrainPaused`) sees them, so an unrelated later turn
+    /// never runs them. Left only by [`ReleaseHeld`], withdraw or discard. In memory only,
+    /// like the queue itself.
+    held: Vec<Queued>,
 }
 
 impl Actor for Session {
@@ -1166,6 +1293,8 @@ struct Shared {
     /// [`SetDeskSuggestions`]: whether this desk session's agent opted into
     /// "What's next?" suggestions for person-typed UI turns.
     desk_suggestions: Arc<std::sync::atomic::AtomicBool>,
+    /// Usage-limit model fallback ([`FallbackState`]); shared with the running turn.
+    fallback: Arc<parking_lot::Mutex<FallbackState>>,
     /// Live per-turn flag: `true` only while this session has an in-flight turn
     /// opened by a direct owner-typed message (`Turn::user_opened`), cleared on drop.
     direct_owner_turn: Arc<std::sync::atomic::AtomicBool>,
@@ -1296,6 +1425,10 @@ struct Shared {
     limit_gate: Arc<parking_lot::RwLock<Option<Arc<dyn crate::AgentLimitGate>>>>,
     /// 245: per-session semaphore bounding concurrent `invoke` calls (`agent.invoke.max_in_flight`).
     invoke_sem: Arc<Semaphore>,
+    /// Injectable clock for rate-limit waits and usage-limit parking.
+    clock: Arc<dyn crate::clock::ParkClock>,
+    /// Limits hub queried for 429 retry-after / reset deadlines (`LimitsHub::global()` in prod).
+    limits: crate::limits::LimitsHub,
     /// Test hook: the view an endless turn renders instead of asking the service.
     #[cfg(test)]
     test_view: Arc<parking_lot::Mutex<Option<ViewRender>>>,
@@ -1399,6 +1532,186 @@ impl Current {
     }
 }
 
+/// What a panicking turn task still owes the actor.
+struct GuardedTurn {
+    shared: Shared,
+    turn: Option<TurnId>,
+    /// Peer request scope, so a panic still closes [`PeerTurnFinished`].
+    scope: Option<Uuid>,
+    /// A contact cap was installed. A normal exit clears it in [`Turn::drive`].
+    clear_limits: bool,
+}
+
+/// One delegated reply, sent at most once. The panic path calls [`ReplySlot::fail`]
+/// so an `ask` of a mini-turn does not wait on a task that already died.
+struct ReplySlot<R> {
+    tx: Mutex<Option<kameo::reply::ReplySender<Result<R, String>>>>,
+}
+
+impl<R> ReplySlot<R> {
+    fn new(tx: kameo::reply::ReplySender<Result<R, String>>) -> Arc<Self> {
+        Arc::new(Self {
+            tx: Mutex::new(Some(tx)),
+        })
+    }
+
+    fn send(&self, value: Result<R, String>)
+    where
+        Result<R, String>: kameo::reply::Reply,
+    {
+        if let Some(tx) = self.tx.lock().unwrap_or_else(|p| p.into_inner()).take() {
+            tx.send(value);
+        }
+    }
+
+    fn fail(&self, msg: &str)
+    where
+        Result<R, String>: kameo::reply::Reply,
+    {
+        self.send(Err(format!("turn failed: internal error (panic): {msg}")));
+    }
+}
+
+/// Spawn `fut` as the turn task. A panic is logged, shown in the chat, and the
+/// actor still receives [`TurnDone`] with state rebuilt from the store — the
+/// undo / [`RestartTurn`] path (`Store::frame` + [`SessionState::resume`] + the
+/// visible plan) — so `inflight` clears and queued inputs run.
+fn spawn_turn_task(
+    guard: GuardedTurn,
+    me: ActorRef<Session>,
+    fut: impl Future<Output = SessionState> + Send + 'static,
+    on_panic: impl FnOnce(&str) + Send + 'static,
+) {
+    tokio::spawn(async move {
+        let state = match AssertUnwindSafe(fut).catch_unwind().await {
+            Ok(state) => state,
+            Err(payload) => {
+                let msg = panic_payload(&payload);
+                on_panic(&msg);
+                recover_panicked_turn(&guard, &msg).await
+            }
+        };
+        let _ = me.tell(TurnDone(state)).await;
+    });
+}
+
+fn panic_payload(payload: &Box<dyn std::any::Any + Send>) -> String {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_owned()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "Box<dyn Any>".to_owned()
+    }
+}
+
+/// Reload the frame the way [`Session::cut`] and [`RestartTurn`] do, and tell
+/// the UI the turn ended in an internal error.
+async fn recover_panicked_turn(guard: &GuardedTurn, msg: &str) -> SessionState {
+    let shared = &guard.shared;
+    let text = format!("turn failed: internal error (panic): {msg}");
+    tracing::error!(
+        session = %shared.id,
+        turn = ?guard.turn,
+        "turn task panicked: {msg}"
+    );
+    if guard.clear_limits
+        && let Err(e) = set_turn_limits(shared.id, None, None).await
+    {
+        tracing::warn!(session = %shared.id, "panic: contact turn limits not cleared: {e}");
+    }
+    if let Err(e) = shared.store.record_error(shared.id, &text).await {
+        tracing::warn!(session = %shared.id, "record_error: {e:#}");
+    }
+    shared
+        .rt
+        .publish(AgentEvent::Error {
+            session: shared.id,
+            turn: guard.turn,
+            message: text.clone(),
+        })
+        .await;
+    if let Some(turn) = guard.turn {
+        continuation::notify(PeerTurnFinished {
+            session: shared.id,
+            turn,
+            scope: guard.scope,
+            text: text.clone(),
+            stop_reason: "error".into(),
+            tools: Vec::new(),
+        })
+        .await;
+        shared
+            .rt
+            .publish(AgentEvent::TurnFinished {
+                session: shared.id,
+                turn,
+                stop_reason: "error".into(),
+                usage: Usage::default(),
+                context: 0,
+            })
+            .await;
+    }
+    let (epoch, head, history) = match shared.store.frame(shared.id).await {
+        Ok(frame) => frame,
+        Err(e) => {
+            tracing::error!(session = %shared.id, "panic recover: frame: {e:#}");
+            return SessionState::resume(0, None, Vec::new());
+        }
+    };
+    let mut state = SessionState::resume(epoch, head, history);
+    // [`Session::load_todos`] after undo / restart: the plan follows the frame.
+    match shared.store.todos(shared.id).await {
+        Ok(snapshot) => {
+            state.todo_version = snapshot.version;
+            state.todos = snapshot.items.clone();
+            shared
+                .rt
+                .publish(AgentEvent::TodoChanged {
+                    session: shared.id,
+                    snapshot,
+                })
+                .await;
+        }
+        Err(e) => tracing::warn!(session = %shared.id, "panic recover: todos: {e:#}"),
+    }
+    state
+}
+
+#[cfg(test)]
+static TURN_PANIC: Mutex<Option<(SessionId, &'static str)>> = Mutex::new(None);
+
+/// Arm a one-shot panic at `site` (`run`, `resume`, `compact`, `memory`, `harvest`)
+/// for `session` only. The next call of [`inject_turn_panic`] for that pair panics.
+#[cfg(test)]
+pub(crate) fn arm_turn_panic(session: SessionId, site: &'static str) {
+    *TURN_PANIC.lock().unwrap_or_else(|p| p.into_inner()) = Some((session, site));
+}
+
+fn inject_turn_panic(session: SessionId, site: &'static str) {
+    #[cfg(test)]
+    {
+        let hit = {
+            let mut slot = TURN_PANIC.lock().unwrap_or_else(|p| p.into_inner());
+            if slot
+                .as_ref()
+                .is_some_and(|(id, armed)| *id == session && *armed == site)
+            {
+                slot.take().map(|(_, armed)| armed)
+            } else {
+                None
+            }
+        };
+        if let Some(site) = hit {
+            panic!("injected turn panic at {site}");
+        }
+    }
+    #[cfg(not(test))]
+    {
+        let _ = (session, site);
+    }
+}
+
 impl Session {
     /// Build a session around `state` (`SessionState::resume(0, None, vec![])`
     /// for a new one). `depth` ≥ `subagents.max_depth` hides `spawn_subagent`.
@@ -1448,6 +1761,7 @@ impl Session {
                 title_pinned: Arc::default(),
                 talking: Arc::default(),
                 desk_suggestions: Arc::default(),
+                fallback: Arc::default(),
                 direct_owner_turn: Arc::default(),
                 nudges: Arc::default(),
                 turns_entered: Arc::default(),
@@ -1496,6 +1810,8 @@ impl Session {
                 window_noted: Arc::default(),
                 limit_gate: Arc::default(),
                 invoke_sem: Arc::new(Semaphore::new(invoke_max_in_flight)),
+                clock: crate::clock::system_clock(),
+                limits: crate::limits::LimitsHub::global().clone(),
                 #[cfg(test)]
                 test_view: Arc::default(),
                 permits,
@@ -1511,12 +1827,24 @@ impl Session {
             opener_context: Vec::new(),
             quiet: Vec::new(),
             pause_all_waiter: None,
+            held: Vec::new(),
         }
     }
 
     /// 125 §4.1: this session is the hidden advisor child (`kind = advisor`).
     pub(crate) fn with_kind(mut self, kind: SessionKind) -> Self {
         self.shared.kind = kind;
+        self
+    }
+
+    /// Seed the usage-limit fallback list ([`FallbackState`]): `list` is applied while the
+    /// session runs on `primary`.
+    pub(crate) fn with_fallback(self, list: Vec<Resolved>, primary: Option<String>) -> Self {
+        *self.shared.fallback.lock() = FallbackState {
+            list,
+            primary,
+            ..FallbackState::default()
+        };
         self
     }
 
@@ -1563,6 +1891,18 @@ impl Session {
         gate: Arc<parking_lot::RwLock<Option<Arc<dyn crate::AgentLimitGate>>>>,
     ) -> Self {
         self.shared.limit_gate = gate;
+        self
+    }
+
+    /// Inject the clock used for retry-after waits and usage-limit parking.
+    pub(crate) fn with_clock(mut self, clock: Arc<dyn crate::clock::ParkClock>) -> Self {
+        self.shared.clock = clock;
+        self
+    }
+
+    /// Inject the limits hub consulted for 429 headers (defaults to `LimitsHub::global()`).
+    pub(crate) fn with_limits(mut self, limits: crate::limits::LimitsHub) -> Self {
+        self.shared.limits = limits;
         self
     }
 
@@ -1897,6 +2237,32 @@ impl Session {
         Some(take)
     }
 
+    /// A `hold_queue` Stop (see [`CancelTurn::hold_queue`]): move every queued input that has an
+    /// id (the ones a client lists and can withdraw) out of `shared.steer` into `held`, order
+    /// kept, so no drain sees it. Id-less inputs stay and drain as ever. Done at the Stop, not at
+    /// the handback: an input typed after the Stop is a new input, not a held one.
+    async fn hold_queued(&mut self) {
+        let ids: Vec<InputId> = {
+            let mut queue = self.shared.steer.lock().unwrap_or_else(|p| p.into_inner());
+            let (take, keep): (Vec<Queued>, Vec<Queued>) = std::mem::take(&mut *queue)
+                .into_iter()
+                .partition(|(id, i)| id.is_some() && !i.passive);
+            *queue = keep;
+            let ids = take.iter().filter_map(|(id, _)| *id).collect();
+            self.held.extend(take);
+            ids
+        };
+        if !ids.is_empty() {
+            self.shared
+                .rt
+                .publish(AgentEvent::QueueHeld {
+                    session: self.shared.id,
+                    ids,
+                })
+                .await;
+        }
+    }
+
     /// Remove every queued input matching `pick` and release it (50 §8): a
     /// peer exchange's ticket through [`PeerIntakeFailed`] (its row
     /// suppressed only when `suppress`; a cancelled task's rows are the task
@@ -2032,14 +2398,18 @@ impl Session {
         // contact's, a channel's or a parent agent's.
         let foreign = |i: &Input| i.peer.is_some() || i.scope.is_some() || i.channel.is_some();
         let mut owner = self.shared.depth == 0;
+        // 01a2589c-da59: the correction pin reads the batch, not its joined text.
+        let mut pin_batch = self.shared.depth == 0;
         for (id, input) in inputs.by_ref() {
             let text = input.text.clone();
             let origin = input.channel.clone();
             let peer = bounded(self.shared.depth, &input);
             let from_other = foreign(&input);
+            let direct = direct_user_input(&input);
             ids.extend(id);
             if task.take_input(input).await {
                 owner &= !from_other;
+                pin_batch &= direct;
                 texts.push(text);
                 channel = origin;
                 if peer {
@@ -2141,6 +2511,8 @@ impl Session {
         let text = texts.join("\n");
         task.input_text = text.clone();
         task.input_owner = owner && task.scope.cap.is_none() && !rest.iter().any(foreign);
+        task.input_pin =
+            pin_batch && task.scope.cap.is_none() && rest.iter().all(direct_user_input);
         task.state.title_chars += title::user_chars(texts.iter().map(String::as_str));
         let turn_seq = task.first_seq.unwrap_or(0);
         task.channel_opened = channel.is_some();
@@ -2156,10 +2528,20 @@ impl Session {
             })
             .await;
         let me = me.clone();
-        tokio::spawn(async move {
-            let state = task.run(turn, rest).await;
-            let _ = me.tell(TurnDone(state)).await;
-        });
+        let shared = task.shared.clone();
+        let scope = task.scope.scope;
+        let clear_limits = task.scope.cap.is_some();
+        spawn_turn_task(
+            GuardedTurn {
+                shared,
+                turn: Some(turn),
+                scope,
+                clear_limits,
+            },
+            me,
+            task.run(turn, rest),
+            |_| {},
+        );
         true
     }
 
@@ -2700,10 +3082,21 @@ impl Message<Resume> for Session {
             cause: m.cause,
             ..m.plan
         };
-        tokio::spawn(async move {
-            let state = task.resume(plan, m.slots).await;
-            let _ = me.tell(TurnDone(state)).await;
-        });
+        let shared = task.shared.clone();
+        let scope = task.scope.scope;
+        let clear_limits = task.scope.cap.is_some();
+        let turn = plan.turn;
+        spawn_turn_task(
+            GuardedTurn {
+                shared,
+                turn: Some(turn),
+                scope,
+                clear_limits,
+            },
+            me,
+            task.resume(plan, m.slots),
+            |_| {},
+        );
         true
     }
 }
@@ -3122,7 +3515,12 @@ impl Message<WithdrawInput> for Session {
             let mut queue = self.shared.steer.lock().unwrap_or_else(|p| p.into_inner());
             let at = queue.iter().position(|(q, _)| *q == Some(id));
             at.map(|i| queue.remove(i).1.text)
-        };
+        }
+        // A held input is withdrawn like any queued one (`DiscardHeld` is built on this).
+        .or_else(|| {
+            let at = self.held.iter().position(|(q, _)| *q == Some(id))?;
+            Some(self.held.remove(at).1.text)
+        });
         let Some(text) = removed else {
             return Err("not queued".into());
         };
@@ -3141,24 +3539,75 @@ impl Message<QueuedInputs> for Session {
     type Reply = Vec<QueuedInput>;
 
     async fn handle(&mut self, _: QueuedInputs, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
-        queued_inputs(&self.shared.steer.lock().unwrap_or_else(|p| p.into_inner()))
+        queued_inputs(
+            &self.held,
+            &self.shared.steer.lock().unwrap_or_else(|p| p.into_inner()),
+        )
     }
 }
 
 /// The queue as a client lists it (`ListQueued`): inputs with an id (harness inputs have none), each with its text,
 /// channel and attached files (171F4: a reloaded client shows the thumbnails before the steer is delivered).
-fn queued_inputs(steer: &[Queued]) -> Vec<QueuedInput> {
-    steer
-        .iter()
-        .filter_map(|(id, input)| {
-            Some(QueuedInput {
-                id: (*id)?,
-                text: input.text.clone(),
-                channel: input.channel.clone(),
-                files: input.files.clone(),
+/// `held` ones (a `hold_queue` Stop kept them) come first: they are older than anything in `steer`.
+fn queued_inputs(held: &[Queued], steer: &[Queued]) -> Vec<QueuedInput> {
+    let list = |queue: &[Queued], is_held: bool| {
+        queue
+            .iter()
+            .filter_map(|(id, input)| {
+                Some(QueuedInput {
+                    id: (*id)?,
+                    text: input.text.clone(),
+                    channel: input.channel.clone(),
+                    files: input.files.clone(),
+                    held: is_held,
+                })
             })
-        })
-        .collect()
+            .collect::<Vec<_>>()
+    };
+    let mut out = list(held, true);
+    out.extend(list(steer, false));
+    out
+}
+
+impl Message<ReleaseHeld> for Session {
+    type Reply = Vec<InputId>;
+
+    async fn handle(
+        &mut self,
+        ReleaseHeld { ids: want }: ReleaseHeld,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        if self.held.is_empty() {
+            return Vec::new();
+        }
+        // `want` picks which held inputs go; both halves keep the held order.
+        let (held, kept): (Vec<Queued>, Vec<Queued>) = std::mem::take(&mut self.held)
+            .into_iter()
+            .partition(|(id, _)| match (&want, id) {
+                (None, _) => true,
+                (Some(w), Some(id)) => w.contains(id),
+                (Some(_), None) => false,
+            });
+        self.held = kept;
+        if held.is_empty() {
+            return Vec::new();
+        }
+        let ids: Vec<InputId> = held.iter().filter_map(|(id, _)| *id).collect();
+        // Older than anything queued since: they go to the front, in their own order.
+        self.requeue_front(held);
+        self.shared
+            .rt
+            .publish(AgentEvent::QueueReleased {
+                session: self.shared.id,
+                ids: ids.clone(),
+            })
+            .await;
+        if self.inflight.is_none() {
+            let me = ctx.actor_ref().clone();
+            self.drain_queued_batches(&me, false).await;
+        }
+        ids
+    }
 }
 
 impl Message<UndoTurn> for Session {
@@ -3302,6 +3751,9 @@ impl Message<CancelTurn> for Session {
             }
             self.drop_queued(|_| true, "stopped by parent", true).await;
         } else if self.inflight.is_some() {
+            if m.hold_queue {
+                self.hold_queued().await;
+            }
             // 125 §4.10: the user's Stop preserves queued advisor steers as
             // cards — they land passively, nothing auto-resumes (D4).
             for (_, input) in self
@@ -3870,9 +4322,17 @@ impl Message<SwitchModel> for Session {
 
     async fn handle(
         &mut self,
-        SwitchModel(model): SwitchModel,
+        SwitchModel(model, explicit): SwitchModel,
         _: &mut Context<Self, Self::Reply>,
     ) {
+        {
+            let mut fb = self.shared.fallback.lock();
+            fb.explicit = explicit;
+            if !explicit {
+                fb.next = 0;
+                fb.last = None;
+            }
+        }
         // read-file-images §2: picking a model (again) is the user's way to
         // send it images again after its provider refused one.
         mark_images(&self.shared, &model.id, false).await;
@@ -3880,6 +4340,22 @@ impl Message<SwitchModel> for Session {
         let effort = current.effort.take();
         *current = Current::new(model, None, &self.shared.client, &self.shared.auth);
         current.effort = effort;
+    }
+}
+
+impl Message<SetFallback> for Session {
+    type Reply = ();
+
+    async fn handle(
+        &mut self,
+        SetFallback { list, primary }: SetFallback,
+        _: &mut Context<Self, Self::Reply>,
+    ) {
+        let mut fb = self.shared.fallback.lock();
+        fb.list = list;
+        fb.primary = primary;
+        fb.next = 0;
+        fb.last = None;
     }
 }
 
@@ -4045,13 +4521,26 @@ impl Message<CompactNow> for Session {
         let cancel = self.shared.rt.shutdown.child_token();
         self.enter(cancel.clone(), None).await;
         let mut turn = Turn::new(self.shared.clone(), None, cancel, state);
+        let shared = turn.shared.clone();
         let me = ctx.actor_ref().clone();
         let CompactNow { style, head } = m;
-        tokio::spawn(async move {
-            let result = turn.compact_now(style, head).await;
-            let _ = me.tell(TurnDone(turn.state)).await;
-            tx.send(result);
-        });
+        let reply_slot = ReplySlot::new(tx);
+        let reply_ok = Arc::clone(&reply_slot);
+        spawn_turn_task(
+            GuardedTurn {
+                shared,
+                turn: None,
+                scope: None,
+                clear_limits: false,
+            },
+            me,
+            async move {
+                let result = turn.compact_now(style, head).await;
+                reply_ok.send(result);
+                turn.state
+            },
+            move |msg| reply_slot.fail(msg),
+        );
         reply
     }
 }
@@ -4083,12 +4572,25 @@ impl Message<SetMemoryNow> for Session {
         let cancel = self.shared.rt.shutdown.child_token();
         self.enter(cancel.clone(), None).await;
         let mut turn = Turn::new(self.shared.clone(), None, cancel, state);
+        let shared = turn.shared.clone();
         let me = ctx.actor_ref().clone();
-        tokio::spawn(async move {
-            let result = turn.set_memory(m.mode, m.filter, m.restore_previous).await;
-            let _ = me.tell(TurnDone(turn.state)).await;
-            tx.send(result);
-        });
+        let reply_slot = ReplySlot::new(tx);
+        let reply_ok = Arc::clone(&reply_slot);
+        spawn_turn_task(
+            GuardedTurn {
+                shared,
+                turn: None,
+                scope: None,
+                clear_limits: false,
+            },
+            me,
+            async move {
+                let result = turn.set_memory(m.mode, m.filter, m.restore_previous).await;
+                reply_ok.send(result);
+                turn.state
+            },
+            move |msg| reply_slot.fail(msg),
+        );
         reply
     }
 }
@@ -4114,17 +4616,31 @@ impl Message<HarvestNow> for Session {
         let cancel = self.shared.rt.shutdown.child_token();
         self.enter(cancel.clone(), None).await;
         let mut turn = Turn::new(self.shared.clone(), None, cancel, state);
+        let shared = turn.shared.clone();
         let me = ctx.actor_ref().clone();
-        tokio::spawn(async move {
-            let started = turn.harvest_now().await;
-            let _ = me.tell(TurnDone(turn.state)).await;
-            tx.send(match started {
-                Ok(landed) => landed
-                    .await
-                    .unwrap_or_else(|_| Err("session closed".into())),
-                Err(e) => Err(e),
-            });
-        });
+        let reply_slot = ReplySlot::new(tx);
+        let reply_ok = Arc::clone(&reply_slot);
+        spawn_turn_task(
+            GuardedTurn {
+                shared,
+                turn: None,
+                scope: None,
+                clear_limits: false,
+            },
+            me,
+            async move {
+                let started = turn.harvest_now().await;
+                let result = match started {
+                    Ok(landed) => landed
+                        .await
+                        .unwrap_or_else(|_| Err("session closed".into())),
+                    Err(e) => Err(e),
+                };
+                reply_ok.send(result);
+                turn.state
+            },
+            move |msg| reply_slot.fail(msg),
+        );
         reply
     }
 }
@@ -4167,6 +4683,7 @@ impl Message<TurnDone> for Session {
         if let Some(ls) = state.log_state.as_ref() {
             *self.shared.log_live.write() = LogLiveSnapshot::from_state(ls, &state.history);
         }
+        let parked_event = state.parked_event.take();
         self.state = Some(state);
         self.inflight = None;
         self.resumed = None;
@@ -4177,6 +4694,18 @@ impl Message<TurnDone> for Session {
                 turn,
             })
             .await;
+        }
+        if let Some((turn, resume_at)) = parked_event {
+            self.shared
+                .rt
+                .publish(AgentEvent::TurnSuspended {
+                    session: self.shared.id,
+                    turn,
+                    reason: USAGE_LIMIT_REASON.to_owned(),
+                    resume_at: Some(resume_at),
+                })
+                .await;
+            return;
         }
         let me = ctx.actor_ref().clone();
         self.drain_queued_batches(&me, true).await;
@@ -4455,6 +4984,10 @@ struct Turn {
     input_text: String,
     /// 218 M5: every input of the turn is the owner's own (no peer, scope, channel, parent).
     input_owner: bool,
+    /// 01a2589c-da59: every input of the turn is a person's own (`direct_user_input`),
+    /// so `input_text` is all the owner's words; one peer, wake or harness input in the
+    /// batch turns it off, whatever its text looks like.
+    input_pin: bool,
     /// `history[hint_since..]` was appended since the last `<knowledge>` check.
     hint_since: usize,
     /// Tool calls dispatched this turn, the harvest trigger (10 §5.2).
@@ -4794,6 +5327,12 @@ enum Abort {
         cap: u64,
         currency: String,
     },
+    /// Provider usage/quota limit reached: park the turn until `resume_at` and
+    /// re-enter through durability resume once the clock passes it.
+    UsageLimit {
+        resume_at: chrono::DateTime<chrono::Utc>,
+        err: String,
+    },
 }
 
 fn format_money_units(nanos: u64, currency: &str) -> String {
@@ -4902,6 +5441,11 @@ enum Round {
     /// A recognised, tool-free provider completion outside landing/recovery
     /// (47 §3.3): the one stop that may propose a same-turn continuation.
     Yield(String),
+    /// Parked on a provider usage limit until `resume_at` (durable open turn).
+    Park {
+        resume_at: chrono::DateTime<chrono::Utc>,
+        err: String,
+    },
 }
 
 /// genai namespace of a `adapter::model` id.
@@ -5269,6 +5813,12 @@ fn estimate(obs: &CostObservation, rates: &models::Cost) -> Money {
         + f64::from(obs.output_tokens.unwrap_or(0)) * rates.output;
     Money::from_f64(usd / 1e6, "USD")
         .unwrap_or_else(|_| Money::from_f64(0.0, "USD").expect("zero USD"))
+}
+
+/// `history[hint_since..]` for a knowledge-hint round. A cursor left past
+/// the end by a mid-turn trim yields an empty slice instead of panicking.
+fn hint_history_since(history: &[(i64, ChatMessage)], hint_since: usize) -> &[(i64, ChatMessage)] {
+    history.get(hint_since..).unwrap_or(&[])
 }
 
 /// Text of `history` worth matching against the bundle (10 §4.2): user
@@ -5801,6 +6351,7 @@ impl Turn {
             repl: None,
             input_text: String::new(),
             input_owner: false,
+            input_pin: false,
             calls: 0,
             cwd,
             landing: false,
@@ -5860,8 +6411,7 @@ impl Turn {
                         || !reapplied.trimmed_ranges.is_empty()
                     {
                         self.state.history = reapplied.history;
-                        self.since = self.since.min(self.state.history.len());
-                        self.hint_since = self.hint_since.min(self.state.history.len());
+                        self.clamp_history_cursors();
                         loaded.active_saved_tokens = reapplied.saved_tokens;
                     }
                 }
@@ -5872,6 +6422,14 @@ impl Turn {
                 self.state.context_marks.loaded = true;
             }
         }
+    }
+
+    /// Keep the only history slice cursors (`since`, `hint_since`) inside
+    /// `state.history` after a replace, drain, retain or clear.
+    fn clamp_history_cursors(&mut self) {
+        let n = self.state.history.len();
+        self.since = self.since.min(n);
+        self.hint_since = self.hint_since.min(n);
     }
 
     /// Execute loop-local `trim(items, why)` or `pin(items, why)`.
@@ -5950,6 +6508,8 @@ impl Turn {
             return 0;
         }
         self.state.history = res.history;
+        // Coalesced stubs shrink the vec under a mid-turn `hint_since`.
+        self.clamp_history_cursors();
         for m in &mut self.state.context_marks.marks {
             if res.applied_mark_ids.contains(&m.id) {
                 m.applied = true;
@@ -6423,6 +6983,90 @@ impl Turn {
         .await;
     }
 
+    /// A provider usage limit hit `from`: continue on the next entry of the
+    /// session's `fallback:` list, returning `true` (the round is retried on it).
+    /// `false` — the caller parks — when the list is empty or spent, a person
+    /// picked the model (`/model`), or the session is no longer on the model the
+    /// list was set against. Only the usage-limit classifier reaches this.
+    async fn advance_fallback(&mut self, from: &Current, err: &str) -> bool {
+        let picked = {
+            let mut fb = self.shared.fallback.lock();
+            if fb.explicit {
+                return false;
+            }
+            let applies = fb.primary.as_deref().is_none_or(|p| p == from.model.id)
+                || fb.last.as_deref() == Some(from.model.id.as_str());
+            if !applies {
+                return false;
+            }
+            // An entry naming the model that just failed is no way out.
+            while fb.next < fb.list.len() && fb.list[fb.next].id == from.model.id {
+                fb.next += 1;
+            }
+            if fb.next >= fb.list.len() {
+                return false;
+            }
+            let r = fb.list[fb.next].clone();
+            fb.next += 1;
+            fb.last = Some(r.id.clone());
+            (r, fb.next, fb.list.len())
+        };
+        let (next, n, total) = picked;
+        let stored_effort = self
+            .shared
+            .store
+            .session(self.shared.id)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|row| row.effort);
+        let keep_effort = stored_effort.as_deref().is_none_or(|e| {
+            next.model
+                .as_ref()
+                .is_none_or(|m| m.validate_effort(e).is_ok())
+        });
+        {
+            let mut current = self.shared.model.lock().unwrap_or_else(|p| p.into_inner());
+            let effort = current.effort.take().filter(|_| keep_effort);
+            *current = Current::new(next.clone(), None, &self.shared.client, &self.shared.auth);
+            current.effort = effort;
+        }
+        if let Some(e) = &self.shared.endless {
+            e.set_session_model(
+                self.shared.id,
+                Some(next.clone()),
+                stored_effort
+                    .as_deref()
+                    .filter(|_| keep_effort)
+                    .and_then(crate::effort_of),
+            );
+        }
+        if let Err(e) = self.shared.store.set_model(self.shared.id, &next.id).await {
+            tracing::warn!(session = %self.shared.id, "model fallback: set_model: {e:#}");
+        }
+        tracing::info!(
+            session = %self.shared.id,
+            from = %from.model.id,
+            to = %next.id,
+            step = n,
+            of = total,
+            "model fallback: usage limit on {}; continuing on {}: {err}",
+            from.model.id,
+            next.id
+        );
+        self.publish(AgentEvent::ModelChanged {
+            session: self.shared.id,
+            model: next.id.clone(),
+        })
+        .await;
+        self.error(format!(
+            "model fallback: {} hit a usage limit; continuing on {} (fallback {n} of {total})",
+            from.model.id, next.id
+        ))
+        .await;
+        true
+    }
+
     fn model(&self) -> Current {
         let mut current = self
             .shared
@@ -6689,6 +7333,132 @@ impl Turn {
     async fn note(&mut self, kind: &str, text: &str) -> bool {
         self.persist(ChatMessage::user(format!("<{kind}>\n{text}\n</{kind}>")))
             .await
+    }
+
+    /// Pin the owner's correction of the previous action as a Constraints row
+    /// (01a2589c-da59). Called at round 0. Fires only when every input of
+    /// the turn is the owner's own by origin (`input_pin`: a batch that also carries a
+    /// peer message, wake or other harness input never pins, whatever its text) and
+    /// the words are the owner's (not a wake, reminder or other harness row; a leading
+    /// `<` counts as injected; `[voice note]`, `[spoken]` and `[command]` markers are
+    /// stripped first), a prior
+    /// assistant turn exists, and the session ledger is active (Log or
+    /// Endless, ledger on, not a meeting).
+    ///
+    /// The double oracle classifies when it is loaded, reusing the
+    /// `double.correction` ask (P >= 0.8) so the turn and the hindsight path
+    /// share one model call. Otherwise a conservative leading-cue list does
+    /// ([`crate::correction_pin::CORRECTION_CUES`]). The pinned text is the
+    /// owner's words verbatim, trimmed and capped like any ledger entry —
+    /// never paraphrased. The same text already pinned is not pinned again.
+    ///
+    /// A wrong pin is closed with the normal ledger `close` op; nothing new
+    /// is required to drop one.
+    async fn pin_owner_correction(&mut self) {
+        if self.shared.depth != 0 || !self.input_pin || !self.ledger_active_for_pin().await {
+            return;
+        }
+        let Some(words) = crate::correction_pin::owner_words(&self.input_text) else {
+            return;
+        };
+        if !self.prior_assistant().await {
+            return;
+        }
+        let oracle = crate::correction_pin::correction_oracle();
+        let yes = crate::correction_pin::classify_with(
+            oracle.as_deref(),
+            &self.input_text,
+            words,
+            crate::correction_pin::ORACLE_TIMEOUT,
+        )
+        .await;
+        if !yes {
+            return;
+        }
+        let capped = crate::endless::ledger::cap_entry(words);
+        if capped.is_empty() {
+            return;
+        }
+        let desk_id = self.shared.ledger_desk_id();
+        let already = self
+            .shared
+            .store
+            .ledger_load(desk_id)
+            .await
+            .ok()
+            .is_some_and(|ledger| {
+                ledger.entries.iter().any(|e| {
+                    e.is_pinned()
+                        && e.section == crate::endless::ledger::Section::Constraints
+                        && e.text == capped
+                })
+            });
+        if already {
+            return;
+        }
+        let stream = self.resolve_stream_label().await;
+        let generation = self.state.log_state.as_ref().map_or(1, |s| s.generation);
+        let entry = match self
+            .shared
+            .store
+            .ledger_add_pinned(
+                desk_id,
+                crate::endless::ledger::Section::Constraints,
+                &capped,
+                generation,
+                stream.as_deref(),
+                true,
+            )
+            .await
+        {
+            Ok(entry) => entry,
+            Err(e) => {
+                tracing::warn!(session = %self.shared.id, "correction pin: {e:#}");
+                return;
+            }
+        };
+        let line = format!(
+            "{} added to {} (pinned): {}",
+            entry.id,
+            entry.section.title(),
+            entry.text
+        );
+        self.shared.pending_ledger_notes.lock().push(line.clone());
+        let body = crate::endless_ext::quoted(&line);
+        self.note("ledger", &body).await;
+        // The note is in this turn already; do not deliver it again next turn.
+        let _ = self.take_log_ledger_notes().await;
+    }
+
+    /// Log or Endless, with the ledger on, and not a meeting filter.
+    async fn ledger_active_for_pin(&self) -> bool {
+        if self.shared.meeting_filter.load(Ordering::Relaxed) {
+            return false;
+        }
+        if !self.endless_cfg().clamped().ledger {
+            return false;
+        }
+        let mode = match self.view.as_ref().map(|v| v.mode) {
+            Some(mode) => Some(mode),
+            None => self.shared.store.session_memory(self.shared.id).await.ok(),
+        };
+        matches!(mode, Some(MemoryMode::Log | MemoryMode::Endless))
+    }
+
+    /// An assistant turn already in this session (the tail, else the store).
+    async fn prior_assistant(&self) -> bool {
+        let hit =
+            |rows: &[(i64, ChatMessage)]| rows.iter().any(|(_, m)| m.role == ChatRole::Assistant);
+        if hit(&self.state.history) {
+            return true;
+        }
+        match self.shared.store.frame(self.shared.id).await {
+            Ok((_, _, rows)) => hit(&rows),
+            Err(e) => {
+                tracing::debug!(session = %self.shared.id, "correction pin frame: {e:#}");
+                false
+            }
+        }
     }
 
     /// 201 §9 (P6a): append the ledger changes made since the last turn's
@@ -7690,6 +8460,10 @@ impl Turn {
         {
             tracing::warn!(session = %id, desk = %desk_id, "log ledger mirror todos: {e:#}");
         }
+        // Log mode keeps suggestions off: clear any a legacy blob migrated in.
+        if let Err(e) = self.shared.store.ledger_clear_suggestions(desk_id).await {
+            tracing::warn!(session = %id, desk = %desk_id, "log ledger clear suggestions: {e:#}");
+        }
         // Snapshot about to be rendered holds every change; clear this session's
         // pending change notes without touching sibling streams.
         self.shared.pending_ledger_notes.lock().clear();
@@ -7863,6 +8637,7 @@ impl Turn {
             };
             self.state.head = None;
             self.state.history.retain(|(seq, _)| *seq >= first_seq);
+            self.clamp_history_cursors();
             self.state.log_state = Some(LogState {
                 generation: 1,
                 first_seq,
@@ -8013,6 +8788,10 @@ impl Turn {
                     self.state.history = pinned_keep;
                     self.state.history.extend(tail_rest);
                 }
+                // `ls` borrows `state.log_state`: clamp through the disjoint fields.
+                let n = self.state.history.len();
+                self.since = self.since.min(n);
+                self.hint_since = self.hint_since.min(n);
                 ls.first_seq = self
                     .state
                     .history
@@ -8073,6 +8852,7 @@ impl Turn {
                 // §12: a session that was already endless starts generation 1
                 // with its current view and an empty tail.
                 self.state.history.clear();
+                self.clamp_history_cursors();
                 fresh = true;
                 endless.start_generation(id, None, view_max, false).await?
             }
@@ -8094,6 +8874,7 @@ impl Turn {
             // the generation's rows, read back as they were sent.
             self.state.head = None;
             self.state.history.retain(|(seq, _)| *seq >= g.first_seq);
+            self.clamp_history_cursors();
         }
         let cfg = endless.config();
         let here = match self.state.last_request {
@@ -8154,6 +8935,7 @@ impl Turn {
                 self.state.history = pinned_keep;
                 self.state.history.extend(tail_rest);
             }
+            self.clamp_history_cursors();
             self.state.head = None;
             let kept = tail::bytes(&self.state.history);
             tracing::info!(session = %id, cut_bytes = before - kept, kept_bytes = kept, generation = g.n, cold, asked, forced, low, high, view_bytes = g.render.text().len(), zooms = g.zooms, "endless: trim");
@@ -8386,6 +9168,7 @@ impl Turn {
         self.state.tail_gen = Some(g.n);
         self.since = self.state.history.len();
         self.hint_since = self.hint_since.saturating_sub(removed);
+        self.clamp_history_cursors();
         self.generation_reset().await;
         let tail_bytes = u32::try_from(cut.kept).unwrap_or(u32::MAX);
         endless.turn_opened(id, tail_bytes, allowance as u64);
@@ -8560,6 +9343,7 @@ impl Turn {
         self.sync_log_live();
         self.since = self.state.history.len();
         self.hint_since = self.hint_since.saturating_sub(removed);
+        self.clamp_history_cursors();
         self.generation_reset().await;
         let tail_bytes = u32::try_from(cut.kept).unwrap_or(u32::MAX);
         let blocks: Vec<String> = render.blocks.iter().map(|b| b.text.clone()).collect();
@@ -8925,7 +9709,8 @@ impl Turn {
             }
         }
         // 245: one-line-per-group menu for unloaded `on_request` groups in the session's loadout.
-        self.load_group_on = apply_loadout_menu(&mut baseline, loadout.as_deref(), advisor, contact);
+        self.load_group_on =
+            apply_loadout_menu(&mut baseline, loadout.as_deref(), advisor, contact);
         drop(loadout);
         // Model-directed context trimming/pinning guidance under the context-mode section
         // (placed before LOG_DOC/VIEW_DOC so those continue to close the system prompt).
@@ -9270,10 +10055,45 @@ impl Turn {
                     continue;
                 }
             }
-            if runtime::is_paused_error(&e)
-                || !matches!(compact::classify(&e), compact::Failure::Transient)
-            {
+            if runtime::is_paused_error(&e) {
                 return Err(Abort::Model(e));
+            }
+            match compact::classify(&e) {
+                compact::Failure::UsageLimit => {
+                    if !text.is_empty() || calls {
+                        return Err(Abort::Partial { text, err: e });
+                    }
+                    if kind == CallKind::Round
+                        && live.is_some()
+                        && !self.cancel.is_cancelled()
+                        && !self.shared.rt.is_paused_all()
+                    {
+                        let now_ms = self.shared.clock.now_ms();
+                        let parsed = compact::parse_reset_ms(&e, now_ms).or_else(|| {
+                            provider_of(&current.model).and_then(|p| {
+                                self.shared
+                                    .limits
+                                    .limited_until_ms(p, &current.model.id, now_ms)
+                            })
+                        });
+                        let reset_ms = bounded_usage_limit_reset_ms(parsed, now_ms, self.shared.id);
+                        let resume_at = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(
+                            i64::try_from(reset_ms).unwrap_or(i64::MAX),
+                        )
+                        .unwrap_or_else(|| self.shared.clock.now_utc());
+                        tracing::info!(
+                            session = %self.shared.id,
+                            %resume_at,
+                            "usage limit reached; parking turn until reset: {e}"
+                        );
+                        return Err(Abort::UsageLimit { resume_at, err: e });
+                    }
+                    return Err(Abort::Model(e));
+                }
+                compact::Failure::Transient => {}
+                compact::Failure::Overflow | compact::Failure::Deterministic => {
+                    return Err(Abort::Model(e));
+                }
             }
             if !text.is_empty() || calls {
                 return Err(Abort::Partial { text, err: e });
@@ -9286,8 +10106,22 @@ impl Turn {
             let jitter = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.subsec_nanos());
-            let wait =
+            let backoff =
                 Duration::from_secs(RETRY_BACKOFF[tries]) + Duration::from_nanos(jitter.into());
+            let now_ms = self.shared.clock.now_ms();
+            let retry_after_wait = compact::parse_retry_after_ms(&e, now_ms)
+                .map(|until| until.saturating_sub(now_ms))
+                .or_else(|| {
+                    provider_of(&current.model).and_then(|p| {
+                        self.shared
+                            .limits
+                            .explicit_retry_wait_ms(p, &current.model.id, now_ms)
+                    })
+                });
+            let wait = match retry_after_wait {
+                Some(ms) => backoff.max(Duration::from_millis(ms)),
+                None => backoff,
+            };
             tracing::info!(session = %self.shared.id, attempt, wait = ?wait, "retrying model call: {e}");
             self.retries.fetch_add(1, Ordering::Relaxed);
             attempt += 1;
@@ -9299,7 +10133,7 @@ impl Turn {
                     self.shared.keep.lock().take();
                     return Err(Abort::Cancelled);
                 }
-                _ = tokio::time::sleep(wait) => {}
+                _ = self.shared.clock.sleep(wait) => {}
             }
         }
     }
@@ -9356,12 +10190,14 @@ impl Turn {
             opts
         };
         let owner_session = side_call_allowed_while_paused(kind).then_some(self.shared.id);
-        let open = current.backend.stream_with_owner(
+        let open = current.backend.stream_with_context(
             &current.model,
             req,
             &opts,
             conversation,
             owner_session,
+            self.shared.limits.clone(),
+            self.shared.clock.clone(),
         );
         let mut stream = tokio::select! {
             _ = self.cancel.cancelled() => return Err(self.aborted()),
@@ -9584,16 +10420,7 @@ impl Turn {
                 }
             }
         }
-        let direct_user = input.peer.is_none()
-            && input.scope.is_none()
-            && input.channel.is_none()
-            && input.advisory.is_none()
-            && !input.passive
-            && match input.origin {
-                Some(crate::InputOrigin::User) => true,
-                Some(crate::InputOrigin::Wake | crate::InputOrigin::Harness) => false,
-                None => !input.files.is_empty() || !is_wake_or_harness_input(&input.text),
-            };
+        let direct_user = direct_user_input(&input);
         let ticket = input.ticket;
         let peer = input.peer.take();
         let replayed = input.replay.is_some();
@@ -10016,6 +10843,7 @@ impl Turn {
     /// `inputs` are the turn's inputs after the first, which
     /// [`Session::start_turn`] already persisted.
     async fn run(mut self, turn: TurnId, inputs: Vec<Input>) -> SessionState {
+        inject_turn_panic(self.shared.id, "run");
         // 109 §4.1: what an earlier process left open is closed before this
         // turn's rows (a no-op after `Session::start_turn` did it).
         self.settle_open_turns(turn).await;
@@ -10034,6 +10862,7 @@ impl Turn {
     /// whichever comes first. A cancel while waiting proceeds into `drive`,
     /// whose first round stops on it.
     async fn resume(mut self, plan: ResumePlan, slots: Option<Arc<Semaphore>>) -> SessionState {
+        inject_turn_panic(self.shared.id, "resume");
         let turn = plan.turn;
         self.turn = Some(turn);
         let permit = match slots {
@@ -10126,6 +10955,7 @@ impl Turn {
             })
             .await;
         }
+        let mut parked: Option<(chrono::DateTime<chrono::Utc>, String)> = None;
         let stop_reason = match &registry {
             None => {
                 self.error("tool registry not running".into()).await;
@@ -10198,6 +11028,10 @@ impl Turn {
                         }
                         Round::Retry => {}
                         Round::Stop(reason) => break reason,
+                        Round::Park { resume_at, err } => {
+                            parked = Some((resume_at, err));
+                            break SUSPENDED.into();
+                        }
                         // 47 §4.3/§4.5: an accepted continuation appended its note and
                         // resumes this same turn — same id, rounds, landing state,
                         // counters and token; no `TurnFinished` in between.
@@ -10217,6 +11051,7 @@ impl Turn {
         // turn flag strictly before publishing `TurnFinished`.
         drop(_direct_owner_guard);
         self.log_turn_summary();
+        let ran_before_stop = crate::durability::run_clock::ran_ms(turn);
         crate::durability::run_clock::stop(turn);
         if let Some(timer) = deadline {
             timer.abort();
@@ -10228,6 +11063,12 @@ impl Turn {
             {
                 stop_reason = "timed_out".into();
             }
+        }
+        // Kill switch wins over a usage-limit park: if cancelled or paused_all while
+        // parking, close the turn as cancelled instead of persisting a park.
+        if parked.is_some() && (self.cancel.is_cancelled() || self.shared.rt.is_paused_all()) {
+            parked = None;
+            stop_reason = "cancelled".into();
         }
         // 109 §9.2: a cancel that came from the shutdown token (a drain's
         // deadline, SIGTERM) is a suspension — the turn stays open in the
@@ -10285,7 +11126,33 @@ impl Turn {
             tracing::warn!(session = %self.shared.id, "contact turn limits not cleared: {e}");
         }
         if suspended {
-            tracing::info!(session = %self.shared.id, %turn, "109: turn suspended; resumes on the next start");
+            if let Some((resume_at, err)) = parked {
+                let mut payload = serde_json::json!({
+                    "reason": USAGE_LIMIT_REASON,
+                    "resume_at": resume_at.to_rfc3339(),
+                    "error": err,
+                });
+                if let Some(ms) = ran_before_stop {
+                    payload["ran_ms"] = ms.into();
+                }
+                if let Err(e) = self
+                    .shared
+                    .store
+                    .step(self.shared.id, turn, StepKind::Suspended, None, &payload)
+                    .await
+                {
+                    tracing::error!(session = %self.shared.id, %turn, "usage_limit: suspended step: {e:#}");
+                }
+                self.state.parked_event = Some((turn, resume_at));
+                tracing::info!(
+                    session = %self.shared.id,
+                    %turn,
+                    %resume_at,
+                    "usage_limit: turn parked; resumes at reset"
+                );
+            } else {
+                tracing::info!(session = %self.shared.id, %turn, "109: turn suspended; resumes on the next start");
+            }
             return self.state;
         }
         // 109 §3.2 / §4.5: a turn whose last row was not a final reply (cancel,
@@ -11043,6 +11910,11 @@ impl Turn {
         {
             self.persist(ChatMessage::user(text)).await;
         }
+        // Owner correction pins a Constraints row before the hint query takes input_text.
+        // A wrong pin is closed with the normal ledger close op.
+        if chat && round == 0 {
+            self.pin_owner_correction().await;
+        }
         // 10 §4.2: hints at turn start against the input, then every `hint_rounds`
         // rounds against what was appended since; each id once per epoch. 06 §1.5:
         // the session's toolset may cap the lines or (`Some(0)`) drop hints entirely.
@@ -11063,7 +11935,10 @@ impl Turn {
             let query = if round == 0 {
                 Some(std::mem::take(&mut self.input_text))
             } else if round - self.state.knowledge_hinted_round >= cfg.hint_rounds {
-                Some(hint_query(&self.state.history[self.hint_since..]))
+                Some(hint_query(hint_history_since(
+                    &self.state.history,
+                    self.hint_since,
+                )))
             } else {
                 None
             };
@@ -11261,6 +12136,14 @@ impl Turn {
                 tracing::info!(session = %self.shared.id, %root, spent, cap, currency, "tree budget exceeded; turn ends");
                 self.state.budget_note = Some(tree_budget_note(root, spent, cap, &currency));
                 return Round::Stop("end_turn".into());
+            }
+            Err(Abort::UsageLimit { resume_at, err }) => {
+                // Item 2 (01a25c67): the agent's `fallback:` list gets the first
+                // go; an exhausted or empty list falls through to the park.
+                if self.advance_fallback(&current, &err).await {
+                    return Round::Retry;
+                }
+                return Round::Park { resume_at, err };
             }
         };
 
@@ -11832,8 +12715,13 @@ impl Turn {
     ) -> futures::future::BoxFuture<'a, ToolOutput> {
         Box::pin(async move {
             if name == crate::profiles::LOAD_GROUP_NAME {
-                crate::profiles::execute_load_group(registry, &self.shared.store, self.shared.id, args)
-                    .await
+                crate::profiles::execute_load_group(
+                    registry,
+                    &self.shared.store,
+                    self.shared.id,
+                    args,
+                )
+                .await
             } else {
                 self.run_context_mark(name, args).await
             }
@@ -12375,6 +13263,7 @@ impl Turn {
         style: Option<CompactStyle>,
         head: Option<String>,
     ) -> Result<u32, String> {
+        inject_turn_panic(self.shared.id, "compact");
         if let Some(log) = self.log_enabled()
             && self.shared.store.session_memory(self.shared.id).await.ok() == Some(MemoryMode::Log)
         {
@@ -12448,6 +13337,7 @@ impl Turn {
         filter: UnitFilter,
         restore_previous: bool,
     ) -> Result<SetMode, String> {
+        inject_turn_panic(self.shared.id, "memory");
         let session = self.shared.id;
         let mode = if restore_previous {
             match &self.shared.log {
@@ -12703,6 +13593,7 @@ impl Turn {
     async fn harvest_now(
         &mut self,
     ) -> Result<oneshot::Receiver<Result<HarvestResult, String>>, String> {
+        inject_turn_panic(self.shared.id, "harvest");
         self.between_turns().await?;
         let (tx, rx) = oneshot::channel();
         self.spawn_harvest(Some(tx)).await?;
@@ -12966,6 +13857,7 @@ impl Turn {
                 self.state.used = after;
                 self.reset_this_round = true;
                 self.since = self.state.history.len();
+                self.clamp_history_cursors();
                 return Ok(self.state.epoch);
             }
             return Err(if style == CompactStyle::Clear {
@@ -13258,6 +14150,7 @@ impl Turn {
         self.reset_this_round = true;
         self.since = self.state.history.len();
         self.hint_since = self.hint_since.saturating_sub(keep_from);
+        self.clamp_history_cursors();
         // 81 COMPACT-FLOOR: the hysteresis origin; a fold that freed under
         // 30 % of the headroom is the 2026-09-28 shape, worth a warning.
         self.state.last_after = Some(after);
@@ -13448,7 +14341,9 @@ impl Turn {
                     ));
                     return Err(e);
                 }
-                Ok(Err(Abort::Model(e))) | Ok(Err(Abort::Partial { err: e, .. })) => return Err(e),
+                Ok(Err(Abort::Model(e)))
+                | Ok(Err(Abort::Partial { err: e, .. }))
+                | Ok(Err(Abort::UsageLimit { err: e, .. })) => return Err(e),
                 Ok(Err(Abort::Budget {
                     spent,
                     cap,
@@ -14040,7 +14935,9 @@ impl Turn {
                 return Err(format!("timed out after {}s", limit.as_secs()));
             }
             Ok(Err(Abort::Cancelled | Abort::Interrupted { .. })) => return Err("cancelled".into()),
-            Ok(Err(Abort::Model(e))) | Ok(Err(Abort::Partial { err: e, .. })) => return Err(e),
+            Ok(Err(Abort::Model(e)))
+            | Ok(Err(Abort::Partial { err: e, .. }))
+            | Ok(Err(Abort::UsageLimit { err: e, .. })) => return Err(e),
             Ok(Err(Abort::Budget {
                 spent,
                 cap,
@@ -14148,9 +15045,6 @@ fn aux_conversation(session: SessionId) -> SessionId {
     SessionId(Uuid::from_bytes(bytes))
 }
 
-/// Largest PDF sent as a native document part (20 §2.5: 32 MiB, shared with `tools::doc::MAX_BYTES`).
-const MAX_PDF_BYTES: u64 = tools::doc::MAX_BYTES as u64;
-
 /// The user message for one input: view blocks, user text, then one part per
 /// attached file (image/PDF binary, inlined text/rendered document, or bare
 /// path pointer). A file that vanished since `check_files` becomes an
@@ -14194,11 +15088,12 @@ async fn user_message(
 /// Decide how one user-attached file is presented to the model:
 ///
 /// 1. Raster: `tools::images::sniff` → PNG/JPEG/GIF/WebP become native image
-///    `ContentPart::Binary` via `tools::images::for_provider`; unsupported
+///    `ContentPart::Binary` via `tools::images::for_attachment` (any size; the
+///    request builder downscales per provider, `wire_images`); unsupported
 ///    raster formats (`tools::images::unsupported_kind`: BMP/TIFF/HEIC/AVIF/ICO)
 ///    become a path pointer.
-/// 2. PDF (`%PDF` header or `application/pdf`): ≤ `tools::doc::MAX_BYTES` (32 MiB)
-///    → native document `ContentPart::Binary`; over 32 MiB → conversion error note.
+/// 2. PDF (`%PDF` header or `application/pdf`): native document `ContentPart::Binary`
+///    at any size (a provider that refuses a large one says so itself).
 /// 3. Documents & email (`tools::doc::detect` + `tools::doc::to_markdown_with_images`
 ///    for docx/pptx/xlsx/odt/rtf/epub/eml/mbox/msg): converted to Markdown and inlined
 ///    as fenced `md` text (truncated with a note if over `tools::doc::MAX_INLINE_MARKDOWN`);
@@ -14229,7 +15124,10 @@ pub(crate) async fn attachment_part(f: &Path) -> Result<ContentPart, String> {
 
         // 1. Raster images: supported → native image part; unsupported → pointer.
         if tools::images::sniff(&header).is_some() {
-            let (bytes, mime) = tools::images::for_provider(&path)
+            // The file as attached; the request builder fits it to the provider
+            // (`wire_images`), so a large image is neither refused nor shrunk for
+            // a provider that takes it.
+            let (bytes, mime) = tools::images::for_attachment(&path)
                 .map_err(|e| format!("{e:#}"))?
                 .ok_or_else(|| "image header changed during read".to_owned())?;
             return Ok(Action::Done(ContentPart::Binary(Binary::from_base64(
@@ -14242,27 +15140,10 @@ pub(crate) async fn attachment_part(f: &Path) -> Result<ContentPart, String> {
             return Ok(Action::Done(ContentPart::Text(pointer_line(&path))));
         }
 
-        // 2. PDF: native document part up to 32 MiB, else explicit size error (never a bare pointer).
+        // 2. PDF: a native document part, whatever its size; a provider that
+        //    refuses a large one answers with its own error.
         if header.starts_with(b"%PDF") || mime == mime_guess::mime::APPLICATION_PDF {
-            if file_len > MAX_PDF_BYTES {
-                let err = tools::doc::DocError::TooLarge {
-                    bytes: usize::try_from(file_len).unwrap_or(usize::MAX),
-                    max: tools::doc::MAX_BYTES,
-                };
-                return Ok(Action::Done(ContentPart::Text(conversion_error_line(
-                    &path, &err,
-                ))));
-            }
             let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
-            if bytes.len() as u64 > MAX_PDF_BYTES {
-                let err = tools::doc::DocError::TooLarge {
-                    bytes: bytes.len(),
-                    max: tools::doc::MAX_BYTES,
-                };
-                return Ok(Action::Done(ContentPart::Text(conversion_error_line(
-                    &path, &err,
-                ))));
-            }
             return Ok(Action::Done(ContentPart::Binary(Binary::from_base64(
                 "application/pdf",
                 BASE64.encode(bytes),
@@ -15114,6 +15995,10 @@ mod notebook_ctx_tests;
 #[cfg(test)]
 mod durability_tests;
 
+/// 01a25c67: the per-agent usage-limit `fallback:` list against a fake provider.
+#[cfg(test)]
+mod fallback_tests;
+
 #[cfg(test)]
 pub(crate) mod advisor_tests;
 
@@ -15122,6 +16007,53 @@ mod tests {
     use super::*;
     use crate::ModelRole;
     use crate::skills;
+
+    /// 01a25be2: a parsed reset that is not after now (already past, `resets in
+    /// 0s`, clock skew) parks the short default, not the 1 h clamp; only a reset
+    /// more than 8 days out is clamped to 1 h.
+    #[test]
+    fn usage_limit_reset_in_the_past_parks_the_default() {
+        let now = 1_800_000_000_000u64;
+        let sid = SessionId::new();
+        let day = 24 * 3_600_000u64;
+        for past in [now - 5 * 60_000, now - 1, now] {
+            assert_eq!(
+                bounded_usage_limit_reset_ms(Some(past), now, sid),
+                now + DEFAULT_USAGE_LIMIT_PARK_MS,
+                "a reset at {past} (now {now}) parks the 60 s default"
+            );
+        }
+        assert_eq!(
+            bounded_usage_limit_reset_ms(Some(now + 30 * day), now, sid),
+            now + CLAMPED_USAGE_LIMIT_PARK_MS,
+            "a reset 30 days out parks the 1 h clamp"
+        );
+        assert_eq!(
+            bounded_usage_limit_reset_ms(Some(now + 8 * day + 1), now, sid),
+            now + CLAMPED_USAGE_LIMIT_PARK_MS,
+            "just over 8 days is clamped"
+        );
+        assert_eq!(
+            bounded_usage_limit_reset_ms(None, now, sid),
+            now + DEFAULT_USAGE_LIMIT_PARK_MS,
+            "no reset named parks the 60 s default"
+        );
+    }
+
+    /// 01a25be2: a real weekly reset (79 h) and the 8-day edge are returned as parsed.
+    #[test]
+    fn usage_limit_reset_within_8_days_is_returned_unchanged() {
+        let now = 1_800_000_000_000u64;
+        let sid = SessionId::new();
+        let h79 = now + 79 * 3_600_000;
+        assert_eq!(bounded_usage_limit_reset_ms(Some(h79), now, sid), h79);
+        let edge = now + MAX_USAGE_LIMIT_PARK_MS;
+        assert_eq!(bounded_usage_limit_reset_ms(Some(edge), now, sid), edge);
+        assert_eq!(
+            bounded_usage_limit_reset_ms(Some(now + 1), now, sid),
+            now + 1
+        );
+    }
 
     #[test]
     fn written_paths_cover_text_ref_tools() {
@@ -15151,6 +16083,7 @@ mod tests {
             },
             calls: Vec::new(),
             partial: None,
+            resume_at: None,
         };
         let m = platform::process::machine();
         let note = restart_note(
@@ -18023,7 +18956,7 @@ mod tests {
     /// A local OpenAI-compatible endpoint: every connection is counted, its
     /// request body recorded, and answered with the next scripted response
     /// (500 once they run out).
-    async fn fake_openai(
+    pub(super) async fn fake_openai(
         responses: Vec<String>,
     ) -> (
         String,
@@ -18331,6 +19264,109 @@ mod tests {
             (2, 2, 1)
         );
         assert_eq!(cost.direct.returned[0].nanos, 250_000_000);
+    }
+
+    /// A plain 429 with `retry-after: 30` (HTTP header) waits at least 30 s on
+    /// the injected clock before retrying — never retrying at 29 s and retrying
+    /// immediately once 30 s elapse.
+    #[tokio::test]
+    async fn plain_429_with_retry_after_30_waits_at_least_30s_on_mocked_clock() {
+        let scratch = crate::test_dir("retry-after");
+        let dir = scratch.path().to_path_buf();
+        let store = Store::open_memory().await.unwrap();
+        let id = SessionId::new();
+        store
+            .create_session(id, "fake/m", None, None, None)
+            .await
+            .unwrap();
+        let body_429 = "Too Many Requests";
+        let resp_429 = format!(
+            "HTTP/1.1 429 Too Many Requests\r\n\
+             Retry-After: 30\r\n\
+             Content-Type: text/plain\r\n\
+             Content-Length: {}\r\n\
+             Connection: close\r\n\r\n{body_429}",
+            body_429.len()
+        );
+        let (base_url, hits, _) = fake_openai(vec![
+            resp_429,
+            sse(r#"{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}"#),
+        ])
+        .await;
+        let t0 = 1_800_000_000_000u64;
+        let clock = crate::clock::MockParkClock::new(t0);
+        let (mut session, _events) = gateway_session(&dir, store.clone(), id, base_url).await;
+        session = session
+            .with_clock(clock.clone())
+            .with_limits(crate::limits::LimitsHub::default());
+        let mut turn = Turn::new(
+            session.shared.clone(),
+            Some(TurnId::new()),
+            CancellationToken::new(),
+            session.state.take().unwrap(),
+        );
+        let (current, transport) = turn.resolve().await.unwrap();
+
+        let call_task = tokio::spawn(async move {
+            let history = [ChatMessage::user("hi")];
+            let frame = Frame {
+                tools: &[],
+                system: "s",
+                head: None,
+                history: &history,
+                trailer: None,
+                vision: false,
+                strip_reasoning: false,
+                max_tokens: None,
+            };
+            turn.call(
+                &current,
+                frame,
+                transport,
+                turn.turn,
+                id,
+                CallKind::Round,
+                &mut None,
+            )
+            .await
+        });
+
+        // Wait for the first 429 to land and park on `clock.sleep(...)`.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while clock.waiter_count() == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("call entered retry wait");
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        // Advance 29 s: must NOT have retried yet.
+        clock.advance(Duration::from_secs(29));
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            1,
+            "must not retry before 30 s retry-after"
+        );
+
+        // Advance past 30 s: retry fires immediately and succeeds.
+        clock.advance(Duration::from_secs(2));
+        let res = tokio::time::timeout(Duration::from_secs(5), call_task)
+            .await
+            .expect("call finishes once clock passes retry-after")
+            .unwrap();
+        assert!(res.is_ok(), "retried call succeeded");
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+        let waits = clock.recorded_waits();
+        assert!(
+            waits
+                .iter()
+                .any(|(start, end)| end.saturating_sub(*start) >= 30_000),
+            "recorded retry wait must be >= 30 s: {waits:?}"
+        );
     }
 
     /// The litellm/vLLM overflow body of the 116 incident, as the gateway returns it.
@@ -20207,7 +21243,7 @@ mod tests {
             other => panic!("expected pointer text for NUL .txt, got {other:?}"),
         }
 
-        // PNG and PDF stay native ContentPart::Binary parts; oversized PDF (> 32 MB) falls back to pointer.
+        // PNG and PDF stay native ContentPart::Binary parts; a PDF of any size stays a native document part.
         let png = dir.join("shot.png");
         let mut png_bytes = Vec::new();
         let img = image::RgbaImage::from_pixel(2, 2, image::Rgba([255, 0, 0, 255]));
@@ -20235,20 +21271,13 @@ mod tests {
             other => panic!("expected binary document part for .pdf, got {other:?}"),
         }
 
+        // No cap of ours: a PDF over the document converter's bound still goes native.
         let big_pdf = dir.join("huge.pdf");
         let f = std::fs::File::create(&big_pdf).unwrap();
-        f.set_len(MAX_PDF_BYTES + 1).unwrap();
+        f.set_len(tools::doc::MAX_BYTES as u64 + 1).unwrap();
         match attachment_part(&big_pdf).await.unwrap() {
-            ContentPart::Text(s) => {
-                assert!(
-                    s.starts_with(&format!(
-                        "the user attached: {} (could not convert: ",
-                        big_pdf.display()
-                    )),
-                    "oversized PDF must explain conversion error, not emit a bare pointer: {s}"
-                );
-            }
-            other => panic!("expected conversion error text for oversized .pdf, got {other:?}"),
+            ContentPart::Binary(b) => assert_eq!(b.content_type, "application/pdf"),
+            other => panic!("expected a native document part for a large .pdf, got {other:?}"),
         }
 
         // Bubble vs compaction split: user_text_of hides inlined/pointer parts,
@@ -20514,6 +21543,7 @@ mod tests {
                 op: "add".into(),
                 text: Some("Use staging cert".into()),
                 id: None,
+                pinned: None,
             })
             .await
             .unwrap();
@@ -20524,6 +21554,7 @@ mod tests {
                 op: "add".into(),
                 text: Some("Rotate ingress secret".into()),
                 id: None,
+                pinned: None,
             })
             .await
             .unwrap();
@@ -20543,6 +21574,91 @@ mod tests {
         let snap = t1.log_ledger_snapshot(&[], 1).await.expect("snapshot");
         assert!(snap.contains("[L1] [s0] Use staging cert"), "{snap}");
         assert!(snap.contains("[L2] [s1] Rotate ingress secret"), "{snap}");
+    }
+
+    /// Fix C: Log mode keeps suggestions off, so a legacy `endless_ledger`
+    /// blob's suggestions that migrate into `desk_ledger_meta` are cleared by
+    /// the next log snapshot; the open entries survive.
+    #[tokio::test]
+    async fn log_mode_clears_or_lapses_migrated_suggestions() {
+        use crate::endless::ledger::{Ledger, Section, Suggestion};
+
+        let dir = crate::test_dir("log-clears-suggestions");
+        let sessions_path = dir.path().join("sessions.sqlite");
+        let log_path = dir.path().join("log.sqlite");
+        let store = Store::open(&sessions_path, None).await.unwrap();
+        let log = crate::log_index::LogIndex::open(
+            log_path,
+            sessions_path,
+            crate::log_index::LogConfig::default(),
+        )
+        .await
+        .unwrap();
+        let desk = SessionId::new();
+        store
+            .create_session(desk, "fake/m", None, None, None)
+            .await
+            .unwrap();
+        store.set_desk(desk, Some("ops")).await.unwrap();
+        store
+            .set_session_memory(desk, MemoryMode::Log)
+            .await
+            .unwrap();
+
+        // A pre-Log ledger: two open entries and twenty owner suggestions.
+        let mut legacy = Ledger::default();
+        legacy
+            .apply(
+                &crate::endless::ledger::Op {
+                    section: "constraints".into(),
+                    op: "add".into(),
+                    text: Some("never force-push main".into()),
+                    ..Default::default()
+                },
+                1,
+            )
+            .unwrap();
+        legacy
+            .apply(
+                &crate::endless::ledger::Op {
+                    section: "goals".into(),
+                    op: "add".into(),
+                    text: Some("ship the ledger".into()),
+                    ..Default::default()
+                },
+                1,
+            )
+            .unwrap();
+        legacy.suggested = (0..20)
+            .map(|i| Suggestion {
+                id: format!("{i}+1"),
+                unit: i,
+                section: Section::Constraints,
+                text: format!("never touch thing {i}"),
+                created: 1,
+            })
+            .collect();
+        store
+            .endless_ledger_put(desk, &legacy.to_json())
+            .await
+            .unwrap();
+
+        let (mut s0, _rx) =
+            gateway_session(dir.path(), store.clone(), desk, "http://127.0.0.1:1".into()).await;
+        s0 = s0.with_kind(SessionKind::Chat).with_log(log.clone());
+        let t0 = Turn::new(
+            s0.shared.clone(),
+            Some(TurnId::new()),
+            CancellationToken::new(),
+            s0.state.take().unwrap(),
+        );
+        let snap = t0.log_ledger_snapshot(&[], 1).await.expect("snapshot");
+        assert!(snap.contains("never force-push main"), "{snap}");
+        assert!(snap.contains("ship the ledger"), "{snap}");
+        assert!(!snap.contains("never touch thing"), "{snap}");
+        let after = store.ledger_load(desk).await.unwrap();
+        assert!(after.suggested.is_empty(), "{:?}", after.suggested);
+        assert_eq!(after.entries.len(), 2);
     }
 
     #[tokio::test]
@@ -21649,5 +22765,590 @@ mod tests {
         );
         let stored_cm = store.load_context_marks(id).await.unwrap();
         assert_eq!(stored_cm.trimmed_ranges.len(), 1);
+    }
+
+    async fn correction_pin_turn(label: &str) -> (crate::TestDir, Store, Turn) {
+        let dir = crate::test_dir(label);
+        let sessions_path = dir.path().join("sessions.sqlite");
+        let store = Store::open(&sessions_path, None).await.unwrap();
+        let id = SessionId::new();
+        store
+            .create_session(id, "fake/m", None, None, None)
+            .await
+            .unwrap();
+        store.set_session_memory(id, MemoryMode::Log).await.unwrap();
+        let (mut session, _rx) =
+            gateway_session(dir.path(), store.clone(), id, "http://127.0.0.1:1".into()).await;
+        let mut turn = Turn::new(
+            session.shared.clone(),
+            Some(TurnId::new()),
+            CancellationToken::new(),
+            session.state.take().unwrap(),
+        );
+        turn.input_pin = true;
+        (dir, store, turn)
+    }
+
+    fn pinned_constraints(store_ledger: &crate::endless::ledger::Ledger) -> Vec<&str> {
+        store_ledger
+            .entries
+            .iter()
+            .filter(|e| e.is_pinned() && e.section == crate::endless::ledger::Section::Constraints)
+            .map(|e| e.text.as_str())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn owner_correction_auto_pins_ledger_constraint() {
+        let (_dir, store, mut turn) = correction_pin_turn("corr-pin-owner").await;
+        turn.state
+            .history
+            .push((1, ChatMessage::assistant("shipped the change to prod")));
+        let words = "no, use the staging relay, not prod";
+        turn.input_text = words.into();
+        turn.pin_owner_correction().await;
+        let ledger = store
+            .ledger_load(turn.shared.ledger_desk_id())
+            .await
+            .unwrap();
+        assert_eq!(pinned_constraints(&ledger), vec![words]);
+        assert!(
+            turn.turn_tools.is_empty(),
+            "pin must not be a ledger tool call"
+        );
+        assert!(
+            turn.state
+                .history
+                .iter()
+                .all(|(_, m)| { m.content.tool_calls().iter().all(|c| c.fn_name != "ledger") }),
+            "history must not record a ledger tool call"
+        );
+        assert!(
+            turn.state
+                .history
+                .iter()
+                .any(|(_, m)| text_of(&m.content).contains("<ledger>")
+                    && text_of(&m.content).contains(words)),
+            "the desk must see the pin in this turn"
+        );
+        turn.pin_owner_correction().await;
+        let again = store
+            .ledger_load(turn.shared.ledger_desk_id())
+            .await
+            .unwrap();
+        assert_eq!(
+            pinned_constraints(&again).len(),
+            1,
+            "same text is not pinned twice"
+        );
+    }
+
+    #[tokio::test]
+    async fn harness_input_after_an_assistant_turn_never_pins() {
+        for (label, text) in [
+            ("corr-pin-wake", "Wake: task 01a2589c-da59 finish the pin"),
+            ("corr-pin-reminder", "<reminder>\nno, stop\n</reminder>"),
+            (
+                "corr-pin-peer",
+                "<message from=\"peer:ops\">no, use staging</message>",
+            ),
+        ] {
+            let (_dir, store, mut turn) = correction_pin_turn(label).await;
+            turn.state
+                .history
+                .push((1, ChatMessage::assistant("shipped to prod")));
+            turn.input_text = text.into();
+            turn.pin_owner_correction().await;
+            let ledger = store
+                .ledger_load(turn.shared.ledger_desk_id())
+                .await
+                .unwrap();
+            assert!(
+                pinned_constraints(&ledger).is_empty(),
+                "{label} pinned {:?}",
+                pinned_constraints(&ledger)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn plain_request_does_not_pin_without_oracle() {
+        assert!(crate::correction_pin::correction_oracle().is_none());
+        let (_dir, store, mut turn) = correction_pin_turn("corr-pin-plain").await;
+        turn.state
+            .history
+            .push((1, ChatMessage::assistant("shipped to prod")));
+        turn.input_text = "add a dark mode toggle".into();
+        turn.pin_owner_correction().await;
+        let ledger = store
+            .ledger_load(turn.shared.ledger_desk_id())
+            .await
+            .unwrap();
+        assert!(pinned_constraints(&ledger).is_empty());
+    }
+
+    #[tokio::test]
+    async fn no_prior_assistant_means_no_pin() {
+        let (_dir, store, mut turn) = correction_pin_turn("corr-pin-first").await;
+        turn.input_text = "no, use the staging relay, not prod".into();
+        turn.pin_owner_correction().await;
+        let ledger = store
+            .ledger_load(turn.shared.ledger_desk_id())
+            .await
+            .unwrap();
+        assert!(pinned_constraints(&ledger).is_empty());
+    }
+
+    #[tokio::test]
+    async fn voice_marked_correction_pins_with_the_marker_stripped() {
+        let (_dir, store, mut turn) = correction_pin_turn("corr-pin-voice").await;
+        turn.state
+            .history
+            .push((1, ChatMessage::assistant("shipped to prod")));
+        turn.input_text = "[voice note, 3 s] no, use the staging relay, not prod".into();
+        turn.pin_owner_correction().await;
+        let ledger = store
+            .ledger_load(turn.shared.ledger_desk_id())
+            .await
+            .unwrap();
+        assert_eq!(
+            pinned_constraints(&ledger),
+            vec!["no, use the staging relay, not prod"]
+        );
+    }
+
+    /// 01a2589c-da59: a steered peer message that lands in the owner's turn joins the
+    /// turn text with `\n`, so `no, …` leads text that is not all the owner's. The hook
+    /// reads the batch's origins, not its text shape.
+    #[tokio::test]
+    async fn mixed_batch_owner_plus_peer_message_never_pins() {
+        let (_, _, _, generation) = route();
+        let owner = Input {
+            text: "no, use staging".into(),
+            origin: Some(crate::InputOrigin::User),
+            ..harness_input(None)
+        };
+        let peer = Input {
+            text: "<message from=\"peer:ops\">prod is down</message>".into(),
+            ..peer_input(Uuid::now_v7(), &generation, None, false)
+        };
+        let alone = [&owner];
+        let batch = [&owner, &peer];
+        assert!(alone.into_iter().all(direct_user_input));
+        assert!(!batch.into_iter().all(direct_user_input));
+
+        let (_dir, store, mut turn) = correction_pin_turn("corr-pin-mixed").await;
+        turn.state
+            .history
+            .push((1, ChatMessage::assistant("shipped to prod")));
+        turn.input_text = batch.map(|i| i.text.as_str()).join("\n");
+        turn.input_pin = batch.into_iter().all(direct_user_input);
+        turn.pin_owner_correction().await;
+        let ledger = store
+            .ledger_load(turn.shared.ledger_desk_id())
+            .await
+            .unwrap();
+        assert!(
+            pinned_constraints(&ledger).is_empty(),
+            "mixed batch pinned {:?}",
+            pinned_constraints(&ledger)
+        );
+
+        // The owner's batch alone still pins.
+        turn.input_text = owner.text.clone();
+        turn.input_pin = alone.into_iter().all(direct_user_input);
+        turn.pin_owner_correction().await;
+        let ledger = store
+            .ledger_load(turn.shared.ledger_desk_id())
+            .await
+            .unwrap();
+        assert_eq!(pinned_constraints(&ledger), vec!["no, use staging"]);
+    }
+
+    fn plain_input(text: &str) -> UserInput {
+        UserInput {
+            id: Some(InputId::new()),
+            text: text.to_owned(),
+            files: Vec::new(),
+            channel: None,
+            ticket: None,
+            scope: None,
+            defer: false,
+            origin: Some(crate::InputOrigin::User),
+        }
+    }
+
+    /// The handler's own `Err(String)` out of a failed `ask` — what a panicking
+    /// mini-turn must still answer instead of dropping the reply.
+    fn handler_error<M>(e: kameo::error::SendError<M, String>, what: &str) -> String {
+        match e {
+            kameo::error::SendError::HandlerError(msg) => msg,
+            _ => panic!("{what}: ask failed without a handler error"),
+        }
+    }
+
+    async fn wait_not_running(actor: &ActorRef<Session>, for_: Duration) -> bool {
+        let deadline = tokio::time::Instant::now() + for_;
+        loop {
+            if !actor.ask(IsRunning).await.unwrap() {
+                return true;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// A panicking `Turn::run` must not leave `inflight` set: the error is
+    /// published, Stop returns, and the next input starts a turn that finishes.
+    #[tokio::test]
+    async fn turn_panic_goes_idle_publishes_error_and_next_input_runs() {
+        use kameo::actor::Spawn as _;
+
+        let scratch = crate::test_dir("turn-panic-idle");
+        let dir = scratch.path();
+        let store = Store::open_memory().await.unwrap();
+        let id = SessionId::new();
+        store
+            .create_session(id, "fake/m", None, None, None)
+            .await
+            .unwrap();
+        let (base_url, hits, _) = fake_openai(vec![sse(
+            r#"{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}"#,
+        )])
+        .await;
+        let (sess, mut rx) = gateway_session(dir, store.clone(), id, base_url).await;
+        let actor = Session::spawn_with_mailbox(sess, runtime::subscriber_mailbox());
+
+        arm_turn_panic(id, "run");
+        actor.tell(plain_input("first")).await.unwrap();
+
+        let mut saw_error = false;
+        let mut panic_finished = false;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while tokio::time::Instant::now() < deadline && !(saw_error && panic_finished) {
+            match tokio::time::timeout(Duration::from_millis(200), rx.recv()).await {
+                Ok(Some(AgentEvent::Error {
+                    session, message, ..
+                })) if session == id => {
+                    assert!(
+                        message.contains("turn failed: internal error (panic):"),
+                        "{message}"
+                    );
+                    assert!(message.contains("injected turn panic at run"), "{message}");
+                    saw_error = true;
+                }
+                Ok(Some(AgentEvent::TurnFinished {
+                    session,
+                    stop_reason,
+                    ..
+                })) if session == id => {
+                    assert_eq!(stop_reason, "error");
+                    panic_finished = true;
+                }
+                Ok(Some(_)) => {}
+                Ok(None) => panic!("event bus closed"),
+                Err(_) => {}
+            }
+        }
+        assert!(saw_error, "panic error was not published");
+        assert!(
+            panic_finished,
+            "TurnFinished was not published for the panic"
+        );
+        assert!(
+            wait_not_running(&actor, Duration::from_secs(2)).await,
+            "session stayed running after the turn panicked"
+        );
+
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            actor.tell(CancelTurn {
+                keep: None,
+                drain_queue: false,
+                hold_queue: false,
+            }),
+        )
+        .await
+        .expect("CancelTurn hung after a panicked turn")
+        .unwrap();
+        assert!(
+            !actor.ask(IsRunning).await.unwrap(),
+            "Stop left the session running"
+        );
+
+        actor.tell(plain_input("second")).await.unwrap();
+        let mut second_started = false;
+        let mut second_finished = false;
+        let mut seen: Vec<String> = Vec::new();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+        while tokio::time::Instant::now() < deadline && !second_finished {
+            match tokio::time::timeout(Duration::from_millis(250), rx.recv()).await {
+                // The harness has no tool registry, so the new turn may end
+                // in an error of its own: what matters is that it starts and ends.
+                Ok(Some(AgentEvent::TurnStarted { session, text, .. }))
+                    if session == id && text == "second" =>
+                {
+                    second_started = true;
+                }
+                Ok(Some(AgentEvent::TurnFinished { session, .. })) if session == id => {
+                    second_finished = true;
+                }
+                Ok(Some(ev)) => seen.push(format!("{ev:?}")),
+                Ok(None) => panic!("event bus closed"),
+                Err(_) => {}
+            }
+        }
+        assert!(second_started, "second input did not start a new turn");
+        assert!(
+            second_finished,
+            "second input did not finish a new turn (gateway hits {}, events {seen:?})",
+            hits.load(Ordering::SeqCst)
+        );
+        assert!(
+            wait_not_running(&actor, Duration::from_secs(2)).await,
+            "session stayed running after the second turn"
+        );
+        let msgs = store.messages(id).await.unwrap();
+        assert!(
+            msgs.iter()
+                .any(|(_, m)| text_of(&m.content).contains("second")),
+            "rebuilt frame dropped the next input"
+        );
+    }
+
+    fn resume_plan(turn: TurnId) -> ResumePlan {
+        ResumePlan {
+            turn,
+            kind: crate::durability::ResumeKind::Interrupted,
+            cause: ResumeCause::Crash,
+            interrupted_at: chrono::Utc::now(),
+            ran_ms: 0,
+            bounded: false,
+            last: crate::durability::LastStep::InputAccepted,
+            calls: Vec::new(),
+            partial: None,
+            resume_at: None,
+        }
+    }
+
+    /// The four sibling spawns (resume, compact, set-memory, harvest) must
+    /// also hand the state back when their task panics.
+    #[tokio::test]
+    async fn sibling_turn_spawns_survive_panic() {
+        use kameo::actor::Spawn as _;
+
+        let scratch = crate::test_dir("turn-panic-siblings");
+        let dir = scratch.path();
+        let store = Store::open_memory().await.unwrap();
+
+        async fn boot(dir: &Path, store: &Store) -> (SessionId, ActorRef<Session>) {
+            let id = SessionId::new();
+            store
+                .create_session(id, "fake/m", None, None, None)
+                .await
+                .unwrap();
+            let (sess, _rx) =
+                gateway_session(dir, store.clone(), id, "http://127.0.0.1:1".into()).await;
+            let actor = Session::spawn_with_mailbox(sess, runtime::subscriber_mailbox());
+            (id, actor)
+        }
+
+        // resume
+        {
+            let (id, actor) = boot(dir, &store).await;
+            arm_turn_panic(id, "resume");
+            let started = actor
+                .ask(Resume {
+                    plan: resume_plan(TurnId::new()),
+                    slots: None,
+                    cause: ResumeCause::Crash,
+                    from: None,
+                    lost_jobs: Vec::new(),
+                })
+                .await
+                .unwrap();
+            assert!(started, "resume did not reach the spawn");
+            assert!(
+                wait_not_running(&actor, Duration::from_secs(3)).await,
+                "resume panic left the session running"
+            );
+        }
+
+        // compact
+        {
+            let (id, actor) = boot(dir, &store).await;
+            arm_turn_panic(id, "compact");
+            let err = tokio::time::timeout(
+                Duration::from_secs(3),
+                actor.ask(CompactNow {
+                    style: None,
+                    head: None,
+                }),
+            )
+            .await
+            .expect("CompactNow hung after a panic")
+            .unwrap_err();
+            let err = handler_error(err, "compact");
+            assert!(err.contains("injected turn panic at compact"), "{err}");
+            assert!(
+                wait_not_running(&actor, Duration::from_secs(2)).await,
+                "compact panic left the session running"
+            );
+        }
+
+        // set memory
+        {
+            let (id, actor) = boot(dir, &store).await;
+            arm_turn_panic(id, "memory");
+            let err = tokio::time::timeout(
+                Duration::from_secs(3),
+                actor.ask(SetMemoryNow {
+                    mode: MemoryMode::Epochs,
+                    filter: UnitFilter::All,
+                    restore_previous: false,
+                }),
+            )
+            .await
+            .expect("SetMemoryNow hung after a panic")
+            .unwrap_err();
+            let err = handler_error(err, "memory");
+            assert!(err.contains("injected turn panic at memory"), "{err}");
+            assert!(
+                wait_not_running(&actor, Duration::from_secs(2)).await,
+                "set_memory panic left the session running"
+            );
+        }
+
+        // harvest
+        {
+            let (id, actor) = boot(dir, &store).await;
+            arm_turn_panic(id, "harvest");
+            let err = tokio::time::timeout(Duration::from_secs(3), actor.ask(HarvestNow))
+                .await
+                .expect("HarvestNow hung after a panic")
+                .unwrap_err();
+            let err = handler_error(err, "harvest");
+            assert!(err.contains("injected turn panic at harvest"), "{err}");
+            assert!(
+                wait_not_running(&actor, Duration::from_secs(2)).await,
+                "harvest panic left the session running"
+            );
+        }
+    }
+    /// Early payback coalesces history under `hint_since`. The next hint round
+    /// (`hint_rounds = 1`) must clamp that cursor and build its query from the
+    /// clamped slice, never panic on `history[hint_since..]`.
+    #[tokio::test]
+    async fn early_payback_trim_clamps_hint_since_and_next_hint_round_does_not_panic() {
+        use crate::context_marks::{MarkKind, MarkTarget};
+
+        let dir = crate::test_dir("early-payback-hint-since");
+        let db = dir.path().join("sessions.sqlite");
+        let store = Store::open(&db, None).await.unwrap();
+        let id = SessionId::new();
+        store
+            .create_session(id, "fake/m", None, None, None)
+            .await
+            .unwrap();
+
+        let mut first = None;
+        let mut last_trimmed = None;
+        for i in 0..8 {
+            let seq = store
+                .append(
+                    id,
+                    &ChatMessage::user(format!("TRIM_ME_{i} {}", "x".repeat(2_000))),
+                )
+                .await
+                .unwrap();
+            if first.is_none() {
+                first = Some(seq);
+            }
+            last_trimmed = Some(seq);
+        }
+        store
+            .append(id, &ChatMessage::user("KEPT_TAIL_SENTINEL"))
+            .await
+            .unwrap();
+        store
+            .add_context_marks(
+                id,
+                MarkKind::Trim,
+                &[MarkTarget::SeqRange {
+                    from: first.unwrap(),
+                    to: last_trimmed.unwrap(),
+                }],
+                "old turns",
+            )
+            .await
+            .unwrap();
+
+        let (s, _rx) =
+            gateway_session(dir.path(), store.clone(), id, "http://127.0.0.1:1".into()).await;
+        let (epoch, head, history) = store.frame(id).await.unwrap();
+        let mut turn = Turn::new(
+            s.shared.clone(),
+            Some(TurnId::new()),
+            CancellationToken::new(),
+            SessionState::resume(epoch, head, history),
+        );
+        Arc::make_mut(&mut turn.shared.cfg).knowledge.hint_rounds = 1;
+        let stale = turn.hint_since;
+        assert_eq!(stale, turn.state.history.len());
+        assert!(
+            stale > 2,
+            "pre-trim cursor must sit past the coalesced tail"
+        );
+
+        let saved = turn
+            .apply_context_marks(crate::context_marks::TrimMode::EarlyPayback)
+            .await;
+        assert!(saved > 0, "early payback trim must save tokens");
+        assert!(
+            turn.state.history.len() < stale,
+            "history must shrink under the pre-trim hint_since, len={} stale={stale}",
+            turn.state.history.len()
+        );
+
+        // A message appended after the trim is what the next hint round should see.
+        let after_seq = store
+            .append(id, &ChatMessage::user("AFTER_TRIM_HINT_ME"))
+            .await
+            .unwrap();
+        turn.state
+            .history
+            .push((after_seq, ChatMessage::user("AFTER_TRIM_HINT_ME")));
+
+        let round = 1u32;
+        assert_eq!(turn.shared.cfg.knowledge.hint_rounds, 1);
+        assert!(
+            round - turn.state.knowledge_hinted_round >= turn.shared.cfg.knowledge.hint_rounds,
+            "round 1 is a hint round when hint_rounds is 1"
+        );
+        // Same slice the drive loop uses once `hint_rounds` has elapsed.
+        let query = hint_query(hint_history_since(&turn.state.history, turn.hint_since));
+        assert!(
+            turn.hint_since <= turn.state.history.len(),
+            "hint_since {} must be clamped to history len {}",
+            turn.hint_since,
+            turn.state.history.len()
+        );
+        assert!(
+            turn.since <= turn.state.history.len(),
+            "since {} must be clamped to history len {}",
+            turn.since,
+            turn.state.history.len()
+        );
+        assert_eq!(query, hint_query(&turn.state.history[turn.hint_since..]));
+        assert!(
+            query.contains("AFTER_TRIM_HINT_ME"),
+            "hint round must build its query from the clamped slice, got {query:?}"
+        );
+        assert!(
+            !query.contains("KEPT_TAIL_SENTINEL"),
+            "clamped cursor must not rewind over the already-hinted tail, got {query:?}"
+        );
     }
 }

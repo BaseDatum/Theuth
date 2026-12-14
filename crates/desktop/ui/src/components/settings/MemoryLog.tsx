@@ -27,7 +27,7 @@ type LogFieldRow = readonly [LogNumericKey, string, string, string, number, numb
 // Functions, not consts: they read `LOG_RANGES`, an imported const, so they run at render, not at module init (release chunk order).
 export const logMarkerFields = (): readonly LogFieldRow[] => [
   ['marker_turns', 'Turns per marker', 'Turns per marker', 'Trimmed turns grouped into each deterministic marker line. 1–64, default 8.', ...LOG_RANGES.marker_turns],
-  ['marker_bytes', 'Marker size limit', 'Marker size limit (bytes)', 'Maximum size of one marker line, in bytes. 120–1000, default 300.', ...LOG_RANGES.marker_bytes],
+  ['marker_bytes', 'Marker size limit', 'Marker size limit (bytes)', 'Maximum size of one marker line, in bytes. 120–1000, default 500.', ...LOG_RANGES.marker_bytes],
   ['view_bytes', 'Marker view budget', 'Marker view budget (bytes)', 'Marker view size before older markers are coarsened, in bytes. 4000–64000, default 16000.', ...LOG_RANGES.view_bytes],
 ]
 

@@ -3760,6 +3760,7 @@ mod tests {
             session: s4,
             turn: t4,
             reason: "transfer".into(),
+            resume_at: None,
         })
         .await;
         settle().await;

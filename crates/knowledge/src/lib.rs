@@ -244,38 +244,6 @@ impl Message<RegisterScoper> for KnowledgeActor {
     }
 }
 
-/// `ask` → `()`: install the [`ReviewNotifier`] that wakes a manager (or
-/// notifies the owner) when a shared `procedure`/`warning` lands in `proposed`
-/// and clears it on approval; the roster plugin sends it once.
-pub struct RegisterReviewNotifier(pub Arc<dyn ReviewNotifier>);
-
-impl Message<RegisterReviewNotifier> for KnowledgeActor {
-    type Reply = ();
-
-    async fn handle(&mut self, m: RegisterReviewNotifier, _: &mut Context<Self, Self::Reply>) {
-        self.k.set_review_notifier(m.0);
-    }
-}
-
-/// `ask` → `Result<Meta, String>`: approve a proposed shared procedure or
-/// warning as the owner (Knowledge view / RPC).
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Approve {
-    /// Concept id.
-    pub id: String,
-}
-
-impl Message<Approve> for KnowledgeActor {
-    type Reply = Result<Meta, String>;
-
-    async fn handle(&mut self, m: Approve, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
-        self.k
-            .approve(&m.id, None)
-            .await
-            .map_err(|e| format!("{e:#}"))
-    }
-}
-
 /// `ask` → `Result<(), String>`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Delete {
@@ -725,8 +693,3 @@ pub(crate) fn test_dir(tag: &str) -> tempfile::TempDir {
         .tempdir()
         .unwrap()
 }
-
-/// Serialises tests in this crate that register the process-global
-/// [`KNOWLEDGE_ACTOR`].
-#[cfg(test)]
-pub(crate) static KNOWLEDGE_ACTOR_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());

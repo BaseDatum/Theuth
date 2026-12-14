@@ -752,10 +752,26 @@ fn is_snake_or_camel(s: &str) -> bool {
     snake || camel
 }
 
+/// What [`persist`] wrote. `file_inserts` / `symbol_inserts` are the
+/// `INSERT` statements inside the single rank transaction, not the row counts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Persisted {
+    /// Graph nodes (files) whose rank was written.
+    pub files: usize,
+    /// Power-iteration steps the rank run took.
+    pub iterations: usize,
+    /// Ranked definitions written (not every `symbols` row).
+    pub symbol_rows: usize,
+    /// `INSERT` statements used for `files.rank`.
+    pub file_inserts: usize,
+    /// `INSERT` statements used for `symbols.rank`.
+    pub symbol_inserts: usize,
+}
+
 /// Recompute the unpersonalised ranks (entry-point seeded, 60 §17 item 9)
 /// and store them in `files.rank` and `symbols.rank` (60 §7), the entry
-/// points as JSON in `meta.entry_points`. Returns `(files, iterations)`.
-pub async fn persist(pool: &SqlitePool) -> anyhow::Result<(usize, usize)> {
+/// points as JSON in `meta.entry_points`.
+pub async fn persist(pool: &SqlitePool) -> anyhow::Result<Persisted> {
     let g = Graph::load(pool).await?;
     let r = g.rank(&Focus::default());
     let files: Vec<(i64, f64)> = g
@@ -765,14 +781,20 @@ pub async fn persist(pool: &SqlitePool) -> anyhow::Result<(usize, usize)> {
         .map(|(f, &x)| (f.id, x))
         .collect();
     let symbols: Vec<(i64, f64)> = r.tags.iter().map(|(id, t)| (*id, t.rank)).collect();
-    store::update_ranks(pool, &files, &symbols).await?;
+    let wrote = store::update_ranks(pool, &files, &symbols).await?;
     store::set_meta(
         pool,
         "entry_points",
         &serde_json::to_string(&g.entry_paths())?,
     )
     .await?;
-    Ok((files.len(), r.iterations))
+    Ok(Persisted {
+        files: files.len(),
+        iterations: r.iterations,
+        symbol_rows: symbols.len(),
+        file_inserts: wrote.files,
+        symbol_inserts: wrote.symbols,
+    })
 }
 
 /// Depth-2 component of a path (`crates/codeindex`, `src/store`); a file

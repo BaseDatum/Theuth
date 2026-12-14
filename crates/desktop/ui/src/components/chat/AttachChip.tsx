@@ -9,6 +9,7 @@ import { PinchZoom } from '@/components/ui/pinch-zoom'
 import { ResponsivePopover } from '@/components/ui/responsive-popover'
 import { type AttachRef, DRAG_TYPE, KIND_LABEL, type Kind, attachTo } from '@/lib/attach'
 import { extOf, peekBlob, readBytes, resolveDocument, resolveFile, saveBlob, saveLabel, saveOrOfferShare, sharesFiles } from '@/lib/files'
+import { openLink } from '@/lib/open-link'
 import { container, isMobile, touch } from '@/lib/platform'
 import { type PopoutTarget, canPopout, openPopout } from '@/lib/popout'
 import { cn } from '@/lib/utils'
@@ -74,14 +75,14 @@ function openFileInWindow(ref: AttachRef): void {
   const fail = (e: unknown) => toast.error(e instanceof Error ? e.message : String(e))
   if (isPdfFile(ref)) {
     void resolveDocument(api, ref.id).then((url) => {
-      window.open(url, '_blank', 'noopener')
+      void openLink(url, { forceSystem: true }) // a file, not a link: the system viewer, whatever the tile setting says
     }, fail)
     return
   }
   if (isImageFile(ref)) {
     const active = ref.id.startsWith('/') ? useEngines.getState().active : ''
     void Promise.resolve(resolveFile(api, ref.id, active)).then((url) => {
-      window.open(url, '_blank', 'noopener')
+      void openLink(url, { forceSystem: true }) // a file, not a link: the system viewer, whatever the tile setting says
     }, fail)
     return
   }

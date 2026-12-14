@@ -18,10 +18,13 @@ export function headline(agents: readonly AgentSummary[], tasks: readonly Task[]
   }
 }
 
-/** The sidebar badge: undismissed, unsnoozed items — the engine already filtered both, so it is the length; `null` hides the badge. */
-export function badgeCount(items: readonly AttentionItem[] | undefined): number | null {
-  if (!items || items.length === 0) return null
-  return items.length
+/**
+ * The sidebar badge: undismissed, unsnoozed items — the engine already filtered both, so it is the length — plus the
+ * pending profile offers the Inbox lists on top (`offers`; the engine counts none of them); `null` hides the badge.
+ */
+export function badgeCount(items: readonly AttentionItem[] | undefined, offers = 0): number | null {
+  const n = (items?.length ?? 0) + offers
+  return n === 0 ? null : n
 }
 
 /** Prepend a live row, drop duplicates by id, keep the newest `cap`. Newest first, like `activity_list`. */

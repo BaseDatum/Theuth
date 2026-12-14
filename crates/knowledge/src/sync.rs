@@ -32,11 +32,12 @@ use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::Duration;
 
 use anyhow::Context as _;
+use gix::ObjectId;
 use replica::{ALPN_KNOWLEDGE, ByteStream, PeerEvent, PeerId, Transport};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use crate::repo::Repo;
+use crate::repo::{CommitChanges, Repo};
 use crate::store::Knowledge;
 
 /// How long the plugin waits for the mesh to register a transport before
@@ -150,8 +151,7 @@ pub fn start(k: Arc<Knowledge>, sync_secs: u64) {
                         continue;
                     }
                 }
-                let (k, t, sem, inflight) =
-                    (k.clone(), t.clone(), sem.clone(), inflight.clone());
+                let (k, t, sem, inflight) = (k.clone(), t.clone(), sem.clone(), inflight.clone());
                 tokio::spawn(async move {
                     struct ClearOnDrop(Arc<Mutex<HashSet<PeerId>>>, PeerId);
                     impl Drop for ClearOnDrop {
@@ -435,10 +435,15 @@ fn save_base(path: &Path, base: &Base) -> anyhow::Result<()> {
     write_atomic(path, &serde_json::to_vec(base)?)
 }
 
-/// Per-repo cache of the most recently computed manifest keyed by HEAD OID,
-/// so periodic peer sync ticks avoid walking the full commit history when HEAD
-/// has not moved.
+/// Per-repo cache of the most recently computed manifest keyed by HEAD OID.
+/// A sync whose HEAD has not moved returns this and does no tree walk. A
+/// moved HEAD overlays commits since the cached HEAD (`git log HEAD ^cached`)
+/// instead of re-diffing every historical tree against the empty root.
 static MANIFEST_CACHE: OnceLock<Mutex<HashMap<PathBuf, (String, Manifest)>>> = OnceLock::new();
+
+/// One manifest rebuild at a time. Two peers exchanging the same HEAD must
+/// not both walk history: the second waits, then hits the cache the first stored.
+static MANIFEST_BUILD: OnceLock<Mutex<()>> = OnceLock::new();
 
 #[cfg(test)]
 static MANIFEST_REBUILDS: OnceLock<Mutex<HashMap<PathBuf, usize>>> = OnceLock::new();
@@ -446,54 +451,111 @@ static MANIFEST_REBUILDS: OnceLock<Mutex<HashMap<PathBuf, usize>>> = OnceLock::n
 /// HEAD's paths with the time of the commit that last touched each, and
 /// tombstones for paths whose last touch was a deletion.
 pub fn manifest(repo: &Repo) -> anyhow::Result<Manifest> {
+    let _build = MANIFEST_BUILD
+        .get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    // A put during a cold walk must not throw the walk away: store it for the
+    // HEAD it computed, then overlay only the commits that landed since.
+    for _ in 0..8 {
+        let Some(head) = repo.head_id()? else {
+            return Ok(Manifest::default());
+        };
+        let head_str = head.to_string();
+        let cache = MANIFEST_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+        let key = repo.root().to_path_buf();
+        let cached = {
+            let guard = cache.lock().unwrap_or_else(|p| p.into_inner());
+            guard.get(&key).cloned()
+        };
+        if let Some((h, m)) = &cached
+            && h == &head_str
+        {
+            return Ok(m.clone());
+        }
+
+        #[cfg(test)]
+        {
+            let counts = MANIFEST_REBUILDS.get_or_init(|| Mutex::new(HashMap::new()));
+            *counts
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .entry(key.clone())
+                .or_default() += 1;
+        }
+
+        let files = if let Some((old_head, old)) = &cached {
+            let old_id = ObjectId::from_hex(old_head.as_bytes()).ok();
+            if let Some(old_id) = old_id
+                && repo.is_ancestor(old_id, head)?
+            {
+                apply_commits(old.files.clone(), repo.changes_hiding(head, Some(old_id))?)
+            } else {
+                apply_commits(BTreeMap::new(), repo.changes_from(head)?)
+            }
+        } else {
+            apply_commits(BTreeMap::new(), repo.changes_from(head)?)
+        };
+        let out = Manifest {
+            head: Some(head_str.clone()),
+            files,
+            hub: false,
+        };
+        {
+            let mut guard = cache.lock().unwrap_or_else(|p| p.into_inner());
+            if guard.len() >= 64 && !guard.contains_key(&key) {
+                guard.clear();
+            }
+            guard.insert(key, (head_str.clone(), out.clone()));
+        }
+        let now = repo.head_id()?.map(|h| h.to_string());
+        if now.as_deref() == Some(head_str.as_str()) {
+            return Ok(out);
+        }
+    }
+    // HEAD kept moving. One full walk of whatever it is now; the next call
+    // incrementals from this result.
     let Some(head) = repo.head_id()? else {
         return Ok(Manifest::default());
     };
     let head_str = head.to_string();
-    let cache = MANIFEST_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     let key = repo.root().to_path_buf();
-    if let Some((_, cached_manifest)) = cache
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .get(&key)
-        .filter(|(h, _)| h == &head_str)
-    {
-        return Ok(cached_manifest.clone());
-    }
-
-    #[cfg(test)]
-    {
-        let counts = MANIFEST_REBUILDS.get_or_init(|| Mutex::new(HashMap::new()));
-        *counts
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .entry(key.clone())
-            .or_default() += 1;
-    }
-
-    let mut files = BTreeMap::new();
-    // Newest first: the first commit naming a path is its last touch.
-    for c in repo.changes_from(head)? {
-        for f in c.files {
-            files.entry(f.loc).or_insert(Entry {
-                blob: f.after.map(|b| b.to_string()),
-                seconds: c.seconds,
-            });
-        }
-    }
+    let files = apply_commits(BTreeMap::new(), repo.changes_from(head)?);
     let out = Manifest {
         head: Some(head_str.clone()),
         files,
         hub: false,
     };
-    {
-        let mut guard = cache.lock().unwrap_or_else(|p| p.into_inner());
-        if guard.len() >= 64 {
-            guard.clear();
-        }
-        guard.insert(key, (head_str, out.clone()));
-    }
+    let cache = MANIFEST_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    cache
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(key, (head_str, out.clone()));
     Ok(out)
+}
+
+/// Newest commit wins: the first time a path appears in `commits` (newest
+/// first) replaces whatever the cached manifest said about it. Untouched
+/// paths keep their cached last-touch, including tombstones.
+fn apply_commits(
+    mut files: BTreeMap<String, Entry>,
+    commits: Vec<CommitChanges>,
+) -> BTreeMap<String, Entry> {
+    let mut seen = HashSet::new();
+    for c in commits {
+        for f in c.files {
+            if seen.insert(f.loc.clone()) {
+                files.insert(
+                    f.loc,
+                    Entry {
+                        blob: f.after.map(|b| b.to_string()),
+                        seconds: c.seconds,
+                    },
+                );
+            }
+        }
+    }
+    files
 }
 
 /// `theirs` beats `mine` for one path: newer commit, tie by blob id.
@@ -975,7 +1037,9 @@ mod tests {
         assert!(manifest(repo).unwrap().head.is_none());
         assert_eq!(rebuilds(), 0);
 
-        k.put(put("facts/one", "first"), Source::User).await.unwrap();
+        k.put(put("facts/one", "first"), Source::User)
+            .await
+            .unwrap();
         let m1 = manifest(repo).unwrap();
         assert_eq!(rebuilds(), 1);
         assert!(m1.files.contains_key("facts/one.md"));
@@ -987,12 +1051,62 @@ mod tests {
         assert_eq!(m1.files, m2.files);
 
         // Moving HEAD recomputes the manifest once and updates the cache.
-        k.put(put("facts/two", "second"), Source::User).await.unwrap();
+        k.put(put("facts/two", "second"), Source::User)
+            .await
+            .unwrap();
         let m3 = manifest(repo).unwrap();
         assert_eq!(rebuilds(), 2, "new HEAD must recompute manifest");
         assert_ne!(m3.head, m1.head);
         assert!(m3.files.contains_key("facts/two.md"));
         let _ = manifest(repo).unwrap();
         assert_eq!(rebuilds(), 2, "recomputed HEAD must be cached");
+    }
+
+    /// (a) A second manifest() with an unchanged HEAD does no tree diff.
+    #[tokio::test]
+    async fn unchanged_head_manifest_does_no_tree_diff() {
+        let (_dir, k) = bundle().await;
+        let repo = k.repo.as_ref().unwrap();
+        k.put(put("facts/one", "first"), Source::User)
+            .await
+            .unwrap();
+        repo.clear_tree_diff_bases();
+        let m1 = manifest(repo).unwrap();
+        let diffs = repo.tree_diff_bases().len();
+        assert!(diffs >= 1, "cold manifest walks at least the root tree");
+        let m2 = manifest(repo).unwrap();
+        assert_eq!(
+            repo.tree_diff_bases().len(),
+            diffs,
+            "unchanged HEAD must not tree-diff"
+        );
+        assert_eq!(m1.head, m2.head);
+        assert_eq!(m1.files, m2.files);
+    }
+
+    /// (b) One new commit diffs against the previous HEAD, not the empty tree.
+    #[tokio::test]
+    async fn changed_head_manifest_diffs_from_previous_head() {
+        let (_dir, k) = bundle().await;
+        let repo = k.repo.as_ref().unwrap();
+        k.put(put("facts/one", "first"), Source::User)
+            .await
+            .unwrap();
+        let before = manifest(repo).unwrap();
+        let prev = repo.head_id().unwrap().unwrap().to_string();
+        let kept = before.files.get("facts/one.md").unwrap().clone();
+        repo.clear_tree_diff_bases();
+        k.put(put("facts/two", "second"), Source::User)
+            .await
+            .unwrap();
+        let after = manifest(repo).unwrap();
+        assert_eq!(
+            repo.tree_diff_bases(),
+            vec![Some(prev.clone())],
+            "incremental diff base must be the previous HEAD"
+        );
+        assert_eq!(after.files.get("facts/one.md"), Some(&kept));
+        assert!(after.files.contains_key("facts/two.md"));
+        assert_ne!(after.head.as_deref(), Some(prev.as_str()));
     }
 }

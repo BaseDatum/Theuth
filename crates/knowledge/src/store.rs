@@ -21,9 +21,8 @@ use sqlx::sqlite::{
 use crate::harvest;
 use crate::repo::{DEFAULT_GC_LOOSE_BUCKET_THRESHOLD, DREAMING_SIGNATURE, Repo, SIGNATURE};
 use crate::types::{
-    AgentScope, Change, Concept, History, Hit, KnowledgeOp, KnowledgeProposal, Meta, Put, Receipt,
-    ReviewNotifier, Revision, Scoper, Source, Status, Sync, USER_OWNER, Uses, VerifyOutcome,
-    Visibility, requires_approval_type,
+    AgentScope, Change, Concept, History, Hit, KnowledgeOp, Meta, Put, Receipt, Revision, Scoper,
+    Source, Status, Sync, USER_OWNER, Uses, VerifyOutcome, Visibility,
 };
 use crate::{
     BODY_MAX, Consolidator, DIR, INDEX_FILE, KnowledgeChanged, KnowledgeConfig, Lifetimes,
@@ -51,7 +50,6 @@ const CREATE_CONCEPTS: &str = "CREATE VIRTUAL TABLE IF NOT EXISTS concepts USING
     owner UNINDEXED, visibility UNINDEXED, \
     status UNINDEXED, hint UNINDEXED, evidence UNINDEXED, verified UNINDEXED, \
     valid_until UNINDEXED, superseded_by UNINDEXED, merged_into UNINDEXED, consolidated_at UNINDEXED, \
-    approved_by UNINDEXED, \
     path UNINDEXED, mtime UNINDEXED, size UNINDEXED, \
     tokenize = 'porter unicode61 remove_diacritics 2')";
 /// Compact non-FTS stat table for fast `sync()` without scanning the FTS5 content table.
@@ -66,7 +64,7 @@ const CREATE_CONCEPT_INDEX_DIR: &str =
     "CREATE INDEX IF NOT EXISTS concept_index_dir ON concept_index(dir)";
 /// Columns of [`MetaRow`], in `SELECT` order.
 pub(crate) const META_COLS: &str = "id, type, title, description, tags, scope, source, timestamp, owner, visibility, \
-    status, hint, evidence, verified, valid_until, superseded_by, merged_into, consolidated_at, approved_by";
+    status, hint, evidence, verified, valid_until, superseded_by, merged_into, consolidated_at";
 const CREATE_LINKS: &str = "CREATE TABLE IF NOT EXISTS links (src TEXT NOT NULL, dst TEXT NOT NULL, PRIMARY KEY (src, dst))";
 const CREATE_LINKS_DST: &str = "CREATE INDEX IF NOT EXISTS links_dst ON links(dst)";
 /// 136 §2.1: usage counters. DURABLE — `sync` never touches it; deleting the
@@ -93,9 +91,6 @@ pub struct Knowledge {
     /// Which agent a session is (67 §9), from [`Knowledge::set_scoper`]; `None`
     /// = every session is the user's.
     scoper: std::sync::RwLock<Option<Arc<dyn Scoper>>>,
-    /// Notifies the roster/owner when a shared `procedure`/`warning` enters or
-    /// leaves `status: proposed`, from [`Knowledge::set_review_notifier`].
-    review_notifier: std::sync::RwLock<Option<Arc<dyn ReviewNotifier>>>,
     /// Who may run dreaming's consolidation ops as an attended owner root
     /// (136 D6), from [`Knowledge::set_consolidator`]; `None` = nobody yet.
     consolidator: std::sync::RwLock<Option<Arc<dyn Consolidator>>>,
@@ -133,7 +128,6 @@ pub(crate) struct MetaRow {
     superseded_by: Option<String>,
     merged_into: Option<String>,
     consolidated_at: Option<String>,
-    approved_by: Option<String>,
 }
 
 impl From<MetaRow> for Meta {
@@ -157,7 +151,6 @@ impl From<MetaRow> for Meta {
             superseded_by: r.superseded_by,
             merged_into: r.merged_into,
             consolidated_at: r.consolidated_at,
-            approved_by: r.approved_by,
         }
     }
 }
@@ -237,7 +230,6 @@ impl Indexed {
             superseded_by: fm_string(fm.get("superseded_by")),
             merged_into: fm_string(fm.get("merged_into")),
             consolidated_at: fm_string(fm.get("consolidated_at")),
-            approved_by: fm_string(fm.get("approved_by")),
             id,
         };
         let links: BTreeSet<String> = doc
@@ -806,7 +798,7 @@ async fn open_db(path: &Path) -> anyhow::Result<SqlitePool> {
     // 67 §9 added `owner`/`visibility`, 136 §2.1 the status columns: an index
     // from before lacks them. `concepts` is derived, so drop it and let `sync`
     // rebuild; `uses` is durable and is never dropped.
-    if sqlx::query("SELECT owner, visibility, status, hint, evidence, verified, valid_until, superseded_by, merged_into, consolidated_at, approved_by FROM concepts LIMIT 0")
+    if sqlx::query("SELECT owner, visibility, status, hint, evidence, verified, valid_until, superseded_by, merged_into, consolidated_at FROM concepts LIMIT 0")
         .execute(&pool)
         .await
         .is_err()
@@ -965,7 +957,6 @@ impl Knowledge {
             stale: Mutex::new(HashMap::new()),
             search: crate::search::Caches::default(),
             scoper: std::sync::RwLock::new(None),
-            review_notifier: std::sync::RwLock::new(None),
             isolated,
             bundles: tokio::sync::Mutex::new(HashMap::new()),
             consolidator: std::sync::RwLock::new(None),
@@ -1370,53 +1361,6 @@ impl Knowledge {
         *self.scoper.write().unwrap_or_else(|p| p.into_inner()) = Some(s);
     }
 
-    /// Install the shared-procedure/warning proposal notifier. Called once by
-    /// the roster plugin.
-    pub fn set_review_notifier(&self, n: Arc<dyn ReviewNotifier>) {
-        *self
-            .review_notifier
-            .write()
-            .unwrap_or_else(|p| p.into_inner()) = Some(n);
-    }
-
-    /// Direct roster manager (`reports_to`, `"agent:<mgr>"` form) of `owner`,
-    /// or `None` when the owner/user reviews.
-    pub(crate) fn manager_for(&self, owner: &str) -> Option<String> {
-        self.scoper
-            .read()
-            .unwrap_or_else(|p| p.into_inner())
-            .as_ref()
-            .and_then(|sc| sc.manager_for(owner))
-    }
-
-    async fn notify_proposed(&self, proposal: KnowledgeProposal) {
-        if self.isolated.is_some() {
-            return;
-        }
-        let n = self
-            .review_notifier
-            .read()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone();
-        if let Some(n) = n {
-            n.proposed(proposal).await;
-        }
-    }
-
-    async fn notify_resolved(&self, id: &str, outcome: &str) {
-        if self.isolated.is_some() {
-            return;
-        }
-        let n = self
-            .review_notifier
-            .read()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone();
-        if let Some(n) = n {
-            n.resolved(id, outcome).await;
-        }
-    }
-
     /// Install the "may this session consolidate" answerer (136 §2.1). Called
     /// once by the agent plugin.
     pub fn set_consolidator(&self, c: Arc<dyn Consolidator>) {
@@ -1533,23 +1477,6 @@ impl Knowledge {
             });
         let exists = existing.is_some();
         let mut fm = existing.unwrap_or_default();
-        // Capture pre-edit state for the shared procedure/warning review gate.
-        let was_status = fm
-            .get("status")
-            .and_then(Value::as_display_string)
-            .and_then(|s| Status::parse(&s))
-            .unwrap_or_default();
-        let was_proposed = exists && was_status == Status::Proposed;
-        let was_type = fm.type_().unwrap_or_default().into_owned();
-        let was_visibility = fm
-            .get("visibility")
-            .and_then(Value::as_display_string)
-            .and_then(|v| Visibility::parse(&v))
-            .unwrap_or_default();
-        let was_approved_shared = exists
-            && was_status.is_live()
-            && requires_approval_type(&was_type)
-            && was_visibility != Visibility::Private;
         // 136 D5: a dreaming put never rewrites a human-authored entry.
         if exists && source == Source::Dreaming {
             ensure_not_user(&fm, &id)?;
@@ -1621,54 +1548,6 @@ impl Knowledge {
                 fm.set(key, Value::String(v.clone()));
             }
         }
-        // Shared procedure/warning review gate: non-manager agent writes that
-        // land non-private enter `status: proposed` and wake the author's
-        // manager (or the owner when there is no manager). Owner and root
-        // `theuth` (`scope.is_none()`) and `Source::Dreaming` are exempt.
-        let mut notify_proposal: Option<KnowledgeProposal> = None;
-        let mut notify_resolved: Option<&'static str> = None;
-        if source != Source::Dreaming && self.isolated.is_none() {
-            let effective_owner = fm
-                .get("owner")
-                .and_then(Value::as_display_string)
-                .map(|o| o.trim().to_owned())
-                .filter(|o| !o.is_empty())
-                .unwrap_or_else(|| USER_OWNER.to_owned());
-            let effective_visibility = fm
-                .get("visibility")
-                .and_then(Value::as_display_string)
-                .and_then(|v| Visibility::parse(&v))
-                .unwrap_or_default();
-            let gated =
-                requires_approval_type(type_) && effective_visibility != Visibility::Private;
-            let manager = self.manager_for(&effective_owner);
-            let authorized = AgentScope::may_approve(scope.as_ref(), manager.as_deref());
-            if gated && !authorized {
-                fm.set(
-                    "status",
-                    Value::String(Status::Proposed.as_str().to_owned()),
-                );
-                fm.as_mapping_mut().remove("approved_by");
-                if !was_proposed {
-                    notify_proposal = Some(KnowledgeProposal {
-                        id: id.clone(),
-                        type_: type_.to_owned(),
-                        title: title.to_owned(),
-                        description: description.to_owned(),
-                        owner: effective_owner,
-                        visibility: effective_visibility,
-                        by: scope
-                            .as_ref()
-                            .map_or_else(|| USER_OWNER.to_owned(), |s| s.owner.clone()),
-                        manager,
-                        reverted: was_approved_shared,
-                    });
-                }
-            } else if was_proposed && !gated {
-                fm.set("status", Value::String(Status::Tidy.as_str().to_owned()));
-                notify_resolved = Some("withdrawn");
-            }
-        }
         if exists && source == Source::Dreaming {
             touch(&mut fm);
         } else {
@@ -1678,26 +1557,18 @@ impl Knowledge {
 
         let entry = format!("put {id}");
         let w = self.write_concept(&cid, text, &entry, &entry).await?;
-        drop(_g);
         self.publish(KnowledgeChanged {
-            id: id.clone(),
+            id,
             op: KnowledgeOp::Put,
             source,
             commit: w.commit.clone(),
         })
         .await;
-        if let Some(proposal) = notify_proposal {
-            self.notify_proposed(proposal).await;
-        } else if let Some(outcome) = notify_resolved {
-            self.notify_resolved(&id, outcome).await;
-        }
         Ok((w.meta, w.created))
     }
 
     /// `knowledge_share` (67 §9): flip a concept's `visibility`. Allowed for
     /// the owner and its reporting line; the user's sessions always may.
-    /// Sharing a `procedure` or `warning` to `team` or `shared` by anyone other
-    /// than the author's manager or the owner lands it in `status: proposed`.
     pub async fn share(
         &self,
         id: &str,
@@ -1707,7 +1578,6 @@ impl Knowledge {
         ensure!(self.isolated.is_none(), "isolated memory cannot be shared");
         let cid = concept_id(id)?;
         let id = cid.to_string();
-        let _g = self.write.lock().await;
         let text = tokio::fs::read_to_string(cid.to_path(&self.root))
             .await
             .with_context(|| format!("no such concept: {id}"))?;
@@ -1723,162 +1593,20 @@ impl Knowledge {
         if !AgentScope::may_share(scope.as_ref(), &owner) {
             bail!("{id} belongs to {owner}, outside your reporting line; ask them to share it");
         }
-        let type_ = doc.frontmatter.type_().unwrap_or_default().into_owned();
-        let title = doc
-            .frontmatter
-            .title()
-            .filter(|t| !t.is_empty())
-            .map_or_else(|| id.clone(), Cow::into_owned);
-        let description = doc
-            .frontmatter
-            .description()
-            .unwrap_or_default()
-            .into_owned();
-        let was_status = doc
-            .frontmatter
-            .get("status")
-            .and_then(Value::as_display_string)
-            .and_then(|s| Status::parse(&s))
-            .unwrap_or_default();
-        let was_proposed = was_status == Status::Proposed;
-        let was_visibility = doc
-            .frontmatter
-            .get("visibility")
-            .and_then(Value::as_display_string)
-            .and_then(|v| Visibility::parse(&v))
-            .unwrap_or_default();
-        let was_approved_shared = was_status.is_live()
-            && requires_approval_type(&type_)
-            && was_visibility != Visibility::Private;
-
         doc.frontmatter
             .set("visibility", Value::String(visibility.as_str().to_owned()));
-
-        let gated = requires_approval_type(&type_) && visibility != Visibility::Private;
-        let manager = self.manager_for(&owner);
-        let authorized = AgentScope::may_approve(scope.as_ref(), manager.as_deref());
-        let mut notify_proposal: Option<KnowledgeProposal> = None;
-        let mut notify_resolved: Option<String> = None;
-        if gated && !authorized {
-            doc.frontmatter.set(
-                "status",
-                Value::String(Status::Proposed.as_str().to_owned()),
-            );
-            doc.frontmatter.as_mapping_mut().remove("approved_by");
-            if !was_proposed {
-                notify_proposal = Some(KnowledgeProposal {
-                    id: id.clone(),
-                    type_,
-                    title,
-                    description,
-                    owner,
-                    visibility,
-                    by: scope
-                        .as_ref()
-                        .map_or_else(|| USER_OWNER.to_owned(), |s| s.owner.clone()),
-                    manager,
-                    reverted: was_approved_shared,
-                });
-            }
-        } else if was_proposed && !gated {
-            doc.frontmatter
-                .set("status", Value::String(Status::Tidy.as_str().to_owned()));
-            notify_resolved = Some("withdrawn".to_owned());
-        } else if gated && authorized && was_proposed {
-            let approver = scope.as_ref().map_or(USER_OWNER, |s| s.owner.as_str());
-            doc.frontmatter
-                .set("status", Value::String(Status::Tidy.as_str().to_owned()));
-            doc.frontmatter
-                .set("approved_by", Value::String(approver.to_owned()));
-            notify_resolved = Some(format!("approved by {approver}"));
-        }
         let text = doc.serialize();
 
+        let _g = self.write.lock().await;
         let entry = format!("share {id} {}", visibility.as_str());
         let w = self.write_concept(&cid, text, &entry, &entry).await?;
-        drop(_g);
         self.publish(KnowledgeChanged {
-            id: id.clone(),
+            id,
             op: KnowledgeOp::Put,
             source: Source::Model,
             commit: w.commit.clone(),
         })
         .await;
-        if let Some(proposal) = notify_proposal {
-            self.notify_proposed(proposal).await;
-        } else if let Some(outcome) = notify_resolved {
-            self.notify_resolved(&id, &outcome).await;
-        }
-        Ok(w.meta)
-    }
-
-    /// `knowledge_approve`: approve a `proposed` shared `procedure` or `warning`
-    /// so it becomes live (`status: tidy`) and eligible for `<knowledge>` hints
-    /// to other agents. Allowed only for the author's direct roster manager
-    /// (`reports_to`) or the owner/user (`session == None` or owner scope).
-    pub async fn approve(&self, id: &str, session: Option<SessionId>) -> anyhow::Result<Meta> {
-        ensure!(
-            self.isolated.is_none(),
-            "isolated memory does not require approval"
-        );
-        let cid = concept_id(id)?;
-        let id = cid.to_string();
-        let _g = self.write.lock().await;
-        let text = tokio::fs::read_to_string(cid.to_path(&self.root))
-            .await
-            .with_context(|| format!("no such concept: {id}"))?;
-        let mut doc = Document::parse(&text)?;
-        let owner = doc
-            .frontmatter
-            .get("owner")
-            .and_then(Value::as_display_string)
-            .map(|o| o.trim().to_owned())
-            .filter(|o| !o.is_empty())
-            .unwrap_or_else(|| USER_OWNER.to_owned());
-        let status = doc
-            .frontmatter
-            .get("status")
-            .and_then(Value::as_display_string)
-            .and_then(|s| Status::parse(&s))
-            .unwrap_or_default();
-        let scope = self.scope_for(session);
-        let manager = self.manager_for(&owner);
-        if !AgentScope::may_approve(scope.as_ref(), manager.as_deref()) {
-            let who = match &manager {
-                Some(m) => format!("{m} (the author's manager) or the owner"),
-                None => "the owner".to_owned(),
-            };
-            bail!("only {who} may approve {id} (owned by {owner})");
-        }
-        ensure!(
-            status == Status::Proposed,
-            "{id} is not proposed (status: {})",
-            status.as_str()
-        );
-        let approver = scope.as_ref().map_or(USER_OWNER, |s| s.owner.as_str());
-        doc.frontmatter
-            .set("status", Value::String(Status::Tidy.as_str().to_owned()));
-        doc.frontmatter
-            .set("approved_by", Value::String(approver.to_owned()));
-        let text = doc.serialize();
-
-        let entry = format!("approve {id} by {approver}");
-        let w = self.write_concept(&cid, text, &entry, &entry).await?;
-        drop(_g);
-        let source = if scope.is_some() {
-            Source::Model
-        } else {
-            Source::User
-        };
-        self.publish(KnowledgeChanged {
-            id: id.clone(),
-            op: KnowledgeOp::Put,
-            source,
-            commit: w.commit.clone(),
-        })
-        .await;
-        self.notify_resolved(&id, &format!("approved by {approver}"))
-            .await;
         Ok(w.meta)
     }
 
@@ -1922,12 +1650,6 @@ impl Knowledge {
         if row.is_none() && !path.exists() {
             bail!("no such concept: {id}");
         }
-        let was_proposed: bool =
-            sqlx::query_scalar::<_, String>("SELECT status FROM concepts WHERE id = ?")
-                .bind(&id)
-                .fetch_optional(&self.db)
-                .await?
-                .is_some_and(|s| Status::parse(&s) == Some(Status::Proposed));
         let entry = format!("delete {id}");
         let affected_rel = rel.clone();
         let mut removed = tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<PathBuf>> {
@@ -1976,17 +1698,13 @@ impl Knowledge {
                 }
             });
         }
-        drop(_g);
         self.publish(KnowledgeChanged {
-            id: id.clone(),
+            id,
             op: KnowledgeOp::Delete,
             source: Source::User,
             commit,
         })
         .await;
-        if was_proposed {
-            self.notify_resolved(&id, "deleted").await;
-        }
         Ok(())
     }
 
@@ -2159,18 +1877,6 @@ impl Knowledge {
     /// Rewrite `<id>.md` from `commit` (default: the commit before the latest
     /// change to `id`) through the ordinary write path (10 §2.4).
     pub async fn restore(&self, id: &str, commit: Option<&str>) -> anyhow::Result<Change> {
-        self.restore_for(id, commit, None).await
-    }
-
-    /// [`Self::restore`] with caller session attribution so a non-manager agent
-    /// cannot bypass the shared procedure/warning approval gate by restoring an
-    /// older revision.
-    pub async fn restore_for(
-        &self,
-        id: &str,
-        commit: Option<&str>,
-        session: Option<SessionId>,
-    ) -> anyhow::Result<Change> {
         let Some(repo) = self.repo.clone() else {
             bail!("restore unavailable: no repository")
         };
@@ -2178,7 +1884,7 @@ impl Knowledge {
         let id = cid.to_string();
         let rel = cid.to_path(Path::new(""));
         let commit = commit.map(str::to_owned);
-        let (commit, mut text) = {
+        let (commit, text) = {
             let id = id.clone();
             tokio::task::spawn_blocking(move || -> anyhow::Result<(String, String)> {
                 let commit = match commit {
@@ -2196,75 +1902,10 @@ impl Knowledge {
             .await??
         };
         let _g = self.write.lock().await;
-        let scope = self.scope_for(session);
-        let mut notify_proposal: Option<KnowledgeProposal> = None;
-        if scope.is_some() && self.isolated.is_none() {
-            let was_proposed = std::fs::read_to_string(cid.to_path(&self.root))
-                .ok()
-                .and_then(|t| Document::parse(&t).ok())
-                .and_then(|d| {
-                    d.frontmatter
-                        .get("status")
-                        .and_then(Value::as_display_string)
-                        .and_then(|s| Status::parse(&s))
-                })
-                == Some(Status::Proposed);
-            let mut doc = Document::parse(&text)?;
-            let owner = doc
-                .frontmatter
-                .get("owner")
-                .and_then(Value::as_display_string)
-                .map(|o| o.trim().to_owned())
-                .filter(|o| !o.is_empty())
-                .unwrap_or_else(|| USER_OWNER.to_owned());
-            let type_ = doc.frontmatter.type_().unwrap_or_default().into_owned();
-            let visibility = doc
-                .frontmatter
-                .get("visibility")
-                .and_then(Value::as_display_string)
-                .and_then(|v| Visibility::parse(&v))
-                .unwrap_or_default();
-            let gated = requires_approval_type(&type_) && visibility != Visibility::Private;
-            let manager = self.manager_for(&owner);
-            if gated && !AgentScope::may_approve(scope.as_ref(), manager.as_deref()) {
-                let title = doc
-                    .frontmatter
-                    .title()
-                    .filter(|t| !t.is_empty())
-                    .map_or_else(|| id.clone(), Cow::into_owned);
-                let description = doc
-                    .frontmatter
-                    .description()
-                    .unwrap_or_default()
-                    .into_owned();
-                doc.frontmatter.set(
-                    "status",
-                    Value::String(Status::Proposed.as_str().to_owned()),
-                );
-                doc.frontmatter.as_mapping_mut().remove("approved_by");
-                text = doc.serialize();
-                if !was_proposed {
-                    notify_proposal = Some(KnowledgeProposal {
-                        id: id.clone(),
-                        type_,
-                        title,
-                        description,
-                        owner,
-                        visibility,
-                        by: scope
-                            .as_ref()
-                            .map_or_else(|| USER_OWNER.to_owned(), |s| s.owner.clone()),
-                        manager,
-                        reverted: true,
-                    });
-                }
-            }
-        }
         let message = format!("restore {id} from {commit}");
         let w = self
             .write_concept(&cid, text, &format!("restore {id}"), &message)
             .await?;
-        drop(_g);
         let sha = w.commit.context("restore: commit failed")?;
         self.publish(KnowledgeChanged {
             id,
@@ -2273,9 +1914,6 @@ impl Knowledge {
             commit: Some(sha.clone()),
         })
         .await;
-        if let Some(proposal) = notify_proposal {
-            self.notify_proposed(proposal).await;
-        }
         Ok(Change {
             commit: sha,
             time: chrono::Local::now().format("%Y-%m-%d %H:%M").to_string(),
@@ -2481,8 +2119,8 @@ impl Knowledge {
             .await?;
         sqlx::query(
             "INSERT INTO concepts (id, type, title, description, tags, body, scope, source, timestamp, owner, visibility, \
-             status, hint, evidence, verified, valid_until, superseded_by, merged_into, consolidated_at, approved_by, path, mtime, size) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             status, hint, evidence, verified, valid_until, superseded_by, merged_into, consolidated_at, path, mtime, size) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&m.id)
         .bind(&m.type_)
@@ -2503,7 +2141,6 @@ impl Knowledge {
         .bind(&m.superseded_by)
         .bind(&m.merged_into)
         .bind(&m.consolidated_at)
-        .bind(&m.approved_by)
         .bind(&ix.path)
         .bind(ix.mtime)
         .bind(ix.size)
@@ -2604,36 +2241,22 @@ impl Knowledge {
             .collect::<Vec<_>>()
             .join(" OR ");
         // UNINDEXED columns are plain filters on an FTS5 table.
-        // Only `META_COLS` (a const) is interpolated; query, owner and limit are bound.
-        let caller_owner = scope.map_or(USER_OWNER, |s| s.owner.as_str());
-        let rows: Vec<HitRow> = if live_only {
-            // 136 §5.3 + review gate: filter before the bm25 cut (R-26) so
-            // `hint: false`, non-live rows, and other authors' `proposed`
-            // concepts never spend the window; a `proposed` concept remains
-            // hintable to its author only.
-            sqlx::query_as(sqlx::AssertSqlSafe(format!(
-                "SELECT {META_COLS}, body, \
-                 bm25(concepts, 0, 3.0, 10.0, 5.0, 4.0, 1.0) AS s, snippet(concepts, 5, '', '', '…', 12) AS snip \
-                 FROM concepts WHERE concepts MATCH ? \
-                 AND hint = 1 AND (status IN ('fresh', 'tidy') OR (status = 'proposed' AND owner = ?)) \
-                 ORDER BY s LIMIT ?"
-            )))
-            .bind(query)
-            .bind(caller_owner)
-            .bind(i64::from(limit) * 4)
-            .fetch_all(&self.db)
-            .await?
+        let live = if live_only {
+            " AND hint = 1 AND status IN ('fresh', 'tidy')"
         } else {
-            sqlx::query_as(sqlx::AssertSqlSafe(format!(
-                "SELECT {META_COLS}, body, \
-                 bm25(concepts, 0, 3.0, 10.0, 5.0, 4.0, 1.0) AS s, snippet(concepts, 5, '', '', '…', 12) AS snip \
-                 FROM concepts WHERE concepts MATCH ? ORDER BY s LIMIT ?"
-            )))
-            .bind(query)
-            .bind(i64::from(limit) * 4)
-            .fetch_all(&self.db)
-            .await?
+            ""
         };
+        // Only `META_COLS` and the fixed `live` clause (consts) are
+        // interpolated; the MATCH query and limit are bound.
+        let rows: Vec<HitRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT {META_COLS}, body, \
+             bm25(concepts, 0, 3.0, 10.0, 5.0, 4.0, 1.0) AS s, snippet(concepts, 5, '', '', '…', 12) AS snip \
+             FROM concepts WHERE concepts MATCH ?{live} ORDER BY s LIMIT ?"
+        )))
+        .bind(query)
+        .bind(i64::from(limit) * 4)
+        .fetch_all(&self.db)
+        .await?;
         let uses = self
             .uses_of(rows.iter().map(|r| r.meta.id.as_str()))
             .await?;
@@ -2659,19 +2282,6 @@ impl Knowledge {
                 // A record past its lifetime ranks 0: not for a note.
                 if live_only && score <= 0.0 {
                     return None;
-                }
-                if live_only {
-                    if !AgentScope::may_hint(scope, &meta.owner, meta.visibility, meta.status) {
-                        return None;
-                    }
-                    return Some((
-                        Hit {
-                            meta,
-                            score,
-                            snippet: r.snip,
-                        },
-                        r.body,
-                    ));
                 }
                 if AgentScope::sees(scope, &meta.owner, meta.visibility) {
                     Some((
@@ -3527,6 +3137,46 @@ mod tests {
             !text.contains("status:") && !text.contains("hint:"),
             "{text}"
         );
+    }
+
+    /// Removed 2026-12-10 (owner order): the knowledge approval gate is gone.
+    /// A file written while it existed (`status: proposed`, `approved_by:`)
+    /// still loads: `proposed` reads as live `fresh`, and the stray key is
+    /// ignored by `Meta` and kept in the file text.
+    #[tokio::test]
+    async fn legacy_proposed_status_and_approved_by_load_as_live() {
+        let (_dir, k) = open().await;
+        for (rel, extra) in [
+            ("procedures/legacy-proposed.md", "status: proposed\n"),
+            (
+                "warnings/legacy-approved.md",
+                "status: tidy\napproved_by: user\n",
+            ),
+        ] {
+            let path = k.root().join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(
+                &path,
+                format!(
+                    "---\ntype: procedure\ntitle: Legacy rollout\nvisibility: team\nowner: agent:old\n{extra}---\nlegacy rollout steps\n"
+                ),
+            )
+            .unwrap();
+        }
+        let s = k.sync().await.unwrap();
+        assert_eq!(s.added, 2);
+        let p = k.get("procedures/legacy-proposed").await.unwrap().meta;
+        assert_eq!(p.status, Status::Fresh);
+        assert!(p.status.is_live());
+        let a = k.get("warnings/legacy-approved").await.unwrap();
+        assert_eq!(a.meta.status, Status::Tidy);
+        assert!(a.text.contains("approved_by: user"));
+        let cwd = std::env::temp_dir();
+        let hints = k
+            .hint("legacy rollout", &cwd, &BTreeSet::new(), 5)
+            .await
+            .unwrap();
+        assert_eq!(hints.len(), 2, "{hints:?}");
     }
 
     /// 136 §5.3 multipliers, pure.
@@ -5285,695 +4935,5 @@ mod tests {
             updated_root.contains("[notes](notes/index.md)"),
             "{updated_root}"
         );
-    }
-
-    /// Scoper with explicit `reports_to` manager relationships for approval-gate tests.
-    struct OrgScoper {
-        scopes: HashMap<SessionId, AgentScope>,
-        managers: HashMap<String, String>,
-    }
-
-    #[async_trait::async_trait]
-    impl Scoper for OrgScoper {
-        fn scope_for(&self, session: SessionId) -> Option<AgentScope> {
-            self.scopes.get(&session).cloned()
-        }
-        async fn bundle_for(&self, _: SessionId) -> std::result::Result<Option<String>, String> {
-            Ok(None)
-        }
-        fn manager_for(&self, owner: &str) -> Option<String> {
-            self.managers.get(owner).cloned()
-        }
-    }
-
-    #[derive(Default)]
-    struct RecordingNotifier {
-        proposed: Mutex<Vec<KnowledgeProposal>>,
-        resolved: Mutex<Vec<(String, String)>>,
-    }
-
-    #[async_trait::async_trait]
-    impl ReviewNotifier for RecordingNotifier {
-        async fn proposed(&self, proposal: KnowledgeProposal) {
-            self.proposed.lock().unwrap().push(proposal);
-        }
-        async fn resolved(&self, id: &str, outcome: &str) {
-            self.resolved
-                .lock()
-                .unwrap()
-                .push((id.to_owned(), outcome.to_owned()));
-        }
-    }
-
-    struct OrgRig {
-        _dir: tempfile::TempDir,
-        k: Arc<Knowledge>,
-        notifier: Arc<RecordingNotifier>,
-        /// Author A (`reports_to` M).
-        a: SessionId,
-        /// Sibling B (`reports_to` M).
-        b: SessionId,
-        /// Manager M (`reports_to` theuth).
-        m: SessionId,
-        /// Subordinate S (`reports_to` A — in A's line, NOT A's manager).
-        s: SessionId,
-        /// Root `theuth` session (no scope, like owner).
-        theuth: SessionId,
-    }
-
-    async fn org_rig() -> OrgRig {
-        let (dir, k) = open().await;
-        let (a, b, m, s, theuth) = (
-            SessionId::new(),
-            SessionId::new(),
-            SessionId::new(),
-            SessionId::new(),
-            SessionId::new(),
-        );
-        let mut scopes = HashMap::new();
-        scopes.insert(
-            a,
-            scope(
-                "agent:a",
-                &["agent:a", "agent:m", "agent:s", "agent:theuth", "user"],
-            ),
-        );
-        scopes.insert(
-            b,
-            scope("agent:b", &["agent:b", "agent:m", "agent:theuth", "user"]),
-        );
-        scopes.insert(
-            m,
-            scope(
-                "agent:m",
-                &[
-                    "agent:m",
-                    "agent:a",
-                    "agent:b",
-                    "agent:s",
-                    "agent:theuth",
-                    "user",
-                ],
-            ),
-        );
-        scopes.insert(
-            s,
-            scope(
-                "agent:s",
-                &["agent:s", "agent:a", "agent:m", "agent:theuth", "user"],
-            ),
-        );
-        // `theuth` intentionally absent from `scopes` → `scope_for(theuth) == None`.
-        let mut managers = HashMap::new();
-        managers.insert("agent:a".into(), "agent:m".into());
-        managers.insert("agent:b".into(), "agent:m".into());
-        managers.insert("agent:s".into(), "agent:a".into());
-        // `agent:m` reports to `theuth`, so `manager_for("agent:m") == None`.
-        k.set_scoper(Arc::new(OrgScoper { scopes, managers }));
-        let notifier = Arc::new(RecordingNotifier::default());
-        k.set_review_notifier(notifier.clone());
-        OrgRig {
-            _dir: dir,
-            k,
-            notifier,
-            a,
-            b,
-            m,
-            s,
-            theuth,
-        }
-    }
-
-    fn proc_put(id: &str, type_: &str, title: &str, body: &str, vis: Option<Visibility>) -> Put {
-        Put {
-            id: id.into(),
-            type_: type_.into(),
-            title: title.into(),
-            description: None,
-            tags: vec!["ops".into()],
-            scope: None,
-            body: body.into(),
-            visibility: vis,
-            ..Put::default()
-        }
-    }
-
-    #[tokio::test]
-    async fn shared_procedure_and_warning_proposed_hint_gate_and_approval() {
-        let r = org_rig().await;
-        let cwd = Path::new("/tmp");
-        let empty = BTreeSet::new();
-
-        // 1. Agent A writes a shared procedure directly via `put_for`.
-        let (meta, created) =
-            r.k.put_for(
-                proc_put(
-                    "procedures/pacer-guard",
-                    "procedure",
-                    "Deploy rollback procedure",
-                    "Always verify rollback checklist before switching traffic",
-                    Some(Visibility::Shared),
-                ),
-                Source::Model,
-                Some(r.a),
-            )
-            .await
-            .unwrap();
-        assert!(created);
-        assert_eq!(meta.status, Status::Proposed);
-        assert_eq!(meta.approved_by, None);
-
-        // Hinted to author A, NOT to sibling B, manager M, or root theuth.
-        let a_hints =
-            r.k.hint_for("rollback checklist", cwd, &empty, 10, Some(r.a))
-                .await
-                .unwrap();
-        assert_eq!(
-            a_hints.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
-            ["procedures/pacer-guard"]
-        );
-        for other in [Some(r.b), Some(r.m), Some(r.theuth), None] {
-            let hints =
-                r.k.hint_for("rollback checklist", cwd, &empty, 10, other)
-                    .await
-                    .unwrap();
-            assert!(
-                hints.is_empty(),
-                "proposed procedure must not be hinted to {other:?}: {hints:?}"
-            );
-        }
-
-        // Still findable by `search_for` and `get` for sibling B, marked `proposed`.
-        let hits =
-            r.k.search_for("rollback checklist", cwd, 10, Some(r.b))
-                .await
-                .unwrap();
-        assert_eq!(hits.len(), 1);
-        assert_eq!(hits[0].meta.status, Status::Proposed);
-        let doc = r.k.get("procedures/pacer-guard").await.unwrap();
-        assert!(doc.text.contains("status: proposed"), "{}", doc.text);
-
-        // 2. Agent A writes a private warning, then shares it to `team` via `share`.
-        let (priv_warn, _) =
-            r.k.put_for(
-                proc_put(
-                    "warnings/no-force-push",
-                    "warning",
-                    "Never force push main",
-                    "Force push breaks shared history on main",
-                    None,
-                ),
-                Source::Model,
-                Some(r.a),
-            )
-            .await
-            .unwrap();
-        assert_eq!(priv_warn.visibility, Visibility::Private);
-        assert_eq!(priv_warn.status, Status::Tidy);
-
-        let team_warn =
-            r.k.share("warnings/no-force-push", Visibility::Team, Some(r.a))
-                .await
-                .unwrap();
-        assert_eq!(team_warn.visibility, Visibility::Team);
-        assert_eq!(team_warn.status, Status::Proposed);
-        // Subordinate S is in A's reporting line (`team`), still must NOT get hint while proposed.
-        assert!(
-            r.k.hint_for("force push main", cwd, &empty, 10, Some(r.s))
-                .await
-                .unwrap()
-                .is_empty()
-        );
-        assert_eq!(
-            r.k.hint_for("force push main", cwd, &empty, 10, Some(r.a))
-                .await
-                .unwrap()
-                .len(),
-            1
-        );
-
-        // 3. Manager M approves both → now hinted to sibling B / subordinate S.
-        let approved =
-            r.k.approve("procedures/pacer-guard", Some(r.m))
-                .await
-                .unwrap();
-        assert_eq!(approved.status, Status::Tidy);
-        assert_eq!(approved.approved_by.as_deref(), Some("agent:m"));
-        let b_hints =
-            r.k.hint_for("rollback checklist", cwd, &empty, 10, Some(r.b))
-                .await
-                .unwrap();
-        assert_eq!(
-            b_hints.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
-            ["procedures/pacer-guard"]
-        );
-
-        let approved_warn =
-            r.k.approve("warnings/no-force-push", Some(r.m))
-                .await
-                .unwrap();
-        assert_eq!(approved_warn.status, Status::Tidy);
-        assert_eq!(approved_warn.approved_by.as_deref(), Some("agent:m"));
-        let s_hints =
-            r.k.hint_for("force push main", cwd, &empty, 10, Some(r.s))
-                .await
-                .unwrap();
-        assert_eq!(
-            s_hints.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
-            ["warnings/no-force-push"]
-        );
-
-        // 4. Manager M (reporting to root `theuth`) writes a `team` procedure:
-        //    lands `proposed`, hinted to M alone, NOT to reports A or B until owner approves.
-        let (team_proc, _) =
-            r.k.put_for(
-                proc_put(
-                    "procedures/team-pacer",
-                    "procedure",
-                    "Team pacing cadence",
-                    "Spawn pacing cadence timer across team streams",
-                    Some(Visibility::Team),
-                ),
-                Source::Model,
-                Some(r.m),
-            )
-            .await
-            .unwrap();
-        assert_eq!(team_proc.visibility, Visibility::Team);
-        assert_eq!(team_proc.status, Status::Proposed);
-        assert_eq!(
-            r.k.hint_for("pacing cadence", cwd, &empty, 10, Some(r.m))
-                .await
-                .unwrap()
-                .len(),
-            1
-        );
-        for report in [r.a, r.b] {
-            assert!(
-                r.k.hint_for("pacing cadence", cwd, &empty, 10, Some(report))
-                    .await
-                    .unwrap()
-                    .is_empty(),
-                "proposed team procedure must not be hinted to report {report:?}"
-            );
-        }
-        let approved_team = r.k.approve("procedures/team-pacer", None).await.unwrap();
-        assert_eq!(approved_team.status, Status::Tidy);
-        assert_eq!(approved_team.approved_by.as_deref(), Some("user"));
-        for report in [r.a, r.b] {
-            let hints =
-                r.k.hint_for("pacing cadence", cwd, &empty, 10, Some(report))
-                    .await
-                    .unwrap();
-            assert_eq!(
-                hints.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
-                ["procedures/team-pacer"]
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn approve_refuses_non_manager_and_allows_owner_and_rpc() {
-        use crate::rpc_concepts::KnowledgeConceptsApiServer;
-        use kameo::actor::Spawn;
-
-        let r = org_rig().await;
-        r.k.put_for(
-            proc_put(
-                "procedures/gated",
-                "procedure",
-                "Gated procedure",
-                "Step one step two",
-                Some(Visibility::Shared),
-            ),
-            Source::Model,
-            Some(r.a),
-        )
-        .await
-        .unwrap();
-
-        // Sibling B, author A, and subordinate S are all refused with a clear error.
-        for bad in [r.b, r.a, r.s] {
-            let err =
-                r.k.approve("procedures/gated", Some(bad))
-                    .await
-                    .unwrap_err()
-                    .to_string();
-            assert!(
-                err.contains("agent:m") && err.contains("owner"),
-                "expected clear manager/owner error, got: {err}"
-            );
-        }
-
-        // Owner (`session: None`) is allowed and records `approved_by: user`.
-        let m = r.k.approve("procedures/gated", None).await.unwrap();
-        assert_eq!(m.status, Status::Tidy);
-        assert_eq!(m.approved_by.as_deref(), Some("user"));
-
-        // Re-approving an already-approved concept fails clearly.
-        let again = r.k.approve("procedures/gated", None).await.unwrap_err();
-        assert!(again.to_string().contains("not proposed"), "{again}");
-
-        // RPC `knowledge_approve` approves as owner.
-        r.k.put_for(
-            proc_put(
-                "warnings/rpc-warn",
-                "warning",
-                "RPC warning",
-                "Always check RPC approval",
-                Some(Visibility::Shared),
-            ),
-            Source::Model,
-            Some(r.m), // reports to theuth → owner-reviewed
-        )
-        .await
-        .unwrap();
-        // Non-owner agent B cannot approve M's concept (owner-only).
-        let err =
-            r.k.approve("warnings/rpc-warn", Some(r.b))
-                .await
-                .unwrap_err()
-                .to_string();
-        assert!(err.contains("only the owner may approve"), "{err}");
-
-        let _actor_lock = crate::KNOWLEDGE_ACTOR_LOCK.lock().await;
-        let actor = crate::KnowledgeActor::spawn(crate::KnowledgeActor {
-            k: r.k.clone(),
-            peek: Arc::new(crate::tools::PeekSettings::new(true, 0.5)),
-        });
-        actor.register(crate::KNOWLEDGE_ACTOR).unwrap();
-        let rpc = rpc_core::Server::new(r.k.rt.clone());
-        let approved = rpc
-            .knowledge_approve("warnings/rpc-warn".into())
-            .await
-            .unwrap();
-        assert_eq!(approved.status, Status::Tidy);
-        assert_eq!(approved.approved_by.as_deref(), Some("user"));
-        actor.stop_gracefully().await.unwrap();
-        actor.wait_for_shutdown().await;
-    }
-
-    #[tokio::test]
-    async fn edits_after_approval_revert_for_author_but_keep_for_manager_and_owner() {
-        let r = org_rig().await;
-        let cwd = Path::new("/tmp");
-        let empty = BTreeSet::new();
-
-        r.k.put_for(
-            proc_put(
-                "procedures/release",
-                "procedure",
-                "Release steps",
-                "Canary rollout verification steps",
-                Some(Visibility::Shared),
-            ),
-            Source::Model,
-            Some(r.a),
-        )
-        .await
-        .unwrap();
-        r.k.approve("procedures/release", Some(r.m)).await.unwrap();
-        assert_eq!(
-            r.k.hint_for("canary rollout", cwd, &empty, 10, Some(r.b))
-                .await
-                .unwrap()
-                .len(),
-            1
-        );
-
-        // Edit by author A reverts it to `proposed` and hides it from B's hints.
-        let (edited_a, _) =
-            r.k.put_for(
-                proc_put(
-                    "procedures/release",
-                    "procedure",
-                    "Release steps v2",
-                    "Canary rollout verification steps with pacer child",
-                    None,
-                ),
-                Source::Model,
-                Some(r.a),
-            )
-            .await
-            .unwrap();
-        assert_eq!(edited_a.status, Status::Proposed);
-        assert_eq!(edited_a.approved_by, None);
-        assert!(
-            r.k.hint_for("canary rollout", cwd, &empty, 10, Some(r.b))
-                .await
-                .unwrap()
-                .is_empty()
-        );
-        assert_eq!(
-            r.k.hint_for("canary rollout", cwd, &empty, 10, Some(r.a))
-                .await
-                .unwrap()
-                .len(),
-            1
-        );
-
-        // Re-approve by M.
-        r.k.approve("procedures/release", Some(r.m)).await.unwrap();
-
-        // Edit by manager M keeps it approved and hinted to B.
-        let (edited_m, _) =
-            r.k.put_for(
-                proc_put(
-                    "procedures/release",
-                    "procedure",
-                    "Release steps v3",
-                    "Canary rollout verification steps polished by manager",
-                    None,
-                ),
-                Source::Model,
-                Some(r.m),
-            )
-            .await
-            .unwrap();
-        assert_eq!(edited_m.status, Status::Tidy);
-        assert_eq!(edited_m.approved_by.as_deref(), Some("agent:m"));
-        assert_eq!(
-            r.k.hint_for("canary rollout", cwd, &empty, 10, Some(r.b))
-                .await
-                .unwrap()
-                .len(),
-            1
-        );
-
-        // Edit by owner keeps it approved.
-        let (edited_owner, _) =
-            r.k.put_for(
-                proc_put(
-                    "procedures/release",
-                    "procedure",
-                    "Release steps v4",
-                    "Canary rollout verification steps polished by owner",
-                    None,
-                ),
-                Source::User,
-                None,
-            )
-            .await
-            .unwrap();
-        assert_eq!(edited_owner.status, Status::Tidy);
-
-        // Edit by sibling B (not manager/owner) also reverts it to `proposed`.
-        let (edited_b, _) =
-            r.k.put_for(
-                proc_put(
-                    "procedures/release",
-                    "procedure",
-                    "Release steps v5",
-                    "Canary rollout verification steps edited by sibling",
-                    None,
-                ),
-                Source::Model,
-                Some(r.b),
-            )
-            .await
-            .unwrap();
-        assert_eq!(edited_b.status, Status::Proposed);
-        assert!(
-            r.k.hint_for("canary rollout", cwd, &empty, 10, Some(r.b))
-                .await
-                .unwrap()
-                .is_empty()
-        );
-    }
-
-    #[tokio::test]
-    async fn review_notifier_fires_once_per_proposal_and_deduplicates_edits() {
-        let r = org_rig().await;
-
-        // Initial shared procedure → 1 notification (`reverted: false`).
-        r.k.put_for(
-            proc_put(
-                "procedures/dedup",
-                "procedure",
-                "Dedup v1",
-                "First draft",
-                Some(Visibility::Shared),
-            ),
-            Source::Model,
-            Some(r.a),
-        )
-        .await
-        .unwrap();
-        assert_eq!(r.notifier.proposed.lock().unwrap().len(), 1);
-        assert!(!r.notifier.proposed.lock().unwrap()[0].reverted);
-        assert_eq!(
-            r.notifier.proposed.lock().unwrap()[0].manager.as_deref(),
-            Some("agent:m")
-        );
-
-        // Two edits before approval → STILL 1 notification total.
-        for v in ["Dedup v2", "Dedup v3"] {
-            r.k.put_for(
-                proc_put("procedures/dedup", "procedure", v, "Revised draft", None),
-                Source::Model,
-                Some(r.a),
-            )
-            .await
-            .unwrap();
-        }
-        assert_eq!(
-            r.notifier.proposed.lock().unwrap().len(),
-            1,
-            "repeated edits before approval must deduplicate"
-        );
-
-        // Manager approves → resolved notification fires.
-        r.k.approve("procedures/dedup", Some(r.m)).await.unwrap();
-        assert_eq!(r.notifier.resolved.lock().unwrap().len(), 1);
-        assert_eq!(
-            r.notifier.resolved.lock().unwrap()[0],
-            ("procedures/dedup".into(), "approved by agent:m".into())
-        );
-
-        // Edit after approval → 1 new notification (`reverted: true`).
-        r.k.put_for(
-            proc_put(
-                "procedures/dedup",
-                "procedure",
-                "Dedup v4",
-                "Edited after approval",
-                None,
-            ),
-            Source::Model,
-            Some(r.a),
-        )
-        .await
-        .unwrap();
-        assert_eq!(r.notifier.proposed.lock().unwrap().len(), 2);
-        assert!(r.notifier.proposed.lock().unwrap()[1].reverted);
-
-        // Second edit while reverted → deduplicated (still 2 total).
-        r.k.put_for(
-            proc_put(
-                "procedures/dedup",
-                "procedure",
-                "Dedup v5",
-                "Another edit before re-approval",
-                None,
-            ),
-            Source::Model,
-            Some(r.a),
-        )
-        .await
-        .unwrap();
-        assert_eq!(r.notifier.proposed.lock().unwrap().len(), 2);
-
-        // Withdrawing to private resets status to tidy and resolves the proposal.
-        let withdrawn =
-            r.k.share("procedures/dedup", Visibility::Private, Some(r.a))
-                .await
-                .unwrap();
-        assert_eq!(withdrawn.status, Status::Tidy);
-        assert_eq!(r.notifier.resolved.lock().unwrap().len(), 2);
-        assert_eq!(
-            r.notifier.resolved.lock().unwrap()[1],
-            ("procedures/dedup".into(), "withdrawn".into())
-        );
-    }
-
-    #[tokio::test]
-    async fn owner_root_theuth_and_fact_shares_are_exempt() {
-        let r = org_rig().await;
-        let cwd = Path::new("/tmp");
-        let empty = BTreeSet::new();
-
-        // Owner write lands approved immediately.
-        let (owner_proc, _) =
-            r.k.put(
-                proc_put(
-                    "procedures/owner-rule",
-                    "procedure",
-                    "Owner rule",
-                    "Owner shared procedure alpha",
-                    Some(Visibility::Shared),
-                ),
-                Source::User,
-            )
-            .await
-            .unwrap();
-        assert_eq!(owner_proc.status, Status::Tidy);
-
-        // Root `theuth` session write lands approved immediately.
-        let (theuth_warn, _) =
-            r.k.put_for(
-                proc_put(
-                    "warnings/theuth-rule",
-                    "warning",
-                    "Theuth warning",
-                    "Root theuth shared warning beta",
-                    Some(Visibility::Shared),
-                ),
-                Source::Model,
-                Some(r.theuth),
-            )
-            .await
-            .unwrap();
-        assert_eq!(theuth_warn.status, Status::Tidy);
-
-        // Fact-type (and decision-type) shares by agent A are unaffected.
-        let (fact, _) =
-            r.k.put_for(
-                proc_put(
-                    "facts/host-port",
-                    "fact",
-                    "Host port fact",
-                    "Staging host listens on port 8443 gamma",
-                    Some(Visibility::Shared),
-                ),
-                Source::Model,
-                Some(r.a),
-            )
-            .await
-            .unwrap();
-        assert_eq!(fact.status, Status::Tidy);
-
-        // All three are immediately hinted to sibling B, with zero review notifications.
-        assert_eq!(
-            r.k.hint_for("owner procedure alpha", cwd, &empty, 10, Some(r.b))
-                .await
-                .unwrap()
-                .len(),
-            1
-        );
-        assert_eq!(
-            r.k.hint_for("theuth warning beta", cwd, &empty, 10, Some(r.b))
-                .await
-                .unwrap()
-                .len(),
-            1
-        );
-        assert_eq!(
-            r.k.hint_for("staging port gamma", cwd, &empty, 10, Some(r.b))
-                .await
-                .unwrap()
-                .len(),
-            1
-        );
-        assert!(r.notifier.proposed.lock().unwrap().is_empty());
     }
 }

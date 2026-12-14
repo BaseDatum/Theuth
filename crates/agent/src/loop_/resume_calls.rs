@@ -414,6 +414,7 @@ mod tests {
             },
             calls: Vec::new(),
             partial: None,
+            resume_at: None,
         }
     }
 

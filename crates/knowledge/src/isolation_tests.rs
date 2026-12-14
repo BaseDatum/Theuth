@@ -311,7 +311,6 @@ async fn owner_rpc_bundle_parameter_defaults_to_main_and_rejects_unknown_bundles
         .put(note("facts/secret", "isolatedonly galaxy"), Source::Model)
         .await
         .unwrap();
-    let _actor_lock = crate::KNOWLEDGE_ACTOR_LOCK.lock().await;
     let actor = crate::KnowledgeActor::spawn(crate::KnowledgeActor {
         k,
         peek: Arc::new(crate::tools::PeekSettings::new(true, 0.5)),

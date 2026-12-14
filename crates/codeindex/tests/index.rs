@@ -2168,13 +2168,15 @@ async fn map_and_symbol() {
         .await
         .unwrap();
     let t = std::time::Instant::now();
-    let (nodes, cold_iter) = codeindex::rank::persist(&ri.pool).await.unwrap();
+    let cold_p = codeindex::rank::persist(&ri.pool).await.unwrap();
     let cold = t.elapsed();
     let t = std::time::Instant::now();
-    let (_, warm_iter) = codeindex::rank::persist(&ri.pool).await.unwrap();
+    let warm_p = codeindex::rank::persist(&ri.pool).await.unwrap();
     let warm = t.elapsed();
+    let (nodes, cold_iter, warm_iter) = (cold_p.files, cold_p.iterations, warm_p.iterations);
     eprintln!(
-        "rank::persist: {nodes} nodes; cold {cold_iter} iterations {cold:?}; warm {warm_iter} iterations {warm:?}"
+        "rank::persist: {nodes} nodes; cold {cold_iter} iterations {cold:?} ({} file / {} symbol inserts); warm {warm_iter} iterations {warm:?} ({} file / {} symbol inserts)",
+        cold_p.file_inserts, cold_p.symbol_inserts, warm_p.file_inserts, warm_p.symbol_inserts
     );
     let t = std::time::Instant::now();
     let g = codeindex::rank::Graph::load(&ri.pool).await.unwrap();
@@ -2186,12 +2188,84 @@ async fn map_and_symbol() {
         t.elapsed(),
         personalised.iterations
     );
-    // The 0.5 s budget is for an optimised build; a debug test binary on a busy machine
-    // measured 0.8 s over 2781 nodes (2026-11-23), so it gets 4x and still catches a blow-up.
-    let budget_ms = if cfg!(debug_assertions) { 2000 } else { 500 };
+    // Work, not wall clock. A cold run on this repo does not converge inside
+    // 50 iterations; a warm run starts from the ranks just stored and does.
+    // Measured warm iterations: 9, stable, while cold stays at the cap.
     assert!(
-        cold.as_millis() < budget_ms,
-        "rank persist must be < {budget_ms} ms: {cold:?}"
+        nodes > 1_000,
+        "expected this repository's graph, got {nodes} files"
+    );
+    assert_eq!(warm_p.files, nodes);
+    assert!(
+        warm_iter < cold_iter && warm_iter <= 20,
+        "warm persist must reuse stored ranks and converge sooner than cold (measured 9 vs 50); cold {cold_iter} warm {warm_iter}"
+    );
+    let graph_files: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM files WHERE language <> 'other'")
+            .fetch_one(&ri.pool)
+            .await
+            .unwrap();
+    assert_eq!(nodes, usize::try_from(graph_files).unwrap());
+    let batch = codeindex::store::rank_rows_per_insert();
+    // One transaction, inserts batched at `batch` rows. A per-row rewrite
+    // reports one INSERT per file (and per ranked symbol) and fails this.
+    assert!(
+        batch >= 100 && nodes > batch && cold_p.symbol_rows > batch,
+        "batch {batch} nodes {nodes} symbols {}",
+        cold_p.symbol_rows
+    );
+    assert_eq!(warm_p.symbol_rows, cold_p.symbol_rows);
+    assert_eq!(
+        cold_p.file_inserts,
+        nodes.div_ceil(batch),
+        "file ranks must be written in batches of {batch}, not one statement per row"
+    );
+    assert_eq!(warm_p.file_inserts, cold_p.file_inserts);
+    assert_eq!(
+        cold_p.symbol_inserts,
+        cold_p.symbol_rows.div_ceil(batch),
+        "symbol ranks must be written in batches of {batch}, not one statement per row"
+    );
+    assert_eq!(warm_p.symbol_inserts, cold_p.symbol_inserts);
+    assert!(
+        cold_p.file_inserts < nodes && cold_p.symbol_inserts < cold_p.symbol_rows,
+        "per-row inserts: {} file statements for {nodes} files, {} symbol statements for {} rows",
+        cold_p.file_inserts,
+        cold_p.symbol_inserts,
+        cold_p.symbol_rows
+    );
+    let ranked_files: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM files WHERE language <> 'other' AND rank > 0")
+            .fetch_one(&ri.pool)
+            .await
+            .unwrap();
+    let ranked_symbols: i64 = sqlx::query_scalar("SELECT count(*) FROM symbols WHERE rank > 0")
+        .fetch_one(&ri.pool)
+        .await
+        .unwrap();
+    assert!(
+        usize::try_from(ranked_files).unwrap() * 2 >= nodes,
+        "file ranks left at the pre-persist zero: {ranked_files}/{nodes}"
+    );
+    assert!(ranked_symbols > 0, "symbol ranks were not written");
+    let entry = codeindex::store::meta(&ri.pool, "entry_points")
+        .await
+        .unwrap();
+    assert!(
+        entry.as_deref().is_some_and(|s| s.starts_with('[')),
+        "entry_points meta missing: {entry:?}"
+    );
+    // Wall clock is only a ceiling. On loaded 333 cold persist of ~4400 nodes
+    // was 1.49–2.66 s (this worktree, load 11–17, 2026-12-09) and warm (9
+    // iterations) took the same time as cold (50), so the clock is the
+    // machine. The 2000 ms debug bound failed 2/3 alone (gate-b47: 2.002 s
+    // and 2.430 s) and at 4.148 s on 2026-12-06 beside other suites. 10 s is
+    // above that precedent and still rejects a per-row fsync blow-up. The
+    // batch and iteration asserts above are what catch a real regression.
+    let ceiling_ms = if cfg!(debug_assertions) { 10_000 } else { 500 };
+    assert!(
+        cold.as_millis() < ceiling_ms,
+        "rank persist exceeded the load ceiling ({ceiling_ms} ms): {cold:?}"
     );
 }
 

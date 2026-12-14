@@ -831,6 +831,7 @@ pub(crate) mod tests {
             errors: 1,
             error_tools: vec!["read_file".to_owned()],
             users: vec!["Investigate prc_v2_cache failure in pump.rs".to_owned()],
+            ..Default::default()
         };
         idx.append_markers(s1, vec![m1.clone()])
             .await
@@ -1307,6 +1308,7 @@ pub(crate) mod tests {
                 errors: 0,
                 error_tools: Vec::new(),
                 users: vec!["remote_deleted_secret".to_owned()],
+                ..Default::default()
             }],
         )
         .await
@@ -1727,6 +1729,7 @@ pub(crate) mod tests {
             errors: 0,
             error_tools: Vec::new(),
             users: vec!["first".into()],
+            ..Default::default()
         };
         let m2 = markers::Marker {
             from_seq: 4,
@@ -1739,6 +1742,7 @@ pub(crate) mod tests {
             errors: 0,
             error_tools: Vec::new(),
             users: vec!["second".into()],
+            ..Default::default()
         };
         idx.append_markers(src, vec![m1.clone(), m2.clone()])
             .await

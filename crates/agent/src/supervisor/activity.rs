@@ -3531,6 +3531,7 @@ mod tests {
                     keep: None,
                     scope: crate::CancelScope::default(),
                     reason: crate::CancelReason::default(),
+                    hold_queue: false,
                 })
                 .await
                 .unwrap();
@@ -4414,6 +4415,7 @@ mod tests {
                         keep: None,
                         scope: crate::CancelScope::default(),
                         reason: crate::CancelReason::default(),
+                        hold_queue: false,
                     })
                     .await
                     .unwrap();
@@ -4941,6 +4943,7 @@ mod tests {
                         keep: None,
                         scope: crate::CancelScope::default(),
                         reason: crate::CancelReason::default(),
+                        hold_queue: false,
                     })
                     .await
                     .unwrap();
@@ -5258,6 +5261,7 @@ mod tests {
                         keep: None,
                         scope: crate::CancelScope::default(),
                         reason: crate::CancelReason::default(),
+                        hold_queue: false,
                     })
                     .await
                     .unwrap();

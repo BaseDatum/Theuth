@@ -103,6 +103,7 @@ import { ContextPicker } from './ContextPicker'
 import { MicButton } from './MicButton'
 import { useNoteRecorder } from './use-note-recorder'
 import { StopButton } from './StopButton'
+import { StopHoldMenu } from './StopHoldMenu'
 import { CancelHint, DeleteNote, RecordingMeta, reduced, type Stage } from './VoiceHold'
 import { HeldStrip } from './HeldStrip'
 import { PendingNoteBubble } from './PendingNote'
@@ -483,6 +484,8 @@ export function Composer({
   // must queue (steer, shown as a chip), and only the explicit stop/interject may cancel it.
   const running = turnRunning || activity === 'compacting'
   const queued = useSessionField(session ?? '', 'queued')
+  /** The queue minus the inputs a "Stop and hold queue" parked: those start no turn and are not steers waiting on this one. */
+  const steers = queued?.filter((q) => !q.held)
   const keys = useShortcuts((s) => s.chords)
   const model = useSessionField(session ?? '', 'model')
   const parent = useSessionField(session ?? '', 'parent')
@@ -1555,12 +1558,12 @@ export function Composer({
   /** Item 8: ⌘↩ / a long press with an empty box while steers are queued — cancel the turn and deliver them now,
    * in order, as the next input. Withdraw before cancel: cancel's epoch bump would stale them where they stand. */
   const flush = async () => {
-    if (!session || !queued?.length || busy) return
+    if (!session || !steers?.length || busy) return
     setBusy(true)
     try {
       // `withdraw` answers the text only: the files come from our queue (empty after a reload).
       const inputs: { body: string; files: string[] }[] = []
-      for (const q of queued) inputs.push({ body: await api.withdraw(session, q.id), files: q.files ?? [] })
+      for (const q of steers) inputs.push({ body: await api.withdraw(session, q.id), files: q.files ?? [] })
       await api.cancel(session, null, 'input')
       const { applyEvents } = useSessions.getState()
       for (const { body, files } of inputs) {
@@ -1580,7 +1583,7 @@ export function Composer({
   // The composer's phase and its two gestures (`lib/composer-state`): Enter / the button, and ⌘↩ / a long press.
   // While dictating, the heard words are in `text` already (`lib/dictation-buffer`).
   const filled = Boolean(text.trim() || skills.length || held || carries)
-  const at = phase(Boolean(session && running), queued?.length ?? 0)
+  const at = phase(Boolean(session && running), steers?.length ?? 0)
   const stopping = at !== 'idle' && !!session && !playing
   // The Stop→Send hand-off (`SendButton`'s `arrive`), decided in render so Send's first frame is already Stop's red
   // disc: nothing paints between the two. It ends on the draw-in's last animation, or the next change of button.
@@ -1621,6 +1624,11 @@ export function Composer({
       (ran) => ran && scope === 'tree' && toast(`Stopped ${descendants} agent${descendants === 1 ? '' : 's'}`),
       (e: unknown) => toast.error(e instanceof Error ? e.message : String(e)),
     )
+  }
+  /** "Stop and hold queue": the same Stop, with the queue kept out of the drain that follows it (`hold_queue`). */
+  const stopAndHold = () => {
+    if (!session) return
+    routed(session, () => api.cancel(session, 'root', 'stop', true)).then(undefined, (e: unknown) => toast.error(e instanceof Error ? e.message : String(e)))
   }
   const escState = useRef<StopState>(STOP_IDLE)
   /** The key of the Esc chord while it is down (`null` between presses). */
@@ -2291,6 +2299,7 @@ export function Composer({
                     </TooltipContent>
                   </Tooltip>
                 )}
+                {at === 'queued' && <StopHoldMenu onHold={stopAndHold} />}
                 <StopButton count={descendants} ring={ring} onStop={stop} />
               </>
             ) : (

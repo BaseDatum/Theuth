@@ -347,6 +347,8 @@ pub enum ResumeCause {
     Transfer,
     /// Taken from an unreachable owner, which may still be executing.
     Takeover,
+    /// `suspended{usage_limit}`: parked on a provider usage limit until reset.
+    UsageLimit,
 }
 
 impl ResumeCause {
@@ -358,6 +360,7 @@ impl ResumeCause {
             Self::Update => "update",
             Self::Transfer => "transfer",
             Self::Takeover => "takeover",
+            Self::UsageLimit => "usage_limit",
         }
     }
 
@@ -369,6 +372,7 @@ impl ResumeCause {
             "update" => Self::Update,
             "transfer" => Self::Transfer,
             "takeover" => Self::Takeover,
+            "usage_limit" => Self::UsageLimit,
             _ => return None,
         })
     }
@@ -376,12 +380,14 @@ impl ResumeCause {
     /// §6.3's boot rule for a turn found in the journal (`resume_scan`, the
     /// `resume_turn` RPC): the newest `suspended{reason}` → `shutdown` for
     /// `shutdown` / `parent_gone` / `drain`, `update` for `update`,
-    /// `transfer` for `release`; no `suspended` row → `crash`.
+    /// `transfer` for `release`, `usage_limit` for `usage_limit`; no
+    /// `suspended` row → `crash`.
     pub fn from_journal(kind: ResumeKind, suspended_reason: Option<&str>) -> Self {
         match (kind, suspended_reason) {
             (ResumeKind::Interrupted, _) => Self::Crash,
             (ResumeKind::Suspended, Some("update")) => Self::Update,
             (ResumeKind::Suspended, Some("release")) => Self::Transfer,
+            (ResumeKind::Suspended, Some("usage_limit")) => Self::UsageLimit,
             (ResumeKind::Suspended, _) => Self::Shutdown,
         }
     }
@@ -427,6 +433,9 @@ pub struct ResumePlan {
     pub calls: Vec<JournaledCall>,
     /// The open model call's partial, for the UI (§8.1).
     pub partial: Option<PartialContent>,
+    /// When a `usage_limit` suspension is scheduled to resume automatically
+    /// (persisted in the newest `suspended` step's `resume_at` payload).
+    pub resume_at: Option<DateTime<Utc>>,
 }
 
 /// One `resume_reports` row (§8.2, migration 0035): the [`ResumeReport`] a

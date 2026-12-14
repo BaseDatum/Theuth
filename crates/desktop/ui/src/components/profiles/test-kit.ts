@@ -14,6 +14,7 @@ export function summary(name: string, over: Partial<ProfileSummary> & { states?:
   const { states, ...rest } = over
   return {
     name,
+    builtin: false,
     description: null,
     groups: Object.fromEntries(GROUP_IDS.map((id) => [id, states?.[id] ?? 'off'])),
     mcp: [],

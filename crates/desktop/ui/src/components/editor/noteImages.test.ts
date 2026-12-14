@@ -8,10 +8,6 @@ import { SLASH_KEYS, filterNoteSlashItems } from './Editor'
 import {
   type BlockLike,
   type InsertableEditor,
-  MAX_AUDIO_BYTES,
-  MAX_FILE_BYTES,
-  MAX_IMAGE_BYTES,
-  MAX_PDF_BYTES,
   createNoteImageResolver,
   createNoteImageUploader,
   createNotePasteHandler,
@@ -24,7 +20,6 @@ import {
   insertNoteImages,
   isAttachmentPath,
   isImageFile,
-  maxBytesForFile,
   parseSingleBareUrl,
   sanitizeExt,
 } from './noteImages'
@@ -162,14 +157,6 @@ describe('path and file predicates', () => {
     expect(fileExtFor(new File(['x'], '', { type: 'video/mp4' }))).toBe('mp4')
   })
 
-  test('maxBytesForFile matches server caps per kind', () => {
-    expect(maxBytesForFile(new File(['x'], 'a.png', { type: 'image/png' }), 'png').maxBytes).toBe(MAX_IMAGE_BYTES)
-    expect(maxBytesForFile(new File(['x'], 'a.pdf', { type: 'application/pdf' }), 'pdf').maxBytes).toBe(MAX_PDF_BYTES)
-    expect(maxBytesForFile(new File(['x'], 'a.mp3', { type: 'audio/mpeg' }), 'mp3').maxBytes).toBe(MAX_AUDIO_BYTES)
-    expect(maxBytesForFile(new File(['x'], 'a.mp4', { type: 'video/mp4' }), 'mp4').maxBytes).toBe(MAX_AUDIO_BYTES)
-    expect(maxBytesForFile(new File(['x'], 'a.zip', { type: 'application/zip' }), 'zip').maxBytes).toBe(MAX_FILE_BYTES)
-  })
-
   test('extractTransferFiles prefers items over files and falls back to files', () => {
     const f1 = new File(['a'], 'a.png', { type: 'image/png' })
     const f2 = new File(['b'], 'b.png', { type: 'image/png' })
@@ -258,35 +245,34 @@ describe('createNoteImageUploader', () => {
     })
   })
 
-  test('enforces client-side size caps before calling putAttachment and cleans up empty placeholders', async () => {
+  test('has no client-side size refusal: image, audio, PDF and generic files of any size go to putAttachment', async () => {
     const makeSized = (name: string, type: string, size: number) => {
       const f = new File(['x'], name, { type })
       Object.defineProperty(f, 'size', { value: size })
       return f
     }
-
+    const MiB = 1024 * 1024
     const cases = [
-      { file: makeSized('huge.png', 'image/png', MAX_IMAGE_BYTES + 1), expected: /5 MiB/ },
-      { file: makeSized('long.mp3', 'audio/mpeg', MAX_AUDIO_BYTES + 1), expected: /16 MiB/ },
-      { file: makeSized('giant.pdf', 'application/pdf', MAX_PDF_BYTES + 1), expected: /32 MiB/ },
-      { file: makeSized('archive.zip', 'application/zip', MAX_FILE_BYTES + 1), expected: /32 MiB/ },
+      makeSized('huge.png', 'image/png', 20 * MiB),
+      makeSized('long.mp3', 'audio/mpeg', 20 * MiB),
+      makeSized('giant.pdf', 'application/pdf', 64 * MiB),
+      makeSized('archive.zip', 'application/zip', 64 * MiB),
     ]
 
-    for (const { file, expected } of cases) {
+    for (const file of cases) {
       const notifyError = vi.fn()
-      const put = vi.fn()
-      const editor = makeFakeEditor([{ id: 'tmp1', type: 'file', props: { url: '' } }])
+      const put = vi.fn(async () => 'attachments/0123456789abcdef.bin')
       const upload = createNoteImageUploader({
         getApi: () => ({}) as Api,
-        getEditor: () => editor,
+        getEditor: () => makeFakeEditor([]),
         notifyError,
         put,
+        seed: vi.fn(),
       })
 
-      await expect(upload(file, 'tmp1')).rejects.toThrow(expected)
-      expect(put).not.toHaveBeenCalled()
-      expect(notifyError).toHaveBeenCalledWith(expect.stringMatching(expected))
-      expect(editor.getBlock('tmp1')).toBeUndefined()
+      await expect(upload(file)).resolves.toBeTruthy()
+      expect(put).toHaveBeenCalledTimes(1)
+      expect(notifyError).not.toHaveBeenCalled()
     }
   })
 
@@ -306,11 +292,11 @@ describe('createNoteImageUploader', () => {
     expect(editor.getBlock('img1')).toBeUndefined()
   })
 
-  test('notifies error and removes empty placeholder block when putAttachment fails (e.g. >5 MiB cap)', async () => {
+  test('notifies error and removes empty placeholder block when putAttachment fails (e.g. a server-side error)', async () => {
     const notifyError = vi.fn()
     const editor = makeFakeEditor([{ id: 'img1', type: 'image', props: { url: '' } }])
     const put = vi.fn(async () => {
-      throw new Error('attachment is 6000000 bytes; the cap for .png is 5242880')
+      throw new Error('rpc: request body too large')
     })
 
     const upload = createNoteImageUploader({
@@ -321,8 +307,8 @@ describe('createNoteImageUploader', () => {
     })
 
     const file = new File(['big'], 'huge.png', { type: 'image/png' })
-    await expect(upload(file, 'img1')).rejects.toThrow(/cap for \.png/)
-    expect(notifyError).toHaveBeenCalledWith('attachment is 6000000 bytes; the cap for .png is 5242880')
+    await expect(upload(file, 'img1')).rejects.toThrow(/too large/)
+    expect(notifyError).toHaveBeenCalledWith('rpc: request body too large')
     expect(editor.getBlock('img1')).toBeUndefined()
   })
 
@@ -330,7 +316,7 @@ describe('createNoteImageUploader', () => {
     const notifyError = vi.fn()
     const editor = makeFakeEditor([{ id: 'img1', type: 'image', props: { url: 'attachments/existing12345678.png', name: 'old.png' } }])
     const put = vi.fn(async () => {
-      throw new Error('attachment is 6000000 bytes; the cap for .png is 5242880')
+      throw new Error('rpc: request body too large')
     })
 
     const upload = createNoteImageUploader({
@@ -341,8 +327,8 @@ describe('createNoteImageUploader', () => {
     })
 
     const file = new File(['big'], 'replacement.png', { type: 'image/png' })
-    await expect(upload(file, 'img1')).rejects.toThrow(/cap for \.png/)
-    expect(notifyError).toHaveBeenCalledWith('attachment is 6000000 bytes; the cap for .png is 5242880')
+    await expect(upload(file, 'img1')).rejects.toThrow(/too large/)
+    expect(notifyError).toHaveBeenCalledWith('rpc: request body too large')
     expect(editor.getBlock('img1')?.props?.url).toBe('attachments/existing12345678.png')
   })
 

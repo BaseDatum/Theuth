@@ -228,6 +228,7 @@ async fn run(cx: &mut Cx<'_>, name: &'static str, arg: &str) -> anyhow::Result<R
                     keep: None,
                     scope: agent::CancelScope::Root,
                     reason: agent::CancelReason::Stop,
+                    hold_queue: false,
                 })
                 .await
                 .map_err(err)?;
@@ -251,6 +252,7 @@ async fn run(cx: &mut Cx<'_>, name: &'static str, arg: &str) -> anyhow::Result<R
                             keep: None,
                             scope: agent::CancelScope::Root,
                             reason: agent::CancelReason::Stop,
+                            hold_queue: false,
                         })
                         .await
                         .map_err(err)?;

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Row, Section } from '@/components/settings/shared'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -26,6 +26,9 @@ export function Appearance() {
   const collapse = useToolRuns((s) => s.collapse)
   const showNudges = useNudges((s) => s.show)
   const linksInTile = useLinkSettings((s) => s.inTile)
+  const linksError = useLinkSettings((s) => s.error)
+  // A refusal belongs to the visit that caused it.
+  useEffect(() => useLinkSettings.getState().clearError, [])
   return (
     <>
       <Section title="Interface">
@@ -73,7 +76,16 @@ export function Appearance() {
       <Section title="Links">
         <Row
           label="Open links in theuth's browser"
-          description="Opens clicked links beside the chat (full screen on a phone). Hold ⌘/Ctrl or long-press for the system browser."
+          description={
+            <>
+              Opens clicked links beside the chat (full screen on a phone). Hold ⌘/Ctrl or long-press for the system browser.
+              {linksError && (
+                <span role="alert" className="mt-1 block text-destructive">
+                  Could not save this setting: {linksError}
+                </span>
+              )}
+            </>
+          }
         >
           <Switch aria-label="Open links in theuth's browser" checked={linksInTile} onCheckedChange={useLinkSettings.getState().setInTile} />
         </Row>

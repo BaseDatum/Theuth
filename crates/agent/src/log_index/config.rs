@@ -33,7 +33,7 @@ pub struct LogConfig {
     pub index_cap_chars: u32,
     /// Turns covered by one trim marker (1..=64).
     pub marker_turns: u32,
-    /// Byte ceiling for a single rendered marker (120..=1,000).
+    /// Byte ceiling for a single rendered marker (120..=1,000; default 500).
     pub marker_bytes: u32,
     /// Marker view budget before coarsening (4,000..=64,000).
     pub view_bytes: u32,
@@ -54,7 +54,7 @@ impl Default for LogConfig {
             trigram: true,
             index_cap_chars: 65_536,
             marker_turns: 8,
-            marker_bytes: 300,
+            marker_bytes: 500,
             view_bytes: 16_000,
             prefetch_bytes: 2_000,
             query_ms: 2_000,
@@ -102,7 +102,7 @@ mod tests {
         assert!(cfg.trigram);
         assert_eq!(cfg.index_cap_chars, 65_536);
         assert_eq!(cfg.marker_turns, 8);
-        assert_eq!(cfg.marker_bytes, 300);
+        assert_eq!(cfg.marker_bytes, 500);
         assert_eq!(cfg.view_bytes, 16_000);
         assert_eq!(cfg.prefetch_bytes, 2_000);
         assert_eq!(cfg.query_ms, 2_000);

@@ -415,6 +415,13 @@ pub struct AgentFile {
     #[serde(default)]
     #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
     pub suggestions: bool,
+    /// Usage-limit model fallback (`fallback:` in `agents/<name>.md`): in order, the
+    /// `{harness?, model}` entries a desk — and its native children that name no
+    /// model — continue on when the current model answers with a provider usage
+    /// limit. Empty = `roster.fallback`; a spent list falls through to the park.
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub fallback: Vec<agent::FallbackModel>,
     /// Optional per-agent concurrency and hourly rate limits (`limits:` in `agents/<name>.md`).
     #[serde(default)]
     #[cfg_attr(feature = "ts", ts(optional))]
@@ -494,6 +501,8 @@ struct AgentFileDe {
     #[serde(default)]
     suggestions: Option<bool>,
     #[serde(default)]
+    fallback: Vec<agent::FallbackModel>,
+    #[serde(default)]
     limits: Option<AgentLimits>,
     #[serde(default)]
     profiles: Option<Vec<String>>,
@@ -537,6 +546,7 @@ impl<'de> Deserialize<'de> for AgentFile {
             memory_effort: raw.memory_effort,
             streams: raw.streams,
             suggestions,
+            fallback: raw.fallback,
             limits,
             profiles: raw.profiles,
             tools_extra: raw.tools_extra,
@@ -739,6 +749,10 @@ mod tests {
             memory_effort: Some("medium".into()),
             streams: 4,
             suggestions: true,
+            fallback: vec![agent::FallbackModel {
+                harness: Some("agy".into()),
+                model: "claude-sonnet-5-5".into(),
+            }],
             limits: Some(AgentLimits {
                 max_live_children: Some(4),
                 max_live_children_agent: Some(8),
@@ -780,6 +794,7 @@ mod tests {
             memory_effort: _,
             streams: _,
             suggestions: _,
+            fallback: _,
             limits: _,
             profiles: _,
             tools_extra: _,

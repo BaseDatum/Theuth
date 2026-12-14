@@ -965,15 +965,20 @@ impl Store {
             });
         let mut kind = ResumeKind::Interrupted;
         let mut suspended_reason = None;
+        let mut suspended_resume_at = None;
         let mut newest = None;
         for s in steps.iter().rev() {
             match StepKind::parse(&s.kind) {
                 Some(StepKind::AssistantPartial) => continue,
                 Some(StepKind::Suspended) => {
                     kind = ResumeKind::Suspended;
-                    // The newest `suspended` row's reason names the cause (139 §6.3).
+                    // The newest `suspended` row's reason names the cause (139 §6.3)
+                    // and may carry a persisted `resume_at` for usage-limit parking.
                     if suspended_reason.is_none() {
-                        suspended_reason = json(&s.payload)["reason"].as_str().map(str::to_owned);
+                        let p = json(&s.payload);
+                        suspended_reason = p["reason"].as_str().map(str::to_owned);
+                        suspended_resume_at =
+                            p["resume_at"].as_str().and_then(|v| parse_dt(v).ok());
                     }
                 }
                 Some(k) => {
@@ -1048,6 +1053,7 @@ impl Store {
             last,
             calls,
             partial,
+            resume_at: suspended_resume_at,
         })
     }
 

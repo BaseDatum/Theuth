@@ -173,6 +173,7 @@ impl Port for LivePort {
                 keep: None,
                 scope: agent::CancelScope::Root,
                 reason: agent::CancelReason::Stop,
+                hold_queue: false,
             }),
         )
         .await

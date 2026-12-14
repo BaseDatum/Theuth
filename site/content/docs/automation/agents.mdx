@@ -36,7 +36,7 @@ For every agent that is active (not paused, not an unapproved proposal) theuth k
 - At most `roster.max_rounds` (3) child rounds per task per episode.
 - A role missing from the roster is a proposal, not a hire: the desk calls `agent_propose` (see [Approving a proposal](#walkthrough-approving-a-proposal)).
 
-A desk's work is grouped into **episodes**. An episode closes when the desk is idle for `roster.episode_idle_secs` (21600 s = 6 h), reaches `roster.episode_context_pct` (60 %) of its context window, the thread ends, or theuth shuts down. The closing turn writes a journal (Done / Open / Next / Notes, capped at `roster.journal_max_bytes` = 8192) to `~/.theuth/roster/journal/<name>.md`, which the next episode reads back. Before the journal it asks the desk to record what it learned with `knowledge_put` and to share team-relevant items with `knowledge_share`. Tasks still checked out at close without a `continuing` disposition become `blocked: no continuation`. A pause closes the episode too, but without the journal turn and without blocking anything (see [Pausing](#pausing)).
+A desk's work is grouped into **episodes**. An episode closes when the desk is idle for `roster.episode_idle_secs` (21600 s = 6 h), reaches `roster.episode_context_pct` (60 %) of its context window, the thread ends, or theuth shuts down. The closing turn writes a journal (Done / Open / Next / Notes, capped at `roster.journal_max_bytes` = 8192) to `~/.theuth/roster/journal/<name>.md`, which the next episode reads back. Before the journal it asks the desk to record what it learned with `knowledge_put` and to share team-relevant items with `knowledge_share`. Tasks still checked out at close without a `continuing` disposition become `blocked: no continuation`. `log` and `endless` desks never close on context, so a long-lived one would carry a stale journal: when such a desk has been idle for 30 minutes (no turn, stream or child at work), its journal is older than `roster.journal_refresh_secs` (86400 s = 1 day) and it has been active since, the roster sends it the same journal turn — naming its desk ledger and board rows as sources — and writes the reply to the journal file without closing the episode or retiring the session. A pause closes the episode too, but without the journal turn and without blocking anything (see [Pausing](#pausing)).
 
 Desks and the task board are tightly coupled; [Tasks](/docs/automation/tasks) covers wakes, checkouts and dispositions in detail.
 
@@ -253,6 +253,7 @@ roster:
   episode_idle_secs: 21600    # desk idle → episode closes, journal written
   episode_context_pct: 60     # …or at this % of the context window
   journal_max_bytes: 8192     # ceiling on roster/journal/<name>.md
+  journal_refresh_secs: 86400 # idle log/endless desk's journal older than this is rewritten, session kept; 0 = off
   max_rounds: 3               # child rounds per task per episode
   theuth_model: null          # theuth's desk model; null = the new-session default
   theuth_effort: null         # theuth's desk effort; null = the new-session default

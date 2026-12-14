@@ -199,6 +199,7 @@ prints JSON, oldest first. `--owner` takes `agent:<name>` or `user`; `--state` a
 | `roster.decision_wait_secs` | `120` | How long `escalate` waits live for an answer before parking. |
 | `roster.max_rounds` | `3` | Follow-up child rounds a desk may spawn per task per episode. |
 | `roster.episode_idle_secs` | `21600` | Desk idle time before its episode closes (open checkouts become `blocked: no continuation`). |
+| `roster.journal_refresh_secs` | `86400` | Age after which an idle, active-since `log`/`endless` desk's journal is rewritten without closing its episode (`0` = off). |
 | `roster.attention.weights.task_per_weight` / `task_ranked_project` / `task_max` | `10` / `10` / `100` | Inbox points a task's priority adds (per weight point, for a ranked project, cap). |
 
 Config is read at startup; edits need a restart.

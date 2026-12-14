@@ -1,9 +1,10 @@
 import { useMemo } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useAction } from '@/components/settings/shared'
 import { queryKeys, useApi } from '@/lib/rpc'
 import { useQuerySupport } from '@/rpc/capabilities'
 import type { Profile } from '@/rpc/bindings/method.agent.input'
+import type { ProfileOffer } from '@/rpc/bindings/method.agent.output'
 
 /** Whether the connected engine has profiles (`profiles_list`). Older engines do not: hide the feature, do not call. */
 export function useProfilesSupported(): boolean {
@@ -36,6 +37,60 @@ export function useDeleteProfile(opts: { onSuccess?: (name: string) => void } = 
   return useAction((name: string) => api.profile_delete(name), {
     keys: [queryKeys.profiles],
     onSuccess: (_, name) => opts.onSuccess?.(name),
+    onError: () => undefined,
+  })
+}
+
+/** Newest offer first; the id breaks a tie so the order never flickers between refetches. */
+const newestFirst = (offers: ProfileOffer[]): ProfileOffer[] => [...offers].sort((a, b) => b.offered_at_ms - a.offered_at_ms || a.id.localeCompare(b.id))
+
+/** How often the Attention page re-reads the offers while it is mounted (a plugin can be installed outside this window). */
+export const OFFERS_POLL_MS = 30_000
+
+/**
+ * `profile_offers_list()`: the pending suggested profiles, newest first. Nothing in them is applied until accepted.
+ * `live` (the Attention page): refetch on mount, on window focus and every `OFFERS_POLL_MS`; the engine publishes no
+ * offer event, so plugin / MCP install events invalidate the same key (`lib/rpc.ts`). Off on an engine without it.
+ */
+export function useProfileOffers({ live = false }: { live?: boolean } = {}) {
+  const supported = useQuerySupport(['profile_offers_list'])
+  const api = useApi()
+  return useQuery({
+    enabled: supported,
+    queryKey: queryKeys.profileOffers,
+    queryFn: () => api.profile_offers_list(),
+    select: newestFirst,
+    ...(live ? { refetchOnMount: 'always' as const, refetchOnWindowFocus: 'always' as const, refetchInterval: OFFERS_POLL_MS } : {}),
+  })
+}
+
+/** Take an offer out of the cached list now; the invalidation that follows confirms it. */
+function dropOffer(qc: ReturnType<typeof useQueryClient>, id: string) {
+  qc.setQueryData<ProfileOffer[]>(queryKeys.profileOffers, (old) => old?.filter((o) => o.id !== id))
+}
+
+/**
+ * `profile_offer_accept(id, name)`: creates the profile (the `profile_put` path; `name` renames it), then refetches both
+ * `profile_offers_list` and `profiles_list`. The engine refuses a name that is a built-in or an existing profile and keeps
+ * the offer pending: read the message from `.error`, it is not toasted.
+ */
+export function useAcceptOffer() {
+  const api = useApi()
+  const qc = useQueryClient()
+  return useAction(({ id, name }: { id: string; name: string | undefined }) => api.profile_offer_accept(id, name), {
+    keys: [queryKeys.profileOffers, queryKeys.profiles],
+    onSuccess: (_, { id }) => dropOffer(qc, id),
+    onError: () => undefined,
+  })
+}
+
+/** `profile_offer_dismiss(id)`: the offer goes and the same source + content is never offered again; no profile changes. Not toasted. */
+export function useDismissOffer() {
+  const api = useApi()
+  const qc = useQueryClient()
+  return useAction((id: string) => api.profile_offer_dismiss(id), {
+    keys: [queryKeys.profileOffers],
+    onSuccess: (_, id) => dropOffer(qc, id),
     onError: () => undefined,
   })
 }

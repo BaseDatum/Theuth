@@ -3,7 +3,163 @@
 //! wake-up wrappers. Pure functions; the loop owns the `last_stamp` state.
 
 use chrono::{DateTime, Local, Utc};
-use std::time::Duration;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// Injectable clock for rate-limit waits and usage-limit parking so tests can
+/// advance virtual time deterministically without real sleeps.
+pub trait ParkClock: Send + Sync + std::fmt::Debug {
+    /// Current wall clock in Unix milliseconds.
+    fn now_ms(&self) -> u64;
+
+    /// Current wall clock as `DateTime<Utc>`.
+    fn now_utc(&self) -> DateTime<Utc> {
+        DateTime::<Utc>::from_timestamp_millis(i64::try_from(self.now_ms()).unwrap_or(0))
+            .unwrap_or_else(Utc::now)
+    }
+
+    /// Resolve once `self.now_ms() >= deadline_ms`.
+    fn sleep_until(&self, deadline_ms: u64) -> Pin<Box<dyn Future<Output = ()> + Send + '_>>;
+
+    /// Resolve after `duration` elapses on this clock.
+    fn sleep(&self, duration: Duration) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        let delta = u64::try_from(duration.as_millis()).unwrap_or(u64::MAX);
+        self.sleep_until(self.now_ms().saturating_add(delta))
+    }
+}
+
+/// Real wall clock backed by `SystemTime` + `tokio::time::sleep`.
+#[derive(Debug, Default)]
+pub struct SystemParkClock;
+
+impl ParkClock for SystemParkClock {
+    fn now_ms(&self) -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+    }
+
+    fn sleep_until(&self, deadline_ms: u64) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        let wait = Duration::from_millis(deadline_ms.saturating_sub(self.now_ms()));
+        Box::pin(async move {
+            if !wait.is_zero() {
+                tokio::time::sleep(wait).await;
+            }
+        })
+    }
+
+    fn sleep(&self, duration: Duration) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        Box::pin(async move {
+            if !duration.is_zero() {
+                tokio::time::sleep(duration).await;
+            }
+        })
+    }
+}
+
+/// Shared default system clock.
+pub fn system_clock() -> Arc<dyn ParkClock> {
+    Arc::new(SystemParkClock)
+}
+
+/// Controllable virtual clock for tests: `sleep` / `sleep_until` record waits
+/// and resolve immediately once [`Self::advance_ms`] or [`Self::set_ms`] moves
+/// the clock to or past the deadline.
+#[cfg(any(test, feature = "test-support"))]
+pub struct MockParkClock {
+    now_ms: std::sync::atomic::AtomicU64,
+    tx: tokio::sync::watch::Sender<u64>,
+    waits: parking_lot::Mutex<Vec<(u64, u64)>>,
+    waiters: std::sync::atomic::AtomicUsize,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl std::fmt::Debug for MockParkClock {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MockParkClock")
+            .field("now_ms", &self.now_ms())
+            .finish()
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl MockParkClock {
+    /// Start the virtual clock at `initial_ms` (Unix ms).
+    pub fn new(initial_ms: u64) -> Arc<Self> {
+        let (tx, _) = tokio::sync::watch::channel(initial_ms);
+        Arc::new(Self {
+            now_ms: std::sync::atomic::AtomicU64::new(initial_ms),
+            tx,
+            waits: parking_lot::Mutex::new(Vec::new()),
+            waiters: std::sync::atomic::AtomicUsize::new(0),
+        })
+    }
+
+    /// Set the virtual clock to `ms` and wake any waiters whose deadline has passed.
+    pub fn set_ms(&self, ms: u64) {
+        self.now_ms.store(ms, std::sync::atomic::Ordering::SeqCst);
+        let _ = self.tx.send(ms);
+    }
+
+    /// Advance the virtual clock by `delta_ms` milliseconds.
+    pub fn advance_ms(&self, delta_ms: u64) {
+        let next = self
+            .now_ms
+            .fetch_add(delta_ms, std::sync::atomic::Ordering::SeqCst)
+            .saturating_add(delta_ms);
+        let _ = self.tx.send(next);
+    }
+
+    /// Advance the virtual clock by `duration`.
+    pub fn advance(&self, duration: Duration) {
+        let delta = u64::try_from(duration.as_millis()).unwrap_or(u64::MAX);
+        self.advance_ms(delta);
+    }
+
+    /// Every `(start_ms, deadline_ms)` requested via `sleep` / `sleep_until`.
+    pub fn recorded_waits(&self) -> Vec<(u64, u64)> {
+        self.waits.lock().clone()
+    }
+
+    /// Number of tasks currently awaiting a sleep on this clock.
+    pub fn waiter_count(&self) -> usize {
+        self.waiters.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl ParkClock for MockParkClock {
+    fn now_ms(&self) -> u64 {
+        self.now_ms.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn sleep_until(&self, deadline_ms: u64) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        let start = self.now_ms();
+        self.waits.lock().push((start, deadline_ms));
+        let mut rx = self.tx.subscribe();
+        Box::pin(async move {
+            if self.now_ms() >= deadline_ms {
+                return;
+            }
+            struct WaiterGuard<'a>(&'a std::sync::atomic::AtomicUsize);
+            impl Drop for WaiterGuard<'_> {
+                fn drop(&mut self) {
+                    self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                }
+            }
+            self.waiters
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let _guard = WaiterGuard(&self.waiters);
+            while self.now_ms() < deadline_ms {
+                if rx.changed().await.is_err() {
+                    break;
+                }
+            }
+        })
+    }
+}
 
 /// Minimum wall time between two stamps in one session (74 §3). A user
 /// turn or tool result landing sooner than this after the last stamp gets

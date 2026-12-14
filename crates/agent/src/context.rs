@@ -2085,6 +2085,47 @@ pub(crate) fn injected(text: &str) -> Option<&'static str> {
     group
 }
 
+/// Lead tags of harness blocks that [`injected`] does not classify (and must
+/// not: its callers card or hide only the notes they know). Stream and
+/// sibling notices, the desktop's session context, a task-graph send and the
+/// whiteboard blocks.
+const HARNESS_LEAD_ONLY: &[&str] = &[
+    "stream",
+    "sibling",
+    "session_context",
+    "task_graph",
+    "whiteboard",
+    "whiteboard_changes",
+];
+
+/// Whether a user unit's text is (or, clipped, still opens as) a harness
+/// block rather than the owner's own words: everything [`injected`]
+/// classifies, a `Wake: ` row, or a text that LEADS with a harness wrapper /
+/// bare engine note / [`HARNESS_LEAD_ONLY`] tag. The lead test also holds for
+/// a clipped copy whose closing tag was cut off (a stored suggestion).
+/// [`injected`] itself is unchanged, so its other callers behave as before.
+pub(crate) fn harness_block(text: &str) -> bool {
+    if injected(text).is_some() {
+        return true;
+    }
+    let t = crate::clock::strip(text).trim_start();
+    if t.starts_with("Wake: ") {
+        return true;
+    }
+    let Some(open) = t.strip_prefix('<') else {
+        return false;
+    };
+    let end = open
+        .find(|c: char| c == '>' || c == '/' || c.is_whitespace())
+        .unwrap_or(open.len());
+    let name = &open[..end];
+    let bare = open[end..].starts_with('>');
+    HARNESS_WRAPPERS.contains(&name)
+        || HARNESS_SELF_CLOSING.contains(&name)
+        || bare && HARNESS_NOTES.contains(&name)
+        || HARNESS_LEAD_ONLY.contains(&name)
+}
+
 /// The inside of a leading wrapper element (`<knowledge>\nX\n</knowledge>` →
 /// `X`…); `text` itself when it does not open with a tag.
 fn wrapper_body(text: &str) -> &str {

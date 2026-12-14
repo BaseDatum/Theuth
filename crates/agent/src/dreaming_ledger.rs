@@ -25,8 +25,9 @@ pub const MAX_ERROR_CHARS: usize = 300;
 
 /// `ask` on the supervisor → `Result<Ledger, String>` (136 §2.2): everything
 /// that happened between `since` and `until` (RFC 3339), minus `exclude` (the
-/// dreaming session and its children) and, with `owner_only`, minus desks and
-/// agents' sessions.
+/// dreaming session and its children) and, with `owner_only`, minus agents'
+/// work: a desk tree contributes only the messages the owner typed into its
+/// root session (task wakes, nudges, peer and other injected rows skipped).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct LedgerSince {
     /// Window start, RFC 3339.
@@ -36,7 +37,8 @@ pub struct LedgerSince {
     /// Sessions left out (the asking routine's tree).
     #[serde(default)]
     pub exclude: Vec<SessionId>,
-    /// Only the owner's own sessions (no desks, no agents' work sessions).
+    /// Only the owner's own words and sessions: no agents' work sessions, and
+    /// a desk tree only as the owner's plain typed messages.
     #[serde(default)]
     pub owner_only: bool,
 }

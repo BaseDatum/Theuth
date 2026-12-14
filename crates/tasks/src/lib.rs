@@ -735,6 +735,20 @@ pub struct ReleaseWake {
     pub min_backoff_ms: u64,
 }
 
+/// `tell`: a desk's turn parked on a provider usage limit; hold wakes for
+/// `agent` until `resume_at_ms` so the desk isn't re-woken into the same limit.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct HoldDeskUntil {
+    /// Agent name.
+    pub agent: String,
+    /// Unix milliseconds when the parked turn will resume.
+    pub resume_at_ms: u64,
+}
+
+/// `tell`: a desk's parked turn resumed or ended; lift any usage-limit wake hold.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ClearDeskHold(pub String);
+
 /// `ask` → `Result<Task, String>`: the 67 §7.3 rule on one task (70
 /// DESK-PROTOCOL: a desk turn nudged once and still not moving it) —
 /// `blocked: no continuation`, `why` in the thread, the agent's manager woken.
@@ -2097,6 +2111,30 @@ impl Message<ReleaseWake> for Tasks {
         if let Err(e) = self.ledger.release_wake(&m.wake, m.min_backoff_ms).await {
             tracing::error!(wake = %m.wake.id, "wake not released: {e}");
         }
+    }
+}
+
+impl Message<HoldDeskUntil> for Tasks {
+    type Reply = ();
+
+    async fn handle(
+        &mut self,
+        m: HoldDeskUntil,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.ledger.hold_agent_until(&m.agent, m.resume_at_ms);
+    }
+}
+
+impl Message<ClearDeskHold> for Tasks {
+    type Reply = ();
+
+    async fn handle(
+        &mut self,
+        m: ClearDeskHold,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.ledger.clear_agent_hold(&m.0);
     }
 }
 

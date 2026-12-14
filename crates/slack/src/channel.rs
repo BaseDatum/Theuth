@@ -139,6 +139,7 @@ impl Port for Actors {
                 keep: None,
                 scope: agent::CancelScope::Root,
                 reason: agent::CancelReason::Stop,
+                hold_queue: false,
             })
             .await
             .map_err(|e| e.to_string())
@@ -2987,6 +2988,9 @@ impl Worker {
             | AgentEvent::InputQueued { .. }
             | AgentEvent::InputInjected { .. }
             | AgentEvent::InputWithdrawn { .. }
+            // Held-queue state is the desktop's; the thread sees nothing.
+            | AgentEvent::QueueHeld { .. }
+            | AgentEvent::QueueReleased { .. }
             | AgentEvent::ModelChanged { .. }
             | AgentEvent::DefaultModelChanged { .. }
             | AgentEvent::HarnessModelChanged { .. }

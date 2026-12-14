@@ -20,6 +20,14 @@ struct LimitsFrontMatter {
     max_model_calls_per_hour: Option<f64>,
 }
 
+/// One `fallback:` entry: `{harness?, model}`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FallbackFrontMatter {
+    harness: Option<String>,
+    model: String,
+}
+
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 struct FrontMatter {
@@ -51,6 +59,7 @@ struct FrontMatter {
     /// so fractional values return a clear validation error.
     streams: Option<f64>,
     suggestions: Option<bool>,
+    fallback: Option<Vec<FallbackFrontMatter>>,
     limits: Option<LimitsFrontMatter>,
     profiles: Option<Vec<String>>,
     tools_extra: Option<Vec<String>>,
@@ -243,6 +252,18 @@ pub fn parse(name: &str, text: &str) -> Result<AgentFile, String> {
         memory_effort: trimmed(fm.memory_effort),
         streams,
         suggestions: fm.suggestions.unwrap_or(false),
+        fallback: fm
+            .fallback
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|f| {
+                let model = f.model.trim().to_owned();
+                (!model.is_empty()).then(|| agent::FallbackModel {
+                    harness: trimmed(f.harness),
+                    model,
+                })
+            })
+            .collect(),
         limits,
         profiles: fm.profiles.map(|l| {
             l.into_iter()
@@ -370,6 +391,19 @@ pub fn render(f: &AgentFile) -> String {
     }
     if f.suggestions {
         s.push_str("suggestions: true\n");
+    }
+    if !f.fallback.is_empty() {
+        s.push_str("fallback:\n");
+        for e in &f.fallback {
+            match e.harness.as_deref() {
+                Some(h) => s.push_str(&format!(
+                    "  - harness: {}\n    model: {}\n",
+                    yaml_str(h),
+                    yaml_str(&e.model)
+                )),
+                None => s.push_str(&format!("  - model: {}\n", yaml_str(&e.model))),
+            }
+        }
     }
     if let Some(l) = f.limits.as_ref().filter(|l| !l.is_empty()) {
         s.push_str("limits:\n");
@@ -532,6 +566,7 @@ pub fn default_agent(data_dir: &Path, model: Option<String>) -> AgentFile {
         memory_effort: None,
         streams: 1,
         suggestions: true,
+        fallback: Vec::new(),
         limits: None,
         profiles: None,
         tools_extra: Vec::new(),
@@ -1091,6 +1126,7 @@ mod tests {
             memory_effort: Some("8000".into()),
             streams: 3,
             suggestions: true,
+            fallback: Vec::new(),
             limits: Some(AgentLimits {
                 max_live_children: Some(4),
                 max_live_children_agent: Some(10),
@@ -1165,6 +1201,7 @@ mod tests {
             memory_effort: Some("8000".into()),
             streams: 3,
             suggestions: true,
+            fallback: Vec::new(),
             limits: Some(AgentLimits {
                 max_live_children: Some(4),
                 max_live_children_agent: Some(10),
@@ -1188,6 +1225,7 @@ mod tests {
             title: "Theuth: custom".into(),
             reports_to: "owner".into(),
             suggestions: false,
+            fallback: Vec::new(),
             ..hired
         };
         let theuth_json = serde_json::to_string(&theuth).unwrap();
@@ -1275,6 +1313,41 @@ mod tests {
                 "{bad} -> {e}"
             );
         }
+    }
+
+    #[test]
+    fn fallback_frontmatter_round_trips_and_defaults_empty() {
+        let none = parse("ops", "---\ntitle: Ops\n---\nOps.").unwrap();
+        assert!(none.fallback.is_empty());
+        assert!(!render(&none).contains("fallback"));
+        let f = parse(
+            "ops",
+            "---\nfallback:\n  - harness: agy\n    model: claude-sonnet-5-5\n  - model: anthropic/claude-sonnet-5-5\n---\nOps.",
+        )
+        .unwrap();
+        assert_eq!(
+            f.fallback,
+            vec![
+                agent::FallbackModel {
+                    harness: Some("agy".into()),
+                    model: "claude-sonnet-5-5".into()
+                },
+                agent::FallbackModel {
+                    harness: None,
+                    model: "anthropic/claude-sonnet-5-5".into()
+                },
+            ]
+        );
+        let again = parse("ops", &render(&f)).unwrap();
+        assert_eq!(again.fallback, f.fallback);
+        // An unknown key inside an entry is refused, not dropped.
+        assert!(
+            parse(
+                "ops",
+                "---\nfallback:\n  - model: x\n    effort: high\n---\nOps."
+            )
+            .is_err()
+        );
     }
 
     #[test]

@@ -45,6 +45,8 @@ mod menu_edit;
 mod menu_tile;
 #[cfg(desktop)]
 mod models;
+#[cfg(desktop)]
+mod open_path;
 mod pages;
 #[cfg(desktop)]
 mod point;
@@ -500,6 +502,7 @@ mod desktop {
             commands::pasteboard_clear_if,
             commands::media_notes_read,
             commands::media_notes_write,
+            commands::open_path,
             sso::sso_listen,
             sso::sso_wait,
             sso::sso_cancel,

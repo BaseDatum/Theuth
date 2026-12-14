@@ -65,6 +65,12 @@ test('badge is the inbox length and hides at zero', () => {
   expect(badgeCount([item('a'), item('b'), item('c')])).toBe(3)
 })
 
+test('pending profile offers count in the badge, alone or with items', () => {
+  expect(badgeCount(undefined, 2)).toBe(2)
+  expect(badgeCount([item('a')], 2)).toBe(3)
+  expect(badgeCount([], 0)).toBeNull()
+})
+
 test('live rows prepend newest-first, dedupe by id and cap the list', () => {
   const list = [row(3), row(2), row(1)]
   expect(appendActivity(list, row(4)).map((e) => e.id)).toEqual([4, 3, 2, 1])

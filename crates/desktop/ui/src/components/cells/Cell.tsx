@@ -1,7 +1,7 @@
 import { useQuerySupport } from '@/rpc/capabilities'
 // Owner: U1
 import { useQuery } from '@tanstack/react-query'
-import { openPath } from '@tauri-apps/plugin-opener'
+import { openPath } from '@/lib/open-path'
 import { AlertTriangle, Check, ChevronDown, Circle, Copy, Eye, EyeOff, FileText, History, Loader2, Play, Square, X } from 'lucide-react'
 import { ThetaGlyph } from '@/components/Mark'
 import { createContext, lazy, type ReactNode, Suspense, useContext, useEffect, useRef, useState } from 'react'

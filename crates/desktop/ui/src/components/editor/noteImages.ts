@@ -1,6 +1,6 @@
 import { getBlockInfoAtNearest, getNodeId } from '@blocknote/core'
 import { normalizeFileAttachId } from '@/lib/attach'
-import { extOf, fmtBytes, putAttachment, resolveFile, seedFile } from '@/lib/files'
+import { extOf, putAttachment, resolveFile, seedFile } from '@/lib/files'
 import { notify } from '@/lib/notify'
 import type { Api } from '@/rpc/bindings/client'
 
@@ -17,15 +17,6 @@ const MIME_EXT: Record<string, string> = {
   'vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'xlsx',
   'vnd.openxmlformats-officedocument.presentationml.presentation': 'pptx',
 }
-
-/** Server `put_attachment` caps (`crates/agent/src/rpc_attachments.rs`). */
-export const MAX_IMAGE_BYTES = 5 * 1024 * 1024
-export const MAX_PDF_BYTES = 32 * 1024 * 1024
-export const MAX_AUDIO_BYTES = 16 * 1024 * 1024
-export const MAX_FILE_BYTES = 32 * 1024 * 1024
-
-const IMAGE_CAP_EXT = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg'])
-const AUDIO_CAP_EXT = new Set(['m4a', 'mp4', 'webm', 'ogg', 'opus', 'mp3', 'wav'])
 
 /** Sanitize an extension candidate for `put_attachment`: ASCII alphanumeric ≤16 chars, else `''`. */
 export function sanitizeExt(raw: string): string {
@@ -52,15 +43,6 @@ export function fileExtFor(file: Blob & { name?: string }): string {
 /** Safe alphanumeric extension for `put_attachment` from an image file's name or MIME subtype. */
 export function imageExtFor(file: Blob & { name?: string }): string {
   return fileExtFor(file) || 'png'
-}
-
-/** Client-side size cap matching `crates/agent/src/rpc_attachments.rs`. */
-export function maxBytesForFile(file: Pick<File, 'type' | 'name'>, ext: string): { maxBytes: number; label: string } {
-  const e = ext.toLowerCase()
-  if (IMAGE_CAP_EXT.has(e) || isImageFile(file)) return { maxBytes: MAX_IMAGE_BYTES, label: '5 MiB' }
-  if (AUDIO_CAP_EXT.has(e) || file.type.startsWith('audio/')) return { maxBytes: MAX_AUDIO_BYTES, label: '16 MiB' }
-  if (e === 'pdf' || file.type === 'application/pdf') return { maxBytes: MAX_PDF_BYTES, label: '32 MiB' }
-  return { maxBytes: MAX_FILE_BYTES, label: '32 MiB' }
 }
 
 /** Whether `url` is a portable relative attachment path (`attachments/<name>`) stored in a note. */
@@ -167,10 +149,6 @@ export function createNoteImageUploader({
     try {
       const image = isImageFile(file)
       const ext = image ? imageExtFor(file) : fileExtFor(file)
-      const { maxBytes, label } = maxBytesForFile(file, ext)
-      if (file.size > maxBytes) {
-        throw new Error(`${file.name || 'File'} is too large (${fmtBytes(file.size)}; max ${label})`)
-      }
       const api = getApi()
       if (!api) {
         throw new Error(`Not connected — could not upload ${image ? 'image' : 'file'}`)

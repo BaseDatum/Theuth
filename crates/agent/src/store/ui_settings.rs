@@ -15,6 +15,13 @@ pub const UI_SETTINGS_TABLES: [&str; 1] = ["ui_settings"];
 /// Fixed row key for the user's preferred IANA time zones.
 pub const TIMEZONES_KEY: &str = "ui.timezones";
 
+/// Fixed row key for "open clicked links in theuth's web tile" (JSON `true`/`false`; unset is
+/// [`DEFAULT_OPEN_LINKS_IN_TILE`]).
+pub const OPEN_LINKS_IN_TILE_KEY: &str = "ui.open_links_in_tile";
+
+/// Default for [`OPEN_LINKS_IN_TILE_KEY`]: clicked links open in the system browser.
+pub const DEFAULT_OPEN_LINKS_IN_TILE: bool = false;
+
 /// Maximum number of preferred time zones stored in [`TIMEZONES_KEY`].
 pub const MAX_TIMEZONES: usize = 6;
 
@@ -85,6 +92,36 @@ impl Store {
         .execute(&self.write)
         .await?;
         Ok(cleaned)
+    }
+}
+
+impl Store {
+    /// Read the owner-wide "open links in theuth's browser tile" setting
+    /// (`ui.open_links_in_tile`), `false` when unset or unreadable.
+    pub async fn open_links_in_tile(&self) -> anyhow::Result<bool> {
+        let raw: Option<Option<String>> =
+            sqlx::query_scalar("SELECT value FROM ui_settings WHERE key = ?")
+                .bind(OPEN_LINKS_IN_TILE_KEY)
+                .fetch_optional(&self.read)
+                .await?;
+        let Some(Some(json)) = raw else {
+            return Ok(DEFAULT_OPEN_LINKS_IN_TILE);
+        };
+        Ok(serde_json::from_str::<bool>(&json).unwrap_or(DEFAULT_OPEN_LINKS_IN_TILE))
+    }
+
+    /// Store the owner-wide "open links in theuth's browser tile" setting
+    /// (`ui.open_links_in_tile`); it replicates to every engine of the mesh.
+    pub async fn set_open_links_in_tile(&self, on: bool) -> anyhow::Result<bool> {
+        sqlx::query(
+            "INSERT INTO ui_settings (key, value) VALUES (?, ?) \
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        )
+        .bind(OPEN_LINKS_IN_TILE_KEY)
+        .bind(serde_json::to_string(&on)?)
+        .execute(&self.write)
+        .await?;
+        Ok(on)
     }
 }
 
@@ -215,6 +252,61 @@ mod tests {
             eb.apply(&batch).await.unwrap();
         }
         assert_eq!(b.timezones().await.unwrap(), vec!["Europe/Kyiv"]);
+    }
+
+    /// `ui.open_links_in_tile` is `false` until set, then survives a reopen.
+    #[tokio::test]
+    async fn open_links_in_tile_defaults_false_and_persists() {
+        let dir = crate::test_dir("ui-links-default");
+        let store = open_in(dir.path()).await;
+        assert!(!store.open_links_in_tile().await.unwrap());
+
+        assert!(store.set_open_links_in_tile(true).await.unwrap());
+        assert!(store.open_links_in_tile().await.unwrap());
+
+        drop(store);
+        let reopened = open_in(dir.path()).await;
+        assert!(reopened.open_links_in_tile().await.unwrap());
+        reopened.set_open_links_in_tile(false).await.unwrap();
+        assert!(!reopened.open_links_in_tile().await.unwrap());
+    }
+
+    /// Two peers on the real record replica: `ui.open_links_in_tile` set on A reads `true` on B,
+    /// while B still reads the `false` default before the batch is applied.
+    #[tokio::test]
+    async fn open_links_in_tile_replicates_across_two_peers() {
+        let open_peer = |name: &'static str| async move {
+            let dir = crate::test_dir(name);
+            let store = open_in(dir.path()).await;
+            let engine = replica::Engine::open(&dir.path().join("replica.sqlite"))
+                .await
+                .unwrap();
+            let handle = engine
+                .attach(&store.write, &UI_SETTINGS_TABLES)
+                .await
+                .unwrap();
+            (store, engine, handle, dir)
+        };
+
+        let (a, ea, ha, _da) = open_peer("ui-links-rep-a").await;
+        let (b, eb, _hb, _db) = open_peer("ui-links-rep-b").await;
+        let mut a_feed = ea.subscribe();
+
+        assert!(!b.open_links_in_tile().await.unwrap());
+
+        a.set_open_links_in_tile(true).await.unwrap();
+        ha.flush().await.unwrap();
+        while let Ok(batch) = a_feed.try_recv() {
+            eb.apply(&batch).await.unwrap();
+        }
+        assert!(b.open_links_in_tile().await.unwrap());
+
+        a.set_open_links_in_tile(false).await.unwrap();
+        ha.flush().await.unwrap();
+        while let Ok(batch) = a_feed.try_recv() {
+            eb.apply(&batch).await.unwrap();
+        }
+        assert!(!b.open_links_in_tile().await.unwrap());
     }
 
     #[test]

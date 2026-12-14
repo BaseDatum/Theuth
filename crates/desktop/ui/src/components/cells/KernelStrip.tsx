@@ -1,5 +1,5 @@
 // Owner: U1
-import { openPath } from '@tauri-apps/plugin-opener'
+import { openPath } from '@/lib/open-path'
 import { ChevronDown, MoreHorizontal } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { notify as toast } from '@/lib/notify'

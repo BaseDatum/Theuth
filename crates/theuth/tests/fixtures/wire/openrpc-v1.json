@@ -1795,6 +1795,66 @@
             "type": "object"
           },
           {
+            "description": "A `hold_queue` Stop kept these queued inputs out of the drain ([`Cancel::hold_queue`]):\nthey stay queued, `held: true` in [`QueuedInput`], and start no turn until released.",
+            "properties": {
+              "ids": {
+                "description": "The held inputs' ids, in queue order.",
+                "items": {
+                  "$ref": "#/components/schemas/event.agent_2eevents.output.InputId"
+                },
+                "type": "array"
+              },
+              "session": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/event.agent_2eevents.output.SessionId"
+                  }
+                ],
+                "description": "Session."
+              },
+              "type": {
+                "const": "QueueHeld",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "session",
+              "ids"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Held inputs went back to the normal drain ([`QueueReleaseHeld`]); each follows with\n`InputInjected` once it enters a turn. A discard is `InputWithdrawn` per id instead.",
+            "properties": {
+              "ids": {
+                "description": "The released inputs' ids, in queue order.",
+                "items": {
+                  "$ref": "#/components/schemas/event.agent_2eevents.output.InputId"
+                },
+                "type": "array"
+              },
+              "session": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/event.agent_2eevents.output.SessionId"
+                  }
+                ],
+                "description": "Session."
+              },
+              "type": {
+                "const": "QueueReleased",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "session",
+              "ids"
+            ],
+            "type": "object"
+          },
+          {
             "description": "145 §0.3: harness inputs parked behind a closed spoken window.",
             "properties": {
               "count": {
@@ -3063,11 +3123,19 @@
             "type": "object"
           },
           {
-            "description": "109 §9: a drain could not finish the turn; a `suspended` step was written.",
+            "description": "109 §9: a drain, an iOS background suspension or a usage-limit park suspended the turn; a\n`suspended` step was written.",
             "properties": {
               "reason": {
-                "description": "`shutdown` | `update` | `parent_gone`.",
+                "description": "`shutdown` | `update` | `parent_gone` (engine drain), `ios_background` (mobile\nbackground suspension) | `usage_limit` (provider usage-limit park).",
                 "type": "string"
+              },
+              "resume_at": {
+                "description": "With `reason == \"usage_limit\"`: when the turn will resume automatically; `None` otherwise.",
+                "format": "date-time",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "session": {
                 "allOf": [
@@ -4187,6 +4255,11 @@
           {
             "const": "takeover",
             "description": "Taken from an unreachable owner, which may still be executing.",
+            "type": "string"
+          },
+          {
+            "const": "usage_limit",
+            "description": "`suspended{usage_limit}`: parked on a provider usage limit until reset.",
             "type": "string"
           }
         ]
@@ -5516,6 +5589,66 @@
             "type": "object"
           },
           {
+            "description": "A `hold_queue` Stop kept these queued inputs out of the drain ([`Cancel::hold_queue`]):\nthey stay queued, `held: true` in [`QueuedInput`], and start no turn until released.",
+            "properties": {
+              "ids": {
+                "description": "The held inputs' ids, in queue order.",
+                "items": {
+                  "$ref": "#/components/schemas/event.agent_2eevents.receiver.InputId"
+                },
+                "type": "array"
+              },
+              "session": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/event.agent_2eevents.receiver.SessionId"
+                  }
+                ],
+                "description": "Session."
+              },
+              "type": {
+                "const": "QueueHeld",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "session",
+              "ids"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Held inputs went back to the normal drain ([`QueueReleaseHeld`]); each follows with\n`InputInjected` once it enters a turn. A discard is `InputWithdrawn` per id instead.",
+            "properties": {
+              "ids": {
+                "description": "The released inputs' ids, in queue order.",
+                "items": {
+                  "$ref": "#/components/schemas/event.agent_2eevents.receiver.InputId"
+                },
+                "type": "array"
+              },
+              "session": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/event.agent_2eevents.receiver.SessionId"
+                  }
+                ],
+                "description": "Session."
+              },
+              "type": {
+                "const": "QueueReleased",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "session",
+              "ids"
+            ],
+            "type": "object"
+          },
+          {
             "description": "145 §0.3: harness inputs parked behind a closed spoken window.",
             "properties": {
               "count": {
@@ -6767,11 +6900,19 @@
             "type": "object"
           },
           {
-            "description": "109 §9: a drain could not finish the turn; a `suspended` step was written.",
+            "description": "109 §9: a drain, an iOS background suspension or a usage-limit park suspended the turn; a\n`suspended` step was written.",
             "properties": {
               "reason": {
-                "description": "`shutdown` | `update` | `parent_gone`.",
+                "description": "`shutdown` | `update` | `parent_gone` (engine drain), `ios_background` (mobile\nbackground suspension) | `usage_limit` (provider usage-limit park).",
                 "type": "string"
+              },
+              "resume_at": {
+                "description": "With `reason == \"usage_limit\"`: when the turn will resume automatically; `None` otherwise.",
+                "format": "date-time",
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "session": {
                 "allOf": [
@@ -7884,6 +8025,11 @@
           {
             "const": "takeover",
             "description": "Taken from an unreachable owner, which may still be executing.",
+            "type": "string"
+          },
+          {
+            "const": "usage_limit",
+            "description": "`suspended{usage_limit}`: parked on a provider usage limit until reset.",
             "type": "string"
           }
         ]
@@ -51637,8 +51783,8 @@
             "type": "integer"
           },
           "marker_bytes": {
-            "default": 300,
-            "description": "Byte ceiling for a single rendered marker (120..=1,000).",
+            "default": 500,
+            "description": "Byte ceiling for a single rendered marker (120..=1,000; default 500).",
             "format": "uint32",
             "minimum": 0,
             "type": "integer"
@@ -59297,8 +59443,8 @@
             "type": "integer"
           },
           "marker_bytes": {
-            "default": 300,
-            "description": "Byte ceiling for a single rendered marker (120..=1,000).",
+            "default": 500,
+            "description": "Byte ceiling for a single rendered marker (120..=1,000; default 500).",
             "format": "uint32",
             "minimum": 0,
             "type": "integer"
@@ -60168,6 +60314,19 @@
             "type": "string"
           }
         ]
+      },
+      "method.agent.output.OpenLinksInTileResponse": {
+        "description": "Wire response for `open_links_in_tile_get` and `open_links_in_tile_set`.",
+        "properties": {
+          "open_links_in_tile": {
+            "description": "Clicked http(s) links open in theuth's web tile instead of the system browser\n(default `false`).",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "open_links_in_tile"
+        ],
+        "type": "object"
       },
       "method.agent.output.OscMarkKind": {
         "description": "OSC 133 mark kind mirrored on `TerminalEvent::Mark`.",
@@ -62349,6 +62508,10 @@
             },
             "type": "array"
           },
+          "held": {
+            "description": "A Stop with `hold_queue` kept this input out of the drain: it starts no turn until\n[`QueueReleaseHeld`]; withdraw or [`QueueDiscardHeld`] drops it. Absent (`false`) on every\nordinary queued input, so an older client reads the list unchanged.",
+            "type": "boolean"
+          },
           "id": {
             "allOf": [
               {
@@ -62615,6 +62778,11 @@
             "const": "takeover",
             "description": "Taken from an unreachable owner, which may still be executing.",
             "type": "string"
+          },
+          {
+            "const": "usage_limit",
+            "description": "`suspended{usage_limit}`: parked on a provider usage limit until reset.",
+            "type": "string"
           }
         ]
       },
@@ -62758,6 +62926,14 @@
             ],
             "default": null,
             "description": "The counts the resumed step settled with (`resume_reports`), once it\ndid; `None` while the resume is still running or for old engines."
+          },
+          "resume_at": {
+            "description": "When a turn parked on a provider usage limit (`cause == usage_limit`)\nis scheduled to resume automatically. Absent otherwise.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "resumed": {
             "default": false,
@@ -73410,8 +73586,8 @@
             "type": "integer"
           },
           "marker_bytes": {
-            "default": 300,
-            "description": "Byte ceiling for a single rendered marker (120..=1,000).",
+            "default": 500,
+            "description": "Byte ceiling for a single rendered marker (120..=1,000; default 500).",
             "format": "uint32",
             "minimum": 0,
             "type": "integer"
@@ -74252,6 +74428,19 @@
             "type": "string"
           }
         ]
+      },
+      "method.agent.receiver.OpenLinksInTileResponse": {
+        "description": "Wire response for `open_links_in_tile_get` and `open_links_in_tile_set`.",
+        "properties": {
+          "open_links_in_tile": {
+            "description": "Clicked http(s) links open in theuth's web tile instead of the system browser\n(default `false`).",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "open_links_in_tile"
+        ],
+        "type": "object"
       },
       "method.agent.receiver.OscMarkKind": {
         "description": "OSC 133 mark kind mirrored on `TerminalEvent::Mark`.",
@@ -76368,6 +76557,10 @@
             },
             "type": "array"
           },
+          "held": {
+            "description": "A Stop with `hold_queue` kept this input out of the drain: it starts no turn until\n[`QueueReleaseHeld`]; withdraw or [`QueueDiscardHeld`] drops it. Absent (`false`) on every\nordinary queued input, so an older client reads the list unchanged.",
+            "type": "boolean"
+          },
           "id": {
             "allOf": [
               {
@@ -76624,6 +76817,11 @@
             "const": "takeover",
             "description": "Taken from an unreachable owner, which may still be executing.",
             "type": "string"
+          },
+          {
+            "const": "usage_limit",
+            "description": "`suspended{usage_limit}`: parked on a provider usage limit until reset.",
+            "type": "string"
           }
         ]
       },
@@ -76767,6 +76965,14 @@
             ],
             "default": null,
             "description": "The counts the resumed step settled with (`resume_reports`), once it\ndid; `None` while the resume is still running or for old engines."
+          },
+          "resume_at": {
+            "description": "When a turn parked on a provider usage limit (`cause == usage_limit`)\nis scheduled to resume automatically. Absent otherwise.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "resumed": {
             "default": false,
@@ -128309,11 +128515,6 @@
             "const": "retired",
             "description": "Left the hint shelf for good (a warning whose trigger is gone).",
             "type": "string"
-          },
-          {
-            "const": "proposed",
-            "description": "Shared procedure/warning written or edited by a non-manager agent,\nawaiting manager or owner approval before being hinted to other agents.",
-            "type": "string"
           }
         ]
       },
@@ -128538,13 +128739,6 @@
       "method.knowledge.output.Meta": {
         "description": "A concept's frontmatter as the harness reads it (10 §2.2).",
         "properties": {
-          "approved_by": {
-            "description": "Frontmatter `approved_by`: who approved a shared `procedure` or\n`warning` (`user` or `agent:<manager>`). Serialised only when set.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
           "consolidated_at": {
             "description": "Frontmatter `consolidated_at` (136 D5): RFC 3339 of dreaming's last\nwrite. Identity (`source`, `timestamp`) is never restamped by dreaming;\nthis is the only trace of its touch. Serialised only when set.",
             "type": [
@@ -128784,11 +128978,6 @@
           {
             "const": "retired",
             "description": "Left the hint shelf for good (a warning whose trigger is gone).",
-            "type": "string"
-          },
-          {
-            "const": "proposed",
-            "description": "Shared procedure/warning written or edited by a non-manager agent,\nawaiting manager or owner approval before being hinted to other agents.",
             "type": "string"
           }
         ]
@@ -129042,13 +129231,6 @@
       "method.knowledge.receiver.Meta": {
         "description": "A concept's frontmatter as the harness reads it (10 §2.2).",
         "properties": {
-          "approved_by": {
-            "description": "Frontmatter `approved_by`: who approved a shared `procedure` or\n`warning` (`user` or `agent:<manager>`). Serialised only when set.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
           "consolidated_at": {
             "description": "Frontmatter `consolidated_at` (136 D5): RFC 3339 of dreaming's last\nwrite. Identity (`source`, `timestamp`) is never restamped by dreaming;\nthis is the only trace of its touch. Serialised only when set.",
             "type": [
@@ -129275,11 +129457,6 @@
           {
             "const": "retired",
             "description": "Left the hint shelf for good (a warning whose trigger is gone).",
-            "type": "string"
-          },
-          {
-            "const": "proposed",
-            "description": "Shared procedure/warning written or edited by a non-manager agent,\nawaiting manager or owner approval before being hinted to other agents.",
             "type": "string"
           }
         ]
@@ -142990,6 +143167,14 @@
             },
             "type": "array"
           },
+          "fallback": {
+            "default": [],
+            "description": "Usage-limit model fallback (`fallback:` in `agents/<name>.md`): in order, the\n`{harness?, model}` entries a desk — and its native children that name no\nmodel — continue on when the current model answers with a provider usage\nlimit. Empty = `roster.fallback`; a spent list falls through to the park.",
+            "items": {
+              "$ref": "#/components/schemas/method.roster.input.FallbackModel"
+            },
+            "type": "array"
+          },
           "isolated_memory": {
             "default": false,
             "description": "Local, separate knowledge bundle (196); independent of context memory mode.",
@@ -143676,6 +143861,27 @@
             "type": "object"
           }
         ]
+      },
+      "method.roster.input.FallbackModel": {
+        "description": "One entry of a per-agent `fallback:` list (`agents/<name>.md`, `roster.fallback`):\nthe model a desk, and its native children that named none, continue on when\nthe current one answers with a provider usage limit. `harness` names an\nexternal harness for the entry (`agy`, `omp`, ...); a native session applies\nonly entries without one.",
+        "properties": {
+          "harness": {
+            "default": null,
+            "description": "External harness for this entry; `None` = a native theuth session.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model": {
+            "description": "`provider/model` or a bare model id.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "model"
+        ],
+        "type": "object"
       },
       "method.roster.input.Kind": {
         "description": "What a reference points at. `id` is whatever the read tool for the kind\naccepts: `DocId`, concept id (optionally `@<commit>`), artifact `call_id`,\n`SessionId`, `MeetingId`, `attachments/<sha16>[.<ext>]` for a local file, or\n`<engine>:<id>` for an open terminal.",
@@ -144478,6 +144684,14 @@
             },
             "type": "array"
           },
+          "fallback": {
+            "default": [],
+            "description": "Usage-limit model fallback (`fallback:` in `agents/<name>.md`): in order, the\n`{harness?, model}` entries a desk — and its native children that name no\nmodel — continue on when the current model answers with a provider usage\nlimit. Empty = `roster.fallback`; a spent list falls through to the park.",
+            "items": {
+              "$ref": "#/components/schemas/method.roster.output.FallbackModel"
+            },
+            "type": "array"
+          },
           "isolated_memory": {
             "default": false,
             "description": "Local, separate knowledge bundle (196); independent of context memory mode.",
@@ -144719,6 +144933,7 @@
           "memory_effort",
           "streams",
           "suggestions",
+          "fallback",
           "limits",
           "body"
         ],
@@ -146000,6 +146215,28 @@
         "required": [
           "engine",
           "file"
+        ],
+        "type": "object"
+      },
+      "method.roster.output.FallbackModel": {
+        "description": "One entry of a per-agent `fallback:` list (`agents/<name>.md`, `roster.fallback`):\nthe model a desk, and its native children that named none, continue on when\nthe current one answers with a provider usage limit. `harness` names an\nexternal harness for the entry (`agy`, `omp`, ...); a native session applies\nonly entries without one.",
+        "properties": {
+          "harness": {
+            "default": null,
+            "description": "External harness for this entry; `None` = a native theuth session.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model": {
+            "description": "`provider/model` or a bare model id.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "harness",
+          "model"
         ],
         "type": "object"
       },
@@ -147507,6 +147744,14 @@
             },
             "type": "array"
           },
+          "fallback": {
+            "default": [],
+            "description": "Usage-limit model fallback (`fallback:` in `agents/<name>.md`): in order, the\n`{harness?, model}` entries a desk — and its native children that name no\nmodel — continue on when the current model answers with a provider usage\nlimit. Empty = `roster.fallback`; a spent list falls through to the park.",
+            "items": {
+              "$ref": "#/components/schemas/method.roster.receiver.FallbackModel"
+            },
+            "type": "array"
+          },
           "isolated_memory": {
             "default": false,
             "description": "Local, separate knowledge bundle (196); independent of context memory mode.",
@@ -148966,6 +149211,27 @@
         "required": [
           "engine",
           "file"
+        ],
+        "type": "object"
+      },
+      "method.roster.receiver.FallbackModel": {
+        "description": "One entry of a per-agent `fallback:` list (`agents/<name>.md`, `roster.fallback`):\nthe model a desk, and its native children that named none, continue on when\nthe current one answers with a provider usage limit. `harness` names an\nexternal harness for the entry (`agy`, `omp`, ...); a native session applies\nonly entries without one.",
+        "properties": {
+          "harness": {
+            "default": null,
+            "description": "External harness for this entry; `None` = a native theuth session.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model": {
+            "description": "`provider/model` or a bare model id.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "model"
         ],
         "type": "object"
       },
@@ -152353,13 +152619,6 @@
       "method.rpc_2dcompose.output.Meta": {
         "description": "A concept's frontmatter as the harness reads it (10 §2.2).",
         "properties": {
-          "approved_by": {
-            "description": "Frontmatter `approved_by`: who approved a shared `procedure` or\n`warning` (`user` or `agent:<manager>`). Serialised only when set.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
           "consolidated_at": {
             "description": "Frontmatter `consolidated_at` (136 D5): RFC 3339 of dreaming's last\nwrite. Identity (`source`, `timestamp`) is never restamped by dreaming;\nthis is the only trace of its touch. Serialised only when set.",
             "type": [
@@ -153668,11 +153927,6 @@
           {
             "const": "retired",
             "description": "Left the hint shelf for good (a warning whose trigger is gone).",
-            "type": "string"
-          },
-          {
-            "const": "proposed",
-            "description": "Shared procedure/warning written or edited by a non-manager agent,\nawaiting manager or owner approval before being hinted to other agents.",
             "type": "string"
           }
         ]
@@ -155574,13 +155828,6 @@
       "method.rpc_2dcompose.receiver.Meta": {
         "description": "A concept's frontmatter as the harness reads it (10 §2.2).",
         "properties": {
-          "approved_by": {
-            "description": "Frontmatter `approved_by`: who approved a shared `procedure` or\n`warning` (`user` or `agent:<manager>`). Serialised only when set.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
           "consolidated_at": {
             "description": "Frontmatter `consolidated_at` (136 D5): RFC 3339 of dreaming's last\nwrite. Identity (`source`, `timestamp`) is never restamped by dreaming;\nthis is the only trace of its touch. Serialised only when set.",
             "type": [
@@ -156860,11 +157107,6 @@
           {
             "const": "retired",
             "description": "Left the hint shelf for good (a warning whose trigger is gone).",
-            "type": "string"
-          },
-          {
-            "const": "proposed",
-            "description": "Shared procedure/warning written or edited by a non-manager agent,\nawaiting manager or owner approval before being hinted to other agents.",
             "type": "string"
           }
         ]
@@ -182669,6 +182911,19 @@
             ]
           },
           "x-theuth-aliases": []
+        },
+        {
+          "name": "hold_queue",
+          "required": false,
+          "schema": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": [
+            "holdQueue"
+          ]
         }
       ],
       "result": {
@@ -193092,32 +193347,6 @@
       "x-theuth-owner": "agent"
     },
     {
-      "name": "knowledge_approve",
-      "paramStructure": "by-position",
-      "params": [
-        {
-          "name": "id",
-          "required": true,
-          "schema": {
-            "type": "string"
-          },
-          "x-theuth-aliases": []
-        }
-      ],
-      "result": {
-        "name": "result",
-        "schema": {
-          "$ref": "#/components/schemas/method.knowledge.output.Meta"
-        },
-        "x-theuth-receiverSchema": {
-          "$ref": "#/components/schemas/method.knowledge.receiver.Meta"
-        }
-      },
-      "x-theuth-audience": "owner",
-      "x-theuth-namedParams": true,
-      "x-theuth-owner": "knowledge"
-    },
-    {
       "name": "knowledge_delete",
       "paramStructure": "by-position",
       "params": [
@@ -198508,6 +198737,49 @@
       "x-theuth-owner": "agent"
     },
     {
+      "name": "open_links_in_tile_get",
+      "paramStructure": "by-position",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.agent.output.OpenLinksInTileResponse"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.agent.receiver.OpenLinksInTileResponse"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
+      "name": "open_links_in_tile_set",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "on",
+          "required": true,
+          "schema": {
+            "type": "boolean"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.agent.output.OpenLinksInTileResponse"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.agent.receiver.OpenLinksInTileResponse"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
       "name": "packet_get",
       "paramStructure": "by-position",
       "params": [
@@ -200575,6 +200847,98 @@
         },
         "x-theuth-receiverSchema": {
           "type": "boolean"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
+      "name": "queue_discard_held",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "session",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.agent.input.SessionId"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "ids",
+          "required": false,
+          "schema": {
+            "items": {
+              "$ref": "#/components/schemas/method.agent.input.InputId"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "items": {
+            "$ref": "#/components/schemas/method.agent.output.InputId"
+          },
+          "type": "array"
+        },
+        "x-theuth-receiverSchema": {
+          "items": {
+            "$ref": "#/components/schemas/method.agent.receiver.InputId"
+          },
+          "type": "array"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
+      "name": "queue_release_held",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "session",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.agent.input.SessionId"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "ids",
+          "required": false,
+          "schema": {
+            "items": {
+              "$ref": "#/components/schemas/method.agent.input.InputId"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "items": {
+            "$ref": "#/components/schemas/method.agent.output.InputId"
+          },
+          "type": "array"
+        },
+        "x-theuth-receiverSchema": {
+          "items": {
+            "$ref": "#/components/schemas/method.agent.receiver.InputId"
+          },
+          "type": "array"
         }
       },
       "x-theuth-audience": "owner",

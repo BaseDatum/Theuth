@@ -39,7 +39,7 @@ pub struct LogConfig {
     pub trigram: bool,          // true
     pub index_cap_chars: u32,   // 65_536   (4_096..=1_048_576)
     pub marker_turns: u32,      // 8        (1..=64)
-    pub marker_bytes: u32,      // 300      (120..=1_000)
+    pub marker_bytes: u32,      // 500      (120..=1_000)
     pub view_bytes: u32,        // 16_000   (4_000..=64_000)
     pub prefetch_bytes: u32,    // 2_000    (0..=8_000)
     pub query_ms: u32,          // 2_000    (200..=10_000)

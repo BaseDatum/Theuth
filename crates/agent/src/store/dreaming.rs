@@ -6,7 +6,12 @@
 //!
 //! Private sessions live in their own `:memory:` store (51 §4.5) and are
 //! never in this one; `exclude` drops a session and its descendants;
-//! `owner_only` drops every tree whose root is a desk. Advisors (125) are
+//! `owner_only` lists no desk tree (no session row, turn, stop, tool error,
+//! question or cost) but keeps the owner's own typed messages in the desk's
+//! root session: every row `loop_::is_wake_or_harness_input` marks as
+//! machine input (task wakes, `<nudge>`, peer `<message>`, `<stream>`,
+//! `<reminder>`, `<job_result>`, `<schedule>`, …) and every `<knowledge>`
+//! note or `[app …]` press there is skipped. Advisors (125) are
 //! hidden children and never listed. Rows are compared on their RFC 3339
 //! text, so the bounds are normalised to the store's own format first.
 
@@ -111,6 +116,9 @@ impl Store {
             (cur.to_owned(), dropped)
         };
         let mut listed: Vec<LedgerSession> = Vec::new();
+        // `owner_only`: desk root sessions whose plain owner-typed messages
+        // are still mined (nothing else of a desk tree is).
+        let mut desk_owner: HashMap<String, SessionId> = HashMap::new();
         for (id, parent_id, desk, unattended, kind, created_at, updated_at, title, finished_at) in
             &rows
         {
@@ -127,13 +135,16 @@ impl Store {
                 continue;
             }
             let (root, dropped) = root_of(id);
-            if dropped
-                || isolated.contains(&root)
-                || (m.owner_only && desks.contains(root.as_str()))
-            {
+            if dropped || isolated.contains(&root) {
                 continue;
             }
             let Some(sid) = parse_id(id) else { continue };
+            if m.owner_only && desks.contains(root.as_str()) {
+                if parent_id.is_none() {
+                    desk_owner.insert(id.clone(), sid);
+                }
+                continue;
+            }
             let kind = match (parent_id, desk, unattended) {
                 (Some(_), _, _) => "child",
                 (None, Some(_), _) => "desk",
@@ -358,8 +369,10 @@ impl Store {
         let mut hinted: Vec<String> = Vec::new();
         let mut seen: HashSet<String> = HashSet::new();
         for (session, seq, at, body) in messages {
-            let Some(i) = by_id.get(&session).copied() else {
-                continue;
+            let (sid, on_desk) = match (by_id.get(&session), desk_owner.get(&session)) {
+                (Some(&i), _) => (listed[i].id, false),
+                (None, Some(&sid)) => (sid, true),
+                (None, None) => continue,
             };
             let Ok(msg) = serde_json::from_str::<ChatMessage>(&body) else {
                 continue;
@@ -379,6 +392,12 @@ impl Store {
             if text.is_empty() {
                 continue;
             }
+            // A desk is also fed by the machine: only plain typed words stay.
+            if on_desk
+                && (crate::loop_::is_wake_or_harness_input(text) || text.starts_with(['<', '[']))
+            {
+                continue;
+            }
             if let Some(note) = text.strip_prefix("<knowledge>") {
                 for id in hinted_ids(note) {
                     if seen.insert(id.to_owned()) {
@@ -388,7 +407,7 @@ impl Store {
                 continue;
             }
             let row = |text: &str| LedgerUserMessage {
-                session: listed[i].id,
+                session: sid,
                 seq,
                 at: at.clone(),
                 text: platform::text::cut_bytes(&redact(text), MAX_TEXT_BYTES).to_owned(),
@@ -425,7 +444,8 @@ mod tests {
     }
 
     /// Two durable sessions (one excluded as the dreaming tree, its child
-    /// too), a desk tree dropped by `owner_only`, an advisor never listed;
+    /// too), a desk tree not listed under `owner_only` (only its owner-typed
+    /// message is kept), an advisor never listed;
     /// every vector filled from fixture rows; the redactor applied; a private
     /// session lives in another store and is not here to begin with.
     #[tokio::test]
@@ -619,18 +639,21 @@ mod tests {
         assert_eq!(
             ids,
             [user],
-            "dream tree excluded, desk dropped, advisor hidden"
+            "dream tree excluded, desk not listed, advisor hidden"
         );
         let s = &l.sessions[0];
         assert_eq!(s.kind, "root");
         assert_eq!(s.title, "my [redacted] title");
         assert_eq!((s.turns, s.tool_calls, s.errors), (2, 2, 1));
         assert_eq!(s.model_cost_nanos, 250_000_000);
-        assert_eq!(l.user_messages.len(), 1);
+        // The desk's plain typed words stay (owner correction), nothing else of it.
+        assert_eq!(l.user_messages.len(), 2);
         assert_eq!(
             l.user_messages[0].text,
             "please fix the build with key [redacted] now"
         );
+        assert_eq!(l.user_messages[1].text, "desk's own words");
+        assert_eq!(l.user_messages[1].session, desk);
         assert_eq!(l.app_presses.len(), 1);
         assert_eq!(l.app_presses[0].text, "[app routine_draft accept]");
         assert_eq!(hinted, ["facts/a", "procedures/b"]);
@@ -704,6 +727,49 @@ mod tests {
             .await
             .unwrap();
         assert!(l.sessions.is_empty() && hinted.is_empty());
+    }
+
+    /// A desk is fed by the machine (task wakes, nudges, peer messages) as
+    /// well as typed to by the owner: `owner_only` keeps only the latter, and
+    /// nothing else of the desk tree (session row, tool errors).
+    #[tokio::test]
+    async fn ledger_since_owner_only_keeps_human_messages_on_desk_skips_wakes() {
+        let scratch = crate::test_dir("ledger-desk");
+        let store = Store::open(&scratch.path().join("sessions.sqlite"), None)
+            .await
+            .unwrap();
+        let desk = SessionId::new();
+        store
+            .create_session(desk, "m", None, None, None)
+            .await
+            .unwrap();
+        store.set_desk(desk, Some("sre")).await.unwrap();
+        for text in [
+            "Wake: task t-1 — Fix CI. Reason: assigned. Do not switch to another task until this wake is handled.",
+            "<time now=\"x\"/>\nWake: task t-2 — Rotate certs. Reason: comment.",
+            "<nudge>\nTask t-1 is still open\n</nudge>",
+            "<message from=\"peer\" id=\"m1\">\nplease look at CI\n</message>",
+            "<stream>\nYou are parallel stream `s1`\n</stream>",
+            "no, use the staging relay, not prod",
+        ] {
+            store.append(desk, &ChatMessage::user(text)).await.unwrap();
+        }
+        let now = chrono::Utc::now();
+        let window = |owner_only: bool| LedgerSince {
+            since: (now - chrono::Duration::hours(1)).to_rfc3339(),
+            until: (now + chrono::Duration::hours(1)).to_rfc3339(),
+            exclude: vec![],
+            owner_only,
+        };
+        let (l, _) = store.ledger_since(&window(true), &redact).await.unwrap();
+        let texts: Vec<&str> = l.user_messages.iter().map(|u| u.text.as_str()).collect();
+        assert_eq!(texts, ["no, use the staging relay, not prod"]);
+        assert_eq!(l.user_messages[0].session, desk);
+        assert!(l.sessions.is_empty() && l.app_presses.is_empty());
+
+        // Everything stays visible without `owner_only`.
+        let (l, _) = store.ledger_since(&window(false), &redact).await.unwrap();
+        assert_eq!(l.sessions.len(), 1);
     }
 
     #[test]

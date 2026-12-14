@@ -1,7 +1,8 @@
 // 199 CONTACT-FILES: file cards (D12) and the human answer's attach control (D15). A card never loads the bytes: its
 // thumbnail is `contact_file_thumbnail(holder, id)` (the holder's bounded decoder), its actions name paths.
 import { open as pickFiles, save } from '@tauri-apps/plugin-dialog'
-import { openPath, revealItemInDir } from '@tauri-apps/plugin-opener'
+import { revealItemInDir } from '@tauri-apps/plugin-opener'
+import { openPath } from '@/lib/open-path'
 import { useQuery } from '@tanstack/react-query'
 import { File, FileArchive, FileText, FileX, Image as ImageIcon, Paperclip, X } from 'lucide-react'
 import type { ReactNode } from 'react'

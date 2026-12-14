@@ -19,8 +19,10 @@ import { cn } from '@/lib/utils'
 import { useOnboarding } from '@/lib/onboarding/state'
 import type { AttentionItem } from '@/rpc/bindings/method.roster.output'
 import { BulkBar } from './BulkBar'
+import { useProfileOffers } from '@/components/profiles/queries'
 import { Card, StackCard } from './Card'
 import { ATTENTION_EMPTY } from './labels'
+import { Offers } from './Offers'
 import {
   EMPTY_FILTER,
   type Entry,
@@ -145,6 +147,7 @@ export function Page() {
   const mac = isMacDesktop()
   const insideTile = useInsideTile()
   const attention = useAttention()
+  const offerCount = useProfileOffers().data?.length ?? 0
   const bulk = useAttentionBulk()
   const navigate = useNavigate()
   const { id: active } = useParams({ strict: false })
@@ -397,7 +400,7 @@ export function Page() {
         >
           {!insideTile && <SidebarLead />}
           <h2 className="min-w-0 flex-1 truncate text-sm font-semibold">
-            Inbox {items && <span className="font-normal text-fg-tertiary tabular-nums">{live.length}</span>}
+            Inbox {items && <span className="font-normal text-fg-tertiary tabular-nums">{live.length + offerCount}</span>}
           </h2>
           <Button size="xs" variant="outline" onClick={openNew} title="Start a new session in the detail pane">
             <Plus />
@@ -409,6 +412,7 @@ export function Page() {
         </div>
         <div className="flex min-h-0 flex-1 overflow-hidden">
           <aside data-tour="inbox-list" className={cn('w-full shrink-0 flex-col border-r border-border-subtle md:flex md:w-[440px]', active || pane !== 'attention' ? 'hidden' : 'flex')}>
+            <Offers />
             {attention.isPending ? (
               <div className="flex flex-col gap-3 p-3">
                 <Skeleton className="h-24 w-full" />

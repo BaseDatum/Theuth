@@ -3226,6 +3226,7 @@ async fn cancel_tree(
                 keep: None,
                 scope: agent::CancelScope::Root,
                 reason: agent::CancelReason::Stop,
+                hold_queue: false,
             })
             .await
         {
@@ -3239,6 +3240,7 @@ async fn cancel_tree(
             keep: None,
             scope: agent::CancelScope::Tree,
             reason: agent::CancelReason::Stop,
+            hold_queue: false,
         })
         .await
         .map_err(|e| e.to_string())

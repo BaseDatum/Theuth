@@ -380,6 +380,7 @@ fn stop_preserves_queued_steers_as_cards() {
             .tell(CancelTurn {
                 keep: None,
                 drain_queue: false,
+                hold_queue: false,
             })
             .await
             .unwrap();

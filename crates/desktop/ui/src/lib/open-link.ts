@@ -25,6 +25,7 @@
 // `web_view_state` (a tile the engine never listed: it is left out of `open_tiles`, as every client-only tile is).
 
 import { useLinkSettings } from '@/lib/link-settings'
+import { installLongPress, useLinkMenu } from '@/lib/link-longpress'
 import { openSystem, openSystemStrict } from '@/lib/platform'
 
 /** The tile half: open `href` in a web tile when the shell and the screen allow it; whether it did. */
@@ -55,7 +56,11 @@ const openTile = (href: string): boolean => useLinkSettings.getState().inTile &&
  * handler of their own; with the setting on, a left click on one opens the tile instead. Everything else is left to the
  * anchor, as today (the shell sends a `_blank` to the system browser): setting off, a modifier, an anchor some component
  * already handled (`defaultPrevented`), a link inside editable text, a download, an in-app address, or no chat surface
- * to hold a tile. Installed once, by `App`, with the tile half.
+ * to hold a tile.
+ *
+ * It also owns the long-press: on touch, holding any http(s) anchor the setting routes to the tile offers **Open in
+ * system browser** (`lib/link-longpress.ts`, drawn by `LinkMenuHost`), wherever the link is drawn. With the setting off
+ * a tap already opens the system browser, so there is no menu. Installed once, by `App`, with the tile half.
  */
 export function installLinks(tile: TileOpener): () => void {
   tiler = tile
@@ -67,9 +72,21 @@ export function installLinks(tile: TileOpener): () => void {
     if (!wantsSystem(e) && openTile(a.href)) e.preventDefault()
   }
   document.addEventListener('click', onClick)
+  const offPress = installLongPress(
+    (a) =>
+      useLinkSettings.getState().inTile &&
+      tiler !== null &&
+      /^https?:$/.test(a.protocol) &&
+      a.origin !== location.origin &&
+      !a.hasAttribute('download') &&
+      // Editable text keeps the platform's selection gesture; `LinkMenu` anchors already carry their own menu.
+      !a.closest('[contenteditable="true"],[data-link-menu]'),
+    useLinkMenu.getState().show,
+  )
   return () => {
     if (tiler === tile) tiler = null
     document.removeEventListener('click', onClick)
+    offPress()
   }
 }
 
@@ -88,4 +105,28 @@ export function openUrlAction(url: unknown): boolean {
   if (typeof url !== 'string' || !/^https?:\/\//i.test(url)) return false
   void openLink(url)
   return true
+}
+
+/** The one member of `window` the polyfill replaces. */
+type WindowOpener = { open: Window['open'] }
+
+/**
+ * The Tauri webview has no popup handler, so `window.open` (Streamdown's link-safety "Open link", a library's own
+ * popup) is a silent no-op: replace it on `target` with the router. An http(s) address then follows the setting (the
+ * tile when on, else the system browser); anything else (`mailto:`, `tel:`, a custom scheme) is `forceSystem`. `strict`
+ * keeps the end of the chain at `openSystemStrict`, which never calls `window.open` again, so the polyfill cannot
+ * recurse through `openSystem`'s browser fallback. A refusal goes to `onError`. Returns the restore.
+ */
+export function installWindowOpen(target: WindowOpener, onError: (err: unknown) => void): () => void {
+  const original = target.open
+  target.open = (url) => {
+    if (url) {
+      const href = String(url)
+      void openLink(href, { strict: true, forceSystem: !/^https?:\/\//i.test(href) }).catch(onError)
+    }
+    return null
+  }
+  return () => {
+    target.open = original
+  }
 }

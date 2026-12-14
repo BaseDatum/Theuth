@@ -14,6 +14,9 @@ pub(crate) struct Parsed {
     pub date_ms: Option<u64>,
     /// A 429 (or a rejected subscription window): limited until this instant, ms.
     pub limited_until_ms: Option<u64>,
+    /// Explicit retry-after / reset deadline from a 429 or rejected window header
+    /// (never populated with the synthetic `DEFAULT_429_MS` fallback).
+    pub explicit_until_ms: Option<u64>,
 }
 
 impl Parsed {
@@ -22,6 +25,7 @@ impl Parsed {
             && self.windows.is_empty()
             && self.balance.is_none()
             && self.limited_until_ms.is_none()
+            && self.explicit_until_ms.is_none()
     }
 }
 
@@ -98,10 +102,9 @@ pub(crate) fn parse(model: &str, status: u16, h: &[(String, String)], now_ms: u6
             .filter(|r| r.remaining == 0)
             .filter_map(|r| r.resets_at_ms)
             .max();
-        let until = retry
-            .or(exhausted)
-            .or(out.limited_until_ms)
-            .unwrap_or(now_ms + DEFAULT_429_MS);
+        let explicit = retry.or(exhausted).or(out.limited_until_ms);
+        out.explicit_until_ms = out.explicit_until_ms.max(explicit);
+        let until = explicit.unwrap_or(now_ms + DEFAULT_429_MS);
         out.limited_until_ms = Some(until);
     }
     out
@@ -192,6 +195,7 @@ fn unified(h: &[(String, String)], out: &mut Parsed) {
         };
         if get(h, &format!("{P}{w}-status")).is_some_and(|s| s.eq_ignore_ascii_case("rejected")) {
             out.limited_until_ms = out.limited_until_ms.max(resets_at_ms);
+            out.explicit_until_ms = out.explicit_until_ms.max(resets_at_ms);
         }
         out.windows.push(UsageWindow {
             id,
@@ -207,6 +211,7 @@ fn unified(h: &[(String, String)], out: &mut Parsed) {
     {
         let reset = get(h, "anthropic-ratelimit-unified-reset").and_then(epoch_ms);
         out.limited_until_ms = out.limited_until_ms.max(reset);
+        out.explicit_until_ms = out.explicit_until_ms.max(reset);
     }
 }
 
@@ -322,11 +327,16 @@ pub(crate) fn reset_ms(v: &str, now_ms: u64) -> Option<u64> {
     go_duration_ms(v).map(|d| now_ms.saturating_add(d))
 }
 
-/// `retry-after`: delay seconds or an HTTP date.
-fn retry_after_ms(v: &str, now_ms: u64) -> Option<u64> {
+/// `retry-after`: delay seconds or an HTTP date (RFC 7231 / RFC 2822).
+pub fn retry_after_ms(v: &str, now_ms: u64) -> Option<u64> {
     let v = v.trim();
+    if v.is_empty() {
+        return None;
+    }
     match v.parse::<f64>() {
-        Ok(s) if s.is_finite() && s >= 0.0 => Some(now_ms.saturating_add((s * 1000.0) as u64)),
+        Ok(s) if s.is_finite() && s >= 0.0 => {
+            Some(now_ms.saturating_add((s * 1000.0).round() as u64))
+        }
         _ => http_date_ms(v),
     }
 }
@@ -340,11 +350,311 @@ fn epoch_ms(v: &str) -> Option<u64> {
         .map(|s| (s * 1000.0) as u64)
 }
 
-/// RFC 2822 (`date`, `retry-after`).
-fn http_date_ms(v: &str) -> Option<u64> {
-    chrono::DateTime::parse_from_rfc2822(v.trim())
+/// RFC 2822 / HTTP-date (`date`, `retry-after`, e.g. `Wed, 21 Oct 2015 07:28:00 GMT`).
+pub fn http_date_ms(v: &str) -> Option<u64> {
+    let v = v.trim();
+    chrono::DateTime::parse_from_rfc2822(v)
         .ok()
+        .or_else(|| {
+            v.strip_suffix(" UTC")
+                .map(|head| format!("{head} GMT"))
+                .and_then(|s| chrono::DateTime::parse_from_rfc2822(&s).ok())
+        })
         .and_then(|t| u64::try_from(t.timestamp_millis()).ok())
+}
+
+/// Parse a `retry-after` value embedded in error text (e.g. `retry-after: 30` or
+/// `retry-after: Wed, 21 Oct 2015 07:28:00 GMT`).
+pub fn parse_text_retry_after_ms(text: &str, now_ms: u64) -> Option<u64> {
+    let lower = text.to_ascii_lowercase();
+    for needle in [
+        "retry-after-ms:",
+        "retry-after-ms=",
+        "retry-after:",
+        "retry-after=",
+    ] {
+        let mut search_from = 0;
+        while let Some(pos) = lower[search_from..].find(needle) {
+            let start = search_from + pos + needle.len();
+            let tail = text[start..].trim_start();
+            let candidate = tail
+                .split([')', ']', '}', ';', '\n', '\r'])
+                .next()
+                .unwrap_or(tail)
+                .trim()
+                .trim_matches('"')
+                .trim_matches('\'');
+            if needle.starts_with("retry-after-ms") {
+                if let Ok(ms) = candidate.parse::<f64>()
+                    && ms.is_finite()
+                    && ms >= 0.0
+                {
+                    return Some(now_ms.saturating_add(ms.round() as u64));
+                }
+            } else if let Some(ts) = retry_after_ms(candidate, now_ms) {
+                return Some(ts);
+            } else {
+                // Leading numeric token (`retry-after: 30s` or `retry-after: 30 seconds`)
+                let first = candidate
+                    .split(|c: char| !(c.is_ascii_digit() || c == '.'))
+                    .next()
+                    .unwrap_or("");
+                if !first.is_empty()
+                    && let Ok(s) = first.parse::<f64>()
+                    && s.is_finite()
+                    && s >= 0.0
+                {
+                    return Some(now_ms.saturating_add((s * 1000.0).round() as u64));
+                }
+            }
+            search_from = start;
+        }
+    }
+    None
+}
+
+/// Parse a human-readable duration such as `3h 12m`, `3h12m`, `45m`, `2 hours 15 minutes`,
+/// `1d 2h 30m`, `30s`, `90 seconds` into milliseconds.
+pub fn parse_human_duration_ms(s: &str) -> Option<u64> {
+    let mut rest = s.trim_start();
+    let mut total_ms: f64 = 0.0;
+    let mut matched = false;
+    loop {
+        rest = rest.trim_start_matches(|c: char| c.is_ascii_whitespace() || c == ',');
+        if let Some(after_and) = rest
+            .strip_prefix("and")
+            .or_else(|| rest.strip_prefix("AND"))
+            && after_and.starts_with(|c: char| c.is_ascii_whitespace())
+        {
+            rest = after_and.trim_start();
+        }
+        let n_end = rest
+            .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+            .unwrap_or(rest.len());
+        if n_end == 0 {
+            break;
+        }
+        let Ok(n) = rest[..n_end].parse::<f64>() else {
+            break;
+        };
+        if !n.is_finite() || n < 0.0 {
+            break;
+        }
+        let after_num = rest[n_end..].trim_start();
+        let u_end = after_num
+            .find(|c: char| !c.is_ascii_alphabetic())
+            .unwrap_or(after_num.len());
+        if u_end == 0 {
+            break;
+        }
+        let unit = after_num[..u_end].to_ascii_lowercase();
+        let scale = match unit.as_str() {
+            "ms" | "msec" | "msecs" | "millisecond" | "milliseconds" => 1.0,
+            "s" | "sec" | "secs" | "second" | "seconds" => 1_000.0,
+            "m" | "min" | "mins" | "minute" | "minutes" => 60_000.0,
+            "h" | "hr" | "hrs" | "hour" | "hours" => 3_600_000.0,
+            "d" | "day" | "days" => 86_400_000.0,
+            _ => break,
+        };
+        total_ms += n * scale;
+        matched = true;
+        rest = &after_num[u_end..];
+    }
+    matched.then_some(total_ms.round() as u64)
+}
+
+/// Parse a reset timestamp from provider error text:
+/// - relative durations: `"resets in 3h 12m"`, `"reset in 45m"`, `"try again in 2 hours"`,
+///   `"retry in 30s"`;
+/// - explicit timestamps after `"try again at"`, `"resets at"`, `"reset at"`, `"resets"`,
+///   `"available at"` (RFC 3339, HTTP date / RFC 2822, `YYYY-MM-DD HH:MM[:SS] [UTC|GMT]`,
+///   or a clock time like `4pm`, `4:30pm`, `16:30`, `4pm (UTC)`);
+/// - embedded `retry-after: <seconds|HTTP-date>`.
+pub fn parse_text_reset_ms(text: &str, now_ms: u64) -> Option<u64> {
+    let lower = text.to_ascii_lowercase();
+    // 1. Relative phrases ("resets in 3h 12m", "try again in 45 minutes", ...).
+    for needle in [
+        "resets in ",
+        "reset in ",
+        "try again in ",
+        "retry in ",
+        "retry after ",
+        "wait ",
+    ] {
+        let mut search_from = 0;
+        while let Some(pos) = lower[search_from..].find(needle) {
+            let start = search_from + pos + needle.len();
+            if let Some(dur_ms) = parse_human_duration_ms(&text[start..]) {
+                return Some(now_ms.saturating_add(dur_ms));
+            }
+            search_from = start;
+        }
+    }
+    // 2. Absolute phrases ("try again at ...", "resets at ...", "resets 4pm ...").
+    for needle in [
+        "try again at ",
+        "resets at ",
+        "reset at ",
+        "available at ",
+        "resets ",
+    ] {
+        let mut search_from = 0;
+        while let Some(pos) = lower[search_from..].find(needle) {
+            let start = search_from + pos + needle.len();
+            let tail = text[start..].trim_start();
+            // Skip "resets in ..." already handled above.
+            if needle == "resets " && tail.to_ascii_lowercase().starts_with("in ") {
+                search_from = start;
+                continue;
+            }
+            if let Some(ts) = parse_absolute_at_ms(tail, now_ms) {
+                return Some(ts);
+            }
+            search_from = start;
+        }
+    }
+    // 3. Embedded retry-after header text.
+    parse_text_retry_after_ms(text, now_ms)
+}
+
+/// Parse an absolute timestamp or next-occurrence clock time at the start of `s`.
+fn parse_absolute_at_ms(s: &str, now_ms: u64) -> Option<u64> {
+    let s = s.trim_start();
+    // Clip to sentence/clause boundary without cutting RFC 2822 commas or RFC 3339 colons.
+    let clause = s
+        .split(['\n', '\r', ';'])
+        .next()
+        .unwrap_or(s)
+        .trim()
+        .trim_end_matches(['.', ')', ']', '}']);
+
+    // a) RFC 3339 token at start (`2026-12-09T17:00:00Z` or `+00:00`).
+    let first_tok = clause
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .trim_end_matches([',', '.', ')', ']', '}']);
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(first_tok) {
+        return u64::try_from(dt.timestamp_millis()).ok();
+    }
+
+    // b) HTTP date / RFC 2822 (`Wed, 09 Dec 2026 17:00:00 GMT`).
+    if let Some(ts) = http_date_ms(clause) {
+        return Some(ts);
+    }
+    // RFC 2822 prefix before trailing text (typically 6 whitespace tokens).
+    let toks: Vec<&str> = clause.split_whitespace().collect();
+    if toks.len() >= 6 {
+        let prefix = toks[..6]
+            .join(" ")
+            .trim_end_matches(['.', ')', ']', '}'])
+            .to_owned();
+        if let Some(ts) = http_date_ms(&prefix) {
+            return Some(ts);
+        }
+    }
+
+    // c) `YYYY-MM-DD HH:MM[:SS] [UTC|GMT|Z]`.
+    if toks.len() >= 2 {
+        let pair = format!(
+            "{} {}",
+            toks[0],
+            toks[1].trim_end_matches(['.', ',', ')', ']', '}', 'Z', 'z'])
+        );
+        for fmt in ["%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"] {
+            if let Ok(naive) = chrono::NaiveDateTime::parse_from_str(&pair, fmt) {
+                return u64::try_from(naive.and_utc().timestamp_millis()).ok();
+            }
+        }
+    }
+
+    // d) Clock time (`4pm`, `4:30pm`, `4:30 PM`, `16:30`, `16:30 UTC`, `4pm (UTC)`).
+    parse_clock_time_ms(clause, now_ms)
+}
+
+/// Parse a time-of-day like `4pm`, `4:30pm`, `4:30 PM`, `16:30` into the next
+/// UTC occurrence strictly after `now_ms`.
+fn parse_clock_time_ms(clause: &str, now_ms: u64) -> Option<u64> {
+    use chrono::{Datelike, TimeZone, Timelike};
+
+    let mut toks = clause.split_whitespace();
+    let t0 = toks.next()?.trim_end_matches(['.', ',', ')', ']', '}']);
+    let t1 = toks
+        .next()
+        .map(|s| s.trim_end_matches(['.', ',', ')', ']', '}']));
+
+    let lower0 = t0.to_ascii_lowercase();
+    let (time_part, ampm): (&str, Option<&str>) = if let Some(h) = lower0.strip_suffix("am") {
+        (h, Some("am"))
+    } else if let Some(h) = lower0.strip_suffix("pm") {
+        (h, Some("pm"))
+    } else if let Some(next) = t1 {
+        let l1 = next.to_ascii_lowercase();
+        if l1 == "am" || l1 == "pm" {
+            (lower0.as_str(), Some(if l1 == "am" { "am" } else { "pm" }))
+        } else {
+            (lower0.as_str(), None)
+        }
+    } else {
+        (lower0.as_str(), None)
+    };
+
+    let (mut hour, minute): (u32, u32) = if let Some((h, m)) = time_part.split_once(':') {
+        let h: u32 = h.parse().ok()?;
+        let m: u32 = m.parse().ok()?;
+        if m >= 60 {
+            return None;
+        }
+        (h, m)
+    } else if ampm.is_some() {
+        (time_part.parse().ok()?, 0)
+    } else {
+        // Bare integer with no `:` and no am/pm is too ambiguous.
+        return None;
+    };
+
+    match ampm {
+        Some("am") => {
+            if hour == 0 || hour > 12 {
+                return None;
+            }
+            if hour == 12 {
+                hour = 0;
+            }
+        }
+        Some("pm") => {
+            if hour == 0 || hour > 12 {
+                return None;
+            }
+            if hour < 12 {
+                hour += 12;
+            }
+        }
+        None => {
+            if hour >= 24 {
+                return None;
+            }
+        }
+        _ => return None,
+    }
+
+    let now_dt =
+        chrono::DateTime::<chrono::Utc>::from_timestamp_millis(i64::try_from(now_ms).ok()?)?;
+    let today = chrono::Utc
+        .with_ymd_and_hms(now_dt.year(), now_dt.month(), now_dt.day(), hour, minute, 0)
+        .single()?;
+    let target = if today > now_dt
+        || (today == now_dt && now_dt.second() == 0 && now_dt.nanosecond() == 0)
+    {
+        if today > now_dt {
+            today
+        } else {
+            today + chrono::Duration::days(1)
+        }
+    } else {
+        today + chrono::Duration::days(1)
+    };
+    u64::try_from(target.timestamp_millis()).ok()
 }
 
 /// A Go `time.Duration` string: `2m59.56s`, `6m0s`, `1.5s`, `20ms`, `1h`.
@@ -633,5 +943,76 @@ mod tests {
             "{p:?}"
         );
         assert_eq!(p.windows[0].window_secs, Some(u64::MAX));
+    }
+
+    /// `resets in 3h 12m` and the other relative / absolute reset phrases.
+    #[test]
+    fn parse_text_reset_resets_in_3h_12m_and_try_again_at() {
+        let msg = "429 OpenCode Go usage limit reached (5-hour, resets in 3h 12m)";
+        assert_eq!(
+            parse_text_reset_ms(msg, NOW),
+            Some(NOW + (3 * 3600 + 12 * 60) * 1000)
+        );
+        assert_eq!(
+            parse_text_reset_ms("usage limit resets in 45m", NOW),
+            Some(NOW + 45 * 60 * 1000)
+        );
+        assert_eq!(
+            parse_text_reset_ms("quota resets in 1h 2m 5s", NOW),
+            Some(NOW + (3600 + 120 + 5) * 1000)
+        );
+        assert_eq!(
+            parse_text_reset_ms("try again in 2 hours and 15 minutes", NOW),
+            Some(NOW + (2 * 3600 + 15 * 60) * 1000)
+        );
+        assert_eq!(
+            parse_text_reset_ms("429 quota exceeded, try again at 2026-11-02T17:36:30Z", NOW),
+            Some(1_793_640_990_000)
+        );
+        assert_eq!(
+            parse_text_reset_ms(
+                "429 usage limit, try again at Mon, 02 Nov 2026 17:36:30 GMT",
+                NOW
+            ),
+            Some(1_793_640_990_000)
+        );
+        // NOW is 2026-11-02T14:24:30Z -> "resets 4pm (UTC)" = 2026-11-02T16:00:00Z.
+        assert_eq!(
+            parse_text_reset_ms("Claude AI usage limit reached · resets 4pm (UTC)", NOW),
+            Some(1_793_635_200_000)
+        );
+    }
+
+    /// `retry-after: <seconds>` as a header value, embedded in text, and via `parse`.
+    #[test]
+    fn parse_retry_after_seconds() {
+        assert_eq!(retry_after_ms("30", NOW), Some(NOW + 30_000));
+        assert_eq!(retry_after_ms("12.5", NOW), Some(NOW + 12_500));
+        assert_eq!(
+            parse_text_retry_after_ms("429 Too Many Requests (retry-after: 30)", NOW),
+            Some(NOW + 30_000)
+        );
+        let parsed = parse("m", 429, &h(&[("retry-after", "30")]), NOW);
+        assert_eq!(parsed.limited_until_ms, Some(NOW + 30_000));
+        assert_eq!(parsed.explicit_until_ms, Some(NOW + 30_000));
+        // A bare 429 keeps the synthetic 60 s display fallback on `limited_until_ms`
+        // while `explicit_until_ms` stays `None`.
+        let bare = parse("m", 429, &[], NOW);
+        assert_eq!(bare.limited_until_ms, Some(NOW + DEFAULT_429_MS));
+        assert_eq!(bare.explicit_until_ms, None);
+    }
+
+    /// `retry-after: <HTTP-date>` (IMF-fixdate) as a header value, in text, and via `parse`.
+    #[test]
+    fn parse_retry_after_http_date() {
+        let http_date = "Mon, 02 Nov 2026 14:25:00 GMT"; // NOW + 30 s
+        assert_eq!(retry_after_ms(http_date, NOW), Some(NOW + 30_000));
+        assert_eq!(
+            parse_text_retry_after_ms(&format!("429 retry-after: {http_date}"), NOW),
+            Some(NOW + 30_000)
+        );
+        let parsed = parse("m", 429, &h(&[("retry-after", http_date)]), NOW);
+        assert_eq!(parsed.limited_until_ms, Some(NOW + 30_000));
+        assert_eq!(parsed.explicit_until_ms, Some(NOW + 30_000));
     }
 }

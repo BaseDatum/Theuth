@@ -410,6 +410,15 @@ struct Closing {
     deadline_ms: u64,
 }
 
+/// A desk whose mid-episode journal refresh turn is in flight: the closing turn's capture without
+/// the close — the desk stays open, its session is not retired.
+struct Refresh {
+    agent: String,
+    /// The reply so far (`TextDelta`s): the journal.
+    text: String,
+    deadline_ms: u64,
+}
+
 /// The [`ROSTER_ACTOR`] actor.
 #[derive(kameo::Actor)]
 pub struct Roster {
@@ -428,6 +437,12 @@ pub struct Roster {
     desks: HashMap<String, desk::Desk>,
     /// Desk session → its closing turn.
     closing: HashMap<runtime::SessionId, Closing>,
+    /// Desk session → its journal refresh turn (at most one per desk).
+    refreshing: HashMap<runtime::SessionId, Refresh>,
+    /// Agent → when its journal refresh was last tried (a failed one waits for new activity).
+    refresh_attempted: HashMap<String, u64>,
+    /// The journal refresh's clock (ms since the epoch); a fixed one in tests.
+    clock: fn() -> u64,
     /// Model id → context window (from `agent::ListModels`), 0 = unknown.
     windows: HashMap<String, u32>,
     /// 67 §4.4: desks and dispatch follow the hub lease.
@@ -881,6 +896,9 @@ impl Roster {
             limit_paused: HashSet::new(),
             desks: HashMap::new(),
             closing: HashMap::new(),
+            refreshing: HashMap::new(),
+            refresh_attempted: HashMap::new(),
+            clock: now_ms,
             windows: HashMap::new(),
             lease: lease::Follower::default(),
             costs: budget::Tracker::default(),
@@ -941,6 +959,7 @@ impl Roster {
         // and (194) its `memory_effort:`.
         let mut rememory = Vec::new();
         let mut resuggest = Vec::new();
+        let mut refallback = Vec::new();
         let mut reroute = Vec::new();
         let mut removed_envs: Vec<(String, Vec<String>)> = Vec::new();
         for (stem, parsed) in file::load_dir(&self.dir) {
@@ -987,6 +1006,9 @@ impl Roster {
                         if old.is_some_and(|o| o.suggestions != f.suggestions) {
                             resuggest.push((stem.clone(), f.suggestions));
                         }
+                        if old.is_some_and(|o| o.fallback != f.fallback) {
+                            refallback.push((stem.clone(), f.fallback.clone()));
+                        }
                         if let Some(o) = old {
                             let gone = file::removed_environments(&o.environments, &f.environments);
                             if !gone.is_empty() {
@@ -1027,6 +1049,9 @@ impl Roster {
         }
         for (name, enabled) in resuggest {
             self.apply_desk_suggestions(&name, enabled).await;
+        }
+        for (name, own) in refallback {
+            self.apply_desk_fallback(&name, &own).await;
         }
         for (name, gone) in removed_envs {
             self.deactivate_removed_environments(&name, &gone).await;
@@ -1854,6 +1879,15 @@ impl Roster {
             tracing::warn!(agent = %name, "desk model not recorded: {e}");
         }
         if let Err(e) = agents
+            .ask(agent::SetDeskFallback {
+                session,
+                fallback: self.effective_fallback(&f.fallback),
+            })
+            .await
+        {
+            tracing::warn!(agent = %name, "desk fallback list not recorded: {e}");
+        }
+        if let Err(e) = agents
             .ask(agent::SetDeskSuggestions {
                 session,
                 enabled: f.suggestions,
@@ -2630,6 +2664,35 @@ impl Roster {
         }
     }
 
+    /// The usage-limit fallback list an agent runs with: its own `fallback:`, else
+    /// the `roster.fallback` default (empty = no fallback).
+    fn effective_fallback(&self, own: &[agent::FallbackModel]) -> Vec<agent::FallbackModel> {
+        if own.is_empty() {
+            self.cfg.fallback.clone()
+        } else {
+            own.to_vec()
+        }
+    }
+
+    /// Push the agent's `fallback:` list to its open desk session, live.
+    async fn apply_desk_fallback(&self, name: &str, own: &[agent::FallbackModel]) {
+        let Some(session) = self.desks.get(name).map(|d| d.session) else {
+            return;
+        };
+        let Ok(Some(agents)) = ActorRef::<agent::Agents>::lookup(agent::AGENT_ACTOR) else {
+            return;
+        };
+        if let Err(e) = agents
+            .ask(agent::SetDeskFallback {
+                session,
+                fallback: self.effective_fallback(own),
+            })
+            .await
+        {
+            tracing::warn!(agent = %name, "desk fallback list not applied: {e}");
+        }
+    }
+
     /// Push the agent's `suggestions` setting to its open desk session, live.
     async fn apply_desk_suggestions(&self, name: &str, enabled: bool) {
         let Some(session) = self.desks.get(name).map(|d| d.session) else {
@@ -2858,6 +2921,7 @@ impl Roster {
         let Some(d) = self.desks.remove(name) else {
             return;
         };
+        self.refreshing.remove(&d.session);
         if reason == PAUSED {
             for sid in d.streams.keys() {
                 self.shared.unregister_stream(*sid);
@@ -2946,6 +3010,124 @@ impl Roster {
         );
     }
 
+    /// Write `text` (a closing or refresh turn's reply) to the agent's journal file; empty is skipped.
+    fn store_journal(&self, name: &str, text: &str) {
+        let text = text.trim();
+        if text.is_empty() {
+            return;
+        }
+        match desk::write_journal(
+            &self.rt.data_dir,
+            name,
+            text,
+            self.cfg.journal_max_bytes as usize,
+        ) {
+            Ok(p) => tracing::info!(agent = %name, "journal written to {}", p.display()),
+            Err(e) => tracing::warn!(agent = %name, "journal not written: {e}"),
+        }
+    }
+
+    /// On the `Tick`: refresh the journal of every desk that [`desk::Desk::journal_refresh_due`]
+    /// names, and give up on refresh turns that never finished. Sends the journal turn and returns;
+    /// [`Self::finish_refresh`] writes the file when the turn ends. The desk is not closed or
+    /// retired: it is marked `working` for the turn, so a wake arriving meanwhile is held or
+    /// forked into a stream exactly as for any busy desk, never lost.
+    async fn refresh_journals(&mut self) {
+        let now = (self.clock)();
+        let overdue: Vec<runtime::SessionId> = self
+            .refreshing
+            .iter()
+            .filter(|(_, r)| now > r.deadline_ms)
+            .map(|(s, _)| *s)
+            .collect();
+        for s in overdue {
+            tracing::warn!(%s, "journal refresh turn gave no journal in time");
+            self.finish_refresh(s, None).await;
+        }
+        let secs = self.cfg.journal_refresh_secs;
+        let mut due = Vec::new();
+        for (name, d) in &self.desks {
+            if self.refreshing.values().any(|r| r.agent == *name) {
+                continue;
+            }
+            let journal = desk::journal_modified_ms(&self.rt.data_dir, name);
+            let attempted = self.refresh_attempted.get(name).copied().unwrap_or(0);
+            if !d.journal_refresh_due(now, journal, attempted, secs, false) {
+                continue;
+            }
+            let live_work = self
+                .probe
+                .liveness(&d.session.to_string())
+                .await
+                .is_some_and(|l| l.active_now);
+            if d.journal_refresh_due(now, journal, attempted, secs, live_work) {
+                due.push(name.clone());
+            }
+        }
+        for name in due {
+            self.start_journal_refresh(&name, now).await;
+        }
+    }
+
+    /// Send the journal-refresh turn to `name`'s idle desk (see [`Self::refresh_journals`]).
+    async fn start_journal_refresh(&mut self, name: &str, now: u64) {
+        let Some(session) = self.desks.get(name).map(|d| d.session) else {
+            return;
+        };
+        let Ok(Some(agents)) = ActorRef::<agent::Agents>::lookup(agent::AGENT_ACTOR) else {
+            return;
+        };
+        self.refresh_attempted.insert(name.to_owned(), now);
+        let isolated = self.shared.file(name).is_some_and(|f| f.isolated_memory);
+        if let Err(e) = agents
+            .ask(agent::SendInput {
+                session: Some(session),
+                text: desk::notice("journal", &desk::refresh_prompt(isolated)),
+                files: vec![],
+                delivery: agent::Delivery::default(),
+                id: None,
+                channel: None,
+                origin: Some(agent::InputOrigin::Harness),
+            })
+            .await
+        {
+            tracing::warn!(agent = %name, "journal refresh turn not started: {e}");
+            return;
+        }
+        if let Some(d) = self.desks.get_mut(name) {
+            d.working = true;
+        }
+        self.refreshing.insert(
+            session,
+            Refresh {
+                agent: name.to_owned(),
+                text: String::new(),
+                deadline_ms: now + CLOSING_GRACE_MS,
+            },
+        );
+        tracing::info!(agent = %name, %session, "journal refresh turn sent");
+    }
+
+    /// The refresh turn ended (`stop_reason` `Some`) or was given up (`None`): write the journal
+    /// from a clean end and hand the desk back. Never retires, archives or reopens the session,
+    /// and does not count as desk activity (the idle clock and the "active since" test see only
+    /// real work).
+    async fn finish_refresh(&mut self, session: runtime::SessionId, stop_reason: Option<&str>) {
+        let Some(r) = self.refreshing.remove(&session) else {
+            return;
+        };
+        if let Some(d) = self.desks.get_mut(&r.agent)
+            && d.session == session
+        {
+            d.working = false;
+        }
+        if stop_reason.is_some_and(|s| !matches!(s, "cancelled" | "timed_out" | "error")) {
+            self.store_journal(&r.agent, &r.text);
+        } else {
+            tracing::warn!(agent = %r.agent, ?stop_reason, "journal refresh produced no journal");
+        }
+    }
+
     /// The closing turn ended (or was given up): journal, episode row, archive
     /// the session, and open the next episode if the agent still wants one.
     async fn finish_closing(&mut self, session: runtime::SessionId) {
@@ -2970,16 +3152,8 @@ impl Roster {
         reason: &str,
         journal: Option<&str>,
     ) {
-        if let Some(j) = journal.map(str::trim).filter(|j| !j.is_empty()) {
-            match desk::write_journal(
-                &self.rt.data_dir,
-                name,
-                j,
-                self.cfg.journal_max_bytes as usize,
-            ) {
-                Ok(p) => tracing::info!(agent = %name, "journal written to {}", p.display()),
-                Err(e) => tracing::warn!(agent = %name, "journal not written: {e}"),
-            }
+        if let Some(j) = journal {
+            self.store_journal(name, j);
         }
         if !episode.is_empty()
             && let Err(e) = self.store.close_episode(episode, now_ms(), reason).await
@@ -3087,6 +3261,10 @@ impl Roster {
 
     /// A turn started (`model` from `TurnStarted`) or resumed on a session.
     fn desk_turn_began(&mut self, session: runtime::SessionId, model: Option<String>) {
+        // A journal refresh turn is not desk activity: the desk is already marked working.
+        if self.refreshing.contains_key(&session) {
+            return;
+        }
         if let Some(name) = self.desk_name(session)
             && let Some(d) = self.desks.get_mut(&name)
         {
@@ -4485,6 +4663,7 @@ impl Message<agent::DeskSessionRestarted> for Roster {
         ev: agent::DeskSessionRestarted,
         _: &mut Context<Self, Self::Reply>,
     ) {
+        self.refreshing.remove(&ev.old_session);
         let mut repointed = false;
         if let Some(d) = self.desks.get_mut(&ev.desk)
             && d.session == ev.old_session
@@ -4561,6 +4740,8 @@ impl Message<Tick> for Roster {
         for name in idle {
             self.close_desk(&name, "idle").await;
         }
+        // The daily journal for the desks the idle close never reaches (`log`/`endless`).
+        self.refresh_journals().await;
         // 178 W5: the backstop for a served wake no turn end will judge (a
         // lost `TurnFinished`, a refused or lost child result): a desk that
         // serves one while nothing of its session tree has been alive for
@@ -4835,7 +5016,11 @@ impl Message<DeliverWake> for Roster {
                 .filter_map(Result::ok)
                 .collect();
             text.push_str("\n\n");
-            text.push_str(&desk::roster_block(&m.agent, files.iter()));
+            text.push_str(&desk::roster_block(
+                &m.agent,
+                files.iter(),
+                &self.shared.desks(),
+            ));
         }
         // 68 §4.4: a `Resume` whose checkout session was taken here (the
         // sweep re-pointed its engine at us) continues that session.
@@ -5047,12 +5232,50 @@ impl Message<agent::AgentEvent> for Roster {
             }
             // 178 W4: a resumed desk turn is a turn all the same (no model field).
             E::TurnResumed { session, .. } => {
+                if let Some(name) = self
+                    .desk_name(session)
+                    .or_else(|| self.stream_owner(session))
+                    && let Some(t) = tasks::actor()
+                {
+                    let _ = t.tell(tasks::ClearDeskHold(name)).await;
+                }
                 self.desk_turn_began(session, None);
                 self.child_turn_event(session).await;
+            }
+            E::TurnSuspended {
+                session,
+                reason,
+                resume_at,
+                ..
+            } if reason == "usage_limit" => {
+                if let Some(at) = resume_at
+                    && let Some(name) = self
+                        .desk_name(session)
+                        .or_else(|| self.stream_owner(session))
+                {
+                    if let Some(d) = self.desks.get_mut(&name) {
+                        if d.session == session {
+                            d.working = false;
+                        } else if let Some(st) = d.streams.get_mut(&session) {
+                            st.working = false;
+                        }
+                    }
+                    if let Some(t) = tasks::actor() {
+                        let resume_at_ms = u64::try_from(at.timestamp_millis()).unwrap_or(0);
+                        let _ = t
+                            .tell(tasks::HoldDeskUntil {
+                                agent: name,
+                                resume_at_ms,
+                            })
+                            .await;
+                    }
+                }
             }
             E::TextDelta { session, text, .. } => {
                 if let Some(c) = self.closing.get_mut(&session) {
                     c.text.push_str(&text);
+                } else if let Some(r) = self.refreshing.get_mut(&session) {
+                    r.text.push_str(&text);
                 }
             }
             // 238 D5: record in-flight tool calls on live streams (skipped when no parallel streams).
@@ -5119,6 +5342,10 @@ impl Message<agent::AgentEvent> for Roster {
             } => {
                 if self.closing.contains_key(&session) {
                     self.finish_closing(session).await;
+                    return;
+                }
+                if self.refreshing.contains_key(&session) {
+                    self.finish_refresh(session, Some(&stop_reason)).await;
                     return;
                 }
                 // 238 D10/D11: parallel stream turn finished (never closes desk or writes journal).
@@ -5245,6 +5472,7 @@ impl Message<agent::AgentEvent> for Roster {
             // The thread ended under the desk: the episode is over, no journal possible.
             E::SessionDeleted { session } => {
                 self.shared.forget(session);
+                self.refreshing.remove(&session);
                 self.costs.forget(session);
                 if let Some(name) = self.stream_owner(session) {
                     if let Some(d) = self.desks.get_mut(&name) {
@@ -5722,6 +5950,7 @@ impl Message<ListAgents> for Roster {
                             memory_effort: None,
                             streams: 1,
                             suggestions: false,
+                            fallback: Vec::new(),
                             limits: None,
                             profiles: None,
                             tools_extra: Vec::new(),
@@ -6834,6 +7063,26 @@ pub struct Identities {
 /// immediate — the bound keeps a regression from freezing every turn start.
 const IDENTITY_TASKS_TIMEOUT: Duration = Duration::from_secs(2);
 
+impl Identities {
+    /// [`desk::identity`] plus the who's-who of the other active agents with their addresses
+    /// ([`desk::directory`]) — on every desk turn, streams included, not only assigned wakes.
+    fn desk_identity(&self, f: &AgentFile, journal: Option<&str>) -> String {
+        let files: Vec<AgentFile> = self
+            .shared
+            .files()
+            .into_values()
+            .filter_map(Result::ok)
+            .collect();
+        desk::identity_with_directory(
+            f,
+            journal,
+            self.max_rounds,
+            files.iter(),
+            &self.shared.desks(),
+        )
+    }
+}
+
 #[async_trait::async_trait]
 impl agent::IdentitySource for Identities {
     async fn identity(&self, lineage: &[runtime::SessionId]) -> Option<String> {
@@ -6847,7 +7096,7 @@ impl agent::IdentitySource for Identities {
                 f.body = agent::frame::root_only(&f.body, false);
             }
             let journal = desk::read_journal(&self.data_dir, &meta.agent);
-            return Some(desk::identity(&f, journal.as_deref(), self.max_rounds));
+            return Some(self.desk_identity(&f, journal.as_deref()));
         }
         let agent = lineage.iter().find_map(|s| self.shared.agent_of(*s))?;
         let mut f = self.shared.file(&agent)?;
@@ -6856,7 +7105,7 @@ impl agent::IdentitySource for Identities {
         }
         if lineage.len() == 1 {
             let journal = desk::read_journal(&self.data_dir, &agent);
-            return Some(desk::identity(&f, journal.as_deref(), self.max_rounds));
+            return Some(self.desk_identity(&f, journal.as_deref()));
         }
         // 238 D9: an ordinary subagent spawned by either `s0` or `sN` looks up
         // the `Doing` task checked out by its immediate parent first, falling back to root.
@@ -7180,172 +7429,6 @@ impl knowledge::Scoper for Desks {
                 .collect(),
         })
     }
-
-    fn manager_for(&self, owner: &str) -> Option<String> {
-        let agent = owner.strip_prefix("agent:")?;
-        if agent == AgentName::DEFAULT {
-            return None;
-        }
-        let boss = self.0.file(agent)?.reports_to;
-        if boss == "user" || boss == AgentName::DEFAULT {
-            None
-        } else {
-            Some(format!("agent:{boss}"))
-        }
-    }
-}
-
-/// Comment `outcome` on a knowledge review task and close it (`Done` when
-/// approved, `Cancelled` when withdrawn/deleted). Best effort.
-async fn close_knowledge_review_task(concept_id: &str, task_id: String, outcome: &str) {
-    let Some(t) = tasks::actor() else { return };
-    let id = tasks::TaskId(task_id);
-    let target_state = if outcome.starts_with("approved") {
-        tasks::TaskState::Done
-    } else {
-        tasks::TaskState::Cancelled
-    };
-    let r = match t
-        .ask(tasks::CommentTask {
-            id: id.clone(),
-            text: outcome.to_owned(),
-            progress: true,
-            actor: "user".into(),
-            session: None,
-        })
-        .await
-    {
-        Ok(()) => t
-            .ask(tasks::UpdateTask {
-                id,
-                patch: tasks::TaskPatch {
-                    state: Some(target_state),
-                    ..Default::default()
-                },
-                actor: "user".into(),
-                session: None,
-            })
-            .await
-            .map(|_| ())
-            .map_err(|e| e.to_string()),
-        Err(e) => Err(e.to_string()),
-    };
-    if let Err(e) = r {
-        tracing::debug!(concept_id, "knowledge review task not closed: {e}");
-    }
-}
-
-async fn notify_attention_recheck() {
-    if let Ok(Some(att)) = ActorRef::<attention::Attention>::lookup(attention::ATTENTION_ACTOR) {
-        let _ = att.tell(attention::ForceRecheck).await;
-    }
-}
-
-#[async_trait::async_trait]
-impl knowledge::ReviewNotifier for Desks {
-    async fn proposed(&self, p: knowledge::KnowledgeProposal) {
-        let Some(store) = self.0.store.get() else {
-            tracing::debug!(id = %p.id, "knowledge proposal skipped: roster store not ready");
-            return;
-        };
-        let (reviewer_owner, reviewer_str) = match p
-            .manager
-            .as_deref()
-            .and_then(|m| m.strip_prefix("agent:"))
-            .filter(|m| !m.is_empty() && *m != AgentName::DEFAULT && *m != "user")
-        {
-            Some(mgr) => (tasks::Owner::Agent(mgr.to_owned()), format!("agent:{mgr}")),
-            None => (tasks::Owner::User, "user".to_owned()),
-        };
-
-        // Deduplicate against an existing open proposal for the same concept id
-        // so repeated edits before approval never file a second review task or
-        // wake the manager again.
-        if let Ok(Some(existing)) = store.get_knowledge_proposal(&p.id).await {
-            let still_open = match tasks::actor() {
-                Some(t) => match t
-                    .ask(tasks::GetTask(tasks::TaskId(existing.task_id.clone())))
-                    .await
-                {
-                    Ok(task) => !matches!(
-                        task.state,
-                        tasks::TaskState::Done | tasks::TaskState::Cancelled
-                    ),
-                    Err(_) => true,
-                },
-                None => true,
-            };
-            if still_open {
-                let _ = store
-                    .update_knowledge_proposal_meta(
-                        &p.id,
-                        &p.title,
-                        &p.type_,
-                        p.visibility.as_str(),
-                    )
-                    .await;
-                if existing.reviewer == "user" {
-                    notify_attention_recheck().await;
-                }
-                return;
-            }
-        }
-
-        let input = proposals::knowledge_review_task(&p, reviewer_owner);
-        let task_id = match tasks::actor() {
-            Some(t) => match t
-                .ask(tasks::CreateTask {
-                    input,
-                    created_by: p.by.clone(),
-                    session: None,
-                })
-                .await
-            {
-                Ok(task) => task.id.0,
-                Err(e) => {
-                    tracing::warn!(id = %p.id, "knowledge review task not filed: {e}");
-                    uuid::Uuid::now_v7().to_string()
-                }
-            },
-            None => {
-                tracing::debug!(id = %p.id, "knowledge review task not filed: tasks plugin is not running");
-                uuid::Uuid::now_v7().to_string()
-            }
-        };
-
-        let row = store::KnowledgeProposalRow {
-            concept_id: p.id.clone(),
-            owner: p.owner,
-            reviewer: reviewer_str.clone(),
-            task_id,
-            title: p.title,
-            type_: p.type_,
-            visibility: p.visibility.as_str().to_owned(),
-            created_ms: now_ms(),
-        };
-        if let Err(e) = store.insert_knowledge_proposal(&row).await {
-            tracing::warn!(id = %p.id, "knowledge proposal row not stored: {e:#}");
-        }
-        if reviewer_str == "user" {
-            notify_attention_recheck().await;
-        }
-    }
-
-    async fn resolved(&self, id: &str, outcome: &str) {
-        let Some(store) = self.0.store.get() else {
-            return;
-        };
-        match store.delete_knowledge_proposal(id).await {
-            Ok(Some(row)) => {
-                close_knowledge_review_task(id, row.task_id, outcome).await;
-                if row.reviewer == "user" {
-                    notify_attention_recheck().await;
-                }
-            }
-            Ok(None) => {}
-            Err(e) => tracing::warn!(id, "knowledge proposal row not removed: {e:#}"),
-        }
-    }
 }
 
 /// Declare wire contracts before starting producers.
@@ -7559,9 +7642,9 @@ impl runtime::Plugin for RosterPlugin {
                 .lookup_when::<knowledge::KnowledgeActor>(knowledge::KNOWLEDGE_ACTOR)
                 .await
             {
-                let desks = Arc::new(Desks(scoper));
-                let _ = k.ask(knowledge::RegisterScoper(desks.clone())).await;
-                let _ = k.ask(knowledge::RegisterReviewNotifier(desks)).await;
+                let _ = k
+                    .ask(knowledge::RegisterScoper(Arc::new(Desks(scoper))))
+                    .await;
             }
         });
         let rt2 = rt.clone();
@@ -7819,6 +7902,55 @@ pub(crate) mod tests {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         panic!("{what}: not within 10s");
+    }
+
+    /// The who's-who rides the identity every desk turn starts from (not only assigned
+    /// wakes), a parallel stream's included: other active agents with their addresses.
+    #[tokio::test]
+    async fn desk_identity_carries_address_list_on_every_turn() {
+        use agent::IdentitySource as _;
+        let data = tmp("identity-addresses");
+        let shared = Arc::new(desk::Shared::default());
+        for (name, text) in [
+            ("ops", "---\ntitle: Operations\n---\nO."),
+            (
+                "karol",
+                "---\ntitle: Infrastructure\ncapabilities: k8s\n---\nK.",
+            ),
+            ("idle", "I."),
+            ("mkt", "---\npaused: true\n---\nM."),
+        ] {
+            shared.set_file(name, file::parse(name, text));
+        }
+        let (ops, karol, stream) = (
+            runtime::SessionId::new(),
+            runtime::SessionId::new(),
+            runtime::SessionId::new(),
+        );
+        shared.set_desk("ops", ops);
+        shared.set_desk("karol", karol);
+        shared.register_stream(stream, ops, "s1", "ops");
+        let identities = Identities {
+            shared,
+            data_dir: data.clone(),
+            max_rounds: 3,
+        };
+        let text = identities.identity(&[ops]).await.expect("desk identity");
+        assert!(
+            text.contains(&format!(
+                "- karol (Infrastructure): agent:karol · session:{karol}"
+            )),
+            "{text}"
+        );
+        assert!(text.contains("- idle (idle): agent:idle\n"), "{text}");
+        assert!(
+            !text.contains("- ops") && !text.contains("mkt"),
+            "never me, never paused: {text}"
+        );
+        assert!(!text.contains("k8s, "), "no capabilities paragraph: {text}");
+        let streamed = identities.identity(&[stream, ops]).await.expect("stream");
+        assert_eq!(text, streamed, "a stream keeps the desk's exact identity");
+        let _ = std::fs::remove_dir_all(&data);
     }
 
     #[tokio::test]
@@ -9293,6 +9425,237 @@ pub(crate) mod tests {
                 status_of(&actor).await,
                 AgentStatus::Working,
                 "no turn seen yet"
+            );
+            actor.kill();
+            let _ = std::fs::remove_dir_all(&data);
+        });
+    }
+
+    // ----- daily journal refresh of long-lived Log/Endless desks -----
+
+    const HOUR_MS: u64 = 3_600_000;
+
+    /// Set the journal file's mtime `ago_ms` before now.
+    fn age_journal(data: &std::path::Path, ago_ms: u64) {
+        let f = std::fs::File::options()
+            .write(true)
+            .open(data.join(desk::JOURNAL_DIR).join("ops.md"))
+            .unwrap();
+        f.set_modified(std::time::SystemTime::now() - Duration::from_millis(ago_ms))
+            .unwrap();
+    }
+
+    /// `ops` open on a live test engine: a primed `memory` desk quiet for 31 minutes, a journal
+    /// written `journal_age_ms` ago. The caller adjusts the roster, then spawns it.
+    async fn refresh_rig(
+        tag: &str,
+        memory: agent::MemoryMode,
+        journal_age_ms: u64,
+    ) -> (PathBuf, ActorRef<agent::Agents>, Roster, Arc<FakeProbe>) {
+        let data = tmp(tag);
+        std::fs::write(data.join(file::DIR).join("ops.md"), "Ops.\n").unwrap();
+        let rt = Runtime::new(figment::Figment::new(), data.clone());
+        let agents = agent::spawn_test_agents(rt.clone(), |_: &str| true)
+            .await
+            .unwrap();
+        let mut r = roster_on(rt, &data).await;
+        let d = r.desks.get_mut("ops").expect("ops desk open");
+        d.primed = true;
+        d.memory = memory;
+        d.working = false;
+        d.serving = None;
+        d.last_active_ms = now_ms() - 31 * 60_000;
+        desk::write_journal(&data, "ops", "## Done\n- old\n", 8192).unwrap();
+        age_journal(&data, journal_age_ms);
+        let probe = Arc::new(FakeProbe::default());
+        probe.set(false, None);
+        r.probe = probe.clone();
+        (data, agents, r, probe)
+    }
+
+    /// How many `<journal>` turns the desk session has been sent.
+    async fn journal_turns(agents: &ActorRef<agent::Agents>, session: runtime::SessionId) -> usize {
+        let store = agents.ask(agent::DurableStore).await.unwrap();
+        let (_, _, hist) = store.frame(session).await.unwrap();
+        hist.iter()
+            .filter(|(_, m)| format!("{:?}", m.content).contains("<journal>"))
+            .count()
+    }
+
+    /// Tick, and give the engine a moment to persist what the roster sent.
+    async fn tick_and_settle(actor: &ActorRef<Roster>) {
+        actor.tell(Tick).await.unwrap();
+        actor.ask(Peek(|_: &mut Roster| ())).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+
+    /// The refresh turn is the closing turn's prompt naming the ledger and the board rows, and the
+    /// desk keeps its session: still open, same id, the journal not yet touched, one turn in flight.
+    #[test]
+    fn stale_journal_triggers_refresh_when_desk_idle_on_log_mode() {
+        with_engine_lock(async {
+            let _guard = RegistryGuard::new(&[agent::AGENT_ACTOR]);
+            let (data, agents, r, _) =
+                refresh_rig("refresh-log", agent::MemoryMode::Log, 25 * HOUR_MS).await;
+            let session = r.desks["ops"].session;
+            let actor = Roster::spawn(r);
+            tick_and_settle(&actor).await;
+            assert_eq!(
+                journal_turns(&agents, session).await,
+                1,
+                "journal turn sent"
+            );
+            let (open, same, working, in_flight) = actor
+                .ask(Peek(move |r: &mut Roster| {
+                    let d = r.desks.get("ops");
+                    (
+                        d.is_some(),
+                        d.is_some_and(|d| d.session == session),
+                        d.is_some_and(|d| d.working),
+                        r.refreshing.len(),
+                    )
+                }))
+                .await
+                .unwrap();
+            assert!(open && same, "the desk keeps its session (not put away)");
+            assert!(working, "wakes are held or forked meanwhile");
+            assert_eq!(in_flight, 1);
+            // Only one refresh in flight per desk.
+            tick_and_settle(&actor).await;
+            assert_eq!(journal_turns(&agents, session).await, 1, "still one");
+            let prompt = desk::refresh_prompt(false);
+            assert!(
+                prompt.starts_with(desk::CLOSING),
+                "the closing prompt, extended"
+            );
+            assert!(prompt.contains("desk ledger") && prompt.contains("board rows"));
+            actor.kill();
+            agents.kill();
+            let _ = std::fs::remove_dir_all(&data);
+        });
+    }
+
+    /// Endless desks are refreshed like Log ones; Epochs desks close on context and are left alone.
+    #[test]
+    fn journal_refresh_covers_endless_not_epochs() {
+        with_engine_lock(async {
+            let _guard = RegistryGuard::new(&[agent::AGENT_ACTOR]);
+            let (data, agents, r, _) =
+                refresh_rig("refresh-endless", agent::MemoryMode::Endless, 25 * HOUR_MS).await;
+            let session = r.desks["ops"].session;
+            let actor = Roster::spawn(r);
+            tick_and_settle(&actor).await;
+            assert_eq!(journal_turns(&agents, session).await, 1);
+            actor.kill();
+            agents.kill();
+            let _ = std::fs::remove_dir_all(&data);
+            let (data, agents, r, _) =
+                refresh_rig("refresh-epochs", agent::MemoryMode::Epochs, 25 * HOUR_MS).await;
+            let session = r.desks["ops"].session;
+            let actor = Roster::spawn(r);
+            tick_and_settle(&actor).await;
+            assert_eq!(journal_turns(&agents, session).await, 0);
+            actor.kill();
+            agents.kill();
+            let _ = std::fs::remove_dir_all(&data);
+        });
+    }
+
+    /// Why each of these desks is left alone: busy, a child at work, fresh journal, no activity.
+    #[test]
+    fn no_journal_turn_for_a_working_desk_a_live_child_a_fresh_journal_or_no_activity() {
+        with_engine_lock(async {
+            let _guard = RegistryGuard::new(&[agent::AGENT_ACTOR]);
+            for case in ["working", "child", "fresh", "inactive"] {
+                let age = if case == "fresh" {
+                    23 * HOUR_MS
+                } else {
+                    25 * HOUR_MS
+                };
+                let (data, agents, mut r, probe) =
+                    refresh_rig(&format!("refresh-{case}"), agent::MemoryMode::Log, age).await;
+                let d = r.desks.get_mut("ops").unwrap();
+                match case {
+                    "working" => d.working = true,
+                    "child" => probe.set(true, None),
+                    // The desk's last activity predates the journal.
+                    "inactive" => d.last_active_ms = now_ms() - 26 * HOUR_MS,
+                    _ => {}
+                }
+                if case == "inactive" {
+                    // Keep the 6 h idle close (which sends its own closing journal turn) out of it.
+                    r.cfg.episode_idle_secs = 100_000_000;
+                }
+                let session = d.session;
+                let actor = Roster::spawn(r);
+                tick_and_settle(&actor).await;
+                assert_eq!(journal_turns(&agents, session).await, 0, "{case}");
+                let tried = actor
+                    .ask(Peek(|r: &mut Roster| {
+                        r.refreshing.len() + r.refresh_attempted.len()
+                    }))
+                    .await
+                    .unwrap();
+                assert_eq!(tried, 0, "{case}");
+                actor.kill();
+                agents.kill();
+                let _ = std::fs::remove_dir_all(&data);
+            }
+        });
+    }
+
+    /// The closing turn's capture without the close: `TextDelta`s → turn end → the journal file;
+    /// the desk is handed back (not working), open, same session, and the refresh does not move
+    /// its activity clock. A turn that errors writes nothing.
+    #[test]
+    fn refresh_turn_end_writes_the_journal_and_keeps_the_desk() {
+        with_engine_lock(async {
+            let (data, mut r, session, _) = desk_rig("refresh-capture", None, 40 * 60_000).await;
+            let before = r.desks["ops"].last_active_ms;
+            let finish = |session, stop_reason: &str| agent::AgentEvent::TurnFinished {
+                session,
+                turn: runtime::TurnId::new(),
+                stop_reason: stop_reason.into(),
+                usage: agent::Usage::default(),
+                context: 0,
+            };
+            r.desks.get_mut("ops").unwrap().working = true;
+            r.refreshing.insert(
+                session,
+                Refresh {
+                    agent: "ops".into(),
+                    text: String::new(),
+                    deadline_ms: u64::MAX,
+                },
+            );
+            let actor = Roster::spawn(r);
+            actor
+                .tell(agent::AgentEvent::TextDelta {
+                    session,
+                    turn: runtime::TurnId::new(),
+                    text: Arc::from("## Done\n- shipped\n"),
+                })
+                .await
+                .unwrap();
+            actor.tell(finish(session, "end_turn")).await.unwrap();
+            let (open, same, working, active, left) = actor
+                .ask(Peek(move |r: &mut Roster| {
+                    let d = &r.desks["ops"];
+                    (
+                        true,
+                        d.session == session,
+                        d.working,
+                        d.last_active_ms,
+                        r.refreshing.len(),
+                    )
+                }))
+                .await
+                .unwrap();
+            assert!(open && same && !working && left == 0);
+            assert_eq!(active, before, "a refresh is not desk activity");
+            assert_eq!(
+                desk::read_journal(&data, "ops").as_deref(),
+                Some("## Done\n- shipped\n")
             );
             actor.kill();
             let _ = std::fs::remove_dir_all(&data);
@@ -12458,289 +12821,6 @@ pub(crate) mod tests {
             roster_actor.kill();
             tasks_actor.kill();
             agents.kill();
-            let _ = std::fs::remove_dir_all(&data);
-        });
-    }
-
-    /// End-to-end knowledge approval review wake through `Desks` (`Scoper` +
-    /// `ReviewNotifier`), `roster.sqlite`, `tasks::Tasks`, and `attention::derive`:
-    /// - Agent reporting to manager M wakes M's desk with ONE review task;
-    ///   repeated edits before approval deduplicate; approval closes the task.
-    /// - Agent reporting to `theuth` routes to owner (`Owner::User` task +
-    ///   `AttentionKind::Review` item with `NeedsYou` alert); approval clears it.
-    #[test]
-    fn knowledge_proposal_wakes_manager_once_deduplicates_and_routes_root_reports_to_owner() {
-        with_engine_lock(async {
-            use knowledge::{Knowledge, Put, ReviewNotifier as _, Scoper as _, Source, Visibility};
-            use runtime::Plugin as _;
-
-            let _guard = RegistryGuard::new(&[tasks::TASKS_ACTOR, tasks::activity::ACTIVITY_ACTOR]);
-            let data = tmp("knowledge-approval-wake");
-            let rt = Runtime::new(figment::Figment::new(), data.clone());
-            let store = store::Store::open(&data.join(DB)).await.unwrap();
-            let shared = Arc::new(Shared::default());
-            let _ = shared.store.set(store.clone());
-
-            let mut files = BTreeMap::new();
-            files.insert("cto".into(), file::parse("cto", "CTO."));
-            files.insert(
-                "ops".into(),
-                file::parse("ops", "---\nreports_to: cto\n---\nOps."),
-            );
-            files.insert(
-                "dev".into(),
-                file::parse("dev", "---\nreports_to: cto\n---\nDev."),
-            );
-            files.insert("solo".into(), file::parse("solo", "Solo."));
-            shared.set_files(files, file::default_agent(&data, None));
-
-            let (ops_s, dev_s, cto_s, solo_s, theuth_s) = (
-                runtime::SessionId::new(),
-                runtime::SessionId::new(),
-                runtime::SessionId::new(),
-                runtime::SessionId::new(),
-                runtime::SessionId::new(),
-            );
-            shared.set_desk("ops", ops_s);
-            shared.set_desk("dev", dev_s);
-            shared.set_desk("cto", cto_s);
-            shared.set_desk("solo", solo_s);
-            shared.set_desk("theuth", theuth_s);
-
-            let desks = Arc::new(Desks(shared.clone()));
-            assert_eq!(desks.manager_for("agent:ops").as_deref(), Some("agent:cto"));
-            assert_eq!(desks.manager_for("agent:solo"), None);
-            assert_eq!(desks.manager_for("agent:theuth"), None);
-            assert_eq!(desks.scope_for(theuth_s), None);
-
-            // Boot a real `tasks::Tasks` actor via `TasksPlugin` so `CreateTask` / `GetTask` / `UpdateTask` run.
-            Box::new(tasks::TasksPlugin).start(&rt).await.unwrap();
-            let tasks_actor = tasks::actor().expect("tasks up");
-
-            let k = Knowledge::open(&data, rt.clone()).await.unwrap();
-            k.set_scoper(desks.clone());
-            k.set_review_notifier(desks.clone());
-
-            // 1. `ops` (`reports_to: cto`) shares a procedure → ONE review task for `cto`.
-            k.put_for(
-                Put {
-                    id: "procedures/run-pacer".into(),
-                    type_: "procedure".into(),
-                    title: "Bad pacer procedure".into(),
-                    body: "Spawn sleeping children".into(),
-                    visibility: Some(Visibility::Shared),
-                    ..Put::default()
-                },
-                Source::Model,
-                Some(ops_s),
-            )
-            .await
-            .unwrap();
-
-            let open_tasks = tasks_actor
-                .ask(tasks::ListTasks(tasks::TaskFilter::default()))
-                .await
-                .unwrap();
-            let cto_reviews: Vec<_> = open_tasks
-                .iter()
-                .filter(|t| {
-                    t.owner == tasks::Owner::Agent("cto".into())
-                        && t.title.contains("procedures/run-pacer")
-                })
-                .collect();
-            assert_eq!(
-                cto_reviews.len(),
-                1,
-                "expected 1 review task for cto: {open_tasks:?}"
-            );
-            let first_task_id = cto_reviews[0].id.clone();
-            assert_eq!(
-                tasks_actor
-                    .ask(tasks::HeldWakes("cto".into()))
-                    .await
-                    .unwrap(),
-                1,
-                "first proposal must enqueue exactly one wake for manager cto"
-            );
-
-            // Verify hint gate and approval authorization through real `Desks`:
-            // hinted to `ops`, hidden from sibling `dev`; `dev` refused on approve.
-            let empty = std::collections::BTreeSet::new();
-            assert_eq!(
-                k.hint_for("bad pacer procedure", &data, &empty, 10, Some(ops_s))
-                    .await
-                    .unwrap()
-                    .len(),
-                1
-            );
-            assert!(
-                k.hint_for("bad pacer procedure", &data, &empty, 10, Some(dev_s))
-                    .await
-                    .unwrap()
-                    .is_empty()
-            );
-            assert!(
-                k.approve("procedures/run-pacer", Some(dev_s))
-                    .await
-                    .is_err()
-            );
-
-            // 2. Two more edits before approval + direct duplicate notification → STILL 1 review task.
-            for body in ["Revised 1", "Revised 2"] {
-                k.put_for(
-                    Put {
-                        id: "procedures/run-pacer".into(),
-                        type_: "procedure".into(),
-                        title: "Bad pacer procedure".into(),
-                        body: body.into(),
-                        ..Put::default()
-                    },
-                    Source::Model,
-                    Some(ops_s),
-                )
-                .await
-                .unwrap();
-            }
-            desks
-                .proposed(knowledge::KnowledgeProposal {
-                    id: "procedures/run-pacer".into(),
-                    type_: "procedure".into(),
-                    title: "Bad pacer procedure".into(),
-                    description: "dup".into(),
-                    owner: "agent:ops".into(),
-                    visibility: Visibility::Shared,
-                    by: "agent:ops".into(),
-                    manager: Some("agent:cto".into()),
-                    reverted: false,
-                })
-                .await;
-            let after_edits = tasks_actor
-                .ask(tasks::ListTasks(tasks::TaskFilter::default()))
-                .await
-                .unwrap();
-            assert_eq!(
-                after_edits
-                    .iter()
-                    .filter(|t| t.title.contains("procedures/run-pacer"))
-                    .count(),
-                1,
-                "deduplication must keep exactly one review task"
-            );
-            assert_eq!(
-                tasks_actor
-                    .ask(tasks::HeldWakes("cto".into()))
-                    .await
-                    .unwrap(),
-                1,
-                "re-putting a proposed concept must not enqueue a second wake for manager cto"
-            );
-
-            // 3. `cto` approves → task closes (`Done`), proposal row removed, and `dev` gets the hint.
-            k.approve("procedures/run-pacer", Some(cto_s))
-                .await
-                .unwrap();
-            assert_eq!(
-                k.hint_for("bad pacer procedure", &data, &empty, 10, Some(dev_s))
-                    .await
-                    .unwrap()
-                    .len(),
-                1
-            );
-            let closed = tasks_actor
-                .ask(tasks::GetTask(first_task_id))
-                .await
-                .unwrap();
-            assert_eq!(closed.state, tasks::TaskState::Done);
-            assert!(
-                store
-                    .get_knowledge_proposal("procedures/run-pacer")
-                    .await
-                    .unwrap()
-                    .is_none()
-            );
-
-            // 4. `ops` edits after approval → reverted to `proposed`, ONE new review task for `cto`.
-            k.put_for(
-                Put {
-                    id: "procedures/run-pacer".into(),
-                    type_: "procedure".into(),
-                    title: "Bad pacer procedure v2".into(),
-                    body: "Changed after approval".into(),
-                    ..Put::default()
-                },
-                Source::Model,
-                Some(ops_s),
-            )
-            .await
-            .unwrap();
-            let after_revert = tasks_actor
-                .ask(tasks::ListTasks(tasks::TaskFilter::default()))
-                .await
-                .unwrap();
-            assert_eq!(
-                after_revert
-                    .iter()
-                    .filter(|t| {
-                        t.owner == tasks::Owner::Agent("cto".into())
-                            && t.state == tasks::TaskState::Todo
-                            && t.title.contains("procedures/run-pacer")
-                    })
-                    .count(),
-                1
-            );
-
-            // 5. `solo` (reports to `theuth`, no non-root manager) shares a warning →
-            //    routed to owner (`Owner::User` task + `AttentionKind::Review` item).
-            k.put_for(
-                Put {
-                    id: "warnings/solo-warn".into(),
-                    type_: "warning".into(),
-                    title: "Solo warning".into(),
-                    body: "Watch out for flaky port".into(),
-                    visibility: Some(Visibility::Shared),
-                    ..Put::default()
-                },
-                Source::Model,
-                Some(solo_s),
-            )
-            .await
-            .unwrap();
-            let owner_rows = store::Store::list_owner_knowledge_proposals(store.pool())
-                .await
-                .unwrap();
-            assert_eq!(owner_rows.len(), 1);
-            assert_eq!(owner_rows[0].concept_id, "warnings/solo-warn");
-            assert_eq!(owner_rows[0].reviewer, "user");
-
-            let all_tasks = tasks_actor
-                .ask(tasks::ListTasks(tasks::TaskFilter::default()))
-                .await
-                .unwrap();
-            let items = attention::derive(
-                &attention::Inputs {
-                    tasks: all_tasks,
-                    knowledge_proposals: owner_rows,
-                    ..Default::default()
-                },
-                &HashMap::new(),
-                now_ms(),
-            );
-            let rev = items
-                .iter()
-                .find(|i| i.id == "knowledge_review:warnings/solo-warn")
-                .expect("owner attention inbox must surface knowledge_review item");
-            assert_eq!(rev.kind, attention::AttentionKind::Review);
-            assert_eq!(rev.agent.as_deref(), Some("solo"));
-            assert_eq!(alert::class_of(rev), Some(alert::AlertClass::NeedsYou));
-
-            // Owner approves → proposal cleared and Attention item disappears.
-            k.approve("warnings/solo-warn", None).await.unwrap();
-            let owner_rows_after = store::Store::list_owner_knowledge_proposals(store.pool())
-                .await
-                .unwrap();
-            assert!(owner_rows_after.is_empty());
-
-            tasks_actor.kill();
             let _ = std::fs::remove_dir_all(&data);
         });
     }

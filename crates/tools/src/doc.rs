@@ -16,7 +16,8 @@ use sha2::{Digest, Sha256};
 
 pub use anydoc::Format;
 
-/// Largest input handed to the converter; equals the 32 MiB attachment cap.
+/// Largest input handed to the converter (its own memory bound, not a cap on attachments: a document
+/// over it is still attached and stored, it just cannot be rendered to Markdown).
 pub const MAX_BYTES: usize = 32 * 1024 * 1024;
 
 /// Chat-inline Markdown budget for attachment rendering.
