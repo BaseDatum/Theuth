@@ -605,6 +605,7 @@ mod tests {
 
     struct TasksActorGuard {
         actor: Option<kameo::actor::ActorRef<tasks::Tasks>>,
+        graphs: Option<kameo::actor::ActorRef<tasks::Graphs>>,
     }
 
     impl Drop for TasksActorGuard {
@@ -612,10 +613,14 @@ mod tests {
             if let Some(a) = self.actor.take() {
                 a.kill();
             }
+            if let Some(g) = self.graphs.take() {
+                g.kill();
+            }
             let mut reg = kameo::registry::ACTOR_REGISTRY
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
             reg.remove(tasks::TASKS_ACTOR);
+            reg.remove(tasks::GRAPHS_ACTOR);
         }
     }
 
@@ -660,8 +665,10 @@ mod tests {
         let rt = runtime::Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
         Box::new(tasks::TasksPlugin).start(&rt).await.unwrap();
         let tasks_actor = tasks::actor().expect("tasks actor started");
+        let graphs_actor = tasks::graph::actor();
         let guard = TasksActorGuard {
             actor: Some(tasks_actor.clone()),
+            graphs: graphs_actor,
         };
         (dir, tasks_actor, guard)
     }
