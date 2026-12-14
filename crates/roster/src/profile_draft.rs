@@ -523,7 +523,7 @@ impl Tool for ProfileDraftTool {
             Some(a) => format!(" · assign_to `{a}`"),
             None => String::new(),
         };
-        let replace_note = if tools::is_builtin_profile(&profile.name) {
+        let replace_note = if tools::is_builtin_profile(&card.name) {
             " (built-in name: Save will refuse; rename via Edit)"
         } else if card.exists {
             " (exists: Save will refuse this name; rename via Edit)"
