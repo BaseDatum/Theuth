@@ -26235,6 +26235,42 @@
         "format": "uuid",
         "type": "string"
       },
+      "event.graphs_2echanged.output.GraphChanged": {
+        "description": "Bus event `graphs.changed@1`: a graph file or approval version changed (243 D15).",
+        "properties": {
+          "name": {
+            "description": "Name of the graph that changed.",
+            "type": "string"
+          },
+          "type": {
+            "const": "GraphChanged",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "type"
+        ],
+        "type": "object"
+      },
+      "event.graphs_2echanged.receiver.GraphChanged": {
+        "description": "Bus event `graphs.changed@1`: a graph file or approval version changed (243 D15).",
+        "properties": {
+          "name": {
+            "description": "Name of the graph that changed.",
+            "type": "string"
+          },
+          "type": {
+            "const": "GraphChanged",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "type"
+        ],
+        "type": "object"
+      },
       "event.items_2echanged.output.ItemChangeKind": {
         "description": "What an [`ItemChanged`] reports.",
         "oneOf": [
@@ -173372,6 +173408,42 @@
         "description": "Task id: uuidv7 as text.",
         "type": "string"
       },
+      "method.tasks.output.ActionCwd": {
+        "description": "Working directory for a mechanical `run` action (243 D11).",
+        "oneOf": [
+          {
+            "description": "Resolve to the task's current stage tree (`tree.path`).",
+            "properties": {
+              "kind": {
+                "const": "tree",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "An explicit absolute path.",
+            "properties": {
+              "kind": {
+                "const": "path",
+                "type": "string"
+              },
+              "path": {
+                "description": "Absolute filesystem path.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "path"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "method.tasks.output.ApprovalBatchResult": {
         "description": "Result of `resolve_approval_batch`.",
         "properties": {
@@ -173516,6 +173588,365 @@
           "from",
           "to",
           "count"
+        ],
+        "type": "object"
+      },
+      "method.tasks.output.FileStatus": {
+        "description": "Status recorded in the file's `status:` front-matter key.\n\nNote (243 D3): writing `status: approved` by hand or by an agent approves\nnothing — usability and effective approval state come from the recorded\nSHA-256 hash in `graph_versions`.",
+        "oneOf": [
+          {
+            "const": "draft",
+            "description": "Draft (not approved).",
+            "type": "string"
+          },
+          {
+            "const": "approved",
+            "description": "Marked approved in the file (must still match `graph_versions` SHA-256 to be usable).",
+            "type": "string"
+          }
+        ]
+      },
+      "method.tasks.output.GraphDetail": {
+        "description": "Full view returned by `graphs.get`, `graph_get`, and `graphs.approve` (243 D15).",
+        "properties": {
+          "graph": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.tasks.output.GraphSpec"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Parsed graph specification (`None` when viewing a broken file without specifying a prior version)."
+          },
+          "latest_approved": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.tasks.output.GraphVersionMeta"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Metadata of the latest approved version in `graph_versions`, if any."
+          },
+          "mermaid": {
+            "description": "Mermaid `stateDiagram-v2` rendering (`None` when broken).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pending_diff": {
+            "description": "Unified diff between latest approved text and pending edit on disk (243 D18).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sha256": {
+            "description": "SHA-256 hex digest of `text`.",
+            "type": "string"
+          },
+          "stages": {
+            "default": [],
+            "description": "Stage list in YAML file order.",
+            "items": {
+              "$ref": "#/components/schemas/method.tasks.output.StageSpec"
+            },
+            "type": "array"
+          },
+          "summary": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.tasks.output.GraphSummary"
+              }
+            ],
+            "description": "Summary status and metadata."
+          },
+          "text": {
+            "description": "Exact markdown + YAML front-matter text.",
+            "type": "string"
+          },
+          "version": {
+            "description": "Pinned version when explicitly requested (or latest approved version when status is `Approved`).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "summary",
+          "version",
+          "stages",
+          "text",
+          "sha256"
+        ],
+        "type": "object"
+      },
+      "method.tasks.output.GraphDiscardResult": {
+        "description": "Result of `graphs.discard` (243 D14).",
+        "properties": {
+          "action": {
+            "description": "`\"deleted\"` when a draft file was removed; `\"reverted\"` when a pending edit was reverted to the latest approved version.",
+            "type": "string"
+          },
+          "cancelled_task_id": {
+            "description": "Id of the linked `Approve graph <name>` task that was cancelled, if any.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "description": "Graph name discarded or reverted.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "action"
+        ],
+        "type": "object"
+      },
+      "method.tasks.output.GraphSpec": {
+        "description": "Parsed (and after [`crate::graph::validate::validate`], validated and normalized) graph definition.",
+        "properties": {
+          "body": {
+            "default": "",
+            "description": "Markdown body prose for humans and filers (ignored by the execution engine).",
+            "type": "string"
+          },
+          "cleanup": {
+            "default": true,
+            "description": "Remove the stage tree automatically when the task ends or cancels (default `true`).",
+            "type": "boolean"
+          },
+          "description": {
+            "default": "",
+            "description": "Short summary shown in lists.",
+            "type": "string"
+          },
+          "for": {
+            "default": [],
+            "description": "Free tags describing kinds of work this graph fits (`for:` in YAML).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "lock": {
+            "description": "Optional lock name serializing mechanical actions across tasks on one engine.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "description": "File stem (`[a-z0-9-]{1,32}`).",
+            "type": "string"
+          },
+          "params": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/method.tasks.output.ParamSpec"
+            },
+            "default": {},
+            "description": "Parameters filled at filing time.",
+            "type": "object"
+          },
+          "proposed_by": {
+            "description": "Agent that drafted this graph (`proposed_by:` in YAML; cleared on approval).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "requires": {
+            "description": "Task fields required at filing (e.g. `[\"done_when\"]` to satisfy the closing rule).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "stages": {
+            "default": [],
+            "description": "Stages in YAML file order.",
+            "items": {
+              "$ref": "#/components/schemas/method.tasks.output.StageSpec"
+            },
+            "type": "array"
+          },
+          "start": {
+            "description": "Entry stage id (`None` only for built-in `freeform`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.tasks.output.FileStatus"
+              }
+            ],
+            "default": "draft",
+            "description": "Raw `status:` key from front matter (advisory; authority is `graph_versions` hash)."
+          },
+          "title": {
+            "description": "Human-readable title.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "title",
+          "description",
+          "for",
+          "status",
+          "params",
+          "cleanup",
+          "stages",
+          "body"
+        ],
+        "type": "object"
+      },
+      "method.tasks.output.GraphStatus": {
+        "description": "Effective status of a graph (243 D2, D3, D17, D18).",
+        "oneOf": [
+          {
+            "const": "builtin",
+            "description": "Shipped built-in graph with no overriding file on disk.",
+            "type": "string"
+          },
+          {
+            "const": "approved",
+            "description": "File on disk matches the SHA-256 of the latest approved row in `graph_versions`.",
+            "type": "string"
+          },
+          {
+            "const": "draft",
+            "description": "New valid file on disk with `status: draft` and no approved row yet.",
+            "type": "string"
+          },
+          {
+            "const": "pending",
+            "description": "Valid file on disk whose hash differs from the latest approved row (or claims `status: approved` with no recorded approval).",
+            "type": "string"
+          },
+          {
+            "const": "broken",
+            "description": "File on disk failed parsing or validation; any prior approved version remains usable for already-pinned tasks.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.tasks.output.GraphSummary": {
+        "description": "Summary row returned by `graphs.list` and `graph_list` (243 D15).",
+        "properties": {
+          "builtin": {
+            "description": "`true` when `name` is one of the eight shipped built-in graphs.",
+            "type": "boolean"
+          },
+          "description": {
+            "description": "Short summary description.",
+            "type": "string"
+          },
+          "error": {
+            "description": "User-facing validation/parse error when `status == Broken`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "for": {
+            "description": "Free tags describing kinds of work this graph fits (`for:` in YAML).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "latest_version": {
+            "description": "Latest approved version recorded in `graph_versions` (`None` if never approved in DB).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "name": {
+            "description": "Graph name (`[a-z0-9-]{1,32}`).",
+            "type": "string"
+          },
+          "pending_edit": {
+            "description": "`true` when the file on disk has unapproved changes relative to the latest approved version.",
+            "type": "boolean"
+          },
+          "proposed_by": {
+            "description": "Agent that proposed the current draft/pending edit, if set.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.tasks.output.GraphStatus"
+              }
+            ],
+            "description": "Effective status derived from disk validation and `graph_versions` hash."
+          },
+          "title": {
+            "description": "Human-readable title.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "title",
+          "description",
+          "for",
+          "status",
+          "latest_version",
+          "pending_edit",
+          "builtin"
+        ],
+        "type": "object"
+      },
+      "method.tasks.output.GraphVersionMeta": {
+        "description": "Metadata of an approved version (without repeating full text).",
+        "properties": {
+          "approved_by": {
+            "description": "Actor who approved this version.",
+            "type": "string"
+          },
+          "approved_ms": {
+            "description": "Approval timestamp in Unix epoch milliseconds.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sha256": {
+            "description": "SHA-256 hex digest of the approved text.",
+            "type": "string"
+          },
+          "version": {
+            "description": "Approved version number (`>= 1`).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "sha256",
+          "approved_by",
+          "approved_ms"
         ],
         "type": "object"
       },
@@ -173996,6 +174427,228 @@
           }
         ]
       },
+      "method.tasks.output.ParamSpec": {
+        "additionalProperties": false,
+        "description": "One filing parameter declared in `params:`.",
+        "properties": {
+          "default": {
+            "description": "Default value used when omitted at filing.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": {
+            "description": "Optional human-readable description shown to filers.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pattern": {
+            "description": "Optional regex pattern the parameter value must match.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "required": {
+            "default": false,
+            "description": "Whether callers must supply this parameter when filing a task.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "required"
+        ],
+        "type": "object"
+      },
+      "method.tasks.output.Predicate": {
+        "description": "Closed set of deterministic transition predicates (243 D4).",
+        "oneOf": [
+          {
+            "description": "Action exited with status 0.",
+            "properties": {
+              "kind": {
+                "const": "exit_ok",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Action exited non-zero, timed out, or failed to spawn.",
+            "properties": {
+              "kind": {
+                "const": "exit_fail",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Action exited with one of the listed exit codes.",
+            "properties": {
+              "codes": {
+                "description": "Matching exit codes (non-empty).",
+                "items": {
+                  "format": "int32",
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              "kind": {
+                "const": "exit",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "codes"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Non-verdict role stage holder disposed `done`.",
+            "properties": {
+              "kind": {
+                "const": "done",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Verdict role stage holder answered `accept`.",
+            "properties": {
+              "kind": {
+                "const": "accept",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Verdict role stage holder answered `send_back`.",
+            "properties": {
+              "kind": {
+                "const": "send_back",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Role stage packet lists checks and all have `done: true`.",
+            "properties": {
+              "kind": {
+                "const": "checks_done",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Named task field is non-empty.",
+            "properties": {
+              "field": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/method.tasks.output.SetField"
+                  }
+                ],
+                "description": "Task field to inspect."
+              },
+              "kind": {
+                "const": "set",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "field"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "This stage has been entered fewer than `n` times.",
+            "properties": {
+              "kind": {
+                "const": "round_below",
+                "type": "string"
+              },
+              "n": {
+                "description": "Exclusive upper bound on stage entries (`>= 1`).",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "kind",
+              "n"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "User answered `approve` on a `role: user` stage's decision packet.",
+            "properties": {
+              "kind": {
+                "const": "approve",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "User answered `refuse` on a `role: user` stage's decision packet.",
+            "properties": {
+              "kind": {
+                "const": "refuse",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Unconditional transition.",
+            "properties": {
+              "kind": {
+                "const": "always",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "method.tasks.output.Priority": {
         "description": "How soon a task wants attention (132 D4). The user alone sets it; one\n[`crate::rank::rank`] orders the inbox and an agent's wake dispatch by it.",
         "oneOf": [
@@ -174020,6 +174673,187 @@
             "type": "string"
           }
         ]
+      },
+      "method.tasks.output.SetField": {
+        "description": "Task field inspected by `when: { set: <field> }` (243 D4).",
+        "oneOf": [
+          {
+            "const": "done_when",
+            "description": "Task `done_when` acceptance criteria.",
+            "type": "string"
+          },
+          {
+            "const": "external",
+            "description": "Task `external` reference links.",
+            "type": "string"
+          },
+          {
+            "const": "attachments",
+            "description": "Task `attachments` list.",
+            "type": "string"
+          },
+          {
+            "const": "tree",
+            "description": "Task `tree` directory record.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.tasks.output.StageAction": {
+        "description": "Mechanical action run by the engine without a model (243 D11).",
+        "oneOf": [
+          {
+            "description": "Run a login-shell command with shell-quoted param substitution.",
+            "properties": {
+              "cwd": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/method.tasks.output.ActionCwd"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Working directory (`tree` or an absolute path)."
+              },
+              "environments": {
+                "description": "Optional approved environment names activated for the command (232).",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "kind": {
+                "const": "run",
+                "type": "string"
+              },
+              "run": {
+                "description": "Shell command template (only `{{params.<name>}}` is substituted, shell-quoted).",
+                "type": "string"
+              },
+              "timeout_secs": {
+                "default": 1200,
+                "description": "Timeout in seconds (default 1200 = 20m, max 7200 = 2h).",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "kind",
+              "run",
+              "timeout_secs"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Create a detached git worktree under `<data_dir>/trees/<task-id>`.",
+            "properties": {
+              "kind": {
+                "const": "worktree",
+                "type": "string"
+              },
+              "ref": {
+                "description": "Git ref to check out detached (may reference `{{params.<name>}}`).",
+                "type": "string"
+              },
+              "repo": {
+                "description": "Repository path (may reference `{{params.<name>}}`).",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "repo",
+              "ref"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Remove the stage tree.",
+            "properties": {
+              "kind": {
+                "const": "cleanup",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "method.tasks.output.StageSpec": {
+        "description": "One stage in a graph, in file order (243 D1).",
+        "properties": {
+          "action": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.tasks.output.StageAction"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Mechanical action. Mutually exclusive with `role`."
+          },
+          "brief": {
+            "description": "Stage brief template rendered into `<stage>` on wake (243 D10).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "Stage identifier (key in `stages:`).",
+            "type": "string"
+          },
+          "next": {
+            "default": [],
+            "description": "Outgoing transitions in file order.",
+            "items": {
+              "$ref": "#/components/schemas/method.tasks.output.Transition"
+            },
+            "type": "array"
+          },
+          "role": {
+            "description": "Role name (`[a-z][a-z0-9-]{0,31}` or `\"user\"`). Mutually exclusive with `action`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tools_profile": {
+            "description": "Optional tool profile name for this stage's desk stream (243 D16; never `profile:`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tree": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.tasks.output.TreeSpec"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Stage tree policy (`new` or `same_as: <stage>`)."
+          },
+          "verdict": {
+            "default": false,
+            "description": "Whether the stage holder produces a verdict (`accept` | `send_back`).",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "verdict",
+          "next"
+        ],
+        "type": "object"
       },
       "method.tasks.output.Task": {
         "description": "The task record (67 §7.1).",
@@ -174421,6 +175255,115 @@
           }
         ]
       },
+      "method.tasks.output.Transition": {
+        "description": "One transition edge out of a stage, evaluated in file order (243 D4, D5).",
+        "properties": {
+          "limit": {
+            "description": "Optional loop limit; back edges (except from `role: user`) default to 2 during validation.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "over": {
+            "description": "Target when `limit` is exceeded (default `\"manager\"`; or a stage id, or `\"user\"`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "to": {
+            "description": "Target stage id, `\"end\"`, or `\"manager\"`.",
+            "type": "string"
+          },
+          "when": {
+            "description": "All predicates in `when` must hold for this transition to fire.",
+            "items": {
+              "$ref": "#/components/schemas/method.tasks.output.Predicate"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "when",
+          "to"
+        ],
+        "type": "object"
+      },
+      "method.tasks.output.TreeSpec": {
+        "description": "Stage tree continuity policy (243 D12).",
+        "oneOf": [
+          {
+            "description": "This stage creates a new tree.",
+            "properties": {
+              "kind": {
+                "const": "new",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "This stage reuses the tree established by `stage`.",
+            "properties": {
+              "kind": {
+                "const": "same_as",
+                "type": "string"
+              },
+              "stage": {
+                "description": "Stage id whose tree is reused (must precede this stage on every path).",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "stage"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "method.tasks.receiver.ActionCwd": {
+        "description": "Working directory for a mechanical `run` action (243 D11).",
+        "oneOf": [
+          {
+            "description": "Resolve to the task's current stage tree (`tree.path`).",
+            "properties": {
+              "kind": {
+                "const": "tree",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "An explicit absolute path.",
+            "properties": {
+              "kind": {
+                "const": "path",
+                "type": "string"
+              },
+              "path": {
+                "description": "Absolute filesystem path.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "path"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "method.tasks.receiver.ApprovalBatchResult": {
         "description": "Result of `resolve_approval_batch`.",
         "properties": {
@@ -174561,6 +175504,355 @@
           "from",
           "to",
           "count"
+        ],
+        "type": "object"
+      },
+      "method.tasks.receiver.FileStatus": {
+        "description": "Status recorded in the file's `status:` front-matter key.\n\nNote (243 D3): writing `status: approved` by hand or by an agent approves\nnothing — usability and effective approval state come from the recorded\nSHA-256 hash in `graph_versions`.",
+        "oneOf": [
+          {
+            "const": "draft",
+            "description": "Draft (not approved).",
+            "type": "string"
+          },
+          {
+            "const": "approved",
+            "description": "Marked approved in the file (must still match `graph_versions` SHA-256 to be usable).",
+            "type": "string"
+          }
+        ]
+      },
+      "method.tasks.receiver.GraphDetail": {
+        "description": "Full view returned by `graphs.get`, `graph_get`, and `graphs.approve` (243 D15).",
+        "properties": {
+          "graph": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.tasks.receiver.GraphSpec"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Parsed graph specification (`None` when viewing a broken file without specifying a prior version)."
+          },
+          "latest_approved": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.tasks.receiver.GraphVersionMeta"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Metadata of the latest approved version in `graph_versions`, if any."
+          },
+          "mermaid": {
+            "description": "Mermaid `stateDiagram-v2` rendering (`None` when broken).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pending_diff": {
+            "description": "Unified diff between latest approved text and pending edit on disk (243 D18).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sha256": {
+            "description": "SHA-256 hex digest of `text`.",
+            "type": "string"
+          },
+          "stages": {
+            "default": [],
+            "description": "Stage list in YAML file order.",
+            "items": {
+              "$ref": "#/components/schemas/method.tasks.receiver.StageSpec"
+            },
+            "type": "array"
+          },
+          "summary": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.tasks.receiver.GraphSummary"
+              }
+            ],
+            "description": "Summary status and metadata."
+          },
+          "text": {
+            "description": "Exact markdown + YAML front-matter text.",
+            "type": "string"
+          },
+          "version": {
+            "description": "Pinned version when explicitly requested (or latest approved version when status is `Approved`).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "summary",
+          "text",
+          "sha256"
+        ],
+        "type": "object"
+      },
+      "method.tasks.receiver.GraphDiscardResult": {
+        "description": "Result of `graphs.discard` (243 D14).",
+        "properties": {
+          "action": {
+            "description": "`\"deleted\"` when a draft file was removed; `\"reverted\"` when a pending edit was reverted to the latest approved version.",
+            "type": "string"
+          },
+          "cancelled_task_id": {
+            "description": "Id of the linked `Approve graph <name>` task that was cancelled, if any.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "description": "Graph name discarded or reverted.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "action"
+        ],
+        "type": "object"
+      },
+      "method.tasks.receiver.GraphSpec": {
+        "description": "Parsed (and after [`crate::graph::validate::validate`], validated and normalized) graph definition.",
+        "properties": {
+          "body": {
+            "default": "",
+            "description": "Markdown body prose for humans and filers (ignored by the execution engine).",
+            "type": "string"
+          },
+          "cleanup": {
+            "default": true,
+            "description": "Remove the stage tree automatically when the task ends or cancels (default `true`).",
+            "type": "boolean"
+          },
+          "description": {
+            "default": "",
+            "description": "Short summary shown in lists.",
+            "type": "string"
+          },
+          "for": {
+            "default": [],
+            "description": "Free tags describing kinds of work this graph fits (`for:` in YAML).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "lock": {
+            "description": "Optional lock name serializing mechanical actions across tasks on one engine.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "description": "File stem (`[a-z0-9-]{1,32}`).",
+            "type": "string"
+          },
+          "params": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/method.tasks.receiver.ParamSpec"
+            },
+            "default": {},
+            "description": "Parameters filled at filing time.",
+            "type": "object"
+          },
+          "proposed_by": {
+            "description": "Agent that drafted this graph (`proposed_by:` in YAML; cleared on approval).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "requires": {
+            "description": "Task fields required at filing (e.g. `[\"done_when\"]` to satisfy the closing rule).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "stages": {
+            "default": [],
+            "description": "Stages in YAML file order.",
+            "items": {
+              "$ref": "#/components/schemas/method.tasks.receiver.StageSpec"
+            },
+            "type": "array"
+          },
+          "start": {
+            "description": "Entry stage id (`None` only for built-in `freeform`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.tasks.receiver.FileStatus"
+              }
+            ],
+            "default": "draft",
+            "description": "Raw `status:` key from front matter (advisory; authority is `graph_versions` hash)."
+          },
+          "title": {
+            "description": "Human-readable title.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "title"
+        ],
+        "type": "object"
+      },
+      "method.tasks.receiver.GraphStatus": {
+        "description": "Effective status of a graph (243 D2, D3, D17, D18).",
+        "oneOf": [
+          {
+            "const": "builtin",
+            "description": "Shipped built-in graph with no overriding file on disk.",
+            "type": "string"
+          },
+          {
+            "const": "approved",
+            "description": "File on disk matches the SHA-256 of the latest approved row in `graph_versions`.",
+            "type": "string"
+          },
+          {
+            "const": "draft",
+            "description": "New valid file on disk with `status: draft` and no approved row yet.",
+            "type": "string"
+          },
+          {
+            "const": "pending",
+            "description": "Valid file on disk whose hash differs from the latest approved row (or claims `status: approved` with no recorded approval).",
+            "type": "string"
+          },
+          {
+            "const": "broken",
+            "description": "File on disk failed parsing or validation; any prior approved version remains usable for already-pinned tasks.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.tasks.receiver.GraphSummary": {
+        "description": "Summary row returned by `graphs.list` and `graph_list` (243 D15).",
+        "properties": {
+          "builtin": {
+            "description": "`true` when `name` is one of the eight shipped built-in graphs.",
+            "type": "boolean"
+          },
+          "description": {
+            "description": "Short summary description.",
+            "type": "string"
+          },
+          "error": {
+            "description": "User-facing validation/parse error when `status == Broken`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "for": {
+            "description": "Free tags describing kinds of work this graph fits (`for:` in YAML).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "latest_version": {
+            "description": "Latest approved version recorded in `graph_versions` (`None` if never approved in DB).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "name": {
+            "description": "Graph name (`[a-z0-9-]{1,32}`).",
+            "type": "string"
+          },
+          "pending_edit": {
+            "description": "`true` when the file on disk has unapproved changes relative to the latest approved version.",
+            "type": "boolean"
+          },
+          "proposed_by": {
+            "description": "Agent that proposed the current draft/pending edit, if set.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.tasks.receiver.GraphStatus"
+              }
+            ],
+            "description": "Effective status derived from disk validation and `graph_versions` hash."
+          },
+          "title": {
+            "description": "Human-readable title.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "title",
+          "description",
+          "for",
+          "status",
+          "pending_edit",
+          "builtin"
+        ],
+        "type": "object"
+      },
+      "method.tasks.receiver.GraphVersionMeta": {
+        "description": "Metadata of an approved version (without repeating full text).",
+        "properties": {
+          "approved_by": {
+            "description": "Actor who approved this version.",
+            "type": "string"
+          },
+          "approved_ms": {
+            "description": "Approval timestamp in Unix epoch milliseconds.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sha256": {
+            "description": "SHA-256 hex digest of the approved text.",
+            "type": "string"
+          },
+          "version": {
+            "description": "Approved version number (`>= 1`).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "sha256",
+          "approved_by",
+          "approved_ms"
         ],
         "type": "object"
       },
@@ -175031,6 +176323,225 @@
           }
         ]
       },
+      "method.tasks.receiver.ParamSpec": {
+        "additionalProperties": false,
+        "description": "One filing parameter declared in `params:`.",
+        "properties": {
+          "default": {
+            "description": "Default value used when omitted at filing.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": {
+            "description": "Optional human-readable description shown to filers.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pattern": {
+            "description": "Optional regex pattern the parameter value must match.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "required": {
+            "default": false,
+            "description": "Whether callers must supply this parameter when filing a task.",
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "method.tasks.receiver.Predicate": {
+        "description": "Closed set of deterministic transition predicates (243 D4).",
+        "oneOf": [
+          {
+            "description": "Action exited with status 0.",
+            "properties": {
+              "kind": {
+                "const": "exit_ok",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Action exited non-zero, timed out, or failed to spawn.",
+            "properties": {
+              "kind": {
+                "const": "exit_fail",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Action exited with one of the listed exit codes.",
+            "properties": {
+              "codes": {
+                "description": "Matching exit codes (non-empty).",
+                "items": {
+                  "format": "int32",
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              "kind": {
+                "const": "exit",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "codes"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Non-verdict role stage holder disposed `done`.",
+            "properties": {
+              "kind": {
+                "const": "done",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Verdict role stage holder answered `accept`.",
+            "properties": {
+              "kind": {
+                "const": "accept",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Verdict role stage holder answered `send_back`.",
+            "properties": {
+              "kind": {
+                "const": "send_back",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Role stage packet lists checks and all have `done: true`.",
+            "properties": {
+              "kind": {
+                "const": "checks_done",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Named task field is non-empty.",
+            "properties": {
+              "field": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/method.tasks.receiver.SetField"
+                  }
+                ],
+                "description": "Task field to inspect."
+              },
+              "kind": {
+                "const": "set",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "field"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "This stage has been entered fewer than `n` times.",
+            "properties": {
+              "kind": {
+                "const": "round_below",
+                "type": "string"
+              },
+              "n": {
+                "description": "Exclusive upper bound on stage entries (`>= 1`).",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "kind",
+              "n"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "User answered `approve` on a `role: user` stage's decision packet.",
+            "properties": {
+              "kind": {
+                "const": "approve",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "User answered `refuse` on a `role: user` stage's decision packet.",
+            "properties": {
+              "kind": {
+                "const": "refuse",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Unconditional transition.",
+            "properties": {
+              "kind": {
+                "const": "always",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "method.tasks.receiver.Priority": {
         "description": "How soon a task wants attention (132 D4). The user alone sets it; one\n[`crate::rank::rank`] orders the inbox and an agent's wake dispatch by it.",
         "oneOf": [
@@ -175055,6 +176566,184 @@
             "type": "string"
           }
         ]
+      },
+      "method.tasks.receiver.SetField": {
+        "description": "Task field inspected by `when: { set: <field> }` (243 D4).",
+        "oneOf": [
+          {
+            "const": "done_when",
+            "description": "Task `done_when` acceptance criteria.",
+            "type": "string"
+          },
+          {
+            "const": "external",
+            "description": "Task `external` reference links.",
+            "type": "string"
+          },
+          {
+            "const": "attachments",
+            "description": "Task `attachments` list.",
+            "type": "string"
+          },
+          {
+            "const": "tree",
+            "description": "Task `tree` directory record.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.tasks.receiver.StageAction": {
+        "description": "Mechanical action run by the engine without a model (243 D11).",
+        "oneOf": [
+          {
+            "description": "Run a login-shell command with shell-quoted param substitution.",
+            "properties": {
+              "cwd": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/method.tasks.receiver.ActionCwd"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Working directory (`tree` or an absolute path)."
+              },
+              "environments": {
+                "description": "Optional approved environment names activated for the command (232).",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "kind": {
+                "const": "run",
+                "type": "string"
+              },
+              "run": {
+                "description": "Shell command template (only `{{params.<name>}}` is substituted, shell-quoted).",
+                "type": "string"
+              },
+              "timeout_secs": {
+                "default": 1200,
+                "description": "Timeout in seconds (default 1200 = 20m, max 7200 = 2h).",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "kind",
+              "run"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Create a detached git worktree under `<data_dir>/trees/<task-id>`.",
+            "properties": {
+              "kind": {
+                "const": "worktree",
+                "type": "string"
+              },
+              "ref": {
+                "description": "Git ref to check out detached (may reference `{{params.<name>}}`).",
+                "type": "string"
+              },
+              "repo": {
+                "description": "Repository path (may reference `{{params.<name>}}`).",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "repo",
+              "ref"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Remove the stage tree.",
+            "properties": {
+              "kind": {
+                "const": "cleanup",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "method.tasks.receiver.StageSpec": {
+        "description": "One stage in a graph, in file order (243 D1).",
+        "properties": {
+          "action": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.tasks.receiver.StageAction"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Mechanical action. Mutually exclusive with `role`."
+          },
+          "brief": {
+            "description": "Stage brief template rendered into `<stage>` on wake (243 D10).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "Stage identifier (key in `stages:`).",
+            "type": "string"
+          },
+          "next": {
+            "default": [],
+            "description": "Outgoing transitions in file order.",
+            "items": {
+              "$ref": "#/components/schemas/method.tasks.receiver.Transition"
+            },
+            "type": "array"
+          },
+          "role": {
+            "description": "Role name (`[a-z][a-z0-9-]{0,31}` or `\"user\"`). Mutually exclusive with `action`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tools_profile": {
+            "description": "Optional tool profile name for this stage's desk stream (243 D16; never `profile:`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tree": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.tasks.receiver.TreeSpec"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Stage tree policy (`new` or `same_as: <stage>`)."
+          },
+          "verdict": {
+            "default": false,
+            "description": "Whether the stage holder produces a verdict (`accept` | `send_back`).",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
       },
       "method.tasks.receiver.Task": {
         "description": "The task record (67 §7.1).",
@@ -175434,6 +177123,79 @@
             "const": "cancelled",
             "description": "Dropped.",
             "type": "string"
+          }
+        ]
+      },
+      "method.tasks.receiver.Transition": {
+        "description": "One transition edge out of a stage, evaluated in file order (243 D4, D5).",
+        "properties": {
+          "limit": {
+            "description": "Optional loop limit; back edges (except from `role: user`) default to 2 during validation.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "over": {
+            "description": "Target when `limit` is exceeded (default `\"manager\"`; or a stage id, or `\"user\"`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "to": {
+            "description": "Target stage id, `\"end\"`, or `\"manager\"`.",
+            "type": "string"
+          },
+          "when": {
+            "description": "All predicates in `when` must hold for this transition to fire.",
+            "items": {
+              "$ref": "#/components/schemas/method.tasks.receiver.Predicate"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "when",
+          "to"
+        ],
+        "type": "object"
+      },
+      "method.tasks.receiver.TreeSpec": {
+        "description": "Stage tree continuity policy (243 D12).",
+        "oneOf": [
+          {
+            "description": "This stage creates a new tree.",
+            "properties": {
+              "kind": {
+                "const": "new",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "This stage reuses the tree established by `stage`.",
+            "properties": {
+              "kind": {
+                "const": "same_as",
+                "type": "string"
+              },
+              "stage": {
+                "description": "Stage id whose tree is reused (must precede this stage on every path).",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "stage"
+            ],
+            "type": "object"
           }
         ]
       },
@@ -192765,6 +194527,132 @@
       "x-theuth-audience": "owner",
       "x-theuth-namedParams": true,
       "x-theuth-owner": "agent"
+    },
+    {
+      "name": "graphs.approve",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "name",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.tasks.output.GraphDetail"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.tasks.receiver.GraphDetail"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "tasks"
+    },
+    {
+      "name": "graphs.discard",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "name",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.tasks.output.GraphDiscardResult"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.tasks.receiver.GraphDiscardResult"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "tasks"
+    },
+    {
+      "name": "graphs.get",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "name",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "version",
+          "required": false,
+          "schema": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.tasks.output.GraphDetail"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.tasks.receiver.GraphDetail"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "tasks"
+    },
+    {
+      "name": "graphs.list",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "for",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "items": {
+            "$ref": "#/components/schemas/method.tasks.output.GraphSummary"
+          },
+          "type": "array"
+        },
+        "x-theuth-receiverSchema": {
+          "items": {
+            "$ref": "#/components/schemas/method.tasks.receiver.GraphSummary"
+          },
+          "type": "array"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "tasks"
     },
     {
       "name": "handoff_resolve",
@@ -213930,6 +215818,17 @@
           "$ref": "#/components/schemas/event.environments_2echanged.output.EnvironmentsEvent"
         },
         "topic": "environments.changed",
+        "version": 1
+      },
+      {
+        "exposure": "public",
+        "receiverSchema": {
+          "$ref": "#/components/schemas/event.graphs_2echanged.receiver.GraphChanged"
+        },
+        "schema": {
+          "$ref": "#/components/schemas/event.graphs_2echanged.output.GraphChanged"
+        },
+        "topic": "graphs.changed",
         "version": 1
       },
       {

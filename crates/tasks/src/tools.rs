@@ -152,6 +152,7 @@ pub async fn register(reg: &ActorRef<ToolRegistry>) {
     let _ = reg.ask(RegisterTool(Arc::new(ItemUpdateTool))).await;
     let _ = reg.ask(RegisterTool(Arc::new(ItemListTool))).await;
     let _ = reg.ask(RegisterTool(Arc::new(ItemGetTool))).await;
+    crate::graph::tools::register(reg).await;
     crate::project_tools::register(reg).await;
 }
 
