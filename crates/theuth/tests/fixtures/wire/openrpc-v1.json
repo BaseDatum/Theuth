@@ -143289,6 +143289,13 @@
             "description": "Manager: an agent name, or `theuth` (the default).",
             "type": "string"
           },
+          "roles": {
+            "description": "Graph roles held by this agent (`roles:` in `agents/<name>.md`, 243 D6).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "runs_in": {
             "allOf": [
               {
@@ -144805,6 +144812,13 @@
           "reports_to": {
             "description": "Manager: an agent name, or `theuth` (the default).",
             "type": "string"
+          },
+          "roles": {
+            "description": "Graph roles held by this agent (`roles:` in `agents/<name>.md`, 243 D6).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "runs_in": {
             "allOf": [
@@ -147865,6 +147879,13 @@
           "reports_to": {
             "description": "Manager: an agent name, or `theuth` (the default).",
             "type": "string"
+          },
+          "roles": {
+            "description": "Graph roles held by this agent (`roles:` in `agents/<name>.md`, 243 D6).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "runs_in": {
             "allOf": [

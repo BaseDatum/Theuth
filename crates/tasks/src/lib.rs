@@ -28,6 +28,7 @@ pub mod activity;
 pub mod config;
 pub mod cost;
 pub mod escalate;
+pub mod graph;
 pub mod items;
 pub mod ledger;
 pub mod packet;
@@ -127,6 +128,12 @@ pub trait DeskRouter: Send + Sync {
     fn tools_of(&self, agent: &str) -> Option<String> {
         let _ = agent;
         None
+    }
+    /// 243 D6: graph roles declared by `agent` (`roles:` in `agents/<name>.md`,
+    /// or `roster.theuth.roles` for `theuth`); empty when unknown or none.
+    fn roles_of(&self, agent: &str) -> Vec<String> {
+        let _ = agent;
+        Vec::new()
     }
     /// The engine `agent`'s work must run on (79 §4.9, its `runs_in`):
     /// `Ok(None)` = unpinned; `Ok(Some(pin))` = place there or nowhere;

@@ -159,6 +159,7 @@ fn propose_args(
         suggestions: None,
         limits: None,
         environments: None,
+        roles: None,
     }
 }
 
@@ -2346,5 +2347,100 @@ fn agent_put_allows_owner_chat_to_hire_and_replace() {
                 currency: "USD".into()
             }
         );
+    });
+}
+
+#[test]
+fn roles_survive_agent_put_rewrite_show_in_agents_list_and_desk_router() {
+    with_engine_lock(async {
+        let mut h = Harness::start(
+            "roles-roundtrip",
+            &[(
+                "ops",
+                "---\ntitle: Ops\nroles: [builder, reviewer]\n---\nYou run production.\n",
+            )],
+        )
+        .await;
+        let owner_chat = h.owner_chat().await;
+        let put = AgentPutTool(h.shared.clone());
+        let list = AgentsListTool;
+        let router = crate::Desks(h.shared.clone());
+
+        // `DeskRouter::roles_of` reads file roles and `theuth` defaults empty.
+        assert_eq!(
+            tasks::DeskRouter::roles_of(&router, "ops"),
+            vec!["builder", "reviewer"]
+        );
+        assert!(tasks::DeskRouter::roles_of(&router, "theuth").is_empty());
+
+        // `agents_list` surfaces `roles` in both text and structured output.
+        let listed = list
+            .call(AgentsListArgs { all: true }, h.cx(owner_chat))
+            .await
+            .unwrap();
+        assert!(!listed.is_error, "{}", listed.content);
+        assert!(
+            listed.content.contains("roles: builder, reviewer"),
+            "{}",
+            listed.content
+        );
+        let rows = listed.structured.unwrap();
+        assert_eq!(rows[0]["roles"], serde_json::json!(["builder", "reviewer"]));
+
+        // `agent_put` rewrite omitting `roles` preserves stored `roles:` on disk and in memory.
+        let rewrite = put
+            .call(
+                AgentPutArgs {
+                    agent: propose_args("ops", "Ops Lead", None, "You own prod."),
+                    paused: None,
+                },
+                h.cx(owner_chat),
+            )
+            .await
+            .unwrap();
+        assert!(!rewrite.is_error, "{}", rewrite.content);
+        let ops = h.actor.ask(GetAgent("ops".into())).await.unwrap();
+        assert_eq!(ops.roles, vec!["builder", "reviewer"]);
+        let disk = std::fs::read_to_string(h.data.join("agents/ops.md")).unwrap();
+        assert!(disk.contains("roles: [builder, reviewer]\n"), "{disk}");
+
+        // `agent_put` on `theuth` persists `roster.theuth.roles` and updates `DeskRouter::roles_of`.
+        let mut theuth_args = propose_args("theuth", "theuth", Some("user"), "");
+        theuth_args.roles = Some(vec!["reviewer".into()]);
+        let theuth_put = put
+            .call(
+                AgentPutArgs {
+                    agent: theuth_args,
+                    paused: None,
+                },
+                h.cx(owner_chat),
+            )
+            .await
+            .unwrap();
+        assert!(!theuth_put.is_error, "{}", theuth_put.content);
+        assert_eq!(
+            tasks::DeskRouter::roles_of(&router, "theuth"),
+            vec!["reviewer"]
+        );
+        let cfg = std::fs::read_to_string(h.data.join("config.yaml")).unwrap();
+        assert!(cfg.contains("roles:") && cfg.contains("reviewer"), "{cfg}");
+
+        // Clearing `roles: []` removes the key from `agents/ops.md`.
+        let mut clear_args = propose_args("ops", "Ops Lead", None, "You own prod.");
+        clear_args.roles = Some(vec![]);
+        let cleared = put
+            .call(
+                AgentPutArgs {
+                    agent: clear_args,
+                    paused: None,
+                },
+                h.cx(owner_chat),
+            )
+            .await
+            .unwrap();
+        assert!(!cleared.is_error, "{}", cleared.content);
+        assert!(tasks::DeskRouter::roles_of(&router, "ops").is_empty());
+        let disk_after = std::fs::read_to_string(h.data.join("agents/ops.md")).unwrap();
+        assert!(!disk_after.contains("roles:"), "{disk_after}");
     });
 }
