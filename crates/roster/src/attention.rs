@@ -3962,6 +3962,12 @@ mod tests {
             cost: None,
             cost_flag: None,
             item: None,
+            graph: None,
+            stage: None,
+            params: Default::default(),
+            assign: Default::default(),
+            rounds: Default::default(),
+            tree: None,
         }
     }
 
@@ -4007,6 +4013,7 @@ mod tests {
                 tools_extra: Vec::new(),
                 never: Vec::new(),
                 environments: Vec::new(),
+                roles: Vec::new(),
                 body: "x".into(),
             },
             status,

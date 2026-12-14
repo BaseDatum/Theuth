@@ -265,6 +265,9 @@ fn new_task(title: &str, owner: Owner) -> TaskCreate {
         accent: None,
         why: None,
         item: None,
+        graph: None,
+        params: Default::default(),
+        assign: Default::default(),
     }
 }
 
@@ -1689,5 +1692,183 @@ async fn two_replicas_open_upgrade_and_replica_dedup_converge_and_quiesce() {
         snapshot_row_hlcs(&b.store).await,
         hlcs_b_before,
         "peer B row HLCs must not change on second round"
+    );
+}
+
+/// 243 §3 Mesh check:
+/// - `graph`, `stage`, `state`, and `rounds` converge across two mesh nodes;
+/// - only the home engine runs mechanical actions (`recover_actions` on non-home peer queues 0);
+/// - a peer lacking a custom `graph_versions` row still displays the task (`get`/`list`)
+///   and refuses to act on it.
+#[tokio::test]
+async fn graph_stage_state_rounds_converge_home_only_actions_and_missing_version_refused() {
+    use std::collections::BTreeMap;
+    use tasks::graph::runner::ActionResult;
+    use tasks::graph::store::GraphStore;
+    use tasks::types::StageVerdict;
+
+    let switch = Arc::new(Switch::default());
+    let t0 = base_time_ms();
+    let mut a = Node::new("node-a", &switch, t0).await;
+    let mut b = Node::new("node-b", &switch, t0).await;
+    link(&switch, &a.transport, &b.transport, true);
+
+    // 1. Create a `software-fix` task on home node A; starts at mechanical action `prepare`.
+    let mut tc = new_task("Mesh fix", Owner::User);
+    tc.done_when = Some("passes gate".into());
+    tc.graph = Some("software-fix".into());
+    tc.params = BTreeMap::from([("repo".into(), "/tmp/mesh-repo".into())]);
+    let created = a
+        .ledger
+        .create(tc, "user", None, WakeReason::Assigned)
+        .await
+        .unwrap();
+    assert_eq!(created.stage.as_deref(), Some("prepare"));
+    assert_eq!(created.state, TaskState::Doing);
+    assert_eq!(a.ledger.take_pending_actions().len(), 1);
+    a.flush().await;
+
+    // Wait for node B to replicate the task in `prepare` / `doing`.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Ok(tb) = b.ledger.get(&created.id).await
+            && tb.stage.as_deref() == Some("prepare")
+        {
+            assert_eq!(tb.graph.as_deref(), Some("software-fix@0"));
+            assert_eq!(tb.state, TaskState::Doing);
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "timed out waiting for prepare sync");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    // Only the home engine runs actions: non-home peer B must queue 0 actions on recovery.
+    assert_eq!(b.ledger.recover_actions().await.unwrap(), 0);
+    assert!(b.ledger.take_pending_actions().is_empty());
+
+    // Advance on A with a back-edge round (`gate>build` = 1) and verify convergence on B.
+    let tree_dir = a._dir.path().join("trees").join(&created.id.0);
+    std::fs::create_dir_all(&tree_dir).unwrap();
+    let tree = tasks::types::StageTree {
+        engine: "node-a".into(),
+        path: tree_dir.to_string_lossy().into_owned(),
+        branch: None,
+        head: Some("112233".into()),
+    };
+    a.set_time(t0 + 2_000);
+    a.ledger
+        .complete_action(
+            &created.id,
+            "prepare",
+            ActionResult {
+                exit_code: Some(0),
+                failed: false,
+                output_tail: String::new(),
+                tree: Some(tree),
+                cleared_tree: false,
+            },
+        )
+        .await
+        .unwrap();
+    a.set_time(t0 + 4_000);
+    a.ledger
+        .complete_stage_done(&created.id, None, "user", None)
+        .await
+        .unwrap();
+    let _ = a.ledger.take_pending_actions();
+    a.set_time(t0 + 6_000);
+    a.ledger
+        .complete_action(
+            &created.id,
+            "gate",
+            ActionResult {
+                exit_code: Some(1),
+                failed: true,
+                output_tail: "test failed".into(),
+                tree: None,
+                cleared_tree: false,
+            },
+        )
+        .await
+        .unwrap();
+    a.flush().await;
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Ok(tb) = b.ledger.get(&created.id).await
+            && tb.stage.as_deref() == Some("build")
+            && tb.rounds.get("gate>build") == Some(&1)
+        {
+            assert_eq!(tb.state, TaskState::Todo);
+            assert!(tb.tree.is_some());
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "timed out waiting for rounds sync");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    // 2. Peer without a `graph_versions` row shows the task and refuses to act on it.
+    let custom_md = r#"---
+title: Custom Peer Graph
+status: approved
+requires: [done_when]
+start: review
+stages:
+  review:
+    role: user
+    verdict: true
+    next:
+      - { when: accept, to: end }
+---
+"#;
+    let gstore_a = GraphStore::new(a.store.clone());
+    let sha = tasks::graph::file::sha256_hex(custom_md);
+    gstore_a
+        .record_approval("peer-only", &sha, custom_md, "user", t0 + 8_000)
+        .await
+        .unwrap();
+    let mut tc2 = new_task("Custom version task", Owner::User);
+    tc2.done_when = Some("checked".into());
+    tc2.graph = Some("peer-only".into());
+    a.set_time(t0 + 9_000);
+    let t2 = a
+        .ledger
+        .create(tc2, "user", None, WakeReason::Assigned)
+        .await
+        .unwrap();
+    assert_eq!(t2.graph.as_deref(), Some("peer-only@1"));
+    a.flush().await;
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Ok(tb) = b.ledger.get(&t2.id).await
+            && tb.graph.as_deref() == Some("peer-only@1")
+        {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "timed out waiting for custom graph task sync");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    // Remove the `graph_versions` row on peer B to simulate a peer without that version row.
+    sqlx::query("DELETE FROM graph_versions WHERE id = 'peer-only@1'")
+        .execute(b.store.pool())
+        .await
+        .unwrap();
+
+    // Peer B still shows the task cleanly...
+    let shown = b.ledger.get(&t2.id).await.unwrap();
+    assert_eq!(shown.graph.as_deref(), Some("peer-only@1"));
+    assert_eq!(shown.stage.as_deref(), Some("review"));
+
+    // ...and refuses to act on it!
+    let err = b
+        .ledger
+        .submit_verdict(&t2.id, StageVerdict::Accept, None, "user", None)
+        .await
+        .unwrap_err();
+    assert!(
+        err.contains("graph version 'peer-only@1' not found"),
+        "expected missing graph version refusal, got: {err}"
     );
 }

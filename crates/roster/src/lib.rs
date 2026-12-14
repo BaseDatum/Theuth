@@ -2407,6 +2407,13 @@ impl Roster {
             }),
             !old.environments.is_empty(),
         )?;
+        write(
+            "roles",
+            (!next.roles.is_empty()).then(|| {
+                serde_json::to_string(&next.roles).expect("Vec<String> serialises to JSON")
+            }),
+            !old.roles.is_empty(),
+        )?;
         self.cfg.theuth = next.clone();
         Ok(())
     }
@@ -2480,6 +2487,7 @@ impl Roster {
             );
         }
         f.environments = file::normalize_environments(f.environments);
+        f.roles = file::validate_roles(f.roles)?;
         let added_envs: Vec<String> = f
             .environments
             .iter()
@@ -4436,6 +4444,9 @@ impl Roster {
             accent: None,
             why: None,
             item: None,
+            graph: None,
+            params: Default::default(),
+            assign: Default::default(),
         };
         let crossed = budget::crossed(&f.budget, before, after);
         if let Some(t) = crossed {
@@ -5109,14 +5120,38 @@ impl Message<DeliverWake> for Roster {
             return Ok(Some(holder.to_string()));
         }
 
-        // 238 D8: stream 0 is busy → fork a new parallel stream if log mode + streams cap allows.
-        if desk_busy {
+        // 243 D16: if the graph stage specifies `tools_profile`, open a desk stream with
+        // `holder_default_profile ∩ stage_profile` instead of delivering to stream 0.
+        let mut stage_tools_profile = m
+            .wake
+            .body
+            .as_deref()
+            .and_then(tasks::graph::engine::extract_stage_tools_profile);
+        if stage_tools_profile.is_none()
+            && let Some(t) = &m.task
+            && let (Some(pin), Some(stage_id)) = (t.graph.as_deref(), t.stage.as_deref())
+            && let Some(graphs) = tasks::graph::actor()
+            && let Ok(resolved) = graphs
+                .ask(tasks::ResolvePinnedGraph {
+                    pin: pin.to_owned(),
+                })
+                .await
+        {
+            stage_tools_profile = resolved
+                .spec
+                .stage(stage_id)
+                .and_then(|s| s.tools_profile.clone());
+        }
+
+        // 238 D8 & 243 D16: fork a desk stream when stream 0 is busy (log mode + cap) OR when
+        // the graph stage specifies a `tools_profile` (fixed per session, narrowed via meet).
+        if desk_busy || stage_tools_profile.is_some() {
             let cap = if desk_memory == agent::MemoryMode::Log {
                 usize::from(file.streams).max(1)
             } else {
                 1
             };
-            if desk_memory != agent::MemoryMode::Log || 1 + streams_len >= cap {
+            if desk_busy && (desk_memory != agent::MemoryMode::Log || 1 + streams_len >= cap) {
                 return Err(format!(
                     "held: desk {} busy (memory={}, streams={}/{})",
                     m.agent,
@@ -5135,6 +5170,58 @@ impl Message<DeliverWake> for Roster {
                 .map_err(|e| e.to_string())?;
             self.shared
                 .register_stream(stream_id, desk_session, &label, &m.agent);
+            if let Some(ref stage_profile) = stage_tools_profile {
+                let subject = if m.agent == AgentName::DEFAULT {
+                    ::tools::SessionSubject::RootTheuth
+                } else {
+                    ::tools::SessionSubject::Scoped
+                };
+                let frozen_at_ms = i64::try_from(now_ms()).unwrap_or(i64::MAX);
+                let holder_loadout = match ::tools::profiles::resolve_for_subject(
+                    &self.rt.data_dir,
+                    subject,
+                    file.profiles.as_deref(),
+                    &file.tools_extra,
+                    &file.never,
+                    frozen_at_ms,
+                ) {
+                    Ok(l) => l,
+                    Err(_) if subject == ::tools::SessionSubject::Scoped => {
+                        ::tools::SessionLoadout::fail_closed(&file.never, frozen_at_ms)
+                    }
+                    Err(_) => ::tools::SessionLoadout::everything(frozen_at_ms),
+                };
+                let met = match tasks::graph::engine::meet_stage_profile(
+                    &self.rt.data_dir,
+                    &holder_loadout,
+                    stage_profile,
+                    frozen_at_ms,
+                ) {
+                    Ok(l) => l,
+                    Err(e) => {
+                        tracing::warn!(
+                            agent = %m.agent,
+                            stage_profile = %stage_profile,
+                            "243 D16: stage tools_profile meet failed ({e}); keeping holder loadout"
+                        );
+                        holder_loadout
+                    }
+                };
+                if let Err(e) = agents
+                    .ask(agent::InstallSessionLoadout {
+                        session: stream_id,
+                        loadout: met,
+                        only_if_absent: false,
+                    })
+                    .await
+                {
+                    tracing::error!(
+                        agent = %m.agent,
+                        stream = %stream_id,
+                        "243 D16: stage stream loadout not installed: {e}"
+                    );
+                }
+            }
             if !file.environments.is_empty() {
                 self.activate_agent_environments(
                     &m.agent,
@@ -5956,6 +6043,7 @@ impl Message<ListAgents> for Roster {
                             tools_extra: Vec::new(),
                             never: Vec::new(),
                             environments: Vec::new(),
+                            roles: Vec::new(),
                             body: String::new(),
                         },
                         status: AgentStatus::Invalid,
@@ -6120,6 +6208,7 @@ impl Message<PutAgent> for Roster {
             m.0.proposed_by.clone_from(&o.proposed_by);
         }
         m.0.environments = file::normalize_environments(m.0.environments);
+        m.0.roles = file::validate_roles(m.0.roles)?;
         let old_envs = old
             .as_ref()
             .map(|f| f.environments.as_slice())
@@ -6811,6 +6900,7 @@ impl Message<ProposeAgent> for Roster {
         f.paused = true;
         f.proposed_by = Some(m.proposed_by.clone());
         f.environments = file::normalize_environments(f.environments);
+        f.roles = file::validate_roles(f.roles)?;
         validate_approved_environments(&f.environments).await?;
         // 194 R1: the same `memory_effort` rules as `PutAgent` (a new file).
         settle_memory_effort(&mut f, None).await?;
@@ -6870,6 +6960,11 @@ impl tasks::DeskRouter for Desks {
 
     fn tools_of(&self, agent: &str) -> Option<String> {
         self.0.file(agent)?.tools
+    }
+
+    /// 243 D6: graph roles declared by `agent` (or `roster.theuth.roles` for `theuth`).
+    fn roles_of(&self, agent: &str) -> Vec<String> {
+        self.0.file(agent).map(|f| f.roles).unwrap_or_default()
     }
 
     async fn pin_of(&self, agent: &str) -> Result<Option<tasks::place::Pin>, String> {
@@ -9738,6 +9833,9 @@ pub(crate) mod tests {
                 accent: None,
                 why: None,
                 item: None,
+                graph: None,
+                params: Default::default(),
+                assign: Default::default(),
             },
             created_by: "user".into(),
             session: None,

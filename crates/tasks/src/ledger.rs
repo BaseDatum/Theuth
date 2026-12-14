@@ -4,8 +4,12 @@
 //! No actor, no runtime: the actor in `lib.rs` delegates here and tests
 //! drive it with a mock clock, router and thread.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
+
+#[path = "ledger_graph.rs"]
+mod graph_exec;
+pub use graph_exec::stage_decision_key;
 
 use crate::DeskRouter;
 use crate::config::TasksConfig;
@@ -13,9 +17,9 @@ use crate::packet;
 use crate::store::Store;
 use crate::thread::Thread;
 use crate::types::{
-    Checkout, DoneBecause, ItemChangeKind, ItemChanged, ItemId, Owner, Priority, Task,
-    TaskChangeKind, TaskChanged, TaskCreate, TaskEvent, TaskFilter, TaskId, TaskPatch, TaskState,
-    Wake, WakeComment, WakeReason, parse_accent,
+    Checkout, DoneBecause, ItemChangeKind, ItemChanged, ItemId, Owner, Priority, StageTree,
+    StageVerdict, Task, TaskChangeKind, TaskChanged, TaskCreate, TaskEvent, TaskFilter, TaskId,
+    TaskPatch, TaskState, Wake, WakeComment, WakeReason, parse_accent,
 };
 use serde::{Deserialize, Serialize};
 
@@ -470,6 +474,10 @@ pub struct Ledger {
     pub cost: Option<Arc<dyn crate::cost::CostProvider>>,
     /// Per-owner done-peer token cache (N1) and error-log rate limiter (N5).
     pub(crate) cost_cache: std::sync::Mutex<crate::cost::CostCache>,
+    /// 243 D11: mechanical stage actions queued for execution by the action runner.
+    pub(crate) pending_actions: std::sync::Mutex<Vec<crate::graph::runner::PendingAction>>,
+    /// 243 D11: stage trees queued for automatic cleanup after `end` or `cancelled`.
+    pub(crate) pending_cleanups: std::sync::Mutex<Vec<StageTree>>,
 }
 
 type R<T> = Result<T, String>;
@@ -724,6 +732,8 @@ impl Ledger {
             pause_all: None,
             cost: None,
             cost_cache: std::sync::Mutex::new(crate::cost::CostCache::default()),
+            pending_actions: std::sync::Mutex::new(Vec::new()),
+            pending_cleanups: std::sync::Mutex::new(Vec::new()),
         }
     }
 
@@ -1653,6 +1663,33 @@ impl Ledger {
             .and_then(|p| agent::project::normalize_project(Some(p)).ok().flatten());
         let mut project = explicit_project.or(inherited_project);
         tools::project_gate::check_not_archived(project.as_deref())?;
+        let done_when = input
+            .done_when
+            .map(|d| d.trim().to_owned())
+            .filter(|d| !d.is_empty());
+        let attachments = dedupe_attachments(input.attachments);
+        // 243 D6/D7: validate graph, params, requires, and explicit assign BEFORE writing
+        // anything (including auto-creating an Upkeep item).
+        let prepared_graph = self
+            .prepare_graph_filing(
+                input.graph.as_deref(),
+                &input.params,
+                &input.assign,
+                done_when.as_deref(),
+                &input.external,
+                &attachments,
+                created_by,
+            )
+            .await?;
+        let (graph_pin, graph_spec, resolved_params, initial_assign) = match prepared_graph {
+            Some((resolved, params)) => (
+                Some(resolved.pin),
+                Some(resolved.spec),
+                params,
+                input.assign,
+            ),
+            None => (None, None, BTreeMap::new(), BTreeMap::new()),
+        };
         let resolved_item = self
             .resolve_create_item(input.item.as_deref(), parent.as_ref(), project.as_deref())
             .await?;
@@ -1663,6 +1700,11 @@ impl Ledger {
         }
         let item_id = resolved_item.as_ref().map(|it| it.id.clone());
         tools::project_gate::check_not_archived(project.as_deref())?;
+        let initial_stage = if state == TaskState::Blocked {
+            graph_spec.as_ref().and_then(|s| s.start.clone())
+        } else {
+            None
+        };
         let mut t = Task {
             title: input.title,
             brief: input.brief,
@@ -1685,11 +1727,8 @@ impl Ledger {
             no_progress_count: 0,
             resolved_blockers,
             next_wake_after_ms: None,
-            done_when: input
-                .done_when
-                .map(|d| d.trim().to_owned())
-                .filter(|d| !d.is_empty()),
-            attachments: dedupe_attachments(input.attachments),
+            done_when,
+            attachments,
             priority: input.priority.unwrap_or_default(),
             // 182 D2: before the mesh named us, `set_engine` stamps it.
             home,
@@ -1697,6 +1736,12 @@ impl Ledger {
             item: item_id,
             cost: None,
             cost_flag: None,
+            graph: graph_pin,
+            stage: initial_stage,
+            params: resolved_params,
+            assign: initial_assign,
+            rounds: BTreeMap::new(),
+            tree: None,
             id,
         };
         t.thread = self
@@ -1739,7 +1784,16 @@ impl Ledger {
             )
             .await;
         }
-        if t.state == TaskState::Todo {
+        if let Some(spec) = graph_spec {
+            // 243 D8: `backlog` is filed, not started; `todo` starts the graph at `start`.
+            if t.state == TaskState::Todo
+                && let Some(start) = spec.start.clone()
+            {
+                let _ = self
+                    .enter_stage(&mut t, &spec, &start, None, None, created_by, session)
+                    .await?;
+            }
+        } else if t.state == TaskState::Todo {
             self.wake(&t, &t.owner, wake, created_by).await;
         }
         Ok(t)
@@ -1793,6 +1847,9 @@ impl Ledger {
             accent: None,
             why: None,
             item: None,
+            graph: None,
+            params: BTreeMap::new(),
+            assign: BTreeMap::new(),
         };
         let mut t = self
             .create(input, "system", None, WakeReason::Schedule)
@@ -1974,7 +2031,78 @@ impl Ledger {
     }
 
     /// `t` left its blocked state: back to `doing` under a live checkout, else `todo`.
+    /// For a graph task (243 D8/D9), resumes its current stage (action, verdict, or role).
     async fn unblock(&self, t: &mut Task, actor: &str, reason: WakeReason) -> R<()> {
+        if let Some(pin) = t.graph.clone()
+            && let Ok(resolved) = self.resolve_pinned_graph(&pin).await
+        {
+            let target = t
+                .stage
+                .clone()
+                .or_else(|| resolved.spec.start.clone());
+            if let Some(stage_id) = target {
+                if let Some(stage) = resolved.spec.stage(&stage_id) {
+                    if let Some(action) = &stage.action {
+                        let before = t.state;
+                        t.state = TaskState::Doing;
+                        t.checkout = None;
+                        t.updated_ms = self.now();
+                        self.save(t).await?;
+                        self.event(
+                            t,
+                            actor,
+                            None,
+                            "state",
+                            Some(before.as_str().into()),
+                            Some("doing".into()),
+                        )
+                        .await;
+                        if self.works(t) {
+                            self.queue_action(crate::graph::runner::PendingAction {
+                                task_id: t.id.clone(),
+                                stage_id: stage.id.clone(),
+                                action: action.clone(),
+                                params: t.params.clone(),
+                                tree: t.tree.clone(),
+                                lock: resolved.spec.lock.clone(),
+                            });
+                        }
+                        return Ok(());
+                    }
+                    if stage.verdict {
+                        let before = t.state;
+                        t.state = TaskState::Review;
+                        t.updated_ms = self.now();
+                        self.save(t).await?;
+                        self.event(
+                            t,
+                            actor,
+                            None,
+                            "state",
+                            Some(before.as_str().into()),
+                            Some("review".into()),
+                        )
+                        .await;
+                        let holder = Self::current_stage_holder(t, Some(stage));
+                        self.wake(t, &holder, WakeReason::Review, actor).await;
+                        return Ok(());
+                    }
+                    if t.stage.is_none() {
+                        let _ = Box::pin(self.enter_stage(
+                            t,
+                            &resolved.spec,
+                            &stage_id,
+                            None,
+                            None,
+                            actor,
+                            None,
+                        ))
+                        .await?;
+                        return Ok(());
+                    }
+                }
+            }
+        }
         self.resume(t, actor).await?;
         self.wake(t, &t.owner, reason, actor).await;
         Ok(())
@@ -2165,6 +2293,7 @@ impl Ledger {
         session: Option<&str>,
     ) -> R<Task> {
         let mut t = self.load(id).await?;
+        self.reconcile_terminal_graph_stage(&mut t).await?;
         self.check_home(actor, &t)?;
         self.charge(actor, session, &t).await?;
         self.check_epoch(session, &t).await?;
@@ -2221,10 +2350,100 @@ impl Ledger {
             }
         };
         let blockers = patch.blockers.clone().unwrap_or_else(|| t.blockers.clone());
+        // 243 D6/D7: validate `graph`, `params`, `assign`, and `requires` before writing anything.
+        let eff_done_when = match patch.done_when.as_deref() {
+            Some(s) => {
+                let s = s.trim();
+                (!s.is_empty()).then_some(s)
+            }
+            None => t.done_when.as_deref(),
+        };
+        let eff_external = patch.external.as_deref().unwrap_or(&t.external);
+        let eff_attachments = patch.attachments.as_deref().unwrap_or(&t.attachments);
+        let mut graph_update: Option<(Option<String>, BTreeMap<String, String>, BTreeMap<String, Owner>)> = None;
+        let mut params_update: Option<BTreeMap<String, String>> = None;
+        let mut assign_update: Option<BTreeMap<String, Owner>> = None;
+        if let Some(raw_graph) = patch.graph.take() {
+            let raw = raw_graph.trim();
+            if t.state != TaskState::Backlog || t.stage.is_some() {
+                return Err(if is_user(actor) {
+                    "use task_route to switch the graph of a started task".into()
+                } else {
+                    "cannot change graph on a started task via task_update; send it back to your manager (disposition returned) and use task_route".into()
+                });
+            }
+            let req_params = patch.params.take().unwrap_or_default();
+            let req_assign = patch.assign.take().unwrap_or_default();
+            match self
+                .prepare_graph_filing(
+                    Some(raw),
+                    &req_params,
+                    &req_assign,
+                    eff_done_when,
+                    eff_external,
+                    eff_attachments,
+                    actor,
+                )
+                .await?
+            {
+                Some((resolved, resolved_params)) => {
+                    graph_update = Some((Some(resolved.pin), resolved_params, req_assign));
+                }
+                None => {
+                    graph_update = Some((None, BTreeMap::new(), BTreeMap::new()));
+                }
+            }
+        } else if patch.params.is_some() || patch.assign.is_some() {
+            if let Some(pin) = t.graph.as_deref() {
+                let resolved = self.resolve_pinned_graph(pin).await?;
+                if let Some(new_p) = patch.params.take() {
+                    let mut merged = t.params.clone();
+                    merged.extend(new_p);
+                    params_update = Some(crate::graph::engine::resolve_params(&resolved.spec, &merged)?);
+                }
+                if let Some(new_a) = patch.assign.take() {
+                    self.validate_graph_assign(&resolved.spec, &new_a, actor)?;
+                    assign_update = Some(new_a);
+                }
+            } else {
+                if patch.params.as_ref().is_some_and(|p| !p.is_empty()) {
+                    return Err("cannot set params on a freeform task; specify a graph".into());
+                }
+                if patch.assign.as_ref().is_some_and(|a| !a.is_empty()) {
+                    return Err("cannot set assign on a freeform task; specify a graph".into());
+                }
+                patch.params = None;
+                patch.assign = None;
+            }
+        } else if let Some(pin) = t.graph.as_deref()
+            && (patch.done_when.is_some() || patch.external.is_some() || patch.attachments.is_some())
+            && let Ok(resolved) = self.resolve_pinned_graph(pin).await
+        {
+            crate::graph::engine::check_requires(
+                &resolved.spec,
+                eff_done_when,
+                eff_external,
+                eff_attachments,
+            )?;
+        }
+        // 243 D9: refuse off-graph state moves (and direct owner/reviewer patches on started graph tasks).
         if let Some(to) = patch.state
             && to != t.state
         {
+            self.guard_graph_transition(&t, to, actor, &blockers).await?;
             Self::guard(&t, to, actor, &blockers)?;
+        }
+        if t.graph.is_some()
+            && t.stage.is_some()
+            && !is_user(actor)
+            && actor != "system"
+            && (patch.owner.as_ref().is_some_and(|o| o != &t.owner)
+                || patch
+                    .reviewer
+                    .as_ref()
+                    .is_some_and(|r| t.reviewer.as_ref() != Some(r)))
+        {
+            return Err(self.refuse_graph_owner_or_reviewer_patch(&t));
         }
         // 70 DESK-PROTOCOL: `done` says why, judged against `done_when` first;
         // a self-reviewer may only claim the criteria. `user`/`system` default to intent.
@@ -2379,6 +2598,67 @@ impl Ledger {
             item_moved = Some((t.item.clone(), v.clone()));
             t.item = v;
         }
+        if let Some((new_graph, new_params, new_assign)) = graph_update {
+            if new_graph != t.graph {
+                changes.push(("graph", t.graph.clone(), new_graph.clone()));
+                t.graph = new_graph;
+                t.rounds.clear();
+            }
+            if new_params != t.params {
+                changes.push((
+                    "params",
+                    serde_json::to_string(&t.params).ok(),
+                    serde_json::to_string(&new_params).ok(),
+                ));
+                t.params = new_params;
+            }
+            if new_assign != t.assign {
+                changes.push((
+                    "assign",
+                    serde_json::to_string(&t.assign).ok(),
+                    serde_json::to_string(&new_assign).ok(),
+                ));
+                t.assign = new_assign;
+            }
+        }
+        if let Some(new_params) = params_update
+            && new_params != t.params
+        {
+            changes.push((
+                "params",
+                serde_json::to_string(&t.params).ok(),
+                serde_json::to_string(&new_params).ok(),
+            ));
+            t.params = new_params;
+        }
+        if let Some(new_assign) = assign_update
+            && new_assign != t.assign
+        {
+            changes.push((
+                "assign",
+                serde_json::to_string(&t.assign).ok(),
+                serde_json::to_string(&new_assign).ok(),
+            ));
+            t.assign = new_assign;
+        }
+        if let Some(new_tree) = patch.tree
+            && t.tree.as_ref() != Some(&new_tree)
+        {
+            changes.push((
+                "tree",
+                t.tree.as_ref().map(|tr| tr.path.clone()),
+                Some(new_tree.path.clone()),
+            ));
+            if t.where_.as_deref() != Some(new_tree.engine.as_str()) {
+                changes.push((
+                    "where",
+                    t.where_.clone(),
+                    Some(new_tree.engine.clone()),
+                ));
+                t.where_ = Some(new_tree.engine.clone());
+            }
+            t.tree = Some(new_tree);
+        }
         if let Some(to) = patch.state
             && to != t.state
         {
@@ -2485,6 +2765,42 @@ impl Ledger {
             if before.state == TaskState::Doing {
                 self.note_left_doing(&before).await;
             }
+            // 243 D8/D11: graph task starting from backlog (`backlog → todo`) enters `start`;
+            // closing/cancelling sets `stage = end` (on done) and runs cleanup if configured.
+            if let Some(pin) = t.graph.clone() {
+                if before.state == TaskState::Backlog
+                    && t.state == TaskState::Todo
+                    && t.stage.is_none()
+                {
+                    let resolved = self.resolve_pinned_graph(&pin).await?;
+                    if let Some(start) = resolved.spec.start.clone() {
+                        let _ = self
+                            .enter_stage(&mut t, &resolved.spec, &start, None, None, actor, session)
+                            .await?;
+                    }
+                    return self.with_blocks(t).await;
+                }
+                match t.state {
+                    TaskState::Done => {
+                        if t.stage.as_deref() != Some(crate::graph::engine::STAGE_END) {
+                            let prev_stage = t.stage.clone();
+                            t.stage = Some(crate::graph::engine::STAGE_END.to_owned());
+                            self.save(&t).await?;
+                            self.event(&t, actor, session, "stage", prev_stage, t.stage.clone())
+                                .await;
+                        }
+                        self.maybe_cleanup_on_cancel(&t).await;
+                        self.on_closed(&t).await?;
+                        return self.with_blocks(t).await;
+                    }
+                    TaskState::Cancelled => {
+                        self.maybe_cleanup_on_cancel(&t).await;
+                        self.on_closed(&t).await?;
+                        return self.with_blocks(t).await;
+                    }
+                    _ => {}
+                }
+            }
             match t.state {
                 TaskState::Review => {
                     if let Some(r) = &t.reviewer {
@@ -2539,6 +2855,62 @@ impl Ledger {
         let mut t = self.load(id).await?;
         tools::project_gate::check_not_archived(t.project.as_deref())?;
         self.check_home(actor, &t)?;
+        // 243 D9: `task_move review → done | todo | doing` on a graph verdict stage maps to
+        // `accept` / `send_back`.
+        if let Some(pin) = t.graph.clone()
+            && t.state == TaskState::Review
+            && matches!(to, TaskState::Done | TaskState::Todo | TaskState::Doing)
+        {
+            let resolved = self.resolve_pinned_graph(&pin).await?;
+            if let Some(stage_id) = t.stage.as_deref()
+                && let Some(st) = resolved.spec.stage(stage_id)
+                && st.verdict
+            {
+                let mut next_move = None;
+                if let Some(n) = next {
+                    if to != TaskState::Done {
+                        return Err("`next` goes with `done` on a task in review".into());
+                    }
+                    let options = self
+                        .store
+                        .packet(&packet::review_key(id))
+                        .await
+                        .map_err(db)?
+                        .map(|p| p.options)
+                        .unwrap_or_default();
+                    match options.get(n as usize) {
+                        Some(o) if !options.is_empty() => next_move = Some((n, o.label.clone())),
+                        _ if options.is_empty() => {
+                            return Err(
+                                "`next`: this review offered no next moves; approve without it"
+                                    .into(),
+                            );
+                        }
+                        _ => {
+                            return Err(format!(
+                                "`next` is {n} but the review offers {} moves (0..{})",
+                                options.len(),
+                                options.len() - 1
+                            ));
+                        }
+                    }
+                }
+                let verdict = if to == TaskState::Done {
+                    StageVerdict::Accept
+                } else {
+                    StageVerdict::SendBack
+                };
+                let out = self
+                    .submit_verdict(id, verdict, note, actor, session)
+                    .await?;
+                if let Some((n, label)) = next_move {
+                    self.say(&out, actor, &format!("**next** ({}) {label}", n + 1))
+                        .await;
+                    self.wake(&out, &out.owner, WakeReason::Answer, actor).await;
+                }
+                return Ok(out);
+            }
+        }
         let mut next_move = None;
         if let Some(n) = next {
             if !(to == TaskState::Done && t.state == TaskState::Review) {
@@ -2586,6 +2958,9 @@ impl Ledger {
                 t.blockers = kept.clone();
                 blockers = Some(kept);
             }
+        }
+        if to != t.state {
+            self.guard_graph_transition(&t, to, actor, &t.blockers).await?;
         }
         if to != t.state
             && let Err(why) = Self::guard(&t, to, actor, &t.blockers)
@@ -2645,6 +3020,21 @@ impl Ledger {
         let mut t = self.load(id).await?;
         tools::project_gate::check_not_archived(t.project.as_deref())?;
         self.check_home(actor, &t)?;
+        let why = why.trim();
+        if why.is_empty() {
+            return Err("reassign says why (the fit)".into());
+        }
+        // 243 D9: on a graph task, `task_reassign` is allowed only to another eligible holder of
+        // the current stage's role (same stage); anything else is refused.
+        if t.graph.is_some() {
+            if !matches!(
+                t.state,
+                TaskState::Todo | TaskState::Doing | TaskState::Review | TaskState::Blocked
+            ) {
+                return Err(format!("a {} task is not reassigned", t.state.as_str()));
+            }
+            return self.reassign_graph(&mut t, to, why, actor, session).await;
+        }
         if !acts_for(actor, &t.owner) {
             return Err(format!(
                 "only the owner ({}) or the user reassigns",
@@ -2659,10 +3049,6 @@ impl Ledger {
         }
         if to == t.owner {
             return Err(format!("{to} already owns it"));
-        }
-        let why = why.trim();
-        if why.is_empty() {
-            return Err("reassign says why (the fit)".into());
         }
         self.charge(actor, session, &t).await?;
         self.check_epoch(session, &t).await?;
@@ -3484,6 +3870,22 @@ impl Ledger {
         actor: &str,
         session: Option<&str>,
     ) -> R<()> {
+        // 243 D4: `role: user` stage decision packet (`approve` | `refuse`).
+        if let Some((tid, stage_id)) = Self::parse_stage_decision_key(decision) {
+            let t = self.load(&tid).await?;
+            if t.graph.is_some() && t.stage.as_deref() == Some(stage_id.as_str()) {
+                let Some(ud) = Self::parse_user_decision_answer(answer) else {
+                    return Err(format!(
+                        "stage decision `{decision}` expects `approve` or `refuse`, got {answer:?}"
+                    ));
+                };
+                self.say(&t, actor, &format!("**decision** (`{decision}`): {answer}"))
+                    .await;
+                self.submit_user_decision(&tid, ud, Some(answer), actor, session)
+                    .await?;
+                return Ok(());
+            }
+        }
         let t = self
             .store
             .blocked_on(decision)
@@ -4758,6 +5160,11 @@ impl Ledger {
             );
             return Ok(());
         }
+        // 243 D9: on a graph task, an episode closing without a disposition is treated as
+        // `returned` with that reason (routed to `@manager`, wake `reassigned`).
+        if t.graph.is_some() {
+            return self.no_continuation_graph(t, agent, why).await;
+        }
         let before_task = t.clone();
         let before = t.state;
         if !t.blockers.iter().any(|b| b == NO_CONTINUATION) {
@@ -5387,6 +5794,9 @@ pub(crate) mod tests {
                         accent: None,
                         why: None,
                         item: None,
+                        graph: None,
+                        params: Default::default(),
+                        assign: Default::default(),
                     },
                     "user",
                     None,
@@ -5551,6 +5961,9 @@ pub(crate) mod tests {
             accent: None,
             why: None,
             item: None,
+            graph: None,
+            params: BTreeMap::new(),
+            assign: BTreeMap::new(),
         };
         // Engineer cannot set priority on another agent's row at create time.
         let e = r
@@ -5611,6 +6024,9 @@ pub(crate) mod tests {
             accent: None,
             why: Some("customer impact".into()),
             item: None,
+            graph: None,
+            params: Default::default(),
+            assign: Default::default(),
         };
         let t = r
             .ledger
@@ -5761,6 +6177,9 @@ pub(crate) mod tests {
             accent: None,
             why: why.map(str::to_owned),
             item: None,
+            graph: None,
+            params: Default::default(),
+            assign: Default::default(),
         };
 
         // Manager creating a report's row with priority is allowed and logs one thread line.
@@ -5930,6 +6349,9 @@ pub(crate) mod tests {
             accent: None,
             why: None,
             item: None,
+            graph: None,
+            params: BTreeMap::new(),
+            assign: BTreeMap::new(),
         };
         let err = r
             .ledger
@@ -6039,6 +6461,9 @@ pub(crate) mod tests {
                     accent: None,
                     why: Some(format!("  line1\nline2\t{}🚀🔥🎉", "é".repeat(190))),
                     item: None,
+                    graph: None,
+                    params: Default::default(),
+                    assign: Default::default(),
                 },
                 "agent:theuth",
                 None,
@@ -6116,6 +6541,9 @@ pub(crate) mod tests {
             accent: None,
             why: None,
             item: None,
+            graph: None,
+            params: BTreeMap::new(),
+            assign: BTreeMap::new(),
         };
 
         // Child above parent's superior-set cap (High) is refused.
@@ -6657,6 +7085,9 @@ pub(crate) mod tests {
             accent: None,
             why: None,
             item: None,
+            graph: None,
+            params: BTreeMap::new(),
+            assign: BTreeMap::new(),
         };
         let t = r
             .ledger
@@ -7036,6 +7467,9 @@ pub(crate) mod tests {
                     accent: None,
                     why: None,
                     item: None,
+                    graph: None,
+                    params: Default::default(),
+                    assign: Default::default(),
                 },
                 "user",
                 None,
@@ -7137,6 +7571,9 @@ pub(crate) mod tests {
                         accent: None,
                         why: None,
                         item: None,
+                        graph: None,
+                        params: Default::default(),
+                        assign: Default::default(),
                     },
                     "agent:lead",
                     None,
@@ -7306,6 +7743,9 @@ pub(crate) mod tests {
                     accent: None,
                     why: None,
                     item: None,
+                    graph: None,
+                    params: Default::default(),
+                    assign: Default::default(),
                 },
                 "user",
                 None,
@@ -7334,6 +7774,9 @@ pub(crate) mod tests {
                     accent: None,
                     why: None,
                     item: None,
+                    graph: None,
+                    params: Default::default(),
+                    assign: Default::default(),
                 },
                 "user",
                 None,
@@ -10427,6 +10870,9 @@ pub(crate) mod tests {
             accent: None,
             why: None,
             item: None,
+            graph: None,
+            params: BTreeMap::new(),
+            assign: BTreeMap::new(),
         };
         let ranked = r
             .ledger
@@ -10806,6 +11252,9 @@ pub(crate) mod tests {
                     accent: None,
                     why: None,
                     item: None,
+                    graph: None,
+                    params: Default::default(),
+                    assign: Default::default(),
                 },
                 "user",
                 None,
@@ -11163,6 +11612,9 @@ pub(crate) mod tests {
             accent: None,
             why: None,
             item: None,
+            graph: None,
+            params: Default::default(),
+            assign: Default::default(),
         }
     }
 
@@ -13732,6 +14184,9 @@ pub(crate) mod tests {
                     accent: None,
                     why: None,
                     item: None,
+                    graph: None,
+                    params: Default::default(),
+                    assign: Default::default(),
                 },
                 "user",
                 None,
@@ -13760,6 +14215,9 @@ pub(crate) mod tests {
                     accent: None,
                     why: None,
                     item: None,
+                    graph: None,
+                    params: Default::default(),
+                    assign: Default::default(),
                 },
                 "user",
                 None,
@@ -13839,6 +14297,9 @@ pub(crate) mod tests {
                     accent: None,
                     why: None,
                     item: None,
+                    graph: None,
+                    params: Default::default(),
+                    assign: Default::default(),
                 },
                 "schedule:x",
                 Some("s-sched"),
@@ -13870,6 +14331,9 @@ pub(crate) mod tests {
                     accent: None,
                     why: None,
                     item: None,
+                    graph: None,
+                    params: Default::default(),
+                    assign: Default::default(),
                 },
                 "user",
                 None,

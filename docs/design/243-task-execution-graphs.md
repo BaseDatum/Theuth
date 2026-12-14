@@ -296,8 +296,8 @@ Six tasks, filed 2026-12-07, owner eng-lead. Order: A and B in parallel; C after
 - **E:** Graphs view renders every built-in; approving a draft from the view makes it fileable.
 - **F:** the before/after report of D19, posted to the task.
 
-## 4. Open questions
+## 4. Open questions (decided)
 
-1. **Hand edits.** D3 makes any text change to an approved file pending until the user presses Approve — including the user's own edit in an editor. Is one press acceptable, or should a hand edit while no agent session wrote the file count as approved?
-2. **Commands without a per-run approval.** D11 treats the user's approval of the graph file as the approval of its `run` commands, so a gate runs unattended with no approval card even when `tools.policy` would ask for that command in a session. Is that the rule, or should actions run under the filer's policy (and park the task on an approval when it asks)?
-3. **Freeform after adoption.** Once eng-lead's team is on software graphs (F), should freeform stay allowed for software work on that team, or should filing software work there without a graph be refused?
+1. **Hand edits — decided:** any edit to an approved graph, including the owner's own hand edit, stays pending until one Approve press.
+2. **Commands without a per-run approval — decided:** approving a graph approves its `run` commands; mechanical steps run with no per-run approval card.
+3. **Freeform after adoption — decided:** freeform stays allowed — tasks may be filed with no graph.

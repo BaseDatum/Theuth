@@ -12,9 +12,14 @@ pub fn hire_task(file: &AgentFile, proposed_by: &str, manager: tasks::Owner) -> 
     } else {
         format!("\n- environments: {}", file.environments.join(", "))
     };
+    let roles_line = if file.roles.is_empty() {
+        String::new()
+    } else {
+        format!("\n- roles: {}", file.roles.join(", "))
+    };
     let mut brief = format!(
         "{proposed_by} proposes hiring **{}** (`{name}`).\n\n\
-         - reports_to: {}\n- budget: {}\n- tools: {}\n- mcp: {}{envs_line}\n\n## Charter\n\n{}\n\n",
+         - reports_to: {}\n- budget: {}\n- tools: {}\n- mcp: {}{envs_line}{roles_line}\n\n## Charter\n\n{}\n\n",
         file.title,
         file.reports_to,
         file.budget,
@@ -47,6 +52,9 @@ pub fn hire_task(file: &AgentFile, proposed_by: &str, manager: tasks::Owner) -> 
         accent: None,
         why: None,
         item: None,
+        graph: None,
+        params: Default::default(),
+        assign: Default::default(),
     }
 }
 
@@ -76,5 +84,21 @@ mod tests {
         assert!(t.brief.ends_with(
             "Approve with `agent_approve` (Agents view / RPC); refuse by deleting `agents/ops.md`."
         ));
+
+        let with_roles = file::parse(
+            "eng",
+            "---\ntitle: Eng\nroles: [builder, reviewer]\n---\nBuild and review.\n",
+        )
+        .unwrap();
+        let tr = hire_task(
+            &with_roles,
+            "agent:lead",
+            tasks::Owner::Agent("lead".into()),
+        );
+        assert!(
+            tr.brief.contains("- roles: builder, reviewer\n"),
+            "{}",
+            tr.brief
+        );
     }
 }

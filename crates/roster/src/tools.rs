@@ -87,6 +87,9 @@ pub struct AgentProposeArgs {
     /// Approved environment names auto-activated on every session this agent starts. On edit: omit to keep stored, pass `[]` to clear. Setting or widening requires owner authority.
     #[serde(default)]
     pub environments: Option<Vec<String>>,
+    /// Graph roles held by this agent (`[a-z][a-z0-9-]{0,31}`, e.g. `["builder", "reviewer"]`; `user` is reserved). On edit: omit to keep stored, pass `[]` to clear.
+    #[serde(default)]
+    pub roles: Option<Vec<String>>,
 }
 
 /// Resolve `(agent_caller, is_subagent)` for `session` over its full ancestry lineage:
@@ -220,6 +223,7 @@ fn file_of(
         }
         None => None,
     };
+    let roles = crate::file::validate_roles(a.roles.unwrap_or_default())?;
     Ok(AgentFile {
         name: a.name,
         title: a.title.trim().to_owned(),
@@ -252,6 +256,7 @@ fn file_of(
         tools_extra: Vec::new(),
         never: Vec::new(),
         environments: crate::file::normalize_environments(a.environments.unwrap_or_default()),
+        roles,
         body: a.charter,
     })
 }
@@ -299,6 +304,7 @@ fn merge_onto(prev: &AgentFile, a: AgentProposeArgs, shared: &Shared) -> Result<
         tools_extra,
         never,
         environments: prev_environments,
+        roles: prev_roles,
         body: _,
     } = prev.clone();
     let AgentProposeArgs {
@@ -318,6 +324,7 @@ fn merge_onto(prev: &AgentFile, a: AgentProposeArgs, shared: &Shared) -> Result<
         suggestions,
         limits,
         environments,
+        roles,
     } = a;
     let budget: Budget = match budget.as_deref().map(str::parse) {
         Some(Ok(b)) => b,
@@ -341,6 +348,10 @@ fn merge_onto(prev: &AgentFile, a: AgentProposeArgs, shared: &Shared) -> Result<
         &raw_reports_to,
         Some(prev_reports_to.as_str()),
     )?;
+    let roles = match roles {
+        Some(list) => crate::file::validate_roles(list)?,
+        None => prev_roles,
+    };
     Ok(AgentFile {
         name,
         title: title.trim().to_owned(),
@@ -376,6 +387,7 @@ fn merge_onto(prev: &AgentFile, a: AgentProposeArgs, shared: &Shared) -> Result<
             Some(list) => crate::file::normalize_environments(list),
             None => prev_environments,
         },
+        roles,
         body: charter,
     })
 }
@@ -503,7 +515,7 @@ impl Tool for AgentPutTool {
          sessions may not call it: desks `agent_propose` and the user decides. When editing an existing agent, \
          omitted optional fields keep their stored values; pass `\"\"` to clear `model`, `effort`, `tools`, \
          `capabilities`, `memory_model`, or `memory_effort` to default, `[\"*\"]` to clear `mcp` to default (every \
-         server; `[]` = none), `[]` to clear `environments`, and `\"\"` or `\"none\"` to clear `budget` (owner only). `reports_to` must be \
+         server; `[]` = none), `[]` to clear `environments` or `roles`, and `\"\"` or `\"none\"` to clear `budget` (owner only). `reports_to` must be \
          `theuth` or an existing agent on the roster and cannot form a cycle."
             .into()
     }
@@ -693,7 +705,7 @@ impl Tool for AgentsListTool {
 
     fn description(&self) -> String {
         "List the agents on the roster: one line per agent with name, title, who it reports to, its \
-         `capabilities` paragraph (when it is the right one to hand work to), status (idle / working / \
+         graph `roles`, its `capabilities` paragraph (when it is the right one to hand work to), status (idle / working / \
          blocked / paused / proposed / unreachable), open task count and budget use. `theuth` is the \
          built-in default agent and is not listed: anything unaddressed is theirs. Read it before \
          `task_create` with another owner, or before `agent_propose`, so you do not duplicate a role."
@@ -742,6 +754,9 @@ impl Tool for AgentsListTool {
                     a.spent_month
                 ));
             }
+            if !f.roles.is_empty() {
+                s.push_str(&format!(" roles: {}", f.roles.join(", ")));
+            }
             if let Some(c) = &f.capabilities {
                 s.push_str(&format!("\n  {c}"));
             }
@@ -753,6 +768,7 @@ impl Tool for AgentsListTool {
                 "name": f.name,
                 "title": f.title,
                 "reports_to": f.reports_to,
+                "roles": f.roles,
                 "capabilities": f.capabilities,
                 "status": a.status,
                 "open_tasks": a.open_tasks,
@@ -861,6 +877,7 @@ mod tests {
             suggestions: None,
             limits: None,
             environments: None,
+            roles: None,
         }
     }
 
@@ -1022,6 +1039,74 @@ mod tests {
         assert!(
             budget_desc.contains("\"\"") && budget_desc.contains("none"),
             "schema description for budget must state clear values: {budget_desc}"
+        );
+        let roles_desc = props["roles"]["description"].as_str().unwrap_or_default();
+        assert!(
+            roles_desc.contains("[]"),
+            "schema description for roles must state clear value `[]`: {roles_desc}"
+        );
+    }
+
+    #[test]
+    fn roles_round_trip_through_file_of_and_merge_onto() {
+        let shared = Shared::default();
+        let created = file_of(
+            AgentProposeArgs {
+                roles: Some(vec!["builder".into(), "reviewer".into(), "builder".into()]),
+                ..args("eng", None)
+            },
+            AgentName::DEFAULT,
+            &shared,
+        )
+        .unwrap();
+        assert_eq!(created.roles, vec!["builder", "reviewer"]);
+        // Omitted `roles` on edit keeps stored roles.
+        let kept = merge_onto(&created, args("eng", None), &shared).unwrap();
+        assert_eq!(kept.roles, vec!["builder", "reviewer"]);
+        // Explicit `roles` replaces stored roles.
+        let updated = merge_onto(
+            &created,
+            AgentProposeArgs {
+                roles: Some(vec!["merger".into()]),
+                ..args("eng", None)
+            },
+            &shared,
+        )
+        .unwrap();
+        assert_eq!(updated.roles, vec!["merger"]);
+        // Empty `roles: []` clears stored roles.
+        let cleared = merge_onto(
+            &created,
+            AgentProposeArgs {
+                roles: Some(vec![]),
+                ..args("eng", None)
+            },
+            &shared,
+        )
+        .unwrap();
+        assert!(cleared.roles.is_empty());
+        // Invalid or reserved role is rejected.
+        assert!(
+            file_of(
+                AgentProposeArgs {
+                    roles: Some(vec!["BadRole".into()]),
+                    ..args("eng", None)
+                },
+                AgentName::DEFAULT,
+                &shared,
+            )
+            .is_err()
+        );
+        assert!(
+            merge_onto(
+                &created,
+                AgentProposeArgs {
+                    roles: Some(vec!["user".into()]),
+                    ..args("eng", None)
+                },
+                &shared,
+            )
+            .is_err()
         );
     }
 }

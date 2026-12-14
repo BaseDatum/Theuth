@@ -25,6 +25,7 @@
     pub use agent::rpc_hub::AgentHubApiClient;
     pub use sessionsync::rpc_hub::SessionsyncHubApiClient;
     pub use tasks::rpc_hub::TasksHubApiClient;
+    pub use tasks::GraphsApiClient;
     pub use artifact::rpc_hub::ArtifactHubApiClient;
     pub use link::rpc_hub::LinkHubApiClient;
     pub use talk::rpc_hub::TalkHubApiClient;

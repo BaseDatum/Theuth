@@ -13,8 +13,8 @@ use sqlx::sqlite::{
 
 use crate::packet::Packet;
 use crate::types::{
-    Checkout, ItemEvent, ItemId, Owner, Priority, StaleDoingTask, Task, TaskEvent, TaskFilter,
-    TaskId, TaskState, Wake, WakeComment, WakeReason,
+    Checkout, ItemEvent, ItemId, Owner, Priority, StageTree, StaleDoingTask, Task, TaskEvent,
+    TaskFilter, TaskId, TaskState, Wake, WakeComment, WakeReason,
 };
 
 /// Origin stamped into every `hlc`: the mesh engine id once known, else `local`.
@@ -98,6 +98,12 @@ struct Row {
     home: Option<String>,
     accent: Option<String>,
     item: Option<String>,
+    graph: Option<String>,
+    stage: Option<String>,
+    params_json: Option<String>,
+    assign_json: Option<String>,
+    rounds_json: Option<String>,
+    tree_json: Option<String>,
 }
 
 fn state_of(s: &str) -> TaskState {
@@ -168,6 +174,23 @@ impl From<Row> for Task {
             item: r.item.map(ItemId),
             cost: None,
             cost_flag: None,
+            graph: r.graph,
+            stage: r.stage,
+            params: r
+                .params_json
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or_default(),
+            assign: r
+                .assign_json
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or_default(),
+            rounds: r
+                .rounds_json
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or_default(),
+            tree: r
+                .tree_json
+                .and_then(|s| serde_json::from_str::<StageTree>(&s).ok()),
         }
     }
 }
@@ -175,7 +198,8 @@ impl From<Row> for Task {
 const COLS: &str = "id, title, brief, owner, state, reviewer, blockers_json, parent, project, where_, \
                     harness, external_json, thread, checkout_json, schedule_name, schedule_fire_ms, \
                     created_by, created_ms, updated_ms, no_progress_count, next_wake_after_ms, done_when, \
-                    attachments_json, priority, home, resolved_blockers_json, accent, item";
+                    attachments_json, priority, home, resolved_blockers_json, accent, item, \
+                    graph, stage, params_json, assign_json, rounds_json, tree_json";
 
 impl Store {
     /// Open or create the file and run the migrations.
@@ -230,7 +254,7 @@ impl Store {
         }
     }
 
-    fn stamp_hlc(&self, now_ms: u64, observed: Option<&replica::Hlc>) -> String {
+    pub(crate) fn stamp_hlc(&self, now_ms: u64, observed: Option<&replica::Hlc>) -> String {
         let tick = |g: &mut (u64, u32)| {
             if let Some(seen) = observed
                 && (seen.wall_ms, seen.counter) > *g
@@ -309,21 +333,31 @@ impl Store {
         let sql = if reopen {
             format!(
                 "INSERT INTO tasks ({COLS}, hlc) VALUES \
-                 (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29) \
+                 (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34,?35) \
                  ON CONFLICT(id) DO UPDATE SET {}, \
                  reopened_after = CASE \
-                     WHEN ?30 IS NOT NULL AND (tasks.reopened_after IS NULL OR ?30 > tasks.reopened_after) \
-                     THEN ?30 ELSE tasks.reopened_after END",
+                     WHEN ?36 IS NOT NULL AND (tasks.reopened_after IS NULL OR ?36 > tasks.reopened_after) \
+                     THEN ?36 ELSE tasks.reopened_after END",
                 *SET
             )
         } else {
             format!(
                 "INSERT INTO tasks ({COLS}, hlc) VALUES \
-                 (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29) \
+                 (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34,?35) \
                  ON CONFLICT(id) DO UPDATE SET {}",
                 *SET
             )
         };
+        let params_json = (!t.params.is_empty())
+            .then(|| serde_json::to_string(&t.params))
+            .transpose()?;
+        let assign_json = (!t.assign.is_empty())
+            .then(|| serde_json::to_string(&t.assign))
+            .transpose()?;
+        let rounds_json = (!t.rounds.is_empty())
+            .then(|| serde_json::to_string(&t.rounds))
+            .transpose()?;
+        let tree_json = t.tree.as_ref().map(serde_json::to_string).transpose()?;
         let mut q = sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(&t.id.0)
             .bind(&t.title)
@@ -353,6 +387,12 @@ impl Store {
             .bind(serde_json::to_string(&t.resolved_blockers)?)
             .bind(&t.accent)
             .bind(t.item.as_ref().map(|i| i.0.as_str()))
+            .bind(&t.graph)
+            .bind(&t.stage)
+            .bind(params_json)
+            .bind(assign_json)
+            .bind(rounds_json)
+            .bind(tree_json)
             .bind(&next_hlc);
         if reopen {
             q = q.bind(prev_hlc_text.as_deref());
@@ -430,6 +470,65 @@ impl Store {
             "SELECT {COLS} FROM tasks WHERE parent = ? ORDER BY created_ms"
         )))
         .bind(&parent.0)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().map(Task::from).collect())
+    }
+
+    /// 243 D6 step 3: per-agent open task load (`todo | doing | review | blocked`, owned or
+    /// reviewed) and warm-project agents (owned or reviewed a `done` task in `project` with
+    /// `updated_ms >= warm_since_ms`).
+    pub async fn task_counts(
+        &self,
+        project: Option<&str>,
+        warm_since_ms: u64,
+    ) -> anyhow::Result<crate::graph::resolve::TaskCounts> {
+        let mut counts = crate::graph::resolve::TaskCounts::default();
+        let open_rows: Vec<(String, Option<String>)> = sqlx::query_as(
+            "SELECT owner, reviewer FROM tasks WHERE state IN ('todo', 'doing', 'review', 'blocked')",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        for (owner, reviewer) in open_rows {
+            if let Some(a) = owner.strip_prefix("agent:") {
+                *counts.open_tasks.entry(a.to_owned()).or_insert(0) += 1;
+            }
+            if let Some(r) = reviewer.as_deref().and_then(|s| s.strip_prefix("agent:"))
+                && Some(r) != owner.strip_prefix("agent:")
+            {
+                *counts.open_tasks.entry(r.to_owned()).or_insert(0) += 1;
+            }
+        }
+        if let Some(proj) = project {
+            let warm_rows: Vec<(String, Option<String>)> = sqlx::query_as(
+                "SELECT owner, reviewer FROM tasks \
+                 WHERE project = ? AND state = 'done' AND updated_ms >= ?",
+            )
+            .bind(proj)
+            .bind(warm_since_ms as i64)
+            .fetch_all(&self.pool)
+            .await?;
+            for (owner, reviewer) in warm_rows {
+                if let Some(a) = owner.strip_prefix("agent:") {
+                    counts.warm_agents.insert(a.to_owned());
+                }
+                if let Some(r) = reviewer.as_deref().and_then(|s| s.strip_prefix("agent:")) {
+                    counts.warm_agents.insert(r.to_owned());
+                }
+            }
+        }
+        Ok(counts)
+    }
+
+    /// 243 D11 restart recovery: graph tasks currently `doing` without a checkout
+    /// (mechanical action stages).
+    pub async fn graph_tasks_in_action(&self) -> anyhow::Result<Vec<Task>> {
+        let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT {COLS} FROM tasks \
+             WHERE graph IS NOT NULL AND stage IS NOT NULL \
+             AND state = 'doing' AND checkout_json IS NULL \
+             ORDER BY created_ms"
+        )))
         .fetch_all(&self.pool)
         .await?;
         Ok(rows.into_iter().map(Task::from).collect())
@@ -659,21 +758,23 @@ impl Store {
                         .execute(&mut *tx)
                         .await?;
                     sqlx::query(
-                        "UPDATE wakes SET count = ?, claimed_by = NULL, hlc = ? WHERE id = ?",
+                        "UPDATE wakes SET count = ?, claimed_by = NULL, hlc = ?, body = COALESCE(?, body) WHERE id = ?",
                     )
                     .bind(claimed_count + new_count)
                     .bind(&stamp)
+                    .bind(body)
                     .bind(&claimed_id)
                     .execute(&mut *tx)
                     .await?;
                 } else {
                     sqlx::query(
-                        "UPDATE wakes SET reason = ?, key = ?, count = ?, hlc = ? WHERE id = ?",
+                        "UPDATE wakes SET reason = ?, key = ?, count = ?, hlc = ?, body = COALESCE(?, body) WHERE id = ?",
                     )
                     .bind(winner.as_str())
                     .bind(&new_key)
                     .bind(new_count)
                     .bind(&stamp)
+                    .bind(body)
                     .bind(&keep_id)
                     .execute(&mut *tx)
                     .await?;
@@ -2396,6 +2497,12 @@ mod tests {
             cost_flag: None,
             accent: None,
             item: None,
+            graph: None,
+            stage: None,
+            params: Default::default(),
+            assign: Default::default(),
+            rounds: Default::default(),
+            tree: None,
         };
         let t_stale = mk("t-stale", super::TaskState::Doing, t0);
         let t_fresh = mk("t-fresh", super::TaskState::Doing, t0 + stale_ms - 1_000);

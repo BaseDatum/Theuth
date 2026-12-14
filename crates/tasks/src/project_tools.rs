@@ -310,6 +310,9 @@ mod tests {
                         accent: None,
                         why: None,
                         item: None,
+                        graph: None,
+                        params: Default::default(),
+                        assign: Default::default(),
                     },
                     "user",
                     None,
@@ -322,6 +325,7 @@ mod tests {
         let actor = Tasks::spawn(Tasks {
             ledger: r.ledger,
             escalations: Default::default(),
+            action_runner: Default::default(),
         });
         let source = TaskLabels(Some(actor.clone()));
         let mut labels = source.labels().await.unwrap();
