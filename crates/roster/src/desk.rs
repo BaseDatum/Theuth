@@ -254,16 +254,17 @@ canonical; no session means no live desk):\n{}\n</agents>",
     )
 }
 
-/// [`identity`] plus the [`directory`] of the other active agents, so the who's-who is in the
+/// [`identity_stamped`] plus the [`directory`] of the other active agents, so the who's-who is in the
 /// system prompt of every desk turn. It trails the (stable) manual: the volatile part last.
 pub fn identity_with_directory<'a>(
     f: &'a AgentFile,
     journal: Option<&str>,
+    stamp: Option<JournalStamp>,
     max_rounds: u32,
     agents: impl Iterator<Item = &'a AgentFile> + 'a,
     desks: &HashMap<String, SessionId>,
 ) -> String {
-    let mut s = identity(f, journal, max_rounds);
+    let mut s = identity_stamped(f, journal, stamp, max_rounds);
     let dir = directory(f.name.as_str(), agents, desks);
     if !dir.is_empty() {
         s.push_str("\n\n");
@@ -278,10 +279,67 @@ pub fn identity_with_directory<'a>(
 /// capabilities, journal and the manual. For `theuth` the charter is
 /// `prompt.md` (67 decision 1), so it never appears for anyone else.
 pub fn identity(f: &AgentFile, journal: Option<&str>, max_rounds: u32) -> String {
-    let journal = journal
-        .map(str::trim)
-        .filter(|j| !j.is_empty())
-        .unwrap_or("(first episode: no journal yet)");
+    identity_stamped(f, journal, None, max_rounds)
+}
+
+/// A journal is "stale" once it is older than this (7 days).
+pub const JOURNAL_STALE_MS: u64 = 7 * 24 * 60 * 60 * 1000;
+
+/// The note a stale journal carries: the live ledger and log are the fresher record.
+pub const JOURNAL_STALE_NOTE: &str = "(This journal is more than 7 days old: your live ledger and the log supersede it wherever they disagree.)";
+
+/// A journal file's age: `(modified_ms, now_ms)`, both ms since the epoch.
+pub type JournalStamp = (u64, u64);
+
+/// The stamp of the agent's journal file against the wall clock; `None` when there is no file.
+pub fn journal_stamp(data_dir: &Path, name: &str) -> Option<JournalStamp> {
+    let modified = journal_modified_ms(data_dir, name)?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|d| u64::try_from(d.as_millis()).ok())?;
+    Some((modified, now))
+}
+
+/// The opening `<journal …>` tag: `updated="YYYY-MM-DD"` (UTC date of the file's mtime) and,
+/// past [`JOURNAL_STALE_MS`], `stale="true"`; a bare `<journal>` without a stamp.
+fn journal_open_tag(stamp: Option<JournalStamp>) -> String {
+    let Some((modified, now)) = stamp else {
+        return "<journal>".to_string();
+    };
+    let Some(date) = i64::try_from(modified)
+        .ok()
+        .and_then(chrono::DateTime::from_timestamp_millis)
+    else {
+        return "<journal>".to_string();
+    };
+    let stale = if now.saturating_sub(modified) > JOURNAL_STALE_MS {
+        " stale=\"true\""
+    } else {
+        ""
+    };
+    format!("<journal updated=\"{}\"{stale}>", date.format("%Y-%m-%d"))
+}
+
+/// [`identity`] with the journal dated from its file's mtime (`stamp`, from [`journal_stamp`]
+/// or a fixed clock in tests): `<journal updated="…">`, plus `stale="true"` and a one-line note
+/// when it is more than 7 days old. No stamp or no journal text: the plain block.
+pub fn identity_stamped(
+    f: &AgentFile,
+    journal: Option<&str>,
+    stamp: Option<JournalStamp>,
+    max_rounds: u32,
+) -> String {
+    let journal = journal.map(str::trim).filter(|j| !j.is_empty());
+    let stamp = journal.and(stamp);
+    let tag = journal_open_tag(stamp);
+    let stale = tag.contains("stale=");
+    let journal = journal.unwrap_or("(first episode: no journal yet)");
+    let journal = if stale {
+        format!("{JOURNAL_STALE_NOTE}\n{journal}")
+    } else {
+        journal.to_string()
+    };
     let mut s = format!(
         "You are {title} (`{name}`), an agent on this theuth roster; you report to {boss}. Your charter:\n{charter}",
         title = f.title,
@@ -308,7 +366,7 @@ pub fn identity(f: &AgentFile, journal: Option<&str>, max_rounds: u32) -> String
         ));
     }
     s.push_str(&format!(
-        "\n\n<journal>\n{journal}\n</journal>\n\n{}",
+        "\n\n{tag}\n{journal}\n</journal>\n\n{}",
         manual(f, max_rounds)
     ));
     s
@@ -1833,6 +1891,42 @@ chose with task_note, then remove the `left:decision:d7` blocker with task_updat
     }
 
     #[test]
+    fn identity_stamps_journal_date_and_marks_stale() {
+        let f = parse(
+            "karol",
+            "---\ntitle: Infrastructure\nmodel: m1\n---\nYou run the clusters.",
+        )
+        .unwrap();
+        const DAY: u64 = 24 * 60 * 60 * 1000;
+        // 2026-12-01T12:00:00Z
+        let written = 1_796_126_400_000_u64;
+        let j = Some("## Done\n- x\n");
+        let old = identity_stamped(&f, j, Some((written, written + 9 * DAY)), 3);
+        assert!(
+            old.contains("<journal updated=\"2026-12-01\" stale=\"true\">\n"),
+            "{old}"
+        );
+        assert!(
+            old.contains(JOURNAL_STALE_NOTE) && old.contains("live ledger"),
+            "{old}"
+        );
+        let fresh = identity_stamped(&f, j, Some((written, written + 2 * DAY)), 3);
+        assert!(
+            fresh.contains("<journal updated=\"2026-12-01\">\n## Done\n- x\n</journal>"),
+            "{fresh}"
+        );
+        assert!(!fresh.contains("stale"), "{fresh}");
+        // exactly 7 days is not yet stale; no journal gets no stamp.
+        let edge = identity_stamped(&f, Some("x"), Some((written, written + 7 * DAY)), 3);
+        assert!(!edge.contains("stale"), "{edge}");
+        let none = identity_stamped(&f, None, Some((written, written)), 3);
+        assert!(
+            none.contains("<journal>\n(first episode: no journal yet)\n</journal>"),
+            "{none}"
+        );
+    }
+
+    #[test]
     fn identity_leads_with_the_agent_and_has_the_disposition_rule() {
         let f = parse(
             "karol",
@@ -1982,13 +2076,13 @@ chose with task_note, then remove the `left:decision:d7` blocker with task_updat
         assert!(!dir.contains("k8s"), "no capabilities paragraph: {dir}");
         assert_eq!(directory("karol", [files[0].clone()].iter(), &desks), "");
         // `identity_with_directory` appends it; with no one else it is plain `identity`.
-        let with = identity_with_directory(&me, None, 3, files.iter(), &desks);
+        let with = identity_with_directory(&me, None, None, 3, files.iter(), &desks);
         assert!(
             with.starts_with(&identity(&me, None, 3)) && with.ends_with("</agents>"),
             "{with}"
         );
         assert_eq!(
-            identity_with_directory(&me, None, 3, [me.clone()].iter(), &desks),
+            identity_with_directory(&me, None, None, 3, [me.clone()].iter(), &desks),
             identity(&me, None, 3)
         );
     }
