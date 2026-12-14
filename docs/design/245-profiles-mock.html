@@ -1,0 +1,68 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+:root{--bg:var(--background,#14110f);--fg:var(--foreground,#ece6df);--mu:var(--muted,#2a2420);--bd:var(--border,#3a322c);--pr:var(--primary,#d9a066);--cd:var(--card,#1c1815)}
+body{margin:0;font-family:var(--font-sans,system-ui);color:var(--fg);background:transparent;font-size:13px}
+h2{font-size:15px;margin:18px 0 8px}.row{display:flex;gap:14px;flex-wrap:wrap}
+.card{background:var(--cd);border:1px solid var(--bd);border-radius:12px;padding:12px;flex:1 1 210px;min-width:210px}
+.card.sel{border-color:var(--pr);box-shadow:0 0 0 1px var(--pr)}
+.t{font-weight:600;font-size:14px;display:flex;justify-content:space-between;align-items:center}
+.who{opacity:.65;font-size:12px;margin:3px 0 8px}
+.chip{display:inline-flex;align-items:center;gap:4px;border:1px solid var(--bd);border-radius:999px;padding:2px 8px;margin:2px;font-size:12px;background:var(--mu)}
+.chip.pin{border-color:var(--pr)}.chip.x{border-style:dashed}.chip .k{opacity:.55;font-size:11px}
+.tok{font-family:var(--font-mono,monospace);font-size:11px;opacity:.8}
+.bar{height:8px;border-radius:4px;background:var(--mu);overflow:hidden;display:flex;margin:6px 0}
+.bar span{display:block;height:100%}
+.ed{background:var(--cd);border:1px solid var(--bd);border-radius:14px;padding:14px;display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.lbl{font-size:11px;text-transform:uppercase;letter-spacing:.06em;opacity:.6;margin-bottom:6px}
+.sel-box{border:1px solid var(--bd);border-radius:10px;padding:8px 10px;display:flex;justify-content:space-between;background:var(--mu)}
+.search{border:1px solid var(--bd);border-radius:10px;padding:7px 10px;opacity:.75;margin:6px 0}
+.res{border:1px solid var(--bd);border-radius:10px;overflow:hidden}
+.res div{display:flex;justify-content:space-between;padding:6px 10px;border-top:1px solid var(--bd)}.res div:first-child{border-top:0}
+.add{color:var(--pr);font-weight:600}
+.note{font-size:12px;opacity:.7;margin-top:8px}
+.hdr{display:flex;gap:8px;align-items:center;background:var(--cd);border:1px solid var(--bd);border-radius:10px;padding:8px 12px;width:max-content}
+.pill{border:1px solid var(--pr);color:var(--pr);border-radius:999px;padding:1px 9px;font-size:12px}
+</style></head><body>
+<h2>Settings › Profiles</h2><div class="card" style="margin-bottom:12px"><div class="t">Always on, in every profile<span class="tok">≈ 2k</span></div><div class="who">Can't be removed: these keep any session able to search, set itself up and fix its own tools.</div><span class="chip pin">harness · skills, MCP, schedules, profiles, agents</span><span class="chip pin">web search · read a page</span><span class="chip pin">core · todo, status, show, ask</span></div><div style="margin-bottom:8px"><span class="chip pin">+ New profile</span><span class="chip">Start from a template</span><span class="chip">✨ Describe it and let theuth draft it</span></div>
+<div class="row" id="lib"></div>
+<h2>Agents › reviewer › Tools</h2>
+<div class="ed">
+ <div>
+  <div class="lbl">Profile</div>
+  <div class="sel-box"><b>Coding</b><span class="tok">≈ 9.1k tokens ▾</span></div>
+  <div style="margin-top:8px"><span class="chip pin">engineering</span><span class="chip pin">knowledge</span><span class="chip">web</span><span class="chip">agents · tasks</span></div>
+  <div class="lbl" style="margin-top:14px">Extra for this agent</div>
+  <div><span class="chip x">sandbox <span class="k">group</span> ✕</span><span class="chip x">browser_screenshot <span class="k">tool</span> ✕</span></div>
+  <div class="search">🔍 Add a group or a single tool…  <span class="tok">"sim"</span></div>
+  <div class="res">
+   <div><span>computer <span class="k">group · 16 tools</span></span><span><span class="tok">+1.1k</span> <span class="add">Add</span></span></div>
+   <div><span>computer_screenshot <span class="k">tool</span></span><span><span class="tok">+0.1k</span> <span class="add">Add</span></span></div>
+   <div><span>sandbox_create <span class="k">tool · in sandbox</span></span><span class="tok">added via group</span></div>
+  </div>
+ </div>
+ <div>
+  <div class="lbl">What this agent will see</div>
+  <div class="bar"><span style="width:38%;background:#8f6b4a"></span><span style="width:22%;background:#6a8f4a"></span><span style="width:8%;background:#4a6f8f"></span><span style="width:6%;background:#d9a066"></span><span style="flex:1"></span></div>
+  <div class="tok">base prompt 3.6k · tools 6.4k · extras 0.8k · <b>10.8k</b> of today's ≈ 24k</div>
+  <div class="note">Everything else stays reachable: the agent sees a one-line menu of the other groups and can ask for one; you see each request in the agent's log.</div>
+  <div class="lbl" style="margin-top:14px">Prompt sections bundled</div>
+  <div><span class="chip">core</span><span class="chip">code index</span><span class="chip">task desk rules</span><span class="chip x">visualize ✕ off</span><span class="chip x">meetings ✕ off</span></div>
+  <div class="lbl" style="margin-top:14px">Applies</div>
+  <div class="note" style="margin-top:0">From this agent's next session. A live session keeps its tools so its cache isn't broken. <span class="add">Restart session with this profile →</span></div>
+ </div>
+</div>
+<h2>Session header</h2>
+<div class="hdr"><b>reviewer</b><span class="pill">Coding +2</span><span class="tok">10.8k fixed · cached</span></div>
+<script>
+const P=[["Assistant","default for new chats","knowledge documentation interface files","≈ 5k",1],
+["Coding","software work","engineering knowledge files code·index","≈ 6k"],
+["Research","finding and reading","knowledge documentation web·crawl","≈ 4k"],
+["Writing","docs, notes, decks","documentation interface knowledge","≈ 5k"],
+["Operations","servers, homelab, devices","engineering sandbox secrets + your MCP servers","≈ 6k+"],
+["Automation","agents that run teams","agents knowledge engineering","≈ 6k"],
+["Testing","verify apps and UIs","engineering computer sandbox interface","≈ 7k"],
+["Computer use","drive apps and the desktop","computer interface files","≈ 5k"],
+["Minimal","just the base","—","≈ 2k"],
+["Everything","escape hatch","all groups (today)","≈ 24k"]];
+const pin=new Set([]);
+document.getElementById("lib").innerHTML=P.map(p=>`<div class="card ${p[4]?"sel":""}"><div class="t">${p[0]}<span class="tok">${p[3]}</span></div><div class="who">${p[1]}</div>${p[2].split(" ").map(s=>`<span class="chip ${pin.has(s)?"pin":""}">${s.replace("·"," · ")}</span>`).join("")}</div>`).join("");
+</script></body></html>
