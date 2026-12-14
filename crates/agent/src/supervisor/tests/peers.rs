@@ -859,6 +859,148 @@ use super::*;
         agents.kill();
     }
 
+    /// Gap 5a: `agent:<name>` resolves to the desk session of that roster agent,
+    /// and to nothing for a name no desk carries.
+    #[tokio::test]
+    async fn resolve_agent_prefix_targets_local_desk_session() {
+        let (_scratch, mut a) = agents_with(true).await;
+        let (me, _) = a.session(None, None, None, (None, None)).await.unwrap();
+        let (desk, _) = a.session(None, None, None, (None, None)).await.unwrap();
+        a.store.set_desk(desk, Some("eng-lead")).await.unwrap();
+        for r in [me, desk] {
+            a.store
+                .set_root_scope(r, PeerScope::Owner, None)
+                .await
+                .unwrap();
+            a.communication
+                .0
+                .write()
+                .set_scope(r, PeerScope::Owner, None)
+                .unwrap();
+        }
+        match a.resolve(me, "agent:eng-lead").await {
+            Ok(Target::Local(id)) => assert_eq!(id, desk),
+            Ok(_) => panic!("agent:eng-lead did not resolve to a local desk target"),
+            Err(e) => panic!("agent:eng-lead did not resolve: {e}"),
+        }
+        // The canonical form the receipt carries is the session, as for `session:<uuid>`.
+        assert_eq!(
+            a.resolve_all(me, &["agent:eng-lead".to_owned()]).await,
+            vec![Ok(format!("session:{desk}"))]
+        );
+        assert_eq!(
+            a.resolve(me, "agent:ghost").await.err().unwrap(),
+            "unknown peer `agent:ghost`"
+        );
+        // The hint of gap 5b names exactly this address, and it now works.
+        assert!(
+            a.peer_prefix_hint("eng-lead")
+                .await
+                .contains("use agent:eng-lead")
+        );
+    }
+
+    /// Gap 5a: `agent:<desk>` still goes through `Policy::route`: an isolated desk is
+    /// refused with the answer `session:<uuid>` gives, and an owner desk takes the message.
+    #[tokio::test]
+    async fn agent_prefix_to_an_isolated_desk_is_refused_by_policy() {
+        let (_scratch, mut a) = agents_with(true).await;
+        let (me, _) = a.session(None, None, None, (None, None)).await.unwrap();
+        let (desk, _) = a.session(None, None, None, (None, None)).await.unwrap();
+        a.store.set_desk(desk, Some("eng-lead")).await.unwrap();
+        a.store
+            .set_root_scope(me, PeerScope::Owner, None)
+            .await
+            .unwrap();
+        a.communication
+            .0
+            .write()
+            .set_scope(me, PeerScope::Owner, None)
+            .unwrap();
+        let (agents, _) = (Agents::spawn(a), ());
+        let deliver = |to: &str| Deliver {
+            from: me,
+            to: to.into(),
+            text: "hello".into(),
+            await_reply: false,
+            reply_to: None,
+            request_id: None,
+            admitted: CancellationToken::new(),
+        };
+        // The desk root is still Isolated: refused, and as `session:<uuid>` is.
+        let by_agent = agents
+            .ask(deliver("agent:eng-lead"))
+            .await
+            .unwrap_err()
+            .to_string();
+        let by_session = agents
+            .ask(deliver(&format!("session:{desk}")))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert_eq!(by_agent, format!("unknown peer `session:{desk}`"));
+        assert_eq!(by_agent, by_session);
+        // Opened to the owner scope, the same address delivers.
+        agents
+            .ask(SetPeerScope {
+                root: desk,
+                scope: PeerScope::Owner,
+                alias: None,
+            })
+            .await
+            .unwrap();
+        let receipt = agents.ask(deliver("agent:eng-lead")).await.unwrap().receipt;
+        assert_eq!(receipt.to, format!("session:{desk}"));
+        agents.kill();
+    }
+
+    /// A roster that knows exactly the names it is given (test stand-in for the roster plugin).
+    struct FixedRoster(&'static [&'static str]);
+
+    #[async_trait::async_trait]
+    impl IdentitySource for FixedRoster {
+        async fn identity(&self, _lineage: &[SessionId]) -> Option<String> {
+            None
+        }
+
+        fn rostered(&self, agent: &str) -> bool {
+            self.0.contains(&agent)
+        }
+    }
+
+    /// Gap 5a: a rostered agent with no desk session row is "no live desk", not an
+    /// unknown peer; a name outside the roster stays unknown.
+    #[tokio::test]
+    async fn agent_prefix_for_rostered_desk_without_session_explains() {
+        let (_scratch, mut a) = agents_with(true).await;
+        a.identity = Some(Arc::new(FixedRoster(&["eng-lead"])));
+        let (me, _) = a.session(None, None, None, (None, None)).await.unwrap();
+        assert_eq!(
+            a.resolve(me, "agent:eng-lead").await.err().unwrap(),
+            "agent:eng-lead has no live desk session on this engine (no desk has been opened for it yet)"
+        );
+        assert_eq!(
+            a.resolve(me, "agent:ghost").await.err().unwrap(),
+            "unknown peer `agent:ghost`"
+        );
+    }
+
+    /// Gap 5b: a2a off, `peer:<rostered>` with no session row names `agent:<x>`.
+    #[tokio::test]
+    async fn peer_prefix_for_rostered_desk_without_session_names_agent_address() {
+        let (_scratch, mut a) = agents_with(true).await;
+        a.identity = Some(Arc::new(FixedRoster(&["eng-lead"])));
+        let hint = a.peer_prefix_hint("eng-lead").await;
+        assert!(hint.contains("agent:eng-lead"), "{hint}");
+        assert!(!hint.contains("unknown remote peer"), "{hint}");
+        // Not rostered: unchanged.
+        assert!(
+            a.peer_prefix_hint("ghost")
+                .await
+                .contains("unknown remote peer")
+        );
+    }
+
 
     /// Gap 5b: a2a off and `peer:<x>` is neither a contact nor a local desk.
     #[tokio::test]

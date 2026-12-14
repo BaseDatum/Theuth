@@ -7273,6 +7273,10 @@ impl agent::IdentitySource for Identities {
     fn desk_suggestions(&self, agent: &str) -> bool {
         self.shared.file(agent).is_some_and(|f| f.suggestions)
     }
+
+    fn rostered(&self, agent: &str) -> bool {
+        self.shared.file(agent).is_some()
+    }
 }
 
 /// 238 D5: classify a finished (non-error) tool call into at most one sibling-note clause.
