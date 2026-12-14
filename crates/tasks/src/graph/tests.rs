@@ -571,6 +571,7 @@ async fn draft_approve_and_discard_drive_approval_task_lifecycle() {
     let tasks_actor = Tasks::spawn(Tasks {
         ledger: r.ledger,
         escalations: Default::default(),
+        action_runner: Default::default(),
     });
     let mut g = Graphs::load(
         tmp.path().to_path_buf(),
@@ -860,6 +861,7 @@ async fn graph_tools_list_get_and_draft_round_trip() {
     let tasks_actor = Tasks::spawn(Tasks {
         ledger: r.ledger,
         escalations: Default::default(),
+        action_runner: Default::default(),
     });
     tasks_actor.register(crate::TASKS_ACTOR).unwrap();
 

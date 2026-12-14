@@ -144265,6 +144265,38 @@
         "description": "`runs_in:` front matter (79 §2.8): `any` (default) | `vm` (the agent's own\nVM, `vm-<agent>`) | `vm:<name>` (a named, shared VM). Wire form is the same\nstring.",
         "type": "string"
       },
+      "method.roster.input.StageTree": {
+        "description": "Warm working directory reused across stages of a graph task (243 D7, D12).",
+        "properties": {
+          "branch": {
+            "description": "Git branch checked out in the tree, if any.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "engine": {
+            "description": "Engine (mesh id / hostname) on which `path` lives.",
+            "type": "string"
+          },
+          "head": {
+            "description": "Git HEAD commit SHA, if any.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "path": {
+            "description": "Absolute path on `engine` (e.g. `<data_dir>/trees/<task-id>`).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "engine",
+          "path"
+        ],
+        "type": "object"
+      },
       "method.roster.input.TailMode": {
         "description": "201 §4.2: how the verbatim tail is sized.",
         "oneOf": [
@@ -144290,6 +144322,14 @@
               "string",
               "null"
             ]
+          },
+          "assign": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/method.roster.input.Owner"
+            },
+            "default": {},
+            "description": "243 D7: filer's explicit role assignments (`role` → `Owner`).",
+            "type": "object"
           },
           "attachments": {
             "default": [],
@@ -144327,6 +144367,14 @@
             },
             "type": "array"
           },
+          "graph": {
+            "default": null,
+            "description": "243 D7: execution graph name (pinned to `<name>@<version>` at creation); `None` or\n`\"freeform\"` runs today's freeform routing.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "harness": {
             "default": null,
             "description": "Harness.",
@@ -144350,6 +144398,14 @@
               }
             ],
             "description": "Owner."
+          },
+          "params": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "default": {},
+            "description": "243 D7: filled parameters for the execution graph.",
+            "type": "object"
           },
           "parent": {
             "anyOf": [
@@ -144649,6 +144705,18 @@
               "string",
               "null"
             ]
+          },
+          "tree": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.roster.input.StageTree"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "243 D12: set or update the stage tree (`tree: new` stages)."
           },
           "where": {
             "default": null,
@@ -147527,6 +147595,38 @@
         "format": "uuid",
         "type": "string"
       },
+      "method.roster.output.StageTree": {
+        "description": "Warm working directory reused across stages of a graph task (243 D7, D12).",
+        "properties": {
+          "branch": {
+            "description": "Git branch checked out in the tree, if any.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "engine": {
+            "description": "Engine (mesh id / hostname) on which `path` lives.",
+            "type": "string"
+          },
+          "head": {
+            "description": "Git HEAD commit SHA, if any.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "path": {
+            "description": "Absolute path on `engine` (e.g. `<data_dir>/trees/<task-id>`).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "engine",
+          "path"
+        ],
+        "type": "object"
+      },
       "method.roster.output.StopOutcome": {
         "description": "207 D5: how a session's turn stopped (`finished` items).",
         "oneOf": [
@@ -147577,6 +147677,14 @@
               "string",
               "null"
             ]
+          },
+          "assign": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/method.roster.output.Owner"
+            },
+            "default": {},
+            "description": "243 D7: filer's explicit role holders (`role` → `Owner`).",
+            "type": "object"
           },
           "attachments": {
             "default": [],
@@ -147665,6 +147773,14 @@
             },
             "type": "array"
           },
+          "graph": {
+            "default": null,
+            "description": "243 D7: pinned graph `<name>@<version>`; `None` = `freeform` (today's routing).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "harness": {
             "description": "`native` | `omp` | `opencode` | `claude`, written by theuth (67 §8).",
             "type": [
@@ -147723,6 +147839,14 @@
             ],
             "description": "Exactly one owner."
           },
+          "params": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "default": {},
+            "description": "243 D7: filled `params` of the graph.",
+            "type": "object"
+          },
           "parent": {
             "anyOf": [
               {
@@ -147769,6 +147893,16 @@
             ],
             "description": "Who marks it done; `None` = the owner's `reports_to`."
           },
+          "rounds": {
+            "additionalProperties": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "default": {},
+            "description": "243 D7: traversals per back edge, e.g. `\"gate>build\"` → `1`.",
+            "type": "object"
+          },
           "schedule": {
             "description": "Routine provenance: `(schedule name, fire time ms)`; the coalescing key (67 §7.4).",
             "items": [
@@ -147785,6 +147919,14 @@
             "minItems": 2,
             "type": [
               "array",
+              "null"
+            ]
+          },
+          "stage": {
+            "default": null,
+            "description": "243 D7: current stage id; `None` under freeform; `\"@manager\"` while sent back (D9).",
+            "type": [
+              "string",
               "null"
             ]
           },
@@ -147806,6 +147948,18 @@
           "title": {
             "description": "One line.",
             "type": "string"
+          },
+          "tree": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.roster.output.StageTree"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "243 D7, D12: warm stage tree directory."
           },
           "updated_ms": {
             "description": "ms since epoch.",
@@ -147851,7 +148005,13 @@
           "cost",
           "cost_flag",
           "item",
-          "accent"
+          "accent",
+          "graph",
+          "stage",
+          "params",
+          "assign",
+          "rounds",
+          "tree"
         ],
         "type": "object"
       },
@@ -150758,6 +150918,38 @@
         "format": "uuid",
         "type": "string"
       },
+      "method.roster.receiver.StageTree": {
+        "description": "Warm working directory reused across stages of a graph task (243 D7, D12).",
+        "properties": {
+          "branch": {
+            "description": "Git branch checked out in the tree, if any.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "engine": {
+            "description": "Engine (mesh id / hostname) on which `path` lives.",
+            "type": "string"
+          },
+          "head": {
+            "description": "Git HEAD commit SHA, if any.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "path": {
+            "description": "Absolute path on `engine` (e.g. `<data_dir>/trees/<task-id>`).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "engine",
+          "path"
+        ],
+        "type": "object"
+      },
       "method.roster.receiver.StopOutcome": {
         "description": "207 D5: how a session's turn stopped (`finished` items).",
         "oneOf": [
@@ -150808,6 +151000,14 @@
               "string",
               "null"
             ]
+          },
+          "assign": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/method.roster.receiver.Owner"
+            },
+            "default": {},
+            "description": "243 D7: filer's explicit role holders (`role` → `Owner`).",
+            "type": "object"
           },
           "attachments": {
             "default": [],
@@ -150896,6 +151096,14 @@
             },
             "type": "array"
           },
+          "graph": {
+            "default": null,
+            "description": "243 D7: pinned graph `<name>@<version>`; `None` = `freeform` (today's routing).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "harness": {
             "description": "`native` | `omp` | `opencode` | `claude`, written by theuth (67 §8).",
             "type": [
@@ -150954,6 +151162,14 @@
             ],
             "description": "Exactly one owner."
           },
+          "params": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "default": {},
+            "description": "243 D7: filled `params` of the graph.",
+            "type": "object"
+          },
           "parent": {
             "anyOf": [
               {
@@ -151000,6 +151216,16 @@
             ],
             "description": "Who marks it done; `None` = the owner's `reports_to`."
           },
+          "rounds": {
+            "additionalProperties": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "default": {},
+            "description": "243 D7: traversals per back edge, e.g. `\"gate>build\"` → `1`.",
+            "type": "object"
+          },
           "schedule": {
             "description": "Routine provenance: `(schedule name, fire time ms)`; the coalescing key (67 §7.4).",
             "items": [
@@ -151016,6 +151242,14 @@
             "minItems": 2,
             "type": [
               "array",
+              "null"
+            ]
+          },
+          "stage": {
+            "default": null,
+            "description": "243 D7: current stage id; `None` under freeform; `\"@manager\"` while sent back (D9).",
+            "type": [
+              "string",
               "null"
             ]
           },
@@ -151037,6 +151271,18 @@
           "title": {
             "description": "One line.",
             "type": "string"
+          },
+          "tree": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.roster.receiver.StageTree"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "243 D7, D12: warm stage tree directory."
           },
           "updated_ms": {
             "description": "ms since epoch.",
@@ -175575,6 +175821,38 @@
         ],
         "type": "object"
       },
+      "method.tasks.output.StageTree": {
+        "description": "Warm working directory reused across stages of a graph task (243 D7, D12).",
+        "properties": {
+          "branch": {
+            "description": "Git branch checked out in the tree, if any.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "engine": {
+            "description": "Engine (mesh id / hostname) on which `path` lives.",
+            "type": "string"
+          },
+          "head": {
+            "description": "Git HEAD commit SHA, if any.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "path": {
+            "description": "Absolute path on `engine` (e.g. `<data_dir>/trees/<task-id>`).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "engine",
+          "path"
+        ],
+        "type": "object"
+      },
       "method.tasks.output.Task": {
         "description": "The task record (67 §7.1).",
         "properties": {
@@ -175585,6 +175863,14 @@
               "string",
               "null"
             ]
+          },
+          "assign": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/method.tasks.output.Owner"
+            },
+            "default": {},
+            "description": "243 D7: filer's explicit role holders (`role` → `Owner`).",
+            "type": "object"
           },
           "attachments": {
             "default": [],
@@ -175673,6 +175959,14 @@
             },
             "type": "array"
           },
+          "graph": {
+            "default": null,
+            "description": "243 D7: pinned graph `<name>@<version>`; `None` = `freeform` (today's routing).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "harness": {
             "description": "`native` | `omp` | `opencode` | `claude`, written by theuth (67 §8).",
             "type": [
@@ -175731,6 +176025,14 @@
             ],
             "description": "Exactly one owner."
           },
+          "params": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "default": {},
+            "description": "243 D7: filled `params` of the graph.",
+            "type": "object"
+          },
           "parent": {
             "anyOf": [
               {
@@ -175777,6 +176079,16 @@
             ],
             "description": "Who marks it done; `None` = the owner's `reports_to`."
           },
+          "rounds": {
+            "additionalProperties": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "default": {},
+            "description": "243 D7: traversals per back edge, e.g. `\"gate>build\"` → `1`.",
+            "type": "object"
+          },
           "schedule": {
             "description": "Routine provenance: `(schedule name, fire time ms)`; the coalescing key (67 §7.4).",
             "items": [
@@ -175793,6 +176105,14 @@
             "minItems": 2,
             "type": [
               "array",
+              "null"
+            ]
+          },
+          "stage": {
+            "default": null,
+            "description": "243 D7: current stage id; `None` under freeform; `\"@manager\"` while sent back (D9).",
+            "type": [
+              "string",
               "null"
             ]
           },
@@ -175814,6 +176134,18 @@
           "title": {
             "description": "One line.",
             "type": "string"
+          },
+          "tree": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.tasks.output.StageTree"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "243 D7, D12: warm stage tree directory."
           },
           "updated_ms": {
             "description": "ms since epoch.",
@@ -175859,7 +176191,13 @@
           "cost",
           "cost_flag",
           "item",
-          "accent"
+          "accent",
+          "graph",
+          "stage",
+          "params",
+          "assign",
+          "rounds",
+          "tree"
         ],
         "type": "object"
       },
@@ -177465,6 +177803,38 @@
         ],
         "type": "object"
       },
+      "method.tasks.receiver.StageTree": {
+        "description": "Warm working directory reused across stages of a graph task (243 D7, D12).",
+        "properties": {
+          "branch": {
+            "description": "Git branch checked out in the tree, if any.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "engine": {
+            "description": "Engine (mesh id / hostname) on which `path` lives.",
+            "type": "string"
+          },
+          "head": {
+            "description": "Git HEAD commit SHA, if any.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "path": {
+            "description": "Absolute path on `engine` (e.g. `<data_dir>/trees/<task-id>`).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "engine",
+          "path"
+        ],
+        "type": "object"
+      },
       "method.tasks.receiver.Task": {
         "description": "The task record (67 §7.1).",
         "properties": {
@@ -177475,6 +177845,14 @@
               "string",
               "null"
             ]
+          },
+          "assign": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/method.tasks.receiver.Owner"
+            },
+            "default": {},
+            "description": "243 D7: filer's explicit role holders (`role` → `Owner`).",
+            "type": "object"
           },
           "attachments": {
             "default": [],
@@ -177563,6 +177941,14 @@
             },
             "type": "array"
           },
+          "graph": {
+            "default": null,
+            "description": "243 D7: pinned graph `<name>@<version>`; `None` = `freeform` (today's routing).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "harness": {
             "description": "`native` | `omp` | `opencode` | `claude`, written by theuth (67 §8).",
             "type": [
@@ -177621,6 +178007,14 @@
             ],
             "description": "Exactly one owner."
           },
+          "params": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "default": {},
+            "description": "243 D7: filled `params` of the graph.",
+            "type": "object"
+          },
           "parent": {
             "anyOf": [
               {
@@ -177667,6 +178061,16 @@
             ],
             "description": "Who marks it done; `None` = the owner's `reports_to`."
           },
+          "rounds": {
+            "additionalProperties": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "default": {},
+            "description": "243 D7: traversals per back edge, e.g. `\"gate>build\"` → `1`.",
+            "type": "object"
+          },
           "schedule": {
             "description": "Routine provenance: `(schedule name, fire time ms)`; the coalescing key (67 §7.4).",
             "items": [
@@ -177683,6 +178087,14 @@
             "minItems": 2,
             "type": [
               "array",
+              "null"
+            ]
+          },
+          "stage": {
+            "default": null,
+            "description": "243 D7: current stage id; `None` under freeform; `\"@manager\"` while sent back (D9).",
+            "type": [
+              "string",
               "null"
             ]
           },
@@ -177704,6 +178116,18 @@
           "title": {
             "description": "One line.",
             "type": "string"
+          },
+          "tree": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.tasks.receiver.StageTree"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "243 D7, D12: warm stage tree directory."
           },
           "updated_ms": {
             "description": "ms since epoch.",

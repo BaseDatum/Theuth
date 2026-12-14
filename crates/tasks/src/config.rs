@@ -2,6 +2,20 @@
 
 use serde::{Deserialize, Serialize};
 
+/// `tasks.graphs` config section (243 D11).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GraphsConfig {
+    /// Maximum mechanical actions running concurrently per engine (243 D11; default 2).
+    pub max_actions: usize,
+}
+
+impl Default for GraphsConfig {
+    fn default() -> Self {
+        Self { max_actions: 2 }
+    }
+}
+
 /// `tasks:` config section. Every key has a default; an absent section is the
 /// defaults.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -28,6 +42,8 @@ pub struct TasksConfig {
     /// 182 D9: a task's home engine unreachable this long, with tasks waiting on it, raises one
     /// Attention item asking whether to move them (nothing runs elsewhere on its own).
     pub home_offline_ask_secs: u64,
+    /// 243 D11: graph engine action runner settings (`max_actions`, default 2).
+    pub graphs: GraphsConfig,
 }
 
 impl Default for TasksConfig {
@@ -43,6 +59,7 @@ impl Default for TasksConfig {
             place_prefer: Vec::new(),
             project_order: Vec::new(),
             home_offline_ask_secs: 300,
+            graphs: GraphsConfig::default(),
         }
     }
 }

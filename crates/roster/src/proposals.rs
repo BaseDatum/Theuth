@@ -52,6 +52,9 @@ pub fn hire_task(file: &AgentFile, proposed_by: &str, manager: tasks::Owner) -> 
         accent: None,
         why: None,
         item: None,
+        graph: None,
+        params: Default::default(),
+        assign: Default::default(),
     }
 }
 

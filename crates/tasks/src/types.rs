@@ -1,6 +1,7 @@
 //! Public types of tasks (67 §7). Everything that crosses the RPC surface
 //! (`tasks_list`, `task_*`) is exported to TypeScript.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::str::FromStr;
 
@@ -295,6 +296,54 @@ pub struct TaskCostFlag {
     pub basis: String,
 }
 
+/// Warm working directory reused across stages of a graph task (243 D7, D12).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct StageTree {
+    /// Engine (mesh id / hostname) on which `path` lives.
+    pub engine: String,
+    /// Absolute path on `engine` (e.g. `<data_dir>/trees/<task-id>`).
+    pub path: String,
+    /// Git branch checked out in the tree, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// Git HEAD commit SHA, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head: Option<String>,
+}
+
+/// Verdict answered by the holder of a `verdict: true` graph stage (243 D9, D15).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "snake_case")]
+pub enum StageVerdict {
+    /// Approve / accept the work and evaluate `when: accept`.
+    Accept,
+    /// Send the work back and evaluate `when: send_back`.
+    SendBack,
+}
+
+impl StageVerdict {
+    /// Lowercase wire name (`"accept"` or `"send_back"`).
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Accept => "accept",
+            Self::SendBack => "send_back",
+        }
+    }
+}
+
+/// User decision on a `role: user` graph stage with `approve`/`refuse` transitions (243 D4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "snake_case")]
+pub enum UserDecision {
+    /// User approved (`when: approve`).
+    Approve,
+    /// User refused (`when: refuse`).
+    Refuse,
+}
+
 /// The task record (67 §7.1).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema, kameo::Reply)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -383,6 +432,24 @@ pub struct Task {
     /// (graph cards, board cards); a child without one may show its nearest ancestor's.
     #[serde(default)]
     pub accent: Option<String>,
+    /// 243 D7: pinned graph `<name>@<version>`; `None` = `freeform` (today's routing).
+    #[serde(default)]
+    pub graph: Option<String>,
+    /// 243 D7: current stage id; `None` under freeform; `"@manager"` while sent back (D9).
+    #[serde(default)]
+    pub stage: Option<String>,
+    /// 243 D7: filled `params` of the graph.
+    #[serde(default)]
+    pub params: BTreeMap<String, String>,
+    /// 243 D7: filer's explicit role holders (`role` → `Owner`).
+    #[serde(default)]
+    pub assign: BTreeMap<String, Owner>,
+    /// 243 D7: traversals per back edge, e.g. `"gate>build"` → `1`.
+    #[serde(default)]
+    pub rounds: BTreeMap<String, u32>,
+    /// 243 D7, D12: warm stage tree directory.
+    #[serde(default)]
+    pub tree: Option<StageTree>,
 }
 
 /// Why an agent is woken (67 §7.3).
@@ -611,6 +678,11 @@ pub enum Disposition {
         /// What will.
         by: String,
     },
+    /// 243 D9: return a graph task to the holder's manager (`@manager`).
+    Returned {
+        /// Why the holder returned the task.
+        why: String,
+    },
 }
 
 /// Why a task is `done` (70 DESK-PROTOCOL, Sky's ruling): the reviewer judges
@@ -752,6 +824,16 @@ pub struct TaskCreate {
     /// child task inherits its parent's item.
     #[serde(default)]
     pub item: Option<String>,
+    /// 243 D7: execution graph name (pinned to `<name>@<version>` at creation); `None` or
+    /// `"freeform"` runs today's freeform routing.
+    #[serde(default)]
+    pub graph: Option<String>,
+    /// 243 D7: filled parameters for the execution graph.
+    #[serde(default)]
+    pub params: BTreeMap<String, String>,
+    /// 243 D7: filer's explicit role assignments (`role` → `Owner`).
+    #[serde(default)]
+    pub assign: BTreeMap<String, Owner>,
 }
 
 impl TaskCreate {
@@ -842,6 +924,8 @@ pub struct TaskPatch {
     /// `"none"` clears it). Moving records an event on both items; when the last open task
     /// leaves, the source item closes as done (Upkeep never closes).
     pub item: Option<String>,
+    /// 243 D12: set or update the stage tree (`tree: new` stages).
+    pub tree: Option<StageTree>,
 }
 
 /// Item id: uuidv7 as text (same scheme as [`TaskId`]).
@@ -1177,6 +1261,9 @@ mod tests {
             accent: None,
             why: None,
             item: None,
+            graph: None,
+            params: BTreeMap::new(),
+            assign: BTreeMap::new(),
         };
         let v = serde_json::to_value(&t).unwrap();
         assert_eq!(v["where"], "build-A");

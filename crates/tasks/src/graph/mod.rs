@@ -9,13 +9,17 @@
 //! - [`Graphs`]: Kameo actor holding the live-reloaded graph registry with `notify` watcher
 
 pub mod builtins;
+pub mod engine;
 pub mod file;
 pub mod resolve;
 pub mod rpc;
+pub mod runner;
 pub mod store;
 pub mod tools;
 pub mod validate;
 
+#[cfg(test)]
+mod engine_tests;
 #[cfg(test)]
 mod tests;
 
@@ -406,6 +410,9 @@ pub fn approval_task(
         accent: None,
         why: None,
         item: None,
+        graph: None,
+        params: Default::default(),
+        assign: Default::default(),
     }
 }
 

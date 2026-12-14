@@ -58,7 +58,7 @@ use kameo::reply::DelegatedReply;
 use runtime::Runtime;
 use serde::{Deserialize, Serialize};
 
-pub use config::TasksConfig;
+pub use config::{GraphsConfig, TasksConfig};
 pub use graph::rpc::GraphsApiClient;
 pub use graph::{
     ApproveGraph, DiscardGraph, DraftGraph, GRAPHS_ACTOR, GetGraph, GraphChanged, GraphDetail,
@@ -68,9 +68,9 @@ pub use graph::{
 pub use types::{
     ACCENTS, Checkout, CrossItemEdge, Disposition, DoneBecause, Item, ItemChangeKind, ItemChanged,
     ItemCounts, ItemCreate, ItemEvent, ItemFilter, ItemId, ItemPatch, ItemStatus, ItemWaiting,
-    Owner, Priority, StaleDoingTask, Task, TaskChangeKind, TaskChanged, TaskCost, TaskCostFlag,
-    TaskCreate, TaskEvent, TaskFilter, TaskId, TaskPatch, TaskState, Wake, WakeComment, WakeReason,
-    parse_accent,
+    Owner, Priority, StageTree, StageVerdict, StaleDoingTask, Task, TaskChangeKind, TaskChanged,
+    TaskCost, TaskCostFlag, TaskCreate, TaskEvent, TaskFilter, TaskId, TaskPatch, TaskState,
+    UserDecision, Wake, WakeComment, WakeReason, parse_accent,
 };
 
 /// Registry name of the [`Tasks`] actor.
@@ -912,10 +912,83 @@ struct Delivered {
 /// Internal `tell`: the mesh told us who we are.
 struct SetEngine(String);
 
+/// `ask` → `Result<Task, String>`: 243 D9 `disposition: done` on a graph role stage.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CompleteStageDone {
+    /// Task id.
+    pub id: TaskId,
+    /// Optional note carried as `prev.note`.
+    pub note: Option<String>,
+    /// Actor (`agent:<name>` | `user` | `system`).
+    pub actor: String,
+    /// Calling session.
+    pub session: Option<String>,
+}
+
+/// `ask` → `Result<Task, String>`: 243 D9 verdict (`accept` | `send_back`) on a verdict stage.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SubmitVerdict {
+    /// Task id.
+    pub id: TaskId,
+    /// Verdict (`accept` or `send_back`).
+    pub verdict: StageVerdict,
+    /// Optional note carried as `prev.note`.
+    pub note: Option<String>,
+    /// Actor (`agent:<name>` | `user` | `system`).
+    pub actor: String,
+    /// Calling session.
+    pub session: Option<String>,
+}
+
+/// `ask` → `Result<Task, String>`: 243 D9 `disposition: returned { why }`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ReturnTask {
+    /// Task id.
+    pub id: TaskId,
+    /// Why the holder returned the task to its manager.
+    pub why: String,
+    /// Actor (`agent:<name>` | `user` | `system`).
+    pub actor: String,
+    /// Calling session.
+    pub session: Option<String>,
+}
+
+/// `ask` → `Result<Task, String>`: 243 D9 `task_route(id, stage, graph?, why)`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RouteTask {
+    /// Task id.
+    pub id: TaskId,
+    /// Target stage id (or `"end"` / `"manager"`).
+    pub stage: String,
+    /// Optional graph name to switch to (new pin, `rounds` cleared; `"freeform"` detaches).
+    pub graph: Option<String>,
+    /// Why the task is being routed.
+    pub why: String,
+    /// Actor (`agent:<name>` | `user` | `system`).
+    pub actor: String,
+    /// Calling session.
+    pub session: Option<String>,
+}
+
+/// `ask` → `String`: 243 D9 refusal text when `disposition: review` is attempted on a graph task.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RefuseGraphReview(pub TaskId);
+
+/// Internal `tell`: a mechanical action finished executing on the home engine.
+struct ActionFinished {
+    task_id: TaskId,
+    stage_id: String,
+    result: graph::runner::ActionResult,
+}
+
+/// Internal `tell`: recover any homed mechanical actions interrupted by an engine restart (D11).
+struct RecoverActions;
+
 /// The [`TASKS_ACTOR`] actor.
 pub struct Tasks {
     ledger: ledger::Ledger,
     escalations: escalate::Escalations,
+    action_runner: Arc<graph::runner::ActionRunner>,
 }
 
 impl Actor for Tasks {
@@ -944,6 +1017,44 @@ impl Actor for Tasks {
 }
 
 impl Tasks {
+    /// Drain any mechanical actions and tree cleanups queued by the ledger and spawn them
+    /// off-mailbox through [`graph::runner::ActionRunner`] (243 D11).
+    async fn spawn_pending_actions(&self, me: &ActorRef<Self>) {
+        let actions = self.ledger.take_pending_actions();
+        for pending in actions {
+            if !self.action_runner.try_claim(&pending.task_id).await {
+                continue;
+            }
+            if let Err(e) = self
+                .ledger
+                .record_action_start(&pending.task_id, &pending.stage_id)
+                .await
+            {
+                tracing::warn!(task = %pending.task_id, stage = %pending.stage_id, "action_start not recorded: {e}");
+            }
+            let runner = self.action_runner.clone();
+            let me = me.clone();
+            tokio::spawn(async move {
+                let result = runner.execute(&pending).await;
+                runner.release(&pending.task_id).await;
+                let _ = me
+                    .tell(ActionFinished {
+                        task_id: pending.task_id,
+                        stage_id: pending.stage_id,
+                        result,
+                    })
+                    .await;
+            });
+        }
+        let cleanups = self.ledger.take_pending_cleanups();
+        for tree in cleanups {
+            let runner = self.action_runner.clone();
+            tokio::spawn(async move {
+                runner.cleanup_tree(&tree).await;
+            });
+        }
+    }
+
     /// Flush any durably parked child results for continuing children whose
     /// claiming `Doing` task just left `Doing` without a new checkout, unless
     /// another `Doing` task on this engine still claims the same child.
@@ -1082,8 +1193,9 @@ impl Message<RegisterCostProvider> for Tasks {
 impl Message<SetEngine> for Tasks {
     type Reply = ();
 
-    async fn handle(&mut self, m: SetEngine, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+    async fn handle(&mut self, m: SetEngine, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
         store::set_hlc_origin(&m.0);
+        self.action_runner.set_engine_name(m.0.clone()).await;
         // 182 S3: the backfill homes `doing` rows only on engines it knows.
         if let Some((_, peers)) = Self::mesh_view().await {
             self.ledger.note_peers(&peers);
@@ -1091,6 +1203,10 @@ impl Message<SetEngine> for Tasks {
         if let Err(e) = self.ledger.set_engine(m.0).await {
             tracing::error!("182: home backfill: {e}");
         }
+        if let Err(e) = self.ledger.recover_actions().await {
+            tracing::warn!("243: action recovery after SetEngine failed: {e}");
+        }
+        self.spawn_pending_actions(ctx.actor_ref()).await;
     }
 }
 
@@ -1276,15 +1392,18 @@ impl Message<TaskChildren> for Tasks {
 impl Message<CreateTask> for Tasks {
     type Reply = Result<Task, String>;
 
-    async fn handle(&mut self, m: CreateTask, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
-        self.ledger
+    async fn handle(&mut self, m: CreateTask, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        let out = self
+            .ledger
             .create(
                 m.input,
                 &m.created_by,
                 m.session.as_deref(),
                 WakeReason::Assigned,
             )
-            .await
+            .await?;
+        self.spawn_pending_actions(ctx.actor_ref()).await;
+        Ok(out)
     }
 }
 
@@ -1313,12 +1432,13 @@ impl Message<CheckCreatePriority> for Tasks {
 impl Message<UpdateTask> for Tasks {
     type Reply = Result<Task, String>;
 
-    async fn handle(&mut self, m: UpdateTask, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+    async fn handle(&mut self, m: UpdateTask, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
         let out = self
             .ledger
             .update(&m.id, m.patch, &m.actor, m.session.as_deref())
             .await?;
         self.flush_released_continuing_children().await;
+        self.spawn_pending_actions(ctx.actor_ref()).await;
         Ok(out)
     }
 }
@@ -1326,7 +1446,7 @@ impl Message<UpdateTask> for Tasks {
 impl Message<MoveTask> for Tasks {
     type Reply = Result<Task, String>;
 
-    async fn handle(&mut self, m: MoveTask, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+    async fn handle(&mut self, m: MoveTask, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
         let out = self
             .ledger
             .move_to(
@@ -1340,7 +1460,138 @@ impl Message<MoveTask> for Tasks {
             )
             .await?;
         self.flush_released_continuing_children().await;
+        self.spawn_pending_actions(ctx.actor_ref()).await;
         Ok(out)
+    }
+}
+
+impl Message<CompleteStageDone> for Tasks {
+    type Reply = Result<Task, String>;
+
+    async fn handle(
+        &mut self,
+        m: CompleteStageDone,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let out = self
+            .ledger
+            .complete_stage_done(&m.id, m.note.as_deref(), &m.actor, m.session.as_deref())
+            .await?;
+        self.flush_released_continuing_children().await;
+        self.spawn_pending_actions(ctx.actor_ref()).await;
+        Ok(out)
+    }
+}
+
+impl Message<SubmitVerdict> for Tasks {
+    type Reply = Result<Task, String>;
+
+    async fn handle(
+        &mut self,
+        m: SubmitVerdict,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let out = self
+            .ledger
+            .submit_verdict(&m.id, m.verdict, m.note.as_deref(), &m.actor, m.session.as_deref())
+            .await?;
+        self.flush_released_continuing_children().await;
+        self.spawn_pending_actions(ctx.actor_ref()).await;
+        Ok(out)
+    }
+}
+
+impl Message<ReturnTask> for Tasks {
+    type Reply = Result<Task, String>;
+
+    async fn handle(
+        &mut self,
+        m: ReturnTask,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let out = self
+            .ledger
+            .return_to_manager(&m.id, &m.why, &m.actor, m.session.as_deref())
+            .await?;
+        self.flush_released_continuing_children().await;
+        self.spawn_pending_actions(ctx.actor_ref()).await;
+        Ok(out)
+    }
+}
+
+impl Message<RouteTask> for Tasks {
+    type Reply = Result<Task, String>;
+
+    async fn handle(
+        &mut self,
+        m: RouteTask,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let out = self
+            .ledger
+            .route_task(
+                &m.id,
+                &m.stage,
+                m.graph.as_deref(),
+                &m.why,
+                &m.actor,
+                m.session.as_deref(),
+            )
+            .await?;
+        self.flush_released_continuing_children().await;
+        self.spawn_pending_actions(ctx.actor_ref()).await;
+        Ok(out)
+    }
+}
+
+impl Message<RefuseGraphReview> for Tasks {
+    type Reply = String;
+
+    async fn handle(
+        &mut self,
+        m: RefuseGraphReview,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.ledger.refuse_graph_review_disposition(&m.0).await
+    }
+}
+
+impl Message<ActionFinished> for Tasks {
+    type Reply = ();
+
+    async fn handle(
+        &mut self,
+        m: ActionFinished,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        match self
+            .ledger
+            .complete_action(&m.task_id, &m.stage_id, m.result)
+            .await
+        {
+            Ok(_) => {
+                self.flush_released_continuing_children().await;
+                self.spawn_pending_actions(ctx.actor_ref()).await;
+            }
+            Err(e) => {
+                tracing::error!(task = %m.task_id, stage = %m.stage_id, "243: action completion failed: {e}");
+            }
+        }
+    }
+}
+
+impl Message<RecoverActions> for Tasks {
+    type Reply = ();
+
+    async fn handle(&mut self, _: RecoverActions, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        match self.ledger.recover_actions().await {
+            Ok(n) if n > 0 => {
+                tracing::info!(n, "243: recovered interrupted graph actions");
+                self.spawn_pending_actions(ctx.actor_ref()).await;
+            }
+            Ok(_) => {}
+            Err(e) => tracing::warn!("243: action recovery failed: {e}"),
+        }
     }
 }
 
@@ -1622,13 +1873,14 @@ impl Message<AnswerDecision> for Tasks {
     async fn handle(
         &mut self,
         m: AnswerDecision,
-        _: &mut Context<Self, Self::Reply>,
+        ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
         self.ledger
             .answer_decision(&m.decision, &m.answer, &m.actor, m.session.as_deref())
             .await?;
         self.escalations.answer(&m.decision, &m.answer);
         tokio::spawn(drop_card(m.decision));
+        self.spawn_pending_actions(ctx.actor_ref()).await;
         Ok(())
     }
 }
@@ -2594,10 +2846,19 @@ impl runtime::Plugin for TasksPlugin {
 
     async fn start(self: Box<Self>, rt: &Runtime) -> anyhow::Result<()> {
         declare_wire(rt).await?;
-        let cfg: TasksConfig = rt.section("tasks").unwrap_or_else(|e| {
+        let mut cfg: TasksConfig = rt.section("tasks").unwrap_or_else(|e| {
             tracing::debug!("no [tasks] config section, using defaults: {e}");
             TasksConfig::default()
         });
+        // 243 D11: allow top-level `graphs.max_actions` config override too.
+        if let Some(max_actions) = rt
+            .section::<serde_json::Value>("graphs")
+            .ok()
+            .and_then(|v| v.get("max_actions")?.as_u64())
+        {
+            cfg.graphs.max_actions = usize::try_from(max_actions).unwrap_or(2).max(1);
+        }
+        let max_actions = cfg.graphs.max_actions;
         let store = match store::Store::open(&rt.data_dir.join(DB)).await {
             Ok(s) => s,
             Err(e) => {
@@ -2684,11 +2945,18 @@ impl runtime::Plugin for TasksPlugin {
             ledger.cost = Some(Arc::new(cost::AgentCostProvider::new(agent_store)));
         }
         let need_cost_provider = ledger.cost.is_none();
+        let action_runner = Arc::new(graph::runner::ActionRunner::new(
+            rt.data_dir.clone(),
+            platform::process::hostname().to_owned(),
+            max_actions,
+        ));
         let actor = Tasks::spawn(Tasks {
             ledger,
             escalations: escalate::Escalations::default(),
+            action_runner,
         });
         actor.register(TASKS_ACTOR)?;
+        let _ = actor.tell(RecoverActions).await;
         if need_cost_provider {
             let me = actor.clone();
             let rt2 = rt.clone();
@@ -2914,6 +3182,7 @@ mod tests {
         let actor = Tasks::spawn(Tasks {
             ledger: r.ledger,
             escalations: Default::default(),
+            action_runner: Default::default(),
         });
         let session = runtime::SessionId::new().to_string();
         let opt = |l: &str| packet::PacketOption {
@@ -3022,6 +3291,7 @@ mod tests {
         let actor = Tasks::spawn(Tasks {
             ledger: r.ledger,
             escalations: Default::default(),
+            action_runner: Default::default(),
         });
         let escalate = |task: &TaskId| Escalate {
             task: task.clone(),
@@ -3152,6 +3422,7 @@ mod tests {
         let actor = Tasks::spawn(Tasks {
             ledger: r.ledger,
             escalations: Default::default(),
+            action_runner: Default::default(),
         });
         probe.tasks.set(actor.clone()).ok().unwrap();
         (actor, probe, t.id, r._dir)
@@ -3252,6 +3523,7 @@ mod tests {
             Tasks {
                 ledger: r.ledger,
                 escalations: Default::default(),
+                action_runner: Default::default(),
             },
             kameo::mailbox::bounded(1),
         );

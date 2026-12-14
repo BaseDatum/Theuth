@@ -22,12 +22,13 @@ use crate::place;
 use crate::types::parse_accent;
 use crate::types::{
     Disposition, DoneBecause, ItemCreate, ItemFilter, ItemId, ItemPatch, ItemStatus, Owner,
-    Priority, Task, TaskCreate, TaskFilter, TaskId, TaskPatch, TaskState,
+    Priority, StageTree, StageVerdict, Task, TaskCreate, TaskFilter, TaskId, TaskPatch, TaskState,
 };
 use crate::{
-    AnswerDecision, AwaitDecision, CheckBoard, CheckoutTask, CommentTask, CreateItem, CreateTask,
-    EffectiveReviewer, Escalate, GetItem, GetTask, ListItems, ListTasks, MoveTask, NoteDisposition,
-    PlaceTask, QueryTaskEvents, QueryTaskList, ReadTaskThread, ReassignTask, ReviewPacket,
+    AnswerDecision, AwaitDecision, CheckBoard, CheckoutTask, CommentTask, CompleteStageDone,
+    CreateItem, CreateTask, EffectiveReviewer, Escalate, GetItem, GetTask, ListItems, ListTasks,
+    MoveTask, NoteDisposition, PlaceTask, QueryTaskEvents, QueryTaskList, ReadTaskThread,
+    ReassignTask, RefuseGraphReview, ReturnTask, ReviewPacket, RouteTask, SubmitVerdict,
     TaskChildren, Tasks, UpdateItem, UpdateTask, WriteBudgetOf, escalate,
 };
 
@@ -143,6 +144,7 @@ pub async fn register(reg: &ActorRef<ToolRegistry>) {
     let _ = reg.ask(RegisterTool(Arc::new(TaskUpdateTool))).await;
     let _ = reg.ask(RegisterTool(Arc::new(TaskMoveTool))).await;
     let _ = reg.ask(RegisterTool(Arc::new(TaskReassignTool))).await;
+    let _ = reg.ask(RegisterTool(Arc::new(TaskRouteTool))).await;
     let _ = reg.ask(RegisterTool(Arc::new(TaskMoveHomeTool))).await;
     let _ = reg.ask(RegisterTool(Arc::new(TaskNoteTool))).await;
     let _ = reg.ask(RegisterTool(Arc::new(TaskPlaceTool))).await;
@@ -498,6 +500,9 @@ impl Tool for TaskCreateTool {
             accent: a.accent,
             why: a.why,
             item: a.item,
+            graph: None,
+            params: Default::default(),
+            assign: Default::default(),
         };
         let r = flat(
             actor
@@ -1394,6 +1399,15 @@ pub struct TaskUpdateArgs {
     /// With `disposition: review`: one honest line (≤ 200 chars) on the cost of approving wrongly; optional.
     #[serde(default)]
     pub if_wrong: Option<String>,
+    /// 243 D9/D15: verdict (`accept` | `send_back`) for a `verdict: true` graph stage.
+    #[serde(default)]
+    pub verdict: Option<StageVerdict>,
+    /// 243 D9/D15: note carried into the next graph stage as `{{prev.note}}`.
+    #[serde(default)]
+    pub note: Option<String>,
+    /// 243 D12/D15: set or update the task's warm stage tree (`tree: new` stages).
+    #[serde(default)]
+    pub tree: Option<StageTree>,
 }
 
 /// `task_update`: change fields and state; every change is a thread event.
@@ -1467,6 +1481,7 @@ impl Tool for TaskUpdateTool {
             accent: a.accent,
             why: a.why,
             item: a.item,
+            tree: a.tree,
             ..Default::default()
         };
         match a.state {
@@ -1481,18 +1496,53 @@ impl Tool for TaskUpdateTool {
         }
         let mut note = None;
         let mut packet = None;
+        let mut graph_done = false;
+        let mut graph_return_why: Option<String> = None;
+        let stage_note = a.note.clone();
+        let stage_verdict = a.verdict;
+        let checks_for_stage = a.checks.clone();
         if let Some(d) = a.disposition {
             let current = match flat(actor.ask(GetTask(a.id.clone())).await) {
                 Ok(t) => t,
                 Err(e) => return Ok(ToolOutput::err(e)),
             };
+            let is_graph = current.graph.is_some();
             let mut blockers = patch
                 .blockers
                 .take()
                 .unwrap_or_else(|| current.blockers.clone());
             match d {
-                Disposition::Done => patch.state = Some(TaskState::Done),
+                Disposition::Done => {
+                    if is_graph {
+                        graph_done = true;
+                        if let Some(checks) = checks_for_stage {
+                            packet = Some(ReviewPacket {
+                                id: a.id.clone(),
+                                summary: a.summary.unwrap_or_default(),
+                                board: a.board,
+                                pointers: a.pointers.unwrap_or_default(),
+                                checks,
+                                options: Vec::new(),
+                                recommended: None,
+                                if_wrong: a.if_wrong,
+                                actor: me.clone(),
+                            });
+                        }
+                    } else {
+                        patch.state = Some(TaskState::Done);
+                    }
+                }
                 Disposition::Review { reviewer } => {
+                    if is_graph {
+                        let refusal = actor
+                            .ask(RefuseGraphReview(a.id.clone()))
+                            .await
+                            .unwrap_or_else(|_| {
+                                "this task runs a graph; finish the stage with disposition done"
+                                    .into()
+                            });
+                        return Ok(ToolOutput::err(refusal));
+                    }
                     packet = match review_gate(
                         &actor,
                         &a.id,
@@ -1538,8 +1588,13 @@ impl Tool for TaskUpdateTool {
                         };
                     note = Some(format!("continuing:{normalized}"));
                 }
+                Disposition::Returned { why } => {
+                    graph_return_why = Some(why);
+                }
             }
-            patch.blockers = Some(blockers);
+            if !graph_done && graph_return_why.is_none() {
+                patch.blockers = Some(blockers);
+            }
         }
         let r = flat(
             actor
@@ -1560,18 +1615,108 @@ impl Tool for TaskUpdateTool {
                 a.id
             )));
         }
-        if r.is_ok()
-            && let Some(text) = note
-        {
-            let _ = actor
-                .ask(NoteDisposition {
-                    id: a.id,
-                    text,
-                    actor: me,
-                    session,
-                })
-                .await;
+        if r.is_ok() {
+            if let Some(why) = graph_return_why {
+                let rr = flat(
+                    actor
+                        .ask(ReturnTask {
+                            id: a.id,
+                            why,
+                            actor: me,
+                            session,
+                        })
+                        .await,
+                );
+                return out(rr);
+            }
+            if let Some(verdict) = stage_verdict {
+                let vr = flat(
+                    actor
+                        .ask(SubmitVerdict {
+                            id: a.id,
+                            verdict,
+                            note: stage_note,
+                            actor: me,
+                            session,
+                        })
+                        .await,
+                );
+                return out(vr);
+            }
+            if graph_done {
+                let dr = flat(
+                    actor
+                        .ask(CompleteStageDone {
+                            id: a.id,
+                            note: stage_note,
+                            actor: me,
+                            session,
+                        })
+                        .await,
+                );
+                return out(dr);
+            }
+            if let Some(text) = note {
+                let _ = actor
+                    .ask(NoteDisposition {
+                        id: a.id,
+                        text,
+                        actor: me,
+                        session,
+                    })
+                    .await;
+            }
         }
+        out(r)
+    }
+}
+
+/// Arguments for [`TaskRouteTool`] (243 D9, D15).
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct TaskRouteArgs {
+    /// Task id.
+    pub id: TaskId,
+    /// Target stage id in the graph (or `"end"` / `"manager"`).
+    pub stage: String,
+    /// Optional graph name to switch to (new pin, `rounds` cleared; `"freeform"` detaches).
+    #[serde(default)]
+    pub graph: Option<String>,
+    /// Why the task is being routed (recorded in the thread and passed as `{{prev.note}}`).
+    pub why: String,
+}
+
+/// `task_route`: re-enter any graph stage (optionally switching graph) from `@manager` (243 D9).
+pub struct TaskRouteTool;
+
+#[async_trait::async_trait]
+impl Tool for TaskRouteTool {
+    const NAME: &'static str = "task_route";
+    const RISK: Risk = Risk::Mutating;
+    const CONSUMES_SECRETS: bool = false;
+    type Args = TaskRouteArgs;
+
+    fn description(&self) -> String {
+        "Route a task running an execution graph to a target stage (and optionally switch its \
+         graph, clearing round counters). Callable by the holder of `@manager`, any manager \
+         above them in the reporting line, or the user."
+            .into()
+    }
+
+    async fn call(&self, a: TaskRouteArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
+        let actor = actor()?;
+        let me = caller(&actor, &cx).await;
+        let r = flat(
+            actor
+                .ask(RouteTask {
+                    id: a.id,
+                    stage: a.stage,
+                    graph: a.graph,
+                    why: a.why,
+                    actor: me,
+                    session: Some(cx.session.to_string()),
+                })
+                .await,
+        );
         out(r)
     }
 }
@@ -2859,6 +3004,7 @@ mod tests {
         let actor = Tasks::spawn(Tasks {
             ledger: r.ledger,
             escalations: Default::default(),
+            action_runner: Default::default(),
         });
         let update = async |id: &TaskId, patch: TaskPatch| {
             flat(
@@ -2986,6 +3132,7 @@ mod review_gate_tests {
         let actor = Tasks::spawn(Tasks {
             ledger: r.ledger,
             escalations: Default::default(),
+            action_runner: Default::default(),
         });
 
         // task_move {state: review}: the effective reviewer decides.
@@ -3269,6 +3416,9 @@ mod review_gate_tests {
                     accent: None,
                     why: None,
                     item: None,
+                    graph: None,
+                    params: Default::default(),
+                    assign: Default::default(),
                 },
                 "user",
                 None,
@@ -3306,6 +3456,7 @@ mod review_gate_tests {
         let tasks_actor = Tasks::spawn(Tasks {
             ledger: r.ledger,
             escalations: Default::default(),
+            action_runner: Default::default(),
         });
         tasks_actor.register(crate::TASKS_ACTOR).unwrap();
         let reg = ::tools::registry::start(&rt).await.unwrap();
@@ -3444,6 +3595,7 @@ mod review_gate_tests {
         let tasks_actor = Tasks::spawn(Tasks {
             ledger: r.ledger,
             escalations: Default::default(),
+            action_runner: Default::default(),
         });
         tasks_actor.register(crate::TASKS_ACTOR).unwrap();
         let reg = ::tools::registry::start(&rt).await.unwrap();
@@ -3607,6 +3759,9 @@ mod task_list_events_tests {
                     accent: None,
                     why: None,
                     item: None,
+                    graph: None,
+                    params: Default::default(),
+                    assign: Default::default(),
                 },
                 "user",
                 None,
@@ -3637,6 +3792,9 @@ mod task_list_events_tests {
                     accent: None,
                     why: None,
                     item: None,
+                    graph: None,
+                    params: Default::default(),
+                    assign: Default::default(),
                 },
                 "user",
                 None,
@@ -3668,6 +3826,9 @@ mod task_list_events_tests {
                     accent: None,
                     why: None,
                     item: None,
+                    graph: None,
+                    params: Default::default(),
+                    assign: Default::default(),
                 },
                 "user",
                 None,
@@ -3700,6 +3861,9 @@ mod task_list_events_tests {
                     accent: None,
                     why: None,
                     item: None,
+                    graph: None,
+                    params: Default::default(),
+                    assign: Default::default(),
                 },
                 "user",
                 None,
@@ -3730,6 +3894,9 @@ mod task_list_events_tests {
                     accent: None,
                     why: None,
                     item: None,
+                    graph: None,
+                    params: Default::default(),
+                    assign: Default::default(),
                 },
                 "user",
                 None,
@@ -3749,6 +3916,7 @@ mod task_list_events_tests {
         let tasks_actor = Tasks::spawn(Tasks {
             ledger: r.ledger,
             escalations: Default::default(),
+            action_runner: Default::default(),
         });
         tasks_actor.register(crate::TASKS_ACTOR).unwrap();
         let reg = ::tools::registry::start(&rt).await.unwrap();
@@ -3919,6 +4087,9 @@ mod task_list_events_tests {
                     accent: None,
                     why: None,
                     item: None,
+                    graph: None,
+                    params: Default::default(),
+                    assign: Default::default(),
                 },
                 "user",
                 None,
@@ -3947,6 +4118,9 @@ mod task_list_events_tests {
                     accent: None,
                     why: None,
                     item: None,
+                    graph: None,
+                    params: Default::default(),
+                    assign: Default::default(),
                 },
                 "user",
                 None,
@@ -3975,6 +4149,9 @@ mod task_list_events_tests {
                     accent: None,
                     why: None,
                     item: None,
+                    graph: None,
+                    params: Default::default(),
+                    assign: Default::default(),
                 },
                 "user",
                 None,
@@ -4053,6 +4230,7 @@ mod task_list_events_tests {
         let tasks_actor = Tasks::spawn(Tasks {
             ledger: r.ledger,
             escalations: Default::default(),
+            action_runner: Default::default(),
         });
         tasks_actor.register(crate::TASKS_ACTOR).unwrap();
         let reg = ::tools::registry::start(&rt).await.unwrap();
@@ -4234,6 +4412,9 @@ mod task_list_events_tests {
             accent: None,
             why: None,
             item: None,
+            graph: None,
+            params: Default::default(),
+            assign: Default::default(),
         };
 
         let t_bob = r
@@ -4295,6 +4476,7 @@ mod task_list_events_tests {
         let tasks_actor = Tasks::spawn(Tasks {
             ledger: r.ledger,
             escalations: Default::default(),
+            action_runner: Default::default(),
         });
         tasks_actor.register(crate::TASKS_ACTOR).unwrap();
         let reg = ::tools::registry::start(&rt).await.unwrap();
@@ -4423,6 +4605,9 @@ mod task_list_events_tests {
                     accent: None,
                     why: None,
                     item: None,
+                    graph: None,
+                    params: Default::default(),
+                    assign: Default::default(),
                 },
                 "user",
                 None,
@@ -4469,6 +4654,7 @@ mod task_list_events_tests {
         let tasks_actor = Tasks::spawn(Tasks {
             ledger: r.ledger,
             escalations: Default::default(),
+            action_runner: Default::default(),
         });
         tasks_actor.register(crate::TASKS_ACTOR).unwrap();
         let reg = ::tools::registry::start(&rt).await.unwrap();
@@ -4642,6 +4828,7 @@ mod task_list_events_tests {
         let dead = Tasks::spawn(Tasks {
             ledger: r.ledger,
             escalations: Default::default(),
+            action_runner: Default::default(),
         });
         dead.kill();
         dead.wait_for_shutdown().await;
@@ -4682,6 +4869,7 @@ mod task_list_events_tests {
         let tasks_actor = Tasks::spawn(Tasks {
             ledger: r.ledger,
             escalations: Default::default(),
+            action_runner: Default::default(),
         });
         tasks_actor.register(crate::TASKS_ACTOR).unwrap();
         let reg = ::tools::registry::start(&rt).await.unwrap();
@@ -4799,6 +4987,7 @@ mod task_list_events_tests {
         let tasks_actor = Tasks::spawn(Tasks {
             ledger: r.ledger,
             escalations: Default::default(),
+            action_runner: Default::default(),
         });
         tasks_actor.register(crate::TASKS_ACTOR).unwrap();
         let reg = ::tools::registry::start(&rt).await.unwrap();
@@ -4939,6 +5128,9 @@ mod task_list_events_tests {
                     accent: None,
                     why: None,
                     item: None,
+                    graph: None,
+                    params: Default::default(),
+                    assign: Default::default(),
                 },
                 "user",
                 None,
@@ -4951,6 +5143,7 @@ mod task_list_events_tests {
         let tasks_actor = Tasks::spawn(Tasks {
             ledger: r.ledger,
             escalations: Default::default(),
+            action_runner: Default::default(),
         });
         tasks_actor.register(crate::TASKS_ACTOR).unwrap();
         let reg = ::tools::registry::start(&rt).await.unwrap();

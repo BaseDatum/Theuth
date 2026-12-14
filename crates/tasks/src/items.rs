@@ -755,6 +755,9 @@ mod tests {
             accent: None,
             why: None,
             item: None,
+            graph: None,
+            params: Default::default(),
+            assign: Default::default(),
         }
     }
 
@@ -1428,6 +1431,7 @@ mod tests {
         let actor = crate::Tasks::spawn(crate::Tasks {
             ledger,
             escalations: crate::escalate::Escalations::default(),
+            action_runner: Default::default(),
         });
         actor.register(crate::TASKS_ACTOR).unwrap();
 

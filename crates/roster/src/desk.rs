@@ -613,6 +613,15 @@ pub fn wake_text_with_comments(
         }
         s.push_str("\n</task>");
     }
+    let stage_body = wake
+        .body
+        .as_deref()
+        .map(str::trim)
+        .filter(|b| b.starts_with("<stage "));
+    if let Some(stage_block) = stage_body {
+        s.push_str("\n\n");
+        s.push_str(stage_block);
+    }
     if !comments.is_empty() {
         let block = format_wake_comments(comments, WAKE_COMMENTS_MAX_CHARS);
         if !block.is_empty() {
@@ -621,11 +630,12 @@ pub fn wake_text_with_comments(
             s.push_str("\n</comments>");
         }
     }
-    if let Some(body) = wake
-        .body
-        .as_deref()
-        .map(str::trim)
-        .filter(|b| !b.is_empty())
+    if stage_body.is_none()
+        && let Some(body) = wake
+            .body
+            .as_deref()
+            .map(str::trim)
+            .filter(|b| !b.is_empty())
     {
         if wake.reason == tasks::WakeReason::Anomaly {
             s.push_str("\n\n<anomaly>\n");
@@ -1618,6 +1628,12 @@ pub(crate) mod tests {
             cost: None,
             cost_flag: None,
             item: None,
+            graph: None,
+            stage: None,
+            params: Default::default(),
+            assign: Default::default(),
+            rounds: Default::default(),
+            tree: None,
         };
         let wake = tasks::Wake {
             id: "w1".into(),
@@ -1776,6 +1792,39 @@ chose with task_note, then remove the `left:decision:d7` blocker with task_updat
         assert!(rendered.contains("</task>\n\n<comments>\n"), "{rendered}");
         assert!(rendered.contains("start with module X"), "{rendered}");
         assert!(rendered.ends_with("\n</comments>"), "{rendered}");
+    }
+
+    #[test]
+    fn graph_stage_block_renders_between_task_and_comments() {
+        let mut task = task_in(tasks::TaskState::Review);
+        task.graph = Some("software-feature@3".into());
+        task.stage = Some("review".into());
+        let wake = tasks::Wake {
+            id: "w-stage".into(),
+            agent: "rev-1".into(),
+            task: Some(task.id.clone()),
+            reason: tasks::WakeReason::Review,
+            key: tasks::Wake::key_of("rev-1", Some(&task.id), tasks::WakeReason::Review),
+            count: 1,
+            claimed_by: None,
+            created_ms: 0,
+            body: Some(
+                "<stage graph=\"software-feature@3\" stage=\"review\" round=\"1/2\" verdict=\"true\" next=\"accept → merge · send_back → build\">\nReview the diff.\n</stage>".into(),
+            ),
+        };
+        let comments = vec![tasks::WakeComment {
+            actor: "user".into(),
+            at_ms: 1_700_000_000_000,
+            text: "looks close".into(),
+        }];
+        let rendered = wake_text_with_comments(&wake, Some(&task), None, &comments);
+        let task_end = rendered.find("</task>").expect("</task>");
+        let stage_start = rendered.find("<stage ").expect("<stage>");
+        let stage_end = rendered.find("</stage>").expect("</stage>");
+        let comments_start = rendered.find("<comments>").expect("<comments>");
+        assert!(task_end < stage_start, "{rendered}");
+        assert!(stage_end < comments_start, "{rendered}");
+        assert_eq!(rendered.matches("<stage ").count(), 1, "{rendered}");
     }
 
     #[test]
@@ -1989,6 +2038,12 @@ chose with task_note, then remove the `left:decision:d7` blocker with task_updat
             cost: None,
             cost_flag: None,
             item: None,
+            graph: None,
+            stage: None,
+            params: Default::default(),
+            assign: Default::default(),
+            rounds: Default::default(),
+            tree: None,
         };
         let id = t.id.clone();
         let wake = move |reason| tasks::Wake {
@@ -2264,6 +2319,12 @@ chose with task_note, then remove the `left:decision:d7` blocker with task_updat
             cost: None,
             cost_flag: None,
             item: None,
+            graph: None,
+            stage: None,
+            params: Default::default(),
+            assign: Default::default(),
+            rounds: Default::default(),
+            tree: None,
         }
     }
 

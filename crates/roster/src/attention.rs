@@ -3962,6 +3962,12 @@ mod tests {
             cost: None,
             cost_flag: None,
             item: None,
+            graph: None,
+            stage: None,
+            params: Default::default(),
+            assign: Default::default(),
+            rounds: Default::default(),
+            tree: None,
         }
     }
 
