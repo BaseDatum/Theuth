@@ -9,6 +9,7 @@ import { requirements as meetingRequirements } from '@/components/meeting/requir
 import { requirements as notebooksRequirements } from '@/components/notebooks/requirements'
 import { requirements as notesRequirements } from '@/components/notes/requirements'
 import { requirements as routinesRequirements } from '@/components/routines/requirements'
+import { requirements as graphsRequirements } from '@/components/graphs/requirements'
 import { requirements as tasksRequirements } from '@/components/tasks/requirements'
 import { requirements as projectsRequirements } from '@/components/projects/requirements'
 import { requirements as whiteboardRequirements } from '@/components/whiteboard/requirements'
@@ -84,6 +85,14 @@ const BUILTIN_VIEWS: readonly BuiltinViewSpec[] = [
     description: 'Scheduled prompts, watchers, and recurring loops',
     detail_template: '/routines/<name>',
     get required() { return routinesRequirements },
+  },
+  {
+    path: '/graphs',
+    title: 'Graphs',
+    group: 'agents',
+    description: 'Task execution graphs, stage diagrams, drafts, and approvals',
+    detail_template: '/graphs/<name>',
+    get required() { return graphsRequirements },
   },
   {
     path: '/autoresearch',
@@ -258,6 +267,7 @@ const VALID_EXACT_PATHS = new Set<string>([
   '/tasks/graph',
   '/routines',
   '/routines/new',
+  '/graphs',
   '/autoresearch',
   '/autoresearch/new',
   '/artifacts',
@@ -288,6 +298,7 @@ const VALID_PARAM_PATTERNS: readonly RegExp[] = [
   /^\/notes\/[^/]+$/,
   /^\/agents\/[^/]+(?:\/[^/]+)?$/,
   /^\/routines\/[^/]+(?:\/[^/]+)?$/,
+  /^\/graphs\/[^/]+$/,
   /^\/meetings\/[^/]+$/,
   /^\/autoresearch\/[^/]+$/,
   /^\/whiteboards\/[^/]+$/,

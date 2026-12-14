@@ -12,6 +12,7 @@ let clock = 1_762_000_000_000
 const uuid = (n: number) => `01a1b316-a5fa-747f-a16e-${String(n).padStart(12, '0')}`
 const task = (n: number, over: Partial<Task> = {}): Task => ({
   accent: null,
+  assign: {},
   attachments: [],
   blockers: [],
   blocks: [],
@@ -23,6 +24,11 @@ const task = (n: number, over: Partial<Task> = {}): Task => ({
   created_ms: clock++,
   done_when: null,
   external: [],
+  graph: null,
+  params: {},
+  rounds: {},
+  stage: null,
+  tree: null,
   harness: null,
   home: null,
   id: uuid(n),

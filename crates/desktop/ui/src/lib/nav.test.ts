@@ -86,8 +86,13 @@ test('sectionOf lights the right sidebar row', () => {
   expect(sectionOf('/new')).toBeNull()
 })
 
-test('223: Agents keeps Agents, Routines and Autoresearch; Projects holds the projects list and the task board', () => {
-  expect(GROUPS.agents.map((t) => t.label)).toEqual(['Agents', 'Routines', 'Autoresearch'])
+test('223: Agents keeps Agents, Routines, Graphs and Autoresearch; Projects holds the projects list and the task board', () => {
+  expect(GROUPS.agents.map((t) => t.label)).toEqual(['Agents', 'Routines', 'Graphs', 'Autoresearch'])
+  expect(tabOf('agents', '/graphs')).toBe('/graphs')
+  expect(tabOf('agents', '/graphs/software-feature')).toBe('/graphs')
+  expect(groupOf('/graphs')).toBe('agents')
+  expect(sectionOf('/graphs/software-feature')).toBe('agents')
+  expect(pageTitle('/graphs')).toBe('Graphs')
   expect(GROUPS.agents.find((t) => t.to === '/agents')?.icon).toBe(Feather)
   expect(GROUPS.projects.map((t) => t.to)).toEqual(['/projects', '/tasks'])
   expect(GROUPS.projects.find((t) => t.to === '/projects')?.icon).toBe(Pyramid)

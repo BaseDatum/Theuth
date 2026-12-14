@@ -4,6 +4,7 @@ import type { Task } from '@/rpc/bindings/method.roster.output'
 
 export const task = (id: string, over: Partial<Task> = {}): Task => ({
   accent: null,
+  assign: {},
   attachments: [],
   blockers: [],
   blocks: [],
@@ -15,6 +16,11 @@ export const task = (id: string, over: Partial<Task> = {}): Task => ({
   created_ms: 0,
   done_when: null,
   external: [],
+  graph: null,
+  params: {},
+  rounds: {},
+  stage: null,
+  tree: null,
   harness: null,
   home: null,
   id,

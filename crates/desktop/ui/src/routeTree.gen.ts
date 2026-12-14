@@ -44,6 +44,8 @@ import { Route as CloudNewRouteImport } from './routes/cloud.new'
 import { Route as DecksIdRouteImport } from './routes/decks_.$id'
 import { Route as DiffSessionRouteImport } from './routes/diff.$session'
 import { Route as FileSessionRouteImport } from './routes/file.$session'
+import { Route as GraphsIndexRouteImport } from './routes/graphs.index'
+import { Route as GraphsNameRouteImport } from './routes/graphs.$name'
 import { Route as KnowledgeSplatRouteImport } from './routes/knowledge.$'
 import { Route as MeetingsIndexRouteImport } from './routes/meetings.index'
 import { Route as MeetingsIdRouteImport } from './routes/meetings.$id'
@@ -254,6 +256,16 @@ const DiffSessionRoute = DiffSessionRouteImport.update({
 const FileSessionRoute = FileSessionRouteImport.update({
   id: '/file/$session',
   path: '/file/$session',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const GraphsIndexRoute = GraphsIndexRouteImport.update({
+  id: '/graphs/',
+  path: '/graphs/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const GraphsNameRoute = GraphsNameRouteImport.update({
+  id: '/graphs/$name',
+  path: '/graphs/$name',
   getParentRoute: () => rootRouteImport,
 } as any)
 const KnowledgeSplatRoute = KnowledgeSplatRouteImport.update({
@@ -471,6 +483,7 @@ export interface FileRoutesByFullPath {
   '/decks/$id': typeof DecksIdRoute
   '/diff/$session': typeof DiffSessionRoute
   '/file/$session': typeof FileSessionRoute
+  '/graphs/$name': typeof GraphsNameRoute
   '/knowledge/$': typeof KnowledgeSplatRoute
   '/meetings/$id': typeof MeetingsIdRoute
   '/meetings/briefs': typeof MeetingsBriefsRoute
@@ -493,6 +506,7 @@ export interface FileRoutesByFullPath {
   '/agents/': typeof AgentsIndexRoute
   '/artifacts/': typeof ArtifactsIndexRoute
   '/attention/': typeof AttentionIndexRoute
+  '/graphs/': typeof GraphsIndexRoute
   '/meetings/': typeof MeetingsIndexRoute
   '/projects/': typeof ProjectsIndexRoute
   '/routines/': typeof RoutinesIndexRoute
@@ -543,6 +557,7 @@ export interface FileRoutesByTo {
   '/decks/$id': typeof DecksIdRoute
   '/diff/$session': typeof DiffSessionRoute
   '/file/$session': typeof FileSessionRoute
+  '/graphs/$name': typeof GraphsNameRoute
   '/knowledge/$': typeof KnowledgeSplatRoute
   '/meetings/$id': typeof MeetingsIdRoute
   '/meetings/briefs': typeof MeetingsBriefsRoute
@@ -565,6 +580,7 @@ export interface FileRoutesByTo {
   '/agents': typeof AgentsIndexRoute
   '/artifacts': typeof ArtifactsIndexRoute
   '/attention': typeof AttentionIndexRoute
+  '/graphs': typeof GraphsIndexRoute
   '/meetings': typeof MeetingsIndexRoute
   '/projects': typeof ProjectsIndexRoute
   '/routines': typeof RoutinesIndexRoute
@@ -617,6 +633,7 @@ export interface FileRoutesById {
   '/decks_/$id': typeof DecksIdRoute
   '/diff/$session': typeof DiffSessionRoute
   '/file/$session': typeof FileSessionRoute
+  '/graphs/$name': typeof GraphsNameRoute
   '/knowledge/$': typeof KnowledgeSplatRoute
   '/meetings/$id': typeof MeetingsIdRoute
   '/meetings/briefs': typeof MeetingsBriefsRoute
@@ -639,6 +656,7 @@ export interface FileRoutesById {
   '/agents/': typeof AgentsIndexRoute
   '/artifacts/': typeof ArtifactsIndexRoute
   '/attention/': typeof AttentionIndexRoute
+  '/graphs/': typeof GraphsIndexRoute
   '/meetings/': typeof MeetingsIndexRoute
   '/projects/': typeof ProjectsIndexRoute
   '/routines/': typeof RoutinesIndexRoute
@@ -692,6 +710,7 @@ export interface FileRouteTypes {
     | '/decks/$id'
     | '/diff/$session'
     | '/file/$session'
+    | '/graphs/$name'
     | '/knowledge/$'
     | '/meetings/$id'
     | '/meetings/briefs'
@@ -714,6 +733,7 @@ export interface FileRouteTypes {
     | '/agents/'
     | '/artifacts/'
     | '/attention/'
+    | '/graphs/'
     | '/meetings/'
     | '/projects/'
     | '/routines/'
@@ -764,6 +784,7 @@ export interface FileRouteTypes {
     | '/decks/$id'
     | '/diff/$session'
     | '/file/$session'
+    | '/graphs/$name'
     | '/knowledge/$'
     | '/meetings/$id'
     | '/meetings/briefs'
@@ -786,6 +807,7 @@ export interface FileRouteTypes {
     | '/agents'
     | '/artifacts'
     | '/attention'
+    | '/graphs'
     | '/meetings'
     | '/projects'
     | '/routines'
@@ -837,6 +859,7 @@ export interface FileRouteTypes {
     | '/decks_/$id'
     | '/diff/$session'
     | '/file/$session'
+    | '/graphs/$name'
     | '/knowledge/$'
     | '/meetings/$id'
     | '/meetings/briefs'
@@ -859,6 +882,7 @@ export interface FileRouteTypes {
     | '/agents/'
     | '/artifacts/'
     | '/attention/'
+    | '/graphs/'
     | '/meetings/'
     | '/projects/'
     | '/routines/'
@@ -908,6 +932,7 @@ export interface RootRouteChildren {
   DecksIdRoute: typeof DecksIdRoute
   DiffSessionRoute: typeof DiffSessionRoute
   FileSessionRoute: typeof FileSessionRoute
+  GraphsNameRoute: typeof GraphsNameRoute
   MeetingsIdRoute: typeof MeetingsIdRoute
   MeetingsBriefsRoute: typeof MeetingsBriefsRoute
   MeetingsNewRoute: typeof MeetingsNewRoute
@@ -928,6 +953,7 @@ export interface RootRouteChildren {
   WhiteboardsIdRoute: typeof WhiteboardsIdRoute
   AgentsIndexRoute: typeof AgentsIndexRoute
   ArtifactsIndexRoute: typeof ArtifactsIndexRoute
+  GraphsIndexRoute: typeof GraphsIndexRoute
   MeetingsIndexRoute: typeof MeetingsIndexRoute
   ProjectsIndexRoute: typeof ProjectsIndexRoute
   RoutinesIndexRoute: typeof RoutinesIndexRoute
@@ -1192,6 +1218,20 @@ declare module '@tanstack/react-router' {
       path: '/file/$session'
       fullPath: '/file/$session'
       preLoaderRoute: typeof FileSessionRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/graphs/': {
+      id: '/graphs/'
+      path: '/graphs'
+      fullPath: '/graphs/'
+      preLoaderRoute: typeof GraphsIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/graphs/$name': {
+      id: '/graphs/$name'
+      path: '/graphs/$name'
+      fullPath: '/graphs/$name'
+      preLoaderRoute: typeof GraphsNameRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/knowledge/$': {
@@ -1519,6 +1559,7 @@ const rootRouteChildren: RootRouteChildren = {
   DecksIdRoute: DecksIdRoute,
   DiffSessionRoute: DiffSessionRoute,
   FileSessionRoute: FileSessionRoute,
+  GraphsNameRoute: GraphsNameRoute,
   MeetingsIdRoute: MeetingsIdRoute,
   MeetingsBriefsRoute: MeetingsBriefsRoute,
   MeetingsNewRoute: MeetingsNewRoute,
@@ -1539,6 +1580,7 @@ const rootRouteChildren: RootRouteChildren = {
   WhiteboardsIdRoute: WhiteboardsIdRoute,
   AgentsIndexRoute: AgentsIndexRoute,
   ArtifactsIndexRoute: ArtifactsIndexRoute,
+  GraphsIndexRoute: GraphsIndexRoute,
   MeetingsIndexRoute: MeetingsIndexRoute,
   ProjectsIndexRoute: ProjectsIndexRoute,
   RoutinesIndexRoute: RoutinesIndexRoute,

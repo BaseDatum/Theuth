@@ -8,6 +8,7 @@ import { cn } from '@/lib/utils'
 import type { Task, TaskState } from '@/rpc/bindings/method.roster.output'
 import { age, ownerLabel, STATES } from './helpers'
 import { accentColor, type ChildStats, isAccent, waitingOnChildren } from './hierarchy'
+import { StageChip } from './StageChip'
 import { CostChip, CostFlag } from './TaskCost'
 import { isMuted, mutedTitle } from './home'
 import type { useMesh } from './queries'
@@ -186,6 +187,7 @@ export function TaskList({
                   {/* The cost rides right after the title, so the fixed columns to its right stay put; nothing renders without a cost, and a phone keeps only the flag (`Costly` → `7.2x`). */}
                   <span className="flex min-w-0 flex-1 items-center gap-2">
                     <span className="truncate">{t.title}</span>
+                    <StageChip task={t} compact />
                     <CostFlag task={t} compact />
                     <CostChip task={t} className="max-sm:hidden text-xs" />
                   </span>

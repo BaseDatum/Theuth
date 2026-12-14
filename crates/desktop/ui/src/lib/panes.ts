@@ -257,6 +257,7 @@ export const IGNORED_WORKSPACE_ROUTE_PREFIXES = [
   '/knowledge',
   '/agents',
   '/routines',
+  '/graphs',
 ] as const
 
 /** Classify a router href for space route memory: pane routes clear it, transient/popout/harness-wide routes are

@@ -22,6 +22,7 @@ import type { Task } from "@/rpc/bindings/method.roster.output"
 import type { TaskState } from "@/rpc/bindings/method.roster.output"
 import { AttachmentCount } from './Attachments'
 import { NewTaskSheet } from './NewTaskSheet'
+import { StageChip } from './StageChip'
 import { CostChip, CostFlag } from './TaskCost'
 import { type BoardView, applyBaseFilters, applyFilters, recallBoard, recallBoardScroll, rememberBoard, rememberBoardScroll, resolveView, takeOpenedTask } from './boardMemory'
 import { TaskList } from './TaskList'
@@ -498,10 +499,11 @@ export function TaskCard({
           {t.checkout && <Circle className="mt-1 size-2 shrink-0 fill-success text-success" aria-label="in progress" />}
           <span className="min-w-0 flex-1 wrap-anywhere pr-5">{t.title}</span>
         </div>
-        <div className="mt-1.5 flex items-center gap-1.5 text-xs">
+        <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs">
           <Badge variant={t.state === 'doing' ? 'default' : 'outline'} className="max-w-full">
             <span className="truncate">{stateChip(t)}</span>
           </Badge>
+          <StageChip task={t} />
           {onStart && (
             <Button
               size="sm"
