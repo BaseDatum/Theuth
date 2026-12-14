@@ -258,6 +258,11 @@ impl Agents {
         }
     }
 
+    /// Whether the installed roster knows `agent` (false without a roster).
+    fn is_rostered(&self, agent: &str) -> bool {
+        self.identity.as_ref().is_some_and(|i| i.rostered(agent))
+    }
+
     /// The refusal for `peer:<alias>` when a2a is off and `alias` is no contact: a
     /// local desk of that name is addressed `agent:<alias>` / `session:<id>`
     /// (the id when the desk's session is known), anything else is an unknown
@@ -265,6 +270,11 @@ impl Agents {
     async fn peer_prefix_hint(&self, alias: &str) -> String {
         let desk = self.store.desk_session(alias).await.ok().flatten();
         let Some(desk) = desk else {
+            if self.is_rostered(alias) {
+                return format!(
+                    "peer:{alias} is for external A2A peers; {alias} is a roster agent with no live desk session yet, so agent:{alias} has nothing to deliver to until its desk opens"
+                );
+            }
             return format!(
                 "peer:{alias}: unknown remote peer (a2a is also off; discover_peers() lists local sessions)"
             );

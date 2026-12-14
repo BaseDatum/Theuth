@@ -332,7 +332,7 @@ pub const SEND_MAX_RECIPIENTS: usize = 16;
 
 /// `send_message.to` (62 §0.8): one address or a list of up to
 /// [`SEND_MAX_RECIPIENTS`], each a canonical address from discover_peers
-/// (`session:<uuid>` or `peer:<name>`), `parent`, or one of your subagents' names.
+/// (`session:<uuid>` or `peer:<name>`), `agent:<name>`, `parent`, or one of your subagents' names.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 pub enum Recipients {
@@ -345,7 +345,7 @@ pub enum Recipients {
 /// Arguments for [`SendMessageTool`].
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct SendMessageArgs {
-    /// One canonical address from discover_peers (`session:<uuid>` or `peer:<name>`), `parent`, or one of your subagents' names — or a list of up to 16 of them (one receipt per recipient).
+    /// One canonical address from discover_peers (`session:<uuid>` or `peer:<name>`), `agent:<name>` (a roster agent's local desk), `parent`, or one of your subagents' names — or a list of up to 16 of them (one receipt per recipient).
     pub to: Recipients,
     /// Body; at most 32 KiB.
     pub message: String,
@@ -489,7 +489,8 @@ impl Tool for SendMessageTool {
         };
         format!(
             "Send one message to one or more peers. `to`: one canonical address from `discover_peers()` (python; `session:<uuid>`, \
-             `peer:<name>`), `parent` if you are a subagent, or one of your subagents by name — or a list of up to \
+             `peer:<name>`), `agent:<name>` (the local desk of a roster agent, e.g. `agent:eng-lead`; `peer:<name>` is only for \
+             external A2A peers), `parent` if you are a subagent, or one of your subagents by name — or a list of up to \
              {SEND_MAX_RECIPIENTS} such addresses (every address must resolve or nothing is sent). A contact (tag `contact`): \
              `peer:<contact>` reaches the contact's first shared chat (name order); `peer:<contact>/<export>` reaches a \
              named one — discover_peers lists one such row per chat or agent the contact shares with you; the first \

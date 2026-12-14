@@ -1010,6 +1010,8 @@ pub enum PeerAddress {
     Session(SessionId),
     /// `peer:<configured-name>`; an owner alias, identity is the binding.
     Remote(String),
+    /// `agent:<name>`: the local desk of that roster agent, resolved to its desk session.
+    Agent(String),
     /// `parent` or a direct child name.
     Relative(String),
 }
@@ -1033,6 +1035,10 @@ impl PeerAddress {
             return (!name.is_empty() && name.chars().count() <= ALIAS_MAX)
                 .then(|| Self::Remote(name.to_owned()));
         }
+        if let Some(name) = s.strip_prefix("agent:") {
+            return (!name.is_empty() && name.chars().count() <= ALIAS_MAX)
+                .then(|| Self::Agent(name.to_owned()));
+        }
         (!s.is_empty()).then(|| Self::Relative(s.to_owned()))
     }
 
@@ -1051,6 +1057,7 @@ impl fmt::Display for PeerAddress {
         match self {
             Self::Session(id) => write!(f, "session:{id}"),
             Self::Remote(name) => write!(f, "peer:{name}"),
+            Self::Agent(name) => write!(f, "agent:{name}"),
             Self::Relative(name) => f.write_str(name),
         }
     }
@@ -2170,6 +2177,19 @@ mod tests {
         assert_eq!(
             PeerAddress::parse("peer:lab"),
             Some(PeerAddress::Remote("lab".into()))
+        );
+        assert_eq!(
+            PeerAddress::parse("agent:eng-lead"),
+            Some(PeerAddress::Agent("eng-lead".into()))
+        );
+        assert_eq!(
+            PeerAddress::Agent("eng-lead".into()).to_string(),
+            "agent:eng-lead"
+        );
+        assert_eq!(PeerAddress::parse("agent:"), None);
+        assert_eq!(
+            PeerAddress::parse(&format!("agent:{}", "x".repeat(ALIAS_MAX + 1))),
+            None
         );
         assert_eq!(PeerAddress::parse("peer:"), None);
         assert_eq!(

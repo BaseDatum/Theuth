@@ -87,6 +87,13 @@ pub trait IdentitySource: Send + Sync {
     fn desk_suggestions(&self, _agent: &str) -> bool {
         false
     }
+
+    /// Whether `agent` is a valid roster agent (it may have no desk session yet).
+    /// `agent:<name>` and the `peer:<name>` hint use it to tell "no live desk" from
+    /// "no such agent".
+    fn rostered(&self, _agent: &str) -> bool {
+        false
+    }
 }
 
 /// 183 §7.6: what a contact's inbox takes from the exported agent.

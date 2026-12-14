@@ -839,7 +839,8 @@ impl Agents {
 
     /// Resolve `to` relative to `from` (50 §5.1): `session:<uuid>` must be a
     /// stored row (never created), `parent` and a direct child's name are
-    /// conveniences, `peer:<name>` is a configured remote. Unknown and
+    /// conveniences, `peer:<name>` is a configured remote, `agent:<name>` is a roster
+    /// agent's desk session. Unknown and
     /// malformed are one answer, so a guessed UUID learns nothing.
     async fn resolve(&mut self, from: SessionId, to: &str) -> Result<Target, String> {
         // 200 (Contract): `peer:<contact>/session:<x>` with no UUID says so.
@@ -849,6 +850,27 @@ impl Agents {
         };
         match PeerAddress::parse(to).ok_or_else(unknown)? {
             PeerAddress::Remote(name) => Ok(Target::Remote(name)),
+            // Gap 5a: `agent:<name>` is that roster agent's desk session on this engine;
+            // the route that follows still checks both scopes (an isolated desk is refused).
+            PeerAddress::Agent(name) => {
+                let desk = self
+                    .store
+                    .desk_session(&name)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                let Some(desk) = desk else {
+                    // A rostered agent without a session row is not an unknown peer.
+                    return Err(if self.is_rostered(&name) {
+                        format!(
+                            "agent:{name} has no live desk session on this engine (no desk has been opened for it yet)"
+                        )
+                    } else {
+                        unknown()
+                    });
+                };
+                self.mirror(desk).await;
+                Ok(Target::Local(desk))
+            }
             PeerAddress::Session(id) => {
                 match self.store.session(id).await.map_err(|e| e.to_string())? {
                     // 125 §4.2: the hidden advisor child is never a peer.
