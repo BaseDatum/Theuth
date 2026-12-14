@@ -9,6 +9,10 @@ import { disconnected, type Discovery } from '@/rpc/discovery'
 import { useConnection } from '@/store/connection'
 import { flush } from '../settings/link-test-kit'
 
+if (!('fonts' in document)) {
+  Object.defineProperty(document, 'fonts', { value: { ready: Promise.resolve() }, configurable: true })
+}
+
 const notify = vi.hoisted(() => Object.assign(vi.fn(), { error: vi.fn(), message: vi.fn(), success: vi.fn(), warning: vi.fn() }))
 const listeners = vi.hoisted(() => new Set<(event: { type: 'GraphChanged'; name: string }) => void>())
 const api = vi.hoisted(() => ({
@@ -19,6 +23,16 @@ const api = vi.hoisted(() => ({
 }))
 const navSpy = vi.hoisted(() => vi.fn())
 
+vi.mock('elkjs/lib/elk-api.js', async () => {
+  const { default: BundledELK } = await import('elkjs/lib/elk.bundled.js')
+  return {
+    default: class extends BundledELK {
+      constructor() {
+        super()
+      }
+    },
+  }
+})
 vi.mock('@tanstack/react-router', () => ({
   Link: ({ children }: { children: unknown }) => createElement('a', null, children as never),
   useNavigate: () => navSpy,
@@ -41,7 +55,7 @@ vi.mock('@xyflow/react', () => ({
     edges,
   }: {
     nodes: { id: string; data: { model: { kind: string; id: string; isCurrent?: boolean; holder?: string | null } } }[]
-    edges: { id: string; data: { model: { edgeKey: string; label: string } } }[]
+    edges: { id: string; data: { model: { edgeKey: string; label: string }; route: unknown[] | null } }[]
   }) =>
     createElement(
       'div',
@@ -58,7 +72,11 @@ vi.mock('@xyflow/react', () => ({
         ),
       ),
       edges.map((e) =>
-        createElement('div', { key: e.id, 'data-edge-key': e.data.model.edgeKey }, e.data.model.label),
+        createElement(
+          'div',
+          { key: e.id, 'data-edge-key': e.data.model.edgeKey, 'data-has-elk-route': e.data.route ? 'true' : 'false' },
+          e.data.model.label,
+        ),
       ),
     ),
   Background: () => null,
@@ -309,5 +327,37 @@ describe('GraphsView (243 §3 E)', () => {
     await flush()
 
     expect(api['graphs.list'].mock.calls.length).toBeGreaterThanOrEqual(2)
+  })
+
+  test('diagram keeps all stages and routed edges after ELK layout settles and query refetches', async () => {
+    const simple = builtinSummary(BUILTIN_NAMES[1])
+    api['graphs.list'].mockResolvedValue([simple])
+    api['graphs.get'].mockImplementation(async () => detailOf(simple))
+
+    const host = await mount('simple')
+    // Let the async ELK layout settle (and flush React state updates).
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20))
+    })
+    await flush()
+
+    for (const id of ['do', 'check', 'end', '@manager']) {
+      expect(host.querySelector(`[data-stage-id="${id}"]`), `node ${id} after ELK`).not.toBeNull()
+    }
+    for (const edgeKey of ['do>check', 'check>end', 'check>do']) {
+      const el = host.querySelector(`[data-edge-key="${edgeKey}"]`)
+      expect(el, `edge ${edgeKey} after ELK`).not.toBeNull()
+      expect(el?.getAttribute('data-has-elk-route'), `ELK route for ${edgeKey}`).toBe('true')
+    }
+
+    // Trigger a live refetch and confirm the diagram stays populated.
+    await act(async () => {
+      for (const cb of listeners) cb({ type: 'GraphChanged', name: 'simple' })
+    })
+    await flush()
+
+    for (const id of ['do', 'check', 'end', '@manager']) {
+      expect(host.querySelector(`[data-stage-id="${id}"]`), `node ${id} after refetch`).not.toBeNull()
+    }
   })
 })

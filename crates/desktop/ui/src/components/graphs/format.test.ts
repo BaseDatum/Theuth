@@ -1,4 +1,6 @@
+import ELK from 'elkjs/lib/elk.bundled.js'
 import { describe, expect, test } from 'vitest'
+import { flattenElk } from '@/lib/diagram/elk'
 import type { GraphSpec, GraphSummary } from '@/rpc/bindings/method.tasks.output'
 import { buildExecutionGraphModel, gridExecutionLayout, toElkGraph } from './diagram-model'
 import { formatTransitionLabel, parseGraphPin, parseUnifiedDiff, roundRows, stageChipModel, statusInfo } from './format'
@@ -65,7 +67,7 @@ describe('graphs format & diagram model', () => {
     })
   })
 
-  test('buildExecutionGraphModel builds ELK RIGHT graph and deterministic fallback layout', () => {
+  test('buildExecutionGraphModel builds ELK RIGHT graph and deterministic fallback layout', async () => {
     const spec: GraphSpec = {
       name: 'simple',
       title: 'Simple',
@@ -111,6 +113,11 @@ describe('graphs format & diagram model', () => {
     const elk = toElkGraph(model)
     expect(elk.layoutOptions?.['elk.direction']).toBe('RIGHT')
     expect(elk.children).toHaveLength(4)
+
+    const laid = flattenElk(await new ELK().layout(elk))
+    expect(laid.nodes.map((n) => n.id)).toEqual(['do', 'check', 'end', '@manager'])
+    expect(laid.edges.map((e) => e.index)).toEqual([0, 1, 2])
+    expect(laid.edges.every((e) => e.sections.length > 0)).toBe(true)
 
     const grid = gridExecutionLayout(model)
     expect(grid.nodes).toHaveLength(4)

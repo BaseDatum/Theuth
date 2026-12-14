@@ -168,8 +168,12 @@ export function buildExecutionGraphModel(
   return { nodes, edges, hash: fnv(sig) }
 }
 
-/** Convert an `ExecutionGraphModel` into an ELK layered graph flowing left-to-right (243 D18). */
+/**
+ * Convert an `ExecutionGraphModel` into an ELK layered graph flowing left-to-right (243 D18).
+ * Uses `n:<id>` node IDs and `e:<index>` edge IDs as required by `flattenElk`.
+ */
 export function toElkGraph(model: ExecutionGraphModel): ElkNode {
+  const ids = new Set(model.nodes.map((n) => n.id))
   return {
     id: 'root',
     layoutOptions: {
@@ -180,15 +184,15 @@ export function toElkGraph(model: ExecutionGraphModel): ElkNode {
       'elk.layered.spacing.edgeNodeBetweenLayers': '28',
     },
     children: model.nodes.map((n) => ({
-      id: n.id,
+      id: `n:${n.id}`,
       width: n.w,
       height: n.h,
     })),
-    edges: model.edges.map((e, i) => ({
-      id: `e${i}`,
-      sources: [e.source],
-      targets: [e.target],
-    })),
+    edges: model.edges.flatMap((e, i) =>
+      e.source !== e.target && ids.has(e.source) && ids.has(e.target)
+        ? [{ id: `e:${i}`, sources: [`n:${e.source}`], targets: [`n:${e.target}`] }]
+        : [],
+    ),
   }
 }
 
