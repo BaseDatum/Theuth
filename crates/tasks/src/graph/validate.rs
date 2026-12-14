@@ -438,7 +438,7 @@ fn validate_action_templates(
     Ok(())
 }
 
-fn outgoing_stages<'a>(st: &'a StageSpec, stage_index: &HashMap<String, usize>) -> Vec<usize> {
+fn outgoing_stages(st: &StageSpec, stage_index: &HashMap<String, usize>) -> Vec<usize> {
     let mut out = Vec::new();
     for tr in &st.next {
         if let Some(&idx) = stage_index.get(&tr.to) {

@@ -2040,66 +2040,66 @@ impl Ledger {
                 .stage
                 .clone()
                 .or_else(|| resolved.spec.start.clone());
-            if let Some(stage_id) = target {
-                if let Some(stage) = resolved.spec.stage(&stage_id) {
-                    if let Some(action) = &stage.action {
-                        let before = t.state;
-                        t.state = TaskState::Doing;
-                        t.checkout = None;
-                        t.updated_ms = self.now();
-                        self.save(t).await?;
-                        self.event(
-                            t,
-                            actor,
-                            None,
-                            "state",
-                            Some(before.as_str().into()),
-                            Some("doing".into()),
-                        )
-                        .await;
-                        if self.works(t) {
-                            self.queue_action(crate::graph::runner::PendingAction {
-                                task_id: t.id.clone(),
-                                stage_id: stage.id.clone(),
-                                action: action.clone(),
-                                params: t.params.clone(),
-                                tree: t.tree.clone(),
-                                lock: resolved.spec.lock.clone(),
-                            });
-                        }
-                        return Ok(());
+            if let Some(stage_id) = target
+                && let Some(stage) = resolved.spec.stage(&stage_id)
+            {
+                if let Some(action) = &stage.action {
+                    let before = t.state;
+                    t.state = TaskState::Doing;
+                    t.checkout = None;
+                    t.updated_ms = self.now();
+                    self.save(t).await?;
+                    self.event(
+                        t,
+                        actor,
+                        None,
+                        "state",
+                        Some(before.as_str().into()),
+                        Some("doing".into()),
+                    )
+                    .await;
+                    if self.works(t) {
+                        self.queue_action(crate::graph::runner::PendingAction {
+                            task_id: t.id.clone(),
+                            stage_id: stage.id.clone(),
+                            action: action.clone(),
+                            params: t.params.clone(),
+                            tree: t.tree.clone(),
+                            lock: resolved.spec.lock.clone(),
+                        });
                     }
-                    if stage.verdict {
-                        let before = t.state;
-                        t.state = TaskState::Review;
-                        t.updated_ms = self.now();
-                        self.save(t).await?;
-                        self.event(
-                            t,
-                            actor,
-                            None,
-                            "state",
-                            Some(before.as_str().into()),
-                            Some("review".into()),
-                        )
-                        .await;
-                        let holder = Self::current_stage_holder(t, Some(stage));
-                        self.wake(t, &holder, WakeReason::Review, actor).await;
-                        return Ok(());
-                    }
-                    if t.stage.is_none() {
-                        let _ = Box::pin(self.enter_stage(
-                            t,
-                            &resolved.spec,
-                            &stage_id,
-                            None,
-                            None,
-                            actor,
-                            None,
-                        ))
-                        .await?;
-                        return Ok(());
-                    }
+                    return Ok(());
+                }
+                if stage.verdict {
+                    let before = t.state;
+                    t.state = TaskState::Review;
+                    t.updated_ms = self.now();
+                    self.save(t).await?;
+                    self.event(
+                        t,
+                        actor,
+                        None,
+                        "state",
+                        Some(before.as_str().into()),
+                        Some("review".into()),
+                    )
+                    .await;
+                    let holder = Self::current_stage_holder(t, Some(stage));
+                    self.wake(t, &holder, WakeReason::Review, actor).await;
+                    return Ok(());
+                }
+                if t.stage.is_none() {
+                    let _ = Box::pin(self.enter_stage(
+                        t,
+                        &resolved.spec,
+                        &stage_id,
+                        None,
+                        None,
+                        actor,
+                        None,
+                    ))
+                    .await?;
+                    return Ok(());
                 }
             }
         }
@@ -2360,7 +2360,8 @@ impl Ledger {
         };
         let eff_external = patch.external.as_deref().unwrap_or(&t.external);
         let eff_attachments = patch.attachments.as_deref().unwrap_or(&t.attachments);
-        let mut graph_update: Option<(Option<String>, BTreeMap<String, String>, BTreeMap<String, Owner>)> = None;
+        type GraphUpdate = (Option<String>, BTreeMap<String, String>, BTreeMap<String, Owner>);
+        let mut graph_update: Option<GraphUpdate> = None;
         let mut params_update: Option<BTreeMap<String, String>> = None;
         let mut assign_update: Option<BTreeMap<String, Owner>> = None;
         if let Some(raw_graph) = patch.graph.take() {

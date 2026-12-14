@@ -190,6 +190,7 @@ impl Ledger {
     }
 
     /// Validate `graph`, `params`, `requires`, and `assign` for a new graph task (243 D6, D7).
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn prepare_graph_filing(
         &self,
         raw_graph: Option<&str>,
