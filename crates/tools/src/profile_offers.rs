@@ -13,8 +13,9 @@ use std::sync::{Mutex, OnceLock};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::builtin_profiles::is_builtin_profile;
-use crate::profiles::{Profile, normalize_profile, profile_path, profiles_dir, put_profile_raw};
+use crate::profiles::{
+    Profile, ProfileNameClash, normalize_profile, profile_name_clash, profiles_dir, put_profile_raw,
+};
 
 /// File name inside `<data_dir>/profiles/` storing pending, dismissed, and accepted offers.
 pub const OFFERS_FILE: &str = "_offers.yaml";
@@ -250,17 +251,17 @@ pub fn accept_profile_offer(
         normalize_suggested_profile(&offer.source, candidate)?
     };
 
-    if is_builtin_profile(&candidate.name) {
-        return Err(format!(
-            "cannot accept profile offer `{trimmed}`: `{}` collides with a built-in profile; pass a different `name` to rename it",
-            candidate.name
-        ));
-    }
-    if profile_path(data_dir, &candidate.name).exists() {
-        return Err(format!(
-            "cannot accept profile offer `{trimmed}`: user profile `{}` already exists; pass a different `name` to rename it",
-            candidate.name
-        ));
+    if let Some(clash) = profile_name_clash(data_dir, &candidate.name) {
+        return Err(match clash {
+            ProfileNameClash::Builtin => format!(
+                "cannot accept profile offer `{trimmed}`: `{}` collides with a built-in profile; pass a different `name` to rename it",
+                candidate.name
+            ),
+            ProfileNameClash::User => format!(
+                "cannot accept profile offer `{trimmed}`: user profile `{}` already exists; pass a different `name` to rename it",
+                candidate.name
+            ),
+        });
     }
 
     let created = put_profile_raw(data_dir, candidate)?;
@@ -318,7 +319,7 @@ pub(crate) fn clear_accepted_profile_origin(data_dir: &Path, name: &str) {
 mod tests {
     use super::*;
     use crate::builtin_profiles::ProfileSource;
-    use crate::profiles::{GroupState, list_profile_entries, load_profile};
+    use crate::profiles::{GroupState, list_profile_entries, load_profile, profile_path};
 
     fn sample_profile(name: &str, group: &str) -> Profile {
         Profile {

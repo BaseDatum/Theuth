@@ -993,6 +993,30 @@ pub fn list_profiles(data_dir: &Path) -> Result<Vec<Profile>, String> {
     list_profile_entries(data_dir).map(|v| v.into_iter().map(|e| e.profile).collect())
 }
 
+/// Why an offer accept or a draft save must not write `profiles/<name>.yaml`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProfileNameClash {
+    /// `name` is a shipped built-in. A disk write would shadow it.
+    Builtin,
+    /// A user profile file already exists. A write would overwrite it.
+    User,
+}
+
+/// Refuse a name that would shadow a shipped built-in or overwrite a user profile.
+///
+/// Built-in wins when both apply (a user copy of a built-in is still a built-in name).
+/// Callers must check this before [`put_profile_raw`] and must not drop the pending
+/// offer or draft on `Some`.
+pub fn profile_name_clash(data_dir: &Path, name: &str) -> Option<ProfileNameClash> {
+    if is_builtin_profile(name) {
+        Some(ProfileNameClash::Builtin)
+    } else if profile_path(data_dir, name).exists() {
+        Some(ProfileNameClash::User)
+    } else {
+        None
+    }
+}
+
 /// Shared normalize + atomic YAML write used by both [`put_profile`] and
 /// [`accept_profile_offer`].
 pub(crate) fn put_profile_raw(data_dir: &Path, profile: Profile) -> Result<Profile, String> {
