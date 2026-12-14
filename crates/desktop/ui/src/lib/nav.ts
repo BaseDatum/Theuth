@@ -3,6 +3,7 @@ import { ARTIFACTS_LIBRARY } from '@/components/library/origin'
 import { requirements as agentsRequirements } from '@/components/agents/requirements'
 import { requirements as tasksRequirements } from '@/components/tasks/requirements'
 import { requirements as routinesRequirements } from '@/components/routines/requirements'
+import { requirements as graphsRequirements } from '@/components/graphs/requirements'
 import { requirements as autoresearchRequirements } from '@/components/autoresearch/requirements'
 import { requirements as artifactsRequirements } from '@/components/artifacts/requirements'
 import { requirements as knowledgeRequirements } from '@/components/knowledge/requirements'
@@ -19,17 +20,19 @@ import { requirements as projectsRequirements } from '@/components/projects/requ
 // Settings › Tools › MCP (143 R1 had both under Agents); Agents keeps the work, Library the content.
 // 223: the task board left Agents for Projects; `/tasks` URLs stay, now under the Projects row and band.
 
-import { BookOpen, CalendarClock, Feather, FlaskConical, FolderOpen, Hourglass, Layers, type LucideIcon, Mic, Notebook, Presentation, Pyramid, Sparkles, StickyNote, Terminal } from 'lucide-react'
+import { BookOpen, CalendarClock, Feather, FlaskConical, FolderOpen, Hourglass, Layers, type LucideIcon, Mic, Notebook, Presentation, Pyramid, Sparkles, StickyNote, Terminal, Workflow } from 'lucide-react'
 
 export type Group = 'agents' | 'projects' | 'library'
 
 /** A tab's route, as a literal so `navigate({ to })` type-checks. */
-export type Tab = '/agents' | '/projects' | '/tasks' | '/routines' | '/artifacts' | '/knowledge' | '/notes' | '/whiteboards' | '/decks' | '/terminals' | '/notebooks' | '/meetings' | '/skills' | '/autoresearch'
+export type Tab = '/agents' | '/projects' | '/tasks' | '/routines' | '/graphs' | '/artifacts' | '/knowledge' | '/notes' | '/whiteboards' | '/decks' | '/terminals' | '/notebooks' | '/meetings' | '/skills' | '/autoresearch'
 
 export const GROUPS: Record<Group, readonly { to: Tab; label: string; icon: LucideIcon; required: Requirements }[]> = {
   agents: [
     { get required() { return agentsRequirements }, to: '/agents', label: 'Agents', icon: Feather },
     { get required() { return routinesRequirements }, to: '/routines', label: 'Routines', icon: CalendarClock },
+    // 243 D18: Execution graphs sit beside Routines.
+    { get required() { return graphsRequirements }, to: '/graphs', label: 'Graphs', icon: Workflow },
     // 140 (Sky, 2026-10-08 23:58): the Study view sits next to Routines — a study is a routine-driven loop.
     { get required() { return autoresearchRequirements }, to: '/autoresearch', label: 'Autoresearch', icon: FlaskConical },
   ],

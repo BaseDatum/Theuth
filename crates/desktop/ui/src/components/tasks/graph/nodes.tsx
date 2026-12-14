@@ -7,6 +7,7 @@ import { cn } from '@/lib/utils'
 import type { Priority } from '@/rpc/bindings/method.roster.output'
 import { ownerLabel, shortId } from '../helpers'
 import { accentColor, waitingOnChildren } from '../hierarchy'
+import { StageChip } from '../StageChip'
 import { type EdgeModel, type PillNodeModel, pillWidth, STATE_TONE, TASK_H, TASK_W, type TaskNodeModel } from './model'
 
 export type TaskNodeData = { model: TaskNodeModel; selected: boolean }
@@ -90,6 +91,7 @@ export const TaskNode = memo(function TaskNode({ data }: NodeProps<TaskNodeType>
           >
             {t.state}
           </span>
+          <StageChip task={t} compact />
           <span className="min-w-0 truncate text-fg-secondary">{ownerLabel(t.owner)}</span>
           {t.done_when && <CircleCheck className="size-3 shrink-0 text-success" aria-label="has done-when criteria" />}
           {m.children && m.children.total > 0 && (

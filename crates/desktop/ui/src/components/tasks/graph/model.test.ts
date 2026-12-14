@@ -6,6 +6,7 @@ import { dependents, type GraphOpts, graphPath, graphPopout, searchProject, task
 let clock = 1
 const task = (id: string, over: Partial<Task> = {}): Task => ({
   accent: null,
+  assign: {},
   attachments: [],
   blockers: [],
   blocks: [],
@@ -17,6 +18,11 @@ const task = (id: string, over: Partial<Task> = {}): Task => ({
   created_ms: clock++,
   done_when: null,
   external: [],
+  graph: null,
+  params: {},
+  rounds: {},
+  stage: null,
+  tree: null,
   harness: null,
   home: null,
   id,

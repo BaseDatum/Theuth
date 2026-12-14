@@ -7,6 +7,7 @@ const ROUTE_TITLES: readonly [prefix: string, title: string][] = [
   ['/notes', 'Notes'],
   ['/agents', 'Agents'],
   ['/routines', 'Routines'],
+  ['/graphs', 'Graphs'],
   ['/meetings', 'Meetings'],
   ['/knowledge', 'Knowledge'],
   ['/skills', 'Skills'],

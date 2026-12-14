@@ -40,6 +40,7 @@ import { OwnerSelect } from './OwnerSelect'
 import { AccentField, ChildrenList, ParentBreadcrumb, ParentField } from './HierarchyFields'
 import { TaskChips } from './TaskChips'
 import { TaskCostBlock } from './TaskCost'
+import { TaskGraphSection } from './TaskGraphSection'
 import { blockersOf, dependentsOf } from './TaskModal'
 import { askSecs, engineName, homeLine } from './home'
 import { actionsFor, age, commentWakesAgent, ownerLabel, ownerText, parseBlocker, parseOwner, shortId, stateChip, wakePhrase } from './helpers'
@@ -134,6 +135,7 @@ export function TaskDetail({ id }: { id: string }) {
               </div>
             )}
             <TaskCostBlock task={t} title="Task cost" />
+            <TaskGraphSection task={t} events={events.data ?? []} mesh={mesh.data} />
             <Section title="Brief">
               <InlineEdit
                 multiline
