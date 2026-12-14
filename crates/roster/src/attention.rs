@@ -4007,6 +4007,7 @@ mod tests {
                 tools_extra: Vec::new(),
                 never: Vec::new(),
                 environments: Vec::new(),
+                roles: Vec::new(),
                 body: "x".into(),
             },
             status,

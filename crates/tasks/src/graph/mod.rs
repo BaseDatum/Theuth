@@ -5,10 +5,12 @@
 //! - [`store`]: D3 replicated `graph_versions` and local `graph_proposals` SQLite persistence
 //! - [`rpc`]: D15 `GraphsApi` (`graphs.list`, `graphs.get`, `graphs.approve`, `graphs.discard`)
 //! - [`tools`]: D14/D15 agent tools (`graph_list`, `graph_get`, `graph_draft`)
+//! - [`resolve`]: B role resolution and explicit assignment validation
 //! - [`Graphs`]: Kameo actor holding the live-reloaded graph registry with `notify` watcher
 
 pub mod builtins;
 pub mod file;
+pub mod resolve;
 pub mod rpc;
 pub mod store;
 pub mod tools;

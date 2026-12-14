@@ -230,6 +230,7 @@ fn propose_with_envs(name: &str, envs: Option<Vec<&str>>) -> AgentProposeArgs {
         suggestions: None,
         limits: None,
         environments: envs.map(|v| v.into_iter().map(str::to_owned).collect()),
+        roles: None,
     }
 }
 

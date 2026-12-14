@@ -65,6 +65,36 @@ struct FrontMatter {
     tools_extra: Option<Vec<String>>,
     never: Option<Vec<String>>,
     environments: Option<Vec<String>>,
+    roles: Option<Vec<String>>,
+}
+
+/// `true` when `name` matches `[a-z][a-z0-9-]{0,31}` (243 D2/D6).
+pub fn is_valid_role_name(name: &str) -> bool {
+    (1..=32).contains(&name.len())
+        && name.as_bytes()[0].is_ascii_lowercase()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// Validate and normalize an agent's `roles:` list: trim whitespace, reject
+/// reserved `"user"` and names outside `[a-z][a-z0-9-]{0,31}`, and deduplicate
+/// while preserving order (243 D2/D6).
+pub fn validate_roles(raw: Vec<String>) -> Result<Vec<String>, String> {
+    let mut out = Vec::with_capacity(raw.len());
+    for entry in raw {
+        let name = entry.trim();
+        if name == "user" {
+            return Err("roles: \"user\" is reserved".into());
+        }
+        if !is_valid_role_name(name) {
+            return Err(format!("roles: {name:?}: expected [a-z][a-z0-9-]{{0,31}}"));
+        }
+        if !out.iter().any(|existing: &String| existing == name) {
+            out.push(name.to_owned());
+        }
+    }
+    Ok(out)
 }
 
 /// Normalize an agent's `environments:` list: trim whitespace, drop empties,
@@ -286,6 +316,7 @@ pub fn parse(name: &str, text: &str) -> Result<AgentFile, String> {
             .filter(|t| !t.is_empty())
             .collect(),
         environments: normalize_environments(fm.environments.unwrap_or_default()),
+        roles: validate_roles(fm.roles.unwrap_or_default())?,
         body: body.to_owned(),
     })
 }
@@ -464,6 +495,21 @@ pub fn render(f: &AgentFile) -> String {
             .collect();
         s.push_str(&format!("environments: [{}]\n", rendered.join(", ")));
     }
+    if !f.roles.is_empty() {
+        let rendered: Vec<String> = f
+            .roles
+            .iter()
+            .map(|r| {
+                let r = r.trim();
+                if is_valid_role_name(r) {
+                    r.to_owned()
+                } else {
+                    yaml_str(r)
+                }
+            })
+            .collect();
+        s.push_str(&format!("roles: [{}]\n", rendered.join(", ")));
+    }
     if !s.is_empty() {
         s.insert_str(0, "---\n");
         s.push_str("---\n\n");
@@ -572,6 +618,7 @@ pub fn default_agent(data_dir: &Path, model: Option<String>) -> AgentFile {
         tools_extra: Vec::new(),
         never: Vec::new(),
         environments: Vec::new(),
+        roles: Vec::new(),
         body: body.to_owned(),
     }
 }
@@ -745,6 +792,27 @@ pub fn apply_theuth_overrides(f: &mut AgentFile, o: &crate::config::TheuthOverri
     if !o.environments.is_empty() {
         f.environments = normalize_environments(o.environments.clone());
     }
+    if !o.roles.is_empty() {
+        let mut out = Vec::with_capacity(o.roles.len());
+        for entry in &o.roles {
+            let name = entry.trim();
+            if name == "user" {
+                tracing::warn!("roster.theuth.roles: \"user\" is reserved; ignoring");
+                continue;
+            }
+            if !is_valid_role_name(name) {
+                tracing::warn!(
+                    role = %name,
+                    "roster.theuth.roles: expected [a-z][a-z0-9-]{{0,31}}; ignoring"
+                );
+                continue;
+            }
+            if !out.iter().any(|existing: &String| existing == name) {
+                out.push(name.to_owned());
+            }
+        }
+        f.roles = out;
+    }
 }
 
 /// Validate the runtime fields of a `theuth` [`AgentFile`] (same rules as
@@ -859,6 +927,7 @@ pub fn validate_theuth_runtime(f: &AgentFile) -> Result<crate::config::TheuthOve
         suggestions: (!f.suggestions).then_some(false),
         limits,
         environments: normalize_environments(f.environments.clone()),
+        roles: validate_roles(f.roles.clone())?,
     })
 }
 
@@ -1137,6 +1206,7 @@ mod tests {
             tools_extra: vec!["shell".into(), "read_file".into()],
             never: vec!["browser".into(), "mcp:prod".into()],
             environments: vec!["acme-dev".into(), "acme-prod".into()],
+            roles: vec!["builder".into(), "reviewer".into()],
             body: "You are Ops.\n\nYour charter is production.".into(),
         };
         assert_eq!(parse("ops", &render(&f)).unwrap(), f);
@@ -1154,6 +1224,7 @@ mod tests {
         assert!(render(&f).contains("profiles: [\"coding\", \"ops\"]\n"));
         assert!(render(&f).contains("tools_extra: [\"shell\", \"read_file\"]\n"));
         assert!(render(&f).contains("never: [\"browser\", \"mcp:prod\"]\n"));
+        assert!(render(&f).contains("roles: [builder, reviewer]\n"));
 
         // Explicit `profiles: []` (base-only) stays distinct from omitted `profiles` (`None`).
         let base_only = parse("qa", "---\nprofiles: []\n---\nTest things.").unwrap();
@@ -1212,6 +1283,7 @@ mod tests {
             tools_extra: vec!["shell".into(), "read_file".into()],
             never: vec!["browser".into(), "mcp:prod".into()],
             environments: vec!["acme-dev".into(), "acme-prod".into()],
+            roles: vec!["builder".into(), "reviewer".into()],
             body: "You are Ops.\n\nYour charter is production.".into(),
         };
         let hired_json = serde_json::to_string(&hired).unwrap();
@@ -1421,5 +1493,82 @@ mod tests {
         ] {
             assert!(!rendered.contains(key), "unexpected {key} in:\n{rendered}");
         }
+    }
+
+    #[test]
+    fn roles_frontmatter_parse_validate_render_set_key_and_theuth_overrides() {
+        // Default is empty and omitted on render.
+        let empty = parse("ops", "Ops.").unwrap();
+        assert!(empty.roles.is_empty());
+        assert!(!render(&empty).contains("roles:"));
+
+        // Valid roles parse, deduplicate preserving order, render cleanly, and round-trip.
+        let f = parse(
+            "ops",
+            "---\nroles: [builder, reviewer, builder, code-review2]\n---\nOps.",
+        )
+        .unwrap();
+        assert_eq!(f.roles, vec!["builder", "reviewer", "code-review2"]);
+        let rendered = render(&f);
+        assert_eq!(
+            rendered,
+            "---\nroles: [builder, reviewer, code-review2]\n---\n\nOps.\n"
+        );
+        assert_eq!(parse("ops", &rendered).unwrap(), f);
+
+        // `roles:` survives `set_key` rewrites of other keys and of `roles` itself.
+        let paused = set_key(&rendered, "paused", Some("true"));
+        let parsed_paused = parse("ops", &paused).unwrap();
+        assert!(parsed_paused.paused);
+        assert_eq!(parsed_paused.roles, f.roles);
+
+        let updated = set_key(&rendered, "roles", Some("[merger]"));
+        assert_eq!(parse("ops", &updated).unwrap().roles, vec!["merger"]);
+
+        // Invalid role names and reserved `user` are rejected.
+        for bad in [
+            "\"\"",
+            "Builder",
+            "1builder",
+            "-builder",
+            "code_review",
+            "\"has space\"",
+            &"a".repeat(33),
+        ] {
+            let err = parse("ops", &format!("---\nroles: [{bad}]\n---\nOps.")).unwrap_err();
+            assert!(
+                err.contains("expected [a-z][a-z0-9-]{0,31}"),
+                "{bad} -> {err}"
+            );
+        }
+        let user_err = parse("ops", "---\nroles: [user]\n---\nOps.").unwrap_err();
+        assert!(user_err.contains("reserved"), "{user_err}");
+
+        // `roster.theuth.roles` applies valid roles, ignores invalid ones on boot,
+        // and rejects invalid ones in `validate_theuth_runtime`.
+        let dir = std::env::temp_dir().join(format!("roster-roles-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut root = default_agent(&dir, None);
+        assert!(root.roles.is_empty());
+        apply_theuth_overrides(
+            &mut root,
+            &crate::config::TheuthOverrides {
+                roles: vec![
+                    "reviewer".into(),
+                    "BadRole".into(),
+                    "user".into(),
+                    "merger".into(),
+                    "reviewer".into(),
+                ],
+                ..Default::default()
+            },
+        );
+        assert_eq!(root.roles, vec!["reviewer", "merger"]);
+        let ov = validate_theuth_runtime(&root).unwrap();
+        assert_eq!(ov.roles, vec!["reviewer", "merger"]);
+
+        root.roles = vec!["Invalid!".into()];
+        assert!(validate_theuth_runtime(&root).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

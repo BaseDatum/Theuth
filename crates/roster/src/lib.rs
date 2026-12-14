@@ -2407,6 +2407,13 @@ impl Roster {
             }),
             !old.environments.is_empty(),
         )?;
+        write(
+            "roles",
+            (!next.roles.is_empty()).then(|| {
+                serde_json::to_string(&next.roles).expect("Vec<String> serialises to JSON")
+            }),
+            !old.roles.is_empty(),
+        )?;
         self.cfg.theuth = next.clone();
         Ok(())
     }
@@ -2480,6 +2487,7 @@ impl Roster {
             );
         }
         f.environments = file::normalize_environments(f.environments);
+        f.roles = file::validate_roles(f.roles)?;
         let added_envs: Vec<String> = f
             .environments
             .iter()
@@ -5956,6 +5964,7 @@ impl Message<ListAgents> for Roster {
                             tools_extra: Vec::new(),
                             never: Vec::new(),
                             environments: Vec::new(),
+                            roles: Vec::new(),
                             body: String::new(),
                         },
                         status: AgentStatus::Invalid,
@@ -6120,6 +6129,7 @@ impl Message<PutAgent> for Roster {
             m.0.proposed_by.clone_from(&o.proposed_by);
         }
         m.0.environments = file::normalize_environments(m.0.environments);
+        m.0.roles = file::validate_roles(m.0.roles)?;
         let old_envs = old
             .as_ref()
             .map(|f| f.environments.as_slice())
@@ -6811,6 +6821,7 @@ impl Message<ProposeAgent> for Roster {
         f.paused = true;
         f.proposed_by = Some(m.proposed_by.clone());
         f.environments = file::normalize_environments(f.environments);
+        f.roles = file::validate_roles(f.roles)?;
         validate_approved_environments(&f.environments).await?;
         // 194 R1: the same `memory_effort` rules as `PutAgent` (a new file).
         settle_memory_effort(&mut f, None).await?;
@@ -6870,6 +6881,11 @@ impl tasks::DeskRouter for Desks {
 
     fn tools_of(&self, agent: &str) -> Option<String> {
         self.0.file(agent)?.tools
+    }
+
+    /// 243 D6: graph roles declared by `agent` (or `roster.theuth.roles` for `theuth`).
+    fn roles_of(&self, agent: &str) -> Vec<String> {
+        self.0.file(agent).map(|f| f.roles).unwrap_or_default()
     }
 
     async fn pin_of(&self, agent: &str) -> Result<Option<tasks::place::Pin>, String> {

@@ -128,6 +128,9 @@ pub struct TheuthOverrides {
     /// Approved environment names auto-activated on `theuth`'s desk sessions.
     #[serde(default)]
     pub environments: Vec<String>,
+    /// Graph roles held by `theuth` (`roster.theuth.roles`, 243 D6).
+    #[serde(default)]
+    pub roles: Vec<String>,
 }
 
 impl Default for RosterConfig {

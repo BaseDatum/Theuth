@@ -67,6 +67,9 @@ pub struct AgentDraft {
     /// Approved environment names auto-activated on every session this agent starts.
     #[serde(default)]
     pub environments: Vec<String>,
+    /// Graph roles held by this agent (`[a-z][a-z0-9-]{0,31}`, e.g. `["builder", "reviewer"]`; `user` is reserved).
+    #[serde(default)]
+    pub roles: Vec<String>,
     /// The charter (markdown): purpose, what it owns, what it never does, how it reports.
     pub charter: String,
 }
@@ -165,7 +168,7 @@ impl Tool for AgentDraftTool {
     fn description(&self) -> String {
         "Propose agents (hires) for the user's approval before anything is written. When the user describes a \
          standing role or asks to hire / add an agent, call `agents_list`, then this with 1..n drafts {name, \
-         title, reports_to, model?, effort?, tools?, mcp?, budget?, capabilities?, environments?, charter}. Each renders as a \
+         title, reports_to, model?, effort?, tools?, mcp?, budget?, capabilities?, environments?, roles?, charter}. Each renders as a \
          card (fields + charter) with three buttons: Hire, Hire paused, Discard — Replace instead of Hire when \
          the name already exists. Then STOP and wait: the press arrives as the user's next message (it begins \
          `[app agent-drafts …]`) naming the draft id and the choice; the receipt says which tool to call for \
@@ -299,6 +302,7 @@ fn validate(d: &AgentDraft, existing: &BTreeSet<String>, desk: Option<&str>) -> 
     if let Some(l) = &d.limits {
         l.validate()?;
     }
+    roster::file::validate_roles(d.roles.clone())?;
     if desk.is_some_and(|d| d != AgentName::DEFAULT) && existing.contains(d.name.as_str()) {
         return Err(
             "exists; a desk cannot replace an agent (agent_propose refuses taken names)".into(),
@@ -399,6 +403,9 @@ pub fn source(
         if !d.environments.is_empty() {
             meta.push(format!("environments `{}`", d.environments.join(", ")));
         }
+        if !d.roles.is_empty() {
+            meta.push(format!("roles `{}`", d.roles.join(", ")));
+        }
         let mut parts = vec![
             format!("{c}_head"),
             format!("{c}_charter"),
@@ -490,6 +497,7 @@ mod tests {
             isolated_memory: false,
             limits: None,
             environments: Vec::new(),
+            roles: Vec::new(),
             charter: "You own \"prod\".\nNever deploy on Friday.".into(),
         }
     }
@@ -848,6 +856,37 @@ mod tests {
         assert!(
             src.contains("environments `acme-dev, acme-prod`"),
             "draft card must show listed environments: {src}"
+        );
+    }
+
+    #[test]
+    fn card_renders_and_validates_roles() {
+        let existing = BTreeSet::new();
+        let valid = AgentDraft {
+            roles: vec!["builder".into(), "reviewer".into()],
+            ..draft("eng", "theuth")
+        };
+        assert!(validate(&valid, &existing, None).is_ok());
+        let (src, _) = source(&[valid], &existing, "r1", None);
+        assert!(
+            src.contains("roles `builder, reviewer`"),
+            "draft card must show listed roles: {src}"
+        );
+
+        let invalid = AgentDraft {
+            roles: vec!["BadRole".into()],
+            ..draft("eng", "theuth")
+        };
+        assert!(validate(&invalid, &existing, None).is_err());
+
+        let reserved = AgentDraft {
+            roles: vec!["user".into()],
+            ..draft("eng", "theuth")
+        };
+        assert!(
+            validate(&reserved, &existing, None)
+                .unwrap_err()
+                .contains("reserved")
         );
     }
 }
