@@ -1,5 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
-import { ChevronDown, ChevronLeft, Copy, LayoutTemplate, Plus, Users } from 'lucide-react'
+import { useRouter } from '@tanstack/react-router'
+import { ChevronDown, ChevronLeft, Copy, LayoutTemplate, Plus, Sparkles, Users } from 'lucide-react'
 import { cn } from 'cn'
 import { Empty, errorText } from '@/components/settings/shared'
 import { SuggestedProfiles } from '@/components/profiles/SuggestedProfiles'
@@ -7,7 +8,8 @@ import { GroupStateControl } from '@/components/profiles/GroupStateControl'
 import { GROUP_STATES, STATE_HELP, formatTokens, groupLabel, stateLabel } from '@/components/profiles/format'
 import { McpServerPicker, SkillPicker, ToolPicker } from '@/components/profiles/pickers'
 import { canonical, draftFromProfile, draftFromSummary, draftToProfile, duplicateDraft, emptyDraft, nameProblem, NAME_MAX, type Draft } from '@/components/profiles/draft'
-import { groupIds, useDeleteProfile, useGroupMeta, useProfileHolders, useProfiles, useProfilesSupported, usePutProfile, useSkillOptions, type GroupMeta, type ProfileHolder } from '@/components/profiles/queries'
+import { groupIds, useDeleteProfile, useGroupMeta, useProfileDraftSupported, useProfileHolders, useProfiles, useProfilesSupported, usePutProfile, useSkillOptions, type GroupMeta, type ProfileHolder } from '@/components/profiles/queries'
+import { EMPTY as EMPTY_CHAT_DRAFT, useDrafts } from '@/lib/drafts'
 import type { GroupState } from '@/rpc/bindings/method.agent.input'
 import {
   AlertDialog,
@@ -24,6 +26,9 @@ import { Input } from '@/components/ui/input'
 import { MobileScreen } from '@/components/ui/safe-chrome'
 import { useIsMobile } from '@/hooks/use-mobile'
 import type { ProfileSummary } from '@/rpc/bindings/method.agent.output'
+
+/** Prompt pre-filled into a new chat when the user asks theuth to draft a profile. */
+export const PROFILE_DRAFT_PROMPT = 'Draft a tool profile for me with profile_draft. Here is what I want this workflow to do: '
 
 type NewSeed = { draft: Draft; from: string; kind: 'duplicate' | 'template' }
 
@@ -48,6 +53,8 @@ function ProfilesPanel() {
   const meta = useGroupMeta()
   const skills = useSkillOptions()
   const holders = useProfileHolders()
+  const canDraftWithTheuth = useProfileDraftSupported()
+  const router = useRouter({ warn: false })
   const mobile = useIsMobile()
   const [sel, setSel] = useState<Sel>(null)
   const [dirty, setDirty] = useState(false)
@@ -69,6 +76,11 @@ function ProfilesPanel() {
     const nextSeed: NewSeed = { draft: duplicateDraft(source, existing, skills.names, suffix), from: source.name, kind }
     setTemplatesOpen(false)
     go({ kind: 'new', seed: nextSeed, seq: ++seq.current })
+  }
+
+  function draftWithTheuth() {
+    useDrafts.getState().set('', { ...EMPTY_CHAT_DRAFT, text: PROFILE_DRAFT_PROMPT })
+    void router?.navigate({ to: '/new' })
   }
 
   function go(to: Sel) {
@@ -140,6 +152,12 @@ function ProfilesPanel() {
               <Plus />
               New profile
             </Button>
+            {canDraftWithTheuth && (
+              <Button variant="outline" size="sm" className="w-full justify-start text-fg-primary pointer-coarse:min-h-11" onClick={draftWithTheuth}>
+                <Sparkles className="size-3.5 shrink-0 text-fg-accent" aria-hidden />
+                <span className="truncate">Describe it and let theuth draft it</span>
+              </Button>
+            )}
             {templates.length > 0 && (
               <div className="flex flex-col gap-1.5">
                 <Button

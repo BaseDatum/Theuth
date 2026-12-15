@@ -7,12 +7,14 @@ import { INSTALLED_SKILLS, buttonByText, builtinCategories, byLabel, click, fiel
 import type { Profile } from '@/rpc/bindings/method.agent.input'
 import type { ProfileSummary } from '@/rpc/bindings/method.agent.output'
 import { disconnected, type Discovery } from '@/rpc/discovery'
+import { useDrafts } from '@/lib/drafts'
 import { useConnection } from '@/store/connection'
 import { flush } from './link-test-kit'
 import { placeOf, tabShown } from './registry'
 import { Profiles } from './Profiles'
 
 const notify = vi.hoisted(() => Object.assign(vi.fn(), { error: vi.fn(), message: vi.fn(), success: vi.fn(), warning: vi.fn() }))
+const navigate = vi.hoisted(() => vi.fn())
 const api = vi.hoisted(() => ({
   profiles_list: vi.fn(),
   profile_put: vi.fn(),
@@ -25,6 +27,7 @@ const api = vi.hoisted(() => ({
 }))
 vi.mock('@/lib/notify', () => ({ notify }))
 vi.mock('@/lib/rpc', async (original) => ({ ...(await original<typeof Rpc>()), useApi: () => api }))
+vi.mock('@tanstack/react-router', async (original) => ({ ...(await original<object>()), useRouter: () => ({ navigate }) }))
 
 const research = () =>
   summary('research', {
@@ -366,6 +369,31 @@ describe('gating', () => {
     expect(tabShown(category, tab, without)).toBe(false)
     const has: Discovery = { ...without, document: { methods: ['profiles_list', 'profile_put', 'profile_delete'].map((name) => ({ name })), 'x-theuth': { subscriptions: [], events: [] } } as never }
     expect(tabShown(category, tab, has)).toBe(true)
+  })
+})
+
+describe('Describe it and let theuth draft it', () => {
+  const withMethods = (...names: string[]): Discovery => ({
+    ...disconnected(),
+    phase: 'ready',
+    document: { methods: names.map((name) => ({ name })), 'x-theuth': { subscriptions: [], events: [] } } as never,
+  })
+
+  test('opens a new chat pre-filled with a profile_draft request when supported', async () => {
+    useConnection.setState({ discovery: withMethods('profiles_list', 'profile_put', 'profile_delete', 'profile_draft_decide', 'list_builtins', 'list_skills') })
+    useDrafts.getState().set('', { text: '', pastes: new Map() })
+    const host = await open()
+    const btn = buttonByText(host, 'Describe it and let theuth draft it')
+    expect(btn).toBeDefined()
+    await click(btn!)
+    expect(useDrafts.getState().by['']?.text).toContain('profile_draft')
+    expect(navigate).toHaveBeenCalledWith({ to: '/new' })
+  })
+
+  test('hidden when the engine does not advertise profile_draft', async () => {
+    useConnection.setState({ discovery: withMethods('profiles_list', 'profile_put', 'profile_delete', 'list_builtins', 'list_skills') })
+    const host = await open()
+    expect(buttonByText(host, 'Describe it and let theuth draft it')).toBeUndefined()
   })
 })
 

@@ -2,13 +2,23 @@ import { useMemo } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useAction } from '@/components/settings/shared'
 import { queryKeys, useApi } from '@/lib/rpc'
+import { METHODS } from '@/rpc/bindings/client'
 import { useQuerySupport } from '@/rpc/capabilities'
 import type { Profile } from '@/rpc/bindings/method.agent.input'
 import type { ProfileOffer } from '@/rpc/bindings/method.agent.output'
 
+/** Whether the generated wire bindings include the profile_draft flow (`profile_draft_decide`). */
+export const HAS_PROFILE_DRAFT_BINDING = (METHODS as readonly string[]).includes('profile_draft_decide')
+
 /** Whether the connected engine has profiles (`profiles_list`). Older engines do not: hide the feature, do not call. */
 export function useProfilesSupported(): boolean {
   return useQuerySupport(['profiles_list'])
+}
+
+/** Whether both the wire bindings and the connected engine support `profile_draft`. */
+export function useProfileDraftSupported(): boolean {
+  const supported = useQuerySupport(['profile_draft_decide'])
+  return HAS_PROFILE_DRAFT_BINDING && supported
 }
 
 /** `profiles_list()`: every saved profile, its resolved groups and the engine-measured token size. Disabled on an engine without it. */
