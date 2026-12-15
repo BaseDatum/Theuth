@@ -111,6 +111,13 @@ fn pacer_fixture_fires_exactly_once_and_does_not_pause() {
             "Attention detail must carry sample reply: {:?}",
             matching[0]
         );
+        let base_reason = matching[0]
+            .reasons
+            .iter()
+            .find(|r| r.signal == attention::AttentionSignal::Base)
+            .expect("pacer Attention item must have a base reason");
+        assert_eq!(base_reason.text, "pacer pattern");
+        assert!(!base_reason.text.contains("budget"));
 
         // Second pass (3 more pacer turns) MUST NOT add a second alert or Attention item.
         for _ in 0..3 {
@@ -320,11 +327,19 @@ fn spawn_loop_six_near_identical_spawns_fires_once() {
             agent::AgentLimitGate::record_spawn_brief(&gate, desk, &[desk], &brief);
         }
         let items = att.ask(attention::ForceRecheck).await.unwrap();
+        let matching: Vec<_> = items.iter().filter(|i| i.id == expected_id).collect();
         assert_eq!(
-            items.iter().filter(|i| i.id == expected_id).count(),
+            matching.len(),
             1,
             "Attention must contain exactly one spawn-loop item: {items:?}"
         );
+        let base_reason = matching[0]
+            .reasons
+            .iter()
+            .find(|r| r.signal == attention::AttentionSignal::Base)
+            .expect("spawn-loop Attention item must have a base reason");
+        assert_eq!(base_reason.text, "spawn loop");
+        assert!(!base_reason.text.contains("budget"));
         assert!(
             !actor.ask(GetAgent("ops".into())).await.unwrap().paused,
             "spawn loop detector must never pause the agent"
