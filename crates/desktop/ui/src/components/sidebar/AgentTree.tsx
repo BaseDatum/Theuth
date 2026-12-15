@@ -9,7 +9,7 @@ import { useSessionDrag } from '@/components/chat/Panes'
 import { useOptionalSidebar } from '@/components/ui/sidebar'
 import { useTasks } from '@/components/tasks/queries'
 import { costShort, costTitle } from '@/lib/money'
-import { usePanes } from '@/lib/panes'
+import { openTabInActivePane, usePanes } from '@/lib/panes'
 import { queryKeys, useApi } from '@/lib/rpc'
 import { modelLabel } from '@/components/agents/sessions'
 import { cappedTree, childrenOf, isStream, live, notAdvisor, observedLabel, streamColor, streamTaskLabel, withAncestors } from '@/lib/session-tree'
@@ -235,10 +235,12 @@ export const SubagentRow = memo(function SubagentRow({
       params={{ session: opens }}
       {...drag}
       {...look}
-      onClick={() => {
+      onClick={(e) => {
         if (sidebar?.isMobile) {
           usePanes.getState().show(opens)
           sidebar.setOpenMobile(false)
+        } else if (sidebar && !e.defaultPrevented && e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+          openTabInActivePane({ kind: 'chat', session: opens })
         }
       }}
     >

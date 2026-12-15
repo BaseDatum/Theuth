@@ -3,7 +3,7 @@ import { AppWindow, Columns2 } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { openCreatedInPane } from '@/components/chat/Panes'
 import { useIsMobile } from '@/hooks/use-mobile'
-import { type DragPayload, type DropPlacement, INSET_TARGET, usePanes } from '@/lib/panes'
+import { type DragPayload, type DropPlacement, INSET_TARGET, payloadLeafAndSpec, usePanes } from '@/lib/panes'
 import { canPopout } from '@/lib/popout'
 import { cn } from '@/lib/utils'
 
@@ -34,8 +34,19 @@ export function openInPaneBeside(
     opts.fallback()
     return
   }
+  let placement = opts.placement
+  if (!placement) {
+    let target = currentPaneTarget()
+    const { leaf } = payloadLeafAndSpec(payload)
+    if (target === leaf) {
+      const { focused, leaves } = usePanes.getState()
+      const other = (focused && focused !== leaf && leaves.includes(focused) ? focused : null) ?? leaves.find((l) => l !== leaf)
+      if (other) target = other
+    }
+    placement = { target, edge: 'right' }
+  }
   openCreatedInPane(payload, navigate, {
-    placement: opts.placement ?? { target: currentPaneTarget(), edge: 'right' },
+    placement,
     isMobile: false,
     fallback: opts.fallback,
   })

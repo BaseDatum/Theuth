@@ -126,11 +126,11 @@ test('switching workspaces swaps the full layout and switching back restores it 
   usePanes.getState().place(tileLeaf(tileId('view', '', '/tasks')), 'c', 'left')
   expect(leaves()).toEqual(['c', tileLeaf(tileId('view', '', '/tasks'))])
 
-  // Switch back to Main (⌘1 = index 0): Main's exact 3 panes return.
+  // Switch back to Main (⌘1 = index 0): Main's exact 3 panes and previously focused pane ('b') return.
   const backMain = usePanes.getState().switchWorkspaceByIndex(0)
   expect(backMain?.id).toBe(DEFAULT_WORKSPACE_ID)
   expect(leaves()).toEqual(['a', tileLeaf(jobs), 'b'])
-  expect(usePanes.getState().focused).toBe('a')
+  expect(usePanes.getState().focused).toBe('b')
 
   // Switch to Review (⌘2 = index 1): Review's exact 2 panes return.
   const backReview = usePanes.getState().switchWorkspaceByIndex(1)

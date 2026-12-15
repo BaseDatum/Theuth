@@ -37,7 +37,7 @@ import { Input } from '@/components/ui/input'
 import { SidebarMenuAction, SidebarMenuButton, useSidebarActions, useSidebarIsMobile } from '@/components/ui/sidebar'
 import { touch } from '@/lib/hotkeys'
 import { openMeeting, useMeetingForSession } from '@/lib/meeting-link'
-import { usePanes } from '@/lib/panes'
+import { openTabInActivePane, usePanes } from '@/lib/panes'
 import { canPopout, openPopout } from '@/lib/popout'
 import { useApi, queryKeys } from '@/lib/rpc'
 import { isHarnessSession } from '@/lib/sessionCaps'
@@ -672,6 +672,8 @@ export const SessionItem = memo(function SessionItem({
                   if (isMobile) {
                     usePanes.getState().show(id)
                     setOpenMobile(false)
+                  } else if (!e.defaultPrevented && e.button === 0 && !e.ctrlKey && !e.altKey) {
+                    openTabInActivePane({ kind: 'chat', session: id })
                   }
                 }
               }}

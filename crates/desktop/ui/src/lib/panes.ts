@@ -199,6 +199,10 @@ export type WorkspaceRecord = {
   environments?: WorkspaceEnvEntry[]
   /** Saved Trellis layout document; `null` means an empty space (no panes). */
   layout: LayoutDocument | null
+  /** Last focused chat leaf in this space (never a frame). */
+  focused?: string
+  /** Last selected leaf (chat or frame) in this space. */
+  selected?: string
   /** Last non-pane full-screen route visited in this space (never a harness-wide route). */
   route?: string
   /** Most recently used project in this space on this device. */
@@ -208,6 +212,8 @@ export type WorkspaceRecord = {
 /** Per-device, per-engine state for one space in `theuth.workspaceLayouts.v2`. */
 export type DeviceSpaceState = {
   layout: LayoutDocument | null
+  focused?: string
+  selected?: string
   route?: string
   lastProject?: string
 }
@@ -342,11 +348,17 @@ function sanitizeDeviceState(raw: unknown): DeviceSpaceState {
   if (!raw || typeof raw !== 'object') return { layout: null }
   const obj = raw as Record<string, unknown>
   const layout = normalizeDoc(obj.layout)
+  const rawFocused = typeof obj.focused === 'string' && obj.focused.trim() ? obj.focused.trim() : undefined
+  const rawSelected = typeof obj.selected === 'string' && obj.selected.trim() ? obj.selected.trim() : undefined
+  const focused = layout && rawFocused && !isFrame(rawFocused) && layout.views[rawFocused] ? rawFocused : undefined
+  const selected = layout && rawSelected && layout.views[rawSelected] ? rawSelected : undefined
   const parsedRoute = parseWorkspaceHref(typeof obj.route === 'string' ? obj.route : undefined)
   const route = parsedRoute.kind === 'route' ? parsedRoute.href : undefined
   const lastProject = typeof obj.lastProject === 'string' && obj.lastProject.trim() ? obj.lastProject.trim() : undefined
   return {
     layout,
+    ...(focused ? { focused } : {}),
+    ...(selected ? { selected } : {}),
     ...(route ? { route } : {}),
     ...(lastProject ? { lastProject } : {}),
   }
@@ -518,10 +530,14 @@ export function commitEngineMigration(
       const existing = bucket.spaces[id]
       const carried = carriedByTarget.get(id)
       const layout = existing?.layout ?? carried?.layout ?? entry.layout
+      const focused = existing?.focused ?? carried?.focused ?? entry.focused
+      const selected = existing?.selected ?? carried?.selected ?? entry.selected
       const route = existing?.route ?? carried?.route ?? entry.route
       const lastProject = existing?.lastProject ?? carried?.lastProject ?? entry.lastProject
       bucket.spaces[id] = {
         layout,
+        ...(layout && focused && !isFrame(focused) && layout.views[focused] ? { focused } : {}),
+        ...(layout && selected && layout.views[selected] ? { selected } : {}),
         ...(route ? { route } : {}),
         ...(lastProject ? { lastProject } : {}),
       }
@@ -535,6 +551,9 @@ export function commitEngineMigration(
 }
 
 function makeMainRecord(state?: DeviceSpaceState, color?: string): WorkspaceRecord {
+  const layout = state?.layout ?? null
+  const focused = layout && state?.focused && !isFrame(state.focused) && layout.views[state.focused] ? state.focused : undefined
+  const selected = layout && state?.selected && layout.views[state.selected] ? state.selected : undefined
   return {
     id: DEFAULT_WORKSPACE_ID,
     name: DEFAULT_WORKSPACE_NAME,
@@ -542,7 +561,9 @@ function makeMainRecord(state?: DeviceSpaceState, color?: string): WorkspaceReco
     projects: null,
     environments: [],
     ...(color ? { color } : {}),
-    layout: state?.layout ?? null,
+    layout,
+    ...(focused ? { focused } : {}),
+    ...(selected ? { selected } : {}),
     ...(state?.route ? { route: state.route } : {}),
     ...(state?.lastProject ? { lastProject: state.lastProject } : {}),
   }
@@ -588,8 +609,12 @@ function persistWorkspaces(workspaces: readonly WorkspaceRecord[], activeId: str
     bucket.activeId = activeId
     for (const w of workspaces) {
       const prev = bucket.spaces[w.id]
+      const focused = w.layout && w.focused && !isFrame(w.focused) && w.layout.views[w.focused] ? w.focused : undefined
+      const selected = w.layout && w.selected && w.layout.views[w.selected] ? w.selected : undefined
       const nextEntry: DeviceSpaceState = {
         layout: w.layout,
+        ...(focused ? { focused } : {}),
+        ...(selected ? { selected } : {}),
         ...(w.route ? { route: w.route } : {}),
         ...(w.lastProject !== undefined ? (w.lastProject ? { lastProject: w.lastProject } : {}) : prev?.lastProject ? { lastProject: prev.lastProject } : {}),
       }
@@ -645,6 +670,9 @@ function loadWorkspaces(engineId = engine()): { workspaces: WorkspaceRecord[]; a
       const meta = bucket.localMeta?.[id]
       const state = bucket.spaces[id]
       if (!meta && !state) continue
+      const layout = state?.layout ?? null
+      const focused = layout && state?.focused && !isFrame(state.focused) && layout.views[state.focused] ? state.focused : undefined
+      const selected = layout && state?.selected && layout.views[state.selected] ? state.selected : undefined
       workspaces.push({
         id,
         name: meta?.name ?? id,
@@ -654,7 +682,9 @@ function loadWorkspaces(engineId = engine()): { workspaces: WorkspaceRecord[]; a
         ...(meta?.icon ? { icon: meta.icon } : {}),
         projects: meta?.projects ?? [],
         environments: [],
-        layout: state?.layout ?? null,
+        layout,
+        ...(focused ? { focused } : {}),
+        ...(selected ? { selected } : {}),
         ...(state?.route ? { route: state.route } : {}),
         ...(state?.lastProject ? { lastProject: state.lastProject } : {}),
       })
@@ -724,6 +754,58 @@ export function workspacePaneCount(
 export function workspaceChatLeaves(record: WorkspaceRecord): string[] {
   if (!record.layout) return []
   return chatLeaves(order(record.layout)).filter((id) => !isDraft(id))
+}
+
+/** Real (non-draft) chat leaves ordered by preference for routing into a space: remembered `focused` first,
+ * then active (visible) tabs of docked panels, then remaining chat leaves in layout order. */
+export function workspacePreferredChatLeaves(record: WorkspaceRecord): string[] {
+  const layout = record.layout
+  if (!layout) return []
+  const all = chatLeaves(order(layout)).filter((id) => !isDraft(id))
+  if (all.length <= 1) return all
+  const out: string[] = []
+  const push = (id: string | null | undefined) => {
+    if (id && !isFrame(id) && !isDraft(id) && layout.views[id] && !out.includes(id)) out.push(id)
+  }
+  push(record.focused)
+  if (record.selected && !isFrame(record.selected)) push(record.selected)
+  for (const p of panels(layout.root)) push(p.selected)
+  for (const id of all) push(id)
+  return out
+}
+
+/**
+ * Resolve the restored `(focused, selected)` for a space from its persisted record and normalized document.
+ * Prefers the space's remembered `focused` / `selected` when still present in `doc.views`, otherwise prefers active
+ * (visible) tabs of docked panels before falling back to hidden tabs.
+ */
+function resolveSpaceFocus(
+  record: Pick<WorkspaceRecord, 'focused' | 'selected'> | undefined,
+  doc: LayoutDocument | null,
+): { focused: string | null; selected: string | null } {
+  if (!doc) return { focused: null, selected: null }
+  const leaves = order(doc)
+  if (leaves.length === 0) return { focused: null, selected: null }
+  const activeTabs = panels(doc.root)
+    .map((p) => p.selected)
+    .filter((id): id is string => Boolean(id && doc.views[id]))
+  const activeChats = chatLeaves(activeTabs)
+  const allChats = chatLeaves(leaves)
+
+  const savedSelected = record?.selected && doc.views[record.selected] ? record.selected : null
+  const savedFocused = record?.focused && !isFrame(record.focused) && doc.views[record.focused] ? record.focused : null
+
+  const focused =
+    savedFocused ??
+    (savedSelected && !isFrame(savedSelected) ? savedSelected : null) ??
+    activeChats.find((l) => !isDraft(l)) ??
+    activeChats[0] ??
+    allChats.find((l) => !isDraft(l)) ??
+    allChats[0] ??
+    null
+
+  const selected = savedSelected ?? focused ?? activeTabs[0] ?? leaves[0] ?? null
+  return { focused, selected }
 }
 
 /** Per-device, per-engine `lastProject` getter (stored in `theuth.workspaceLayouts.v2`). */
@@ -895,6 +977,9 @@ function op<T>(fn: () => T): T {
 
 /** The route's session, remembered for a workspace that mounts after the route landed (`attachWorkspace`). */
 let wanted: string | null = null
+/** Session that a Space restore (`switchWorkspace` without `opts.open`) or startup hydration just moved the router to:
+ * `useRoutedPane` skips calling `show(session)` once for it so a restored active frame tab / selected pane is preserved. */
+let restoredRouteSession: string | null = null
 /** Moves the URL to a chat the user picked or closed into (`Panes` wires the router). */
 let go: ((session: string) => void) | null = null
 /** A drag dropped onto the main inset while `ws === null`: flushed as soon as `attachWorkspace` mounts. */
@@ -902,6 +987,47 @@ let pendingDrop: { payload: DragPayload; edge: Edge; select?: boolean; preserveF
 export const hasPendingDrop = (): boolean => pendingDrop !== null
 export function clearPendingDrop(): void {
   pendingDrop = null
+}
+
+/** The leaf of the currently active pane, or `null` when no workspace pane is open (`ws === null` or empty space). */
+export function activePaneLeaf(): string | null {
+  const { ws, selected, focused, leaves } = usePanes.getState()
+  if (!ws || leaves.length === 0) return null
+  if (selected && leaves.includes(selected)) return selected
+  if (focused && leaves.includes(focused)) return focused
+  return leaves[0] ?? null
+}
+
+/**
+ * User sidebar pick: open `payload` (chat, view, or tile) as a NEW TAB in the active pane's panel instead of replacing
+ * its content. If that leaf is already open as a tab in that panel (or elsewhere in this workspace), focus/reveal it
+ * without duplicating. Returns `null` when no pane is open (`ws === null` or empty space) so callers keep today's
+ * navigation behaviour. Never called by agents (chat tabbing remains user-only).
+ */
+export function openTabInActivePane(payload: DragPayload): string | null {
+  const anchor = activePaneLeaf()
+  if (!anchor) return null
+  const { ws, leaves } = usePanes.getState()
+  if (!ws) return null
+  restoredRouteSession = null
+  const { leaf, spec } = payloadLeafAndSpec(payload)
+  const doc = ws.getDocument()
+  const activePanel = panelOf(doc.root, anchor)
+  if (leaves.includes(leaf)) {
+    if (isTile(leaf)) ws.setParams(leaf, { props: spec.params.props })
+    op(() => ws.select(leaf))
+    touch(leaf)
+    if (!activePanel?.views.includes(leaf)) revealView(leaf)
+    usePanes.setState((s) => ({
+      focused: isFrame(leaf) ? s.focused : leaf,
+      selected: leaf,
+    }))
+    persistActiveWorkspaceFocus()
+    return leaf
+  }
+  placeView(anchor, leaf, 'tab', spec)
+  persistActiveWorkspaceFocus()
+  return leaf
 }
 
 /** Resolve a `DragPayload` into its Trellis leaf id and `ViewSpec`. */
@@ -1207,6 +1333,13 @@ export function rename(map: Record<string, { leaf: string; spec: ViewSpec }>): v
   })
   const after = (id: string | null) => (id && map[id] ? map[id].leaf : id)
   usePanes.setState({ focused: after(focused), selected: after(selected) })
+  persistActiveWorkspaceFocus()
+}
+
+const initialActiveRecord = initialWorkspaces.workspaces.find((w) => w.id === initialWorkspaces.activeId)
+const initialFocus = resolveSpaceFocus(initialActiveRecord, initialActiveRecord?.layout ?? null)
+if (initialFocus.focused && initialFocus.selected !== initialFocus.focused) {
+  restoredRouteSession = initialFocus.focused
 }
 
 export const usePanes = create<PanesStore>()((set, get) => ({
@@ -1216,18 +1349,27 @@ export const usePanes = create<PanesStore>()((set, get) => ({
   first: null,
   dragging: false,
   zooming: false,
-  focused: null,
-  selected: null,
+  focused: initialFocus.focused,
+  selected: initialFocus.selected,
   closed: [],
   drag: null,
   focus(session) {
-    if (get().focused !== session && !isFrame(session)) set({ focused: session })
+    restoredRouteSession = null
+    if (get().focused !== session && !isFrame(session)) {
+      set({ focused: session })
+      persistActiveWorkspaceFocus()
+    }
   },
   select(leaf) {
+    restoredRouteSession = null
     touch(leaf)
-    if (get().selected !== leaf) set({ selected: leaf })
+    if (get().selected !== leaf) {
+      set({ selected: leaf })
+      persistActiveWorkspaceFocus()
+    }
   },
   show(session) {
+    restoredRouteSession = null
     wanted = session
     const { ws, leaves, focused, selected } = get()
     if (ws && !leaves.includes(session)) {
@@ -1245,6 +1387,7 @@ export const usePanes = create<PanesStore>()((set, get) => ({
       if (panel && panel.selected !== session) op(() => ws.select(session))
     }
     set({ focused: session, selected: session })
+    persistActiveWorkspaceFocus()
   },
   place(target, session, edge) {
     placeView(target, session, edge, isWeb(session) ? webSpec(session) : chatSpec(session))
@@ -1259,12 +1402,16 @@ export const usePanes = create<PanesStore>()((set, get) => ({
     const draft = newDraft(project)
     op(() => replace(ws, target, draft, chatSpec(draft)))
     set({ focused: draft })
+    persistActiveWorkspaceFocus()
     return draft
   },
   close(session) {
+    restoredRouteSession = null
     const panel = get().ws?.view(session)?.panelId
     closeLeaves([session])
-    return refocus(session, panel)
+    const to = refocus(session, panel)
+    persistActiveWorkspaceFocus()
+    return to
   },
   startDrag(session, title, x, y) {
     get().startPayloadDrag({ kind: 'chat', session }, title, x, y)
@@ -1342,22 +1489,36 @@ export const usePanes = create<PanesStore>()((set, get) => ({
     }
 
     const { ws } = state
-    const outgoingLayout = ws ? normalizeDoc(ws.getDocument()) : state.workspaces.find((w) => w.id === state.activeWorkspaceId)?.layout ?? null
-    const updatedWorkspaces = state.workspaces.map((w) =>
-      w.id === state.activeWorkspaceId ? { ...w, layout: outgoingLayout } : w,
-    )
+    const outgoingCurrent = state.workspaces.find((w) => w.id === state.activeWorkspaceId)
+    const outgoingLayout = ws ? normalizeDoc(ws.getDocument()) : outgoingCurrent?.layout ?? null
+    const outgoingFocused = ws
+      ? (outgoingLayout && state.focused && !isFrame(state.focused) && outgoingLayout.views[state.focused] ? state.focused : undefined)
+      : (outgoingLayout && outgoingCurrent?.focused && !isFrame(outgoingCurrent.focused) && outgoingLayout.views[outgoingCurrent.focused] ? outgoingCurrent.focused : undefined)
+    const outgoingSelected = ws
+      ? (outgoingLayout && state.selected && outgoingLayout.views[state.selected] ? state.selected : undefined)
+      : (outgoingLayout && outgoingCurrent?.selected && outgoingLayout.views[outgoingCurrent.selected] ? outgoingCurrent.selected : undefined)
+    const updatedWorkspaces = state.workspaces.map((w) => {
+      if (w.id !== state.activeWorkspaceId) return w
+      const next: WorkspaceRecord = { ...w, layout: outgoingLayout }
+      if (outgoingFocused) next.focused = outgoingFocused
+      else delete next.focused
+      if (outgoingSelected) next.selected = outgoingSelected
+      else delete next.selected
+      return next
+    })
     const nextRecord = updatedWorkspaces.find((w) => w.id === id)!
     const nextLayout = nextRecord.layout ? normalizeDoc(nextRecord.layout) : null
     const nextDoc = nextLayout ?? emptyDocument()
 
     wanted = null
+    restoredRouteSession = null
     used.clear()
     unrecorded.clear()
 
-    const nextLeaves = order(nextDoc)
-    const nextChats = chatLeaves(nextLeaves)
-    const nextFocused = nextChats.find((l) => !isDraft(l)) ?? nextChats[0] ?? null
-    const nextSelected = nextFocused ?? nextLeaves[0] ?? null
+    const { focused: nextFocused, selected: nextSelected } = resolveSpaceFocus(nextRecord, nextLayout)
+    if (!opts?.open && nextLayout && nextFocused) {
+      restoredRouteSession = nextFocused
+    }
 
     switchingWorkspace = true
     try {
@@ -1372,7 +1533,12 @@ export const usePanes = create<PanesStore>()((set, get) => ({
       persistWorkspaces(updatedWorkspaces, id)
       syncLegacyStorage(nextLayout)
       if (ws) {
-        op(() => ws.setDocument(nextDoc, { animate: false }))
+        op(() => {
+          ws.setDocument(nextDoc, { animate: false })
+          if (nextSelected && nextDoc.views[nextSelected]) {
+            ws.select(nextSelected)
+          }
+        })
         mirror(ws.getDocument())
       } else {
         mirror(nextDoc)
@@ -1487,8 +1653,12 @@ export const usePanes = create<PanesStore>()((set, get) => ({
 export function placeView(target: string, leaf: string, edge: Edge, spec: ViewSpec): boolean {
   const { ws, selected } = usePanes.getState()
   if (!ws) return false
+  restoredRouteSession = null
   if (target === leaf) {
-    if (!isFrame(leaf)) usePanes.setState({ focused: leaf })
+    if (!isFrame(leaf)) {
+      usePanes.setState({ focused: leaf })
+      persistActiveWorkspaceFocus()
+    }
     return true
   }
   const panel = panelOf(ws.getDocument().root, target)
@@ -1498,6 +1668,7 @@ export function placeView(target: string, leaf: string, edge: Edge, spec: ViewSp
   // `replace` already dropped focus off a taken-over chat; a chat split beside (or tabbed behind) keeps it.
   const kept = usePanes.getState().focused ?? (isFrame(target) || edge === 'center' ? null : target)
   usePanes.setState({ focused: isFrame(leaf) ? kept : leaf, selected: !isFrame(leaf) || over ? leaf : usePanes.getState().selected })
+  persistActiveWorkspaceFocus()
   return true
 }
 
@@ -1513,12 +1684,16 @@ export function groupView(leaf: string, spec: ViewSpec): boolean {
   const doc = ws.getDocument()
   const panel = doc.views[leaf] ? null : groupOf(doc, spec.type)
   if (!panel) return false
+  restoredRouteSession = null
   op(() => {
     openView(ws, leaf, spec, { into: panel.id })
     ws.select(leaf)
   })
   touch(leaf)
-  if (selected !== null && panel.views.includes(selected)) usePanes.setState({ selected: leaf })
+  if (selected !== null && panel.views.includes(selected)) {
+    usePanes.setState({ selected: leaf })
+    persistActiveWorkspaceFocus()
+  }
   return true
 }
 
@@ -1530,7 +1705,10 @@ export function revealView(leaf: string): void {
   if (!ws || !panel) return
   if (panel.selected !== leaf) op(() => ws.select(leaf))
   touch(leaf)
-  if (selected !== null && selected !== leaf && panel.views.includes(selected)) usePanes.setState({ selected: leaf })
+  if (selected !== null && selected !== leaf && panel.views.includes(selected)) {
+    usePanes.setState({ selected: leaf })
+    persistActiveWorkspaceFocus()
+  }
 }
 
 /** Runs for every view the user closes for good in the mounted workspace (the one removal point: a tile's ×, a tab's
@@ -1724,10 +1902,33 @@ export function attachWorkspace(ws: WorkspaceHandle, navigate?: (session: string
       }
       if (internal) return
       const to = refocus(v.id, panel)
+      persistActiveWorkspaceFocus()
       if (to) go?.(to)
     }),
   ]
   usePanes.setState({ ws })
+  // If attaching to a persisted layout with no live focus/selection yet (e.g. app restart or remount after resetPanes),
+  // restore the space's remembered focused & selected panes before mirroring/syncing.
+  const preState = usePanes.getState()
+  const initialDoc = normalizeDoc(ws.getDocument())
+  if (initialDoc && !wanted) {
+    const activeRec = preState.workspaces.find((w) => w.id === preState.activeWorkspaceId)
+    const validFocused = preState.focused && !isFrame(preState.focused) && initialDoc.views[preState.focused] ? preState.focused : null
+    const validSelected = preState.selected && initialDoc.views[preState.selected] ? preState.selected : null
+    const savedSelected = activeRec?.selected && initialDoc.views[activeRec.selected] ? activeRec.selected : null
+    if (!validFocused && !validSelected) {
+      const restored = resolveSpaceFocus(activeRec, initialDoc)
+      usePanes.setState({ focused: restored.focused, selected: restored.selected })
+      if (restored.selected && initialDoc.views[restored.selected]) {
+        op(() => ws.select(restored.selected!))
+      }
+    } else if (!validSelected && savedSelected) {
+      usePanes.setState({ selected: savedSelected })
+      op(() => ws.select(savedSelected))
+    } else if (validSelected) {
+      op(() => ws.select(validSelected))
+    }
+  }
   sync()
   if (wanted) usePanes.getState().show(wanted)
   if (pendingDrop) {
@@ -1781,12 +1982,54 @@ export function syncActiveWorkspaceStorage(): void {
   syncLegacyStorage(activeWorkspaceLayout())
 }
 
-/** Save `layout` onto the active space in store + `theuth.workspaceLayouts.v2`. */
+/** Save `layout` (plus valid live `focused`/`selected`) onto the active space in store + `theuth.workspaceLayouts.v2`. */
 function saveActiveWorkspaceLayout(layout: LayoutDocument | null, engineId = loadedEngineId): void {
-  const { workspaces, activeWorkspaceId } = usePanes.getState()
+  const { workspaces, activeWorkspaceId, focused, selected } = usePanes.getState()
   const idx = workspaces.findIndex((w) => w.id === activeWorkspaceId)
   if (idx < 0) return
-  const next = workspaces.map((w, i) => (i === idx ? { ...w, layout } : w))
+  const current = workspaces[idx]!
+  const nextFocused = layout
+    ? (focused && !isFrame(focused) && layout.views[focused]
+        ? focused
+        : !focused && !selected && current.focused && !isFrame(current.focused) && layout.views[current.focused]
+          ? current.focused
+          : undefined)
+    : undefined
+  const nextSelected = layout
+    ? (selected && layout.views[selected]
+        ? selected
+        : !focused && !selected && current.selected && layout.views[current.selected]
+          ? current.selected
+          : undefined)
+    : undefined
+  const updated: WorkspaceRecord = { ...current, layout }
+  if (nextFocused) updated.focused = nextFocused
+  else delete updated.focused
+  if (nextSelected) updated.selected = nextSelected
+  else delete updated.selected
+  const next = workspaces.map((w, i) => (i === idx ? updated : w))
+  usePanes.setState({ workspaces: next })
+  persistWorkspaces(next, activeWorkspaceId, engineId)
+}
+
+/** Persist the active workspace's current `focused` and `selected` leaves when they changed without a document mutation. */
+function persistActiveWorkspaceFocus(engineId = loadedEngineId): void {
+  if (switchingWorkspace || relayout) return
+  const { ws, workspaces, activeWorkspaceId, focused, selected } = usePanes.getState()
+  if (!ws) return
+  const idx = workspaces.findIndex((w) => w.id === activeWorkspaceId)
+  if (idx < 0) return
+  const current = workspaces[idx]!
+  const doc = normalizeDoc(ws.getDocument())
+  const nextFocused = doc && focused && !isFrame(focused) && doc.views[focused] ? focused : undefined
+  const nextSelected = doc && selected && doc.views[selected] ? selected : undefined
+  if (current.focused === nextFocused && current.selected === nextSelected) return
+  const updated: WorkspaceRecord = { ...current, layout: doc }
+  if (nextFocused) updated.focused = nextFocused
+  else delete updated.focused
+  if (nextSelected) updated.selected = nextSelected
+  else delete updated.selected
+  const next = workspaces.map((w, i) => (i === idx ? updated : w))
   usePanes.setState({ workspaces: next })
   persistWorkspaces(next, activeWorkspaceId, engineId)
 }
@@ -1798,8 +2041,10 @@ export function hydrateWorkspaces(engineId?: string): { workspaces: WorkspaceRec
   const loaded = loadWorkspaces(targetEngine)
   const active = loaded.workspaces.find((w) => w.id === loaded.activeId)
   const doc = active?.layout ?? null
+  const { focused, selected } = resolveSpaceFocus(active, doc)
+  restoredRouteSession = focused && selected !== focused ? focused : null
   syncLegacyStorage(doc)
-  usePanes.setState({ workspaces: loaded.workspaces, activeWorkspaceId: loaded.activeId })
+  usePanes.setState({ workspaces: loaded.workspaces, activeWorkspaceId: loaded.activeId, focused, selected })
   if (usePanes.getState().ws === null) {
     if (doc) mirror(doc)
     else usePanes.setState({ leaves: [], views: {}, first: null })
@@ -1810,6 +2055,7 @@ export function hydrateWorkspaces(engineId?: string): { workspaces: WorkspaceRec
 /** The engine was switched or the app forgot its panes: nothing focused, nothing selected, no drag. */
 export function resetPanes(): void {
   wanted = null
+  restoredRouteSession = null
   pendingDrop = null
   used.clear()
   unrecorded.clear()
@@ -1929,7 +2175,12 @@ export function pruneSessionFromAllWorkspaces(sessionId: string, engineId = load
     updateEngineBucket(engineId, (bucket) => {
       for (const [wsId, entry] of Object.entries(bucket.spaces)) {
         const res = pruneDoc(entry.layout)
-        if (res.changed) bucket.spaces[wsId] = { ...entry, layout: res.next }
+        if (res.changed) {
+          const nextEntry: DeviceSpaceState = { ...entry, layout: res.next }
+          if (!res.next || !entry.focused || !res.next.views[entry.focused]) delete nextEntry.focused
+          if (!res.next || !entry.selected || !res.next.views[entry.selected]) delete nextEntry.selected
+          bucket.spaces[wsId] = nextEntry
+        }
       }
     })
   }
@@ -1941,7 +2192,10 @@ export function pruneSessionFromAllWorkspaces(sessionId: string, engineId = load
       const res = pruneDoc(w.layout)
       if (!res.changed) return w
       anyChanged = true
-      return { ...w, layout: res.next }
+      const next: WorkspaceRecord = { ...w, layout: res.next }
+      if (!res.next || !w.focused || !res.next.views[w.focused]) delete next.focused
+      if (!res.next || !w.selected || !res.next.views[w.selected]) delete next.selected
+      return next
     })
     if (anyChanged) {
       usePanes.setState({ workspaces: nextWorkspaces })
@@ -1963,6 +2217,9 @@ export type ServerSyncOutcome = {
 function serverRowToRecord(row: Workspace, device: DeviceSpaceState | undefined): WorkspaceRecord {
   const color = normalizeWorkspaceColor(row.color)
   const icon = row.icon?.trim() || undefined
+  const layout = device?.layout ?? null
+  const focused = layout && device?.focused && !isFrame(device.focused) && layout.views[device.focused] ? device.focused : undefined
+  const selected = layout && device?.selected && layout.views[device.selected] ? device.selected : undefined
   return {
     id: row.id,
     name: row.name,
@@ -1973,7 +2230,9 @@ function serverRowToRecord(row: Workspace, device: DeviceSpaceState | undefined)
     created_ms: row.created_ms,
     projects: [...row.projects],
     environments: row.environments.map((e) => ({ env: e.env, mode: e.mode })),
-    layout: device?.layout ?? null,
+    layout,
+    ...(focused ? { focused } : {}),
+    ...(selected ? { selected } : {}),
     ...(device?.route ? { route: device.route } : {}),
     ...(device?.lastProject ? { lastProject: device.lastProject } : {}),
   }
@@ -2039,13 +2298,20 @@ export function applyServerWorkspaces(engineId: string, rows: readonly Workspace
   const deviceFor = (id: string): DeviceSpaceState => {
     const stored = bucket?.spaces[id]
     const prev = prevById.get(id)
-    const layout = id === state.activeWorkspaceId && liveLayout !== undefined
+    const isLive = id === state.activeWorkspaceId && liveLayout !== undefined
+    const layout = isLive
       ? liveLayout
       : (stored?.layout ?? prev?.layout ?? null)
+    const rawFocused = isLive ? (state.focused ?? undefined) : (stored?.focused ?? prev?.focused)
+    const rawSelected = isLive ? (state.selected ?? undefined) : (stored?.selected ?? prev?.selected)
+    const focused = layout && rawFocused && !isFrame(rawFocused) && layout.views[rawFocused] ? rawFocused : undefined
+    const selected = layout && rawSelected && layout.views[rawSelected] ? rawSelected : undefined
     const route = stored?.route ?? prev?.route
     const lastProject = stored?.lastProject ?? prev?.lastProject
     return {
       layout,
+      ...(focused ? { focused } : {}),
+      ...(selected ? { selected } : {}),
       ...(route ? { route } : {}),
       ...(lastProject ? { lastProject } : {}),
     }
@@ -2080,11 +2346,9 @@ export function applyServerWorkspaces(engineId: string, rows: readonly Workspace
       nextWorkspaces[0] = { ...mainRec, layout: nextMainLayout }
     }
     const nextDoc = nextMainLayout ?? emptyDocument()
-    const nextLeaves = order(nextDoc)
-    const nextChats = chatLeaves(nextLeaves)
-    const nextFocused = nextChats.find((l) => !isDraft(l)) ?? nextChats[0] ?? null
-    const nextSelected = nextFocused ?? nextLeaves[0] ?? null
+    const { focused: nextFocused, selected: nextSelected } = resolveSpaceFocus(nextWorkspaces[0], nextMainLayout)
     wanted = null
+    restoredRouteSession = nextMainLayout && nextFocused ? nextFocused : null
     used.clear()
     unrecorded.clear()
     switchingWorkspace = true
@@ -2100,7 +2364,12 @@ export function applyServerWorkspaces(engineId: string, rows: readonly Workspace
       persistWorkspaces(nextWorkspaces, DEFAULT_WORKSPACE_ID, engineId)
       syncLegacyStorage(nextMainLayout)
       if (state.ws) {
-        op(() => state.ws!.setDocument(nextDoc, { animate: false }))
+        op(() => {
+          state.ws!.setDocument(nextDoc, { animate: false })
+          if (nextSelected && nextDoc.views[nextSelected]) {
+            state.ws!.select(nextSelected)
+          }
+        })
         mirror(state.ws.getDocument())
       } else {
         mirror(nextDoc)
@@ -2133,8 +2402,11 @@ export function upsertServerWorkspace(engineId: string, row: Workspace): Workspa
   serverSyncedEngines.add(engineId)
   const state = usePanes.getState()
   const existing = state.workspaces.find((w) => w.id === row.id)
+  const storedSpace = readLayoutsV2().byEngine[engineId]?.spaces[row.id]
   const device: DeviceSpaceState = {
-    layout: existing?.layout ?? readLayoutsV2().byEngine[engineId]?.spaces[row.id]?.layout ?? null,
+    layout: existing?.layout ?? storedSpace?.layout ?? null,
+    ...(existing?.focused ?? storedSpace?.focused ? { focused: existing?.focused ?? storedSpace?.focused } : {}),
+    ...(existing?.selected ?? storedSpace?.selected ? { selected: existing?.selected ?? storedSpace?.selected } : {}),
     ...(existing?.route ? { route: existing.route } : {}),
     ...(existing?.lastProject ? { lastProject: existing.lastProject } : {}),
   }
@@ -2168,13 +2440,20 @@ export function handleWorkspacesStorageEvent(e: Pick<StorageEvent, 'key' | 'newV
     const incoming = bucket.spaces[w.id]
     if (!incoming) return w
     // Never overwrite the live mounted active workspace's layout mid-session from another tab.
-    const layout = w.id === state.activeWorkspaceId && state.ws ? w.layout : incoming.layout
+    const keepLive = w.id === state.activeWorkspaceId && state.ws !== null
+    const layout = keepLive ? w.layout : incoming.layout
+    const focused = keepLive ? w.focused : incoming.focused
+    const selected = keepLive ? w.selected : incoming.selected
     const updated: WorkspaceRecord = {
       ...w,
       layout,
+      ...(focused ? { focused } : {}),
+      ...(selected ? { selected } : {}),
       ...(incoming.route ? { route: incoming.route } : {}),
       ...(incoming.lastProject ? { lastProject: incoming.lastProject } : {}),
     }
+    if (!focused) delete updated.focused
+    if (!selected) delete updated.selected
     if (!incoming.route) delete updated.route
     if (!incoming.lastProject) delete updated.lastProject
     return updated
@@ -2240,7 +2519,14 @@ export async function popOutWeb(view: Pick<WebView, 'id' | 'session' | 'url' | '
 export function useRoutedPane(session: string): void {
   const stranded = usePanes((s) => s.ws !== null && s.leaves.every((l) => isFrame(l)))
   useEffect(() => {
-    if (!usePeek.getState().peek) usePanes.getState().show(session)
+    if (usePeek.getState().peek) return
+    if (restoredRouteSession === session) {
+      restoredRouteSession = null
+      const { ws, leaves } = usePanes.getState()
+      const hasSession = ws ? leaves.includes(session) : Boolean(activeWorkspaceLayout()?.views[session])
+      if (hasSession) return
+    }
+    usePanes.getState().show(session)
   }, [session])
   useEffect(() => {
     if (!stranded || usePeek.getState().peek) return

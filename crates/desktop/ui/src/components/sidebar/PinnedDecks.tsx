@@ -5,6 +5,7 @@ import { deckPinColorClass, deckPinDisplayLabel, deckPinIcon, sortPinnedDecks } 
 import type { DeckSummary } from '@/components/decks/types'
 import { useDecksList } from '@/components/decks/useDeckLive'
 import { SidebarMenuButton, SidebarMenuItem, useSidebar } from '@/components/ui/sidebar'
+import { openTabInActivePane } from '@/lib/panes'
 import { canPopout, openPopout } from '@/lib/popout'
 import { cn } from '@/lib/utils'
 import { deckIdFromPath, deckStatusDot } from './Decks'
@@ -57,12 +58,17 @@ function usePinnedDeck(deck: DeckSummary) {
     colorClass: deckPinColorClass(deck.pin?.color),
     dot: deckStatusDot(deck),
     drag,
-    // Plain click is the link's own navigation; ⌘/Ctrl/⌥/⇧ pick the Library open modes, middle click opens beside.
+    // Plain click opens as a new tab in the active pane (or follows the link when no pane is open / on phone);
+    // ⌘/Ctrl/⌥/⇧ pick the Library open modes, middle click opens beside.
     onClick: (e: MouseEvent<HTMLAnchorElement>) => {
       if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) {
         e.preventDefault()
         open(resolveOpenMode(e))
-      } else if (isMobile) setOpenMobile(false)
+      } else if (isMobile) {
+        setOpenMobile(false)
+      } else if (!e.defaultPrevented && e.button === 0 && openTabInActivePane({ kind: 'view', path, title: label }) !== null) {
+        e.preventDefault()
+      }
     },
     onAuxClick: (e: MouseEvent<HTMLAnchorElement>) => {
       if (e.button !== 1) return

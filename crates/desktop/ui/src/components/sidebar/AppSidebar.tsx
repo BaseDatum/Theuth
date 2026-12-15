@@ -9,7 +9,7 @@ import { secretsRequirements } from '@/components/library/requirements'
 import { broadcastRequirements } from '@/components/chat/requirements'
 import { Link, useNavigate, useRouterState } from '@tanstack/react-router'
 import { Bird, Feather, Hourglass, MessageCircle, Pyramid, Rss, Scale, Settings2, Vault } from 'lucide-react'
-import { type PointerEvent as ReactPointerEvent, type ReactNode, useEffect, useRef, useState } from 'react'
+import { type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode, useEffect, useRef, useState } from 'react'
 import { SidebarToggleIcon } from '@/components/icons/SidebarToggleIcon'
 import { EngineSwitcher } from '@/components/link/EngineSwitcher'
 import { Button } from '@/components/ui/button'
@@ -39,7 +39,7 @@ import { StatusStrip } from '@/components/plugins/StatusStrip'
 import { isMacDesktop } from '@/lib/hotkeys'
 import { isIos, isIpad } from '@/lib/platform'
 import { sectionOf } from '@/lib/nav'
-import { type DropPlacement, newDraft, safeRandomId, usePanes } from '@/lib/panes'
+import { type DragPayload, type DropPlacement, newDraft, openTabInActivePane, safeRandomId, usePanes } from '@/lib/panes'
 import { canPopout, openPopout } from '@/lib/popout'
 import { label } from '@/lib/chord'
 import { useShortcuts } from '@/lib/shortcuts'
@@ -236,6 +236,16 @@ export function AppSidebar({ session }: { session: string | undefined }) {
   const closeMobile = () => {
     if (isMobile) setOpenMobile(false)
   }
+  const openViewInTab = (e: ReactMouseEvent, path: string, title: string) => {
+    if (isMobile) {
+      setOpenMobile(false)
+      return
+    }
+    if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return
+    if (openTabInActivePane({ kind: 'view', path, title }) !== null) {
+      e.preventDefault()
+    }
+  }
   const openViewInPane = (path: string, title: string, fallback?: () => void) => {
     if (isMobile) setOpenMobile(false)
     openInPaneBeside({ kind: 'view', path, title }, navigate, {
@@ -254,18 +264,18 @@ export function AppSidebar({ session }: { session: string | undefined }) {
   const openNewTaskInPane = (placement?: DropPlacement) => {
     const project = inferProjectFromLocation(pathname, search)
     const key = safeRandomId().slice(0, 8)
-    openCreatedInPane(
-      { kind: 'tile', tileKind: 'new-task', key, props: { project }, title: 'New task' },
-      navigate,
-      {
-        placement,
-        isMobile,
-        fallback: () => {
-          if (isMobile) setOpenMobile(false)
-          openNewTaskModal({ project })
-        },
+    const payload: DragPayload = { kind: 'tile', tileKind: 'new-task', key, props: { project }, title: 'New task' }
+    if (!placement && !isMobile && openTabInActivePane(payload) !== null) {
+      return
+    }
+    openCreatedInPane(payload, navigate, {
+      placement,
+      isMobile,
+      fallback: () => {
+        if (isMobile) setOpenMobile(false)
+        openNewTaskModal({ project })
       },
-    )
+    })
   }
   const openNewTaskBeside = () => {
     const project = inferProjectFromLocation(pathname, search)
@@ -339,7 +349,7 @@ export function AppSidebar({ session }: { session: string | undefined }) {
                   onOpenWindow: () => void openPopout({ kind: 'page', path: '/attention' }),
                 }}
               >
-                <Link to="/attention" aria-label="Inbox" className={RAIL_ITEM} data-active={section === 'attention' || undefined} data-tour="nav-inbox" {...dragInbox}>
+                <Link to="/attention" aria-label="Inbox" className={RAIL_ITEM} data-active={section === 'attention' || undefined} data-tour="nav-inbox" {...dragInbox} onClick={(e) => openViewInTab(e, '/attention', 'Inbox')}>
                   <span className="relative inline-flex">
                     <Bird />
                     <AttentionBadge className={ICON_COUNT} />
@@ -398,7 +408,7 @@ export function AppSidebar({ session }: { session: string | undefined }) {
                   onOpenWindow: () => void openPopout({ kind: 'page', path: agentsTab.to }),
                 }}
               >
-                <Link to={agentsTab.to} aria-label="Agents" className={RAIL_ITEM} data-active={section === 'agents' || undefined} data-tour="nav-agents" {...dragAgents}>
+                <Link to={agentsTab.to} aria-label="Agents" className={RAIL_ITEM} data-active={section === 'agents' || undefined} data-tour="nav-agents" {...dragAgents} onClick={(e) => openViewInTab(e, agentsTab.to, 'Agents')}>
                   <Feather />
                 </Link>
               </RailTip>
@@ -412,7 +422,7 @@ export function AppSidebar({ session }: { session: string | undefined }) {
                   onOpenWindow: () => void openPopout({ kind: 'page', path: projectsTab.to }),
                 }}
               >
-                <Link to={projectsTab.to} aria-label="Projects" className={RAIL_ITEM} data-active={section === 'projects' || undefined} data-tour="nav-projects" {...dragProjects}>
+                <Link to={projectsTab.to} aria-label="Projects" className={RAIL_ITEM} data-active={section === 'projects' || undefined} data-tour="nav-projects" {...dragProjects} onClick={(e) => openViewInTab(e, projectsTab.to, projectsTab.to === '/tasks' ? 'Tasks' : 'Projects')}>
                   <Pyramid />
                 </Link>
               </RailTip>
@@ -427,7 +437,7 @@ export function AppSidebar({ session }: { session: string | undefined }) {
                   onOpenWindow: () => void openPopout({ kind: 'page', path: '/secrets' }),
                 }}
               >
-                <Link to="/secrets" preload="intent" aria-label="Vault" className={RAIL_ITEM} data-active={section === 'vault' || undefined} data-tour="nav-vault" {...dragVault}>
+                <Link to="/secrets" preload="intent" aria-label="Vault" className={RAIL_ITEM} data-active={section === 'vault' || undefined} data-tour="nav-vault" {...dragVault} onClick={(e) => openViewInTab(e, '/secrets', 'Vault')}>
                   <Vault />
                 </Link>
               </RailTip>
@@ -441,7 +451,7 @@ export function AppSidebar({ session }: { session: string | undefined }) {
                   onOpenWindow: () => void openPopout({ kind: 'page', path: '/costs' }),
                 }}
               >
-                <Link to="/costs" preload="intent" aria-label="Costs" className={RAIL_ITEM} data-active={section === 'costs' || undefined} data-tour="nav-costs" {...dragCosts}>
+                <Link to="/costs" preload="intent" aria-label="Costs" className={RAIL_ITEM} data-active={section === 'costs' || undefined} data-tour="nav-costs" {...dragCosts} onClick={(e) => openViewInTab(e, '/costs', 'Costs')}>
                   <Scale />
                 </Link>
               </RailTip>
@@ -472,7 +482,12 @@ export function AppSidebar({ session }: { session: string | undefined }) {
                 data-active={section === 'settings' || undefined}
                 data-tour="nav-settings"
                 {...dragSettings}
-                onClick={() => void settings(navigate, 'appearance')}
+                onClick={(e) => {
+                  if (!isMobile && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && openTabInActivePane({ kind: 'view', path: settingsPath, title: 'Settings' }) !== null) {
+                    return
+                  }
+                  void settings(navigate, 'appearance')
+                }}
               >
                 <Settings2 />
                 {pending !== null && <span className="absolute top-1.5 right-1.5 size-1.5 rounded-full bg-fg-tertiary" aria-label="update ready" />}
@@ -521,7 +536,7 @@ export function AppSidebar({ session }: { session: string | undefined }) {
         <SidebarMenu className="px-1.5">
           <Capability required={attentionRequirements} hide><SidebarMenuItem className="group/popout-row" data-tour="nav-inbox">
             <SidebarMenuButton asChild isActive={section === 'attention'} className={cn('h-9 rounded-[10px] px-2.5', pad)}>
-              <Link to="/attention" {...dragInbox} onClick={closeMobile}>
+              <Link to="/attention" {...dragInbox} onClick={(e) => openViewInTab(e, '/attention', 'Inbox')}>
                 <Bird /> Inbox
                 <AttentionBadge />
               </Link>
@@ -581,7 +596,7 @@ export function AppSidebar({ session }: { session: string | undefined }) {
           </SidebarMenuItem></Capability>
           {agentsTab && (<SidebarMenuItem className="group/popout-row" data-tour="nav-agents">
             <SidebarMenuButton asChild isActive={section === 'agents'} className={cn('h-9 rounded-[10px] px-2.5', pad)}>
-              <Link to={agentsTab.to} {...dragAgents} onClick={closeMobile}>
+              <Link to={agentsTab.to} {...dragAgents} onClick={(e) => openViewInTab(e, agentsTab.to, 'Agents')}>
                 <Feather /> Agents
               </Link>
             </SidebarMenuButton>
@@ -594,7 +609,7 @@ export function AppSidebar({ session }: { session: string | undefined }) {
           </SidebarMenuItem>)}
           {projectsTab && (<SidebarMenuItem className="group/popout-row" data-tour="nav-projects">
             <SidebarMenuButton asChild isActive={section === 'projects'} className={cn('h-9 rounded-[10px] px-2.5', pad)}>
-              <Link to={projectsTab.to} {...dragProjects} onClick={closeMobile}>
+              <Link to={projectsTab.to} {...dragProjects} onClick={(e) => openViewInTab(e, projectsTab.to, projectsTab.to === '/tasks' ? 'Tasks' : 'Projects')}>
                 <Pyramid /> Projects
               </Link>
             </SidebarMenuButton>
@@ -608,7 +623,7 @@ export function AppSidebar({ session }: { session: string | undefined }) {
           <LibraryRow className="h-9 rounded-[10px] px-2.5" />
           <Capability required={secretsRequirements} hide><SidebarMenuItem className="group/popout-row" data-tour="nav-vault">
             <SidebarMenuButton asChild isActive={section === 'vault'} className={cn('h-9 rounded-[10px] px-2.5', pad)}>
-              <Link to="/secrets" preload="intent" {...dragVault} onClick={closeMobile}>
+              <Link to="/secrets" preload="intent" {...dragVault} onClick={(e) => openViewInTab(e, '/secrets', 'Vault')}>
                 <Vault /> Vault
               </Link>
             </SidebarMenuButton>
@@ -622,7 +637,7 @@ export function AppSidebar({ session }: { session: string | undefined }) {
           {/* Sky, 2026-11-02: the costs dashboard (160) gets its own row; the HUD SPEND button stays too. */}
           <Capability required={costsRequirements} hide><SidebarMenuItem className="group/popout-row" data-tour="nav-costs">
             <SidebarMenuButton asChild isActive={section === 'costs'} className={cn('h-9 rounded-[10px] px-2.5', pad)}>
-              <Link to="/costs" preload="intent" {...dragCosts} onClick={closeMobile}>
+              <Link to="/costs" preload="intent" {...dragCosts} onClick={(e) => openViewInTab(e, '/costs', 'Costs')}>
                 <Scale /> Costs
               </Link>
             </SidebarMenuButton>
@@ -652,9 +667,16 @@ export function AppSidebar({ session }: { session: string | undefined }) {
               isActive={section === 'settings'}
               className={cn('h-9 rounded-[10px] px-2.5', pad)}
               {...dragSettings}
-              onClick={() => {
-                closeMobile()
-                void (isMobile ? navigate({ to: '/settings' }) : settings(navigate, 'appearance'))
+              onClick={(e) => {
+                if (isMobile) {
+                  closeMobile()
+                  void navigate({ to: '/settings' })
+                  return
+                }
+                if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && openTabInActivePane({ kind: 'view', path: settingsPath, title: 'Settings' }) !== null) {
+                  return
+                }
+                void settings(navigate, 'appearance')
               }}
             >
               <Settings2 /> Settings
