@@ -1,5 +1,5 @@
 import './test-dom'
-import { createElement } from 'react'
+import { act, createElement } from 'react'
 import { afterEach, beforeEach, expect, test } from 'vitest'
 import { INSTALLED_SKILLS, buttonByText, builtinCategories, click, radio, render, skillMetas, summary, type Rendered } from '@/components/profiles/test-kit'
 import { makeApi } from '@/rpc/bindings/client'
@@ -26,6 +26,11 @@ const transport = {
       case 'profile_delete':
         if (params.length !== 1 || typeof params[0] !== 'string') throw new Error('-32602 invalid type: map, expected a string')
         return null as T
+      case 'profile_measure': {
+        const [profile] = params
+        if (params.length !== 1 || typeof profile !== 'object' || profile === null || Array.isArray(profile)) throw new Error('-32602 invalid type: expected struct Profile')
+        return { token_size: 13_000, measured_bytes: 52_000, everything_size: 40_000, everything_measured_bytes: 160_000, token_model: 'claude-sonnet-4' } as T
+      }
       case 'list_builtins':
         return builtinCategories() as T
       case 'list_skills':
@@ -87,4 +92,22 @@ test('Duplicate reaches the transport as profile_put with the new name', async (
       params: [{ name: 'research-copy', description: 'Reading and web', groups: { files: 'included', web: 'on_request' }, skills: ['*'], mcp: ['mcp:github'], tools: ['grep'] }],
     },
   ])
+})
+
+test('editing a group reaches the transport as profile_measure with params [Profile] before Save', async () => {
+  mounted = await render(createElement(Profiles))
+  await flush()
+  await click(radio(mounted.host, 'web', 'included'))
+  await act(async () => {
+    await new Promise((r) => setTimeout(r, 260))
+  })
+  await flush()
+  expect(sent('profile_measure')).toEqual([
+    {
+      method: 'profile_measure',
+      params: [{ name: 'research', description: 'Reading and web', groups: { files: 'included', web: 'included' }, skills: ['*'], mcp: ['mcp:github'], tools: ['grep'] }],
+    },
+  ])
+  expect(sent('profile_put')).toEqual([])
+  expect(mounted.host.querySelector('[data-token-delta]')?.textContent).toContain('+2.5k tok')
 })

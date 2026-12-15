@@ -31,6 +31,13 @@ export function formatTokens(n: number): string {
   return `${scaled}${unit[0]} tok`
 }
 
+/** Signed token delta label (`+2.4k tok`, `-800 tok`, `0 tok`); formatting only, never estimated. */
+export function formatTokenDelta(delta: number): string {
+  if (!Number.isFinite(delta)) return '— tok'
+  if (delta === 0) return '0 tok'
+  return `${delta > 0 ? '+' : '-'}${formatTokens(Math.abs(delta))}`
+}
+
 /**
  * A readable name for a group id (`web_search` gives `Web search`). The engine's own label wins when the caller has
  * one (`list_builtins` carries a `label` per category id): pass it as `engineLabel`.

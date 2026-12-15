@@ -52,6 +52,13 @@ export function canonical(d: Draft): string {
   return JSON.stringify({ name: p.name, description: p.description, groups: Object.entries(p.groups ?? {}).sort(([a], [b]) => a.localeCompare(b)), skills: sorted(p.skills), mcp: sorted(p.mcp), tools: sorted(p.tools) })
 }
 
+/** Order- and `off`-insensitive form of only the fields that affect measured prompt tokens (groups, skills, mcp, tools). */
+export function loadoutCanonical(d: Draft): string {
+  const p = draftToProfile(d)
+  const sorted = (v: string[] | undefined) => [...(v ?? [])].sort()
+  return JSON.stringify({ groups: Object.entries(p.groups ?? {}).sort(([a], [b]) => a.localeCompare(b)), skills: sorted(p.skills), mcp: sorted(p.mcp), tools: sorted(p.tools) })
+}
+
 export const NAME_MAX = 64
 const NAME = /^[a-z0-9][a-z0-9_-]*$/
 

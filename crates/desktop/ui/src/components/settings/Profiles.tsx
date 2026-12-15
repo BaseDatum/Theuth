@@ -5,10 +5,10 @@ import { cn } from 'cn'
 import { Empty, errorText } from '@/components/settings/shared'
 import { SuggestedProfiles } from '@/components/profiles/SuggestedProfiles'
 import { GroupStateControl } from '@/components/profiles/GroupStateControl'
-import { GROUP_STATES, STATE_HELP, formatTokens, groupLabel, stateLabel } from '@/components/profiles/format'
+import { GROUP_STATES, STATE_HELP, formatTokenDelta, formatTokens, groupLabel, stateLabel } from '@/components/profiles/format'
 import { McpServerPicker, SkillPicker, ToolPicker } from '@/components/profiles/pickers'
 import { canonical, draftFromProfile, draftFromSummary, draftToProfile, duplicateDraft, emptyDraft, nameProblem, NAME_MAX, type Draft } from '@/components/profiles/draft'
-import { groupIds, useDeleteProfile, useGroupMeta, useProfileDraftSupported, useProfileHolders, useProfiles, useProfilesSupported, usePutProfile, useSkillOptions, type GroupMeta, type ProfileHolder } from '@/components/profiles/queries'
+import { groupIds, useDebouncedProfileMeasure, useDeleteProfile, useGroupMeta, useProfileDraftSupported, useProfileHolders, useProfiles, useProfilesSupported, usePutProfile, useSkillOptions, type GroupMeta, type ProfileHolder } from '@/components/profiles/queries'
 import { EMPTY as EMPTY_CHAT_DRAFT, useDrafts } from '@/lib/drafts'
 import type { GroupState } from '@/rpc/bindings/method.agent.input'
 import {
@@ -30,7 +30,7 @@ import type { ProfileSummary } from '@/rpc/bindings/method.agent.output'
 /** Prompt pre-filled into a new chat when the user asks theuth to draft a profile. */
 export const PROFILE_DRAFT_PROMPT = 'Draft a tool profile for me with profile_draft. Here is what I want this workflow to do: '
 
-type NewSeed = { draft: Draft; from: string; kind: 'duplicate' | 'template' }
+type NewSeed = { draft: Draft; from: string; kind: 'duplicate' | 'template'; baseTokens: number }
 
 /** What is open on the right (or in the phone sheet): a saved profile, or a new one (blank, duplicated, or from a built-in template). `null` = nothing. */
 type Sel = { kind: 'profile'; name: string } | { kind: 'new'; seed?: NewSeed; seq?: number } | null
@@ -73,7 +73,7 @@ function ProfilesPanel() {
 
   function startFrom(source: ProfileSummary, kind: 'duplicate' | 'template') {
     const suffix = kind === 'template' ? 'custom' : 'copy'
-    const nextSeed: NewSeed = { draft: duplicateDraft(source, existing, skills.names, suffix), from: source.name, kind }
+    const nextSeed: NewSeed = { draft: duplicateDraft(source, existing, skills.names, suffix), from: source.name, kind, baseTokens: source.token_size }
     setTemplatesOpen(false)
     go({ kind: 'new', seed: nextSeed, seq: ++seq.current })
   }
@@ -421,6 +421,11 @@ function ProfileEditor({
   const [draft, setDraft] = useState<Draft>(() => (seed ? seed.draft : base))
   const [touched, setTouched] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
+  const measureBase = seed ? seed.draft : base
+  const baseTokens = summary ? summary.token_size : seed?.baseTokens
+  const liveMeasure = useDebouncedProfileMeasure(draft, measureBase, baseTokens)
+  const deltaTokens = liveMeasure.result && baseTokens !== undefined ? liveMeasure.result.token_size - baseTokens : undefined
+  const pctOfEverything = liveMeasure.result && liveMeasure.result.everything_size > 0 ? Math.round((liveMeasure.result.token_size / liveMeasure.result.everything_size) * 100) : undefined
   const put = usePutProfile({
     onSuccess: (saved) => {
       const next = draftFromProfile(saved)
@@ -565,6 +570,17 @@ function ProfileEditor({
         >
           {put.isPending ? 'Saving…' : fresh ? 'Create profile' : 'Save'}
         </Button>
+        {liveMeasure.active && (
+          <span className="text-xs text-fg-secondary tabular-nums">
+            {liveMeasure.pending ? (
+              'Measuring…'
+            ) : liveMeasure.result && deltaTokens !== undefined ? (
+              <DeltaPill delta={deltaTokens} />
+            ) : liveMeasure.result ? (
+              formatTokens(liveMeasure.result.token_size)
+            ) : null}
+          </span>
+        )}
         {dirty && (
           <Button variant="ghost" disabled={busy} onClick={() => (put.reset(), setDraft(base))} className="pointer-coarse:min-h-11">
             Discard changes
@@ -602,9 +618,53 @@ function ProfileEditor({
               {seed.kind === 'template' ? `Started from built-in template “${seed.from}”.` : `Duplicated from “${seed.from}”.`} Pick a name and save to create it.
             </p>
           )}
-          <p className="text-[13px] text-fg-secondary" aria-busy={measuring}>
-            {fresh ? (
-              'Its size is measured by the engine after the first save.'
+          <p className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[13px] text-fg-secondary" aria-busy={measuring || liveMeasure.pending}>
+            {liveMeasure.active ? (
+              liveMeasure.pending ? (
+                <>
+                  {baseTokens !== undefined && <span className="tabular-nums">{formatTokens(baseTokens)}</span>}
+                  {baseTokens !== undefined && <span aria-hidden>→</span>}
+                  <span data-token-delta="pending">Measuring…</span>
+                </>
+              ) : liveMeasure.result ? (
+                <>
+                  {baseTokens !== undefined && (
+                    <>
+                      <span className="text-fg-tertiary tabular-nums">{formatTokens(baseTokens)}</span>
+                      <span aria-hidden>→</span>
+                    </>
+                  )}
+                  <span
+                    className="font-medium text-fg-primary tabular-nums"
+                    title={`${liveMeasure.result.measured_bytes.toLocaleString()} bytes · measured for ${liveMeasure.result.token_model}`}
+                  >
+                    {formatTokens(liveMeasure.result.token_size)}
+                  </span>
+                  {deltaTokens !== undefined && <DeltaPill delta={deltaTokens} dataAttr />}
+                  {liveMeasure.stepDelta !== null && deltaTokens !== undefined && liveMeasure.stepDelta !== deltaTokens && (
+                    <span className="text-xs text-fg-tertiary tabular-nums">(last change {formatTokenDelta(liveMeasure.stepDelta)})</span>
+                  )}
+                  {pctOfEverything !== undefined && (
+                    <span className="text-xs text-fg-tertiary tabular-nums">
+                      · {pctOfEverything}% of Everything ({formatTokens(liveMeasure.result.everything_size)})
+                    </span>
+                  )}
+                </>
+              ) : liveMeasure.error ? (
+                <>
+                  {baseTokens !== undefined && <span className="font-medium text-fg-primary tabular-nums">{formatTokens(baseTokens)}</span>}
+                  <span className="text-xs text-danger">Could not measure preview: {errorText(liveMeasure.error)}</span>
+                </>
+              ) : null
+            ) : fresh ? (
+              baseTokens !== undefined ? (
+                <>
+                  <span className="font-medium text-fg-primary tabular-nums">{formatTokens(baseTokens)}</span>
+                  <span>· from {seed?.from}; edits measure live before save</span>
+                </>
+              ) : (
+                'Its size is measured by the engine after the first save.'
+              )
             ) : (
               <>
                 <span className="font-medium text-fg-primary tabular-nums" title={`${summary.measured_bytes.toLocaleString()} bytes · measured for ${summary.token_model}`}>
@@ -637,6 +697,23 @@ function ProfileEditor({
         </AlertDialogContent>
       </AlertDialog>
     </div>
+  )
+}
+
+function DeltaPill({ delta, dataAttr = false }: { delta: number; dataAttr?: boolean }) {
+  const tone =
+    delta > 0
+      ? 'border-warning-border/60 bg-warning-bg text-fg-primary'
+      : delta < 0
+        ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+        : 'border-border-subtle bg-layer-2 text-fg-secondary'
+  return (
+    <span
+      data-token-delta={dataAttr ? String(delta) : undefined}
+      className={cn('inline-flex items-center rounded-full border px-2 py-0.5 text-xs font-medium tabular-nums', tone)}
+    >
+      {formatTokenDelta(delta)}
+    </span>
   )
 }
 

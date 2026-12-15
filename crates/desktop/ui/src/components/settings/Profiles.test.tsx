@@ -19,6 +19,7 @@ const api = vi.hoisted(() => ({
   profiles_list: vi.fn(),
   profile_put: vi.fn(),
   profile_delete: vi.fn(),
+  profile_measure: vi.fn(),
   agents_list: vi.fn(),
   list_builtins: vi.fn(),
   list_skills: vi.fn(),
@@ -49,6 +50,7 @@ beforeEach(() => {
   api.profiles_list.mockImplementation(async () => structuredClone(stored))
   api.profile_put.mockImplementation(async (p: Profile) => ({ name: p.name!, description: p.description, groups: p.groups!, skills: p.skills!, mcp: p.mcp!, tools: p.tools! }))
   api.profile_delete.mockResolvedValue(null)
+  api.profile_measure.mockResolvedValue({ token_size: 16_600, measured_bytes: 66_400, everything_size: 42_000, everything_measured_bytes: 168_000, token_model: 'claude-sonnet-4' })
   api.agents_list.mockResolvedValue([])
   api.list_builtins.mockResolvedValue(builtinCategories())
   api.list_skills.mockResolvedValue(skillMetas())
@@ -394,6 +396,92 @@ describe('Describe it and let theuth draft it', () => {
     useConnection.setState({ discovery: withMethods('profiles_list', 'profile_put', 'profile_delete', 'list_builtins', 'list_skills') })
     const host = await open()
     expect(buttonByText(host, 'Describe it and let theuth draft it')).toBeUndefined()
+  })
+})
+
+describe('Live token delta via profile_measure', () => {
+  const waitDebounce = async () => {
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 260))
+    })
+    await flush()
+  }
+
+  test('group toggle, skill/MCP/tool pick and remove show debounced engine-measured delta before Save', async () => {
+    api.profile_measure.mockImplementation(async (p: Profile) => {
+      const groups = Object.values(p.groups ?? {}).filter((s) => s === 'included').length
+      const skills = (p.skills ?? []).length
+      const mcp = (p.mcp ?? []).length
+      const tools = (p.tools ?? []).length
+      const token_size = 10_000 + groups * 2_000 + skills * 600 + mcp * 1_200 + tools * 400
+      return { token_size, measured_bytes: token_size * 4, everything_size: 40_000, everything_measured_bytes: 160_000, token_model: 'claude-sonnet-4' }
+    })
+    const host = await open()
+    // Clean saved profile: no profile_measure call yet.
+    expect(api.profile_measure).not.toHaveBeenCalled()
+
+    // 1. Rapid group toggles coalesce into one debounced call; research starts at 14_200.
+    await click(radio(host, 'web', 'included'))
+    await click(radio(host, 'shell', 'included'))
+    expect(api.profile_measure).not.toHaveBeenCalled()
+    await waitDebounce()
+    expect(api.profile_measure).toHaveBeenCalledTimes(1)
+    // 3 included groups (files, web, shell), 1 skill (*), 1 mcp, 1 tool -> 10000 + 6000 + 600 + 1200 + 400 = 18_200 (+4k tok vs 14.2k)
+    expect(host.querySelector('[data-token-delta]')?.textContent).toContain('+4k tok')
+    expect(host.textContent).toContain('18.2k tok')
+    expect(api.profile_put).not.toHaveBeenCalled()
+
+    // 2. Picking a single tool updates delta before Save.
+    await typeInto(byLabel<HTMLInputElement>(host, 'Add tool'), 'read_file')
+    await act(async () => byLabel(host, 'Add tool').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })))
+    await waitDebounce()
+    expect(api.profile_measure).toHaveBeenCalledTimes(2)
+    // +400 -> 18_600 (+4.4k tok)
+    expect(host.querySelector('[data-token-delta]')?.textContent).toContain('+4.4k tok')
+
+    // 3. Removing that single tool updates delta again.
+    await click(byLabel(host, 'Remove read_file from single tools'))
+    await waitDebounce()
+    expect(api.profile_measure).toHaveBeenCalledTimes(3)
+    expect(host.querySelector('[data-token-delta]')?.textContent).toContain('+4k tok')
+
+    // 4. Adding an MCP server updates delta.
+    await typeInto(byLabel<HTMLInputElement>(host, 'Add MCP server'), 'linear')
+    await act(async () => byLabel(host, 'Add MCP server').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })))
+    await waitDebounce()
+    expect(api.profile_measure).toHaveBeenCalledTimes(4)
+    // +1200 -> 19_400 (+5.2k tok)
+    expect(host.querySelector('[data-token-delta]')?.textContent).toContain('+5.2k tok')
+
+    // 5. Removing an MCP server updates delta.
+    await click(byLabel(host, 'Remove linear from mcp servers'))
+    await waitDebounce()
+    expect(api.profile_measure).toHaveBeenCalledTimes(5)
+    expect(host.querySelector('[data-token-delta]')?.textContent).toContain('+4k tok')
+
+    // 6. Toggling skills off (uncheck All skills) updates delta.
+    const allSkillsBox = host.querySelector<HTMLInputElement>('[aria-label="Skills"] input[type="checkbox"]')!
+    await click(allSkillsBox)
+    await waitDebounce()
+    expect(api.profile_measure).toHaveBeenCalledTimes(6)
+    // 0 skills -> 17_600 (+3.4k tok)
+    expect(host.querySelector('[data-token-delta]')?.textContent).toContain('+3.4k tok')
+    expect(api.profile_put).not.toHaveBeenCalled()
+  })
+
+  test('an engine without profile_measure makes no profile_measure call and shows no estimated delta', async () => {
+    useConnection.setState({
+      discovery: {
+        ...disconnected(),
+        phase: 'ready',
+        document: { methods: ['profiles_list', 'profile_put', 'profile_delete', 'list_builtins', 'list_skills'].map((name) => ({ name })), 'x-theuth': { subscriptions: [], events: [] } } as never,
+      },
+    })
+    const host = await open()
+    await click(radio(host, 'web', 'included'))
+    await waitDebounce()
+    expect(api.profile_measure).not.toHaveBeenCalled()
+    expect(host.querySelector('[data-token-delta]')).toBeNull()
   })
 })
 
