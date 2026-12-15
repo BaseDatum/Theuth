@@ -4,15 +4,16 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::Context;
 use sqlx::sqlite::{
-    SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions, SqliteQueryResult,
-    SqliteSynchronous,
+    SqliteConnectOptions, SqliteConnection, SqliteJournalMode, SqlitePool, SqlitePoolOptions,
+    SqliteQueryResult, SqliteSynchronous,
 };
-use sqlx::{FromRow, QueryBuilder};
+use sqlx::{Connection, FromRow, QueryBuilder};
 
 use crate::parse::ParsedFile;
 
@@ -1059,15 +1060,18 @@ pub async fn ambiguous_named(
 
 // --- rank (60 §7) ---------------------------------------------------------
 
-/// How many `INSERT` statements [`update_ranks`] executed. One statement
-/// covers up to [`ROWS_PER_INSERT`] rows; a per-row write would report one
-/// insert per row.
+/// How many `INSERT` statements and SQLite commits [`update_ranks`] executed.
+/// One `INSERT` covers up to [`ROWS_PER_INSERT`] rows; a per-row write would
+/// report one insert per row, and dropping the wrapping transaction reports
+/// one commit per autocommit statement instead of `1`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RankInserts {
     /// `INSERT` statements that wrote `files.rank`.
     pub files: usize,
     /// `INSERT` statements that wrote `symbols.rank`.
     pub symbols: usize,
+    /// SQLite transaction commits observed on the connection during the write.
+    pub commits: usize,
 }
 
 /// Rows per `INSERT` in [`update_ranks`]. The repo test asserts the write
@@ -1085,16 +1089,39 @@ pub async fn update_ranks(
     files: &[(i64, f64)],
     symbols: &[(i64, f64)],
 ) -> anyhow::Result<RankInserts> {
-    let mut tx = pool.begin().await?;
+    let mut conn = pool.acquire().await?;
+    let commits = Arc::new(AtomicUsize::new(0));
+    {
+        let counter = Arc::clone(&commits);
+        conn.lock_handle().await?.set_commit_hook(move || {
+            counter.fetch_add(1, Ordering::Relaxed);
+            true
+        });
+    }
+    let res = update_ranks_on(&mut conn, files, symbols).await;
+    if let Ok(mut handle) = conn.lock_handle().await {
+        handle.remove_commit_hook();
+    }
+    let (file_inserts, symbol_inserts) = res?;
+    Ok(RankInserts {
+        files: file_inserts,
+        symbols: symbol_inserts,
+        commits: commits.load(Ordering::Relaxed),
+    })
+}
+
+async fn update_ranks_on(
+    conn: &mut SqliteConnection,
+    files: &[(i64, f64)],
+    symbols: &[(i64, f64)],
+) -> anyhow::Result<(usize, usize)> {
+    let mut tx = conn.begin().await?;
     sqlx::query(
         "CREATE TEMP TABLE IF NOT EXISTS rank_res (id INTEGER PRIMARY KEY, rank REAL NOT NULL)",
     )
     .execute(&mut *tx)
     .await?;
-    let mut wrote = RankInserts {
-        files: 0,
-        symbols: 0,
-    };
+    let (mut file_inserts, mut symbol_inserts) = (0usize, 0usize);
     for (table, rows) in [("files", files), ("symbols", symbols)] {
         sqlx::query("DELETE FROM rank_res")
             .execute(&mut *tx)
@@ -1106,9 +1133,9 @@ pub async fn update_ranks(
             });
             q.build().execute(&mut *tx).await?;
             if table == "symbols" {
-                wrote.symbols += 1;
+                symbol_inserts += 1;
             } else {
-                wrote.files += 1;
+                file_inserts += 1;
             }
         }
         if table == "symbols" {
@@ -1128,7 +1155,7 @@ pub async fn update_ranks(
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
-    Ok(wrote)
+    Ok((file_inserts, symbol_inserts))
 }
 
 /// The stored map: every ranked definition, best first (`code_map` without
@@ -1886,5 +1913,55 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(remaining_cochanges, 0);
+    }
+
+    #[tokio::test]
+    async fn update_ranks_commits_in_a_single_transaction() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("index.sqlite");
+        let pool = open(&db_path, dir.path()).await.unwrap();
+
+        let count = ROWS_PER_INSERT + 5;
+        let mut tx = pool.begin().await.unwrap();
+        let mut file_ranks = Vec::with_capacity(count);
+        let mut sym_ranks = Vec::with_capacity(count);
+        for i in 0..count {
+            let fid: i64 = sqlx::query_scalar(
+                "INSERT INTO files (path, mtime_ns, size, language, lines) VALUES (?, 1, 10, 'rust', 5) RETURNING id",
+            )
+            .bind(format!("f{i}.rs"))
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+            let sid: i64 = sqlx::query_scalar(
+                "INSERT INTO symbols (file_id, name, kind, line_start, line_end, byte_start, byte_end, signature, moniker) \
+                 VALUES (?, ?, 'fn', 1, 2, 0, 5, 'fn f()', ?) RETURNING id",
+            )
+            .bind(fid)
+            .bind(format!("f{i}"))
+            .bind(format!("f{i}.rs::f{i}"))
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+            file_ranks.push((fid, (i + 1) as f64));
+            sym_ranks.push((sid, (i + 1) as f64 * 0.5));
+        }
+        tx.commit().await.unwrap();
+
+        let cold = update_ranks(&pool, &file_ranks, &sym_ranks).await.unwrap();
+        assert_eq!(cold.files, count.div_ceil(ROWS_PER_INSERT));
+        assert_eq!(cold.symbols, count.div_ceil(ROWS_PER_INSERT));
+        assert_eq!(
+            cold.commits, 1,
+            "update_ranks must commit once across all file/symbol batches"
+        );
+
+        let warm = update_ranks(&pool, &file_ranks, &sym_ranks).await.unwrap();
+        assert_eq!(warm.files, cold.files);
+        assert_eq!(warm.symbols, cold.symbols);
+        assert_eq!(
+            warm.commits, 1,
+            "warm update_ranks must also commit in a single transaction"
+        );
     }
 }
