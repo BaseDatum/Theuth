@@ -903,6 +903,7 @@
   "transcribe",
   "unarchive_environment",
   "undo",
+  "unload_session",
   "unsubscribe_events",
   "unsubscribe_file_view",
   "unsubscribe_pty",
