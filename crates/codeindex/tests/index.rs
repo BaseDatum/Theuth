@@ -2175,8 +2175,13 @@ async fn map_and_symbol() {
     let warm = t.elapsed();
     let (nodes, cold_iter, warm_iter) = (cold_p.files, cold_p.iterations, warm_p.iterations);
     eprintln!(
-        "rank::persist: {nodes} nodes; cold {cold_iter} iterations {cold:?} ({} file / {} symbol inserts); warm {warm_iter} iterations {warm:?} ({} file / {} symbol inserts)",
-        cold_p.file_inserts, cold_p.symbol_inserts, warm_p.file_inserts, warm_p.symbol_inserts
+        "rank::persist: {nodes} nodes; cold {cold_iter} iterations {cold:?} ({} file / {} symbol inserts, {} commit); warm {warm_iter} iterations {warm:?} ({} file / {} symbol inserts, {} commit)",
+        cold_p.file_inserts,
+        cold_p.symbol_inserts,
+        cold_p.commits,
+        warm_p.file_inserts,
+        warm_p.symbol_inserts,
+        warm_p.commits
     );
     let t = std::time::Instant::now();
     let g = codeindex::rank::Graph::load(&ri.pool).await.unwrap();
@@ -2227,6 +2232,14 @@ async fn map_and_symbol() {
         "symbol ranks must be written in batches of {batch}, not one statement per row"
     );
     assert_eq!(warm_p.symbol_inserts, cold_p.symbol_inserts);
+    assert_eq!(
+        cold_p.commits, 1,
+        "rank persist must wrap all file/symbol rank writes in one transaction"
+    );
+    assert_eq!(
+        warm_p.commits, 1,
+        "warm rank persist must wrap all file/symbol rank writes in one transaction"
+    );
     assert!(
         cold_p.file_inserts < nodes && cold_p.symbol_inserts < cold_p.symbol_rows,
         "per-row inserts: {} file statements for {nodes} files, {} symbol statements for {} rows",
