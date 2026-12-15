@@ -14,7 +14,10 @@ import { useApprovals } from '@/store/approvals'
 import { empty } from '@/store/reduce'
 import { useSessions } from '@/store/sessions'
 import { LOCAL, useEngines } from '@/link/engines'
+import { queryKeys } from '@/lib/rpc'
+import { useConnection } from '@/store/connection'
 import { EngineChip, SessionItem } from './SessionItem'
+import { formatRelativeLastActive } from './SessionMetaChips'
 
 const navigate = vi.fn()
 const select = vi.fn()
@@ -172,7 +175,8 @@ test('a pinned chat shows a muted pin leftmost in its row, before the title; an 
   const pin = glyph('Pinned')
   expect(pin.querySelector('.lucide-pin')).not.toBeNull()
   expect(pin.className).toContain('text-fg-tertiary/70')
-  expect(link.firstElementChild).toBe(pin)
+  const line1 = link.querySelector('[data-session-line="1"]') ?? link
+  expect(line1.firstElementChild).toBe(pin)
   await unmount()
   document.body.innerHTML = ''
   await mount()
@@ -347,4 +351,152 @@ test.each([
   await act(async () => root.render(createElement(QueryClientProvider, { client: qc }, createElement(EngineChip, { owner: 'xeus', epoch: 2, home }))))
   expect(host.querySelector('span')?.getAttribute('title')).toContain(text)
   await act(async () => root.unmount())
+})
+
+async function mountItem(
+  overrides: Partial<ComponentProps<typeof SessionItem>> = {},
+  opts: { styles?: { name: string; icon: string | null; color: string | null }[]; defaultModel?: string } = {},
+) {
+  const host = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(host)
+  client = new QueryClient()
+  if (opts.styles) client.setQueryData(queryKeys.projectStyles, opts.styles)
+  useConnection.setState({ info: opts.defaultModel ? ({ default_model: opts.defaultModel } as never) : null })
+  await act(async () =>
+    root.render(
+      createElement(
+        QueryClientProvider,
+        { client },
+        createElement(
+          SidebarProvider,
+          null,
+          createElement(SessionItem, {
+            id: 's-meta',
+            title: 'Metadata session',
+            created: '2026-12-15T12:00:00Z',
+            updatedAt: '2026-12-15T13:51:00Z',
+            finishedAt: '2026-12-15T13:51:00Z',
+            tags: [],
+            pinned: false,
+            archived: false,
+            project: 'orion',
+            owner: '',
+            epoch: 1,
+            here: true,
+            running: false,
+            endless: false,
+            memory: 'epochs',
+            model: 'anthropic/claude-opus-4-1',
+            subagents: undefined,
+            active: false,
+            openInPane: false,
+            selected: false,
+            selecting: false,
+            select,
+            ...overrides,
+          }),
+        ),
+      ),
+    ),
+  )
+  unmount = async () => {
+    await act(async () => root.unmount())
+  }
+  return host
+}
+
+test('pinned and active rows render the chip row, and an inactive unpinned row does not', async () => {
+  useSessions.setState({ sessions: {} })
+
+  // Inactive unpinned row stays one line (no chip row).
+  await mountItem({ pinned: false, active: false, openInPane: false, running: false })
+  expect(document.querySelector('[data-session-chips]')).toBeNull()
+  await unmount()
+  document.body.innerHTML = ''
+
+  // Pinned row renders the chip row.
+  await mountItem({ pinned: true, active: false, running: false })
+  expect(document.querySelector('[data-session-chips]')).not.toBeNull()
+  await unmount()
+  document.body.innerHTML = ''
+
+  // Active route row renders the chip row.
+  await mountItem({ pinned: false, active: true, running: false })
+  expect(document.querySelector('[data-session-chips]')).not.toBeNull()
+  await unmount()
+  document.body.innerHTML = ''
+
+  // Session open in another split pane renders the chip row.
+  await mountItem({ pinned: false, active: false, openInPane: true, running: false })
+  expect(document.querySelector('[data-session-chips]')).not.toBeNull()
+  await unmount()
+  document.body.innerHTML = ''
+
+  // Session running a turn right now renders the chip row.
+  await mountItem({ pinned: false, active: false, running: true })
+  expect(document.querySelector('[data-session-chips]')).not.toBeNull()
+})
+
+test('the chip row shows project (with icon and colour), context mode, last active and non-default model or agent', async () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(new Date('2026-12-15T13:54:00Z'))
+  useSessions.setState({ sessions: {} })
+  try {
+    await mountItem(
+      {
+        pinned: true,
+        project: 'orion',
+        memory: 'endless',
+        endless: true,
+        finishedAt: '2026-12-15T13:51:00Z',
+        model: 'openai/gpt-5-mini',
+      },
+      {
+        styles: [{ name: 'orion', icon: 'Rocket', color: 'lapis' }],
+        defaultModel: 'anthropic/claude-opus-4-1',
+      },
+    )
+    const projectChip = document.querySelector<HTMLElement>('[data-chip="project"]')!
+    expect(projectChip.textContent).toBe('orion')
+    expect(projectChip.querySelector('.lucide-rocket')).not.toBeNull()
+    expect(projectChip.querySelector('svg')?.getAttribute('class')).toContain('text-project-lapis')
+    expect(document.querySelector('[data-chip="context"]')?.textContent).toBe('Fractal')
+    expect(document.querySelector('[data-chip="last-active"]')?.textContent).toBe('3m')
+    expect(document.querySelector('[data-chip="runtime"]')?.textContent).toBe('gpt-5-mini')
+
+    // Matching the default model hides the runtime chip.
+    await unmount()
+    document.body.innerHTML = ''
+    await mountItem(
+      {
+        pinned: true,
+        project: 'orion',
+        memory: 'log',
+        log: true,
+        finishedAt: '2026-12-15T11:54:00Z',
+        model: 'anthropic/claude-opus-4-1',
+      },
+      { defaultModel: 'anthropic/claude-opus-4-1' },
+    )
+    expect(document.querySelector('[data-chip="context"]')?.textContent).toBe('Log')
+    expect(document.querySelector('[data-chip="last-active"]')?.textContent).toBe('2h')
+    expect(document.querySelector('[data-chip="runtime"]')).toBeNull()
+
+    // External harness shows its agent name on the runtime chip.
+    await unmount()
+    document.body.innerHTML = ''
+    await mountItem({ pinned: true, agent: 'codex', harnessModel: 'gpt-5-codex', finishedAt: '2026-12-14T10:00:00Z' })
+    expect(document.querySelector('[data-chip="runtime"]')?.textContent).toBe('codex')
+    expect(formatRelativeLastActive('2026-12-14T10:00:00Z', Date.parse('2026-12-15T13:54:00Z'))).toBe('Mon')
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+test('no project chip is rendered when the session has no project', async () => {
+  useSessions.setState({ sessions: {} })
+  await mountItem({ pinned: true, project: null, memory: 'epochs' })
+  expect(document.querySelector('[data-session-chips]')).not.toBeNull()
+  expect(document.querySelector('[data-chip="project"]')).toBeNull()
+  expect(document.querySelector('[data-chip="context"]')?.textContent).toBe('Epochs')
 })

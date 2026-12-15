@@ -37,7 +37,7 @@ import { Input } from '@/components/ui/input'
 import { SidebarMenuAction, SidebarMenuButton, useSidebarActions, useSidebarIsMobile } from '@/components/ui/sidebar'
 import { touch } from '@/lib/hotkeys'
 import { openMeeting, useMeetingForSession } from '@/lib/meeting-link'
-import { usePanes } from '@/lib/panes'
+import { chatLeaves, usePanes } from '@/lib/panes'
 import { canPopout, openPopout } from '@/lib/popout'
 import { useApi, queryKeys } from '@/lib/rpc'
 import { isHarnessSession } from '@/lib/sessionCaps'
@@ -53,6 +53,7 @@ import { locationName, rowMachineName, useSessionLocation } from '@/lib/session-
 import { type Engine, LOCAL, useEngines } from '@/link/engines'
 import { useMesh } from '@/components/tasks/queries'
 import { useApprovals } from '@/store/approvals'
+import { lastActiveIsoFor, SessionMetaChips } from './SessionMetaChips'
 import { SidebarPopoutButton } from './SidebarPopoutButton'
 
 /** One glyph per non-idle `Activity`: what the session is doing right now, readable at a glance in the list. */
@@ -527,6 +528,8 @@ export const SessionItem = memo(function SessionItem({
   id,
   title,
   created,
+  updatedAt,
+  finishedAt,
   tags,
   pinned,
   archived,
@@ -539,9 +542,13 @@ export const SessionItem = memo(function SessionItem({
   running,
   endless,
   log = false,
+  memory,
   agent,
+  model,
+  harnessModel,
   subagents,
   active,
+  openInPane = false,
   selected,
   selecting,
   select,
@@ -551,6 +558,10 @@ export const SessionItem = memo(function SessionItem({
   id: string
   title: string
   created: string
+  /** Last message/update timestamp (`SessionSummary.updated_at`). */
+  updatedAt?: string
+  /** Last turn finish timestamp (`SessionSummary.finished_at`). */
+  finishedAt?: string | null
   tags: string[]
   pinned: boolean
   archived: boolean
@@ -569,11 +580,19 @@ export const SessionItem = memo(function SessionItem({
   endless: boolean
   /** 235 §9: `SessionSummary.memory === 'log'`; compact `log` marker after the title. */
   log?: boolean
+  /** Context / memory mode (`SessionSummary.memory`). */
+  memory?: string
   /** External ACP harness name (`SessionSummary.agent`), or `null`/`undefined` for native theuth sessions. */
   agent?: string | null
+  /** Session model id (`SessionSummary.model`). */
+  model?: string
+  /** Model reported by an external harness (`SessionSummary.harness_model`). */
+  harnessModel?: string | null
   /** Its subtree from `list_sessions` (all depths); absent when it has none. */
   subagents: readonly SessionSummary[] | undefined
   active: boolean
+  /** Whether the session is open in any desktop pane (`SessionList` split panes). */
+  openInPane?: boolean
   selected: boolean
   selecting: boolean
   select(id: string, mode: SelectMode): void
@@ -584,12 +603,18 @@ export const SessionItem = memo(function SessionItem({
 }) {
   const liveTags = useSessionField(id, 'tags') ?? tags
   const liveAgent = useSessionField(id, 'agent') ?? agent
+  const liveModel = useSessionField(id, 'model') ?? model
   const isMobile = useSidebarIsMobile()
   const { setOpenMobile } = useSidebarActions()
   const shown = useRowTitle(id, title, created)
   const tip = liveTags.length ? `${shown} · ${liveTags.join(', ')}` : shown
   const drag = useSessionDrag(id, shown)
   const hasMeshChip = useEngines((s) => meshBadgeName(s.active, s.engines, meshId) !== undefined)
+  const liveTurn = useSessions((s) => turnActivity({ here, running }, s.sessions[id]) !== 'idle' || Boolean(s.sessions[id]?.running))
+  const inPane = usePanes((s) => !isMobile && chatLeaves(s.leaves).includes(id))
+  const twoRow = pinned || active || openInPane || inPane || liveTurn
+  const resolvedMemory = memory ?? (endless ? 'endless' : log ? 'log' : 'epochs')
+  const lastActive = lastActiveIsoFor({ finishedAt, updatedAt, created, running: liveTurn })
   // Inline editor: the title, or the name of a new project.
   const [editing, setEditing] = useState<RowEdit | null>(null)
   const [confirming, setConfirming] = useState(false)
@@ -651,7 +676,13 @@ export const SessionItem = memo(function SessionItem({
             asChild
             isActive={active}
             aria-selected={selected}
-            className={cn('h-9 rounded-[10px] px-2.5', canPopout() && !isMobile && 'pointer-fine:pr-16!', selected && 'bg-sidebar-accent', archived && 'text-fg-tertiary')}
+            className={cn(
+              twoRow
+                ? 'grid h-auto grid-cols-1 gap-1 rounded-[10px] px-2.5 py-1.5 pointer-coarse:h-auto group-has-data-[sidebar=menu-action]/menu-item:pr-2.5!'
+                : cn('h-9 rounded-[10px] px-2.5', canPopout() && !isMobile && 'pointer-fine:pr-16!'),
+              selected && 'bg-sidebar-accent',
+              archived && 'text-fg-tertiary',
+            )}
           >
             <Link
               to="/c/$session"
@@ -676,20 +707,54 @@ export const SessionItem = memo(function SessionItem({
                 }
               }}
             >
-              {selecting && (
-                <span
-                  className={cn(
-                    'flex size-4 shrink-0 items-center justify-center rounded-[4px] border border-fg-tertiary',
-                    selected && 'border-foreground bg-foreground text-background',
+              {twoRow ? (
+                <>
+                  <div
+                    data-session-line="1"
+                    className={cn(
+                      'flex min-w-0 items-center gap-2 pr-6',
+                      canPopout() && !isMobile && 'pointer-fine:pr-14',
+                    )}
+                  >
+                    {selecting && (
+                      <span
+                        className={cn(
+                          'flex size-4 shrink-0 items-center justify-center rounded-[4px] border border-fg-tertiary',
+                          selected && 'border-foreground bg-foreground text-background',
+                        )}
+                      >
+                        {selected && <Check className="size-3 stroke-[3]" />}
+                      </span>
+                    )}
+                    {body}
+                  </div>
+                  <SessionMetaChips
+                    project={project}
+                    memory={resolvedMemory}
+                    lastActive={lastActive}
+                    agent={liveAgent}
+                    model={liveModel}
+                    harnessModel={harnessModel}
+                  />
+                </>
+              ) : (
+                <>
+                  {selecting && (
+                    <span
+                      className={cn(
+                        'flex size-4 shrink-0 items-center justify-center rounded-[4px] border border-fg-tertiary',
+                        selected && 'border-foreground bg-foreground text-background',
+                      )}
+                    >
+                      {selected && <Check className="size-3 stroke-[3]" />}
+                    </span>
                   )}
-                >
-                  {selected && <Check className="size-3 stroke-[3]" />}
-                </span>
+                  {body}
+                </>
               )}
-              {body}
             </Link>
           </SidebarMenuButton>
-          <SidebarPopoutButton target={{ kind: 'chat', session: id }} className="top-2 right-8" />
+          <SidebarPopoutButton target={{ kind: 'chat', session: id }} className={twoRow ? 'top-1.5 right-8' : 'top-2 right-8'} />
           <SessionMenu
             id={id}
             shown={shown}
@@ -705,7 +770,7 @@ export const SessionItem = memo(function SessionItem({
             onEdit={setEditing}
             select={{ selected, toggle: () => select(id, 'toggle') }}
             trigger={
-              <SidebarMenuAction showOnHover className="top-2 right-2" aria-label="Chat options">
+              <SidebarMenuAction showOnHover className={twoRow ? 'top-1.5 right-2' : 'top-2 right-2'} aria-label="Chat options">
                 <MoreHorizontal />
               </SidebarMenuAction>
             }
