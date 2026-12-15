@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { SidebarMenu, SidebarProvider } from '@/components/ui/sidebar'
 import { hydrateWorkspaces, STORAGE_KEY, usePanes, WORKSPACE_LAYOUTS_V2_KEY, WORKSPACES_STORAGE_KEY } from '@/lib/panes'
 import { tiling, untile } from '@/lib/panes.testing'
+import { registerSpaceNavigate } from '@/lib/space-route'
 import { WorkspaceRail, WorkspaceRow } from './Workspaces'
 
 const navigate = vi.hoisted(() => vi.fn())
@@ -21,6 +22,7 @@ vi.mock('@tanstack/react-router', async (original) => ({
 type Variant = 'rail' | 'row'
 
 let unmount = async () => {}
+let unregisterNavigate = () => {}
 let restoreMedia = () => {}
 let switcherOpens = 0
 const onSwitcher = () => {
@@ -79,6 +81,7 @@ beforeEach(() => {
   localStorage.removeItem(WORKSPACE_LAYOUTS_V2_KEY)
   hydrateWorkspaces()
   navigate.mockClear()
+  unregisterNavigate = registerSpaceNavigate(navigate)
   switcherOpens = 0
   window.addEventListener('theuth:workspace-switcher', onSwitcher)
   restoreMedia = stubFinePointer()
@@ -86,6 +89,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   await unmount()
+  unregisterNavigate()
   window.removeEventListener('theuth:workspace-switcher', onSwitcher)
   restoreMedia()
   usePanes.setState({ drag: null })
