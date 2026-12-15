@@ -548,6 +548,7 @@ export const SessionItem = memo(function SessionItem({
   harnessModel,
   subagents,
   active,
+  inActiveSection = false,
   openInPane = false,
   selected,
   selecting,
@@ -591,6 +592,8 @@ export const SessionItem = memo(function SessionItem({
   /** Its subtree from `list_sessions` (all depths); absent when it has none. */
   subagents: readonly SessionSummary[] | undefined
   active: boolean
+  /** Whether the sidebar listed this row under its Active section (running, busy, or lingering). */
+  inActiveSection?: boolean
   /** Whether the session is open in any desktop pane (`SessionList` split panes). */
   openInPane?: boolean
   selected: boolean
@@ -612,7 +615,8 @@ export const SessionItem = memo(function SessionItem({
   const hasMeshChip = useEngines((s) => meshBadgeName(s.active, s.engines, meshId) !== undefined)
   const liveTurn = useSessions((s) => turnActivity({ here, running }, s.sessions[id]) !== 'idle' || Boolean(s.sessions[id]?.running))
   const inPane = usePanes((s) => !isMobile && chatLeaves(s.leaves).includes(id))
-  const twoRow = pinned || active || openInPane || inPane || liveTurn
+  const twoRow = pinned || active || inActiveSection || openInPane || inPane || liveTurn
+  const showChips = !tick && twoRow
   const resolvedMemory = memory ?? (endless ? 'endless' : log ? 'log' : 'epochs')
   const lastActive = lastActiveIsoFor({ finishedAt, updatedAt, created, running: liveTurn })
   // Inline editor: the title, or the name of a new project.
@@ -636,12 +640,12 @@ export const SessionItem = memo(function SessionItem({
       <SessionPending id={id} />
       <SessionSubagents subagents={subagents} />
       <span className="truncate">{shown}</span>
-      {endless && (
+      {!showChips && endless && (
         <span role="img" aria-label="Fractal context" className="shrink-0 text-sm leading-4 text-fg-tertiary">
           ∞
         </span>
       )}
-      {log && (
+      {!showChips && log && (
         <span role="img" aria-label="Log context" className="shrink-0 font-mono text-[10px] leading-4 text-fg-tertiary">
           log
         </span>

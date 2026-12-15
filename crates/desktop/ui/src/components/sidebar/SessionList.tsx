@@ -581,7 +581,7 @@ export function SessionList({
       if (!row) return 36
       if ('session' in row) {
         const s = row.session
-        return s.pinned || openSet.has(s.id) || s.id === active || activeSet.has(s.id) || s.running ? 56 : 40
+        return s.pinned || openSet.has(s.id) || s.id === active || activeSet.has(s.id) || Boolean(row.recent) || s.running ? 56 : 40
       }
       return 'tree' in row ? 40 : 36
     },
@@ -745,6 +745,7 @@ export function SessionList({
                   harnessModel={row.session.harness_model}
                   subagents={subs.get(row.session.id)}
                   active={row.session.id === active}
+                  inActiveSection={activeSet.has(row.session.id) || Boolean(row.recent)}
                   openInPane={openSet.has(row.session.id)}
                   selected={selected.has(row.session.id)}
                   selecting={selected.size > 0}

@@ -163,8 +163,9 @@ test('the existing chat options menu retains Open in new window', async () => {
   expect(openPopout).toHaveBeenCalledWith({ kind: 'chat', session: 'root' })
 })
 
-test('a fractal context session shows the ∞ badge labelled Fractal context after its title', async () => {
-  await mount([child], true)
+test('a one-line fractal context session shows the ∞ badge labelled Fractal context after its title', async () => {
+  useSessions.setState({ sessions: {} })
+  await mountItem({ pinned: false, active: false, running: false, endless: true, memory: 'endless' })
   expect(glyph('Fractal context').textContent).toBe('∞')
   expect(document.querySelector('[aria-label*="ndless"], [aria-label*="emory"]')).toBeNull()
 })
@@ -435,6 +436,12 @@ test('pinned and active rows render the chip row, and an inactive unpinned row d
   // Session running a turn right now renders the chip row.
   await mountItem({ pinned: false, active: false, running: true })
   expect(document.querySelector('[data-session-chips]')).not.toBeNull()
+  await unmount()
+  document.body.innerHTML = ''
+
+  // Session listed under Active (e.g. lingering or holding background work) renders the chip row.
+  await mountItem({ pinned: false, active: false, openInPane: false, running: false, inActiveSection: true })
+  expect(document.querySelector('[data-session-chips]')).not.toBeNull()
 })
 
 test('the chip row shows project (with icon and colour), context mode, last active and non-default model or agent', async () => {
@@ -499,4 +506,34 @@ test('no project chip is rendered when the session has no project', async () => 
   expect(document.querySelector('[data-session-chips]')).not.toBeNull()
   expect(document.querySelector('[data-chip="project"]')).toBeNull()
   expect(document.querySelector('[data-chip="context"]')?.textContent).toBe('Epochs')
+})
+
+test('two-row rows drop the line-1 context-mode marker while one-line rows keep it', async () => {
+  useSessions.setState({ sessions: {} })
+
+  // One-line Fractal row keeps ∞ on line 1.
+  await mountItem({ pinned: false, active: false, running: false, endless: true, memory: 'endless' })
+  expect(document.querySelector('[data-session-chips]')).toBeNull()
+  expect(glyph('Fractal context').textContent).toBe('∞')
+  await unmount()
+  document.body.innerHTML = ''
+
+  // One-line Log row keeps `log` on line 1.
+  await mountItem({ pinned: false, active: false, running: false, log: true, memory: 'log' })
+  expect(document.querySelector('[data-session-chips]')).toBeNull()
+  expect(glyph('Log context').textContent).toBe('log')
+  await unmount()
+  document.body.innerHTML = ''
+
+  // Two-row Fractal row drops ∞ from line 1 and shows Fractal chip on line 2.
+  await mountItem({ pinned: true, endless: true, memory: 'endless' })
+  expect(document.querySelector('[data-chip="context"]')?.textContent).toBe('Fractal')
+  expect(document.querySelector('[aria-label="Fractal context"]')).toBeNull()
+  await unmount()
+  document.body.innerHTML = ''
+
+  // Two-row Log row drops `log` from line 1 and shows Log chip on line 2.
+  await mountItem({ pinned: true, log: true, memory: 'log' })
+  expect(document.querySelector('[data-chip="context"]')?.textContent).toBe('Log')
+  expect(document.querySelector('[aria-label="Log context"]')).toBeNull()
 })
