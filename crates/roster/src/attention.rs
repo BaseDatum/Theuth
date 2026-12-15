@@ -804,6 +804,9 @@ pub struct Inputs {
     pub resumes: Vec<ResumeNeed>,
     /// 146 D4: the latest boot pass counts; one `resume:boot:<at_ms>` item.
     pub boot: Option<agent::durability::BootPass>,
+    /// Sessions recovered by the supervisor watchdog after their turn task died;
+    /// one `watchdog:<session>` item each.
+    pub watchdog_recoveries: Vec<agent::WatchdogRecovered>,
     /// Items from registered [`Source`]s (126), already shaped.
     pub external: Vec<AttentionItem>,
     /// 130 E2: ask id → ms since epoch the `AskRequested` arrived (the actor
@@ -1690,6 +1693,25 @@ pub fn derive(inputs: &Inputs, states: &HashMap<String, State>, now_ms: u64) -> 
             )
         });
     }
+    for w in &inputs.watchdog_recoveries {
+        let session = w.session.to_string();
+        let agent = desk(&session);
+        let name = who(agent.as_deref(), &session);
+        let (priority, rank) = by_session(&session);
+        out.push(AttentionItem {
+            agent,
+            session: Some(session.clone()),
+            priority,
+            rank,
+            ..item(
+                format!("watchdog:{session}"),
+                AttentionKind::Resume,
+                format!("{name} recovered from a dead turn"),
+                Some(format!("session {session}: {}", w.detail)),
+                w.at_ms,
+            )
+        });
+    }
     // 207 §8: a Source that left `priority` empty borrows its session's checkout task.
     out.extend(inputs.external.iter().cloned().map(|mut i| {
         if i.priority.is_none()
@@ -1979,6 +2001,7 @@ struct GatherSnapshot {
     unlock_since: HashMap<secrets::RequestId, u64>,
     deadlines: HashMap<String, u64>,
     boot: Option<agent::durability::BootPass>,
+    watchdog_recoveries: Vec<agent::WatchdogRecovered>,
     sources: Vec<std::sync::Arc<dyn Source>>,
     resume_ask: bool,
 }
@@ -2518,6 +2541,7 @@ async fn gather_snapshot(snap: GatherSnapshot) -> Result<GatherOutput, String> {
         task_sessions,
         resumes,
         boot: snap.boot,
+        watchdog_recoveries: snap.watchdog_recoveries,
         external,
         ask_since: ask_since.iter().map(|(id, (_, at))| (*id, *at)).collect(),
         finished,
@@ -2596,6 +2620,8 @@ pub struct Attention {
     texts: HashMap<runtime::SessionId, String>,
     /// 146 D4: the latest boot pass; `None` once cleared.
     boot: Option<agent::durability::BootPass>,
+    /// Sessions recovered by the supervisor watchdog, keyed by session id.
+    watchdog_recoveries: HashMap<String, agent::WatchdogRecovered>,
     /// 155 §7.4: item id → episode start, for `alert` ids and the delay.
     episodes: crate::alert::Episodes,
     /// 155 §7.4: the ms the armed [`AlertDue`] fires at; `None` when none is armed.
@@ -2639,6 +2665,7 @@ impl Attention {
                 unlock_since: HashMap::new(),
                 texts: HashMap::new(),
                 boot: None,
+                watchdog_recoveries: HashMap::new(),
                 episodes: crate::alert::Episodes::default(),
                 alert_due: None,
             },
@@ -2651,6 +2678,7 @@ impl Attention {
         rt.subscribe::<Self, agent::AgentEvent>(&actor).await;
         rt.subscribe::<Self, agent::durability::BootPass>(&actor)
             .await;
+        rt.subscribe::<Self, agent::WatchdogRecovered>(&actor).await;
         rt.subscribe::<Self, AskRequested>(&actor).await;
         rt.subscribe::<Self, tools::AskResolved>(&actor).await;
         rt.subscribe::<Self, secrets::SecretsEvent>(&actor).await;
@@ -2715,6 +2743,7 @@ impl Attention {
             unlock_since: self.unlock_since.clone(),
             deadlines: self.deadlines.clone(),
             boot: self.boot.clone(),
+            watchdog_recoveries: self.watchdog_recoveries.values().cloned().collect(),
             sources: self.sources.clone(),
             resume_ask: self.resume_ask,
         }
@@ -3523,6 +3552,19 @@ impl Message<ClearBoot> for Attention {
             self.boot = None;
             self.schedule_gather(ctx.actor_ref().clone(), None);
         }
+    }
+}
+
+impl Message<agent::WatchdogRecovered> for Attention {
+    type Reply = ();
+
+    async fn handle(
+        &mut self,
+        m: agent::WatchdogRecovered,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) {
+        self.watchdog_recoveries.insert(m.session.to_string(), m);
+        self.schedule_gather(ctx.actor_ref().clone(), None);
     }
 }
 
@@ -4900,6 +4942,113 @@ mod tests {
             ..Default::default()
         };
         assert!(derive(&quiet, &HashMap::new(), 5_000).is_empty());
+    }
+
+    /// 01a25bee-7807: a supervisor watchdog recovery raises an Attention item
+    /// naming the recovered session (Notice class, dismissible by `at_ms`).
+    #[test]
+    fn watchdog_recovered_raises_attention_item_naming_session() {
+        let session = runtime::SessionId::new();
+        let session_str = session.to_string();
+        let rec = agent::WatchdogRecovered {
+            session,
+            turn: Some(runtime::TurnId::new()),
+            at_ms: 2_000,
+            detail: "turn task exited without handing back state (watchdog)".into(),
+        };
+        let mut desks = HashMap::new();
+        desks.insert(session_str.clone(), "research".to_owned());
+        let inputs = Inputs {
+            watchdog_recoveries: vec![rec.clone()],
+            desks,
+            ..Default::default()
+        };
+        let items = derive(&inputs, &HashMap::new(), 2_000);
+        assert_eq!(items.len(), 1);
+        let item = &items[0];
+        assert_eq!(item.id, format!("watchdog:{session_str}"));
+        assert_eq!(item.kind, AttentionKind::Resume);
+        assert_eq!(item.session.as_deref(), Some(session_str.as_str()));
+        assert_eq!(item.agent.as_deref(), Some("research"));
+        assert!(
+            item.title.contains("research"),
+            "title should name the desk/session: {}",
+            item.title
+        );
+        assert!(
+            item.detail
+                .as_deref()
+                .is_some_and(|d| d.contains(&session_str) && d.contains("watchdog")),
+            "detail must name the session and cause: {:?}",
+            item.detail
+        );
+        assert_eq!(
+            crate::score::base_class(item),
+            crate::score::BaseClass::Notice
+        );
+        assert_eq!(crate::score::base_text(item), "watchdog recovery");
+
+        // Dismissal hides this occurrence; a newer recovery resurfaces it.
+        let states = HashMap::from([(
+            item.id.clone(),
+            State {
+                dismissed_ms: Some(2_000),
+                snoozed_until_ms: None,
+            },
+        )]);
+        assert!(derive(&inputs, &states, 2_500).is_empty());
+        let newer = Inputs {
+            watchdog_recoveries: vec![agent::WatchdogRecovered {
+                at_ms: 3_000,
+                ..rec
+            }],
+            ..inputs
+        };
+        assert_eq!(derive(&newer, &states, 3_000).len(), 1);
+    }
+
+    /// 01a25bee-7807: publishing `agent::WatchdogRecovered` on the runtime bus
+    /// surfaces the `watchdog:<session>` item through the live `Attention` actor.
+    #[test]
+    fn attention_actor_surfaces_watchdog_recovered_event() {
+        crate::tests::with_engine_lock(async {
+            let _guard = crate::tests::RegistryGuard::new(&[ATTENTION_ACTOR]);
+            let dir = tempfile::tempdir().unwrap();
+            let rt = Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+            let store = Store::open(&dir.path().join("roster.sqlite")).await.unwrap();
+            let actor = Attention::start(&rt, &store).await.unwrap();
+
+            let session = runtime::SessionId::new();
+            rt.publish(agent::WatchdogRecovered {
+                session,
+                turn: Some(runtime::TurnId::new()),
+                at_ms: 4_000,
+                detail: "turn task exited without handing back state (watchdog)".into(),
+            })
+            .await;
+
+            let expected_id = format!("watchdog:{session}");
+            let mut found = None;
+            for _ in 0..40 {
+                let items = actor.ask(ForceRecheck).await.unwrap();
+                if let Some(item) = items.into_iter().find(|i| i.id == expected_id) {
+                    found = Some(item);
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+            let item = found.expect("Attention actor must surface watchdog:<session> item");
+            assert_eq!(item.kind, AttentionKind::Resume);
+            assert_eq!(item.session.as_deref(), Some(session.to_string().as_str()));
+            assert!(
+                item.detail
+                    .as_deref()
+                    .is_some_and(|d| d.contains(&session.to_string())),
+                "detail must name the session: {:?}",
+                item.detail
+            );
+            actor.kill();
+        });
     }
 
     /// 139 D5 / Q9: a system takeover's `ResumePending` raises one `resume:`

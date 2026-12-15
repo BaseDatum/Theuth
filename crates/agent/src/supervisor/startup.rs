@@ -507,6 +507,12 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
             }
         });
     }
+    // Supervisor watchdog: recover any running session whose turn task died.
+    watchdog::spawn_watchdog(
+        agents.clone(),
+        rt.shutdown.clone(),
+        watchdog::WATCHDOG_EVERY,
+    );
     // 176 A1: idle ACP children are parked, checked once a minute.
     #[cfg(not(target_os = "ios"))]
     if !idle_stop.is_zero() {

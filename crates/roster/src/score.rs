@@ -58,7 +58,7 @@ pub fn base_class(item: &AttentionItem) -> BaseClass {
     match item.kind {
         K::Approval | K::Ask | K::Secret | K::Handoff | K::Decision | K::ContactFirst => StopsAgent,
         K::Resume => {
-            if id.starts_with("resume:boot:") {
+            if id.starts_with("resume:boot:") || id.starts_with("watchdog:") {
                 Notice
             } else {
                 StopsAgent
@@ -129,6 +129,9 @@ pub fn base_text(item: &AttentionItem) -> &'static str {
     }
     if id.starts_with("resume:boot:") {
         return "restart notice";
+    }
+    if id.starts_with("watchdog:") {
+        return "watchdog recovery";
     }
     if id.starts_with("misplaced:") {
         return "agent elsewhere";

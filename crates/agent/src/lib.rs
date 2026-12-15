@@ -401,7 +401,7 @@ pub use supervisor::{
     IdentitySource, InboxPersona, InstallIdentitySource, InstallLimitGate, IsDirectOwnerTurn,
     LimitDecision, ListActivity, ListLiveChildren, LiveChildInfo, OwnerStopSubagent, ReparentChild,
     SessionLineage, StopChild, StopChildReceipt, StopChildStatus, SuspendForBackground,
-    ThawFromBackground, suspend_engine, suspended, thaw_engine,
+    ThawFromBackground, WatchdogRecovered, WatchdogSweep, suspend_engine, suspended, thaw_engine,
 };
 #[cfg(not(target_os = "ios"))]
 pub use profiles::{
