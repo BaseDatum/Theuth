@@ -45,7 +45,7 @@ export function SessionChip({ p }: { p: SessionPick }) {
   )
 }
 
-const Thumb = memo(function Thumb({ image, board, compose, onRemove }: { image: PlannedImage; board: Board; compose(i: PlannedImage): Promise<Blob>; onRemove(): void }) {
+const Thumb = memo(function Thumb({ image, getBoard, compose, onRemove }: { image: PlannedImage; getBoard(): Board; compose(i: PlannedImage): Promise<Blob>; onRemove(): void }) {
   const key = imageKey(image)
   const imageRef = useRef(image)
   imageRef.current = image
@@ -53,20 +53,34 @@ const Thumb = memo(function Thumb({ image, board, compose, onRemove }: { image: 
   useEffect(() => {
     let live = true
     let made: string | null = null
-    compose(imageRef.current).then(
-      (b) => {
-        if (!live) return
-        made = URL.createObjectURL(b)
-        setUrl(made)
-      },
-      () => {},
-    )
+    const run = () => {
+      if (!live) return
+      compose(imageRef.current).then(
+        (b) => {
+          if (!live) return
+          made = URL.createObjectURL(b)
+          setUrl(made)
+        },
+        () => {},
+      )
+    }
+    const cancel =
+      typeof requestIdleCallback === 'function'
+        ? (() => {
+            const id = requestIdleCallback(run, { timeout: 1500 })
+            return () => cancelIdleCallback(id)
+          })()
+        : (() => {
+            const id = setTimeout(run, 16)
+            return () => clearTimeout(id)
+          })()
     return () => {
       live = false
+      cancel()
       if (made) URL.revokeObjectURL(made)
     }
   }, [key, compose])
-  const name = image.card ? board.cards[image.card]?.title || 'Card' : 'Canvas'
+  const name = image.card ? getBoard().cards[image.card]?.title || 'Card' : 'Canvas'
   const label = `${image.zoomOf ? 'Close-up of ' : ''}${name}, ${image.marks.length} ${image.marks.length === 1 ? 'mark' : 'marks'}`
   return (
     <li className="relative h-[60px] w-[46px] shrink-0 overflow-hidden rounded-[8px] border border-border-subtle bg-layer-1">
@@ -80,7 +94,7 @@ const Thumb = memo(function Thumb({ image, board, compose, onRemove }: { image: 
 })
 
 export type TrayProps = {
-  board: Board
+  getBoard(): Board
   plan: SendPlan
   /** Marks off screen are included (the opt-in). */
   offScreen: boolean
@@ -102,7 +116,7 @@ function MarksTray(p: TrayProps) {
     <div className="wb-glass flex flex-col gap-1 rounded-2xl p-1.5">
       <ul className="flex items-center gap-1.5 overflow-x-auto" aria-label="What this message carries">
         {p.plan.images.map((image, i) => (
-          <Thumb key={imageKey(image)} image={image} board={p.board} compose={p.compose} onRemove={() => p.onRemove(i)} />
+          <Thumb key={imageKey(image)} image={image} getBoard={p.getBoard} compose={p.compose} onRemove={() => p.onRemove(i)} />
         ))}
         {p.plan.offScreen > 0 && (
           <li className="shrink-0">

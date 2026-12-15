@@ -237,7 +237,7 @@ function GlassFixture() {
               </div>
             </header>
 
-            <div className={live ? 'flex min-h-0 min-w-0 flex-1' : 'contents'}>
+            <div data-composer-above="" className={live ? 'flex min-h-0 min-w-0 flex-1' : 'contents'}>
             <div className="relative min-h-0 flex-1">
               <div ref={scrollerRef} className="h-full overflow-x-hidden overflow-y-auto px-6">
                 <div className="mx-auto flex w-full max-w-[740px] flex-col gap-5 py-6">

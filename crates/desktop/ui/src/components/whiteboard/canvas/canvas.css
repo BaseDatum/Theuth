@@ -65,6 +65,8 @@
   /* Layout + style only: `.wb-tag` sits below the card (`top: calc(100% + 8px)`) and `.wb-ink` can overhang. */
   contain: layout style;
 }
+/* Culled off-reach cards render a title-only shell with no overhanging `.wb-tag` or `.wb-ink`, so strict containment is safe. */
+.wb-card[data-culled] { contain: strict; }
 .wb-card > .wb-clip { position: relative; flex: 1; min-height: 0; overflow: hidden; border-radius: 0 0 11px 11px; contain: layout style paint; }
 .wb-card.stacked { box-shadow: 5px -5px 0 -1px var(--wb-stack), 5px -5px 0 0 var(--wb-card-border), var(--wb-card-shadow); }
 .wb-card.sticky { background: var(--wb-sticky-bg); border-color: var(--wb-sticky-border); color: var(--wb-sticky-fg); }
@@ -215,11 +217,10 @@
 .wb-frame.hover:not(.selected) { border-color: color-mix(in oklab, var(--wb-accent) 70%, transparent); }
 /* A frame is grabbed by its title or its border: the node is click-through (its interior is canvas: pan, lasso, ink,
  * frame drawing and the cards inside all pass), and a hit band `--wb-hit` wide on screen straddles the outline.
- * `--wb-zoom` is the viewport zoom (Canvas sets it on `.wb-canvas`), so the band stays 12 px (20 px for a finger)
- * at any zoom. React Flow sets `pointer-events: all` inline on interactive nodes, hence !important. */
-.wb-canvas { --wb-hit: calc(12px / var(--wb-zoom, 1)); }
-@media (pointer: coarse) { .wb-canvas { --wb-hit: calc(20px / var(--wb-zoom, 1)); } }
-.wb-canvas .react-flow__node-frame { pointer-events: none !important; }
+ * `--wb-zoom` is set directly on frame nodes and edge layers (never on `.wb-canvas`), so zooming never invalidates
+ * style across hundreds of cards. React Flow sets `pointer-events: all` inline on interactive nodes, hence !important. */
+.wb-canvas .react-flow__node-frame { --wb-hit: calc(12px / var(--wb-zoom, 1)); pointer-events: none !important; }
+@media (pointer: coarse) { .wb-canvas .react-flow__node-frame { --wb-hit: calc(20px / var(--wb-zoom, 1)); } }
 .wb-canvas .react-flow__node-frame .wb-frame-title,
 .wb-canvas .react-flow__node-frame .wb-frame-band { pointer-events: all; cursor: grab; }
 .wb-canvas .react-flow__node-frame .react-flow__resize-control { pointer-events: all; z-index: 2; }

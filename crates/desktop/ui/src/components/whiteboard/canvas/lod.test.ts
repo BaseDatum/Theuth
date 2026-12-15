@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { mkCard } from './fixtures/testing'
-import { assignLod, culled, emptyLodState, naturalLod, type LodState } from './lod'
+import { assignLod, culled, emptyLodState, naturalLod, stepCullBatch, type LodState } from './lod'
 import type { Card } from './model'
 
 const VIEW: [number, number, number, number] = [0, 0, 1000, 800]
@@ -104,5 +104,33 @@ describe('LOD (§8.5)', () => {
     expect(culled({ ...far, placeholder: 'working' }, VIEW, { lod: 'chip' })).toBe(false)
     // Unmeasured viewport (0×0) → never culled.
     expect(culled(far, [0, 0, 0, 0], { lod: 'chip' })).toBe(false)
+  })
+
+  it('stepCullBatch splits large cull/uncull flips into bounded batches and prioritizes urgent/live cards first', () => {
+    const prev: Record<string, true> = {}
+    const target: Record<string, true> = {}
+    const cards = Array.from({ length: 120 }, (_, i) => mkCard(`c${i}`, i * 100, 0, 200, 150))
+    for (const c of cards) prev[c.id] = true // all 120 were culled; target un-culls all 120
+    const urgent = new Set(['c119'])
+
+    const s1 = stepCullBatch(prev, target, cards, VIEW, urgent, 40)
+    expect(s1.done).toBe(false)
+    // Urgent card unculls on the very first batch even though it's farthest from center
+    expect(s1.next.c119).toBeUndefined()
+    // Closest card unculls on the first batch
+    expect(s1.next.c5).toBeUndefined()
+    // Still bounded: at least 70 cards remain culled after 1 step of 40
+    expect(Object.keys(s1.next).length).toBeGreaterThanOrEqual(70)
+
+    let cur = s1.next
+    let steps = 1
+    while (steps < 10) {
+      const next = stepCullBatch(cur, target, cards, VIEW, urgent, 40)
+      cur = next.next
+      steps++
+      if (next.done) break
+    }
+    expect(cur).toEqual(target)
+    expect(steps).toBeLessThanOrEqual(4)
   })
 })

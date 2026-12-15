@@ -89,6 +89,7 @@ export function chunked(doc: Y.Doc, origin: unknown, ops: (() => void)[], invers
       let n = 0
       let size = 0
       let back = 0
+      let nextProbe = 1
       while (i < ops.length && n < CHUNK_WRITES) {
         ops[i]!()
         back += inverse?.[i] ?? 0
@@ -96,10 +97,15 @@ export function chunked(doc: Y.Doc, origin: unknown, ops: (() => void)[], invers
         n++
         if (i >= ops.length) break
         if (back + (inverse?.[i] ?? 0) >= CHUNK_BYTES) break
-        // Stop before the next write would likely pass the bound (the last write's size as the estimate).
+        if (n < nextProbe) continue
+        // Stop before the next write would likely pass the bound (adaptive probe interval avoids O(N²) full-doc
+        // encoding on small homogeneous writes like dragging a 30-card frame while still bounding heavy writes).
         const now = Y.encodeStateAsUpdate(doc, sv).length
-        if (now + (now - size) >= CHUNK_BYTES) break
+        const avg = now / n
+        if (now + Math.max(now - size, avg) >= CHUNK_BYTES) break
         size = now
+        const stride = avg < 512 ? Math.min(16, Math.max(1, Math.floor((CHUNK_BYTES - now) / (Math.max(avg, 128) * 3)))) : 1
+        nextProbe = n + stride
       }
     }, origin)
   }

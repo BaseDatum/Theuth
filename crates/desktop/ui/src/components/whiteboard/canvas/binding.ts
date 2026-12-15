@@ -1,7 +1,7 @@
 // The Yjs ↔ React Flow binding (§8.4), xyflow-free so it is testable: frames are parent nodes, the document keeps
 // absolute coordinates (§2.2, §12.11) and the binding converts to parent-relative for React Flow and back on drag end.
 // Nothing here writes; `dragEnd` returns the writes the canvas commits (positions are written on drag end only).
-import { ridersOf } from '../ink/anchor'
+import { ridersOfMoved } from '../ink/anchor'
 import { contains, containsPoint, intersects } from './geom'
 import { dragIntent } from './input'
 import type { Board, Box, Card, Frame, Id, Link, Port, Stroke } from './model'
@@ -39,7 +39,16 @@ export function nodesOf(
     const selected = sel.has(f.id)
     const draggable = !o.readOnly && !o.pan
     const p = prev?.get(f.id)
-    if (p && p.type === 'frame' && p.data.frame === f && p.selected === selected && p.draggable === draggable) {
+    if (
+      p &&
+      p.type === 'frame' &&
+      p.position.x === f.x &&
+      p.position.y === f.y &&
+      p.width === f.w &&
+      p.height === f.h &&
+      p.selected === selected &&
+      p.draggable === draggable
+    ) {
       out.push(p)
     } else {
       out.push({
@@ -61,10 +70,12 @@ export function nodesOf(
     if (
       p &&
       p.type === 'card' &&
-      p.data.card === c &&
       p.parentId === parentId &&
       p.position.x === px &&
       p.position.y === py &&
+      p.width === c.w &&
+      p.height === c.h &&
+      p.zIndex === c.z &&
       p.selected === selected &&
       p.draggable === draggable &&
       p.dragHandle === dragHandle
@@ -205,14 +216,6 @@ export function dragEnd(board: Board, dropped: readonly { id: Id; position: { x:
     if (abs.x === c.x && abs.y === c.y && frame === undefined) continue
     cards.set(c.id, { id: c.id, x: abs.x, y: abs.y, ...(frame !== undefined ? { frame } : {}) })
   }
-  const riders: Stroke[] = []
-  const seen = new Set<Id>()
-  for (const id of cards.keys()) {
-    for (const s of ridersOf(board, id)) {
-      if (seen.has(s.id)) continue
-      seen.add(s.id)
-      riders.push(s)
-    }
-  }
+  const riders = ridersOfMoved(board, new Set(cards.keys()))
   return { cards: [...cards.values()], frames, riders }
 }

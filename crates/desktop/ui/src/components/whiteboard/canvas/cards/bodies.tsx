@@ -5,7 +5,7 @@ import { AppWindow, Box, FileCode2, FileDiff, FileText, Globe, Image as ImageIco
 import { Component, lazy, memo, Suspense, useEffect, useRef, useState, type ErrorInfo, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import type { CustomRendererProps } from 'streamdown'
-import { useFileUrl } from '@/components/chat/Attachments'
+import { useFileUrl } from '@/lib/useFileUrl'
 import { BareSurface } from '@/components/chat/surface/bare'
 import type { ViewPreset } from '@/components/model3d/camera'
 import { privateOwner } from '@/lib/private'
@@ -61,8 +61,8 @@ function Info({ icon: Icon, lines, children }: { icon: LucideIcon; lines: string
   )
 }
 
-function Sticky({ card, text, editing }: { card: Card; text: string; editing: boolean }) {
-  const { doc, readOnly, enter, stopCapturing } = useCanvas()
+function StickyEditor({ card, text }: { card: Card; text: string }) {
+  const { doc, enter, stopCapturing } = useCanvas()
   const [draft, setDraft] = useState(text)
   const draftRef = useRef(draft)
   draftRef.current = draft
@@ -71,38 +71,41 @@ function Sticky({ card, text, editing }: { card: Card; text: string; editing: bo
   useEffect(() => setDraft(text), [text])
   useEffect(
     () => () => {
-      if (!readOnly && draftRef.current !== textRef.current) {
+      if (draftRef.current !== textRef.current) {
         setSticky(doc, card.id, draftRef.current)
         stopCapturing()
       }
     },
-    [doc, card.id, readOnly, stopCapturing],
+    [doc, card.id, stopCapturing],
   )
-  if (editing && !readOnly) {
-    return (
-      <div className="wb-sticky-text nodrag nopan nowheel">
-        <textarea
-          aria-label={`${card.title || 'Sticky'} text`}
-          autoFocus
-          maxLength={STICKY_MAX}
-          value={draft}
-          onChange={(e) => setDraft(e.target.value)}
-          onBlur={() => {
-            if (draft !== text) {
-              textRef.current = draft
-              setSticky(doc, card.id, draft)
-              stopCapturing()
-            }
-            enter(null)
-          }}
-          onKeyDown={(e) => {
-            if (e.key === 'Escape') (e.target as HTMLTextAreaElement).blur()
-            e.stopPropagation()
-          }}
-        />
-      </div>
-    )
-  }
+  return (
+    <div className="wb-sticky-text nodrag nopan nowheel">
+      <textarea
+        aria-label={`${card.title || 'Sticky'} text`}
+        autoFocus
+        maxLength={STICKY_MAX}
+        value={draft}
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={() => {
+          if (draft !== text) {
+            textRef.current = draft
+            setSticky(doc, card.id, draft)
+            stopCapturing()
+          }
+          enter(null)
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') (e.target as HTMLTextAreaElement).blur()
+          e.stopPropagation()
+        }}
+      />
+    </div>
+  )
+}
+
+function Sticky({ card, text, editing }: { card: Card; text: string; editing: boolean }) {
+  const { readOnly } = useCanvas()
+  if (editing && !readOnly) return <StickyEditor card={card} text={text} />
   return <div className="wb-sticky-text">{text}</div>
 }
 
@@ -126,7 +129,7 @@ function Excerpt({ s }: { s: Extract<Source, { t: 'excerpt' }> }) {
 function Picture({ src, title }: { src: string | null; title: string }) {
   if (src === null) return <Pending />
   if (src === '') return <Info icon={ImageIcon} lines={[title || 'Image', 'image unavailable']} />
-  return <img src={src} alt={title} className="absolute inset-0 size-full object-contain" draggable={false} />
+  return <img src={src} alt={title} decoding="async" className="absolute inset-0 size-full object-contain" draggable={false} />
 }
 
 /** An engine file (`path`), read through the shared file cache (`asset://` locally, else bytes over RPC). */
@@ -353,5 +356,5 @@ export const Snapshot = memo(function Snapshot({ card }: { card: Card }) {
     }
   }, [key, at, host])
   if (!url) return <Chip card={card} />
-  return <img src={url} alt="" className="absolute inset-0 size-full object-cover object-top" draggable={false} />
+  return <img src={url} alt="" decoding="async" className="absolute inset-0 size-full object-cover object-top" draggable={false} />
 })

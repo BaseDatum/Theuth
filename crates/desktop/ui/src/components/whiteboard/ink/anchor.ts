@@ -68,12 +68,52 @@ export const touching = (bb: Box, cards: readonly Card[]) => cards.filter((c) =>
 
 /** Free strokes that ride with `card` when it moves: their box touches it and no other card. */
 export function ridersOf(board: Board, card: Id): Stroke[] {
-  const cards = Object.values(board.cards)
+  return ridersOfMoved(board, new Set([card]))
+}
+
+/**
+ * Single-pass riders lookup for any set of moved cards (e.g., dragging a 30-member frame):
+ * pre-filters free strokes against the union box of moved cards and short-circuits on a second touching card.
+ */
+export function ridersOfMoved(board: Board, movedIds: ReadonlySet<Id>): Stroke[] {
+  if (movedIds.size === 0) return []
+  let minX = Infinity
+  let minY = Infinity
+  let maxX = -Infinity
+  let maxY = -Infinity
+  let movedCount = 0
+  for (const id of movedIds) {
+    const c = board.cards[id]
+    if (!c || c.state === 'archived') continue
+    movedCount++
+    if (c.x < minX) minX = c.x
+    if (c.y < minY) minY = c.y
+    if (c.x + c.w > maxX) maxX = c.x + c.w
+    if (c.y + c.h > maxY) maxY = c.y + c.h
+  }
+  if (movedCount === 0) return []
+  const movedUnion: Box = [minX, minY, maxX - minX, maxY - minY]
+  const shown: Card[] = []
+  for (const c of Object.values(board.cards)) {
+    if (c.state !== 'archived') shown.push(c)
+  }
   const out: Stroke[] = []
   for (const s of Object.values(board.ink)) {
     if (s.card) continue
-    const t = touching(s.bb, cards)
-    if (t.length === 1 && t[0]!.id === card) out.push(s)
+    if (!intersects(s.bb, movedUnion)) continue
+    let hitId: Id | null = null
+    let multi = false
+    for (let i = 0; i < shown.length; i++) {
+      const c = shown[i]!
+      if (s.bb[0] <= c.x + c.w && c.x <= s.bb[0] + s.bb[2] && s.bb[1] <= c.y + c.h && c.y <= s.bb[1] + s.bb[3]) {
+        if (hitId !== null) {
+          multi = true
+          break
+        }
+        hitId = c.id
+      }
+    }
+    if (!multi && hitId !== null && movedIds.has(hitId)) out.push(s)
   }
   return out
 }

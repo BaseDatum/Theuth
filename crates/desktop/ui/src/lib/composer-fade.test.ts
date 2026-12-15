@@ -100,24 +100,39 @@ describe('composer backdrop fade', () => {
 
     // The floating controls hang off the (unchanged) transcript root, so they keep their place; they stay above the fade.
     expect(stripped).toMatch(
-      /div:has\(\+\s*\[data-composer-dock\]\)[^{]*button\[aria-label="Scroll to bottom"\][\s\S]*?z-index:\s*1/,
+      /\[data-composer-above\]:has\(\+\s*\[data-composer-dock\]\)[^{]*button\[aria-label="Scroll to bottom"\][\s\S]*?z-index:\s*1/,
     )
   })
 
   test('the transcript rules match the transcript root both beside the dock (talk) and one flex row above it (LiveSession)', () => {
     const rule = stripped.match(/([^{}]*)>\s*\.overflow-y-auto\s*\{[^}]*isolation/)
     expect(rule).not.toBeNull()
-    expect(rule![1]).toMatch(/div:has\(\+\s*\[data-composer-dock\]\)\s*>\s*div/)
-    expect(rule![1]).toMatch(/div:has\(\+\s*\[data-composer-dock\]\)/)
+    expect(rule![1]).toMatch(/\[data-composer-above\]:has\(\+\s*\[data-composer-dock\]\)\s*>\s*div/)
+    expect(rule![1]).toMatch(/\[data-composer-above\]:has\(\+\s*\[data-composer-dock\]\)/)
   })
 
-  test('wires [data-composer-dock] directly after <Transcript> in LiveSession and talk route', () => {
+  test('never uses unqualified div:has() subjects that trigger whole-DOM Blink style invalidations', () => {
+    // An unqualified `div:has(+ [data-composer-dock] ...)` makes Blink walk every ancestor div on any
+    // DOM mutation anywhere in the app (e.g. typing inside a 500-card whiteboard), causing >1s of
+    // RecalcStyleDuration. Scope subjects to `[data-composer-above]` instead.
+    expect(stripped).not.toMatch(/(?:^|[,(\n]\s*)div:has\(/m)
+  })
+
+  test('wires [data-composer-above] and [data-composer-dock] around <Transcript> in LiveSession, Transcript, and talk route', () => {
     for (const rel of ['../components/chat/LiveSession.tsx', '../routes/talk.$session.tsx']) {
       const src = readFileSync(new URL(rel, import.meta.url), 'utf8')
       const tIdx = src.indexOf('<Transcript')
       const dockIdx = src.indexOf('data-composer-dock=""')
       expect(tIdx, `Missing <Transcript> in ${rel}`).toBeGreaterThan(-1)
       expect(dockIdx, `Missing data-composer-dock in ${rel}`).toBeGreaterThan(tIdx)
+    }
+    for (const rel of [
+      '../components/chat/LiveSession.tsx',
+      '../components/chat/Transcript.tsx',
+      '../dev/glass-fixture.tsx',
+    ]) {
+      const src = readFileSync(new URL(rel, import.meta.url), 'utf8')
+      expect(src, `Missing data-composer-above in ${rel}`).toContain('data-composer-above=""')
     }
   })
 })

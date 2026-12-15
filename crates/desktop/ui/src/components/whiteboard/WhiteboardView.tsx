@@ -9,7 +9,7 @@ import { useNavigate } from '@tanstack/react-router'
 import { Check, ChevronRight, X } from 'lucide-react'
 import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useStore } from 'zustand'
-import { useNoteTitle } from '@/components/notes/NotePage'
+import { useNoteTitle } from '@/components/notes/useNoteTitle'
 import { useDocument } from '@/components/editor/useDocument'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { activeSpaceDefaultProject, resolveTargetProject } from '@/lib/cross-space'
@@ -27,20 +27,18 @@ import { useConnection } from '@/store/connection'
 import { useNotices } from '@/store/notices'
 import { useSessionField, useSessions } from '@/store/sessions'
 import { useLoadedSession, useTurnReply } from '@/components/chat/floating/useTurnReply'
-import { useTerminals } from '@/components/chat/TerminalViewer'
+import { useTerminals } from '@/lib/useTerminals'
 import { type AddKind, Cluster, type ClusterProps } from './Cluster'
 import { Bubble } from './Bubble'
-import { CardSheet } from './CardSheet'
 import { OutlineView, outlineText } from './OutlineView'
 import { type SessionPick, WhiteboardComposer, useSessionTitle } from './WhiteboardComposer'
 import { asUrl, excerptOf, parseFileRef, place, placeFromClipboard, placeImage } from './add'
-import { ViewPicker } from './ViewPicker'
 import { bubbleAnchor } from './reply'
 import type { PlannedImage, SendPlan, View, WhiteboardCanvasHandle, WhiteboardCanvasProps } from './canvas/api'
 import { lifeOf, type Board, type Id, type Meta } from './canvas/model'
 import * as ops from './canvas/ops'
 import { createWhiteboardStore } from './canvas/store'
-import { useBoard } from './canvas/useBoard'
+import { sourceOf, useBoard, useBoardSelector } from './canvas/useBoard'
 import { clusterTimer } from './cluster-timer'
 import { createHost } from './host'
 import { briefMarkdown } from './export'
@@ -49,7 +47,6 @@ import { pencilGestures } from './pencil-gestures'
 import { imageKey, sendWhiteboard, withoutImage } from './send/send'
 import { type WbTurnInfo, wbRpc } from './wire'
 import { awake, CURSOR_IDLE_MS, EXIT_SHOW_MS, presentKey, presentMode, revealsCluster, revealsExit } from './present'
-import { TasksPicker } from './TasksPicker'
 import { addTasks } from './task-cards'
 import {
   clampOutlineWidth,
@@ -60,7 +57,12 @@ import {
   writeOutlineWidth,
 } from './outline-layout'
 
-const Canvas = lazy(() => import('./canvas/Canvas'))
+const loadCanvas = () => import('./canvas/Canvas')
+const Canvas = lazy(loadCanvas)
+// Lazy: modal sheets/pickers stay out of whiteboard boot until the owner opens them.
+const CardSheet = lazy(() => import('./CardSheet').then((m) => ({ default: m.CardSheet })))
+const ViewPicker = lazy(() => import('./ViewPicker').then((m) => ({ default: m.ViewPicker })))
+const TasksPicker = lazy(() => import('./TasksPicker').then((m) => ({ default: m.TasksPicker })))
 // Lazy: the task store and its queries, only for a board with a task card.
 const TaskSync = lazy(() => import('./canvas/cards/TaskCard').then((m) => ({ default: m.TaskSync })))
 
@@ -74,6 +76,9 @@ export type WhiteboardViewProps = {
 }
 
 export function WhiteboardView(props: WhiteboardViewProps) {
+  useEffect(() => {
+    void loadCanvas()
+  }, [])
   const live = useDocument({ doc: props.doc })
   const frame = props.embedded ? 'relative size-full overflow-hidden bg-background' : 'fixed inset-x-0 top-0 z-50 h-band overflow-hidden bg-background'
   if (live.error || live.status.kind === 'closed')
@@ -98,6 +103,36 @@ type Chooser = { title: string; items: { key: string; label: string; detail?: st
 const cardsOf = (b: Board) => Object.values(b.cards).filter((c) => c.state !== 'archived').length
 const NO_PLAN: SendPlan = { marks: [], images: [], offScreen: 0 }
 const NO_ANCHORED: NonNullable<WhiteboardCanvasProps['anchored']> = []
+const sameIds = (a: readonly Id[], b: readonly Id[]) => a.length === b.length && a.every((x, i) => x === b[i])
+
+/** Compact signature of active fresh ink strokes and their card geometry; ignores further version updates on already-superseded cards. */
+export function freshInkSignature(b: Board): string {
+  let sig = ''
+  for (const s of Object.values(b.ink)) {
+    if (lifeOf(b, s.id) !== 'fresh') continue
+    if (!s.card) {
+      sig += `${s.id};`
+      continue
+    }
+    const c = b.cards[s.card]
+    if (!c || c.state === 'archived') continue
+    const sv = s.ver ?? 0
+    const active = sv === c.versions.length || (sv === 0 && c.versions.length <= 1)
+    if (!active) continue
+    sig += `${s.id}:${c.x},${c.y},${c.w},${c.h};`
+  }
+  return sig
+}
+
+function LiveOutline({ provider, ...rest }: { provider: EngineProvider } & Omit<React.ComponentProps<typeof OutlineView>, 'board'>) {
+  const board = useBoard(provider)
+  return <OutlineView {...rest} board={board} />
+}
+
+function LiveTaskSync({ provider }: { provider: EngineProvider }) {
+  const board = useBoard(provider)
+  return <TaskSync doc={provider.doc} board={board} />
+}
 
 /** The whiteboard on an open document (tests and the dev fixture mount it on a local provider). */
 export function WhiteboardShell({ doc, session: wanted = null, embedded = false, onSession, onClose, provider, frame }: WhiteboardViewProps & { provider: EngineProvider; frame: string }) {
@@ -114,9 +149,9 @@ export function WhiteboardShell({ doc, session: wanted = null, embedded = false,
   rpcRef.current = rpc
   const host = useMemo(() => createHost({ doc, rpc: () => rpcRef.current, touch: coarse || phone }), [doc, coarse, phone])
   useEffect(() => () => host.dispose(), [host])
-  const board = useBoard(provider)
+  const getBoard = useCallback(() => sourceOf(provider.doc).get(), [provider.doc])
   const [title, rename] = useNoteTitle(doc, provider)
-  const readOnly = board.meta.v > 1
+  const readOnly = useBoardSelector(provider, (b) => b.meta.v > 1)
   // The outline: the phone's full default view; on wider screens a resizable side panel beside the live canvas.
   const [outline, setOutline] = useState(phone)
   const [outlineWidth, setOutlineWidth] = useState(() => readOutlineWidth())
@@ -126,7 +161,7 @@ export function WhiteboardShell({ doc, session: wanted = null, embedded = false,
   const [chooser, setChooser] = useState<Chooser | null>(null)
   const [pickingView, setPickingView] = useState(false)
   const [pickingTasks, setPickingTasks] = useState(false)
-  const hasTaskCards = useMemo(() => Object.values(board.cards).some((c) => c.kind === 'task'), [board.cards])
+  const hasTaskCards = useBoardSelector(provider, (b) => Object.values(b.cards).some((c) => c.kind === 'task'))
   const fileInput = useRef<HTMLInputElement>(null)
 
   // ── Sessions: the target (R1: none → the first send makes one), the bound list (R12 chip, picker).
@@ -333,16 +368,8 @@ export function WhiteboardShell({ doc, session: wanted = null, embedded = false,
   const [planned, setPlanned] = useState<SendPlan>(NO_PLAN)
   const [offScreen, setOffScreen] = useState(false)
   const [removed, setRemoved] = useState<ReadonlySet<string>>(() => new Set())
-  // Signature of fresh strokes + their anchored cards: edits to unrelated cards skip replan & clustering.
-  const freshInkSig = useMemo(() => {
-    let sig = ''
-    for (const s of Object.values(board.ink)) {
-      if (lifeOf(board, s.id) !== 'fresh') continue
-      const c = s.card ? board.cards[s.card] : undefined
-      sig += `${s.id}:${c ? `${c.x},${c.y},${c.w},${c.h},${c.versions.length}` : ''};`
-    }
-    return sig
-  }, [board])
+  // Signature of fresh strokes + their anchored cards: edits to unrelated cards skip replan & clustering AND avoid re-rendering WhiteboardShell.
+  const freshInkSig = useBoardSelector(provider, freshInkSignature)
   const hasFreshInkRef = useRef(false)
   hasFreshInkRef.current = freshInkSig !== ''
   const replanTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
@@ -359,7 +386,7 @@ export function WhiteboardShell({ doc, session: wanted = null, embedded = false,
           ? p
           : next,
       )
-    }, 200)
+    }, 300)
   }, [offScreen])
   useEffect(() => {
     replan()
@@ -394,26 +421,39 @@ export function WhiteboardShell({ doc, session: wanted = null, embedded = false,
   const bubble = turnReply
     ? { text: turnReply.text, session: turnReply.session, turn: turnInfo?.session === turnReply.session ? turnInfo.turn : null }
     : null
-  const anchor = bubble ? bubbleAnchor(bubble.turn, board) : null
+  const anchor = useBoardSelector(provider, (b) => (bubble ? bubbleAnchor(bubble.turn, b) : null))
 
   // ── Off-screen work (design §4.5): placeholders and the cards the target session's latest turn touched, when out
   // of view, get an edge chevron; tap → pan there. The turn is re-read while the agent works (board changes, ~1 s).
   const [turnCards, setTurnCards] = useState<string[]>([])
   useEffect(() => {
     if (!rpc || !session) return setTurnCards([])
-    const t = setTimeout(() => {
-      rpc.turn(doc, session).then(
-        (turn) => setTurnCards(turn && !turn.undone ? turn.cards : []),
-        () => {},
-      )
-    }, 900)
-    return () => clearTimeout(t)
-  }, [rpc, doc, session, board, running])
-  const work = useMemo(() => {
-    const ids = new Set(turnCards)
-    for (const c of Object.values(board.cards)) if (c.placeholder !== undefined && c.by !== 'owner') ids.add(c.id)
-    return [...ids].filter((id) => board.cards[id] && board.cards[id]?.state !== 'archived')
-  }, [turnCards, board])
+    let t: ReturnType<typeof setTimeout> | undefined
+    const schedule = () => {
+      clearTimeout(t)
+      t = setTimeout(() => {
+        rpc.turn(doc, session).then(
+          (turn) => setTurnCards(turn && !turn.undone ? turn.cards : []),
+          () => {},
+        )
+      }, 900)
+    }
+    schedule()
+    const off = sourceOf(provider.doc).subscribe(schedule)
+    return () => {
+      clearTimeout(t)
+      off()
+    }
+  }, [rpc, doc, session, provider.doc, running])
+  const work = useBoardSelector(
+    provider,
+    (b) => {
+      const ids = new Set(turnCards)
+      for (const c of Object.values(b.cards)) if (c.placeholder !== undefined && c.by !== 'owner') ids.add(c.id)
+      return [...ids].filter((id) => b.cards[id] && b.cards[id]?.state !== 'archived')
+    },
+    sameIds,
+  )
   const [edges, setEdges] = useState<EdgeMark[]>([])
   const edgeFrame = useRef(0)
   const recomputeEdges = useCallback(() => {
@@ -456,11 +496,27 @@ export function WhiteboardShell({ doc, session: wanted = null, embedded = false,
     [timer],
   )
   const lastReplanView = useRef<View | null>(null)
-  const onViewChange = useCallback((view: View, phase: 'move' | 'end') => {
+  const movingRef = useRef(false)
+  const movingEndTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  useEffect(() => () => clearTimeout(movingEndTimer.current), [])
+  const setGlassMoving = useCallback((on: boolean) => {
+    if (movingRef.current === on) return
+    movingRef.current = on
     const el = frameEl.current
-    if (el) {
-      if (phase === 'move') el.setAttribute('data-moving', '')
-      else el.removeAttribute('data-moving')
+    if (!el) return
+    for (const g of el.querySelectorAll('.wb-glass')) {
+      if (on) g.setAttribute('data-moving', '')
+      else g.removeAttribute('data-moving')
+    }
+  }, [])
+  const onViewChange = useCallback((view: View, phase: 'move' | 'end') => {
+    if (phase === 'move') {
+      clearTimeout(movingEndTimer.current)
+      clearTimeout(replanTimer.current)
+      setGlassMoving(true)
+    } else {
+      clearTimeout(movingEndTimer.current)
+      movingEndTimer.current = setTimeout(() => setGlassMoving(false), 160)
     }
     recomputeEdgesRef.current()
     if (phase === 'end' && hasFreshInkRef.current) {
@@ -470,7 +526,7 @@ export function WhiteboardShell({ doc, session: wanted = null, embedded = false,
         replanRef.current()
       }
     }
-  }, [])
+  }, [setGlassMoving])
 
   // ── Follow: any finger or mouse touch on the canvas turns it off for 60 s, then it comes back (design §4.5).
   const followPause = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -525,7 +581,7 @@ export function WhiteboardShell({ doc, session: wanted = null, embedded = false,
         {
           doc,
           title: title || 'Whiteboard',
-          cards: cardsOf(board),
+          cards: cardsOf(getBoard()),
           text: m.text,
           session,
           running,
@@ -535,7 +591,7 @@ export function WhiteboardShell({ doc, session: wanted = null, embedded = false,
           clientId: m.clientId,
           // The tray as shown when it was edited; else planned now (the marks in view at the moment of sending).
           plan: removed.size > 0 || offScreen ? plan : undefined,
-          frameOf: (c) => board.cards[c]?.frame,
+          frameOf: (c) => getBoard().cards[c]?.frame,
           pick: session ? undefined : useDrafts.getState().pick,
           files: m.files,
         },
@@ -653,6 +709,8 @@ export function WhiteboardShell({ doc, session: wanted = null, embedded = false,
   const addable: Record<AddKind, boolean> = { sticky: true, note: true, web: true, image: true, view: true, tasks: true, clipboard: true, artifact: !!session, excerpt: !!session, diff: !!session, terminal: !!session && terminals.length > 0 }
 
   // ── Keyboard (desktop, full window): V H P E L F N O, ⌘0, ⌘↵, Esc.
+  const keyStateRef = useRef({ add, openCard, readOnly })
+  keyStateRef.current = { add, openCard, readOnly }
   useEffect(() => {
     if (embedded) return
     const onKey = (e: KeyboardEvent) => {
@@ -666,19 +724,19 @@ export function WhiteboardShell({ doc, session: wanted = null, embedded = false,
       if (mod || e.altKey) return
       const k = e.key.toLowerCase()
       if (e.key === 'Escape') {
-        if (openCard) return setOpenCard(null)
+        if (keyStateRef.current.openCard) return setOpenCard(null)
         if (st.entered) return st.set({ entered: null })
         return timer.hide()
       }
       const modes: Record<string, 'select' | 'hand' | 'draw' | 'erase' | 'link' | 'frame'> = { v: 'select', h: 'hand', p: 'draw', e: 'erase', l: 'link', f: 'frame' }
       const m = modes[k]
       if (m) return st.set({ mode: st.mode === m ? 'idle' : m })
-      if (k === 'n' && !readOnly) return void add('sticky')
+      if (k === 'n' && !keyStateRef.current.readOnly) return void keyStateRef.current.add('sticky')
       if (k === 'o') return setOutline((o) => !o)
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  })
+  }, [embedded, store, timer])
 
   // Present's keys come first (capture): Shift+P toggles, Esc leaves Present before it reaches the card, the cluster or
   // the ink tool (its latch is untouched), and the single-key shortcuts stay out while presenting. Embedded (a tile):
@@ -724,7 +782,7 @@ export function WhiteboardShell({ doc, session: wanted = null, embedded = false,
   const exportBrief = async () => {
     try {
       const targetProject = activeSpaceDefaultProject({ hostProject: resolveTargetProject('whiteboard', doc) })
-      const n = await api.doc_create(`${title || 'Whiteboard'} — brief`, briefMarkdown(board, title, doc), targetProject)
+      const n = await api.doc_create(`${title || 'Whiteboard'} — brief`, briefMarkdown(getBoard(), title, doc), targetProject)
       notify.success('Brief saved as a note', { action: { label: 'Open', onClick: () => void navigate({ to: '/notes/$id', params: { id: n.id } }) } })
     } catch (e) {
       notify.error(e instanceof Error ? e.message : String(e))
@@ -753,21 +811,20 @@ export function WhiteboardShell({ doc, session: wanted = null, embedded = false,
 
   const more = (
     <MoreMenu
+      provider={provider}
       title={title}
       onRename={rename}
-      meta={board.meta}
       onBg={(bg) => ops.setBg(provider.doc, bg)}
       store={store}
-      archived={Object.values(board.cards).filter((c) => c.state === 'archived').map((c) => ({ id: c.id, title: c.title }))}
       onRestore={(id) => ops.restore(provider.doc, [id])}
-      onCopy={() => void navigator.clipboard?.writeText(outlineText(board, title)).then(() => notify.success('Outline copied'), () => notify.error('Could not copy'))}
+      onCopy={() => void navigator.clipboard?.writeText(outlineText(getBoard(), title)).then(() => notify.success('Outline copied'), () => notify.error('Could not copy'))}
       onBrief={() => void exportBrief()}
       onPng={copyViewPng}
       onClose={onClose}
     />
   )
 
-  const card = openCard ? board.cards[openCard] : undefined
+  const card = useBoardSelector(provider, (b) => (openCard ? b.cards[openCard] : undefined))
   const replyBubbleProps = bubble
     ? {
         text: bubble.text,
@@ -808,7 +865,7 @@ export function WhiteboardShell({ doc, session: wanted = null, embedded = false,
   const reveal = (id: Id) => {
     const h = handle.current
     store.getState().set({ selection: [id], entered: null })
-    const link = board.links[id]
+    const link = getBoard().links[id]
     if (link) h?.fit({ ids: [link.from, link.to] })
     else h?.focus(id, { animate: !matchMedia('(prefers-reduced-motion: reduce)').matches })
   }
@@ -817,8 +874,8 @@ export function WhiteboardShell({ doc, session: wanted = null, embedded = false,
     <div ref={frameEl} className={frame} data-whiteboard={doc} data-present={present ? '' : undefined} onPointerMove={onPointerMove}>
       {fullOutline ? (
         <div className="absolute inset-0 overflow-y-auto">
-          <OutlineView
-            board={board}
+          <LiveOutline
+            provider={provider}
             title={title}
             a={{
               onOpen: setOpenCard,
@@ -843,7 +900,7 @@ export function WhiteboardShell({ doc, session: wanted = null, embedded = false,
                   {!readOnly && <ToolbarButton onClick={() => void add('clipboard')}>Paste</ToolbarButton>}
                   <ToolbarButton onClick={() => handle.current?.undo()}>Undo</ToolbarButton>
                   <ToolbarButton onClick={() => handle.current?.redo()}>Redo</ToolbarButton>
-                  <ToolbarButton onClick={() => void navigator.clipboard?.writeText(outlineText(board, title)).then(() => notify.success('Outline copied'))}>Copy outline</ToolbarButton>
+                  <ToolbarButton onClick={() => void navigator.clipboard?.writeText(outlineText(getBoard(), title)).then(() => notify.success('Outline copied'))}>Copy outline</ToolbarButton>
                   {onClose && <ToolbarButton onClick={onClose}>Close</ToolbarButton>}
                 </>
               ),
@@ -880,9 +937,9 @@ export function WhiteboardShell({ doc, session: wanted = null, embedded = false,
           }}
         >
           <div className="h-full overflow-y-auto overscroll-contain pt-[var(--safe-top,0px)] pl-[var(--safe-left,0px)]">
-            <OutlineView
+            <LiveOutline
+              provider={provider}
               panel
-              board={board}
               title={title}
               selected={selection}
               a={{
@@ -894,7 +951,7 @@ export function WhiteboardShell({ doc, session: wanted = null, embedded = false,
                 toolbar: (
                   <>
                     <ToolbarButton onClick={() => setOutline(false)}>Close outline</ToolbarButton>
-                    <ToolbarButton onClick={() => void navigator.clipboard?.writeText(outlineText(board, title)).then(() => notify.success('Outline copied'))}>Copy outline</ToolbarButton>
+                    <ToolbarButton onClick={() => void navigator.clipboard?.writeText(outlineText(getBoard(), title)).then(() => notify.success('Outline copied'))}>Copy outline</ToolbarButton>
                   </>
                 ),
               }}
@@ -957,7 +1014,7 @@ export function WhiteboardShell({ doc, session: wanted = null, embedded = false,
         {!fullOutline &&
           !present &&
           edges.map((m) => {
-            const c = board.cards[m.id]
+            const c = getBoard().cards[m.id]
             return (
               <button
                 key={m.id}
@@ -994,7 +1051,7 @@ export function WhiteboardShell({ doc, session: wanted = null, embedded = false,
         pick={pick}
         tools={controls}
         tray={{
-          board,
+          getBoard,
           plan,
           offScreen,
           onOffScreen: setOffScreen,
@@ -1014,23 +1071,33 @@ export function WhiteboardShell({ doc, session: wanted = null, embedded = false,
         beside={clusterOpen && !fullOutline}
         hideOverlays={present}
       />
-      {card && !present && <CardSheet card={card} phone={phone} blobUrl={host.blobUrl} onClose={() => setOpenCard(null)} onSession={(s) => openSession(s)} />}
+      {card && !present && (
+        <Suspense fallback={null}>
+          <CardSheet card={card} phone={phone} blobUrl={host.blobUrl} onClose={() => setOpenCard(null)} onSession={(s) => openSession(s)} />
+        </Suspense>
+      )}
       {chooser && <ChooserDialog c={chooser} onDone={() => setChooser(null)} />}
-      {pickingView && <ViewPicker onPick={(path, t) => select(place(provider.doc, spot, 'view', t, { t: 'view', path }))} onDone={() => setPickingView(false)} />}
+      {pickingView && (
+        <Suspense fallback={null}>
+          <ViewPicker onPick={(path, t) => select(place(provider.doc, spot, 'view', t, { t: 'view', path }))} onDone={() => setPickingView(false)} />
+        </Suspense>
+      )}
       {pickingTasks && (
-        <TasksPicker
-          onPick={(tasks, t) => {
-            const r = addTasks(provider.doc, board, spot, tasks, t)
-            if (!r) return notify('Those tasks are already on the whiteboard')
-            store.getState().set({ selection: [r.frame] })
-            requestAnimationFrame(() => handle.current?.fit({ ids: [r.frame, ...r.cards] }))
-          }}
-          onDone={() => setPickingTasks(false)}
-        />
+        <Suspense fallback={null}>
+          <TasksPicker
+            onPick={(tasks, t) => {
+              const r = addTasks(provider.doc, getBoard(), spot, tasks, t)
+              if (!r) return notify('Those tasks are already on the whiteboard')
+              store.getState().set({ selection: [r.frame] })
+              requestAnimationFrame(() => handle.current?.fit({ ids: [r.frame, ...r.cards] }))
+            }}
+            onDone={() => setPickingTasks(false)}
+          />
+        </Suspense>
       )}
       {!readOnly && hasTaskCards && (
         <Suspense fallback={null}>
-          <TaskSync doc={provider.doc} board={board} />
+          <LiveTaskSync provider={provider} />
         </Suspense>
       )}
       <input
@@ -1101,18 +1168,23 @@ function ChooserDialog({ c, onDone }: { c: Chooser; onDone(): void }) {
 const BGS: Meta['bg'][] = ['dots', 'grid', 'paper', 'none']
 
 function MoreMenu(p: {
+  provider: EngineProvider
   title: string
   onRename(t: string): void
-  meta: Meta
   onBg(bg: Meta['bg']): void
   store: ReturnType<typeof createWhiteboardStore>
-  archived: { id: Id; title: string }[]
   onRestore(id: Id): void
   onCopy(): void
   onBrief(): void
   onPng(): void
   onClose?: () => void
 }) {
+  const meta = useBoardSelector(p.provider, (b) => b.meta)
+  const archived = useBoardSelector(
+    p.provider,
+    (b) => Object.values(b.cards).filter((c) => c.state === 'archived').map((c) => ({ id: c.id, title: c.title })),
+    (a, b) => a.length === b.length && a.every((x, i) => x.id === b[i]!.id && x.title === b[i]!.title),
+  )
   const [name, setName] = useState(p.title)
   const v = useStore(p.store)
   const toggle = (label: string, on: boolean, patch: () => void) => (
@@ -1139,7 +1211,7 @@ function MoreMenu(p: {
         <div className="wb-muted pt-1 text-[11px] font-semibold uppercase tracking-wide">Background</div>
         <div className="mt-1 flex gap-1" role="radiogroup" aria-label="Background">
           {BGS.map((bg) => (
-            <button key={bg} type="button" role="radio" aria-checked={p.meta.bg === bg} onClick={() => p.onBg(bg)} className="wb-press rounded-lg px-2 py-1.5 text-xs capitalize" data-on={p.meta.bg === bg}>
+            <button key={bg} type="button" role="radio" aria-checked={meta.bg === bg} onClick={() => p.onBg(bg)} className="wb-press rounded-lg px-2 py-1.5 text-xs capitalize" data-on={meta.bg === bg}>
               {bg}
             </button>
           ))}
@@ -1158,11 +1230,11 @@ function MoreMenu(p: {
       <button type="button" onClick={p.onPng} className="wb-press flex min-h-11 w-full items-center rounded-xl px-3 pl-9 text-left text-sm">
         Copy view as a picture
       </button>
-      {p.archived.length > 0 && (
+      {archived.length > 0 && (
         <>
           <div className="my-1 h-px bg-current opacity-10" />
           <div className="wb-muted px-3 text-[11px] font-semibold uppercase tracking-wide">Archived cards</div>
-          {p.archived.map((a) => (
+          {archived.map((a) => (
             <button key={a.id} type="button" onClick={() => p.onRestore(a.id)} className="wb-press flex min-h-11 w-full items-center gap-2 rounded-xl px-3 text-left text-sm">
               <span className="min-w-0 flex-1 truncate">{a.title || 'Untitled'}</span>
               <span className="wb-muted text-xs">Restore</span>

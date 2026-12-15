@@ -5,7 +5,7 @@ import { NodeResizer, NodeToolbar, Position, type Node, type NodeProps } from '@
 import { Trash2 } from 'lucide-react'
 import { memo, useState } from 'react'
 import { useStore as useZustand } from 'zustand'
-import { useCanvas, useHasFrameMembers } from './context'
+import { useBoardFrame, useCanvas, useHasFrameMembers } from './context'
 import { frameAround, resizeMembership, type FrameNodeData } from './binding'
 import { PRESETS, type Frame, type FrameColour } from './model'
 import { patchFrame, removeFrame, resizeFrame } from './ops'
@@ -69,7 +69,7 @@ function FrameToolbar({ frame }: { frame: Frame }) {
 }
 
 export const FrameNode = memo(function FrameNode({ data, selected }: NodeProps<FrameNodeType>) {
-  const { frame } = data
+  const frame = useBoardFrame(data.frame.id) ?? data.frame
   const { doc, readOnly, stopCapturing, store, getBoard } = useCanvas()
   const hovered = useZustand(store, (s) => s.hover === frame.id)
   // Hand (and Present, which locks it) pans: a frame shows no chrome there and its band and title take no pointer.

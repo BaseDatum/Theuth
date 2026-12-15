@@ -19,14 +19,40 @@ export function participants(provider: EngineProvider): Participant[] {
   return out.sort((a, b) => Number(b.me) - Number(a.me) || a.id - b.id)
 }
 
-/** `participants(provider)`, re-read on every awareness change. */
+function sameParticipants(a: readonly Participant[], b: readonly Participant[]): boolean {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i]!
+    const y = b[i]!
+    if (x.id !== y.id || x.name !== y.name || x.color !== y.color || x.role !== y.role || x.me !== y.me) return false
+  }
+  return true
+}
+
+/** `participants(provider)`, re-read on awareness changes; ignores cursor-only awareness ticks. */
 export function useParticipants(provider: EngineProvider): Participant[] {
   const [list, setList] = useState<Participant[]>(() => participants(provider))
   useEffect(() => {
-    const read = () => setList(participants(provider))
-    read()
-    provider.awareness.on('change', read)
-    return () => provider.awareness.off('change', read)
+    let alive = true
+    let queued = false
+    const sync = () => {
+      const next = participants(provider)
+      setList((prev) => (sameParticipants(prev, next) ? prev : next))
+    }
+    const onAwareness = () => {
+      if (queued) return
+      queued = true
+      queueMicrotask(() => {
+        queued = false
+        if (alive) sync()
+      })
+    }
+    sync()
+    provider.awareness.on('change', onAwareness)
+    return () => {
+      alive = false
+      provider.awareness.off('change', onAwareness)
+    }
   }, [provider])
   return list
 }

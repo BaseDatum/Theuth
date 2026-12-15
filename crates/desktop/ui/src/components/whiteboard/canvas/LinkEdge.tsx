@@ -10,6 +10,11 @@ import { patchLink, removeLink } from './ops'
 
 export type LinkEdgeType = Edge<{ link: Link }, 'link'>
 
+const STYLE_SOLID: React.CSSProperties = {}
+const STYLE_DASHED: React.CSSProperties = { strokeDasharray: '6 5' }
+const STYLE_SOLID_HOVER: React.CSSProperties = { stroke: 'var(--wb-accent)', strokeWidth: 2.2 }
+const STYLE_DASHED_HOVER: React.CSSProperties = { strokeDasharray: '6 5', stroke: 'var(--wb-accent)', strokeWidth: 2.2 }
+
 export const LinkEdge = memo(function LinkEdge(p: EdgeProps<LinkEdgeType>) {
   const link = p.data?.link
   const { doc, readOnly, stopCapturing, store } = useCanvas()
@@ -34,7 +39,15 @@ export const LinkEdge = memo(function LinkEdge(p: EdgeProps<LinkEdgeType>) {
         markerEnd={p.markerEnd}
         markerStart={p.markerStart}
         interactionWidth={24}
-        style={{ strokeDasharray: link.style === 'dashed' ? '6 5' : undefined, ...(hovered ? { stroke: 'var(--wb-accent)', strokeWidth: 2.2 } : {}) }}
+        style={
+          link.style === 'dashed'
+            ? hovered
+              ? STYLE_DASHED_HOVER
+              : STYLE_DASHED
+            : hovered
+              ? STYLE_SOLID_HOVER
+              : STYLE_SOLID
+        }
       />
       {(link.label || tools) && (
         <EdgeLabelRenderer>

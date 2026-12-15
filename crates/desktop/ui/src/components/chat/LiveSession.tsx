@@ -206,7 +206,7 @@ export function LiveSession({ session, first, aboveComposer }: { session: string
             </div>
           )}
           <StreamInspectContext value={deskStreams.isDesk ? inspectByLabel : null}>
-            <div className="flex min-h-0 min-w-0 flex-1">
+            <div data-composer-above="" className="flex min-h-0 min-w-0 flex-1">
               {hasLiveStreams && (
                 <StreamRail
                   deskId={session}

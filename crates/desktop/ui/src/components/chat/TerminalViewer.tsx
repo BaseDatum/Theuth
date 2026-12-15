@@ -33,6 +33,7 @@ import { queryKeys, useApi } from '@/lib/rpc'
 import { macKeyBytes } from '@/lib/terminal-keys'
 import { swallowEngineQueries } from '@/lib/terminal-replies'
 import { tileable } from '@/lib/tiles'
+import { terminalsQuery, useTerminals } from '@/lib/useTerminals'
 import { cn } from '@/lib/utils'
 import type { Api } from '@/rpc/bindings/client'
 import type { JobExit } from "@/rpc/bindings/method.agent.output"
@@ -46,7 +47,7 @@ import { useSessionField } from '@/store/sessions'
 import { CELL_MIN_ROWS, CELL_ROWS, estimateCellCols } from './cell-size'
 import { NodeTerminalPoppedStub } from './PoppedTerminalStub'
 
-export { estimateCellCols, NodeTerminalPoppedStub }
+export { estimateCellCols, NodeTerminalPoppedStub, useTerminals }
 
 // Fixed soot canvas so the 16-colour palette reads on either app theme.
 const BG = '#12100e'
@@ -255,15 +256,6 @@ export function attachSource(
 const exitText = (e: JobExit) => (typeof e === 'string' ? e : `exit ${e.exited}`)
 
 const labelOf = (t: TerminalSummary | undefined, job: JobRef) => (t ? `${t.name ?? t.command} · ${t.state}` : job.job)
-
-/** `list_terminals(session, descendants)`, polled while mounted: the selector's rows and each job's name/state. */
-const terminalsQuery = (api: Api, session: string) => ({
-  queryKey: queryKeys.terminals(session),
-  queryFn: () => api.list_terminals(session, true),
-  staleTime: 0,
-  refetchInterval: 5000,
-  refetchIntervalInBackground: false,
-})
 
 // The mark a popped window leaves for the panel in the other window (`storage` events cross windows, like `composer-drafts`).
 const mark = (j: JobRef) => `pty-popout:${j.session}/${j.job}`
@@ -846,13 +838,6 @@ export function PoppedTerminal({ session, job }: JobRef) {
       </div>
     </div>
   )
-}
-
-/** The session's terminals and its subagents' (`terminalsQuery`), polled while the caller is mounted. */
-export function useTerminals(session: string): TerminalSummary[] {
-  const api = useApi()
-  const { data = [] } = useQuery(terminalsQuery(api, session))
-  return data
 }
 
 /** Picks one of `session`'s `terminals`; `job` is the picked one. */

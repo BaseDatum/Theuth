@@ -1,6 +1,6 @@
 // §8.3 `useBoard`: the seven maps as one plain Board, structurally shared — an entry nobody touched keeps its object
 // identity, so memoised cards and ink paths do not re-render or re-tessellate.
-import { useSyncExternalStore } from 'react'
+import { useRef, useSyncExternalStore } from 'react'
 import type * as Y from 'yjs'
 import type { EngineProvider } from '@/lib/doc/provider'
 import {
@@ -96,4 +96,33 @@ export function sourceOf(doc: Y.Doc): BoardSource {
 export function useBoard(provider: EngineProvider): Board {
   const src = sourceOf(provider.doc)
   return useSyncExternalStore(src.subscribe, src.get, src.get)
+}
+
+/**
+ * Subscribe to a narrow derived slice of the live Board without re-rendering when unrelated cards/maps change.
+ * `eq` defaults to `Object.is`; pass a shallow/structural comparator for derived arrays or objects.
+ */
+export function useBoardSelector<T>(
+  provider: EngineProvider,
+  selector: (board: Board) => T,
+  eq: (a: T, b: T) => boolean = Object.is,
+): T {
+  const src = sourceOf(provider.doc)
+  const cache = useRef<{ board: Board; value: T; has: boolean }>({ board: null as unknown as Board, value: undefined as T, has: false })
+  const selectorRef = useRef(selector)
+  selectorRef.current = selector
+  const eqRef = useRef(eq)
+  eqRef.current = eq
+  const getSnapshot = () => {
+    const board = src.get()
+    if (cache.current.has && cache.current.board === board) return cache.current.value
+    const next = selectorRef.current(board)
+    if (cache.current.has && eqRef.current(cache.current.value, next)) {
+      cache.current.board = board
+      return cache.current.value
+    }
+    cache.current = { board, value: next, has: true }
+    return next
+  }
+  return useSyncExternalStore(src.subscribe, getSnapshot, getSnapshot)
 }
