@@ -317,7 +317,7 @@ fetch-models *ARGS:
 release-models *ARGS:
     ./scripts/release-models.sh {{ARGS}}
 
-# Annotated tag v<ver> pushed to origin. THEUTH_RELEASE_NO_PUSH=1 keeps it local.
+# Annotated tag v<ver> pushed to bd (THEUTH_RELEASE_REMOTE overrides). THEUTH_RELEASE_NO_PUSH=1 keeps it local.
 tag-release:
     ./scripts/tag-release.sh
 
