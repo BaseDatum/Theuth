@@ -25,6 +25,8 @@ mod desktop_zoom;
 mod dock;
 #[cfg(target_os = "ios")]
 mod ios_auth;
+#[cfg(any(target_os = "ios", test))]
+pub(crate) mod ios_call;
 #[cfg(target_os = "ios")]
 mod ios_engine;
 #[cfg(target_os = "ios")]
