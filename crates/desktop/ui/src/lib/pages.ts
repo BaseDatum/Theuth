@@ -4,9 +4,20 @@
 
 import { invoke } from '@tauri-apps/api/core'
 
-export type PageProfile = 'standard' | 'deck'
+export type McpAppCsp = {
+  connectDomains?: string[]
+  resourceDomains?: string[]
+  frameDomains?: string[]
+  baseUriDomains?: string[]
+}
 
-/** Register the bootstrapped page under `call_id`; resolves to the URL to frame. */
+export type PageProfile =
+  | 'standard'
+  | 'deck'
+  | 'mcp_app'
+  | { kind: 'mcp_app'; csp?: McpAppCsp }
+
+/** Register the page under `call_id`; resolves to the platform `theuth-page` URL to frame. */
 export const pagePut = (call_id: string, html: string, profile?: PageProfile): Promise<string> =>
   invoke<string>('page_put', profile ? { call_id, html, profile } : { call_id, html })
 
