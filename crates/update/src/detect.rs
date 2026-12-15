@@ -73,11 +73,25 @@ pub trait InstallProbe: Send + Sync {
     fn dir_writable(&self, dir: &Path) -> bool;
     /// Whether the process runs under a service manager (launchd/systemd) that restarts on exit 75.
     fn service_managed(&self) -> bool;
+    /// Whether the desktop Tauri host's local update endpoint (`<data_dir>/desktop-update.json`)
+    /// is alive and reachable for delegating desktop app updates.
+    fn desktop_host_alive(&self) -> bool;
 }
 
 /// Live host implementation of [`InstallProbe`].
-#[derive(Clone, Copy, Debug, Default)]
-pub struct SystemInstallProbe;
+#[derive(Clone, Debug, Default)]
+pub struct SystemInstallProbe {
+    data_dir: Option<PathBuf>,
+}
+
+impl SystemInstallProbe {
+    /// Construct a probe that looks up `<data_dir>/desktop-update.json` in `data_dir`.
+    pub fn with_data_dir(data_dir: PathBuf) -> Self {
+        Self {
+            data_dir: Some(data_dir),
+        }
+    }
+}
 
 impl InstallProbe for SystemInstallProbe {
     fn os(&self) -> &str {
@@ -112,6 +126,14 @@ impl InstallProbe for SystemInstallProbe {
     fn service_managed(&self) -> bool {
         platform::service::managed()
     }
+
+    fn desktop_host_alive(&self) -> bool {
+        let dir = self
+            .data_dir
+            .clone()
+            .unwrap_or_else(platform::env::data_dir);
+        crate::installer::discover_desktop_host(&dir).is_some()
+    }
 }
 
 /// Pure in-memory [`InstallProbe`] for deterministic unit and integration tests.
@@ -133,6 +155,8 @@ pub struct MockInstallProbe {
     pub writable_dirs: HashSet<PathBuf>,
     /// Whether the process runs under a service manager (launchd/systemd).
     pub managed: bool,
+    /// Whether a live desktop Tauri host update endpoint is available.
+    pub desktop_host: bool,
 }
 
 impl Default for MockInstallProbe {
@@ -146,6 +170,7 @@ impl Default for MockInstallProbe {
             files: HashMap::new(),
             writable_dirs: HashSet::from([PathBuf::from("/usr/local/bin")]),
             managed: true,
+            desktop_host: false,
         }
     }
 }
@@ -167,6 +192,7 @@ impl MockInstallProbe {
             files: HashMap::new(),
             writable_dirs,
             managed,
+            desktop_host: false,
         }
     }
 
@@ -193,6 +219,7 @@ impl MockInstallProbe {
             files: HashMap::new(),
             writable_dirs,
             managed: false,
+            desktop_host: true,
         }
     }
 
@@ -212,6 +239,7 @@ impl MockInstallProbe {
             files: HashMap::new(),
             writable_dirs,
             managed,
+            desktop_host: false,
         }
     }
 
@@ -234,6 +262,7 @@ impl MockInstallProbe {
             files: HashMap::new(),
             writable_dirs,
             managed,
+            desktop_host: false,
         }
     }
 
@@ -253,6 +282,7 @@ impl MockInstallProbe {
             files: HashMap::new(),
             writable_dirs,
             managed,
+            desktop_host: false,
         }
     }
 
@@ -267,6 +297,7 @@ impl MockInstallProbe {
             files: HashMap::new(),
             writable_dirs: HashSet::from([PathBuf::from("/data/bin")]),
             managed: true,
+            desktop_host: false,
         }
     }
 
@@ -286,7 +317,14 @@ impl MockInstallProbe {
             files: HashMap::new(),
             writable_dirs,
             managed: false,
+            desktop_host: false,
         }
+    }
+
+    /// Set whether a live desktop Tauri host update endpoint is available.
+    pub fn with_desktop_host(mut self, alive: bool) -> Self {
+        self.desktop_host = alive;
+        self
     }
 
     /// Insert an environment variable.
@@ -347,6 +385,10 @@ impl InstallProbe for MockInstallProbe {
 
     fn service_managed(&self) -> bool {
         self.managed
+    }
+
+    fn desktop_host_alive(&self) -> bool {
+        self.desktop_host
     }
 }
 
@@ -597,6 +639,12 @@ pub fn evaluate_updateability(
                 return Updateability::refused(
                     kind,
                     "macOS app bundle is not writable without administrator privileges (sudo)",
+                );
+            }
+            if !probe.desktop_host_alive() {
+                return Updateability::refused(
+                    kind,
+                    "desktop app host is not running; open theuth.app to install updates",
                 );
             }
             Updateability::allowed(kind)

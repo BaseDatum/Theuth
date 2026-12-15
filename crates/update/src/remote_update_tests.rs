@@ -22,7 +22,7 @@ use tokio::net::TcpListener;
 use crate::detect::{
     InstallKind, MockInstallProbe, detect_install_kind, evaluate_updateability, platform_key_for,
 };
-use crate::installer::{CliBinaryInstaller, FakeInstaller, FakeRestarter, install_macos_bundle};
+use crate::installer::{CliBinaryInstaller, FakeInstaller, FakeRestarter};
 use crate::node_status::{NodeUpdateState, NodeUpdateStatus, local_status, query_peer_status_via};
 use crate::stage::{
     Stage, StagePostBody, StageReporter, StageSink, StaticReaderSource, canonical_json,
@@ -180,7 +180,7 @@ fn non_updateable_kinds_return_can_update_false_with_reason() {
     assert!(!u_mac_ro.can_update);
     assert!(u_mac_ro.reason.as_deref().is_some_and(|r| !r.is_empty()));
 
-    // Writable macOS .app bundle IS updateable headlessly
+    // Writable macOS .app bundle with running desktop host IS updateable via desktop host.
     let u_mac_rw = evaluate_updateability(
         &MockInstallProbe::macos_app("/Applications/Theuth.app", true),
         &cfg,
@@ -189,6 +189,22 @@ fn non_updateable_kinds_return_can_update_false_with_reason() {
     assert_eq!(u_mac_rw.kind, InstallKind::MacosApp);
     assert!(u_mac_rw.can_update);
     assert_eq!(u_mac_rw.reason, None);
+
+    // Writable macOS .app bundle WITHOUT running desktop host is refused with clear reason.
+    let u_mac_no_host = evaluate_updateability(
+        &MockInstallProbe::macos_app("/Applications/Theuth.app", true).with_desktop_host(false),
+        &cfg,
+        false,
+    );
+    assert_eq!(u_mac_no_host.kind, InstallKind::MacosApp);
+    assert!(!u_mac_no_host.can_update);
+    assert!(
+        u_mac_no_host
+            .reason
+            .as_deref()
+            .is_some_and(|r| r.contains("desktop app host")),
+        "{u_mac_no_host:?}"
+    );
 
     // Read-only sandbox VM
     let u_vm_ro = evaluate_updateability(&MockInstallProbe::sandbox_vm(false, true), &cfg, false);
@@ -804,37 +820,6 @@ async fn node_update_status_unreachable_peer_returns_unreachable_state_not_error
     assert!(online.can_update);
 }
 
-// Headless macOS `.app` bundle atomic swap works with zero Tauri dependency.
-#[test]
-fn macos_app_installer_atomically_swaps_bundle() {
-    let dir = tempfile::tempdir().unwrap();
-    let bundle = dir.path().join("Theuth.app");
-    std::fs::create_dir_all(bundle.join("Contents/MacOS")).unwrap();
-    std::fs::write(bundle.join("Contents/MacOS/t"), b"old-mac-binary").unwrap();
-
-    // Build a valid `.app.tar.gz` archive containing `Theuth.app/Contents/MacOS/t`.
-    let archive_path = dir.path().join("Theuth.app.tar.gz");
-    {
-        let file = std::fs::File::create(&archive_path).unwrap();
-        let gz = flate2::write::GzEncoder::new(file, flate2::Compression::default());
-        let mut tar = tar::Builder::new(gz);
-        let data = b"new-mac-binary-v2.2.0";
-        let mut hdr = tar::Header::new_gnu();
-        hdr.set_size(data.len() as u64);
-        hdr.set_mode(0o755);
-        hdr.set_cksum();
-        tar.append_data(&mut hdr, "Theuth.app/Contents/MacOS/t", &data[..])
-            .unwrap();
-        tar.finish().unwrap();
-    }
-
-    install_macos_bundle(&archive_path, &bundle).unwrap();
-    assert_eq!(
-        std::fs::read(bundle.join("Contents/MacOS/t")).unwrap(),
-        b"new-mac-binary-v2.2.0"
-    );
-}
-
 // Stage reporter over real in-process HTTP server:
 // - Exact stage order on success (`downloading`, `installing`, `restarting`)
 // - ML-DSA-65 signature verifies with matching public key and `stage_id == sha256(pubkey)`
@@ -1237,4 +1222,472 @@ fn canonical_json_sorts_nested_keys_deterministically() {
         stage_id_for_pubkey(&sk.verifying_key().to_bytes())
     );
     assert!(verify_stage_post(&stage_id, &body).is_ok());
+}
+
+// Red-proven regression test (01a27915-0736):
+// Remote `update_apply` on a macOS `.app` node must hand off check/download/verify
+// and install-and-restart to the running desktop Tauri host (`<data_dir>/desktop-update.json`),
+// instead of swapping `/Applications/theuth.app` in the engine and exiting the sidecar alone.
+#[tokio::test]
+async fn macos_app_remote_update_delegates_to_desktop_host_instead_of_swapping_in_engine() {
+    #[derive(kameo::Actor)]
+    struct PhaseRecorder {
+        phases: Arc<Mutex<Vec<UpdatePhase>>>,
+    }
+    impl kameo::message::Message<UpdateProgress> for PhaseRecorder {
+        type Reply = ();
+        async fn handle(
+            &mut self,
+            ev: UpdateProgress,
+            _: &mut kameo::message::Context<Self, Self::Reply>,
+        ) {
+            self.phases.lock().unwrap().push(ev.phase);
+        }
+    }
+
+    struct RecordingStageSink {
+        stages: Arc<Mutex<Vec<Stage>>>,
+    }
+    #[async_trait::async_trait]
+    impl StageSink for RecordingStageSink {
+        async fn post_stage(&self, _stage_id: &str, body: StagePostBody) -> anyhow::Result<()> {
+            self.stages.lock().unwrap().push(body.rec.stage);
+            Ok(())
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let bundle = dir.path().join("theuth.app");
+    std::fs::create_dir_all(bundle.join("Contents/MacOS")).unwrap();
+    let sidecar = bundle.join("Contents/MacOS/t");
+    std::fs::write(&sidecar, b"old-sidecar-v2.45.4").unwrap();
+
+    // Start a mock desktop host HTTP server matching the `<data_dir>/desktop-update.json` contract.
+    let token = "test-desktop-host-secret-token";
+    let calls: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let install_done = Arc::new(tokio::sync::Notify::new());
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::fs::write(
+        dir.path().join("desktop-update.json"),
+        serde_json::json!({
+            "pid": std::process::id(),
+            "port": port,
+            "token": token,
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let calls_srv = Arc::clone(&calls);
+    let install_done_srv = Arc::clone(&install_done);
+    let srv = tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let calls_srv = Arc::clone(&calls_srv);
+            let install_done_srv = Arc::clone(&install_done_srv);
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+                let auth_ok = req.lines().any(|l| {
+                    l.split_once(':').is_some_and(|(k, v)| {
+                        k.eq_ignore_ascii_case("authorization")
+                            && v.trim() == format!("Bearer {token}")
+                    })
+                });
+                if !auth_ok {
+                    let _ = stream
+                        .write_all(
+                            b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 24\r\nConnection: close\r\n\r\n{\"error\":\"unauthorized\"}",
+                        )
+                        .await;
+                    return;
+                }
+                if first_line.starts_with("POST /update/check ") {
+                    calls_srv.lock().unwrap().push("check".into());
+                    let _ = stream
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+                        )
+                        .await;
+                    for line in [
+                        r#"{"phase":"checking"}"#,
+                        r#"{"phase":"downloading","version":"2.46.0"}"#,
+                        r#"{"phase":"verifying","version":"2.46.0"}"#,
+                        r#"{"phase":"installing","version":"2.46.0"}"#,
+                        r#"{"outcome":"ready","version":"2.46.0"}"#,
+                    ] {
+                        let chunk = format!("{:x}\r\n{line}\n\r\n", line.len() + 1);
+                        let _ = stream.write_all(chunk.as_bytes()).await;
+                        let _ = stream.flush().await;
+                        tokio::time::sleep(Duration::from_millis(40)).await;
+                    }
+                    let _ = stream.write_all(b"0\r\n\r\n").await;
+                    let _ = stream.flush().await;
+                } else if first_line.starts_with("POST /update/install ") {
+                    calls_srv.lock().unwrap().push("install".into());
+                    let body = r#"{"ok":true}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                    let _ = stream.flush().await;
+                    install_done_srv.notify_one();
+                } else {
+                    let _ = stream
+                        .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                        .await;
+                }
+            });
+        }
+    });
+
+    let rt = Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+    declare_wire(&rt).await.unwrap();
+
+    let stages = Arc::new(Mutex::new(Vec::<Stage>::new()));
+    let sk = pqsig::SigningKey::from_seed(&[0x61u8; pqsig::SEED_LEN]);
+    let reporter = StageReporter::with_sink(
+        sk,
+        Arc::new(RecordingStageSink {
+            stages: Arc::clone(&stages),
+        }),
+        Arc::new(StaticReaderSource(vec![])),
+        None,
+        Duration::from_secs(2),
+    );
+    install_stage_reporter(&rt, reporter);
+
+    let phases = Arc::new(Mutex::new(Vec::<UpdatePhase>::new()));
+    let recorder = kameo::actor::Spawn::spawn(PhaseRecorder {
+        phases: Arc::clone(&phases),
+    });
+    rt.subscribe::<PhaseRecorder, UpdateProgress>(&recorder)
+        .await;
+
+    // Point `cfg.url` at an unreachable dead endpoint so any divergent engine-side
+    // manifest fetch fails immediately instead of hitting the network.
+    let actor = UpdateActor::spawn_custom(
+        rt.clone(),
+        UpdateActorOptions {
+            cfg: UpdateConfig {
+                enabled: true,
+                url: Some("http://127.0.0.1:1/must-not-be-called.json".into()),
+                ..UpdateConfig::default()
+            },
+            debug_build: false,
+            probe: Arc::new(MockInstallProbe::macos_app(&bundle, true)),
+            installer: None,
+            restarter: Arc::new(crate::installer::SystemRestarter),
+            current_override: Some(v("2.45.4")),
+            pubkey_b64: None,
+            pubkey_pq: None,
+            attached: None,
+        },
+    );
+
+    let res = apply_now(&actor).await.expect("remote update must succeed via desktop host");
+    assert_eq!(
+        res,
+        UpdateApplyResult {
+            status: UpdateApplyStatus::Applied,
+            from: "2.45.4".into(),
+            to: Some("2.46.0".into()),
+            restarting: true,
+        }
+    );
+    // At the instant RPC ack returned, `/update/install` must NOT have fired yet.
+    assert_eq!(*calls.lock().unwrap(), vec!["check"]);
+
+    // Detached restarter triggers `/update/install` on the desktop host shortly after ack.
+    tokio::time::timeout(Duration::from_secs(3), install_done.notified())
+        .await
+        .expect("desktop host /update/install must be called after ack");
+
+    assert_eq!(*calls.lock().unwrap(), vec!["check", "install"]);
+    // Engine must never directly touch or swap the `.app` bundle on disk.
+    assert_eq!(std::fs::read(&sidecar).unwrap(), b"old-sidecar-v2.45.4");
+
+    // Wait briefly for stage worker & wire events to settle.
+    for _ in 0..20 {
+        if stages.lock().unwrap().len() >= 3 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        *phases.lock().unwrap(),
+        vec![
+            UpdatePhase::Checking,
+            UpdatePhase::Downloading,
+            UpdatePhase::Verifying,
+            UpdatePhase::Installing,
+            UpdatePhase::Restarting,
+        ]
+    );
+    assert_eq!(
+        *stages.lock().unwrap(),
+        vec![Stage::Downloading, Stage::Installing, Stage::Restarting]
+    );
+    srv.abort();
+}
+
+#[tokio::test]
+async fn macos_app_without_desktop_host_fails_cleanly_without_restarting() {
+    let dir = tempfile::tempdir().unwrap();
+    let bundle = dir.path().join("theuth.app");
+    std::fs::create_dir_all(bundle.join("Contents/MacOS")).unwrap();
+    let rt = Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+    declare_wire(&rt).await.unwrap();
+
+    // Missing `desktop-update.json` (even if probe says alive, installer still fails cleanly).
+    let actor = UpdateActor::spawn_custom(
+        rt.clone(),
+        UpdateActorOptions {
+            cfg: UpdateConfig::default(),
+            debug_build: false,
+            probe: Arc::new(MockInstallProbe::macos_app(&bundle, true)),
+            installer: None,
+            restarter: Arc::new(crate::installer::SystemRestarter),
+            current_override: Some(v("2.45.4")),
+            pubkey_b64: None,
+            pubkey_pq: None,
+            attached: None,
+        },
+    );
+    let err = apply_now(&actor).await.unwrap_err();
+    assert!(
+        err.contains("desktop app host is not running"),
+        "expected clear missing-host error, got: {err}"
+    );
+    assert!(!rt.shutdown.is_cancelled());
+}
+
+#[tokio::test]
+async fn macos_app_remote_update_reports_failed_stage_when_desktop_host_install_fails() {
+    struct RecordingStageSink {
+        records: Arc<Mutex<Vec<StagePostBody>>>,
+    }
+    #[async_trait::async_trait]
+    impl StageSink for RecordingStageSink {
+        async fn post_stage(&self, _stage_id: &str, body: StagePostBody) -> anyhow::Result<()> {
+            self.records.lock().unwrap().push(body);
+            Ok(())
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let bundle = dir.path().join("theuth.app");
+    std::fs::create_dir_all(bundle.join("Contents/MacOS")).unwrap();
+
+    let token = "fail-install-token";
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::fs::write(
+        dir.path().join("desktop-update.json"),
+        serde_json::json!({
+            "pid": std::process::id(),
+            "port": port,
+            "token": token,
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let srv = tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+                if first_line.starts_with("POST /update/check ") {
+                    let _ = stream
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+                        )
+                        .await;
+                    let line = r#"{"outcome":"ready","version":"2.46.0"}"#;
+                    let chunk = format!("{:x}\r\n{line}\n\r\n0\r\n\r\n", line.len() + 1);
+                    let _ = stream.write_all(chunk.as_bytes()).await;
+                    let _ = stream.flush().await;
+                } else if first_line.starts_with("POST /update/install ") {
+                    let body = r#"{"error":"no update downloaded"}"#;
+                    let resp = format!(
+                        "HTTP/1.1 409 Conflict\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                    let _ = stream.flush().await;
+                }
+            });
+        }
+    });
+
+    let rt = Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+    declare_wire(&rt).await.unwrap();
+    let records = Arc::new(Mutex::new(Vec::<StagePostBody>::new()));
+    let sk = pqsig::SigningKey::from_seed(&[0x62u8; pqsig::SEED_LEN]);
+    install_stage_reporter(
+        &rt,
+        StageReporter::with_sink(
+            sk,
+            Arc::new(RecordingStageSink {
+                records: Arc::clone(&records),
+            }),
+            Arc::new(StaticReaderSource(vec![])),
+            None,
+            Duration::from_secs(2),
+        ),
+    );
+
+    let actor = UpdateActor::spawn_custom(
+        rt.clone(),
+        UpdateActorOptions {
+            cfg: UpdateConfig::default(),
+            debug_build: false,
+            probe: Arc::new(MockInstallProbe::macos_app(&bundle, true)),
+            installer: None,
+            restarter: Arc::new(crate::installer::SystemRestarter),
+            current_override: Some(v("2.45.4")),
+            pubkey_b64: None,
+            pubkey_pq: None,
+            attached: None,
+        },
+    );
+
+    let res = apply_now(&actor).await.unwrap();
+    assert_eq!(res.status, UpdateApplyStatus::Applied);
+    assert!(res.restarting);
+
+    // Wait for detached restarter to hit `/update/install` (409) and report Stage::Failed.
+    for _ in 0..40 {
+        if records
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|b| b.rec.stage == Stage::Failed)
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    let fail = records
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|b| b.rec.stage == Stage::Failed)
+        .cloned()
+        .expect("Stage::Failed must be reported when desktop host install handoff fails");
+    assert!(
+        fail.rec
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("no update downloaded")),
+        "{:?}",
+        fail.rec
+    );
+    // Engine must stay alive (no silent restart/exit) and actor must reset out of Updating.
+    assert!(!rt.shutdown.is_cancelled());
+    let st = local_status(&actor, "mac".into(), "mac".into())
+        .await
+        .unwrap();
+    assert_ne!(st.state, NodeUpdateState::Updating);
+    srv.abort();
+}
+
+#[tokio::test]
+async fn macos_app_remote_update_up_to_date_does_not_call_install() {
+    let dir = tempfile::tempdir().unwrap();
+    let bundle = dir.path().join("theuth.app");
+    std::fs::create_dir_all(bundle.join("Contents/MacOS")).unwrap();
+
+    let token = "utd-token";
+    let calls: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::fs::write(
+        dir.path().join("desktop-update.json"),
+        serde_json::json!({
+            "pid": std::process::id(),
+            "port": port,
+            "token": token,
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let calls_srv = Arc::clone(&calls);
+    let srv = tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let calls_srv = Arc::clone(&calls_srv);
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+                if first_line.starts_with("POST /update/check ") {
+                    calls_srv.lock().unwrap().push("check".into());
+                    let _ = stream
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+                        )
+                        .await;
+                    let line = r#"{"outcome":"up_to_date"}"#;
+                    let chunk = format!("{:x}\r\n{line}\n\r\n0\r\n\r\n", line.len() + 1);
+                    let _ = stream.write_all(chunk.as_bytes()).await;
+                    let _ = stream.flush().await;
+                } else if first_line.starts_with("POST /update/install ") {
+                    calls_srv.lock().unwrap().push("install".into());
+                    let _ = stream
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}")
+                        .await;
+                }
+            });
+        }
+    });
+
+    let rt = Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+    declare_wire(&rt).await.unwrap();
+    let actor = UpdateActor::spawn_custom(
+        rt,
+        UpdateActorOptions {
+            cfg: UpdateConfig::default(),
+            debug_build: false,
+            probe: Arc::new(MockInstallProbe::macos_app(&bundle, true)),
+            installer: None,
+            restarter: Arc::new(crate::installer::SystemRestarter),
+            current_override: Some(v("2.46.0")),
+            pubkey_b64: None,
+            pubkey_pq: None,
+            attached: None,
+        },
+    );
+
+    let res = apply_now(&actor).await.unwrap();
+    assert_eq!(
+        res,
+        UpdateApplyResult {
+            status: UpdateApplyStatus::UpToDate,
+            from: "2.46.0".into(),
+            to: None,
+            restarting: false,
+        }
+    );
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    assert_eq!(*calls.lock().unwrap(), vec!["check"]);
+    srv.abort();
 }

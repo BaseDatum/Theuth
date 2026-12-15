@@ -1,15 +1,15 @@
 //! Pluggable installer and detached-restarter abstractions per [`InstallKind`].
 //!
-//! Every installation kind has an implementation that works headlessly (zero
-//! desktop/Tauri dependency):
 //! - [`CliBinaryInstaller`] (`LinuxHeadless`, `CloudNode`, `SandboxVm`, `Windows`):
 //!   downloads the signed payload, verifies minisign + optional ML-DSA-65, unpacks
 //!   with probe, and atomically swaps via `platform::files::replace_executable`.
 //! - [`HomebrewInstaller`] (`HomebrewCli`): runs `brew upgrade --formula theuth`
 //!   and verifies `brew list --versions theuth`.
-//! - [`MacosAppInstaller`] (`MacosApp`): downloads the signed `darwin-<arch>`
-//!   `.app.tar.gz`, verifies signatures, extracts `<App>.app` into a sibling
-//!   staging directory, and atomically swaps the bundle without Tauri.
+//! - [`DesktopHostInstaller`] (`MacosApp`): delegates check/download/verify and
+//!   install-and-relaunch to the running `theuth-desktop` Tauri host over its
+//!   private `<data_dir>/desktop-update.json` loopback endpoint, so remote
+//!   updates execute the exact same desktop updater path as Settings › "Install
+//!   and restart".
 //! - [`RefusingInstaller`] (`Container` or non-updateable installs): refuses
 //!   immediately with the diagnostic reason without touching disk.
 //!
@@ -22,13 +22,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::Context as _;
+use kameo::actor::ActorRef;
 use runtime::Runtime;
 use semver::Version;
+use serde::Deserialize;
 
-use crate::detect::{InstallKind, macos_bundle_dir};
+use crate::detect::InstallKind;
 use crate::{
-    DownloadError, MAX_ENTRY, Outcome, UpdateConfig, UpdatePhase, brew_upgrade, build_http_client,
-    download, install, payload_temp_ext, resolve_chain,
+    DownloadError, Outcome, UpdateActor, UpdateConfig, UpdatePhase, brew_upgrade,
+    build_http_client, download, install, payload_temp_ext, resolve_chain,
 };
 
 /// Callback invoked whenever an installer transitions phases.
@@ -97,12 +99,27 @@ pub trait Installer: Send + Sync {
     async fn install_release(&self, ctx: &InstallContext) -> anyhow::Result<Outcome>;
 }
 
+/// Parameters for a detached post-ack restart scheduled via [`Restarter`].
+#[derive(Clone)]
+pub struct RestartPlan {
+    /// Engine runtime (shutdown token, data dir, wire bus, stage reporter).
+    pub rt: Runtime,
+    /// Update actor to reset if a desktop-host handoff fails before shutdown.
+    pub actor: ActorRef<UpdateActor>,
+    /// Detected install kind of the running binary.
+    pub kind: InstallKind,
+    /// Version currently running.
+    pub from: String,
+    /// Target release version being installed, if known.
+    pub to: Option<String>,
+}
+
 /// Detached process restarter, invoked only after the RPC acknowledgement is
 /// ready to be sent.
 pub trait Restarter: Send + Sync {
     /// Schedule a detached restart that survives the caller dropping its RPC
     /// connection. Must return immediately without blocking the RPC handler.
-    fn schedule_restart(&self, rt: Runtime, kind: InstallKind, exe: Option<PathBuf>);
+    fn schedule_restart(&self, plan: RestartPlan);
 }
 
 /// Resolve the latest eligible release from `ctx.cfg` endpoints for `ctx.platform_key`.
@@ -327,187 +344,218 @@ impl Installer for HomebrewInstaller {
     }
 }
 
-/// Headless macOS `.app` bundle installer (`MacosApp`, zero Tauri dependency).
-///
-/// Downloads and verifies the `darwin-<arch>` `.app.tar.gz` release archive,
-/// extracts the `.app` directory into a sibling temporary path beside the
-/// running bundle, validates `Contents/MacOS/` exists, and swaps atomically
-/// (restoring the previous bundle if the replacement rename fails).
+/// Discovery record written by `theuth-desktop` at `<data_dir>/desktop-update.json` (mode `0600`).
+pub const DESKTOP_UPDATE_FILE: &str = "desktop-update.json";
+
+/// Read timeout per NDJSON chunk while the desktop host checks/downloads/verifies an update
+/// (desktop's own download idle watchdog is 60 s).
+const DESKTOP_HOST_CHECK_READ_TIMEOUT: Duration = Duration::from_secs(120);
+/// Timeout for the desktop host `POST /update/install` handoff request.
+const DESKTOP_HOST_INSTALL_TIMEOUT: Duration = Duration::from_secs(10);
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub(crate) struct DesktopUpdateRecord {
+    pub pid: u32,
+    pub port: u16,
+    pub token: String,
+}
+
+/// Read `<data_dir>/desktop-update.json` and verify the recorded desktop host PID is alive.
+pub(crate) fn discover_desktop_host(data_dir: &Path) -> Option<DesktopUpdateRecord> {
+    let bytes = std::fs::read(data_dir.join(DESKTOP_UPDATE_FILE)).ok()?;
+    let rec: DesktopUpdateRecord = serde_json::from_slice(&bytes).ok()?;
+    if rec.port == 0 || rec.token.trim().is_empty() || !platform::process::pid_alive(rec.pid) {
+        return None;
+    }
+    Some(rec)
+}
+
+#[derive(Deserialize)]
+struct DesktopHostLine {
+    #[serde(default)]
+    phase: Option<String>,
+    #[serde(default)]
+    outcome: Option<String>,
+    #[serde(default)]
+    version: Option<String>,
+    #[serde(default)]
+    message: Option<String>,
+}
+
+/// Delegating desktop app installer (`MacosApp`): hands check/download/verify to the
+/// running `theuth-desktop` Tauri host (`POST /update/check`), then [`SystemRestarter`]
+/// triggers `POST /update/install` which calls the exact same `install_update` command
+/// as Settings › General › "Install and restart".
 #[derive(Clone, Copy, Debug, Default)]
-pub struct MacosAppInstaller;
+pub struct DesktopHostInstaller;
 
 #[async_trait::async_trait]
-impl Installer for MacosAppInstaller {
+impl Installer for DesktopHostInstaller {
     async fn check_latest(&self, ctx: &InstallContext) -> anyhow::Result<Option<ReleaseCandidate>> {
         resolve_latest_candidate(ctx).await
     }
 
     async fn install_release(&self, ctx: &InstallContext) -> anyhow::Result<Outcome> {
-        ctx.emit(UpdatePhase::Checking, None, "Checking release manifest");
-        let bundle = macos_bundle_dir(&ctx.exe).ok_or_else(|| {
-            anyhow::anyhow!("macOS app bundle path could not be derived from executable")
+        let host = discover_desktop_host(&ctx.data_dir).ok_or_else(|| {
+            anyhow::anyhow!("desktop app host is not running; open theuth.app to install updates")
         })?;
-        let parent = bundle
-            .parent()
-            .context("macOS app bundle has no parent directory")?;
-        if !crate::writable(parent) || !crate::writable(&bundle) {
-            return Err(anyhow::anyhow!(
-                "macOS app bundle {} is not writable without administrator privileges (sudo)",
-                bundle.display()
-            ));
-        }
-
-        let Some(candidate) = resolve_latest_candidate(ctx).await? else {
-            return Ok(Outcome::UpToDate);
-        };
-        let version = candidate.version;
-        if ctx.already_applied.as_deref() == Some(version.as_str()) {
-            return Ok(Outcome::Applied {
-                from: ctx.current.to_string(),
-                to: version,
-            });
-        }
-
-        let updates = ctx.data_dir.join("updates");
-        tokio::fs::create_dir_all(&updates)
+        let client = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(5))
+            .read_timeout(DESKTOP_HOST_CHECK_READ_TIMEOUT)
+            .user_agent(format!("theuth/{}", platform::version::get()))
+            .build()?;
+        let url = format!("http://127.0.0.1:{}/update/check", host.port);
+        let mut resp = client
+            .post(&url)
+            .bearer_auth(&host.token)
+            .send()
             .await
-            .with_context(|| updates.display().to_string())?;
-        let archive = updates.join(format!(
-            "theuth_app_{version}.{:016x}.tar.gz.part",
-            rand::random::<u64>()
-        ));
-        let client = build_http_client()?;
-
-        ctx.emit(
-            UpdatePhase::Downloading,
-            Some(&version),
-            format!("Downloading macOS app bundle {version}"),
-        );
-        let dl = download(
-            &client,
-            &version,
-            &candidate.url,
-            &candidate.signature,
-            candidate.signature_pq.as_deref(),
-            &archive,
-            &ctx.pubkey_b64,
-            &ctx.pubkey_pq,
-        )
-        .await;
-        match dl {
-            Ok(()) => {
-                ctx.emit(
-                    UpdatePhase::Verifying,
-                    Some(&version),
-                    format!("Verified macOS app bundle {version}"),
-                );
-            }
-            Err(DownloadError::Transport(e)) | Err(DownloadError::Fatal(e)) => {
-                let _ = std::fs::remove_file(&archive);
-                return Err(e);
-            }
+            .with_context(|| "desktop app update host unreachable")?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            let msg = serde_json::from_str::<serde_json::Value>(&text)
+                .ok()
+                .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_owned))
+                .unwrap_or_else(|| format!("desktop update host HTTP {status}"));
+            anyhow::bail!("{msg}");
         }
 
-        ctx.emit(
-            UpdatePhase::Installing,
-            Some(&version),
-            format!("Swapping macOS app bundle to {version}"),
-        );
-        let res = install_macos_bundle(&archive, &bundle);
-        let _ = std::fs::remove_file(&archive);
-        res?;
-        tracing::info!("update: applied macOS app {} -> {version}", ctx.current);
-        Ok(Outcome::Applied {
-            from: ctx.current.to_string(),
-            to: version,
-        })
+        let mut buf = Vec::new();
+        let mut saw_installing = false;
+        while let Some(chunk) = resp
+            .chunk()
+            .await
+            .context("reading desktop update host progress stream")?
+        {
+            buf.extend_from_slice(&chunk);
+            while let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+                let raw: Vec<u8> = buf.drain(..=pos).collect();
+                let line = std::str::from_utf8(&raw)
+                    .context("desktop update host sent non-UTF-8 line")?
+                    .trim();
+                if line.is_empty() {
+                    continue;
+                }
+                if let Some(outcome) = handle_desktop_host_line(ctx, line, &mut saw_installing)? {
+                    return Ok(outcome);
+                }
+            }
+        }
+        let tail = std::str::from_utf8(&buf)
+            .context("desktop update host sent non-UTF-8 trailing bytes")?
+            .trim();
+        if !tail.is_empty()
+            && let Some(outcome) = handle_desktop_host_line(ctx, tail, &mut saw_installing)?
+        {
+            return Ok(outcome);
+        }
+
+        anyhow::bail!("desktop update host closed stream before completing check")
     }
 }
 
-/// Extract a verified `.app.tar.gz` archive into a sibling temp directory and
-/// atomically replace `bundle_dest` (rolling back on error).
-pub(crate) fn install_macos_bundle(archive_path: &Path, bundle_dest: &Path) -> anyhow::Result<()> {
-    let parent = bundle_dest
-        .parent()
-        .context("bundle destination has no parent directory")?;
-    let nonce = format!("{}-{:016x}", std::process::id(), rand::random::<u64>());
-    let stage_root = parent.join(format!(".theuth-app-stage-{nonce}"));
-    std::fs::create_dir_all(&stage_root)
-        .with_context(|| format!("create {}", stage_root.display()))?;
-
-    let extract_res = (|| -> anyhow::Result<PathBuf> {
-        let file = std::fs::File::open(archive_path)
-            .with_context(|| format!("open {}", archive_path.display()))?;
-        let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(file));
-        let mut app_root: Option<PathBuf> = None;
-
-        for entry in archive.entries().context("macOS app tarball")? {
-            let mut entry = entry.context("tarball entry")?;
-            let rel = entry.path().context("tarball entry path")?.into_owned();
-            // Reject absolute paths and path traversal (`..`).
-            for comp in rel.components() {
-                match comp {
-                    std::path::Component::Normal(_) | std::path::Component::CurDir => {}
-                    _ => anyhow::bail!("unsafe tarball path: {}", rel.display()),
-                }
+fn handle_desktop_host_line(
+    ctx: &InstallContext,
+    line: &str,
+    saw_installing: &mut bool,
+) -> anyhow::Result<Option<Outcome>> {
+    let parsed: DesktopHostLine =
+        serde_json::from_str(line).with_context(|| format!("malformed desktop host event: {line}"))?;
+    if let Some(phase) = parsed.phase.as_deref() {
+        match phase {
+            "checking" => ctx.emit(UpdatePhase::Checking, None, "Checking release manifest"),
+            "downloading" => ctx.emit(
+                UpdatePhase::Downloading,
+                parsed.version.as_deref(),
+                match parsed.version.as_deref() {
+                    Some(v) => format!("Downloading desktop app update {v}"),
+                    None => "Downloading desktop app update".to_owned(),
+                },
+            ),
+            "verifying" => ctx.emit(
+                UpdatePhase::Verifying,
+                parsed.version.as_deref(),
+                match parsed.version.as_deref() {
+                    Some(v) => format!("Verifying desktop app update {v}"),
+                    None => "Verifying desktop app update".to_owned(),
+                },
+            ),
+            "installing" => {
+                *saw_installing = true;
+                ctx.emit(
+                    UpdatePhase::Installing,
+                    parsed.version.as_deref(),
+                    match parsed.version.as_deref() {
+                        Some(v) => format!("Handing off {v} to desktop app to install"),
+                        None => "Handing off update to desktop app to install".to_owned(),
+                    },
+                );
             }
-            let size = entry.header().size().context("tarball entry size")?;
-            if size > MAX_ENTRY {
-                anyhow::bail!("tarball entry {} exceeds size limit", rel.display());
-            }
-            if app_root.is_none()
-                && let Some(first) = rel.components().find_map(|c| match c {
-                    std::path::Component::Normal(s) => Some(s),
-                    _ => None,
-                })
-            {
-                let first_path = Path::new(first);
-                if first_path.extension().is_some_and(|e| e == "app") {
-                    app_root = Some(stage_root.join(first_path));
-                }
-            }
-            entry
-                .unpack_in(&stage_root)
-                .with_context(|| format!("unpack {}", rel.display()))?;
+            _ => {}
         }
-
-        let staged_app = app_root.context("macOS archive did not contain a .app bundle")?;
-        if !staged_app.join("Contents/MacOS").is_dir() {
-            anyhow::bail!(
-                "staged macOS bundle {} is missing Contents/MacOS",
-                staged_app.display()
-            );
-        }
-        Ok(staged_app)
-    })();
-
-    let staged_app = match extract_res {
-        Ok(p) => p,
-        Err(e) => {
-            let _ = std::fs::remove_dir_all(&stage_root);
-            return Err(e);
-        }
-    };
-
-    let backup = parent.join(format!(".theuth-app-old-{nonce}"));
-    if bundle_dest.exists()
-        && let Err(e) = std::fs::rename(bundle_dest, &backup)
-    {
-        let _ = std::fs::remove_dir_all(&stage_root);
-        return Err(e).with_context(|| format!("move old bundle {}", bundle_dest.display()));
     }
-
-    if let Err(e) = std::fs::rename(&staged_app, bundle_dest) {
-        if backup.exists() {
-            let _ = std::fs::rename(&backup, bundle_dest);
+    if let Some(outcome) = parsed.outcome.as_deref() {
+        match outcome {
+            "ready" => {
+                let version = parsed
+                    .version
+                    .filter(|v| !v.trim().is_empty())
+                    .context("desktop update host returned ready without version")?;
+                if !*saw_installing {
+                    ctx.emit(
+                        UpdatePhase::Installing,
+                        Some(&version),
+                        format!("Handing off {version} to desktop app to install"),
+                    );
+                }
+                return Ok(Some(Outcome::Applied {
+                    from: ctx.current.to_string(),
+                    to: version,
+                }));
+            }
+            "up_to_date" => return Ok(Some(Outcome::UpToDate)),
+            "error" => {
+                let msg = parsed
+                    .message
+                    .filter(|m| !m.trim().is_empty())
+                    .unwrap_or_else(|| "desktop app update check failed".to_owned());
+                anyhow::bail!("{msg}");
+            }
+            other => anyhow::bail!("desktop update host returned unknown outcome `{other}`"),
         }
-        let _ = std::fs::remove_dir_all(&stage_root);
-        return Err(e).with_context(|| format!("swap bundle into {}", bundle_dest.display()));
     }
+    Ok(None)
+}
 
-    let _ = std::fs::remove_dir_all(&backup);
-    let _ = std::fs::remove_dir_all(&stage_root);
-    Ok(())
+/// Ask the running `theuth-desktop` Tauri host to execute `install_update` (the exact same
+/// command invoked by Settings › General › "Install and restart").
+async fn trigger_desktop_host_install(data_dir: &Path) -> anyhow::Result<()> {
+    let host = discover_desktop_host(data_dir).ok_or_else(|| {
+        anyhow::anyhow!("desktop app host is not running; open theuth.app to install updates")
+    })?;
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(DESKTOP_HOST_INSTALL_TIMEOUT)
+        .user_agent(format!("theuth/{}", platform::version::get()))
+        .build()?;
+    let url = format!("http://127.0.0.1:{}/update/install", host.port);
+    let resp = client
+        .post(&url)
+        .bearer_auth(&host.token)
+        .send()
+        .await
+        .with_context(|| "desktop app update host unreachable for install")?;
+    if resp.status().is_success() {
+        return Ok(());
+    }
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    let msg = serde_json::from_str::<serde_json::Value>(&text)
+        .ok()
+        .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_owned))
+        .unwrap_or_else(|| format!("desktop update host install failed (HTTP {status})"));
+    anyhow::bail!("{msg}");
 }
 
 /// Installer that always refuses with a diagnostic reason (e.g. containers).
@@ -535,7 +583,7 @@ pub fn installer_for_kind(kind: InstallKind) -> Arc<dyn Installer> {
             reason: "managed by its image: redeploy the container".to_owned(),
         }),
         InstallKind::HomebrewCli => Arc::new(HomebrewInstaller),
-        InstallKind::MacosApp => Arc::new(MacosAppInstaller),
+        InstallKind::MacosApp => Arc::new(DesktopHostInstaller),
         InstallKind::LinuxHeadless
         | InstallKind::CloudNode
         | InstallKind::SandboxVm
@@ -551,44 +599,42 @@ pub fn installer_for_kind(kind: InstallKind) -> Arc<dyn Installer> {
 pub struct SystemRestarter;
 
 impl Restarter for SystemRestarter {
-    fn schedule_restart(&self, rt: Runtime, kind: InstallKind, exe: Option<PathBuf>) {
+    fn schedule_restart(&self, plan: RestartPlan) {
         tokio::spawn(async move {
-            // Allow the JSON-RPC response to flush on the wire before draining.
+            // Allow the JSON-RPC response to flush on the wire before draining or handing off.
             tokio::time::sleep(Duration::from_millis(150)).await;
-            if kind == InstallKind::MacosApp
-                && !platform::service::managed()
-                && let Some(bundle) = exe.as_deref().and_then(macos_bundle_dir)
-            {
-                agent::supervisor::drain_engine(&rt, "update").await;
-                rt.shutdown.cancel();
-                tokio::time::sleep(Duration::from_millis(100)).await;
-                relaunch_macos_bundle_detached(&bundle);
-                std::process::exit(0);
+            if plan.kind == InstallKind::MacosApp {
+                match trigger_desktop_host_install(&plan.rt.data_dir).await {
+                    Ok(()) => {
+                        tracing::info!(
+                            "update_apply: handed install-and-restart to desktop app host"
+                        );
+                    }
+                    Err(e) => {
+                        let msg = format!("{e:#}");
+                        tracing::error!(
+                            "update_apply: desktop host install handoff failed: {msg}"
+                        );
+                        plan.rt
+                            .publish(crate::UpdateProgress {
+                                phase: crate::UpdatePhase::Failed,
+                                version: plan.to.clone(),
+                                message: msg.clone(),
+                            })
+                            .await;
+                        crate::stage::stage_reporter(&plan.rt).report(
+                            crate::stage::Stage::Failed,
+                            &plan.from,
+                            plan.to.clone(),
+                            Some(msg),
+                        );
+                        let _ = plan.actor.ask(crate::ResetRestart).await;
+                    }
+                }
+                return;
             }
-            crate::drain_and_exit(&rt).await;
+            crate::drain_and_exit(&plan.rt).await;
         });
-    }
-}
-
-/// Spawn a detached post-exit macOS `.app` relauncher (`open -n <bundle>`).
-fn relaunch_macos_bundle_detached(bundle: &Path) {
-    #[cfg(target_os = "macos")]
-    {
-        use std::process::{Command, Stdio};
-        let pid = std::process::id();
-        let script = format!(
-            "while kill -0 {pid} 2>/dev/null; do sleep 0.2; done; exec /usr/bin/open -n \"$1\""
-        );
-        let _ = Command::new("/bin/sh")
-            .args(["-c", &script, "_", &bundle.to_string_lossy()])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = bundle;
     }
 }
 
@@ -805,7 +851,8 @@ impl FakeRestarter {
 }
 
 impl Restarter for FakeRestarter {
-    fn schedule_restart(&self, _rt: Runtime, kind: InstallKind, _exe: Option<PathBuf>) {
+    fn schedule_restart(&self, plan: RestartPlan) {
+        let kind = plan.kind;
         self.events
             .lock()
             .unwrap()
