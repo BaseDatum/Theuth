@@ -12,7 +12,7 @@ import { type HomeAction, homeActions, homeChip, stateText } from '@/components/
 import { AlwaysAskSelect } from '@/components/library/AlwaysAskSelect'
 import { segments } from '@/components/library/names'
 import { secretAskLabel } from '@/components/library/secrets/labels'
-import { type Action, Dot, Empty, Section, errorText, toastSync, useAction } from '@/components/settings/shared'
+import { type Action, Dot, Empty, Row, Section, errorText, toastSync, useAction } from '@/components/settings/shared'
 import { type Engine, engines } from '@/components/tasks/home'
 import { useMesh } from '@/components/tasks/queries'
 import {
@@ -165,12 +165,22 @@ export function Tools({ session }: { session: string | null }) {
   const canQuery1_2 = useQuerySupport(["mcp_status"])
   const canCategorize = useQuerySupport(['list_tool_categories', 'set_mcp_category'])
   const canSync = useQuerySupport(['sync_mcp'])
+  const canStrictOffline = useQuerySupport(['mcp_apps_strict_offline_get', 'mcp_apps_strict_offline_set'])
   const api = useApi()
   const hidden = useDrafts((s) => s.settings.hidden)
   const servers = useQuery({ enabled: canQuery1,
     queryKey: queryKeys.mcp(session),
     queryFn: () => api.list_mcp(session || null),
   })
+  const strictOffline = useQuery({
+    enabled: canStrictOffline,
+    queryKey: ['mcp', 'apps', 'strict_offline'],
+    queryFn: () => api.mcp_apps_strict_offline_get(),
+  })
+  const setStrictOffline = useAction(
+    (on: boolean) => api.mcp_apps_strict_offline_set(on),
+    { keys: [['mcp', 'apps', 'strict_offline']] },
+  )
   const categories = useQuery({
     enabled: canCategorize,
     queryKey: queryKeys.toolCategories(null),
@@ -229,6 +239,21 @@ export function Tools({ session }: { session: string | null }) {
           />
         )
       })}
+      {session === null && canStrictOffline && (
+        <div className="mt-4 border-t border-border-subtle pt-3">
+          <Row
+            label="Strict offline MCP Apps"
+            description="Block external network domains declared by connected MCP App views (zero-egress sandbox)."
+          >
+            <Switch
+              aria-label="Strict offline MCP Apps"
+              checked={strictOffline.data?.strict_offline ?? false}
+              disabled={strictOffline.isPending || setStrictOffline.isPending}
+              onCheckedChange={(on) => setStrictOffline.mutate(on)}
+            />
+          </Row>
+        </div>
+      )}
     </Section>
   )
 }

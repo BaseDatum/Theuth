@@ -100,3 +100,71 @@ export function useHtmlPageTheme(): PageTheme {
   const dark = useSyncExternalStore(subscribeDark, isDark, () => false)
   return useMemo(() => resolve(dark ? 'dark' : 'light'), [dark])
 }
+
+/**
+ * Design 246 §2–§3: map theuth's resolved light & dark palettes onto SEP-1865's
+ * `McpUiStyleVariables` keys using CSS `light-dark(<light>, <dark>)`, so MCP App
+ * views track theuth's live theme automatically without knowing theuth's internal tokens.
+ */
+export function mcpAppStyleVariables(lightTheme?: PageTheme, darkTheme?: PageTheme): Record<string, string> {
+  const light = lightTheme?.variables ?? (typeof document !== 'undefined' ? pageThemeFor('light').variables : pageDefaults('light'))
+  const dark = darkTheme?.variables ?? (typeof document !== 'undefined' ? pageThemeFor('dark').variables : pageDefaults('dark'))
+  const ld = (k: string, fbLight: string, fbDark: string) =>
+    `light-dark(${light[k] ?? fbLight}, ${dark[k] ?? fbDark})`
+
+  return {
+    '--color-background-primary': ld('--background', '#e8dcc8', '#12100e'),
+    '--color-background-secondary': ld('--card', '#f3eadf', '#1c1915'),
+    '--color-background-tertiary': ld('--muted', '#d4c4a8', '#2a241c'),
+    '--color-background-inverse': ld('--primary', '#1a1612', '#e8dcc8'),
+    '--color-background-ghost': 'transparent',
+    '--color-background-info': ld('--accent-surface', '#1d5f821f', '#52a2cc26'),
+    '--color-background-danger': ld('--destructive-surface', '#8f2f1f1f', '#d9503826'),
+    '--color-background-success': ld('--success', '#265c47', '#4f9c7c'),
+    '--color-background-warning': ld('--warning-surface', '#1d5f821f', '#52a2cc26'),
+    '--color-background-disabled': ld('--muted', '#d4c4a8', '#2a241c'),
+
+    '--color-text-primary': ld('--foreground', '#1a1612', '#e8dcc8'),
+    '--color-text-secondary': ld('--muted-foreground', '#6b5e4f', '#c9b89a'),
+    '--color-text-tertiary': ld('--muted-foreground', '#6b5e4f', '#c9b89a'),
+    '--color-text-inverse': ld('--primary-foreground', '#e8dcc8', '#12100e'),
+    '--color-text-info': ld('--info', '#3d6b66', '#5b8f8a'),
+    '--color-text-danger': ld('--destructive', '#8f2f1f', '#d95038'),
+    '--color-text-success': ld('--success', '#265c47', '#4f9c7c'),
+    '--color-text-warning': ld('--warning', '#1d5f82', '#52a2cc'),
+    '--color-text-disabled': ld('--muted-foreground', '#6b5e4f', '#c9b89a'),
+    '--color-text-ghost': ld('--muted-foreground', '#6b5e4f', '#c9b89a'),
+
+    '--color-border-primary': ld('--border', '#d4c4a8', '#2a241c'),
+    '--color-border-secondary': ld('--input', '#d4c4a8', '#2a241c'),
+    '--color-border-tertiary': ld('--muted', '#d4c4a8', '#2a241c'),
+    '--color-border-inverse': ld('--primary', '#1a1612', '#e8dcc8'),
+    '--color-border-info': ld('--info', '#3d6b66', '#5b8f8a'),
+    '--color-border-danger': ld('--destructive', '#8f2f1f', '#d95038'),
+    '--color-border-success': ld('--success', '#265c47', '#4f9c7c'),
+    '--color-border-warning': ld('--warning', '#1d5f82', '#52a2cc'),
+    '--color-border-disabled': ld('--border', '#d4c4a8', '#2a241c'),
+    '--color-border-ghost': 'transparent',
+
+    '--color-ring-primary': ld('--ring', '#1d5f82', '#52a2cc'),
+    '--color-ring-secondary': ld('--border', '#d4c4a8', '#2a241c'),
+    '--color-ring-inverse': ld('--primary-foreground', '#e8dcc8', '#12100e'),
+    '--color-ring-info': ld('--info', '#3d6b66', '#5b8f8a'),
+    '--color-ring-danger': ld('--destructive', '#8f2f1f', '#d95038'),
+    '--color-ring-success': ld('--success', '#265c47', '#4f9c7c'),
+    '--color-ring-warning': ld('--warning', '#1d5f82', '#52a2cc'),
+
+    '--font-sans': light['--font-sans'] ?? FONT_SANS,
+    '--font-mono': light['--font-mono'] ?? FONT_MONO,
+    '--border-radius-xs': '0.25rem',
+    '--border-radius-sm': '0.5rem',
+    '--border-radius-md': light['--radius'] ?? '0.75rem',
+    '--border-radius-lg': '1rem',
+    '--border-radius-xl': '1.25rem',
+    '--border-radius-full': '9999px',
+    '--shadow-hairline': '0 1px 0 0 rgba(0, 0, 0, 0.06)',
+    '--shadow-sm': '0 1px 2px 0 rgba(0, 0, 0, 0.08)',
+    '--shadow-md': '0 4px 12px -2px rgba(0, 0, 0, 0.14)',
+    '--shadow-lg': '0 10px 24px -4px rgba(0, 0, 0, 0.22)',
+  }
+}

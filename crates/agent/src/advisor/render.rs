@@ -395,6 +395,7 @@ mod tests {
             result: result.map(|(o, e)| (o.to_owned(), e)),
             files: Vec::new(),
             context: None,
+            mcp_app: None,
         }
     }
 

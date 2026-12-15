@@ -4526,6 +4526,7 @@ pub(crate) mod tests {
             output: output.into(),
             is_error,
             files: Vec::new(),
+            mcp_app: None,
         };
         // A note, a failed board and a board that succeeds.
         f.chan.route(Event::Agent(started("c1", "note"))).await;

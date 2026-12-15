@@ -1379,6 +1379,7 @@
                 result: Some(("ok".into(), false)),
                 files: vec![],
                 context: entry(false, vec![shot(false)]),
+                mcp_app: None,
             },
             &opts,
         );
@@ -2182,6 +2183,7 @@
             output: "teal".into(),
             is_error: false,
             files: Vec::new(),
+            mcp_app: None,
         }));
         assert_eq!(m.agents[&a].state, AgentState::Running);
         assert!(agent_row(agents_board(&m).row(&m.agents[&a]), "⠹", 80).contains("streaming"));
@@ -6911,6 +6913,7 @@
                 )),
                 files: Vec::new(),
                 context: None,
+                mcp_app: None,
             },
             &opts,
         );
@@ -7308,6 +7311,7 @@
             output: "shown note.md (v1 · 3 lines · 14 B)".into(),
             is_error: false,
             files: Vec::new(),
+            mcp_app: None,
         }));
         let card = m.entries.last().unwrap();
         assert!(matches!((card, m.components.get::<ArtifactsApps>().unwrap().cards.get("c1")), (Entry::Tool { .. }, Some(ArtifactCard { artifact: a, .. })) if a.name == "note.md"));
@@ -7408,6 +7412,7 @@
             output: "published panel v1 (a1) · 1 statement".into(),
             is_error: false,
             files: Vec::new(),
+            mcp_app: None,
         }));
         assert!(matches!(
             (m.entries.last(), m.components.get::<ArtifactsApps>().unwrap().cards.get("a1")),
@@ -7440,6 +7445,7 @@
                     result: Some(("published".into(), false)),
                     files: vec![],
                     context: None,
+                    mcp_app: None,
                 }],
                 ..Loaded::default()
             },
@@ -7552,6 +7558,7 @@
             output: "# https://example.com/".into(),
             is_error: false,
             files: Vec::new(),
+            mcp_app: None,
         }));
         assert!(matches!(
             (m.entries.last(), m.components.get::<WebProgress>().unwrap().progress.get("c1")),

@@ -203,6 +203,7 @@ pub(crate) fn from_history(h: HistoryEntry, opts: &markdown::Options, registry: 
             result,
             files: _,
             context,
+            ..
         } => {
             let mut args = describe(&name, &args);
             args.extend(attachment_labels(&context));

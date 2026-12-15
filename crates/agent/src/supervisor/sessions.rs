@@ -429,6 +429,22 @@ async fn load_session(
                 Ok(_) => {}
                 Err(e) => tracing::error!(session = %m.session, "inner_calls: {e:#}"),
             }
+            // Design 246: attach lightweight persisted MCP App view refs for history replay.
+            match store.mcp_app_refs_for_session(m.session).await {
+                Ok(refs) if !refs.is_empty() => {
+                    for entry in &mut history {
+                        if let HistoryEntry::Tool {
+                            call_id, mcp_app, ..
+                        } = entry
+                            && let Some(r) = refs.get(call_id)
+                        {
+                            *mcp_app = Some(r.clone());
+                        }
+                    }
+                }
+                Ok(_) => {}
+                Err(e) => tracing::error!(session = %m.session, "mcp_app_refs: {e:#}"),
+            }
             // Previews land under the tree's root (51 §4.5): the data
             // dir for durable, the scratch dir for private.
             materialize(&mut history, &messages, &epochs, root);
@@ -964,6 +980,7 @@ pub(crate) fn render_with(
                             result: Some((text, is_error)),
                             files,
                             context,
+                            mcp_app: None,
                         },
                     ));
                 }
@@ -981,6 +998,7 @@ pub(crate) fn render_with(
                 result: None,
                 files: Vec::new(),
                 context: None,
+                mcp_app: None,
             },
         )
     }));

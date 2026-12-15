@@ -12,6 +12,7 @@ import type { ContextEntry } from "@/rpc/bindings/method.agent.output"
 import type { HarnessCommand } from "@/rpc/bindings/method.agent.output"
 import type { JobExit } from "@/rpc/bindings/method.agent.output"
 import type { LiveCountsRow } from "@/rpc/bindings/method.agent.output"
+import type { McpAppRef } from "@/rpc/bindings/method.agent.output"
 import type { ContactFile, PeerOrigin } from "@/rpc/bindings/method.agent.output"
 import type { ObservedMeta } from "@/rpc/bindings/method.agent.output"
 import type { QueuedInput } from "@/rpc/bindings/method.agent.output"
@@ -145,6 +146,8 @@ export type Entry = { id: string; context?: ContextEntry; at?: number } & (
       /** 186: the full-collaboration contact (its `peer:` address) whose message opened this call's turn: the typed
        * opener (`PeerOrigin.contact_mode`), stamped live from `turnBy` and on reload from the page's opener rows. */
       by?: string;
+      /** Design 246: persisted MCP App view reference when this MCP tool advertised `_meta.ui.resourceUri`. */
+      mcpApp?: McpAppRef;
     }
   /** `⟵ from` card: a peer message, a subagent result or a job result. `origin` is the engine-authenticated
    * provenance (50 §9) of a peer exchange, from `PeerDelivered` live or `HistoryEntry::User.peer` on replay; a card

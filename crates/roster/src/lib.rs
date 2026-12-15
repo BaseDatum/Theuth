@@ -10995,6 +10995,7 @@ pub(crate) mod tests {
                         output: "ok".into(),
                         is_error: false,
                         files: vec![],
+                        mcp_app: None,
                     })
                     .await
                     .unwrap();
@@ -11055,6 +11056,7 @@ pub(crate) mod tests {
                     output: "failed".into(),
                     is_error: true,
                     files: vec![],
+                    mcp_app: None,
                 })
                 .await
                 .unwrap();
@@ -11462,6 +11464,7 @@ pub(crate) mod tests {
                     output: "moved".into(),
                     is_error: false,
                     files: vec![],
+                    mcp_app: None,
                 })
                 .await
                 .unwrap();

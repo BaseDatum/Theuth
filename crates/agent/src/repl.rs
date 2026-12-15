@@ -1814,6 +1814,7 @@ fn not_run(cx: &RunCx, c: &PendingCall) -> AgentEvent {
         output: NOT_AWAITED.into(),
         is_error: true,
         files: Vec::new(),
+        mcp_app: None,
     }
 }
 
@@ -3081,6 +3082,7 @@ impl Repl {
                                     ),
                                     is_error: out.is_error,
                                     files: out.files.clone(),
+                                    mcp_app: None,
                                 })
                                 .await;
                             files.append(&mut out.files);

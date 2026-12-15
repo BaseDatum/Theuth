@@ -408,6 +408,7 @@ use super::*;
                     ContextTarget::Message { seq: 1 },
                     vec![att(msg(1), 0, Some(1))],
                 ),
+                mcp_app: None,
             },
             HistoryEntry::Compacted {
                 epoch: 1,
@@ -468,6 +469,7 @@ use super::*;
             result,
             files: Vec::new(),
             context: None,
+            mcp_app: None,
         };
         let all = || {
             vec![
@@ -524,6 +526,7 @@ use super::*;
             result,
             files: Vec::new(),
             context: None,
+            mcp_app: None,
         };
         let child = |n: u32, name: &str, result: Option<(String, bool)>| store::InnerCall {
             n,
@@ -618,6 +621,7 @@ use super::*;
             result: Some(("ok".into(), false)),
             files: Vec::new(),
             context: None,
+            mcp_app: None,
         };
         let all = || {
             vec![

@@ -4318,6 +4318,31 @@ pub struct SetProjectStyle {
     pub color: Option<String>,
 }
 
+/// Design 246: lightweight reference to a persisted MCP App interactive view
+/// attached to [`AgentEvent::ToolCallFinished`] and [`HistoryEntry::Tool`].
+/// Full HTML, CSP, and tool result payload are loaded on demand via `mcp_app_get_view`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct McpAppRef {
+    /// Connected MCP server that produced this view.
+    pub server: String,
+    /// Validated `ui://` resource URI.
+    pub resource_uri: String,
+    /// Lowercase hex SHA-256 of the cached HTML blob (empty when `unavailable_reason` is set).
+    pub html_sha256: String,
+    /// Optional `_meta.ui.prefersBorder` hint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub prefers_border: Option<bool>,
+    /// Number of validated external CSP domains declared by the view (for the hover badge).
+    #[serde(default)]
+    pub csp_domains_count: u32,
+    /// Set when `resources/read` or validation failed; UI renders normal tool fallback plus reason.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub unavailable_reason: Option<String>,
+}
+
 /// Rendered history for UIs (tool traffic collapsed to summaries). Every
 /// variant carries `context`: the stored row's context-removal identity and
 /// membership (design doc 48 §3.3) — the actual message (not its turn
@@ -4415,6 +4440,10 @@ pub enum HistoryEntry {
         #[serde(default)]
         #[cfg_attr(feature = "ts", ts(optional))]
         context: Option<ContextEntry>,
+        /// Design 246: lightweight reference to this tool call's persisted MCP App view.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        mcp_app: Option<McpAppRef>,
     },
     /// A compaction boundary: everything before it was folded into `summary`
     /// (design doc 07 §8.4).
@@ -4633,6 +4662,10 @@ pub enum AgentEvent {
         /// Files the tool produced (screenshots, generated images); absolute paths on this machine.
         #[serde(default)]
         files: Vec<PathBuf>,
+        /// Design 246: lightweight reference to this tool call's persisted MCP App view.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional))]
+        mcp_app: Option<McpAppRef>,
     },
     /// The turn ended (model finished, was cancelled, or errored).
     TurnFinished {

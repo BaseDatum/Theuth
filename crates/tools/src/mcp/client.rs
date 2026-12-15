@@ -12,8 +12,9 @@ use rmcp::ClientHandler;
 use rmcp::model::{
     CallToolRequest, CallToolRequestParams, CallToolResult, CancelTaskParams,
     CancelledNotification, CancelledNotificationParam, ClientCapabilities, ClientConfig,
-    ClientRequest, CreateTaskResult, DetailedTask, GetTaskParams, ProgressNotificationParam,
-    ProgressToken, RequestId, ServerResult, TaskPayload, TaskStatusNotificationParams,
+    ClientRequest, CreateTaskResult, DetailedTask, ExtensionCapabilities, GetTaskParams,
+    ProgressNotificationParam, ProgressToken, RequestId, ResourceUpdatedNotificationParam,
+    ServerResult, TaskPayload, TaskStatusNotificationParams,
 };
 use rmcp::service::{
     NotificationContext, Peer, PeerRequestOptions, RoleClient, RunningService, ServiceError,
@@ -231,12 +232,15 @@ impl Drop for CancelOnDrop {
 }
 
 /// MCP client handler for one connected server: advertises the Tasks extension
-/// (`io.modelcontextprotocol/tasks`) and forwards `notifications/progress` and
-/// `notifications/tasks` to in-flight calls and tracing.
+/// (`io.modelcontextprotocol/tasks`) and the MCP Apps extension
+/// (`io.modelcontextprotocol/ui`, SEP-1865), forwards `notifications/progress` and
+/// `notifications/tasks` to in-flight calls and tracing, and invalidates cached
+/// `ui://` resources on `notifications/resources/list_changed` / `updated`.
 #[derive(Clone)]
 pub(super) struct McpClientHandler {
     server: String,
     hub: Arc<ProgressHub>,
+    app_cache: Option<Arc<super::apps::McpAppResourceCache>>,
 }
 
 impl McpClientHandler {
@@ -244,6 +248,18 @@ impl McpClientHandler {
         Self {
             server,
             hub: Arc::new(ProgressHub::default()),
+            app_cache: None,
+        }
+    }
+
+    pub fn with_app_cache(
+        server: String,
+        app_cache: Option<Arc<super::apps::McpAppResourceCache>>,
+    ) -> Self {
+        Self {
+            server,
+            hub: Arc::new(ProgressHub::default()),
+            app_cache,
         }
     }
 
@@ -255,8 +271,45 @@ impl McpClientHandler {
 impl ClientHandler for McpClientHandler {
     fn get_info(&self) -> ClientConfig {
         let mut cfg = ClientConfig::default();
-        cfg.capabilities = ClientCapabilities::builder().enable_tasks().build();
+        let mut extensions = ExtensionCapabilities::new();
+        let mut ui_settings = rmcp::model::JsonObject::new();
+        ui_settings.insert(
+            "mimeTypes".to_owned(),
+            serde_json::json!([super::apps::MCP_APP_MIME_TYPE]),
+        );
+        extensions.insert(super::apps::MCP_APPS_EXTENSION_ID.to_owned(), ui_settings);
+        // `enable_tasks()` inserts into `extensions`, so call it after `enable_extensions_with`
+        // so both `io.modelcontextprotocol/ui` and `io.modelcontextprotocol/tasks` are advertised.
+        cfg.capabilities = ClientCapabilities::builder()
+            .enable_extensions_with(extensions)
+            .enable_tasks()
+            .build();
         cfg
+    }
+
+    async fn on_resource_list_changed(&self, _context: NotificationContext<RoleClient>) {
+        if let Some(cache) = &self.app_cache {
+            tracing::debug!(
+                server = %self.server,
+                "mcp notifications/resources/list_changed: invalidating ui:// cache"
+            );
+            cache.invalidate_server(&self.server);
+        }
+    }
+
+    async fn on_resource_updated(
+        &self,
+        params: ResourceUpdatedNotificationParam,
+        _context: NotificationContext<RoleClient>,
+    ) {
+        if let Some(cache) = &self.app_cache {
+            tracing::debug!(
+                server = %self.server,
+                uri = %params.uri,
+                "mcp notifications/resources/updated: invalidating ui:// cache entry"
+            );
+            cache.invalidate_uri(&self.server, &params.uri);
+        }
     }
 
     async fn on_progress(
@@ -958,5 +1011,18 @@ mod tests {
         }
         assert!(task_cancelled.load(Ordering::SeqCst));
         server_task.abort();
+    }
+
+    #[test]
+    fn client_advertises_ui_and_tasks_extensions() {
+        let handler = McpClientHandler::new("demo".into());
+        let info = handler.get_info();
+        assert!(info.capabilities.supports_tasks());
+        let json = serde_json::to_value(&info.capabilities).unwrap();
+        assert_eq!(
+            json["extensions"][super::super::apps::MCP_APPS_EXTENSION_ID]["mimeTypes"],
+            serde_json::json!([super::super::apps::MCP_APP_MIME_TYPE])
+        );
+        assert!(json["extensions"][rmcp::model::TASKS_EXTENSION_ID].is_object());
     }
 }
