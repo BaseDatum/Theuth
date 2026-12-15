@@ -162,23 +162,49 @@ impl Agents {
         out
     }
 
-    /// Hand the live native session `id` its fallback list (resolved) and the
-    /// model it was set against; a no-op for a session that is not live.
+    /// Hand the live native session `id` (and any live parallel streams of `id`)
+    /// its fallback list (resolved) and the model it was set against; a no-op
+    /// for sessions that are not live.
     async fn push_fallback(&self, id: SessionId) {
-        let Some(LiveActor::Native(actor)) = self.live(id) else {
-            return;
-        };
-        let list = self
-            .desk_fallbacks
-            .get(&id)
-            .map(|l| self.resolve_fallback(id, l))
-            .unwrap_or_default();
-        let _ = actor
-            .tell(crate::loop_::SetFallback {
-                list,
-                primary: Some(self.desk_primary(id)),
+        let raw = self.desk_fallbacks.get(&id);
+        let primary = Some(self.desk_primary(id));
+        if let Some(LiveActor::Native(actor)) = self.live(id) {
+            let list = raw
+                .map(|l| self.resolve_fallback(id, l))
+                .unwrap_or_default();
+            let _ = actor
+                .tell(crate::loop_::SetFallback {
+                    list,
+                    primary: primary.clone(),
+                })
+                .await;
+        }
+        // 01a25fc9-e3ef #1: parallel desk streams inherit the desk's fallback list too.
+        let streams: Vec<(SessionId, ActorRef<crate::loop_::Session>)> = self
+            .sessions
+            .iter()
+            .filter_map(|(&sid, live)| {
+                if live.kind == SessionKind::Stream
+                    && live.parent.as_ref().is_some_and(|(p, _)| *p == id)
+                    && let LiveActor::Native(actor) = &live.actor
+                {
+                    Some((sid, actor.clone()))
+                } else {
+                    None
+                }
             })
-            .await;
+            .collect();
+        for (sid, actor) in streams {
+            let list = raw
+                .map(|l| self.resolve_fallback(sid, l))
+                .unwrap_or_default();
+            let _ = actor
+                .tell(crate::loop_::SetFallback {
+                    list,
+                    primary: primary.clone(),
+                })
+                .await;
+        }
     }
 }
 

@@ -269,12 +269,13 @@ impl Message<AcpFallbackRequest> for Agents {
         if !self.acp_fallbacks.contains_key(&m.session)
             && let Some(l) = self.desk_fallbacks.get(&m.session).cloned()
         {
+            let explicit = self.store.model_explicit(m.session).await.unwrap_or(false);
             self.acp_fallbacks.insert(
                 m.session,
                 AcpFallbackState {
                     list: l,
                     next: 0,
-                    explicit: false,
+                    explicit,
                 },
             );
         }

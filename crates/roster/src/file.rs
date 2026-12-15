@@ -59,7 +59,9 @@ struct FrontMatter {
     /// so fractional values return a clear validation error.
     streams: Option<f64>,
     suggestions: Option<bool>,
-    fallback: Option<Vec<FallbackFrontMatter>>,
+    /// 01a25fc9-e3ef #3: parsed per-entry so a single malformed item is skipped
+    /// with a warning instead of failing the whole agent file.
+    fallback: Option<Vec<serde_json::Value>>,
     limits: Option<LimitsFrontMatter>,
     profiles: Option<Vec<String>>,
     tools_extra: Option<Vec<String>>,
@@ -251,6 +253,38 @@ pub fn parse(name: &str, text: &str) -> Result<AgentFile, String> {
             (!parsed.is_empty()).then_some(parsed)
         }
     };
+    let fallback = fm
+        .fallback
+        .unwrap_or_default()
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, raw)| match serde_json::from_value::<FallbackFrontMatter>(raw) {
+            Ok(f) => {
+                let model = f.model.trim().to_owned();
+                if model.is_empty() {
+                    tracing::warn!(
+                        agent = %name.as_str(),
+                        index = i,
+                        "skipping malformed fallback entry: empty model"
+                    );
+                    None
+                } else {
+                    Some(agent::FallbackModel {
+                        harness: trimmed(f.harness),
+                        model,
+                    })
+                }
+            }
+            Err(e) => {
+                tracing::warn!(
+                    agent = %name.as_str(),
+                    index = i,
+                    "skipping malformed fallback entry: {e}"
+                );
+                None
+            }
+        })
+        .collect();
     Ok(AgentFile {
         title: trimmed(fm.title).unwrap_or_else(|| name.as_str().to_owned()),
         name,
@@ -282,18 +316,7 @@ pub fn parse(name: &str, text: &str) -> Result<AgentFile, String> {
         memory_effort: trimmed(fm.memory_effort),
         streams,
         suggestions: fm.suggestions.unwrap_or(false),
-        fallback: fm
-            .fallback
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|f| {
-                let model = f.model.trim().to_owned();
-                (!model.is_empty()).then(|| agent::FallbackModel {
-                    harness: trimmed(f.harness),
-                    model,
-                })
-            })
-            .collect(),
+        fallback,
         limits,
         profiles: fm.profiles.map(|l| {
             l.into_iter()
@@ -1412,13 +1435,40 @@ mod tests {
         );
         let again = parse("ops", &render(&f)).unwrap();
         assert_eq!(again.fallback, f.fallback);
-        // An unknown key inside an entry is refused, not dropped.
-        assert!(
-            parse(
-                "ops",
-                "---\nfallback:\n  - model: x\n    effort: high\n---\nOps."
-            )
-            .is_err()
+    }
+
+    /// 01a25fc9-e3ef #3: a malformed `fallback:` entry (unknown key, missing
+    /// `model`, or non-mapping scalar) is skipped with a warning rather than
+    /// failing the whole agent file.
+    #[test]
+    fn malformed_fallback_entries_are_skipped_without_failing_agent_file() {
+        let f = parse(
+            "ops",
+            r#"---
+fallback:
+  - harness: agy
+    model: claude-sonnet-5-5
+  - model: bad-extra
+    effort: high
+  - harness: omp
+  - just-a-string
+  - model: anthropic/claude-sonnet-5-5
+---
+Ops."#,
+        )
+        .expect("malformed fallback entry must be skipped so the agent file still loads");
+        assert_eq!(
+            f.fallback,
+            vec![
+                agent::FallbackModel {
+                    harness: Some("agy".into()),
+                    model: "claude-sonnet-5-5".into(),
+                },
+                agent::FallbackModel {
+                    harness: None,
+                    model: "anthropic/claude-sonnet-5-5".into(),
+                },
+            ]
         );
     }
 

@@ -191,6 +191,13 @@ impl Agents {
                 if let Some(e) = &effort {
                     store.set_effort(id, Some(e)).await?;
                 }
+                // 01a25fc9-e3ef #4: a spawned child with an explicit `model:` keeps
+                // its explicit marker across restarts.
+                if parent.is_some() && pick.0.is_some()
+                    && let Err(e) = store.set_model_explicit(id, true).await
+                {
+                    tracing::warn!(session = %id, "set_model_explicit: {e:#}");
+                }
                 (
                     model,
                     effort,
@@ -236,13 +243,24 @@ impl Agents {
             },
             None => None,
         };
-        let (fallback_list, fallback_primary) = match self.desk_fallbacks.get(&id) {
-            Some(l) => (self.resolve_fallback(id, l), Some(self.desk_primary(id))),
-            None => (
+        // 01a25fc9-e3ef #1: a desk parallel stream (`stream_of = Some(desk_id)`)
+        // inherits its desk's usage-limit fallback list and configured primary.
+        let (fallback_list, fallback_primary) = if let Some(l) = self.desk_fallbacks.get(&id) {
+            (self.resolve_fallback(id, l), Some(self.desk_primary(id)))
+        } else if let Some(desk_id) = stream_of
+            && let Some(l) = self.desk_fallbacks.get(&desk_id)
+        {
+            (
+                self.resolve_fallback(id, l),
+                Some(self.desk_primary(desk_id)),
+            )
+        } else {
+            (
                 self.resolve_fallback(id, &inherited_fallback),
                 Some(model.0.id.clone()),
-            ),
+            )
         };
+        let model_explicit = store.model_explicit(id).await.unwrap_or(false);
         let desk_suggestions = self.desk_suggestions.get(&id).copied().unwrap_or_else(|| {
             desk.as_deref()
                 .zip(self.identity.as_ref())
@@ -289,6 +307,7 @@ impl Agents {
         .with_kind(kind)
         .with_desk_suggestions(desk_suggestions)
         .with_fallback(fallback_list, fallback_primary)
+        .with_fallback_explicit(model_explicit)
         .with_stream(stream_of, stream_label)
         .with_advisor(advised)
         .with_budget(budget)
@@ -860,6 +879,9 @@ impl Agents {
         if !resumed && let Some((p, _)) = parent {
             if pick.0.is_some() {
                 self.acp_fallbacks.entry(id).or_default().explicit = true;
+                if let Err(e) = self.store.set_model_explicit(id, true).await {
+                    tracing::warn!(session = %id, "set_model_explicit: {e:#}");
+                }
             } else if let Some(l) = self
                 .desk_fallbacks
                 .get(&p)
@@ -875,6 +897,9 @@ impl Agents {
                         explicit: false,
                     });
             }
+        }
+        if self.store.model_explicit(id).await.unwrap_or(false) {
+            self.acp_fallbacks.entry(id).or_default().explicit = true;
         }
         // Unbounded (R2.6): the supervisor `tell`s into this mailbox from
         // its own handlers and must never block on a chatty harness.

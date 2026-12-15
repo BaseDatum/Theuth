@@ -104,6 +104,11 @@ impl Agents {
             if let Err(e) = self.store_for(id).set_model(id, &resolved.id).await {
                 tracing::warn!(session = %id, "set_model: {e:#}");
             }
+            // 01a25fc9-e3ef #4: persist `/model` explicit picks across restarts
+            // and clear them when a configured-model follow (`manual: false`) lands.
+            if let Err(e) = self.store_for(id).set_model_explicit(id, m.manual).await {
+                tracing::warn!(session = %id, "set_model_explicit: {e:#}");
+            }
             self.rt
                 .publish(AgentEvent::ModelChanged {
                     session: id,

@@ -776,3 +776,349 @@ fn acp_desk_exhausted_fallback_list_parks() {
         );
     });
 }
+
+/// 01a25fc9-e3ef #1: a desk parallel stream (`SessionKind::Stream`, `stream_of = desk`)
+/// inherits its desk's usage-limit `fallback:` list and advances on a 429 usage limit.
+#[test]
+fn desk_parallel_stream_advances_on_usage_limit() {
+    crate::with_test_registry(async {
+        let mut r = rig(
+            "fallback-stream",
+            vec![usage_limit(), ok()],
+            &["fake/n"],
+            false,
+        )
+        .await;
+        let desk = r.sid;
+        r.store
+            .set_session_memory(desk, crate::MemoryMode::Log)
+            .await
+            .unwrap();
+        let stream = r
+            .agents
+            .ask(crate::ForkStream {
+                desk,
+                label: "s1".into(),
+            })
+            .await
+            .unwrap();
+        r.sid = stream;
+        r.say("work on stream").await;
+        let evs = r.until_turn_ends().await;
+        assert!(
+            finished_with(&evs, stream, "stop"),
+            "stream must finish on the fallback model: {evs:?}"
+        );
+        assert!(
+            !suspended(&evs, stream),
+            "stream must not park while the desk has a fallback: {evs:?}"
+        );
+        assert_eq!(r.models_requested(), ["m", "n"]);
+        assert_eq!(notices(&evs).len(), 1, "{evs:?}");
+        assert_eq!(
+            r.store.session(stream).await.unwrap().unwrap().model,
+            "fake/n"
+        );
+    });
+}
+
+/// 01a25fc9-e3ef #2: after a desk advances onto a fallback model, it stays on
+/// the fallback until the primary's reset time passes, then reverts back to the
+/// primary on the next turn.
+#[test]
+fn desk_reverts_to_primary_on_next_turn_after_reset() {
+    crate::with_test_registry(async {
+        let t0 = 1_800_000_000_000u64;
+        let clock = crate::clock::MockParkClock::new(t0);
+        let scratch = crate::test_dir("fallback-revert");
+        let dir = scratch.path().to_path_buf();
+        let (_registry, _holds) =
+            super::durability_tests::registry(&dir, &dir.join("hits"), false).await;
+        let (base_url, hits, bodies) =
+            super::tests::fake_openai(vec![usage_limit(), ok(), ok(), ok()]).await;
+        let mut agents_val = crate::supervisor::tests::agents_with_keys(dir, "fake").await;
+        agents_val.clock = clock.clone();
+        agents_val.auth_for_test().gateways.write().unwrap().insert(
+            "fake".into(),
+            crate::providers::Gateway {
+                base_url,
+                key: "k".into(),
+                runtime: None,
+                protocol: None,
+            },
+        );
+        let store = agents_val.store.clone();
+        let rt = agents_val.rt.clone();
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let sink = kameo::actor::Spawn::spawn(Sink(tx));
+        rt.subscribe::<Sink, AgentEvent>(&sink).await;
+        let agents = kameo::actor::Spawn::spawn(agents_val);
+        rt.subscribe::<crate::supervisor::Agents, AgentEvent>(&agents)
+            .await;
+        let sid = SessionId::new();
+        store
+            .create_session(sid, "fake/m", None, None, None)
+            .await
+            .unwrap();
+        // Mark as a desk with a user title so background title/suggestions calls
+        // do not consume the sequential fake server queue.
+        store.set_desk(sid, Some("ops")).await.unwrap();
+        store.set_title(sid, "desk").await.unwrap();
+        store.set_user_titled(sid).await.unwrap();
+        agents
+            .ask(crate::SetDeskModel {
+                session: sid,
+                model: Some("fake/m".into()),
+                effort: None,
+            })
+            .await
+            .unwrap();
+        agents
+            .ask(crate::SetDeskFallback {
+                session: sid,
+                fallback: vec![crate::FallbackModel {
+                    harness: None,
+                    model: "fake/n".into(),
+                }],
+            })
+            .await
+            .unwrap();
+        let mut r = Rig {
+            sid,
+            agents,
+            rx,
+            hits,
+            bodies,
+            store,
+            _scratch: scratch,
+            _registry,
+        };
+
+        // Turn 1: primary hits usage limit (`resets in 3h 12m`), advances to `fake/n`.
+        r.say("turn 1").await;
+        let evs1 = r.until_turn_ends().await;
+        assert!(finished_with(&evs1, sid, "stop"), "{evs1:?}");
+        assert_eq!(r.models_requested(), ["m", "n"]);
+
+        // Advance 1h (still before 3h 12m reset): Turn 2 stays on `fake/n`.
+        clock.advance(Duration::from_secs(3600));
+        r.say("turn 2").await;
+        let evs2 = r.until_turn_ends().await;
+        assert!(finished_with(&evs2, sid, "stop"), "{evs2:?}");
+        assert_eq!(r.models_requested(), ["m", "n", "n"]);
+
+        // Advance past 3h 12m reset (+2h 15m): Turn 3 reverts back to `fake/m`.
+        clock.advance(Duration::from_secs(2 * 3600 + 15 * 60));
+        r.say("turn 3").await;
+        let evs3 = r.until_turn_ends().await;
+        assert!(finished_with(&evs3, sid, "stop"), "{evs3:?}");
+        assert_eq!(
+            r.models_requested(),
+            ["m", "n", "n", "m"],
+            "desk must revert to primary `m` after reset time: {evs3:?}"
+        );
+        assert!(
+            evs3.iter().any(|e| matches!(
+                e,
+                AgentEvent::ModelChanged { session, model } if *session == sid && model == "fake/m"
+            )),
+            "revert must emit ModelChanged for primary: {evs3:?}"
+        );
+        assert_eq!(r.store.session(sid).await.unwrap().unwrap().model, "fake/m");
+    });
+}
+
+/// 01a25fc9-e3ef #4: an explicit `/model` pick equal to the desk's primary
+/// survives a restart (never advances on a usage limit), and a configured-model
+/// follow (`manual: false`) clears the persisted explicit flag so fallback works again.
+#[test]
+fn explicit_model_equal_to_primary_survives_restart_and_clears_on_follow() {
+    crate::with_test_registry(async {
+        let scratch = crate::test_dir("fallback-explicit-restart");
+        let dir = scratch.path().to_path_buf();
+        let (_registry, _holds) =
+            super::durability_tests::registry(&dir, &dir.join("hits"), false).await;
+        let sid = SessionId::new();
+
+        // Boot 1: desk on `fake/m`, user explicitly runs `/model fake/m`.
+        {
+            let agents_val = crate::supervisor::tests::agents_with_keys(dir.clone(), "fake").await;
+            let store = agents_val.store.clone();
+            let agents: ActorRef<crate::supervisor::Agents> =
+                kameo::actor::Spawn::spawn(agents_val);
+            store
+                .create_session(sid, "fake/m", None, None, None)
+                .await
+                .unwrap();
+            agents
+                .ask(crate::SetDeskModel {
+                    session: sid,
+                    model: Some("fake/m".into()),
+                    effort: None,
+                })
+                .await
+                .unwrap();
+            agents
+                .ask(crate::SetDeskFallback {
+                    session: sid,
+                    fallback: vec![crate::FallbackModel {
+                        harness: None,
+                        model: "fake/n".into(),
+                    }],
+                })
+                .await
+                .unwrap();
+            agents
+                .ask(crate::SetModel {
+                    session: Some(sid),
+                    model: "fake/m".into(),
+                    manual: true,
+                })
+                .await
+                .unwrap();
+            agents.stop_gracefully().await.ok();
+            agents.wait_for_shutdown().await;
+        }
+
+        // Boot 2: fresh supervisor on the same DB; roster re-sends SetDeskModel + SetDeskFallback.
+        {
+            let (base_url, hits, bodies) =
+                super::tests::fake_openai(vec![usage_limit(), ok()]).await;
+            let agents_val = crate::supervisor::tests::agents_with_keys(dir.clone(), "fake").await;
+            agents_val.auth_for_test().gateways.write().unwrap().insert(
+                "fake".into(),
+                crate::providers::Gateway {
+                    base_url,
+                    key: "k".into(),
+                    runtime: None,
+                    protocol: None,
+                },
+            );
+            let store = agents_val.store.clone();
+            let rt = agents_val.rt.clone();
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            let sink = kameo::actor::Spawn::spawn(Sink(tx));
+            rt.subscribe::<Sink, AgentEvent>(&sink).await;
+            let agents = kameo::actor::Spawn::spawn(agents_val);
+            rt.subscribe::<crate::supervisor::Agents, AgentEvent>(&agents)
+                .await;
+            agents
+                .ask(crate::SetDeskModel {
+                    session: sid,
+                    model: Some("fake/m".into()),
+                    effort: None,
+                })
+                .await
+                .unwrap();
+            agents
+                .ask(crate::SetDeskFallback {
+                    session: sid,
+                    fallback: vec![crate::FallbackModel {
+                        harness: None,
+                        model: "fake/n".into(),
+                    }],
+                })
+                .await
+                .unwrap();
+            let mut r = Rig {
+                sid,
+                agents: agents.clone(),
+                rx,
+                hits,
+                bodies,
+                store,
+                _scratch: crate::test_dir("fallback-explicit-restart-holder"),
+                _registry: _registry.clone(),
+            };
+            r.say("after restart").await;
+            let evs = r.until_turn_ends().await;
+            assert!(
+                suspended(&evs, sid),
+                "explicit /model equal to primary must still park after restart: {evs:?}"
+            );
+            assert!(notices(&evs).is_empty(), "{evs:?}");
+            assert_eq!(r.models_requested(), ["m"]);
+
+            // Cancel the parked turn, then apply a configured-model follow (`manual: false`)
+            // which clears the persisted explicit flag.
+            let _ = agents
+                .ask(crate::Cancel {
+                    session: sid,
+                    keep: None,
+                    scope: crate::CancelScope::Root,
+                    reason: crate::CancelReason::Stop,
+                    hold_queue: false,
+                })
+                .await;
+            agents
+                .ask(crate::SetModel {
+                    session: Some(sid),
+                    model: "fake/m".into(),
+                    manual: false,
+                })
+                .await
+                .unwrap();
+            agents.stop_gracefully().await.ok();
+            agents.wait_for_shutdown().await;
+        }
+
+        // Boot 3: after configured-model follow cleared explicit, fallback advances on usage limit.
+        {
+            let (base_url, hits, bodies) =
+                super::tests::fake_openai(vec![usage_limit(), ok()]).await;
+            let agents_val = crate::supervisor::tests::agents_with_keys(dir.clone(), "fake").await;
+            agents_val.auth_for_test().gateways.write().unwrap().insert(
+                "fake".into(),
+                crate::providers::Gateway {
+                    base_url,
+                    key: "k".into(),
+                    runtime: None,
+                    protocol: None,
+                },
+            );
+            let store = agents_val.store.clone();
+            let rt = agents_val.rt.clone();
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            let sink = kameo::actor::Spawn::spawn(Sink(tx));
+            rt.subscribe::<Sink, AgentEvent>(&sink).await;
+            let agents = kameo::actor::Spawn::spawn(agents_val);
+            rt.subscribe::<crate::supervisor::Agents, AgentEvent>(&agents)
+                .await;
+            agents
+                .ask(crate::SetDeskModel {
+                    session: sid,
+                    model: Some("fake/m".into()),
+                    effort: None,
+                })
+                .await
+                .unwrap();
+            agents
+                .ask(crate::SetDeskFallback {
+                    session: sid,
+                    fallback: vec![crate::FallbackModel {
+                        harness: None,
+                        model: "fake/n".into(),
+                    }],
+                })
+                .await
+                .unwrap();
+            let mut r = Rig {
+                sid,
+                agents,
+                rx,
+                hits,
+                bodies,
+                store,
+                _scratch: scratch,
+                _registry,
+            };
+            r.say("after follow").await;
+            let evs = r.until_turn_ends().await;
+            assert!(
+                finished_with(&evs, sid, "stop"),
+                "configured-model follow must clear explicit flag across restart: {evs:?}"
+            );
+            assert_eq!(r.models_requested(), ["m", "n"]);
+        }
+    });
+}

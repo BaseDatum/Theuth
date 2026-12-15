@@ -352,6 +352,9 @@ impl Message<SetHarnessOption> for Agents {
                 });
             if is_model {
                 self.acp_fallbacks.entry(m.session).or_default().explicit = true;
+                if let Err(e) = self.store.set_model_explicit(m.session, true).await {
+                    tracing::warn!(session = %m.session, "set_model_explicit: {e:#}");
+                }
             }
         }
         res
