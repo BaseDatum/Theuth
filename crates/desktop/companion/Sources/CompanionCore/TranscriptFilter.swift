@@ -11,6 +11,7 @@ public enum TranscriptCardKind: String, Equatable, Sendable {
     case reminder
     case desk
     case wake
+    case anomaly
     case advisory
     case engineNotice
     case resume
@@ -426,7 +427,11 @@ public enum TranscriptFilter {
                     rows.append(.card(kind: .reminder, title: "Reminder \(id)", subtitle: nonEmpty(sub), body: nonEmpty(body)))
                 case .desk(let agent, _, _, _):
                     rows.append(.card(kind: .desk, title: "Desk · \(agent)", subtitle: "Charter & journal", body: nil))
-                case .wake(let task, let title, let reason, let count, let state, let body, let comments):
+                case .wake(let task, let title, let reason, let count, let state, let body, let comments, let anomaly):
+                    if let anomaly {
+                        rows.append(anomalyCard(anomaly, task: task, count: count))
+                        continue
+                    }
                     var titleParts = ["Wake"]
                     if let title, !title.isEmpty { titleParts.append(title) }
                     else if let task, !task.isEmpty { titleParts.append("task \(task)") }
@@ -726,6 +731,21 @@ public enum TranscriptFilter {
         var interrupted: Int
     }
 
+    private struct AnomalyFields {
+        var agent: String
+        var rule: String
+        var value: Int
+        var threshold: Int
+        var windowMs: Int
+        var sessions: [String]
+        var staleDoing: [String]
+    }
+
+    private struct AnomalyBlock {
+        var text: String
+        var fields: AnomalyFields?
+    }
+
     private enum ClassifiedBlock {
         case skill(names: [String], words: String)
         case peer(from: String, text: String)
@@ -735,7 +755,7 @@ public enum TranscriptFilter {
         case schedule(name: String, at: String, quiet: Bool, text: String)
         case reminder(id: String, after: String, late: Bool, text: String)
         case desk(agent: String, charter: String, journal: String, manual: String)
-        case wake(task: String?, title: String?, reason: String, count: Int?, state: String?, body: String?, comments: String?)
+        case wake(task: String?, title: String?, reason: String, count: Int?, state: String?, body: String?, comments: String?, anomaly: AnomalyBlock?)
         case advisory(severity: String, text: String)
         case engineNotice(notice: String, text: String)
         case resume(restored: Bool, clock: String, working: String?, previous: String?, summary: String)
@@ -1184,8 +1204,99 @@ public enum TranscriptFilter {
         let open = m[5] ?? ""
         let body = m[6]
         let comments = m[8]
+        let anomaly = m[9].map(parseAnomaly)
         let state = body != nil ? attr(open, "state=\"") : nil
-        return .wake(task: id, title: title, reason: reason, count: count, state: state, body: body, comments: comments)
+        return .wake(task: id, title: title, reason: reason, count: count, state: state, body: body, comments: comments, anomaly: anomaly)
+    }
+
+    private static func parseAnomaly(_ text: String) -> AnomalyBlock {
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        func line(_ key: String) -> String? {
+            let prefix = "- \(key): "
+            guard let hit = lines.first(where: { $0.hasPrefix(prefix) }) else { return nil }
+            return String(hit.dropFirst(prefix.count))
+        }
+        func list(_ raw: String?) -> [String] {
+            guard let raw, !raw.isEmpty, raw != "(none)" else { return [] }
+            return raw.components(separatedBy: ", ")
+        }
+        guard let agent = firstCapture(regex: reAnomalyAgent, in: text),
+              let rule = line("rule"), firstMatch(regex: reAnomalyRule, in: rule) != nil,
+              let vt = line("value").flatMap({ matchGroups(regex: reAnomalyValueThreshold, in: $0) }),
+              let value = vt[1].flatMap(Int.init),
+              let threshold = vt[2].flatMap(Int.init),
+              let windowRaw = line("window_ms"), firstMatch(regex: reAnomalyDigits, in: windowRaw) != nil,
+              let windowMs = Int(windowRaw),
+              let sessionsRaw = line("sessions")
+        else {
+            return AnomalyBlock(text: text, fields: nil)
+        }
+        return AnomalyBlock(
+            text: text,
+            fields: AnomalyFields(
+                agent: agent,
+                rule: rule,
+                value: value,
+                threshold: threshold,
+                windowMs: windowMs,
+                sessions: list(sessionsRaw),
+                staleDoing: list(line("stale_doing"))
+            )
+        )
+    }
+
+    private static func anomalyRuleInfo(_ rule: String, agent: String) -> (label: String, title: String) {
+        switch rule {
+        case "spawns":
+            return ("Subagent spawns", "\(agent) is over its spawns limit")
+        case "live_children":
+            return ("Live subagents", "\(agent) has too many live subagents")
+        case "model_calls":
+            return ("Model calls", "\(agent) is over its model call limit")
+        case "tokens":
+            return ("Tokens", "\(agent) is over its token limit")
+        case "tool_errors":
+            return ("Tool errors", "\(agent) is over its tool error limit")
+        case "stale_doing":
+            return ("Tasks doing with no progress", "\(agent) has stale doing tasks")
+        case "repeated_calls":
+            return ("Repeated identical tool calls", "\(agent) keeps repeating the same tool call")
+        default:
+            return (rule.replacingOccurrences(of: "_", with: " "), "\(agent) tripped its \(rule) rule")
+        }
+    }
+
+    private static func anomalyCard(_ anomaly: AnomalyBlock, task: String?, count: Int?) -> TranscriptRow {
+        let taskPart = task.map { "task \(String($0.suffix(6)))" } ?? "no task"
+        let countPart = count.flatMap { $0 > 1 ? "×\($0)" : nil }
+        guard let f = anomaly.fields else {
+            let subParts = [countPart, "team health", "wake, \(taskPart)"].compactMap { $0 }
+            return .card(
+                kind: .anomaly,
+                title: "Anomaly",
+                subtitle: subParts.joined(separator: " · "),
+                body: nonEmpty(trim(anomaly.text))
+            )
+        }
+        let info = anomalyRuleInfo(f.rule, agent: f.agent)
+        let subParts = ["Anomaly", countPart, "team health", "wake, \(taskPart)"].compactMap { $0 }
+        let sessionsText = f.sessions.isEmpty ? "none" : f.sessions.map { String($0.prefix(8)) }.joined(separator: " · ")
+        var bodyLines = [
+            "Agent: \(f.agent)",
+            "Rule: \(info.label) (\(f.rule))",
+            "Value: \(f.value) against a threshold of \(f.threshold)",
+            "Window: last \(humanSecs(f.windowMs / 1000))",
+            "Sessions: \(sessionsText)",
+        ]
+        if !f.staleDoing.isEmpty {
+            bodyLines.append("Tasks: \(f.staleDoing.joined(separator: ", "))")
+        }
+        return .card(
+            kind: .anomaly,
+            title: info.title,
+            subtitle: subParts.joined(separator: " · "),
+            body: bodyLines.joined(separator: "\n")
+        )
     }
 
     private static func parseResume(_ text: String) -> ClassifiedBlock {
@@ -2046,7 +2157,12 @@ public enum TranscriptFilter {
     private static let reFileEnded = regex(#"^File notice from theuth: the share with [^\n]* has ended, so this was not given to the agent\."#)
     private static let reInboxNote = regex(#"^Messages in this session come from [^\n]*(?:\n|$)"#)
     private static let reMessageNote = regex(#"^This message comes from [^\n]*(?:\n|$)"#)
-    private static let reWake = regex(#"^Wake: (?:task (\S+)(?: — (.*?))?|no task)\. Reason: ([a-z_]+)\.(?: \(Raised (\d+) times\.\))? Do not switch to another task until this wake is handled\.(?:\n\n<task ([^\n]*?)>\n([\s\S]*?)\n<\/task>)?(?:\n\n<roster>\n([\s\S]*?)\n<\/roster>)?(?:\n\n<comments>\n([\s\S]*?)\n<\/comments>)?$"#)
+    static let wakePattern = #"^Wake: (?:task (\S+)(?: — (.*?))?|no task)\. Reason: ([a-z_]+)\.(?: \(Raised (\d+) times\.\))? Do not switch to another task until this wake is handled\.(?:\n\n<task ([^\n]*?)>\n([\s\S]*?)\n<\/task>)?(?:\n\n<roster>\n([\s\S]*?)\n<\/roster>)?(?:\n\n<comments>\n([\s\S]*?)\n<\/comments>)?(?:\n\n<anomaly>\n([\s\S]*?)\n<\/anomaly>)?$"#
+    private static let reWake = regex(wakePattern)
+    private static let reAnomalyAgent = regex(#"^Team health anomaly for agent `([^`\n]+)`:$"#, options: .anchorsMatchLines)
+    private static let reAnomalyRule = regex(#"^[a-z_]+$"#)
+    private static let reAnomalyValueThreshold = regex(#"^(\d+) \(threshold: (\d+)\)$"#)
+    private static let reAnomalyDigits = regex(#"^\d+$"#)
     private static let reResumeRestored = regex(#"^The theuth engine restarted at (\d{2}:\d{2}:\d{2})(?: while you were working on: "([\s\S]*?)")?\. Your session with this harness has been restored"#)
     private static let reResumeFresh = regex(#"^The theuth engine restarted at (\d{2}:\d{2}:\d{2}) and your previous harness session(?: (\S+))? could not be loaded,[^\n]*\n"#)
     private static let reParentViewLine = regex(#"^(\d+)\+(\d+)\|[\s\S]*$"#)

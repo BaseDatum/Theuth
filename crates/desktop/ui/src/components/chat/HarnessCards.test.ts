@@ -13,8 +13,8 @@ import { BroadcastCard, ContactInboxCard, ContactMessageCard, EngineRestartCard,
 
 // As `disclosure.test.ts`: the cards' module graph (MessageAssistant) reaches the router and the theme listener.
 vi.mock('@tanstack/react-router', () => ({
-  Link: ({ children, to, params, className }: { children: unknown; to: string; params: Record<string, string>; className?: string }) =>
-    createElement('a', { href: to.replace(/\$(\w+)/g, (_, k: string) => params[k] ?? ''), className }, children as never),
+  Link: ({ children, to, params, className, title }: { children: unknown; to: string; params: Record<string, string>; className?: string; title?: string }) =>
+    createElement('a', { href: to.replace(/\$(\w+)/g, (_, k: string) => params[k] ?? ''), className, title }, children as never),
   useNavigate: () => () => {},
 }))
 vi.mock('@/lib/theme', () => ({ subscribeDark: () => () => {} }))
@@ -140,23 +140,40 @@ test('WakeCard shows an anomaly wake as a card: agent, rule, value against thres
   expect(html).toContain('(spawns)')
   expect(html).toMatch(/<b>12<\/b> against a threshold of <b>10<\/b>/)
   expect(html).toContain('last 1 h')
-  expect(html).toMatch(/<a href="\/c\/01a2475c-0d35-761e-99eb-528199b3fa37"[^>]*>01a2475c<\/a>/)
-  expect(html).toMatch(/<a href="\/c\/01a2576f-aaaa-7bbb-8ccc-000000000001"[^>]*>01a2576f<\/a>/)
+  expect(html).toMatch(/<a href="\/c\/01a2475c-0d35-761e-99eb-528199b3fa37"[^>]*title="01a2475c-0d35-761e-99eb-528199b3fa37"[^>]*>01a2475c<\/a>/)
+  expect(html).toMatch(/<a href="\/c\/01a2576f-aaaa-7bbb-8ccc-000000000001"[^>]*title="01a2576f-aaaa-7bbb-8ccc-000000000001"[^>]*>01a2576f<\/a>/)
+  expect(html).not.toContain('×')
   expect(html).not.toContain('&lt;anomaly')
   expect(html).not.toContain('<anomaly')
   expect(html).not.toContain('Team health anomaly for agent')
 })
 
-test('WakeCard anomaly: none for no sessions, the tasks row for stale_doing, a 30 min window', () => {
+test('WakeCard anomaly: none for no sessions, linked stale_doing tasks, a 30 min window', () => {
   const html = render(createElement(WakeCard, { id: 'w2', ...wakeOf(ANOMALY('Team health anomaly for agent `coder`:\n- rule: stale_doing\n- value: 2 (threshold: 1)\n- window_ms: 1800000\n- sessions: (none)\n- stale_doing: 01a25643-aaaa, 01a25652-bbbb'))}))
   expect(html).toContain('coder has stale doing tasks')
   expect(html).toContain('Tasks doing with no progress')
   expect(html).toContain('last 30 min')
   expect(html).toContain('none')
   expect(html).not.toContain('href="/c/')
-  expect(html).toContain('<div>01a25643-aaaa</div><div>01a25652-bbbb</div>')
+  expect(html).toMatch(/<a href="\/tasks\/01a25643-aaaa"[^>]*title="01a25643-aaaa"[^>]*>01a25643-aaaa<\/a>/)
+  expect(html).toMatch(/<a href="\/tasks\/01a25652-bbbb"[^>]*title="01a25652-bbbb"[^>]*>01a25652-bbbb<\/a>/)
   // No stale_doing line, no Tasks row.
   expect(render(createElement(WakeCard, { id: 'w3', ...wakeOf(ANOMALY(LOOPER)) }))).not.toContain('>Tasks<')
+})
+
+test('WakeCard anomaly links task-scoped wakes, shows raised count > 1, and keeps the threshold tick inside the bar when value <= threshold', () => {
+  const raised = `Wake: task 01a25782-0306 — Keep health clean. Reason: anomaly. (Raised 3 times.) Do not switch to another task until this wake is handled.\n\n<anomaly>\nTeam health anomaly for agent \`looper\`:\n- rule: spawns\n- value: 10 (threshold: 10)\n- window_ms: 3600000\n- sessions: (none)\n</anomaly>`
+  const html = render(createElement(WakeCard, { id: 'w6', ...wakeOf(raised) }))
+  expect(html).toContain('×3')
+  expect(html).toMatch(/<a href="\/tasks\/01a25782-0306"[^>]*title="01a25782-0306"[^>]*>2-0306<\/a>/)
+  // Threshold tick must stay inside the bar (never left:100% which overhangs by its 2px width).
+  expect(html).toContain('style="left:min(100%, calc(100% - 2px))"')
+  expect(html).not.toContain('style="left:100%"')
+
+  const under = ANOMALY('Team health anomaly for agent `looper`:\n- rule: spawns\n- value: 5 (threshold: 10)\n- window_ms: 3600000\n- sessions: (none)')
+  const underHtml = render(createElement(WakeCard, { id: 'w7', ...wakeOf(under) }))
+  expect(underHtml).toContain('style="left:min(100%, calc(100% - 2px))"')
+  expect(underHtml).not.toContain('style="left:100%"')
 })
 
 test('WakeCard anomaly whose body does not parse shows the text as written inside the card', () => {

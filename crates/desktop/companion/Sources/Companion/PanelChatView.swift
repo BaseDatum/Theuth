@@ -352,11 +352,12 @@ struct PanelChatView: View {
     }
 
     private func transcriptCardView(kind: TranscriptCardKind, title: String, subtitle: String?, body: String?) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
+        let isAnomaly = kind == .anomaly
+        return VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 5) {
                 Image(systemName: Self.cardSymbol(for: kind))
                     .font(.system(size: 10.5))
-                    .foregroundColor(.secondary)
+                    .foregroundColor(isAnomaly ? .red : .secondary)
                 Text(title)
                     .font(.system(size: 11.5, weight: .medium))
                     .foregroundColor(.primary)
@@ -374,7 +375,7 @@ struct PanelChatView: View {
                 Text(body)
                     .font(.system(size: 11.5))
                     .foregroundColor(.secondary)
-                    .lineLimit(4)
+                    .lineLimit(isAnomaly ? nil : 4)
                     .truncationMode(.tail)
                     .textSelection(.enabled)
             }
@@ -382,8 +383,8 @@ struct PanelChatView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 9)
         .padding(.vertical, 6)
-        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.045)))
-        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(Color.primary.opacity(0.08), lineWidth: 1))
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(isAnomaly ? Color.red.opacity(0.06) : Color.primary.opacity(0.045)))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(isAnomaly ? Color.red.opacity(0.32) : Color.primary.opacity(0.08), lineWidth: 1))
     }
 
     private static func chipSymbol(for kind: TranscriptChip.Kind) -> String {
@@ -407,6 +408,7 @@ struct PanelChatView: View {
         case .reminder: return "bell"
         case .desk: return "desktopcomputer"
         case .wake: return "bolt"
+        case .anomaly: return "exclamationmark.triangle"
         case .advisory: return "exclamationmark.triangle"
         case .engineNotice: return "info.circle"
         case .resume, .engineRestart: return "arrow.clockwise"

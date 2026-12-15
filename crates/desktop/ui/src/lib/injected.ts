@@ -333,7 +333,7 @@ function anomaly(text: string): Anomaly {
  * record inside a comment is never taken for the task; the roster is lazy for the same reason; the comments group is
  * lazy up to the `\n</comments>` that leaves a valid tail; the anomaly group is lazy up to the final `\n</anomaly>` at
  * the end of the input. A task body that itself quotes `</task>` still parses, unless it also quotes a full
- * roster/comments/anomaly tail. Mirrored in `TranscriptFilter.swift` `reWake` (which does not yet have the anomaly tail). */
+ * roster/comments/anomaly tail. Mirrored in `TranscriptFilter.swift` `reWake`. */
 const WAKE =
   /^Wake: (?:task (\S+)(?: — (.*?))?|no task)\. Reason: ([a-z_]+)\.(?: \(Raised (\d+) times\.\))? Do not switch to another task until this wake is handled\.(?:\n\n<task ([^\n]*?)>\n([\s\S]*?)\n<\/task>)?(?:\n\n<roster>\n([\s\S]*?)\n<\/roster>)?(?:\n\n<comments>\n([\s\S]*?)\n<\/comments>)?(?:\n\n<anomaly>\n([\s\S]*?)\n<\/anomaly>)?$/
 

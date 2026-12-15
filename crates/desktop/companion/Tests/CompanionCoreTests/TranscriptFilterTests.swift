@@ -119,6 +119,8 @@ struct TranscriptFilterTests {
              "<desk agent=\"ops\">\n<charter>\n# Ops\n</charter>\n<journal>\nnone\n</journal>\nManual.\n</desk>"),
             ("task", .wake,
              "Wake: task 12 — Rotate cert. Reason: comment. (Raised 2 times.) Do not switch to another task until this wake is handled.\n\n<task id=\"12\" state=\"todo\" owner=\"agent:ops\">\nRenew Friday.\n</task>\n\n<roster>\nFit check\n</roster>"),
+            ("anomaly", .anomaly,
+             "Wake: no task. Reason: anomaly. Do not switch to another task until this wake is handled.\n\n<anomaly>\nTeam health anomaly for agent `looper`:\n- rule: spawns\n- value: 12 (threshold: 10)\n- window_ms: 3600000\n- sessions: 01a2475c-0d35-761e-99eb-528199b3fa37\n</anomaly>"),
             ("advisory", .advisory,
              "<advisory severity=\"concern\">\nCheck error path &amp; retry.\n</advisory>"),
             ("resume_handoff", .resume,
@@ -177,6 +179,85 @@ struct TranscriptFilterTests {
         let plain = TranscriptFilter.rows(from: [user("\(head)\n\n\(task)")], showNudges: false)
         #expect(plain == [
             .card(kind: .wake, title: "Wake · Rotate cert", subtitle: "comment · ×2 · todo", body: "Renew Friday.")
+        ])
+    }
+
+    // MARK: - Anomaly wakes
+
+    @Test func anomalyWakeRendersParsedFieldsAsCardWithoutRawMarkup() {
+        let head = "Wake: no task. Reason: anomaly. Do not switch to another task until this wake is handled."
+        let spawnsBody = """
+        Team health anomaly for agent `looper`:
+        - rule: spawns
+        - value: 12 (threshold: 10)
+        - window_ms: 3600000
+        - sessions: 01a2475c-0d35-761e-99eb-528199b3fa37, 01a2576f-aaaa-7bbb-8ccc-000000000001
+        """
+        let spawnsRows = TranscriptFilter.rows(from: [user("\(head)\n\n<anomaly>\n\(spawnsBody)\n</anomaly>")], showNudges: false)
+        #expect(spawnsRows == [
+            .card(
+                kind: .anomaly,
+                title: "looper is over its spawns limit",
+                subtitle: "Anomaly · team health · wake, no task",
+                body: """
+                Agent: looper
+                Rule: Subagent spawns (spawns)
+                Value: 12 against a threshold of 10
+                Window: last 1 h
+                Sessions: 01a2475c · 01a2576f
+                """
+            )
+        ])
+        for s in allStrings(of: spawnsRows[0]) {
+            #expect(!s.contains("<anomaly"))
+            #expect(!s.contains("Team health anomaly for agent"))
+        }
+
+        // stale_doing anomaly with no sessions, 30 min window, task-scoped wake raised 3 times.
+        let staleHead = "Wake: task 01a25782-0306 — Keep health clean. Reason: anomaly. (Raised 3 times.) Do not switch to another task until this wake is handled."
+        let staleBody = """
+        Team health anomaly for agent `coder`:
+        - rule: stale_doing
+        - value: 2 (threshold: 1)
+        - window_ms: 1800000
+        - sessions: (none)
+        - stale_doing: 01a25643-aaaa, 01a25652-bbbb
+        """
+        let staleRows = TranscriptFilter.rows(from: [user("\(staleHead)\n\n<anomaly>\n\(staleBody)\n</anomaly>")], showNudges: false)
+        #expect(staleRows == [
+            .card(
+                kind: .anomaly,
+                title: "coder has stale doing tasks",
+                subtitle: "Anomaly · ×3 · team health · wake, task 2-0306",
+                body: """
+                Agent: coder
+                Rule: Tasks doing with no progress (stale_doing)
+                Value: 2 against a threshold of 1
+                Window: last 30 min
+                Sessions: none
+                Tasks: 01a25643-aaaa, 01a25652-bbbb
+                """
+            )
+        ])
+
+        // Unparseable anomaly body still renders as an anomaly card with raw text and no markup leak.
+        let unparsed = TranscriptFilter.rows(from: [user("\(head)\n\n<anomaly>\nthe engine said something new\n</anomaly>")], showNudges: false)
+        #expect(unparsed == [
+            .card(
+                kind: .anomaly,
+                title: "Anomaly",
+                subtitle: "team health · wake, no task",
+                body: "the engine said something new"
+            )
+        ])
+
+        // A comment wake quoting <anomaly> stays a regular wake card.
+        let quoted = "**agent:cto** (2026-12-08 21:14): saw\n\n<anomaly>\nx\n</anomaly>\n\nbye"
+        let commentHead = "Wake: task 12 — Rotate cert. Reason: comment. Do not switch to another task until this wake is handled."
+        let commentTask = "<task id=\"12\" state=\"todo\" owner=\"agent:ops\">\nRenew.\n</task>"
+        let commentRows = TranscriptFilter.rows(from: [user("\(commentHead)\n\n\(commentTask)\n\n<comments>\n\(quoted)\n</comments>")], showNudges: false)
+        #expect(commentRows == [
+            .card(kind: .wake, title: "Wake · Rotate cert", subtitle: "comment · todo", body: "Renew.\n\nComments\n\(quoted)")
         ])
     }
 
@@ -702,6 +783,11 @@ struct TranscriptFilterTests {
             .union(desktopSpecial)
         let missingAny = allDesktopTags.subtracting(TranscriptFilter.knownTags)
         #expect(missingAny.isEmpty, "TranscriptFilter.knownTags is missing desktop injected.ts tags: \(missingAny.sorted())")
+
+        // Wake regex parity guard: `reWake` must stay textually identical to desktop `WAKE`.
+        let desktopWake = Self.extractDesktopWakePattern(in: source)
+        #expect(desktopWake != nil, "Failed to extract WAKE regex from injected.ts")
+        #expect(TranscriptFilter.wakePattern == desktopWake, "TranscriptFilter.reWake drifted from desktop injected.ts WAKE")
     }
 
     // MARK: - Minimal TypeScript extractors for the drift guard
@@ -857,5 +943,16 @@ struct TranscriptFilterTests {
             names.insert(bodyNS.substring(with: m.range(at: 1)))
         }
         return names
+    }
+
+    /// Extract the regex source of `const WAKE = /.../` from `injected.ts`.
+    private static func extractDesktopWakePattern(in source: String) -> String? {
+        let ns = source as NSString
+        guard let re = try? NSRegularExpression(pattern: #"const\s+WAKE\s*=\s*\n?\s*/([^\n]+)/"#),
+              let m = re.firstMatch(in: source, range: NSRange(location: 0, length: ns.length))
+        else {
+            return nil
+        }
+        return ns.substring(with: m.range(at: 1))
     }
 }
