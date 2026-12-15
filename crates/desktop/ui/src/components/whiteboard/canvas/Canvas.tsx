@@ -7,7 +7,7 @@ import {
   useReactFlow, useViewport, ViewportPortal,
   type Edge, type FinalConnectionState, type Node, type OnConnect, type OnEdgesChange, type OnNodesChange, type Viewport,
 } from '@xyflow/react'
-import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { forwardRef, memo, startTransition, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useStore as useZustand } from 'zustand'
 import { MENU_EDIT_EVENT } from '@/lib/menuEditRouter'
 import { useDark } from '@/lib/theme'
@@ -434,7 +434,10 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
   }, [cancelSnapshots, scheduleSnapshots, theme])
 
   const holding = useRef(new Set<Id>())
-  const recomputeLod = useCallback(() => {
+  const initDone = useRef(false)
+  const lodTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  useEffect(() => () => clearTimeout(lodTimer.current), [])
+  const recomputeLod = useCallback((urgent = false) => {
     const v = viewRef.current
     const b = boardRef.current
     const view = worldView()
@@ -455,7 +458,7 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
       next[id] = 'live'
       void captureCard(id).finally(() => {
         setTimeout(() => {
-          recomputeLod()
+          recomputeLod(false)
           holding.current.delete(id)
         }, 0)
       })
@@ -480,16 +483,29 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
     const culledKeys = Object.keys(nextCulled)
     const culledChanged = culledKeys.length !== Object.keys(prevState.culled).length || culledKeys.some((k) => prevState.culled[k] !== nextCulled[k])
     if (lodChanged || culledChanged) {
-      live.setState({
-        ...(lodChanged ? { lod: next } : {}),
-        ...(culledChanged ? { culled: nextCulled } : {}),
-      })
+      const commitLod = () => {
+        live.setState({
+          ...(lodChanged ? { lod: next } : {}),
+          ...(culledChanged ? { culled: nextCulled } : {}),
+        })
+      }
+      if (urgent) commitLod()
+      else startTransition(commitLod)
       if (lodChanged) scheduleSnapshots()
     }
   }, [captureCard, host.liveBudget, live, scheduleSnapshots, store, worldView])
-  useEffect(recomputeLod, [entered, size, recomputeLod])
+  const scheduleLod = useCallback(() => {
+    clearTimeout(lodTimer.current)
+    lodTimer.current = setTimeout(() => recomputeLod(false), 120)
+  }, [recomputeLod])
   useEffect(() => {
-    const t = setInterval(recomputeLod, LOD_TICK_MS)
+    if (!initDone.current) return
+    recomputeLod(entered !== null)
+  }, [entered, size, recomputeLod])
+  useEffect(() => {
+    const t = setInterval(() => {
+      if (initDone.current) recomputeLod(false)
+    }, LOD_TICK_MS)
     return () => clearInterval(t)
   }, [recomputeLod])
 
@@ -610,6 +626,7 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
   rfOptsRef.current = { selection, readOnly, entered, pan: panAll }
   const recomputeLodRef = useRef(recomputeLod)
   recomputeLodRef.current = recomputeLod
+  const setZoomVarRef = useRef<(z: number, exact?: boolean) => void>(() => {})
 
   // Sync nodes & edges when view-side options (selection, readOnly, entered, panAll) change.
   const firstOpts = useRef(true)
@@ -642,6 +659,9 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
       })
       if (next.cards !== prevBoard.cards || next.frames !== prevBoard.frames) {
         applyDerivedNodes(computeNodes(next, rfOptsRef.current))
+        if (next.frames !== prevBoard.frames) {
+          requestAnimationFrame(() => setZoomVarRef.current(viewRef.current.zoom, true))
+        }
       }
       if (next.links !== prevBoard.links || lodDirty) {
         applyDerivedEdges(computeEdges(next, rfOptsRef.current.selection))
@@ -1407,38 +1427,49 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
   }), [boxOf, captions, commit, dark, doc, focus, freeSpot, host, liveAvailableRect, rf, store, undo, windowRect, worldView])
 
   // ---- React Flow callbacks ----
-  /** `--wb-zoom` on the wrapper: frame bands and link hit strokes keep a constant screen size (canvas.css).
-   *  During a gesture, quantized to >10 % relative changes to avoid full-subtree restyles per tick; exact on move end. */
+  /** `--wb-zoom` on frame nodes and edge layers only (never `.wb-canvas`): frame bands, link hit strokes, and the
+   *  selected link toolbar keep a constant screen size without invalidating style across hundreds of cards. */
   const zoomVar = useRef(0)
   const setZoomVar = useCallback((z: number, exact = false) => {
-    if (!wrap.current) return
+    const el = wrap.current
+    if (!el) return
     const prev = zoomVar.current
     if (z === prev) return
-    if (!exact && prev > 0 && Math.abs(z - prev) / prev <= 0.1) return
+    if (!exact && prev > 0 && Math.abs(z - prev) / prev <= 0.15) return
     zoomVar.current = z
-    wrap.current.style.setProperty('--wb-zoom', String(z))
+    const s = String(z)
+    el.querySelector<HTMLElement>('.react-flow__edges')?.style.setProperty('--wb-zoom', s)
+    el.querySelector<HTMLElement>('.react-flow__edgelabel-renderer')?.style.setProperty('--wb-zoom', s)
+    for (const frameEl of el.querySelectorAll<HTMLElement>('.react-flow__node-frame')) {
+      frameEl.style.setProperty('--wb-zoom', s)
+    }
   }, [])
+  setZoomVarRef.current = (z, exact) => {
+    zoomVar.current = 0
+    setZoomVar(z, exact)
+  }
   const onMove = useCallback((ev: unknown, v: Viewport) => {
     if (ev) fitted.current = true // the owner moved: no late fit
+    clearTimeout(lodTimer.current)
     cancelSnapshots()
     viewRef.current = { x: v.x, y: v.y, zoom: v.zoom }
-    setZoomVar(v.zoom, false)
     hoverRepaint.current()
     onViewChange?.(viewRef.current, 'move')
-  }, [cancelSnapshots, onViewChange, setZoomVar])
+  }, [cancelSnapshots, onViewChange])
   const onMoveEnd = useCallback((_: unknown, v: Viewport) => {
     viewRef.current = { x: v.x, y: v.y, zoom: v.zoom }
     setZoomVar(v.zoom, true)
     onViewChange?.(viewRef.current, 'end')
-    recomputeLod()
+    scheduleLod()
     scheduleSnapshots()
-  }, [onViewChange, recomputeLod, scheduleSnapshots, setZoomVar])
+  }, [onViewChange, scheduleLod, scheduleSnapshots, setZoomVar])
   const onInit = useCallback(() => {
+    initDone.current = true
     const v = rf.getViewport()
     viewRef.current = { x: v.x, y: v.y, zoom: v.zoom }
     setZoomVar(v.zoom, true)
     onViewChange?.(viewRef.current, 'end')
-    recomputeLod()
+    recomputeLod(true)
   }, [onViewChange, recomputeLod, rf, setZoomVar])
   // The document often arrives after mount (engine sync): fit once when the first cards show up, unless the owner moved.
   const fitted = useRef(hasCards)

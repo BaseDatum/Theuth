@@ -482,11 +482,26 @@ export function WhiteboardShell({ doc, session: wanted = null, embedded = false,
     [timer],
   )
   const lastReplanView = useRef<View | null>(null)
-  const onViewChange = useCallback((view: View, phase: 'move' | 'end') => {
+  const movingRef = useRef(false)
+  const movingEndTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  useEffect(() => () => clearTimeout(movingEndTimer.current), [])
+  const setGlassMoving = useCallback((on: boolean) => {
+    if (movingRef.current === on) return
+    movingRef.current = on
     const el = frameEl.current
-    if (el) {
-      if (phase === 'move') el.setAttribute('data-moving', '')
-      else el.removeAttribute('data-moving')
+    if (!el) return
+    for (const g of el.querySelectorAll('.wb-glass')) {
+      if (on) g.setAttribute('data-moving', '')
+      else g.removeAttribute('data-moving')
+    }
+  }, [])
+  const onViewChange = useCallback((view: View, phase: 'move' | 'end') => {
+    if (phase === 'move') {
+      clearTimeout(movingEndTimer.current)
+      setGlassMoving(true)
+    } else {
+      clearTimeout(movingEndTimer.current)
+      movingEndTimer.current = setTimeout(() => setGlassMoving(false), 160)
     }
     recomputeEdgesRef.current()
     if (phase === 'end' && hasFreshInkRef.current) {
@@ -496,7 +511,7 @@ export function WhiteboardShell({ doc, session: wanted = null, embedded = false,
         replanRef.current()
       }
     }
-  }, [])
+  }, [setGlassMoving])
 
   // ── Follow: any finger or mouse touch on the canvas turns it off for 60 s, then it comes back (design §4.5).
   const followPause = useRef<ReturnType<typeof setTimeout> | null>(null)
