@@ -85,6 +85,91 @@ pub const COLORS: &[&str] = &[
     "gray",
 ];
 
+/// Reserved default key for tasks/items that belong to no project (`project = None`).
+pub const UNFILED_PROJECT_KEY: &str = "UNF";
+
+/// Validate a human-readable project key: `[A-Z][A-Z0-9]{0,5}` (1–6 ASCII uppercase
+/// alphanumerics, starting with an uppercase letter).
+pub fn validate_project_key(raw: &str) -> Result<String, String> {
+    let key = raw.trim();
+    let bytes = key.as_bytes();
+    let ok = !bytes.is_empty()
+        && bytes.len() <= 6
+        && bytes[0].is_ascii_uppercase()
+        && bytes[1..]
+            .iter()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit());
+    if !ok {
+        return Err(format!(
+            "project key {raw:?} must match [A-Z][A-Z0-9]{{0,5}} (1–6 uppercase letters/digits starting with a letter)"
+        ));
+    }
+    Ok(key.to_owned())
+}
+
+/// Derive a unique default project key matching `[A-Z][A-Z0-9]{0,5}` for `name`,
+/// avoiding every key in `used`.
+///
+/// Strategy:
+/// - Single-word names (e.g. `"Theuth"`): first letter (`"T"`), then longer prefixes (`"TH"`, `"THE"`, … up to 6).
+/// - Multi-word names (e.g. `"Base Datum"`): initials (`"BD"`), then first letter, then joined prefixes.
+/// - Fallback: base prefix + numeric suffix (`"T2"`, `"T3"`, …), or `"P"`, `"P2"`, … when `name` has no ASCII letters.
+pub fn derive_project_key(name: &str, used: &std::collections::HashSet<String>) -> String {
+    let words: Vec<String> = name
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(|w| w.to_ascii_uppercase())
+        .collect();
+
+    let mut candidates: Vec<String> = Vec::new();
+    let mut push_cand = |s: String| {
+        if validate_project_key(&s).is_ok() && !candidates.contains(&s) {
+            candidates.push(s);
+        }
+    };
+
+    if words.len() > 1 {
+        let initials: String = words
+            .iter()
+            .filter_map(|w| w.chars().next())
+            .take(6)
+            .collect();
+        push_cand(initials);
+    }
+
+    let joined: String = words.concat();
+    let alpha_start: String = joined
+        .chars()
+        .skip_while(|c| !c.is_ascii_uppercase())
+        .collect();
+    if !alpha_start.is_empty() {
+        for len in 1..=alpha_start.len().min(6) {
+            push_cand(alpha_start[..len].to_owned());
+        }
+    }
+
+    for c in &candidates {
+        if !used.contains(c) {
+            return c.clone();
+        }
+    }
+
+    let base = candidates
+        .first()
+        .map(|s| s.as_str())
+        .unwrap_or("P");
+    for n in 2u32..=99_999 {
+        let suffix = n.to_string();
+        let max_base = 6usize.saturating_sub(suffix.len()).max(1);
+        let prefix: String = base.chars().take(max_base).collect();
+        let cand = format!("{prefix}{suffix}");
+        if validate_project_key(&cand).is_ok() && !used.contains(&cand) {
+            return cand;
+        }
+    }
+    "P99999".to_owned()
+}
+
 /// Check a project style against the allow-lists; `None` is always fine.
 pub fn validate_style(icon: Option<&str>, color: Option<&str>) -> Result<(), String> {
     if let Some(i) = icon

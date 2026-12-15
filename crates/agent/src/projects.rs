@@ -1,3 +1,4 @@
+#![allow(clippy::too_many_arguments)]
 //! Design 223: a project is a first-class record — the replicated `projects` row (name, description,
 //! status, icon, colour, created time, metadata) — while sessions, tasks, docs, notebooks and
 //! meetings keep carrying the plain label. A label no row names is an *implicit* project, listed so
@@ -9,7 +10,7 @@
 //! carries the label is a [`LabelSource`]: sessions, docs and notebooks are built in, tasks and
 //! meetings register theirs at start ([`register_label_source`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use jsonrpsee::Extensions;
@@ -59,6 +60,10 @@ pub struct Project {
     pub metadata: BTreeMap<String, String>,
     /// No row: only the label exists, on sessions, tasks, docs, notebooks or meetings.
     pub implicit: bool,
+    /// Short human-readable task/item key (`[A-Z][A-Z0-9]{0,5}`, e.g. `"T"` for Theuth).
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub key: Option<String>,
 }
 
 impl Project {
@@ -73,6 +78,7 @@ impl Project {
             created_ms: None,
             metadata: BTreeMap::new(),
             implicit: true,
+            key: None,
         }
     }
 }
@@ -155,6 +161,7 @@ pub(crate) fn watch(rt: Runtime, handle: &replica::ReplicaHandle) {
                     {
                         if let Ok((store, _)) = handles().await {
                             sync_archived(&store).await;
+                            sync_project_keys_to_listeners(&store).await;
                         }
                         rt.publish(ProjectsChanged {}).await;
                     }
@@ -162,6 +169,7 @@ pub(crate) fn watch(rt: Runtime, handle: &replica::ReplicaHandle) {
                 Err(RecvError::Lagged(_)) => {
                     if let Ok((store, _)) = handles().await {
                         sync_archived(&store).await;
+                        sync_project_keys_to_listeners(&store).await;
                     }
                     rt.publish(ProjectsChanged {}).await;
                 }
@@ -188,6 +196,9 @@ pub struct ProjectCreate {
     /// String → string metadata (repo URL, default cwd, links …).
     #[serde(default)]
     pub metadata: Option<BTreeMap<String, String>>,
+    /// Short task/item key (`[A-Z][A-Z0-9]{0,5}`); omitted auto-derives a unique key.
+    #[serde(default)]
+    pub key: Option<String>,
 }
 
 /// `project_update` input: an omitted field stays; `""` clears a description, icon or colour; a
@@ -211,6 +222,9 @@ pub struct ProjectUpdate {
     /// The whole new metadata map; `{}` clears it.
     #[serde(default)]
     pub metadata: Option<BTreeMap<String, String>>,
+    /// New short task/item key (`[A-Z][A-Z0-9]{0,5}`); `""` resets to the derived default.
+    #[serde(default)]
+    pub key: Option<String>,
 }
 
 /// The project name rule (`project::normalize_project`), required.
@@ -269,6 +283,10 @@ impl ProjectCreate {
         let icon = clearable(self.icon).flatten();
         let color = clearable(self.color).flatten();
         project::validate_style(icon.as_deref(), color.as_deref())?;
+        let key = match clearable(self.key).flatten() {
+            Some(raw) => Some(Some(project::validate_project_key(&raw)?)),
+            None => None,
+        };
         Ok((
             name,
             ProjectPatch {
@@ -283,6 +301,7 @@ impl ProjectCreate {
                 icon: Some(icon),
                 color: Some(color),
                 metadata: self.metadata.map(check_metadata).transpose()?,
+                key,
             },
         ))
     }
@@ -303,6 +322,11 @@ impl ProjectUpdate {
             icon.clone().flatten().as_deref(),
             color.clone().flatten().as_deref(),
         )?;
+        let key = match self.key {
+            None => None,
+            Some(raw) if raw.trim().is_empty() => Some(None),
+            Some(raw) => Some(Some(project::validate_project_key(&raw)?)),
+        };
         Ok((
             name,
             ProjectPatch {
@@ -315,6 +339,7 @@ impl ProjectUpdate {
                 icon,
                 color,
                 metadata: self.metadata.map(check_metadata).transpose()?,
+                key,
             },
         ))
     }
@@ -346,6 +371,43 @@ pub trait LabelSource: Send + Sync {
 }
 
 static SOURCES: Mutex<Vec<(LabelStore, Arc<dyn LabelSource>)>> = Mutex::new(Vec::new());
+
+/// Listener notified when a project's key is set or changed (e.g. `tasks` mirrors it into `project_keys`).
+#[async_trait]
+pub trait ProjectKeyListener: Send + Sync {
+    /// Update the cached/replicated key for `project`.
+    async fn on_project_key(&self, project: &str, key: &str);
+}
+
+static KEY_LISTENERS: Mutex<Vec<Arc<dyn ProjectKeyListener>>> = Mutex::new(Vec::new());
+
+/// Register a listener for project key changes (called by `tasks` on startup).
+pub fn register_project_key_listener(listener: Arc<dyn ProjectKeyListener>) {
+    KEY_LISTENERS.lock().push(listener);
+}
+
+async fn notify_project_key(project: &str, key: &str) {
+    let listeners: Vec<_> = KEY_LISTENERS.lock().iter().cloned().collect();
+    for l in listeners {
+        l.on_project_key(project, key).await;
+    }
+}
+
+async fn sync_project_keys_to_listeners(store: &Store) {
+    let listeners: Vec<_> = KEY_LISTENERS.lock().iter().cloned().collect();
+    if listeners.is_empty() {
+        return;
+    }
+    if let Ok(rows) = store.project_rows().await {
+        for p in rows {
+            if let Some(k) = p.key.as_deref() {
+                for l in &listeners {
+                    l.on_project_key(&p.name, k).await;
+                }
+            }
+        }
+    }
+}
 
 /// Register the label source of `store` (tasks and meetings, at their start); a second
 /// registration replaces the first.
@@ -399,6 +461,27 @@ pub async fn list_projects(
                 }
             }
             Err(e) => tracing::warn!(store = ?kind, "projects_list: labels unreadable: {e:#}"),
+        }
+    }
+    // Fill deterministic derived keys for any legacy/implicit project without an explicit key.
+    let mut used: HashSet<String> = all.values().filter_map(|p| p.key.clone()).collect();
+    used.insert(project::UNFILED_PROJECT_KEY.to_owned());
+    let mut missing: Vec<String> = all
+        .values()
+        .filter(|p| p.key.is_none())
+        .map(|p| p.name.clone())
+        .collect();
+    // Prioritize "Theuth" so it reliably receives "T" when no explicit key claims it.
+    missing.sort_by(|a, b| {
+        let a_th = a.eq_ignore_ascii_case("theuth");
+        let b_th = b.eq_ignore_ascii_case("theuth");
+        b_th.cmp(&a_th).then_with(|| a.cmp(b))
+    });
+    for name in missing {
+        let derived = project::derive_project_key(&name, &used);
+        used.insert(derived.clone());
+        if let Some(p) = all.get_mut(&name) {
+            p.key = Some(derived);
         }
     }
     Ok(all.into_values().collect())
@@ -475,6 +558,9 @@ pub async fn create(input: ProjectCreate) -> anyhow::Result<Project> {
     let (name, patch) = input.validate().map_err(anyhow::Error::msg)?;
     let (store, rt) = handles().await?;
     let p = store.create_project(&name, &patch).await?;
+    if let Some(k) = p.key.as_deref() {
+        notify_project_key(&p.name, k).await;
+    }
     sync_archived(&store).await;
     rt.publish(ProjectsChanged {}).await;
     Ok(p)
@@ -485,6 +571,9 @@ pub async fn update(input: ProjectUpdate) -> anyhow::Result<Project> {
     let (name, patch) = input.validate().map_err(anyhow::Error::msg)?;
     let (store, rt) = handles().await?;
     let p = store.update_project(&name, &patch).await?;
+    if let Some(k) = p.key.as_deref() {
+        notify_project_key(&p.name, k).await;
+    }
     sync_archived(&store).await;
     rt.publish(ProjectsChanged {}).await;
     Ok(p)
@@ -700,7 +789,8 @@ pub trait ProjectsApi {
     #[method(name = "projects_list", with_extensions)]
     async fn projects_list(&self) -> RpcResult<Vec<Project>>;
     /// Create project `name` (the session label rule); an error when its row exists. Icon and
-    /// colour are allow-listed keys; `metadata` is a string → string map. `ProjectsChanged` follows.
+    /// colour are allow-listed keys; `metadata` is a string → string map; `key` is an optional
+    /// short task/item key (`[A-Z][A-Z0-9]{0,5}`). `ProjectsChanged` follows.
     #[method(name = "project_create")]
     async fn project_create(
         &self,
@@ -709,10 +799,12 @@ pub trait ProjectsApi {
         icon: Option<String>,
         color: Option<String>,
         metadata: Option<BTreeMap<String, String>>,
+        key: Option<String>,
     ) -> RpcResult<Project>;
     /// Patch project `name`, creating the row for an implicit project. An omitted field stays;
     /// `""` clears description, icon or colour; `status` is `active` | `archived`; `metadata`
-    /// replaces the whole map (`{}` clears it). `ProjectsChanged` follows.
+    /// replaces the whole map (`{}` clears it); `key` sets the short task/item key (`[A-Z][A-Z0-9]{0,5}`,
+    /// `""` resets to the derived default). `ProjectsChanged` follows.
     #[method(name = "project_update")]
     async fn project_update(
         &self,
@@ -722,6 +814,7 @@ pub trait ProjectsApi {
         icon: Option<String>,
         color: Option<String>,
         metadata: Option<BTreeMap<String, String>>,
+        key: Option<String>,
     ) -> RpcResult<Project>;
     /// Delete project `name`: clear its label on sessions, tasks, docs, notebooks and meetings
     /// (nothing else is deleted), then drop its row. A store that fails counts what it achieved.
@@ -744,6 +837,7 @@ impl ProjectsApiServer for Server {
         icon: Option<String>,
         color: Option<String>,
         metadata: Option<BTreeMap<String, String>>,
+        key: Option<String>,
     ) -> RpcResult<Project> {
         create(ProjectCreate {
             name,
@@ -751,6 +845,7 @@ impl ProjectsApiServer for Server {
             icon,
             color,
             metadata,
+            key,
         })
         .await
         .map_err(stub_err)
@@ -764,6 +859,7 @@ impl ProjectsApiServer for Server {
         icon: Option<String>,
         color: Option<String>,
         metadata: Option<BTreeMap<String, String>>,
+        key: Option<String>,
     ) -> RpcResult<Project> {
         update(ProjectUpdate {
             name,
@@ -772,6 +868,7 @@ impl ProjectsApiServer for Server {
             icon,
             color,
             metadata,
+            key,
         })
         .await
         .map_err(stub_err)
@@ -877,7 +974,14 @@ mod tests {
         let got: Vec<_> = list.iter().map(|p| (p.name.as_str(), p.implicit)).collect();
         assert_eq!(got, [("Alpha", false), ("Beta", true)]);
         assert!(list[0].created_ms.is_some());
-        assert_eq!(list[1], Project::implicit("Beta".into()));
+        assert_eq!(list[0].key.as_deref(), Some("A"));
+        assert_eq!(
+            list[1],
+            Project {
+                key: Some("B".into()),
+                ..Project::implicit("Beta".into())
+            }
+        );
     }
 
     #[tokio::test]
@@ -975,6 +1079,7 @@ mod tests {
             icon: Some("Rocket".into()),
             color: Some("".into()),
             metadata: Some(BTreeMap::from([(" repo ".into(), "x".into())])),
+            key: Some("AL".into()),
         }
         .validate()
         .unwrap();
@@ -982,6 +1087,7 @@ mod tests {
         assert_eq!(p.description, Some(None));
         assert_eq!(p.icon, Some(Some("Rocket".into())));
         assert_eq!(p.color, Some(None));
+        assert_eq!(p.key, Some(Some("AL".into())));
         assert_eq!(
             p.metadata,
             Some(BTreeMap::from([("repo".into(), "x".into())]))
@@ -1012,6 +1118,16 @@ mod tests {
             })
             .contains("icon")
         );
+        for bad_key in ["lower", "1ABC", "TOOLONG", "A-B", "A B"] {
+            assert!(
+                bad(ProjectUpdate {
+                    key: Some(bad_key.into()),
+                    ..named()
+                })
+                .contains("project key"),
+                "expected key rejection for {bad_key:?}"
+            );
+        }
         assert!(
             bad(ProjectUpdate {
                 metadata: Some(BTreeMap::from([("".into(), "v".into())])),

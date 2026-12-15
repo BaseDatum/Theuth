@@ -26,6 +26,7 @@ const agent = (name: string, status: AgentSummary['status'], open_tasks: number,
 
 const task = (id: string, title: string, owner: string, state: Task['state'], updated_ms: number, progress_at_ms: number | null = null, project: string | null = null): Task => ({
   id,
+  key: null,
   title,
   brief: '',
   owner: owner === 'user' ? { type: 'user' } : { type: 'agent', name: owner },

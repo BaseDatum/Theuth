@@ -71,6 +71,7 @@ pub struct Store {
 #[derive(sqlx::FromRow)]
 struct Row {
     id: String,
+    key: Option<String>,
     title: String,
     brief: String,
     owner: String,
@@ -140,6 +141,7 @@ impl From<Row> for Task {
     fn from(r: Row) -> Self {
         Self {
             id: TaskId(r.id),
+            key: r.key,
             title: r.title,
             brief: r.brief,
             resolved_blockers: serde_json::from_str(&r.resolved_blockers_json).unwrap_or_default(),
@@ -195,7 +197,7 @@ impl From<Row> for Task {
     }
 }
 
-const COLS: &str = "id, title, brief, owner, state, reviewer, blockers_json, parent, project, where_, \
+const COLS: &str = "id, key, title, brief, owner, state, reviewer, blockers_json, parent, project, where_, \
                     harness, external_json, thread, checkout_json, schedule_name, schedule_fire_ms, \
                     created_by, created_ms, updated_ms, no_progress_count, next_wake_after_ms, done_when, \
                     attachments_json, priority, home, resolved_blockers_json, accent, item, \
@@ -228,6 +230,7 @@ impl Store {
             .dedup_upkeep_items(platform::time::now_ms())
             .await
             .context("dedup upkeep items")?;
+        store.backfill_keys().await.context("backfill keys")?;
         if let Err(e) =
             platform::startup::ensure_incremental_auto_vacuum(&store.pool, path, "tasks").await
         {
@@ -333,17 +336,17 @@ impl Store {
         let sql = if reopen {
             format!(
                 "INSERT INTO tasks ({COLS}, hlc) VALUES \
-                 (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34,?35) \
+                 (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34,?35,?36) \
                  ON CONFLICT(id) DO UPDATE SET {}, \
                  reopened_after = CASE \
-                     WHEN ?36 IS NOT NULL AND (tasks.reopened_after IS NULL OR ?36 > tasks.reopened_after) \
-                     THEN ?36 ELSE tasks.reopened_after END",
+                     WHEN ?37 IS NOT NULL AND (tasks.reopened_after IS NULL OR ?37 > tasks.reopened_after) \
+                     THEN ?37 ELSE tasks.reopened_after END",
                 *SET
             )
         } else {
             format!(
                 "INSERT INTO tasks ({COLS}, hlc) VALUES \
-                 (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34,?35) \
+                 (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34,?35,?36) \
                  ON CONFLICT(id) DO UPDATE SET {}",
                 *SET
             )
@@ -360,6 +363,7 @@ impl Store {
         let tree_json = t.tree.as_ref().map(serde_json::to_string).transpose()?;
         let mut q = sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(&t.id.0)
+            .bind(&t.key)
             .bind(&t.title)
             .bind(&t.brief)
             .bind(t.owner.to_string())
@@ -1500,10 +1504,11 @@ impl Store {
         let next_hlc = self.stamp_hlc(item.updated_ms, prev_hlc.as_ref());
         let order_json = serde_json::to_string(&item.task_order)?;
         sqlx::query(
-            "INSERT INTO items (id, project, name, outcome, owner, is_upkeep, task_order_json, \
+            "INSERT INTO items (id, key, project, name, outcome, owner, is_upkeep, task_order_json, \
              created_ms, closed_ms, updated_ms, hlc) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12) \
              ON CONFLICT(id) DO UPDATE SET \
+               key = excluded.key, \
                project = excluded.project, \
                name = excluded.name, \
                outcome = excluded.outcome, \
@@ -1516,6 +1521,7 @@ impl Store {
                hlc = excluded.hlc",
         )
         .bind(&item.id.0)
+        .bind(&item.key)
         .bind(&item.project)
         .bind(&item.name)
         .bind(&item.outcome)
@@ -1534,7 +1540,7 @@ impl Store {
     /// One stored item row by id.
     pub async fn get_item(&self, id: &ItemId) -> anyhow::Result<Option<StoredItem>> {
         let row: Option<ItemRow> = sqlx::query_as(
-            "SELECT id, project, name, outcome, owner, is_upkeep, task_order_json, \
+            "SELECT id, key, project, name, outcome, owner, is_upkeep, task_order_json, \
              created_ms, closed_ms, updated_ms FROM items WHERE id = ?",
         )
         .bind(&id.0)
@@ -1551,7 +1557,7 @@ impl Store {
         owner: Option<&str>,
     ) -> anyhow::Result<Vec<StoredItem>> {
         let rows: Vec<ItemRow> = sqlx::query_as(
-            "SELECT id, project, name, outcome, owner, is_upkeep, task_order_json, \
+            "SELECT id, key, project, name, outcome, owner, is_upkeep, task_order_json, \
              created_ms, closed_ms, updated_ms FROM items \
              WHERE (?1 IS NULL OR project = ?1) AND (?2 IS NULL OR owner = ?2) \
              ORDER BY project IS NULL, project, is_upkeep, created_ms, id",
@@ -1571,7 +1577,7 @@ impl Store {
     pub async fn upkeep_item(&self, project: Option<&str>) -> anyhow::Result<Option<StoredItem>> {
         let canonical = ItemId::upkeep_for(project);
         let row: Option<ItemRow> = sqlx::query_as(
-            "SELECT id, project, name, outcome, owner, is_upkeep, task_order_json, \
+            "SELECT id, key, project, name, outcome, owner, is_upkeep, task_order_json, \
              created_ms, closed_ms, updated_ms FROM items \
              WHERE is_upkeep = 1 AND project IS ?1 \
              ORDER BY (id = ?2) DESC, created_ms ASC, id ASC LIMIT 1",
@@ -1603,7 +1609,7 @@ impl Store {
         let canonical = ItemId::upkeep_for(project);
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         if let Some(existing) = sqlx::query_as::<_, ItemRow>(
-            "SELECT id, project, name, outcome, owner, is_upkeep, task_order_json, \
+            "SELECT id, key, project, name, outcome, owner, is_upkeep, task_order_json, \
              created_ms, closed_ms, updated_ms FROM items \
              WHERE is_upkeep = 1 AND project IS ?1 \
              ORDER BY (id = ?2) DESC, created_ms ASC, id ASC LIMIT 1",
@@ -1617,8 +1623,10 @@ impl Store {
             return Ok((StoredItem::from(existing), false));
         }
 
+        let item_key = self.mint_item_key_in_tx(&mut tx, project, now_ms).await?;
         let row = StoredItem {
             id: canonical,
+            key: Some(item_key),
             project: project.map(str::to_owned),
             name: name.to_owned(),
             outcome: outcome.to_owned(),
@@ -1632,12 +1640,13 @@ impl Store {
         let next_hlc = self.stamp_hlc(now_ms, None);
         let order_json = serde_json::to_string(&row.task_order)?;
         let res = sqlx::query(
-            "INSERT INTO items (id, project, name, outcome, owner, is_upkeep, task_order_json, \
+            "INSERT INTO items (id, key, project, name, outcome, owner, is_upkeep, task_order_json, \
              created_ms, closed_ms, updated_ms, hlc) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12) \
              ON CONFLICT(id) DO NOTHING",
         )
         .bind(&row.id.0)
+        .bind(&row.key)
         .bind(&row.project)
         .bind(&row.name)
         .bind(&row.outcome)
@@ -1657,7 +1666,7 @@ impl Store {
         }
 
         let existing: ItemRow = sqlx::query_as(
-            "SELECT id, project, name, outcome, owner, is_upkeep, task_order_json, \
+            "SELECT id, key, project, name, outcome, owner, is_upkeep, task_order_json, \
              created_ms, closed_ms, updated_ms FROM items WHERE id = ?",
         )
         .bind(&row.id.0)
@@ -1706,7 +1715,7 @@ impl Store {
         let mut mutated: usize = 0;
 
         let upkeeps: Vec<ItemRow> = sqlx::query_as(
-            "SELECT id, project, name, outcome, owner, is_upkeep, task_order_json, \
+            "SELECT id, key, project, name, outcome, owner, is_upkeep, task_order_json, \
              created_ms, closed_ms, updated_ms FROM items WHERE is_upkeep = 1",
         )
         .fetch_all(&mut *tx)
@@ -1954,6 +1963,7 @@ fn cmp_upkeep_winner(canonical: &ItemId, a: &StoredItem, b: &StoredItem) -> std:
 #[derive(sqlx::FromRow)]
 struct ItemRow {
     id: String,
+    key: Option<String>,
     project: Option<String>,
     name: String,
     outcome: String,
@@ -1970,6 +1980,8 @@ struct ItemRow {
 pub struct StoredItem {
     /// uuidv7.
     pub id: ItemId,
+    /// Human-readable project-scoped item key (e.g. `"T-7"`).
+    pub key: Option<String>,
     /// Project label (`None` = unfiled).
     pub project: Option<String>,
     /// Short name.
@@ -1994,6 +2006,7 @@ impl From<ItemRow> for StoredItem {
     fn from(r: ItemRow) -> Self {
         Self {
             id: ItemId(r.id),
+            key: r.key,
             project: r.project,
             name: r.name,
             outcome: r.outcome,
@@ -2461,6 +2474,7 @@ mod tests {
         let stale_ms = 3 * 60 * 60 * 1000;
         let mk = |id: &str, state: super::TaskState, progress_at_ms: u64| super::Task {
             id: super::TaskId(id.into()),
+            key: None,
             title: id.into(),
             brief: String::new(),
             owner: super::Owner::Agent("backend-b".into()),
@@ -2904,6 +2918,7 @@ mod tests {
             store
                 .put_item(&super::StoredItem {
                     id: id.clone(),
+                    key: None,
                     project: Some(proj.to_owned()),
                     name: "Upkeep".into(),
                     outcome: String::new(),

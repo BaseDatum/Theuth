@@ -1050,6 +1050,9 @@ impl Ledger {
         session: Option<&str>,
     ) -> R<Task> {
         let mut t = self.load(id).await?;
+        let canonical_id = t.id.clone();
+        let id = &canonical_id;
+        let _ = id;
         tools::project_gate::check_not_archived(t.project.as_deref())?;
         self.check_home(actor, &t)?;
         let pin = t
@@ -1134,6 +1137,9 @@ impl Ledger {
         session: Option<&str>,
     ) -> R<Task> {
         let mut t = self.load(id).await?;
+        let canonical_id = t.id.clone();
+        let id = &canonical_id;
+        let _ = id;
         tools::project_gate::check_not_archived(t.project.as_deref())?;
         self.check_home(actor, &t)?;
         let pin = t
@@ -1226,6 +1232,9 @@ impl Ledger {
         session: Option<&str>,
     ) -> R<Task> {
         let mut t = self.load(id).await?;
+        let canonical_id = t.id.clone();
+        let id = &canonical_id;
+        let _ = id;
         tools::project_gate::check_not_archived(t.project.as_deref())?;
         if !is_user(actor) && actor != "system" {
             return Err("only the user may answer a user stage decision".into());
@@ -1293,6 +1302,8 @@ impl Ledger {
         session: Option<&str>,
     ) -> R<Task> {
         let mut t = self.load(id).await?;
+        let canonical_id = t.id.clone();
+        let id = &canonical_id;
         tools::project_gate::check_not_archived(t.project.as_deref())?;
         self.check_home(actor, &t)?;
         let pin = t
@@ -1449,6 +1460,9 @@ impl Ledger {
         session: Option<&str>,
     ) -> R<Task> {
         let mut t = self.load(id).await?;
+        let canonical_id = t.id.clone();
+        let id = &canonical_id;
+        let _ = id;
         tools::project_gate::check_not_archived(t.project.as_deref())?;
         self.check_home(actor, &t)?;
         if matches!(t.state, TaskState::Done | TaskState::Cancelled) {

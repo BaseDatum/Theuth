@@ -310,7 +310,7 @@ impl Ledger {
         if is_upkeep_arg(raw) {
             return Ok(Some(self.ensure_upkeep(project).await?));
         }
-        let id = ItemId(raw.trim().to_owned());
+        let id = self.store.resolve_item_id(raw).await.map_err(db)??;
         let item = self
             .store
             .get_item(&id)
@@ -375,6 +375,7 @@ impl Ledger {
         };
         Ok(Item {
             id: row.id,
+            key: row.key,
             project: row.project,
             name: row.name,
             outcome: row.outcome,
@@ -419,6 +420,7 @@ impl Ledger {
                     if t.blockers.contains(&p.key) {
                         out.push(ItemWaiting {
                             task: t.id.clone(),
+                            task_key: t.key.clone(),
                             title: t.title.clone(),
                             kind: PacketKind::Decision,
                             key: p.key,
@@ -434,6 +436,7 @@ impl Ledger {
                     if t.state == TaskState::Review && review_tasks_seen.insert(t.id.0.as_str()) {
                         out.push(ItemWaiting {
                             task: t.id.clone(),
+                            task_key: t.key.clone(),
                             title: t.title.clone(),
                             kind: PacketKind::Review,
                             key: p.key,
@@ -454,6 +457,7 @@ impl Ledger {
             {
                 out.push(ItemWaiting {
                     task: t.id.clone(),
+                    task_key: t.key.clone(),
                     title: t.title.clone(),
                     kind: PacketKind::Review,
                     key: packet::review_key(&t.id),
@@ -484,8 +488,14 @@ impl Ledger {
             return self.get_item(&upkeep.id).await;
         }
         let now = self.now();
+        let item_key = self
+            .store
+            .mint_item_key(project.as_deref(), now)
+            .await
+            .map_err(db)?;
         let row = StoredItem {
             id: ItemId::new(),
+            key: Some(item_key),
             project,
             name,
             outcome: input.outcome.trim().to_owned(),
@@ -518,13 +528,15 @@ impl Ledger {
     /// Patch an item's editable fields (`name`, `outcome`, `owner`, `project`, `task_order`).
     /// Computed status is never set by hand.
     pub async fn update_item(&self, id: &ItemId, patch: ItemPatch, actor: &str) -> R<Item> {
+        let resolved_id = self.store.resolve_item_id(&id.0).await.map_err(db)??;
         let mut row = self
             .store
-            .get_item(id)
+            .get_item(&resolved_id)
             .await
             .map_err(db)?
             .ok_or_else(|| "no such item".to_owned())?;
         let mut changed = false;
+        let mut old_key_to_alias: Option<String> = None;
         if let Some(name) = patch.name {
             let trimmed = name.trim().to_owned();
             if trimmed.is_empty() {
@@ -562,6 +574,16 @@ impl Ledger {
             }
             tools::project_gate::check_not_archived(next_project.as_deref())?;
             if next_project != row.project {
+                let now = self.now();
+                if let Some(old_k) = row.key.take() {
+                    old_key_to_alias = Some(old_k);
+                }
+                row.key = Some(
+                    self.store
+                        .mint_item_key(next_project.as_deref(), now)
+                        .await
+                        .map_err(db)?,
+                );
                 row.project = next_project;
                 changed = true;
             }
@@ -569,8 +591,12 @@ impl Ledger {
         if let Some(order) = patch.task_order {
             let mut deduped = Vec::with_capacity(order.len());
             for tid in order {
-                if !deduped.contains(&tid) {
-                    deduped.push(tid);
+                let resolved_tid = match self.store.resolve_task_id(&tid.0).await.map_err(db)? {
+                    Ok(canon) => canon,
+                    Err(_) => tid,
+                };
+                if !deduped.contains(&resolved_tid) {
+                    deduped.push(resolved_tid);
                 }
             }
             if deduped != row.task_order {
@@ -580,6 +606,12 @@ impl Ledger {
         }
         if changed {
             let now = self.now();
+            if let Some(old_k) = old_key_to_alias {
+                self.store
+                    .add_key_alias(&old_k, "item", &row.id.0, now)
+                    .await
+                    .map_err(db)?;
+            }
             row.updated_ms = now;
             self.store.put_item(&row).await.map_err(db)?;
             let _ = self
@@ -604,9 +636,10 @@ impl Ledger {
     /// Read one hydrated item including its ordered tasks, counts, `waiting_on_you`,
     /// `cross_item_edges`, `depends_on`, `blocks`, and item-level `events`.
     pub async fn get_item(&self, id: &ItemId) -> R<Item> {
+        let resolved_id = self.store.resolve_item_id(&id.0).await.map_err(db)??;
         let row = self
             .store
-            .get_item(id)
+            .get_item(&resolved_id)
             .await
             .map_err(db)?
             .ok_or_else(|| "no such item".to_owned())?;

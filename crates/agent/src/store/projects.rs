@@ -3,9 +3,10 @@
 //! a delete removes the row everywhere. A row with `created_ms` NULL, no description, no metadata
 //! and status `active` is a pre-223 style row: clearing its style still drops it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use super::Store;
+use crate::project::{UNFILED_PROJECT_KEY, derive_project_key};
 use crate::projects::{Project, STATUSES};
 
 /// A write to one row: `None` leaves a field (on create: the column default), `Some(None)` clears
@@ -23,6 +24,8 @@ pub struct ProjectPatch {
     pub color: Option<Option<String>>,
     /// Metadata.
     pub metadata: Option<BTreeMap<String, String>>,
+    /// Short task/item key (`[A-Z][A-Z0-9]{0,5}`).
+    pub key: Option<Option<String>>,
 }
 
 type Row = (
@@ -33,11 +36,12 @@ type Row = (
     Option<String>,
     Option<i64>,
     Option<String>,
+    Option<String>,
 );
 
-const COLS: &str = "name, description, status, icon, color, created_ms, metadata";
+const COLS: &str = "name, description, status, icon, color, created_ms, metadata, key";
 
-fn project((name, description, status, icon, color, created_ms, metadata): Row) -> Project {
+fn project((name, description, status, icon, color, created_ms, metadata, key): Row) -> Project {
     Project {
         name,
         description,
@@ -51,6 +55,7 @@ fn project((name, description, status, icon, color, created_ms, metadata): Row) 
             .and_then(|m| serde_json::from_str(&m).ok())
             .unwrap_or_default(),
         implicit: false,
+        key,
     }
 }
 
@@ -69,6 +74,9 @@ fn apply(p: &mut Project, patch: &ProjectPatch) {
     }
     if let Some(m) = &patch.metadata {
         p.metadata.clone_from(m);
+    }
+    if let Some(k) = &patch.key {
+        p.key.clone_from(k);
     }
 }
 
@@ -106,7 +114,7 @@ impl Store {
     }
 
     /// Insert the row of project `name` (normalized by the caller), created now; `Err` when it
-    /// exists.
+    /// exists or when its explicit `key` collides with another project.
     pub async fn create_project(
         &self,
         name: &str,
@@ -122,6 +130,18 @@ impl Store {
             .fetch_optional(&mut *tx)
             .await?;
         anyhow::ensure!(exists.is_none(), "project {name:?} exists");
+        let others: Vec<(String, Option<String>)> =
+            sqlx::query_as("SELECT name, key FROM projects WHERE name <> ?")
+                .bind(name)
+                .fetch_all(&mut *tx)
+                .await?;
+        if let Some(k) = &p.key {
+            check_unique_key(k, &others)?;
+        } else {
+            let mut used: HashSet<String> = others.into_iter().filter_map(|(_, k)| k).collect();
+            used.insert(UNFILED_PROJECT_KEY.to_owned());
+            p.key = Some(derive_project_key(name, &used));
+        }
         write(&mut tx, &p).await?;
         tx.commit().await?;
         Ok(p)
@@ -150,6 +170,19 @@ impl Store {
         );
         p.created_ms = p.created_ms.or_else(|| Some(platform::time::now_ms_i64()));
         apply(&mut p, patch);
+        let others: Vec<(String, Option<String>)> =
+            sqlx::query_as("SELECT name, key FROM projects WHERE name <> ?")
+                .bind(name)
+                .fetch_all(&mut *tx)
+                .await?;
+        if let Some(k) = &p.key {
+            check_unique_key(k, &others)?;
+        } else if matches!(patch.key, Some(None)) {
+            // Explicitly cleared: re-derive a unique default key.
+            let mut used: HashSet<String> = others.into_iter().filter_map(|(_, k)| k).collect();
+            used.insert(UNFILED_PROJECT_KEY.to_owned());
+            p.key = Some(derive_project_key(name, &used));
+        }
         write(&mut tx, &p).await?;
         tx.commit().await?;
         Ok(p)
@@ -168,17 +201,27 @@ impl Store {
     }
 }
 
+fn check_unique_key(key: &str, others: &[(String, Option<String>)]) -> anyhow::Result<()> {
+    if key == UNFILED_PROJECT_KEY {
+        anyhow::bail!("project key {key:?} is reserved for unfiled tasks");
+    }
+    if let Some((owner, _)) = others.iter().find(|(_, k)| k.as_deref() == Some(key)) {
+        anyhow::bail!("project key {key:?} is already used by project {owner:?}");
+    }
+    Ok(())
+}
+
 /// Upsert every column of `p`.
 async fn write(tx: &mut sqlx::SqliteConnection, p: &Project) -> anyhow::Result<()> {
     let metadata = (!p.metadata.is_empty())
         .then(|| serde_json::to_string(&p.metadata))
         .transpose()?;
     sqlx::query(
-        "INSERT INTO projects (name, description, status, icon, color, created_ms, metadata, updated_at) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(name) DO UPDATE SET \
+        "INSERT INTO projects (name, description, status, icon, color, created_ms, metadata, key, updated_at) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(name) DO UPDATE SET \
          description = excluded.description, status = excluded.status, icon = excluded.icon, \
          color = excluded.color, created_ms = excluded.created_ms, metadata = excluded.metadata, \
-         updated_at = excluded.updated_at",
+         key = excluded.key, updated_at = excluded.updated_at",
     )
     .bind(&p.name)
     .bind(&p.description)
@@ -187,6 +230,7 @@ async fn write(tx: &mut sqlx::SqliteConnection, p: &Project) -> anyhow::Result<(
     .bind(&p.color)
     .bind(p.created_ms)
     .bind(metadata)
+    .bind(&p.key)
     .bind(chrono::Utc::now().to_rfc3339())
     .execute(tx)
     .await?;
@@ -339,6 +383,48 @@ mod tests {
     /// schema where 219's 0078 put it; `0080_session_mesh_id` (80), `0091_desk_streams` (91),
     /// `0092_session_environments` (92), `0095_remote_parent` (95), and `0096_remote_engine` (96)
     /// bumped it since.
+    #[tokio::test]
+    async fn project_keys_derive_validate_and_enforce_uniqueness() {
+        let (store, _dir) = open("projects-keys").await;
+        let t = store
+            .create_project("Theuth", &ProjectPatch::default())
+            .await
+            .unwrap();
+        assert_eq!(t.key.as_deref(), Some("T"));
+
+        // Second T-prefixed project gets a unique derived key ("TA"), not "T".
+        let ta = store
+            .create_project("Tasks", &ProjectPatch::default())
+            .await
+            .unwrap();
+        assert_eq!(ta.key.as_deref(), Some("TA"));
+
+        // Updating key to a colliding one is rejected; updating to a unique one succeeds.
+        let err = store
+            .update_project(
+                "Tasks",
+                &ProjectPatch {
+                    key: Some(Some("T".into())),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("already used"), "{err}");
+
+        let updated = store
+            .update_project(
+                "Tasks",
+                &ProjectPatch {
+                    key: Some(Some("TSK".into())),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(updated.key.as_deref(), Some("TSK"));
+    }
+
     #[tokio::test]
     async fn record_table_no_wire_bump() {
         assert_eq!(crate::store::SESSIONS_WIRE_SCHEMA, 96);

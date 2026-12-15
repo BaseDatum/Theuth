@@ -5,7 +5,7 @@ import { useQuerySupport } from '@/rpc/capabilities'
 // dead pulse; `changed` says so in the tooltip; inside a notebook chat the route carries `?nb` (§4, the way back).
 import { useQuery } from '@tanstack/react-query'
 import { type AnyRouter, useRouter } from '@tanstack/react-router'
-import { BookOpen, FileText, LayoutDashboard, type LucideIcon, MessageSquare, Mic, NotebookPen, Presentation, StickyNote, Terminal } from 'lucide-react'
+import { BookOpen, CheckSquare, FileText, FolderKanban, LayoutDashboard, type LucideIcon, MessageSquare, Mic, NotebookPen, Presentation, StickyNote, Terminal } from 'lucide-react'
 import { type ComponentProps, type MouseEvent, type ReactNode, createContext, useContext, useEffect, useMemo, useRef } from 'react'
 import { LinkMenu } from '@/components/chat/LinkMenu'
 import { useNotebookChat } from '@/components/notebooks/NotebookContext'
@@ -39,6 +39,8 @@ export const KIND_ICON: Record<CiteKind, LucideIcon> = {
   whiteboards: Presentation,
   decks: LayoutDashboard,
   notebooks: NotebookPen,
+  tasks: CheckSquare,
+  items: FolderKanban,
 }
 
 /** How many distinct citations a message carries. */
@@ -133,6 +135,8 @@ export const KIND_WORD: Record<CiteKind, string> = {
   whiteboards: 'whiteboard',
   decks: 'deck',
   notebooks: 'notebook',
+  tasks: 'task',
+  items: 'item',
 }
 
 /** The drift word for a tooltip: `changed` = the passage's text differs from when it was cited (§6.4). */
@@ -178,6 +182,24 @@ export function CitationLink({ node: _node, href, children, ...rest }: Component
       </a>
     )
     return external ? <LinkMenu href={external}>{anchor}</LinkMenu> : anchor
+  }
+  if (cite.kind === 'tasks' || cite.kind === 'items') {
+    return (
+      <a
+        href={href}
+        data-task-key-link={cite.id}
+        data-kind={cite.kind}
+        className="inline-flex items-baseline rounded bg-primary/10 px-1 py-px font-mono text-[0.9em] font-medium text-primary no-underline hover:bg-primary/15 hover:underline"
+        title={rest.title ?? `${KIND_WORD[cite.kind]} ${cite.id}`}
+        onClick={(e) => {
+          e.preventDefault()
+          e.stopPropagation()
+          open(cite, undefined)
+        }}
+      >
+        {children}
+      </a>
+    )
   }
   const n = ctx ? ctx.hrefs.indexOf(cite.href) + 1 : 0
   const c = ctx?.byHref.get(cite.href)

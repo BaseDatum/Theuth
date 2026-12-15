@@ -100,7 +100,9 @@ export const TaskNode = memo(function TaskNode({ data }: NodeProps<TaskNodeType>
               {m.children.done}/{m.children.total}
             </span>
           )}
-          <span className="ml-auto shrink-0 font-mono text-fg-tertiary">#{shortId(t.id)}</span>
+          <span data-slot="task-key" className="ml-auto shrink-0 font-mono text-fg-tertiary">
+            {t.key ?? `#${shortId(t.id)}`}
+          </span>
         </div>
       </div>
     </>

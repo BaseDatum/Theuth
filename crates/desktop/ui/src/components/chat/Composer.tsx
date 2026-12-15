@@ -44,6 +44,7 @@ import { extFor, putAttachment, seedFile } from '@/lib/files'
 import { usePanes } from '@/lib/panes'
 import { type AttachRef, DRAG_TYPE, atTrigger, compose, terminalRef, toRef } from '@/lib/attach'
 import { loadRecents, pushRecents, saveRecents, stripAt } from '@/lib/attach-picker'
+import { replaceAtWithText } from '@/lib/task-keys'
 import {
   type InlineTrigger,
   filterPromptTriggers,
@@ -1073,6 +1074,21 @@ export function Composer({
     setPicking(null)
     setAtWord(null)
   }
+  /** `@` task/item pick: replace `@word` with its human key (e.g. `T-412 `) so it renders as a link and reaches the engine. */
+  const mentionKey = (key: string) => {
+    ref.current?.focus()
+    if (picking === 'at' && atWord) {
+      const next = replaceAtWithText(text, atWord.start, atWord.word, key)
+      suppressTrigger.current = true
+      try {
+        edit(next.text, next.caret)
+      } finally {
+        suppressTrigger.current = false
+      }
+    }
+    setPicking(null)
+    setAtWord(null)
+  }
   /** `$` pick: strip the token and park the canonical skill; `&` pick: expand prompt text inline at the caret. */
   const pickInline = (id: string) => {
     if (!inlineWord) return
@@ -1891,6 +1907,7 @@ export function Composer({
           ref.current?.focus()
         }}
         onAttach={picked}
+        onMentionKey={mentionKey}
         onEmpty={dismissAt}
       />
       <InlinePicker

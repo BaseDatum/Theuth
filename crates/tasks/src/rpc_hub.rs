@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate as tasks;
 use agent::Agents;
@@ -106,9 +106,17 @@ pub trait TasksHubApi {
     #[method(name = "item_list")]
     async fn item_list(&self, filter: tasks::ItemFilter) -> RpcResult<Vec<tasks::Item>>;
     /// Read one hydrated item including its ordered `tasks`, counts, `waiting_on_you`,
-    /// `depends_on`, `blocks`, `cross_item_edges`, and item-level `events`.
+    /// `depends_on`, `blocks`, `cross_item_edges`, and item-level `events`. Accepts an item UUID,
+    /// key (`T-7`), alias, or unique ≥8-char UUID prefix.
     #[method(name = "item_get")]
     async fn item_get(&self, id: String) -> RpcResult<tasks::Item>;
+    /// Batch-resolve candidate human-readable task/item keys (e.g. `T-412`, `T-7`, or moved
+    /// aliases) for UI linkification. Unknown keys are omitted from the returned map.
+    #[method(name = "resolve_task_keys")]
+    async fn resolve_task_keys(
+        &self,
+        keys: Vec<String>,
+    ) -> RpcResult<BTreeMap<String, tasks::ResolvedKey>>;
 }
 
 #[async_trait]
@@ -243,7 +251,7 @@ impl TasksHubApiServer for Server {
         let task = send(&tasks_actor()?, tasks::GetTask(tasks::TaskId(id.clone()))).await?;
         let actor = rpc_core::Client::actor(ext);
         let m = |check_only, session_moved| tasks::MoveHome {
-            id: tasks::TaskId(id.clone()),
+            id: task.id.clone(),
             to: to.clone(),
             actor: actor.clone(),
             session: None,
@@ -325,6 +333,13 @@ impl TasksHubApiServer for Server {
 
     async fn item_get(&self, id: String) -> RpcResult<tasks::Item> {
         send(&tasks_actor()?, tasks::GetItem(tasks::ItemId(id))).await
+    }
+
+    async fn resolve_task_keys(
+        &self,
+        keys: Vec<String>,
+    ) -> RpcResult<BTreeMap<String, tasks::ResolvedKey>> {
+        send(&tasks_actor()?, tasks::ResolveKeys(keys)).await
     }
 }
 

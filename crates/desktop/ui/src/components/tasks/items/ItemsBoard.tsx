@@ -1,5 +1,5 @@
 import { ArrowRight, ChevronRight, MoreHorizontal } from 'lucide-react'
-import { type DragEvent, type HTMLAttributes, type ReactNode, useCallback, useId, useMemo, useRef, useState } from 'react'
+import { type DragEvent, type HTMLAttributes, type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { type Lens, inLens } from '@/lib/lens'
@@ -47,6 +47,7 @@ function MoveToItem({ task, from, targets, onMove }: { task: Task; from: string;
           <DropdownMenuLabel className="text-xs font-normal text-fg-tertiary">Move to item</DropdownMenuLabel>
           {others.map((i) => (
             <DropdownMenuItem key={i.id} onSelect={() => onMove(task.id, i.id)} title={i.outcome || undefined}>
+              {i.key && <span className="mr-1.5 shrink-0 font-mono text-[11px] text-fg-tertiary">{i.key}</span>}
               <span className="truncate">{i.name}</span>
               {i.is_upkeep && <span className="text-fg-tertiary"> · always open</span>}
             </DropdownMenuItem>
@@ -123,6 +124,11 @@ function ItemBlock({
           <ChevronRight className={cn('mt-0.5 size-4 shrink-0 text-fg-tertiary transition-transform', open && 'rotate-90')} aria-hidden />
           <span className="min-w-0">
             <span className="block font-semibold wrap-anywhere">
+              {item.key && (
+                <span data-slot="item-key" className="mr-2 font-mono text-xs font-medium text-fg-tertiary">
+                  {item.key}
+                </span>
+              )}
               <span data-slot="name">{item.name}</span>
               {waiting > 0 && (
                 <span data-slot="waiting-on-you" className="ml-2 inline-block rounded-full border border-warning-border bg-warning-bg px-[7px] py-px align-middle text-[11px] font-semibold text-warning">
@@ -253,6 +259,16 @@ export function ItemsBoard({
     },
     [doneRows],
   )
+
+  // Deep-linking to an item key (e.g. `/tasks?view=items&q=T-7` or redirected from `/tasks/T-7`) auto-expands it.
+  useEffect(() => {
+    const q = search.q?.trim().toLowerCase()
+    if (!q) return
+    const exact = rows.find(
+      (r) => r.item.id.toLowerCase() === q || (r.item.key !== null && r.item.key !== undefined && r.item.key.toLowerCase() === q),
+    )
+    if (exact) openItem(exact.item.id)
+  }, [search.q, rows, openItem])
 
   if (!supported) return <p role="status" className="p-6 text-center text-sm text-fg-tertiary">Items are not available on this engine.</p>
   if (items.isPending) return <p role="status" className="p-6 text-center text-sm text-fg-tertiary">Loading items…</p>

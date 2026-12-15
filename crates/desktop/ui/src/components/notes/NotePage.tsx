@@ -73,6 +73,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { type AttachRef, subtitle } from '@/lib/attach'
 import { isApple, label as chordLabel, matches as matchesChord } from '@/lib/chord'
 import { parseTheuthHref } from '@/lib/citations'
+import { linkifyTaskKeysMarkdown, useResolvedTaskKeys } from '@/lib/task-keys'
 import type { DocStatus, EngineProvider, SaveState } from '@/lib/doc/provider'
 import { fmtBytes, pin, resolveFile, unpin } from '@/lib/files'
 import { usePointerCoarse } from '@/lib/mobile'
@@ -708,6 +709,8 @@ const snapshotMarkdownComponents = (): Components =>
 
 /** Read-only markdown renderer for version-history snapshot previews (matches chat/artifact markdown). */
 export function SnapshotMarkdownPreview({ text }: { text: string }) {
+  const resolved = useResolvedTaskKeys(text)
+  const display = useMemo(() => linkifyTaskKeysMarkdown(text, resolved), [text, resolved])
   const onClick = (e: MouseEvent<HTMLDivElement>) => {
     const href = e.target instanceof Element ? e.target.closest('a')?.getAttribute('href') : null
     if (!href || href.startsWith('#') || href.startsWith('theuth://')) return
@@ -719,7 +722,7 @@ export function SnapshotMarkdownPreview({ text }: { text: string }) {
   }
   return (
     <div onClickCapture={onClick} className="text-sm text-foreground">
-      <CitationsProvider text={text}>
+      <CitationsProvider text={display}>
         <FenceContext value={PREVIEW_SETTLED}>
           <Streamdown
             mode="static"
@@ -730,7 +733,7 @@ export function SnapshotMarkdownPreview({ text }: { text: string }) {
             linkSafety={{ enabled: false }}
             className={SNAPSHOT_MD_CLASS}
           >
-            {text}
+            {display}
           </Streamdown>
         </FenceContext>
       </CitationsProvider>

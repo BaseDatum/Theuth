@@ -62,6 +62,11 @@ function Row({ project: p, counts }: { project: Project; counts: ProjectCounts }
       <Link to="/projects/$name" params={{ name: p.name }} className="flex min-w-0 flex-1 flex-col py-2">
         <span className="flex min-w-0 items-center gap-2 text-sm">
           <span className="truncate">{p.name}</span>
+          {p.key && (
+            <Badge variant="outline" className="shrink-0 font-mono text-[11px]" data-slot="project-key">
+              {p.key}
+            </Badge>
+          )}
           {p.status === 'archived' && <Badge variant="outline">Archived</Badge>}
           {p.implicit && (
             <Badge variant="outline" title="Found on chats, tasks or notes; not created as a project yet">

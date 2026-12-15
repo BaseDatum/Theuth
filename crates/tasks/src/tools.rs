@@ -569,9 +569,13 @@ impl Tool for TaskCreateTool {
                     (Some(g), None) => format!(", graph {g}"),
                     _ => String::new(),
                 };
+                let id_label = match &t.key {
+                    Some(k) => format!("{k} ({})", t.id),
+                    None => t.id.0.clone(),
+                };
                 ToolOutput::ok(format!(
                     "created task {} — owner {}, reviewer {}, project {}, state {}{}{}",
-                    t.id,
+                    id_label,
                     t.owner,
                     t.reviewer
                         .as_ref()
@@ -663,9 +667,13 @@ impl Tool for TaskInboxTool {
                 ),
             };
             let hierarchy = hierarchy_of(&actor, t).await;
+            let id_label = match &t.key {
+                Some(k) => format!("{k} ({})", t.id),
+                None => t.id.0.clone(),
+            };
             text.push_str(&format!(
                 "- {} [{}] {} — {}{}{}{} — moved {}\n",
-                t.id,
+                id_label,
                 t.state.as_str(),
                 t.title,
                 place,
@@ -872,6 +880,7 @@ const TASK_EVENTS_MAX_LIMIT: u32 = 2000;
 /// Default columns returned per task row by `task_list`.
 const TASK_LIST_DEFAULT_FIELDS: &[&str] = &[
     "id",
+    "key",
     "title",
     "brief",
     "state",
@@ -941,6 +950,10 @@ fn parse_flexible_owner(s: Option<&str>) -> Result<Option<Owner>, String> {
 fn task_list_field_value(t: &Task, field: &str) -> Result<serde_json::Value, String> {
     let v = match field {
         "id" => serde_json::Value::String(t.id.0.clone()),
+        "key" => match &t.key {
+            Some(k) => serde_json::Value::String(k.clone()),
+            None => serde_json::Value::Null,
+        },
         "title" => serde_json::Value::String(t.title.clone()),
         "brief" => serde_json::Value::String(t.brief.clone()),
         "state" => serde_json::Value::String(t.state.as_str().to_owned()),
@@ -1155,9 +1168,13 @@ impl Tool for TaskListTool {
                 map.insert(col.clone(), val);
             }
             rows.push(serde_json::Value::Object(map));
+            let id_label = match &t.key {
+                Some(k) => format!("{k} ({})", t.id),
+                None => t.id.0.clone(),
+            };
             let mut line = format!(
                 "- {} [{}] {} · owner {}",
-                t.id,
+                id_label,
                 t.state.as_str(),
                 t.title,
                 t.owner
@@ -2950,9 +2967,13 @@ impl Tool for ItemListTool {
                             .join(", ");
                         format!(" · waiting on {names}")
                     };
+                    let id_label = match &it.key {
+                        Some(k) => format!("{k} ({})", it.id),
+                        None => it.id.0.clone(),
+                    };
                     format!(
                         "- {} [{}] {} ({} tasks{you}{deps}) — {}",
-                        it.id,
+                        id_label,
                         it.status.as_str(),
                         it.name,
                         it.tasks.len(),

@@ -85,7 +85,9 @@ export default function TaskCardBody({ task: id }: { task: string }) {
         <span className="shrink-0" style={prio ? { color: prio } : undefined} data-task-priority>
           {t.priority}
         </span>
-        <span className="ml-auto shrink-0 font-mono text-fg-tertiary">#{shortId(t.id)}</span>
+        <span className="ml-auto shrink-0 font-mono text-fg-tertiary" data-slot="task-key">
+          {t.key ?? `#${shortId(t.id)}`}
+        </span>
       </div>
       {doneWhen && (
         <p className="flex min-w-0 items-start gap-1 text-[11px] text-fg-secondary" data-task-done-when>

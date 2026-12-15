@@ -16,6 +16,7 @@ import { projectCounts } from './queries'
 
 type Call = { method: string; params: unknown[] }
 const row = (p: Partial<Project> & { name: string }): Project => ({
+  key: null,
   description: null,
   status: 'active',
   icon: null,
@@ -191,12 +192,12 @@ test('the metadata editor saves the whole map; the description saves on blur', a
   await type(document.querySelector<HTMLInputElement>('input[aria-label="Key 2"]')!, 'cwd')
   await type(document.querySelector<HTMLInputElement>('input[aria-label="Value 2"]')!, '~/src/alpha')
   await click(button('Save metadata')!)
-  await vi.waitFor(() => expect(lastCall('project_update')?.params).toEqual(['alpha', null, null, null, null, { repo: 'git@x:alpha', cwd: '~/src/alpha' }]))
+  await vi.waitFor(() => expect(lastCall('project_update')?.params).toEqual(['alpha', null, null, null, null, { repo: 'git@x:alpha', cwd: '~/src/alpha' }, null]))
 
   const desc = document.querySelector<HTMLTextAreaElement>('#project-description')!
   await type(desc, 'Launch alpha by Friday')
   await act(async () => desc.dispatchEvent(new FocusEvent('focusout', { bubbles: true })))
-  await vi.waitFor(() => expect(lastCall('project_update')?.params).toEqual(['alpha', 'Launch alpha by Friday', null, null, null, null]))
+  await vi.waitFor(() => expect(lastCall('project_update')?.params).toEqual(['alpha', 'Launch alpha by Friday', null, null, null, null, null]))
 })
 
 test('an implicit label explains that the first save creates the project; sections link its board, notes and chats', async () => {

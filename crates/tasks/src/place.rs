@@ -473,6 +473,7 @@ mod tests {
     fn task(brief: &str) -> Task {
         Task {
             id: TaskId("0190a1b2-0000-7000-8000-000000000001".into()),
+            key: None,
             title: "t".into(),
             brief: brief.into(),
             owner: Owner::Agent("ops".into()),

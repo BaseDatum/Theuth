@@ -154,10 +154,12 @@ impl Tool for ProjectUpdateTool {
     type Args = ProjectUpdate;
 
     fn description(&self) -> String {
-        "Update a project by name: description, status (`active` | `archived`), icon, colour or \
-         metadata. Omitted fields stay; an empty string clears the description, icon or colour; \
-         `metadata` replaces the whole map (`{}` clears it), so pass every key to keep. An implicit \
-         project (a label without a record) becomes a project. It cannot rename. Returns the project."
+        "Update a project by name: description, status (`active` | `archived`), icon, colour, \
+         metadata or `key` (short task/item prefix matching `[A-Z][A-Z0-9]{0,5}`, unique across \
+         projects; `\"\"` resets to the derived default). Omitted fields stay; an empty string \
+         clears the description, icon or colour; `metadata` replaces the whole map (`{}` clears \
+         it), so pass every key to keep. An implicit project (a label without a record) becomes a \
+         project. It cannot rename. Returns the project."
             .into()
     }
 

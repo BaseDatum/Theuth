@@ -10,6 +10,7 @@ import { MessageSquareQuote, RefreshCw } from 'lucide-react'
 import { type CSSProperties, Fragment, type ReactNode, createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { useStore } from 'zustand'
 import { CitationLink } from '@/components/chat/Citations'
+import { TaskKeyText } from '@/components/chat/TaskKeyText'
 import { MermaidFence } from '@/components/chat/Mermaid'
 import { Model3dFence } from '@/components/chat/Model3dFence'
 import { Excerpt, type ExcerptProps } from '@/components/chat/surface/Excerpt'
@@ -404,7 +405,7 @@ function InlineContent({ content, blockId, claim }: { content: DocBlock['content
   return (
     <>
       {(content as Inline[]).map((c, i) => {
-        if (c.type === 'text') return <Styled key={i} run={c} />
+        if (c.type === 'text') return <Styled key={i} run={c} linkify />
         if (c.type !== 'link') return null
         const anchor = codeAnchor(c.href)
         const inner = c.content.map((t, j) => <Styled key={j} run={t} />)
@@ -440,9 +441,9 @@ function InlineContent({ content, blockId, claim }: { content: DocBlock['content
   )
 }
 
-function Styled({ run }: { run: Extract<Inline, { type: 'text' }> }) {
-  let node: ReactNode = run.text
+function Styled({ run, linkify = false }: { run: Extract<Inline, { type: 'text' }>; linkify?: boolean }) {
   const s = run.styles
+  let node: ReactNode = linkify && !s.code ? <TaskKeyText text={run.text} /> : run.text
   if (s.code) node = <code>{node}</code>
   if (s.bold) node = <strong>{node}</strong>
   if (s.italic) node = <em>{node}</em>

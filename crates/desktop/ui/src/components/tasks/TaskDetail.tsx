@@ -1,12 +1,14 @@
 import { useQuerySupport } from '@/rpc/capabilities'
-import { useMutation, useQueries } from '@tanstack/react-query'
+import { useMutation, useQueries, useQuery } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
-import { MessageSquare, TriangleAlert } from 'lucide-react'
+import { Check, Copy, MessageSquare, TriangleAlert } from 'lucide-react'
 import { type ReactNode, type RefObject, useEffect, useMemo, useRef, useState } from 'react'
 import { notify as toast } from '@/lib/notify'
 import { Streamdown } from 'streamdown'
+import { markdownComponents, rehypePlugins } from '@/components/chat/MessageAssistant'
 import { PauseAllBanner } from '@/components/chat/PauseAllBanner'
 import { ProjectPicker } from '@/components/chat/ProjectPicker'
+import { TaskKeyText } from '@/components/chat/TaskKeyText'
 import { Frame, Live } from '@/components/editor/DocumentPage'
 import { useDocument } from '@/components/editor/useDocument'
 import { errorText } from '@/components/settings/shared'
@@ -27,6 +29,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Textarea } from '@/components/ui/textarea'
 import { costShort } from '@/lib/money'
 import { queryKeys, useApi } from '@/lib/rpc'
+import { linkifyTaskKeysMarkdown, useResolvedTaskKeys } from '@/lib/task-keys'
 import { useConnection } from '@/store/connection'
 import { cn } from '@/lib/utils'
 import type { Task } from "@/rpc/bindings/method.roster.output"
@@ -52,17 +55,39 @@ import { doneBecause, useAgents, useCloseDone, useInvalidateTasks, useMesh, useM
  * errors toast verbatim. Links live in the brief; the record's `external` field is not shown.
  */
 export function TaskDetail({ id }: { id: string }) {
+  const navigate = useNavigate()
+  const api = useApi()
+  const canQueryItem = useQuerySupport(['item_get'])
   const task = useTask(id)
-  const events = useTaskEvents(id)
+  const itemFallbackEnabled = task.isError && canQueryItem && typeof api?.item_get === 'function'
+  const itemFallback = useQuery({
+    queryKey: ['tasks', 'item-route-fallback', id],
+    queryFn: () => api.item_get(id),
+    enabled: itemFallbackEnabled,
+    retry: false,
+  })
+  const canonicalId = task.data?.id ?? id
+  const events = useTaskEvents(canonicalId)
   const mesh = useMesh()
   const info = useConnection((s) => s.info)
   const [confirmCancel, setConfirmCancel] = useState(false)
-  const rename = useTaskUpdate(id)
+  const [copiedKey, setCopiedKey] = useState(false)
+  const rename = useTaskUpdate(canonicalId)
+  const briefResolved = useResolvedTaskKeys(task.data?.brief ?? '')
   // A paste of files anywhere on the page (title and brief included) attaches them to this task.
   const page = useRef<HTMLElement | null>(document.documentElement)
   // 118: the board scrolls this card into view and rings it when the user comes back.
-  useEffect(() => rememberOpenedTask(id), [id])
-  if (task.isPending) {
+  useEffect(() => rememberOpenedTask(canonicalId), [canonicalId])
+  // Shared per-project keys (`T-41`): `/tasks/T-41` redirects to the Items view when `T-41` is an item.
+  useEffect(() => {
+    if (!itemFallback.data) return
+    void navigate({
+      to: '/tasks',
+      search: { view: 'items', q: itemFallback.data.key ?? itemFallback.data.id },
+      replace: true,
+    })
+  }, [itemFallback.data, navigate])
+  if (task.isPending || (itemFallbackEnabled && (itemFallback.isPending || itemFallback.isSuccess))) {
     return (
       <Frame backTo="/tasks" backLabel="Back to tasks" backAlways title={<Skeleton className="h-5 w-48" />}>
         <div className="space-y-3 p-6">
@@ -81,6 +106,13 @@ export function TaskDetail({ id }: { id: string }) {
   }
   const t = task.data
   const home = homeLine(t, mesh.data, askSecs(info))
+  const copyKey = () => {
+    const val = t.key ?? t.id
+    void navigator.clipboard?.writeText(val)
+    setCopiedKey(true)
+    toast(`Copied ${val}`)
+    window.setTimeout(() => setCopiedKey(false), 1800)
+  }
   return (
     <Frame
       backTo="/tasks"
@@ -95,6 +127,19 @@ export function TaskDetail({ id }: { id: string }) {
       title={
         <h2 className="flex min-w-0 flex-1 items-center gap-2 truncate text-sm font-semibold">
           <ProjectIcon project={t.project} className="size-4" />
+          {t.key && (
+            <button
+              type="button"
+              onClick={copyKey}
+              title={`Copy ${t.key}`}
+              aria-label={`Copy task key ${t.key}`}
+              data-slot="task-key"
+              className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border-subtle bg-layer-2 px-1.5 py-0.5 font-mono text-xs font-medium text-fg-secondary transition-colors hover:bg-layer-3 hover:text-foreground pointer-coarse:min-h-11 pointer-coarse:px-2.5"
+            >
+              <span>{t.key}</span>
+              {copiedKey ? <Check className="size-3 text-success" aria-hidden /> : <Copy className="size-3 opacity-60" aria-hidden />}
+            </button>
+          )}
           <InlineEdit
             className="min-w-0 truncate"
             label="title"
@@ -143,8 +188,14 @@ export function TaskDetail({ id }: { id: string }) {
                 value={t.brief}
                 display={
                   t.brief ? (
-                    <Streamdown mode="static" className="text-sm">
-                      {t.brief}
+                    <Streamdown
+                      mode="static"
+                      rehypePlugins={rehypePlugins}
+                      components={markdownComponents}
+                      linkSafety={{ enabled: false }}
+                      className="text-sm"
+                    >
+                      {linkifyTaskKeysMarkdown(t.brief, briefResolved)}
                     </Streamdown>
                   ) : (
                     <p className="text-sm text-fg-tertiary">Add a brief…</p>
@@ -170,7 +221,9 @@ export function TaskDetail({ id }: { id: string }) {
                     <span className="text-fg-secondary">{e.actor}</span>
                     <span className="font-medium">{e.field}</span>
                     {e.field === 'comment' || e.before === null ? (
-                      <span className={cn('wrap-anywhere', e.field !== 'comment' && 'text-fg-secondary')}>{e.after}</span>
+                      <span className={cn('wrap-anywhere', e.field !== 'comment' && 'text-fg-secondary')}>
+                        {e.field === 'comment' && e.after ? <TaskKeyText text={e.after} /> : e.after}
+                      </span>
                     ) : (
                       <span className="wrap-anywhere text-fg-secondary">
                         {e.before} → {e.after ?? '—'}
@@ -186,6 +239,12 @@ export function TaskDetail({ id }: { id: string }) {
             <Sessions task={t} events={events.data ?? []} />
             <Section title="Record">
               <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-[13px]">
+                {t.key && (
+                  <>
+                    <dt className="text-fg-tertiary">key</dt>
+                    <dd className="truncate font-mono">{t.key}</dd>
+                  </>
+                )}
                 <dt className="text-fg-tertiary">id</dt>
                 <dd className="truncate font-mono">{t.id}</dd>
                 <dt className="text-fg-tertiary">created</dt>

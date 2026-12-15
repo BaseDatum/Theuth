@@ -221,6 +221,11 @@ export function TaskGraph({ project, onProject, variant }: { project: string | n
           <Button variant="ghost" size="sm" className="-ml-2 text-[13px]" aria-label="Back to all items" onClick={leave}>
             <ArrowLeft /> All items
           </Button>
+          {drilledItem.key && (
+            <span data-slot="item-key" className="shrink-0 font-mono text-xs font-medium text-fg-tertiary">
+              {drilledItem.key}
+            </span>
+          )}
           <span className="min-w-0 truncate text-sm font-semibold">{drilledItem.name}</span>
           <span data-status={drilledItem.status} className="inline-flex items-center gap-1 rounded-full border px-1.5 py-px text-xs font-medium" style={{ borderColor: ITEM_STATUS[drilledItem.status].colour }}>
             <span aria-hidden className="size-2 rounded-full" style={{ background: ITEM_STATUS[drilledItem.status].colour }} />

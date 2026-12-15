@@ -350,6 +350,10 @@ pub enum UserDecision {
 pub struct Task {
     /// uuidv7.
     pub id: TaskId,
+    /// Human-readable project-scoped key (e.g. `"T-412"`), assigned at create and backfilled.
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub key: Option<String>,
     /// One line.
     pub title: String,
     /// Markdown.
@@ -450,6 +454,13 @@ pub struct Task {
     /// 243 D7, D12: warm stage tree directory.
     #[serde(default)]
     pub tree: Option<StageTree>,
+}
+
+impl Task {
+    /// Human-readable key (`"T-412"`) when assigned, falling back to the raw UUID.
+    pub fn display_key(&self) -> &str {
+        self.key.as_deref().unwrap_or(self.id.0.as_str())
+    }
 }
 
 /// Why an agent is woken (67 §7.3).
@@ -1052,6 +1063,10 @@ pub struct ItemCounts {
 pub struct ItemWaiting {
     /// Task id.
     pub task: TaskId,
+    /// Human-readable key of `task` (e.g. `"T-412"`).
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub task_key: Option<String>,
     /// Task title.
     pub title: String,
     /// `review` or `decision`.
@@ -1120,6 +1135,10 @@ pub struct ItemEvent {
 pub struct Item {
     /// uuidv7.
     pub id: ItemId,
+    /// Human-readable project-scoped item key (e.g. `"T-7"`).
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub key: Option<String>,
     /// Project label (`None` = unfiled).
     pub project: Option<String>,
     /// Short name.
@@ -1159,6 +1178,29 @@ pub struct Item {
     /// Item-level events (populated on `item_get`, including task move events recorded on both items).
     #[serde(default)]
     pub events: Vec<ItemEvent>,
+}
+
+impl Item {
+    /// Human-readable key (`"T-7"`) when assigned, falling back to the raw UUID.
+    pub fn display_key(&self) -> &str {
+        self.key.as_deref().unwrap_or(self.id.0.as_str())
+    }
+}
+
+/// Resolution result for one human-readable task or item key (`resolve_task_keys`).
+#[derive(
+    Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema, kameo::Reply,
+)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct ResolvedKey {
+    /// `"task"` or `"item"`.
+    pub kind: String,
+    /// Canonical UUID of the resolved task or item.
+    pub id: String,
+    /// Current human-readable key of the task or item (e.g. `"T-412"` or `"T-7"`).
+    pub key: String,
+    /// Task title or item name.
+    pub title: String,
 }
 
 /// `item_create` input.

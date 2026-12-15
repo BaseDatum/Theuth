@@ -146,6 +146,11 @@ function Frame({ item, now, entryKey = item.id, errorIds, stack, active, focused
         <div className="flex min-w-0 flex-1 flex-col gap-1">
           <div className="flex min-w-0 items-center gap-1">
             <span className={cn('shrink-0 rounded-full px-1.5 py-px text-[10px] font-medium uppercase tracking-wide', troubled(item) ? 'bg-danger-bg text-danger' : 'bg-layer-2 text-fg-secondary')}>{chipLabel(item)}</span>
+            {item.task_key && (
+              <span className="shrink-0 rounded bg-layer-2 px-1.5 py-px font-mono text-[10px] font-medium text-fg-secondary" data-slot="task-key">
+                {item.task_key}
+              </span>
+            )}
             {stack !== undefined && <span className="shrink-0 text-[11px] font-medium tabular-nums text-fg-secondary">×{stack}</span>}
             <PriorityChip priority={item.priority} />
             {/* 155 §7.5: done ≠ idle — the engine keeps `alert` on a finished item until this connection has looked at the session. */}

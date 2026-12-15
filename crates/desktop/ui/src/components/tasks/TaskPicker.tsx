@@ -38,15 +38,16 @@ export function TaskPicker({
             .map((t) => (
               <CommandItem
                 key={t.id}
-                value={`${t.title} ${t.id}`}
+                value={`${t.key ?? ''} ${t.title} ${t.id}`}
                 onSelect={() => {
                   onPick(t)
                   onOpenChange(false)
                 }}
               >
+                {t.key && <span className="shrink-0 font-mono text-xs text-fg-secondary">{t.key}</span>}
                 <span className="flex-1 truncate">{t.title}</span>
                 <span className="text-xs text-fg-tertiary">
-                  {t.state} · {ownerLabel(t.owner)} · {shortId(t.id)}
+                  {t.state} · {ownerLabel(t.owner)} · {t.key ?? shortId(t.id)}
                 </span>
               </CommandItem>
             ))}

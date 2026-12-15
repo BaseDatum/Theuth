@@ -239,6 +239,7 @@ fn fail_action(code: i32) -> ActionResult {
 fn sample_task_for_predicates() -> Task {
     Task {
         id: TaskId("t-pred".into()),
+        key: None,
         title: "Pred test".into(),
         brief: "b".into(),
         owner: Owner::Agent("dev-1".into()),

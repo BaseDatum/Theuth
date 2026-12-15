@@ -85,6 +85,7 @@ export function ItemGraph({ items, onOpen }: { items: readonly Item[]; onOpen(id
               .filter((e) => e.to === it.id)
               .map((e) => `${plural(e.count, 'task')} in ${byId.get(e.from)!.name}`)
             const name = [
+              ...(it.key ? [it.key] : []),
               it.name,
               st.label,
               plural(p.total, 'task'),
@@ -102,7 +103,14 @@ export function ItemGraph({ items, onOpen }: { items: readonly Item[]; onOpen(id
                 className="absolute flex flex-col justify-between rounded-[10px] border border-border-subtle bg-card p-3 text-left text-card-foreground outline-none hover:bg-layer-2 focus-visible:ring-2 focus-visible:ring-ring"
                 style={{ left: at.get(it.id)!.x, top: at.get(it.id)!.y, width: ITEM_W, height: ITEM_H }}
               >
-                <span className="line-clamp-2 text-[13.5px] font-semibold leading-snug">{it.name}</span>
+                <span className="line-clamp-2 text-[13.5px] font-semibold leading-snug">
+                  {it.key && (
+                    <span data-slot="item-key" className="mr-1.5 font-mono text-[11px] font-medium text-fg-tertiary">
+                      {it.key}
+                    </span>
+                  )}
+                  {it.name}
+                </span>
                 <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-fg-secondary">
                   <span data-status={it.status} className="inline-flex items-center gap-1 rounded-full border px-1.5 py-px font-medium text-foreground" style={{ borderColor: tint(st.colour, 45), background: tint(st.colour, 12) }}>
                     <span aria-hidden className="size-2 rounded-full" style={{ background: st.colour }} />

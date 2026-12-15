@@ -497,6 +497,11 @@ export function TaskCard({
         )}
         <div className="relative flex items-start gap-1.5">
           {t.checkout && <Circle className="mt-1 size-2 shrink-0 fill-success text-success" aria-label="in progress" />}
+          {t.key && (
+            <span data-slot="task-key" className="mt-0.5 shrink-0 font-mono text-[11px] font-medium text-fg-tertiary">
+              {t.key}
+            </span>
+          )}
           <span className="min-w-0 flex-1 wrap-anywhere pr-5">{t.title}</span>
         </div>
         <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs">

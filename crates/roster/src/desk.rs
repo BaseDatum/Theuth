@@ -600,7 +600,7 @@ pub fn wake_text_with_comments(
 ) -> String {
     let mut s = String::from("Wake: ");
     match (task, &wake.task) {
-        (Some(t), _) => s.push_str(&format!("task {} — {}.", t.id, t.title.trim())),
+        (Some(t), _) => s.push_str(&format!("task {} — {}.", t.display_key(), t.title.trim())),
         (None, Some(id)) => s.push_str(&format!("task {id}.")),
         (None, None) => s.push_str("no task."),
     }
@@ -615,8 +615,14 @@ pub fn wake_text_with_comments(
     ));
     if let Some(t) = task {
         s.push_str(&format!(
-            "\n\n<task id=\"{}\" state=\"{}\" owner=\"{}\"",
+            "\n\n<task id=\"{}\"",
             t.id,
+        ));
+        if let Some(k) = &t.key {
+            s.push_str(&format!(" key=\"{k}\""));
+        }
+        s.push_str(&format!(
+            " state=\"{}\" owner=\"{}\"",
             t.state.as_str(),
             t.owner
         ));
@@ -936,7 +942,7 @@ the user) · `disposition: blocked {{on}}` with what you wait on · `disposition
 {{to}}` (something that will wake you next). If it is still `todo`, either `task_reassign()` it to the agent whose \
 capabilities fit or `task_checkout()` and start the child now. Write the deliverable (`task_note()` report: summary, \
 findings, evidence, recommended actions) before you dispose. {THEN}",
-                    t.id
+                    t.display_key()
                 )
             },
         },
@@ -951,7 +957,7 @@ findings, evidence, recommended actions) before you dispose. {THEN}",
 (criteria_met against its done_when · intent_met · follow_ups_filed) · `task_move todo` / `task_update state: \
 doing` back to the owner with your notes in the thread · `task_update disposition: blocked {{on}}` with a reason. \
 Your opinion alone is not a review: the transition is. {THEN}",
-                    t.id
+                    t.display_key()
                 )
             },
         },
@@ -1657,6 +1663,7 @@ pub(crate) mod tests {
     fn wake_text_snapshot() {
         let task = tasks::Task {
             id: tasks::TaskId("12".into()),
+            key: None,
             title: "Rotate the relay certificate".into(),
             brief: "The wildcard cert expires Friday.\nRenew and reload.".into(),
             owner: "agent:ops".parse().unwrap(),
@@ -1743,6 +1750,25 @@ Attached (read with the tool for the kind, see Attachments):\n\
 chose with task_note, then remove the `left:decision:d7` blocker with task_update.\n</task>"
             ),
             "{text}"
+        );
+        let keyed = tasks::Task {
+            key: Some("T-412".into()),
+            ..task.clone()
+        };
+        let keyed_wake = tasks::Wake {
+            task: Some(keyed.id.clone()),
+            reason: tasks::WakeReason::Assigned,
+            count: 1,
+            ..manual.clone()
+        };
+        let keyed_text = wake_text(&keyed_wake, Some(&keyed));
+        assert!(
+            keyed_text.starts_with("Wake: task T-412 — Rotate the relay certificate."),
+            "wake header must carry human-readable key: {keyed_text}"
+        );
+        assert!(
+            keyed_text.contains("<task id=\"12\" key=\"T-412\""),
+            "<task> tag must carry key attribute: {keyed_text}"
         );
         let with_file = tasks::Task {
             attachments: vec![agent::attach::AttachRef {
@@ -2108,6 +2134,7 @@ chose with task_note, then remove the `left:decision:d7` blocker with task_updat
         use tasks::{TaskEvent, TaskState as S, WakeReason as R};
         let mut t = tasks::Task {
             id: tasks::TaskId("12".into()),
+            key: None,
             title: "Check cluster health".into(),
             brief: String::new(),
             owner: "agent:karol".parse().unwrap(),
@@ -2389,6 +2416,7 @@ chose with task_note, then remove the `left:decision:d7` blocker with task_updat
     pub(crate) fn task_in(state: tasks::TaskState) -> tasks::Task {
         tasks::Task {
             id: tasks::TaskId("12".into()),
+            key: None,
             title: "t".into(),
             brief: String::new(),
             owner: "agent:karol".parse().unwrap(),

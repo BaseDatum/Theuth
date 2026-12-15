@@ -135,6 +135,10 @@ pub struct AttentionItem {
     pub at_ms: u64,
     /// The task, for task-born items.
     pub task: Option<tasks::TaskId>,
+    /// Human-readable key of `task` (e.g. `"T-412"`), when `task` is set.
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub task_key: Option<String>,
     /// The agent: hire / budget items, the task owner, else the desk the session belongs to (104 A3).
     pub agent: Option<String>,
     /// The session that produced the item, for every kind that has one (104 A3).
@@ -260,6 +264,7 @@ impl AttentionItem {
             detail,
             at_ms,
             task: None,
+            task_key: None,
             agent: None,
             session: None,
             approval: None,
@@ -562,6 +567,8 @@ pub struct AttentionChanged {
 
 impl wire::WireEvent for AttentionChanged {
     const TOPIC: &'static str = "roster.attention";
+    /// `task_key` is a public human-readable task identifier (e.g. `"T-412"`), not a credential.
+    const REVIEWED_PUBLIC: &'static [&'static str] = &["AttentionChanged.items.task_key"];
 }
 
 /// 130 E3 / 207 §4: one `attention_finished` row — a root / desk session's
@@ -1780,7 +1787,19 @@ pub fn derive(inputs: &Inputs, states: &HashMap<String, State>, now_ms: u64) -> 
         .chain(inputs.misplaced.iter().map(|m| &m.task))
         .map(|t| (t.id.0.as_str(), t.project.as_deref()))
         .collect();
+    let task_keys: HashMap<&str, &str> = inputs
+        .tasks
+        .iter()
+        .chain(inputs.misplaced.iter().map(|m| &m.task))
+        .filter_map(|t| t.key.as_deref().map(|k| (t.id.0.as_str(), k)))
+        .collect();
     for i in &mut out {
+        if i.task_key.is_none()
+            && let Some(tid) = i.task.as_ref()
+            && let Some(k) = task_keys.get(tid.0.as_str())
+        {
+            i.task_key = Some((*k).to_owned());
+        }
         if let Some(d) = inputs.deadlines.get(&i.id) {
             i.deadline_ms = Some(*d);
         }
@@ -3975,6 +3994,7 @@ mod tests {
     ) -> tasks::Task {
         tasks::Task {
             id: tasks::TaskId::new(),
+            key: None,
             title: title.into(),
             brief: String::new(),
             done_when: None,

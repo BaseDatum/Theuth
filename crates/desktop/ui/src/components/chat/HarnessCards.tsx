@@ -15,13 +15,14 @@ import { CAP } from '@/lib/contacts'
 import { fmtBytes } from '@/lib/files'
 import { type Anomaly, humanSecs, type MovedNote, type RestartNote, type ResumeSection, tagAttrs } from '@/lib/injected'
 import { parseScreenLines } from '@/lib/screen-context'
+import { linkifyTaskKeysMarkdown, useResolvedTaskKeys } from '@/lib/task-keys'
 import { cn } from '@/lib/utils'
 import type { ContextEntry, Risk } from "@/rpc/bindings/method.agent.output"
 import { useConnection } from '@/store/connection'
 import type { Entry } from '@/store/sessions'
 import { AttachChip } from './AttachChip'
 import { Attachments } from './Attachments'
-import { markdownComponents, plugins, shikiTheme } from './MessageAssistant'
+import { markdownComponents, plugins, rehypePlugins, shikiTheme } from './MessageAssistant'
 import { Details, FenceText } from './disclosure'
 import { FenceContext } from './surface/FenceContext'
 
@@ -35,6 +36,7 @@ const MUTED = 'mt-1 line-clamp-1 text-fg-tertiary md:line-clamp-2'
 
 /** `code`: the body is machine output (git status / diff), shown verbatim instead of as markdown. */
 function Section({ title, text, code }: { title: string; text: string; code?: boolean }) {
+  const resolved = useResolvedTaskKeys(code ? '' : text)
   return (
     <Details
       part={`section|${title}`}
@@ -50,8 +52,8 @@ function Section({ title, text, code }: { title: string; text: string; code?: bo
       {code ? (
         <pre className={CODE}>{text}</pre>
       ) : (
-        <Streamdown mode="static" className="mt-2 text-sm">
-          {text}
+        <Streamdown mode="static" rehypePlugins={rehypePlugins} components={markdownComponents} linkSafety={{ enabled: false }} className="mt-2 text-sm">
+          {linkifyTaskKeysMarkdown(text, resolved)}
         </Streamdown>
       )}
     </Details>
@@ -99,7 +101,7 @@ export const anomalyWindow = (windowMs: number): string => `last ${humanSecs(win
 
 /** A team-health wake (`<anomaly>`): the agent, the rule, the value against its threshold, the window and the sessions
  * that contributed, as links. A body that did not parse shows its text as written, never a half-empty card. */
-function AnomalyCard({ anomaly: { text, fields }, task, count }: { anomaly: Anomaly; task: string | undefined; count: number | undefined }) {
+function AnomalyCard({ anomaly: { text, fields }, task, taskKey, count }: { anomaly: Anomaly; task: string | undefined; taskKey?: string; count: number | undefined }) {
   const head = (
     <div className={ANOMALY_HEAD}>
       <Badge variant="outline" className={ANOMALY_BADGE}>
@@ -108,13 +110,13 @@ function AnomalyCard({ anomaly: { text, fields }, task, count }: { anomaly: Anom
       {count !== undefined && count > 1 && <Badge variant="outline">×{count}</Badge>}
       <span>
         team health · wake,{' '}
-        {task === undefined ? (
+        {task === undefined && taskKey === undefined ? (
           'no task'
         ) : (
           <>
             task{' '}
-            <Link to="/tasks/$id" params={{ id: task }} title={task} className="font-mono text-fg-accent underline underline-offset-2">
-              {shortId(task)}
+            <Link to="/tasks/$id" params={{ id: taskKey ?? task ?? '' }} title={task ?? taskKey} className="font-mono text-fg-accent underline underline-offset-2">
+              {taskKey ?? shortId(task ?? '')}
             </Link>
           </>
         )}
@@ -185,8 +187,11 @@ function AnomalyCard({ anomaly: { text, fields }, task, count }: { anomaly: Anom
   )
 }
 
-export function WakeCard({ task, title, reason, count, state, owner, reviewer, thread, body, roster, comments, anomaly }: Extract<Entry, { kind: 'wake' }>) {
-  if (anomaly !== undefined) return <AnomalyCard anomaly={anomaly} task={task} count={count} />
+export function WakeCard({ task, taskKey, title, reason, count, state, owner, reviewer, thread, body, roster, comments, anomaly }: Extract<Entry, { kind: 'wake' }>) {
+  const resolvedBody = useResolvedTaskKeys(body ?? '')
+  if (anomaly !== undefined) return <AnomalyCard anomaly={anomaly} task={task} taskKey={taskKey} count={count} />
+  const displayKey = taskKey ?? (task ? shortId(task) : undefined)
+  const targetId = taskKey ?? task
   return (
     <div className={SHELL}>
       <div className="flex flex-wrap items-center gap-1.5 text-xs text-fg-secondary">
@@ -194,14 +199,18 @@ export function WakeCard({ task, title, reason, count, state, owner, reviewer, t
         <span className="font-medium">wake</span>
         <Badge variant="outline">{reason}</Badge>
         {count !== undefined && <Badge variant="outline">×{count}</Badge>}
-        {task === undefined ? (
+        {targetId === undefined ? (
           <span>no task</span>
         ) : (
-          <Badge variant="secondary" className="max-w-full gap-1">
-            <Link to="/tasks/$id" params={{ id: task }} className="truncate hover:underline">
+          <Badge variant="secondary" className="max-w-full gap-1.5">
+            {displayKey && (
+              <span className="shrink-0 font-mono text-[11px] font-medium text-fg-accent" data-slot="task-key">
+                {displayKey}
+              </span>
+            )}
+            <Link to="/tasks/$id" params={{ id: targetId }} className="truncate hover:underline">
               {title ?? 'task'}
             </Link>
-            <span className="text-fg-tertiary">{shortId(task)}</span>
           </Badge>
         )}
         {state !== undefined && <Badge variant="secondary">{state}</Badge>}
@@ -210,8 +219,8 @@ export function WakeCard({ task, title, reason, count, state, owner, reviewer, t
         {thread !== undefined && <Badge variant="secondary">thread {thread}</Badge>}
       </div>
       {body !== undefined && body !== '' && (
-        <Streamdown mode="static" className="mt-2 text-sm">
-          {body}
+        <Streamdown mode="static" rehypePlugins={rehypePlugins} components={markdownComponents} linkSafety={{ enabled: false }} className="mt-2 text-sm">
+          {linkifyTaskKeysMarkdown(body, resolvedBody)}
         </Streamdown>
       )}
       {roster !== undefined && <Section title="Fit check" text={roster} />}

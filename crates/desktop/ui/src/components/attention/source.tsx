@@ -53,8 +53,13 @@ export function Source({ item }: { item: AttentionItem }) {
           </Button>
         )}
         {item.task && (
-          <Link to="/tasks/$id" params={{ id: item.task }} className="ml-auto min-w-0 truncate text-fg-secondary hover:underline">
-            {task.data?.title ?? 'Open task'}
+          <Link to="/tasks/$id" params={{ id: item.task_key ?? item.task }} className="ml-auto inline-flex min-w-0 items-center gap-1.5 truncate text-fg-secondary hover:underline">
+            {(item.task_key ?? task.data?.key) && (
+              <span data-slot="task-key" className="shrink-0 font-mono text-[11px] text-fg-tertiary">
+                {item.task_key ?? task.data?.key}
+              </span>
+            )}
+            <span className="truncate">{task.data?.title ?? 'Open task'}</span>
           </Link>
         )}
       </div>

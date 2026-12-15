@@ -34,6 +34,7 @@ pub mod cost;
 pub mod escalate;
 pub mod graph;
 pub mod items;
+pub mod keys;
 pub mod ledger;
 pub mod packet;
 pub mod place;
@@ -68,7 +69,8 @@ pub use graph::{
 pub use types::{
     ACCENTS, Checkout, CrossItemEdge, Disposition, DoneBecause, Item, ItemChangeKind, ItemChanged,
     ItemCounts, ItemCreate, ItemDep, ItemEvent, ItemFilter, ItemId, ItemPatch, ItemStatus,
-    ItemWaiting, Owner, Priority, StageTree, StageVerdict, StaleDoingTask, Task, TaskChangeKind,
+    ItemWaiting, Owner, Priority, ResolvedKey, StageTree, StageVerdict, StaleDoingTask, Task,
+    TaskChangeKind,
     TaskChanged, TaskCost, TaskCostFlag, TaskCreate, TaskEvent, TaskFilter, TaskId, TaskPatch,
     TaskState, UserDecision, Wake, WakeComment, WakeReason, parse_accent,
 };
@@ -258,6 +260,20 @@ pub struct GetItem(pub ItemId);
 /// `ask` → `Result<Vec<Item>, String>`: hydrated items matching `filter`.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ListItems(pub ItemFilter);
+
+/// `ask` → `Result<std::collections::BTreeMap<String, ResolvedKey>, String>`: batch-resolve
+/// human-readable task/item keys (used for UI linkification). Unknown keys are omitted.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct ResolveKeys(pub Vec<String>);
+
+/// `tell` / `ask` → `Result<(), String>`: mirror a project's edited key into `tasks.sqlite`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SyncProjectKey {
+    /// Project name.
+    pub project: String,
+    /// Validated short key (`[A-Z][A-Z0-9]{0,5}`).
+    pub key: String,
+}
 
 /// `ask` → `Result<Option<String>, String>`: read a task's thread markdown,
 /// optionally limiting to entries at or after `since_ms`.
@@ -1320,6 +1336,34 @@ impl Message<ListItems> for Tasks {
 
     async fn handle(&mut self, m: ListItems, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
         self.ledger.list_items(&m.0).await
+    }
+}
+
+impl Message<ResolveKeys> for Tasks {
+    type Reply = Result<std::collections::BTreeMap<String, ResolvedKey>, String>;
+
+    async fn handle(&mut self, m: ResolveKeys, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        self.ledger
+            .store
+            .resolve_keys_batch(&m.0)
+            .await
+            .map_err(|e| format!("tasks store: {e:#}"))
+    }
+}
+
+impl Message<SyncProjectKey> for Tasks {
+    type Reply = Result<(), String>;
+
+    async fn handle(
+        &mut self,
+        m: SyncProjectKey,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.ledger
+            .store
+            .set_project_key(&m.project, &m.key, platform::time::now_ms())
+            .await
+            .map_err(|e| format!("tasks store: {e:#}"))
     }
 }
 
@@ -2767,6 +2811,8 @@ pub const REPLICATED_TABLES: &[&str] = &[
     "items",
     "item_events",
     "graph_versions",
+    "project_keys",
+    "key_aliases",
 ];
 
 /// Replicated merge policy for `tasks.state`:
@@ -2872,17 +2918,89 @@ fn watch_upkeep_dedup(store: store::Store, handle: replica::ReplicaHandle) {
     });
 }
 
+/// Subscribe to replicated changes on `handle` and reconcile any duplicate task or item keys
+/// minted concurrently across partitioned nodes (deterministic tiebreak `(created_ms ASC, id ASC)`,
+/// renumbering later rows above `max_used` and flushing convergence back to peers).
+fn watch_key_reconcile(store: store::Store, handle: replica::ReplicaHandle) {
+    let mut feed = handle.subscribe();
+    let origin = handle.origin().clone();
+    tokio::spawn(async move {
+        use tokio::sync::broadcast::error::RecvError;
+
+        let run_once = || {
+            let store = store.clone();
+            let handle = handle.clone();
+            async move {
+                match store.reconcile_keys(platform::time::now_ms()).await {
+                    Ok(changed) if changed > 0 => {
+                        tracing::info!(
+                            changed,
+                            "tasks: reconciled duplicate/missing task or item keys after replica merge"
+                        );
+                        if let Err(e) = handle.flush().await {
+                            tracing::debug!("tasks: flush after key reconcile failed: {e:#}");
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(e) => tracing::warn!("tasks: key reconcile failed: {e:#}"),
+                }
+            }
+        };
+
+        run_once().await;
+        loop {
+            match feed.recv().await {
+                Ok(batch) => {
+                    if batch.origin != origin
+                        && batch.changes.iter().any(|c| {
+                            matches!(
+                                c.table.as_str(),
+                                "tasks" | "items" | "project_keys" | "key_aliases"
+                            )
+                        })
+                    {
+                        run_once().await;
+                    }
+                }
+                Err(RecvError::Lagged(_)) => run_once().await,
+                Err(RecvError::Closed) => return,
+            }
+        }
+    });
+}
+
 /// Attach `store` to a [`replica::Engine`] with the tasks merge policies and
-/// Upkeep-dedup watcher installed. Used by multi-node tests; [`TasksPlugin`]
-/// registers the same policy and watcher on the process-wide replica actor.
+/// Upkeep-dedup + key-reconcile watchers installed. Used by multi-node tests; [`TasksPlugin`]
+/// registers the same policies and watchers on the process-wide replica actor.
 pub async fn attach_replica(
     engine: &Arc<replica::Engine>,
     store: &store::Store,
 ) -> anyhow::Result<replica::ReplicaHandle> {
     engine.set_column_merge("tasks", "state", state_merge_policy());
+    engine.set_column_merge("project_keys", "next_num", keys::max_int_merge_policy());
     let handle = engine.attach(store.pool(), REPLICATED_TABLES).await?;
     watch_upkeep_dedup(store.clone(), handle.clone());
+    watch_key_reconcile(store.clone(), handle.clone());
     Ok(handle)
+}
+
+/// Bridges `agent::projects` key edits into the `tasks` store (`project_keys`).
+struct TaskProjectKeyListener(ActorRef<Tasks>);
+
+#[async_trait::async_trait]
+impl agent::projects::ProjectKeyListener for TaskProjectKeyListener {
+    async fn on_project_key(&self, project: &str, key: &str) {
+        if let Err(e) = self
+            .0
+            .ask(SyncProjectKey {
+                project: project.to_owned(),
+                key: key.to_owned(),
+            })
+            .await
+        {
+            tracing::warn!(project, key, "tasks: failed to mirror project key: {e}");
+        }
+    }
 }
 
 /// The plugin: reads `tasks`, opens the store, spawns [`Tasks`] as
@@ -2927,12 +3045,19 @@ impl runtime::Plugin for TasksPlugin {
         if let Err(e) = replica::set_column_merge("tasks", "state", state_merge_policy()).await {
             tracing::debug!("tasks: state merge policy not registered ({e})");
         }
+        if let Err(e) =
+            replica::set_column_merge("project_keys", "next_num", keys::max_int_merge_policy())
+                .await
+        {
+            tracing::debug!("tasks: next_num merge policy not registered ({e})");
+        }
         let replica_handle = match replica::attach(store.pool(), REPLICATED_TABLES).await {
             Ok(handle) => {
                 tracing::info!(
-                    "tasks: tasks, wakes, answered, packets, task_events, items, item_events and graph_versions replicate"
+                    "tasks: tasks, wakes, answered, packets, task_events, items, item_events, graph_versions, project_keys and key_aliases replicate"
                 );
                 watch_upkeep_dedup(store.clone(), handle.clone());
+                watch_key_reconcile(store.clone(), handle.clone());
                 // 182 M1: homes of open tasks reach a peer that attached the
                 // column late (a staggered upgrade) — under their own clocks.
                 mesh::reannounce_on_connect(
@@ -2999,6 +3124,16 @@ impl runtime::Plugin for TasksPlugin {
             .flatten()
             && let Ok(agent_store) = agents.ask(agent::DurableStore).await
         {
+            if let Ok(rows) = agent_store.project_rows().await {
+                let now = platform::time::now_ms();
+                for p in rows {
+                    if let Some(k) = p.key.as_deref()
+                        && let Err(e) = actor_store.set_project_key(&p.name, k, now).await
+                    {
+                        tracing::debug!(project = %p.name, key = k, "tasks: initial project key sync skipped: {e:#}");
+                    }
+                }
+            }
             ledger.cost = Some(Arc::new(cost::AgentCostProvider::new(agent_store)));
         }
         let need_cost_provider = ledger.cost.is_none();
@@ -3013,14 +3148,26 @@ impl runtime::Plugin for TasksPlugin {
             action_runner,
         });
         actor.register(TASKS_ACTOR)?;
+        agent::projects::register_project_key_listener(Arc::new(TaskProjectKeyListener(
+            actor.clone(),
+        )));
         let _ = actor.tell(RecoverActions).await;
         if need_cost_provider {
             let me = actor.clone();
             let rt2 = rt.clone();
+            let sync_store = actor_store.clone();
             tokio::spawn(async move {
                 if let Some(agents) = rt2.lookup_when::<agent::Agents>(agent::AGENT_ACTOR).await
                     && let Ok(agent_store) = agents.ask(agent::DurableStore).await
                 {
+                    if let Ok(rows) = agent_store.project_rows().await {
+                        let now = platform::time::now_ms();
+                        for p in rows {
+                            if let Some(k) = p.key.as_deref() {
+                                let _ = sync_store.set_project_key(&p.name, k, now).await;
+                            }
+                        }
+                    }
                     let _ = me
                         .tell(RegisterCostProvider(Arc::new(
                             cost::AgentCostProvider::new(agent_store),

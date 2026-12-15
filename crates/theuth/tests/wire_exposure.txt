@@ -185,7 +185,7 @@ plugins.ui#PluginState public
 plugins.ui#PluginStatus public
 plugins.ui#PluginSurface public
 plugins.ui#PluginsChanged public
-roster.attention#AttentionChanged public
+roster.attention#AttentionChanged public reviewed=items.task_key
 rpc.stream internal
 sandbox.events#Changed public
 sandbox.events#OpenDesktop dropped

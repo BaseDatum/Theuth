@@ -1108,9 +1108,15 @@ impl Ledger {
 
     /// Tasks whose blockers name `id`.
     pub async fn blocks_of(&self, id: &TaskId) -> R<Vec<TaskId>> {
+        let resolved = self
+            .store
+            .resolve_task_id(&id.0)
+            .await
+            .map_err(db)?
+            .unwrap_or_else(|_| id.clone());
         Ok(self
             .store
-            .blocked_on(&id.0)
+            .blocked_on(&resolved.0)
             .await
             .map_err(db)?
             .into_iter()
@@ -1119,8 +1125,9 @@ impl Ledger {
     }
 
     async fn load(&self, id: &TaskId) -> R<Task> {
+        let resolved = self.store.resolve_task_id(&id.0).await.map_err(db)??;
         self.store
-            .get(id)
+            .get(&resolved)
             .await
             .map_err(db)?
             .ok_or_else(|| "no such task".to_owned())
@@ -1502,15 +1509,27 @@ impl Ledger {
 
     /// Direct children of `id` (its `parent` names it), any state, oldest first.
     pub async fn children(&self, id: &TaskId) -> R<Vec<Task>> {
-        let mut v = self.store.children(id).await.map_err(db)?;
+        let resolved = self
+            .store
+            .resolve_task_id(&id.0)
+            .await
+            .map_err(db)?
+            .unwrap_or_else(|_| id.clone());
+        let mut v = self.store.children(&resolved).await.map_err(db)?;
         self.enrich_costs(&mut v).await;
         Ok(v)
     }
 
     /// Tasks by filter, project then oldest first; `here` keeps the ones this engine works.
     pub async fn list(&self, f: &TaskFilter) -> R<Vec<Task>> {
-        let mut v = self.store.list(f).await.map_err(db)?;
-        if f.here {
+        let mut filter = f.clone();
+        if let Some(raw_item) = filter.item.as_deref()
+            && let Ok(Ok(resolved_item)) = self.store.resolve_item_id(raw_item).await
+        {
+            filter.item = Some(resolved_item.0);
+        }
+        let mut v = self.store.list(&filter).await.map_err(db)?;
+        if filter.here {
             v.retain(|t| self.works(t));
         }
         self.enrich_costs(&mut v).await;
@@ -1519,7 +1538,13 @@ impl Ledger {
 
     /// Events, ordered by `hlc` ascending (then `id`).
     pub async fn events(&self, id: &TaskId) -> R<Vec<TaskEvent>> {
-        self.store.events(id).await.map_err(db)
+        let resolved = self
+            .store
+            .resolve_task_id(&id.0)
+            .await
+            .map_err(db)?
+            .unwrap_or_else(|_| id.clone());
+        self.store.events(&resolved).await.map_err(db)
     }
 
     /// Read a task's thread markdown, optionally limiting to entries at or after `since_ms`.
@@ -1705,7 +1730,15 @@ impl Ledger {
         } else {
             None
         };
+        let key = Some(
+            self.store
+                .mint_task_key(project.as_deref(), now)
+                .await
+                .map_err(db)?,
+        );
+        let parent_id = parent.as_ref().map(|p| p.id.clone());
         let mut t = Task {
+            key,
             title: input.title,
             brief: input.brief,
             owner: input.owner,
@@ -1713,7 +1746,7 @@ impl Ledger {
             reviewer,
             blockers,
             blocks: vec![],
-            parent: input.parent,
+            parent: parent_id,
             project,
             where_: input.where_,
             harness: input.harness,
@@ -1748,7 +1781,7 @@ impl Ledger {
             .thread
             .create(
                 &t.id.0,
-                &format!("Task {}: {}", short(&t.id), t.title),
+                &format!("Task {}: {}", t.display_key(), t.title),
                 &t.brief,
                 t.home.as_deref(),
             )
@@ -1917,26 +1950,42 @@ impl Ledger {
 
     /// 214: a blockers list as stored — duplicates dropped (first wins), and a
     /// bare entry shaped like a task id that `known` does not hold must name an
-    /// existing task. Free text (`blocked {on}`) and `kind:` entries pass.
+    /// existing task. Human-readable task keys (`T-412`), aliases, and unique UUID prefixes
+    /// resolve to their canonical task UUID. Free text (`blocked {on}`) and `kind:` entries pass.
     async fn check_blockers(&self, blockers: Vec<String>, known: &[String]) -> R<Vec<String>> {
         let mut out: Vec<String> = Vec::with_capacity(blockers.len());
-        for b in blockers {
+        for raw in blockers {
+            let mut b = raw;
+            if !b.contains(':') && !known.contains(&b) {
+                if crate::keys::is_key_syntax(&b) {
+                    let resolved = self.store.resolve_task_id(&b).await.map_err(db)?.map_err(|e| {
+                        if e.contains("is an item") {
+                            format!("blocker {e}")
+                        } else {
+                            format!(
+                                "blocker {b}: no such task (use decision:<id> or person:<name> for others)"
+                            )
+                        }
+                    })?;
+                    b = resolved.0;
+                } else if uuid::Uuid::parse_str(&b).is_ok() {
+                    if self
+                        .store
+                        .get(&TaskId(b.clone()))
+                        .await
+                        .map_err(db)?
+                        .is_none()
+                    {
+                        return Err(format!(
+                            "blocker {b}: no such task (use decision:<id> or person:<name> for others)"
+                        ));
+                    }
+                } else if let Ok(Ok(resolved)) = self.store.resolve_task_id(&b).await {
+                    b = resolved.0;
+                }
+            }
             if out.contains(&b) {
                 continue;
-            }
-            if !b.contains(':')
-                && !known.contains(&b)
-                && uuid::Uuid::parse_str(&b).is_ok()
-                && self
-                    .store
-                    .get(&TaskId(b.clone()))
-                    .await
-                    .map_err(db)?
-                    .is_none()
-            {
-                return Err(format!(
-                    "blocker {b}: no such task (use decision:<id> or person:<name> for others)"
-                ));
             }
             out.push(b);
         }
@@ -2293,6 +2342,8 @@ impl Ledger {
         session: Option<&str>,
     ) -> R<Task> {
         let mut t = self.load(id).await?;
+        let canonical_id = t.id.clone();
+        let id = &canonical_id;
         self.reconcile_terminal_graph_stage(&mut t).await?;
         self.check_home(actor, &t)?;
         self.charge(actor, session, &t).await?;
@@ -2316,10 +2367,10 @@ impl Ledger {
         };
         tools::project_gate::check_not_archived(next_project.as_deref())?;
         if let Some(b) = patch.blockers.take() {
+            let b = self.check_blockers(b, &t.blockers).await?;
             if b.contains(&id.0) {
                 return Err("a task cannot block itself (a blocker cycle of one)".into());
             }
-            let b = self.check_blockers(b, &t.blockers).await?;
             if b != t.blockers {
                 self.check_cycle(id, &b).await?;
             }
@@ -2333,7 +2384,7 @@ impl Ledger {
                 if p.is_empty() || p.eq_ignore_ascii_case("none") {
                     Some(None)
                 } else {
-                    let p = TaskId(p.to_owned());
+                    let p = self.store.resolve_task_id(p).await.map_err(db)??;
                     if t.parent.as_ref() != Some(&p) {
                         self.check_parent(id, &p).await?;
                     }
@@ -2533,6 +2584,22 @@ impl Ledger {
             }
         }
         set!(project, "project");
+        if t.project != before.project {
+            let now = self.now();
+            if let Some(old_k) = before.key.as_deref() {
+                self.store
+                    .add_key_alias(old_k, "task", &t.id.0, now)
+                    .await
+                    .map_err(db)?;
+            }
+            let new_key = self
+                .store
+                .mint_task_key(t.project.as_deref(), now)
+                .await
+                .map_err(db)?;
+            changes.push(("key", t.key.clone(), Some(new_key.clone())));
+            t.key = Some(new_key);
+        }
         set!(harness, "harness");
         if let Some(v) = patch.blockers
             && v != t.blockers
@@ -2854,6 +2921,8 @@ impl Ledger {
         session: Option<&str>,
     ) -> R<Task> {
         let mut t = self.load(id).await?;
+        let canonical_id = t.id.clone();
+        let id = &canonical_id;
         tools::project_gate::check_not_archived(t.project.as_deref())?;
         self.check_home(actor, &t)?;
         // 243 D9: `task_move review → done | todo | doing` on a graph verdict stage maps to
@@ -3019,6 +3088,8 @@ impl Ledger {
         session: Option<&str>,
     ) -> R<Task> {
         let mut t = self.load(id).await?;
+        let canonical_id = t.id.clone();
+        let id = &canonical_id;
         tools::project_gate::check_not_archived(t.project.as_deref())?;
         self.check_home(actor, &t)?;
         let why = why.trim();
@@ -3355,6 +3426,8 @@ impl Ledger {
         actor: &str,
     ) -> R<(Task, Option<CheckoutTransfer>)> {
         let mut t = self.load(id).await?;
+        let canonical_id = t.id.clone();
+        let _id = &canonical_id;
         tools::project_gate::check_not_archived(t.project.as_deref())?;
         if !acts_for(actor, &t.owner) {
             return Err(format!("not the owner ({})", t.owner));
@@ -3614,6 +3687,8 @@ impl Ledger {
             }
         };
         let t = self.load(id).await?;
+        let canonical_id = t.id.clone();
+        let id = &canonical_id;
         tools::project_gate::check_not_archived(t.project.as_deref())?;
         let mut parent = None;
         for b in t
@@ -3749,8 +3824,8 @@ impl Ledger {
     /// (the latest replaces) and its `**review requested**` block in the thread.
     /// 132 D3: `options` are the next moves after approval (≤ 4, one `recommended`).
     pub async fn review_packet(&self, m: crate::ReviewPacket) -> R<packet::Packet> {
-        let id = &m.id;
-        let t = self.load(id).await?;
+        let t = self.load(&m.id).await?;
+        let id = &t.id;
         let p = packet::Packet {
             key: packet::review_key(id),
             task: id.clone(),
@@ -5232,6 +5307,9 @@ impl Ledger {
         session: Option<&str>,
     ) -> R<()> {
         let t = self.load(id).await?;
+        let canonical_id = t.id.clone();
+        let id = &canonical_id;
+        let _ = id;
         self.check_home(actor, &t)?;
         self.event(
             &t,
@@ -5373,12 +5451,32 @@ impl Ledger {
 
     /// Visibility-filtered `task_list` query ordered by `updated_ms` descending.
     pub async fn list_visible(&self, query: &TaskListQuery, actor: &str) -> R<TaskListPage> {
+        let resolved_parent = match &query.parent {
+            Some(p) => Some(
+                self.store
+                    .resolve_task_id(&p.0)
+                    .await
+                    .map_err(db)?
+                    .unwrap_or_else(|_| p.clone()),
+            ),
+            None => None,
+        };
+        let resolved_item = match &query.item {
+            Some(i) => Some(
+                self.store
+                    .resolve_item_id(&i.0)
+                    .await
+                    .map_err(db)?
+                    .unwrap_or_else(|_| i.clone()),
+            ),
+            None => None,
+        };
         let filter = TaskFilter {
             owner: query.owner.as_ref().map(ToString::to_string),
             state: query.state.clone(),
             engine: None,
             project: query.project.clone(),
-            item: query.item.as_ref().map(|i| i.0.clone()),
+            item: resolved_item.as_ref().map(|i| i.0.clone()),
             here: false,
         };
         let mut tasks = self.store.list(&filter).await.map_err(db)?;
@@ -5386,7 +5484,7 @@ impl Ledger {
             if !self.can_see(actor, t) {
                 return false;
             }
-            if let Some(p) = &query.parent
+            if let Some(p) = &resolved_parent
                 && t.parent.as_ref() != Some(p)
             {
                 return false;

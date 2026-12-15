@@ -44,7 +44,7 @@ export function TaskChips({
               {b.title}
             </Link>
           )}
-          <span className="text-fg-tertiary">{shortId(b.id)}</span>
+          <span className="font-mono text-fg-tertiary">{b.key ?? shortId(b.id)}</span>
           <button type="button" aria-label={`Remove ${b.title}`} className="rounded-full hover:bg-layer-2" disabled={disabled} onClick={() => onRemove(b)}>
             <X className="size-3" />
           </button>
