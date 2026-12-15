@@ -480,6 +480,69 @@ export function McpAppFrame({
         className,
       )}
     >
+      {/* Slim non-overlapping chrome bar: server label, Q1 visible domain indicator, error chip, fullscreen toggle */}
+      <div className="flex items-center justify-between gap-2 border-b border-border-subtle/70 bg-layer-1/90 px-2.5 py-1 text-[11px] text-fg-secondary">
+        <span className="truncate font-mono text-[11px] text-fg-tertiary">{server}</span>
+        <div className="flex shrink-0 items-center gap-0.5">
+          <button
+            type="button"
+            title={domainTitle}
+            onClick={() => declaredDomains.length > 0 && setShowDomains((v) => !v)}
+            className={cn(
+              'inline-flex h-6 items-center gap-1 rounded px-1.5 text-[11px] font-medium text-fg-secondary',
+              declaredDomains.length > 0 && 'hover:bg-layer-2 hover:text-fg',
+            )}
+          >
+            {strictOffline && declaredDomains.length > 0 ? (
+              <ShieldOff className="h-3 w-3 text-fg-tertiary" />
+            ) : declaredDomains.length > 0 ? (
+              <Globe className="h-3 w-3 text-fg-accent" />
+            ) : (
+              <Shield className="h-3 w-3 text-fg-tertiary" />
+            )}
+            <span>{domainBadgeText}</span>
+          </button>
+
+          {hasErrors && (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-6 px-1.5 text-[11px] text-danger"
+              aria-pressed={showErrors}
+              onClick={() => setShowErrors((v) => !v)}
+            >
+              {errors.length} {errors.length === 1 ? 'error' : 'errors'}
+            </Button>
+          )}
+
+          <Button
+            variant="ghost"
+            size="icon"
+            className="h-6 w-6"
+            aria-label={displayMode === 'fullscreen' ? 'Exit fullscreen' : 'Expand view'}
+            onClick={() => setDisplayMode((m) => (m === 'fullscreen' ? 'inline' : 'fullscreen'))}
+          >
+            {displayMode === 'fullscreen' ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+          </Button>
+        </div>
+      </div>
+
+      {showDomains && declaredDomains.length > 0 && (
+        <div className="border-b border-border-subtle bg-layer-1 px-3 py-2 text-xs text-fg-secondary">
+          <div className="mb-1 flex items-center justify-between font-medium text-fg">
+            <span>{strictOffline ? 'Blocked external domains (strict offline)' : `Allowed external domains · ${server}`}</span>
+            <button type="button" onClick={() => setShowDomains(false)} aria-label="Close domain list" className="text-fg-tertiary hover:text-fg">
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          <ul className="space-y-0.5 font-mono text-[11px]">
+            {declaredDomains.map((d) => (
+              <li key={d}>{d}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+
       {mount === 'gate' && weight ? (
         <div
           style={{ height: Math.min(height ?? RESERVE, RESERVE) }}
@@ -511,73 +574,6 @@ export function McpAppFrame({
         />
       ) : (
         <div style={{ height: height ?? RESERVE }} className="animate-pulse rounded-xl bg-layer-2" />
-      )}
-
-      {/* Hover/focus toolbar: Q1 domain indicator, fullscreen toggle, and error chip */}
-      <div
-        className={cn(
-          'absolute top-2 right-2 flex items-center gap-0.5 rounded-md bg-layer-1/85 px-1 py-0.5 backdrop-blur-sm transition-opacity',
-          hasErrors || showDomains || displayMode === 'fullscreen'
-            ? 'opacity-100'
-            : 'opacity-0 group-hover:opacity-100 focus-within:opacity-100 pointer-coarse:opacity-100',
-        )}
-      >
-        <button
-          type="button"
-          title={domainTitle}
-          onClick={() => declaredDomains.length > 0 && setShowDomains((v) => !v)}
-          className={cn(
-            'inline-flex h-6 items-center gap-1 rounded px-1.5 text-[11px] font-medium text-fg-secondary',
-            declaredDomains.length > 0 && 'hover:bg-layer-2 hover:text-fg',
-          )}
-        >
-          {strictOffline && declaredDomains.length > 0 ? (
-            <ShieldOff className="h-3 w-3 text-fg-tertiary" />
-          ) : declaredDomains.length > 0 ? (
-            <Globe className="h-3 w-3 text-fg-accent" />
-          ) : (
-            <Shield className="h-3 w-3 text-fg-tertiary" />
-          )}
-          <span>{domainBadgeText}</span>
-        </button>
-
-        {hasErrors && (
-          <Button
-            variant="ghost"
-            size="sm"
-            className="h-6 px-1.5 text-[11px] text-danger"
-            aria-pressed={showErrors}
-            onClick={() => setShowErrors((v) => !v)}
-          >
-            {errors.length} {errors.length === 1 ? 'error' : 'errors'}
-          </Button>
-        )}
-
-        <Button
-          variant="ghost"
-          size="icon"
-          className="h-6 w-6"
-          aria-label={displayMode === 'fullscreen' ? 'Exit fullscreen' : 'Expand view'}
-          onClick={() => setDisplayMode((m) => (m === 'fullscreen' ? 'inline' : 'fullscreen'))}
-        >
-          {displayMode === 'fullscreen' ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
-        </Button>
-      </div>
-
-      {showDomains && declaredDomains.length > 0 && (
-        <div className="border-t border-border-subtle bg-layer-1 px-3 py-2 text-xs text-fg-secondary">
-          <div className="mb-1 flex items-center justify-between font-medium text-fg">
-            <span>{strictOffline ? 'Blocked external domains (strict offline)' : `Allowed external domains · ${server}`}</span>
-            <button type="button" onClick={() => setShowDomains(false)} aria-label="Close domain list" className="text-fg-tertiary hover:text-fg">
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </div>
-          <ul className="space-y-0.5 font-mono text-[11px]">
-            {declaredDomains.map((d) => (
-              <li key={d}>{d}</li>
-            ))}
-          </ul>
-        </div>
       )}
 
       {showErrors && hasErrors && (
