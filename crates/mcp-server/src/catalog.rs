@@ -4,20 +4,21 @@
 //! and artifact tools (§12.5); results pass the vault's redaction like tool output; every call
 //! appends one audit line.
 
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Instant;
 
 use rmcp::handler::server::common::schema_for_type;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
-    ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
-    ToolAnnotations,
+    ListResourcesResult, ListToolsResult, MetaObject, PaginatedRequestParams,
+    ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult, Resource,
+    ResourceContents, ServerCapabilities, ServerConfig, Tool, ToolAnnotations,
 };
 use rmcp::service::{RequestContext, RoleServer};
 use rmcp::{ErrorData, ServerHandler};
 use schemars::JsonSchema;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::audit::{Audit, args_sha256};
 use crate::{AuditLine, Rpc, RpcError};
@@ -26,6 +27,21 @@ use crate::{AuditLine, Rpc, RpcError};
 pub const DEFAULT_LIMIT: u32 = 50;
 /// 158 §12.4: no list returns more than this per call.
 pub const MAX_LIMIT: u32 = 200;
+
+/// 246 §5: MCP App resource URI for theuth's json-render renderer.
+pub const JSON_RENDER_RESOURCE_URI: &str = "ui://theuth/json-render.html";
+/// 246 §2: SEP-1865 MCP App MIME type.
+pub const MCP_APP_MIME_TYPE: &str = "text/html;profile=mcp-app";
+/// 246 §5: compiled single-file HTML bundle for `ui://theuth/json-render.html`.
+pub const JSON_RENDER_HTML: &str = include_str!("../assets/json-render.html");
+/// 246 §5: catalog components excluded from `render_ui` (3D artifacts & Deck-only controls).
+pub const RENDER_UI_EXCLUDED_COMPONENTS: [&str; 5] = [
+    "Model3D",
+    "Scene3D",
+    "ActionButton",
+    "StreamControls",
+    "ResultBanner",
+];
 
 /// What `ServerConfig.instructions` says (158 §12.4: route to the smallest tool).
 pub const INSTRUCTIONS: &str = "theuth's data on this machine: meetings (transcripts, summaries, briefs), \
@@ -309,6 +325,13 @@ struct SourceAdd {
     url: String,
 }
 
+#[derive(Deserialize)]
+struct RenderUiArgs {
+    spec: Value,
+    #[serde(default)]
+    title: Option<String>,
+}
+
 // ---- the table ---------------------------------------------------------------------------------
 
 /// One catalogue row: `(name, description, input schema, read-only)`.
@@ -584,9 +607,304 @@ fn table() -> Vec<Row> {
     ]
 }
 
+/// 246 §5: compact component list filtered to the 57 components supported by `render_ui`.
+pub fn render_ui_compact() -> String {
+    surface::catalog_compact()
+        .split(" · ")
+        .filter(|entry| {
+            let name = entry.split('(').next().unwrap_or(entry);
+            !RENDER_UI_EXCLUDED_COMPONENTS.contains(&name)
+        })
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+/// 246 §5: JSON Schema of `render_ui`'s arguments (`{ spec, title? }`), with `$defs` hoisted to
+/// the root so every `#/$defs/…` pointer resolves cleanly and the 5 excluded components removed.
+fn render_ui_input_schema() -> Arc<Map<String, Value>> {
+    static SCHEMA: LazyLock<Arc<Map<String, Value>>> = LazyLock::new(|| {
+        let mut spec_schema = surface::catalog_schema();
+        let defs_key = if spec_schema.get("$defs").is_some() {
+            "$defs"
+        } else {
+            "definitions"
+        };
+        let mut defs = spec_schema
+            .as_object_mut()
+            .and_then(|o| o.remove(defs_key))
+            .unwrap_or_else(|| json!({}));
+        for def_name in ["Element", "Component"] {
+            if let Some(one_of) = defs
+                .get_mut(def_name)
+                .and_then(|c| c.get_mut("oneOf"))
+                .and_then(Value::as_array_mut)
+            {
+                one_of.retain(|variant| {
+                    let name = variant
+                        .get("properties")
+                        .and_then(|p| p.get("type"))
+                        .and_then(|t| t.get("const"))
+                        .and_then(Value::as_str);
+                    !name.is_some_and(|n| RENDER_UI_EXCLUDED_COMPONENTS.contains(&n))
+                });
+            }
+        }
+        if let Some(defs_map) = defs.as_object_mut() {
+            let prefix = format!("#/{defs_key}/");
+            let mut reachable = std::collections::HashSet::new();
+            let mut queue = std::collections::VecDeque::new();
+            collect_refs(&spec_schema, &prefix, &mut reachable, &mut queue);
+            while let Some(name) = queue.pop_front() {
+                if let Some(def) = defs_map.get(&name) {
+                    collect_refs(def, &prefix, &mut reachable, &mut queue);
+                }
+            }
+            defs_map.retain(|k, _| reachable.contains(k));
+        }
+        if let Some(obj) = spec_schema.as_object_mut() {
+            obj.remove("$schema");
+        }
+        let mut root = Map::new();
+        root.insert("type".into(), json!("object"));
+        root.insert("required".into(), json!(["spec"]));
+        root.insert(
+            "properties".into(),
+            json!({
+                "spec": spec_schema,
+                "title": {
+                    "type": "string",
+                    "description": "Optional heading displayed above the rendered visual."
+                }
+            }),
+        );
+        root.insert("additionalProperties".into(), json!(false));
+        if defs.as_object().is_some_and(|m| !m.is_empty()) {
+            root.insert(defs_key.into(), defs);
+        }
+        Arc::new(root)
+    });
+    Arc::clone(&SCHEMA)
+}
+
+fn collect_refs(
+    value: &Value,
+    prefix: &str,
+    seen: &mut std::collections::HashSet<String>,
+    queue: &mut std::collections::VecDeque<String>,
+) {
+    match value {
+        Value::Object(map) => {
+            if let Some(r) = map.get("$ref").and_then(Value::as_str)
+                && let Some(name) = r.strip_prefix(prefix)
+                && seen.insert(name.to_owned())
+            {
+                queue.push_back(name.to_owned());
+            }
+            for v in map.values() {
+                collect_refs(v, prefix, seen, queue);
+            }
+        }
+        Value::Array(arr) => {
+            for v in arr {
+                collect_refs(v, prefix, seen, queue);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn meta_object(v: Value) -> MetaObject {
+    match v {
+        Value::Object(m) => MetaObject(m),
+        _ => MetaObject(Map::new()),
+    }
+}
+
+/// 246 §5: `_meta` attached to `ui://theuth/json-render.html` (zero-egress CSP, no forced border).
+fn mcp_app_resource_meta() -> MetaObject {
+    meta_object(json!({
+        "ui": {
+            "csp": {},
+            "prefersBorder": false
+        }
+    }))
+}
+
+/// 246 §5: the `render_ui` MCP App tool definition.
+fn render_ui_tool() -> Tool {
+    static DESC: LazyLock<String> = LazyLock::new(|| {
+        format!(
+            "Render an interactive visual using theuth's json-render catalog. Components: {}",
+            render_ui_compact()
+        )
+    });
+    Tool::new("render_ui", DESC.as_str(), render_ui_input_schema())
+        .annotate(
+            ToolAnnotations::new()
+                .read_only(true)
+                .destructive(false)
+                .open_world(false),
+        )
+        .with_meta(meta_object(json!({
+            "ui": {
+                "resourceUri": JSON_RENDER_RESOURCE_URI,
+                "visibility": ["model", "app"]
+            }
+        })))
+}
+
+/// 246 §5: the MCP App resources exposed by both `Catalog` (HTTP / edge) and `Bridge` (`t mcp`).
+pub fn mcp_app_resources() -> Vec<Resource> {
+    vec![
+        Resource::new(JSON_RENDER_RESOURCE_URI, "theuth_json_render")
+            .with_description(
+                "Interactive renderer for theuth's 57-component json-render catalog",
+            )
+            .with_mime_type(MCP_APP_MIME_TYPE)
+            .with_size(JSON_RENDER_HTML.len() as u64)
+            .with_meta(mcp_app_resource_meta()),
+    ]
+}
+
+/// 246 §5: serve `ui://theuth/json-render.html` locally from the embedded single-file HTML bundle.
+pub fn read_mcp_app_resource(uri: &str) -> Result<ReadResourceResult, ErrorData> {
+    if uri != JSON_RENDER_RESOURCE_URI {
+        return Err(ErrorData::resource_not_found(
+            format!("unknown resource {uri}"),
+            None,
+        ));
+    }
+    Ok(ReadResourceResult::new(vec![
+        ResourceContents::text(JSON_RENDER_HTML, JSON_RENDER_RESOURCE_URI)
+            .with_mime_type(MCP_APP_MIME_TYPE)
+            .with_meta(mcp_app_resource_meta()),
+    ]))
+}
+
+fn component_name(c: &surface::Component) -> &'static str {
+    match c {
+        surface::Component::Model3D(_) => "Model3D",
+        surface::Component::Scene3D(_) => "Scene3D",
+        surface::Component::ActionButton(_) => "ActionButton",
+        surface::Component::StreamControls(_) => "StreamControls",
+        surface::Component::ResultBanner(_) => "ResultBanner",
+        _ => "",
+    }
+}
+
+fn is_inline_data_image(src: &str) -> bool {
+    src.get(..11)
+        .is_some_and(|p| p.eq_ignore_ascii_case("data:image/"))
+}
+
+fn escape_pointer(token: &str) -> String {
+    token.replace('~', "~0").replace('/', "~1")
+}
+
+fn strip_null_fields(v: &mut Value) {
+    match v {
+        Value::Object(map) => {
+            map.retain(|_, val| !val.is_null());
+            for val in map.values_mut() {
+                strip_null_fields(val);
+            }
+        }
+        Value::Array(arr) => {
+            for val in arr.iter_mut() {
+                strip_null_fields(val);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// 246 §5: validate a `render_ui` spec and build its plain-text fallback + `structuredContent`.
+fn execute_render_ui(a: RenderUiArgs) -> Result<Out, Error> {
+    let raw = serde_json::to_string(&a.spec)
+        .map_err(|e| Error::Tool(format!("invalid spec JSON: {e}")))?;
+    let parsed = surface::parse(&raw).map_err(|errs| {
+        let msg = errs
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        Error::Tool(msg)
+    })?;
+
+    let mut extra_errs = Vec::new();
+    for (id, el) in &parsed.spec.elements {
+        let p = format!("/elements/{}", escape_pointer(id));
+        let excluded = component_name(&el.component);
+        if !excluded.is_empty() {
+            extra_errs.push(surface::SpecError {
+                path: format!("{p}/type"),
+                message: format!(
+                    "component {excluded:?} is not supported in render_ui (excluded from MCP App catalog)"
+                ),
+            });
+        }
+        if let surface::Component::Image(img) = &el.component
+            && !is_inline_data_image(&img.src)
+        {
+            extra_errs.push(surface::SpecError {
+                path: format!("{p}/props/src"),
+                message:
+                    "Image src must be an inline data:image/ URL (external URLs are blocked under zero-egress CSP)"
+                        .to_owned(),
+            });
+        }
+    }
+    if !extra_errs.is_empty() {
+        let msg = extra_errs
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        return Err(Error::Tool(msg));
+    }
+
+    let rendered = surface::spec_lines(&parsed.spec, 80)
+        .or_else(|| surface::spec_lines(&parsed.spec, 0))
+        .map(|lines| {
+            lines
+                .into_iter()
+                .map(|line| {
+                    line.into_iter()
+                        .map(|span| span.text)
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .unwrap_or_default();
+
+    let title = a
+        .title
+        .map(|t| t.trim().to_owned())
+        .filter(|t| !t.is_empty());
+    let text = match &title {
+        Some(t) if !rendered.is_empty() => format!("# {t}\n\n{rendered}"),
+        Some(t) => format!("# {t}"),
+        None => rendered,
+    };
+
+    let mut spec_value = serde_json::to_value(&parsed.spec).unwrap_or(Value::Null);
+    strip_null_fields(&mut spec_value);
+    let mut structured = Map::new();
+    structured.insert("spec".into(), spec_value);
+    if let Some(t) = title {
+        structured.insert("title".into(), Value::String(t));
+    }
+
+    Ok(Out::Structured {
+        text,
+        structured: Value::Object(structured),
+    })
+}
+
 /// The tools as clients see them.
 pub fn tools() -> Vec<Tool> {
-    table()
+    let mut out: Vec<Tool> = table()
         .into_iter()
         .map(|(name, desc, schema, read_only)| {
             Tool::new(name, desc, schema).annotate(
@@ -596,20 +914,26 @@ pub fn tools() -> Vec<Tool> {
                     .open_world(false),
             )
         })
-        .collect()
+        .collect();
+    out.push(render_ui_tool());
+    out
 }
 
 /// Tool names in catalogue order.
 pub fn names() -> Vec<&'static str> {
-    table().into_iter().map(|t| t.0).collect()
+    let mut out: Vec<&'static str> = table().into_iter().map(|t| t.0).collect();
+    out.push("render_ui");
+    out
 }
 
 // ---- the handler -------------------------------------------------------------------------------
 
-/// What a tool hands back: JSON (pretty-printed for the client) or plain text.
+/// What a tool hands back: JSON (pretty-printed for the client), plain text, or dual text +
+/// structured content (used by `render_ui` for MCP Apps).
 enum Out {
     Json(Value),
     Text(String),
+    Structured { text: String, structured: Value },
 }
 
 fn args<T: serde::de::DeserializeOwned>(req: &CallToolRequestParams) -> Result<T, ErrorData> {
@@ -1007,6 +1331,10 @@ impl Catalog {
                         .await?,
                 )
             }
+            "render_ui" => {
+                let a: RenderUiArgs = args(req)?;
+                execute_render_ui(a)?
+            }
             other => {
                 return Err(Error::Protocol(ErrorData::invalid_params(
                     format!("unknown tool {other}"),
@@ -1044,9 +1372,9 @@ impl From<String> for Error {
     }
 }
 
-/// What one call produced, after redaction: the tool's text and whether it is an error. This is
-/// the wire shape of `mcp_server_call` (158 §12.3): the stdio bridge turns it back into a
-/// `CallToolResult`, so stdio and HTTP return identical bytes.
+/// What one call produced, after redaction: the tool's text, optional structured content, and
+/// whether it is an error. This is the wire shape of `mcp_server_call` (158 §12.3, 246 §5): the
+/// stdio bridge turns it back into a `CallToolResult`, so stdio and HTTP return identical bytes.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, Deserialize, JsonSchema)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct McpCallResult {
@@ -1054,24 +1382,34 @@ pub struct McpCallResult {
     pub is_error: bool,
     /// The one text content block.
     pub text: String,
+    /// Optional structured content payload (246 §5: `render_ui` validated spec for MCP Apps).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub structured_content: Option<Value>,
 }
 
 impl From<McpCallResult> for CallToolResult {
     fn from(r: McpCallResult) -> Self {
         let content = vec![ContentBlock::text(r.text)];
-        if r.is_error {
+        let mut out = if r.is_error {
             CallToolResult::error(content)
         } else {
             CallToolResult::success(content)
-        }
+        };
+        out.structured_content = r.structured_content;
+        out
     }
 }
 
 /// The `ServerConfig` both transports announce.
 pub fn server_info() -> ServerConfig {
-    ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-        .with_server_info(Implementation::new("theuth", platform::version::get()))
-        .with_instructions(INSTRUCTIONS)
+    ServerConfig::new(
+        ServerCapabilities::builder()
+            .enable_tools()
+            .enable_resources()
+            .build(),
+    )
+    .with_server_info(Implementation::new("theuth", platform::version::get()))
+    .with_instructions(INSTRUCTIONS)
 }
 
 impl Catalog {
@@ -1102,15 +1440,29 @@ impl Catalog {
                 Ok(McpCallResult {
                     is_error: false,
                     text: serde_json::to_string_pretty(&v).unwrap_or_default(),
+                    structured_content: None,
                 })
             }
             Ok(Out::Text(s)) => Ok(McpCallResult {
                 is_error: false,
                 text: self.vault.redact(&s).into_owned(),
+                structured_content: None,
             }),
+            Ok(Out::Structured {
+                text,
+                mut structured,
+            }) => {
+                self.vault.redact_value(&mut structured);
+                Ok(McpCallResult {
+                    is_error: false,
+                    text: self.vault.redact(&text).into_owned(),
+                    structured_content: Some(structured),
+                })
+            }
             Err(Error::Tool(text)) => Ok(McpCallResult {
                 is_error: true,
-                text,
+                text: self.vault.redact(&text).into_owned(),
+                structured_content: None,
             }),
             Err(Error::Protocol(e)) => Err(e),
         }
@@ -1130,6 +1482,22 @@ impl ServerHandler for Catalog {
         Ok(ListToolsResult::with_all_items(tools()))
     }
 
+    async fn list_resources(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListResourcesResult, ErrorData> {
+        Ok(ListResourcesResult::with_all_items(mcp_app_resources()))
+    }
+
+    async fn read_resource(
+        &self,
+        request: ReadResourceRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ReadResourceResponse, ErrorData> {
+        read_mcp_app_resource(&request.uri).map(Into::into)
+    }
+
     async fn call_tool(
         &self,
         req: CallToolRequestParams,
@@ -1144,6 +1512,7 @@ impl ServerHandler for Catalog {
 }
 
 /// The stdio side of `t mcp` (158 §12.3): a transport only. `list_tools` is the static table;
+/// `list_resources`/`read_resource` serve the embedded MCP App HTML locally with zero engine RPCs;
 /// every `call_tool` is one `mcp_server_call` on the engine, which runs [`Catalog::call`] with
 /// the vault and the audit file — the stdio bridge never sees an unredacted byte.
 #[derive(Clone)]
@@ -1171,6 +1540,22 @@ impl ServerHandler for Bridge {
         Ok(ListToolsResult::with_all_items(tools()))
     }
 
+    async fn list_resources(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListResourcesResult, ErrorData> {
+        Ok(ListResourcesResult::with_all_items(mcp_app_resources()))
+    }
+
+    async fn read_resource(
+        &self,
+        request: ReadResourceRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ReadResourceResponse, ErrorData> {
+        read_mcp_app_resource(&request.uri).map(Into::into)
+    }
+
     async fn call_tool(
         &self,
         req: CallToolRequestParams,
@@ -1196,5 +1581,327 @@ impl ServerHandler for Bridge {
         let r: McpCallResult = serde_json::from_value(v)
             .map_err(|e| ErrorData::internal_error(format!("mcp_server_call reply: {e}"), None))?;
         Ok(CallToolResult::from(r).into())
+    }
+}
+
+#[cfg(test)]
+mod mcp_app_tests {
+    use super::*;
+    use std::collections::{HashSet, VecDeque};
+
+    struct NoopRpc;
+
+    #[async_trait::async_trait]
+    impl Rpc for NoopRpc {
+        async fn call(&self, method: &str, _params: Vec<Value>) -> Result<Value, RpcError> {
+            Err(RpcError::Call(format!("unexpected rpc {method}")))
+        }
+    }
+
+    async fn test_catalog(dir: &std::path::Path, secret: Option<(&str, &str)>) -> Catalog {
+        let vault = secrets::Vault::open(dir, secrets::KeyStore::File)
+            .await
+            .unwrap();
+        if let Some((k, v)) = secret {
+            vault.set(k, v, None, "test").await.unwrap();
+        }
+        Catalog::new(Arc::new(NoopRpc), "test", Audit::new(dir), Arc::new(vault))
+    }
+
+    fn obj(v: Value) -> Map<String, Value> {
+        match v {
+            Value::Object(m) => m,
+            _ => panic!("expected object"),
+        }
+    }
+
+    #[test]
+    fn render_ui_schema_and_compact_have_57_components_and_valid_refs() {
+        let compact = render_ui_compact();
+        let entries: Vec<&str> = compact.split(" · ").collect();
+        assert_eq!(entries.len(), 57, "expected 57 components, got {}", entries.len());
+        for excluded in RENDER_UI_EXCLUDED_COMPONENTS {
+            assert!(
+                !entries.iter().any(|e| e.starts_with(&format!("{excluded}("))),
+                "excluded component {excluded} leaked into compact catalog"
+            );
+        }
+        for included in ["Card", "Graph", "StateMachine", "Entities", "Swimlane", "GraphDelta", "BarChart", "Sankey", "Fishbone"] {
+            assert!(
+                entries.iter().any(|e| e.starts_with(&format!("{included}("))),
+                "expected component {included} in compact catalog"
+            );
+        }
+
+        let tool = tools().into_iter().find(|t| t.name == "render_ui").expect("render_ui tool");
+        let ann = tool.annotations.as_ref().expect("annotations");
+        assert_eq!(ann.read_only_hint, Some(true));
+        assert_eq!(ann.destructive_hint, Some(false));
+
+        let meta = tool.meta.as_ref().expect("_meta");
+        assert_eq!(
+            meta.0.get("ui"),
+            Some(&json!({
+                "resourceUri": JSON_RENDER_RESOURCE_URI,
+                "visibility": ["model", "app"]
+            }))
+        );
+        assert!(
+            !meta.0.contains_key("ui/resourceUri"),
+            "server must emit _meta.ui.resourceUri only, not deprecated flat key"
+        );
+
+        let schema = Value::Object(tool.input_schema.as_ref().clone());
+        let defs = schema["$defs"].as_object().expect("root $defs");
+        let one_of = defs["Element"]["oneOf"].as_array().expect("Element.oneOf");
+        assert_eq!(one_of.len(), 57);
+        for excluded in RENDER_UI_EXCLUDED_COMPONENTS {
+            assert!(
+                !one_of.iter().any(|v| v["properties"]["type"]["const"] == excluded),
+                "excluded variant {excluded} leaked into Element.oneOf"
+            );
+            assert!(
+                !defs.contains_key(&format!("{excluded}Props")),
+                "excluded props def {excluded}Props leaked into $defs"
+            );
+        }
+        let mut refs = HashSet::new();
+        let mut q = VecDeque::new();
+        collect_refs(&schema, "#/$defs/", &mut refs, &mut q);
+        for r in &refs {
+            assert!(defs.contains_key(r), "dangling $ref #/$defs/{r}");
+        }
+    }
+
+    #[tokio::test]
+    async fn render_ui_valid_spec_returns_structured_content_and_text_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let cat = test_catalog(dir.path(), None).await;
+        let spec = json!({
+            "root": "c",
+            "elements": {
+                "c": { "type": "Card", "props": { "title": "Summary" }, "children": ["m", "t"] },
+                "m": { "type": "Metric", "props": { "label": "Latency", "value": "42 ms", "trend": "down" }, "children": [] },
+                "t": { "type": "Table", "props": { "columns": ["Service", "Status"], "rows": [["api", "ok"], ["db", "ok"]] }, "children": [] }
+            }
+        });
+        let res = cat
+            .call("render_ui", obj(json!({ "spec": spec, "title": "Health Check" })), "inspector")
+            .await
+            .unwrap();
+        assert!(!res.is_error, "unexpected error: {}", res.text);
+        assert!(res.text.contains("# Health Check"), "missing title in fallback: {}", res.text);
+        assert!(res.text.contains("Latency"), "missing metric in fallback: {}", res.text);
+        assert!(res.text.contains("Service"), "missing table in fallback: {}", res.text);
+        let structured = res.structured_content.as_ref().expect("structured_content");
+        assert_eq!(structured["title"], "Health Check");
+        assert_eq!(structured["spec"]["root"], "c");
+        assert!(
+            structured["spec"]["elements"]["c"]["props"].get("description").is_none(),
+            "omitted optional props must not serialize as null: {}",
+            structured["spec"]
+        );
+        assert!(
+            structured["spec"]["elements"]["m"]["props"].get("spark").is_none(),
+            "omitted optional props must not serialize as null: {}",
+            structured["spec"]
+        );
+
+        let wire = CallToolResult::from(res);
+        assert_eq!(wire.is_error, Some(false));
+        assert_eq!(wire.structured_content.as_ref().unwrap()["title"], "Health Check");
+    }
+
+    #[tokio::test]
+    async fn render_ui_invalid_spec_returns_located_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let cat = test_catalog(dir.path(), None).await;
+        let bad = json!({
+            "root": "missing",
+            "elements": {
+                "t": { "type": "Table", "props": { "columns": ["A", "B"], "rows": [["only-one"]] }, "children": [] }
+            }
+        });
+        let res = cat
+            .call("render_ui", obj(json!({ "spec": bad })), "inspector")
+            .await
+            .unwrap();
+        assert!(res.is_error, "expected is_error for invalid spec");
+        assert!(res.structured_content.is_none());
+        assert!(res.text.contains("/root"), "expected /root error: {}", res.text);
+        assert!(res.text.contains("/elements/t/props/rows/0"), "expected row error: {}", res.text);
+    }
+
+    #[tokio::test]
+    async fn security_render_ui_rejects_excluded_components() {
+        let dir = tempfile::tempdir().unwrap();
+        let cat = test_catalog(dir.path(), None).await;
+        let cases = [
+            ("Model3D", json!({ "artifact": "chair.glb" })),
+            (
+                "Scene3D",
+                json!({
+                    "spec": {
+                        "v": 1,
+                        "camera": { "mode": "perspective", "target": [0, 0, 0], "distance": 4.0, "yaw": 35, "pitch": 18, "fov": 42 },
+                        "layers": [{ "kind": "points", "points": [[0, 0, 0], [1, 1, 1]], "color": "#7fb2ff" }]
+                    }
+                }),
+            ),
+            ("ActionButton", json!({ "label": "Run", "action": "deploy" })),
+            ("StreamControls", json!({ "title": "Stream" })),
+            ("ResultBanner", json!({ "title": "Result" })),
+        ];
+        for (name, props) in cases {
+            let spec = json!({
+                "root": "x",
+                "elements": {
+                    "x": { "type": name, "props": props, "children": [] }
+                }
+            });
+            let res = cat
+                .call("render_ui", obj(json!({ "spec": spec })), "attacker")
+                .await
+                .unwrap();
+            assert!(res.is_error, "excluded component {name} must be rejected");
+            assert!(res.structured_content.is_none(), "excluded component {name} must not return structuredContent");
+            assert!(
+                res.text.contains("/elements/x/type"),
+                "expected located error for {name}, got: {}",
+                res.text
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn security_render_ui_rejects_external_image_urls() {
+        let dir = tempfile::tempdir().unwrap();
+        let cat = test_catalog(dir.path(), None).await;
+        for bad_src in [
+            "https://evil.example/exfil.png",
+            "http://127.0.0.1:7788/beacon.gif",
+            "javascript:alert(1)",
+        ] {
+            let spec = json!({
+                "root": "img",
+                "elements": {
+                    "img": { "type": "Image", "props": { "src": bad_src, "alt": "pic" }, "children": [] }
+                }
+            });
+            let res = cat
+                .call("render_ui", obj(json!({ "spec": spec })), "attacker")
+                .await
+                .unwrap();
+            assert!(res.is_error, "external/unsafe image src {bad_src} must be rejected");
+            assert!(res.structured_content.is_none());
+            assert!(
+                res.text.contains("/elements/img/props/src"),
+                "expected located src error for {bad_src}, got: {}",
+                res.text
+            );
+        }
+
+        // Inline data:image/ is permitted under zero-egress CSP.
+        let ok_spec = json!({
+            "root": "img",
+            "elements": {
+                "img": {
+                    "type": "Image",
+                    "props": {
+                        "src": "data:image/png;base64,iVBORw0KGgo=",
+                        "alt": "inline"
+                    },
+                    "children": []
+                }
+            }
+        });
+        let ok = cat
+            .call("render_ui", obj(json!({ "spec": ok_spec })), "inspector")
+            .await
+            .unwrap();
+        assert!(!ok.is_error, "data:image/ must be accepted: {}", ok.text);
+        assert!(ok.structured_content.is_some());
+    }
+
+    #[tokio::test]
+    async fn security_render_ui_redacts_vault_secrets_in_text_and_structured() {
+        let dir = tempfile::tempdir().unwrap();
+        let secret = "hunter2-mcp-secret-value";
+        let cat = test_catalog(dir.path(), Some(("mcp.test.key", secret))).await;
+        let spec = json!({
+            "root": "t",
+            "elements": {
+                "t": { "type": "Text", "props": { "text": format!("leaked: {secret}") }, "children": [] }
+            }
+        });
+        let res = cat
+            .call(
+                "render_ui",
+                obj(json!({ "spec": spec, "title": format!("Title {secret}") })),
+                "inspector",
+            )
+            .await
+            .unwrap();
+        assert!(!res.is_error);
+        assert!(!res.text.contains(secret), "secret leaked in text: {}", res.text);
+        let structured_str = serde_json::to_string(&res.structured_content).unwrap();
+        assert!(
+            !structured_str.contains(secret),
+            "secret leaked in structuredContent: {structured_str}"
+        );
+    }
+
+    #[test]
+    fn security_read_resource_rejects_non_allowlisted_uris_and_has_zero_egress_csp() {
+        for bad_uri in [
+            "",
+            "file:///etc/passwd",
+            "https://evil.example/app.html",
+            "ui://theuth/json-render.html?next=https://evil.example",
+            "ui://theuth/../secret.html",
+            "ui://other/json-render.html",
+        ] {
+            let err = read_mcp_app_resource(bad_uri)
+                .expect_err(&format!("non-allowlisted URI {bad_uri:?} must be rejected"));
+            assert!(
+                err.message.contains("unknown resource"),
+                "unexpected error for {bad_uri:?}: {err:?}"
+            );
+        }
+
+        let listed = mcp_app_resources();
+        assert_eq!(listed.len(), 1);
+        let r = &listed[0];
+        assert_eq!(r.uri, JSON_RENDER_RESOURCE_URI);
+        assert_eq!(r.name, "theuth_json_render");
+        assert_eq!(r.mime_type.as_deref(), Some(MCP_APP_MIME_TYPE));
+        assert_eq!(
+            r.meta.as_ref().unwrap().0.get("ui"),
+            Some(&json!({ "csp": {}, "prefersBorder": false }))
+        );
+
+        let read = read_mcp_app_resource(JSON_RENDER_RESOURCE_URI).unwrap();
+        assert_eq!(read.contents.len(), 1);
+        match &read.contents[0] {
+            ResourceContents::TextResourceContents {
+                uri,
+                mime_type,
+                text,
+                meta,
+            } => {
+                assert_eq!(uri, JSON_RENDER_RESOURCE_URI);
+                assert_eq!(mime_type.as_deref(), Some(MCP_APP_MIME_TYPE));
+                assert_eq!(
+                    meta.as_ref().unwrap().0.get("ui"),
+                    Some(&json!({ "csp": {}, "prefersBorder": false }))
+                );
+                let head = text.get(..256).unwrap_or(text).to_ascii_lowercase();
+                assert!(head.contains("<!doctype html>"), "expected HTML5 doctype");
+                assert!(text.len() <= 10 * 1024 * 1024, "bundle exceeds 10 MiB MCP App cap");
+                assert!(!text.contains("<link "), "singlefile bundle must have no external <link> tags");
+                assert!(!text.contains("<script src=\"http"), "singlefile bundle must have no external script URLs");
+            }
+            other => panic!("expected TextResourceContents, got {other:?}"),
+        }
     }
 }
