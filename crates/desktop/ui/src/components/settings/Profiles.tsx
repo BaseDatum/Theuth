@@ -302,12 +302,10 @@ function ProfileList({
                 current ? 'border-border-strong bg-layer-1' : 'border-border-subtle bg-background hover:bg-layer-1',
               )}
             >
-              <span className="flex min-w-0 items-baseline justify-between gap-2">
-                <span className="flex min-w-0 items-center gap-1.5">
-                  <span className="min-w-0 truncate font-mono text-sm font-medium" title={p.name}>{p.name}</span>
-                  {p.builtin && <BuiltinBadge edited={p.source === 'user'} />}
-                </span>
-                <span className="shrink-0 text-xs font-medium text-fg-secondary tabular-nums" title={`${p.measured_bytes.toLocaleString()} bytes · measured for ${p.token_model}`}>
+              <span className="flex min-w-0 items-baseline gap-1.5">
+                <span className="min-w-0 truncate font-mono text-sm font-medium" title={p.name}>{p.name}</span>
+                {p.builtin && <BuiltinBadge edited={p.source === 'user'} />}
+                <span className="ml-auto shrink-0 text-xs font-medium text-fg-secondary tabular-nums" title={`${p.measured_bytes.toLocaleString()} bytes · measured for ${p.token_model}`}>
                   {formatTokens(p.token_size)}
                 </span>
               </span>
