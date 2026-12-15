@@ -3086,7 +3086,10 @@ impl ToolRegistry {
                 self.is_hidden(session, name)
             }
         };
-        self.tools.get(name).filter(|_| !hidden()).cloned()
+        self.tools
+            .get(name)
+            .filter(|t| t.model_visible() && !hidden())
+            .cloned()
     }
 
     /// The one permission decision (12 §5), before anyone is asked: `Deny`
@@ -3915,8 +3918,9 @@ impl Message<ListTools> for ToolRegistry {
         let mut specs: Vec<ToolSpec> = self
             .tools
             .iter()
-            .filter(|(name, _)| {
-                session.is_none_or(|s| !self.is_hidden(s, name) && self.communicable(s, name))
+            .filter(|(name, t)| {
+                t.model_visible()
+                    && session.is_none_or(|s| !self.is_hidden(s, name) && self.communicable(s, name))
             })
             .map(|(_, t)| t.spec())
             .filter(|spec| session.is_none_or(|s| self.capped(s, &spec.name, spec.risk).is_none()))

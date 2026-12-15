@@ -123,6 +123,12 @@ pub use journal::{
     Answerer, InstallJournal, JobKind, JobRow, JobState, Journal, NoopJournal, PtyScreenRow,
     QuestionKind, QuestionRow, QuestionState, WaitKind, WaitRow,
 };
+pub use mcp::apps::{
+    MAX_MCP_APP_HTML_BYTES, MAX_MCP_APP_RESOURCE_BYTES, MCP_APP_MIME_TYPE, MCP_APPS_EXTENSION_ID,
+    McpAppCallCapture, McpAppCsp, McpAppResource, McpAppResourceCache, McpAppToolMeta,
+    sanitize_csp as sanitize_mcp_app_csp, take_mcp_app_capture,
+    validate_csp_domain as validate_mcp_app_csp_domain,
+};
 pub use mcp::{
     AddRepo, AddServer, CloseSessionEnvMcp, ListServers, Mcp, McpAuth, McpHomeAction, McpLogin,
     McpLogout, McpProgress, McpServer, McpState, McpTestResult, McpTestStatus, McpToolInfo,
@@ -618,6 +624,20 @@ pub trait ErasedTool: Send + Sync + 'static {
     fn human_only_for(&self, args: &serde_json::Value) -> bool {
         let _ = args;
         self.human_only()
+    }
+    /// Whether this tool is exposed to the LLM (`ListTools`). MCP tools whose
+    /// `_meta.ui.visibility` omits `"model"` (design 246) return `false`.
+    fn model_visible(&self) -> bool {
+        true
+    }
+    /// Whether this tool may be invoked by an embedded MCP App view (`tools/call`).
+    /// Only MCP tools whose `_meta.ui.visibility` includes `"app"` (or omits it) return `true`.
+    fn app_callable(&self) -> bool {
+        false
+    }
+    /// Optional `ui://` resource URI declared on an MCP tool (`_meta.ui.resourceUri`).
+    fn mcp_app_resource_uri(&self) -> Option<&str> {
+        None
     }
     /// [`Tool::human_only_for_session`] on raw args. Default: [`Self::human_only_for`].
     fn human_only_for_session(&self, session: Option<SessionId>, args: &serde_json::Value) -> bool {

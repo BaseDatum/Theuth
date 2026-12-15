@@ -48,6 +48,7 @@ use crate::{
     ToolSource, ToolSpec, git, images, secrets,
 };
 
+pub mod apps;
 mod client;
 pub mod media;
 mod oauth;
@@ -889,6 +890,10 @@ struct McpTool {
     auth_dir: PathBuf,
     /// Shared per-`(server, env)` instance pool.
     env_pool: Arc<EnvMcpPool>,
+    /// Design 246: parsed `_meta.ui` (`resourceUri`, `model_visible`, `app_callable`).
+    app_meta: apps::McpAppToolMeta,
+    /// Shared per-`(server, uri)` `ui://` HTML resource cache.
+    app_cache: Arc<apps::McpAppResourceCache>,
 }
 
 impl ErasedTool for McpTool {
@@ -902,6 +907,18 @@ impl ErasedTool for McpTool {
 
     fn origin(&self) -> String {
         self.origin.clone()
+    }
+
+    fn model_visible(&self) -> bool {
+        self.app_meta.model_visible
+    }
+
+    fn app_callable(&self) -> bool {
+        self.app_meta.app_callable
+    }
+
+    fn mcp_app_resource_uri(&self) -> Option<&str> {
+        self.app_meta.resource_uri.as_deref()
     }
 
     fn call(&self, args: Value, cx: ToolCx) -> BoxFuture<'_, anyhow::Result<ToolOutput>> {
@@ -951,6 +968,47 @@ impl ErasedTool for McpTool {
             };
             let result =
                 client::call_tool(&service, &self.server, params, self.timeouts, &cx).await?;
+            // Design 246: capture raw CallToolResult (and fetch/cache any `ui://` view resource)
+            // before `materialize_output` flattens content blocks for the model.
+            let should_capture =
+                self.app_meta.resource_uri.is_some() || cx.call_id.starts_with("mcp-app:");
+            if should_capture {
+                let (resource, resource_error) = if let Some(uri) = &self.app_meta.resource_uri {
+                    if let Some(cached) = self.app_cache.get(&self.server, uri) {
+                        (Some((*cached).clone()), None)
+                    } else {
+                        match apps::fetch_app_resource(&service, uri).await {
+                            Ok(res) => {
+                                let arc = self.app_cache.insert(&self.server, res);
+                                (Some((*arc).clone()), None)
+                            }
+                            Err(err) => {
+                                tracing::warn!(
+                                    server = %self.server,
+                                    tool = %self.remote_name,
+                                    uri = %uri,
+                                    error = %err,
+                                    "mcp app: failed to fetch ui:// resource"
+                                );
+                                (None, Some(err.to_string()))
+                            }
+                        }
+                    }
+                } else {
+                    (None, None)
+                };
+                apps::put_mcp_app_capture(
+                    cx.session,
+                    cx.call_id.clone(),
+                    apps::capture_from_result(
+                        self.server.clone(),
+                        self.remote_name.clone(),
+                        &result,
+                        resource,
+                        resource_error,
+                    ),
+                );
+            }
             let session = cx.session.to_string();
             let prov_ctx = ProvenanceContext {
                 server: &self.server,
@@ -1409,6 +1467,8 @@ struct Running {
     remote: Vec<rmcp::model::Tool>,
     /// Remote name → registered name, for what is currently registered from this server.
     tools: BTreeMap<String, String>,
+    /// Design 246: remote tool name → parsed `_meta.ui` for tools whose visibility includes `"app"`.
+    app_tools: BTreeMap<String, apps::McpAppToolMeta>,
 }
 
 #[derive(Default)]
@@ -1451,6 +1511,8 @@ struct State {
     logins: ::oauth::Logins,
     /// Per-`(server, env)` MCP instances for active session environments (232 §6).
     env_pool: Arc<EnvMcpPool>,
+    /// Design 246: in-memory LRU cache of validated `ui://` resources per `(server, uri)`.
+    app_cache: Arc<apps::McpAppResourceCache>,
     /// Whether legacy `<data_dir>/oauth/mcp/*.json` files have been migrated into the vault.
     migrated: bool,
 }
@@ -2271,7 +2333,14 @@ impl Message<AddServer> for Mcp {
         // Connect before writing: nothing half-added on hard errors, while a 401
         // OAuth challenge still saves the server so the caller can immediately
         // run `mcp_login` against its recorded challenge.
-        let attempt_res = match attempt(&m.name, &spec, &self.auth_dir).await {
+        let attempt_res = match attempt_with_cache(
+            &m.name,
+            &spec,
+            &self.auth_dir,
+            Some(Arc::clone(&self.state.app_cache)),
+        )
+        .await
+        {
             Ok(ok) => Ok(ok),
             Err(e)
                 if e.downcast_ref::<ClientInitializeError>()
@@ -2302,6 +2371,7 @@ impl Message<AddServer> for Mcp {
         // Keep a healthy connection until its replacement is ready, then drop
         // the old entry so `register` prunes any tools the new server no longer offers.
         self.state.running.remove(&m.name);
+        self.state.app_cache.invalidate_server(&m.name);
         self.state.pending.remove(&m.name);
         self.settle(m.name.clone(), spec, attempt_res, ctx.actor_ref());
         register(
@@ -2563,6 +2633,7 @@ impl Mcp {
             tracing::info!(server = %name, "mcp server dropped");
             // Removing drops `service`, which ends the child / session.
             state.running.remove(&name);
+            state.app_cache.invalidate_server(&name);
         }
         state.errors.retain(|name, _| here.contains_key(name));
         state.login.retain(|name, _| here.contains_key(name));
@@ -2584,9 +2655,10 @@ impl Mcp {
             state.pending.insert(name.clone());
             let me = me.clone();
             let auth_dir = self.auth_dir.clone();
+            let app_cache = Arc::clone(&state.app_cache);
             let task = tokio::spawn({
                 let (name, spec) = (name.clone(), spec.clone());
-                async move { attempt(&name, &spec, &auth_dir).await }
+                async move { attempt_with_cache(&name, &spec, &auth_dir, Some(app_cache)).await }
             });
             tokio::spawn(async move {
                 // A panicking connect is a failed one: `pending` never sticks.
@@ -2730,6 +2802,52 @@ impl Mcp {
                 state.login.remove(&name);
                 state.retry.remove(&name);
                 state.said.insert(name.clone(), "running".to_owned());
+                state.app_cache.invalidate_server(&name);
+
+                // Design 246: index app-callable tools and opportunistically prefetch `ui://`
+                // view resources for connected, non-Gate::Off servers.
+                let mut app_tools = BTreeMap::new();
+                let mut prefetch_uris: Vec<String> = Vec::new();
+                let server_off = state.gates.server_off(&name);
+                for t in &remote {
+                    let meta = apps::parse_tool_meta(t);
+                    if !server_off
+                        && state.gates.for_tool(&name, &t.name) != Some(Gate::Off)
+                        && let Some(uri) = &meta.resource_uri
+                        && !prefetch_uris.contains(uri)
+                    {
+                        prefetch_uris.push(uri.clone());
+                    }
+                    if meta.app_callable {
+                        app_tools.insert(t.name.to_string(), meta);
+                    }
+                }
+                if !prefetch_uris.is_empty() {
+                    let svc = Arc::clone(&service);
+                    let cache = Arc::clone(&state.app_cache);
+                    let srv_name = name.clone();
+                    tokio::spawn(async move {
+                        for uri in prefetch_uris {
+                            if cache.get(&srv_name, &uri).is_some() {
+                                continue;
+                            }
+                            match apps::fetch_app_resource(&svc, &uri).await {
+                                Ok(res) => {
+                                    cache.insert(&srv_name, res);
+                                }
+                                Err(err) => {
+                                    tracing::debug!(
+                                        server = %srv_name,
+                                        uri = %uri,
+                                        error = %err,
+                                        "mcp app: opportunistic prefetch skipped"
+                                    );
+                                }
+                            }
+                        }
+                    });
+                }
+
                 state.running.insert(
                     name,
                     Running {
@@ -2737,6 +2855,7 @@ impl Mcp {
                         service,
                         remote,
                         tools: BTreeMap::new(),
+                        app_tools,
                     },
                 );
                 return;
@@ -2818,6 +2937,7 @@ impl Mcp {
             tracing::info!(server = %name, "mcp server restarting");
             self.state.retry.remove(name);
             if self.state.running.remove(name).is_some() {
+                self.state.app_cache.invalidate_server(name);
                 let _ = self.registry.ask(UnregisterMcpServer(name.clone())).await;
             }
         }
@@ -3271,8 +3391,18 @@ fn http_lifecycle() -> ClientLifecycleMode {
 /// `auth_dir` holds the server's OAuth tokens, `<auth_dir>/<name>.json`.
 /// Strings from the file go through [`expand`] here, at connect, so a
 /// `$(gh auth token)` runs once per connection and not on every reconcile.
+#[cfg(test)]
 async fn connect(name: &str, spec: &ServerSpec, auth_dir: &Path) -> anyhow::Result<Service> {
-    let handler = client::McpClientHandler::new(name.to_owned());
+    connect_with_cache(name, spec, auth_dir, None).await
+}
+
+async fn connect_with_cache(
+    name: &str,
+    spec: &ServerSpec,
+    auth_dir: &Path,
+    app_cache: Option<Arc<apps::McpAppResourceCache>>,
+) -> anyhow::Result<Service> {
+    let handler = client::McpClientHandler::with_app_cache(name.to_owned(), app_cache);
     let service = match &spec.transport {
         #[cfg(not(target_os = "ios"))]
         Transport::Stdio {
@@ -3848,8 +3978,17 @@ fn progress(state: &State) -> McpProgress {
 
 /// Connect and list tools, bounded by [`CONNECT_TIMEOUT`].
 async fn attempt(name: &str, spec: &ServerSpec, auth_dir: &Path) -> Attempt {
+    attempt_with_cache(name, spec, auth_dir, None).await
+}
+
+async fn attempt_with_cache(
+    name: &str,
+    spec: &ServerSpec,
+    auth_dir: &Path,
+    app_cache: Option<Arc<apps::McpAppResourceCache>>,
+) -> Attempt {
     tokio::time::timeout(CONNECT_TIMEOUT, async {
-        let service = connect(name, spec, auth_dir).await?;
+        let service = connect_with_cache(name, spec, auth_dir, app_cache).await?;
         let remote = service.list_all_tools().await?;
         anyhow::Ok((service, remote))
     })
@@ -3887,7 +4026,11 @@ async fn register(
         state.natives = live;
     }
     let offered = |server: &str, t: &rmcp::model::Tool| {
-        state.gates.for_tool(server, &t.name) != Some(Gate::Off)
+        if state.gates.for_tool(server, &t.name) == Some(Gate::Off) {
+            return false;
+        }
+        let meta = apps::parse_tool_meta(t);
+        meta.model_visible || meta.app_callable
     };
     let mut count: HashMap<&str, usize> = HashMap::new();
     for (server, r) in &state.running {
@@ -3920,6 +4063,11 @@ async fn register(
                 continue;
             }
             taken.insert(name.clone(), server.clone());
+            let app_meta = r
+                .app_tools
+                .get(&remote)
+                .cloned()
+                .unwrap_or_else(|| apps::parse_tool_meta(t));
             regs.push((
                 server.clone(),
                 McpTool {
@@ -3946,6 +4094,8 @@ async fn register(
                     server_spec: r.spec.clone(),
                     auth_dir: auth_dir.to_path_buf(),
                     env_pool: Arc::clone(&state.env_pool),
+                    app_meta,
+                    app_cache: Arc::clone(&state.app_cache),
                 },
             ));
         }
