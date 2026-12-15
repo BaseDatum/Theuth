@@ -1299,6 +1299,36 @@ pub struct HarnessInvoke(pub ToolCall);
 #[derive(Debug)]
 pub struct Invoke(pub ToolCall);
 
+/// Design 246: invoke an MCP tool on behalf of an embedded MCP App view.
+/// Enforces same-server binding, `app_callable` visibility (while allowing `!model_visible`),
+/// secret/env_file placeholder rejection, max-1 pending approval card per `(session, view_call_id)`,
+/// and the full [`ToolRegistry::invoke`] risk/policy/approval/environment pipeline.
+#[derive(Clone, Debug)]
+pub struct InvokeMcpApp {
+    /// Owning session.
+    pub session: SessionId,
+    /// Unique call id for this app-initiated invocation (`mcp-app:<uuid>`).
+    pub call_id: String,
+    /// Originating tool call id whose MCP App view initiated this request (rate-limit key).
+    pub view_call_id: String,
+    /// MCP server bound strictly from `mcp_app_views(session, view_call_id)`.
+    pub server: String,
+    /// Registered tool name in [`ToolRegistry`].
+    pub name: String,
+    /// Tool arguments supplied by the view.
+    pub args: serde_json::Value,
+}
+
+/// Design 246: verify `server` is admitted for `session` under `Risk::ReadOnly`
+/// before proxying an MCP App `resources/read` request.
+#[derive(Clone, Debug)]
+pub struct CheckMcpServerAdmitted {
+    /// Owning session.
+    pub session: SessionId,
+    /// MCP server bound strictly from `mcp_app_views`.
+    pub server: String,
+}
+
 /// `ask` → [`ToolOutput`] (216 §10.3): [`Invoke`] for a call an external plugin brokers
 /// (`call`), never the model's. Visibility, policy and the tool's own risk apply as for
 /// [`Invoke`]; when the policy asks, the card is a [`RequestHumanOnly`] (the double and channel
@@ -5214,6 +5244,204 @@ impl Message<InvokeHumanOnly> for ToolRegistry {
         ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
         self.invoke(call, false, Some(requester), ctx)
+    }
+}
+
+impl Message<InvokeMcpApp> for ToolRegistry {
+    type Reply = DelegatedReply<ToolOutput>;
+
+    async fn handle(
+        &mut self,
+        m: InvokeMcpApp,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let (reply, tx) = ctx.reply_sender();
+        let Some(tx) = tx else { return reply };
+
+        // Design 246 §4: untrusted MCP App views may never pass secret or env_file placeholders.
+        if crate::mcp::apps::contains_secret_placeholder(&m.args) {
+            tx.send(ToolOutput::err(
+                "denied: MCP App arguments may not contain secret or env_file placeholders",
+            ));
+            return reply;
+        }
+
+        // Verify tool exists, belongs strictly to `m.server`, is app-callable, and is not hidden
+        // or blocked by loadout / allowlist / env guards for this session.
+        let Some(tool) = self.tools.get(&m.name).cloned() else {
+            tx.send(ToolOutput::err(format!("unknown tool: {}", m.name)));
+            return reply;
+        };
+        let same_server = matches!(
+            tool.source(),
+            ToolSource::Mcp { ref server, .. } if server == &m.server
+        );
+        if !same_server {
+            tx.send(ToolOutput::err(format!(
+                "denied: tool `{}` does not belong to MCP server `{}`",
+                m.name, m.server
+            )));
+            return reply;
+        }
+        if !tool.app_callable() {
+            tx.send(ToolOutput::err(format!(
+                "denied: tool `{}` is not callable by MCP App",
+                m.name
+            )));
+            return reply;
+        }
+        if self.is_hidden(m.session, &m.name) {
+            let text = self
+                .loadout_blocks_tool(m.session, &m.name)
+                .unwrap_or_else(|| format!("unknown tool: {}", m.name));
+            tx.send(ToolOutput::err(text));
+            return reply;
+        }
+
+        let mut call = ToolCall {
+            session: m.session,
+            id: m.call_id,
+            name: m.name,
+            args: m.args,
+            quiet: true,
+        };
+        if self.contact_scoped(call.session) {
+            bound_for_contact(&call.name, &mut call.args);
+        }
+        let mut spec = tool.spec();
+        let admitted = match self.admit(call.session, &call.name) {
+            Ok(a) => a,
+            Err(why) => {
+                tx.send(communication::refused(&call.name, why));
+                return reply;
+            }
+        };
+        let mentions = mentions(&tool, &call.args);
+        let secret_reads = self.secret_reads_for(&tool, &call.name, &call.args);
+        if mentions || !secret_reads.is_empty() {
+            tx.send(ToolOutput::err(
+                "denied: MCP App arguments may not reference vault secrets",
+            ));
+            return reply;
+        }
+        spec.risk = call_risk(&tool, call.session, spec.risk, &call.args);
+        if let Some(why) =
+            self.internal_state_write(call.session, &call.name, spec.risk, &call.args)
+        {
+            tx.send(ToolOutput::err(why));
+            return reply;
+        }
+        let forced = self.forced(
+            call.session,
+            &tool,
+            &call.name,
+            spec.risk,
+            &call.args,
+            &secret_reads,
+        );
+        let root_session = Some(self.root_session_of(call.session));
+        let card = match self.gate(
+            call.session,
+            &call.name,
+            spec.risk,
+            mentions,
+            &secret_reads,
+            forced.as_ref(),
+            &call.args,
+        ) {
+            Ok(a) => a.map(|approval| Card {
+                approval,
+                always_ask: self.always_with_args(
+                    Some(call.session),
+                    &call.name,
+                    spec.risk,
+                    forced.as_ref(),
+                    Some(&call.args),
+                ),
+                secret_reads,
+                root_session,
+            }),
+            Err(why) => {
+                tx.send(ToolOutput::err(format!("{}: {why}", call.name)));
+                return reply;
+            }
+        };
+
+        // Design 246 §4: at most 1 pending approval card at a time per `(session, view_call_id)`.
+        let approval_permit = if card.is_some() {
+            match crate::mcp::apps::McpAppRateLimiter::global()
+                .try_acquire_approval(call.session, &m.view_call_id)
+            {
+                Ok(p) => Some(p),
+                Err(why) => {
+                    tx.send(ToolOutput::err(why));
+                    return reply;
+                }
+            }
+        } else {
+            None
+        };
+
+        let brokered: DynTool = Arc::new(Brokered {
+            inner: tool,
+            requester: format!("MCP App · {}", m.server),
+        });
+        let promote_after = self.promote_after.get(&call.session).copied();
+        self.dispatch(
+            brokered,
+            spec,
+            call,
+            card,
+            admitted,
+            promote_after,
+            move |out| {
+                drop(approval_permit);
+                tx.send(out);
+            },
+        );
+        reply
+    }
+}
+
+impl Message<CheckMcpServerAdmitted> for ToolRegistry {
+    type Reply = Result<(), String>;
+
+    async fn handle(
+        &mut self,
+        m: CheckMcpServerAdmitted,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Result<(), String> {
+        if let Some(why) = session_env_paused(m.session) {
+            return Err(format!("denied: {why}"));
+        }
+        if crate::spawn_wrap::session_is_guarded(m.session)
+            && !crate::spawn_wrap::session_unhides_mcp_server(m.session, &m.server)
+        {
+            return Err(format!(
+                "denied: MCP server `{}` is not granted by active environments",
+                m.server
+            ));
+        }
+        if self.policy.action(Risk::ReadOnly) == PolicyAction::Deny {
+            return Err("denied by policy".to_owned());
+        }
+        let server_tools: Vec<String> = self
+            .tools
+            .iter()
+            .filter(|(_, t)| matches!(t.source(), ToolSource::Mcp { ref server, .. } if server == &m.server))
+            .map(|(name, _)| name.clone())
+            .collect();
+        if !server_tools.is_empty()
+            && server_tools
+                .iter()
+                .all(|name| self.is_hidden(m.session, name))
+        {
+            return Err(format!(
+                "denied: MCP server `{}` is hidden or blocked for this session",
+                m.server
+            ));
+        }
+        Ok(())
     }
 }
 

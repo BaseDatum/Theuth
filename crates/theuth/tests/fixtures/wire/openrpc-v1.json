@@ -1543,6 +1543,17 @@
                 "description": "Whether it failed.",
                 "type": "boolean"
               },
+              "mcp_app": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/event.agent_2eevents.output.McpAppRef"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Design 246: lightweight reference to this tool call's persisted MCP App view."
+              },
               "output": {
                 "description": "Output text, possibly truncated for display.",
                 "type": "string"
@@ -4042,6 +4053,51 @@
         "description": "`j{n}`, `n` per session starting at 1.",
         "type": "string"
       },
+      "event.agent_2eevents.output.McpAppRef": {
+        "description": "Design 246: lightweight reference to a persisted MCP App interactive view\nattached to [`AgentEvent::ToolCallFinished`] and [`HistoryEntry::Tool`].\nFull HTML, CSP, and tool result payload are loaded on demand via `mcp_app_get_view`.",
+        "properties": {
+          "csp_domains_count": {
+            "default": 0,
+            "description": "Number of validated external CSP domains declared by the view (for the hover badge).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "html_sha256": {
+            "description": "Lowercase hex SHA-256 of the cached HTML blob (empty when `unavailable_reason` is set).",
+            "type": "string"
+          },
+          "prefers_border": {
+            "description": "Optional `_meta.ui.prefersBorder` hint.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "resource_uri": {
+            "description": "Validated `ui://` resource URI.",
+            "type": "string"
+          },
+          "server": {
+            "description": "Connected MCP server that produced this view.",
+            "type": "string"
+          },
+          "unavailable_reason": {
+            "description": "Set when `resources/read` or validation failed; UI renders normal tool fallback plus reason.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "server",
+          "resource_uri",
+          "html_sha256",
+          "csp_domains_count"
+        ],
+        "type": "object"
+      },
       "event.agent_2eevents.output.Money": {
         "description": "A nonnegative amount of one ISO 4217 currency, in integer nanos of the\nunit. Never converted between currencies.",
         "properties": {
@@ -5339,6 +5395,17 @@
               "is_error": {
                 "description": "Whether it failed.",
                 "type": "boolean"
+              },
+              "mcp_app": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/event.agent_2eevents.receiver.McpAppRef"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Design 246: lightweight reference to this tool call's persisted MCP App view."
               },
               "output": {
                 "description": "Output text, possibly truncated for display.",
@@ -7815,6 +7882,50 @@
       "event.agent_2eevents.receiver.JobId": {
         "description": "`j{n}`, `n` per session starting at 1.",
         "type": "string"
+      },
+      "event.agent_2eevents.receiver.McpAppRef": {
+        "description": "Design 246: lightweight reference to a persisted MCP App interactive view\nattached to [`AgentEvent::ToolCallFinished`] and [`HistoryEntry::Tool`].\nFull HTML, CSP, and tool result payload are loaded on demand via `mcp_app_get_view`.",
+        "properties": {
+          "csp_domains_count": {
+            "default": 0,
+            "description": "Number of validated external CSP domains declared by the view (for the hover badge).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "html_sha256": {
+            "description": "Lowercase hex SHA-256 of the cached HTML blob (empty when `unavailable_reason` is set).",
+            "type": "string"
+          },
+          "prefers_border": {
+            "description": "Optional `_meta.ui.prefersBorder` hint.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "resource_uri": {
+            "description": "Validated `ui://` resource URI.",
+            "type": "string"
+          },
+          "server": {
+            "description": "Connected MCP server that produced this view.",
+            "type": "string"
+          },
+          "unavailable_reason": {
+            "description": "Set when `resources/read` or validation failed; UI renders normal tool fallback plus reason.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "server",
+          "resource_uri",
+          "html_sha256"
+        ],
+        "type": "object"
       },
       "event.agent_2eevents.receiver.Money": {
         "description": "A nonnegative amount of one ISO 4217 currency, in integer nanos of the\nunit. Never converted between currencies.",
@@ -58319,6 +58430,17 @@
                 },
                 "type": "array"
               },
+              "mcp_app": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/method.agent.output.McpAppRef"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Design 246: lightweight reference to this tool call's persisted MCP App view."
+              },
               "name": {
                 "description": "Tool name.",
                 "type": "string"
@@ -59677,6 +59799,51 @@
           "logged_in",
           "account",
           "expires_at"
+        ],
+        "type": "object"
+      },
+      "method.agent.output.McpAppRef": {
+        "description": "Design 246: lightweight reference to a persisted MCP App interactive view\nattached to [`AgentEvent::ToolCallFinished`] and [`HistoryEntry::Tool`].\nFull HTML, CSP, and tool result payload are loaded on demand via `mcp_app_get_view`.",
+        "properties": {
+          "csp_domains_count": {
+            "default": 0,
+            "description": "Number of validated external CSP domains declared by the view (for the hover badge).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "html_sha256": {
+            "description": "Lowercase hex SHA-256 of the cached HTML blob (empty when `unavailable_reason` is set).",
+            "type": "string"
+          },
+          "prefers_border": {
+            "description": "Optional `_meta.ui.prefersBorder` hint.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "resource_uri": {
+            "description": "Validated `ui://` resource URI.",
+            "type": "string"
+          },
+          "server": {
+            "description": "Connected MCP server that produced this view.",
+            "type": "string"
+          },
+          "unavailable_reason": {
+            "description": "Set when `resources/read` or validation failed; UI renders normal tool fallback plus reason.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "server",
+          "resource_uri",
+          "html_sha256",
+          "csp_domains_count"
         ],
         "type": "object"
       },
@@ -72534,6 +72701,17 @@
                 },
                 "type": "array"
               },
+              "mcp_app": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/method.agent.receiver.McpAppRef"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Design 246: lightweight reference to this tool call's persisted MCP App view."
+              },
               "name": {
                 "description": "Tool name.",
                 "type": "string"
@@ -73845,6 +74023,50 @@
         "required": [
           "name",
           "logged_in"
+        ],
+        "type": "object"
+      },
+      "method.agent.receiver.McpAppRef": {
+        "description": "Design 246: lightweight reference to a persisted MCP App interactive view\nattached to [`AgentEvent::ToolCallFinished`] and [`HistoryEntry::Tool`].\nFull HTML, CSP, and tool result payload are loaded on demand via `mcp_app_get_view`.",
+        "properties": {
+          "csp_domains_count": {
+            "default": 0,
+            "description": "Number of validated external CSP domains declared by the view (for the hover badge).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "html_sha256": {
+            "description": "Lowercase hex SHA-256 of the cached HTML blob (empty when `unavailable_reason` is set).",
+            "type": "string"
+          },
+          "prefers_border": {
+            "description": "Optional `_meta.ui.prefersBorder` hint.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "resource_uri": {
+            "description": "Validated `ui://` resource URI.",
+            "type": "string"
+          },
+          "server": {
+            "description": "Connected MCP server that produced this view.",
+            "type": "string"
+          },
+          "unavailable_reason": {
+            "description": "Set when `resources/read` or validation failed; UI renders normal tool fallback plus reason.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "server",
+          "resource_uri",
+          "html_sha256"
         ],
         "type": "object"
       },
@@ -130211,6 +130433,167 @@
           }
         ]
       },
+      "method.mcp_2dserver.output.McpAppCsp": {
+        "description": "Validated `_meta.ui.csp` allowlists declared by an MCP App resource.",
+        "properties": {
+          "baseUriDomains": {
+            "description": "Allowed `base-uri` origins.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "connectDomains": {
+            "description": "Allowed `connect-src` origins (`https://` or `wss://`).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "frameDomains": {
+            "description": "Allowed `frame-src` origins.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "resourceDomains": {
+            "description": "Allowed `script-src`/`style-src`/`img-src`/`font-src`/`media-src` origins.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "method.mcp_2dserver.output.McpAppReadResourceResult": {
+        "description": "Wire payload returned by `mcp_app_read_resource` (vault-redacted, size-capped at 5 MiB).",
+        "properties": {
+          "contents": {
+            "description": "Serialized MCP `ResourceContents` entries, redacted through the vault.",
+            "items": true,
+            "type": "array"
+          }
+        },
+        "required": [
+          "contents"
+        ],
+        "type": "object"
+      },
+      "method.mcp_2dserver.output.McpAppToolCallResult": {
+        "description": "Design 246: SEP-1865 `CallToolResult` returned by `mcp_app_call_tool` (vault-redacted).",
+        "properties": {
+          "_meta": {
+            "description": "Optional `CallToolResult._meta`."
+          },
+          "content": {
+            "description": "Serialized `CallToolResult.content` array."
+          },
+          "isError": {
+            "description": "`CallToolResult.isError` flag.",
+            "type": "boolean"
+          },
+          "structuredContent": {
+            "description": "Optional `CallToolResult.structuredContent`."
+          }
+        },
+        "required": [
+          "content",
+          "isError"
+        ],
+        "type": "object"
+      },
+      "method.mcp_2dserver.output.McpAppView": {
+        "description": "Design 246: full MCP App view snapshot returned by `mcp_app_get_view`.",
+        "properties": {
+          "content": {
+            "description": "Serialized `CallToolResult.content` array (vault-redacted)."
+          },
+          "csp": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.mcp_2dserver.output.McpAppCsp"
+              }
+            ],
+            "description": "Effective validated CSP allowlists (empty when `strict_offline` is enabled)."
+          },
+          "declaredDomains": {
+            "description": "All unique validated external domains declared by the view (for the hover domain indicator).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "html": {
+            "description": "Decoded UTF-8 HTML5 document for the sandboxed iframe.",
+            "type": "string"
+          },
+          "htmlSha256": {
+            "description": "Lowercase hex SHA-256 of `html`.",
+            "type": "string"
+          },
+          "isError": {
+            "description": "`CallToolResult.isError` flag.",
+            "type": "boolean"
+          },
+          "meta": {
+            "description": "Optional `CallToolResult._meta` (vault-redacted)."
+          },
+          "prefersBorder": {
+            "description": "Optional `_meta.ui.prefersBorder` hint.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "remoteTool": {
+            "description": "Remote MCP tool name.",
+            "type": "string"
+          },
+          "resourceUri": {
+            "description": "Validated `ui://` resource URI.",
+            "type": "string"
+          },
+          "server": {
+            "description": "Connected MCP server that produced this view.",
+            "type": "string"
+          },
+          "strictOffline": {
+            "description": "True when Settings › MCP \"strict offline\" stripped external CSP domains.",
+            "type": "boolean"
+          },
+          "structuredContent": {
+            "description": "Optional `CallToolResult.structuredContent` (vault-redacted)."
+          }
+        },
+        "required": [
+          "server",
+          "remoteTool",
+          "resourceUri",
+          "html",
+          "htmlSha256",
+          "csp",
+          "declaredDomains",
+          "strictOffline",
+          "content",
+          "isError"
+        ],
+        "type": "object"
+      },
+      "method.mcp_2dserver.output.McpAppsStrictOfflineResponse": {
+        "description": "Design 246 Q1: wire response for `mcp_apps_strict_offline_get` / `mcp_apps_strict_offline_set`.",
+        "properties": {
+          "strict_offline": {
+            "description": "When `true`, declared external `_meta.ui.csp` domains are stripped from MCP App views.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "strict_offline"
+        ],
+        "type": "object"
+      },
       "method.mcp_2dserver.output.McpAuth": {
         "description": "Where a server stands with OAuth.",
         "oneOf": [
@@ -130907,6 +131290,167 @@
             "type": "string"
           }
         ]
+      },
+      "method.mcp_2dserver.receiver.McpAppCsp": {
+        "description": "Validated `_meta.ui.csp` allowlists declared by an MCP App resource.",
+        "properties": {
+          "baseUriDomains": {
+            "description": "Allowed `base-uri` origins.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "connectDomains": {
+            "description": "Allowed `connect-src` origins (`https://` or `wss://`).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "frameDomains": {
+            "description": "Allowed `frame-src` origins.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "resourceDomains": {
+            "description": "Allowed `script-src`/`style-src`/`img-src`/`font-src`/`media-src` origins.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "method.mcp_2dserver.receiver.McpAppReadResourceResult": {
+        "description": "Wire payload returned by `mcp_app_read_resource` (vault-redacted, size-capped at 5 MiB).",
+        "properties": {
+          "contents": {
+            "description": "Serialized MCP `ResourceContents` entries, redacted through the vault.",
+            "items": true,
+            "type": "array"
+          }
+        },
+        "required": [
+          "contents"
+        ],
+        "type": "object"
+      },
+      "method.mcp_2dserver.receiver.McpAppToolCallResult": {
+        "description": "Design 246: SEP-1865 `CallToolResult` returned by `mcp_app_call_tool` (vault-redacted).",
+        "properties": {
+          "_meta": {
+            "description": "Optional `CallToolResult._meta`."
+          },
+          "content": {
+            "description": "Serialized `CallToolResult.content` array."
+          },
+          "isError": {
+            "description": "`CallToolResult.isError` flag.",
+            "type": "boolean"
+          },
+          "structuredContent": {
+            "description": "Optional `CallToolResult.structuredContent`."
+          }
+        },
+        "required": [
+          "content",
+          "isError"
+        ],
+        "type": "object"
+      },
+      "method.mcp_2dserver.receiver.McpAppView": {
+        "description": "Design 246: full MCP App view snapshot returned by `mcp_app_get_view`.",
+        "properties": {
+          "content": {
+            "description": "Serialized `CallToolResult.content` array (vault-redacted)."
+          },
+          "csp": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.mcp_2dserver.receiver.McpAppCsp"
+              }
+            ],
+            "description": "Effective validated CSP allowlists (empty when `strict_offline` is enabled)."
+          },
+          "declaredDomains": {
+            "description": "All unique validated external domains declared by the view (for the hover domain indicator).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "html": {
+            "description": "Decoded UTF-8 HTML5 document for the sandboxed iframe.",
+            "type": "string"
+          },
+          "htmlSha256": {
+            "description": "Lowercase hex SHA-256 of `html`.",
+            "type": "string"
+          },
+          "isError": {
+            "description": "`CallToolResult.isError` flag.",
+            "type": "boolean"
+          },
+          "meta": {
+            "description": "Optional `CallToolResult._meta` (vault-redacted)."
+          },
+          "prefersBorder": {
+            "description": "Optional `_meta.ui.prefersBorder` hint.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "remoteTool": {
+            "description": "Remote MCP tool name.",
+            "type": "string"
+          },
+          "resourceUri": {
+            "description": "Validated `ui://` resource URI.",
+            "type": "string"
+          },
+          "server": {
+            "description": "Connected MCP server that produced this view.",
+            "type": "string"
+          },
+          "strictOffline": {
+            "description": "True when Settings › MCP \"strict offline\" stripped external CSP domains.",
+            "type": "boolean"
+          },
+          "structuredContent": {
+            "description": "Optional `CallToolResult.structuredContent` (vault-redacted)."
+          }
+        },
+        "required": [
+          "server",
+          "remoteTool",
+          "resourceUri",
+          "html",
+          "htmlSha256",
+          "csp",
+          "declaredDomains",
+          "strictOffline",
+          "content",
+          "isError"
+        ],
+        "type": "object"
+      },
+      "method.mcp_2dserver.receiver.McpAppsStrictOfflineResponse": {
+        "description": "Design 246 Q1: wire response for `mcp_apps_strict_offline_get` / `mcp_apps_strict_offline_set`.",
+        "properties": {
+          "strict_offline": {
+            "description": "When `true`, declared external `_meta.ui.csp` domains are stripped from MCP App views.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "strict_offline"
+        ],
+        "type": "object"
       },
       "method.mcp_2dserver.receiver.McpAuth": {
         "description": "Where a server stands with OAuth.",
@@ -198607,6 +199151,181 @@
       "x-theuth-audience": "owner",
       "x-theuth-namedParams": true,
       "x-theuth-owner": "agent"
+    },
+    {
+      "name": "mcp_app_call_tool",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "session",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.mcp_2dserver.input.SessionId"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "call_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": [
+            "callId"
+          ]
+        },
+        {
+          "name": "name",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "arguments",
+          "required": true,
+          "schema": true,
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.mcp_2dserver.output.McpAppToolCallResult"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.mcp_2dserver.receiver.McpAppToolCallResult"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "mcp-server"
+    },
+    {
+      "name": "mcp_app_get_view",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "session",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.mcp_2dserver.input.SessionId"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "call_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": [
+            "callId"
+          ]
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.mcp_2dserver.output.McpAppView"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.mcp_2dserver.receiver.McpAppView"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "mcp-server"
+    },
+    {
+      "name": "mcp_app_read_resource",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "session",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.mcp_2dserver.input.SessionId"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "call_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": [
+            "callId"
+          ]
+        },
+        {
+          "name": "uri",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.mcp_2dserver.output.McpAppReadResourceResult"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.mcp_2dserver.receiver.McpAppReadResourceResult"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "mcp-server"
+    },
+    {
+      "name": "mcp_apps_strict_offline_get",
+      "paramStructure": "by-position",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.mcp_2dserver.output.McpAppsStrictOfflineResponse"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.mcp_2dserver.receiver.McpAppsStrictOfflineResponse"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "mcp-server"
+    },
+    {
+      "name": "mcp_apps_strict_offline_set",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "strict_offline",
+          "required": true,
+          "schema": {
+            "type": "boolean"
+          },
+          "x-theuth-aliases": [
+            "strictOffline"
+          ]
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.mcp_2dserver.output.McpAppsStrictOfflineResponse"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.mcp_2dserver.receiver.McpAppsStrictOfflineResponse"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "mcp-server"
     },
     {
       "name": "mcp_edge_disable",

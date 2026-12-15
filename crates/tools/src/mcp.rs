@@ -1890,6 +1890,145 @@ impl Message<Reconcile> for Mcp {
     }
 }
 
+/// Design 246: resolve `(server, remote_tool)` for an MCP App `tools/call`.
+/// Verifies `server` is connected, not `Gate::Off`, `remote_tool` exists on `server`,
+/// its gate is not `Gate::Off`, and its `_meta.ui.visibility` includes `"app"`.
+/// Returns the tool's registered name in [`ToolRegistry`].
+#[derive(Clone, Debug)]
+pub struct ResolveAppTool {
+    /// Owning MCP server (bound strictly from `mcp_app_views`).
+    pub server: String,
+    /// Remote MCP tool name requested by the view.
+    pub remote_tool: String,
+}
+
+impl Message<ResolveAppTool> for Mcp {
+    type Reply = Result<String, String>;
+
+    async fn handle(
+        &mut self,
+        m: ResolveAppTool,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Result<String, String> {
+        if self.state.gates.server_off(&m.server) {
+            return Err("MCP server is disabled".to_owned());
+        }
+        let Some(r) = self.state.running.get(&m.server) else {
+            return Err("MCP server disconnected".to_owned());
+        };
+        if self.state.gates.for_tool(&m.server, &m.remote_tool) == Some(Gate::Off) {
+            return Err(format!("tool `{}` is disabled", m.remote_tool));
+        }
+        if !r.app_tools.contains_key(&m.remote_tool) {
+            return Err(format!(
+                "tool `{}` is not callable by MCP App on `{}`",
+                m.remote_tool, m.server
+            ));
+        }
+        r.tools
+            .get(&m.remote_tool)
+            .cloned()
+            .ok_or_else(|| format!("tool `{}` is not registered", m.remote_tool))
+    }
+}
+
+/// Design 246: proxy an MCP App view's `resources/read` to its owning `server`,
+/// enforcing environment allowlists, a 5 MiB response cap, and vault redaction.
+#[derive(Clone, Debug)]
+pub struct ReadAppResource {
+    /// Owning MCP server (bound strictly from `mcp_app_views`).
+    pub server: String,
+    /// Owning session (for environment overlay lookup).
+    pub session: runtime::SessionId,
+    /// Resource URI to read.
+    pub uri: String,
+}
+
+impl Message<ReadAppResource> for Mcp {
+    type Reply = DelegatedReply<Result<apps::McpAppReadResourceResult, String>>;
+
+    async fn handle(
+        &mut self,
+        m: ReadAppResource,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let (reply, tx) = ctx.reply_sender();
+        let Some(tx) = tx else { return reply };
+        if self.state.gates.server_off(&m.server) {
+            tx.send(Err("MCP server is disabled".to_owned()));
+            return reply;
+        }
+        let Some(r) = self.state.running.get(&m.server) else {
+            tx.send(Err("MCP server disconnected".to_owned()));
+            return reply;
+        };
+        let default_service = Arc::clone(&r.service);
+        let server_spec = r.spec.clone();
+        let auth_dir = self.auth_dir.clone();
+        let env_pool = Arc::clone(&self.state.env_pool);
+        tokio::spawn(async move {
+            let res = async {
+                let service = match crate::spawn_wrap::fetch_session_overlay(m.session)
+                    .await
+                    .map_err(|e| format!("environment check failed: {e}"))?
+                {
+                    Some(ov) if ov.guarded => {
+                        if !ov.mcp_servers.iter().any(|s| s == &m.server) {
+                            let env_label = if ov.env_names.is_empty() {
+                                "environment".to_owned()
+                            } else {
+                                ov.env_names.join(", ")
+                            };
+                            return Err(format!(
+                                "denied by environment {env_label}: MCP server `{}` is not granted by active environments",
+                                m.server
+                            ));
+                        }
+                        env_pool
+                            .get_or_connect(&m.server, &server_spec, &auth_dir, &ov, m.session)
+                            .await
+                            .map_err(|e| format!("MCP server connect failed: {e}"))?
+                    }
+                    Some(ov) if ov.mcp_env.contains_key(&m.server) => env_pool
+                        .get_or_connect(&m.server, &server_spec, &auth_dir, &ov, m.session)
+                        .await
+                        .map_err(|e| format!("MCP server connect failed: {e}"))?,
+                    _ => default_service,
+                };
+                let read = tokio::time::timeout(
+                    std::time::Duration::from_secs(15),
+                    service.read_resource(rmcp::model::ReadResourceRequestParams::new(
+                        m.uri.clone(),
+                    )),
+                )
+                .await
+                .map_err(|_| format!("resources/read timed out for {}", m.uri))?
+                .map_err(|e| format!("resources/read failed: {e}"))?;
+
+                let mut total_bytes: usize = 0;
+                let mut contents = Vec::with_capacity(read.contents.len());
+                for item in read.contents {
+                    let mut v = serde_json::to_value(&item)
+                        .map_err(|e| format!("failed to encode resource content: {e}"))?;
+                    total_bytes = total_bytes.saturating_add(v.to_string().len());
+                    if total_bytes > apps::MAX_MCP_APP_RESOURCE_BYTES {
+                        return Err(format!(
+                            "resource exceeds {} MiB cap",
+                            apps::MAX_MCP_APP_RESOURCE_BYTES >> 20
+                        ));
+                    }
+                    crate::secrets::redact_value(&mut v);
+                    contents.push(v);
+                }
+                Ok(apps::McpAppReadResourceResult { contents })
+            }
+            .await;
+            tx.send(res);
+        });
+        reply
+    }
+}
+
 impl Message<ReRegister> for Mcp {
     type Reply = ();
 

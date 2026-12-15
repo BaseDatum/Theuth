@@ -124,16 +124,20 @@ pub use journal::{
     QuestionKind, QuestionRow, QuestionState, WaitKind, WaitRow,
 };
 pub use mcp::apps::{
-    MAX_MCP_APP_HTML_BYTES, MAX_MCP_APP_RESOURCE_BYTES, MCP_APP_MIME_TYPE, MCP_APPS_EXTENSION_ID,
-    McpAppCallCapture, McpAppCsp, McpAppResource, McpAppResourceCache, McpAppToolMeta,
+    MAX_MCP_APP_HTML_BYTES, MAX_MCP_APP_RESOURCE_BYTES, MCP_APP_MAX_CALLS_PER_WINDOW,
+    MCP_APP_MAX_CONCURRENT_CALLS, MCP_APP_MIME_TYPE, MCP_APP_RATE_WINDOW, MCP_APPS_EXTENSION_ID,
+    McpAppApprovalPermit, McpAppCallCapture, McpAppCallPermit, McpAppCsp, McpAppRateLimiter,
+    McpAppReadResourceResult, McpAppResource, McpAppResourceCache, McpAppToolMeta,
+    contains_secret_placeholder as mcp_app_contains_secret_placeholder,
     sanitize_csp as sanitize_mcp_app_csp, take_mcp_app_capture,
     validate_csp_domain as validate_mcp_app_csp_domain,
 };
 pub use mcp::{
     AddRepo, AddServer, CloseSessionEnvMcp, ListServers, Mcp, McpAuth, McpHomeAction, McpLogin,
     McpLogout, McpProgress, McpServer, McpState, McpTestResult, McpTestStatus, McpToolInfo,
-    Progress, RemoveServer, RepoInfo, Restart, SetGate, SetMcpHome, StartServer, SyncMcp,
-    TestServer, invalidate_session_env_mcp, peers_changed, set_machine, set_paired_check,
+    Progress, ReadAppResource, RemoveServer, RepoInfo, ResolveAppTool, Restart, SetGate,
+    SetMcpHome, StartServer, SyncMcp, TestServer, invalidate_session_env_mcp, peers_changed,
+    set_machine, set_paired_check,
 };
 pub use proctree::{PtyThresholds, TreeQuiet};
 pub use profile_offers::{
@@ -164,8 +168,9 @@ pub use registry::{
 };
 pub use registry::{
     AllowSecretsForSession, AlwaysAskError, AlwaysAskState, BuiltinsSwitchError, BumpHiddenEpoch,
-    CloseTreeAll, DefaultHiddenCategories, DeleteToolCategory, ExpectParticipants, GetAlwaysAsk,
-    HarnessInvoke, HiddenEpoch, InvokeHumanOnly, LOOP_LOCAL_TOOLS, ListBuiltins,
+    CheckMcpServerAdmitted, CloseTreeAll, DefaultHiddenCategories, DeleteToolCategory,
+    ExpectParticipants, GetAlwaysAsk, HarnessInvoke, HiddenEpoch, InvokeHumanOnly, InvokeMcpApp,
+    LOOP_LOCAL_TOOLS, ListBuiltins,
     ListToolCategories, MCP_SERVER_HIDE_PREFIX, OpenTree, ParticipantsReady, RegisterLifecycle,
     RestoreAlwaysAsk, SetAlwaysAsk, SetBuiltinsDisabled, SetDefaultToolCategories, SetMcpCategory,
     SetToolCategory, UpsertToolCategory, mcp_server_key,

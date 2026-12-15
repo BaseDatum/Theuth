@@ -2,9 +2,9 @@
 //! discovery, metadata parsing, `ui://` resource validation, LRU caching, and
 //! per-call raw result capture.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use parking_lot::Mutex;
@@ -531,6 +531,151 @@ pub fn take_mcp_app_capture(session: SessionId, call_id: &str) -> Option<McpAppC
     let mut inner = captures().lock();
     inner.order.retain(|k| k != &key);
     inner.map.remove(&key)
+}
+
+/// Maximum `tools/call` requests from one `(session, call_id)` MCP App view per 10 s window.
+pub const MCP_APP_MAX_CALLS_PER_WINDOW: usize = 10;
+/// Sliding window duration for [`MCP_APP_MAX_CALLS_PER_WINDOW`].
+pub const MCP_APP_RATE_WINDOW: Duration = Duration::from_secs(10);
+/// Maximum concurrent in-flight `tools/call` invocations per `(session, call_id)` view.
+pub const MCP_APP_MAX_CONCURRENT_CALLS: usize = 2;
+
+/// Return `true` if any string value or object key in `v` contains a vault secret or
+/// env-file placeholder (`{{secret:...}}` or `{{env_file:...}}`, case-insensitive).
+/// Untrusted MCP App views must never trigger vault expansion (design 246 §4).
+pub fn contains_secret_placeholder(v: &Value) -> bool {
+    fn has_token(s: &str) -> bool {
+        let lower = s.to_ascii_lowercase();
+        lower.contains("{{secret:") || lower.contains("{{env_file:")
+    }
+    match v {
+        Value::String(s) => has_token(s),
+        Value::Array(arr) => arr.iter().any(contains_secret_placeholder),
+        Value::Object(map) => map
+            .iter()
+            .any(|(k, val)| has_token(k) || contains_secret_placeholder(val)),
+        _ => false,
+    }
+}
+
+/// Wire payload returned by `mcp_app_read_resource` (vault-redacted, size-capped at 5 MiB).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "camelCase")]
+pub struct McpAppReadResourceResult {
+    /// Serialized MCP `ResourceContents` entries, redacted through the vault.
+    pub contents: Vec<Value>,
+}
+
+/// Per-`(session, call_id)` rate limiter for MCP App `tools/call` invocations (design 246 §4):
+/// - max 10 calls / 10 s sliding window
+/// - max 2 concurrent in-flight calls
+/// - max 1 pending approval card at a time
+#[derive(Default)]
+pub struct McpAppRateLimiter {
+    inner: Arc<Mutex<RateLimiterInner>>,
+}
+
+#[derive(Default)]
+struct RateLimiterInner {
+    /// Recent call timestamps within the sliding window per `(session, call_id)`.
+    windows: HashMap<(SessionId, String), VecDeque<Instant>>,
+    /// Current in-flight call counts per `(session, call_id)`.
+    in_flight: HashMap<(SessionId, String), usize>,
+    /// Active pending approval cards per `(session, call_id)`.
+    pending_approvals: HashSet<(SessionId, String)>,
+}
+
+/// RAII permit releasing an in-flight `tools/call` slot on drop.
+pub struct McpAppCallPermit {
+    inner: Arc<Mutex<RateLimiterInner>>,
+    key: (SessionId, String),
+}
+
+impl Drop for McpAppCallPermit {
+    fn drop(&mut self) {
+        let mut inner = self.inner.lock();
+        if let Some(count) = inner.in_flight.get_mut(&self.key) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                inner.in_flight.remove(&self.key);
+            }
+        }
+    }
+}
+
+/// RAII permit releasing the one pending-approval slot for `(session, call_id)` on drop.
+pub struct McpAppApprovalPermit {
+    inner: Arc<Mutex<RateLimiterInner>>,
+    key: (SessionId, String),
+}
+
+impl Drop for McpAppApprovalPermit {
+    fn drop(&mut self) {
+        self.inner.lock().pending_approvals.remove(&self.key);
+    }
+}
+
+impl McpAppRateLimiter {
+    /// Create a fresh rate limiter instance.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Process-wide singleton used by RPC handlers and `ToolRegistry`.
+    pub fn global() -> &'static Self {
+        static GLOBAL: OnceLock<McpAppRateLimiter> = OnceLock::new();
+        GLOBAL.get_or_init(McpAppRateLimiter::default)
+    }
+
+    /// Acquire a `tools/call` slot for `(session, call_id)`, enforcing the 10 / 10 s
+    /// sliding window and 2-concurrent-call limits.
+    pub fn try_acquire_call(
+        &self,
+        session: SessionId,
+        call_id: &str,
+    ) -> Result<McpAppCallPermit, &'static str> {
+        let now = Instant::now();
+        let key = (session, call_id.to_owned());
+        let mut inner = self.inner.lock();
+
+        if inner.in_flight.get(&key).copied().unwrap_or(0) >= MCP_APP_MAX_CONCURRENT_CALLS {
+            return Err("rate limited");
+        }
+        let window = inner.windows.entry(key.clone()).or_default();
+        while window
+            .front()
+            .is_some_and(|t| now.saturating_duration_since(*t) >= MCP_APP_RATE_WINDOW)
+        {
+            window.pop_front();
+        }
+        if window.len() >= MCP_APP_MAX_CALLS_PER_WINDOW {
+            return Err("rate limited");
+        }
+        window.push_back(now);
+        *inner.in_flight.entry(key.clone()).or_default() += 1;
+        Ok(McpAppCallPermit {
+            inner: Arc::clone(&self.inner),
+            key,
+        })
+    }
+
+    /// Acquire the single pending-approval slot for `(session, view_call_id)`.
+    pub fn try_acquire_approval(
+        &self,
+        session: SessionId,
+        view_call_id: &str,
+    ) -> Result<McpAppApprovalPermit, &'static str> {
+        let key = (session, view_call_id.to_owned());
+        let mut inner = self.inner.lock();
+        if !inner.pending_approvals.insert(key.clone()) {
+            return Err("rate limited");
+        }
+        Ok(McpAppApprovalPermit {
+            inner: Arc::clone(&self.inner),
+            key,
+        })
+    }
 }
 
 /// Build an [`McpAppCallCapture`] from a raw `CallToolResult` before materialization.

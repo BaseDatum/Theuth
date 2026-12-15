@@ -65,6 +65,7 @@ pub mod contact_files;
 pub mod contacts;
 pub mod context_marks;
 pub mod loadouts;
+pub mod mcp_apps;
 pub mod dreaming;
 pub mod durability;
 pub mod endless;
@@ -4737,8 +4738,10 @@ impl Store {
                 accounting::tombstone_owner_in(&mut tx, *id).await?;
             }
         }
+        let mut deleted_app_shas: Vec<String> = Vec::new();
         for id in &ids {
             let sid = id.to_string();
+            deleted_app_shas.extend(mcp_apps::delete_views_in(&mut tx, &sid).await?);
             communication::delete_communication_in(&mut tx, &sid).await?;
             sqlx::query("DELETE FROM messages WHERE session_id = ?")
                 .bind(&sid)
@@ -4798,6 +4801,11 @@ impl Store {
                 .await?;
         }
         tx.commit().await?;
+        if !deleted_app_shas.is_empty()
+            && let Some(data_dir) = self.path.as_deref().and_then(Path::parent)
+        {
+            self.gc_mcp_app_blobs(data_dir, &deleted_app_shas).await;
+        }
         self.notify_log(crate::log_index::LogNotice::SessionsDeleted(ids.clone()));
         Ok(ids)
     }

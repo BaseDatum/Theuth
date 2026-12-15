@@ -1010,6 +1010,7 @@ mod tests {
             output: output.into(),
             is_error,
             files: vec![],
+            mcp_app: None,
         };
         let start = |text: &str| AgentEvent::TurnStarted {
             channel: None,

@@ -520,6 +520,7 @@ mod tests {
             result: Some((result.into(), false)),
             files: vec![],
             context: None,
+            mcp_app: None,
         }
     }
 

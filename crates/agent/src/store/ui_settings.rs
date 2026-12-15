@@ -22,6 +22,13 @@ pub const OPEN_LINKS_IN_TILE_KEY: &str = "ui.open_links_in_tile";
 /// Default for [`OPEN_LINKS_IN_TILE_KEY`]: clicked links open in the system browser.
 pub const DEFAULT_OPEN_LINKS_IN_TILE: bool = false;
 
+/// Fixed row key for design 246 Q1 opt-in "strict offline" mode for MCP Apps:
+/// when `true`, declared `_meta.ui.csp` external domains are stripped so views run with zero egress.
+pub const MCP_APPS_STRICT_OFFLINE_KEY: &str = "ui.mcp_apps_strict_offline";
+
+/// Default for [`MCP_APPS_STRICT_OFFLINE_KEY`]: honor declared valid CSP domains for connected servers.
+pub const DEFAULT_MCP_APPS_STRICT_OFFLINE: bool = false;
+
 /// Maximum number of preferred time zones stored in [`TIMEZONES_KEY`].
 pub const MAX_TIMEZONES: usize = 6;
 
@@ -118,6 +125,34 @@ impl Store {
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
         )
         .bind(OPEN_LINKS_IN_TILE_KEY)
+        .bind(serde_json::to_string(&on)?)
+        .execute(&self.write)
+        .await?;
+        Ok(on)
+    }
+
+    /// Read the owner-wide MCP Apps "strict offline" setting (`ui.mcp_apps_strict_offline`),
+    /// `false` when unset or unreadable.
+    pub async fn mcp_apps_strict_offline(&self) -> anyhow::Result<bool> {
+        let raw: Option<Option<String>> =
+            sqlx::query_scalar("SELECT value FROM ui_settings WHERE key = ?")
+                .bind(MCP_APPS_STRICT_OFFLINE_KEY)
+                .fetch_optional(&self.read)
+                .await?;
+        let Some(Some(json)) = raw else {
+            return Ok(DEFAULT_MCP_APPS_STRICT_OFFLINE);
+        };
+        Ok(serde_json::from_str::<bool>(&json).unwrap_or(DEFAULT_MCP_APPS_STRICT_OFFLINE))
+    }
+
+    /// Store the owner-wide MCP Apps "strict offline" setting (`ui.mcp_apps_strict_offline`);
+    /// replicates to every engine of the mesh.
+    pub async fn set_mcp_apps_strict_offline(&self, on: bool) -> anyhow::Result<bool> {
+        sqlx::query(
+            "INSERT INTO ui_settings (key, value) VALUES (?, ?) \
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        )
+        .bind(MCP_APPS_STRICT_OFFLINE_KEY)
         .bind(serde_json::to_string(&on)?)
         .execute(&self.write)
         .await?;

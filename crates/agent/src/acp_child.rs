@@ -2606,6 +2606,7 @@ pub(crate) fn translate(update: SessionUpdate, turn: &mut Turn) -> Vec<AgentEven
                     output,
                     is_error,
                     files: Vec::new(),
+                    mcp_app: None,
                 });
             }
             out
@@ -2628,6 +2629,7 @@ pub(crate) fn translate(update: SessionUpdate, turn: &mut Turn) -> Vec<AgentEven
                         output,
                         is_error,
                         files: Vec::new(),
+                        mcp_app: None,
                     }]
                 }
                 // Pending / in-progress: retain content until the status-only finish.
