@@ -33,5 +33,8 @@ ts-rs = { workspace = true, optional = true }
 [features]
 ts = ["dep:ts-rs", "runtime/ts", "voice/ts"]
 
+[dev-dependencies]
+figment = { workspace = true }
+
 [lints]
 workspace = true

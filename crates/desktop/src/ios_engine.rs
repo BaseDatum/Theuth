@@ -2909,6 +2909,11 @@ mod lifecycle {
             }
         }
 
+        if crate::ios_call::is_call_active() {
+            tracing::info!(
+                "ios_engine: suspending local loopback engine while CallKit call stays active on its isolated runtime"
+            );
+        }
         let bg_epoch = lc.listener.bump_epoch();
         lc.suspended.store(true, Ordering::Release);
         let app_done = app.clone();

@@ -180,6 +180,13 @@ pub trait SpeechApi {
     /// authenticated peer may stop, including a relay peer.
     #[method(name = "talk_stop", with_extensions)]
     async fn talk_stop(&self, id: talk::TalkId) -> RpcResult<()>;
+    /// Rebind an active `sink: "client"` talk to the calling connection,
+    /// cancelling any 15 s disconnect grace timer (mobile network handoffs).
+    /// Idempotent when called from the already-attached connection; answers
+    /// `not talking` if `id` is not active and `not a client talk` for
+    /// `sink: "device"`.
+    #[method(name = "talk_reattach", with_extensions)]
+    async fn talk_reattach(&self, id: talk::TalkId) -> RpcResult<talk::Active>;
     /// Feed a `sink: "client"` talk (76 §5.3): `pcm` is base64 of little-endian
     /// mono i16 samples at the rate given to `talk_start`, ~100 ms per call;
     /// `played_seq` is the highest `SpeechAudio.seq` whose playback ended on
@@ -552,18 +559,22 @@ impl SpeechApiServer for Server {
             },
         )
         .await?;
-        // The talk is bound to the connection that started it (76 §0.10): a
-        // dropped connection must not hold the mic, the speaker or the slot.
-        tokio::spawn(async move {
-            peer.closed().await;
-            let _ = send(&actor, talk::StopTalk { id }).await;
-        });
+        // The talk is bound to the connection that started it (76 §0.10): local
+        // `device` talks end immediately on close so the host mic/speaker is freed;
+        // `client` talks enter a 15 s reconnect grace so mobile Wi-Fi↔5G handoffs
+        // can call `talk_reattach`.
+        let _ = send(&actor, talk::BindPeer { id, peer }).await;
         Ok(id)
     }
 
     async fn talk_stop(&self, ext: &Extensions, id: talk::TalkId) -> RpcResult<()> {
         peer(ext)?;
         send(&talk()?, talk::StopTalk { id }).await
+    }
+
+    async fn talk_reattach(&self, ext: &Extensions, id: talk::TalkId) -> RpcResult<talk::Active> {
+        let peer = peer(ext)?;
+        send(&talk()?, talk::ReattachTalk { id, peer }).await
     }
 
     async fn talk_audio(
@@ -703,5 +714,16 @@ mod tests {
                 ("played_speech", true),
             ]
         );
+    }
+
+    #[test]
+    fn talk_reattach_descriptor_has_required_id() {
+        let desc = rpc_descriptors()
+            .methods
+            .into_iter()
+            .find(|m| m.name == "talk_reattach")
+            .expect("talk_reattach descriptor");
+        let names: Vec<(&str, bool)> = desc.params.iter().map(|p| (p.name, p.optional)).collect();
+        assert_eq!(names, vec![("id", false)]);
     }
 }

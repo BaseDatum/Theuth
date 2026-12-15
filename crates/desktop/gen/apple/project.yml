@@ -2,7 +2,7 @@ name: desktop
 options:
   bundleIdPrefix: io.theuth.ios
   deploymentTarget:
-    iOS: 17.0
+    iOS: 17.4
 fileGroups: [../../src]
 configs:
   debug: debug
@@ -41,6 +41,7 @@ targets:
       path: desktop_iOS/Info.plist
       properties:
         LSRequiresIPhoneOS: true
+        UIBackgroundModes: [audio]
         UILaunchStoryboardName: LaunchScreen
         UIRequiredDeviceCapabilities: [arm64, metal]
         UISupportedInterfaceOrientations:
@@ -78,8 +79,11 @@ targets:
       - sdk: MetalKit.framework
       - sdk: QuartzCore.framework
       - sdk: AuthenticationServices.framework
+      - sdk: AVFAudio.framework
+      - sdk: CallKit.framework
       - sdk: GameController.framework
       - sdk: JavaScriptCore.framework
+      - sdk: Network.framework
       - sdk: SafariServices.framework
       - sdk: Security.framework
       - sdk: SystemConfiguration.framework

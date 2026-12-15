@@ -62,7 +62,18 @@ http-range = "0.1"
 percent-encoding = "2"
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["net"] }
+tokio = { workspace = true, features = ["net", "time", "macros", "rt-multi-thread"] }
+link = { workspace = true }
+tokio-tungstenite = { workspace = true }
+snow = { workspace = true }
+bytes = { workspace = true }
+base64 = { workspace = true }
+futures = { workspace = true }
+uuid = { workspace = true }
+tokio-util = { workspace = true }
+anyhow = { workspace = true }
+parking_lot = { workspace = true }
+rustls = { workspace = true }
 
 # Mobile only: QR scanning for `/link` and the universal-link handoff (31 §8.2); haptics for the
 # voice-note gesture (89 VOICE-HOLD); the whiteboard's Pencil gestures and
@@ -75,6 +86,7 @@ tauri-plugin-deep-link = "2"
 tauri-plugin-haptics = "2"
 tauri-plugin-ink = { workspace = true }
 tauri-plugin-push = { workspace = true }
+tauri-plugin-call = { workspace = true }
 
 # macOS only: the meetings island (53 decision 8, 03 §1) — `NSPanel` swizzle, notch geometry,
 # screen-change notification. `objc2`/`block2` are the same line the iOS table pins.
@@ -131,6 +143,11 @@ objc2-core-graphics = { version = "0.3.2", default-features = false, features = 
 png = { workspace = true }
 base64 = { workspace = true }
 # Phase 2 iOS embedded engine (`ios_engine.rs`): in-process slim engine on loopback `127.0.0.1:0`.
+# Native iOS CallKit call transport (`ios_call.rs`): Noise `theuth-link-1/2/3` WebSocket isolated from `ios_engine`.
+link = { workspace = true }
+tokio-tungstenite = { workspace = true }
+snow = { workspace = true }
+bytes = { workspace = true }
 runtime = { workspace = true }
 wire = { workspace = true }
 rpc-core = { workspace = true }

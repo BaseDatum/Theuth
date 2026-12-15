@@ -6087,6 +6087,7 @@ dependencies = [
  "async-trait",
  "base64 0.23.1",
  "block2",
+ "bytes",
  "chrono",
  "cloudnodes",
  "dirs 7.0.0",
@@ -6100,6 +6101,7 @@ dependencies = [
  "kameo",
  "knowledge",
  "libc",
+ "link",
  "models",
  "oauth",
  "objc2",
@@ -6133,12 +6135,14 @@ dependencies = [
  "serde_json",
  "serde_yaml",
  "sha2 0.11.1",
+ "snow",
  "surface",
  "tauri",
  "tauri-build",
  "tauri-nspanel",
  "tauri-plugin-autostart",
  "tauri-plugin-barcode-scanner",
+ "tauri-plugin-call",
  "tauri-plugin-deep-link",
  "tauri-plugin-dialog",
  "tauri-plugin-global-shortcut",
@@ -6152,6 +6156,7 @@ dependencies = [
  "tauri-plugin-window-state",
  "theuth-3d",
  "tokio",
+ "tokio-tungstenite 0.30.0",
  "tokio-util",
  "tools",
  "tracing",
@@ -24813,6 +24818,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "base64 0.23.1",
+ "figment",
  "jsonrpsee",
  "kameo",
  "markdown",
@@ -25127,6 +25133,16 @@ dependencies = [
  "tauri",
  "tauri-plugin",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "tauri-plugin-call"
+version = "2.46.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-plugin",
 ]
 
 [[package]]

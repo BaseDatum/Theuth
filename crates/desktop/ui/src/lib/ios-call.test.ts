@@ -1,0 +1,288 @@
+import { beforeEach, describe, expect, test, vi } from 'vitest'
+
+const state = vi.hoisted(() => ({
+  ios: true,
+  activeEngine: 'engine-pub-1',
+  engines: [
+    {
+      id: 'engine-pub-1',
+      name: 'Mac Studio',
+      relayHost: 'relay.theuth.io',
+      secure: true,
+      pairedAt: 1,
+      lastSeen: 1,
+      order: 0,
+      kind: 'engine' as const,
+      mlkemPub: 'kem-pub-b64',
+      mldsaPub: 'dsa-pub-b64',
+    },
+  ],
+  nativeListener: null as ((ev: { payload: unknown }) => void) | null,
+}))
+
+const invokeMock = vi.hoisted(() => vi.fn())
+const listenMock = vi.hoisted(() =>
+  vi.fn((_name: string, cb: (ev: { payload: unknown }) => void) => {
+    state.nativeListener = cb
+    return Promise.resolve(() => {
+      state.nativeListener = null
+    })
+  }),
+)
+const openTapMock = vi.hoisted(() => vi.fn())
+const speechUnlockMock = vi.hoisted(() => vi.fn())
+const toastErrorMock = vi.hoisted(() => vi.fn())
+const exportSecretsMock = vi.hoisted(() =>
+  vi.fn(() =>
+    Promise.resolve({
+      devicePrivateB64: 'dev-priv-b64',
+      deviceMlkemSeedB64: 'dev-kem-seed-b64',
+      deviceMldsaSeedB64: 'dev-dsa-seed-b64',
+    }),
+  ),
+)
+
+vi.mock('@tauri-apps/api/core', () => ({ invoke: invokeMock }))
+vi.mock('@tauri-apps/api/event', () => ({ listen: listenMock }))
+vi.mock('@/lib/platform', () => ({ isIos: () => state.ios }))
+vi.mock('@/store/sessions', () => ({ on: () => () => undefined }))
+vi.mock('@/lib/speech', () => ({
+  setTalk: () => undefined,
+  stop: () => undefined,
+  release: () => Promise.resolve(),
+  playedPosition: () => null,
+  unlock: speechUnlockMock,
+}))
+vi.mock('@/lib/mic-tap', () => ({
+  openTap: openTapMock,
+  wireTap: vi.fn(),
+  closeTap: vi.fn(),
+}))
+vi.mock('@/link/engines', () => ({
+  LOCAL: 'local',
+  useEngines: {
+    getState: () => ({ active: state.activeEngine, engines: state.engines }),
+  },
+}))
+vi.mock('@/link/keys', () => ({
+  exportIdentitySecrets: exportSecretsMock,
+}))
+vi.mock('@/lib/notify', () => ({ notify: { error: toastErrorMock } }))
+vi.mock('@/lib/cue', () => ({ chime: vi.fn() }))
+vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => undefined })
+
+import { parseIosCallEvent } from './ios-call'
+import {
+  OFF,
+  currentTalk,
+  handleNativeCallEvent,
+  installTalkListeners,
+  start,
+  stop,
+  syncNativeCallStatus,
+} from './talk'
+import type { Api } from '@/rpc/bindings/client'
+
+function dummyApi(): Api {
+  return new Proxy({} as Api, {
+    get(_t, prop) {
+      return () => Promise.reject(new Error(`unexpected RPC call on iOS: ${String(prop)}`))
+    },
+  })
+}
+
+beforeEach(() => {
+  state.ios = true
+  state.activeEngine = 'engine-pub-1'
+  state.nativeListener = null
+  invokeMock.mockReset()
+  listenMock.mockClear()
+  openTapMock.mockReset()
+  speechUnlockMock.mockReset()
+  toastErrorMock.mockReset()
+  exportSecretsMock.mockClear()
+  handleNativeCallEvent({ kind: 'ended', reason: 'stopped' })
+  toastErrorMock.mockReset()
+})
+
+describe('iOS CallKit-backed Talk routing', () => {
+  test('start() routes to native call_start with active engine creds and never touches web audio', async () => {
+    invokeMock.mockResolvedValueOnce({
+      active: true,
+      talkId: 'talk-1',
+      sessionId: 'sess-1',
+      engineName: 'Mac Studio',
+      state: 'listening',
+      muted: false,
+      reconnecting: false,
+      agentSubtitle: '',
+      userSubtitle: '',
+    })
+
+    await start(dummyApi(), 'sess-1')
+
+    expect(invokeMock).toHaveBeenCalledWith('call_start', {
+      config: {
+        relayUrl: 'wss://relay.theuth.io',
+        engineId: 'engine-pub-1',
+        engineName: 'Mac Studio',
+        sessionId: 'sess-1',
+        sampleRate: 16_000,
+        devicePrivateB64: 'dev-priv-b64',
+        deviceMlkemSeedB64: 'dev-kem-seed-b64',
+        deviceMldsaSeedB64: 'dev-dsa-seed-b64',
+        engineMlkemPubB64: 'kem-pub-b64',
+        engineMldsaPubB64: 'dsa-pub-b64',
+      },
+    })
+    expect(openTapMock).not.toHaveBeenCalled()
+    expect(speechUnlockMock).not.toHaveBeenCalled()
+    expect(currentTalk().phase).toBe('on')
+    expect(currentTalk().id).toBe('talk-1')
+    expect(currentTalk().state).toBe('listening')
+  })
+
+  test('start() refuses local embedded engine ("This iPhone") with no web-audio fallback', async () => {
+    state.activeEngine = 'local'
+    await start(dummyApi(), 'sess-1')
+
+    expect(invokeMock).not.toHaveBeenCalled()
+    expect(openTapMock).not.toHaveBeenCalled()
+    expect(currentTalk()).toEqual(OFF)
+    expect(toastErrorMock).toHaveBeenCalledTimes(1)
+  })
+
+  test('stop() routes to native call_stop and resets store to OFF', async () => {
+    invokeMock.mockResolvedValueOnce({
+      active: true,
+      talkId: 'talk-1',
+      sessionId: 'sess-1',
+      engineName: 'Mac Studio',
+      state: 'listening',
+      muted: false,
+      reconnecting: false,
+      agentSubtitle: '',
+      userSubtitle: '',
+    })
+    await start(dummyApi(), 'sess-1')
+
+    invokeMock.mockResolvedValueOnce(undefined)
+    await stop(dummyApi())
+
+    expect(invokeMock).toHaveBeenLastCalledWith('call_stop')
+    expect(currentTalk()).toEqual(OFF)
+  })
+
+  test('native ios-call-event mirrors TalkEvents, Playing subtitles, and system End Call', () => {
+    handleNativeCallEvent({ kind: 'connected', talkId: 'talk-9', sessionId: 'sess-9', state: 'listening' })
+    expect(currentTalk().phase).toBe('on')
+    expect(currentTalk().id).toBe('talk-9')
+
+    handleNativeCallEvent({
+      kind: 'talk_event',
+      event: { type: 'Saying', id: 'talk-9', speech: 'sp-1', text: 'Hello from your Mac.' },
+    })
+    handleNativeCallEvent({ kind: 'playing', speech: 'sp-1', cut: false })
+    expect(currentTalk().subs.agent).toBe('Hello from your Mac.')
+
+    handleNativeCallEvent({
+      kind: 'talk_event',
+      event: { type: 'TalkState', id: 'talk-9', state: 'speaking' },
+    })
+    expect(currentTalk().state).toBe('speaking')
+    expect(speechUnlockMock).not.toHaveBeenCalled()
+
+    // User taps End Call on lock screen / Dynamic Island -> ends Talk UI silently (no error toast).
+    handleNativeCallEvent({ kind: 'ended', reason: 'user_ended' })
+    expect(currentTalk()).toEqual(OFF)
+    expect(toastErrorMock).not.toHaveBeenCalled()
+  })
+
+  test('visibilitychange re-syncs active call state and subtitles on unlock, or clears if ended while locked', async () => {
+    // 1. Call is active when unlocking -> restores orb state and subtitles.
+    invokeMock.mockResolvedValueOnce({
+      active: true,
+      talkId: 'talk-lock',
+      sessionId: 'sess-lock',
+      engineName: 'Mac Studio',
+      state: 'speaking',
+      muted: false,
+      reconnecting: false,
+      agentSubtitle: 'Still talking while locked.',
+      userSubtitle: '',
+    })
+    await syncNativeCallStatus()
+    expect(currentTalk().phase).toBe('on')
+    expect(currentTalk().id).toBe('talk-lock')
+    expect(currentTalk().session).toBe('sess-lock')
+    expect(currentTalk().state).toBe('speaking')
+    expect(currentTalk().subs.agent).toBe('Still talking while locked.')
+
+    // 2. Call was ended from lock screen -> returning clears store to OFF.
+    invokeMock.mockResolvedValueOnce({
+      active: false,
+      talkId: null,
+      sessionId: null,
+      engineName: null,
+      state: 'idle',
+      muted: false,
+      reconnecting: false,
+      agentSubtitle: '',
+      userSubtitle: '',
+    })
+    await syncNativeCallStatus()
+    expect(currentTalk()).toEqual(OFF)
+  })
+
+  test('installTalkListeners wires native listener and visibilitychange re-sync on iOS', async () => {
+    invokeMock.mockResolvedValue({
+      active: false,
+      talkId: null,
+      sessionId: null,
+      engineName: null,
+      state: 'idle',
+      muted: false,
+      reconnecting: false,
+      agentSubtitle: '',
+      userSubtitle: '',
+    })
+    const listeners: Record<string, () => void> = {}
+    const fakeDoc = {
+      visibilityState: 'visible',
+      addEventListener: vi.fn((type: string, fn: () => void) => {
+        listeners[type] = fn
+      }),
+      removeEventListener: vi.fn(),
+    }
+    vi.stubGlobal('document', fakeDoc)
+
+    const off = installTalkListeners()
+    expect(listenMock).toHaveBeenCalledWith('ios-call-event', expect.any(Function))
+    expect(fakeDoc.addEventListener).toHaveBeenCalledWith('visibilitychange', expect.any(Function))
+
+    // Simulate unlocking phone -> triggers call_status.
+    invokeMock.mockClear()
+    listeners.visibilitychange?.()
+    expect(invokeMock).toHaveBeenCalledWith('call_status')
+
+    off()
+    expect(fakeDoc.removeEventListener).toHaveBeenCalledWith('visibilitychange', expect.any(Function))
+    vi.unstubAllGlobals()
+    vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => undefined })
+  })
+
+  test('parseIosCallEvent validates payloads cleanly without casts', () => {
+    expect(parseIosCallEvent({ kind: 'connected', talkId: 't1', sessionId: 's1', state: 'listening' })).toEqual({
+      kind: 'connected',
+      talkId: 't1',
+      sessionId: 's1',
+      state: 'listening',
+    })
+    expect(parseIosCallEvent({ kind: 'playing', speech: null, cut: true })).toEqual({
+      kind: 'playing',
+      speech: null,
+      cut: true,
+    })
+    expect(parseIosCallEvent({ kind: 'unknown' })).toBeNull()
+  })
+})
