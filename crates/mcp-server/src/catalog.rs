@@ -4,20 +4,21 @@
 //! and artifact tools (§12.5); results pass the vault's redaction like tool output; every call
 //! appends one audit line.
 
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Instant;
 
 use rmcp::handler::server::common::schema_for_type;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
-    ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
-    ToolAnnotations,
+    ListResourcesResult, ListToolsResult, MetaObject, PaginatedRequestParams,
+    ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult, Resource,
+    ResourceContents, ServerCapabilities, ServerConfig, Tool, ToolAnnotations,
 };
 use rmcp::service::{RequestContext, RoleServer};
 use rmcp::{ErrorData, ServerHandler};
 use schemars::JsonSchema;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::audit::{Audit, args_sha256};
 use crate::{AuditLine, Rpc, RpcError};
@@ -26,6 +27,21 @@ use crate::{AuditLine, Rpc, RpcError};
 pub const DEFAULT_LIMIT: u32 = 50;
 /// 158 §12.4: no list returns more than this per call.
 pub const MAX_LIMIT: u32 = 200;
+
+/// 246 §5: MCP App resource URI for theuth's json-render renderer.
+pub const JSON_RENDER_RESOURCE_URI: &str = "ui://theuth/json-render.html";
+/// 246 §2: SEP-1865 MCP App MIME type.
+pub const MCP_APP_MIME_TYPE: &str = "text/html;profile=mcp-app";
+/// 246 §5: compiled single-file HTML bundle for `ui://theuth/json-render.html`.
+pub const JSON_RENDER_HTML: &str = include_str!("../assets/json-render.html");
+/// 246 §5: catalog components excluded from `render_ui` (3D artifacts & Deck-only controls).
+pub const RENDER_UI_EXCLUDED_COMPONENTS: [&str; 5] = [
+    "Model3D",
+    "Scene3D",
+    "ActionButton",
+    "StreamControls",
+    "ResultBanner",
+];
 
 /// What `ServerConfig.instructions` says (158 §12.4: route to the smallest tool).
 pub const INSTRUCTIONS: &str = "theuth's data on this machine: meetings (transcripts, summaries, briefs), \
@@ -309,6 +325,13 @@ struct SourceAdd {
     url: String,
 }
 
+#[derive(Deserialize)]
+struct RenderUiArgs {
+    spec: Value,
+    #[serde(default)]
+    title: Option<String>,
+}
+
 // ---- the table ---------------------------------------------------------------------------------
 
 /// One catalogue row: `(name, description, input schema, read-only)`.
@@ -584,9 +607,288 @@ fn table() -> Vec<Row> {
     ]
 }
 
+/// 246 §5: compact component list filtered to the 57 components supported by `render_ui`.
+pub fn render_ui_compact() -> String {
+    surface::catalog_compact()
+        .split(" · ")
+        .filter(|entry| {
+            let name = entry.split('(').next().unwrap_or(entry);
+            !RENDER_UI_EXCLUDED_COMPONENTS.contains(&name)
+        })
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+/// 246 §5: JSON Schema of `render_ui`'s arguments (`{ spec, title? }`), with `$defs` hoisted to
+/// the root so every `#/$defs/…` pointer resolves cleanly and the 5 excluded components removed.
+fn render_ui_input_schema() -> Arc<Map<String, Value>> {
+    static SCHEMA: LazyLock<Arc<Map<String, Value>>> = LazyLock::new(|| {
+        let mut spec_schema = surface::catalog_schema();
+        let defs_key = if spec_schema.get("$defs").is_some() {
+            "$defs"
+        } else {
+            "definitions"
+        };
+        let mut defs = spec_schema
+            .as_object_mut()
+            .and_then(|o| o.remove(defs_key))
+            .unwrap_or_else(|| json!({}));
+        for def_name in ["Element", "Component"] {
+            if let Some(one_of) = defs
+                .get_mut(def_name)
+                .and_then(|c| c.get_mut("oneOf"))
+                .and_then(Value::as_array_mut)
+            {
+                one_of.retain(|variant| {
+                    let name = variant
+                        .get("properties")
+                        .and_then(|p| p.get("type"))
+                        .and_then(|t| t.get("const"))
+                        .and_then(Value::as_str);
+                    !name.is_some_and(|n| RENDER_UI_EXCLUDED_COMPONENTS.contains(&n))
+                });
+            }
+        }
+        if let Some(defs_map) = defs.as_object_mut() {
+            let prefix = format!("#/{defs_key}/");
+            let mut reachable = std::collections::HashSet::new();
+            let mut queue = std::collections::VecDeque::new();
+            collect_refs(&spec_schema, &prefix, &mut reachable, &mut queue);
+            while let Some(name) = queue.pop_front() {
+                if let Some(def) = defs_map.get(&name) {
+                    collect_refs(def, &prefix, &mut reachable, &mut queue);
+                }
+            }
+            defs_map.retain(|k, _| reachable.contains(k));
+        }
+        if let Some(obj) = spec_schema.as_object_mut() {
+            obj.remove("$schema");
+        }
+        let mut root = Map::new();
+        root.insert("type".into(), json!("object"));
+        root.insert("required".into(), json!(["spec"]));
+        root.insert(
+            "properties".into(),
+            json!({
+                "spec": spec_schema,
+                "title": {
+                    "type": "string",
+                    "description": "Optional heading displayed above the rendered visual."
+                }
+            }),
+        );
+        root.insert("additionalProperties".into(), json!(false));
+        if defs.as_object().is_some_and(|m| !m.is_empty()) {
+            root.insert(defs_key.into(), defs);
+        }
+        Arc::new(root)
+    });
+    Arc::clone(&SCHEMA)
+}
+
+fn collect_refs(
+    value: &Value,
+    prefix: &str,
+    seen: &mut std::collections::HashSet<String>,
+    queue: &mut std::collections::VecDeque<String>,
+) {
+    match value {
+        Value::Object(map) => {
+            if let Some(r) = map.get("$ref").and_then(Value::as_str)
+                && let Some(name) = r.strip_prefix(prefix)
+                && seen.insert(name.to_owned())
+            {
+                queue.push_back(name.to_owned());
+            }
+            for v in map.values() {
+                collect_refs(v, prefix, seen, queue);
+            }
+        }
+        Value::Array(arr) => {
+            for v in arr {
+                collect_refs(v, prefix, seen, queue);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn meta_object(v: Value) -> MetaObject {
+    match v {
+        Value::Object(m) => MetaObject(m),
+        _ => MetaObject(Map::new()),
+    }
+}
+
+/// 246 §5: `_meta` attached to `ui://theuth/json-render.html` (zero-egress CSP, no forced border).
+fn mcp_app_resource_meta() -> MetaObject {
+    meta_object(json!({
+        "ui": {
+            "csp": {},
+            "prefersBorder": false
+        }
+    }))
+}
+
+/// 246 §5: the `render_ui` MCP App tool definition.
+fn render_ui_tool() -> Tool {
+    static DESC: LazyLock<String> = LazyLock::new(|| {
+        format!(
+            "Render an interactive visual using theuth's json-render catalog. Components: {}",
+            render_ui_compact()
+        )
+    });
+    Tool::new("render_ui", DESC.as_str(), render_ui_input_schema())
+        .annotate(
+            ToolAnnotations::new()
+                .read_only(true)
+                .destructive(false)
+                .open_world(false),
+        )
+        .with_meta(meta_object(json!({
+            "ui": {
+                "resourceUri": JSON_RENDER_RESOURCE_URI,
+                "visibility": ["model", "app"]
+            }
+        })))
+}
+
+/// 246 §5: the MCP App resources exposed by both `Catalog` (HTTP / edge) and `Bridge` (`t mcp`).
+pub fn mcp_app_resources() -> Vec<Resource> {
+    vec![
+        Resource::new(JSON_RENDER_RESOURCE_URI, "theuth_json_render")
+            .with_description(
+                "Interactive renderer for theuth's 57-component json-render catalog",
+            )
+            .with_mime_type(MCP_APP_MIME_TYPE)
+            .with_size(JSON_RENDER_HTML.len() as u64)
+            .with_meta(mcp_app_resource_meta()),
+    ]
+}
+
+/// 246 §5: serve `ui://theuth/json-render.html` locally from the embedded single-file HTML bundle.
+pub fn read_mcp_app_resource(uri: &str) -> Result<ReadResourceResult, ErrorData> {
+    if uri != JSON_RENDER_RESOURCE_URI {
+        return Err(ErrorData::resource_not_found(
+            format!("unknown resource {uri}"),
+            None,
+        ));
+    }
+    Ok(ReadResourceResult::new(vec![
+        ResourceContents::text(JSON_RENDER_HTML, JSON_RENDER_RESOURCE_URI)
+            .with_mime_type(MCP_APP_MIME_TYPE)
+            .with_meta(mcp_app_resource_meta()),
+    ]))
+}
+
+fn component_name(c: &surface::Component) -> &'static str {
+    match c {
+        surface::Component::Model3D(_) => "Model3D",
+        surface::Component::Scene3D(_) => "Scene3D",
+        surface::Component::ActionButton(_) => "ActionButton",
+        surface::Component::StreamControls(_) => "StreamControls",
+        surface::Component::ResultBanner(_) => "ResultBanner",
+        _ => "",
+    }
+}
+
+fn is_inline_data_image(src: &str) -> bool {
+    src.get(..11)
+        .is_some_and(|p| p.eq_ignore_ascii_case("data:image/"))
+}
+
+fn escape_pointer(token: &str) -> String {
+    token.replace('~', "~0").replace('/', "~1")
+}
+
+/// 246 §5: validate a `render_ui` spec and build its plain-text fallback + `structuredContent`.
+fn execute_render_ui(a: RenderUiArgs) -> Result<Out, Error> {
+    let raw = serde_json::to_string(&a.spec)
+        .map_err(|e| Error::Tool(format!("invalid spec JSON: {e}")))?;
+    let parsed = surface::parse(&raw).map_err(|errs| {
+        let msg = errs
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        Error::Tool(msg)
+    })?;
+
+    let mut extra_errs = Vec::new();
+    for (id, el) in &parsed.spec.elements {
+        let p = format!("/elements/{}", escape_pointer(id));
+        let excluded = component_name(&el.component);
+        if !excluded.is_empty() {
+            extra_errs.push(surface::SpecError {
+                path: format!("{p}/type"),
+                message: format!(
+                    "component {excluded:?} is not supported in render_ui (excluded from MCP App catalog)"
+                ),
+            });
+        }
+        if let surface::Component::Image(img) = &el.component
+            && !is_inline_data_image(&img.src)
+        {
+            extra_errs.push(surface::SpecError {
+                path: format!("{p}/props/src"),
+                message:
+                    "Image src must be an inline data:image/ URL (external URLs are blocked under zero-egress CSP)"
+                        .to_owned(),
+            });
+        }
+    }
+    if !extra_errs.is_empty() {
+        let msg = extra_errs
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        return Err(Error::Tool(msg));
+    }
+
+    let rendered = surface::spec_lines(&parsed.spec, 80)
+        .or_else(|| surface::spec_lines(&parsed.spec, 0))
+        .map(|lines| {
+            lines
+                .into_iter()
+                .map(|line| {
+                    line.into_iter()
+                        .map(|span| span.text)
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .unwrap_or_default();
+
+    let title = a
+        .title
+        .map(|t| t.trim().to_owned())
+        .filter(|t| !t.is_empty());
+    let text = match &title {
+        Some(t) if !rendered.is_empty() => format!("# {t}\n\n{rendered}"),
+        Some(t) => format!("# {t}"),
+        None => rendered,
+    };
+
+    let mut structured = Map::new();
+    structured.insert(
+        "spec".into(),
+        serde_json::to_value(&parsed.spec).unwrap_or(Value::Null),
+    );
+    if let Some(t) = title {
+        structured.insert("title".into(), Value::String(t));
+    }
+
+    Ok(Out::Structured {
+        text,
+        structured: Value::Object(structured),
+    })
+}
+
 /// The tools as clients see them.
 pub fn tools() -> Vec<Tool> {
-    table()
+    let mut out: Vec<Tool> = table()
         .into_iter()
         .map(|(name, desc, schema, read_only)| {
             Tool::new(name, desc, schema).annotate(
@@ -596,20 +898,26 @@ pub fn tools() -> Vec<Tool> {
                     .open_world(false),
             )
         })
-        .collect()
+        .collect();
+    out.push(render_ui_tool());
+    out
 }
 
 /// Tool names in catalogue order.
 pub fn names() -> Vec<&'static str> {
-    table().into_iter().map(|t| t.0).collect()
+    let mut out: Vec<&'static str> = table().into_iter().map(|t| t.0).collect();
+    out.push("render_ui");
+    out
 }
 
 // ---- the handler -------------------------------------------------------------------------------
 
-/// What a tool hands back: JSON (pretty-printed for the client) or plain text.
+/// What a tool hands back: JSON (pretty-printed for the client), plain text, or dual text +
+/// structured content (used by `render_ui` for MCP Apps).
 enum Out {
     Json(Value),
     Text(String),
+    Structured { text: String, structured: Value },
 }
 
 fn args<T: serde::de::DeserializeOwned>(req: &CallToolRequestParams) -> Result<T, ErrorData> {
@@ -1007,6 +1315,10 @@ impl Catalog {
                         .await?,
                 )
             }
+            "render_ui" => {
+                let a: RenderUiArgs = args(req)?;
+                execute_render_ui(a)?
+            }
             other => {
                 return Err(Error::Protocol(ErrorData::invalid_params(
                     format!("unknown tool {other}"),
@@ -1044,9 +1356,9 @@ impl From<String> for Error {
     }
 }
 
-/// What one call produced, after redaction: the tool's text and whether it is an error. This is
-/// the wire shape of `mcp_server_call` (158 §12.3): the stdio bridge turns it back into a
-/// `CallToolResult`, so stdio and HTTP return identical bytes.
+/// What one call produced, after redaction: the tool's text, optional structured content, and
+/// whether it is an error. This is the wire shape of `mcp_server_call` (158 §12.3, 246 §5): the
+/// stdio bridge turns it back into a `CallToolResult`, so stdio and HTTP return identical bytes.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, Deserialize, JsonSchema)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct McpCallResult {
@@ -1054,24 +1366,34 @@ pub struct McpCallResult {
     pub is_error: bool,
     /// The one text content block.
     pub text: String,
+    /// Optional structured content payload (246 §5: `render_ui` validated spec for MCP Apps).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub structured_content: Option<Value>,
 }
 
 impl From<McpCallResult> for CallToolResult {
     fn from(r: McpCallResult) -> Self {
         let content = vec![ContentBlock::text(r.text)];
-        if r.is_error {
+        let mut out = if r.is_error {
             CallToolResult::error(content)
         } else {
             CallToolResult::success(content)
-        }
+        };
+        out.structured_content = r.structured_content;
+        out
     }
 }
 
 /// The `ServerConfig` both transports announce.
 pub fn server_info() -> ServerConfig {
-    ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-        .with_server_info(Implementation::new("theuth", platform::version::get()))
-        .with_instructions(INSTRUCTIONS)
+    ServerConfig::new(
+        ServerCapabilities::builder()
+            .enable_tools()
+            .enable_resources()
+            .build(),
+    )
+    .with_server_info(Implementation::new("theuth", platform::version::get()))
+    .with_instructions(INSTRUCTIONS)
 }
 
 impl Catalog {
@@ -1102,15 +1424,29 @@ impl Catalog {
                 Ok(McpCallResult {
                     is_error: false,
                     text: serde_json::to_string_pretty(&v).unwrap_or_default(),
+                    structured_content: None,
                 })
             }
             Ok(Out::Text(s)) => Ok(McpCallResult {
                 is_error: false,
                 text: self.vault.redact(&s).into_owned(),
+                structured_content: None,
             }),
+            Ok(Out::Structured {
+                text,
+                mut structured,
+            }) => {
+                self.vault.redact_value(&mut structured);
+                Ok(McpCallResult {
+                    is_error: false,
+                    text: self.vault.redact(&text).into_owned(),
+                    structured_content: Some(structured),
+                })
+            }
             Err(Error::Tool(text)) => Ok(McpCallResult {
                 is_error: true,
-                text,
+                text: self.vault.redact(&text).into_owned(),
+                structured_content: None,
             }),
             Err(Error::Protocol(e)) => Err(e),
         }
@@ -1130,6 +1466,22 @@ impl ServerHandler for Catalog {
         Ok(ListToolsResult::with_all_items(tools()))
     }
 
+    async fn list_resources(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListResourcesResult, ErrorData> {
+        Ok(ListResourcesResult::with_all_items(mcp_app_resources()))
+    }
+
+    async fn read_resource(
+        &self,
+        request: ReadResourceRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ReadResourceResponse, ErrorData> {
+        read_mcp_app_resource(&request.uri).map(Into::into)
+    }
+
     async fn call_tool(
         &self,
         req: CallToolRequestParams,
@@ -1144,6 +1496,7 @@ impl ServerHandler for Catalog {
 }
 
 /// The stdio side of `t mcp` (158 §12.3): a transport only. `list_tools` is the static table;
+/// `list_resources`/`read_resource` serve the embedded MCP App HTML locally with zero engine RPCs;
 /// every `call_tool` is one `mcp_server_call` on the engine, which runs [`Catalog::call`] with
 /// the vault and the audit file — the stdio bridge never sees an unredacted byte.
 #[derive(Clone)]
@@ -1169,6 +1522,22 @@ impl ServerHandler for Bridge {
         _context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
         Ok(ListToolsResult::with_all_items(tools()))
+    }
+
+    async fn list_resources(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListResourcesResult, ErrorData> {
+        Ok(ListResourcesResult::with_all_items(mcp_app_resources()))
+    }
+
+    async fn read_resource(
+        &self,
+        request: ReadResourceRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ReadResourceResponse, ErrorData> {
+        read_mcp_app_resource(&request.uri).map(Into::into)
     }
 
     async fn call_tool(
