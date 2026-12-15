@@ -1,34 +1,18 @@
 // `-` prefix: the router plugin skips it (not a route), vitest still runs it.
-// a068: choosing a space while `/c/<chat>` is open must land on that space; only following a link into another
-// space's chat auto-switches (with the "Switched to … · ← Back to …" notice). Real panes store, real lens hooks and
-// real `openAcrossLenses`: only the router, the RPC and the pane renderer are stubbed.
+// Switching the Space and moving the view are one action. Real memory router over the real `/c/$session` and
+// `/workspace` routes, real panes store, real lens hooks and real `openAcrossLenses`: only the RPC and the pane
+// renderer are stubbed. Choosing a Space lands on that Space's target and never reads as a followed link (a068);
+// only a link or deep link into another Space's chat auto-switches, with the "Switched to … · ← Back to …" notice.
 import '../components/settings/test-dom'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, createElement as h, Suspense, type ComponentType } from 'react'
-import { createRoot } from 'react-dom/client'
+import { act, createElement as h } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { navigateToWorkspace } from '@/components/chat/Panes'
 import { openAcrossLenses, usePeek } from '@/lib/cross-space'
-import { MAIN_ID, switchSpace, switchSpaceByIndex } from '@/lib/lens'
+import { archiveSpace, MAIN_ID, switchSpace, switchSpaceByIndex } from '@/lib/lens'
 import { usePanes } from '@/lib/panes'
 import { useNotices } from '@/store/notices'
-import { Route } from './c.$session'
+import { type Mounted, mountRoutes, seedSpaces, sessionList, settle } from './-space-switch-harness'
 
-const state = vi.hoisted(() => ({
-  session: 's-sox',
-  listSessions: vi.fn(),
-  navigate: vi.fn(),
-}))
-
-vi.mock('@tanstack/react-router', async (original) => ({
-  ...(await original<object>()),
-  createFileRoute: () => (options: { component: ComponentType }) => ({
-    options,
-    useParams: () => ({ session: state.session }),
-    useSearch: () => ({}),
-  }),
-  useNavigate: () => state.navigate,
-}))
+const state = vi.hoisted(() => ({ listSessions: vi.fn() }))
 
 vi.mock('@/lib/panes', async (original) => ({
   ...(await original<object>()),
@@ -57,194 +41,201 @@ vi.mock('@/components/chat/SearchSession', () => ({ SearchSession: () => null })
 vi.mock('@/components/chat/WebFrame', () => ({ WebFrame: () => null }))
 vi.mock('@/components/tiles/registry', () => ({ TILE_ICONS: {}, TILE_KINDS: {}, TileLeaf: () => null }))
 
-const EMPTY_LAYOUT = { schema: 1 as const, root: null, floating: [], hidden: [], views: {} }
-const space = (id: string, name: string, projects: string[]) => ({
-  id,
-  name,
-  status: 'active' as const,
-  projects,
-  layout: { ...EMPTY_LAYOUT },
-})
+describe('switching a Space moves the view with it (a068)', () => {
+  let app: Mounted | null = null
 
-async function flush() {
-  for (let i = 0; i < 4; i++) {
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 0))
-    })
-  }
-}
-
-const sessions = (pinned: boolean) => [
-  { id: 's-sox', parent: null, project: 'SOX', pinned },
-  { id: 's-pager', parent: null, project: 'Pager', pinned: false },
-]
-
-describe('choosing a space while a chat route is open (a068)', () => {
-  let host: HTMLDivElement
-  let root: ReturnType<typeof createRoot>
-
-  async function mount(pinned: boolean) {
-    state.listSessions.mockResolvedValue(sessions(pinned))
-    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-    host = document.body.appendChild(document.createElement('div'))
-    root = createRoot(host)
-    const Component = Route.options.component!
-    await act(async () => {
-      root.render(h(QueryClientProvider, { client: qc }, h(Suspense, { fallback: null }, h(Component))))
-    })
-    for (let i = 0; i < 40 && !host.querySelector('[data-panes-session]'); i++) {
-      await act(async () => {
-        await new Promise((r) => setTimeout(r, 10))
-      })
-    }
-    await flush()
+  async function open(entry: string, pinned = false) {
+    state.listSessions.mockResolvedValue(sessionList(pinned))
+    app = await mountRoutes(entry)
+    return app
   }
 
-  async function openChatInAudit(pinned: boolean) {
-    await mount(pinned)
-    expect(host.querySelector('[data-panes-session="s-sox"]')).not.toBeNull()
+  /** What a reload does: the whole app mounts again at the URL the switch left behind. */
+  async function reload() {
+    const href = app!.at()
+    await app!.unmount()
+    app = await mountRoutes(href)
+    return app
   }
 
   beforeEach(() => {
-    state.session = 's-sox'
-    state.navigate.mockReset()
-    usePeek.setState({ peek: null, previousSpaceId: null, previousSpaceName: null, previousHref: null })
+    state.listSessions.mockReset()
+    usePeek.setState({ peek: null, previousSpaceId: null, previousSpaceName: null })
     useNotices.getState().clear()
-    usePanes.setState({
-      activeWorkspaceId: 'ws-audit',
-      workspaces: [
-        { id: MAIN_ID, name: 'Main', status: 'active', layout: { ...EMPTY_LAYOUT } },
-        space('ws-audit', 'Audit', ['SOX']),
-        space('ws-alerting', 'Alerting', []),
-        space('ws-oncall', 'On-call', ['Pager']),
-      ],
-      leaves: ['s-sox'],
-      focused: 's-sox',
-    })
+    seedSpaces('ws-audit')
   })
 
   afterEach(async () => {
-    await act(async () => root.unmount())
-    host.remove()
+    await app?.unmount()
+    app = null
   })
 
   const noticeText = () => useNotices.getState().current?.text ?? null
-  const record = (id: string) => usePanes.getState().workspaces.find((w) => w.id === id)
+  const pane = (a: Mounted) => a.host.querySelector('[data-panes-session]')?.getAttribute('data-panes-session') ?? null
 
-  it.each([false, true])('popover pick of an empty space lands there, no bounce notice (pinned=%s)', async (pinned) => {
-    await openChatInAudit(pinned)
+  it.each([false, true])('picking an empty Space leaves the chat route for /workspace, no bounce notice (pinned=%s)', async (pinned) => {
+    const a = await open('/c/s-sox', pinned)
+    expect(pane(a)).toBe('s-sox')
 
-    // WorkspaceSwitcher.switchTo: switch the space, then navigate to its workspace view.
-    await act(async () => {
-      switchSpace('ws-alerting')
-      navigateToWorkspace(state.navigate, record('ws-alerting'))
-    })
-    await flush()
+    await act(async () => switchSpace('ws-alerting'))
+    await settle(a.router)
 
     expect(usePanes.getState().activeWorkspaceId).toBe('ws-alerting')
+    expect(a.at()).toBe('/workspace')
     expect(noticeText()).toBeNull()
     expect(usePeek.getState().previousSpaceId).toBeNull()
-    expect(state.navigate).toHaveBeenCalledWith({ to: '/workspace' })
-    // Alerting's empty state: none of the old chat's panes.
-    expect(host.querySelector('[data-panes-session="s-sox"]')).toBeNull()
+    expect(pane(a)).toBe('none')
+
+    // A reload at that URL shows the same Space, still no notice.
+    const again = await reload()
+    expect(usePanes.getState().activeWorkspaceId).toBe('ws-alerting')
+    expect(again.at()).toBe('/workspace')
+    expect(noticeText()).toBeNull()
   })
 
-  it.each([false, true])('⌘N pick of an empty space lands there, no bounce notice (pinned=%s)', async (pinned) => {
-    await openChatInAudit(pinned)
+  it.each([false, true])('⌘3 (switch by index) lands on the Space, no bounce notice (pinned=%s)', async (pinned) => {
+    const a = await open('/c/s-sox', pinned)
 
-    // `theuth:switch-workspace`: ⌘3 is Alerting (Main, Audit, Alerting, On-call ⇒ index 2).
-    await act(async () => {
-      navigateToWorkspace(state.navigate, switchSpaceByIndex(2))
-    })
-    await flush()
+    // Main, Audit, Alerting, On-call ⇒ index 2 is Alerting.
+    await act(async () => void switchSpaceByIndex(2))
+    await settle(a.router)
 
     expect(usePanes.getState().activeWorkspaceId).toBe('ws-alerting')
+    expect(a.at()).toBe('/workspace')
     expect(noticeText()).toBeNull()
-    expect(usePeek.getState().previousSpaceId).toBeNull()
-    expect(state.navigate).toHaveBeenCalledWith({ to: '/workspace' })
-    expect(host.querySelector('[data-panes-session="s-sox"]')).toBeNull()
+    expect(pane(a)).toBe('none')
   })
 
-  it('a pick of another space that does not hold the open pinned chat also stays put', async () => {
-    await openChatInAudit(true)
-    await act(async () => {
-      switchSpace('ws-oncall')
-      navigateToWorkspace(state.navigate, record('ws-oncall'))
-    })
-    await flush()
+  it("picking a Space that holds another chat lands on that Space's chat", async () => {
+    const a = await open('/c/s-sox', true)
+
+    await act(async () => switchSpace('ws-oncall'))
+    await settle(a.router)
+
     expect(usePanes.getState().activeWorkspaceId).toBe('ws-oncall')
+    expect(a.at()).toBe('/c/s-pager')
+    expect(noticeText()).toBeNull()
+    expect(pane(a)).toBe('s-pager')
+
+    const again = await reload()
+    expect(usePanes.getState().activeWorkspaceId).toBe('ws-oncall')
+    expect(again.at()).toBe('/c/s-pager')
     expect(noticeText()).toBeNull()
   })
 
-  it("following a link into another space's chat still switches with the Back notice and the old route does not undo it", async () => {
-    await openChatInAudit(true)
+  it("a Space with a saved full-screen route is entered at that route; re-entering the active Space with ignoreRoute is not", async () => {
+    usePanes.setState({
+      workspaces: usePanes.getState().workspaces.map((w) => (w.id === 'ws-oncall' ? { ...w, route: '/tasks' } : w)),
+    })
+    const a = await open('/c/s-sox')
+
+    await act(async () => switchSpace('ws-oncall'))
+    await settle(a.router)
+    expect(a.at()).toBe('/tasks')
+    expect(noticeText()).toBeNull()
+
+    await act(async () => switchSpace('ws-oncall', { ignoreRoute: true }))
+    await settle(a.router)
+    expect(a.at()).toBe('/c/s-pager')
+  })
+
+  it('archiving the active Space falls back to Main and lands on its target', async () => {
+    const a = await open('/c/s-sox')
+
+    await act(async () => void archiveSpace('ws-audit'))
+    await settle(a.router)
+
+    expect(usePanes.getState().activeWorkspaceId).toBe(MAIN_ID)
+    expect(a.at()).toBe('/c/s-home')
+    expect(noticeText()).toBeNull()
+
+    await reload()
+    expect(usePanes.getState().activeWorkspaceId).toBe(MAIN_ID)
+    expect(noticeText()).toBeNull()
+  })
+
+  it("following a link into another Space's chat still switches with the Back notice, and the route being left does not undo it", async () => {
+    const a = await open('/c/s-sox', true)
 
     await act(async () => {
       openAcrossLenses(
         { kind: 'session', id: 's-pager', project: 'Pager' },
-        { navigate: (href) => void state.navigate({ href }) },
+        { navigate: (href) => a.router.navigate({ href }) },
       )
     })
-    await flush()
+    await settle(a.router)
 
     expect(usePanes.getState().activeWorkspaceId).toBe('ws-oncall')
-    expect(noticeText()).toBe('Switched to On-call · ← Back to Audit')
-    expect(state.navigate).toHaveBeenCalledWith({ href: '/c/s-pager' })
-  })
-
-  it('landing on a chat of another space (deep link) switches with the Back notice', async () => {
-    state.session = 's-pager'
-    await mount(false)
-
-    expect(usePanes.getState().activeWorkspaceId).toBe('ws-oncall')
+    expect(a.at()).toBe('/c/s-pager')
     expect(noticeText()).toBe('Switched to On-call · ← Back to Audit')
   })
 
-  describe('Back after a deep-link switch (the route re-landed in the new space)', () => {
+  it('landing on a chat of another Space (deep link) switches with the Back notice', async () => {
+    const a = await open('/c/s-pager')
+
+    expect(usePanes.getState().activeWorkspaceId).toBe('ws-oncall')
+    expect(a.at()).toBe('/c/s-pager')
+    expect(noticeText()).toBe('Switched to On-call · ← Back to Audit')
+  })
+
+  describe('Back after a switch by link', () => {
     // Empty Alerting is active, no chat open; a deep link to On-call's chat auto-switches with the Back notice.
     async function deepLinkFromEmptyAlerting() {
-      usePanes.setState({ activeWorkspaceId: 'ws-alerting', leaves: [], focused: null })
-      state.session = 's-pager'
-      await mount(false)
+      seedSpaces('ws-alerting')
+      const a = await open('/c/s-pager')
       expect(usePanes.getState().activeWorkspaceId).toBe('ws-oncall')
       expect(noticeText()).toBe('Switched to On-call · ← Back to Alerting')
       const back = useNotices.getState().current!.action!
       useNotices.getState().clear()
-      state.navigate.mockClear()
-      return back
+      return { a, back }
     }
 
-    const expectStayed = () => {
+    it('picking the Space the link came from lands there and stays', async () => {
+      const { a } = await deepLinkFromEmptyAlerting()
+      await act(async () => switchSpace('ws-alerting'))
+      await settle(a.router)
       expect(usePanes.getState().activeWorkspaceId).toBe('ws-alerting')
+      expect(a.at()).toBe('/workspace')
       expect(noticeText()).toBeNull()
-      expect(state.navigate).not.toHaveBeenCalledWith({ href: '/c/s-pager' })
-    }
-
-    it('popover pick of the space the link came from stays there', async () => {
-      await deepLinkFromEmptyAlerting()
-      await act(async () => {
-        switchSpace('ws-alerting')
-        navigateToWorkspace(state.navigate, record('ws-alerting'))
-      })
-      await flush()
-      expectStayed()
     })
 
-    it('⌘N pick of the space the link came from stays there', async () => {
-      await deepLinkFromEmptyAlerting()
-      await act(async () => {
-        navigateToWorkspace(state.navigate, switchSpaceByIndex(2))
-      })
-      await flush()
-      expectStayed()
+    it('⌘3 to the Space the link came from lands there and stays', async () => {
+      const { a } = await deepLinkFromEmptyAlerting()
+      await act(async () => void switchSpaceByIndex(2))
+      await settle(a.router)
+      expect(usePanes.getState().activeWorkspaceId).toBe('ws-alerting')
+      expect(a.at()).toBe('/workspace')
+      expect(noticeText()).toBeNull()
     })
 
-    it("the notice's ← Back button stays on the space the link came from", async () => {
-      const back = await deepLinkFromEmptyAlerting()
+    it("the notice's ← Back button lands on the Space the link came from", async () => {
+      const { a, back } = await deepLinkFromEmptyAlerting()
       expect(back.label).toBe('← Back to Alerting')
       await act(async () => back.onClick())
-      await flush()
-      expectStayed()
+      await settle(a.router)
+      expect(usePanes.getState().activeWorkspaceId).toBe('ws-alerting')
+      expect(a.at()).toBe('/workspace')
+      expect(noticeText()).toBeNull()
+    })
+
+    it("← Back after a followed link returns to the previous Space's own chat", async () => {
+      const a = await open('/c/s-sox', true)
+      await act(async () => {
+        openAcrossLenses(
+          { kind: 'session', id: 's-pager', project: 'Pager' },
+          { navigate: (href) => a.router.navigate({ href }) },
+        )
+      })
+      await settle(a.router)
+      const back = useNotices.getState().current!.action!
+      useNotices.getState().clear()
+
+      await act(async () => back.onClick())
+      await settle(a.router)
+
+      expect(usePanes.getState().activeWorkspaceId).toBe('ws-audit')
+      expect(a.at()).toBe('/c/s-sox')
+      expect(noticeText()).toBeNull()
     })
   })
 })

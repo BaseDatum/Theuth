@@ -97,9 +97,9 @@ export function useOpenCite(): (cite: Cite, c?: Citation) => void {
         id: cite.id,
         title: c?.title ?? undefined,
         href,
-        open: () => openRoute(href, () => void router.navigate(route)),
+        open: () => openRoute(href, () => router.navigate(route)),
       },
-      { navigate: (h) => void router.navigate({ href: h } as never) },
+      { navigate: (h) => router.navigate({ href: h } as never) },
     )
   }
 }

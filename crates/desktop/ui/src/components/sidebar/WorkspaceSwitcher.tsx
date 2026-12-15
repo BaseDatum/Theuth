@@ -1,7 +1,6 @@
 import { useNavigate, useRouter, useRouterState } from '@tanstack/react-router'
 import { Archive, Check, Pencil, Plus, RotateCcw, Search, SlidersHorizontal, Trash2 } from 'lucide-react'
 import { type FormEvent, type KeyboardEvent as ReactKeyboardEvent, useEffect, useMemo, useRef, useState } from 'react'
-import { navigateToWorkspace } from '@/components/chat/Panes'
 import { ArchiveSpaceDialog } from '@/components/workspaces/ArchiveSpaceDialog'
 import { DeleteSpaceDialog } from '@/components/workspaces/DeleteSpaceDialog'
 import { ProjectMultiSelect } from '@/components/workspaces/ProjectMultiSelect'
@@ -22,6 +21,7 @@ import {
   updateSpace,
   useSpacesSync,
 } from '@/lib/lens'
+import { registerSpaceNavigate } from '@/lib/space-route'
 import { notify } from '@/lib/notify'
 import {
   activeSpacesOf,
@@ -111,7 +111,6 @@ export function WorkspaceHost() {
       if (!target) return
       setSwitcherOpen(false)
       if (isMobile) setOpenMobile(false)
-      navigateToWorkspace(navigate, target)
     }
     window.addEventListener('theuth:workspace-switcher', onSwitcher)
     window.addEventListener('theuth:new-workspace', onNew)
@@ -127,18 +126,15 @@ export function WorkspaceHost() {
       window.removeEventListener('theuth:delete-space', onDelete)
       window.removeEventListener('theuth:switch-workspace', onSwitchIndex)
     }
-  }, [isMobile, navigate, setOpenMobile])
+  }, [isMobile, setOpenMobile])
 
-  const navigateActive = () => {
-    const next = usePanes.getState()
-    const activeRec = next.workspaces.find((w) => w.id === next.activeWorkspaceId)
-    if (activeRec) navigateToWorkspace(navigate, activeRec)
-  }
+  // Every Space switch (picker, ⌘1…⌘9, swipe, create, archive/delete fallback, a link's Back) moves the view with this navigate.
+  useEffect(() => registerSpaceNavigate(navigate), [navigate])
 
   return (
     <>
       <WorkspaceRouteTracker />
-      <SpaceArchivedBanner onSwitchToMain={navigateActive} />
+      <SpaceArchivedBanner />
       <WorkspaceSwitcherDialog
         open={switcherOpen}
         onOpenChange={setSwitcherOpen}
@@ -175,18 +171,12 @@ export function WorkspaceHost() {
         onOpenChange={(open) => {
           if (!open) setArchiveId(null)
         }}
-        onArchived={(wasActive) => {
-          if (wasActive) navigateActive()
-        }}
       />
       <DeleteSpaceDialog
         spaceId={deleteId}
         open={deleteId !== null}
         onOpenChange={(open) => {
           if (!open) setDeleteId(null)
-        }}
-        onDeleted={(wasActive) => {
-          if (wasActive) navigateActive()
         }}
       />
     </>
@@ -208,7 +198,6 @@ export function WorkspaceSwitcherDialog({
   onRequestArchive?(id: string): void
   onRequestDelete?(id: string): void
 }) {
-  const navigate = useNavigate()
   const workspaces = usePanes((s) => s.workspaces)
   const activeWorkspaceId = usePanes((s) => s.activeWorkspaceId)
   const liveWs = usePanes((s) => s.ws)
@@ -282,9 +271,7 @@ export function WorkspaceSwitcherDialog({
 
   const switchTo = (ws: WorkspaceRecord) => {
     switchSpace(ws.id)
-    const target = usePanes.getState().workspaces.find((w) => w.id === ws.id)
     onOpenChange(false)
-    if (target) navigateToWorkspace(navigate, target)
   }
 
   const startRename = (ws: WorkspaceRecord) => {
@@ -661,7 +648,6 @@ export function NewWorkspaceDialog({
   open: boolean
   onOpenChange(open: boolean): void
 }) {
-  const navigate = useNavigate()
   const workspaces = usePanes((s) => s.workspaces)
   const [name, setName] = useState('')
   const [color, setColor] = useState<string | undefined>(undefined)
@@ -690,7 +676,7 @@ export function NewWorkspaceDialog({
     e.preventDefault()
     setCreating(true)
     try {
-      const created = await createSpace({
+      await createSpace({
         name: name.trim() || nextWorkspaceName(usePanes.getState().workspaces),
         projects: selectedProjects,
         color: color ?? null,
@@ -698,7 +684,6 @@ export function NewWorkspaceDialog({
         activate: true,
       })
       onOpenChange(false)
-      navigateToWorkspace(navigate, created)
     } catch (err) {
       notify.error(err instanceof Error ? err.message : String(err))
     } finally {

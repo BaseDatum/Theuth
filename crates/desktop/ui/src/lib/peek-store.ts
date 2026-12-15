@@ -25,7 +25,7 @@ export type CrossSpaceTarget = {
   /** Optional explicit href (preserves hash / search params like `?seq=` or `#block`). */
   href?: string
   /** Optional callback used to open normally (either in the current space or immediately after switching). */
-  open?: () => void
+  open?: () => unknown
 }
 
 export type PeekEntry = {
@@ -39,19 +39,16 @@ export type PeekState = {
   peek: PeekEntry | null
   previousSpaceId: string | null
   previousSpaceName: string | null
-  previousHref: string | null
   openPeek(entry: PeekEntry): void
   closePeek(): void
-  setPreviousSpace(id: string | null, name?: string | null, href?: string | null): void
+  setPreviousSpace(id: string | null, name?: string | null): void
 }
 
 export const usePeek = create<PeekState>()((set) => ({
   peek: null,
   previousSpaceId: null,
   previousSpaceName: null,
-  previousHref: null,
   openPeek: (peek) => set({ peek }),
   closePeek: () => set({ peek: null }),
-  setPreviousSpace: (previousSpaceId, previousSpaceName = null, previousHref = null) =>
-    set({ previousSpaceId, previousSpaceName, previousHref }),
+  setPreviousSpace: (previousSpaceId, previousSpaceName = null) => set({ previousSpaceId, previousSpaceName }),
 }))

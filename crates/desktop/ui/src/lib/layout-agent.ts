@@ -33,7 +33,7 @@ export const LAYOUT_RESOLVED_TOPIC = 'artifact.layout-command-resolved@1'
  * Returns the unsubscribe cleanup function.
  */
 export function installLayoutAgent(
-  navigate: (href: string) => void,
+  navigate: (href: string) => unknown,
   getActiveRoute?: () => string,
 ): () => void {
   const handled = new Set<string>()

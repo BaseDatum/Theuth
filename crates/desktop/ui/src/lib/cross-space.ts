@@ -1,6 +1,6 @@
 import { activeLenses, inLens, lastProject, type Lens, MAIN_ID, MAIN_LENS, switchSpace, toOrderedLenses } from '@/lib/lens'
 import { notify } from '@/lib/notify'
-import { usePanes } from '@/lib/panes'
+import { type SpaceSwitchOpts, usePanes } from '@/lib/panes'
 import {
   usePeek,
   type CrossSpaceTarget,
@@ -181,25 +181,23 @@ export function decideCrossSpaceOpen(
   return { action: 'peek', matchingSpaces: matching, previous: active }
 }
 
-/** Return to the Space active before the last cross-Space auto-switch (also wired to the notice's Back button). */
-export function backToPreviousSpace(navigate?: (href: string) => void): boolean {
-  const { previousSpaceId, previousHref, setPreviousSpace, closePeek } = usePeek.getState()
+/** Return to the Space active before the last cross-Space auto-switch (also wired to the notice's Back button): the same
+ * single action as picking that Space, so the view lands on its target (saved route, else its chat, else empty). */
+export function backToPreviousSpace(): boolean {
+  const { previousSpaceId, setPreviousSpace, closePeek } = usePeek.getState()
   if (!previousSpaceId) return false
   closePeek()
-  setPreviousSpace(null, null, null)
+  setPreviousSpace(null, null)
   switchSpace(previousSpaceId)
-  if (previousHref && navigate) {
-    navigate(previousHref)
-  }
   return true
 }
 
 export type OpenAcrossLensesOptions = {
-  navigate?: (href: string) => void
+  navigate?: (href: string) => unknown
   spaces?: readonly Lens[]
   activeId?: string
   /** Override switching/notifying in unit tests if needed. */
-  switchFn?: (id: string) => void
+  switchFn?: (id: string, opts?: SpaceSwitchOpts) => void
 }
 
 /**
@@ -220,10 +218,7 @@ export function openAcrossLenses(
   const decision = decideCrossSpaceOpen(spaces, activeId, { kind: target.kind, project })
   const doSwitch = opts.switchFn ?? switchSpace
 
-  const performOpen = () => {
-    if (target.open) target.open()
-    else opts.navigate?.(href)
-  }
+  const performOpen = (): unknown => (target.open ? target.open() : opts.navigate?.(href))
 
   if (decision.action === 'open') {
     if (usePeek.getState().peek) usePeek.getState().closePeek()
@@ -232,20 +227,16 @@ export function openAcrossLenses(
   }
 
   if (decision.action === 'switch') {
-    const prevHref =
-      typeof window !== 'undefined'
-        ? `${window.location.pathname}${window.location.search}${window.location.hash}`
-        : null
     usePeek.getState().closePeek()
-    usePeek.getState().setPreviousSpace(decision.previous.id, decision.previous.name, prevHref)
-    doSwitch(decision.space.id)
-    performOpen()
+    usePeek.getState().setPreviousSpace(decision.previous.id, decision.previous.name)
+    // The link names where the view goes: switch and open in one step, so the route being left is never read as a link.
+    doSwitch(decision.space.id, { open: performOpen })
     notify.info(`Switched to ${decision.space.name} · ← Back to ${decision.previous.name}`, {
       id: 'cross-space-switch',
       action: {
         label: `← Back to ${decision.previous.name}`,
         onClick: () => {
-          backToPreviousSpace(opts.navigate)
+          backToPreviousSpace()
         },
       },
     })
@@ -263,26 +254,20 @@ export function openAcrossLenses(
 }
 
 /** Commit from an open Peek overlay into `spaceId` (a matching Space or Main), then open the peeked target there. */
-export function switchFromPeek(spaceId: string, navigate?: (href: string) => void): boolean {
+export function switchFromPeek(spaceId: string, navigate?: (href: string) => unknown): boolean {
   const entry = usePeek.getState().peek
   if (!entry) return false
   const spaces = toOrderedLenses(usePanes.getState().workspaces)
   const dest = spaces.find((s) => s.id === spaceId) ?? MAIN_LENS
-  const prevHref =
-    typeof window !== 'undefined'
-      ? `${window.location.pathname}${window.location.search}${window.location.hash}`
-      : null
   usePeek.getState().closePeek()
-  usePeek.getState().setPreviousSpace(entry.previousSpace.id, entry.previousSpace.name, prevHref)
-  switchSpace(dest.id)
-  if (entry.target.open) entry.target.open()
-  else navigate?.(entry.href)
+  usePeek.getState().setPreviousSpace(entry.previousSpace.id, entry.previousSpace.name)
+  switchSpace(dest.id, { open: () => (entry.target.open ? entry.target.open() : navigate?.(entry.href)) })
   notify.info(`Switched to ${dest.name} · ← Back to ${entry.previousSpace.name}`, {
     id: 'cross-space-switch',
     action: {
       label: `← Back to ${entry.previousSpace.name}`,
       onClick: () => {
-        backToPreviousSpace(navigate)
+        backToPreviousSpace()
       },
     },
   })

@@ -595,31 +595,31 @@ export function SearchPanel({ mode, active, onClose, onActivate, inputRef: exter
   const navigateDestination = (dest: SearchDestination) => {
     switch (dest.category) {
       case 'sessions':
-        return void navigate({
+        return navigate({
           to: '/c/$session',
           params: { session: dest.session },
           search: dest.seq === null ? {} : { seq: dest.seq },
         })
       case 'artifacts':
-        return void navigate({ to: '/artifacts/$callId', params: { callId: dest.callId } })
+        return navigate({ to: '/artifacts/$callId', params: { callId: dest.callId } })
       case 'knowledge':
-        return void navigate({ to: '/knowledge/$', params: { _splat: dest.id }, search: {} })
+        return navigate({ to: '/knowledge/$', params: { _splat: dest.id }, search: {} })
       case 'knowledge_history':
-        return void navigate({
+        return navigate({
           to: '/knowledge/$',
           params: { _splat: dest.id },
           search: dest.snapshot === null ? { change: dest.commit } : { change: dest.commit, snapshot: dest.snapshot },
         })
       case 'notes':
-        return void navigate({ to: '/notes/$id', params: { id: dest.id }, search: {}, hash: dest.block })
+        return navigate({ to: '/notes/$id', params: { id: dest.id }, search: {}, hash: dest.block })
       case 'meetings':
-        return void navigate({ to: '/meetings/$id', params: { id: dest.id } })
+        return navigate({ to: '/meetings/$id', params: { id: dest.id } })
       case 'sources':
-        return void navigate({ to: '/sources/$id', params: { id: dest.id }, search: {}, hash: dest.block })
+        return navigate({ to: '/sources/$id', params: { id: dest.id }, search: {}, hash: dest.block })
       case 'notebooks':
-        return void navigate({ to: '/notebooks/$id', params: { id: dest.id }, search: {} })
+        return navigate({ to: '/notebooks/$id', params: { id: dest.id }, search: {} })
       case 'terminals':
-        return void navigate({
+        return navigate({
           to: '/terminals/$id',
           params: { id: dest.id },
           hash:
@@ -647,20 +647,14 @@ export function SearchPanel({ mode, active, onClose, onActivate, inputRef: exter
       if (mode === 'pane') {
         // Sessions are intercepted by ViewTile into the outer workspace chat pane; all other views open in another pane
         // so the Search pane stays visible with its retained state intact.
-        if (dest.category === 'sessions') {
-          navigateDestination(dest)
-          return
-        }
-        if (!openResultInPane(dest, selfLeaf)) {
-          navigateDestination(dest)
-        }
-        return
+        if (dest.category === 'sessions') return navigateDestination(dest)
+        return openResultInPane(dest, selfLeaf) ? undefined : navigateDestination(dest)
       }
-      navigateDestination(dest)
+      return navigateDestination(dest)
     }
     openAcrossLenses(
       destinationTarget(dest, { project: meta?.project, title: meta?.title, open: performOpen }),
-      { navigate: (href) => void navigate({ href }) },
+      { navigate: (href) => navigate({ href }) },
     )
   }
 

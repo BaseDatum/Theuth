@@ -73,7 +73,7 @@ function makeAttention(overrides: Partial<AttentionItem> & { id: string }): Atte
 const EMPTY_LAYOUT = { schema: 1 as const, root: null, floating: [], hidden: [], views: {} }
 
 function resetStores() {
-  usePeek.setState({ peek: null, previousSpaceId: null, previousSpaceName: null, previousHref: null })
+  usePeek.setState({ peek: null, previousSpaceId: null, previousSpaceName: null })
   useNotices.getState().clear()
   clearPendingTileArrivals()
   usePanes.setState({

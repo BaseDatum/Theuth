@@ -248,9 +248,9 @@ export const paneless = (): boolean => isPopout() && !usePanes.getState().ws
  * Leave for app route `href` (a chat, New chat) from inside a pane or card: `navigate` there, except from a popped
  * window (`paneless`), where the route opens in its own window and this one keeps what it shows.
  */
-export function openRoute(href: string, navigate: (href: string) => void): void {
-  if (paneless()) void openPopout(routeWindow(href))
-  else navigate(href)
+export function openRoute(href: string, navigate: (href: string) => unknown): unknown {
+  if (paneless()) return openPopout(routeWindow(href))
+  return navigate(href)
 }
 
 /**

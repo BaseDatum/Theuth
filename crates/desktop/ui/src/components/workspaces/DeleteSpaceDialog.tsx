@@ -10,16 +10,14 @@ export function DeleteSpaceDialog({
   spaceId,
   open,
   onOpenChange,
-  onDeleted,
   caller,
 }: {
   spaceId: string | null
   open: boolean
   onOpenChange(open: boolean): void
-  onDeleted?(wasActive: boolean): void
   caller?: RpcCaller | null
 }) {
-  const { spaces, activeId } = useSpaces()
+  const { spaces } = useSpaces()
   const space = spaceId ? spaces.find((s) => s.id === spaceId) ?? null : null
   const [busy, setBusy] = useState(false)
 
@@ -27,11 +25,9 @@ export function DeleteSpaceDialog({
 
   const confirm = async () => {
     setBusy(true)
-    const wasActive = activeId === space.id
     try {
-      const ok = await deleteSpace(space.id, caller)
+      await deleteSpace(space.id, caller)
       onOpenChange(false)
-      if (ok) onDeleted?.(wasActive)
     } catch (err) {
       notify.error(err instanceof Error ? err.message : String(err))
     } finally {

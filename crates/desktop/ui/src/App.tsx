@@ -865,7 +865,7 @@ function Main({ initialConnection }: { initialConnection?: Promise<Connection> }
     mount(import('@/components/decks/deck-render-client').then((m) => m.installDeckRender()))
     mount(
       import('@/lib/layout-agent').then((m) =>
-        m.installLayoutAgent((href) => void router.navigate({ href }), () => router.state.location.href),
+        m.installLayoutAgent((href) => router.navigate({ href }), () => router.state.location.href),
       ),
     )
     mount(import('@/lib/web-profile').then((m) => m.startWebProfileSync()))

@@ -1,13 +1,13 @@
 import { useQuery } from '@tanstack/react-query'
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
-import { useEffect, useRef } from 'react'
+import { useEffect } from 'react'
 import { messagingSearch, type MessagingSearch, useMessagingSheet, withoutMessaging } from '@/components/chat/messaging-sheet'
 import { paneIcons, paneKinds, renderPaneLeaf } from '@/components/chat/pane-leaf'
 import { Panes } from '@/components/chat/Panes'
 import { SearchSession } from '@/components/chat/SearchSession'
 import { openAcrossLenses, resolveSessionRootProject } from '@/lib/cross-space'
 import { inLens, type Lens, MAIN_ID, useActiveLens } from '@/lib/lens'
-import { isDraft, usePanes, useRoutedPane } from '@/lib/panes'
+import { isDraft, usePanes, useRoutedPane, useSpaceSwitchInFlight } from '@/lib/panes'
 import { queryKeys, useApi } from '@/lib/rpc'
 import { useQuerySupport } from '@/rpc/capabilities'
 import type { SessionSummary } from '@/rpc/bindings/method.agent.output'
@@ -101,7 +101,7 @@ function SessionRoute() {
     enabled: missingFromCache && canLoadSession,
     retry: false,
   })
-  const resolution = classifySessionRoute({
+  const classified = classifySessionRoute({
     activeLens,
     session,
     leaves,
@@ -110,26 +110,22 @@ function SessionRoute() {
     rpcSettled: !canLoadSession || lookup.status === 'success' || lookup.status === 'error',
     rpcProject: lookup.status === 'success' ? (lookup.data.project ?? null) : null,
   })
+  // A Space switch moves the Space and the view in one step, but the router lands a moment after the Space changes: this
+  // route is then on its way out, not a link into another Space. Only a link or deep link that arrives is classified.
+  const switching = useSpaceSwitchInFlight()
+  const resolution: SessionRouteResolution = switching ? { kind: 'wait' } : classified
   const crossSpaceProject = resolution.kind === 'cross-space' ? resolution.project : undefined
-  // a068: the Space this route landed in. A chat route is "followed into another Space" only if it lands there with
-  // the wrong Space active; when the active Space changes under a route that already landed, the user picked that
-  // Space (popover, ⌘N, swipe) and the route is merely stale until its caller navigates: never switch back.
-  // The landed Space is refreshed whenever the route mounts in the active Space (not only on a session change): after a
-  // deep link auto-switches here, switching back to the Space it came from is then a chosen Space, not a stale route.
-  const landed = useRef({ session, lens: activeLens.id })
-  if (landed.current.session !== session || resolution.kind === 'mount') landed.current = { session, lens: activeLens.id }
-  const spaceChosen = landed.current.lens !== activeLens.id
 
   useEffect(() => {
-    if (resolution.kind !== 'cross-space' || spaceChosen) return
+    if (resolution.kind !== 'cross-space') return
     const decision = openAcrossLenses(
       {
         kind: 'session',
         id: session,
         project: resolution.project,
-        open: () => void navigate({ to: '/c/$session', params: { session }, replace: true }),
+        open: () => navigate({ to: '/c/$session', params: { session }, replace: true }),
       },
-      { navigate: (href) => void navigate({ href }) },
+      { navigate: (href) => navigate({ href }) },
     )
     if (decision.action === 'peek') {
       const back =
@@ -138,7 +134,7 @@ function SessionRoute() {
           : { to: '/workspace' as const }
       void navigate({ ...back, replace: true })
     }
-  }, [resolution.kind, crossSpaceProject, session, navigate, focused, spaceChosen])
+  }, [resolution.kind, crossSpaceProject, session, navigate, focused])
 
   useEffect(() => (cell === undefined ? undefined : scrollToCell(cell)), [session, cell])
   // 188: open the chat's Messaging… sheet once, then drop the params so a reload does not reopen it.

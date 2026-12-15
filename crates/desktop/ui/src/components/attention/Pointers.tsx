@@ -71,9 +71,9 @@ function PointerBlock({ p }: { p: Pointer }) {
         openAcrossLenses(
           {
             ...target,
-            open: () => void navigate(route as never),
+            open: () => navigate(route as never),
           },
-          { navigate: (href) => void navigate({ href }) },
+          { navigate: (href) => navigate({ href }) },
         )
       }
       className="block w-full text-left"
@@ -130,9 +130,9 @@ function ArtifactPointer({ p }: { p: Pointer }) {
                 id: p.ref,
                 project: artifactProject,
                 title: p.title,
-                open: () => void navigate({ to: '/artifacts/$callId', params: { callId: p.ref } }),
+                open: () => navigate({ to: '/artifacts/$callId', params: { callId: p.ref } }),
               },
-              { navigate: (href) => void navigate({ href }) },
+              { navigate: (href) => navigate({ href }) },
             )
           }
         >
