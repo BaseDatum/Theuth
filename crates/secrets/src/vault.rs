@@ -1331,14 +1331,23 @@ impl Vault {
         Ok(n)
     }
 
-    /// 221 R1: whether the agent may copy `name`'s value elsewhere (an external manager, a Send
-    /// password). Refuses backend rows (any name with `/`: `mesh/*`, `oauth/*`, `share/*`, …)
-    /// and Send link/password secrets (current version source `secret_send_create`, or the
-    /// default `send-<conn>-<8 hex>` name). An unknown name passes; the caller reports it.
-    pub fn copy_source_allowed(&self, name: &str) -> Result<(), String> {
+    /// Whether `name` may be displayed to the owner on a `secret_show` card. Refuses internal
+    /// backend rows (any name with `/`: `mesh/*`, `oauth/*`, `share/*`, …), while allowing Send
+    /// link and password secrets so the owner can reveal and copy them on their own card without
+    /// the value ever entering the model's context.
+    pub fn show_source_allowed(&self, name: &str) -> Result<(), String> {
         if name.contains('/') {
             return Err(format!("{name} is not a user secret"));
         }
+        Ok(())
+    }
+
+    /// 221 R1: whether the agent may copy `name`'s value elsewhere (an external manager, a Send
+    /// source or password). Refuses backend rows (any name with `/`: `mesh/*`, `oauth/*`,
+    /// `share/*`, …) and Send link/password secrets (current version source
+    /// [`crate::tools_send::SEND_SOURCE`]). An unknown name passes; the caller reports it.
+    pub fn copy_source_allowed(&self, name: &str) -> Result<(), String> {
+        self.show_source_allowed(name)?;
         if self.is_send_link(name) {
             return Err(format!(
                 "{name} is a Send link or password; it is never copied"
@@ -1347,23 +1356,14 @@ impl Vault {
         Ok(())
     }
 
-    /// Whether `name` is a Send link or password secret: the default `send-<conn>-<8 hex>` name,
-    /// or a current version written by `secret_send_create`.
+    /// Whether `name` is a Send link or password secret: its current version was written by
+    /// `secret_send_create` ([`crate::tools_send::SEND_SOURCE`]).
     pub(crate) fn is_send_link(&self, name: &str) -> bool {
-        let send_name = name.strip_prefix("send-").is_some_and(|rest| {
-            rest.rsplit_once('-').is_some_and(|(conn, hex)| {
-                crate::external::valid_conn(conn)
-                    && hex.len() == 8
-                    && hex.bytes().all(|b| b.is_ascii_hexdigit())
-            })
-        });
-        send_name
-            || self
-                .read()
-                .entries
-                .get(name)
-                .and_then(|e| e.versions.first())
-                .is_some_and(|v| v.source == crate::tools_send::SEND_SOURCE)
+        self.read()
+            .entries
+            .get(name)
+            .and_then(|e| e.versions.first())
+            .is_some_and(|v| crate::tools_send::is_send_secret(&v.source))
     }
 
     /// 221 §3.4: scrub `value` back to `placeholder` in tool output from now on, for the life of

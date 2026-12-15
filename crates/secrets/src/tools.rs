@@ -1243,21 +1243,31 @@ mod delete_tests {
         let out = run(&t, "oauth/x", 1).await;
         assert_eq!(out.content, "oauth/x is not a user secret");
         assert!(vault.get("oauth/x", 0).is_some());
+        for name in ["send-personal-3fa9c2d1", "send.jeff.gw-ai-key"] {
+            vault
+                .set(
+                    name,
+                    "https://vault/#/send/a/b",
+                    None,
+                    crate::tools_send::SEND_SOURCE,
+                )
+                .await
+                .unwrap();
+            let out = run(&t, name, 1).await;
+            assert_eq!(
+                out.content,
+                format!("{name} is a Send link; secret_send_revoke revokes it")
+            );
+            assert!(find(&vault, name).is_some());
+        }
+        // A regular user secret matching the default Send name pattern is not classified as a Send.
         vault
-            .set(
-                "send-personal-3fa9c2d1",
-                "https://vault/#/send/a/b",
-                None,
-                "user",
-            )
+            .set("send-personal-deadbeef", "not-a-send-link", None, "user")
             .await
             .unwrap();
-        let out = run(&t, "send-personal-3fa9c2d1", 1).await;
-        assert_eq!(
-            out.content,
-            "send-personal-3fa9c2d1 is a Send link; secret_send_revoke revokes it"
-        );
-        assert!(find(&vault, "send-personal-3fa9c2d1").is_some());
+        let out = run(&t, "send-personal-deadbeef", 1).await;
+        assert!(!out.is_error, "user secret should be deletable: {out:?}");
+        assert!(find(&vault, "send-personal-deadbeef").is_none());
     }
 
     /// 221 §13 B6b: the seeded entry makes `secret_delete` ask with approvals off; removing it
