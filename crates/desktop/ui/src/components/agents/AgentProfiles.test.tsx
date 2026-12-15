@@ -5,6 +5,7 @@ import { buttonByText, click, type as typeInto } from '@/components/profiles/tes
 import { RpcError } from '@/rpc/client'
 import { useConnection } from '@/store/connection'
 import { advertising, agentFile, chips, engine, mountDetail, profileBox, q, row, settle, type Engine, type Mounted } from './profiles-test-kit'
+import { resolveTab, TAB_LABEL } from './tabs'
 
 vi.hoisted(() => vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => undefined }))
 vi.mock('@/lib/notify', () => ({ notify: Object.assign(vi.fn(), { error: vi.fn() }) }))
@@ -56,8 +57,6 @@ test('shows the chosen profiles with their engine-measured size, and the stacked
   expect(chips(host, 'Skills')).toEqual(['rust'])
   expect(chips(host, 'MCP servers')).toEqual(['github'])
   expect(chips(host, 'Single tools')).toEqual(['grep (ops)'])
-  // The engine measures per profile: nothing in the result totals tokens.
-  expect(q(host, '[aria-labelledby=ap-result]').textContent).not.toMatch(/tok/)
   expect(e.sent('agent_profiles_set')).toEqual([])
 })
 
@@ -192,23 +191,73 @@ test('with no profiles yet it points to Settings', async () => {
   expect(host.querySelector('a[href="/settings/profiles"]')).not.toBeNull()
 })
 
-test('an engine without agent_profiles_set has no Profiles tab and makes no profile call', async () => {
+test('an engine without agent_profiles_set has no Tools tab and makes no profile call', async () => {
   e.calls.length = 0
   useConnection.setState({ discovery: advertising('agent_get', 'agents_list', 'profiles_list') })
   mounted = await mountDetail('writer', 'profiles')
   await settle()
   const tabs = [...mounted.host.querySelectorAll('[role=tab]')].map((t) => t.textContent)
   expect(tabs).toContain('Overview')
-  expect(tabs).not.toContain('Profiles')
+  expect(tabs).not.toContain('Tools')
   expect(e.sent('profiles_list')).toEqual([])
   expect(e.sent('agent_profiles_set')).toEqual([])
 })
 
-test('an engine with both methods shows the tab', async () => {
+test('an engine with both methods shows the Tools tab and "tools" resolves to it', async () => {
+  expect(TAB_LABEL.profiles).toBe('Tools')
+  expect(resolveTab('tools')).toBe('profiles')
+  expect(resolveTab('profiles')).toBe('profiles')
+  expect(resolveTab('unknown')).toBeNull()
   useConnection.setState({ discovery: advertising('agent_get', 'agents_list', 'profiles_list', 'agent_profiles_set') })
   mounted = await mountDetail('writer', 'overview')
   await settle()
-  expect([...mounted.host.querySelectorAll('[role=tab]')].map((t) => t.textContent)).toContain('Profiles')
+  expect([...mounted.host.querySelectorAll('[role=tab]')].map((t) => t.textContent)).toContain('Tools')
+})
+
+test('per-group source shows what never overrides and what extra raises', async () => {
+  e.files.writer = agentFile('writer', { profiles: ['research', 'ops'], tools_extra: ['web', 'browser'], never: ['shell'] })
+  const host = await open()
+  // shell was Included in ops, overridden by never
+  expect(because(host, 'shell')).toContain('because never')
+  expect(because(host, 'shell')).toContain('ops')
+  // web was On request in research, raised to Included by extra
+  expect(state(host, 'web')).toBe('included')
+  expect(because(host, 'web')).toContain('because extra')
+  expect(because(host, 'web')).toContain('research')
+})
+
+test('stacked bar shows base / profiles / extras against Everything from engine profile_measure numbers', async () => {
+  const host = await open()
+  const bar = q(host, '[data-loadout-bar="stacked"]')
+  expect(e.sent('profile_measure').length).toBeGreaterThanOrEqual(2)
+  expect(bar.querySelector('[data-segment="base"]')).not.toBeNull()
+  expect(bar.querySelector('[data-segment="profiles"]')).not.toBeNull()
+  expect(bar.querySelector('[data-segment="extras"]')).not.toBeNull()
+  // base=2k, profilesOnly (files:inc, web:on_req, shell:off by never, skills:1, mcp:1, tools:1) = 2000+3000+400+500+1000+300 = 7.2k (+5.2k),
+  // withExtras (+browser:inc) = 10.2k (+3k), Everything = 40k
+  expect(bar.textContent).toContain('2k tok')
+  expect(bar.textContent).toContain('5.2k tok')
+  expect(bar.textContent).toContain('3k tok')
+  expect(bar.textContent).toContain('40k tok')
+})
+
+test('when the engine lacks profile_measure, falls back cleanly without estimating and says so', async () => {
+  e.files.writer = agentFile('writer', { profiles: ['research'], tools_extra: [], never: [] })
+  useConnection.setState({ discovery: advertising('agent_get', 'agents_list', 'profiles_list', 'agent_profiles_set', 'list_builtins', 'list_skills') })
+  const host = await open()
+  expect(e.sent('profile_measure')).toEqual([])
+  const fb = q(host, '[data-loadout-bar="fallback"]')
+  expect(fb.textContent).toContain('14.2k tok')
+  expect(fb.textContent).toMatch(/split/i)
+})
+
+test('root theuth shows Everything, locked, with the reason and a locked bar', async () => {
+  const host = await open('theuth')
+  expect(host.textContent).toContain('Everything')
+  expect(host.textContent).toContain('Locked')
+  expect(host.textContent).toContain('Profiles cannot narrow them')
+  expect(q(host, '[data-loadout-bar="locked"]')).not.toBeNull()
+  expect(e.sent('profile_measure')).toEqual([])
 })
 
 test('a never MCP server leaves the result and is named under it', async () => {

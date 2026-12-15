@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { formatTokens, groupLabel, stateLabel } from './format'
+import { formatTokenDelta, formatTokens, groupLabel, stateLabel } from './format'
 import { nameProblem } from './draft'
 
 test('formatTokens: the engine count as a short label', () => {
@@ -10,6 +10,13 @@ test('formatTokens: the engine count as a short label', () => {
   expect(formatTokens(1_250_000)).toBe('1.3M tok')
   expect(formatTokens(999_990)).toBe('1M tok')
   expect(formatTokens(Number.NaN)).toBe('— tok')
+})
+
+test('formatTokenDelta: signed delta formatting', () => {
+  expect(formatTokenDelta(2400)).toBe('+2.4k tok')
+  expect(formatTokenDelta(-800)).toBe('-800 tok')
+  expect(formatTokenDelta(0)).toBe('0 tok')
+  expect(formatTokenDelta(Number.NaN)).toBe('— tok')
 })
 
 test('groupLabel derives a readable name from the id and prefers the engine label', () => {

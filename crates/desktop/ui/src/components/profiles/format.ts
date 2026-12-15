@@ -31,6 +31,13 @@ export function formatTokens(n: number): string {
   return `${scaled}${unit[0]} tok`
 }
 
+/** Signed token delta label (`+2.4k tok`, `-800 tok`, `0 tok`); formatting only, never estimated. */
+export function formatTokenDelta(delta: number): string {
+  if (!Number.isFinite(delta)) return '— tok'
+  if (delta === 0) return '0 tok'
+  return `${delta > 0 ? '+' : '-'}${formatTokens(Math.abs(delta))}`
+}
+
 /**
  * A readable name for a group id (`web_search` gives `Web search`). The engine's own label wins when the caller has
  * one (`list_builtins` carries a `label` per category id): pass it as `engineLabel`.
@@ -39,4 +46,15 @@ export function groupLabel(id: string, engineLabel?: string | null): string {
   if (engineLabel && engineLabel.trim()) return engineLabel.trim()
   const words = id.replace(/^cat:/, '').replace(/[_-]+/g, ' ').trim()
   return words ? words[0]!.toUpperCase() + words.slice(1) : id
+}
+
+/**
+ * Human-readable display name for a profile slug (`coding` -> `Coding`, `docs-and-slides` -> `Docs and slides`,
+ * `3d-modeling` -> `3D modeling`).
+ */
+export function profileDisplayName(name: string): string {
+  const words = name.replace(/[_-]+/g, ' ').trim()
+  if (!words) return name
+  const normalized = words.replace(/^(\d+)([a-z])\b/i, (_, digits: string, letter: string) => `${digits}${letter.toUpperCase()}`)
+  return normalized[0]!.toUpperCase() + normalized.slice(1)
 }

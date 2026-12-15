@@ -8,7 +8,8 @@ import { SidebarProvider } from '@/components/ui/sidebar'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { makeApi } from '@/rpc/bindings/client'
 import type { AgentFile, AgentSummary } from '@/rpc/bindings/method.roster.output'
-import type { ProfileSummary } from '@/rpc/bindings/method.agent.output'
+import type { Profile } from '@/rpc/bindings/method.agent.input'
+import type { ProfileMeasureResult, ProfileSummary } from '@/rpc/bindings/method.agent.output'
 import { disconnected, type Discovery } from '@/rpc/discovery'
 import { useConnection } from '@/store/connection'
 import { AgentDetail, type Tab } from './AgentDetail'
@@ -88,6 +89,23 @@ export function engine(files: AgentFile[], profiles: ProfileSummary[] = PROFILES
           })) as T
         case 'profiles_list':
           return e.profiles as T
+        case 'profile_measure': {
+          const [p] = params as [Profile]
+          const inc = Object.values(p.groups ?? {}).filter((s) => s === 'included').length
+          const onReq = Object.values(p.groups ?? {}).filter((s) => s === 'on_request').length
+          const skills = (p.skills ?? []).length
+          const mcp = (p.mcp ?? []).length
+          const tools = (p.tools ?? []).length
+          const token_size = 2_000 + inc * 3_000 + onReq * 400 + skills * 500 + mcp * 1_000 + tools * 300
+          const res: ProfileMeasureResult = {
+            token_size,
+            measured_bytes: token_size * 4,
+            everything_size: 40_000,
+            everything_measured_bytes: 160_000,
+            token_model: 'claude-sonnet-4',
+          }
+          return res as T
+        }
         case 'agent_profiles_set': {
           if (e.refuse) throw e.refuse
           const [name, p, extra, never] = params as [string, string[] | null, string[] | null, string[] | null]

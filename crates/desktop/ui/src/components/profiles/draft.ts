@@ -52,6 +52,13 @@ export function canonical(d: Draft): string {
   return JSON.stringify({ name: p.name, description: p.description, groups: Object.entries(p.groups ?? {}).sort(([a], [b]) => a.localeCompare(b)), skills: sorted(p.skills), mcp: sorted(p.mcp), tools: sorted(p.tools) })
 }
 
+/** Order- and `off`-insensitive form of only the fields that affect measured prompt tokens (groups, skills, mcp, tools). */
+export function loadoutCanonical(d: Draft): string {
+  const p = draftToProfile(d)
+  const sorted = (v: string[] | undefined) => [...(v ?? [])].sort()
+  return JSON.stringify({ groups: Object.entries(p.groups ?? {}).sort(([a], [b]) => a.localeCompare(b)), skills: sorted(p.skills), mcp: sorted(p.mcp), tools: sorted(p.tools) })
+}
+
 export const NAME_MAX = 64
 const NAME = /^[a-z0-9][a-z0-9_-]*$/
 
@@ -63,4 +70,30 @@ export function nameProblem(name: string, existing: readonly string[]): string |
   if (!NAME.test(n)) return 'Use lowercase letters, digits, - and _, starting with a letter or digit.'
   if (existing.includes(n)) return `A profile named “${n}” already exists.`
   return null
+}
+
+/** Pick a valid, unused profile name derived from `baseName` (e.g. `research-copy`, `research-copy-2`). */
+export function suggestCopyName(baseName: string, existing: readonly string[], suffix = 'copy'): string {
+  const taken = new Set(existing)
+  const clean = baseName
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^[^a-z0-9]+/, '') || 'profile'
+  const build = (tail: string) => {
+    const maxBase = Math.max(1, NAME_MAX - tail.length)
+    return `${clean.slice(0, maxBase)}${tail}`
+  }
+  const first = build(`-${suffix}`)
+  if (!taken.has(first)) return first
+  for (let i = 2; i < 1000; i++) {
+    const candidate = build(`-${suffix}-${i}`)
+    if (!taken.has(candidate)) return candidate
+  }
+  return build(`-${Date.now()}`)
+}
+
+/** A new unsaved draft copied from an existing profile or built-in template, with a unique suggested name. */
+export function duplicateDraft(s: ProfileSummary, existing: readonly string[], installedSkills: readonly string[] = [], suffix = 'copy'): Draft {
+  return { ...draftFromSummary(s, installedSkills), name: suggestCopyName(s.name, existing, suffix) }
 }

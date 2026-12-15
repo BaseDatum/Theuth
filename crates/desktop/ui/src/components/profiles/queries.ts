@@ -1,14 +1,110 @@
-import { useMemo } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useAction } from '@/components/settings/shared'
+import { draftToProfile, loadoutCanonical, type Draft } from '@/components/profiles/draft'
 import { queryKeys, useApi } from '@/lib/rpc'
+import { METHODS } from '@/rpc/bindings/client'
 import { useQuerySupport } from '@/rpc/capabilities'
 import type { Profile } from '@/rpc/bindings/method.agent.input'
-import type { ProfileOffer } from '@/rpc/bindings/method.agent.output'
+import type { ProfileMeasureResult, ProfileOffer } from '@/rpc/bindings/method.agent.output'
+
+/** Whether the generated wire bindings include the profile_draft flow (`profile_draft_decide`). */
+export const HAS_PROFILE_DRAFT_BINDING = (METHODS as readonly string[]).includes('profile_draft_decide')
 
 /** Whether the connected engine has profiles (`profiles_list`). Older engines do not: hide the feature, do not call. */
 export function useProfilesSupported(): boolean {
   return useQuerySupport(['profiles_list'])
+}
+
+/** Whether both the wire bindings and the connected engine support `profile_draft`. */
+export function useProfileDraftSupported(): boolean {
+  const supported = useQuerySupport(['profile_draft_decide'])
+  return HAS_PROFILE_DRAFT_BINDING && supported
+}
+
+/** Debounce delay before sending `profile_measure` after a profile edit. */
+export const PROFILE_MEASURE_DEBOUNCE_MS = 200
+
+/** Whether the connected engine supports `profile_measure`. */
+export function useProfileMeasureSupported(): boolean {
+  const supported = useQuerySupport(['profile_measure'])
+  const api = useApi()
+  return supported && typeof api.profile_measure === 'function'
+}
+
+export function isMeasureResult(value: unknown): value is ProfileMeasureResult {
+  if (!value || typeof value !== 'object') return false
+  const v = value as Record<string, unknown>
+  return typeof v.token_size === 'number' && Number.isFinite(v.token_size) && typeof v.everything_size === 'number' && Number.isFinite(v.everything_size)
+}
+
+export type LiveMeasure = {
+  supported: boolean
+  active: boolean
+  pending: boolean
+  result: ProfileMeasureResult | undefined
+  /** Delta from the previous completed measurement in this editing session, when available. */
+  stepDelta: number | null
+  error: unknown
+}
+
+/**
+ * Debounced `profile_measure(profile)` for the editor: measures any unsaved loadout change (groups, skills, mcp, tools)
+ * against the engine before Save, never estimating locally. Rapid edits coalesce into one RPC and stale replies are dropped.
+ */
+export function useDebouncedProfileMeasure(draft: Draft, baseline: Draft, baseTokens: number | undefined): LiveMeasure {
+  const supported = useProfileMeasureSupported()
+  const api = useApi()
+  const draftKey = useMemo(() => loadoutCanonical(draft), [draft])
+  const baseKey = useMemo(() => loadoutCanonical(baseline), [baseline])
+  const changed = draftKey !== baseKey
+  const active = supported && changed
+  const [state, setState] = useState<{ pending: boolean; result: ProfileMeasureResult | undefined; stepDelta: number | null; error: unknown }>({
+    pending: false,
+    result: undefined,
+    stepDelta: null,
+    error: undefined,
+  })
+  const latestDraft = useRef(draft)
+  latestDraft.current = draft
+  const prevTokens = useRef<number | undefined>(baseTokens)
+  const reqSeq = useRef(0)
+
+  useEffect(() => {
+    prevTokens.current = baseTokens
+  }, [baseTokens, baseKey])
+
+  useEffect(() => {
+    if (!active) {
+      reqSeq.current++
+      prevTokens.current = baseTokens
+      setState({ pending: false, result: undefined, stepDelta: null, error: undefined })
+      return
+    }
+    const seq = ++reqSeq.current
+    setState((s) => ({ ...s, pending: true, error: undefined }))
+    const timer = setTimeout(() => {
+      void api
+        .profile_measure(draftToProfile(latestDraft.current))
+        .then((res) => {
+          if (reqSeq.current !== seq) return
+          if (!isMeasureResult(res)) {
+            setState((s) => ({ ...s, pending: false }))
+            return
+          }
+          const step = prevTokens.current !== undefined ? res.token_size - prevTokens.current : null
+          prevTokens.current = res.token_size
+          setState({ pending: false, result: res, stepDelta: step, error: undefined })
+        })
+        .catch((err: unknown) => {
+          if (reqSeq.current !== seq) return
+          setState((s) => ({ ...s, pending: false, error: err }))
+        })
+    }, PROFILE_MEASURE_DEBOUNCE_MS)
+    return () => clearTimeout(timer)
+  }, [active, draftKey, api, baseTokens])
+
+  return { supported, active, ...state }
 }
 
 /** `profiles_list()`: every saved profile, its resolved groups and the engine-measured token size. Disabled on an engine without it. */
@@ -164,4 +260,37 @@ export function useToolOptions(): Options {
   const q = useQuery({ enabled: supported, queryKey: queryKeys.listTools, queryFn: () => api.list_tools(), staleTime: 60_000 })
   const names = useMemo(() => q.data?.map((t) => t.name).sort(), [q.data])
   return { names, loading: supported && q.isPending }
+}
+
+export type ProfileHolder = { name: string; title: string }
+
+/**
+ * Agents holding each profile (`agents_list`), keyed by profile name. Root `theuth` has `profiles: null` (Everything)
+ * and never holds a named profile. Disabled on engines without `agents_list`.
+ */
+export function useProfileHolders(): { byProfile: ReadonlyMap<string, ProfileHolder[]>; loaded: boolean } {
+  const supported = useQuerySupport(['agents_list'])
+  const api = useApi()
+  const hasMethod = typeof api.agents_list === 'function'
+  const q = useQuery({
+    enabled: supported && hasMethod,
+    queryKey: queryKeys.roster,
+    queryFn: () => api.agents_list(),
+  })
+  const byProfile = useMemo(() => {
+    const map = new Map<string, ProfileHolder[]>()
+    for (const agent of q.data ?? []) {
+      const profiles = agent.file.profiles
+      if (!profiles) continue
+      const holder: ProfileHolder = { name: agent.file.name, title: agent.file.title || agent.file.name }
+      for (const name of profiles) {
+        const list = map.get(name)
+        if (list) list.push(holder)
+        else map.set(name, [holder])
+      }
+    }
+    for (const list of map.values()) list.sort((a, b) => a.name.localeCompare(b.name))
+    return map
+  }, [q.data])
+  return { byProfile, loaded: supported && hasMethod && q.isSuccess }
 }

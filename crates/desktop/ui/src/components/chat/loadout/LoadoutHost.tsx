@@ -19,7 +19,9 @@ export function LoadoutChip({ session, open, onToggle, buttonRef }: { session: s
     <Button
       ref={buttonRef}
       variant="ghost"
-      className="h-7 max-w-48 shrink-0 gap-1.5 rounded-full px-2.5 text-xs text-fg-secondary"
+      data-loadout-chip=""
+      className="h-7 max-w-56 shrink-0 gap-1.5 rounded-full px-2.5 text-xs text-fg-secondary"
+      title={text}
       aria-label={`Session loadout: ${text ?? 'loading'}`}
       aria-haspopup="dialog"
       aria-expanded={open}

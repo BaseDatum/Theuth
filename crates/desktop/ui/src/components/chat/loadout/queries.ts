@@ -1,5 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef } from 'react'
+import { profileDisplayName } from '@/components/profiles/format'
 import { useAction } from '@/components/settings/shared'
 import { queryKeys, useApi } from '@/lib/rpc'
 import { useQuerySupport } from '@/rpc/capabilities'
@@ -34,10 +35,10 @@ export function useRefreshLoadoutAtTurnEnd(session: string): void {
   }, [running, session, qc])
 }
 
-/** What the chip says: the stacked profile names, `Everything`, or `Custom` for a restricted session no profile produced. */
+/** What the chip says: the stacked profile names (`Coding + Testing`), `Everything`, or `Base tools` when no profile produced it. */
 export function loadoutLabel(l: Pick<SessionLoadout, 'is_everything' | 'profiles'>): string {
   if (l.is_everything) return 'Everything'
-  return l.profiles.length > 0 ? l.profiles.join(' + ') : 'Custom'
+  return l.profiles.length > 0 ? l.profiles.map(profileDisplayName).join(' + ') : 'Base tools'
 }
 
 /**
