@@ -497,6 +497,7 @@ export function SessionList({
   const isMobile = useSidebarIsMobile()
   const leaves = usePanes((s) => s.leaves)
   const open = useMemo(() => (!isMobile && leaves.length ? chatLeaves(leaves) : active ? [active] : []), [isMobile, leaves, active])
+  const openSet = useMemo(() => new Set(open), [open])
   const rows = useMemo(
     () => buildRows(sessions, open, collapsed, archivedOpen, activeSet, recent),
     [sessions, open, collapsed, archivedOpen, activeSet, recent],
@@ -575,8 +576,16 @@ export function SessionList({
   // ref-backed `getItemKey` with `[]` deps leaves stale keys, sizes and `start` offsets whenever `rows`
   // reorders or swaps entries at the same length (Active reordering, open chat switching).
   const estimateSize = useCallback(
-    (i: number) => ('session' in (rows[i] ?? {}) || 'tree' in (rows[i] ?? {}) ? 40 : 36),
-    [rows],
+    (i: number) => {
+      const row = rows[i]
+      if (!row) return 36
+      if ('session' in row) {
+        const s = row.session
+        return s.pinned || openSet.has(s.id) || s.id === active || activeSet.has(s.id) || Boolean(row.recent) || s.running ? 56 : 40
+      }
+      return 'tree' in row ? 40 : 36
+    },
+    [rows, openSet, active, activeSet],
   )
   const getItemKey = useCallback((i: number) => rows[i]?.key ?? i, [rows])
   // Measure live DOM height on ref mount/remount instead of virtual-core's default `!entry` cache hit, so an
@@ -716,6 +725,8 @@ export function SessionList({
                   id={row.session.id}
                   title={row.session.title}
                   created={row.session.created_at}
+                  updatedAt={row.session.updated_at}
+                  finishedAt={row.session.finished_at}
                   tags={row.session.tags}
                   pinned={row.session.pinned}
                   archived={row.session.archived}
@@ -728,9 +739,14 @@ export function SessionList({
                   running={row.session.running}
                   endless={row.session.memory === 'endless'}
                   log={row.session.memory === 'log'}
+                  memory={row.session.memory}
                   agent={row.session.agent}
+                  model={row.session.model}
+                  harnessModel={row.session.harness_model}
                   subagents={subs.get(row.session.id)}
                   active={row.session.id === active}
+                  inActiveSection={activeSet.has(row.session.id) || Boolean(row.recent)}
+                  openInPane={openSet.has(row.session.id)}
                   selected={selected.has(row.session.id)}
                   selecting={selected.size > 0}
                   select={select}

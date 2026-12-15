@@ -10,6 +10,7 @@ import { usePanes } from '@/lib/panes'
 import { queryKeys } from '@/lib/rpc'
 import { receiveComponent } from '@/rpc/bindings/receive'
 import type { SessionSummary } from '@/rpc/bindings/method.agent.output'
+import { empty } from '@/store/reduce'
 import { useSessions } from '@/store/sessions'
 import type { AgentInfo } from '@/store/ui-events'
 import { SessionList } from './SessionList'
@@ -483,4 +484,101 @@ test('scrolling down to a Pinned AgentTree that mounts during scroll measures it
   expect(treeRow.h).toBe(88) // 3 * 28 + 4
   expect(treeRow.y).toBe(pinnedRow.y + pinnedRow.h)
   expect(nextHeader.y).toBe(treeRow.y + treeRow.h)
+})
+
+test('at phone width (isMobile), every row listed under Active or Pinned renders its chip row and drops duplicate line-1 mode markers', async () => {
+  const prevMatchMedia = window.matchMedia
+  window.matchMedia = ((query: string) => ({
+    matches: query.includes('max-width: 767px'),
+    media: query,
+    onchange: null,
+    addEventListener() {},
+    removeEventListener() {},
+    addListener() {},
+    removeListener() {},
+    dispatchEvent: () => false,
+  })) as typeof window.matchMedia
+  try {
+    const now = Date.now()
+    const minsAgo = (m: number) => new Date(now - m * 60_000).toISOString()
+    const daysAgo = (d: number) => new Date(now - d * 86_400_000).toISOString()
+    const sRun = summary('s-run', minsAgo(1), {
+      title: 'Deploy zero-downtime migration script',
+      project: 'orion',
+      memory: 'endless',
+      running: true,
+      finished_at: minsAgo(1),
+    })
+    const sOpen1 = summary('s-open-1', minsAgo(18), {
+      title: 'Audit shard rebalance latency spikes',
+      project: 'enterprise-platform-migration-v2',
+      memory: 'epochs',
+      running: false,
+      finished_at: minsAgo(18),
+    })
+    const sOpen2 = summary('s-open-2', minsAgo(42), {
+      title: 'Token contrast audit for mineral palette',
+      project: 'design-system',
+      memory: 'endless',
+      running: false,
+      finished_at: minsAgo(42),
+      model: 'google/gemini-3-pro',
+    })
+    const sJob = summary('s-job', daysAgo(2), {
+      title: 'Background job active row',
+      project: 'orion',
+      memory: 'log',
+      running: false,
+      finished_at: daysAgo(2),
+    })
+    const sPin = summary('s-pin-1', daysAgo(1), {
+      title: 'Sidebar chip architecture notes',
+      project: 'theuth',
+      memory: 'log',
+      pinned: true,
+      running: false,
+      finished_at: daysAgo(1),
+    })
+    const sPlain = summary('s-plain-2', daysAgo(2), {
+      title: 'Draft changelog for v0.24 release',
+      project: 'theuth',
+      memory: 'log',
+      pinned: false,
+      running: false,
+      finished_at: daysAgo(2),
+    })
+    listSessionsData = [sRun, sOpen1, sOpen2, sJob, sPin, sPlain]
+    useSessions.setState({
+      sessions: {
+        's-run': { ...empty('s-run'), activity: 'tool', running: true },
+        's-job': { ...empty('s-job'), jobs: new Set(['j1']) },
+      },
+      activeSessionsKey: 's-run:1|s-job:1',
+    })
+    usePanes.setState({ leaves: ['s-open-1', 's-open-2'], focused: 's-open-1' })
+
+    await mount('s-open-1')
+
+    // Every row in Active (hot or lingering) or Pinned must render its chip row at phone width.
+    for (const id of ['s-run', 's-open-1', 's-open-2', 's-job', 's-pin-1']) {
+      const link = document.querySelector<HTMLAnchorElement>(`a[href="/c/${id}"]`)!
+      expect(link, `row ${id} should render`).not.toBeNull()
+      expect(link.querySelector('[data-session-chips]'), `row ${id} should show chip row at phone width`).not.toBeNull()
+    }
+
+    // Two-row rows must NOT duplicate the context-mode marker on line 1.
+    for (const id of ['s-run', 's-open-1', 's-open-2', 's-job', 's-pin-1']) {
+      const link = document.querySelector<HTMLAnchorElement>(`a[href="/c/${id}"]`)!
+      expect(link.querySelector('[aria-label="Fractal context"]'), `row ${id} should not duplicate Fractal marker on line 1`).toBeNull()
+      expect(link.querySelector('[aria-label="Log context"]'), `row ${id} should not duplicate Log marker on line 1`).toBeNull()
+    }
+
+    // One-line unpinned inactive row stays one-line (no chip row) and keeps its line-1 mode marker.
+    const plainLink = document.querySelector<HTMLAnchorElement>('a[href="/c/s-plain-2"]')!
+    expect(plainLink).not.toBeNull()
+    expect(plainLink.querySelector('[data-session-chips]')).toBeNull()
+    expect(plainLink.querySelector('[aria-label="Log context"]')?.textContent).toBe('log')
+  } finally {
+    window.matchMedia = prevMatchMedia
+  }
 })

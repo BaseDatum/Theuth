@@ -13,7 +13,8 @@ import { LinkBanner } from '@/components/link/LinkFailure'
 import { useArchivedProjectNames, useProjects } from '@/components/chat/ProjectPicker'
 import { projectsKey } from '@/components/projects/list'
 import { errorText } from '@/components/settings/shared'
-import { ProjectIcon } from '@/components/sidebar/ProjectStyle'
+import { ProjectChipPreview, ProjectColorPicker, ProjectIcon, ProjectIconPicker } from '@/components/sidebar/ProjectStyle'
+import type { ProjectColorKey } from '@/lib/project-style'
 import { age } from '@/components/tasks/helpers'
 import { useMesh } from '@/components/tasks/queries'
 import { Button } from '@/components/ui/button'
@@ -241,23 +242,28 @@ function NewProjectDialog({
   onSelect(project: string): void
 }) {
   const [name, setName] = useState('')
+  const [icon, setIcon] = useState<string | undefined>(undefined)
+  const [color, setColor] = useState<ProjectColorKey | undefined>(undefined)
   const canCreate = useSupported({ methods: ['project_create'] })
   const api = useApi()
   const qc = useQueryClient()
   const create = useMutation({
-    mutationFn: (n: string) => api.project_create(n, null, null, null, null),
+    mutationFn: (vars: { name: string; icon: string | null; color: string | null }) =>
+      api.project_create(vars.name, null, vars.icon, vars.color, null),
     onSuccess: (p) => {
       qc.setQueryData<Project[]>(projectsKey, (rows) => (rows ? [...rows.filter((r) => r.name !== p.name), p] : rows))
       void qc.invalidateQueries({ queryKey: projectsKey })
+      void qc.invalidateQueries({ queryKey: queryKeys.projectStyles })
       onSelect(p.name)
       onOpenChange(false)
     },
     onError: (e) => notify.error(errorText(e)),
   })
   const trimmed = name.trim()
+  const hasStyle = Boolean(icon || color)
   const submit = () => {
     if (!trimmed || create.isPending) return
-    if (canCreate && !existing.includes(trimmed)) create.mutate(trimmed)
+    if (canCreate && !existing.includes(trimmed)) create.mutate({ name: trimmed, icon: icon ?? null, color: color ?? null })
     else {
       onSelect(trimmed)
       onOpenChange(false)
@@ -265,19 +271,52 @@ function NewProjectDialog({
   }
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-sm">
+      <DialogContent className="p-5 sm:max-w-md">
         <DialogHeader>
           <DialogTitle>New project</DialogTitle>
         </DialogHeader>
-        <Input
-          autoFocus
-          placeholder="Project name"
-          maxLength={128}
-          aria-label="Project name"
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-          onKeyDown={(e) => e.key === 'Enter' && submit()}
-        />
+        <div className="flex flex-col gap-3">
+          <Input
+            autoFocus
+            placeholder="Project name"
+            maxLength={128}
+            aria-label="Project name"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            onKeyDown={(e) => e.key === 'Enter' && submit()}
+          />
+          <div className="flex flex-col gap-2 rounded-lg border border-border-subtle bg-layer-1 p-3">
+            <div className="flex min-w-0 items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-2">
+                <span className="shrink-0 text-xs font-medium text-fg-secondary">Preview</span>
+                <ProjectChipPreview name={name} icon={icon} color={color} />
+              </div>
+              {hasStyle && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-6 shrink-0 px-2 text-xs text-fg-secondary"
+                  disabled={create.isPending}
+                  onClick={() => {
+                    setIcon(undefined)
+                    setColor(undefined)
+                  }}
+                >
+                  Clear style
+                </Button>
+              )}
+            </div>
+            <div className="flex flex-col gap-1">
+              <span className="text-xs font-medium text-fg-secondary">Icon</span>
+              <ProjectIconPicker value={icon} color={color} size="md" disabled={create.isPending} onChange={setIcon} />
+            </div>
+            <div className="flex flex-col gap-1">
+              <span className="text-xs font-medium text-fg-secondary">Colour</span>
+              <ProjectColorPicker value={color} allowNone size="md" disabled={create.isPending} onChange={setColor} />
+            </div>
+          </div>
+        </div>
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>
             Cancel
