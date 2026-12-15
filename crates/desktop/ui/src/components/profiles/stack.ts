@@ -1,4 +1,4 @@
-import type { GroupState } from '@/rpc/bindings/method.agent.input'
+import type { GroupState, Profile } from '@/rpc/bindings/method.agent.input'
 
 /**
  * Pure preview of what an agent's next session gets from `profiles` + `tools_extra` + `never`. It mirrors the engine's
@@ -227,4 +227,94 @@ export function stackLoadout(input: StackInput): Stacked {
 
   // Engine: with no profiles and nothing in `never` the session is simply Everything and extras are not read.
   return { everything, groups, skills, mcp, tools: everything ? [] : stackedTools, neverTools }
+}
+
+/** Extra provenance for a group row: what `never` overrode, or what `extra` raised from a lower state. */
+export type GroupSourceDetail = {
+  overriddenByNever: Source[]
+  raisedFrom: { state: GroupState; sources: Source[] } | null
+}
+
+/**
+ * Compute per-group override/raise details for `extra` and `never` without altering `GroupRow`'s wire-mirrored shape.
+ */
+export function groupSourceDetail(
+  id: string,
+  profiles: readonly StackProfile[] | null,
+  extra: readonly string[],
+  never: readonly string[],
+  ids: readonly string[],
+): GroupSourceDetail {
+  const extraGroups = new Set(groupsOf(extra, ids))
+  const neverGroups = new Set(groupsOf(never, ids))
+  const hasExtra = extraGroups.has(id)
+  if (neverGroups.has(id)) {
+    if (profiles === null) return { overriddenByNever: [{ kind: 'everything' }], raisedFrom: null }
+    let top: GroupState = 'off'
+    for (const p of profiles) top = morePermissive(top, p.groups[id] ?? 'off')
+    const fromProfiles: Source[] = top === 'off' ? [] : profiles.filter((p) => (p.groups[id] ?? 'off') === top).map((p) => ({ kind: 'profile', name: p.name }))
+    const overridden: Source[] = hasExtra ? [...fromProfiles, { kind: 'extra' }] : fromProfiles
+    return { overriddenByNever: overridden, raisedFrom: null }
+  }
+  if (hasExtra && profiles !== null) {
+    let top: GroupState = 'off'
+    for (const p of profiles) top = morePermissive(top, p.groups[id] ?? 'off')
+    if (top === 'on_request') {
+      const sources: Source[] = profiles.filter((p) => (p.groups[id] ?? 'off') === 'on_request').map((p) => ({ kind: 'profile', name: p.name }))
+      return { overriddenByNever: [], raisedFrom: { state: 'on_request', sources } }
+    }
+  }
+  return { overriddenByNever: [], raisedFrom: null }
+}
+
+export type StackMeasurePlan = {
+  base: Profile
+  /** Merged chosen profiles (before `extra`, respecting representable `never` rules); `null` for Everything or base-only. */
+  profilesOnly: Profile | null
+  /** Merged chosen profiles + `extra` (respecting representable `never` rules); `null` when no extras apply. */
+  withExtras: Profile | null
+  /** When `profiles === null` and `never` has entries: Everything minus `never` groups/MCP where representable. */
+  everythingCut: Profile | null
+  /** True when `never` includes single tools or per-server MCP exclusions under `*` that `Profile` cannot express. */
+  hasUnmeasuredNever: boolean
+}
+
+function toProfilePayload(name: string, s: Stacked): Profile {
+  const groups: Record<string, GroupState> = {}
+  for (const g of s.groups) if (g.state !== 'off') groups[g.id] = g.state
+  const skills = s.skills.all ? ['*'] : [...s.skills.names]
+  const mcp = s.mcp.neverAll ? [] : s.mcp.all ? ['*'] : s.mcp.servers.map((srv) => `${MCP}${srv}`)
+  const tools = s.tools.filter((t) => !t.blocked).map((t) => t.name)
+  return { name, description: null, groups, skills, mcp, tools }
+}
+
+/**
+ * Build the exact `Profile` payloads needed to measure Base, Profiles, and Extras against Everything via `profile_measure`.
+ * Every number displayed comes from the engine's assembled-request measurement, never estimated in the UI.
+ */
+export function buildStackMeasurePlan(input: StackInput): StackMeasurePlan {
+  const base: Profile = { name: 'base', description: null, groups: {}, skills: [], mcp: [], tools: [] }
+  const full = stackLoadout(input)
+  const hasUnmeasuredNever =
+    full.neverTools.length > 0 || (full.mcp.all && full.mcp.neverServers.length > 0)
+
+  if (input.profiles === null) {
+    const everythingCut = full.everything ? null : toProfilePayload('everything-cut', full)
+    return { base, profilesOnly: null, withExtras: null, everythingCut, hasUnmeasuredNever }
+  }
+
+  const profilesStacked = stackLoadout({ ...input, extra: [] })
+  const profilesPayload = toProfilePayload('profiles', profilesStacked)
+  const isBaseOnly =
+    Object.keys(profilesPayload.groups ?? {}).length === 0 &&
+    (profilesPayload.skills?.length ?? 0) === 0 &&
+    (profilesPayload.mcp?.length ?? 0) === 0 &&
+    (profilesPayload.tools?.length ?? 0) === 0
+  const profilesOnly = isBaseOnly ? null : profilesPayload
+
+  const withExtrasPayload = toProfilePayload('with-extras', full)
+  const extrasChanged = JSON.stringify({ ...withExtrasPayload, name: '' }) !== JSON.stringify({ ...profilesPayload, name: '' })
+  const withExtras = extrasChanged ? withExtrasPayload : null
+
+  return { base, profilesOnly, withExtras, everythingCut: null, hasUnmeasuredNever }
 }

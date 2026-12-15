@@ -1,12 +1,12 @@
 import { Link } from '@tanstack/react-router'
-import { AlertTriangle, ChevronDown } from 'lucide-react'
+import { AlertTriangle, ChevronDown, Lock } from 'lucide-react'
 import { useMemo, useRef, useState } from 'react'
 import { ChipPicker, mcpName, mcpValue } from '@/components/profiles/pickers'
 import { type AgentProfilesDraft, changed, draftOf, groupOfEntry, splitEntries, wireOf } from '@/components/profiles/agent-draft'
-import { useSetAgentProfiles, useToolGroups } from '@/components/profiles/agent-queries'
+import { type AgentLoadoutMeasure, useAgentLoadoutMeasure, useSetAgentProfiles, useToolGroups } from '@/components/profiles/agent-queries'
 import { STATE_HELP, formatTokens, groupLabel, stateLabel } from '@/components/profiles/format'
 import { groupIds, useGroupMeta, useMcpOptions, useProfiles, useSkillOptions, useToolOptions } from '@/components/profiles/queries'
-import { type GroupRow, type Source, type Stacked, type StackProfile, stackLoadout } from '@/components/profiles/stack'
+import { type GroupRow, type GroupSourceDetail, type Source, type Stacked, type StackInput, type StackProfile, groupSourceDetail, stackLoadout } from '@/components/profiles/stack'
 import { THEUTH } from '@/components/tasks/helpers'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -37,10 +37,26 @@ export function AgentProfilesTab({ file }: { file: AgentFile }) {
 
 function EverythingLocked() {
   return (
-    <div className="flex flex-col gap-3 p-4">
-      <div className="flex items-center gap-2">
-        <h4 className="text-sm font-semibold">Profiles</h4>
+    <div className="flex max-w-2xl flex-col gap-3 p-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <h4 className="text-sm font-semibold">Tools</h4>
         <Badge variant="outline">Everything</Badge>
+        <Badge variant="outline" className="gap-1 text-fg-secondary">
+          <Lock className="size-3" aria-hidden />
+          Locked
+        </Badge>
+      </div>
+      <div data-loadout-bar="locked" className="flex flex-col gap-1.5 rounded-lg border border-border-subtle bg-layer-1 p-3">
+        <div className="flex items-center justify-between text-xs text-fg-secondary">
+          <span className="font-medium text-fg-primary">Everything</span>
+          <span className="inline-flex items-center gap-1 text-fg-tertiary">
+            <Lock className="size-3" aria-hidden />
+            100% · locked
+          </span>
+        </div>
+        <div className="h-2.5 w-full overflow-hidden rounded-full bg-layer-2">
+          <div className="h-full w-full bg-fg-accent/70" />
+        </div>
       </div>
       <p className="text-[13px] text-fg-secondary">theuth and your own chats always run on Everything: every tool group, every skill and every MCP server. Profiles cannot narrow them.</p>
     </div>
@@ -72,18 +88,27 @@ function AgentProfiles({ file }: { file: AgentFile }) {
       ),
     [list, meta],
   )
-  const stacked = useMemo(
-    () =>
-      stackLoadout({
-        profiles: d.profiles === null ? null : d.profiles.flatMap((n) => (byName.has(n) ? [toStack(byName.get(n)!)] : [])),
-        extra: d.extra,
-        never: d.never,
-        groupIds: ids,
-        installedSkills: skills.names,
-        groupOfTool,
-      }),
+  const stackInput = useMemo<StackInput>(
+    () => ({
+      profiles: d.profiles === null ? null : d.profiles.flatMap((n) => (byName.has(n) ? [toStack(byName.get(n)!)] : [])),
+      extra: d.extra,
+      never: d.never,
+      groupIds: ids,
+      installedSkills: skills.names,
+      groupOfTool,
+    }),
     [d, byName, ids, skills.names, groupOfTool],
   )
+  const stacked = useMemo(() => stackLoadout(stackInput), [stackInput])
+  const detailsByGroup = useMemo(() => {
+    const map = new Map<string, GroupSourceDetail>()
+    for (const row of stacked.groups) {
+      map.set(row.id, groupSourceDetail(row.id, stackInput.profiles, stackInput.extra, stackInput.never, stackInput.groupIds))
+    }
+    return map
+  }, [stacked.groups, stackInput])
+  const measure = useAgentLoadoutMeasure(stackInput, list !== undefined && missing.length === 0)
+  const singleChosenSummary = d.profiles !== null && chosen.length === 1 && d.extra.length === 0 && d.never.length === 0 ? byName.get(chosen[0]!) : undefined
   const dirty = changed(d, saved)
   const edit = (patch: Partial<AgentProfilesDraft>) => {
     save.reset()
@@ -128,7 +153,7 @@ function AgentProfiles({ file }: { file: AgentFile }) {
                     </p>
                   )}
                   <p className="text-xs text-fg-tertiary">
-                    Order does not matter: per group, the most permissive state across the chosen profiles wins. Token sizes are measured by the engine for each profile alone; a stack is not measured.
+                    Order does not matter: per group, the most permissive state across the chosen profiles wins.
                   </p>
                 </>
               )}
@@ -145,7 +170,15 @@ function AgentProfiles({ file }: { file: AgentFile }) {
             {list === undefined ? (
               <p className="text-[13px] text-fg-tertiary">{profiles.isError ? 'Not available until the profiles load.' : 'Loading…'}</p>
             ) : (
-              <Result stacked={stacked} labels={meta.labels} missing={missing} />
+              <Result
+                stacked={stacked}
+                detailsByGroup={detailsByGroup}
+                groupOfTool={groupOfTool}
+                measure={measure}
+                singleChosenSummary={singleChosenSummary}
+                labels={meta.labels}
+                missing={missing}
+              />
             )}
           </section>
           <EntrySection
@@ -399,15 +432,157 @@ function EntrySection({
   )
 }
 
-function sourceText(why: readonly Source[], state: GroupState): string {
-  if (why.length === 0) return state === 'off' ? 'no chosen profile turns it on' : ''
-  return why.map((s) => (s.kind === 'profile' ? s.name : s.kind === 'everything' ? 'no profiles: runs on Everything' : s.kind === 'extra' ? 'extra' : 'never')).join(', ')
+function sourceName(s: Source): string {
+  return s.kind === 'profile' ? s.name : s.kind === 'everything' ? 'Everything' : s.kind === 'extra' ? 'extra' : 'never'
 }
 
-function Result({ stacked, labels, missing }: { stacked: Stacked; labels: Readonly<Record<string, string>>; missing: readonly string[] }) {
+function sourceText(why: readonly Source[], state: GroupState, detail?: GroupSourceDetail): string {
+  if (why.length === 0) return state === 'off' ? 'no chosen profile turns it on' : ''
+  const base = why.map((s) => (s.kind === 'everything' ? 'no profiles: runs on Everything' : sourceName(s))).join(', ')
+  if (detail?.overriddenByNever && detail.overriddenByNever.length > 0) {
+    return `${base} · overrides ${detail.overriddenByNever.map(sourceName).join(', ')}`
+  }
+  if (detail?.raisedFrom && detail.raisedFrom.sources.length > 0) {
+    return `${base} · raised from ${detail.raisedFrom.sources.map(sourceName).join(', ')} (${stateLabel(detail.raisedFrom.state)})`
+  }
+  return base
+}
+
+function LoadoutSizeBar({
+  measure,
+  singleChosenSummary,
+  missing,
+}: {
+  measure: AgentLoadoutMeasure
+  singleChosenSummary: ProfileSummary | undefined
+  missing: readonly string[]
+}) {
+  if (missing.length > 0) return null
+  if (measure.mode === 'loading') {
+    return (
+      <p role="status" className="text-xs text-fg-tertiary">
+        Measuring prompt size against Everything…
+      </p>
+    )
+  }
+  if (measure.mode === 'error') {
+    return (
+      <p className="text-xs text-fg-tertiary">Could not measure loadout size: {measure.message}</p>
+    )
+  }
+  if (measure.mode === 'unsupported') {
+    return (
+      <div data-loadout-bar="fallback" className="flex flex-col gap-1 rounded-md border border-border-subtle bg-background p-2.5 text-xs text-fg-secondary">
+        {singleChosenSummary ? (
+          <>
+            <div className="flex items-baseline justify-between gap-2">
+              <span className="font-medium text-fg-primary">Measured total ({singleChosenSummary.name})</span>
+              <span className="font-medium text-fg-primary tabular-nums" title={`Measured for ${singleChosenSummary.token_model}`}>
+                {formatTokens(singleChosenSummary.token_size)}
+              </span>
+            </div>
+            <p className="text-fg-tertiary">This engine does not expose a base / profiles / extras split; showing the profile&apos;s measured total.</p>
+          </>
+        ) : (
+          <p className="text-fg-tertiary">This engine does not expose a base / profiles / extras split or stacked total against Everything.</p>
+        )}
+      </div>
+    )
+  }
+
+  const denom = Math.max(measure.everything, measure.total, 1)
+  const pct = (n: number) => Math.min(100, Math.max(0, (n / denom) * 100))
+  const totalPct = measure.everything > 0 ? Math.round((measure.total / measure.everything) * 100) : 100
+  const baseW = pct(measure.base)
+  const profilesW = pct(measure.profiles)
+  const extrasW = pct(measure.extras)
+
+  return (
+    <div
+      data-loadout-bar="stacked"
+      className="flex flex-col gap-2 rounded-md border border-border-subtle bg-background p-2.5"
+      title={`Measured by the engine for ${measure.tokenModel}`}
+    >
+      <div className="flex flex-wrap items-baseline justify-between gap-2 text-xs">
+        <span className="font-medium text-fg-primary tabular-nums">{formatTokens(measure.total)}</span>
+        <span className="text-fg-secondary tabular-nums">
+          {totalPct}% of Everything ({formatTokens(measure.everything)})
+        </span>
+      </div>
+      <div
+        role="img"
+        aria-label={`Base ${formatTokens(measure.base)}, Profiles ${formatTokens(measure.profiles)}, Extras ${formatTokens(measure.extras)} out of ${formatTokens(measure.everything)} Everything`}
+        className="flex h-2.5 w-full overflow-hidden rounded-full bg-layer-2"
+      >
+        {measure.base > 0 && <div data-segment="base" style={{ width: `${baseW}%` }} className="h-full bg-fg-secondary/60" title={`Base: ${formatTokens(measure.base)}`} />}
+        {measure.profiles > 0 && (
+          <div data-segment="profiles" style={{ width: `${profilesW}%` }} className="h-full bg-fg-accent" title={`${measure.isEverything ? 'All groups & tools' : 'Profiles'}: ${formatTokens(measure.profiles)}`} />
+        )}
+        {measure.extras > 0 && <div data-segment="extras" style={{ width: `${extrasW}%` }} className="h-full bg-amber-500" title={`Extras: ${formatTokens(measure.extras)}`} />}
+      </div>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-fg-secondary tabular-nums">
+        <span className="inline-flex items-center gap-1">
+          <span aria-hidden className="size-2 rounded-full bg-fg-secondary/60" />
+          Base {formatTokens(measure.base)}
+        </span>
+        <span className="inline-flex items-center gap-1">
+          <span aria-hidden className="size-2 rounded-full bg-fg-accent" />
+          {measure.isEverything ? 'Everything groups' : 'Profiles'} {formatTokens(measure.profiles)}
+        </span>
+        <span className="inline-flex items-center gap-1">
+          <span aria-hidden className="size-2 rounded-full bg-amber-500" />
+          Extras {formatTokens(measure.extras)}
+        </span>
+      </div>
+      {measure.hasUnmeasuredNever && (
+        <p className="text-[11px] text-fg-tertiary">Engine profile_measure does not subtract single-tool or wildcard-MCP never exclusions.</p>
+      )}
+    </div>
+  )
+}
+
+function Result({
+  stacked,
+  detailsByGroup,
+  groupOfTool,
+  measure,
+  singleChosenSummary,
+  labels,
+  missing,
+}: {
+  stacked: Stacked
+  detailsByGroup: ReadonlyMap<string, GroupSourceDetail>
+  groupOfTool?: (tool: string) => string | undefined
+  measure: AgentLoadoutMeasure
+  singleChosenSummary: ProfileSummary | undefined
+  labels: Readonly<Record<string, string>>
+  missing: readonly string[]
+}) {
+  const toolNotesByGroup = useMemo(() => {
+    const map = new Map<string, { kind: 'extra' | 'never'; name: string }[]>()
+    if (!groupOfTool) return map
+    const add = (g: string, item: { kind: 'extra' | 'never'; name: string }) => {
+      const list = map.get(g)
+      if (list) list.push(item)
+      else map.set(g, [item])
+    }
+    for (const t of stacked.tools) {
+      if (!t.blocked && t.why.some((s) => s.kind === 'extra')) {
+        const g = groupOfTool(t.name)
+        if (g) add(g, { kind: 'extra', name: t.name })
+      }
+    }
+    for (const t of stacked.neverTools) {
+      const g = groupOfTool(t)
+      if (g) add(g, { kind: 'never', name: t })
+    }
+    return map
+  }, [stacked.tools, stacked.neverTools, groupOfTool])
+
   return (
     <div className="@container flex flex-col gap-5 rounded-lg border border-border-subtle bg-layer-1 p-3">
       <p className="text-xs text-fg-tertiary">What the next session would get, worked out here from the lists above. The engine resolves it again when the session starts.</p>
+      <LoadoutSizeBar measure={measure} singleChosenSummary={singleChosenSummary} missing={missing} />
       {missing.length > 0 && (
         <div role="alert" className="flex items-start gap-2 rounded-lg border border-warning-border/60 bg-warning-bg px-3 py-2 text-[13px]">
           <AlertTriangle aria-hidden className="mt-0.5 size-4 shrink-0 text-warning" />
@@ -422,7 +597,7 @@ function Result({ stacked, labels, missing }: { stacked: Stacked; labels: Readon
         </p>
       ) : (
         <>
-          <GroupList rows={stacked.groups} labels={labels} />
+          <GroupList rows={stacked.groups} detailsByGroup={detailsByGroup} toolNotesByGroup={toolNotesByGroup} labels={labels} />
           <ChipList label="Skills" empty="none">
             {stacked.skills.all ? [stacked.skills.names.length ? `every installed skill (${stacked.skills.names.length})` : 'every skill'] : stacked.skills.names}
           </ChipList>
@@ -445,10 +620,22 @@ function Result({ stacked, labels, missing }: { stacked: Stacked; labels: Readon
 const RANK: Record<GroupState, number> = { included: 0, on_request: 1, off: 2 }
 
 /** Included and On request groups first, then the ones `never` forced off; every other Off group sits in a closed list below. */
-function GroupList({ rows, labels }: { rows: readonly GroupRow[]; labels: Readonly<Record<string, string>> }) {
-  const shown = rows.filter((g) => g.state !== 'off' || g.never).sort((a, b) => RANK[a.state] - RANK[b.state])
-  const rest = rows.filter((g) => g.state === 'off' && !g.never)
-  const line = (g: GroupRow) => <GroupLine key={g.id} row={g} label={groupLabel(g.id, labels[g.id])} />
+function GroupList({
+  rows,
+  detailsByGroup,
+  toolNotesByGroup,
+  labels,
+}: {
+  rows: readonly GroupRow[]
+  detailsByGroup: ReadonlyMap<string, GroupSourceDetail>
+  toolNotesByGroup: ReadonlyMap<string, { kind: 'extra' | 'never'; name: string }[]>
+  labels: Readonly<Record<string, string>>
+}) {
+  const shown = rows.filter((g) => g.state !== 'off' || g.never || (toolNotesByGroup.get(g.id)?.length ?? 0) > 0).sort((a, b) => RANK[a.state] - RANK[b.state])
+  const rest = rows.filter((g) => g.state === 'off' && !g.never && (toolNotesByGroup.get(g.id)?.length ?? 0) === 0)
+  const line = (g: GroupRow) => (
+    <GroupLine key={g.id} row={g} detail={detailsByGroup.get(g.id)} toolNotes={toolNotesByGroup.get(g.id)} label={groupLabel(g.id, labels[g.id])} />
+  )
   return (
     <div aria-label="Groups in the result" role="group" className="flex flex-col gap-1">
       <ul className="flex flex-col divide-y divide-border-subtle">{shown.map(line)}</ul>
@@ -465,8 +652,19 @@ function GroupList({ rows, labels }: { rows: readonly GroupRow[]; labels: Readon
   )
 }
 
-function GroupLine({ row, label }: { row: GroupRow; label: string }) {
-  const why = sourceText(row.why, row.state)
+function GroupLine({
+  row,
+  detail,
+  toolNotes,
+  label,
+}: {
+  row: GroupRow
+  detail?: GroupSourceDetail
+  toolNotes?: readonly { kind: 'extra' | 'never'; name: string }[]
+  label: string
+}) {
+  const why = sourceText(row.why, row.state, detail)
+  const fromExtra = !row.never && row.why.some((s) => s.kind === 'extra')
   return (
     <li data-group={row.id} data-state={row.state} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-0.5 py-1.5 @md:grid-cols-[minmax(0,9rem)_minmax(0,1fr)_auto]">
       <span className="min-w-0 break-words text-[13px] font-medium">{label}</span>
@@ -476,11 +674,23 @@ function GroupLine({ row, label }: { row: GroupRow; label: string }) {
             never
           </Badge>
         )}
+        {fromExtra && (
+          <Badge variant="outline" className="border-amber-500/50 text-amber-700 dark:text-amber-300">
+            extra
+          </Badge>
+        )}
         <span title={STATE_HELP[row.state]} className={cn('rounded-md px-2 py-0.5 text-xs font-medium whitespace-nowrap', PILL[row.state])}>
           {stateLabel(row.state)}
         </span>
       </span>
-      <span className="col-span-2 text-xs text-fg-secondary @md:col-span-1 @md:col-start-2 @md:row-start-1">{why && `because ${why}`}</span>
+      <span className="col-span-2 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-fg-secondary @md:col-span-1 @md:col-start-2 @md:row-start-1">
+        {why && <span>because {why}</span>}
+        {toolNotes?.map((n) => (
+          <span key={`${n.kind}:${n.name}`} className={cn('font-mono text-[11px]', n.kind === 'never' ? 'text-danger' : 'text-amber-700 dark:text-amber-300')}>
+            {n.kind === 'never' ? `− ${n.name} (never)` : `+ ${n.name} (extra)`}
+          </span>
+        ))}
+      </span>
     </li>
   )
 }

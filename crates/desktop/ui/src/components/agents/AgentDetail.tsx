@@ -42,11 +42,10 @@ import { MemoryBadge } from './MemoryBadge'
 import { ReplySuggestionsSwitch } from './ReplySuggestions'
 import { useAgentActions, useAgentFile } from './queries'
 import { type Draft, STREAMS_DEFAULT, streamsError } from './wizard'
-import { TABS, type Tab } from './tabs'
+import { TAB_LABEL, TABS, type Tab } from './tabs'
 import { budgetUsed, managerChoices } from './tree'
 
 export { TABS, type Tab }
-const TAB_LABEL: Record<Tab, string> = { overview: 'Overview', charter: 'Charter', runtime: 'Runtime & Access', profiles: 'Profiles', memory: 'Memory', runs: 'Runs', tasks: 'Tasks' }
 
 /**
  * `/agents/$name/$tab` — paperclip's AgentDetail: header (avatar, title, Active/Paused switch, activity, actions),
