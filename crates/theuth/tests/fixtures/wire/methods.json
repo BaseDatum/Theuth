@@ -849,6 +849,7 @@
   "sync_providers",
   "sync_skills",
   "talk_audio",
+  "talk_reattach",
   "talk_start",
   "talk_status",
   "talk_stop",

@@ -212032,6 +212032,32 @@
       "x-theuth-owner": "talk"
     },
     {
+      "name": "talk_reattach",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "id",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.talk.input.TalkId"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.talk.output.Active"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.talk.receiver.Active"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "talk"
+    },
+    {
       "name": "talk_start",
       "paramStructure": "by-position",
       "params": [

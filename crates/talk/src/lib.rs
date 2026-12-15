@@ -237,6 +237,32 @@ pub struct StopTalk {
     pub id: TalkId,
 }
 
+/// How long a `Sink::Client` talk survives after its owning connection closes
+/// so mobile network handoffs (Wi-Fi ↔ 5G while locked) can call [`ReattachTalk`].
+pub const RECONNECT_GRACE: Duration = Duration::from_secs(15);
+
+/// Bind the connection that started `id` so disconnect cleanup (immediate for
+/// [`Sink::Device`], [`RECONNECT_GRACE`] for [`Sink::Client`]) tracks it.
+/// `ask` → `Result<(), String>`.
+#[derive(Clone, Debug)]
+pub struct BindPeer {
+    /// The talk to bind.
+    pub id: TalkId,
+    /// The owning connection.
+    pub peer: rpc_core::RpcPeer,
+}
+
+/// Rebind an active [`Sink::Client`] talk to `peer`, cancelling any pending
+/// disconnect grace timer. Idempotent when `peer` already owns `id`.
+/// `ask` → `Result<Active, String>`.
+#[derive(Clone, Debug)]
+pub struct ReattachTalk {
+    /// The talk to reattach.
+    pub id: TalkId,
+    /// The new (or current) owning connection.
+    pub peer: rpc_core::RpcPeer,
+}
+
 /// The running talk and the streaming model's state. `ask` → [`TalkState`].
 #[derive(Clone, Copy, Debug)]
 pub struct TalkStatus;
@@ -490,6 +516,14 @@ struct Live {
     turn_started: Option<Instant>,
     /// Tool calls of the live session's turn still running (145 §0.2).
     tools: u32,
+    /// Monotonic peer-binding generation; stale `PeerClosed` messages are ignored.
+    owner_gen: u64,
+    /// Currently attached `RpcPeer::id()`, for idempotent `ReattachTalk`.
+    owner_peer: Option<u64>,
+    /// Monotonic grace-timer generation; cancelled by bumping on reattach/end.
+    grace_gen: u64,
+    /// `true` while waiting for `ReattachTalk` after a `Sink::Client` peer closed.
+    in_grace: bool,
 }
 
 /// The actor's end of a client talk's audio: pushed PCM rechunked into 20 ms
@@ -535,6 +569,18 @@ struct Fired {
     generation: u64,
 }
 
+/// `tell` from a peer-close watcher task.
+struct PeerClosed {
+    id: TalkId,
+    generation: u64,
+}
+
+/// `tell` from a `Sink::Client` disconnect-grace timer task.
+struct GraceExpired {
+    id: TalkId,
+    generation: u64,
+}
+
 fn slot(t: Timer) -> usize {
     match t {
         Timer::EndOfTurn => 0,
@@ -563,6 +609,7 @@ pub struct Talk {
     rt: Runtime,
     cfg: TalkConfig,
     active: Option<Live>,
+    reconnect_grace: Duration,
 }
 
 impl Talk {
@@ -572,6 +619,7 @@ impl Talk {
             rt,
             cfg,
             active: None,
+            reconnect_grace: RECONNECT_GRACE,
         }
     }
 
@@ -830,6 +878,8 @@ impl Talk {
             return;
         }
         live.ending = Some(reason);
+        live.in_grace = false;
+        live.grace_gen += 1;
         live.cancel.store(true, Ordering::Relaxed);
         for g in &mut live.timers {
             *g += 1;
@@ -961,6 +1011,10 @@ impl Message<StartTalk> for Talk {
             ending: None,
             turn_started: None,
             tools: 0,
+            owner_gen: 0,
+            owner_peer: None,
+            grace_gen: 0,
+            in_grace: false,
         });
         self.rt
             .publish(TalkEvent::TalkStarted {
@@ -1037,6 +1091,118 @@ impl Message<StopTalk> for Talk {
             self.end(EndReason::Stopped).await;
         }
         Ok(())
+    }
+}
+
+impl Talk {
+    fn watch_peer(me: ActorRef<Self>, id: TalkId, generation: u64, peer: rpc_core::RpcPeer) {
+        tokio::spawn(async move {
+            peer.closed().await;
+            let _ = me.tell(PeerClosed { id, generation }).await;
+        });
+    }
+}
+
+impl Message<BindPeer> for Talk {
+    type Reply = Result<(), String>;
+    async fn handle(&mut self, m: BindPeer, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        let Some(live) = self
+            .active
+            .as_mut()
+            .filter(|l| l.id == m.id && l.ending.is_none())
+        else {
+            return Err("not talking".into());
+        };
+        live.owner_gen += 1;
+        live.owner_peer = Some(m.peer.id());
+        live.in_grace = false;
+        live.grace_gen += 1;
+        Self::watch_peer(ctx.actor_ref().clone(), m.id, live.owner_gen, m.peer);
+        Ok(())
+    }
+}
+
+impl Message<ReattachTalk> for Talk {
+    type Reply = Result<Active, String>;
+    async fn handle(
+        &mut self,
+        m: ReattachTalk,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let Some(live) = self
+            .active
+            .as_mut()
+            .filter(|l| l.id == m.id && l.ending.is_none())
+        else {
+            return Err("not talking".into());
+        };
+        if live.sink != Sink::Client {
+            return Err("not a client talk".into());
+        }
+        let snapshot = Active {
+            id: live.id,
+            session: live.session,
+            state: live.policy.state,
+            aec: live.aec,
+        };
+        if live.owner_peer == Some(m.peer.id()) && !live.in_grace {
+            return Ok(snapshot);
+        }
+        live.owner_gen += 1;
+        live.owner_peer = Some(m.peer.id());
+        live.in_grace = false;
+        live.grace_gen += 1;
+        Self::watch_peer(ctx.actor_ref().clone(), m.id, live.owner_gen, m.peer);
+        tracing::info!(id = %live.id, "talk: client peer reattached");
+        Ok(snapshot)
+    }
+}
+
+impl Message<PeerClosed> for Talk {
+    type Reply = ();
+    async fn handle(&mut self, m: PeerClosed, ctx: &mut Context<Self, Self::Reply>) {
+        let Some(live) = self
+            .active
+            .as_mut()
+            .filter(|l| l.id == m.id && l.ending.is_none() && l.owner_gen == m.generation)
+        else {
+            return;
+        };
+        if live.sink == Sink::Device {
+            self.end(EndReason::Disconnected).await;
+            return;
+        }
+        live.in_grace = true;
+        live.grace_gen += 1;
+        let generation = live.grace_gen;
+        let grace = self.reconnect_grace;
+        let me = ctx.actor_ref().clone();
+        tracing::info!(
+            id = %m.id,
+            grace_ms = grace.as_millis() as u64,
+            "talk: client peer closed; entering reconnect grace"
+        );
+        tokio::spawn(async move {
+            tokio::time::sleep(grace).await;
+            let _ = me
+                .tell(GraceExpired {
+                    id: m.id,
+                    generation,
+                })
+                .await;
+        });
+    }
+}
+
+impl Message<GraceExpired> for Talk {
+    type Reply = ();
+    async fn handle(&mut self, m: GraceExpired, _: &mut Context<Self, Self::Reply>) {
+        if self.active.as_ref().is_some_and(|l| {
+            l.id == m.id && l.ending.is_none() && l.in_grace && l.grace_gen == m.generation
+        }) {
+            tracing::info!(id = %m.id, "talk: client reconnect grace expired; ending talk");
+            self.end(EndReason::Disconnected).await;
+        }
     }
 }
 
@@ -1557,5 +1723,268 @@ mod tests {
         assert_eq!(s.chars().count(), "shell: ".len() + 81);
         assert!(s.ends_with('…'));
         assert_eq!(approval_summary("shell", &serde_json::json!({})), "shell");
+    }
+
+    /// Spawn a `Talk` actor with a live talk and a lightweight mock audio task
+    /// (no STT/TTS models needed) to test peer binding, reconnect grace, and reattach.
+    async fn spawn_live_for_test(
+        sink: Sink,
+        grace: Duration,
+    ) -> (
+        ActorRef<Talk>,
+        TalkId,
+        SessionId,
+        Arc<AtomicBool>,
+        tokio::sync::mpsc::UnboundedReceiver<TalkEvent>,
+    ) {
+        let rt = Runtime::new(figment::Figment::new(), std::env::temp_dir());
+        let id = TalkId::new();
+        let session = SessionId::new();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let remote = (sink == Sink::Client).then(|| {
+            let (tx, _rx) = std::sync::mpsc::channel();
+            Remote {
+                tx,
+                pending: Vec::new(),
+                chunk: 320,
+            }
+        });
+        let cfg = TalkConfig::default();
+        let mut policy = Policy::new(cfg.clone(), sink);
+        let _ = policy.start();
+        let mut talk = Talk::new(rt.clone(), cfg);
+        talk.reconnect_grace = grace;
+        talk.active = Some(Live {
+            id,
+            session,
+            sink,
+            aec: Aec::None,
+            policy,
+            cancel: cancel.clone(),
+            vad_threshold: Arc::new(AtomicU32::new(voice::vad::Gate::THRESHOLD.to_bits())),
+            remote,
+            timers: [0; 4],
+            paused: false,
+            ending: None,
+            turn_started: None,
+            tools: 0,
+            owner_gen: 0,
+            owner_peer: None,
+            grace_gen: 0,
+            in_grace: false,
+        });
+
+        // Capture `TalkEvent`s published on `rt`.
+        let (ev_tx, ev_rx) = tokio::sync::mpsc::unbounded_channel();
+        #[derive(kameo::Actor)]
+        struct Collector(tokio::sync::mpsc::UnboundedSender<TalkEvent>);
+        impl Message<TalkEvent> for Collector {
+            type Reply = ();
+            async fn handle(&mut self, ev: TalkEvent, _: &mut Context<Self, Self::Reply>) {
+                let _ = self.0.send(ev);
+            }
+        }
+        let collector = Collector::spawn(Collector(ev_tx));
+        rt.subscribe::<Collector, TalkEvent>(&collector).await;
+
+        let actor = Talk::spawn(talk);
+        let me = actor.clone();
+        let stop = cancel.clone();
+        tokio::spawn(async move {
+            while !stop.load(Ordering::Relaxed) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            let _ = me
+                .tell(Report {
+                    id,
+                    progress: Progress::Finished {
+                        reason: EndReason::Stopped,
+                        engine: Box::new(None),
+                    },
+                })
+                .await;
+        });
+
+        (actor, id, session, cancel, ev_rx)
+    }
+
+    #[tokio::test]
+    async fn client_peer_close_enters_grace_and_reattach_preserves_talk() {
+        let grace = Duration::from_millis(200);
+        let (actor, id, session, cancel, mut ev_rx) =
+            spawn_live_for_test(Sink::Client, grace).await;
+
+        let (peer1, guard1) = rpc_core::RpcPeer::open_remote();
+        actor.ask(BindPeer { id, peer: peer1 }).await.unwrap();
+
+        // Drop peer1 (simulates Wi-Fi drop while screen is locked).
+        drop(guard1);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        // Talk must still be active during the grace window.
+        assert!(!cancel.load(Ordering::Relaxed), "talk must survive during grace");
+        let st = actor.ask(TalkStatus).await.unwrap();
+        assert_eq!(st.active.as_ref().map(|a| a.id), Some(id));
+        assert_eq!(st.active.as_ref().map(|a| a.state), Some(State::Listening));
+
+        // New connection reattaches before grace expires.
+        let (peer2, _guard2) = rpc_core::RpcPeer::open_remote();
+        let active = actor
+            .ask(ReattachTalk {
+                id,
+                peer: peer2.clone(),
+            })
+            .await
+            .expect("reattach within grace must succeed");
+        assert_eq!(active.id, id);
+        assert_eq!(active.session, session);
+
+        // Idempotent reattach from the same already-attached peer succeeds.
+        let active2 = actor
+            .ask(ReattachTalk { id, peer: peer2 })
+            .await
+            .expect("idempotent reattach must succeed");
+        assert_eq!(active2.id, id);
+
+        // Wait past the original grace deadline: talk must STILL be alive!
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        assert!(
+            !cancel.load(Ordering::Relaxed),
+            "cancelled grace timer must not stop talk"
+        );
+        let st2 = actor.ask(TalkStatus).await.unwrap();
+        assert_eq!(st2.active.as_ref().map(|a| a.id), Some(id));
+        assert!(ev_rx.try_recv().is_err(), "no TalkFinished should have fired");
+    }
+
+    #[tokio::test]
+    async fn client_peer_close_past_grace_cleans_up_with_disconnected() {
+        let grace = Duration::from_millis(80);
+        let (actor, id, _session, cancel, mut ev_rx) =
+            spawn_live_for_test(Sink::Client, grace).await;
+
+        let (peer1, guard1) = rpc_core::RpcPeer::open_remote();
+        actor.ask(BindPeer { id, peer: peer1 }).await.unwrap();
+
+        // Drop peer1 and do NOT reattach.
+        drop(guard1);
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        assert!(!cancel.load(Ordering::Relaxed), "still inside grace");
+
+        // Wait past grace deadline.
+        let finished = tokio::time::timeout(Duration::from_secs(1), async {
+            loop {
+                if let Some(TalkEvent::TalkFinished { id: fid, reason }) = ev_rx.recv().await {
+                    break (fid, reason);
+                }
+            }
+        })
+        .await
+        .expect("TalkFinished must publish after grace expires");
+
+        assert_eq!(finished.0, id);
+        assert_eq!(finished.1, EndReason::Disconnected);
+        assert!(cancel.load(Ordering::Relaxed));
+        let st = actor.ask(TalkStatus).await.unwrap();
+        assert!(st.active.is_none());
+
+        // Reattaching after cleanup fails.
+        let (peer2, _guard2) = rpc_core::RpcPeer::open_remote();
+        let err = actor.ask(ReattachTalk { id, peer: peer2 }).await.unwrap_err();
+        assert!(err.to_string().contains("not talking"), "got: {err}");
+    }
+
+    #[tokio::test]
+    async fn client_reattach_before_old_peer_closes_ignores_stale_close() {
+        let grace = Duration::from_millis(80);
+        let (actor, id, _session, cancel, _ev_rx) =
+            spawn_live_for_test(Sink::Client, grace).await;
+
+        let (peer1, guard1) = rpc_core::RpcPeer::open_remote();
+        actor.ask(BindPeer { id, peer: peer1 }).await.unwrap();
+
+        // New connection takes over before old half-open socket closes.
+        let (peer2, guard2) = rpc_core::RpcPeer::open_remote();
+        actor
+            .ask(ReattachTalk { id, peer: peer2 })
+            .await
+            .expect("takeover reattach must succeed");
+
+        // Now old socket finally closes: must NOT trigger grace or end talk.
+        drop(guard1);
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert!(
+            !cancel.load(Ordering::Relaxed),
+            "stale peer1 close must not stop talk owned by peer2"
+        );
+
+        // When peer2 closes later, a fresh grace starts and eventually cleans up.
+        drop(guard2);
+        tokio::time::sleep(Duration::from_millis(160)).await;
+        assert!(cancel.load(Ordering::Relaxed));
+    }
+
+    #[tokio::test]
+    async fn device_sink_stops_immediately_and_rejects_reattach() {
+        let grace = Duration::from_secs(15);
+        let (actor, id, _session, cancel, mut ev_rx) =
+            spawn_live_for_test(Sink::Device, grace).await;
+
+        let (peer1, guard1) = rpc_core::RpcPeer::open();
+        actor.ask(BindPeer { id, peer: peer1 }).await.unwrap();
+
+        // Reattach on a device sink is refused.
+        let (peer2, _guard2) = rpc_core::RpcPeer::open();
+        let err = actor.ask(ReattachTalk { id, peer: peer2 }).await.unwrap_err();
+        assert!(
+            err.to_string().contains("not a client talk"),
+            "got: {err}"
+        );
+
+        // Dropping peer1 ends device talk immediately (no 15s grace).
+        drop(guard1);
+        let finished = tokio::time::timeout(Duration::from_millis(300), async {
+            loop {
+                if let Some(TalkEvent::TalkFinished { id: fid, reason }) = ev_rx.recv().await {
+                    break (fid, reason);
+                }
+            }
+        })
+        .await
+        .expect("device sink must end immediately on peer close");
+        assert_eq!(finished.0, id);
+        assert_eq!(finished.1, EndReason::Disconnected);
+        assert!(cancel.load(Ordering::Relaxed));
+    }
+
+    #[tokio::test]
+    async fn stop_talk_during_grace_ends_as_stopped_and_rejects_late_reattach() {
+        let grace = Duration::from_millis(200);
+        let (actor, id, _session, cancel, mut ev_rx) =
+            spawn_live_for_test(Sink::Client, grace).await;
+
+        let (peer1, guard1) = rpc_core::RpcPeer::open_remote();
+        actor.ask(BindPeer { id, peer: peer1 }).await.unwrap();
+        drop(guard1);
+        tokio::time::sleep(Duration::from_millis(30)).await;
+
+        // Explicit StopTalk while in grace ends with Stopped, not Disconnected.
+        actor.ask(StopTalk { id }).await.unwrap();
+        let finished = tokio::time::timeout(Duration::from_millis(300), async {
+            loop {
+                if let Some(TalkEvent::TalkFinished { id: fid, reason }) = ev_rx.recv().await {
+                    break (fid, reason);
+                }
+            }
+        })
+        .await
+        .expect("TalkFinished must publish on StopTalk");
+        assert_eq!(finished.0, id);
+        assert_eq!(finished.1, EndReason::Stopped);
+        assert!(cancel.load(Ordering::Relaxed));
+
+        let (peer2, _guard2) = rpc_core::RpcPeer::open_remote();
+        let err = actor.ask(ReattachTalk { id, peer: peer2 }).await.unwrap_err();
+        assert!(err.to_string().contains("not talking"), "got: {err}");
     }
 }
