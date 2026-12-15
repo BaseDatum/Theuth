@@ -564,3 +564,151 @@ async fn stdio_bridge_forwards_to_the_engine() {
     client.cancel().await.unwrap();
     server.waiting().await.unwrap();
 }
+
+/// 246 §5 (T6/T7): HTTP (`Catalog`) and stdio (`Bridge`) advertise `resources`, serve
+/// `ui://theuth/json-render.html` locally with zero engine RPCs on `Bridge`, and return identical
+/// `content` + `structuredContent` for `render_ui` (with vault redaction on both).
+#[tokio::test]
+async fn mcp_app_http_and_stdio_bridge_parity() {
+    use rmcp::model::{ReadResourceRequestParams, ResourceContents};
+
+    let fake = Arc::new(Fake::default());
+    let dir = tempfile::tempdir().unwrap();
+    let http_cat = catalog(&fake, dir.path(), "http").await;
+    *fake.catalog.lock() = Some(catalog(&fake, dir.path(), "stdio").await);
+
+    let cancel = CancellationToken::new();
+    let port = mcp_server::http::serve(0, "tok".into(), http_cat, cancel.clone())
+        .await
+        .unwrap();
+    let mut headers = HashMap::new();
+    headers.insert(
+        "authorization".parse().unwrap(),
+        "Bearer tok".parse().unwrap(),
+    );
+    let cfg = StreamableHttpClientTransportConfig::with_uri(format!("http://127.0.0.1:{port}/mcp"))
+        .custom_headers(headers);
+    let http_client = Named
+        .serve(StreamableHttpClientTransport::from_config(cfg))
+        .await
+        .unwrap();
+
+    let (a, b) = tokio::io::duplex(4 * 1024 * 1024);
+    let (bridge_server, stdio_client) = tokio::join!(
+        Bridge::new(fake.clone()).serve(tokio::io::split(a)),
+        Named.serve(tokio::io::split(b)),
+    );
+    let (bridge_server, stdio_client) = (bridge_server.unwrap(), stdio_client.unwrap());
+
+    assert!(
+        http_client
+            .peer_info()
+            .unwrap()
+            .capabilities
+            .resources
+            .is_some(),
+        "HTTP must advertise resources capability"
+    );
+    assert!(
+        stdio_client
+            .peer_info()
+            .unwrap()
+            .capabilities
+            .resources
+            .is_some(),
+        "stdio Bridge must advertise resources capability"
+    );
+
+    let http_res = http_client.list_all_resources().await.unwrap();
+    let stdio_res = stdio_client.list_all_resources().await.unwrap();
+    assert_eq!(http_res.len(), 1);
+    assert_eq!(http_res, stdio_res);
+    assert_eq!(http_res[0].uri, catalog::JSON_RENDER_RESOURCE_URI);
+    assert_eq!(
+        http_res[0].mime_type.as_deref(),
+        Some(catalog::MCP_APP_MIME_TYPE)
+    );
+
+    let http_read = http_client
+        .read_resource(ReadResourceRequestParams::new(
+            catalog::JSON_RENDER_RESOURCE_URI,
+        ))
+        .await
+        .unwrap();
+    let stdio_read = stdio_client
+        .read_resource(ReadResourceRequestParams::new(
+            catalog::JSON_RENDER_RESOURCE_URI,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(http_read.contents, stdio_read.contents);
+    match &stdio_read.contents[0] {
+        ResourceContents::TextResourceContents { text, mime_type, .. } => {
+            assert_eq!(mime_type.as_deref(), Some(catalog::MCP_APP_MIME_TYPE));
+            assert_eq!(text, catalog::JSON_RENDER_HTML);
+        }
+        other => panic!("expected text resource contents, got {other:?}"),
+    }
+
+    // Bridge serves list_resources and read_resource locally with ZERO engine RPCs.
+    assert!(
+        fake.calls.lock().is_empty(),
+        "expected zero engine RPCs for list/read resource, got: {:?}",
+        fake.calls.lock()
+    );
+
+    // Unknown URI is rejected on both transports.
+    assert!(
+        http_client
+            .read_resource(ReadResourceRequestParams::new("ui://theuth/nope.html"))
+            .await
+            .is_err()
+    );
+    assert!(
+        stdio_client
+            .read_resource(ReadResourceRequestParams::new("file:///etc/passwd"))
+            .await
+            .is_err()
+    );
+
+    // `render_ui` over HTTP vs stdio Bridge produces identical text + structuredContent and redacts secrets.
+    let args = json!({
+        "title": "System Overview",
+        "spec": {
+            "root": "card",
+            "elements": {
+                "card": { "type": "Card", "props": { "title": "Nodes" }, "children": ["txt", "tbl"] },
+                "txt": { "type": "Text", "props": { "text": "key=hunter2-secret-value" }, "children": [] },
+                "tbl": { "type": "Table", "props": { "columns": ["Name", "State"], "rows": [["gateway", "up"]] }, "children": [] }
+            }
+        }
+    });
+    let http_out = http_client
+        .call_tool(req("render_ui", args.clone()))
+        .await
+        .unwrap();
+    let stdio_out = stdio_client
+        .call_tool(req("render_ui", args))
+        .await
+        .unwrap();
+    assert_ne!(http_out.is_error, Some(true));
+    assert_eq!(text(&http_out), text(&stdio_out));
+    assert_eq!(http_out.structured_content, stdio_out.structured_content);
+    assert!(text(&stdio_out).contains("# System Overview"));
+    assert!(text(&stdio_out).contains("gateway"));
+    assert!(!text(&stdio_out).contains("hunter2-secret-value"));
+    assert!(
+        !serde_json::to_string(&stdio_out.structured_content)
+            .unwrap()
+            .contains("hunter2-secret-value")
+    );
+    assert_eq!(
+        stdio_out.structured_content.as_ref().unwrap()["title"],
+        "System Overview"
+    );
+
+    stdio_client.cancel().await.unwrap();
+    bridge_server.waiting().await.unwrap();
+    http_client.cancel().await.unwrap();
+    cancel.cancel();
+}

@@ -1567,3 +1567,315 @@ impl ServerHandler for Bridge {
         Ok(CallToolResult::from(r).into())
     }
 }
+
+#[cfg(test)]
+mod mcp_app_tests {
+    use super::*;
+    use std::collections::{HashSet, VecDeque};
+
+    struct NoopRpc;
+
+    #[async_trait::async_trait]
+    impl Rpc for NoopRpc {
+        async fn call(&self, method: &str, _params: Vec<Value>) -> Result<Value, RpcError> {
+            Err(RpcError::Call(format!("unexpected rpc {method}")))
+        }
+    }
+
+    async fn test_catalog(dir: &std::path::Path, secret: Option<(&str, &str)>) -> Catalog {
+        let vault = secrets::Vault::open(dir, secrets::KeyStore::File)
+            .await
+            .unwrap();
+        if let Some((k, v)) = secret {
+            vault.set(k, v, None, "test").await.unwrap();
+        }
+        Catalog::new(Arc::new(NoopRpc), "test", Audit::new(dir), Arc::new(vault))
+    }
+
+    fn obj(v: Value) -> Map<String, Value> {
+        match v {
+            Value::Object(m) => m,
+            _ => panic!("expected object"),
+        }
+    }
+
+    #[test]
+    fn render_ui_schema_and_compact_have_57_components_and_valid_refs() {
+        let compact = render_ui_compact();
+        let entries: Vec<&str> = compact.split(" · ").collect();
+        assert_eq!(entries.len(), 57, "expected 57 components, got {}", entries.len());
+        for excluded in RENDER_UI_EXCLUDED_COMPONENTS {
+            assert!(
+                !entries.iter().any(|e| e.starts_with(&format!("{excluded}("))),
+                "excluded component {excluded} leaked into compact catalog"
+            );
+        }
+        for included in ["Card", "Graph", "StateMachine", "Entities", "Swimlane", "GraphDelta", "BarChart", "Sankey", "Fishbone"] {
+            assert!(
+                entries.iter().any(|e| e.starts_with(&format!("{included}("))),
+                "expected component {included} in compact catalog"
+            );
+        }
+
+        let tool = tools().into_iter().find(|t| t.name == "render_ui").expect("render_ui tool");
+        let ann = tool.annotations.as_ref().expect("annotations");
+        assert_eq!(ann.read_only_hint, Some(true));
+        assert_eq!(ann.destructive_hint, Some(false));
+
+        let meta = tool.meta.as_ref().expect("_meta");
+        assert_eq!(
+            meta.0.get("ui"),
+            Some(&json!({
+                "resourceUri": JSON_RENDER_RESOURCE_URI,
+                "visibility": ["model", "app"]
+            }))
+        );
+        assert!(
+            !meta.0.contains_key("ui/resourceUri"),
+            "server must emit _meta.ui.resourceUri only, not deprecated flat key"
+        );
+
+        let schema = Value::Object(tool.input_schema.as_ref().clone());
+        let defs = schema["$defs"].as_object().expect("root $defs");
+        let one_of = defs["Element"]["oneOf"].as_array().expect("Element.oneOf");
+        assert_eq!(one_of.len(), 57);
+        for excluded in RENDER_UI_EXCLUDED_COMPONENTS {
+            assert!(
+                !one_of.iter().any(|v| v["properties"]["type"]["const"] == excluded),
+                "excluded variant {excluded} leaked into Element.oneOf"
+            );
+            assert!(
+                !defs.contains_key(&format!("{excluded}Props")),
+                "excluded props def {excluded}Props leaked into $defs"
+            );
+        }
+        let mut refs = HashSet::new();
+        let mut q = VecDeque::new();
+        collect_refs(&schema, "#/$defs/", &mut refs, &mut q);
+        for r in &refs {
+            assert!(defs.contains_key(r), "dangling $ref #/$defs/{r}");
+        }
+    }
+
+    #[tokio::test]
+    async fn render_ui_valid_spec_returns_structured_content_and_text_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let cat = test_catalog(dir.path(), None).await;
+        let spec = json!({
+            "root": "c",
+            "elements": {
+                "c": { "type": "Card", "props": { "title": "Summary" }, "children": ["m", "t"] },
+                "m": { "type": "Metric", "props": { "label": "Latency", "value": "42 ms", "trend": "down" }, "children": [] },
+                "t": { "type": "Table", "props": { "columns": ["Service", "Status"], "rows": [["api", "ok"], ["db", "ok"]] }, "children": [] }
+            }
+        });
+        let res = cat
+            .call("render_ui", obj(json!({ "spec": spec, "title": "Health Check" })), "inspector")
+            .await
+            .unwrap();
+        assert!(!res.is_error, "unexpected error: {}", res.text);
+        assert!(res.text.contains("# Health Check"), "missing title in fallback: {}", res.text);
+        assert!(res.text.contains("Latency"), "missing metric in fallback: {}", res.text);
+        assert!(res.text.contains("Service"), "missing table in fallback: {}", res.text);
+        let structured = res.structured_content.as_ref().expect("structured_content");
+        assert_eq!(structured["title"], "Health Check");
+        assert_eq!(structured["spec"]["root"], "c");
+
+        let wire = CallToolResult::from(res);
+        assert_eq!(wire.is_error, Some(false));
+        assert_eq!(wire.structured_content.as_ref().unwrap()["title"], "Health Check");
+    }
+
+    #[tokio::test]
+    async fn render_ui_invalid_spec_returns_located_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let cat = test_catalog(dir.path(), None).await;
+        let bad = json!({
+            "root": "missing",
+            "elements": {
+                "t": { "type": "Table", "props": { "columns": ["A", "B"], "rows": [["only-one"]] }, "children": [] }
+            }
+        });
+        let res = cat
+            .call("render_ui", obj(json!({ "spec": bad })), "inspector")
+            .await
+            .unwrap();
+        assert!(res.is_error, "expected is_error for invalid spec");
+        assert!(res.structured_content.is_none());
+        assert!(res.text.contains("/root"), "expected /root error: {}", res.text);
+        assert!(res.text.contains("/elements/t/props/rows/0"), "expected row error: {}", res.text);
+    }
+
+    #[tokio::test]
+    async fn security_render_ui_rejects_excluded_components() {
+        let dir = tempfile::tempdir().unwrap();
+        let cat = test_catalog(dir.path(), None).await;
+        let cases = [
+            ("Model3D", json!({ "artifact": "chair.glb" })),
+            (
+                "Scene3D",
+                json!({
+                    "spec": {
+                        "v": 1,
+                        "camera": { "mode": "perspective", "target": [0, 0, 0], "distance": 4.0, "yaw": 35, "pitch": 18, "fov": 42 },
+                        "layers": [{ "kind": "points", "points": [[0, 0, 0], [1, 1, 1]], "color": "#7fb2ff" }]
+                    }
+                }),
+            ),
+            ("ActionButton", json!({ "label": "Run", "action": "deploy" })),
+            ("StreamControls", json!({ "title": "Stream" })),
+            ("ResultBanner", json!({ "title": "Result" })),
+        ];
+        for (name, props) in cases {
+            let spec = json!({
+                "root": "x",
+                "elements": {
+                    "x": { "type": name, "props": props, "children": [] }
+                }
+            });
+            let res = cat
+                .call("render_ui", obj(json!({ "spec": spec })), "attacker")
+                .await
+                .unwrap();
+            assert!(res.is_error, "excluded component {name} must be rejected");
+            assert!(res.structured_content.is_none(), "excluded component {name} must not return structuredContent");
+            assert!(
+                res.text.contains("/elements/x/type"),
+                "expected located error for {name}, got: {}",
+                res.text
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn security_render_ui_rejects_external_image_urls() {
+        let dir = tempfile::tempdir().unwrap();
+        let cat = test_catalog(dir.path(), None).await;
+        for bad_src in [
+            "https://evil.example/exfil.png",
+            "http://127.0.0.1:7788/beacon.gif",
+            "javascript:alert(1)",
+        ] {
+            let spec = json!({
+                "root": "img",
+                "elements": {
+                    "img": { "type": "Image", "props": { "src": bad_src, "alt": "pic" }, "children": [] }
+                }
+            });
+            let res = cat
+                .call("render_ui", obj(json!({ "spec": spec })), "attacker")
+                .await
+                .unwrap();
+            assert!(res.is_error, "external/unsafe image src {bad_src} must be rejected");
+            assert!(res.structured_content.is_none());
+            assert!(
+                res.text.contains("/elements/img/props/src"),
+                "expected located src error for {bad_src}, got: {}",
+                res.text
+            );
+        }
+
+        // Inline data:image/ is permitted under zero-egress CSP.
+        let ok_spec = json!({
+            "root": "img",
+            "elements": {
+                "img": {
+                    "type": "Image",
+                    "props": {
+                        "src": "data:image/png;base64,iVBORw0KGgo=",
+                        "alt": "inline"
+                    },
+                    "children": []
+                }
+            }
+        });
+        let ok = cat
+            .call("render_ui", obj(json!({ "spec": ok_spec })), "inspector")
+            .await
+            .unwrap();
+        assert!(!ok.is_error, "data:image/ must be accepted: {}", ok.text);
+        assert!(ok.structured_content.is_some());
+    }
+
+    #[tokio::test]
+    async fn security_render_ui_redacts_vault_secrets_in_text_and_structured() {
+        let dir = tempfile::tempdir().unwrap();
+        let secret = "hunter2-mcp-secret-value";
+        let cat = test_catalog(dir.path(), Some(("mcp.test.key", secret))).await;
+        let spec = json!({
+            "root": "t",
+            "elements": {
+                "t": { "type": "Text", "props": { "text": format!("leaked: {secret}") }, "children": [] }
+            }
+        });
+        let res = cat
+            .call(
+                "render_ui",
+                obj(json!({ "spec": spec, "title": format!("Title {secret}") })),
+                "inspector",
+            )
+            .await
+            .unwrap();
+        assert!(!res.is_error);
+        assert!(!res.text.contains(secret), "secret leaked in text: {}", res.text);
+        let structured_str = serde_json::to_string(&res.structured_content).unwrap();
+        assert!(
+            !structured_str.contains(secret),
+            "secret leaked in structuredContent: {structured_str}"
+        );
+    }
+
+    #[test]
+    fn security_read_resource_rejects_non_allowlisted_uris_and_has_zero_egress_csp() {
+        for bad_uri in [
+            "",
+            "file:///etc/passwd",
+            "https://evil.example/app.html",
+            "ui://theuth/json-render.html?next=https://evil.example",
+            "ui://theuth/../secret.html",
+            "ui://other/json-render.html",
+        ] {
+            let err = read_mcp_app_resource(bad_uri)
+                .expect_err(&format!("non-allowlisted URI {bad_uri:?} must be rejected"));
+            assert!(
+                err.message.contains("unknown resource"),
+                "unexpected error for {bad_uri:?}: {err:?}"
+            );
+        }
+
+        let listed = mcp_app_resources();
+        assert_eq!(listed.len(), 1);
+        let r = &listed[0];
+        assert_eq!(r.uri, JSON_RENDER_RESOURCE_URI);
+        assert_eq!(r.name, "theuth_json_render");
+        assert_eq!(r.mime_type.as_deref(), Some(MCP_APP_MIME_TYPE));
+        assert_eq!(
+            r.meta.as_ref().unwrap().0.get("ui"),
+            Some(&json!({ "csp": {}, "prefersBorder": false }))
+        );
+
+        let read = read_mcp_app_resource(JSON_RENDER_RESOURCE_URI).unwrap();
+        assert_eq!(read.contents.len(), 1);
+        match &read.contents[0] {
+            ResourceContents::TextResourceContents {
+                uri,
+                mime_type,
+                text,
+                meta,
+            } => {
+                assert_eq!(uri, JSON_RENDER_RESOURCE_URI);
+                assert_eq!(mime_type.as_deref(), Some(MCP_APP_MIME_TYPE));
+                assert_eq!(
+                    meta.as_ref().unwrap().0.get("ui"),
+                    Some(&json!({ "csp": {}, "prefersBorder": false }))
+                );
+                let head = text.get(..256).unwrap_or(text).to_ascii_lowercase();
+                assert!(head.contains("<!doctype html>"), "expected HTML5 doctype");
+                assert!(text.len() <= 10 * 1024 * 1024, "bundle exceeds 10 MiB MCP App cap");
+                assert!(!text.contains("<link "), "singlefile bundle must have no external <link> tags");
+                assert!(!text.contains("<script src=\"http"), "singlefile bundle must have no external script URLs");
+            }
+            other => panic!("expected TextResourceContents, got {other:?}"),
+        }
+    }
+}

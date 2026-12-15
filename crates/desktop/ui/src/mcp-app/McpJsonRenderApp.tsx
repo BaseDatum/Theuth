@@ -5,7 +5,7 @@
 // and adapts to host theme & style variables.
 
 import type { Spec } from '@json-render/core'
-import { Renderer } from '@json-render/react'
+import { JSONUIProvider, Renderer } from '@json-render/react'
 import {
   App,
   applyDocumentTheme,
@@ -110,7 +110,9 @@ export function McpJsonRenderView({ spec, title, streaming, error, cancelled }: 
       ) : spec ? (
         <RenderErrorBoundary key={JSON.stringify(spec.root)}>
           <div data-mcp-state={streaming ? 'streaming' : 'ready'}>
-            <Renderer spec={spec} registry={registry} loading={streaming} />
+            <JSONUIProvider registry={registry}>
+              <Renderer spec={spec} registry={registry} loading={streaming} />
+            </JSONUIProvider>
           </div>
         </RenderErrorBoundary>
       ) : (
