@@ -32,6 +32,7 @@ const transport = {
         return skillMetas() as T
       case 'list_mcp':
       case 'list_tools':
+      case 'agents_list':
         return [] as T
       default:
         throw new Error(`unexpected ${method}`)

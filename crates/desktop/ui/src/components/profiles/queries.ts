@@ -165,3 +165,36 @@ export function useToolOptions(): Options {
   const names = useMemo(() => q.data?.map((t) => t.name).sort(), [q.data])
   return { names, loading: supported && q.isPending }
 }
+
+export type ProfileHolder = { name: string; title: string }
+
+/**
+ * Agents holding each profile (`agents_list`), keyed by profile name. Root `theuth` has `profiles: null` (Everything)
+ * and never holds a named profile. Disabled on engines without `agents_list`.
+ */
+export function useProfileHolders(): { byProfile: ReadonlyMap<string, ProfileHolder[]>; loaded: boolean } {
+  const supported = useQuerySupport(['agents_list'])
+  const api = useApi()
+  const hasMethod = typeof api.agents_list === 'function'
+  const q = useQuery({
+    enabled: supported && hasMethod,
+    queryKey: queryKeys.roster,
+    queryFn: () => api.agents_list(),
+  })
+  const byProfile = useMemo(() => {
+    const map = new Map<string, ProfileHolder[]>()
+    for (const agent of q.data ?? []) {
+      const profiles = agent.file.profiles
+      if (!profiles) continue
+      const holder: ProfileHolder = { name: agent.file.name, title: agent.file.title || agent.file.name }
+      for (const name of profiles) {
+        const list = map.get(name)
+        if (list) list.push(holder)
+        else map.set(name, [holder])
+      }
+    }
+    for (const list of map.values()) list.sort((a, b) => a.name.localeCompare(b.name))
+    return map
+  }, [q.data])
+  return { byProfile, loaded: supported && hasMethod && q.isSuccess }
+}

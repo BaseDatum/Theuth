@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
-import { ChevronLeft, Plus } from 'lucide-react'
+import { ChevronLeft, Plus, Users } from 'lucide-react'
 import { cn } from 'cn'
 import { Empty, errorText } from '@/components/settings/shared'
 import { SuggestedProfiles } from '@/components/profiles/SuggestedProfiles'
@@ -7,7 +7,8 @@ import { GroupStateControl } from '@/components/profiles/GroupStateControl'
 import { GROUP_STATES, STATE_HELP, formatTokens, groupLabel, stateLabel } from '@/components/profiles/format'
 import { McpServerPicker, SkillPicker, ToolPicker } from '@/components/profiles/pickers'
 import { canonical, draftFromProfile, draftFromSummary, draftToProfile, emptyDraft, nameProblem, NAME_MAX, type Draft } from '@/components/profiles/draft'
-import { groupIds, useDeleteProfile, useGroupMeta, useProfiles, useProfilesSupported, usePutProfile, useSkillOptions, type GroupMeta } from '@/components/profiles/queries'
+import { groupIds, useDeleteProfile, useGroupMeta, useProfileHolders, useProfiles, useProfilesSupported, usePutProfile, useSkillOptions, type GroupMeta, type ProfileHolder } from '@/components/profiles/queries'
+import type { GroupState } from '@/rpc/bindings/method.agent.input'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -39,6 +40,7 @@ function ProfilesPanel() {
   const profiles = useProfiles()
   const meta = useGroupMeta()
   const skills = useSkillOptions()
+  const holders = useProfileHolders()
   const mobile = useIsMobile()
   const [sel, setSel] = useState<Sel>(null)
   const [dirty, setDirty] = useState(false)
@@ -111,13 +113,13 @@ function ProfilesPanel() {
         A profile is a bundle of tool groups, skills and MCP servers. A session gets its profiles when it starts and keeps them until it ends: a change here applies from the next session, not to chats that are already running.
       </p>
       <div className="flex min-w-0 flex-col gap-6 @xl:flex-row @xl:items-start" inert={mobile && open !== null ? true : undefined}>
-        <aside aria-label="Profiles" className="w-full min-w-0 @xl:sticky @xl:top-0 @xl:w-52 @xl:shrink-0">
+        <aside aria-label="Profiles" className="w-full min-w-0 @xl:sticky @xl:top-0 @xl:w-72 @xl:shrink-0 @3xl:w-80">
           <Button variant="outline" size="sm" className="mb-3 w-full pointer-coarse:min-h-11" onClick={() => go({ kind: 'new' })}>
             <Plus />
             New profile
           </Button>
-          <div className={cn(!mobile && 'max-h-64 overflow-y-auto @xl:max-h-none')}>
-            <ProfileList list={list ?? []} open={open} onOpen={go} />
+          <div className={cn(!mobile && 'max-h-72 overflow-y-auto @xl:max-h-none')}>
+            <ProfileList list={list ?? []} ids={ids} meta={meta} holders={holders.byProfile} holdersLoaded={holders.loaded} open={open} onOpen={go} />
           </div>
           {list?.length === 0 && <Empty>No profiles yet. Create one to give an agent a smaller, cheaper set of tools.</Empty>}
         </aside>
@@ -162,18 +164,57 @@ function ProfilesPanel() {
   )
 }
 
-function ProfileList({ list, open, onOpen }: { list: ProfileSummary[]; open: Sel; onOpen: (to: Sel) => void }) {
+const CARD_CHIP: Record<GroupState, string> = {
+  included: 'border-fg-accent/35 bg-fg-accent/15 text-fg-accent',
+  on_request: 'border-info-border bg-info-bg text-fg-primary',
+  off: 'border-border-subtle bg-layer-2 text-fg-tertiary',
+}
+
+const CARD_DOT: Record<GroupState, string> = {
+  included: 'bg-fg-accent',
+  on_request: 'border border-info-border bg-background',
+  off: 'bg-fg-tertiary/40',
+}
+
+const STATE_ORDER: Record<GroupState, number> = { included: 0, on_request: 1, off: 2 }
+
+function ProfileList({
+  list,
+  ids,
+  meta,
+  holders,
+  holdersLoaded,
+  open,
+  onOpen,
+}: {
+  list: ProfileSummary[]
+  ids: readonly string[]
+  meta: GroupMeta
+  holders: ReadonlyMap<string, ProfileHolder[]>
+  holdersLoaded: boolean
+  open: Sel
+  onOpen: (to: Sel) => void
+}) {
   return (
-    <ul className="flex flex-col gap-1">
+    <ul className="flex flex-col gap-2">
       {open?.kind === 'new' && (
         <li>
-          <div aria-current="true" className="rounded-md border border-border-strong bg-layer-1 px-3 py-2 text-sm text-fg-secondary">
+          <div aria-current="true" className="rounded-lg border border-border-strong bg-layer-1 px-3 py-2.5 text-sm text-fg-secondary">
             New profile <span className="text-fg-tertiary">(not saved)</span>
           </div>
         </li>
       )}
       {list.map((p) => {
         const current = open?.kind === 'profile' && open.name === p.name
+        const groupList = ids.length > 0 ? ids : Object.keys(p.groups)
+        const ranked = [...groupList]
+          .map((id) => ({ id, state: (p.groups[id] ?? 'off') as GroupState }))
+          .sort((a, b) => STATE_ORDER[a.state] - STATE_ORDER[b.state])
+        const active = ranked.filter((g) => g.state !== 'off')
+        const off = ranked.filter((g) => g.state === 'off')
+        const shownOff = off.length <= 6 ? off : off.slice(0, 3)
+        const hiddenOff = off.length - shownOff.length
+        const usedBy = holders.get(p.name) ?? []
         return (
           <li key={p.name}>
             <button
@@ -181,20 +222,64 @@ function ProfileList({ list, open, onOpen }: { list: ProfileSummary[]; open: Sel
               aria-current={current ? 'true' : undefined}
               onClick={() => onOpen({ kind: 'profile', name: p.name })}
               className={cn(
-                'flex w-full min-w-0 flex-col gap-0.5 rounded-md border px-3 py-2 text-left outline-none transition-colors focus-visible:ring-[3px] focus-visible:ring-ring/50 pointer-coarse:min-h-11',
-                current ? 'border-border-strong bg-layer-1' : 'border-transparent hover:bg-layer-1',
+                'flex w-full min-w-0 flex-col gap-2 rounded-lg border px-3 py-2.5 text-left outline-none transition-colors focus-visible:ring-[3px] focus-visible:ring-ring/50 pointer-coarse:min-h-11',
+                current ? 'border-border-strong bg-layer-1' : 'border-border-subtle bg-background hover:bg-layer-1',
               )}
             >
               <span className="flex min-w-0 items-baseline justify-between gap-2">
-                <span className="min-w-0 truncate font-mono text-sm font-medium" title={p.name}>{p.name}</span>
-                <span className="shrink-0 text-xs text-fg-secondary tabular-nums" title={`${p.measured_bytes.toLocaleString()} bytes · measured for ${p.token_model}`}>
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <span className="min-w-0 truncate font-mono text-sm font-medium" title={p.name}>{p.name}</span>
+                  {p.builtin && <BuiltinBadge edited={p.source === 'user'} />}
+                </span>
+                <span className="shrink-0 text-xs font-medium text-fg-secondary tabular-nums" title={`${p.measured_bytes.toLocaleString()} bytes · measured for ${p.token_model}`}>
                   {formatTokens(p.token_size)}
                 </span>
               </span>
-              {(p.builtin || p.description) && (
-                <span className="flex min-w-0 items-start gap-1.5">
-                  {p.builtin && <BuiltinBadge edited={p.source === 'user'} />}
-                  {p.description && <span className="line-clamp-2 min-w-0 text-[13px] text-fg-secondary">{p.description}</span>}
+              {p.description && <span className="line-clamp-2 min-w-0 text-[13px] text-fg-secondary">{p.description}</span>}
+              {ranked.length > 0 && (
+                <span data-profile-groups="" className="flex flex-wrap gap-1">
+                  {[...active, ...shownOff].map(({ id, state }) => {
+                    const lbl = groupLabel(id, meta.labels[id])
+                    return (
+                      <span
+                        key={id}
+                        data-group={id}
+                        data-state={state}
+                        title={`${lbl}: ${stateLabel(state)} (${STATE_HELP[state]})`}
+                        className={cn('inline-flex max-w-full items-center gap-1 rounded-full border px-1.5 py-0.5 text-[11px] leading-tight', CARD_CHIP[state])}
+                      >
+                        <span aria-hidden className={cn('size-1.5 shrink-0 rounded-full', CARD_DOT[state])} />
+                        <span className="truncate">{lbl}</span>
+                        <span className="sr-only"> ({stateLabel(state)})</span>
+                      </span>
+                    )
+                  })}
+                  {hiddenOff > 0 && (
+                    <span
+                      data-state="off"
+                      title={off.slice(shownOff.length).map((g) => `${groupLabel(g.id, meta.labels[g.id])}: Off`).join(', ')}
+                      className={cn('inline-flex items-center rounded-full border px-1.5 py-0.5 text-[11px] leading-tight', CARD_CHIP.off)}
+                    >
+                      +{hiddenOff} off
+                    </span>
+                  )}
+                </span>
+              )}
+              {holdersLoaded && (
+                <span data-profile-holders="" className="flex min-w-0 flex-wrap items-center gap-1 text-[11px] text-fg-tertiary">
+                  <Users aria-hidden className="size-3 shrink-0" />
+                  {usedBy.length > 0 ? (
+                    <>
+                      <span>Used by</span>
+                      {usedBy.map((a) => (
+                        <span key={a.name} title={a.title} className="rounded bg-layer-2 px-1.5 py-0.5 font-mono text-[11px] text-fg-secondary">
+                          {a.name}
+                        </span>
+                      ))}
+                    </>
+                  ) : (
+                    <span>Not assigned to any agent</span>
+                  )}
                 </span>
               )}
             </button>

@@ -17,6 +17,7 @@ const api = vi.hoisted(() => ({
   profiles_list: vi.fn(),
   profile_put: vi.fn(),
   profile_delete: vi.fn(),
+  agents_list: vi.fn(),
   list_builtins: vi.fn(),
   list_skills: vi.fn(),
   list_mcp: vi.fn(),
@@ -45,6 +46,7 @@ beforeEach(() => {
   api.profiles_list.mockImplementation(async () => structuredClone(stored))
   api.profile_put.mockImplementation(async (p: Profile) => ({ name: p.name!, description: p.description, groups: p.groups!, skills: p.skills!, mcp: p.mcp!, tools: p.tools! }))
   api.profile_delete.mockResolvedValue(null)
+  api.agents_list.mockResolvedValue([])
   api.list_builtins.mockResolvedValue(builtinCategories())
   api.list_skills.mockResolvedValue(skillMetas())
   api.list_mcp.mockResolvedValue([])
@@ -74,6 +76,36 @@ test('lists the profiles with the engine-measured token size and description', a
   expect(rows[1]).toContain('800 tok')
   expect(rows[2]).toContain('1.3M tok')
   expect(api.profiles_list).toHaveBeenCalledWith()
+})
+
+test('library cards show agents holding each profile, three-state group chips, and measured size', async () => {
+  api.agents_list.mockResolvedValue([
+    { file: { name: 'writer', title: 'Technical writer', profiles: ['research', 'minimal'] } },
+    { file: { name: 'ops', title: 'Operations lead', profiles: ['research'] } },
+    { file: { name: 'theuth', title: 'theuth', profiles: null } },
+  ])
+  const host = await open()
+  const researchCard = rowOf(host, 'research')
+  const minimalCard = rowOf(host, 'minimal')
+  const hugeCard = rowOf(host, 'huge')
+
+  // Holders from agents_list
+  expect(researchCard.querySelector('[data-profile-holders]')?.textContent).toContain('ops')
+  expect(researchCard.querySelector('[data-profile-holders]')?.textContent).toContain('writer')
+  expect(minimalCard.querySelector('[data-profile-holders]')?.textContent).toContain('writer')
+  expect(hugeCard.querySelector('[data-profile-holders]')?.textContent).toContain('Not assigned')
+
+  // Three-state group chips with engine labels and data-state
+  const chip = (card: HTMLElement, id: string) => card.querySelector(`[data-profile-groups] [data-group="${id}"]`)
+  expect(chip(researchCard, 'files')?.getAttribute('data-state')).toBe('included')
+  expect(chip(researchCard, 'files')?.textContent).toContain('Files tools')
+  expect(chip(researchCard, 'web')?.getAttribute('data-state')).toBe('on_request')
+  expect(chip(researchCard, 'web')?.textContent).toContain('Web tools')
+  expect(chip(researchCard, 'shell')?.getAttribute('data-state')).toBe('off')
+  expect(chip(researchCard, 'shell')?.textContent).toContain('Shell tools')
+
+  // Measured size from engine
+  expect(researchCard.textContent).toContain('14.2k tok')
 })
 
 test('opens the first profile, selecting another shows its groups from the engine with readable labels', async () => {
