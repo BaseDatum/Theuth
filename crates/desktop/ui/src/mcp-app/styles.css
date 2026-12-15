@@ -1,0 +1,178 @@
+/* Standalone stylesheet for the `ui://theuth/json-render.html` MCP App (design 246 §5).
+   Zero external font or image URLs so the view runs under strict zero-egress CSP (`csp: {}`).
+   Honors SEP-1865 host style variables when provided, falling back to theuth's bone/soot palette. */
+@import "tailwindcss" source(none);
+@source ".";
+@source "../components/chat/surface/diagrams";
+@source "../components/chat/surface/Graph.tsx";
+@source "../components/chat/surface/Sequence.tsx";
+@source "../components/chat/surface/Tag.tsx";
+@source "../components/ui/badge.tsx";
+@source "../components/ui/button.tsx";
+@source "../components/ui/collapsible.tsx";
+@source "../components/ui/separator.tsx";
+@source "../components/ui/tabs.tsx";
+@source "../lib/diagram";
+
+@custom-variant dark (&:is(.dark *, [data-theme="dark"] *));
+
+:root {
+  color-scheme: light;
+  --bg-page: var(--color-background-primary, #e8dcc8);
+  --bg-layer-1: var(--color-background-secondary, #f3eadf);
+  --bg-layer-2: var(--color-background-tertiary, #d4c4a8);
+  --bg-layer-3: #c9b48a;
+  --bg-elevated: var(--color-background-secondary, #f3eadf);
+  --fg-primary: var(--color-text-primary, #1a1612);
+  --fg-secondary: var(--color-text-secondary, #6b5e4f);
+  --fg-tertiary: var(--color-text-tertiary, #8f7f6a);
+  --fg-inverse: #e8dcc8;
+  --fg-accent: var(--color-ring-primary, #1d5f82);
+  --fg-accent-hover: #154863;
+  --border-subtle: var(--color-border-primary, #d4c4a880);
+  --border-default: var(--color-border-primary, #d4c4a8);
+  --border-strong: var(--color-border-secondary, #c9b48a);
+  --status-danger-bg: #8f2f1f1f;
+  --status-danger-border: #8f2f1f;
+  --status-danger-fg: #8f2f1f;
+  --status-info-bg: #3d6b661f;
+  --status-info-border: #3d6b66;
+  --status-info-fg: #3d6b66;
+  --status-success-bg: #265c471f;
+  --status-success-border: #265c47;
+  --status-success-fg: #265c47;
+  --status-warning-bg: #1d5f821f;
+  --status-warning-border: #1d5f82;
+  --status-warning-fg: #1d5f82;
+  --chart-1: #3d6b66;
+  --chart-2: #8a6f42;
+  --chart-3: #3c5a86;
+  --chart-4: #265c47;
+  --chart-5: #7d3f5c;
+  --chart-6: #566472;
+  --chart-7: #6b7a24;
+  --chart-8: #7a4a2a;
+
+  --radius: var(--border-radius-md, 0.75rem);
+  --background: var(--bg-page);
+  --foreground: var(--fg-primary);
+  --card: var(--bg-elevated);
+  --card-foreground: var(--fg-primary);
+  --popover: var(--bg-elevated);
+  --popover-foreground: var(--fg-primary);
+  --primary: var(--fg-primary);
+  --primary-foreground: var(--fg-inverse);
+  --secondary: var(--bg-layer-2);
+  --secondary-foreground: var(--fg-primary);
+  --muted: var(--bg-layer-2);
+  --muted-foreground: var(--fg-secondary);
+  --accent: var(--bg-layer-2);
+  --accent-foreground: var(--fg-primary);
+  --destructive: var(--status-danger-fg);
+  --border: var(--border-default);
+  --input: var(--border-default);
+  --ring: var(--fg-accent);
+}
+
+.dark,
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg-page: var(--color-background-primary, #12100e);
+  --bg-layer-1: var(--color-background-secondary, #1c1915);
+  --bg-layer-2: var(--color-background-tertiary, #2a241c);
+  --bg-layer-3: #3a3228;
+  --bg-elevated: var(--color-background-secondary, #1c1915);
+  --fg-primary: var(--color-text-primary, #e8dcc8);
+  --fg-secondary: var(--color-text-secondary, #c9b89a);
+  --fg-tertiary: var(--color-text-tertiary, #9a8b72);
+  --fg-inverse: #12100e;
+  --fg-accent: var(--color-ring-primary, #52a2cc);
+  --fg-accent-hover: #408cb5;
+  --border-subtle: var(--color-border-primary, #2a241c99);
+  --border-default: var(--color-border-primary, #2a241c);
+  --border-strong: var(--color-border-secondary, #3a3228);
+  --status-danger-bg: #d9503826;
+  --status-danger-border: #d95038;
+  --status-danger-fg: #d95038;
+  --status-info-bg: #5b8f8a26;
+  --status-info-border: #5b8f8a;
+  --status-info-fg: #5b8f8a;
+  --status-success-bg: #4f9c7c26;
+  --status-success-border: #4f9c7c;
+  --status-success-fg: #4f9c7c;
+  --status-warning-bg: #52a2cc26;
+  --status-warning-border: #52a2cc;
+  --status-warning-fg: #52a2cc;
+  --chart-1: #5b8f8a;
+  --chart-2: #b89a63;
+  --chart-3: #6f8fc0;
+  --chart-4: #4f9c7c;
+  --chart-5: #b0708f;
+  --chart-6: #8a9aaa;
+  --chart-7: #98a145;
+  --chart-8: #b07a55;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-layer-1: var(--bg-layer-1);
+  --color-layer-2: var(--bg-layer-2);
+  --color-layer-3: var(--bg-layer-3);
+  --color-elevated: var(--bg-elevated);
+  --color-fg-secondary: var(--fg-secondary);
+  --color-fg-tertiary: var(--fg-tertiary);
+  --color-fg-accent: var(--fg-accent);
+  --color-fg-accent-hover: var(--fg-accent-hover);
+  --color-border-subtle: var(--border-subtle);
+  --color-border-strong: var(--border-strong);
+  --color-danger: var(--status-danger-fg);
+  --color-danger-bg: var(--status-danger-bg);
+  --color-danger-border: var(--status-danger-border);
+  --color-info: var(--status-info-fg);
+  --color-info-bg: var(--status-info-bg);
+  --color-info-border: var(--status-info-border);
+  --color-success: var(--status-success-fg);
+  --color-success-bg: var(--status-success-bg);
+  --color-success-border: var(--status-success-border);
+  --color-warning: var(--status-warning-fg);
+  --color-warning-bg: var(--status-warning-bg);
+  --color-warning-border: var(--status-warning-border);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --font-sans: var(--font-sans, ui-sans-serif, -apple-system, system-ui, "Segoe UI", Helvetica, Arial, sans-serif);
+}
+
+@layer base {
+  * {
+    box-sizing: border-box;
+    border-color: var(--border);
+  }
+  html,
+  body {
+    margin: 0;
+    padding: 0;
+    background-color: transparent;
+    color: var(--foreground);
+    font-family: var(--font-sans, ui-sans-serif, -apple-system, system-ui, "Segoe UI", Helvetica, Arial, sans-serif);
+    -webkit-font-smoothing: antialiased;
+  }
+}

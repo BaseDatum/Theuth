@@ -166,6 +166,19 @@ documents-bundle-check:
         exit 1
     fi
 
+# Standalone single-file HTML bundle for the MCP App `ui://theuth/json-render.html` (design 246 §5).
+# Built from `crates/desktop/ui/mcp-app.html` via `vite.mcp-app.config.ts` (bundling `elkjs`, zero
+# external assets) and committed at `crates/mcp-server/assets/json-render.html` so `cargo build`
+# never needs bun.
+mcp-app-bundle:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    (cd crates/desktop/ui && bun install --frozen-lockfile && bun run build:mcp-app)
+    mkdir -p crates/mcp-server/assets
+    cp crates/desktop/ui/dist-mcp-app/mcp-app.html crates/mcp-server/assets/json-render.html
+    rm -rf crates/desktop/ui/dist-mcp-app
+    ls -lh crates/mcp-server/assets/json-render.html
+
 # `inputs <sha256>`: over packages/documents/src/**, package.json, bun.lock, tsconfig.json, scripts/build-inproc.ts
 # (sorted per-file sha256 lines, hashed); `bundle <sha256>`: the committed bundle. Shared by `documents-bundle`
 # and `documents-bundle-check`.

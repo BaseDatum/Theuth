@@ -20,6 +20,7 @@ meeting = { workspace = true }
 tasks = { workspace = true }
 knowledge = { workspace = true }
 document = { workspace = true }
+surface = { workspace = true }
 anyhow = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

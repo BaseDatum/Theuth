@@ -130848,11 +130848,14 @@
         ]
       },
       "method.mcp_2dserver.output.McpCallResult": {
-        "description": "What one call produced, after redaction: the tool's text and whether it is an error. This is\nthe wire shape of `mcp_server_call` (158 §12.3): the stdio bridge turns it back into a\n`CallToolResult`, so stdio and HTTP return identical bytes.",
+        "description": "What one call produced, after redaction: the tool's text, optional structured content, and\nwhether it is an error. This is the wire shape of `mcp_server_call` (158 §12.3, 246 §5): the\nstdio bridge turns it back into a `CallToolResult`, so stdio and HTTP return identical bytes.",
         "properties": {
           "is_error": {
             "description": "`CallToolResult.is_error`.",
             "type": "boolean"
+          },
+          "structured_content": {
+            "description": "Optional structured content payload (246 §5: `render_ui` validated spec for MCP Apps)."
           },
           "text": {
             "description": "The one text content block.",
@@ -131706,11 +131709,14 @@
         ]
       },
       "method.mcp_2dserver.receiver.McpCallResult": {
-        "description": "What one call produced, after redaction: the tool's text and whether it is an error. This is\nthe wire shape of `mcp_server_call` (158 §12.3): the stdio bridge turns it back into a\n`CallToolResult`, so stdio and HTTP return identical bytes.",
+        "description": "What one call produced, after redaction: the tool's text, optional structured content, and\nwhether it is an error. This is the wire shape of `mcp_server_call` (158 §12.3, 246 §5): the\nstdio bridge turns it back into a `CallToolResult`, so stdio and HTTP return identical bytes.",
         "properties": {
           "is_error": {
             "description": "`CallToolResult.is_error`.",
             "type": "boolean"
+          },
+          "structured_content": {
+            "description": "Optional structured content payload (246 §5: `render_ui` validated spec for MCP Apps)."
           },
           "text": {
             "description": "The one text content block.",
