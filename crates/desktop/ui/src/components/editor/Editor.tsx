@@ -479,11 +479,22 @@ export function Editor({
   )
 }
 
-/** The agent's awareness state (59 §6.4, §9.4), re-read on every awareness change. */
+function sameAgentPresence(a: AgentPresence | null, b: AgentPresence | null): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  if (a.name !== b.name || a.color !== b.color || a.blocks.length !== b.blocks.length) return false
+  for (let i = 0; i < a.blocks.length; i++) if (a.blocks[i] !== b.blocks[i]) return false
+  return true
+}
+
+/** The agent's awareness state (59 §6.4, §9.4), re-read on awareness change; ignores cursor-only ticks. */
 function useAgentPresence(provider: EngineProvider): AgentPresence | null {
   const [agent, setAgent] = useState<AgentPresence | null>(() => provider.agentPresence())
   useEffect(() => {
-    const read = () => setAgent(provider.agentPresence())
+    const read = () => {
+      const next = provider.agentPresence()
+      setAgent((prev) => (sameAgentPresence(prev, next) ? prev : next))
+    }
     read()
     provider.awareness.on('change', read)
     return () => provider.awareness.off('change', read)

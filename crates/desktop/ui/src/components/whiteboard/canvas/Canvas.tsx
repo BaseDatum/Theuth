@@ -101,33 +101,31 @@ function placeholdersOf(cards: Board['cards'], prev: readonly Card[]): readonly 
   return out
 }
 
-/** True iff any card was added/removed or changed fields that affect LOD or off-reach culling. */
-function cardsLodChanged(prev: Board['cards'], next: Board['cards']): boolean {
-  if (prev === next) return false
+/** Single pass over `cards` classifying whether LOD/culling or React Flow node layout changed. */
+function cardsDiff(prev: Board['cards'], next: Board['cards']): { lod: boolean; layout: boolean } {
+  if (prev === next) return { lod: false, layout: false }
   const prevKeys = Object.keys(prev)
   const nextKeys = Object.keys(next)
-  if (prevKeys.length !== nextKeys.length) return true
+  if (prevKeys.length !== nextKeys.length) return { lod: true, layout: true }
+  let lod = false
+  let layout = false
   for (const k of nextKeys) {
     const a = prev[k]
     const b = next[k]
     if (a === b) continue
-    if (!a || !b) return true
-    if (
-      a.x !== b.x ||
-      a.y !== b.y ||
-      a.w !== b.w ||
-      a.h !== b.h ||
-      a.kind !== b.kind ||
-      a.state !== b.state ||
-      a.pin !== b.pin ||
-      a.fit !== b.fit ||
-      a.placeholder !== b.placeholder ||
-      a.snap !== b.snap
-    ) {
-      return true
+    if (!a || !b) return { lod: true, layout: true }
+    if (a.x !== b.x || a.y !== b.y || a.w !== b.w || a.h !== b.h || a.state !== b.state) {
+      lod = true
+      layout = true
+      return { lod, layout }
     }
+    if (a.z !== b.z || a.frame !== b.frame) layout = true
+    if (a.kind !== b.kind || a.pin !== b.pin || a.fit !== b.fit || a.placeholder !== b.placeholder || a.snap !== b.snap) {
+      lod = true
+    }
+    if (lod && layout) return { lod, layout }
   }
-  return false
+  return { lod, layout }
 }
 
 /** B4's anchored nodes (the reply bubble, 262 px wide): beside a card in screen space, on the first side that stays
@@ -439,6 +437,7 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
 
   const holding = useRef(new Set<Id>())
   const initDone = useRef(false)
+  const movingRef = useRef(false)
   const lodTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const cullRaf = useRef(0)
   useEffect(() => () => {
@@ -546,7 +545,10 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
   }, [captureCard, host.liveBudget, live, scheduleSnapshots, store, worldView])
   const scheduleLod = useCallback(() => {
     clearTimeout(lodTimer.current)
-    lodTimer.current = setTimeout(() => recomputeLod(false), 180)
+    lodTimer.current = setTimeout(() => {
+      movingRef.current = false
+      recomputeLod(false)
+    }, 180)
   }, [recomputeLod])
   useEffect(() => {
     if (!initDone.current) return
@@ -554,7 +556,7 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
   }, [entered, size, recomputeLod])
   useEffect(() => {
     const t = setInterval(() => {
-      if (initDone.current) recomputeLod(false)
+      if (initDone.current && !movingRef.current) recomputeLod(false)
     }, LOD_TICK_MS)
     return () => clearInterval(t)
   }, [recomputeLod])
@@ -699,7 +701,7 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
       if (next === prev.board) return
       const prevBoard = prev.board
       boardRef.current = next
-      const lodDirty = next.cards !== prevBoard.cards && cardsLodChanged(prevBoard.cards, next.cards)
+      const diff = next.cards !== prevBoard.cards ? cardsDiff(prevBoard.cards, next.cards) : { lod: false, layout: false }
       live.setState({
         board: next,
         hasCards: next.cards === prevBoard.cards ? prev.hasCards : Object.keys(next.cards).length > 0,
@@ -708,16 +710,16 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
         marksByCard: next.marks === prevBoard.marks ? prev.marksByCard : indexCardMarks(next.marks, prev.marksByCard),
         pinnedByCard: next.marks === prevBoard.marks ? prev.pinnedByCard : indexPinnedMarks(next.marks, prev.pinnedByCard),
       })
-      if (next.cards !== prevBoard.cards || next.frames !== prevBoard.frames) {
+      if (diff.layout || next.frames !== prevBoard.frames) {
         applyDerivedNodes(computeNodes(next, rfOptsRef.current))
         if (next.frames !== prevBoard.frames) {
           requestAnimationFrame(() => setZoomVarRef.current(viewRef.current.zoom, true))
         }
       }
-      if (next.links !== prevBoard.links || lodDirty) {
+      if (next.links !== prevBoard.links || diff.lod) {
         applyDerivedEdges(computeEdges(next, rfOptsRef.current.selection))
       }
-      if (lodDirty) {
+      if (diff.lod) {
         recomputeLodRef.current()
       }
     }
@@ -1501,6 +1503,7 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
   }
   const onMove = useCallback((ev: unknown, v: Viewport) => {
     if (ev) fitted.current = true // the owner moved: no late fit
+    movingRef.current = true
     clearTimeout(lodTimer.current)
     cancelAnimationFrame(cullRaf.current)
     cullRaf.current = 0

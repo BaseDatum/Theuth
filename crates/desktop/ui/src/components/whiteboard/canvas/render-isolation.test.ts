@@ -16,6 +16,7 @@ import type { Mark } from './model'
 import { addCard, setSticky } from './ops'
 import { createWhiteboardStore } from './store'
 import { useBoardSelector } from './useBoard'
+import { freshInkSignature } from '../WhiteboardView'
 
 const HOST: CanvasHost = {
   doc: 'wb-iso',
@@ -162,5 +163,35 @@ describe('whiteboard render isolation', () => {
     expect(idx2.get('c1')).not.toBe(idx1.get('c1'))
     expect(idx2.get('c2')).toBe(idx1.get('c2'))
     expect(idx2.get('')).toBe(idx1.get(''))
+  })
+
+  it('freshInkSignature stays stable when an already-superseded card receives further versions', () => {
+    const v1 = { source: { t: 'sticky' as const, text: 'v1' }, at: 1, by: 'owner' as const }
+    const v2 = { source: { t: 'sticky' as const, text: 'v2' }, at: 2, by: 'session:s1' as const }
+    const v3 = { source: { t: 'sticky' as const, text: 'v3' }, at: 3, by: 'session:s1' as const }
+    const c1 = mkCard('c1', 0, 0, 200, 140, { versions: [v1] })
+    const s1 = {
+      id: 's1',
+      pts: new Uint8Array(6),
+      n: 1,
+      o: [0, 0] as [number, number],
+      bb: [0, 0, 10, 10] as [number, number, number, number],
+      tool: 'pen' as const,
+      colour: 'ink' as const,
+      width: 2,
+      p: 0 as const,
+      at: 1,
+      by: 'owner' as const,
+      card: 'c1',
+      ver: 1,
+      cs: [200, 140] as [number, number],
+    }
+    const b1 = mkBoard({ cards: [c1], ink: [s1] })
+    const b2 = mkBoard({ cards: [{ ...c1, versions: [v1, v2] }], ink: [s1] })
+    const b3 = mkBoard({ cards: [{ ...c1, versions: [v1, v2, v3] }], ink: [s1] })
+    // v1 -> v2 supersedes s1 (signature must change so tray updates)
+    expect(freshInkSignature(b2)).not.toBe(freshInkSignature(b1))
+    // v2 -> v3 leaves s1 superseded (signature must stay identical so WhiteboardShell does NOT re-render)
+    expect(freshInkSignature(b3)).toBe(freshInkSignature(b2))
   })
 })

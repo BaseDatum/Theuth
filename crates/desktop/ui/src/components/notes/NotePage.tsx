@@ -273,13 +273,13 @@ export function NoteView({
   const [widePref, setWide] = useWidePreference()
   const toggleWide = useCallback(() => setWide((prev) => !prev), [setWide])
   const docProvider = deleted || board ? null : live.provider
-  const headings = useNoteHeadings(docProvider)
-  const stats = useNoteStats(docProvider)
-  const hasEnoughHeadings = headings.length >= OUTLINE_MIN_HEADINGS
   const canShowOutline = !deleted && !board && !coarse && !embedded && outlineWide
+  const headings = useNoteHeadings(canShowOutline ? docProvider : null)
+  const hasEnoughHeadings = headings.length >= OUTLINE_MIN_HEADINGS
   // Wide is a desktop sheet: not on touch devices or the meeting pane's embedded note, where its toggle is not offered either.
   const wide = widePref && !deleted && !board && !coarse && !embedded
   const showOutlineRail = canShowOutline && outlineOpen && hasEnoughHeadings
+  const stats = useNoteStats(showOutlineRail ? docProvider : null)
   const outlineShortcut = chordLabel(isApple() ? 'Super+Shift+O' : 'Control+Shift+O')
 
   // Mod+Shift+O toggles the persisted outline rail preference on desktop/non-touch layouts.
@@ -328,15 +328,7 @@ export function NoteView({
               fallbackUpdatedMs={summary?.updated_ms}
             />
           )}
-          {!deleted && !board && !showOutlineRail && stats.words > 0 && (
-            <span
-              className="hidden shrink-0 items-center text-[11px] whitespace-nowrap text-fg-tertiary tabular-nums lg:inline-flex"
-              title={formatStatsFull(stats)}
-            >
-              <span aria-hidden className="mr-1.5 text-border-strong">·</span>
-              {formatStatsCompact(stats)}
-            </span>
-          )}
+          {!deleted && !board && !showOutlineRail && docProvider && <NoteStatsBadge provider={docProvider} />}
         </span>
       }
       actions={
@@ -386,6 +378,20 @@ export function NoteView({
       <ChatPicker open={attaching} onOpenChange={setAttaching} item={doc} />
       <Snapshots id={id} open={snapshots} onOpenChange={setSnapshots} />
     </DocumentPage>
+  )
+}
+
+function NoteStatsBadge({ provider }: { provider: EngineProvider }) {
+  const stats = useNoteStats(provider)
+  if (stats.words <= 0) return null
+  return (
+    <span
+      className="hidden shrink-0 items-center text-[11px] whitespace-nowrap text-fg-tertiary tabular-nums lg:inline-flex"
+      title={formatStatsFull(stats)}
+    >
+      <span aria-hidden className="mr-1.5 text-border-strong">·</span>
+      {formatStatsCompact(stats)}
+    </span>
   )
 }
 

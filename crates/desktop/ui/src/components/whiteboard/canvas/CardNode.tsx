@@ -185,9 +185,8 @@ function WebCardToolbarRefresh({ card, onReady }: { card: Card; onReady(fn: (() 
 
 /** Lightweight chip card for zoomed-out non-selected cards: identical visual chrome, chip body, ink, and double-click
  *  entry, without mounting Router, ResizeObserver, wheel listeners, fit timers, or resize hooks on hundreds of cards. */
-function CardChip({ card, hovered }: { card: Card; hovered: boolean }) {
+function CardChip({ card, hovered, lastTap }: { card: Card; hovered: boolean; lastTap: React.MutableRefObject<number> }) {
   const { readOnly, enter, activeLens } = useCanvas()
-  const lastTap = useRef(0)
   const bare = isBare(card)
   const versioned = !IN_PLACE.includes(card.kind)
   const stacked = versioned && card.versions.length > 1
@@ -282,6 +281,7 @@ function sourceProject(source: ReturnType<typeof versionOf> extends infer V ? (V
 export const CardNode = memo(function CardNode({ data, selected }: NodeProps<CardNodeType>) {
   const card = useBoardCard(data.card.id) ?? data.card
   const { store, readOnly } = useCanvas()
+  const lastTap = useRef(0)
   const entered = useZustand(store, (s) => s.entered === card.id)
   const hovered = useZustand(store, (s) => s.hover === card.id)
   const level = useCardLod(card.id)
@@ -321,12 +321,28 @@ export const CardNode = memo(function CardNode({ data, selected }: NodeProps<Car
     card.kind !== 'web' &&
     card.kind !== 'task'
   ) {
-    return <CardChip card={card} hovered={hovered} />
+    return <CardChip card={card} hovered={hovered} lastTap={lastTap} />
   }
-  return <CardFull card={card} selected={!!selected} level={level} entered={entered} hovered={hovered} isSpot={isSpot} />
+  return <CardFull card={card} selected={!!selected} level={level} entered={entered} hovered={hovered} isSpot={isSpot} lastTap={lastTap} />
 })
 
-function CardFull({ card, selected, level, entered, hovered, isSpot }: { card: Card; selected: boolean; level: Lod; entered: boolean; hovered: boolean; isSpot: boolean }) {
+function CardFull({
+  card,
+  selected,
+  level,
+  entered,
+  hovered,
+  isSpot,
+  lastTap,
+}: {
+  card: Card
+  selected: boolean
+  level: Lod
+  entered: boolean
+  hovered: boolean
+  isSpot: boolean
+  lastTap: React.MutableRefObject<number>
+}) {
   const { store, readOnly, enter, doc, stopCapturing, getBoard, activeLens } = useCanvas()
   // Hand (and Present, which locks it) pans: no card chrome there, a click-selected card included.
   const hand = useZustand(store, (s) => s.mode === 'hand')
@@ -335,7 +351,6 @@ function CardFull({ card, selected, level, entered, hovered, isSpot }: { card: C
   const web = source?.t === 'web' ? source.url : null
   const [refreshPreview, setRefreshPreview] = useState<(() => void) | null>(null)
   const setRefreshStable = useCallback((fn: (() => void) | null) => setRefreshPreview(() => fn), [])
-  const lastTap = useRef(0)
   // A task card's body: a click (no drag: a drag there pans the board) opens the task in a pane.
   const router = useRouter({ warn: false })
   const press = useRef<{ x: number; y: number } | null>(null)
@@ -412,26 +427,41 @@ function CardFull({ card, selected, level, entered, hovered, isSpot }: { card: C
   const resetView = card.kind === 'diagram' && live ? () => setViewEpoch((n) => n + 1) : null
   // A live body that hides content behind a scroll shows a fade and a "scroll ↓" hint until the card is entered.
   const [more, setMore] = useState(false)
+  const checkMoreRef = useRef<(() => void) | null>(null)
   useEffect(() => {
     const el = fitBox.current
     if (!el || entered || !live) {
+      checkMoreRef.current = null
       setMore((m) => (m ? false : m))
       return
     }
     let raf = 0
     const check = () => {
       cancelAnimationFrame(raf)
-      raf = requestAnimationFrame(() => setMore(hidesOverflow(el)))
+      raf = requestAnimationFrame(() => setMore((prev) => {
+        const next = hidesOverflow(el)
+        return prev === next ? prev : next
+      }))
     }
+    checkMoreRef.current = check
     const t = setTimeout(check, 600)
     const ro = new ResizeObserver(check)
     ro.observe(el)
     return () => {
+      checkMoreRef.current = null
       clearTimeout(t)
       cancelAnimationFrame(raf)
       ro.disconnect()
     }
-  }, [entered, live, source])
+  }, [entered, live])
+  const firstSource = useRef(true)
+  useEffect(() => {
+    if (firstSource.current) {
+      firstSource.current = false
+      return
+    }
+    checkMoreRef.current?.()
+  }, [source])
 
   const cls = [
     'wb-card',

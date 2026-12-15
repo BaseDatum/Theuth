@@ -60,7 +60,8 @@ import {
   writeOutlineWidth,
 } from './outline-layout'
 
-const Canvas = lazy(() => import('./canvas/Canvas'))
+const loadCanvas = () => import('./canvas/Canvas')
+const Canvas = lazy(loadCanvas)
 // Lazy: the task store and its queries, only for a board with a task card.
 const TaskSync = lazy(() => import('./canvas/cards/TaskCard').then((m) => ({ default: m.TaskSync })))
 
@@ -74,6 +75,9 @@ export type WhiteboardViewProps = {
 }
 
 export function WhiteboardView(props: WhiteboardViewProps) {
+  useEffect(() => {
+    void loadCanvas()
+  }, [])
   const live = useDocument({ doc: props.doc })
   const frame = props.embedded ? 'relative size-full overflow-hidden bg-background' : 'fixed inset-x-0 top-0 z-50 h-band overflow-hidden bg-background'
   if (live.error || live.status.kind === 'closed')
@@ -100,12 +104,21 @@ const NO_PLAN: SendPlan = { marks: [], images: [], offScreen: 0 }
 const NO_ANCHORED: NonNullable<WhiteboardCanvasProps['anchored']> = []
 const sameIds = (a: readonly Id[], b: readonly Id[]) => a.length === b.length && a.every((x, i) => x === b[i])
 
-function freshInkSignature(b: Board): string {
+/** Compact signature of active fresh ink strokes and their card geometry; ignores further version updates on already-superseded cards. */
+export function freshInkSignature(b: Board): string {
   let sig = ''
   for (const s of Object.values(b.ink)) {
     if (lifeOf(b, s.id) !== 'fresh') continue
-    const c = s.card ? b.cards[s.card] : undefined
-    sig += `${s.id}:${c ? `${c.x},${c.y},${c.w},${c.h},${c.versions.length}` : ''};`
+    if (!s.card) {
+      sig += `${s.id};`
+      continue
+    }
+    const c = b.cards[s.card]
+    if (!c || c.state === 'archived') continue
+    const sv = s.ver ?? 0
+    const active = sv === c.versions.length || (sv === 0 && c.versions.length <= 1)
+    if (!active) continue
+    sig += `${s.id}:${c.x},${c.y},${c.w},${c.h};`
   }
   return sig
 }
