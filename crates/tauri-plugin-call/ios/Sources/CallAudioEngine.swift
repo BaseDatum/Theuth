@@ -212,6 +212,15 @@ final class CallAudioEngine {
 
   private func installInputTapLocked(engine: AVAudioEngine) {
     let input = engine.inputNode
+    let fmt = input.outputFormat(forBus: 0)
+    if fmt.sampleRate == 0 || fmt.channelCount == 0 {
+      NSLog(
+        "[theuth-call] input format unavailable (sampleRate=%.0f, channels=%u); skipping tap",
+        fmt.sampleRate,
+        fmt.channelCount
+      )
+      return
+    }
     // Pass `format: nil` so CoreAudio delivers the hardware bus's native format across
     // earpiece, speakerphone, AirPods HFP, and CarPlay without throwing a format mismatch.
     input.installTap(onBus: 0, bufferSize: 1024, format: nil) { [weak self] buffer, _ in

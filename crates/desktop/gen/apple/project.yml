@@ -41,7 +41,7 @@ targets:
       path: desktop_iOS/Info.plist
       properties:
         LSRequiresIPhoneOS: true
-        UIBackgroundModes: [audio]
+        UIBackgroundModes: [audio, voip]
         UILaunchStoryboardName: LaunchScreen
         UIRequiredDeviceCapabilities: [arm64, metal]
         UISupportedInterfaceOrientations:
