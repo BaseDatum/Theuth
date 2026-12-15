@@ -36,6 +36,7 @@ import { AgentProfilesTab } from './AgentProfiles'
 import { LimitsForm } from './AgentLimits'
 import { CharterDoc } from './CharterDoc'
 import { CharterEditor } from './CharterEditor'
+import { fallbackError } from './FallbackModelEditor'
 import { AccessFields, BudgetField, Field, RuntimeFields, agentPutPayload, budgetError, rootRefusal } from './RuntimeAccessFields'
 import { ActiveSwitch, ActivityChip, AgentAvatar, BudgetBar, PausedChip } from './identity'
 import { MemoryBadge } from './MemoryBadge'
@@ -257,6 +258,7 @@ function Overview({ file: f, summary: s, agents }: { file: AgentFile; summary: A
           rows={[
             ['Model', f.model ?? dim(SAME_AS_NEW.label)],
             ['Effort', f.effort ?? dim('default')],
+            ...(!root ? [['Fallback', (f.fallback?.length ?? 0) > 0 ? f.fallback.map((e) => (e.harness ? `${e.harness} · ${e.model}` : e.model)).join(' → ') : dim('none')] as [string, React.ReactNode]] : []),
             ['Parallel streams', (f.streams ?? STREAMS_DEFAULT) > 1 ? String(f.streams) : dim('1 (off)')],
             ['Tools ceiling', f.tools ?? dim('inherited')],
             ['MCP', f.mcp === null ? dim('every server') : f.mcp.length === 0 ? dim('none') : f.mcp.join(', ')],
@@ -485,7 +487,7 @@ function Runtime({ file: f, agents }: { file: AgentFile; agents: AgentSummary[] 
   // `suggestions` saves on its own (ReplySuggestionsSwitch): the draft always carries the saved value, never a stale one.
   const draft = 'suggestions' in f ? { ...d, suggestions: f.suggestions } : d
   const dirty = JSON.stringify(draft) !== JSON.stringify(f)
-  const invalid = streamsError(d.streams) !== null || (root && budgetError(d) !== undefined)
+  const invalid = streamsError(d.streams) !== null || fallbackError(d.fallback) !== null || (root && budgetError(d) !== undefined)
   const edit = <K extends keyof Draft>(k: K, v: Draft[K]) => {
     setRefusal(undefined)
     setD((x) => ({ ...x, [k]: v }))

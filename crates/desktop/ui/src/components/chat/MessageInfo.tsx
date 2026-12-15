@@ -2,6 +2,7 @@ import { ChevronRight } from 'lucide-react'
 import { memo } from 'react'
 import { Details } from './disclosure'
 import { ErrorCard } from './ErrorCard'
+import { FallbackNotice, parseFallbackNotice } from './FallbackNotice'
 
 /** One muted line (`model → x`, `↳ spawned name`, …). 201 R3-2: with a `label` (a `<ledger>` / `<recall>` / `<tools>`
  * harness note) the line is the label and `text` folds under it, collapsed by default. */
@@ -25,8 +26,10 @@ export const MessageInfo = memo(function MessageInfo({ text, label }: { text: st
 })
 
 /** One error (a provider refusal, a failed send) as the error card. Announced; wraps with the transcript. `child`: the
- * subagent a parent relays it from. */
+ * subagent a parent relays it from. A `model fallback:` notice renders as a calm info row instead of an error card. */
 export const MessageError = memo(function MessageError({ text, child }: { text: string; child?: string }) {
+  const fallback = parseFallbackNotice(text, child)
+  if (fallback) return <FallbackNotice notice={fallback} />
   return <ErrorCard text={text} child={child} />
 })
 

@@ -11,6 +11,7 @@ import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { cn } from '@/lib/utils'
 import type { CompactorProfile, MemoryMode, TailMode } from '@/rpc/bindings/method.roster.input'
 import { useEndlessSettings, useHarnesses, useMcpServers, useModels } from './queries'
+import { FallbackModelEditor, fallbackError } from './FallbackModelEditor'
 import { RpcError } from '@/rpc/client'
 import { type Draft, EFFORTS, STREAMS_DEFAULT, STREAMS_OPTIONS, TOOLS, streamsError, tailError, validate } from './wizard'
 
@@ -72,6 +73,15 @@ export function RuntimeFields({ d, set, memoryError, root = false }: { d: Draft;
             effort={{ levels: efforts, current: d.effort, onSelect: (level) => set('effort', level) }}
           />
         </Field>
+      )}
+      {!root && (
+        <FallbackModelEditor
+          value={d.fallback ?? []}
+          models={models.data ?? []}
+          harnesses={harnesses.data ?? []}
+          onChange={(next) => set('fallback', next)}
+          error={fallbackError(d.fallback) ?? undefined}
+        />
       )}
       <Field label="Context mode" id="rt-memory" hint="How its desk keeps long conversations: Epochs, Fractal context, or raw event Log. Default = Settings › Context.">
         <Select value={d.memory ?? NONE} onValueChange={(v) => set('memory', v === NONE ? undefined : (v as MemoryMode))}>

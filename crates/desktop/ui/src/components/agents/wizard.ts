@@ -1,6 +1,7 @@
 import { THEUTH } from '@/components/tasks/helpers'
 import type { AgentInput as AgentFile } from '@/lib/agent-memory'
 import { ENDLESS_DEFAULTS, tailMark, tailPairError } from '@/lib/endless'
+import { fallbackError } from './FallbackModelEditor'
 import type { EndlessConfig } from '@/rpc/bindings/method.agent.output'
 import type { MemoryMode } from '@/rpc/bindings/method.roster.input'
 
@@ -100,6 +101,8 @@ export function validate(step: Step, d: Draft, taken: readonly string[], tails?:
       if (tail) e.tail_mode = tail
       const streams = streamsError(d.streams)
       if (streams) e.streams = streams
+      const fb = fallbackError(d.fallback)
+      if (fb) e.fallback = fb
       break
     }
     case 'charter':
