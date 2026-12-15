@@ -34,7 +34,14 @@ function fixture() {
   ]
   const handlers: Record<string, (...a: unknown[]) => unknown> = {
     projects_list: () => projects,
-    project_create: (name, description, _icon, _color, metadata) => row({ name: name as string, description: description as string | null, metadata: (metadata as Record<string, string>) ?? {} }),
+    project_create: (name, description, icon, color, metadata) =>
+      row({
+        name: name as string,
+        description: description as string | null,
+        icon: (icon as string | null) ?? null,
+        color: (color as string | null) ?? null,
+        metadata: (metadata as Record<string, string>) ?? {},
+      }),
     project_update: (name) => projects.find((p) => p.name === name),
     project_delete: () => ({ sessions: 2, tasks: 1, docs: 0, notebooks: 0, meetings: 0 }),
     list_sessions: () => [
@@ -121,6 +128,47 @@ test('New project creates with the name, description and metadata typed', async 
   await type(document.querySelector<HTMLInputElement>('input[aria-label="Value 1"]')!, 'git@x:beta')
   await click(button('Create')!)
   await vi.waitFor(() => expect(lastCall('project_create')?.params).toEqual(['beta', 'Second bet', null, null, { repo: 'git@x:beta' }]))
+})
+
+test('New project dialog lets the user pick an icon and colour, updates the live preview, and sends them to project_create', async () => {
+  await mount(h(ProjectsView))
+  await click(button('New project')!)
+  await vi.waitFor(() => expect(document.querySelector('#new-project-name')).toBeTruthy())
+
+  const preview = () => document.querySelector<HTMLElement>('[data-project-preview]')!
+  expect(preview()).toBeTruthy()
+  expect(preview().dataset.icon).toBe('')
+  expect(preview().dataset.color).toBe('')
+  expect(preview().querySelector('.lucide-folder')).toBeTruthy()
+  expect(preview().querySelector('svg')?.getAttribute('class')).toContain('text-fg-tertiary')
+
+  await type(document.querySelector<HTMLInputElement>('#new-project-name')!, 'orion')
+  expect(preview().textContent).toContain('orion')
+
+  const iconRadio = document.querySelector<HTMLButtonElement>('[role="radiogroup"][aria-label="Icon"] [role="radio"][aria-label="Rocket"]')!
+  expect(iconRadio).toBeTruthy()
+  await click(iconRadio)
+  expect(iconRadio.getAttribute('aria-checked')).toBe('true')
+  expect(preview().dataset.icon).toBe('Rocket')
+  expect(preview().querySelector('.lucide-rocket')).toBeTruthy()
+
+  const colorRadio = document.querySelector<HTMLButtonElement>('[role="radiogroup"][aria-label="Colour"] [role="radio"][aria-label="Lapis"]')!
+  expect(colorRadio).toBeTruthy()
+  await click(colorRadio)
+  expect(colorRadio.getAttribute('aria-checked')).toBe('true')
+  expect(preview().dataset.color).toBe('lapis')
+  expect(preview().querySelector('svg')?.getAttribute('class')).toContain('text-project-lapis')
+
+  // Keyboard arrow navigation advances selection inside the radiogroup.
+  await act(async () => {
+    colorRadio.focus()
+    colorRadio.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+  })
+  expect(preview().dataset.color).toBe('nile')
+  expect(preview().querySelector('svg')?.getAttribute('class')).toContain('text-project-nile')
+
+  await click(button('Create')!)
+  await vi.waitFor(() => expect(lastCall('project_create')?.params).toEqual(['orion', null, 'Rocket', 'nile', null]))
 })
 
 test('Delete project says it detaches, not deletes, then calls project_delete', async () => {

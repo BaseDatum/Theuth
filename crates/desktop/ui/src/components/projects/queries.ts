@@ -75,14 +75,15 @@ export function useLiveProjects(): void {
   useEffect(() => onTopic('agent.projects@1', invalidate), [invalidate])
 }
 
-export type NewProject = { name: string; description: string | null; metadata: Metadata | null }
+export type NewProject = { name: string; description: string | null; icon?: string | null; color?: string | null; metadata: Metadata | null }
 
 /** `project_create`; the engine refuses a name that already has a row, toasted verbatim. */
 export function useCreateProject() {
   const api = useApi()
   const invalidate = useInvalidateProjects()
   return useMutation({
-    mutationFn: ({ name, description, metadata }: NewProject) => api.project_create(name, description, null, null, metadata),
+    mutationFn: ({ name, description, icon = null, color = null, metadata }: NewProject) =>
+      api.project_create(name, description, icon, color, metadata),
     onSuccess: invalidate,
     onError: (e) => notify.error(errorText(e)),
   })
