@@ -6905,6 +6905,14 @@ mod tests {
         let a = node("A", &switch).await;
         let b = node("B", &switch).await;
         link(&switch, &a, &b, true);
+        // Wait for the initial Hello handshake to finish on empty stores before
+        // writing `seed`; otherwise `seed` can commit before `Hello` reads
+        // `held_here()`, causing `catch_up(after = None)` to bootstrap via an
+        // extra snapshot during the seed phase.
+        until("initial stream up", || async {
+            sync_of(&a, "B").up && sync_of(&b, "A").up
+        })
+        .await;
 
         let id = SessionId::new();
         a.store
@@ -6982,6 +6990,11 @@ mod tests {
             (was_done_after_prune, final_head, pruned)
         });
 
+        let builds_before = a
+            .shipper
+            .node()
+            .snapshot_builds
+            .load(std::sync::atomic::Ordering::Relaxed);
         link(&switch, &a, &b, true);
         let (was_done_after_prune, final_head, _pruned) = writer.await.unwrap();
         assert!(
@@ -7007,7 +7020,8 @@ mod tests {
             a.shipper
                 .node()
                 .snapshot_builds
-                .load(std::sync::atomic::Ordering::Relaxed),
+                .load(std::sync::atomic::Ordering::Relaxed)
+                - builds_before,
             1,
             "chunked catch-up must converge without restarting from zero"
         );

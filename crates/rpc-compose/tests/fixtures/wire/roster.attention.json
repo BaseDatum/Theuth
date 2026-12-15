@@ -144,6 +144,7 @@
               "detail": "kubectl delete deployment relay-canary -n prod",
               "at_ms": 1700000000000,
               "task": null,
+              "task_key": null,
               "agent": null,
               "session": "00000000-0000-0000-0000-000000000002",
               "approval": "00000000-0000-0000-0000-000000000001",
