@@ -7539,8 +7539,6 @@ dependencies = [
 [[package]]
 name = "flexaudio-mic"
 version = "0.8.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1e9e2219b779443b4fcfd58f60f2cb8970e4c15ed50671b0a5294e1766e4341d"
 dependencies = [
  "block2",
  "cpal",

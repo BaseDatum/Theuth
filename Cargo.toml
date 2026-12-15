@@ -594,6 +594,13 @@ a2a-client-lf = { path = "vendor/a2a-client" }
 # (Studio-Sadola/flexaudio b9569e1) with the pin relaxed to `0.2.186`. Drop when an upstream
 # release relaxes the pin.
 flexaudio-os-macos = { path = "vendor/flexaudio-os-macos" }
+# flexaudio-mic (under flexaudio, the daemon mic): upstream rejects native microphone formats
+# with more than two channels (`UnsupportedFormat`), which breaks 4-channel laptop microphone
+# arrays (e.g. Windows Intel Smart Sound Technology). `vendor/flexaudio-mic` = crates.io 0.8.1
+# (Studio-Sadola/flexaudio b9569e1) accepting 1..=32 native channels and downmixing >2-channel
+# frames to mono in the capture callback before `RawSink`. Drop when an upstream release accepts
+# more than two native channels.
+flexaudio-mic = { path = "vendor/flexaudio-mic" }
 # libsqlite3-sys (under presage-store-sqlite, the Signal channel's encrypted store, via sqlx and
 # rusqlite): crates.io 0.36.0 compiles SQLCipher against OpenSSL 3 on Linux/Windows and
 # CommonCrypto on Apple. With libsignal's BoringSSL also emitting `-lcrypto`, the Linux link of
