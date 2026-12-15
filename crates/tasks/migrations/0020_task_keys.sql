@@ -1,8 +1,9 @@
 -- Human-readable task and item keys (01a25b20-f612):
--- - `tasks.key` (`<KEY>-<n>`) and `items.key` (`<KEY>-I<n>`), nullable for `replica::attach`.
--- - `project_keys`: per-project key and monotonic high-water counters (single-column PK,
---   defaulted columns, `hlc TEXT` for `replica::attach`; `next_task_num` / `next_item_num`
---   use MAX-wins merge policy so deleted numbers are never reused across the mesh).
+-- - `tasks.key` and `items.key` share one per-project `<KEY>-<n>` sequence (nullable for
+--   `replica::attach`).
+-- - `project_keys`: per-project key and monotonic high-water counter (single-column PK,
+--   defaulted columns, `hlc TEXT` for `replica::attach`; `next_num` uses MAX-wins merge
+--   policy so deleted numbers are never reused across the mesh).
 -- - `key_aliases`: old keys preserved when a task or item moves between projects
 --   (single-column PK, defaulted columns, `hlc TEXT` for `replica::attach`).
 
@@ -13,12 +14,11 @@ ALTER TABLE items ADD COLUMN key TEXT;
 CREATE INDEX items_key ON items (key);
 
 CREATE TABLE project_keys (
-    project       TEXT    PRIMARY KEY,
-    key           TEXT    NOT NULL DEFAULT '',
-    next_task_num INTEGER NOT NULL DEFAULT 1,
-    next_item_num INTEGER NOT NULL DEFAULT 1,
-    updated_ms    INTEGER NOT NULL DEFAULT 0,
-    hlc           TEXT
+    project    TEXT    PRIMARY KEY,
+    key        TEXT    NOT NULL DEFAULT '',
+    next_num   INTEGER NOT NULL DEFAULT 1,
+    updated_ms INTEGER NOT NULL DEFAULT 0,
+    hlc        TEXT
 );
 
 CREATE TABLE key_aliases (

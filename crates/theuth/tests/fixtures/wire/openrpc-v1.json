@@ -175325,7 +175325,7 @@
           },
           "key": {
             "default": null,
-            "description": "Human-readable project-scoped item key (e.g. `\"T-I7\"`).",
+            "description": "Human-readable project-scoped item key (e.g. `\"T-7\"`).",
             "type": [
               "string",
               "null"
@@ -176054,7 +176054,7 @@
             "type": "string"
           },
           "key": {
-            "description": "Current human-readable key of the task or item (e.g. `\"T-412\"` or `\"T-I7\"`).",
+            "description": "Current human-readable key of the task or item (e.g. `\"T-412\"` or `\"T-7\"`).",
             "type": "string"
           },
           "kind": {
@@ -177430,7 +177430,7 @@
           },
           "key": {
             "default": null,
-            "description": "Human-readable project-scoped item key (e.g. `\"T-I7\"`).",
+            "description": "Human-readable project-scoped item key (e.g. `\"T-7\"`).",
             "type": [
               "string",
               "null"
@@ -178142,7 +178142,7 @@
             "type": "string"
           },
           "key": {
-            "description": "Current human-readable key of the task or item (e.g. `\"T-412\"` or `\"T-I7\"`).",
+            "description": "Current human-readable key of the task or item (e.g. `\"T-412\"` or `\"T-7\"`).",
             "type": "string"
           },
           "kind": {

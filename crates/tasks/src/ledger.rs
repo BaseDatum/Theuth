@@ -1957,11 +1957,15 @@ impl Ledger {
         for raw in blockers {
             let mut b = raw;
             if !b.contains(':') && !known.contains(&b) {
-                if crate::keys::is_task_key_syntax(&b) {
-                    let resolved = self.store.resolve_task_id(&b).await.map_err(db)?.map_err(|_| {
-                        format!(
-                            "blocker {b}: no such task (use decision:<id> or person:<name> for others)"
-                        )
+                if crate::keys::is_key_syntax(&b) {
+                    let resolved = self.store.resolve_task_id(&b).await.map_err(db)?.map_err(|e| {
+                        if e.contains("is an item") {
+                            format!("blocker {e}")
+                        } else {
+                            format!(
+                                "blocker {b}: no such task (use decision:<id> or person:<name> for others)"
+                            )
+                        }
                     })?;
                     b = resolved.0;
                 } else if uuid::Uuid::parse_str(&b).is_ok() {

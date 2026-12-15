@@ -2977,8 +2977,7 @@ pub async fn attach_replica(
     store: &store::Store,
 ) -> anyhow::Result<replica::ReplicaHandle> {
     engine.set_column_merge("tasks", "state", state_merge_policy());
-    engine.set_column_merge("project_keys", "next_task_num", keys::max_int_merge_policy());
-    engine.set_column_merge("project_keys", "next_item_num", keys::max_int_merge_policy());
+    engine.set_column_merge("project_keys", "next_num", keys::max_int_merge_policy());
     let handle = engine.attach(store.pool(), REPLICATED_TABLES).await?;
     watch_upkeep_dedup(store.clone(), handle.clone());
     watch_key_reconcile(store.clone(), handle.clone());
@@ -3047,16 +3046,10 @@ impl runtime::Plugin for TasksPlugin {
             tracing::debug!("tasks: state merge policy not registered ({e})");
         }
         if let Err(e) =
-            replica::set_column_merge("project_keys", "next_task_num", keys::max_int_merge_policy())
+            replica::set_column_merge("project_keys", "next_num", keys::max_int_merge_policy())
                 .await
         {
-            tracing::debug!("tasks: next_task_num merge policy not registered ({e})");
-        }
-        if let Err(e) =
-            replica::set_column_merge("project_keys", "next_item_num", keys::max_int_merge_policy())
-                .await
-        {
-            tracing::debug!("tasks: next_item_num merge policy not registered ({e})");
+            tracing::debug!("tasks: next_num merge policy not registered ({e})");
         }
         let replica_handle = match replica::attach(store.pool(), REPLICATED_TABLES).await {
             Ok(handle) => {

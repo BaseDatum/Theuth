@@ -1928,7 +1928,8 @@ async fn concurrent_two_node_creates_converge_to_distinct_keys() {
     let b = Node::new("node-b", &switch, t0 + 100).await;
 
     // Partitioned: both nodes create tasks in project "Theuth" concurrently while offline.
-    // Both locally mint T-1 and T-2.
+    // Creating the first task in "Theuth" auto-creates Upkeep (T-1) on each node, so the two
+    // tasks on each node locally mint T-2 and T-3.
     let tc = |title: &str| {
         let mut t = new_task(title, Owner::User);
         t.project = Some("Theuth".into());
@@ -1960,10 +1961,10 @@ async fn concurrent_two_node_creates_converge_to_distinct_keys() {
         .await
         .unwrap();
 
-    assert_eq!(a1.key.as_deref(), Some("T-1"));
-    assert_eq!(b1.key.as_deref(), Some("T-1"));
-    assert_eq!(a2.key.as_deref(), Some("T-2"));
-    assert_eq!(b2.key.as_deref(), Some("T-2"));
+    assert_eq!(a1.key.as_deref(), Some("T-2"));
+    assert_eq!(b1.key.as_deref(), Some("T-2"));
+    assert_eq!(a2.key.as_deref(), Some("T-3"));
+    assert_eq!(b2.key.as_deref(), Some("T-3"));
 
     // Heal partition and sync; reconcile_keys must converge both nodes to 4 distinct keys.
     link(&switch, &a.transport, &b.transport, true);
@@ -2009,12 +2010,112 @@ async fn concurrent_two_node_creates_converge_to_distinct_keys() {
         assert_eq!(b.ledger.get(&TaskId(k.to_owned())).await.unwrap().id, *id);
     }
 
-    // Subsequent create on node B gets T-5 (never collides with T-1..T-4).
+    // Subsequent create on node B gets T-6 (Upkeep is T-1, tasks are T-2..T-5).
     b.set_time(t0 + 2_000);
     let b3 = b
         .ledger
         .create(tc("post-sync"), "user", None, WakeReason::Assigned)
         .await
         .unwrap();
-    assert_eq!(b3.key.as_deref(), Some("T-5"));
+    assert_eq!(b3.key.as_deref(), Some("T-6"));
+}
+
+#[tokio::test]
+async fn concurrent_two_node_task_and_item_converge_to_distinct_keys() {
+    use tasks::types::{ItemCreate, ItemId};
+
+    let switch = Arc::new(Switch::default());
+    let t0 = base_time_ms();
+    let a = Node::new("node-a", &switch, t0).await;
+    let b = Node::new("node-b", &switch, t0 + 100).await;
+
+    // Partitioned: node A creates a task (detached from Upkeep so it directly gets T-1),
+    // while node B concurrently creates an item in the same project "Theuth" (also T-1).
+    let mut ta_in = new_task("concurrent task on A", Owner::User);
+    ta_in.project = Some("Theuth".into());
+    ta_in.item = Some("none".into());
+    a.set_time(t0 + 1_000);
+    let ta = a
+        .ledger
+        .create(ta_in, "user", None, WakeReason::Assigned)
+        .await
+        .unwrap();
+
+    b.set_time(t0 + 1_100);
+    let ib = b
+        .ledger
+        .create_item(
+            ItemCreate {
+                name: "concurrent item on B".into(),
+                outcome: "ship it".into(),
+                project: Some("Theuth".into()),
+                owner: Owner::User,
+            },
+            "user",
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(ta.key.as_deref(), Some("T-1"));
+    assert_eq!(ib.key.as_deref(), Some("T-1"));
+
+    // Heal partition and sync; both nodes must converge to distinct LETTERS-NUMBER keys.
+    link(&switch, &a.transport, &b.transport, true);
+    a.flush().await;
+    b.flush().await;
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let (task_key, item_key);
+    loop {
+        let ta_a = a.ledger.get(&ta.id).await.ok().and_then(|t| t.key);
+        let ta_b = b.ledger.get(&ta.id).await.ok().and_then(|t| t.key);
+        let ib_a = a.ledger.get_item(&ib.id).await.ok().and_then(|i| i.key);
+        let ib_b = b.ledger.get_item(&ib.id).await.ok().and_then(|i| i.key);
+        if let (Some(ka), Some(kb), Some(ia), Some(ibk)) = (ta_a, ta_b, ib_a, ib_b)
+            && ka == kb
+            && ia == ibk
+            && ka != ia
+        {
+            task_key = ka;
+            item_key = ia;
+            break;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            panic!(
+                "timed out waiting for task+item key convergence: a_task={:?}, b_task={:?}, a_item={:?}, b_item={:?}",
+                a.ledger.get(&ta.id).await.ok().and_then(|t| t.key),
+                b.ledger.get(&ta.id).await.ok().and_then(|t| t.key),
+                a.ledger.get_item(&ib.id).await.ok().and_then(|i| i.key),
+                b.ledger.get_item(&ib.id).await.ok().and_then(|i| i.key),
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    assert_ne!(task_key, item_key);
+    assert_eq!(task_key, "T-1");
+    assert_eq!(item_key, "T-2");
+
+    // Both keys resolve on both nodes, and kind-mismatch returns clear errors.
+    assert_eq!(a.ledger.get(&TaskId(task_key.clone())).await.unwrap().id, ta.id);
+    assert_eq!(b.ledger.get(&TaskId(task_key.clone())).await.unwrap().id, ta.id);
+    assert_eq!(a.ledger.get_item(&ItemId(item_key.clone())).await.unwrap().id, ib.id);
+    assert_eq!(b.ledger.get_item(&ItemId(item_key.clone())).await.unwrap().id, ib.id);
+
+    let err = a.ledger.get(&TaskId(item_key.clone())).await.unwrap_err();
+    assert!(err.contains(&format!("{item_key} is an item")), "got: {err}");
+    let err = b.ledger.get_item(&ItemId(task_key.clone())).await.unwrap_err();
+    assert!(err.contains(&format!("{task_key} is a task")), "got: {err}");
+
+    // Subsequent task on B gets T-3 (no collision with T-1 or T-2).
+    let mut tb_in = new_task("post-sync task on B", Owner::User);
+    tb_in.project = Some("Theuth".into());
+    tb_in.item = Some("none".into());
+    b.set_time(t0 + 2_000);
+    let tb = b
+        .ledger
+        .create(tb_in, "user", None, WakeReason::Assigned)
+        .await
+        .unwrap();
+    assert_eq!(tb.key.as_deref(), Some("T-3"));
 }

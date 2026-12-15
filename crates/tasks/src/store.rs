@@ -1980,7 +1980,7 @@ struct ItemRow {
 pub struct StoredItem {
     /// uuidv7.
     pub id: ItemId,
-    /// Human-readable project-scoped item key (e.g. `"T-I7"`).
+    /// Human-readable project-scoped item key (e.g. `"T-7"`).
     pub key: Option<String>,
     /// Project label (`None` = unfiled).
     pub project: Option<String>,

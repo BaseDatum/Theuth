@@ -1135,7 +1135,7 @@ pub struct ItemEvent {
 pub struct Item {
     /// uuidv7.
     pub id: ItemId,
-    /// Human-readable project-scoped item key (e.g. `"T-I7"`).
+    /// Human-readable project-scoped item key (e.g. `"T-7"`).
     #[serde(default)]
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
     pub key: Option<String>,
@@ -1181,7 +1181,7 @@ pub struct Item {
 }
 
 impl Item {
-    /// Human-readable key (`"T-I7"`) when assigned, falling back to the raw UUID.
+    /// Human-readable key (`"T-7"`) when assigned, falling back to the raw UUID.
     pub fn display_key(&self) -> &str {
         self.key.as_deref().unwrap_or(self.id.0.as_str())
     }
@@ -1197,7 +1197,7 @@ pub struct ResolvedKey {
     pub kind: String,
     /// Canonical UUID of the resolved task or item.
     pub id: String,
-    /// Current human-readable key of the task or item (e.g. `"T-412"` or `"T-I7"`).
+    /// Current human-readable key of the task or item (e.g. `"T-412"` or `"T-7"`).
     pub key: String,
     /// Task title or item name.
     pub title: String,

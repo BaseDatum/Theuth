@@ -1,21 +1,29 @@
-//! Human-readable project-scoped task and item keys (`T-412`, `T-I7`) (01a25b20-f612).
+//! Human-readable project-scoped task and item keys (`T-412`) (01a25b20-f612).
 //!
-//! ## Replication-safe numbering scheme (deterministic tiebreak + renumber on conflict)
+//! ## One shared sequence per project
 //!
 //! - Every project gets a unique short key matching `[A-Z][A-Z0-9]{0,5}` (e.g. `Theuth` → `T`;
 //!   unfiled tasks/items without a project use `UNF`).
+//! - Tasks and items in a project draw from the **same** monotonic per-project sequence, so every
+//!   key is strictly `<KEY>-<n>` (letters/digits before the hyphen, digits only after). A key such
+//!   as `T-41` belongs to either a task or an item, and never both.
+//!
+//! ## Replication-safe numbering scheme (deterministic tiebreak + renumber on conflict)
+//!
 //! - When creating a task or item locally (online or offline), the node atomically mints
-//!   `<KEY>-<n>` (or `<KEY>-I<n>`) using `max(project_keys.next_*_num, max_existing + 1, max_alias + 1)`
-//!   and bumps `project_keys.next_*_num` monotonically so deleted numbers are never reused.
+//!   `<KEY>-<n>` using `max(project_keys.next_num, max_existing + 1, max_alias + 1)` across both
+//!   `tasks` and `items` and bumps `project_keys.next_num` monotonically so deleted numbers are
+//!   never reused.
 //! - While offline, the user immediately sees a clean sequential key (e.g. `T-42`).
-//! - `project_keys.next_task_num` and `project_keys.next_item_num` replicate with a MAX-wins
-//!   [`replica::ColumnMerge`] policy (`MaxIntMergePolicy`).
-//! - If two partitioned or concurrent nodes mint the same `<KEY>-<n>` before syncing, both nodes
-//!   run [`Store::reconcile_keys`] on replica apply: conflicting rows are ordered deterministically
-//!   by `(created_ms ASC, id ASC)`. The earliest task/item keeps `<KEY>-<n>` and each later one is
-//!   renumbered strictly above `max_used` with an advanced HLC and flushed back. Because the winner
-//!   is deterministic and renumbering strictly increases numbers, all nodes converge to distinct,
-//!   collision-free keys across any partition topology.
+//! - `project_keys.next_num` replicates with a MAX-wins [`replica::ColumnMerge`] policy
+//!   (`MaxIntMergePolicy`).
+//! - If two partitioned or concurrent nodes mint the same `<KEY>-<n>` before syncing (whether two
+//!   tasks, two items, or a task and an item), both nodes run [`Store::reconcile_keys`] on replica
+//!   apply: conflicting rows across `tasks UNION ALL items` are ordered deterministically by
+//!   `(created_ms ASC, id ASC, kind ASC)`. The earliest row keeps `<KEY>-<n>` and each later one
+//!   is renumbered strictly above `max_used` with an advanced HLC and flushed back. Because the
+//!   winner is deterministic and renumbering strictly increases numbers, all nodes converge to
+//!   distinct, collision-free keys across any partition topology.
 //! - Moving a task or item to another project records its old key in `key_aliases` and mints a
 //!   fresh key in the destination project so both old and new keys resolve.
 
@@ -37,21 +45,15 @@ pub const MIN_UUID_PREFIX_LEN: usize = 8;
 /// Maximum number of candidate keys accepted in a single `resolve_task_keys` batch call.
 pub const MAX_BATCH_KEYS: usize = 200;
 
-/// Parse a human-readable key into `(prefix, is_item, number)`.
+/// Parse a human-readable key into `(prefix, number)`.
 ///
-/// Accepts case-insensitively `<KEY>-<n>` (task) and `<KEY>-I<n>` (item),
-/// where `<KEY>` matches `[A-Z][A-Z0-9]{0,5}` and `<n>` is a positive integer (`>= 1`).
-pub fn parse_key(raw: &str) -> Option<(String, bool, u64)> {
+/// Accepts case-insensitively `<KEY>-<n>`, where `<KEY>` matches `[A-Z][A-Z0-9]{0,5}` and `<n>`
+/// is a positive integer (`>= 1`, digits only — never letters after the hyphen).
+pub fn parse_key(raw: &str) -> Option<(String, u64)> {
     let s = raw.trim();
-    let (prefix, rest) = s.split_once('-')?;
+    let (prefix, digits) = s.split_once('-')?;
     let upper_prefix = prefix.to_ascii_uppercase();
     validate_project_key(&upper_prefix).ok()?;
-    let (is_item, digits) = if let Some(d) = rest.strip_prefix('I').or_else(|| rest.strip_prefix('i'))
-    {
-        (true, d)
-    } else {
-        (false, rest)
-    };
     if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
@@ -59,27 +61,18 @@ pub fn parse_key(raw: &str) -> Option<(String, bool, u64)> {
     if num == 0 {
         return None;
     }
-    Some((upper_prefix, is_item, num))
+    Some((upper_prefix, num))
 }
 
-/// Normalize a candidate key to canonical uppercase `<KEY>-<n>` or `<KEY>-I<n>`, if syntactically valid.
+/// Normalize a candidate key to canonical uppercase `<KEY>-<n>`, if syntactically valid.
 pub fn normalize_key(raw: &str) -> Option<String> {
-    let (prefix, is_item, num) = parse_key(raw)?;
-    if is_item {
-        Some(format!("{prefix}-I{num}"))
-    } else {
-        Some(format!("{prefix}-{num}"))
-    }
+    let (prefix, num) = parse_key(raw)?;
+    Some(format!("{prefix}-{num}"))
 }
 
-/// True when `raw` matches the human-readable task key syntax (`<KEY>-<n>`).
-pub fn is_task_key_syntax(raw: &str) -> bool {
-    matches!(parse_key(raw), Some((_, false, _)))
-}
-
-/// True when `raw` matches the human-readable item key syntax (`<KEY>-I<n>`).
-pub fn is_item_key_syntax(raw: &str) -> bool {
-    matches!(parse_key(raw), Some((_, true, _)))
+/// True when `raw` matches the human-readable key syntax (`<KEY>-<n>`).
+pub fn is_key_syntax(raw: &str) -> bool {
+    parse_key(raw).is_some()
 }
 
 /// True when `raw` looks like a UUID prefix (at least [`MIN_UUID_PREFIX_LEN`] hex/hyphen chars).
@@ -89,21 +82,21 @@ fn looks_like_uuid_prefix(raw: &str) -> bool {
         && raw.bytes().any(|b| b.is_ascii_hexdigit())
 }
 
-/// Strip a `theuth://tasks/` or `theuth://items/` deep-link prefix if present.
-pub fn strip_theuth_prefix<'a>(raw: &'a str, kind: &str) -> &'a str {
+/// Strip a `theuth://tasks/` or `theuth://items/` deep-link prefix if present, plus any `#` or `?`
+/// fragment/query suffix.
+pub fn strip_theuth_prefix(raw: &str) -> &str {
     let trimmed = raw.trim();
-    let prefix = format!("theuth://{kind}/");
-    if let Some(rest) = trimmed.strip_prefix(&prefix) {
-        // Strip optional `#locator` or `?query` fragments from deep links.
-        rest.split(['#', '?']).next().unwrap_or(rest).trim()
-    } else {
-        trimmed
+    for prefix in ["theuth://tasks/", "theuth://items/"] {
+        if let Some(rest) = trimmed.strip_prefix(prefix) {
+            return rest.split(['#', '?']).next().unwrap_or(rest).trim();
+        }
     }
+    trimmed
 }
 
-/// [`replica::ColumnMerge`] policy for monotonic integer counters (`project_keys.next_task_num`,
-/// `project_keys.next_item_num`): the strictly larger integer wins regardless of HLC order,
-/// breaking ties by HLC. Guarantees deleted task/item numbers are never reused across peers.
+/// [`replica::ColumnMerge`] policy for the monotonic integer counter `project_keys.next_num`:
+/// the strictly larger integer wins regardless of HLC order, breaking ties by HLC. Guarantees
+/// deleted task/item numbers are never reused across peers.
 struct MaxIntMergePolicy;
 
 impl replica::ColumnMerge for MaxIntMergePolicy {
@@ -123,57 +116,49 @@ impl replica::ColumnMerge for MaxIntMergePolicy {
     }
 }
 
-/// Monotonic MAX-wins merge policy for `project_keys.next_task_num` / `next_item_num`.
+/// Monotonic MAX-wins merge policy for `project_keys.next_num`.
 pub fn max_int_merge_policy() -> Arc<dyn replica::ColumnMerge> {
     Arc::new(MaxIntMergePolicy)
 }
 
 fn project_slot(project: Option<&str>) -> &str {
-    project.map(str::trim).filter(|s| !s.is_empty()).unwrap_or(UNFILED_SENTINEL)
+    project
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(UNFILED_SENTINEL)
 }
 
 async fn load_project_keys(
     conn: &mut SqliteConnection,
-) -> anyhow::Result<HashMap<String, (String, i64, i64)>> {
-    let rows: Vec<(String, String, i64, i64)> =
-        sqlx::query_as("SELECT project, key, next_task_num, next_item_num FROM project_keys")
+) -> anyhow::Result<HashMap<String, (String, i64)>> {
+    let rows: Vec<(String, String, i64)> =
+        sqlx::query_as("SELECT project, key, next_num FROM project_keys")
             .fetch_all(conn)
             .await?;
-    Ok(rows
-        .into_iter()
-        .map(|(p, k, nt, ni)| (p, (k, nt, ni)))
-        .collect())
+    Ok(rows.into_iter().map(|(p, k, n)| (p, (k, n))).collect())
 }
 
 async fn max_used_num_for_prefix(
     conn: &mut SqliteConnection,
     prefix: &str,
-    is_item: bool,
 ) -> anyhow::Result<u64> {
-    let like = if is_item {
-        format!("{prefix}-I%")
-    } else {
-        format!("{prefix}-%")
-    };
-    let table = if is_item { "items" } else { "tasks" };
-    let kind = if is_item { "item" } else { "task" };
-    let keys: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "SELECT key FROM {table} WHERE key LIKE ?"
-    )))
-    .bind(&like)
-    .fetch_all(&mut *conn)
-    .await?;
-    let aliases: Vec<String> =
-        sqlx::query_scalar("SELECT key FROM key_aliases WHERE kind = ? AND key LIKE ?")
-            .bind(kind)
-            .bind(&like)
-            .fetch_all(&mut *conn)
-            .await?;
+    let like = format!("{prefix}-%");
+    let task_keys: Vec<String> = sqlx::query_scalar("SELECT key FROM tasks WHERE key LIKE ?")
+        .bind(&like)
+        .fetch_all(&mut *conn)
+        .await?;
+    let item_keys: Vec<String> = sqlx::query_scalar("SELECT key FROM items WHERE key LIKE ?")
+        .bind(&like)
+        .fetch_all(&mut *conn)
+        .await?;
+    let aliases: Vec<String> = sqlx::query_scalar("SELECT key FROM key_aliases WHERE key LIKE ?")
+        .bind(&like)
+        .fetch_all(&mut *conn)
+        .await?;
     let mut max_n = 0u64;
-    for k in keys.into_iter().chain(aliases) {
-        if let Some((p, item_flag, n)) = parse_key(&k)
+    for k in task_keys.into_iter().chain(item_keys).chain(aliases) {
+        if let Some((p, n)) = parse_key(&k)
             && p == prefix
-            && item_flag == is_item
         {
             max_n = max_n.max(n);
         }
@@ -186,8 +171,7 @@ async fn upsert_project_key_row(
     conn: &mut SqliteConnection,
     slot: &str,
     key: &str,
-    next_task_num: i64,
-    next_item_num: i64,
+    next_num: i64,
     now_ms: u64,
 ) -> anyhow::Result<()> {
     let prev_hlc_text: Option<String> =
@@ -199,19 +183,17 @@ async fn upsert_project_key_row(
     let prev_hlc = prev_hlc_text.as_deref().and_then(replica::Hlc::parse);
     let next_hlc = store.stamp_hlc(now_ms, prev_hlc.as_ref());
     sqlx::query(
-        "INSERT INTO project_keys (project, key, next_task_num, next_item_num, updated_ms, hlc) \
-         VALUES (?, ?, ?, ?, ?, ?) \
+        "INSERT INTO project_keys (project, key, next_num, updated_ms, hlc) \
+         VALUES (?, ?, ?, ?, ?) \
          ON CONFLICT(project) DO UPDATE SET \
          key = excluded.key, \
-         next_task_num = CASE WHEN excluded.next_task_num > project_keys.next_task_num THEN excluded.next_task_num ELSE project_keys.next_task_num END, \
-         next_item_num = CASE WHEN excluded.next_item_num > project_keys.next_item_num THEN excluded.next_item_num ELSE project_keys.next_item_num END, \
+         next_num = CASE WHEN excluded.next_num > project_keys.next_num THEN excluded.next_num ELSE project_keys.next_num END, \
          updated_ms = excluded.updated_ms, \
          hlc = excluded.hlc",
     )
     .bind(slot)
     .bind(key)
-    .bind(next_task_num)
-    .bind(next_item_num)
+    .bind(next_num)
     .bind(now_ms as i64)
     .bind(&next_hlc)
     .execute(conn)
@@ -225,16 +207,16 @@ async fn ensure_project_key_in_tx(
     slot: &str,
     preferred: Option<&str>,
     now_ms: u64,
-) -> anyhow::Result<(String, i64, i64)> {
+) -> anyhow::Result<(String, i64)> {
     let existing = load_project_keys(conn).await?;
-    if let Some((k, nt, ni)) = existing.get(slot)
+    if let Some((k, next_num)) = existing.get(slot)
         && !k.is_empty()
     {
-        return Ok((k.clone(), (*nt).max(1), (*ni).max(1)));
+        return Ok((k.clone(), (*next_num).max(1)));
     }
     let mut used: HashSet<String> = existing
         .values()
-        .map(|(k, _, _)| k.clone())
+        .map(|(k, _)| k.clone())
         .filter(|k| !k.is_empty())
         .collect();
     let chosen = if slot == UNFILED_SENTINEL {
@@ -247,15 +229,21 @@ async fn ensure_project_key_in_tx(
         used.insert(UNFILED_PROJECT_KEY.to_owned());
         derive_project_key(slot, &used)
     };
-    let next_task = (max_used_num_for_prefix(conn, &chosen, false).await? + 1) as i64;
-    let next_item = (max_used_num_for_prefix(conn, &chosen, true).await? + 1) as i64;
-    upsert_project_key_row(store, conn, slot, &chosen, next_task, next_item, now_ms).await?;
-    Ok((chosen, next_task, next_item))
+    let next_num = (max_used_num_for_prefix(conn, &chosen).await? + 1) as i64;
+    upsert_project_key_row(store, conn, slot, &chosen, next_num, now_ms).await?;
+    Ok((chosen, next_num))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum EntityKind {
+    Item,
+    Task,
 }
 
 impl Store {
-    /// Backfill `tasks.key` and `items.key` for any rows where `key IS NULL`, in creation order
-    /// (`created_ms ASC, id ASC`) per project. Idempotent and fast when nothing is missing.
+    /// Backfill `tasks.key` and `items.key` for any rows where `key IS NULL`, in one combined
+    /// creation-order sequence (`created_ms ASC, id ASC, kind ASC`) per project. Idempotent and
+    /// fast when nothing is missing.
     pub async fn backfill_keys(&self) -> anyhow::Result<u64> {
         let missing_tasks: i64 =
             sqlx::query_scalar("SELECT COUNT(*) FROM tasks WHERE key IS NULL")
@@ -272,33 +260,43 @@ impl Store {
         let now = platform::time::now_ms();
         let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
 
-        // Collect all distinct project slots that need keys, prioritizing "Theuth" -> "T",
-        // then earliest creation time, then alphabetical name.
         let mut project_first_ms: HashMap<String, i64> = HashMap::new();
+        let mut combined: Vec<(i64, String, EntityKind, Option<String>, Option<String>)> =
+            Vec::new();
+
         let task_rows: Vec<(String, Option<String>, i64, Option<String>)> = sqlx::query_as(
             "SELECT id, project, created_ms, hlc FROM tasks WHERE key IS NULL ORDER BY created_ms ASC, id ASC",
         )
         .fetch_all(&mut *tx)
         .await?;
-        for (_, proj, created_ms, _) in &task_rows {
+        for (id, proj, created_ms, hlc) in task_rows {
             let slot = project_slot(proj.as_deref()).to_owned();
             project_first_ms
                 .entry(slot)
-                .and_modify(|m| *m = (*m).min(*created_ms))
-                .or_insert(*created_ms);
+                .and_modify(|m| *m = (*m).min(created_ms))
+                .or_insert(created_ms);
+            combined.push((created_ms, id, EntityKind::Task, proj, hlc));
         }
+
         let item_rows: Vec<(String, Option<String>, i64, Option<String>)> = sqlx::query_as(
             "SELECT id, project, created_ms, hlc FROM items WHERE key IS NULL ORDER BY created_ms ASC, id ASC",
         )
         .fetch_all(&mut *tx)
         .await?;
-        for (_, proj, created_ms, _) in &item_rows {
+        for (id, proj, created_ms, hlc) in item_rows {
             let slot = project_slot(proj.as_deref()).to_owned();
             project_first_ms
                 .entry(slot)
-                .and_modify(|m| *m = (*m).min(*created_ms))
-                .or_insert(*created_ms);
+                .and_modify(|m| *m = (*m).min(created_ms))
+                .or_insert(created_ms);
+            combined.push((created_ms, id, EntityKind::Item, proj, hlc));
         }
+
+        combined.sort_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then_with(|| a.1.cmp(&b.1))
+                .then_with(|| a.2.cmp(&b.2))
+        });
 
         let mut slots: Vec<(String, i64)> = project_first_ms.into_iter().collect();
         slots.sort_by(|(a, a_ms), (b, b_ms)| {
@@ -313,29 +311,30 @@ impl Store {
                 .then_with(|| a.cmp(b))
         });
 
-        let mut counters: HashMap<String, (String, u64, u64)> = HashMap::new();
+        let mut counters: HashMap<String, (String, u64)> = HashMap::new();
         for (slot, _) in slots {
-            let (prefix, nt, ni) = ensure_project_key_in_tx(self, &mut tx, &slot, None, now).await?;
-            let max_t = max_used_num_for_prefix(&mut tx, &prefix, false).await?;
-            let max_i = max_used_num_for_prefix(&mut tx, &prefix, true).await?;
-            counters.insert(
-                slot,
-                (prefix, (nt as u64).max(max_t + 1), (ni as u64).max(max_i + 1)),
-            );
+            let (prefix, stored_next) =
+                ensure_project_key_in_tx(self, &mut tx, &slot, None, now).await?;
+            let max_used = max_used_num_for_prefix(&mut tx, &prefix).await?;
+            counters.insert(slot, (prefix, (stored_next.max(1) as u64).max(max_used + 1)));
         }
 
         let mut changed = 0u64;
-        for (id, proj, _, prev_hlc_text) in task_rows {
+        for (_, id, kind, proj, prev_hlc_text) in combined {
             let slot = project_slot(proj.as_deref());
-            let (prefix, next_t, _) = counters
+            let (prefix, next_num) = counters
                 .get_mut(slot)
                 .expect("project slot initialized above");
-            let num = *next_t;
-            *next_t += 1;
+            let num = *next_num;
+            *next_num += 1;
             let key = format!("{prefix}-{num}");
             let prev_hlc = prev_hlc_text.as_deref().and_then(replica::Hlc::parse);
             let next_hlc = self.stamp_hlc(now, prev_hlc.as_ref());
-            sqlx::query("UPDATE tasks SET key = ?, hlc = ? WHERE id = ? AND key IS NULL")
+            let sql = match kind {
+                EntityKind::Task => "UPDATE tasks SET key = ?, hlc = ? WHERE id = ? AND key IS NULL",
+                EntityKind::Item => "UPDATE items SET key = ?, hlc = ? WHERE id = ? AND key IS NULL",
+            };
+            sqlx::query(sql)
                 .bind(&key)
                 .bind(&next_hlc)
                 .bind(&id)
@@ -344,36 +343,8 @@ impl Store {
             changed += 1;
         }
 
-        for (id, proj, _, prev_hlc_text) in item_rows {
-            let slot = project_slot(proj.as_deref());
-            let (prefix, _, next_i) = counters
-                .get_mut(slot)
-                .expect("project slot initialized above");
-            let num = *next_i;
-            *next_i += 1;
-            let key = format!("{prefix}-I{num}");
-            let prev_hlc = prev_hlc_text.as_deref().and_then(replica::Hlc::parse);
-            let next_hlc = self.stamp_hlc(now, prev_hlc.as_ref());
-            sqlx::query("UPDATE items SET key = ?, hlc = ? WHERE id = ? AND key IS NULL")
-                .bind(&key)
-                .bind(&next_hlc)
-                .bind(&id)
-                .execute(&mut *tx)
-                .await?;
-            changed += 1;
-        }
-
-        for (slot, (prefix, next_t, next_i)) in counters {
-            upsert_project_key_row(
-                self,
-                &mut tx,
-                &slot,
-                &prefix,
-                next_t as i64,
-                next_i as i64,
-                now,
-            )
-            .await?;
+        for (slot, (prefix, next_num)) in counters {
+            upsert_project_key_row(self, &mut tx, &slot, &prefix, next_num as i64, now).await?;
         }
 
         tx.commit().await?;
@@ -396,16 +367,14 @@ impl Store {
         let existing = load_project_keys(&mut tx).await?;
         if let Some((other, _)) = existing
             .iter()
-            .find(|(p, (k, _, _))| p.as_str() != slot && k == &key)
+            .find(|(p, (k, _))| p.as_str() != slot && k == &key)
         {
             anyhow::bail!("project key {key:?} is already used by project {other:?}");
         }
         let prev = existing.get(slot);
-        let max_t = max_used_num_for_prefix(&mut tx, &key, false).await?;
-        let max_i = max_used_num_for_prefix(&mut tx, &key, true).await?;
-        let next_t = prev.map_or(1, |(_, nt, _)| *nt).max((max_t + 1) as i64);
-        let next_i = prev.map_or(1, |(_, _, ni)| *ni).max((max_i + 1) as i64);
-        upsert_project_key_row(self, &mut tx, slot, &key, next_t, next_i, now_ms).await?;
+        let max_used = max_used_num_for_prefix(&mut tx, &key).await?;
+        let next_num = prev.map_or(1, |(_, n)| *n).max((max_used + 1) as i64);
+        upsert_project_key_row(self, &mut tx, slot, &key, next_num, now_ms).await?;
         tx.commit().await?;
         Ok(())
     }
@@ -421,6 +390,24 @@ impl Store {
         Ok(k.filter(|s| !s.is_empty()))
     }
 
+    /// Atomically mint the next shared `<KEY>-<n>` in `project` inside an open write transaction
+    /// (never reusing deleted or aliased numbers across tasks or items).
+    async fn mint_key_in_tx(
+        &self,
+        conn: &mut SqliteConnection,
+        project: Option<&str>,
+        now_ms: u64,
+    ) -> anyhow::Result<String> {
+        let slot = project_slot(project);
+        let (prefix, stored_next) =
+            ensure_project_key_in_tx(self, conn, slot, None, now_ms).await?;
+        let max_used = max_used_num_for_prefix(conn, &prefix).await?;
+        let num = (stored_next.max(1) as u64).max(max_used + 1);
+        let key = format!("{prefix}-{num}");
+        upsert_project_key_row(self, conn, slot, &prefix, (num + 1) as i64, now_ms).await?;
+        Ok(key)
+    }
+
     /// Atomically mint the next `<KEY>-<n>` for a new task in `project` (never reusing deleted
     /// or aliased numbers).
     pub async fn mint_task_key(
@@ -428,63 +415,32 @@ impl Store {
         project: Option<&str>,
         now_ms: u64,
     ) -> anyhow::Result<String> {
-        let slot = project_slot(project);
         let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
-        let (prefix, stored_next_t, stored_next_i) =
-            ensure_project_key_in_tx(self, &mut tx, slot, None, now_ms).await?;
-        let max_used = max_used_num_for_prefix(&mut tx, &prefix, false).await?;
-        let num = (stored_next_t.max(1) as u64).max(max_used + 1);
-        let key = format!("{prefix}-{num}");
-        upsert_project_key_row(
-            self,
-            &mut tx,
-            slot,
-            &prefix,
-            (num + 1) as i64,
-            stored_next_i.max(1),
-            now_ms,
-        )
-        .await?;
+        let key = self.mint_key_in_tx(&mut tx, project, now_ms).await?;
         tx.commit().await?;
         Ok(key)
     }
 
-    /// Atomically mint the next `<KEY>-I<n>` for a new item in `project` inside an open write
-    /// transaction (never reusing deleted or aliased numbers).
+    /// Atomically mint the next `<KEY>-<n>` for a new item in `project` inside an open write
+    /// transaction (draws from the same per-project counter as tasks).
     pub(crate) async fn mint_item_key_in_tx(
         &self,
         conn: &mut SqliteConnection,
         project: Option<&str>,
         now_ms: u64,
     ) -> anyhow::Result<String> {
-        let slot = project_slot(project);
-        let (prefix, stored_next_t, stored_next_i) =
-            ensure_project_key_in_tx(self, conn, slot, None, now_ms).await?;
-        let max_used = max_used_num_for_prefix(conn, &prefix, true).await?;
-        let num = (stored_next_i.max(1) as u64).max(max_used + 1);
-        let key = format!("{prefix}-I{num}");
-        upsert_project_key_row(
-            self,
-            conn,
-            slot,
-            &prefix,
-            stored_next_t.max(1),
-            (num + 1) as i64,
-            now_ms,
-        )
-        .await?;
-        Ok(key)
+        self.mint_key_in_tx(conn, project, now_ms).await
     }
 
-    /// Atomically mint the next `<KEY>-I<n>` for a new item in `project` (never reusing deleted
-    /// or aliased numbers).
+    /// Atomically mint the next `<KEY>-<n>` for a new item in `project` (draws from the same
+    /// per-project counter as tasks).
     pub async fn mint_item_key(
         &self,
         project: Option<&str>,
         now_ms: u64,
     ) -> anyhow::Result<String> {
         let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
-        let key = self.mint_item_key_in_tx(&mut tx, project, now_ms).await?;
+        let key = self.mint_key_in_tx(&mut tx, project, now_ms).await?;
         tx.commit().await?;
         Ok(key)
     }
@@ -498,7 +454,8 @@ impl Store {
         target_id: &str,
         now_ms: u64,
     ) -> anyhow::Result<()> {
-        let normalized = normalize_key(old_key).unwrap_or_else(|| old_key.trim().to_ascii_uppercase());
+        let normalized =
+            normalize_key(old_key).unwrap_or_else(|| old_key.trim().to_ascii_uppercase());
         if normalized.is_empty() {
             return Ok(());
         }
@@ -528,14 +485,58 @@ impl Store {
         Ok(())
     }
 
+    async fn find_item_name_by_key(&self, norm: &str) -> anyhow::Result<Option<String>> {
+        if let Some(name) = sqlx::query_scalar::<_, String>(
+            "SELECT name FROM items WHERE key = ? ORDER BY created_ms ASC, id ASC LIMIT 1",
+        )
+        .bind(norm)
+        .fetch_optional(self.pool())
+        .await?
+        {
+            return Ok(Some(name));
+        }
+        let alias_name = sqlx::query_scalar::<_, String>(
+            "SELECT i.name FROM key_aliases a \
+             INNER JOIN items i ON i.id = a.target_id \
+             WHERE a.kind = 'item' AND a.key = ? LIMIT 1",
+        )
+        .bind(norm)
+        .fetch_optional(self.pool())
+        .await?;
+        Ok(alias_name)
+    }
+
+    async fn find_task_title_by_key(&self, norm: &str) -> anyhow::Result<Option<String>> {
+        if let Some(title) = sqlx::query_scalar::<_, String>(
+            "SELECT title FROM tasks WHERE key = ? ORDER BY created_ms ASC, id ASC LIMIT 1",
+        )
+        .bind(norm)
+        .fetch_optional(self.pool())
+        .await?
+        {
+            return Ok(Some(title));
+        }
+        let alias_title = sqlx::query_scalar::<_, String>(
+            "SELECT t.title FROM key_aliases a \
+             INNER JOIN tasks t ON t.id = a.target_id \
+             WHERE a.kind = 'task' AND a.key = ? LIMIT 1",
+        )
+        .bind(norm)
+        .fetch_optional(self.pool())
+        .await?;
+        Ok(alias_title)
+    }
+
     /// Resolve a task reference (`T-412`, case-insensitive alias, full UUID, unique ≥8-char
     /// UUID prefix, or `theuth://tasks/T-412`) to its canonical [`TaskId`].
+    ///
+    /// Returns a clear `"<KEY> is an item"` error when the reference belongs to an item.
     pub async fn resolve_task_id(&self, raw: &str) -> anyhow::Result<Result<TaskId, String>> {
-        let trimmed = strip_theuth_prefix(raw, "tasks");
+        let trimmed = strip_theuth_prefix(raw);
         if trimmed.is_empty() {
             return Ok(Err("no such task: empty id".to_owned()));
         }
-        // 1. Exact UUID / id match.
+        // 1. Exact UUID / id match in tasks.
         if let Some(id) = sqlx::query_scalar::<_, String>("SELECT id FROM tasks WHERE id = ?")
             .bind(trimmed)
             .fetch_optional(self.pool())
@@ -565,6 +566,11 @@ impl Store {
             {
                 return Ok(Ok(TaskId(id)));
             }
+            if let Some(item_name) = self.find_item_name_by_key(&norm).await? {
+                return Ok(Err(format!(
+                    "{norm} is an item ({item_name:?}), not a task; use an item tool instead"
+                )));
+            }
         }
         // 3. Unique UUID prefix match (≥ 8 chars).
         if looks_like_uuid_prefix(trimmed) {
@@ -585,18 +591,31 @@ impl Store {
                 }
                 _ => {}
             }
+            // Check if the UUID actually belongs to an item.
+            if let Some(item_name) =
+                sqlx::query_scalar::<_, String>("SELECT name FROM items WHERE id = ?")
+                    .bind(trimmed)
+                    .fetch_optional(self.pool())
+                    .await?
+            {
+                return Ok(Err(format!(
+                    "{trimmed} is an item ({item_name:?}), not a task; use an item tool instead"
+                )));
+            }
         }
         Ok(Err(format!("no such task: {trimmed}")))
     }
 
-    /// Resolve an item reference (`T-I7`, case-insensitive alias, full UUID, unique ≥8-char
-    /// UUID prefix, or `theuth://items/T-I7`) to its canonical [`ItemId`].
+    /// Resolve an item reference (`T-7`, case-insensitive alias, full UUID, unique ≥8-char
+    /// UUID prefix, or `theuth://items/T-7` / `theuth://tasks/T-7`) to its canonical [`ItemId`].
+    ///
+    /// Returns a clear `"<KEY> is a task"` error when the reference belongs to a task.
     pub async fn resolve_item_id(&self, raw: &str) -> anyhow::Result<Result<ItemId, String>> {
-        let trimmed = strip_theuth_prefix(raw, "items");
+        let trimmed = strip_theuth_prefix(raw);
         if trimmed.is_empty() {
             return Ok(Err("no such item: empty id".to_owned()));
         }
-        // 1. Exact id match.
+        // 1. Exact id match in items.
         if let Some(id) = sqlx::query_scalar::<_, String>("SELECT id FROM items WHERE id = ?")
             .bind(trimmed)
             .fetch_optional(self.pool())
@@ -626,6 +645,11 @@ impl Store {
             {
                 return Ok(Ok(ItemId(id)));
             }
+            if let Some(task_title) = self.find_task_title_by_key(&norm).await? {
+                return Ok(Err(format!(
+                    "{norm} is a task ({task_title:?}), not an item; use a task tool instead"
+                )));
+            }
         }
         // 3. Unique UUID prefix match (≥ 8 chars).
         if looks_like_uuid_prefix(trimmed) {
@@ -646,12 +670,23 @@ impl Store {
                 }
                 _ => {}
             }
+            // Check if the UUID actually belongs to a task.
+            if let Some(task_title) =
+                sqlx::query_scalar::<_, String>("SELECT title FROM tasks WHERE id = ?")
+                    .bind(trimmed)
+                    .fetch_optional(self.pool())
+                    .await?
+            {
+                return Ok(Err(format!(
+                    "{trimmed} is a task ({task_title:?}), not an item; use a task tool instead"
+                )));
+            }
         }
         Ok(Err(format!("no such item: {trimmed}")))
     }
 
     /// Resolve a batch of candidate human-readable task/item keys (for UI linkification).
-    /// Unknown keys are omitted from the returned map.
+    /// Unknown keys (and invalid syntax such as `-I`) are omitted from the returned map.
     pub async fn resolve_keys_batch(
         &self,
         keys: &[String],
@@ -663,94 +698,113 @@ impl Store {
             if trimmed.is_empty() || !seen.insert(trimmed.to_owned()) {
                 continue;
             }
-            let Some((_, is_item, _)) = parse_key(trimmed) else {
-                continue;
-            };
             let Some(norm) = normalize_key(trimmed) else {
                 continue;
             };
-            if is_item {
-                let row: Option<(String, Option<String>, String)> = sqlx::query_as(
-                    "SELECT id, key, name FROM items WHERE key = ? ORDER BY created_ms ASC, id ASC LIMIT 1",
-                )
-                .bind(&norm)
-                .fetch_optional(self.pool())
-                .await?;
-                let row = match row {
-                    Some(r) => Some(r),
-                    None => {
-                        sqlx::query_as(
-                            "SELECT i.id, i.key, i.name FROM key_aliases a \
-                             INNER JOIN items i ON i.id = a.target_id \
-                             WHERE a.kind = 'item' AND a.key = ? LIMIT 1",
-                        )
-                        .bind(&norm)
-                        .fetch_optional(self.pool())
-                        .await?
-                    }
-                };
-                if let Some((id, current_key, name)) = row {
-                    out.insert(
-                        trimmed.to_owned(),
-                        ResolvedKey {
-                            kind: "item".to_owned(),
-                            id,
-                            key: current_key.unwrap_or(norm),
-                            title: name,
-                        },
-                    );
-                }
-            } else {
-                let row: Option<(String, Option<String>, String)> = sqlx::query_as(
-                    "SELECT id, key, title FROM tasks WHERE key = ? ORDER BY created_ms ASC, id ASC LIMIT 1",
-                )
-                .bind(&norm)
-                .fetch_optional(self.pool())
-                .await?;
-                let row = match row {
-                    Some(r) => Some(r),
-                    None => {
-                        sqlx::query_as(
-                            "SELECT t.id, t.key, t.title FROM key_aliases a \
-                             INNER JOIN tasks t ON t.id = a.target_id \
-                             WHERE a.kind = 'task' AND a.key = ? LIMIT 1",
-                        )
-                        .bind(&norm)
-                        .fetch_optional(self.pool())
-                        .await?
-                    }
-                };
-                if let Some((id, current_key, title)) = row {
-                    out.insert(
-                        trimmed.to_owned(),
-                        ResolvedKey {
-                            kind: "task".to_owned(),
-                            id,
-                            key: current_key.unwrap_or(norm),
-                            title,
-                        },
-                    );
-                }
+            // 1. Live task with this key.
+            if let Some((id, current_key, title)) = sqlx::query_as::<_, (String, Option<String>, String)>(
+                "SELECT id, key, title FROM tasks WHERE key = ? ORDER BY created_ms ASC, id ASC LIMIT 1",
+            )
+            .bind(&norm)
+            .fetch_optional(self.pool())
+            .await?
+            {
+                out.insert(
+                    trimmed.to_owned(),
+                    ResolvedKey {
+                        kind: "task".to_owned(),
+                        id,
+                        key: current_key.unwrap_or(norm),
+                        title,
+                    },
+                );
+                continue;
+            }
+            // 2. Live item with this key.
+            if let Some((id, current_key, name)) = sqlx::query_as::<_, (String, Option<String>, String)>(
+                "SELECT id, key, name FROM items WHERE key = ? ORDER BY created_ms ASC, id ASC LIMIT 1",
+            )
+            .bind(&norm)
+            .fetch_optional(self.pool())
+            .await?
+            {
+                out.insert(
+                    trimmed.to_owned(),
+                    ResolvedKey {
+                        kind: "item".to_owned(),
+                        id,
+                        key: current_key.unwrap_or(norm),
+                        title: name,
+                    },
+                );
+                continue;
+            }
+            // 3. Task alias (moved project).
+            if let Some((id, current_key, title)) = sqlx::query_as::<_, (String, Option<String>, String)>(
+                "SELECT t.id, t.key, t.title FROM key_aliases a \
+                 INNER JOIN tasks t ON t.id = a.target_id \
+                 WHERE a.kind = 'task' AND a.key = ? LIMIT 1",
+            )
+            .bind(&norm)
+            .fetch_optional(self.pool())
+            .await?
+            {
+                out.insert(
+                    trimmed.to_owned(),
+                    ResolvedKey {
+                        kind: "task".to_owned(),
+                        id,
+                        key: current_key.unwrap_or(norm),
+                        title,
+                    },
+                );
+                continue;
+            }
+            // 4. Item alias (moved project).
+            if let Some((id, current_key, name)) = sqlx::query_as::<_, (String, Option<String>, String)>(
+                "SELECT i.id, i.key, i.name FROM key_aliases a \
+                 INNER JOIN items i ON i.id = a.target_id \
+                 WHERE a.kind = 'item' AND a.key = ? LIMIT 1",
+            )
+            .bind(&norm)
+            .fetch_optional(self.pool())
+            .await?
+            {
+                out.insert(
+                    trimmed.to_owned(),
+                    ResolvedKey {
+                        kind: "item".to_owned(),
+                        id,
+                        key: current_key.unwrap_or(norm),
+                        title: name,
+                    },
+                );
             }
         }
         Ok(out)
     }
 
     /// Deterministically resolve any duplicate task/item keys introduced by concurrent or
-    /// partitioned creation across mesh nodes, and backfill any replicated rows missing a key.
+    /// partitioned creation across mesh nodes (including task-vs-item collisions on the shared
+    /// per-project sequence), and backfill any replicated rows missing a key.
     ///
-    /// Tiebreak: `(created_ms ASC, id ASC)`. The earliest task/item keeps the colliding key;
-    /// each later one is renumbered strictly above `max_used` for its prefix and its HLC is
-    /// advanced past its previous stamp so the fix propagates cleanly via `replica::attach`.
+    /// Tiebreak: `(created_ms ASC, id ASC, kind ASC)`. The earliest task/item keeps the colliding
+    /// key; each later one is renumbered strictly above `max_used` across both `tasks` and `items`
+    /// for its prefix and its HLC is advanced past its previous stamp so the fix propagates
+    /// cleanly via `replica::attach`.
     pub async fn reconcile_keys(&self, now_ms: u64) -> anyhow::Result<u64> {
         let mut changed = self.backfill_keys().await?;
 
-        // Fast read-only check before taking a write lock (avoids write-lock contention on clean batches).
+        // Fast read-only check across BOTH tasks and items before taking a write lock.
         let has_dups: bool = sqlx::query_scalar(
             "SELECT EXISTS(
-                SELECT 1 FROM tasks WHERE key IS NOT NULL GROUP BY key HAVING COUNT(*) > 1
-            ) OR EXISTS(
-                SELECT 1 FROM items WHERE key IS NOT NULL GROUP BY key HAVING COUNT(*) > 1
+                SELECT 1 FROM (
+                    SELECT key FROM tasks WHERE key IS NOT NULL
+                    UNION ALL
+                    SELECT key FROM items WHERE key IS NOT NULL
+                )
+                GROUP BY key
+                HAVING COUNT(*) > 1
             )",
         )
         .fetch_one(self.pool())
@@ -761,34 +815,49 @@ impl Store {
 
         let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
 
-        // 1. Reconcile duplicate task keys.
-        let dup_task_keys: Vec<String> = sqlx::query_scalar(
-            "SELECT key FROM tasks WHERE key IS NOT NULL GROUP BY key HAVING COUNT(*) > 1 ORDER BY key ASC",
+        let dup_keys: Vec<String> = sqlx::query_scalar(
+            "SELECT key FROM (
+                SELECT key FROM tasks WHERE key IS NOT NULL
+                UNION ALL
+                SELECT key FROM items WHERE key IS NOT NULL
+            )
+            GROUP BY key
+            HAVING COUNT(*) > 1
+            ORDER BY key ASC",
         )
         .fetch_all(&mut *tx)
         .await?;
 
-        for dup_key in dup_task_keys {
-            let rows: Vec<(String, Option<String>, i64, Option<String>)> = sqlx::query_as(
-                "SELECT id, project, created_ms, hlc FROM tasks WHERE key = ? ORDER BY created_ms ASC, id ASC",
+        for dup_key in dup_keys {
+            let rows: Vec<(String, String, Option<String>, i64, Option<String>)> = sqlx::query_as(
+                "SELECT 'item' AS kind, id, project, created_ms, hlc FROM items WHERE key = ? \
+                 UNION ALL \
+                 SELECT 'task' AS kind, id, project, created_ms, hlc FROM tasks WHERE key = ? \
+                 ORDER BY created_ms ASC, id ASC, kind ASC",
             )
+            .bind(&dup_key)
             .bind(&dup_key)
             .fetch_all(&mut *tx)
             .await?;
-            // First row (earliest created_ms, smallest UUIDv7) keeps `dup_key`.
-            for (id, project, _, prev_hlc_text) in rows.into_iter().skip(1) {
+            // First row (earliest created_ms, smallest id) keeps `dup_key`.
+            for (kind, id, project, _, prev_hlc_text) in rows.into_iter().skip(1) {
                 let slot = project_slot(project.as_deref());
-                let (prefix, stored_next_t, stored_next_i) =
+                let (default_prefix, stored_next) =
                     ensure_project_key_in_tx(self, &mut tx, slot, None, now_ms).await?;
                 let prefix = parse_key(&dup_key)
-                    .map(|(p, _, _)| p)
-                    .unwrap_or(prefix);
-                let max_used = max_used_num_for_prefix(&mut tx, &prefix, false).await?;
-                let next_num = (stored_next_t.max(1) as u64).max(max_used + 1);
+                    .map(|(p, _)| p)
+                    .unwrap_or(default_prefix);
+                let max_used = max_used_num_for_prefix(&mut tx, &prefix).await?;
+                let next_num = (stored_next.max(1) as u64).max(max_used + 1);
                 let new_key = format!("{prefix}-{next_num}");
                 let prev_hlc = prev_hlc_text.as_deref().and_then(replica::Hlc::parse);
                 let next_hlc = self.stamp_hlc(now_ms, prev_hlc.as_ref());
-                sqlx::query("UPDATE tasks SET key = ?, hlc = ? WHERE id = ?")
+                let sql = if kind == "item" {
+                    "UPDATE items SET key = ?, hlc = ? WHERE id = ?"
+                } else {
+                    "UPDATE tasks SET key = ?, hlc = ? WHERE id = ?"
+                };
+                sqlx::query(sql)
                     .bind(&new_key)
                     .bind(&next_hlc)
                     .bind(&id)
@@ -799,53 +868,6 @@ impl Store {
                     &mut tx,
                     slot,
                     &prefix,
-                    (next_num + 1) as i64,
-                    stored_next_i.max(1),
-                    now_ms,
-                )
-                .await?;
-                changed += 1;
-            }
-        }
-
-        // 2. Reconcile duplicate item keys.
-        let dup_item_keys: Vec<String> = sqlx::query_scalar(
-            "SELECT key FROM items WHERE key IS NOT NULL GROUP BY key HAVING COUNT(*) > 1 ORDER BY key ASC",
-        )
-        .fetch_all(&mut *tx)
-        .await?;
-
-        for dup_key in dup_item_keys {
-            let rows: Vec<(String, Option<String>, i64, Option<String>)> = sqlx::query_as(
-                "SELECT id, project, created_ms, hlc FROM items WHERE key = ? ORDER BY created_ms ASC, id ASC",
-            )
-            .bind(&dup_key)
-            .fetch_all(&mut *tx)
-            .await?;
-            for (id, project, _, prev_hlc_text) in rows.into_iter().skip(1) {
-                let slot = project_slot(project.as_deref());
-                let (prefix, stored_next_t, stored_next_i) =
-                    ensure_project_key_in_tx(self, &mut tx, slot, None, now_ms).await?;
-                let prefix = parse_key(&dup_key)
-                    .map(|(p, _, _)| p)
-                    .unwrap_or(prefix);
-                let max_used = max_used_num_for_prefix(&mut tx, &prefix, true).await?;
-                let next_num = (stored_next_i.max(1) as u64).max(max_used + 1);
-                let new_key = format!("{prefix}-I{next_num}");
-                let prev_hlc = prev_hlc_text.as_deref().and_then(replica::Hlc::parse);
-                let next_hlc = self.stamp_hlc(now_ms, prev_hlc.as_ref());
-                sqlx::query("UPDATE items SET key = ?, hlc = ? WHERE id = ?")
-                    .bind(&new_key)
-                    .bind(&next_hlc)
-                    .bind(&id)
-                    .execute(&mut *tx)
-                    .await?;
-                upsert_project_key_row(
-                    self,
-                    &mut tx,
-                    slot,
-                    &prefix,
-                    stored_next_t.max(1),
                     (next_num + 1) as i64,
                     now_ms,
                 )
@@ -934,11 +956,17 @@ mod tests {
         let db_path = dir.path().join("tasks.sqlite");
         let store = Store::open(&db_path).await.unwrap();
 
-        // Insert legacy tasks with key = NULL out of creation order across two projects + unfiled.
+        // Insert legacy tasks and items with key = NULL out of creation order across two projects + unfiled.
+        // In "Theuth", creation order interleaves items and tasks in ONE shared sequence:
+        //   1000: item-1 -> T-1
+        //   1500: task-1 -> T-2
+        //   2000: item-2 -> T-3
+        //   2500: task-2 -> T-4
+        //   3000: task-3 -> T-5
         let rows = [
             ("01900000-0000-7000-8000-000000000003", "Theuth third", Some("Theuth"), 3_000i64),
-            ("01900000-0000-7000-8000-000000000001", "Theuth first", Some("Theuth"), 1_000i64),
-            ("01900000-0000-7000-8000-000000000002", "Theuth second", Some("Theuth"), 2_000i64),
+            ("01900000-0000-7000-8000-000000000001", "Theuth first", Some("Theuth"), 1_500i64),
+            ("01900000-0000-7000-8000-000000000002", "Theuth second", Some("Theuth"), 2_500i64),
             ("01900000-0000-7000-8000-000000000005", "Alpha second", Some("Alpha"), 5_000i64),
             ("01900000-0000-7000-8000-000000000004", "Alpha first", Some("Alpha"), 4_000i64),
             ("01900000-0000-7000-8000-000000000006", "Unfiled one", None, 6_000i64),
@@ -964,7 +992,7 @@ mod tests {
                     .unwrap();
             }
         }
-        // Also insert two legacy items with key = NULL out of creation order.
+        // Also insert two legacy items with key = NULL interleaved in creation order.
         for (id, name, created_ms) in [
             ("01900000-0000-7000-8000-100000000002", "Second item", 2_000i64),
             ("01900000-0000-7000-8000-100000000001", "First item", 1_000i64),
@@ -987,7 +1015,7 @@ mod tests {
 
         assert_eq!(
             store
-                .get(&TaskId("01900000-0000-7000-8000-000000000001".into()))
+                .get_item(&ItemId("01900000-0000-7000-8000-100000000001".into()))
                 .await
                 .unwrap()
                 .unwrap()
@@ -997,7 +1025,7 @@ mod tests {
         );
         assert_eq!(
             store
-                .get(&TaskId("01900000-0000-7000-8000-000000000002".into()))
+                .get(&TaskId("01900000-0000-7000-8000-000000000001".into()))
                 .await
                 .unwrap()
                 .unwrap()
@@ -1007,13 +1035,33 @@ mod tests {
         );
         assert_eq!(
             store
-                .get(&TaskId("01900000-0000-7000-8000-000000000003".into()))
+                .get_item(&ItemId("01900000-0000-7000-8000-100000000002".into()))
                 .await
                 .unwrap()
                 .unwrap()
                 .key
                 .as_deref(),
             Some("T-3")
+        );
+        assert_eq!(
+            store
+                .get(&TaskId("01900000-0000-7000-8000-000000000002".into()))
+                .await
+                .unwrap()
+                .unwrap()
+                .key
+                .as_deref(),
+            Some("T-4")
+        );
+        assert_eq!(
+            store
+                .get(&TaskId("01900000-0000-7000-8000-000000000003".into()))
+                .await
+                .unwrap()
+                .unwrap()
+                .key
+                .as_deref(),
+            Some("T-5")
         );
         assert_eq!(
             store
@@ -1045,31 +1093,12 @@ mod tests {
                 .as_deref(),
             Some("UNF-1")
         );
-        assert_eq!(
-            store
-                .get_item(&ItemId("01900000-0000-7000-8000-100000000001".into()))
-                .await
-                .unwrap()
-                .unwrap()
-                .key
-                .as_deref(),
-            Some("T-I1")
-        );
-        assert_eq!(
-            store
-                .get_item(&ItemId("01900000-0000-7000-8000-100000000002".into()))
-                .await
-                .unwrap()
-                .unwrap()
-                .key
-                .as_deref(),
-            Some("T-I2")
-        );
     }
 
     #[tokio::test]
     async fn create_assigns_next_number_and_never_reuses_after_delete() {
         let (ledger, _dir, _) = test_ledger().await;
+        // First task in "Theuth" auto-creates Upkeep (T-1), then gets T-2.
         let t1 = ledger
             .create(mk_create("one", Some("Theuth")), "user", None, WakeReason::Assigned)
             .await
@@ -1078,15 +1107,28 @@ mod tests {
             .create(mk_create("two", Some("Theuth")), "user", None, WakeReason::Assigned)
             .await
             .unwrap();
+        let item = ledger
+            .create_item(
+                ItemCreate {
+                    name: "shared seq item".into(),
+                    outcome: "outcome".into(),
+                    project: Some("Theuth".into()),
+                    owner: Owner::User,
+                },
+                "user",
+            )
+            .await
+            .unwrap();
         let t3 = ledger
             .create(mk_create("three", Some("Theuth")), "user", None, WakeReason::Assigned)
             .await
             .unwrap();
-        assert_eq!(t1.key.as_deref(), Some("T-1"));
-        assert_eq!(t2.key.as_deref(), Some("T-2"));
-        assert_eq!(t3.key.as_deref(), Some("T-3"));
+        assert_eq!(t1.key.as_deref(), Some("T-2"));
+        assert_eq!(t2.key.as_deref(), Some("T-3"));
+        assert_eq!(item.key.as_deref(), Some("T-4"));
+        assert_eq!(t3.key.as_deref(), Some("T-5"));
 
-        // Delete the highest-numbered task directly from the store; next create MUST NOT reuse T-3.
+        // Delete the highest-numbered task directly from the store; next create MUST NOT reuse T-5.
         sqlx::query("DELETE FROM tasks WHERE id = ?")
             .bind(&t3.id.0)
             .execute(ledger.store.pool())
@@ -1097,18 +1139,22 @@ mod tests {
             .create(mk_create("four", Some("Theuth")), "user", None, WakeReason::Assigned)
             .await
             .unwrap();
-        assert_eq!(t4.key.as_deref(), Some("T-4"));
+        assert_eq!(t4.key.as_deref(), Some("T-6"));
     }
 
     #[tokio::test]
     async fn resolve_by_key_uuid_prefix_theuth_link_and_unknown_error() {
         let (mut ledger, _dir, _) = test_ledger().await;
+        let mut c1 = mk_create("first", Some("Theuth"));
+        c1.item = Some("none".into());
         let t1 = ledger
-            .create(mk_create("first", Some("Theuth")), "user", None, WakeReason::Assigned)
+            .create(c1, "user", None, WakeReason::Assigned)
             .await
             .unwrap();
+        let mut c2 = mk_create("second", Some("Theuth"));
+        c2.item = Some("none".into());
         let t2 = ledger
-            .create(mk_create("second", Some("Theuth")), "user", None, WakeReason::Assigned)
+            .create(c2, "user", None, WakeReason::Assigned)
             .await
             .unwrap();
         assert_eq!(t1.key.as_deref(), Some("T-1"));
@@ -1130,6 +1176,7 @@ mod tests {
 
         // Keys also work in parent, blockers, update, and move_to.
         let mut child_in = mk_create("child", Some("Theuth"));
+        child_in.item = Some("none".into());
         child_in.parent = Some(TaskId("T-1".into()));
         child_in.blockers = vec!["T-2".into()];
         let child = ledger
@@ -1157,8 +1204,10 @@ mod tests {
     #[tokio::test]
     async fn moved_task_resolves_by_old_key_and_new_key() {
         let (mut ledger, _dir, _) = test_ledger().await;
+        let mut tc = mk_create("migrate me", Some("Theuth"));
+        tc.item = Some("none".into());
         let t = ledger
-            .create(mk_create("migrate me", Some("Theuth")), "user", None, WakeReason::Assigned)
+            .create(tc, "user", None, WakeReason::Assigned)
             .await
             .unwrap();
         assert_eq!(t.key.as_deref(), Some("T-1"));
@@ -1208,13 +1257,17 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(item.key.as_deref(), Some("T-I1"));
+        assert_eq!(item.key.as_deref(), Some("T-1"));
 
-        // Item resolves by key, lowercase key, theuth:// link, UUID, and >=8-char prefix.
-        assert_eq!(ledger.get_item(&ItemId("T-I1".into())).await.unwrap().id, item.id);
-        assert_eq!(ledger.get_item(&ItemId("t-i1".into())).await.unwrap().id, item.id);
+        // Item resolves by key, lowercase key, theuth://items/ and theuth://tasks/ links, UUID, and >=8-char prefix.
+        assert_eq!(ledger.get_item(&ItemId("T-1".into())).await.unwrap().id, item.id);
+        assert_eq!(ledger.get_item(&ItemId("t-1".into())).await.unwrap().id, item.id);
         assert_eq!(
-            ledger.get_item(&ItemId("theuth://items/T-I1".into())).await.unwrap().id,
+            ledger.get_item(&ItemId("theuth://items/T-1".into())).await.unwrap().id,
+            item.id
+        );
+        assert_eq!(
+            ledger.get_item(&ItemId("theuth://tasks/T-1".into())).await.unwrap().id,
             item.id
         );
         let prefix = &item.id.0[..18];
@@ -1223,19 +1276,20 @@ mod tests {
             item.id
         );
 
-        // Filing a task with item = "T-I1" resolves to the canonical item UUID.
+        // Filing a task with item = "T-1" resolves to the canonical item UUID and mints T-2.
         let mut tc = mk_create("inside item", Some("Theuth"));
-        tc.item = Some("T-I1".into());
+        tc.item = Some("T-1".into());
         let task = ledger
             .create(tc, "user", None, WakeReason::Assigned)
             .await
             .unwrap();
         assert_eq!(task.item.as_ref(), Some(&item.id));
+        assert_eq!(task.key.as_deref(), Some("T-2"));
 
-        // Moving the item to another project mints O-I1 and aliases T-I1.
+        // Moving the item to another project mints O-1 and aliases T-1.
         let moved = ledger
             .update_item(
-                &ItemId("T-I1".into()),
+                &ItemId("T-1".into()),
                 ItemPatch {
                     project: Some("Ops".into()),
                     ..Default::default()
@@ -1244,16 +1298,169 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(moved.key.as_deref(), Some("O-I1"));
-        assert_eq!(ledger.get_item(&ItemId("T-I1".into())).await.unwrap().id, item.id);
-        assert_eq!(ledger.get_item(&ItemId("O-I1".into())).await.unwrap().id, item.id);
+        assert_eq!(moved.key.as_deref(), Some("O-1"));
+        assert_eq!(ledger.get_item(&ItemId("T-1".into())).await.unwrap().id, item.id);
+        assert_eq!(ledger.get_item(&ItemId("O-1".into())).await.unwrap().id, item.id);
 
         let batch = ledger
+            .store
+            .resolve_keys_batch(&["T-1".into(), "O-1".into(), "T-2".into()])
+            .await
+            .unwrap();
+        assert_eq!(batch.get("T-1").map(|r| r.kind.as_str()), Some("item"));
+        assert_eq!(batch.get("O-1").map(|r| r.id.as_str()), Some(item.id.0.as_str()));
+        assert_eq!(batch.get("T-2").map(|r| r.kind.as_str()), Some("task"));
+        assert_eq!(batch.get("T-2").map(|r| r.id.as_str()), Some(task.id.0.as_str()));
+    }
+
+    #[tokio::test]
+    async fn kind_mismatch_resolution_returns_clear_error() {
+        let (ledger, _dir, _) = test_ledger().await;
+        let item = ledger
+            .create_item(
+                ItemCreate {
+                    name: "Auth rollout".into(),
+                    outcome: "Ship auth".into(),
+                    project: Some("Theuth".into()),
+                    owner: Owner::User,
+                },
+                "user",
+            )
+            .await
+            .unwrap();
+        let item_key = item.key.clone().expect("item has key");
+        assert_eq!(item_key, "T-1");
+
+        let mut tc = mk_create("Add login button", Some("Theuth"));
+        tc.item = Some(item_key.clone());
+        let task = ledger
+            .create(tc, "user", None, WakeReason::Assigned)
+            .await
+            .unwrap();
+        let task_key = task.key.clone().expect("task has key");
+        assert_eq!(task_key, "T-2");
+
+        // Task lookup given an item key returns a clear "<KEY> is an item" error.
+        let err = ledger.get(&TaskId(item_key.clone())).await.unwrap_err();
+        assert!(
+            err.contains(&format!("{item_key} is an item")),
+            "expected '{item_key} is an item' error, got: {err}"
+        );
+        let link_err = ledger
+            .get(&TaskId(format!("theuth://tasks/{item_key}")))
+            .await
+            .unwrap_err();
+        assert!(
+            link_err.contains(&format!("{item_key} is an item")),
+            "expected '{item_key} is an item' error for deep link, got: {link_err}"
+        );
+
+        // Item lookup given a task key returns a clear "<KEY> is a task" error.
+        let err = ledger.get_item(&ItemId(task_key.clone())).await.unwrap_err();
+        assert!(
+            err.contains(&format!("{task_key} is a task")),
+            "expected '{task_key} is a task' error, got: {err}"
+        );
+        let link_err = ledger
+            .get_item(&ItemId(format!("theuth://items/{task_key}")))
+            .await
+            .unwrap_err();
+        assert!(
+            link_err.contains(&format!("{task_key} is a task")),
+            "expected '{task_key} is a task' error for deep link, got: {link_err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn no_dash_i_key_is_ever_generated_or_parsed() {
+        // `-I` syntax must never parse or normalize.
+        assert!(parse_key("T-I1").is_none(), "T-I1 must not parse");
+        assert!(parse_key("t-i42").is_none(), "t-i42 must not parse");
+        assert!(normalize_key("T-I7").is_none(), "T-I7 must not normalize");
+
+        let (mut ledger, _dir, _) = test_ledger().await;
+        let item = ledger
+            .create_item(
+                ItemCreate {
+                    name: "Feature X".into(),
+                    outcome: "Done".into(),
+                    project: Some("Theuth".into()),
+                    owner: Owner::User,
+                },
+                "user",
+            )
+            .await
+            .unwrap();
+        let mut tc = mk_create("Task 1", Some("Theuth"));
+        tc.item = Some(item.id.0.clone());
+        let task = ledger
+            .create(tc, "user", None, WakeReason::Assigned)
+            .await
+            .unwrap();
+        // Also auto-create Upkeep via a task without explicit item in another project.
+        let upkeep_task = ledger
+            .create(
+                mk_create("Upkeep task", Some("Ops")),
+                "user",
+                None,
+                WakeReason::Assigned,
+            )
+            .await
+            .unwrap();
+        let moved_item = ledger
+            .update_item(
+                &item.id,
+                ItemPatch {
+                    project: Some("Ops".into()),
+                    ..Default::default()
+                },
+                "user",
+            )
+            .await
+            .unwrap();
+        let moved_task = ledger
+            .update(
+                &task.id,
+                TaskPatch {
+                    project: Some("Ops".into()),
+                    ..Default::default()
+                },
+                "user",
+                None,
+            )
+            .await
+            .unwrap();
+
+        let batch_invalid = ledger
             .store
             .resolve_keys_batch(&["T-I1".into(), "O-I1".into()])
             .await
             .unwrap();
-        assert_eq!(batch.get("T-I1").map(|r| r.kind.as_str()), Some("item"));
-        assert_eq!(batch.get("O-I1").map(|r| r.id.as_str()), Some(item.id.0.as_str()));
+        assert!(
+            batch_invalid.is_empty(),
+            "-I keys must never resolve in batch: {batch_invalid:?}"
+        );
+
+        let all_keys = [
+            item.key.unwrap(),
+            task.key.unwrap(),
+            upkeep_task.key.unwrap(),
+            moved_item.key.unwrap(),
+            moved_task.key.unwrap(),
+        ];
+        for k in &all_keys {
+            let (prefix, suffix) = k.split_once('-').expect("key has hyphen");
+            assert!(
+                !prefix.is_empty()
+                    && prefix
+                        .chars()
+                        .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit()),
+                "invalid prefix in {k}"
+            );
+            assert!(
+                !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit()),
+                "key {k} must have digits only after '-', never letters like -I"
+            );
+        }
     }
 }

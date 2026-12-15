@@ -110,7 +110,7 @@ pub trait TasksHubApi {
     /// key (`T-7`), alias, or unique ≥8-char UUID prefix.
     #[method(name = "item_get")]
     async fn item_get(&self, id: String) -> RpcResult<tasks::Item>;
-    /// Batch-resolve candidate human-readable task/item keys (e.g. `T-412`, `T-I7`, or moved
+    /// Batch-resolve candidate human-readable task/item keys (e.g. `T-412`, `T-7`, or moved
     /// aliases) for UI linkification. Unknown keys are omitted from the returned map.
     #[method(name = "resolve_task_keys")]
     async fn resolve_task_keys(
