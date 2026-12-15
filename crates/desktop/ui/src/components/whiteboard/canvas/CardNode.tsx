@@ -9,7 +9,7 @@ import { useStore as useZustand } from 'zustand'
 import { CardBoundary, Chip, hostOf, KIND_NAME, LiveBody, Snapshot } from './cards/bodies'
 import { pageViewport } from './cards/PageCard'
 import { useWebPreview, WebFavicon } from './cards/WebCard'
-import { useCanvas, useCardCulled, useCardLod, useIsAnchored, useIsSpot } from './context'
+import { useBoardCard, useCanvas, useCardCulled, useCardLod, useIsAnchored, useIsSpot } from './context'
 import type { Lod } from './lod'
 import { LOCAL, OWNER, versionOf, type Card } from './model'
 import { archive, dim, patchCard, restore } from './ops'
@@ -175,7 +175,7 @@ function Toolbar({ card, refreshPreview, fitNow, resetView }: { card: Card; refr
 }
 
 export const CardNode = memo(function CardNode({ data, selected }: NodeProps<CardNodeType>) {
-  const { card } = data
+  const card = useBoardCard(data.card.id) ?? data.card
   const { store, readOnly } = useCanvas()
   const entered = useZustand(store, (s) => s.entered === card.id)
   const hovered = useZustand(store, (s) => s.hover === card.id)
@@ -300,7 +300,7 @@ function CardFull({ card, selected, level, entered, hovered, isSpot }: { card: C
   useEffect(() => {
     const el = fitBox.current
     if (!el || entered || !live) {
-      setMore(false)
+      setMore((m) => (m ? false : m))
       return
     }
     const check = () => setMore(hidesOverflow(el))

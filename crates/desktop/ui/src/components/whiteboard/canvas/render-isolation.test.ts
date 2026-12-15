@@ -1,0 +1,151 @@
+// Render-isolation guarantees for the whiteboard canvas:
+// 1. A single card's content update (source/versions/title) must NOT rebuild React Flow FlowNodes or re-render sibling cards.
+// 2. Live board slice selectors must isolate unrelated card updates.
+import '../../settings/test-dom'
+import { act, createElement as h, Profiler } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import * as Y from 'yjs'
+import type { CanvasHost } from './api'
+import { nodesOf } from './binding'
+import Canvas from './Canvas'
+import * as ctxMod from './context'
+import { mkBoard, mkCard } from './fixtures/testing'
+import { addCard, setSticky } from './ops'
+import { createWhiteboardStore } from './store'
+import { useBoardSelector } from './useBoard'
+
+const HOST: CanvasHost = {
+  doc: 'wb-iso',
+  blobUrl: async () => null,
+  blobPut: async () => {},
+  capture: async () => null,
+  describePoint: async () => null,
+  liveBudget: 8,
+}
+
+let root: Root
+let el: HTMLDivElement
+
+beforeEach(() => {
+  Element.prototype.setPointerCapture ??= () => {}
+  el = document.createElement('div')
+  document.body.append(el)
+  root = createRoot(el)
+})
+
+afterEach(() => {
+  act(() => root.unmount())
+  el.remove()
+  vi.restoreAllMocks()
+})
+
+describe('whiteboard render isolation', () => {
+  it('nodesOf preserves FlowNode identity when only a card’s content (versions/title) changes', () => {
+    const a1 = mkCard('a', 10, 20, 220, 150, { title: 'Before', versions: [{ source: { t: 'sticky', text: 'v1' }, at: 1, by: 'owner' }] })
+    const b1 = mkCard('b', 300, 20, 220, 150, { title: 'Other' })
+    const board1 = mkBoard({ cards: [a1, b1] })
+    const nodes1 = nodesOf(board1, { selection: [] })
+    const prev = new Map(nodes1.map((n) => [n.id, n]))
+
+    const a2 = { ...a1, title: 'After', versions: [{ source: { t: 'sticky' as const, text: 'v2' }, at: 2, by: 'owner' as const }] }
+    const board2 = { ...board1, cards: { ...board1.cards, a: a2 } }
+    const nodes2 = nodesOf(board2, { selection: [] }, prev)
+
+    expect(nodes2.find((n) => n.id === 'a')).toBe(nodes1.find((n) => n.id === 'a'))
+    expect(nodes2.find((n) => n.id === 'b')).toBe(nodes1.find((n) => n.id === 'b'))
+  })
+
+  it('updating a single card’s source re-renders ONLY that card (0 sibling renders, 0 Canvas/ReactFlow node rebuilds)', async () => {
+    const doc = new Y.Doc()
+    const ids: string[] = []
+    for (let i = 0; i < 12; i++) {
+      ids.push(
+        addCard(doc, {
+          kind: 'sticky',
+          title: `Sticky ${i}`,
+          x: (i % 4) * 260,
+          y: Math.floor(i / 4) * 200,
+          w: 220,
+          h: 150,
+          source: { t: 'sticky', text: `Initial text ${i}` },
+        }),
+      )
+    }
+
+    const store = createWhiteboardStore()
+    const cardRenders = new Map<string, number>()
+    const origUseCardLod = ctxMod.useCardLod
+    vi.spyOn(ctxMod, 'useCardLod').mockImplementation((id) => {
+      cardRenders.set(id, (cardRenders.get(id) ?? 0) + 1)
+      return origUseCardLod(id)
+    })
+
+    let profilerCommits = 0
+    const commitPhases: string[] = []
+    await act(async () => {
+      root.render(
+        h(
+          Profiler,
+          {
+            id: 'canvas-iso',
+            onRender: (_id, phase, actual) => {
+              profilerCommits++
+              commitPhases.push(`${phase}:${actual.toFixed(2)}`)
+            },
+          },
+          h(Canvas, { provider: { doc } as never, store, host: HOST }),
+        ),
+      )
+    })
+
+    // Clear initial mount counts
+    cardRenders.clear()
+    profilerCommits = 0
+    commitPhases.length = 0
+
+    // Mutate ONLY card 0's sticky text (card 0 sits at (0,0) so it is live even in jsdom)
+    const target = ids[0]!
+    await act(async () => {
+      setSticky(doc, target, 'Updated text only on card 0')
+    })
+
+    // Exactly the updated card rendered (and rendered once); every sibling had 0 renders
+    expect(cardRenders.get(target)).toBe(1)
+    for (const id of ids) {
+      if (id !== target) expect(cardRenders.get(id) ?? 0).toBe(0)
+    }
+    // Single isolated commit (no double-commit from Inner -> useEffect -> setNodes)
+    expect(profilerCommits).toBe(1)
+    // And the DOM actually reflects the new text (behavior preserved!)
+    const targetEl = el.querySelector(`[data-card="${target}"]`)
+    expect(targetEl?.textContent).toContain('Updated text only on card 0')
+  })
+
+  it('useBoardSelector skips re-renders when unrelated cards change', async () => {
+    const doc = new Y.Doc()
+    const a = addCard(doc, { kind: 'sticky', title: 'A', x: 0, y: 0, w: 200, h: 120, source: { t: 'sticky', text: 'a' } })
+    const b = addCard(doc, { kind: 'sticky', title: 'B', x: 240, y: 0, w: 200, h: 120, source: { t: 'sticky', text: 'b' } })
+    let renders = 0
+    function Watcher() {
+      renders++
+      const title = useBoardSelector({ doc } as never, (board) => board.cards[a]?.title ?? '')
+      return h('span', { 'data-watch': '' }, title)
+    }
+    await act(async () => {
+      root.render(h(Watcher))
+    })
+    expect(renders).toBe(1)
+    await act(async () => {
+      setSticky(doc, b, 'b updated')
+    })
+    expect(renders).toBe(1)
+    await act(async () => {
+      doc.transact(() => {
+        ;(doc.getMap<Y.Map<unknown>>('cards').get(a))?.set('title', 'A2')
+      })
+    })
+    expect(renders).toBe(2)
+    expect(el.querySelector('[data-watch]')?.textContent).toBe('A2')
+  })
+})

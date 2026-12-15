@@ -39,7 +39,16 @@ export function nodesOf(
     const selected = sel.has(f.id)
     const draggable = !o.readOnly && !o.pan
     const p = prev?.get(f.id)
-    if (p && p.type === 'frame' && p.data.frame === f && p.selected === selected && p.draggable === draggable) {
+    if (
+      p &&
+      p.type === 'frame' &&
+      p.position.x === f.x &&
+      p.position.y === f.y &&
+      p.width === f.w &&
+      p.height === f.h &&
+      p.selected === selected &&
+      p.draggable === draggable
+    ) {
       out.push(p)
     } else {
       out.push({
@@ -61,10 +70,12 @@ export function nodesOf(
     if (
       p &&
       p.type === 'card' &&
-      p.data.card === c &&
       p.parentId === parentId &&
       p.position.x === px &&
       p.position.y === py &&
+      p.width === c.w &&
+      p.height === c.h &&
+      p.zIndex === c.z &&
       p.selected === selected &&
       p.draggable === draggable &&
       p.dragHandle === dragHandle

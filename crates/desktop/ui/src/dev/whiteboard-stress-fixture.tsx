@@ -54,7 +54,6 @@ function makeRng(seed: number) {
   }
 }
 const rng = makeRng(SEED)
-const pick = <T,>(arr: readonly T[]): T => arr[Math.floor(rng() * arr.length)]!
 const padId = (prefix: string, n: number): Id => `${prefix}_${String(n).padStart(6, '0')}`
 
 // ── Synthetic media (PNGs for images & snapshots, HTML pages for mocks, Yjs docs for notes) ──

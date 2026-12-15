@@ -13,6 +13,10 @@ import type { WbStore } from './store'
 
 export type CanvasLiveState = {
   board: Board
+  /** True when the board holds at least one card (avoids scanning keys in selectors). */
+  hasCards: boolean
+  /** Active non-archived placeholder cards (structurally shared; empty singleton when none). */
+  placeholders: readonly Card[]
   lod: Record<Id, Lod>
   /** Off-reach non-live cards reduced to a lightweight shell (recomputed on move end, never per frame). */
   culled: Record<Id, true>
@@ -94,6 +98,11 @@ export function useCardPinnedMarks(id: Id): Mark[] {
 export function useBoardCard(id: Id): Card | undefined {
   const { live } = useCanvas()
   return useZustand(live, (s) => s.board.cards[id])
+}
+
+export function useBoardFrame(id: Id): Frame | undefined {
+  const { live } = useCanvas()
+  return useZustand(live, (s) => s.board.frames[id])
 }
 
 export function useFramePreset(frameId: Id | undefined): Frame['preset'] {

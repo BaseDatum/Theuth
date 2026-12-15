@@ -2,9 +2,11 @@
 // chevrons that point at the agent's off-screen placeholders (design §4.5).
 import { useViewport } from '@xyflow/react'
 import { Archive, ChevronRight, EyeOff, Pin, PinOff, Trash2, X } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { memo, useState } from 'react'
+import { useStore as useZustand } from 'zustand'
+import { useCanvas } from './context'
 import { pad, strokeWorldBox, union } from './geom'
-import type { Board, Box, Card, Id } from './model'
+import type { Box, Card, Id } from './model'
 
 export function LassoPath({ pts }: { pts: [number, number][] }) {
   const { x, y, zoom } = useViewport()
@@ -17,7 +19,9 @@ export function LassoPath({ pts }: { pts: [number, number][] }) {
 }
 
 /** A dashed box around the lassoed strokes (world space, in the viewport portal). */
-export function InkSelection({ board, ids }: { board: Board; ids: Id[] }) {
+export const InkSelection = memo(function InkSelection({ ids }: { ids: Id[] }) {
+  const { live } = useCanvas()
+  const board = useZustand(live, (s) => s.board)
   let u: Box | null = null
   for (const id of ids) {
     const s = board.ink[id]
@@ -31,10 +35,9 @@ export function InkSelection({ board, ids }: { board: Board; ids: Id[] }) {
       <rect x={bx} y={by} width={bw} height={bh} rx={6} fill="none" stroke="var(--fg-accent)" strokeWidth={1.5} strokeDasharray="5 4" vectorEffect="non-scaling-stroke" />
     </svg>
   )
-}
+})
 
-export function SelectionBar(p: {
-  board: Board
+export const SelectionBar = memo(function SelectionBar(p: {
   selection: Id[]
   ink: Id[]
   onDim(tag: string): void
@@ -42,13 +45,15 @@ export function SelectionBar(p: {
   onDelete(): void
   onClear(): void
 }) {
+  const { live } = useCanvas()
+  const board = useZustand(live, (s) => s.board)
   const [tagging, setTagging] = useState(false)
   const [tag, setTag] = useState('')
-  const cards = p.selection.filter((id) => p.board.cards[id]).length
-  const frames = p.selection.filter((id) => p.board.frames[id]).length
-  const links = p.selection.filter((id) => p.board.links[id]).length
-  const marks = p.selection.filter((id) => p.board.marks[id])
-  const pinned = marks.length > 0 && marks.every((id) => p.board.marks[id]!.state === 'pinned')
+  const cards = p.selection.filter((id) => board.cards[id]).length
+  const frames = p.selection.filter((id) => board.frames[id]).length
+  const links = p.selection.filter((id) => board.links[id]).length
+  const marks = p.selection.filter((id) => board.marks[id])
+  const pinned = marks.length > 0 && marks.every((id) => board.marks[id]!.state === 'pinned')
   const parts = [
     cards && `${cards} card${cards === 1 ? '' : 's'}`,
     frames && `${frames} frame${frames === 1 ? '' : 's'}`,
@@ -99,22 +104,17 @@ export function SelectionBar(p: {
       )}
     </div>
   )
-}
+})
 
 /** Chevrons at the canvas edge pointing at placeholders the agent is filling off screen; tap → pan there. */
-export function Offscreen({ board, width, height, onGo }: { board: Board; width: number; height: number; onGo(id: Id): void }) {
-  const placeholders = useMemo(() => {
-    const out: Card[] = []
-    for (const c of Object.values(board.cards)) {
-      if (c.placeholder !== undefined && c.state !== 'archived') out.push(c)
-    }
-    return out
-  }, [board.cards])
+export const Offscreen = memo(function Offscreen({ width, height, onGo }: { width: number; height: number; onGo(id: Id): void }) {
+  const { live } = useCanvas()
+  const placeholders = useZustand(live, (s) => s.placeholders)
   if (width === 0 || height === 0 || placeholders.length === 0) return null
   return <OffscreenInner cards={placeholders} width={width} height={height} onGo={onGo} />
-}
+})
 
-function OffscreenInner({ cards, width, height, onGo }: { cards: Card[]; width: number; height: number; onGo(id: Id): void }) {
+function OffscreenInner({ cards, width, height, onGo }: { cards: readonly Card[]; width: number; height: number; onGo(id: Id): void }) {
   const { x, y, zoom } = useViewport()
   const out: { id: Id; left: number; top: number; angle: number; label: string }[] = []
   for (const c of cards) {

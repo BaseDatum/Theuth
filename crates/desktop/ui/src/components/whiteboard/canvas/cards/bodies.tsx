@@ -61,8 +61,8 @@ function Info({ icon: Icon, lines, children }: { icon: LucideIcon; lines: string
   )
 }
 
-function Sticky({ card, text, editing }: { card: Card; text: string; editing: boolean }) {
-  const { doc, readOnly, enter, stopCapturing } = useCanvas()
+function StickyEditor({ card, text }: { card: Card; text: string }) {
+  const { doc, enter, stopCapturing } = useCanvas()
   const [draft, setDraft] = useState(text)
   const draftRef = useRef(draft)
   draftRef.current = draft
@@ -71,38 +71,41 @@ function Sticky({ card, text, editing }: { card: Card; text: string; editing: bo
   useEffect(() => setDraft(text), [text])
   useEffect(
     () => () => {
-      if (!readOnly && draftRef.current !== textRef.current) {
+      if (draftRef.current !== textRef.current) {
         setSticky(doc, card.id, draftRef.current)
         stopCapturing()
       }
     },
-    [doc, card.id, readOnly, stopCapturing],
+    [doc, card.id, stopCapturing],
   )
-  if (editing && !readOnly) {
-    return (
-      <div className="wb-sticky-text nodrag nopan nowheel">
-        <textarea
-          aria-label={`${card.title || 'Sticky'} text`}
-          autoFocus
-          maxLength={STICKY_MAX}
-          value={draft}
-          onChange={(e) => setDraft(e.target.value)}
-          onBlur={() => {
-            if (draft !== text) {
-              textRef.current = draft
-              setSticky(doc, card.id, draft)
-              stopCapturing()
-            }
-            enter(null)
-          }}
-          onKeyDown={(e) => {
-            if (e.key === 'Escape') (e.target as HTMLTextAreaElement).blur()
-            e.stopPropagation()
-          }}
-        />
-      </div>
-    )
-  }
+  return (
+    <div className="wb-sticky-text nodrag nopan nowheel">
+      <textarea
+        aria-label={`${card.title || 'Sticky'} text`}
+        autoFocus
+        maxLength={STICKY_MAX}
+        value={draft}
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={() => {
+          if (draft !== text) {
+            textRef.current = draft
+            setSticky(doc, card.id, draft)
+            stopCapturing()
+          }
+          enter(null)
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') (e.target as HTMLTextAreaElement).blur()
+          e.stopPropagation()
+        }}
+      />
+    </div>
+  )
+}
+
+function Sticky({ card, text, editing }: { card: Card; text: string; editing: boolean }) {
+  const { readOnly } = useCanvas()
+  if (editing && !readOnly) return <StickyEditor card={card} text={text} />
   return <div className="wb-sticky-text">{text}</div>
 }
 

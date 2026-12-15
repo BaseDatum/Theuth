@@ -7,7 +7,7 @@ import {
   useReactFlow, useViewport, ViewportPortal,
   type Edge, type FinalConnectionState, type Node, type OnConnect, type OnEdgesChange, type OnNodesChange, type Viewport,
 } from '@xyflow/react'
-import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useStore as useZustand } from 'zustand'
 import { MENU_EDIT_EVENT } from '@/lib/menuEditRouter'
 import { useDark } from '@/lib/theme'
@@ -23,7 +23,7 @@ import { CardNode } from './CardNode'
 import { pagePoint, pageViewport } from './cards/PageCard'
 import type { PenMessage } from './penRelay'
 import { composeImage } from './compose'
-import { createCanvasLiveStore, Ctx, type CanvasCtx } from './context'
+import { createCanvasLiveStore, Ctx, useCanvas, type CanvasCtx } from './context'
 import { FrameNode } from './FrameNode'
 import { contains, intersects, pad, scaleOf, shownCards, strokeWorldBox, union } from './geom'
 import { FreeInk, indexInk, indexPinnedMarks } from './InkLayer'
@@ -32,7 +32,7 @@ import { menuOpens, MultiTap, PALM_MS, palmActive, penPoints, pointerKind, route
 import { LinkEdge } from './LinkEdge'
 import { assignLod, BUDGETED, CHEAP, culled, emptyLodState } from './lod'
 import { beside } from './beside'
-import { WB_SCHEMA, type Board, type Box, type Id, type Port, type Stroke } from './model'
+import { WB_SCHEMA, type Board, type Box, type Card, type Id, type Port, type Stroke } from './model'
 import { addCard, addFrame, addLink, addStrokes, eraseStrokes, holdGroup, moveItems, pinMark, raise, setSnap, setSnaps, archive, removeLink, removeFrame, dim } from './ops'
 import { lassoSelect } from './lasso'
 import { InkSelection, LassoPath, Offscreen, SelectionBar } from './Overlays'
@@ -88,9 +88,52 @@ const portOf = (h: string | null | undefined): Port | undefined => {
 type Wet = { id: number; kind: PointerKind; erase: boolean; pts: Pt[]; predicted: Pt[]; t0: number; hasPressure: boolean; samples: StrokeSamples }
 type Rubber = { id: number; x0: number; y0: number; x1: number; y1: number }
 
+const NO_PLACEHOLDERS: readonly Card[] = []
+
+function placeholdersOf(cards: Board['cards'], prev: readonly Card[]): readonly Card[] {
+  const out: Card[] = []
+  for (const c of Object.values(cards)) {
+    if (c.placeholder !== undefined && c.state !== 'archived') out.push(c)
+  }
+  if (out.length === 0) return NO_PLACEHOLDERS
+  if (out.length === prev.length && out.every((c, i) => c === prev[i])) return prev
+  return out
+}
+
+/** True iff any card was added/removed or changed fields that affect LOD or off-reach culling. */
+function cardsLodChanged(prev: Board['cards'], next: Board['cards']): boolean {
+  if (prev === next) return false
+  const prevKeys = Object.keys(prev)
+  const nextKeys = Object.keys(next)
+  if (prevKeys.length !== nextKeys.length) return true
+  for (const k of nextKeys) {
+    const a = prev[k]
+    const b = next[k]
+    if (a === b) continue
+    if (!a || !b) return true
+    if (
+      a.x !== b.x ||
+      a.y !== b.y ||
+      a.w !== b.w ||
+      a.h !== b.h ||
+      a.kind !== b.kind ||
+      a.state !== b.state ||
+      a.pin !== b.pin ||
+      a.fit !== b.fit ||
+      a.placeholder !== b.placeholder ||
+      a.snap !== b.snap
+    ) {
+      return true
+    }
+  }
+  return false
+}
+
 /** B4's anchored nodes (the reply bubble, 262 px wide): beside a card in screen space, on the first side that stays
  *  in the frame (minus `right`, the raised cluster) and covers no other card (`beside.ts`). */
-function Anchored({ items, board, size, right }: { items: NonNullable<WhiteboardCanvasProps['anchored']>; board: Board; size: { w: number; h: number }; right: number }) {
+function Anchored({ items, size, right }: { items: NonNullable<WhiteboardCanvasProps['anchored']>; size: { w: number; h: number }; right: number }) {
+  const { live } = useCanvas()
+  const board = useZustand(live, (s) => s.board)
   const valid = useMemo(
     () =>
       items.filter((a) => {
@@ -160,10 +203,8 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
   const { provider, store, host, embedded, className, outlineWidth = 0, frameRef, anchored, onCanvasTap, onPenActivity, onViewChange, onCardOpen, handle } = props
   const doc = provider.doc
   const src = sourceOf(doc)
-  const board = useSyncExternalStore(src.subscribe, src.get, src.get)
   const dark = useDark()
   const rf = useReactFlow()
-  const readOnly = !!props.readOnly || board.meta.v > WB_SCHEMA
   const wrap = useRef<HTMLDivElement>(null)
   const wetCanvas = useRef<HTMLCanvasElement>(null)
   const undo = useMemo(() => createUndo(doc), [doc])
@@ -175,38 +216,31 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
   const clusterOpen = useZustand(store, (s) => s.clusterOpen)
   const present = useZustand(store, (s) => s.present)
 
-  const boardRef = useRef(board)
-  boardRef.current = board
+  const live = useMemo(() => {
+    const initial = src.get()
+    return createCanvasLiveStore({
+      board: initial,
+      hasCards: Object.keys(initial.cards).length > 0,
+      placeholders: placeholdersOf(initial.cards, NO_PLACEHOLDERS),
+      lod: {},
+      culled: {},
+      anchored: {},
+      spot: null,
+      inkByCard: indexInk(initial.ink),
+      pinnedByCard: indexPinnedMarks(initial.marks),
+    })
+  }, [src])
+  const schemaReadOnly = useZustand(live, (s) => s.board.meta.v > WB_SCHEMA)
+  const bg = useZustand(live, (s) => s.board.meta.bg)
+  const focusAt = useZustand(live, (s) => s.board.meta.focus?.at)
+  const hasCards = useZustand(live, (s) => s.hasCards)
+  const readOnly = !!props.readOnly || schemaReadOnly
+
+  const boardRef = useRef<Board>(live.getState().board)
+  boardRef.current = live.getState().board
   const viewRef = useRef<View>({ x: 0, y: 0, zoom: 1 })
   const captions = useRef(new Map<Id, Caption>()).current
   const frames = useRef(new Map<Id, HTMLIFrameElement>()).current
-  const live = useMemo(
-    () =>
-      createCanvasLiveStore({
-        board: src.get(),
-        lod: {},
-        culled: {},
-        anchored: {},
-        spot: null,
-        inkByCard: indexInk(src.get().ink),
-        pinnedByCard: indexPinnedMarks(src.get().marks),
-      }),
-    [src],
-  )
-  useLayoutEffect(() => {
-    const sync = () => {
-      const next = src.get()
-      const prev = live.getState()
-      if (next === prev.board) return
-      live.setState({
-        board: next,
-        inkByCard: next.ink === prev.board.ink ? prev.inkByCard : indexInk(next.ink, prev.inkByCard),
-        pinnedByCard: next.marks === prev.board.marks ? prev.pinnedByCard : indexPinnedMarks(next.marks, prev.pinnedByCard),
-      })
-    }
-    sync()
-    return src.subscribe(sync)
-  }, [src, live])
   useLayoutEffect(() => {
     const next: Record<Id, true> = {}
     if (anchored) {
@@ -453,7 +487,7 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
       if (lodChanged) scheduleSnapshots()
     }
   }, [captureCard, host.liveBudget, live, scheduleSnapshots, store, worldView])
-  useEffect(recomputeLod, [board, entered, size, recomputeLod])
+  useEffect(recomputeLod, [entered, size, recomputeLod])
   useEffect(() => {
     const t = setInterval(recomputeLod, LOD_TICK_MS)
     return () => clearInterval(t)
@@ -465,16 +499,71 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
   // Space or Hand: a drag pans everywhere, so nothing drags (input.ts `dragIntent`).
   const panAll = spaceHeld || mode === 'hand'
   const prevFlowNodesRef = useRef<Map<Id, FlowNode>>(new Map())
-  const derived = useMemo(() => {
-    const list = nodesOf(board, { selection, readOnly, entered, pan: panAll }, prevFlowNodesRef.current)
-    const map = new Map<Id, FlowNode>()
-    for (const n of list) map.set(n.id, n)
-    prevFlowNodesRef.current = map
-    return list as unknown as Node[]
-  }, [board, selection, readOnly, entered, panAll])
-  const [nodes, setNodes] = useState<Node[]>(derived)
+  const prevDerivedNodesRef = useRef<Node[]>([])
   const dragging = useRef(new Set<Id>())
-  useEffect(() => {
+  const prevFlowEdgesRef = useRef<Map<Id, FlowEdge>>(new Map())
+  const prevRfEdgesRef = useRef<Map<Id, Edge>>(new Map())
+  const prevDerivedEdgesRef = useRef<Edge[]>([])
+
+  const computeNodes = useCallback(
+    (b: Board, opts: { selection: readonly Id[]; readOnly: boolean; entered: Id | null; pan: boolean }): Node[] => {
+      const list = nodesOf(b, opts, prevFlowNodesRef.current)
+      const map = new Map<Id, FlowNode>()
+      for (const n of list) map.set(n.id, n)
+      prevFlowNodesRef.current = map
+      return list as unknown as Node[]
+    },
+    [],
+  )
+
+  const computeEdges = useCallback((b: Board, sel: readonly Id[]): Edge[] => {
+    const raw = edgesOf(b, sel, prevFlowEdgesRef.current)
+    const rawMap = new Map<Id, FlowEdge>()
+    const rfMap = new Map<Id, Edge>()
+    const out = raw.map((e): Edge => {
+      rawMap.set(e.id, e)
+      const arrow = e.data.link.arrow
+      const markerEnd = arrow === 'none' ? undefined : LINK_MARKER
+      const markerStart = arrow === 'both' ? LINK_MARKER : undefined
+      const old = prevRfEdgesRef.current.get(e.id)
+      if (
+        old &&
+        old.data === e.data &&
+        old.selected === e.selected &&
+        old.sourceHandle === e.sourceHandle &&
+        old.targetHandle === e.targetHandle &&
+        old.markerEnd === markerEnd &&
+        old.markerStart === markerStart
+      ) {
+        rfMap.set(e.id, old)
+        return old
+      }
+      const next: Edge = { ...e, markerEnd, markerStart }
+      rfMap.set(e.id, next)
+      return next
+    })
+    prevFlowEdgesRef.current = rawMap
+    prevRfEdgesRef.current = rfMap
+    return out
+  }, [])
+
+  const [nodes, setNodes] = useState<Node[]>(() => {
+    const init = computeNodes(boardRef.current, { selection, readOnly, entered, pan: panAll })
+    prevDerivedNodesRef.current = init
+    return init
+  })
+  // Edges are controlled as nodes are: React Flow's select changes (a click on a link) must land, or the click selects
+  // nothing and `onSelectionChange` never sees the link.
+  const [edges, setEdges] = useState<Edge[]>(() => {
+    const init = computeEdges(boardRef.current, selection)
+    prevDerivedEdgesRef.current = init
+    return init
+  })
+
+  const applyDerivedNodes = useCallback((derived: Node[]) => {
+    const prevDerived = prevDerivedNodesRef.current
+    if (prevDerived.length === derived.length && prevDerived.every((n, i) => n === derived[i])) return
+    prevDerivedNodesRef.current = derived
     setNodes((prev) => {
       const old = new Map(prev.map((n) => [n.id, n]))
       let same = prev.length === derived.length
@@ -508,47 +597,65 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
       })
       return same ? prev : next
     })
-  }, [derived])
+  }, [])
+
+  const applyDerivedEdges = useCallback((derived: Edge[]) => {
+    const prevDerived = prevDerivedEdgesRef.current
+    if (prevDerived.length === derived.length && prevDerived.every((e, i) => e === derived[i])) return
+    prevDerivedEdgesRef.current = derived
+    setEdges((prev) => (prev.length === derived.length && prev.every((e, i) => e === derived[i]) ? prev : derived))
+  }, [])
+
+  const rfOptsRef = useRef({ selection, readOnly, entered, pan: panAll })
+  rfOptsRef.current = { selection, readOnly, entered, pan: panAll }
+  const recomputeLodRef = useRef(recomputeLod)
+  recomputeLodRef.current = recomputeLod
+
+  // Sync nodes & edges when view-side options (selection, readOnly, entered, panAll) change.
+  const firstOpts = useRef(true)
+  useLayoutEffect(() => {
+    if (firstOpts.current) {
+      firstOpts.current = false
+      return
+    }
+    const b = boardRef.current
+    applyDerivedNodes(computeNodes(b, { selection, readOnly, entered, pan: panAll }))
+    applyDerivedEdges(computeEdges(b, selection))
+  }, [selection, readOnly, entered, panAll, computeNodes, computeEdges, applyDerivedNodes, applyDerivedEdges])
+
+  // Single Yjs board subscription: updates `live` store (re-rendering ONLY the touched card/frame), and rebuilds React Flow
+  // nodes/edges/LOD ONLY when structural or geometric fields actually changed — content-only card edits never re-render `Inner`.
+  useLayoutEffect(() => {
+    const sync = () => {
+      const next = src.get()
+      const prev = live.getState()
+      if (next === prev.board) return
+      const prevBoard = prev.board
+      boardRef.current = next
+      const lodDirty = next.cards !== prevBoard.cards && cardsLodChanged(prevBoard.cards, next.cards)
+      live.setState({
+        board: next,
+        hasCards: next.cards === prevBoard.cards ? prev.hasCards : Object.keys(next.cards).length > 0,
+        placeholders: next.cards === prevBoard.cards ? prev.placeholders : placeholdersOf(next.cards, prev.placeholders),
+        inkByCard: next.ink === prevBoard.ink ? prev.inkByCard : indexInk(next.ink, prev.inkByCard),
+        pinnedByCard: next.marks === prevBoard.marks ? prev.pinnedByCard : indexPinnedMarks(next.marks, prev.pinnedByCard),
+      })
+      if (next.cards !== prevBoard.cards || next.frames !== prevBoard.frames) {
+        applyDerivedNodes(computeNodes(next, rfOptsRef.current))
+      }
+      if (next.links !== prevBoard.links || lodDirty) {
+        applyDerivedEdges(computeEdges(next, rfOptsRef.current.selection))
+      }
+      if (lodDirty) {
+        recomputeLodRef.current()
+      }
+    }
+    sync()
+    return src.subscribe(sync)
+  }, [src, live, computeNodes, computeEdges, applyDerivedNodes, applyDerivedEdges])
+
   // `deleteKeyCode` is off, so no remove changes arrive: deletion is the owner's archive (keyboard/toolbar).
   const onNodesChange: OnNodesChange = useCallback((changes) => setNodes((ns) => changes.applyTo(ns)), [])
-  const prevFlowEdgesRef = useRef<Map<Id, FlowEdge>>(new Map())
-  const prevRfEdgesRef = useRef<Map<Id, Edge>>(new Map())
-  const derivedEdges = useMemo(() => {
-    const raw = edgesOf(board, selection, prevFlowEdgesRef.current)
-    const rawMap = new Map<Id, FlowEdge>()
-    const rfMap = new Map<Id, Edge>()
-    const out = raw.map((e): Edge => {
-      rawMap.set(e.id, e)
-      const arrow = e.data.link.arrow
-      const markerEnd = arrow === 'none' ? undefined : LINK_MARKER
-      const markerStart = arrow === 'both' ? LINK_MARKER : undefined
-      const old = prevRfEdgesRef.current.get(e.id)
-      if (
-        old &&
-        old.data === e.data &&
-        old.selected === e.selected &&
-        old.sourceHandle === e.sourceHandle &&
-        old.targetHandle === e.targetHandle &&
-        old.markerEnd === markerEnd &&
-        old.markerStart === markerStart
-      ) {
-        rfMap.set(e.id, old)
-        return old
-      }
-      const next: Edge = { ...e, markerEnd, markerStart }
-      rfMap.set(e.id, next)
-      return next
-    })
-    prevFlowEdgesRef.current = rawMap
-    prevRfEdgesRef.current = rfMap
-    return out
-  }, [board, selection])
-  // Edges are controlled as nodes are: React Flow's select changes (a click on a link) must land, or the click selects
-  // nothing and `onSelectionChange` never sees the link.
-  const [edges, setEdges] = useState<Edge[]>(derivedEdges)
-  useEffect(() => {
-    setEdges((prev) => (prev.length === derivedEdges.length && prev.every((e, i) => e === derivedEdges[i]) ? prev : derivedEdges))
-  }, [derivedEdges])
   const onEdgesChange: OnEdgesChange = useCallback((changes) => setEdges((es) => changes.applyTo(es)), [])
 
   // ---- owner actions shared with nodes ----
@@ -584,7 +691,6 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
   }, [boxOf, live, liveAvailableRect, rf])
 
   // Follow (P4 stretch): when on, the agent's `wb_focus` moves this viewport.
-  const focusAt = board.meta.focus?.at
   useEffect(() => {
     const f = boardRef.current.meta.focus
     if (!f || !store.getState().follow) return
@@ -1335,8 +1441,7 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
     recomputeLod()
   }, [onViewChange, recomputeLod, rf, setZoomVar])
   // The document often arrives after mount (engine sync): fit once when the first cards show up, unless the owner moved.
-  const fitted = useRef(Object.keys(board.cards).length > 0)
-  const hasCards = Object.keys(board.cards).length > 0
+  const fitted = useRef(hasCards)
   useEffect(() => {
     if (fitted.current || !hasCards) return
     fitted.current = true
@@ -1407,7 +1512,7 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
   }, [doc, readOnly, undo])
 
   const focusAnimated = useCallback((id: Id) => focus(id, { animate: true }), [focus])
-  const bg = board.meta.bg
+  const markMenuMark = useZustand(live, (s) => (markMenu ? s.board.marks[markMenu.mark] : undefined))
   const cls = ['wb-canvas relative size-full', mode === 'link' && 'link-mode', className].filter(Boolean).join(' ')
   // The pointer's cursor follows the latched tool: React Flow's grab hand only to pan (no ink tool, Space held, a drag).
   const cursor = readOnly || spaceHeld ? undefined : mode === 'draw' ? 'ink' : mode === 'erase' ? 'erase' : undefined
@@ -1461,7 +1566,7 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
           {bg === 'grid' && <Background variant={BackgroundVariant.Lines} gap={44} color={BG_GRID_COLOR} />}
           <ViewportPortal>
             <FreeInk />
-            {inkSel.length > 0 && !present && <InkSelection board={board} ids={inkSel} />}
+            {inkSel.length > 0 && !present && <InkSelection ids={inkSel} />}
           </ViewportPortal>
           {clusterOpen && !present && (
             <Panel position="top-left" className="wb-attribution">
@@ -1470,16 +1575,16 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
               </a>
             </Panel>
           )}
-          {anchored && anchored.length > 0 && !present && <Anchored items={anchored} board={board} size={size} right={clusterOpen ? 94 : 24} />}
+          {anchored && anchored.length > 0 && !present && <Anchored items={anchored} size={size} right={clusterOpen ? 94 : 24} />}
         </ReactFlow>
         <canvas ref={wetCanvas} className="wb-wet" aria-hidden />
         <div ref={hoverDot} className="wb-hover" data-hover-preview="" hidden aria-hidden />
         {rubber && <RubberBand r={rubber} />}
         {lasso && <LassoPath pts={lasso.pts} />}
-        {!present && <Offscreen board={board} width={size.w} height={size.h} onGo={focusAnimated} />}
-        {markMenu && !present && board.marks[markMenu.mark] && (
+        {!present && <Offscreen width={size.w} height={size.h} onGo={focusAnimated} />}
+        {markMenu && !present && markMenuMark && (
           <Menu x={markMenu.x} y={markMenu.y}>
-            {board.marks[markMenu.mark]!.state === 'pinned' ? (
+            {markMenuMark.state === 'pinned' ? (
               <button type="button" onClick={() => { pinMark(doc, markMenu.mark, false); undo.stopCapturing(); setMarkMenu(null) }}>
                 Unpin mark
               </button>
@@ -1495,11 +1600,10 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
         )}
         {!readOnly && !present && (inkSel.length > 0 || selection.length > 1) && (
           <SelectionBar
-            board={board}
             selection={selection}
             ink={inkSel}
-            onDim={(tag) => { dim(doc, selection.filter((id) => board.cards[id]), tag); undo.stopCapturing() }}
-            onPin={(pinned) => { for (const id of selection) if (board.marks[id]) pinMark(doc, id, pinned); undo.stopCapturing() }}
+            onDim={(tag) => { dim(doc, selection.filter((id) => boardRef.current.cards[id]), tag); undo.stopCapturing() }}
+            onPin={(pinned) => { for (const id of selection) if (boardRef.current.marks[id]) pinMark(doc, id, pinned); undo.stopCapturing() }}
             onDelete={deleteSelection}
             onClear={() => { store.getState().set({ selection: [] }); setInkSel([]) }}
           />
