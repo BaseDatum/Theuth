@@ -6,11 +6,7 @@ export interface McpAppHostBridge {
 }
 
 const defaultBridge: McpAppHostBridge = {
-  openLink: (url: string) => {
-    if (/^https?:\/\//i.test(url) && typeof window !== 'undefined') {
-      window.open(url, '_blank', 'noopener,noreferrer')
-    }
-  },
+  openLink: () => {},
   copyText: copyToClipboardSafe,
 }
 
