@@ -300,11 +300,14 @@ pub(crate) trait CallAudioBridge: Send + Sync {
     fn speech_flush(&self);
 }
 
+/// Thread-safe UI event mirror callback (no-op when `WKWebView` is suspended).
+pub(crate) type UiEmitFn = Arc<dyn Fn(&str, serde_json::Value) + Send + Sync>;
+
 /// Unified 1:1 lifecycle coordinator binding `CallAudioBridge` (CallKit + AVAudioEngine)
 /// to `CallSession` (Noise WebSocket), with zero `WKWebView` dependency during a live call.
 pub(crate) struct CallController {
     bridge: Arc<dyn CallAudioBridge>,
-    ui_emit: Arc<dyn Fn(&str, serde_json::Value) + Send + Sync>,
+    ui_emit: UiEmitFn,
     active: Mutex<Option<ActiveCall>>,
     next_gen: Mutex<u64>,
 }
@@ -320,10 +323,7 @@ struct ActiveCall {
 pub const CALL_EVENT_NAME: &str = "ios-call-event";
 
 impl CallController {
-    pub(crate) fn new(
-        bridge: Arc<dyn CallAudioBridge>,
-        ui_emit: Arc<dyn Fn(&str, serde_json::Value) + Send + Sync>,
-    ) -> Arc<Self> {
+    pub(crate) fn new(bridge: Arc<dyn CallAudioBridge>, ui_emit: UiEmitFn) -> Arc<Self> {
         Arc::new(Self {
             bridge,
             ui_emit,
@@ -1712,6 +1712,8 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
     use tokio::net::TcpListener;
 
+    type RecordedAudioFrame = (Vec<u8>, Option<u32>, Option<String>);
+
     /// In-process mock relay + Noise responder + Talk RPC engine for integration tests.
     struct MockEngine {
         relay_url: String,
@@ -1720,7 +1722,7 @@ mod tests {
         engine_mldsa_pub: String,
         connections: Arc<AtomicU32>,
         reattach_calls: Arc<AtomicU32>,
-        audio_frames: Arc<Mutex<Vec<(Vec<u8>, Option<u32>, Option<String>)>>>,
+        audio_frames: Arc<Mutex<Vec<RecordedAudioFrame>>>,
         pong_received: Arc<AtomicBool>,
         stop_received: Arc<AtomicBool>,
         drop_first_conn: Arc<Notify>,
@@ -1794,8 +1796,8 @@ mod tests {
                     let talk_slot = s_talk.clone();
 
                     tokio::spawn(async move {
-                        let Ok(mut ws) = tokio_tungstenite::accept_hdr_async(
-                            accept,
+                        #[allow(clippy::result_large_err)]
+                        let accept_cb =
                             |_req: &tokio_tungstenite::tungstenite::handshake::server::Request,
                              mut resp: tokio_tungstenite::tungstenite::handshake::server::Response| {
                                 resp.headers_mut().insert(
@@ -1805,9 +1807,9 @@ mod tests {
                                     ),
                                 );
                                 Ok(resp)
-                            },
-                        )
-                        .await
+                            };
+                        let Ok(mut ws) =
+                            tokio_tungstenite::accept_hdr_async(accept, accept_cb).await
                         else {
                             return;
                         };
