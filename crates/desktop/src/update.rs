@@ -3,11 +3,9 @@
 //! window; the webview only receives `update-ready` and `update-check-state`.
 
 use std::cmp::Ordering;
-use std::path::Path;
-#[cfg(any(target_os = "macos", target_os = "linux", test))]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use tauri::plugin::TauriPlugin;
@@ -469,6 +467,9 @@ enum UpdateStageEvent {
         done: u64,
         total: Option<u64>,
     },
+    Verifying {
+        version: String,
+    },
     Ready {
         version: String,
     },
@@ -684,8 +685,11 @@ async fn download_verify_and_stage<D: UpdateDownloader>(
         DownloadOutcome::Downloaded(u, b) => (u, b),
         DownloadOutcome::KeepExisting(existing) => return Ok(existing),
     };
-    verify(&update, &bytes)?;
     let version = update.version().to_owned();
+    emit(UpdateStageEvent::Verifying {
+        version: version.clone(),
+    });
+    verify(&update, &bytes)?;
     tracing::info!("update: {version} verified, installs at quit");
     stage(update, bytes);
     emit(UpdateStageEvent::Ready {
@@ -762,17 +766,34 @@ fn keep_staged(held: Option<String>, candidate: Option<&str>) -> Option<Option<S
     }
 }
 
+/// Phase observer passed into [`check_inner`] so the local desktop update host can stream
+/// `checking` → `downloading` → `verifying` phases back to the engine during remote updates.
+type PhaseObserver = Arc<dyn Fn(&str, Option<&str>) + Send + Sync>;
+
 /// One check: serialize → manifest → compare → download (minisign-verified) → park in [`Pending`].
 /// `Some(version)` when an update is parked (now or from an earlier check), `None` when current.
 async fn check(app: &AppHandle) -> anyhow::Result<Option<String>> {
+    check_inner(app, None).await
+}
+
+async fn check_inner(
+    app: &AppHandle,
+    observer: Option<PhaseObserver>,
+) -> anyhow::Result<Option<String>> {
     let pending = app.state::<Pending>();
     let _check_guard = pending.check_lock.lock().await;
     let _idle = IdleOnDrop { app };
     emit_check_state(app, CheckState::Checking);
-    check_locked(app).await
+    if let Some(obs) = &observer {
+        obs("checking", None);
+    }
+    check_locked(app, observer).await
 }
 
-async fn check_locked(app: &AppHandle) -> anyhow::Result<Option<String>> {
+async fn check_locked(
+    app: &AppHandle,
+    observer: Option<PhaseObserver>,
+) -> anyhow::Result<Option<String>> {
     // Re-read `<data_dir>/config.yaml` on every check so channel changes take effect
     // without restarting the desktop app.
     let data_dir = crate::launch::data_dir();
@@ -881,20 +902,44 @@ async fn check_locked(app: &AppHandle) -> anyhow::Result<Option<String>> {
     };
     let fallback_urls = parsed_fallback_urls();
     let emit_app = app.clone();
+    let last_downloading = Mutex::new(None::<String>);
     let emit: StageSink = Arc::new(move |event: UpdateStageEvent| match event {
         UpdateStageEvent::Downloading {
             version,
             done,
             total,
-        } => emit_check_state(
-            &emit_app,
-            CheckState::Downloading {
-                version: &version,
-                done,
-                total,
-            },
-        ),
+        } => {
+            if let Some(obs) = &observer {
+                let is_new = last_downloading.lock().ok().is_some_and(|mut prev| {
+                    if prev.as_deref() == Some(version.as_str()) {
+                        false
+                    } else {
+                        *prev = Some(version.clone());
+                        true
+                    }
+                });
+                if is_new {
+                    obs("downloading", Some(&version));
+                }
+            }
+            emit_check_state(
+                &emit_app,
+                CheckState::Downloading {
+                    version: &version,
+                    done,
+                    total,
+                },
+            );
+        }
+        UpdateStageEvent::Verifying { version } => {
+            if let Some(obs) = &observer {
+                obs("verifying", Some(&version));
+            }
+        }
         UpdateStageEvent::Ready { version } => {
+            if let Some(obs) = &observer {
+                obs("installing", Some(&version));
+            }
             if let Err(e) = emit_app.emit("update-ready", serde_json::json!({ "version": version }))
             {
                 tracing::warn!(error = %e, "update: failed to emit update-ready");
@@ -927,17 +972,322 @@ pub async fn check_update(app: AppHandle) -> Result<Option<String>, String> {
     check(&app).await.map_err(|e| format!("{e:#}"))
 }
 
+/// Core of [`install_update`]: verifies a verified update is staged, arms `restart`,
+/// and invokes `request_quit` (in production: [`crate::quit::request`]).
+fn trigger_install_and_restart<T>(
+    staged: &Mutex<Option<T>>,
+    restart: &AtomicBool,
+    request_quit: impl FnOnce(),
+) -> Result<(), String> {
+    if staged.lock().is_ok_and(|p| p.is_none()) {
+        return Err("no update downloaded".into());
+    }
+    restart.store(true, SeqCst);
+    request_quit();
+    Ok(())
+}
+
 /// Settings › General › Install and restart: the same quit as the menu's (163 D7: overlay titled "Restarting to
 /// update", RPC `shutdown`, the quit worker), the bundle swap in `RunEvent::Exit`, then the relaunch.
+///
+/// Both the desktop Settings button and remote `update_apply` (handed off via [`start_host`]) execute
+/// this exact function so there is one install-and-relaunch path.
 #[tauri::command]
 pub fn install_update(app: AppHandle) -> Result<(), String> {
     let pending = app.state::<Pending>();
-    if pending.update.lock().is_ok_and(|p| p.is_none()) {
-        return Err("no update downloaded".into());
+    trigger_install_and_restart(&pending.update, &pending.restart, || {
+        crate::quit::request(&app);
+    })
+}
+
+/// Discovery record written atomically at `<data_dir>/desktop-update.json` (mode `0600`)
+/// while `theuth-desktop` is running so the bundled engine sidecar hands remote `update_apply`
+/// requests to the desktop updater instead of running a parallel installer.
+const DESKTOP_UPDATE_FILE: &str = "desktop-update.json";
+const HOST_HEADER_READ_TIMEOUT: Duration = Duration::from_secs(5);
+const HOST_MAX_HEADER_BYTES: usize = 8 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct DesktopUpdateRecord {
+    pid: u32,
+    port: u16,
+    token: String,
+}
+
+trait UpdateHostBackend: Send + Sync {
+    fn check(&self, on_phase: PhaseObserver) -> BoxFuture<'_, anyhow::Result<Option<String>>>;
+    fn install(&self) -> Result<(), String>;
+}
+
+struct TauriUpdateHostBackend {
+    app: AppHandle,
+}
+
+impl UpdateHostBackend for TauriUpdateHostBackend {
+    fn check(&self, on_phase: PhaseObserver) -> BoxFuture<'_, anyhow::Result<Option<String>>> {
+        Box::pin(async move { check_inner(&self.app, Some(on_phase)).await })
     }
-    pending.restart.store(true, SeqCst);
-    crate::quit::request(&app);
-    Ok(())
+
+    fn install(&self) -> Result<(), String> {
+        install_update(self.app.clone())
+    }
+}
+
+struct DesktopUpdateHost {
+    abort: tokio::task::AbortHandle,
+    record_path: PathBuf,
+    pid: u32,
+    port: u16,
+    #[cfg_attr(not(test), allow(dead_code))]
+    token: String,
+}
+
+impl DesktopUpdateHost {
+    async fn bind(data_dir: PathBuf, backend: Arc<dyn UpdateHostBackend>) -> anyhow::Result<Self> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        let pid = std::process::id();
+        let token = hex::encode(rand::random::<[u8; 32]>());
+
+        std::fs::create_dir_all(&data_dir)?;
+        let record_path = data_dir.join(DESKTOP_UPDATE_FILE);
+        let record = DesktopUpdateRecord {
+            pid,
+            port,
+            token: token.clone(),
+        };
+        let bytes = serde_json::to_vec(&record)?;
+        platform::files::write_private(&record_path, &bytes)?;
+
+        let expected_auth = format!("Bearer {token}");
+        let handle = tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let backend = Arc::clone(&backend);
+                let expected_auth = expected_auth.clone();
+                tokio::spawn(async move {
+                    handle_host_connection(stream, &expected_auth, backend).await;
+                });
+            }
+        });
+
+        Ok(Self {
+            abort: handle.abort_handle(),
+            record_path,
+            pid,
+            port,
+            token,
+        })
+    }
+
+    fn shutdown(self) {
+        self.abort.abort();
+        remove_record_if_pid(&self.record_path, self.pid);
+    }
+}
+
+fn remove_record_if_pid(path: &Path, pid: u32) {
+    let owned = std::fs::read(path)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<DesktopUpdateRecord>(&b).ok())
+        .is_some_and(|r| r.pid == pid);
+    if owned {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+fn ct_eq(a: &str, b: &str) -> bool {
+    a.len() == b.len()
+        && a.bytes()
+            .zip(b.bytes())
+            .fold(0u8, |acc, (x, y)| acc | (x ^ y))
+            == 0
+}
+
+async fn write_json_response(
+    stream: &mut tokio::net::TcpStream,
+    status: &str,
+    body: &serde_json::Value,
+) {
+    use tokio::io::AsyncWriteExt as _;
+    let payload = body.to_string();
+    let head = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        payload.len()
+    );
+    let _ = stream.write_all(head.as_bytes()).await;
+    let _ = stream.write_all(payload.as_bytes()).await;
+    let _ = stream.flush().await;
+}
+
+async fn write_ndjson_chunk(
+    stream: &mut tokio::net::TcpStream,
+    line: &str,
+) -> std::io::Result<()> {
+    use tokio::io::AsyncWriteExt as _;
+    let chunk = format!("{:x}\r\n{line}\n\r\n", line.len() + 1);
+    stream.write_all(chunk.as_bytes()).await?;
+    stream.flush().await
+}
+
+async fn handle_host_connection(
+    mut stream: tokio::net::TcpStream,
+    expected_auth: &str,
+    backend: Arc<dyn UpdateHostBackend>,
+) {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let mut req = Vec::with_capacity(512);
+    let mut buf = [0u8; 1024];
+    let header_end = tokio::time::timeout(HOST_HEADER_READ_TIMEOUT, async {
+        loop {
+            if let Some(pos) = req.windows(4).position(|w| w == b"\r\n\r\n") {
+                return Some(pos);
+            }
+            if req.len() >= HOST_MAX_HEADER_BYTES {
+                return None;
+            }
+            match stream.read(&mut buf).await {
+                Ok(0) | Err(_) => return None,
+                Ok(n) => req.extend_from_slice(&buf[..n]),
+            }
+        }
+    })
+    .await
+    .ok()
+    .flatten();
+
+    let Some(header_end) = header_end else {
+        return;
+    };
+    let head = String::from_utf8_lossy(&req[..header_end]);
+    let mut lines = head.lines();
+    let request_line = lines.next().unwrap_or_default();
+    let mut parts = request_line.split_whitespace();
+    let method = parts.next().unwrap_or_default();
+    let path = parts.next().unwrap_or_default();
+
+    let authorized = lines.any(|line| {
+        line.split_once(':').is_some_and(|(k, v)| {
+            k.eq_ignore_ascii_case("authorization") && ct_eq(v.trim(), expected_auth)
+        })
+    });
+    if !authorized {
+        write_json_response(
+            &mut stream,
+            "401 Unauthorized",
+            &serde_json::json!({ "error": "unauthorized" }),
+        )
+        .await;
+        return;
+    }
+
+    match (method, path) {
+        ("POST", "/update/check") => {
+            let hdr = "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+            if stream.write_all(hdr.as_bytes()).await.is_err() || stream.flush().await.is_err() {
+                return;
+            }
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+            let tx_cb = tx.clone();
+            let observer: PhaseObserver = Arc::new(move |phase, version| {
+                let line = match version {
+                    Some(v) => serde_json::json!({ "phase": phase, "version": v }).to_string(),
+                    None => serde_json::json!({ "phase": phase }).to_string(),
+                };
+                let _ = tx_cb.send(line);
+            });
+
+            let check_task = tokio::spawn(async move {
+                let result = backend.check(observer).await;
+                let final_line = match result {
+                    Ok(Some(version)) => {
+                        serde_json::json!({ "outcome": "ready", "version": version }).to_string()
+                    }
+                    Ok(None) => serde_json::json!({ "outcome": "up_to_date" }).to_string(),
+                    Err(e) => {
+                        serde_json::json!({ "outcome": "error", "message": format!("{e:#}") })
+                            .to_string()
+                    }
+                };
+                let _ = tx.send(final_line);
+            });
+
+            while let Some(line) = rx.recv().await {
+                if write_ndjson_chunk(&mut stream, &line).await.is_err() {
+                    break;
+                }
+            }
+            let _ = check_task.await;
+            let _ = stream.write_all(b"0\r\n\r\n").await;
+            let _ = stream.flush().await;
+        }
+        ("POST", "/update/install") => match backend.install() {
+            Ok(()) => {
+                write_json_response(&mut stream, "200 OK", &serde_json::json!({ "ok": true }))
+                    .await;
+            }
+            Err(msg) => {
+                write_json_response(
+                    &mut stream,
+                    "409 Conflict",
+                    &serde_json::json!({ "error": msg }),
+                )
+                .await;
+            }
+        },
+        _ => {
+            write_json_response(
+                &mut stream,
+                "404 Not Found",
+                &serde_json::json!({ "error": "not found" }),
+            )
+            .await;
+        }
+    }
+}
+
+static UPDATE_HOST: OnceLock<Mutex<Option<DesktopUpdateHost>>> = OnceLock::new();
+
+fn host_slot() -> &'static Mutex<Option<DesktopUpdateHost>> {
+    UPDATE_HOST.get_or_init(|| Mutex::new(None))
+}
+
+/// Start the private loopback update host so the bundled engine sidecar can hand remote
+/// `update_apply` requests to this desktop app's [`check_inner`] and [`install_update`].
+pub fn start_host(app: &AppHandle) {
+    let data_dir = crate::launch::data_dir();
+    let backend: Arc<dyn UpdateHostBackend> = Arc::new(TauriUpdateHostBackend { app: app.clone() });
+    match tauri::async_runtime::block_on(DesktopUpdateHost::bind(data_dir, backend)) {
+        Ok(host) => {
+            tracing::info!(
+                port = host.port,
+                pid = host.pid,
+                "update: started desktop update host"
+            );
+            let mut guard = host_slot().lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(old) = guard.replace(host) {
+                old.shutdown();
+            }
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "update: failed to start desktop update host");
+        }
+    }
+}
+
+/// Stop the desktop update host and remove `<data_dir>/desktop-update.json` if owned by this PID.
+/// Idempotent: safe to call from both `RunEvent::Exit` and `quit::on_exit`.
+pub fn shutdown_host() {
+    let taken = host_slot()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take();
+    if let Some(host) = taken {
+        host.shutdown();
+    }
 }
 
 /// Exit the process so `RunEvent::Exit` runs [`install_pending`].
@@ -2055,5 +2405,195 @@ mod tests {
             }),
             "expected WARN event naming stalled endpoint {stalled_url}, captured: {logged:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn desktop_update_host_reaches_same_install_function_as_button() {
+        struct MockHostBackend {
+            staged: Arc<Mutex<Option<String>>>,
+            restart: Arc<AtomicBool>,
+            quit_calls: Arc<AtomicU64>,
+            check_result: Arc<Mutex<Result<Option<String>, String>>>,
+        }
+
+        impl UpdateHostBackend for MockHostBackend {
+            fn check(
+                &self,
+                on_phase: PhaseObserver,
+            ) -> BoxFuture<'_, anyhow::Result<Option<String>>> {
+                let staged = Arc::clone(&self.staged);
+                let check_result = Arc::clone(&self.check_result);
+                Box::pin(async move {
+                    on_phase("checking", None);
+                    let res = check_result.lock().unwrap().clone();
+                    match res {
+                        Ok(Some(ver)) => {
+                            on_phase("downloading", Some(&ver));
+                            on_phase("verifying", Some(&ver));
+                            *staged.lock().unwrap() = Some(ver.clone());
+                            on_phase("installing", Some(&ver));
+                            Ok(Some(ver))
+                        }
+                        Ok(None) => Ok(None),
+                        Err(msg) => anyhow::bail!("{msg}"),
+                    }
+                })
+            }
+
+            fn install(&self) -> Result<(), String> {
+                let quit_calls = Arc::clone(&self.quit_calls);
+                trigger_install_and_restart(&self.staged, &self.restart, move || {
+                    quit_calls.fetch_add(1, SeqCst);
+                })
+            }
+        }
+
+        let dir = scratch("desktop-host");
+        std::fs::create_dir_all(&dir).unwrap();
+        let staged = Arc::new(Mutex::new(None::<String>));
+        let restart = Arc::new(AtomicBool::new(false));
+        let quit_calls = Arc::new(AtomicU64::new(0));
+        let check_result = Arc::new(Mutex::new(Ok(Some("2.46.0".to_owned()))));
+
+        let backend: Arc<dyn UpdateHostBackend> = Arc::new(MockHostBackend {
+            staged: Arc::clone(&staged),
+            restart: Arc::clone(&restart),
+            quit_calls: Arc::clone(&quit_calls),
+            check_result: Arc::clone(&check_result),
+        });
+        let host = DesktopUpdateHost::bind(dir.clone(), backend).await.unwrap();
+
+        // Discovery record is written with our pid, port, and token.
+        let rec: DesktopUpdateRecord =
+            serde_json::from_slice(&std::fs::read(dir.join(DESKTOP_UPDATE_FILE)).unwrap()).unwrap();
+        assert_eq!(rec.pid, std::process::id());
+        assert_eq!(rec.port, host.port);
+        assert_eq!(rec.token, host.token);
+
+        let client = reqwest::Client::new();
+        let base = format!("http://127.0.0.1:{}", host.port);
+
+        // 1. Missing or wrong token is rejected with 401 and does not run install.
+        let unauth = client
+            .post(format!("{base}/update/install"))
+            .header("Authorization", "Bearer wrong-token")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauth.status(), reqwest::StatusCode::UNAUTHORIZED);
+        assert_eq!(quit_calls.load(SeqCst), 0);
+
+        // 2. Calling install before anything is staged fails cleanly with the exact
+        // same error as the desktop button (`no update downloaded`).
+        let no_staged = client
+            .post(format!("{base}/update/install"))
+            .header("Authorization", format!("Bearer {}", host.token))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(no_staged.status(), reqwest::StatusCode::CONFLICT);
+        let err_body: serde_json::Value = no_staged.json().await.unwrap();
+        assert_eq!(err_body["error"], "no update downloaded");
+        assert!(!restart.load(SeqCst));
+        assert_eq!(quit_calls.load(SeqCst), 0);
+
+        // 3. Calling `/update/check` streams checking -> downloading -> verifying -> ready
+        // and stages the update in `Pending`.
+        let check_resp = client
+            .post(format!("{base}/update/check"))
+            .header("Authorization", format!("Bearer {}", host.token))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(check_resp.status(), reqwest::StatusCode::OK);
+        let body = check_resp.text().await.unwrap();
+        let lines: Vec<serde_json::Value> = body
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(
+            lines,
+            vec![
+                serde_json::json!({ "phase": "checking" }),
+                serde_json::json!({ "phase": "downloading", "version": "2.46.0" }),
+                serde_json::json!({ "phase": "verifying", "version": "2.46.0" }),
+                serde_json::json!({ "phase": "installing", "version": "2.46.0" }),
+                serde_json::json!({ "outcome": "ready", "version": "2.46.0" }),
+            ]
+        );
+        assert_eq!(staged.lock().unwrap().as_deref(), Some("2.46.0"));
+
+        // 4. Calling `/update/install` runs the exact same `trigger_install_and_restart`
+        // function that the desktop Settings button invokes.
+        let install_resp = client
+            .post(format!("{base}/update/install"))
+            .header("Authorization", format!("Bearer {}", host.token))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(install_resp.status(), reqwest::StatusCode::OK);
+        assert!(restart.load(SeqCst));
+        assert_eq!(quit_calls.load(SeqCst), 1);
+
+        // 5. Up-to-date and error outcomes stream cleanly on `/update/check`.
+        *check_result.lock().unwrap() = Ok(None);
+        let up_to_date = client
+            .post(format!("{base}/update/check"))
+            .header("Authorization", format!("Bearer {}", host.token))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        let utd_lines: Vec<serde_json::Value> = up_to_date
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(
+            utd_lines,
+            vec![
+                serde_json::json!({ "phase": "checking" }),
+                serde_json::json!({ "outcome": "up_to_date" }),
+            ]
+        );
+
+        *check_result.lock().unwrap() = Err("signature check failed".to_owned());
+        let failed = client
+            .post(format!("{base}/update/check"))
+            .header("Authorization", format!("Bearer {}", host.token))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        let fail_lines: Vec<serde_json::Value> = failed
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(
+            fail_lines,
+            vec![
+                serde_json::json!({ "phase": "checking" }),
+                serde_json::json!({ "outcome": "error", "message": "signature check failed" }),
+            ]
+        );
+
+        // 6. Shutdown removes `desktop-update.json` when owned by our PID.
+        host.shutdown();
+        assert!(!dir.join(DESKTOP_UPDATE_FILE).exists());
+
+        // Foreign PID's discovery file is preserved on `remove_record_if_pid`.
+        let foreign = dir.join(DESKTOP_UPDATE_FILE);
+        std::fs::write(
+            &foreign,
+            serde_json::json!({ "pid": 999_999, "port": 1234, "token": "other" }).to_string(),
+        )
+        .unwrap();
+        remove_record_if_pid(&foreign, std::process::id());
+        assert!(foreign.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

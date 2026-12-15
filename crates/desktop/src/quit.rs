@@ -234,6 +234,7 @@ pub fn on_exit(app: &AppHandle) {
     // 240 §2.3: restore moved windows & tear down UDS driver before stopping the daemon.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     crate::window_driver::shutdown();
+    update::shutdown_host();
     companion::terminate();
     app.state::<Launch>().shutdown();
     update::install_pending(app);
