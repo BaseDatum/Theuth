@@ -630,7 +630,7 @@ mod ios_bridge {
     use tauri_plugin_call::models::NativeCallAction;
     use tauri_plugin_call::native;
 
-    use super::{CallAudioBridge, CallController, CallLinkConfig, CallSnapshot};
+    use super::{CallAudioBridge, CallController};
 
     struct IosCallBridge;
 
@@ -761,41 +761,47 @@ mod ios_bridge {
         }
     }
 
-    #[tauri::command]
-    pub fn call_start(config: CallLinkConfig) -> Result<CallSnapshot, String> {
-        let ctrl = CONTROLLER
-            .get()
-            .ok_or_else(|| "ios_call not initialized".to_owned())?;
-        ctrl.start(config)
-    }
-
-    #[tauri::command]
-    pub fn call_stop() -> Result<(), String> {
-        if let Some(ctrl) = CONTROLLER.get() {
-            ctrl.stop_from_app();
-        }
-        Ok(())
-    }
-
-    #[tauri::command]
-    pub fn call_mute(muted: bool) -> Result<(), String> {
-        if let Some(ctrl) = CONTROLLER.get() {
-            ctrl.set_muted(muted);
-        }
-        Ok(())
-    }
-
-    #[tauri::command]
-    pub fn call_status() -> CallSnapshot {
+    pub fn controller() -> Result<&'static Arc<CallController>, String> {
         CONTROLLER
             .get()
-            .map(|c| c.status())
-            .unwrap_or_default()
+            .ok_or_else(|| "ios_call not initialized".to_owned())
     }
 }
 
 #[cfg(target_os = "ios")]
-pub use ios_bridge::{call_mute, call_start, call_status, call_stop, init, is_call_active, shutdown};
+pub use ios_bridge::{init, is_call_active, shutdown};
+
+#[cfg(target_os = "ios")]
+#[tauri::command]
+pub fn call_start(config: CallLinkConfig) -> Result<CallSnapshot, String> {
+    ios_bridge::controller()?.start(config)
+}
+
+#[cfg(target_os = "ios")]
+#[tauri::command]
+pub fn call_stop() -> Result<(), String> {
+    if let Ok(ctrl) = ios_bridge::controller() {
+        ctrl.stop_from_app();
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "ios")]
+#[tauri::command]
+pub fn call_mute(muted: bool) -> Result<(), String> {
+    if let Ok(ctrl) = ios_bridge::controller() {
+        ctrl.set_muted(muted);
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "ios")]
+#[tauri::command]
+pub fn call_status() -> CallSnapshot {
+    ios_bridge::controller()
+        .map(|c| c.status())
+        .unwrap_or_default()
+}
 
 impl CallSessionHandle {
     /// Enqueue one captured audio frame without blocking the audio callback thread.
