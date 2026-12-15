@@ -10,7 +10,9 @@ import type { CanvasHost } from './api'
 import { nodesOf } from './binding'
 import Canvas from './Canvas'
 import * as ctxMod from './context'
+import { indexCardMarks } from './InkLayer'
 import { mkBoard, mkCard } from './fixtures/testing'
+import type { Mark } from './model'
 import { addCard, setSticky } from './ops'
 import { createWhiteboardStore } from './store'
 import { useBoardSelector } from './useBoard'
@@ -82,27 +84,28 @@ describe('whiteboard render isolation', () => {
     })
 
     let profilerCommits = 0
-    const commitPhases: string[] = []
     await act(async () => {
       root.render(
         h(
           Profiler,
           {
             id: 'canvas-iso',
-            onRender: (_id, phase, actual) => {
+            onRender: () => {
               profilerCommits++
-              commitPhases.push(`${phase}:${actual.toFixed(2)}`)
             },
           },
           h(Canvas, { provider: { doc } as never, store, host: HOST }),
         ),
       )
     })
+    // Allow React Flow's onInit + initial LOD pass to settle before measuring single-card update isolation.
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0))
+    })
 
     // Clear initial mount counts
     cardRenders.clear()
     profilerCommits = 0
-    commitPhases.length = 0
 
     // Mutate ONLY card 0's sticky text (card 0 sits at (0,0) so it is live even in jsdom)
     const target = ids[0]!
@@ -147,5 +150,17 @@ describe('whiteboard render isolation', () => {
     })
     expect(renders).toBe(2)
     expect(el.querySelector('[data-watch]')?.textContent).toBe('A2')
+  })
+
+  it('indexCardMarks structurally shares untouched per-card mark lists when another card’s mark changes', () => {
+    const m1: Mark = { id: 'm1', strokes: ['s1'], card: 'c1', ver: 1, bb: [0, 0, 10, 10], state: 'sent', sent_at: 1, by: 'owner' }
+    const m2: Mark = { id: 'm2', strokes: ['s2'], card: 'c2', ver: 1, bb: [0, 0, 10, 10], state: 'sent', sent_at: 2, by: 'owner' }
+    const mf: Mark = { id: 'mf', strokes: ['sf'], bb: [0, 0, 10, 10], state: 'sent', sent_at: 3, by: 'owner' }
+    const idx1 = indexCardMarks({ m1, m2, mf })
+    const m1Next: Mark = { ...m1, state: 'pinned' }
+    const idx2 = indexCardMarks({ m1: m1Next, m2, mf }, idx1)
+    expect(idx2.get('c1')).not.toBe(idx1.get('c1'))
+    expect(idx2.get('c2')).toBe(idx1.get('c2'))
+    expect(idx2.get('')).toBe(idx1.get(''))
   })
 })

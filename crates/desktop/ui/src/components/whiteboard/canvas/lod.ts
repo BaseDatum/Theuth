@@ -105,3 +105,69 @@ export function culled(
   if (flags.entered || flags.selected || flags.spot || flags.anchored) return false
   return !intersects([card.x, card.y, card.w, card.h], reach(view))
 }
+
+/**
+ * Advance `prev` culled-map one bounded step toward `target` so zooming across hundreds of cards spreads
+ * mount/unmount work across animation frames instead of blocking one frame with a >50 ms long task.
+ * Urgent cards (entered, live, selected, spot, anchored) always uncull in the first batch; remaining cards
+ * uncull nearest-to-viewport-center first.
+ */
+export function stepCullBatch(
+  prev: Readonly<Record<Id, true>>,
+  target: Readonly<Record<Id, true>>,
+  cards: readonly Pick<Card, 'id' | 'x' | 'y' | 'w' | 'h'>[],
+  view: Box,
+  urgent: ReadonlySet<Id>,
+  batchSize = 48,
+): { next: Record<Id, true>; done: boolean } {
+  const toUncull: Id[] = []
+  const toCull: Id[] = []
+  for (const id of Object.keys(prev)) {
+    if (!target[id]) toUncull.push(id)
+  }
+  for (const id of Object.keys(target)) {
+    if (!prev[id]) toCull.push(id)
+  }
+  if (toUncull.length + toCull.length <= batchSize) {
+    return { next: { ...target }, done: true }
+  }
+  const next: Record<Id, true> = { ...prev }
+  // 1. Always uncull urgent cards immediately
+  let remaining = batchSize
+  const deferredUncull: Id[] = []
+  for (const id of toUncull) {
+    if (urgent.has(id)) {
+      delete next[id]
+      if (remaining > 0) remaining--
+    } else {
+      deferredUncull.push(id)
+    }
+  }
+  // 2. Uncull closest-to-viewport-center cards up to budget
+  if (deferredUncull.length > 0 && remaining > 0) {
+    if (deferredUncull.length > remaining) {
+      const cx = view[0] + view[2] / 2
+      const cy = view[1] + view[3] / 2
+      const byId = new Map<Id, Pick<Card, 'x' | 'y' | 'w' | 'h'>>()
+      for (const c of cards) byId.set(c.id, c)
+      deferredUncull.sort((a, b) => {
+        const ca = byId.get(a)
+        const cb = byId.get(b)
+        const da = ca ? (ca.x + ca.w / 2 - cx) ** 2 + (ca.y + ca.h / 2 - cy) ** 2 : Infinity
+        const db = cb ? (cb.x + cb.w / 2 - cx) ** 2 + (cb.y + cb.h / 2 - cy) ** 2 : Infinity
+        return da - db
+      })
+    }
+    const take = Math.min(remaining, deferredUncull.length)
+    for (let i = 0; i < take; i++) delete next[deferredUncull[i]!]
+    remaining -= take
+  }
+  // 3. Cull off-reach cards (cheap unmounts) up to 2× remaining budget
+  const cullTake = Math.min(Math.max(remaining * 2, Math.floor(batchSize / 2)), toCull.length)
+  for (let i = 0; i < cullTake; i++) next[toCull[i]!] = true
+
+  const done =
+    deferredUncull.length <= Math.max(0, batchSize - (toUncull.length - deferredUncull.length)) &&
+    cullTake >= toCull.length
+  return { next, done }
+}

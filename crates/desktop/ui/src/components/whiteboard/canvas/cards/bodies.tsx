@@ -129,7 +129,7 @@ function Excerpt({ s }: { s: Extract<Source, { t: 'excerpt' }> }) {
 function Picture({ src, title }: { src: string | null; title: string }) {
   if (src === null) return <Pending />
   if (src === '') return <Info icon={ImageIcon} lines={[title || 'Image', 'image unavailable']} />
-  return <img src={src} alt={title} className="absolute inset-0 size-full object-contain" draggable={false} />
+  return <img src={src} alt={title} decoding="async" className="absolute inset-0 size-full object-contain" draggable={false} />
 }
 
 /** An engine file (`path`), read through the shared file cache (`asset://` locally, else bytes over RPC). */
@@ -356,5 +356,5 @@ export const Snapshot = memo(function Snapshot({ card }: { card: Card }) {
     }
   }, [key, at, host])
   if (!url) return <Chip card={card} />
-  return <img src={url} alt="" className="absolute inset-0 size-full object-cover object-top" draggable={false} />
+  return <img src={url} alt="" decoding="async" className="absolute inset-0 size-full object-cover object-top" draggable={false} />
 })

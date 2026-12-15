@@ -7,9 +7,10 @@ import {
   useReactFlow, useViewport, ViewportPortal,
   type Edge, type FinalConnectionState, type Node, type OnConnect, type OnEdgesChange, type OnNodesChange, type Viewport,
 } from '@xyflow/react'
-import { forwardRef, memo, startTransition, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useStore as useZustand } from 'zustand'
 import { MENU_EDIT_EVENT } from '@/lib/menuEditRouter'
+import { useActiveLens } from '@/lib/lens'
 import { useDark } from '@/lib/theme'
 import { inkCss } from '../ink/colour'
 import { freshStrokes } from '../ink/marks'
@@ -26,11 +27,11 @@ import { composeImage } from './compose'
 import { createCanvasLiveStore, Ctx, useCanvas, type CanvasCtx } from './context'
 import { FrameNode } from './FrameNode'
 import { contains, intersects, pad, scaleOf, shownCards, strokeWorldBox, union } from './geom'
-import { FreeInk, indexInk, indexPinnedMarks } from './InkLayer'
+import { FreeInk, indexCardMarks, indexInk, indexPinnedMarks } from './InkLayer'
 import { ERASER_PX, HOVER_IDLE_MS, hoverLook } from './hover'
 import { menuOpens, MultiTap, PALM_MS, palmActive, penPoints, pointerKind, routePointer, StrokeSamples, type PointerKind } from './input'
 import { LinkEdge } from './LinkEdge'
-import { assignLod, BUDGETED, CHEAP, culled, emptyLodState } from './lod'
+import { assignLod, BUDGETED, CHEAP, culled, emptyLodState, reach, stepCullBatch } from './lod'
 import { beside } from './beside'
 import { WB_SCHEMA, type Board, type Box, type Card, type Id, type Port, type Stroke } from './model'
 import { addCard, addFrame, addLink, addStrokes, eraseStrokes, holdGroup, moveItems, pinMark, raise, setSnap, setSnaps, archive, removeLink, removeFrame, dim } from './ops'
@@ -204,6 +205,7 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
   const doc = provider.doc
   const src = sourceOf(doc)
   const dark = useDark()
+  const activeLens = useActiveLens()
   const rf = useReactFlow()
   const wrap = useRef<HTMLDivElement>(null)
   const wetCanvas = useRef<HTMLCanvasElement>(null)
@@ -227,7 +229,9 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
       anchored: {},
       spot: null,
       inkByCard: indexInk(initial.ink),
+      marksByCard: indexCardMarks(initial.marks),
       pinnedByCard: indexPinnedMarks(initial.marks),
+      viewReach: null,
     })
   }, [src])
   const schemaReadOnly = useZustand(live, (s) => s.board.meta.v > WB_SCHEMA)
@@ -436,8 +440,14 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
   const holding = useRef(new Set<Id>())
   const initDone = useRef(false)
   const lodTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
-  useEffect(() => () => clearTimeout(lodTimer.current), [])
+  const cullRaf = useRef(0)
+  useEffect(() => () => {
+    clearTimeout(lodTimer.current)
+    cancelAnimationFrame(cullRaf.current)
+  }, [])
   const recomputeLod = useCallback((urgent = false) => {
+    cancelAnimationFrame(cullRaf.current)
+    cullRaf.current = 0
     const v = viewRef.current
     const b = boardRef.current
     const view = worldView()
@@ -465,10 +475,21 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
     }
     const selSet = new Set(st.selection)
     const nextCulled: Record<Id, true> = {}
+    const urgentIds = new Set<Id>()
     for (const c of cards) {
+      const cardLod = next[c.id] ?? 'chip'
+      const isUrgent =
+        cardLod === 'live' ||
+        c.id === st.entered ||
+        selSet.has(c.id) ||
+        c.id === prevState.spot ||
+        prevState.anchored[c.id] === true ||
+        c.fit === true ||
+        c.placeholder !== undefined
+      if (isUrgent) urgentIds.add(c.id)
       if (
         culled(c, view, {
-          lod: next[c.id] ?? 'chip',
+          lod: cardLod,
           entered: c.id === st.entered,
           selected: selSet.has(c.id),
           spot: c.id === prevState.spot,
@@ -482,21 +503,50 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
     const lodChanged = lodKeys.length !== Object.keys(prevLod).length || lodKeys.some((k) => prevLod[k] !== next[k])
     const culledKeys = Object.keys(nextCulled)
     const culledChanged = culledKeys.length !== Object.keys(prevState.culled).length || culledKeys.some((k) => prevState.culled[k] !== nextCulled[k])
-    if (lodChanged || culledChanged) {
-      const commitLod = () => {
+    const nextReach = view[2] > 0 && view[3] > 0 ? reach(view) : null
+    const prevReach = prevState.viewReach
+    const reachChanged =
+      (nextReach === null) !== (prevReach === null) ||
+      (nextReach !== null &&
+        prevReach !== null &&
+        (Math.abs(nextReach[0] - prevReach[0]) > 4 ||
+          Math.abs(nextReach[1] - prevReach[1]) > 4 ||
+          Math.abs(nextReach[2] - prevReach[2]) > 4 ||
+          Math.abs(nextReach[3] - prevReach[3]) > 4))
+
+    if (lodChanged || culledChanged || reachChanged) {
+      if (culledChanged && !urgent && Object.keys(nextCulled).length + Object.keys(prevState.culled).length > 0) {
+        // Only chunk truly huge uncull bursts (>120 cards mounting at once); small flips commit in a single pass
+        // to avoid repeated compositor Layerize passes.
+        const firstStep = stepCullBatch(prevState.culled, nextCulled, cards, view, urgentIds, 140)
+        live.setState({
+          ...(lodChanged ? { lod: next } : {}),
+          ...(reachChanged ? { viewReach: nextReach } : {}),
+          culled: firstStep.next,
+        })
+        if (!firstStep.done) {
+          const pump = () => {
+            cullRaf.current = 0
+            const cur = live.getState().culled
+            const step = stepCullBatch(cur, nextCulled, cards, view, urgentIds, 140)
+            live.setState({ culled: step.next })
+            if (!step.done) cullRaf.current = requestAnimationFrame(pump)
+          }
+          cullRaf.current = requestAnimationFrame(pump)
+        }
+      } else {
         live.setState({
           ...(lodChanged ? { lod: next } : {}),
           ...(culledChanged ? { culled: nextCulled } : {}),
+          ...(reachChanged ? { viewReach: nextReach } : {}),
         })
       }
-      if (urgent) commitLod()
-      else startTransition(commitLod)
       if (lodChanged) scheduleSnapshots()
     }
   }, [captureCard, host.liveBudget, live, scheduleSnapshots, store, worldView])
   const scheduleLod = useCallback(() => {
     clearTimeout(lodTimer.current)
-    lodTimer.current = setTimeout(() => recomputeLod(false), 120)
+    lodTimer.current = setTimeout(() => recomputeLod(false), 180)
   }, [recomputeLod])
   useEffect(() => {
     if (!initDone.current) return
@@ -655,6 +705,7 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
         hasCards: next.cards === prevBoard.cards ? prev.hasCards : Object.keys(next.cards).length > 0,
         placeholders: next.cards === prevBoard.cards ? prev.placeholders : placeholdersOf(next.cards, prev.placeholders),
         inkByCard: next.ink === prevBoard.ink ? prev.inkByCard : indexInk(next.ink, prev.inkByCard),
+        marksByCard: next.marks === prevBoard.marks ? prev.marksByCard : indexCardMarks(next.marks, prev.marksByCard),
         pinnedByCard: next.marks === prevBoard.marks ? prev.pinnedByCard : indexPinnedMarks(next.marks, prev.pinnedByCard),
       })
       if (next.cards !== prevBoard.cards || next.frames !== prevBoard.frames) {
@@ -691,9 +742,9 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
   const penFromPage = useCallback((card: Id, m: PenMessage) => penRef.current(card, m), [])
   const ctx: CanvasCtx = useMemo(
     () => ({
-      doc, store, host, dark, readOnly, frames, live, getBoard, enter, open: openCard, stopCapturing, penFromPage,
+      doc, store, host, dark, readOnly, activeLens, frames, live, getBoard, enter, open: openCard, stopCapturing, penFromPage,
     }),
-    [doc, store, host, dark, readOnly, frames, live, getBoard, enter, openCard, stopCapturing, penFromPage],
+    [doc, store, host, dark, readOnly, activeLens, frames, live, getBoard, enter, openCard, stopCapturing, penFromPage],
   )
 
   const focus = useCallback((id: Id, opts?: { spotlight?: boolean; animate?: boolean }) => {
@@ -1451,6 +1502,8 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
   const onMove = useCallback((ev: unknown, v: Viewport) => {
     if (ev) fitted.current = true // the owner moved: no late fit
     clearTimeout(lodTimer.current)
+    cancelAnimationFrame(cullRaf.current)
+    cullRaf.current = 0
     cancelSnapshots()
     viewRef.current = { x: v.x, y: v.y, zoom: v.zoom }
     hoverRepaint.current()

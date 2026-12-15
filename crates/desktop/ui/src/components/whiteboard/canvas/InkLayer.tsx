@@ -5,8 +5,8 @@ import { useStore as useZustand } from 'zustand'
 import { inkCss } from '../ink/colour'
 import { lookOf } from '../ink/life'
 import { MARKER_OPACITY, strokePath } from '../ink/render'
-import { scaleOf } from './geom'
-import { useCanvas, useCardInk, useCardPinnedMarks } from './context'
+import { intersects, scaleOf } from './geom'
+import { useCanvas, useCardInk, useCardMarks, useCardPinnedMarks, useViewReach } from './context'
 import type { Board, Card, Id, Mark, Stroke } from './model'
 
 const StrokePath = memo(function StrokePath({ stroke, dark, opacity, pinned }: { stroke: Stroke; dark: boolean; opacity: number; pinned: boolean }) {
@@ -28,6 +28,24 @@ export function indexInk(ink: Board['ink'], prev?: ReadonlyMap<Id, Stroke[]>): M
     list.sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : 1))
     const old = prev?.get(k)
     if (old && old.length === list.length && old.every((s, i) => s === list[i])) out.set(k, old)
+  }
+  return out
+}
+
+/** All marks by anchor card ('' = free): one pass over marks, reusing unchanged per-card arrays. */
+export function indexCardMarks(marks: Board['marks'], prev?: ReadonlyMap<Id, Mark[]>): Map<Id, Mark[]> {
+  const out = new Map<Id, Mark[]>()
+  for (const m of Object.values(marks)) {
+    const k = m.card ?? ''
+    const list = out.get(k)
+    if (list) list.push(m)
+    else out.set(k, [m])
+  }
+  if (prev) {
+    for (const [k, list] of out) {
+      const old = prev.get(k)
+      if (old && old.length === list.length && old.every((m, i) => m === list[i])) out.set(k, old)
+    }
   }
   return out
 }
@@ -83,16 +101,20 @@ function PinnedLabels({ board, card, labels }: { board: Board; card: Card | null
 }
 
 function FreeInkSvg({ strokes }: { strokes: Stroke[] }) {
-  const { store, live, getBoard } = useCanvas()
-  useZustand(live, (s) => s.board.marks)
+  const { store, getBoard } = useCanvas()
+  useCardMarks('')
   const labels = useCardPinnedMarks('')
+  const viewReach = useViewReach()
   const showAnswered = useZustand(store, (s) => s.showAnswered)
   const scrub = useZustand(store, (s) => s.scrub)
   const board = getBoard()
+  const visibleStrokes = viewReach ? strokes.filter((s) => intersects(s.bb, viewReach)) : strokes
+  const visibleLabels = viewReach ? labels.filter((m) => intersects(m.bb, viewReach)) : labels
+  if (visibleStrokes.length === 0 && visibleLabels.length === 0) return null
   return (
     <svg className="wb-ink" width={1} height={1} style={{ zIndex: 1_000_000 }} aria-hidden>
-      <Paths strokes={strokes} board={board} view={{ showAnswered, scrub }} />
-      <PinnedLabels board={board} card={null} labels={labels} />
+      <Paths strokes={visibleStrokes} board={board} view={{ showAnswered, scrub }} />
+      <PinnedLabels board={board} card={null} labels={visibleLabels} />
     </svg>
   )
 }
@@ -105,8 +127,8 @@ export const FreeInk = memo(function FreeInk() {
 })
 
 function CardInkSvg({ card, strokes }: { card: Card; strokes: Stroke[] }) {
-  const { store, live, getBoard } = useCanvas()
-  useZustand(live, (s) => s.board.marks)
+  const { store, getBoard } = useCanvas()
+  useCardMarks(card.id)
   const labels = useCardPinnedMarks(card.id)
   const showAnswered = useZustand(store, (s) => s.showAnswered)
   const scrubVer = useZustand(store, (s) => s.scrub[card.id])

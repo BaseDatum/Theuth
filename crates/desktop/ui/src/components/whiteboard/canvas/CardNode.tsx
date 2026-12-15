@@ -23,7 +23,7 @@ import { useResizeEnd } from './resize'
 import { viewCardPath } from '../view-card'
 import { deckRoutePath } from '@/components/decks/types'
 import { resolveTargetProject } from '@/lib/cross-space'
-import { inLens, MAIN_ID, useActiveLens } from '@/lib/lens'
+import { inLens, MAIN_ID } from '@/lib/lens'
 import { openTaskPane, taskOf } from '../task-cards'
 
 // Lazy: the task card's tools pull the task store and its queries.
@@ -174,6 +174,111 @@ function Toolbar({ card, refreshPreview, fitNow, resetView }: { card: Card; refr
   )
 }
 
+function WebCardToolbarRefresh({ card, onReady }: { card: Card; onReady(fn: (() => void) | null): void }) {
+  const refresh = useWebPreview(card)
+  useEffect(() => {
+    onReady(refresh)
+    return () => onReady(null)
+  }, [refresh, onReady])
+  return null
+}
+
+/** Lightweight chip card for zoomed-out non-selected cards: identical visual chrome, chip body, ink, and double-click
+ *  entry, without mounting Router, ResizeObserver, wheel listeners, fit timers, or resize hooks on hundreds of cards. */
+function CardChip({ card, hovered }: { card: Card; hovered: boolean }) {
+  const { readOnly, enter, activeLens } = useCanvas()
+  const lastTap = useRef(0)
+  const bare = isBare(card)
+  const versioned = !IN_PLACE.includes(card.kind)
+  const stacked = versioned && card.versions.length > 1
+  const outOfSpace = (() => {
+    if (activeLens.id === MAIN_ID) return false
+    const source = versionOf(card)?.source
+    const ref = sourceProject(source)
+    return ref !== undefined && !inLens(activeLens, ref)
+  })()
+  const cls = [
+    'wb-card',
+    card.kind === 'sticky' && 'sticky',
+    bare && 'bare',
+    stacked && 'stacked',
+    card.state === 'dimmed' && 'dimmed',
+    hovered && 'hover',
+  ].filter(Boolean).join(' ')
+  return (
+    <>
+      <div className={cls} data-card={card.id} aria-label={`${KIND_NAME[card.kind]}: ${card.title}`}>
+        {bare ? (
+          card.title && <div className="wb-caption">{card.title}</div>
+        ) : (
+          <div className="wb-head">
+            <span className="wb-title">{card.title || 'Untitled'}</span>
+            {outOfSpace && (
+              <span
+                className="shrink-0 rounded-md border border-border-subtle bg-layer-2 px-1.5 py-0.5 text-[10px] font-medium text-fg-secondary"
+                title={`Outside ${activeLens.name}`}
+                data-testid="out-of-space-badge"
+              >
+                {sourceProject(versionOf(card)?.source) ?? 'Unfiled'}
+              </span>
+            )}
+            <span className="wb-kind">
+              {KIND_NAME[card.kind]}
+              {versioned && card.versions.length > 0 ? ` · v${card.versions.length}` : ''}
+            </span>
+          </div>
+        )}
+        <div
+          className="wb-clip"
+          data-body
+          onPointerUp={(e) => {
+            if (e.pointerType === 'pen' || (readOnly && card.kind === 'sticky')) return
+            if (e.timeStamp - lastTap.current < 320) {
+              lastTap.current = 0
+              enter(card.id)
+            } else lastTap.current = e.timeStamp
+          }}
+        >
+          <Chip card={card} />
+        </div>
+        <CardInk card={card} />
+        {stacked && <Scrubber card={card} />}
+        {card.state === 'dimmed' && card.tag && <div className="wb-tag">{card.tag}</div>}
+      </div>
+      {PORTS.map(([name, pos]) => (
+        <Handle key={name} id={`s-${name}`} type="source" position={pos} className="wb-handle" isConnectable={!readOnly} />
+      ))}
+    </>
+  )
+}
+
+function sourceProject(source: ReturnType<typeof versionOf> extends infer V ? (V extends { source: infer S } ? S | undefined : never) : never): string | null | undefined {
+  if (!source) return undefined
+  switch (source.t) {
+    case 'note':
+      return resolveTargetProject('note', source.doc)
+    case 'task':
+      return resolveTargetProject('task', source.task)
+    case 'deck':
+      return resolveTargetProject('deck', source.deck)
+    case 'session':
+      return resolveTargetProject('session', source.session)
+    case 'page':
+      return resolveTargetProject('artifact', source.call_id) ?? resolveTargetProject('session', source.session)
+    case 'diff':
+    case 'terminal':
+      return resolveTargetProject('session', source.session)
+    case 'image':
+      return source.call_id
+        ? resolveTargetProject('artifact', source.call_id)
+        : source.session
+          ? resolveTargetProject('session', source.session)
+          : undefined
+    default:
+      return undefined
+  }
+}
+
 export const CardNode = memo(function CardNode({ data, selected }: NodeProps<CardNodeType>) {
   const card = useBoardCard(data.card.id) ?? data.card
   const { store, readOnly } = useCanvas()
@@ -205,17 +310,31 @@ export const CardNode = memo(function CardNode({ data, selected }: NodeProps<Car
       </>
     )
   }
+  // Zoomed-out chip cards (<60 px) skip heavy live/editor/resizer hooks while keeping identical chip visuals and double-click entry.
+  if (
+    level === 'chip' &&
+    !entered &&
+    !selected &&
+    !isSpot &&
+    !card.fit &&
+    card.placeholder === undefined &&
+    card.kind !== 'web' &&
+    card.kind !== 'task'
+  ) {
+    return <CardChip card={card} hovered={hovered} />
+  }
   return <CardFull card={card} selected={!!selected} level={level} entered={entered} hovered={hovered} isSpot={isSpot} />
 })
 
 function CardFull({ card, selected, level, entered, hovered, isSpot }: { card: Card; selected: boolean; level: Lod; entered: boolean; hovered: boolean; isSpot: boolean }) {
-  const { store, readOnly, enter, doc, stopCapturing, getBoard } = useCanvas()
+  const { store, readOnly, enter, doc, stopCapturing, getBoard, activeLens } = useCanvas()
   // Hand (and Present, which locks it) pans: no card chrome there, a click-selected card included.
   const hand = useZustand(store, (s) => s.mode === 'hand')
   const scrub = useZustand(store, (s) => s.scrub[card.id])
   const source = versionOf(card, scrub)?.source
   const web = source?.t === 'web' ? source.url : null
-  const refreshPreview = useWebPreview(card)
+  const [refreshPreview, setRefreshPreview] = useState<(() => void) | null>(null)
+  const setRefreshStable = useCallback((fn: (() => void) | null) => setRefreshPreview(() => fn), [])
   const lastTap = useRef(0)
   // A task card's body: a click (no drag: a drag there pans the board) opens the task in a pane.
   const router = useRouter({ warn: false })
@@ -268,24 +387,20 @@ function CardFull({ card, selected, level, entered, hovered, isSpot }: { card: C
       }
     : null
 
-  // Wheel and pinch over the body (scroll.ts `wheelRoute`): the board's unless the card is entered; entered, an inner
-  // pan/zoom diagram or a scroll region that can still move takes it and it is stopped here, before the board's
-  // zoom/pan (the inner handler runs first, on its own element). Never both.
+  // Wheel and pinch over the body (scroll.ts `wheelRoute`): only entered cards can ever consume wheel events.
   const clip = useRef<HTMLDivElement>(null)
-  const enteredRef = useRef(entered)
-  enteredRef.current = entered
   useEffect(() => {
     const el = clip.current
-    if (!el) return
+    if (!el || !entered) return
     const onWheel = (e: WheelEvent) => {
       if (!(e.target instanceof Element)) return
       const zoomSurface = e.target.closest(ZOOM_SURFACE) !== null
       const chain = scrollChain(e.target, el.parentElement ?? el)
-      if (wheelRoute(enteredRef.current, { zoomSurface, pinch: e.ctrlKey, chain, dx: e.deltaX, dy: e.deltaY }) === 'inner') e.stopPropagation()
+      if (wheelRoute(true, { zoomSurface, pinch: e.ctrlKey, chain, dx: e.deltaX, dy: e.deltaY }) === 'inner') e.stopPropagation()
     }
     el.addEventListener('wheel', onWheel, { passive: true })
     return () => el.removeEventListener('wheel', onWheel)
-  }, [])
+  }, [entered])
   // A diagram's inner pan/zoom is never kept on the board: it starts fitted, and leaving the card or "Reset view"
   // remounts it fitted (its double-click/tap also fits, inside DiagramFrame).
   const [viewEpoch, setViewEpoch] = useState(0)
@@ -303,12 +418,17 @@ function CardFull({ card, selected, level, entered, hovered, isSpot }: { card: C
       setMore((m) => (m ? false : m))
       return
     }
-    const check = () => setMore(hidesOverflow(el))
+    let raf = 0
+    const check = () => {
+      cancelAnimationFrame(raf)
+      raf = requestAnimationFrame(() => setMore(hidesOverflow(el)))
+    }
     const t = setTimeout(check, 600)
     const ro = new ResizeObserver(check)
     ro.observe(el)
     return () => {
       clearTimeout(t)
+      cancelAnimationFrame(raf)
       ro.disconnect()
     }
   }, [entered, live, source])
@@ -332,33 +452,7 @@ function CardFull({ card, selected, level, entered, hovered, isSpot }: { card: C
     stopCapturing()
   })
 
-  const activeLens = useActiveLens()
-  const referencedProject = (() => {
-    if (!source) return undefined
-    switch (source.t) {
-      case 'note':
-        return resolveTargetProject('note', source.doc)
-      case 'task':
-        return resolveTargetProject('task', source.task)
-      case 'deck':
-        return resolveTargetProject('deck', source.deck)
-      case 'session':
-        return resolveTargetProject('session', source.session)
-      case 'page':
-        return resolveTargetProject('artifact', source.call_id) ?? resolveTargetProject('session', source.session)
-      case 'diff':
-      case 'terminal':
-        return resolveTargetProject('session', source.session)
-      case 'image':
-        return source.call_id
-          ? resolveTargetProject('artifact', source.call_id)
-          : source.session
-            ? resolveTargetProject('session', source.session)
-            : undefined
-      default:
-        return undefined
-    }
-  })()
+  const referencedProject = activeLens.id === MAIN_ID ? undefined : sourceProject(source)
   const outOfSpace =
     activeLens.id !== MAIN_ID &&
     referencedProject !== undefined &&
@@ -366,6 +460,7 @@ function CardFull({ card, selected, level, entered, hovered, isSpot }: { card: C
 
   return (
     <>
+      {card.kind === 'web' && <WebCardToolbarRefresh card={card} onReady={setRefreshStable} />}
       {selected && !readOnly && !entered && !hand && (
         <NodeResizer
           minWidth={80}

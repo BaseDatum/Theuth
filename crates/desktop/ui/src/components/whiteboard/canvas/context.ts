@@ -5,9 +5,10 @@ import { createContext, useContext } from 'react'
 import type * as Y from 'yjs'
 import { useStore as useZustand } from 'zustand'
 import { createStore, type StoreApi } from 'zustand/vanilla'
+import type { Lens } from '@/lib/lens'
 import type { CanvasHost } from './api'
 import type { Lod } from './lod'
-import type { Board, Card, Frame, Id, Mark, Stroke } from './model'
+import type { Board, Box, Card, Frame, Id, Mark, Stroke } from './model'
 import type { PenMessage } from './penRelay'
 import type { WbStore } from './store'
 
@@ -25,8 +26,12 @@ export type CanvasLiveState = {
   spot: Id | null
   /** Strokes by anchor card ('' = free), oldest first; structurally shared per card. */
   inkByCard: ReadonlyMap<Id, Stroke[]>
+  /** All marks by anchor card ('' = free); structurally shared per card so mark changes isolate to their card. */
+  marksByCard: ReadonlyMap<Id, Mark[]>
   /** Pinned marks by anchor card ('' = free); structurally shared per card. */
   pinnedByCard: ReadonlyMap<Id, Mark[]>
+  /** Settled 1.5× viewport box in world space (updated on init/moveEnd, never per frame) for free-ink culling. */
+  viewReach: Box | null
 }
 
 export function createCanvasLiveStore(initial: CanvasLiveState): StoreApi<CanvasLiveState> {
@@ -39,6 +44,8 @@ export type CanvasCtx = {
   host: CanvasHost
   dark: boolean
   readOnly: boolean
+  /** Current workspace lens (subscribed once on Canvas instead of per-card). */
+  activeLens: Lens
   /** Live page frames by card (for describe-point captions); stable Map reference. */
   frames: Map<Id, HTMLIFrameElement>
   /** Fine-grained store for dynamic canvas state. */
@@ -90,9 +97,19 @@ export function useCardInk(id: Id): Stroke[] {
   return useZustand(live, (s) => s.inkByCard.get(id) ?? NO_STROKES)
 }
 
+export function useCardMarks(id: Id): Mark[] {
+  const { live } = useCanvas()
+  return useZustand(live, (s) => s.marksByCard.get(id) ?? NO_MARKS)
+}
+
 export function useCardPinnedMarks(id: Id): Mark[] {
   const { live } = useCanvas()
   return useZustand(live, (s) => s.pinnedByCard.get(id) ?? NO_MARKS)
+}
+
+export function useViewReach(): Box | null {
+  const { live } = useCanvas()
+  return useZustand(live, (s) => s.viewReach)
 }
 
 export function useBoardCard(id: Id): Card | undefined {

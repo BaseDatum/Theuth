@@ -832,6 +832,7 @@ const tree = (
   </QueryClientProvider>
 )
 
+const tMountStart = performance.now()
 createRoot(document.getElementById('root') as HTMLElement).render(USE_STRICT ? <StrictMode>{tree}</StrictMode> : tree)
 
 // Measure mount-to-interactive: wait until the canvas + nodes are in DOM and 2 paint frames complete
@@ -839,7 +840,8 @@ const pollInteractive = () => {
   if (document.querySelector('.wb-canvas .react-flow__node')) {
     requestAnimationFrame(() => {
       requestAnimationFrame(() => {
-        stressApi.mountToInteractiveMs = performance.now() - tBootStart
+        stressApi.mountToInteractiveMs = performance.now() - tMountStart
+        ;(stressApi as Record<string, unknown>).fixtureBuildMs = tMountStart - tBootStart
       })
     })
   } else {

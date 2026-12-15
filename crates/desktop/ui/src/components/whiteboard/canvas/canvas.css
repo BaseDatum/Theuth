@@ -65,6 +65,8 @@
   /* Layout + style only: `.wb-tag` sits below the card (`top: calc(100% + 8px)`) and `.wb-ink` can overhang. */
   contain: layout style;
 }
+/* Culled off-reach cards render a title-only shell with no overhanging `.wb-tag` or `.wb-ink`, so strict containment is safe. */
+.wb-card[data-culled] { contain: strict; }
 .wb-card > .wb-clip { position: relative; flex: 1; min-height: 0; overflow: hidden; border-radius: 0 0 11px 11px; contain: layout style paint; }
 .wb-card.stacked { box-shadow: 5px -5px 0 -1px var(--wb-stack), 5px -5px 0 0 var(--wb-card-border), var(--wb-card-shadow); }
 .wb-card.sticky { background: var(--wb-sticky-bg); border-color: var(--wb-sticky-border); color: var(--wb-sticky-fg); }
