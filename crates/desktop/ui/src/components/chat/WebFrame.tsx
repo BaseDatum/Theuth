@@ -1,4 +1,4 @@
-import { AppWindow, ArrowLeft, ArrowRight, ExternalLink, Globe, RotateCw, Square, X } from 'lucide-react'
+import { AppWindow, ArrowLeft, ArrowRight, CheckCircle2, ExternalLink, Globe, Lock, RotateCw, Square, X } from 'lucide-react'
 import { ThetaGlyph } from '@/components/Mark'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { useNativeLayer, warn } from '@/components/chat/web-native-frame'
@@ -19,6 +19,7 @@ import { cn } from '@/lib/utils'
 import { remoteLoopback } from '@/lib/web-arrival'
 import { showFrame, stopAgent, useAgentActing, useTileAgent } from '@/lib/web-view-agent'
 import * as native from '@/lib/web-view-native'
+import { cancelOauthTile, useOauthTiles } from '@/lib/oauth-tile'
 import { httpUrl, openInBrowser, placeTile, useWebViews } from '@/lib/web-views'
 
 /** Toolbar tooltips open sideways, over the toolbar's DOM: below it the native view would cover them. */
@@ -42,12 +43,15 @@ function Tip({ label, children }: { label: string; children: ReactNode }) {
  */
 export function WebFrame({ id, first = false, onClose, popped = false }: { id: string; first?: boolean; onClose?: () => void; popped?: boolean }) {
   const { view, current, live, remote, engine, force } = useLiveFrame(id)
+  const oauth = useOauthTiles((s) => s.flows[id])
+  const signedIn = oauth?.phase === 'signed_in'
+  const frameLive = live && !signedIn
   const acting = useAgentActing(id)
   const stopping = useTileAgent((s) => s.tiles[id]?.stopping ?? false)
   const sidebar = useSidebar()
   const { open, isMobile, setOpen } = sidebar
   const ref = useRef<HTMLDivElement>(null)
-  const occluded = useNativeLayer(id, ref, live, (e) => {
+  const occluded = useNativeLayer(id, ref, frameLive, (e) => {
     // 205 D6: a pop-out window holds the page; focus it rather than leave an empty tile here.
     if (!popped && String(e).startsWith('in-popout:')) {
       const v = useWebViews.getState().views[id]
@@ -57,8 +61,8 @@ export function WebFrame({ id, first = false, onClose, popped = false }: { id: s
   const mac = isMacDesktop()
   // Beside other panes the toolbar drags this one (`useViewDrag`); the address field and buttons stay interactive.
   const drag = useViewDrag()
-  // The tab (shown while web views share a panel): the page's title, else its host.
-  useViewTitle(view?.title || hostOf(current) || 'Web')
+  // The tab (shown while web views share a panel): the OAuth sign-in label, else the page's title or host.
+  useViewTitle(oauth?.title || view?.title || hostOf(current) || 'Web')
   const region = (mac && drag.region) || undefined
   // `Header`'s rule: a popped window has no sidebar to open and is its own window.
   const nav = first && headerToggle(sidebar) && !popped && !isPopout()
@@ -80,12 +84,12 @@ export function WebFrame({ id, first = false, onClose, popped = false }: { id: s
   }, [id, shown, popped, open, isMobile, setOpen])
 
   // 209 §9: while the page shows here the bar below tells of the agent; otherwise the window-level banner does.
-  useEffect(() => (live && !occluded ? showFrame(id) : undefined), [id, live, occluded])
+  useEffect(() => (frameLive && !occluded ? showFrame(id) : undefined), [id, frameLive, occluded])
 
   // The main window keeps every frame's state (`installWebViewEvents`); a pop-out window listens for its own frame,
   // and closes once its view is destroyed (the main window closed the frame: its session deleted, the engine left).
   useEffect(() => {
-    if (!live || !popped) return
+    if (!frameLive || !popped) return
     const label = native.webLabel(id)
     const offs: (() => void)[] = []
     let gone = false
@@ -125,36 +129,56 @@ export function WebFrame({ id, first = false, onClose, popped = false }: { id: s
       <header {...drag.props} data-tauri-drag-region={region} data-pane-header="" className={rowClass}>
         {toggle}
         <Tip label="Back">
-          <Button variant="ghost" size="icon" className="rounded-lg text-fg-secondary" aria-label="Back" disabled={!live} onClick={() => void native.history(id, -1).catch(warn('web_view_history'))}>
+          <Button variant="ghost" size="icon" className="rounded-lg text-fg-secondary" aria-label="Back" disabled={!frameLive} onClick={() => void native.history(id, -1).catch(warn('web_view_history'))}>
             <ArrowLeft className="size-5" />
           </Button>
         </Tip>
         <Tip label="Forward">
-          <Button variant="ghost" size="icon" className="rounded-lg text-fg-secondary" aria-label="Forward" disabled={!live} onClick={() => void native.history(id, 1).catch(warn('web_view_history'))}>
+          <Button variant="ghost" size="icon" className="rounded-lg text-fg-secondary" aria-label="Forward" disabled={!frameLive} onClick={() => void native.history(id, 1).catch(warn('web_view_history'))}>
             <ArrowRight className="size-5" />
           </Button>
         </Tip>
         <Tip label="Reload">
-          <Button variant="ghost" size="icon" className="rounded-lg text-fg-secondary" aria-label="Reload" disabled={!live} onClick={() => void native.reload(id).catch(warn('web_view_reload'))}>
+          <Button variant="ghost" size="icon" className="rounded-lg text-fg-secondary" aria-label="Reload" disabled={!frameLive} onClick={() => void native.reload(id).catch(warn('web_view_reload'))}>
             <RotateCw className={cn('size-5', view.loading && 'animate-spin')} />
           </Button>
         </Tip>
-        <AddressField id={id} live={live} current={current} className="mx-1 h-8 text-xs" />
+        {oauth ? (
+          <div className="mx-1 flex min-w-0 flex-1 items-center gap-1.5 px-1">
+            <Lock className="size-3.5 shrink-0 text-fg-secondary" aria-hidden="true" />
+            <span data-oauth-title="" className="min-w-0 truncate text-sm font-medium text-foreground">
+              {oauth.title}
+            </span>
+          </div>
+        ) : (
+          <AddressField id={id} live={frameLive} current={current} className="mx-1 h-8 text-xs" />
+        )}
         <Tip label="Open in browser">
           <Button variant="ghost" size="icon" className="rounded-lg text-fg-secondary" aria-label="Open in browser" onClick={() => openInBrowser(current)}>
             <ExternalLink className="size-5" />
           </Button>
         </Tip>
-        {!popped && canPopout() && (
-          <Button variant="ghost" className="size-9 rounded-lg text-fg-secondary" aria-label="Open in new window" onClick={popOut}>
-            <AppWindow className="size-5" />
+        {oauth ? (
+          <Button variant="outline" size="xs" className="shrink-0" disabled={signedIn} onClick={() => void cancelOauthTile(id)}>
+            Cancel
           </Button>
+        ) : (
+          !popped &&
+          canPopout() && (
+            <Button variant="ghost" className="size-9 rounded-lg text-fg-secondary" aria-label="Open in new window" onClick={popOut}>
+              <AppWindow className="size-5" />
+            </Button>
+          )
         )}
         {onClose && !popped && <CloseButton onClose={onClose} />}
       </header>
       {acting && <AgentBar stopping={stopping} onStop={() => stopAgent(id)} />}
       <div ref={ref} data-web-frame={id} className="relative min-h-0 flex-1 border-t bg-muted/40">
-        <FrameFace live={live} occluded={occluded} remote={remote} engine={engine} title={view.title} url={current} onForce={force} />
+        {signedIn && oauth ? (
+          <SignedInFace title={oauth.title} />
+        ) : (
+          <FrameFace live={frameLive} occluded={occluded} remote={remote} engine={engine} title={oauth?.title ?? view.title} url={current} onForce={force} />
+        )}
       </div>
     </div>
   )
@@ -281,6 +305,17 @@ function CloseButton({ onClose }: { onClose: () => void }) {
     <Button variant="ghost" size="icon" className="rounded-lg text-fg-secondary" aria-label="Close pane" onClick={onClose}>
       <X className="size-5" />
     </Button>
+  )
+}
+
+/** Confirmation shown inside an OAuth sign-in tile briefly before it auto-closes. */
+export function SignedInFace({ title }: { title: string }) {
+  return (
+    <div role="status" data-oauth-signed-in="" className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-background p-6 text-center">
+      <CheckCircle2 className="size-10 text-emerald-500" aria-hidden="true" />
+      <div className="text-base font-semibold text-foreground">Signed in</div>
+      <div className="max-w-full truncate text-xs text-fg-secondary">{title}</div>
+    </div>
   )
 }
 

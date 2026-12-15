@@ -15,6 +15,7 @@ import { notify as toast } from '@/lib/notify'
 import { isIos } from '@/lib/platform'
 import { queryKeys, useApi } from '@/lib/rpc'
 import { closeAuthBrowser, onAuthBrowserDismissed, openAuthBrowser } from '@/lib/tauri'
+import { useOauthTileSettings } from '@/lib/oauth-tile-settings'
 import { LOCAL, useEngines } from '@/link/engines'
 import { useQuerySupport } from '@/rpc/capabilities'
 import type { McpServer } from '@/rpc/bindings/method.mcp_2dserver.output'
@@ -355,7 +356,7 @@ export function AddMcpDialog({ session }: { session: string | null }) {
     try {
       const url = await api.mcp_login(serverName)
       setProbe({ kind: 'signing_in', serverName, url, local })
-      if (ios && local) void openAuthBrowser(url, false)
+      if (ios && local && !useOauthTileSettings.getState().inTile) void openAuthBrowser(url, false)
     } catch (e) {
       setProbe({ kind: 'failed', message: errorText(e) })
     }

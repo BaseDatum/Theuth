@@ -767,6 +767,14 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
 /// one external child slot per tree. Session actors it spawns are real; with
 /// no registry their turns end as `error` before any model is called. The
 /// in-crate tests' rig, shared with other crates' tests under `test-support`.
+#[cfg(test)]
+impl Agents {
+    /// The OAuth grant store sign-ins save to (`login_tile_tests`).
+    pub(crate) fn oauth_store(&self) -> oauth::Store {
+        self.auth.oauth.clone()
+    }
+}
+
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) async fn bare_agents(rt: Runtime, engine: Option<&str>, communication: bool) -> Agents {
     let dir = rt.data_dir.clone();

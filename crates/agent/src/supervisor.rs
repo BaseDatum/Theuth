@@ -2280,6 +2280,11 @@ impl Auth {
 
     /// The login `name` names: a kind's own, or an account instance's (its grant `oauth/<name>`).
     pub(crate) fn login_provider(&self, name: &str) -> Result<oauth::Provider, String> {
+        // Tests point a provider at a mock IdP on loopback; the real table is never touched.
+        #[cfg(test)]
+        if let Some(p) = crate::login_tile_tests::provider(name) {
+            return Ok(p);
+        }
         if let Some(p) = oauth::provider(name) {
             return Ok(p.clone());
         }

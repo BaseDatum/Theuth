@@ -7,6 +7,7 @@ import { Switch } from '@/components/ui/switch'
 import { useAnimations } from '@/lib/animations'
 import { useBoards } from '@/lib/boards'
 import { useLinkSettings } from '@/lib/link-settings'
+import { useOauthTileSettings } from '@/lib/oauth-tile-settings'
 import { useNudges } from '@/lib/nudges'
 import { LINGER_MAX_HOURS, useLinger } from '@/lib/sidebar-linger'
 import { type Theme, currentTheme, setTheme } from '@/lib/theme'
@@ -27,8 +28,11 @@ export function Appearance() {
   const showNudges = useNudges((s) => s.show)
   const linksInTile = useLinkSettings((s) => s.inTile)
   const linksError = useLinkSettings((s) => s.error)
+  const oauthInTile = useOauthTileSettings((s) => s.inTile)
+  const oauthError = useOauthTileSettings((s) => s.error)
   // A refusal belongs to the visit that caused it.
   useEffect(() => useLinkSettings.getState().clearError, [])
+  useEffect(() => useOauthTileSettings.getState().clearError, [])
   return (
     <>
       <Section title="Interface">
@@ -73,7 +77,7 @@ export function Appearance() {
           <Switch checked={showNudges} onCheckedChange={useNudges.getState().setShow} />
         </Row>
       </Section>
-      <Section title="Links">
+      <Section title="Browser">
         <Row
           label="Open links in theuth's browser"
           description={
@@ -88,6 +92,21 @@ export function Appearance() {
           }
         >
           <Switch aria-label="Open links in theuth's browser" checked={linksInTile} onCheckedChange={useLinkSettings.getState().setInTile} />
+        </Row>
+        <Row
+          label="Sign-ins open in theuth's browser"
+          description={
+            <>
+              Cookies from these sign-ins live in theuth&apos;s browser profile, shared with show_web tiles and the agents&apos; browser, so a site signed in here is signed in for the agents too.
+              {oauthError && (
+                <span role="alert" className="mt-1 block text-destructive">
+                  Could not save this setting: {oauthError}
+                </span>
+              )}
+            </>
+          }
+        >
+          <Switch aria-label="Sign-ins open in theuth's browser" checked={oauthInTile} onCheckedChange={useOauthTileSettings.getState().setInTile} />
         </Row>
       </Section>
       <Section title="Time zones">
