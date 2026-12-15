@@ -174540,7 +174540,7 @@
           },
           {
             "const": "waiting",
-            "description": "Everything open is `blocked`.",
+            "description": "Everything open is `blocked` ONLY on open tasks in other items.",
             "type": "string"
           },
           {
@@ -174551,6 +174551,11 @@
           {
             "const": "done",
             "description": "Every task is `done` or `cancelled` (or the last open task left).",
+            "type": "string"
+          },
+          {
+            "const": "blocked",
+            "description": "Everything open is `blocked`, with at least one task blocked inside this item or on a non-task blocker.",
             "type": "string"
           }
         ]
@@ -175182,6 +175187,14 @@
       "method.tasks.output.Item": {
         "description": "The item record: the level above tasks.",
         "properties": {
+          "blocks": {
+            "default": [],
+            "description": "Derived reverse dependencies: other items whose open tasks wait on open blocker tasks in this item.",
+            "items": {
+              "$ref": "#/components/schemas/method.tasks.output.ItemDep"
+            },
+            "type": "array"
+          },
           "closed_ms": {
             "description": "ms since epoch when closed (`None` while open; always `None` for Upkeep).",
             "format": "uint64",
@@ -175210,6 +175223,14 @@
             "description": "Cross-item edges: tasks in this item (`from`) blocked on tasks in another item (`to`), counted per `(from, to)` pair.",
             "items": {
               "$ref": "#/components/schemas/method.tasks.output.CrossItemEdge"
+            },
+            "type": "array"
+          },
+          "depends_on": {
+            "default": [],
+            "description": "Derived item dependencies: other items holding open blocker tasks that open tasks in this item wait on.",
+            "items": {
+              "$ref": "#/components/schemas/method.tasks.output.ItemDep"
             },
             "type": "array"
           },
@@ -175295,6 +175316,8 @@
           "counts",
           "waiting_on_you",
           "cross_item_edges",
+          "depends_on",
+          "blocks",
           "tasks",
           "events"
         ],
@@ -175354,6 +175377,35 @@
           "blocked",
           "done",
           "cancelled"
+        ],
+        "type": "object"
+      },
+      "method.tasks.output.ItemDep": {
+        "description": "One derived item-to-item dependency (`depends_on` or `blocks`), computed at read time from open crossing task blockers.",
+        "properties": {
+          "count": {
+            "description": "Number of open crossing blocker edges between the two items.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "item": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.tasks.output.ItemId"
+              }
+            ],
+            "description": "The other item's id."
+          },
+          "name": {
+            "description": "The other item's name.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "item",
+          "name",
+          "count"
         ],
         "type": "object"
       },
@@ -175451,7 +175503,7 @@
           },
           {
             "const": "waiting",
-            "description": "Everything open is `blocked`.",
+            "description": "Everything open is `blocked` ONLY on open tasks in other items.",
             "type": "string"
           },
           {
@@ -175462,6 +175514,11 @@
           {
             "const": "done",
             "description": "Every task is `done` or `cancelled` (or the last open task left).",
+            "type": "string"
+          },
+          {
+            "const": "blocked",
+            "description": "Everything open is `blocked`, with at least one task blocked inside this item or on a non-task blocker.",
             "type": "string"
           }
         ]
@@ -177180,6 +177237,14 @@
       "method.tasks.receiver.Item": {
         "description": "The item record: the level above tasks.",
         "properties": {
+          "blocks": {
+            "default": [],
+            "description": "Derived reverse dependencies: other items whose open tasks wait on open blocker tasks in this item.",
+            "items": {
+              "$ref": "#/components/schemas/method.tasks.receiver.ItemDep"
+            },
+            "type": "array"
+          },
           "closed_ms": {
             "description": "ms since epoch when closed (`None` while open; always `None` for Upkeep).",
             "format": "uint64",
@@ -177208,6 +177273,14 @@
             "description": "Cross-item edges: tasks in this item (`from`) blocked on tasks in another item (`to`), counted per `(from, to)` pair.",
             "items": {
               "$ref": "#/components/schemas/method.tasks.receiver.CrossItemEdge"
+            },
+            "type": "array"
+          },
+          "depends_on": {
+            "default": [],
+            "description": "Derived item dependencies: other items holding open blocker tasks that open tasks in this item wait on.",
+            "items": {
+              "$ref": "#/components/schemas/method.tasks.receiver.ItemDep"
             },
             "type": "array"
           },
@@ -177348,6 +177421,35 @@
         ],
         "type": "object"
       },
+      "method.tasks.receiver.ItemDep": {
+        "description": "One derived item-to-item dependency (`depends_on` or `blocks`), computed at read time from open crossing task blockers.",
+        "properties": {
+          "count": {
+            "description": "Number of open crossing blocker edges between the two items.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "item": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.tasks.receiver.ItemId"
+              }
+            ],
+            "description": "The other item's id."
+          },
+          "name": {
+            "description": "The other item's name.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "item",
+          "name",
+          "count"
+        ],
+        "type": "object"
+      },
       "method.tasks.receiver.ItemEvent": {
         "description": "One row of `item_events`: an item-level lifecycle or task-move event.",
         "properties": {
@@ -177439,7 +177541,7 @@
           },
           {
             "const": "waiting",
-            "description": "Everything open is `blocked`.",
+            "description": "Everything open is `blocked` ONLY on open tasks in other items.",
             "type": "string"
           },
           {
@@ -177450,6 +177552,11 @@
           {
             "const": "done",
             "description": "Every task is `done` or `cancelled` (or the last open task left).",
+            "type": "string"
+          },
+          {
+            "const": "blocked",
+            "description": "Everything open is `blocked`, with at least one task blocked inside this item or on a non-task blocker.",
             "type": "string"
           }
         ]

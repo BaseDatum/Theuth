@@ -50,18 +50,24 @@ export function progress(c: ItemCounts): { done: number; total: number; pct: num
 const before = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
 const order = (a: Item, b: Item) => Number(a.is_upkeep) - Number(b.is_upkeep) || before(a.name, b.name) || before(a.id, b.id)
 
-/** The arrows among `items`, blocker → waiting item: from each item's `cross_item_edges` (`from` = its own waiting tasks,
- * `to` = the blockers), one per pair at the largest count reported; edges to an item not in `items`, to itself, or with no links are dropped. */
+/** The arrows among `items`, blocker → waiting item: from each item's `depends_on` (falling back to `cross_item_edges`
+ * for older engines), one per pair at the largest count reported; edges to an item not in `items`, to itself, or with no links are dropped. */
 export function itemEdges(items: readonly Item[]): ItemEdge[] {
   const rank = new Map([...items].sort(order).map((it, i) => [it.id, i]))
   const byPair = new Map<string, ItemEdge>()
-  for (const it of items)
-    for (const e of it.cross_item_edges) {
-      if (e.count <= 0 || e.from === e.to || !rank.has(e.from) || !rank.has(e.to)) continue
-      const key = `${e.to}\n${e.from}`
-      const seen = byPair.get(key)
-      if (!seen || e.count > seen.count) byPair.set(key, { from: e.to, to: e.from, count: e.count })
+  const add = (blocker: string, waiting: string, count: number) => {
+    if (count <= 0 || blocker === waiting || !rank.has(blocker) || !rank.has(waiting)) return
+    const key = `${blocker}\n${waiting}`
+    const seen = byPair.get(key)
+    if (!seen || count > seen.count) byPair.set(key, { from: blocker, to: waiting, count })
+  }
+  for (const it of items) {
+    if (it.depends_on.length > 0) {
+      for (const d of it.depends_on) add(d.item, it.id, d.count)
+    } else {
+      for (const e of it.cross_item_edges) add(e.to, e.from, e.count)
     }
+  }
   return [...byPair.values()].sort((a, b) => rank.get(a.from)! - rank.get(b.from)! || rank.get(a.to)! - rank.get(b.to)!)
 }
 

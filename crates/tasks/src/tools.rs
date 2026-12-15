@@ -333,8 +333,8 @@ fn parse_owner(s: Option<&str>) -> anyhow::Result<Option<Owner>> {
 fn parse_assign(raw: &BTreeMap<String, String>) -> Result<BTreeMap<String, Owner>, String> {
     let mut out = BTreeMap::new();
     for (role, who) in raw {
-        let owner = Owner::parse_flexible(who)
-            .map_err(|e| format!("assign for role '{role}': {e}"))?;
+        let owner =
+            Owner::parse_flexible(who).map_err(|e| format!("assign for role '{role}': {e}"))?;
         out.insert(role.clone(), owner);
     }
     Ok(out)
@@ -2858,7 +2858,7 @@ impl Tool for ItemUpdateTool {
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 pub enum ItemStatusFilterArg {
-    /// One status (`"moving"`, `"in_review"`, `"waiting"`, `"ready"`, `"done"`).
+    /// One status (`"moving"`, `"in_review"`, `"waiting"`, `"blocked"`, `"ready"`, `"done"`).
     One(ItemStatus),
     /// Multiple statuses.
     Many(Vec<ItemStatus>),
@@ -2882,7 +2882,7 @@ pub struct ItemListArgs {
     /// Filter by owner (`agent:<name>`, `user`, or bare agent name).
     #[serde(default)]
     pub owner: Option<String>,
-    /// Filter by computed status (`moving` | `in_review` | `waiting` | `ready` | `done`).
+    /// Filter by computed status (`moving` | `in_review` | `waiting` | `blocked` | `ready` | `done`).
     #[serde(default)]
     pub status: Option<ItemStatusFilterArg>,
     /// Pass `false` to hide closed (`done`) items.
@@ -2890,7 +2890,7 @@ pub struct ItemListArgs {
     pub include_closed: Option<bool>,
 }
 
-/// `item_list`: list hydrated items with computed status, counts, waiting_on_you, cross_item_edges, and tasks.
+/// `item_list`: list hydrated items with computed status, counts, waiting_on_you, depends_on, blocks, cross_item_edges, and tasks.
 pub struct ItemListTool;
 
 #[async_trait::async_trait]
@@ -2903,7 +2903,8 @@ impl Tool for ItemListTool {
 
     fn description(&self) -> String {
         "List items (read-only) with computed status, task counts by state, `waiting_on_you` reviews and \
-         decisions addressed to the user, `cross_item_edges` between items, and each item's ordered tasks. \
+         decisions addressed to the user, derived `depends_on` / `blocks` item dependencies with counts, \
+         `cross_item_edges` between items, and each item's ordered tasks. \
          Filter by `project`, `owner`, `status`, or `include_closed`."
             .into()
     }
@@ -2938,8 +2939,19 @@ impl Tool for ItemListTool {
                     } else {
                         format!(" · {} waiting on you", it.waiting_on_you.len())
                     };
+                    let deps = if it.depends_on.is_empty() {
+                        String::new()
+                    } else {
+                        let names = it
+                            .depends_on
+                            .iter()
+                            .map(|d| format!("{} ({})", d.name, d.count))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        format!(" · waiting on {names}")
+                    };
                     format!(
-                        "- {} [{}] {} ({} tasks{you}) — {}",
+                        "- {} [{}] {} ({} tasks{you}{deps}) — {}",
                         it.id,
                         it.status.as_str(),
                         it.name,
@@ -2968,7 +2980,7 @@ pub struct ItemGetArgs {
     pub id: ItemId,
 }
 
-/// `item_get`: read one hydrated item with ordered tasks, counts, waiting_on_you, cross_item_edges, and events.
+/// `item_get`: read one hydrated item with ordered tasks, counts, waiting_on_you, depends_on, blocks, cross_item_edges, and events.
 pub struct ItemGetTool;
 
 #[async_trait::async_trait]
@@ -2981,8 +2993,8 @@ impl Tool for ItemGetTool {
 
     fn description(&self) -> String {
         "Read one item by id (read-only): returns its metadata, computed status, counts by state, \
-         `waiting_on_you` reviews/decisions, `cross_item_edges`, ordered `tasks`, and item-level `events` \
-         (including task move events)."
+         `waiting_on_you` reviews/decisions, derived `depends_on` / `blocks` item dependencies with counts, \
+         `cross_item_edges`, ordered `tasks`, and item-level `events` (including task move events)."
             .into()
     }
 
@@ -3048,11 +3060,17 @@ mod tests {
         .unwrap();
         assert_eq!(u.graph.as_deref(), Some("simple"));
         assert_eq!(
-            u.params.as_ref().and_then(|p| p.get("check")).map(String::as_str),
+            u.params
+                .as_ref()
+                .and_then(|p| p.get("check"))
+                .map(String::as_str),
             Some("just test")
         );
         assert_eq!(
-            u.assign.as_ref().and_then(|a| a.get("reviewer")).map(String::as_str),
+            u.assign
+                .as_ref()
+                .and_then(|a| a.get("reviewer"))
+                .map(String::as_str),
             Some("agent:rev-1")
         );
     }

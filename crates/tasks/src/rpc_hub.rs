@@ -102,11 +102,11 @@ pub trait TasksHubApi {
     #[method(name = "item_update", with_extensions)]
     async fn item_update(&self, id: String, patch: tasks::ItemPatch) -> RpcResult<tasks::Item>;
     /// List hydrated items matching `filter` (computed status, counts, `waiting_on_you`,
-    /// `cross_item_edges`, ordered `tasks`).
+    /// `depends_on`, `blocks`, `cross_item_edges`, ordered `tasks`).
     #[method(name = "item_list")]
     async fn item_list(&self, filter: tasks::ItemFilter) -> RpcResult<Vec<tasks::Item>>;
     /// Read one hydrated item including its ordered `tasks`, counts, `waiting_on_you`,
-    /// `cross_item_edges`, and item-level `events`.
+    /// `depends_on`, `blocks`, `cross_item_edges`, and item-level `events`.
     #[method(name = "item_get")]
     async fn item_get(&self, id: String) -> RpcResult<tasks::Item>;
 }

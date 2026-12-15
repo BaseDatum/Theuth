@@ -104,7 +104,7 @@ export function ItemGraph({ items, onOpen }: { items: readonly Item[]; onOpen(id
               >
                 <span className="line-clamp-2 text-[13.5px] font-semibold leading-snug">{it.name}</span>
                 <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-fg-secondary">
-                  <span className="inline-flex items-center gap-1 rounded-full border px-1.5 py-px font-medium text-foreground" style={{ borderColor: tint(st.colour, 45), background: tint(st.colour, 12) }}>
+                  <span data-status={it.status} className="inline-flex items-center gap-1 rounded-full border px-1.5 py-px font-medium text-foreground" style={{ borderColor: tint(st.colour, 45), background: tint(st.colour, 12) }}>
                     <span aria-hidden className="size-2 rounded-full" style={{ background: st.colour }} />
                     {st.label}
                   </span>

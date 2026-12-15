@@ -133,3 +133,34 @@ test('a 3-digit count fits its pill, and the pill stays centred on the arrow lab
   const label = host.querySelector('text[data-edge-label="g>r"]')!
   expect(Number(big.getAttribute('x')) + Number(big.getAttribute('width')) / 2).toBeCloseTo(Number(label.getAttribute('x')))
 })
+
+test('draws item-to-item arrows from depends_on labelled with counts and distinguishes waiting vs blocked badges', async () => {
+  const host = await mount([
+    item('p', 'Tool profiles', {
+      status: 'moving',
+      cross_item_edges: [],
+      depends_on: [],
+      blocks: [{ item: 'tg', name: 'Task graphs', count: 6 }],
+    }),
+    item('tg', 'Task graphs', {
+      status: 'waiting',
+      cross_item_edges: [],
+      depends_on: [{ item: 'p', name: 'Tool profiles', count: 6 }],
+      blocks: [],
+    }),
+    item('blk', 'Blocked inside', {
+      status: 'blocked',
+      cross_item_edges: [],
+      depends_on: [],
+      blocks: [],
+    }),
+  ])
+  const edge = host.querySelector<SVGPathElement>('path[data-edge="p>tg"]')
+  expect(edge).not.toBeNull()
+  expect(host.querySelector('text[data-edge-label="p>tg"]')?.textContent).toBe('6')
+  const waitPill = box(host, 'tg').querySelector<HTMLElement>('[data-status="waiting"]')!
+  const blkPill = box(host, 'blk').querySelector<HTMLElement>('[data-status="blocked"]')!
+  expect(waitPill.textContent).toContain('Waiting')
+  expect(blkPill.textContent).toContain('Blocked')
+  expect(waitPill.style.borderColor).not.toBe(blkPill.style.borderColor)
+})
