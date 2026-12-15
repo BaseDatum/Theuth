@@ -1913,12 +1913,12 @@ impl Message<ResolveAppTool> for Mcp {
         if self.state.gates.server_off(&m.server) {
             return Err("MCP server is disabled".to_owned());
         }
-        let Some(r) = self.state.running.get(&m.server) else {
-            return Err("MCP server disconnected".to_owned());
-        };
         if self.state.gates.for_tool(&m.server, &m.remote_tool) == Some(Gate::Off) {
             return Err(format!("tool `{}` is disabled", m.remote_tool));
         }
+        let Some(r) = self.state.running.get(&m.server) else {
+            return Err("MCP server disconnected".to_owned());
+        };
         if !r.app_tools.contains_key(&m.remote_tool) {
             return Err(format!(
                 "tool `{}` is not callable by MCP App on `{}`",
@@ -7571,5 +7571,148 @@ mod tests {
         );
         assert_eq!(offers[0].source, "mcp:healthy");
         assert_eq!(offers[0].profile.name, "healthy-ops");
+    }
+
+    #[tokio::test]
+    async fn sec_gate_off_blocks_resolve_app_tool() {
+        let dir = crate::test_dir("mcp-app-gate-off");
+        std::fs::create_dir_all(dir.path().join("mcp")).unwrap();
+        std::fs::write(
+            dir.path().join("mcp/demo.json"),
+            r#"{"url":"http://127.0.0.1:1/mcp"}"#,
+        )
+        .unwrap();
+        let rt = Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+        let reg = crate::registry::tests::registry(Vec::new(), None);
+
+        // Connect an in-process mock MCP server exposing an app-callable tool.
+        let (srv_transport, cli_transport) = tokio::io::duplex(64 * 1024);
+        #[derive(Clone)]
+        struct OneAppTool;
+        impl rmcp::ServerHandler for OneAppTool {
+            async fn list_tools(
+                &self,
+                _req: Option<rmcp::model::PaginatedRequestParams>,
+                _ctx: rmcp::service::RequestContext<rmcp::RoleServer>,
+            ) -> Result<rmcp::model::ListToolsResult, rmcp::ErrorData> {
+                let mut t = rmcp::model::Tool::new(
+                    "chart_query",
+                    "query",
+                    Arc::new(rmcp::model::JsonObject::new()),
+                );
+                let mut meta = serde_json::Map::new();
+                meta.insert(
+                    "ui".into(),
+                    serde_json::json!({ "visibility": ["model", "app"] }),
+                );
+                t.meta = Some(rmcp::model::MetaObject(meta));
+                Ok(rmcp::model::ListToolsResult::with_all_items(vec![t]))
+            }
+        }
+        let srv_task = tokio::spawn(async move {
+            if let Ok(running) = rmcp::ServiceExt::serve(OneAppTool, srv_transport).await {
+                let _ = running.waiting().await;
+            }
+        });
+        let service = Arc::new(
+            rmcp::ServiceExt::serve(
+                client::McpClientHandler::new("demo".into()),
+                cli_transport,
+            )
+            .await
+            .unwrap(),
+        );
+        let remote = service.list_all_tools().await.unwrap();
+
+        let mut app_tools = BTreeMap::new();
+        app_tools.insert("chart_query".into(), apps::parse_tool_meta(&remote[0]));
+        let mut tools_map = BTreeMap::new();
+        tools_map.insert("chart_query".into(), "chart_query".into());
+
+        let mut state = State::default();
+        state.running.insert(
+            "demo".into(),
+            Running {
+                spec: ServerSpec {
+                    transport: Transport::Http {
+                        url: "http://127.0.0.1:1/mcp".into(),
+                        headers: BTreeMap::new(),
+                        oauth: None,
+                    },
+                    timeout: None,
+                },
+                service,
+                remote,
+                tools: tools_map,
+                app_tools,
+            },
+        );
+        let actor = Mcp::spawn(Mcp {
+            rt,
+            dir: dir.path().join("mcp"),
+            auth_dir: dir.path().join("oauth"),
+            registry: reg,
+            policy: Policy::default(),
+            machine: None,
+            origin: None,
+            paired: || None,
+            state,
+        });
+
+        // Enabled -> resolves cleanly.
+        let ok = actor
+            .ask(ResolveAppTool {
+                server: "demo".into(),
+                remote_tool: "chart_query".into(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(ok, "chart_query");
+
+        // Per-tool Gate::Off -> blocked.
+        let _ = std::fs::create_dir_all(dir.path().join("mcp"));
+        actor
+            .ask(SetGate {
+                server: "demo".into(),
+                tool: Some("chart_query".into()),
+                gate: Some(Gate::Off),
+            })
+            .await
+            .unwrap();
+        let err = actor
+            .ask(ResolveAppTool {
+                server: "demo".into(),
+                remote_tool: "chart_query".into(),
+            })
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("disabled"), "expected disabled error: {err}");
+
+        // Server-wide Gate::Off -> blocked even after clearing per-tool gate.
+        actor
+            .ask(SetGate {
+                server: "demo".into(),
+                tool: Some("chart_query".into()),
+                gate: None,
+            })
+            .await
+            .unwrap();
+        actor
+            .ask(SetGate {
+                server: "demo".into(),
+                tool: None,
+                gate: Some(Gate::Off),
+            })
+            .await
+            .unwrap();
+        let err = actor
+            .ask(ResolveAppTool {
+                server: "demo".into(),
+                remote_tool: "chart_query".into(),
+            })
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("disabled"), "expected server disabled error: {err}");
+        srv_task.abort();
     }
 }

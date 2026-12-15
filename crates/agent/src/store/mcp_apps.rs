@@ -241,3 +241,114 @@ impl Store {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn save_get_refs_and_delete_session_gcs_unreferenced_blobs() {
+        let dir = crate::test_dir("mcp-app-store");
+        let store = Store::open(&dir.path().join("sessions.sqlite"), None)
+            .await
+            .unwrap();
+        let s1 = SessionId::new();
+        let s2 = SessionId::new();
+        store.create_session(s1, "m", None, None, None).await.unwrap();
+        store.create_session(s2, "m", None, None, None).await.unwrap();
+
+        let shared_sha = "a".repeat(64);
+        let unique_sha = "b".repeat(64);
+        let csp = McpAppCsp {
+            connect_domains: vec!["https://api.example.com".into()],
+            ..Default::default()
+        };
+        let csp_json = serde_json::to_string(&csp).unwrap();
+
+        let row1 = McpAppViewRow {
+            session_id: s1.to_string(),
+            call_id: "c1".into(),
+            server: "demo".into(),
+            remote_tool: "render".into(),
+            resource_uri: "ui://demo/shared.html".into(),
+            html_sha256: shared_sha.clone(),
+            csp_json: csp_json.clone(),
+            prefers_border: Some(1),
+            content_json: r#"[{"type":"text","text":"hi"}]"#.into(),
+            structured_json: Some(r#"{"ok":true}"#.into()),
+            meta_json: None,
+            is_error: 0,
+        };
+        let row2 = McpAppViewRow {
+            session_id: s1.to_string(),
+            call_id: "c2".into(),
+            server: "demo".into(),
+            remote_tool: "render2".into(),
+            resource_uri: "ui://demo/unique.html".into(),
+            html_sha256: unique_sha.clone(),
+            csp_json: "{}".into(),
+            prefers_border: Some(0),
+            content_json: "[]".into(),
+            structured_json: None,
+            meta_json: None,
+            is_error: 0,
+        };
+        let row3 = McpAppViewRow {
+            session_id: s2.to_string(),
+            call_id: "c3".into(),
+            ..row1.clone()
+        };
+
+        store
+            .save_mcp_app_view(dir.path(), &row1, "<h1>shared</h1>")
+            .await
+            .unwrap();
+        store
+            .save_mcp_app_view(dir.path(), &row2, "<h1>unique</h1>")
+            .await
+            .unwrap();
+        store
+            .save_mcp_app_view(dir.path(), &row3, "<h1>shared</h1>")
+            .await
+            .unwrap();
+
+        assert_eq!(
+            read_app_html(dir.path(), &shared_sha).unwrap(),
+            "<h1>shared</h1>"
+        );
+        assert!(app_blob_path(dir.path(), "../etc/passwd").is_err());
+
+        let got = store.get_mcp_app_view(s1, "c1").await.unwrap().unwrap();
+        assert_eq!(got.server, "demo");
+        assert_eq!(got.to_ref().csp_domains_count, 1);
+
+        let refs = store.mcp_app_refs_for_session(s1).await.unwrap();
+        assert_eq!(refs.len(), 2);
+
+        // Deleting s1 removes unique_sha blob but retains shared_sha (still used by s2).
+        store.delete_session(s1).await.unwrap();
+        assert!(!app_blob_path(dir.path(), &unique_sha).unwrap().exists());
+        assert!(app_blob_path(dir.path(), &shared_sha).unwrap().exists());
+        assert!(store.get_mcp_app_view(s1, "c1").await.unwrap().is_none());
+
+        // Deleting s2 removes shared_sha too.
+        store.delete_session(s2).await.unwrap();
+        assert!(!app_blob_path(dir.path(), &shared_sha).unwrap().exists());
+    }
+
+    #[tokio::test]
+    async fn mcp_apps_strict_offline_setting_persists() {
+        let dir = crate::test_dir("mcp-app-offline");
+        let db = dir.path().join("sessions.sqlite");
+        let store = Store::open(&db, None).await.unwrap();
+        assert!(!store.mcp_apps_strict_offline().await.unwrap());
+        assert!(store.set_mcp_apps_strict_offline(true).await.unwrap());
+        assert!(store.mcp_apps_strict_offline().await.unwrap());
+        drop(store);
+
+        let reopened = Store::open(&db, None).await.unwrap();
+        assert!(reopened.mcp_apps_strict_offline().await.unwrap());
+        assert!(!reopened.set_mcp_apps_strict_offline(false).await.unwrap());
+        assert!(!reopened.mcp_apps_strict_offline().await.unwrap());
+    }
+}

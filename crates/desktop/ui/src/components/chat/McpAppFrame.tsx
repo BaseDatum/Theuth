@@ -184,6 +184,12 @@ export function McpAppFrame({
   className?: string
 }) {
   const api = useApi()
+  const apiRef = useRef(api)
+  apiRef.current = api
+  const argsRef = useRef(args)
+  argsRef.current = args
+  const prefetchedViewRef = useRef(prefetchedView)
+  prefetchedViewRef.current = prefetchedView
   const theme = useHtmlPageTheme()
   const instanceId = useId()
   const box = useRef<HTMLDivElement>(null)
@@ -229,16 +235,17 @@ export function McpAppFrame({
   onReadResourceRef.current = onReadResource
 
   // Load persisted HTML + CSP + result snapshot via `mcp_app_get_view`.
+  const prefetchedKey = prefetchedView?.htmlSha256 ?? null
   useEffect(() => {
-    if (prefetchedView) {
-      setView(prefetchedView)
+    if (prefetchedViewRef.current) {
+      setView(prefetchedViewRef.current)
       setLoadError(null)
       return
     }
     let live = true
     setView(null)
     setLoadError(null)
-    api
+    apiRef.current
       .mcp_app_get_view(session, callId)
       .then(
         (v) => {
@@ -255,7 +262,7 @@ export function McpAppFrame({
     return () => {
       live = false
     }
-  }, [api, session, callId, prefetchedView])
+  }, [session, callId, prefetchedKey])
 
   // Prepare iframe source: Tauri `theuth-page` scheme, relay double-iframe sandbox proxy, or vite dev `srcdoc`.
   useEffect(() => {
@@ -302,11 +309,20 @@ export function McpAppFrame({
     if (!activeView || !src) return
 
     const platform: 'desktop' | 'web' | 'mobile' = isTauri() ? (isIos() ? 'mobile' : 'desktop') : 'web'
+    // React 19 clears `frame.current` before `useEffect` cleanups run; remember the live
+    // `contentWindow` so `ui/resource-teardown` still reaches the iframe on unmount.
+    let cachedWindow: { postMessage: (message: unknown, targetOrigin: string) => void } | null =
+      frame.current?.contentWindow ?? null
+    const getTargetWindow = () => {
+      const live = frame.current?.contentWindow
+      if (live) cachedWindow = live
+      return live ?? cachedWindow
+    }
     const bridge = createMcpAppBridge({
       callId,
       toolName: activeView.remoteTool || toolName,
       csp: activeView.csp,
-      getTargetWindow: () => frame.current?.contentWindow,
+      getTargetWindow,
       getTheme: () => themeRef.current,
       getDisplayMode: () => displayModeRef.current,
       getContainerDimensions: () => ({
@@ -333,7 +349,7 @@ export function McpAppFrame({
       onError: (line) => setErrors((prev) => (prev.length < 20 ? [...prev, line] : prev)),
       callTool: async (name, toolArgs) => {
         if (onCallToolRef.current) return onCallToolRef.current(name, toolArgs)
-        const res = await api.mcp_app_call_tool(session, callId, name, toolArgs)
+        const res = await apiRef.current.mcp_app_call_tool(session, callId, name, toolArgs)
         return {
           content: res.content,
           ...(res.structuredContent !== undefined ? { structuredContent: res.structuredContent } : {}),
@@ -343,14 +359,14 @@ export function McpAppFrame({
       },
       readResource: async (uri) => {
         if (onReadResourceRef.current) return onReadResourceRef.current(uri)
-        const res = await api.mcp_app_read_resource(session, callId, uri)
+        const res = await apiRef.current.mcp_app_read_resource(session, callId, uri)
         return { contents: res.contents }
       },
     })
     bridgeRef.current = bridge
 
     // Queue tool-input and tool-result; delivered as soon as `ui/notifications/initialized` arrives.
-    bridge.sendToolInput(argsAsRecord(args))
+    bridge.sendToolInput(argsAsRecord(argsRef.current))
     bridge.sendToolResult({
       content: activeView.content,
       ...(activeView.structuredContent !== undefined ? { structuredContent: activeView.structuredContent } : {}),
@@ -376,7 +392,7 @@ export function McpAppFrame({
       })
       bridgeRef.current = null
     }
-  }, [activeView, src, api, session, callId, toolName, args, handshakeTimeoutMs])
+  }, [activeView, src, session, callId, toolName, handshakeTimeoutMs])
 
   // Stream partial arguments if provided before completion.
   useEffect(() => {
