@@ -2159,6 +2159,20 @@ export function placeWeb(session: string, id: string): boolean {
   return groupView(leaf, webSpec(leaf)) || placeView(session, leaf, 'right', webSpec(leaf))
 }
 
+/** Place an OAuth sign-in web tile beside the focused pane (or the first pane) when a workspace is mounted. */
+export function placeOauthWeb(id: string): boolean {
+  const { ws, leaves, focused } = usePanes.getState()
+  if (ws === null) return false
+  const leaf = webLeaf(id)
+  if (leaves.includes(leaf)) {
+    revealView(leaf)
+    return true
+  }
+  const anchor = (focused !== null && leaves.includes(focused) ? focused : leaves[0]) ?? null
+  if (anchor === null) return false
+  return groupView(leaf, webSpec(leaf)) || placeView(anchor, leaf, 'right', webSpec(leaf))
+}
+
 /** Close web frame `id` for good: its tile, its store entry and its native web view. */
 export function closeWeb(id: string): void {
   usePanes.getState().close(webLeaf(id))

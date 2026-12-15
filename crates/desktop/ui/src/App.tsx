@@ -4,6 +4,8 @@ import { TrayIcon } from '@tauri-apps/api/tray'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { register, unregister } from '@tauri-apps/plugin-global-shortcut'
 import { bindLinkSettings } from '@/lib/link-settings'
+import { bindOauthTileSettings } from '@/lib/oauth-tile-settings'
+import { bindOauthTileConnection, handleOauthTileEvent, isOauthWebView, resetOauthTiles } from '@/lib/oauth-tile'
 import { installLinks } from '@/lib/open-link'
 import { openTile } from '@/lib/open-link-tile'
 import { useShortcuts } from '@/lib/shortcuts'
@@ -652,8 +654,12 @@ function useEventSideEffects(st: Stores): void {
         }
       }),
       // 205 §4.4, 209 §7: the frame is recorded for its card, then tiled beside its chat, opened full screen on a phone
-      // or put in the pill there (`webViewOpened`); popouts never get here (`AUX`).
-      on("artifact.web-view-opened@1", 'WebViewOpened', (e) => webViewOpened(e, visible(e.session))),
+      // or put in the pill there (`webViewOpened`); popouts never get here (`AUX`). OAuth tile flows arrive through
+      // `artifact.oauth-tile@1` so they get the `"Sign in to <host>"` label, Cancel button, and lifecycle hooks.
+      on("artifact.web-view-opened@1", 'WebViewOpened', (e) => {
+        if (!isOauthWebView(e)) webViewOpened(e, visible(e.session))
+      }),
+      on("artifact.oauth-tile@1", 'OauthTile', (e) => handleOauthTileEvent(e)),
       // 211 §3: a `show_pty` terminal or a `show_note` document opens as a tile beside its chat when that chat is on
       // screen and the layout tiles; elsewhere (a phone, a hidden chat) its transcript card is the way in.
       on("artifact.pty-view-opened@1", 'PtyViewOpened', (e) => ptyViewOpened(e, visible(e.session))),
@@ -769,6 +775,9 @@ function Shell({ engine, onRelaunch, onRetry }: { engine: string; onRelaunch(how
   useEffect(() => followConnection(scope(engine).connection), [engine])
   // "Open links in theuth's browser" is the engine's value (`lib/link-settings.ts`); this window reads it when the engine is usable.
   useEffect(() => (ISLAND || OVERLAY ? undefined : bindLinkSettings(scope(engine).connection)), [engine])
+  // "Sign-ins open in theuth's browser" (`lib/oauth-tile-settings.ts`) and OAuth tile RPC bindings (`lib/oauth-tile.ts`).
+  useEffect(() => (ISLAND || OVERLAY ? undefined : bindOauthTileSettings(scope(engine).connection)), [engine])
+  useEffect(() => (AUX ? undefined : bindOauthTileConnection(scope(engine).connection)), [engine])
   usePowerLock()
   useSuffixSync()
   useEventSideEffects(scope(engine))
@@ -971,6 +980,7 @@ function Main({ initialConnection }: { initialConnection?: Promise<Connection> }
     // Panes name sessions of the engine being left; its web frames and tiles go too (native views included).
     if (switcher.shown !== null && switcher.shown !== active) {
       resetPanes()
+      resetOauthTiles()
       closeAllWebViews()
       closeAllTiles()
     }

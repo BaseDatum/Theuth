@@ -61,6 +61,24 @@ export const webLeaf = (id: string): string => `${WEB}${id}`
 export const isWeb = (leaf: string | null | undefined): leaf is string => leaf?.startsWith(WEB) ?? false
 export const webId = (leaf: string): string => leaf.slice(WEB.length)
 
+/** Listeners notified when any web view is closed (`useWebViews.close(id)`). */
+const closedListeners = new Set<(id: string) => void>()
+export function onWebViewClosed(cb: (id: string) => void): () => void {
+  closedListeners.add(cb)
+  return () => {
+    closedListeners.delete(cb)
+  }
+}
+
+/** Listeners notified when `web-view://state` updates a known frame. */
+const stateListeners = new Set<(id: string, url: string, title: string, loading: boolean) => void>()
+export function onWebViewState(cb: (id: string, url: string, title: string, loading: boolean) => void): () => void {
+  stateListeners.add(cb)
+  return () => {
+    stateListeners.delete(cb)
+  }
+}
+
 export const useWebViews = create<WebViewsStore>()((set, get) => ({
   views: {},
   front: null,
@@ -79,6 +97,7 @@ export const useWebViews = create<WebViewsStore>()((set, get) => ({
     forwarding?.drop(webLeaf(id))
     // 209 P3: the engine forgets the tile (no longer listed or attachable). A pop-out window knows no session.
     if (old.session) sendState({ session: old.session, view: webLeaf(id), url: old.current, title: old.title, loading: false, closed: true })
+    for (const cb of closedListeners) cb(id)
     void native.close(id).catch((e: unknown) => console.warn('web_view_close', e))
   },
   patch(id, p) {
@@ -285,6 +304,7 @@ export function installWebViewEvents(): () => void {
       const url = s.url || old.current
       useWebViews.getState().patch(id, { current: url, title, loading: s.loading })
       if (old.session) forward.push({ session: old.session, view: webLeaf(id), url, title, loading: s.loading })
+      for (const cb of stateListeners) cb(id, url, title, s.loading)
     }),
   )
   keep(

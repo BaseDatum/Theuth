@@ -6,6 +6,7 @@ import { notify as toast } from '@/lib/notify'
 import { copyToClipboard } from '@/lib/code-copy'
 import { isIos } from '@/lib/platform'
 import { closeAuthBrowser, onAuthBrowserDismissed, openAuthBrowser } from '@/lib/tauri'
+import { useOauthTileSettings } from '@/lib/oauth-tile-settings'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import {
@@ -123,7 +124,10 @@ function useLogins(providers?: readonly ProviderInfo[]) {
     const url = await api.login(name)
     setPending({ name, url, local })
     if (isIos() && local) {
-      void openAuthBrowser(url, isSecondaryLogin(name, providers, logins.data, kind))
+      const ephemeral = isSecondaryLogin(name, providers, logins.data, kind)
+      if (ephemeral || !useOauthTileSettings.getState().inTile) {
+        void openAuthBrowser(url, ephemeral)
+      }
     }
   })
   // A logout changes which providers `list_models` may offer (52 §3.2); a login refreshes via `LoginFinished`.
