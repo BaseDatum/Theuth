@@ -102,7 +102,7 @@ function placeholdersOf(cards: Board['cards'], prev: readonly Card[]): readonly 
 }
 
 /** Single pass over `cards` classifying whether LOD/culling or React Flow node layout changed. */
-function cardsDiff(prev: Board['cards'], next: Board['cards']): { lod: boolean; layout: boolean } {
+export function cardsDiff(prev: Board['cards'], next: Board['cards']): { lod: boolean; layout: boolean } {
   if (prev === next) return { lod: false, layout: false }
   const prevKeys = Object.keys(prev)
   const nextKeys = Object.keys(next)
@@ -126,6 +126,20 @@ function cardsDiff(prev: Board['cards'], next: Board['cards']): { lod: boolean; 
     if (lod && layout) return { lod, layout }
   }
   return { lod, layout }
+}
+
+/** True when a board update only touched card content (versions/title/source/dim), not geometry,
+ *  frames, links, ink, marks, or meta — safe to coalesce until an active pan/zoom gesture settles. */
+export function isContentOnlyBoardChange(prev: Board, next: Board, diff: { lod: boolean; layout: boolean }): boolean {
+  return (
+    !diff.lod &&
+    !diff.layout &&
+    prev.frames === next.frames &&
+    prev.links === next.links &&
+    prev.ink === next.ink &&
+    prev.marks === next.marks &&
+    prev.meta === next.meta
+  )
 }
 
 /** B4's anchored nodes (the reply bubble, 262 px wide): beside a card in screen space, on the first side that stays
@@ -238,8 +252,10 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
   const hasCards = useZustand(live, (s) => s.hasCards)
   const readOnly = !!props.readOnly || schemaReadOnly
 
+  const pendingBoardSync = useRef(false)
+  const syncBoardRef = useRef<() => void>(() => {})
   const boardRef = useRef<Board>(live.getState().board)
-  boardRef.current = live.getState().board
+  if (!pendingBoardSync.current) boardRef.current = live.getState().board
   const viewRef = useRef<View>({ x: 0, y: 0, zoom: 1 })
   const captions = useRef(new Map<Id, Caption>()).current
   const frames = useRef(new Map<Id, HTMLIFrameElement>()).current
@@ -420,12 +436,12 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
         void (async () => {
           const batch: { id: Id; snap: { v: number; at: number; theme: 'light' | 'dark' } }[] = []
           for (const [id, l] of Object.entries(live.getState().lod)) {
-            if (gen !== snapGen.current || noCapture.current) break
+            if (gen !== snapGen.current || noCapture.current || movingRef.current) break
             if (l !== 'live') continue
             const res = await captureCardBlob(id)
             if (res) batch.push(res)
           }
-          if (batch.length > 0) setSnaps(doc, batch)
+          if (batch.length > 0 && gen === snapGen.current && !movingRef.current) setSnaps(doc, batch)
         })()
       })
     }, SNAP_SETTLE_MS)
@@ -467,8 +483,8 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
       next[id] = 'live'
       void captureCard(id).finally(() => {
         setTimeout(() => {
-          recomputeLod(false)
           holding.current.delete(id)
+          if (!movingRef.current) recomputeLod(false)
         }, 0)
       })
     }
@@ -515,9 +531,8 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
 
     if (lodChanged || culledChanged || reachChanged) {
       if (culledChanged && !urgent && Object.keys(nextCulled).length + Object.keys(prevState.culled).length > 0) {
-        // Only chunk truly huge uncull bursts (>120 cards mounting at once); small flips commit in a single pass
-        // to avoid repeated compositor Layerize passes.
-        const firstStep = stepCullBatch(prevState.culled, nextCulled, cards, view, urgentIds, 140)
+        // Chunk large uncull bursts so zooming out across hundreds of cards never exceeds the 50 ms long-task budget.
+        const firstStep = stepCullBatch(prevState.culled, nextCulled, cards, view, urgentIds, 64)
         live.setState({
           ...(lodChanged ? { lod: next } : {}),
           ...(reachChanged ? { viewReach: nextReach } : {}),
@@ -526,8 +541,9 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
         if (!firstStep.done) {
           const pump = () => {
             cullRaf.current = 0
+            if (movingRef.current) return
             const cur = live.getState().culled
-            const step = stepCullBatch(cur, nextCulled, cards, view, urgentIds, 140)
+            const step = stepCullBatch(cur, nextCulled, cards, view, urgentIds, 64)
             live.setState({ culled: step.next })
             if (!step.done) cullRaf.current = requestAnimationFrame(pump)
           }
@@ -547,11 +563,20 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
     clearTimeout(lodTimer.current)
     lodTimer.current = setTimeout(() => {
       movingRef.current = false
+      if (pendingBoardSync.current) {
+        pendingBoardSync.current = false
+        syncBoardRef.current()
+      }
       recomputeLod(false)
     }, 180)
   }, [recomputeLod])
   useEffect(() => {
     if (!initDone.current) return
+    if (entered !== null && pendingBoardSync.current) {
+      movingRef.current = false
+      pendingBoardSync.current = false
+      syncBoardRef.current()
+    }
     recomputeLod(entered !== null)
   }, [entered, size, recomputeLod])
   useEffect(() => {
@@ -694,6 +719,8 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
 
   // Single Yjs board subscription: updates `live` store (re-rendering ONLY the touched card/frame), and rebuilds React Flow
   // nodes/edges/LOD ONLY when structural or geometric fields actually changed — content-only card edits never re-render `Inner`.
+  // During active pan/zoom gestures (`movingRef`), background content-only updates coalesce until gesture settle so
+  // live agent streams cannot force a synchronous React commit mid-wheel/pan.
   useLayoutEffect(() => {
     const sync = () => {
       const next = src.get()
@@ -702,6 +729,11 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
       const prevBoard = prev.board
       boardRef.current = next
       const diff = next.cards !== prevBoard.cards ? cardsDiff(prevBoard.cards, next.cards) : { lod: false, layout: false }
+      if (movingRef.current && isContentOnlyBoardChange(prevBoard, next, diff)) {
+        pendingBoardSync.current = true
+        return
+      }
+      pendingBoardSync.current = false
       live.setState({
         board: next,
         hasCards: next.cards === prevBoard.cards ? prev.hasCards : Object.keys(next.cards).length > 0,
@@ -719,10 +751,11 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
       if (next.links !== prevBoard.links || diff.lod) {
         applyDerivedEdges(computeEdges(next, rfOptsRef.current.selection))
       }
-      if (diff.lod) {
+      if (diff.lod && !movingRef.current) {
         recomputeLodRef.current()
       }
     }
+    syncBoardRef.current = sync
     sync()
     return src.subscribe(sync)
   }, [src, live, computeNodes, computeEdges, applyDerivedNodes, applyDerivedEdges])
@@ -1501,6 +1534,13 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
     zoomVar.current = 0
     setZoomVar(z, exact)
   }
+  const onMoveStart = useCallback(() => {
+    movingRef.current = true
+    clearTimeout(lodTimer.current)
+    cancelAnimationFrame(cullRaf.current)
+    cullRaf.current = 0
+    cancelSnapshots()
+  }, [cancelSnapshots])
   const onMove = useCallback((ev: unknown, v: Viewport) => {
     if (ev) fitted.current = true // the owner moved: no late fit
     movingRef.current = true
@@ -1614,6 +1654,7 @@ function Inner(props: WhiteboardCanvasProps & { handle: React.ForwardedRef<White
           onNodesChange={onNodesChange}
           onEdgesChange={onEdgesChange}
           onInit={onInit}
+          onMoveStart={onMoveStart}
           onMove={onMove}
           onMoveEnd={onMoveEnd}
           onConnect={onConnect}

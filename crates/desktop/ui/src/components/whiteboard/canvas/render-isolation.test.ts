@@ -8,11 +8,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as Y from 'yjs'
 import type { CanvasHost } from './api'
 import { nodesOf } from './binding'
-import Canvas from './Canvas'
+import Canvas, { cardsDiff, isContentOnlyBoardChange } from './Canvas'
 import * as ctxMod from './context'
 import { indexCardMarks } from './InkLayer'
 import { mkBoard, mkCard } from './fixtures/testing'
-import type { Mark } from './model'
+import type { Board, Mark } from './model'
 import { addCard, setSticky } from './ops'
 import { createWhiteboardStore } from './store'
 import { useBoardSelector } from './useBoard'
@@ -193,5 +193,37 @@ describe('whiteboard render isolation', () => {
     expect(freshInkSignature(b2)).not.toBe(freshInkSignature(b1))
     // v2 -> v3 leaves s1 superseded (signature must stay identical so WhiteboardShell does NOT re-render)
     expect(freshInkSignature(b3)).toBe(freshInkSignature(b2))
+  })
+
+  it('isContentOnlyBoardChange classifies pure content edits vs geometry/ink/link/frame/meta edits', () => {
+    const c1 = mkCard('c1', 0, 0, 200, 140)
+    const c2 = mkCard('c2', 300, 0, 200, 140)
+    const base = mkBoard({ cards: [c1, c2] })
+
+    // Pure content update (new version on c1, same geometry/links/frames/ink/marks/meta) -> content-only
+    const contentEdited: Board = {
+      ...base,
+      cards: {
+        ...base.cards,
+        c1: { ...c1, title: 'Updated title', versions: [...c1.versions, { source: { t: 'sticky', text: 'v2' }, at: 2, by: 'session:s1' }] },
+      },
+    }
+    expect(isContentOnlyBoardChange(base, contentEdited, cardsDiff(base.cards, contentEdited.cards))).toBe(true)
+
+    // Geometry move -> NOT content-only (must flush immediately)
+    const moved: Board = { ...base, cards: { ...base.cards, c1: { ...c1, x: 40 } } }
+    expect(isContentOnlyBoardChange(base, moved, cardsDiff(base.cards, moved.cards))).toBe(false)
+
+    // Adding a card -> NOT content-only
+    const added: Board = { ...base, cards: { ...base.cards, c3: mkCard('c3', 600, 0, 200, 140) } }
+    expect(isContentOnlyBoardChange(base, added, cardsDiff(base.cards, added.cards))).toBe(false)
+
+    // New ink stroke -> NOT content-only
+    const inked: Board = { ...base, ink: { ...base.ink } }
+    expect(isContentOnlyBoardChange(base, inked, cardsDiff(base.cards, inked.cards))).toBe(false)
+
+    // Meta change (e.g. bg or focus) -> NOT content-only
+    const metaChanged: Board = { ...base, meta: { ...base.meta, bg: 'dots' } }
+    expect(isContentOnlyBoardChange(base, metaChanged, cardsDiff(base.cards, metaChanged.cards))).toBe(false)
   })
 })
