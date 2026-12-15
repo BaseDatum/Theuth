@@ -598,6 +598,15 @@ pub(crate) struct SetFallback {
     pub(crate) primary: Option<String>,
 }
 
+/// `tell` (01a25e20-27c3): continue a turn on a newly-spawned native session
+/// after an ACP session switched to a native model on usage-limit fallback.
+/// Uses `already_persisted: true` when the interrupted turn's user message is
+/// already the last row in history, else appends `text` (`USAGE_LIMIT_CONTINUE`).
+pub(crate) struct ContinueFallback {
+    pub(crate) text: String,
+    pub(crate) allow_paused: bool,
+}
+
 /// Per-session usage-limit model fallback. The list applies only while the
 /// session runs on `primary` (or on the entry it advanced to itself) and no
 /// person picked a model: `explicit` is set by a user [`SwitchModel`]. Entries
@@ -607,10 +616,17 @@ pub(crate) struct SetFallback {
 pub(crate) struct FallbackState {
     list: Vec<Resolved>,
     primary: Option<String>,
+    /// 01a25fc9-e3ef #2: resolved primary model snapshot captured when advancing
+    /// off the primary, so the session can revert on the next turn after reset.
+    primary_resolved: Option<Resolved>,
     next: usize,
     explicit: bool,
     /// The model id this state last advanced the session to.
     last: Option<String>,
+    /// Earliest instant (epoch ms, matching `Shared::clock`) when the primary's
+    /// usage limit resets; on the next fresh turn at or after this instant,
+    /// revert back to `primary_resolved` and reset `next = 0`.
+    revert_after_ms: Option<u64>,
 }
 
 /// `tell` (177 E6): the catalog was reloaded (a provider listing, model
@@ -1840,11 +1856,20 @@ impl Session {
     /// Seed the usage-limit fallback list ([`FallbackState`]): `list` is applied while the
     /// session runs on `primary`.
     pub(crate) fn with_fallback(self, list: Vec<Resolved>, primary: Option<String>) -> Self {
+        let explicit = self.shared.fallback.lock().explicit;
         *self.shared.fallback.lock() = FallbackState {
             list,
             primary,
+            explicit,
             ..FallbackState::default()
         };
+        self
+    }
+
+    /// 01a25fc9-e3ef #4: restore the persisted explicit-model-pick flag so a
+    /// `/model` pick equal to the primary never advances after a restart.
+    pub(crate) fn with_fallback_explicit(self, explicit: bool) -> Self {
+        self.shared.fallback.lock().explicit = explicit;
         self
     }
 
@@ -2930,6 +2955,49 @@ impl Message<StartPausedTurn> for Session {
         if self.inflight.is_none() && self.shared.rt.is_paused_all() {
             let me = ctx.actor_ref().clone();
             self.arm_pause_all_waiter(&me);
+        }
+    }
+}
+
+impl Message<ContinueFallback> for Session {
+    type Reply = ();
+
+    async fn handle(
+        &mut self,
+        ContinueFallback { text, allow_paused }: ContinueFallback,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) {
+        let last_is_user = self
+            .state
+            .as_ref()
+            .and_then(|s| s.history.last())
+            .is_some_and(|(_, m)| m.role == ChatRole::User);
+        let input = Input {
+            text,
+            channel: None,
+            files: Vec::new(),
+            context: std::mem::take(&mut self.opener_context),
+            replay: None,
+            ticket: None,
+            scope: None,
+            peer: None,
+            defer: false,
+            advisory: None,
+            passive: false,
+            persist_when_idle: false,
+            already_persisted: last_is_user,
+            allow_paused,
+            origin: Some(crate::InputOrigin::Harness),
+        };
+        if self.inflight.is_none() {
+            let me = ctx.actor_ref().clone();
+            self.start_turn(vec![(None, input)], &me).await;
+        } else {
+            self.shared
+                .steer
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .push((None, input));
         }
     }
 }
@@ -4329,6 +4397,8 @@ impl Message<SwitchModel> for Session {
         {
             let mut fb = self.shared.fallback.lock();
             fb.explicit = explicit;
+            fb.primary_resolved = None;
+            fb.revert_after_ms = None;
             if !explicit {
                 fb.next = 0;
                 fb.last = None;
@@ -4355,6 +4425,8 @@ impl Message<SetFallback> for Session {
         let mut fb = self.shared.fallback.lock();
         fb.list = list;
         fb.primary = primary;
+        fb.primary_resolved = None;
+        fb.revert_after_ms = None;
         fb.next = 0;
         fb.last = None;
     }
@@ -7177,7 +7249,12 @@ impl Turn {
     /// `false` — the caller parks — when the list is empty or spent, a person
     /// picked the model (`/model`), or the session is no longer on the model the
     /// list was set against. Only the usage-limit classifier reaches this.
-    async fn advance_fallback(&mut self, from: &Current, err: &str) -> bool {
+    async fn advance_fallback(
+        &mut self,
+        from: &Current,
+        err: &str,
+        resume_at: chrono::DateTime<chrono::Utc>,
+    ) -> bool {
         let picked = {
             let mut fb = self.shared.fallback.lock();
             if fb.explicit {
@@ -7194,6 +7271,13 @@ impl Turn {
             }
             if fb.next >= fb.list.len() {
                 return false;
+            }
+            // 01a25fc9-e3ef #2: when first stepping off the primary, record the
+            // primary model snapshot and its bounded reset timestamp so a later
+            // turn reverts back once the primary's usage limit clears.
+            if fb.last.is_none() {
+                fb.primary_resolved = Some(from.model.clone());
+                fb.revert_after_ms = Some(u64::try_from(resume_at.timestamp_millis()).unwrap_or(0));
             }
             let r = fb.list[fb.next].clone();
             fb.next += 1;
@@ -7254,6 +7338,99 @@ impl Turn {
         ))
         .await;
         true
+    }
+
+    /// 01a25fc9-e3ef #2: at the start of a fresh turn, if this session stepped
+    /// onto a fallback model and the primary's usage-limit reset instant has
+    /// passed, revert back to the primary and reset the fallback cursor.
+    async fn maybe_revert_fallback(&mut self) {
+        let now_ms = self.shared.clock.now_ms();
+        let revert = {
+            let mut fb = self.shared.fallback.lock();
+            if fb.explicit {
+                return;
+            }
+            let (Some(last_id), Some(revert_ms), Some(primary)) = (
+                fb.last.as_deref(),
+                fb.revert_after_ms,
+                fb.primary_resolved.as_ref(),
+            ) else {
+                return;
+            };
+            if now_ms < revert_ms {
+                return;
+            }
+            let cur_id = self
+                .shared
+                .model
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .model
+                .id
+                .clone();
+            if cur_id != last_id {
+                return;
+            }
+            let primary = primary.clone();
+            let from_id = cur_id;
+            fb.next = 0;
+            fb.last = None;
+            fb.primary_resolved = None;
+            fb.revert_after_ms = None;
+            (from_id, primary)
+        };
+        let (from_id, primary) = revert;
+        let stored_effort = self
+            .shared
+            .store
+            .session(self.shared.id)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|row| row.effort);
+        let keep_effort = stored_effort.as_deref().is_none_or(|e| {
+            primary
+                .model
+                .as_ref()
+                .is_none_or(|m| m.validate_effort(e).is_ok())
+        });
+        {
+            let mut current = self.shared.model.lock().unwrap_or_else(|p| p.into_inner());
+            let effort = current.effort.take().filter(|_| keep_effort);
+            *current = Current::new(primary.clone(), None, &self.shared.client, &self.shared.auth);
+            current.effort = effort;
+        }
+        if let Some(e) = &self.shared.endless {
+            e.set_session_model(
+                self.shared.id,
+                Some(primary.clone()),
+                stored_effort
+                    .as_deref()
+                    .filter(|_| keep_effort)
+                    .and_then(crate::effort_of),
+            );
+        }
+        if let Err(e) = self.shared.store.set_model(self.shared.id, &primary.id).await {
+            tracing::warn!(session = %self.shared.id, "model fallback revert: set_model: {e:#}");
+        }
+        tracing::info!(
+            session = %self.shared.id,
+            from = %from_id,
+            to = %primary.id,
+            "model fallback: usage limit on {} reset; reverting from {}",
+            primary.id,
+            from_id
+        );
+        self.publish(AgentEvent::ModelChanged {
+            session: self.shared.id,
+            model: primary.id.clone(),
+        })
+        .await;
+        self.error(format!(
+            "model fallback: {} usage limit reset; reverting from {}",
+            primary.id, from_id
+        ))
+        .await;
     }
 
     fn model(&self) -> Current {
@@ -11166,6 +11343,9 @@ impl Turn {
                 "error".to_string()
             }
             Some(registry) => {
+                if plan.is_none() {
+                    self.maybe_revert_fallback().await;
+                }
                 self.rebase(registry).await;
                 self.state.todo_touched_round = 0;
                 self.state.status = None;
@@ -12312,7 +12492,7 @@ impl Turn {
             Err(Abort::UsageLimit { resume_at, err }) => {
                 // Item 2 (01a25c67): the agent's `fallback:` list gets the first
                 // go; an exhausted or empty list falls through to the park.
-                if self.advance_fallback(&current, &err).await {
+                if self.advance_fallback(&current, &err, resume_at).await {
                     return Round::Retry;
                 }
                 return Round::Park { resume_at, err };

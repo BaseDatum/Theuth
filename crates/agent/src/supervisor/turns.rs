@@ -9,7 +9,8 @@ use super::*;
 impl Message<SendInput> for Agents {
     type Reply = Result<SessionId, String>;
 
-    async fn handle(&mut self, m: SendInput, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+    async fn handle(&mut self, m: SendInput, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        self.self_ref.get_or_insert_with(|| ctx.actor_ref().clone());
         self.human_input_with_origin(
             m.session,
             m.id,
@@ -30,8 +31,9 @@ impl Message<OwnerSendInput> for Agents {
     async fn handle(
         &mut self,
         OwnerSendInput(m): OwnerSendInput,
-        _: &mut Context<Self, Self::Reply>,
+        ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
+        self.self_ref.get_or_insert_with(|| ctx.actor_ref().clone());
         self.human_input_with_origin(
             m.session,
             m.id,

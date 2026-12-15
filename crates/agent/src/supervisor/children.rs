@@ -553,6 +553,7 @@ impl Message<SpawnChild> for Agents {
     type Reply = Result<(String, SessionId, Option<String>), String>;
 
     async fn handle(&mut self, m: SpawnChild, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        self.self_ref.get_or_insert_with(|| ctx.actor_ref().clone());
         // 183 Z3-R4: a contact session spawns nothing, native or external, whatever its
         // allowlist says: a child is not a contact session itself (a turn's allowlist is the
         // turn's own session's), so it would carry the owner's tools back to the contact. The

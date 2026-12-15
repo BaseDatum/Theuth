@@ -671,6 +671,8 @@ impl Message<DeleteSession> for Agents {
             self.desk_efforts.remove(id);
             self.desk_suggestions.remove(id);
             self.desk_fallbacks.remove(id);
+            #[cfg(not(target_os = "ios"))]
+            self.acp_fallbacks.remove(id);
             self.parked.remove(id);
             self.parking.remove(id);
             self.attached_terminals.remove(id);
@@ -1119,6 +1121,7 @@ impl Message<CreateSession> for Agents {
         m: CreateSession,
         ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
+        self.self_ref.get_or_insert_with(|| ctx.actor_ref().clone());
         let mut project = project::normalize_project(m.options.project.as_deref())?;
         if project.is_none()
             && let Some(nb) = m.options.notebook.as_deref().filter(|n| !n.is_empty())

@@ -188,6 +188,9 @@ pub struct AcpChild {
     pause_all_waiter: Option<AbortHandle>,
     /// Injectable clock for usage-limit parking so tests advance time without sleeping.
     clock: Arc<dyn crate::clock::ParkClock>,
+    /// Handle to the owning supervisor actor for usage-limit model fallback
+    /// (01a25e20-27c3); avoids depending on global `AGENT_ACTOR` registration in tests.
+    supervisor: Option<ActorRef<Agents>>,
 }
 
 /// Why theuth itself cancelled the prompt in flight (06 §8.6): not a stop —
@@ -504,6 +507,27 @@ struct Retry(TurnId);
 /// `tell` (internal): usage-limit reset instant for turn `.0` passed; re-prompt.
 struct UsageLimitResume(TurnId);
 
+/// Parameters bundled for [`AcpChild::handoff_fallback_switch`].
+struct FallbackSwitchHandoff {
+    turn_id: TurnId,
+    target: crate::supervisor::AcpSwitchTarget,
+    from_label: String,
+    to_label: String,
+    step: usize,
+    total: usize,
+    error: String,
+    from_update_text: bool,
+}
+
+/// Reply delivered back to [`AcpChild`] after asking [`Agents`] for the next
+/// usage-limit fallback entry (01a25e20-27c3).
+struct UsageLimitFallbackDecision {
+    turn: TurnId,
+    error: String,
+    from_update_text: bool,
+    decision: crate::supervisor::AcpFallbackDecision,
+}
+
 /// Most re-parks a turn takes on a persisting usage limit, after its first
 /// park; the next one fails the turn with a usage-limit error.
 const MAX_USAGE_REPARKS: u32 = 5;
@@ -710,6 +734,7 @@ impl AcpChild {
             prompts: 0,
             pause_all_waiter: None,
             clock: crate::clock::system_clock(),
+            supervisor: None,
         }
     }
 
@@ -717,6 +742,13 @@ impl AcpChild {
     #[must_use]
     pub fn with_clock(mut self, clock: Arc<dyn crate::clock::ParkClock>) -> Self {
         self.clock = clock;
+        self
+    }
+
+    /// Attach the owning supervisor actor for usage-limit model fallback (01a25e20-27c3).
+    #[must_use]
+    pub fn with_supervisor(mut self, supervisor: Option<ActorRef<Agents>>) -> Self {
+        self.supervisor = supervisor;
         self
     }
 
@@ -1687,6 +1719,132 @@ impl AcpChild {
         })
         .await;
         true
+    }
+
+    /// 01a25e20-27c3: before parking on a usage limit, ask the owning supervisor
+    /// whether this ACP session has a next fallback entry to advance to. Runs
+    /// the ask off-mailbox so `Agents` and `AcpChild` never deadlock; returns
+    /// `true` when the async lookup has been dispatched.
+    fn try_usage_limit_fallback(
+        &self,
+        error: String,
+        from_update_text: bool,
+        me: &ActorRef<Self>,
+    ) -> bool {
+        if self.rt.is_paused_all() {
+            return false;
+        }
+        let Some(turn) = &self.turn else {
+            return false;
+        };
+        if turn.cancel.is_cancelled() || turn.continuation {
+            return false;
+        }
+        let Some(agents) = self
+            .supervisor
+            .clone()
+            .or_else(|| ActorRef::<Agents>::lookup(AGENT_ACTOR).ok().flatten())
+        else {
+            return false;
+        };
+        let session = self.id;
+        let turn_id = turn.id;
+        let current_harness = self.name.clone();
+        let current_model = self
+            .harness_model
+            .clone()
+            .or_else(|| self.fallback_model.clone());
+        let me_clone = me.clone();
+        tokio::spawn(async move {
+            let decision = agents
+                .ask(crate::supervisor::AcpFallbackRequest {
+                    session,
+                    current_harness,
+                    current_model,
+                })
+                .await
+                .unwrap_or(crate::supervisor::AcpFallbackDecision::Park);
+            let _ = me_clone
+                .tell(UsageLimitFallbackDecision {
+                    turn: turn_id,
+                    error,
+                    from_update_text,
+                    decision,
+                })
+                .await;
+        });
+        true
+    }
+
+    /// Hand off an active turn to [`Agents`] to restart this session on a
+    /// different harness or a native model (01a25e20-27c3) without emitting a
+    /// premature `TurnFinished`.
+    async fn handoff_fallback_switch(
+        &mut self,
+        handoff: FallbackSwitchHandoff,
+        ctx: &mut Context<Self, ()>,
+    ) {
+        let Some(mut turn) = self.turn.take() else {
+            return;
+        };
+        if handoff.from_update_text
+            && turn.flushed < turn.text.len()
+            && usage_limit_from_update_text(&turn.text[turn.flushed..]).is_some()
+        {
+            turn.text.truncate(turn.flushed);
+        }
+        if let Some(h) = turn.watch.take() {
+            h.abort();
+        }
+        if let Some(h) = turn.retry.take() {
+            h.abort();
+        }
+        if let Some(h) = turn.usage_park.take() {
+            h.abort();
+        }
+        if let Some(h) = self.stall.take() {
+            h.abort();
+        }
+        if let Some(h) = self.steer_timer.take() {
+            h.abort();
+        }
+        if !turn.messages.is_empty() {
+            self.persist_all(std::mem::take(&mut turn.messages)).await;
+        }
+        let original_input = turn.input.as_ref().map(|(t, _, _)| t.clone());
+        let queued_texts: Vec<String> = self
+            .queue
+            .drain(..)
+            .filter(|q| !q.synthetic)
+            .map(|q| q.text)
+            .collect();
+        self.close_harness();
+        let old_actor_id = ctx.actor_ref().id();
+        let session = self.id;
+        if let Some(agents) = self
+            .supervisor
+            .clone()
+            .or_else(|| ActorRef::<Agents>::lookup(AGENT_ACTOR).ok().flatten())
+        {
+            tokio::spawn(async move {
+                let _ = agents
+                    .tell(crate::supervisor::CompleteAcpFallbackSwitch {
+                        session,
+                        old_actor_id,
+                        turn: handoff.turn_id,
+                        target: handoff.target,
+                        from_label: handoff.from_label,
+                        to_label: handoff.to_label,
+                        step: handoff.step,
+                        total: handoff.total,
+                        error: handoff.error,
+                        original_input,
+                        queued_texts,
+                    })
+                    .await;
+            });
+        }
+        ctx.stop();
     }
 
     /// Park the current turn on a provider usage limit until the parsed reset
@@ -3209,6 +3367,9 @@ impl Message<PromptDone> for AcpChild {
                         self.turn.as_ref().map(|t| t.text[t.flushed..].to_owned())
                     && let Some(err_text) = usage_limit_from_update_text(&trailing)
                 {
+                    if self.try_usage_limit_fallback(err_text.clone(), true, &me) {
+                        return;
+                    }
                     match self.park_usage_limit(&err_text, &me).await {
                         Park::Parked => return,
                         Park::Exhausted(why) => {
@@ -3234,6 +3395,9 @@ impl Message<PromptDone> for AcpChild {
                     return;
                 }
                 if crate::compact::classify(&e) == crate::compact::Failure::UsageLimit {
+                    if self.try_usage_limit_fallback(e.clone(), false, &me) {
+                        return;
+                    }
                     match self.park_usage_limit(&e, &me).await {
                         Park::Parked => return,
                         Park::Exhausted(why) => {
@@ -3434,6 +3598,154 @@ impl Message<Retry> for AcpChild {
         };
         let me = ctx.actor_ref().clone();
         self.prompt(&text, &files, &me).await;
+    }
+}
+
+impl Message<UsageLimitFallbackDecision> for AcpChild {
+    type Reply = ();
+
+    async fn handle(
+        &mut self,
+        m: UsageLimitFallbackDecision,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) {
+        let me = ctx.actor_ref().clone();
+        if self
+            .turn
+            .as_ref()
+            .is_none_or(|t| t.id != m.turn || t.cancel.is_cancelled() || t.continuation)
+        {
+            return;
+        }
+        match m.decision {
+            crate::supervisor::AcpFallbackDecision::Park => {
+                match self.park_usage_limit(&m.error, &me).await {
+                    Park::Parked => {}
+                    Park::Exhausted(why) => {
+                        self.finish("error", Some(why)).await;
+                        self.next(&me).await;
+                    }
+                    Park::Declined => {
+                        if m.from_update_text {
+                            self.finish("end_turn", None).await;
+                        } else {
+                            let why = if self.remote {
+                                self.unknown(m.error).await
+                            } else {
+                                m.error
+                            };
+                            self.finish("error", Some(why)).await;
+                        }
+                        self.next(&me).await;
+                    }
+                }
+            }
+            crate::supervisor::AcpFallbackDecision::SameHarness {
+                model,
+                from_label,
+                to_label,
+                step,
+                total,
+            } => {
+                if m.from_update_text
+                    && let Some(turn) = &mut self.turn
+                    && turn.flushed < turn.text.len()
+                    && usage_limit_from_update_text(&turn.text[turn.flushed..]).is_some()
+                {
+                    turn.text.truncate(turn.flushed);
+                }
+                match self.apply_option("model", &model).await {
+                    Ok(_) => {
+                        tracing::info!(
+                            session = %self.id,
+                            from = %from_label,
+                            to = %to_label,
+                            step,
+                            of = total,
+                            "model fallback: usage limit on {from_label}; continuing on {to_label}: {}",
+                            m.error
+                        );
+                        let notice = format!(
+                            "model fallback: {from_label} hit a usage limit; continuing on {to_label} (fallback {step} of {total})"
+                        );
+                        if let Err(e) = self.store.record_error(self.id, &notice).await {
+                            tracing::warn!(session = %self.id, "model fallback: record_error: {e:#}");
+                        }
+                        self.publish(AgentEvent::ModelChanged {
+                            session: self.id,
+                            model: to_label,
+                        })
+                        .await;
+                        self.publish(AgentEvent::Error {
+                            session: self.id,
+                            turn: Some(m.turn),
+                            message: notice,
+                        })
+                        .await;
+                        let (prompt_text, prompt_files) = match &self.turn {
+                            Some(t)
+                                if t.messages.is_empty()
+                                    && t.text.is_empty()
+                                    && let Some((text, files, _)) = &t.input =>
+                            {
+                                (text.clone(), files.clone())
+                            }
+                            _ => (USAGE_LIMIT_CONTINUE.to_owned(), Vec::new()),
+                        };
+                        self.prompt(&prompt_text, &prompt_files, &me).await;
+                        self.arm_watch(&me);
+                    }
+                    Err(e) => {
+                        tracing::warn!(
+                            session = %self.id,
+                            harness = %self.name,
+                            model = %model,
+                            "model fallback: live set_config_option failed ({e}); restarting harness"
+                        );
+                        let target = crate::supervisor::AcpSwitchTarget::Acp {
+                            harness: self.name.clone(),
+                            model,
+                        };
+                        self.handoff_fallback_switch(
+                            FallbackSwitchHandoff {
+                                turn_id: m.turn,
+                                target,
+                                from_label,
+                                to_label,
+                                step,
+                                total,
+                                error: m.error,
+                                from_update_text: m.from_update_text,
+                            },
+                            ctx,
+                        )
+                        .await;
+                    }
+                }
+            }
+            crate::supervisor::AcpFallbackDecision::Switch {
+                target,
+                from_label,
+                to_label,
+                step,
+                total,
+            } => {
+                self.handoff_fallback_switch(
+                    FallbackSwitchHandoff {
+                        turn_id: m.turn,
+                        target,
+                        from_label,
+                        to_label,
+                        step,
+                        total,
+                        error: m.error,
+                        from_update_text: m.from_update_text,
+                    },
+                    ctx,
+                )
+                .await;
+            }
+        }
     }
 }
 

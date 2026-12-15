@@ -1959,6 +1959,36 @@ impl Store {
         Ok(())
     }
 
+    /// 01a25fc9-e3ef #4: persist whether `id`'s current model was explicitly
+    /// picked (`/model`, `set_harness_option` model, or `spawn_subagent` `model:`).
+    /// A configured-model follow (`manual: false`) clears it.
+    pub async fn set_model_explicit(&self, id: SessionId, explicit: bool) -> anyhow::Result<()> {
+        let mut tx = self.begin_write().await?;
+        if explicit {
+            sqlx::query("INSERT OR IGNORE INTO session_model_explicit (session_id) VALUES (?)")
+                .bind(id.to_string())
+                .execute(&mut *tx)
+                .await?;
+        } else {
+            sqlx::query("DELETE FROM session_model_explicit WHERE session_id = ?")
+                .bind(id.to_string())
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Whether `id`'s current model was explicitly picked (01a25fc9-e3ef #4).
+    pub async fn model_explicit(&self, id: SessionId) -> anyhow::Result<bool> {
+        let row: Option<(i64,)> =
+            sqlx::query_as("SELECT 1 FROM session_model_explicit WHERE session_id = ?")
+                .bind(id.to_string())
+                .fetch_optional(&self.read)
+                .await?;
+        Ok(row.is_some())
+    }
+
     /// Record the reasoning effort; `None` clears it (provider default).
     pub async fn set_effort(&self, id: SessionId, effort: Option<&str>) -> anyhow::Result<()> {
         let mut tx = self.begin_write().await?;
@@ -2254,6 +2284,46 @@ impl Store {
         .bind(agent)
         .bind(cwd.map(|p| p.to_string_lossy().into_owned()))
         .bind(serde_json::to_string(skills)?)
+        .bind(id.to_string())
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// 01a25e20-27c3: switch an ACP session to a different local harness on
+    /// usage-limit fallback. Clears `acp_session` (preserving it in
+    /// `acp_previous` for the handoff brief) and `harness_model`, keeping
+    /// `cwd`, `acp_skills`, `desk`, `parent`, and transcript rows intact.
+    pub async fn switch_acp_harness(&self, id: SessionId, agent: &str) -> anyhow::Result<()> {
+        let mut tx = self.begin_write().await?;
+        sqlx::query(
+            "UPDATE sessions SET agent = ?1, model = ?1, \
+                 acp_previous = COALESCE(acp_session, acp_previous), \
+                 acp_session = NULL, harness_model = NULL \
+             WHERE id = ?2",
+        )
+        .bind(agent)
+        .bind(id.to_string())
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// 01a25e20-27c3: switch an ACP session to a native theuth model on
+    /// usage-limit fallback. Clears `agent`, `acp_session` (preserving it in
+    /// `acp_previous`), and `harness_model`, setting `model` to the native id
+    /// while keeping transcript rows and session metadata intact.
+    pub async fn switch_acp_to_native(&self, id: SessionId, model: &str) -> anyhow::Result<()> {
+        let mut tx = self.begin_write().await?;
+        sqlx::query(
+            "UPDATE sessions SET agent = NULL, model = ?1, \
+                 acp_previous = COALESCE(acp_session, acp_previous), \
+                 acp_session = NULL, harness_model = NULL \
+             WHERE id = ?2",
+        )
+        .bind(model)
         .bind(id.to_string())
         .execute(&mut *tx)
         .await?;
@@ -4702,6 +4772,11 @@ impl Store {
                 .await?;
             // read-file-images: the session's remembered image refusals.
             sqlx::query("DELETE FROM image_refusals WHERE session = ?")
+                .bind(&sid)
+                .execute(&mut *tx)
+                .await?;
+            // 01a25fc9-e3ef #4: explicit model pick marker.
+            sqlx::query("DELETE FROM session_model_explicit WHERE session_id = ?")
                 .bind(&sid)
                 .execute(&mut *tx)
                 .await?;

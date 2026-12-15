@@ -375,6 +375,8 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
             desk_efforts: HashMap::new(),
             desk_suggestions: HashMap::new(),
             desk_fallbacks: HashMap::new(),
+            #[cfg(not(target_os = "ios"))]
+            acp_fallbacks: HashMap::new(),
             vision_model: Arc::new(RwLock::new(vision_model)),
             escalate_model: Arc::new(RwLock::new(escalate_model)),
             approval_model: Arc::new(RwLock::new(approval_model)),
@@ -843,6 +845,8 @@ pub(crate) async fn bare_agents(rt: Runtime, engine: Option<&str>, communication
         desk_efforts: HashMap::new(),
         desk_suggestions: HashMap::new(),
         desk_fallbacks: HashMap::new(),
+        #[cfg(not(target_os = "ios"))]
+        acp_fallbacks: HashMap::new(),
         running: HashSet::new(),
         running_turn_seq: HashMap::new(),
         #[cfg(not(target_os = "ios"))]
