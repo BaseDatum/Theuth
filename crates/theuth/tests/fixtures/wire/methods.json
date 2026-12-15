@@ -648,6 +648,7 @@
   "resolve_approval",
   "resolve_approval_batch",
   "resolve_approval_with_reason",
+  "resolve_task_keys",
   "restore_external_secret",
   "restore_secret",
   "resume_child",

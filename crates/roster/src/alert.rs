@@ -104,10 +104,19 @@ pub fn why_of(item: &AttentionItem) -> String {
                 .map_or(item.title.as_str(), |(_, t)| t);
             format!("waiting for allow / deny on `{tool}`")
         }
-        K::Decision => "a task is blocked on your decision".into(),
+        K::Decision => match item.task_key.as_deref() {
+            Some(k) => format!("task {k} is blocked on your decision"),
+            None => "a task is blocked on your decision".into(),
+        },
         K::Hire => "a proposed agent waits for hire / decline".into(),
-        K::Blocked => "a task is blocked on you".into(),
-        K::Review => "a task waits for your review".into(),
+        K::Blocked => match item.task_key.as_deref() {
+            Some(k) => format!("task {k} is blocked on you"),
+            None => "a task is blocked on you".into(),
+        },
+        K::Review => match item.task_key.as_deref() {
+            Some(k) => format!("task {k} waits for your review"),
+            None => "a task waits for your review".into(),
+        },
         K::Handoff => "an agent in a VM needs you at its desktop".into(),
         K::Secret => "a session asked for a secret".into(),
         K::Ask => "a session asked you a question".into(),
@@ -335,6 +344,13 @@ mod tests {
         finished.stop = Some(stop(O::Finished, None));
         assert_eq!(why_of(&finished), "turn ended: half done");
         assert_eq!(class_of(&finished), Some(Finished));
+
+        let mut rev = item("review:t1", AttentionKind::Review);
+        rev.task_key = Some("T-412".into());
+        assert_eq!(why_of(&rev), "task T-412 waits for your review");
+        let mut dec = item("decision:t1:d1", AttentionKind::Decision);
+        dec.task_key = Some("T-412".into());
+        assert_eq!(why_of(&dec), "task T-412 is blocked on your decision");
     }
 
     /// §7.4: `None` inside the delay, a stable id after it, a new id once the

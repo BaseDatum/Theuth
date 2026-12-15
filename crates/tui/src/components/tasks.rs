@@ -59,7 +59,8 @@ pub fn tasks_table(project: Option<&str>, rows: &[::tasks::Task]) -> String {
     out.extend(rows.iter().map(|t| {
         let id = &t.id.0;
         let short = &id[id.len().saturating_sub(6)..];
-        format!("{short} · {} · {} · {}", t.state.as_str(), t.owner, t.title)
+        let label = t.key.as_deref().unwrap_or(short);
+        format!("{label} · {} · {} · {}", t.state.as_str(), t.owner, t.title)
     }));
     out.join("\n")
 }

@@ -1223,6 +1223,7 @@ async fn two_replicas_legacy_random_upkeep_rows_converge_and_repoint_tasks() {
     a.store
         .put_item(&StoredItem {
             id: legacy_a_id.clone(),
+            key: None,
             project: Some(proj.to_owned()),
             name: tasks::items::UPKEEP_NAME.to_owned(),
             outcome: tasks::items::UPKEEP_OUTCOME.to_owned(),
@@ -1249,6 +1250,7 @@ async fn two_replicas_legacy_random_upkeep_rows_converge_and_repoint_tasks() {
     b.store
         .put_item(&StoredItem {
             id: legacy_b_id.clone(),
+            key: None,
             project: Some(proj.to_owned()),
             name: tasks::items::UPKEEP_NAME.to_owned(),
             outcome: tasks::items::UPKEEP_OUTCOME.to_owned(),
@@ -1469,6 +1471,7 @@ async fn two_replicas_open_upgrade_and_replica_dedup_converge_and_quiesce() {
         b.store
             .put_item(&StoredItem {
                 id: id.clone(),
+                key: None,
                 project: Some(proj.to_owned()),
                 name: tasks::items::UPKEEP_NAME.to_owned(),
                 outcome: tasks::items::UPKEEP_OUTCOME.to_owned(),
@@ -1915,4 +1918,103 @@ stages:
         err.contains("graph version 'peer-only@1' not found"),
         "expected missing graph version refusal, got: {err}"
     );
+}
+
+#[tokio::test]
+async fn concurrent_two_node_creates_converge_to_distinct_keys() {
+    let switch = Arc::new(Switch::default());
+    let t0 = base_time_ms();
+    let a = Node::new("node-a", &switch, t0).await;
+    let b = Node::new("node-b", &switch, t0 + 100).await;
+
+    // Partitioned: both nodes create tasks in project "Theuth" concurrently while offline.
+    // Both locally mint T-1 and T-2.
+    let tc = |title: &str| {
+        let mut t = new_task(title, Owner::User);
+        t.project = Some("Theuth".into());
+        t
+    };
+    a.set_time(t0 + 1_000);
+    let a1 = a
+        .ledger
+        .create(tc("node-a first"), "user", None, WakeReason::Assigned)
+        .await
+        .unwrap();
+    a.set_time(t0 + 1_200);
+    let a2 = a
+        .ledger
+        .create(tc("node-a second"), "user", None, WakeReason::Assigned)
+        .await
+        .unwrap();
+
+    b.set_time(t0 + 1_100);
+    let b1 = b
+        .ledger
+        .create(tc("node-b first"), "user", None, WakeReason::Assigned)
+        .await
+        .unwrap();
+    b.set_time(t0 + 1_300);
+    let b2 = b
+        .ledger
+        .create(tc("node-b second"), "user", None, WakeReason::Assigned)
+        .await
+        .unwrap();
+
+    assert_eq!(a1.key.as_deref(), Some("T-1"));
+    assert_eq!(b1.key.as_deref(), Some("T-1"));
+    assert_eq!(a2.key.as_deref(), Some("T-2"));
+    assert_eq!(b2.key.as_deref(), Some("T-2"));
+
+    // Heal partition and sync; reconcile_keys must converge both nodes to 4 distinct keys.
+    link(&switch, &a.transport, &b.transport, true);
+    a.flush().await;
+    b.flush().await;
+
+    let ids = [a1.id.clone(), a2.id.clone(), b1.id.clone(), b2.id.clone()];
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let (keys_a, keys_b);
+    loop {
+        let mut ka = Vec::new();
+        let mut kb = Vec::new();
+        for id in &ids {
+            if let (Ok(ta), Ok(tb)) = (a.ledger.get(id).await, b.ledger.get(id).await) {
+                ka.push(ta.key);
+                kb.push(tb.key);
+            }
+        }
+        let all_present = ka.len() == 4 && kb.len() == 4 && ka.iter().all(Option::is_some);
+        let distinct_a = {
+            let set: std::collections::HashSet<_> = ka.iter().flatten().collect();
+            set.len() == 4
+        };
+        if all_present && distinct_a && ka == kb {
+            keys_a = ka;
+            keys_b = kb;
+            break;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            panic!("timed out waiting for distinct key convergence: a={ka:?}, b={kb:?}");
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    assert_eq!(keys_a, keys_b);
+    let unique: std::collections::HashSet<_> = keys_a.iter().flatten().collect();
+    assert_eq!(unique.len(), 4, "all 4 tasks must have distinct keys: {keys_a:?}");
+
+    // Every converged key resolves on both nodes.
+    for (id, key) in ids.iter().zip(keys_a.iter()) {
+        let k = key.as_deref().unwrap();
+        assert_eq!(a.ledger.get(&TaskId(k.to_owned())).await.unwrap().id, *id);
+        assert_eq!(b.ledger.get(&TaskId(k.to_owned())).await.unwrap().id, *id);
+    }
+
+    // Subsequent create on node B gets T-5 (never collides with T-1..T-4).
+    b.set_time(t0 + 2_000);
+    let b3 = b
+        .ledger
+        .create(tc("post-sync"), "user", None, WakeReason::Assigned)
+        .await
+        .unwrap();
+    assert_eq!(b3.key.as_deref(), Some("T-5"));
 }

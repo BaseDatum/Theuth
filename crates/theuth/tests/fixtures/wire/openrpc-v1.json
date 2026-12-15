@@ -33370,6 +33370,14 @@
             ],
             "description": "The task, for task-born items."
           },
+          "task_key": {
+            "default": null,
+            "description": "Human-readable key of `task` (e.g. `\"T-412\"`), when `task` is set.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "title": {
             "description": "One line.",
             "type": "string"
@@ -33410,6 +33418,7 @@
           "detail",
           "at_ms",
           "task",
+          "task_key",
           "agent",
           "session",
           "approval",
@@ -34257,6 +34266,14 @@
               }
             ],
             "description": "The task, for task-born items."
+          },
+          "task_key": {
+            "default": null,
+            "description": "Human-readable key of `task` (e.g. `\"T-412\"`), when `task` is set.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "title": {
             "description": "One line.",
@@ -61853,6 +61870,14 @@
             "description": "No row: only the label exists, on sessions, tasks, docs, notebooks or meetings.",
             "type": "boolean"
           },
+          "key": {
+            "default": null,
+            "description": "Short human-readable task/item key (`[A-Z][A-Z0-9]{0,5}`, e.g. `\"T\"` for Theuth).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "metadata": {
             "additionalProperties": {
               "type": "string"
@@ -61877,7 +61902,8 @@
           "color",
           "created_ms",
           "metadata",
-          "implicit"
+          "implicit",
+          "key"
         ],
         "type": "object"
       },
@@ -75980,6 +76006,14 @@
           "implicit": {
             "description": "No row: only the label exists, on sessions, tasks, docs, notebooks or meetings.",
             "type": "boolean"
+          },
+          "key": {
+            "default": null,
+            "description": "Short human-readable task/item key (`[A-Z][A-Z0-9]{0,5}`, e.g. `\"T\"` for Theuth).",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "metadata": {
             "additionalProperties": {
@@ -146217,6 +146251,14 @@
             ],
             "description": "The task, for task-born items."
           },
+          "task_key": {
+            "default": null,
+            "description": "Human-readable key of `task` (e.g. `\"T-412\"`), when `task` is set.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "title": {
             "description": "One line.",
             "type": "string"
@@ -146257,6 +146299,7 @@
           "detail",
           "at_ms",
           "task",
+          "task_key",
           "agent",
           "session",
           "approval",
@@ -148079,6 +148122,14 @@
             "default": null,
             "description": "Item this task belongs to (at most one); `None` = not in any item."
           },
+          "key": {
+            "default": null,
+            "description": "Human-readable project-scoped key (e.g. `\"T-412\"`), assigned at create and backfilled.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "next_wake_after_ms": {
             "description": "Back-off: no wake is delivered before this (ms since epoch).",
             "format": "uint64",
@@ -148240,6 +148291,7 @@
         },
         "required": [
           "id",
+          "key",
           "title",
           "brief",
           "owner",
@@ -149615,6 +149667,14 @@
               }
             ],
             "description": "The task, for task-born items."
+          },
+          "task_key": {
+            "default": null,
+            "description": "Human-readable key of `task` (e.g. `\"T-412\"`), when `task` is set.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "title": {
             "description": "One line.",
@@ -151401,6 +151461,14 @@
             ],
             "default": null,
             "description": "Item this task belongs to (at most one); `None` = not in any item."
+          },
+          "key": {
+            "default": null,
+            "description": "Human-readable project-scoped key (e.g. `\"T-412\"`), assigned at create and backfilled.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "next_wake_after_ms": {
             "description": "Back-off: no wake is delivered before this (ms since epoch).",
@@ -175255,6 +175323,14 @@
             "description": "Whether this is the project's built-in Upkeep item (auto-created on first use; never closes).",
             "type": "boolean"
           },
+          "key": {
+            "default": null,
+            "description": "Human-readable project-scoped item key (e.g. `\"T-I7\"`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "name": {
             "description": "Short name.",
             "type": "string"
@@ -175305,6 +175381,7 @@
         },
         "required": [
           "id",
+          "key",
           "project",
           "name",
           "outcome",
@@ -175556,6 +175633,14 @@
             ],
             "description": "Task id."
           },
+          "task_key": {
+            "default": null,
+            "description": "Human-readable key of `task` (e.g. `\"T-412\"`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "title": {
             "description": "Task title.",
             "type": "string"
@@ -175563,6 +175648,7 @@
         },
         "required": [
           "task",
+          "task_key",
           "title",
           "kind",
           "key",
@@ -175960,6 +176046,34 @@
           }
         ]
       },
+      "method.tasks.output.ResolvedKey": {
+        "description": "Resolution result for one human-readable task or item key (`resolve_task_keys`).",
+        "properties": {
+          "id": {
+            "description": "Canonical UUID of the resolved task or item.",
+            "type": "string"
+          },
+          "key": {
+            "description": "Current human-readable key of the task or item (e.g. `\"T-412\"` or `\"T-I7\"`).",
+            "type": "string"
+          },
+          "kind": {
+            "description": "`\"task\"` or `\"item\"`.",
+            "type": "string"
+          },
+          "title": {
+            "description": "Task title or item name.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "key",
+          "title"
+        ],
+        "type": "object"
+      },
       "method.tasks.output.SetField": {
         "description": "Task field inspected by `when: { set: <field> }` (243 D4).",
         "oneOf": [
@@ -176322,6 +176436,14 @@
             "default": null,
             "description": "Item this task belongs to (at most one); `None` = not in any item."
           },
+          "key": {
+            "default": null,
+            "description": "Human-readable project-scoped key (e.g. `\"T-412\"`), assigned at create and backfilled.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "next_wake_after_ms": {
             "description": "Back-off: no wake is delivered before this (ms since epoch).",
             "format": "uint64",
@@ -176483,6 +176605,7 @@
         },
         "required": [
           "id",
+          "key",
           "title",
           "brief",
           "owner",
@@ -177305,6 +177428,14 @@
             "description": "Whether this is the project's built-in Upkeep item (auto-created on first use; never closes).",
             "type": "boolean"
           },
+          "key": {
+            "default": null,
+            "description": "Human-readable project-scoped item key (e.g. `\"T-I7\"`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "name": {
             "description": "Short name.",
             "type": "string"
@@ -177593,6 +177724,14 @@
               }
             ],
             "description": "Task id."
+          },
+          "task_key": {
+            "default": null,
+            "description": "Human-readable key of `task` (e.g. `\"T-412\"`).",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "title": {
             "description": "Task title.",
@@ -177995,6 +178134,34 @@
           }
         ]
       },
+      "method.tasks.receiver.ResolvedKey": {
+        "description": "Resolution result for one human-readable task or item key (`resolve_task_keys`).",
+        "properties": {
+          "id": {
+            "description": "Canonical UUID of the resolved task or item.",
+            "type": "string"
+          },
+          "key": {
+            "description": "Current human-readable key of the task or item (e.g. `\"T-412\"` or `\"T-I7\"`).",
+            "type": "string"
+          },
+          "kind": {
+            "description": "`\"task\"` or `\"item\"`.",
+            "type": "string"
+          },
+          "title": {
+            "description": "Task title or item name.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "key",
+          "title"
+        ],
+        "type": "object"
+      },
       "method.tasks.receiver.SetField": {
         "description": "Task field inspected by `when: { set: <field> }` (243 D4).",
         "oneOf": [
@@ -178353,6 +178520,14 @@
             ],
             "default": null,
             "description": "Item this task belongs to (at most one); `None` = not in any item."
+          },
+          "key": {
+            "default": null,
+            "description": "Human-readable project-scoped key (e.g. `\"T-412\"`), assigned at create and backfilled.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "next_wake_after_ms": {
             "description": "Back-off: no wake is delivered before this (ms since epoch).",
@@ -203800,6 +203975,17 @@
             ]
           },
           "x-theuth-aliases": []
+        },
+        {
+          "name": "key",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
         }
       ],
       "result": {
@@ -203906,6 +204092,17 @@
             },
             "type": [
               "object",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "key",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
               "null"
             ]
           },
@@ -205197,6 +205394,41 @@
         }
       },
       "x-theuth-audience": "mesh",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "tasks"
+    },
+    {
+      "name": "resolve_task_keys",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "keys",
+          "required": true,
+          "schema": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "additionalProperties": {
+            "$ref": "#/components/schemas/method.tasks.output.ResolvedKey"
+          },
+          "type": "object"
+        },
+        "x-theuth-receiverSchema": {
+          "additionalProperties": {
+            "$ref": "#/components/schemas/method.tasks.receiver.ResolvedKey"
+          },
+          "type": "object"
+        }
+      },
+      "x-theuth-audience": "owner",
       "x-theuth-namedParams": true,
       "x-theuth-owner": "tasks"
     },

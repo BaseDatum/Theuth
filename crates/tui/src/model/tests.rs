@@ -3979,6 +3979,7 @@
         assert_eq!(tasks_table(None, &[]), "no tasks (all projects)");
         let task = tasks::Task {
             id: tasks::TaskId("0192a000-0000-7000-8000-00000000abcdef".into()),
+            key: None,
             title: "Fix the deploy".into(),
             brief: String::new(),
             owner: tasks::Owner::Agent("ops".into()),
@@ -4016,8 +4017,16 @@
             tree: None,
         };
         assert_eq!(
-            tasks_table(Some("sre"), &[task]),
+            tasks_table(Some("sre"), std::slice::from_ref(&task)),
             "tasks · sre\nid · state · owner · title\nabcdef · doing · agent:ops · Fix the deploy"
+        );
+        let keyed = tasks::Task {
+            key: Some("S-42".into()),
+            ..task
+        };
+        assert_eq!(
+            tasks_table(Some("sre"), &[keyed]),
+            "tasks · sre\nid · state · owner · title\nS-42 · doing · agent:ops · Fix the deploy"
         );
 
         assert_eq!(agents_table(&[]), "no agents");
