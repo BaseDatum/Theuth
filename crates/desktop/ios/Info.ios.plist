@@ -5,7 +5,11 @@
   <key>NSCameraUsageDescription</key>
   <string>theuth uses the camera to scan pairing and contact QR codes.</string>
   <key>NSMicrophoneUsageDescription</key>
-  <string>theuth records voice notes you send to your harness.</string>
+  <string>theuth uses the microphone for live Talk voice calls and voice notes with your harness.</string>
+  <key>UIBackgroundModes</key>
+  <array>
+    <string>audio</string>
+  </array>
   <!-- Skip the App Store Connect encryption questionnaire on every upload. -->
   <key>ITSAppUsesNonExemptEncryption</key>
   <false/>

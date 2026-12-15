@@ -9,6 +9,9 @@
 /* Begin PBXBuildFile section */
 		1E83CCA8B23807850E085625 /* MetalKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = B5A564FE39B13DCF7BBDE23A /* MetalKit.framework */; };
 		3C15E4CA94DE0397D1762460 /* WebKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 7A2559D9FA42404B609B8ACF /* WebKit.framework */; };
+		4A10C101B23807850E085625 /* CallKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 4A10C102B23807850E085625 /* CallKit.framework */; };
+		4A10C103B23807850E085625 /* AVFAudio.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 4A10C104B23807850E085625 /* AVFAudio.framework */; };
+		4A10C105B23807850E085625 /* Network.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 4A10C106B23807850E085625 /* Network.framework */; };
 		3F261A433C4A9FC231AE1B86 /* Metal.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 23E1972A7910727CF7C54324 /* Metal.framework */; };
 		453463D8A33F2C1835E8E179 /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 7A35E7E59E2418667E34196C /* LaunchScreen.storyboard */; };
 		4EB31719E5BA4F1D7D05E3F5 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 5D9B1A5350D90F61AD5C52B0 /* Assets.xcassets */; };
@@ -27,6 +30,9 @@
 		23E1972A7910727CF7C54324 /* Metal.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Metal.framework; path = System/Library/Frameworks/Metal.framework; sourceTree = SDKROOT; };
 		3232A2624228243131761D2F /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		3F38D13C8F6223C6A627F2F0 /* Security.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Security.framework; path = System/Library/Frameworks/Security.framework; sourceTree = SDKROOT; };
+		4A10C102B23807850E085625 /* CallKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CallKit.framework; path = System/Library/Frameworks/CallKit.framework; sourceTree = SDKROOT; };
+		4A10C104B23807850E085625 /* AVFAudio.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = AVFAudio.framework; path = System/Library/Frameworks/AVFAudio.framework; sourceTree = SDKROOT; };
+		4A10C106B23807850E085625 /* Network.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Network.framework; path = System/Library/Frameworks/Network.framework; sourceTree = SDKROOT; };
 		474EE4EB0D70231EBBF208C4 /* launch.rs */ = {isa = PBXFileReference; path = launch.rs; sourceTree = "<group>"; };
 		5D9B1A5350D90F61AD5C52B0 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		6B5C9D3E2F40618293A4B5C6 /* GameController.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = GameController.framework; path = System/Library/Frameworks/GameController.framework; sourceTree = SDKROOT; };
@@ -60,6 +66,9 @@
 				E3D28C613F45CDF4E9F23748 /* Security.framework in Frameworks */,
 				7E0E52D89107A801AD87E261 /* UIKit.framework in Frameworks */,
 				3C15E4CA94DE0397D1762460 /* WebKit.framework in Frameworks */,
+				4A10C101B23807850E085625 /* CallKit.framework in Frameworks */,
+				4A10C103B23807850E085625 /* AVFAudio.framework in Frameworks */,
+				4A10C105B23807850E085625 /* Network.framework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -85,6 +94,9 @@
 				3F38D13C8F6223C6A627F2F0 /* Security.framework */,
 				C1884EE328BA41280C18F605 /* UIKit.framework */,
 				7A2559D9FA42404B609B8ACF /* WebKit.framework */,
+				4A10C102B23807850E085625 /* CallKit.framework */,
+				4A10C104B23807850E085625 /* AVFAudio.framework */,
+				4A10C106B23807850E085625 /* Network.framework */,
 			);
 			name = Frameworks;
 			sourceTree = "<group>";
