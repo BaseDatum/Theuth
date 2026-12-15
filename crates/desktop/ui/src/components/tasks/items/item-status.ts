@@ -8,10 +8,11 @@ import type { Item, ItemCounts, ItemStatus } from '@/rpc/bindings/method.tasks.o
 export const tint = (colour: string, pct: number): string => `color-mix(in srgb, ${colour} ${pct}%, transparent)`
 
 /** The pill of an item's status. The engine computes the status; the UI never infers it from the tasks. */
-export const ITEM_STATUS: Record<ItemStatus, { label: 'Moving' | 'In review' | 'Waiting' | 'Ready' | 'Done'; colour: string }> = {
+export const ITEM_STATUS: Record<ItemStatus, { label: 'Moving' | 'In review' | 'Waiting' | 'Blocked' | 'Ready' | 'Done'; colour: string }> = {
   moving: { label: 'Moving', colour: 'var(--status-success-fg)' },
   in_review: { label: 'In review', colour: 'var(--status-info-fg)' },
   waiting: { label: 'Waiting', colour: 'var(--status-warning-fg)' },
+  blocked: { label: 'Blocked', colour: 'var(--status-danger-fg)' },
   ready: { label: 'Ready', colour: 'var(--muted-foreground)' },
   done: { label: 'Done', colour: 'var(--fg-tertiary)' },
 }

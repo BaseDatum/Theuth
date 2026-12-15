@@ -372,3 +372,79 @@ test('leaving the board stops listening: an event after unmount refetches nothin
   await topic('items.changed', { type: 'ItemChanged', id: 'i-tools', project: null, kind: 'updated' })
   expect(engine.itemList).not.toHaveBeenCalled()
 })
+
+// ---- item-to-item dependencies --------------------------------------------------------------------------------------------
+
+test("item card shows 'Waiting on <item> · N' link when depends_on is non-empty, +N for extra deps, and clicking opens that item", async () => {
+  const profiles = item(
+    {
+      id: 'i-profiles',
+      name: 'Tool profiles',
+      outcome: 'Profiles ship',
+      status: 'moving',
+      blocks: [{ item: 'i-graphs', name: 'Task graphs', count: 6 }],
+    },
+    [ta],
+  )
+  const graphs = item(
+    {
+      id: 'i-graphs',
+      name: 'Task graphs',
+      outcome: 'Graphs ship',
+      status: 'waiting',
+      depends_on: [
+        { item: 'i-profiles', name: 'Tool profiles', count: 6 },
+        { item: 'i-limits', name: 'Usage limits', count: 2 },
+        { item: 'i-queue', name: 'Stop queue', count: 1 },
+      ],
+    },
+    [tc],
+  )
+  const blocked = item(
+    {
+      id: 'i-blocked',
+      name: 'Internal blocker',
+      outcome: 'Waiting on a decision',
+      status: 'blocked',
+    },
+    [tc],
+  )
+  engine.itemList.mockImplementation(async () => [profiles, graphs, blocked])
+  const host = await mount()
+
+  const graphsRow = row(host, 'i-graphs')
+  const link = slot(graphsRow, 'waiting-on-dep-link') as HTMLAnchorElement | null
+  expect(link).not.toBeNull()
+  expect(link!.tagName).toBe('A')
+  expect(link!.textContent).toBe('Waiting on Tool profiles · 6')
+  expect(slot(graphsRow, 'waiting-on-dep-more')?.textContent).toBe('+2')
+  // An item with no depends_on does not render the waiting-on strip.
+  expect(slot(row(host, 'i-profiles'), 'waiting-on-dep')).toBeNull()
+
+  // Distinct waiting vs blocked status badges.
+  const waitBadge = slot(graphsRow, 'status') as HTMLElement
+  const blockedBadge = slot(row(host, 'i-blocked'), 'status') as HTMLElement
+  expect(waitBadge.textContent).toBe('Waiting')
+  expect(blockedBadge.textContent).toBe('Blocked')
+  expect(waitBadge.dataset.status).toBe('waiting')
+  expect(blockedBadge.dataset.status).toBe('blocked')
+  expect(waitBadge.style.color).toBe('var(--status-warning-fg)')
+  expect(blockedBadge.style.color).toBe('var(--status-danger-fg)')
+
+  // Clicking the link opens the target item (Tool profiles) and shows its Blocks detail row.
+  expect(toggle(host, 'i-profiles').getAttribute('aria-expanded')).toBe('false')
+  await click(link!)
+  expect(toggle(host, 'i-profiles').getAttribute('aria-expanded')).toBe('true')
+  const blocksDetail = slot(row(host, 'i-profiles'), 'item-blocks')
+  expect(blocksDetail?.textContent).toContain('Blocks:')
+  expect(blocksDetail?.textContent).toContain('Task graphs · 6')
+
+  // Clicking the Blocks link inside Tool profiles opens Task graphs and shows its Depends on detail row.
+  const graphsLink = blocksDetail!.querySelector<HTMLAnchorElement>('a[data-dep-item="i-graphs"]')!
+  await click(graphsLink)
+  expect(toggle(host, 'i-graphs').getAttribute('aria-expanded')).toBe('true')
+  const depsDetail = slot(row(host, 'i-graphs'), 'item-depends-on')
+  expect(depsDetail?.textContent).toContain('Depends on:')
+  expect(depsDetail?.textContent).toContain('Tool profiles · 6')
+  expect(depsDetail?.textContent).toContain('Usage limits · 2')
+})
