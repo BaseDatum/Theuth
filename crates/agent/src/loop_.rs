@@ -598,6 +598,15 @@ pub(crate) struct SetFallback {
     pub(crate) primary: Option<String>,
 }
 
+/// `tell` (01a25e20-27c3): continue a turn on a newly-spawned native session
+/// after an ACP session switched to a native model on usage-limit fallback.
+/// Uses `already_persisted: true` when the interrupted turn's user message is
+/// already the last row in history, else appends `text` (`USAGE_LIMIT_CONTINUE`).
+pub(crate) struct ContinueFallback {
+    pub(crate) text: String,
+    pub(crate) allow_paused: bool,
+}
+
 /// Per-session usage-limit model fallback. The list applies only while the
 /// session runs on `primary` (or on the entry it advanced to itself) and no
 /// person picked a model: `explicit` is set by a user [`SwitchModel`]. Entries
@@ -2929,6 +2938,49 @@ impl Message<StartPausedTurn> for Session {
         if self.inflight.is_none() && self.shared.rt.is_paused_all() {
             let me = ctx.actor_ref().clone();
             self.arm_pause_all_waiter(&me);
+        }
+    }
+}
+
+impl Message<ContinueFallback> for Session {
+    type Reply = ();
+
+    async fn handle(
+        &mut self,
+        ContinueFallback { text, allow_paused }: ContinueFallback,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) {
+        let last_is_user = self
+            .state
+            .as_ref()
+            .and_then(|s| s.history.last())
+            .is_some_and(|(_, m)| m.role == ChatRole::User);
+        let input = Input {
+            text,
+            channel: None,
+            files: Vec::new(),
+            context: std::mem::take(&mut self.opener_context),
+            replay: None,
+            ticket: None,
+            scope: None,
+            peer: None,
+            defer: false,
+            advisory: None,
+            passive: false,
+            persist_when_idle: false,
+            already_persisted: last_is_user,
+            allow_paused,
+            origin: Some(crate::InputOrigin::Harness),
+        };
+        if self.inflight.is_none() {
+            let me = ctx.actor_ref().clone();
+            self.start_turn(vec![(None, input)], &me).await;
+        } else {
+            self.shared
+                .steer
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .push((None, input));
         }
     }
 }

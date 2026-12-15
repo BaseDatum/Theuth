@@ -535,9 +535,20 @@ impl Agents {
         child: SessionId,
         first: Continue,
     ) -> Result<LiveActor, String> {
+        self.relaunch_acp_child_with_model(child, first, None).await
+    }
+
+    /// [`Self::relaunch_acp_child`] with an optional explicit model pick passed to
+    /// `acp_session` (01a25e20-27c3: cross-harness usage-limit fallback).
+    pub(super) async fn relaunch_acp_child_with_model(
+        &mut self,
+        child: SessionId,
+        first: Continue,
+        model: Option<&str>,
+    ) -> Result<LiveActor, String> {
         self.running.remove(&child);
         let (_, actor) = self
-            .session(Some(child), None, None, (None, None))
+            .session(Some(child), None, None, (model, None))
             .await
             .map_err(|e| format!("{e:#}"))?;
         if let LiveActor::Acp(a) = &actor {

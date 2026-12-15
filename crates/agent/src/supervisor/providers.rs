@@ -315,13 +315,14 @@ impl Message<SetHarnessOption> for Agents {
     async fn handle(
         &mut self,
         m: SetHarnessOption,
-        _: &mut Context<Self, Self::Reply>,
+        ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
+        self.self_ref.get_or_insert_with(|| ctx.actor_ref().clone());
         let row = self.stored(m.session).await?;
         let Some(agent) = row.agent else {
             return Err("not an external harness; use set_model / set_effort".into());
         };
-        if let Some(LiveActor::Acp(a)) = self.live(m.session) {
+        let res = if let Some(LiveActor::Acp(a)) = self.live(m.session) {
             match a
                 .ask(crate::acp_child::SetOption {
                     config_id: m.config_id.clone(),
@@ -329,15 +330,31 @@ impl Message<SetHarnessOption> for Agents {
                 })
                 .await
             {
-                Ok(res) => return Ok(res),
-                Err(SendError::HandlerError(e)) => return Err(e),
+                Ok(res) => Ok(res),
+                Err(SendError::HandlerError(e)) => Err(e),
                 Err(_) => {
                     // Actor stopped concurrently (e.g. parked mid-ask): record for next connect.
+                    self.record_parked_harness_option(m.session, &agent, &m.config_id, &m.value)
+                        .await
                 }
             }
+        } else {
+            self.record_parked_harness_option(m.session, &agent, &m.config_id, &m.value)
+                .await
+        };
+        if let Ok(ref ok) = res {
+            let is_model = m.config_id == "model"
+                || m.config_id.to_ascii_lowercase().contains("model")
+                || ok.options.iter().any(|o| {
+                    o.id == m.config_id
+                        && (o.category.as_deref() == Some("model")
+                            || o.id.to_ascii_lowercase().contains("model"))
+                });
+            if is_model {
+                self.acp_fallbacks.entry(m.session).or_default().explicit = true;
+            }
         }
-        self.record_parked_harness_option(m.session, &agent, &m.config_id, &m.value)
-            .await
+        res
     }
 }
 

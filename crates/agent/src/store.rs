@@ -2261,6 +2261,46 @@ impl Store {
         Ok(())
     }
 
+    /// 01a25e20-27c3: switch an ACP session to a different local harness on
+    /// usage-limit fallback. Clears `acp_session` (preserving it in
+    /// `acp_previous` for the handoff brief) and `harness_model`, keeping
+    /// `cwd`, `acp_skills`, `desk`, `parent`, and transcript rows intact.
+    pub async fn switch_acp_harness(&self, id: SessionId, agent: &str) -> anyhow::Result<()> {
+        let mut tx = self.begin_write().await?;
+        sqlx::query(
+            "UPDATE sessions SET agent = ?1, model = ?1, \
+                 acp_previous = COALESCE(acp_session, acp_previous), \
+                 acp_session = NULL, harness_model = NULL \
+             WHERE id = ?2",
+        )
+        .bind(agent)
+        .bind(id.to_string())
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// 01a25e20-27c3: switch an ACP session to a native theuth model on
+    /// usage-limit fallback. Clears `agent`, `acp_session` (preserving it in
+    /// `acp_previous`), and `harness_model`, setting `model` to the native id
+    /// while keeping transcript rows and session metadata intact.
+    pub async fn switch_acp_to_native(&self, id: SessionId, model: &str) -> anyhow::Result<()> {
+        let mut tx = self.begin_write().await?;
+        sqlx::query(
+            "UPDATE sessions SET agent = NULL, model = ?1, \
+                 acp_previous = COALESCE(acp_session, acp_previous), \
+                 acp_session = NULL, harness_model = NULL \
+             WHERE id = ?2",
+        )
+        .bind(model)
+        .bind(id.to_string())
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
     /// The skill names recorded by [`Store::set_acp`]; empty when none or unset.
     pub async fn acp_skills(&self, id: SessionId) -> anyhow::Result<Vec<String>> {
         let row: Option<(Option<String>,)> =

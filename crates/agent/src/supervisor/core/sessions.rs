@@ -855,8 +855,33 @@ impl Agents {
                 notes.push(crate::acp_child::CANCELLED_NOTE.to_owned());
             }
         }
+        // 01a25e20-27c3: an ACP child of a desk inherits its fallback list unless
+        // the spawn explicitly named a `model:` (explicit models are never replaced).
+        if !resumed && let Some((p, _)) = parent {
+            if pick.0.is_some() {
+                self.acp_fallbacks.entry(id).or_default().explicit = true;
+            } else if let Some(l) = self
+                .desk_fallbacks
+                .get(&p)
+                .cloned()
+                .or_else(|| self.acp_fallbacks.get(&p).map(|st| st.list.clone()))
+                && !l.is_empty()
+            {
+                self.acp_fallbacks
+                    .entry(id)
+                    .or_insert_with(|| AcpFallbackState {
+                        list: l,
+                        next: 0,
+                        explicit: false,
+                    });
+            }
+        }
         // Unbounded (R2.6): the supervisor `tell`s into this mailbox from
         // its own handlers and must never block on a chatty harness.
+        let supervisor = self
+            .self_ref
+            .clone()
+            .or_else(|| ActorRef::<Agents>::lookup(AGENT_ACTOR).ok().flatten());
         let child = AcpChild::new(
             id,
             name,
@@ -876,6 +901,7 @@ impl Agents {
         .with_activity(self.cfg.activity)
         .with_steer(steer)
         .with_clock(self.clock.clone())
+        .with_supervisor(supervisor)
         .with_disable_inner_sandbox(disable_inner_sandbox);
         let child = match plugin_wire {
             Some((key, claude_dir)) => child.with_plugin(key, claude_dir),

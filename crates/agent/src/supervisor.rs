@@ -194,6 +194,8 @@ mod startup;
 // Every moved item stays reachable at `supervisor::<Name>` (glue only).
 pub(crate) use turns::*;
 pub use sessions::*;
+#[cfg(not(target_os = "ios"))]
+pub(crate) use desks::*;
 pub use children::*;
 pub use delivery::*;
 pub use peers::*;
@@ -244,6 +246,11 @@ pub struct Agents {
     /// Desk session → its agent's usage-limit `fallback:` list ([`SetDeskFallback`]); a native
     /// child of the desk spawned without a `model` starts with the same list.
     desk_fallbacks: HashMap<SessionId, Vec<crate::FallbackModel>>,
+    /// 01a25e20-27c3: per-session usage-limit fallback state for ACP desks and children
+    /// (and cross-harness transitions): tracks the full `{harness?, model}` list, cursor,
+    /// and whether a person explicitly picked the model.
+    #[cfg(not(target_os = "ios"))]
+    acp_fallbacks: HashMap<SessionId, AcpFallbackState>,
     /// Live vision fallback model (52 §3.1); `None` = no fallback. Shared with
     /// every native session once the loop consults it; snapshot, never hold
     /// the lock across an await.
