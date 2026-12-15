@@ -2471,6 +2471,7 @@ mod tests {
             output: "mode: Start now\n{\"mode\":\"Start now\"}".into(),
             is_error: false,
             files: Vec::new(),
+            mcp_app: None,
         })
         .await;
         let ex = h

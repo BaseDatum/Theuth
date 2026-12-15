@@ -1662,6 +1662,7 @@ mod tests {
                 result: Some(("shown note.md".into(), false)),
                 files: Vec::new(),
                 context: None,
+                mcp_app: None,
             }],
             ..Loaded::default()
         };

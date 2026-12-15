@@ -11,6 +11,7 @@ use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use serde::Deserialize;
 use tauri::http::{Method, Request, Response, StatusCode, header};
 use tauri::{Manager, Runtime, State, UriSchemeContext};
 
@@ -19,8 +20,189 @@ pub const SCHEME: &str = "theuth-page";
 const MAX_ENTRIES: usize = 64;
 const MAX_BYTES: usize = 128 * 1024 * 1024;
 
+/// Design 246 §4: validated `_meta.ui.csp` domain allowlists for an MCP App view.
+/// Never accepted as a raw CSP string from JS — every entry is strictly validated
+/// by [`validate_csp_domain`] and assembled into CSP directives in Rust.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct McpAppCsp {
+    #[serde(default)]
+    pub connect_domains: Vec<String>,
+    #[serde(default)]
+    pub resource_domains: Vec<String>,
+    #[serde(default)]
+    pub frame_domains: Vec<String>,
+    #[serde(default)]
+    pub base_uri_domains: Vec<String>,
+}
+
+impl McpAppCsp {
+    /// Sanitize every allowlist, dropping and logging non-conforming entries.
+    pub fn sanitize(&self) -> Self {
+        fn clean(directive: &str, list: &[String]) -> Vec<String> {
+            let mut out = Vec::new();
+            for entry in list {
+                match validate_csp_domain(entry) {
+                    Some(valid) => {
+                        if !out.contains(&valid) {
+                            out.push(valid);
+                        }
+                    }
+                    None => {
+                        tracing::warn!(
+                            directive,
+                            entry = %entry,
+                            "theuth-page mcp_app: dropping invalid CSP domain"
+                        );
+                    }
+                }
+            }
+            out
+        }
+        Self {
+            connect_domains: clean("connect-src", &self.connect_domains),
+            resource_domains: clean("resource-domains", &self.resource_domains),
+            frame_domains: clean("frame-src", &self.frame_domains),
+            base_uri_domains: clean("base-uri", &self.base_uri_domains),
+        }
+    }
+
+    /// Assemble the strict MCP App `Content-Security-Policy` response header value
+    /// per design 246 §4 table.
+    pub fn build_csp_header(&self) -> String {
+        let s = self.sanitize();
+        let script_style = if s.resource_domains.is_empty() {
+            "'self' 'unsafe-inline'".to_owned()
+        } else {
+            format!("'self' 'unsafe-inline' {}", s.resource_domains.join(" "))
+        };
+        let media = if s.resource_domains.is_empty() {
+            "'self' data:".to_owned()
+        } else {
+            format!("'self' data: {}", s.resource_domains.join(" "))
+        };
+        let connect = if s.connect_domains.is_empty() {
+            "'none'".to_owned()
+        } else {
+            s.connect_domains.join(" ")
+        };
+        let frame = if s.frame_domains.is_empty() {
+            "'none'".to_owned()
+        } else {
+            s.frame_domains.join(" ")
+        };
+        let base_uri = if s.base_uri_domains.is_empty() {
+            "'none'".to_owned()
+        } else {
+            s.base_uri_domains.join(" ")
+        };
+        format!(
+            "sandbox allow-scripts allow-forms; default-src 'none'; object-src 'none'; form-action 'none'; script-src {script_style}; style-src {script_style}; img-src {media}; font-src {media}; media-src {media}; connect-src {connect}; frame-src {frame}; base-uri {base_uri}"
+        )
+    }
+}
+
+/// Strictly validate one `_meta.ui.csp` origin entry per design 246 §4:
+/// - must be `https://` or `wss://`
+/// - valid hostname with optional single leading `*.` subdomain wildcard (never bare `*` or `*.tld`)
+/// - optional `:port` (`1..=65535`)
+/// - no path, query, fragment, userinfo, whitespace, or CSP delimiters (`;`, `'`, `"`, `\r`, `\n`)
+pub fn validate_csp_domain(raw: &str) -> Option<String> {
+    if raw.is_empty() || raw.len() > 255 {
+        return None;
+    }
+    let (scheme, rest) = if let Some(r) = raw.strip_prefix("https://") {
+        ("https://", r)
+    } else {
+        ("wss://", raw.strip_prefix("wss://")?)
+    };
+    if rest.is_empty() {
+        return None;
+    }
+    if rest.bytes().any(|b| {
+        b.is_ascii_whitespace()
+            || b.is_ascii_control()
+            || matches!(
+                b,
+                b';' | b'\'' | b'"' | b',' | b'\\' | b'/' | b'?' | b'#' | b'@'
+            )
+    }) {
+        return None;
+    }
+    let (host_part, port_part) = match rest.rsplit_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (rest, None),
+    };
+    if host_part.contains(':') {
+        return None;
+    }
+    if let Some(port) = port_part {
+        if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let n: u16 = port.parse().ok()?;
+        if n == 0 {
+            return None;
+        }
+    }
+    let (wildcard, domain) = if let Some(d) = host_part.strip_prefix("*.") {
+        (true, d)
+    } else {
+        (false, host_part)
+    };
+    if domain.is_empty() || domain.contains('*') || domain.starts_with('.') || domain.ends_with('.')
+    {
+        return None;
+    }
+    let labels: Vec<&str> = domain.split('.').collect();
+    if wildcard && labels.len() < 2 {
+        return None;
+    }
+    for label in &labels {
+        if label.is_empty() || label.len() > 63 {
+            return None;
+        }
+        if label.starts_with('-') || label.ends_with('-') {
+            return None;
+        }
+        if !label
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        {
+            return None;
+        }
+    }
+    let lower_host = host_part.to_ascii_lowercase();
+    match port_part {
+        Some(p) => Some(format!("{scheme}{lower_host}:{p}")),
+        None => Some(format!("{scheme}{lower_host}")),
+    }
+}
+
+/// Wire argument accepted by `page_put(..., profile)`: either a legacy string selector
+/// (`"standard"`, `"deck"`, `"deck_strict"`, `"mcp_app"`) or a structured object
+/// `{ "kind": "mcp_app", "csp": { ... } }`.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(untagged)]
+pub enum PageProfileInput {
+    Named(String),
+    Structured(StructuredPageProfile),
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum StructuredPageProfile {
+    Standard,
+    Deck,
+    DeckStrict,
+    McpApp {
+        #[serde(default)]
+        csp: McpAppCsp,
+    },
+}
+
 /// Security policy profile for a `theuth-page` document.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum PageProfile {
     /// Existing HTML artifact policy (unchanged: `sandbox allow-scripts allow-forms`).
     #[default]
@@ -28,25 +210,53 @@ pub enum PageProfile {
     /// Strict Deck HTML section policy (design doc 229): zero network, zero forms,
     /// no same-origin, no embedded objects/frames — only inline styles/scripts + data URIs.
     DeckStrict,
+    /// Design 246: MCP App sandbox policy with Rust-validated dynamic CSP domains.
+    McpApp(McpAppCsp),
 }
 
 impl PageProfile {
-    /// Parse an optional profile selector, failing closed on unknown or empty explicit values.
+    /// Parse an optional string profile selector, failing closed on unknown or empty explicit values.
     /// Omitting `profile` (`None`) preserves the legacy `Standard` artifact profile.
     pub fn parse(raw: Option<&str>) -> Result<Self, String> {
         match raw.map(str::trim) {
             None | Some("standard") => Ok(Self::Standard),
             Some("deck") | Some("deck_strict") => Ok(Self::DeckStrict),
+            Some("mcp_app") => Ok(Self::McpApp(McpAppCsp::default())),
             Some(other) => Err(format!("unknown page profile: {other}")),
         }
     }
 
-    pub const fn csp(self) -> &'static str {
-        match self {
-            Self::Standard => "sandbox allow-scripts allow-forms",
-            Self::DeckStrict => {
-                "sandbox allow-scripts; default-src 'none'; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; media-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'"
+    /// Parse either a string profile selector or a structured `{ kind, csp }` descriptor.
+    pub fn from_input(input: Option<PageProfileInput>) -> Result<Self, String> {
+        match input {
+            None => Ok(Self::Standard),
+            Some(PageProfileInput::Named(s)) => Self::parse(Some(&s)),
+            Some(PageProfileInput::Structured(StructuredPageProfile::Standard)) => Ok(Self::Standard),
+            Some(PageProfileInput::Structured(
+                StructuredPageProfile::Deck | StructuredPageProfile::DeckStrict,
+            )) => Ok(Self::DeckStrict),
+            Some(PageProfileInput::Structured(StructuredPageProfile::McpApp { csp })) => {
+                Ok(Self::McpApp(csp.sanitize()))
             }
+        }
+    }
+
+    pub fn csp(&self) -> Cow<'static, str> {
+        match self {
+            Self::Standard => Cow::Borrowed("sandbox allow-scripts allow-forms"),
+            Self::DeckStrict => Cow::Borrowed(
+                "sandbox allow-scripts; default-src 'none'; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; media-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'",
+            ),
+            Self::McpApp(csp) => Cow::Owned(csp.build_csp_header()),
+        }
+    }
+
+    /// True when `X-DNS-Prefetch-Control: off` should be emitted (DeckStrict or offline MCP App).
+    fn disable_dns_prefetch(&self) -> bool {
+        match self {
+            Self::Standard => false,
+            Self::DeckStrict => true,
+            Self::McpApp(csp) => csp.connect_domains.is_empty(),
         }
     }
 }
@@ -158,9 +368,9 @@ pub fn page_put(
     pages: State<'_, Pages>,
     call_id: String,
     html: String,
-    profile: Option<String>,
+    profile: Option<PageProfileInput>,
 ) -> Result<String, String> {
-    let policy = PageProfile::parse(profile.as_deref())?;
+    let policy = PageProfile::from_input(profile)?;
     Ok(page_url(&pages.put_with_profile(
         call_id,
         html.into_bytes(),
@@ -194,11 +404,11 @@ fn respond(pages: &Pages, req: &Request<Vec<u8>>) -> Response<Cow<'static, [u8]>
     let mut builder = Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
-        .header(header::CONTENT_SECURITY_POLICY, entry.profile.csp())
+        .header(header::CONTENT_SECURITY_POLICY, entry.profile.csp().as_ref())
         .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
         .header(header::CACHE_CONTROL, "no-store")
         .header(header::REFERRER_POLICY, "no-referrer");
-    if entry.profile == PageProfile::DeckStrict {
+    if entry.profile.disable_dns_prefetch() {
         builder = builder.header("x-dns-prefetch-control", "off");
     }
     builder
@@ -464,5 +674,112 @@ mod tests {
                 "expected Err for unknown profile {bad:?}"
             );
         }
+    }
+
+    #[test]
+    fn mcp_app_profile_default_csp_and_headers() {
+        let pages = Pages::default();
+        let tok = pages.put_with_profile(
+            "mcp-1".into(),
+            b"<!doctype html><h1>app</h1>".to_vec(),
+            PageProfile::McpApp(McpAppCsp::default()),
+        );
+        let res = respond(&pages, &get(&format!("theuth-page://localhost/{tok}")));
+        assert_eq!(res.status(), StatusCode::OK);
+        let csp = header(&res, header::CONTENT_SECURITY_POLICY);
+        assert!(csp.starts_with("sandbox allow-scripts allow-forms; "));
+        assert!(!csp.contains("allow-same-origin"));
+        assert!(!csp.contains("allow-top-navigation"));
+        assert!(!csp.contains("allow-popups"));
+        assert!(csp.contains("default-src 'none'"));
+        assert!(csp.contains("object-src 'none'"));
+        assert!(csp.contains("form-action 'none'"));
+        assert!(csp.contains("script-src 'self' 'unsafe-inline';"));
+        assert!(csp.contains("style-src 'self' 'unsafe-inline';"));
+        assert!(csp.contains("img-src 'self' data:;"));
+        assert!(csp.contains("connect-src 'none'"));
+        assert!(csp.contains("frame-src 'none'"));
+        assert!(csp.contains("base-uri 'none'"));
+        assert_eq!(
+            res.headers()
+                .get("x-dns-prefetch-control")
+                .and_then(|v| v.to_str().ok()),
+            Some("off")
+        );
+        assert!(
+            res.headers()
+                .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn mcp_app_profile_declared_domains_and_injection_rejection() {
+        let raw = McpAppCsp {
+            connect_domains: vec![
+                "https://api.example.com".into(),
+                "wss://stream.example.com:8443".into(),
+                "http://insecure.example.com".into(),
+                "https://evil.example; script-src 'unsafe-eval'".into(),
+                "*".into(),
+                "https://*.com".into(),
+                "https://example.com/path".into(),
+            ],
+            resource_domains: vec![
+                "https://*.cdn.example.com".into(),
+                "javascript:alert(1)".into(),
+                "https://user@cdn.example.com".into(),
+            ],
+            frame_domains: vec!["https://embed.example.com".into()],
+            base_uri_domains: vec!["https://base.example.com".into()],
+        };
+        let pages = Pages::default();
+        let tok = pages.put_with_profile(
+            "mcp-2".into(),
+            b"<p>view</p>".to_vec(),
+            PageProfile::McpApp(raw.sanitize()),
+        );
+        let res = respond(&pages, &get(&format!("theuth-page://localhost/{tok}")));
+        let csp = header(&res, header::CONTENT_SECURITY_POLICY);
+        assert!(csp.contains("connect-src https://api.example.com wss://stream.example.com:8443;"));
+        assert!(csp.contains("script-src 'self' 'unsafe-inline' https://*.cdn.example.com;"));
+        assert!(csp.contains("img-src 'self' data: https://*.cdn.example.com;"));
+        assert!(csp.contains("frame-src https://embed.example.com;"));
+        assert!(csp.contains("base-uri https://base.example.com"));
+        assert!(!csp.contains("insecure.example.com"));
+        assert!(!csp.contains("unsafe-eval"));
+        assert!(!csp.contains("javascript:"));
+        assert!(!csp.contains("user@"));
+        assert!(!csp.contains("*.com;"));
+        // connect_domains non-empty -> no x-dns-prefetch-control: off header
+        assert!(res.headers().get("x-dns-prefetch-control").is_none());
+    }
+
+    #[test]
+    fn mcp_app_profile_structured_input_parses_and_fails_closed() {
+        let input: PageProfileInput = serde_json::from_value(serde_json::json!({
+            "kind": "mcp_app",
+            "csp": {
+                "connectDomains": ["https://api.example.com", "https://bad.com; evil"],
+                "resourceDomains": ["https://cdn.example.com"]
+            }
+        }))
+        .unwrap();
+        let prof = PageProfile::from_input(Some(input)).unwrap();
+        match prof {
+            PageProfile::McpApp(csp) => {
+                assert_eq!(csp.connect_domains, vec!["https://api.example.com"]);
+                assert_eq!(csp.resource_domains, vec!["https://cdn.example.com"]);
+            }
+            other => panic!("unexpected profile: {other:?}"),
+        }
+        // Unknown structured kind must fail deserialization.
+        assert!(
+            serde_json::from_value::<PageProfileInput>(serde_json::json!({
+                "kind": "raw_csp",
+                "csp": "default-src *"
+            }))
+            .is_err()
+        );
     }
 }

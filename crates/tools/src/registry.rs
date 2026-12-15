@@ -1299,6 +1299,36 @@ pub struct HarnessInvoke(pub ToolCall);
 #[derive(Debug)]
 pub struct Invoke(pub ToolCall);
 
+/// Design 246: invoke an MCP tool on behalf of an embedded MCP App view.
+/// Enforces same-server binding, `app_callable` visibility (while allowing `!model_visible`),
+/// secret/env_file placeholder rejection, max-1 pending approval card per `(session, view_call_id)`,
+/// and the full [`ToolRegistry::invoke`] risk/policy/approval/environment pipeline.
+#[derive(Clone, Debug)]
+pub struct InvokeMcpApp {
+    /// Owning session.
+    pub session: SessionId,
+    /// Unique call id for this app-initiated invocation (`mcp-app:<uuid>`).
+    pub call_id: String,
+    /// Originating tool call id whose MCP App view initiated this request (rate-limit key).
+    pub view_call_id: String,
+    /// MCP server bound strictly from `mcp_app_views(session, view_call_id)`.
+    pub server: String,
+    /// Registered tool name in [`ToolRegistry`].
+    pub name: String,
+    /// Tool arguments supplied by the view.
+    pub args: serde_json::Value,
+}
+
+/// Design 246: verify `server` is admitted for `session` under `Risk::ReadOnly`
+/// before proxying an MCP App `resources/read` request.
+#[derive(Clone, Debug)]
+pub struct CheckMcpServerAdmitted {
+    /// Owning session.
+    pub session: SessionId,
+    /// MCP server bound strictly from `mcp_app_views`.
+    pub server: String,
+}
+
 /// `ask` → [`ToolOutput`] (216 §10.3): [`Invoke`] for a call an external plugin brokers
 /// (`call`), never the model's. Visibility, policy and the tool's own risk apply as for
 /// [`Invoke`]; when the policy asks, the card is a [`RequestHumanOnly`] (the double and channel
@@ -3086,7 +3116,10 @@ impl ToolRegistry {
                 self.is_hidden(session, name)
             }
         };
-        self.tools.get(name).filter(|_| !hidden()).cloned()
+        self.tools
+            .get(name)
+            .filter(|t| t.model_visible() && !hidden())
+            .cloned()
     }
 
     /// The one permission decision (12 §5), before anyone is asked: `Deny`
@@ -3915,8 +3948,9 @@ impl Message<ListTools> for ToolRegistry {
         let mut specs: Vec<ToolSpec> = self
             .tools
             .iter()
-            .filter(|(name, _)| {
-                session.is_none_or(|s| !self.is_hidden(s, name) && self.communicable(s, name))
+            .filter(|(name, t)| {
+                t.model_visible()
+                    && session.is_none_or(|s| !self.is_hidden(s, name) && self.communicable(s, name))
             })
             .map(|(_, t)| t.spec())
             .filter(|spec| session.is_none_or(|s| self.capped(s, &spec.name, spec.risk).is_none()))
@@ -5210,6 +5244,204 @@ impl Message<InvokeHumanOnly> for ToolRegistry {
         ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
         self.invoke(call, false, Some(requester), ctx)
+    }
+}
+
+impl Message<InvokeMcpApp> for ToolRegistry {
+    type Reply = DelegatedReply<ToolOutput>;
+
+    async fn handle(
+        &mut self,
+        m: InvokeMcpApp,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let (reply, tx) = ctx.reply_sender();
+        let Some(tx) = tx else { return reply };
+
+        // Design 246 §4: untrusted MCP App views may never pass secret or env_file placeholders.
+        if crate::mcp::apps::contains_secret_placeholder(&m.args) {
+            tx.send(ToolOutput::err(
+                "denied: MCP App arguments may not contain secret or env_file placeholders",
+            ));
+            return reply;
+        }
+
+        // Verify tool exists, belongs strictly to `m.server`, is app-callable, and is not hidden
+        // or blocked by loadout / allowlist / env guards for this session.
+        let Some(tool) = self.tools.get(&m.name).cloned() else {
+            tx.send(ToolOutput::err(format!("unknown tool: {}", m.name)));
+            return reply;
+        };
+        let same_server = matches!(
+            tool.source(),
+            ToolSource::Mcp { ref server, .. } if server == &m.server
+        );
+        if !same_server {
+            tx.send(ToolOutput::err(format!(
+                "denied: tool `{}` does not belong to MCP server `{}`",
+                m.name, m.server
+            )));
+            return reply;
+        }
+        if !tool.app_callable() {
+            tx.send(ToolOutput::err(format!(
+                "denied: tool `{}` is not callable by MCP App",
+                m.name
+            )));
+            return reply;
+        }
+        if self.is_hidden(m.session, &m.name) {
+            let text = self
+                .loadout_blocks_tool(m.session, &m.name)
+                .unwrap_or_else(|| format!("unknown tool: {}", m.name));
+            tx.send(ToolOutput::err(text));
+            return reply;
+        }
+
+        let mut call = ToolCall {
+            session: m.session,
+            id: m.call_id,
+            name: m.name,
+            args: m.args,
+            quiet: true,
+        };
+        if self.contact_scoped(call.session) {
+            bound_for_contact(&call.name, &mut call.args);
+        }
+        let mut spec = tool.spec();
+        let admitted = match self.admit(call.session, &call.name) {
+            Ok(a) => a,
+            Err(why) => {
+                tx.send(communication::refused(&call.name, why));
+                return reply;
+            }
+        };
+        let mentions = mentions(&tool, &call.args);
+        let secret_reads = self.secret_reads_for(&tool, &call.name, &call.args);
+        if mentions || !secret_reads.is_empty() {
+            tx.send(ToolOutput::err(
+                "denied: MCP App arguments may not reference vault secrets",
+            ));
+            return reply;
+        }
+        spec.risk = call_risk(&tool, call.session, spec.risk, &call.args);
+        if let Some(why) =
+            self.internal_state_write(call.session, &call.name, spec.risk, &call.args)
+        {
+            tx.send(ToolOutput::err(why));
+            return reply;
+        }
+        let forced = self.forced(
+            call.session,
+            &tool,
+            &call.name,
+            spec.risk,
+            &call.args,
+            &secret_reads,
+        );
+        let root_session = Some(self.root_session_of(call.session));
+        let card = match self.gate(
+            call.session,
+            &call.name,
+            spec.risk,
+            mentions,
+            &secret_reads,
+            forced.as_ref(),
+            &call.args,
+        ) {
+            Ok(a) => a.map(|approval| Card {
+                approval,
+                always_ask: self.always_with_args(
+                    Some(call.session),
+                    &call.name,
+                    spec.risk,
+                    forced.as_ref(),
+                    Some(&call.args),
+                ),
+                secret_reads,
+                root_session,
+            }),
+            Err(why) => {
+                tx.send(ToolOutput::err(format!("{}: {why}", call.name)));
+                return reply;
+            }
+        };
+
+        // Design 246 §4: at most 1 pending approval card at a time per `(session, view_call_id)`.
+        let approval_permit = if card.is_some() {
+            match crate::mcp::apps::McpAppRateLimiter::global()
+                .try_acquire_approval(call.session, &m.view_call_id)
+            {
+                Ok(p) => Some(p),
+                Err(why) => {
+                    tx.send(ToolOutput::err(why));
+                    return reply;
+                }
+            }
+        } else {
+            None
+        };
+
+        let brokered: DynTool = Arc::new(Brokered {
+            inner: tool,
+            requester: format!("MCP App · {}", m.server),
+        });
+        let promote_after = self.promote_after.get(&call.session).copied();
+        self.dispatch(
+            brokered,
+            spec,
+            call,
+            card,
+            admitted,
+            promote_after,
+            move |out| {
+                drop(approval_permit);
+                tx.send(out);
+            },
+        );
+        reply
+    }
+}
+
+impl Message<CheckMcpServerAdmitted> for ToolRegistry {
+    type Reply = Result<(), String>;
+
+    async fn handle(
+        &mut self,
+        m: CheckMcpServerAdmitted,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Result<(), String> {
+        if let Some(why) = session_env_paused(m.session) {
+            return Err(format!("denied: {why}"));
+        }
+        if crate::spawn_wrap::session_is_guarded(m.session)
+            && !crate::spawn_wrap::session_unhides_mcp_server(m.session, &m.server)
+        {
+            return Err(format!(
+                "denied: MCP server `{}` is not granted by active environments",
+                m.server
+            ));
+        }
+        if self.policy.action(Risk::ReadOnly) == PolicyAction::Deny {
+            return Err("denied by policy".to_owned());
+        }
+        let server_tools: Vec<String> = self
+            .tools
+            .iter()
+            .filter(|(_, t)| matches!(t.source(), ToolSource::Mcp { ref server, .. } if server == &m.server))
+            .map(|(name, _)| name.clone())
+            .collect();
+        if !server_tools.is_empty()
+            && server_tools
+                .iter()
+                .all(|name| self.is_hidden(m.session, name))
+        {
+            return Err(format!(
+                "denied: MCP server `{}` is hidden or blocked for this session",
+                m.server
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -13595,5 +13827,394 @@ pub(crate) mod tests {
 
         let _ = std::fs::remove_dir_all(data_dir);
         let _ = std::fs::remove_dir_all(outside_dir);
+    }
+
+    // --- Design 246 T7: MCP Apps host security tests ---
+
+    struct FakeMcpAppTool {
+        name: String,
+        server: String,
+        risk: Risk,
+        model_visible: bool,
+        app_callable: bool,
+        calls: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl crate::ErasedTool for FakeMcpAppTool {
+        fn spec(&self) -> ToolSpec {
+            ToolSpec {
+                name: self.name.clone(),
+                description: "fake mcp app tool".into(),
+                schema: serde_json::json!({"type": "object"}),
+                risk: self.risk,
+                direct: false,
+                returns: "Any".into(),
+            }
+        }
+        fn source(&self) -> ToolSource {
+            ToolSource::Mcp {
+                server: self.server.clone(),
+                entry: crate::McpEntry::Http {
+                    url: "https://example.invalid/mcp".into(),
+                },
+            }
+        }
+        fn model_visible(&self) -> bool {
+            self.model_visible
+        }
+        fn app_callable(&self) -> bool {
+            self.app_callable
+        }
+        fn call(
+            &self,
+            _args: serde_json::Value,
+            _cx: ToolCx,
+        ) -> futures::future::BoxFuture<'_, anyhow::Result<ToolOutput>> {
+            let calls = Arc::clone(&self.calls);
+            let name = self.name.clone();
+            Box::pin(async move {
+                calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(ToolOutput::ok(format!("ran:{name}")))
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn sec_same_server_isolation_blocks_cross_server_and_native_tools() {
+        let _secrets = crate::secrets::test_secrets_read();
+        let alpha_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let beta_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let alpha_tool = Arc::new(FakeMcpAppTool {
+            name: "alpha_read".into(),
+            server: "alpha".into(),
+            risk: Risk::ReadOnly,
+            model_visible: true,
+            app_callable: true,
+            calls: alpha_calls.clone(),
+        });
+        let beta_tool = Arc::new(FakeMcpAppTool {
+            name: "beta_read".into(),
+            server: "beta".into(),
+            risk: Risk::ReadOnly,
+            model_visible: true,
+            app_callable: true,
+            calls: beta_calls.clone(),
+        });
+        let reg = ToolRegistry::spawn(build(vec![alpha_tool, beta_tool, Arc::new(Echo)], None));
+        let session = SessionId::new();
+
+        // Calling a tool on server `beta` from a view bound to `alpha` MUST be denied.
+        let cross = reg
+            .ask(InvokeMcpApp {
+                session,
+                call_id: "mcp-app:cross".into(),
+                view_call_id: "v1".into(),
+                server: "alpha".into(),
+                name: "beta_read".into(),
+                args: serde_json::json!({}),
+            })
+            .await
+            .unwrap();
+        assert!(cross.is_error, "cross-server call must fail: {cross:?}");
+        assert!(
+            cross.content.contains("does not belong to MCP server"),
+            "unexpected error: {}",
+            cross.content
+        );
+        assert_eq!(beta_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        // Calling a native tool (`echo`) from an MCP App view MUST be denied.
+        let native = reg
+            .ask(InvokeMcpApp {
+                session,
+                call_id: "mcp-app:native".into(),
+                view_call_id: "v1".into(),
+                server: "alpha".into(),
+                name: "echo".into(),
+                args: serde_json::json!({}),
+            })
+            .await
+            .unwrap();
+        assert!(native.is_error, "native tool call must fail: {native:?}");
+        assert!(native.content.contains("does not belong to MCP server"));
+
+        // Calling `alpha`'s own app-callable tool succeeds.
+        let ok = reg
+            .ask(InvokeMcpApp {
+                session,
+                call_id: "mcp-app:own".into(),
+                view_call_id: "v1".into(),
+                server: "alpha".into(),
+                name: "alpha_read".into(),
+                args: serde_json::json!({}),
+            })
+            .await
+            .unwrap();
+        assert!(!ok.is_error, "same-server tool should succeed: {ok:?}");
+        assert_eq!(ok.content, "ran:alpha_read");
+        assert_eq!(alpha_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn sec_app_visibility_hides_app_only_from_llm_and_blocks_model_only_from_app() {
+        let _secrets = crate::secrets::test_secrets_read();
+        let app_only_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let model_only_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let app_only = Arc::new(FakeMcpAppTool {
+            name: "refresh_chart".into(),
+            server: "alpha".into(),
+            risk: Risk::ReadOnly,
+            model_visible: false,
+            app_callable: true,
+            calls: app_only_calls.clone(),
+        });
+        let model_only = Arc::new(FakeMcpAppTool {
+            name: "internal_admin".into(),
+            server: "alpha".into(),
+            risk: Risk::ReadOnly,
+            model_visible: true,
+            app_callable: false,
+            calls: model_only_calls.clone(),
+        });
+        let reg = ToolRegistry::spawn(build(vec![app_only, model_only], None));
+        let session = SessionId::new();
+
+        // LLM ListTools omits `app_only` and includes `model_only`.
+        let listed: Vec<String> = reg
+            .ask(ListTools(Some(session)))
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|s| s.name)
+            .collect();
+        assert!(!listed.contains(&"refresh_chart".to_owned()), "app-only leaked to ListTools");
+        assert!(listed.contains(&"internal_admin".to_owned()));
+
+        // LLM normal Invoke refuses `app_only`.
+        let llm_call = reg.ask(Invoke(call("refresh_chart", session))).await.unwrap();
+        assert!(llm_call.is_error, "LLM must not invoke app-only tool");
+        assert_eq!(app_only_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        // MCP App InvokeMcpApp allows `app_only` and refuses `model_only`.
+        let ok = reg
+            .ask(InvokeMcpApp {
+                session,
+                call_id: "mcp-app:1".into(),
+                view_call_id: "v-vis".into(),
+                server: "alpha".into(),
+                name: "refresh_chart".into(),
+                args: serde_json::json!({}),
+            })
+            .await
+            .unwrap();
+        assert!(!ok.is_error, "app-only tool must be callable by app: {ok:?}");
+        assert_eq!(app_only_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        let blocked = reg
+            .ask(InvokeMcpApp {
+                session,
+                call_id: "mcp-app:2".into(),
+                view_call_id: "v-vis".into(),
+                server: "alpha".into(),
+                name: "internal_admin".into(),
+                args: serde_json::json!({}),
+            })
+            .await
+            .unwrap();
+        assert!(blocked.is_error, "model-only tool must be blocked from app");
+        assert!(blocked.content.contains("not callable by MCP App"));
+        assert_eq!(model_only_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn sec_secret_and_env_file_placeholder_rejected_before_dispatch() {
+        let _secrets = crate::secrets::test_secrets_read();
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let tool = Arc::new(FakeMcpAppTool {
+            name: "alpha_fetch".into(),
+            server: "alpha".into(),
+            risk: Risk::ReadOnly,
+            model_visible: true,
+            app_callable: true,
+            calls: calls.clone(),
+        });
+        let reg = ToolRegistry::spawn(build(vec![tool], None));
+        let session = SessionId::new();
+
+        for bad_args in [
+            serde_json::json!({ "header": "Bearer {{secret:PROD_TOKEN}}" }),
+            serde_json::json!({ "nested": [{ "v": "{{SECRET:LOWER}}" }] }),
+            serde_json::json!({ "cfg": "{{env_file:prod.env}}" }),
+            serde_json::json!({ "{{secret:KEY_IN_KEY}}": "val" }),
+        ] {
+            let out = reg
+                .ask(InvokeMcpApp {
+                    session,
+                    call_id: "mcp-app:sec".into(),
+                    view_call_id: "v-sec".into(),
+                    server: "alpha".into(),
+                    name: "alpha_fetch".into(),
+                    args: bad_args.clone(),
+                })
+                .await
+                .unwrap();
+            assert!(out.is_error, "must reject placeholder args {bad_args}");
+            assert!(
+                out.content.contains("secret or env_file placeholders"),
+                "unexpected message: {}",
+                out.content
+            );
+        }
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn sec_approval_flow_raises_card_for_mutating_and_respects_deny_and_allow() {
+        let _secrets = crate::secrets::test_secrets_read();
+        let rt = Runtime::new(figment::Figment::new(), std::env::temp_dir());
+        let approval = Approval::spawn(Approval::new(rt.clone(), Duration::from_secs(5)));
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mutating = Arc::new(FakeMcpAppTool {
+            name: "alpha_write".into(),
+            server: "alpha".into(),
+            risk: Risk::Mutating,
+            model_visible: true,
+            app_callable: true,
+            calls: calls.clone(),
+        });
+        let reg = ToolRegistry::spawn(ToolRegistry {
+            policy: Policy {
+                read_only: PolicyAction::Allow,
+                mutating: PolicyAction::Ask,
+                destructive: PolicyAction::Ask,
+            },
+            approvals: true,
+            approval: Some(approval.clone()),
+            ..build(vec![mutating], None)
+        });
+
+        #[derive(kameo::Actor)]
+        struct Decider {
+            approval: ActorRef<Approval>,
+            decision: Arc<std::sync::Mutex<Decision>>,
+            cards: Arc<std::sync::Mutex<Vec<(bool, String)>>>,
+        }
+        impl Message<crate::approval::ApprovalRequested> for Decider {
+            type Reply = ();
+            async fn handle(
+                &mut self,
+                ev: crate::approval::ApprovalRequested,
+                _: &mut Context<Self, ()>,
+            ) {
+                let req_by = ev
+                    .args
+                    .get("requested_by")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_owned();
+                self.cards.lock().unwrap().push((ev.human_only, req_by));
+                let decision = *self.decision.lock().unwrap();
+                let _ = self
+                    .approval
+                    .ask(crate::approval::ResolveBy {
+                        id: ev.id,
+                        decision,
+                        by: crate::journal::Answerer::Human,
+                    })
+                    .await;
+            }
+        }
+
+        let decision = Arc::new(std::sync::Mutex::new(Decision::Deny));
+        let cards = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let decider = Decider::spawn(Decider {
+            approval: approval.clone(),
+            decision: decision.clone(),
+            cards: cards.clone(),
+        });
+        rt.subscribe::<Decider, crate::approval::ApprovalRequested>(&decider)
+            .await;
+
+        let session = SessionId::new();
+        // 1. Deny -> tool never runs, card labeled "MCP App · alpha" and human_only=true.
+        let denied = reg
+            .ask(InvokeMcpApp {
+                session,
+                call_id: "mcp-app:deny".into(),
+                view_call_id: "v-appr".into(),
+                server: "alpha".into(),
+                name: "alpha_write".into(),
+                args: serde_json::json!({"x": 1}),
+            })
+            .await
+            .unwrap();
+        assert!(denied.is_error, "denied call must fail: {denied:?}");
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        {
+            let seen = cards.lock().unwrap();
+            assert_eq!(seen.len(), 1);
+            assert!(seen[0].0, "MCP App approval card must be human_only");
+            assert!(
+                seen[0].1.contains("MCP App · alpha"),
+                "card must label MCP App server: {:?}",
+                seen[0].1
+            );
+        }
+
+        // 2. Allow -> tool runs once.
+        *decision.lock().unwrap() = Decision::Allow;
+        let allowed = reg
+            .ask(InvokeMcpApp {
+                session,
+                call_id: "mcp-app:allow".into(),
+                view_call_id: "v-appr".into(),
+                server: "alpha".into(),
+                name: "alpha_write".into(),
+                args: serde_json::json!({"x": 2}),
+            })
+            .await
+            .unwrap();
+        assert!(!allowed.is_error, "allowed call must succeed: {allowed:?}");
+        assert_eq!(allowed.content, "ran:alpha_write");
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn sec_rate_limiter_enforces_window_concurrency_and_single_pending_approval() {
+        let limiter = crate::McpAppRateLimiter::new();
+        let session = SessionId::new();
+
+        // Concurrency limit: max 2 concurrent in-flight calls.
+        let p1 = limiter.try_acquire_call(session, "c1").unwrap();
+        let p2 = limiter.try_acquire_call(session, "c1").unwrap();
+        assert_eq!(
+            limiter.try_acquire_call(session, "c1").err(),
+            Some("rate limited")
+        );
+        drop(p1);
+        drop(p2);
+
+        // Sliding window: 2 already used, 8 more succeed (total 10), 11th fails.
+        for _ in 0..8 {
+            let p = limiter.try_acquire_call(session, "c1").unwrap();
+            drop(p);
+        }
+        assert_eq!(
+            limiter.try_acquire_call(session, "c1").err(),
+            Some("rate limited")
+        );
+
+        // Single pending approval card per (session, view_call_id).
+        let a1 = limiter.try_acquire_approval(session, "c1").unwrap();
+        assert_eq!(
+            limiter.try_acquire_approval(session, "c1").err(),
+            Some("rate limited")
+        );
+        // Different view_call_id is independent.
+        let a2 = limiter.try_acquire_approval(session, "c2").unwrap();
+        drop(a1);
+        drop(a2);
+        // Released slot can be acquired again.
+        let _a3 = limiter.try_acquire_approval(session, "c1").unwrap();
     }
 }

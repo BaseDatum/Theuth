@@ -1905,6 +1905,7 @@ fn attach_inner(
                     .or_else(|| (!live).then(|| (NOT_RUN.to_owned(), true))),
                 files: c.files,
                 context: None,
+                mcp_app: None,
             }),
         );
         i += n;

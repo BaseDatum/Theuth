@@ -894,6 +894,7 @@ mod tests {
                 output: out.into(),
                 is_error: err,
                 files: Vec::new(),
+                mcp_app: None,
             })
             .await;
         }

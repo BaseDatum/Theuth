@@ -12989,6 +12989,7 @@ impl Turn {
                     output: format!("ERROR: {NOT_RUN}"),
                     is_error: true,
                     files: Vec::new(),
+                    mcp_app: None,
                 })
                 .await;
                 responses.push(ToolResponse::new(
@@ -13443,6 +13444,79 @@ impl Turn {
                 display.push_str(&f.file_name().unwrap_or(f.as_os_str()).to_string_lossy());
                 display.push(']');
             }
+            // Design 246: persist captured MCP App view snapshot + content-addressed HTML blob.
+            let mcp_app = if let Some(mut cap) =
+                tools::take_mcp_app_capture(session, &call.call_id)
+            {
+                tools::secrets::redact_value(&mut cap.content);
+                if let Some(s) = cap.structured_content.as_mut() {
+                    tools::secrets::redact_value(s);
+                }
+                if let Some(m) = cap.meta.as_mut() {
+                    tools::secrets::redact_value(m);
+                }
+                if let Some(res) = cap.resource {
+                    let row = crate::store::mcp_apps::McpAppViewRow {
+                        session_id: session.to_string(),
+                        call_id: call.call_id.clone(),
+                        server: cap.server.clone(),
+                        remote_tool: cap.remote_tool.clone(),
+                        resource_uri: res.uri.clone(),
+                        html_sha256: res.html_sha256.clone(),
+                        csp_json: serde_json::to_string(&res.csp)
+                            .unwrap_or_else(|_| "{}".to_owned()),
+                        prefers_border: res.prefers_border.map(i64::from),
+                        content_json: serde_json::to_string(&cap.content)
+                            .unwrap_or_else(|_| "[]".to_owned()),
+                        structured_json: cap
+                            .structured_content
+                            .as_ref()
+                            .and_then(|v| serde_json::to_string(v).ok()),
+                        meta_json: cap
+                            .meta
+                            .as_ref()
+                            .and_then(|v| serde_json::to_string(v).ok()),
+                        is_error: i64::from(cap.is_error),
+                    };
+                    match self
+                        .shared
+                        .store
+                        .save_mcp_app_view(&self.shared.rt.data_dir, &row, &res.html)
+                        .await
+                    {
+                        Ok(()) => Some(row.to_ref()),
+                        Err(e) => {
+                            tracing::warn!(
+                                session = %session,
+                                call_id = %call.call_id,
+                                error = %e,
+                                "mcp app: failed to persist view snapshot"
+                            );
+                            Some(crate::McpAppRef {
+                                server: cap.server,
+                                resource_uri: res.uri,
+                                html_sha256: String::new(),
+                                prefers_border: res.prefers_border,
+                                csp_domains_count: 0,
+                                unavailable_reason: Some(format!(
+                                    "failed to save app snapshot: {e}"
+                                )),
+                            })
+                        }
+                    }
+                } else {
+                    cap.resource_error.map(|reason| crate::McpAppRef {
+                        server: cap.server,
+                        resource_uri: String::new(),
+                        html_sha256: String::new(),
+                        prefers_border: None,
+                        csp_domains_count: 0,
+                        unavailable_reason: Some(reason),
+                    })
+                }
+            } else {
+                None
+            };
             finished.push(AgentEvent::ToolCallFinished {
                 session,
                 turn,
@@ -13450,6 +13524,7 @@ impl Turn {
                 output: display,
                 is_error: out.is_error,
                 files: out.files.clone(),
+                mcp_app,
             });
             // 07 §6: bounded once, here, with the full text spilled to disk.
             let model_content = crate::diff_output::strip(&journal_content);

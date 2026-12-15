@@ -58,6 +58,12 @@ struct Cli {
     /// Serve this directory (the UI bundle) at `/`, `/link` and `/assets/*`.
     #[arg(long)]
     web: Option<PathBuf>,
+    /// Optional separate origin (`https://sandbox.theuth.io`) serving `/mcp-sandbox.html` for MCP Apps (design 246 §9 Q4).
+    #[arg(long, env = "THEUTH_RELAY_MCP_SANDBOX_ORIGIN")]
+    mcp_sandbox_origin: Option<String>,
+    /// Optional dedicated listener serving ONLY `/mcp-sandbox.html` (no cookies, no UI bundle, no WS).
+    #[arg(long, env = "THEUTH_RELAY_MCP_SANDBOX_LISTEN")]
+    mcp_sandbox_listen: Option<SocketAddr>,
     /// Serve this directory (the theuth.io marketing page) on `--site-listen`, plain static files.
     #[arg(long)]
     site: Option<PathBuf>,
@@ -216,7 +222,9 @@ pub(crate) fn build_router_with_stages(app: App, stages: Arc<stage::Stages>) -> 
         .merge(claim::routes())
         .merge(push::routes());
     if has_web {
-        router = router.fallback(web::pages);
+        router = router
+            .route("/mcp-sandbox-origin", get(web::mcp_sandbox_origin_json))
+            .fallback(web::pages);
     }
     router.with_state(app).merge(stage::routes(stages))
 }
@@ -261,11 +269,10 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     })?);
 
     let web = cli.web.as_deref().map(|dir| {
-        Arc::new(web::Web::new(
-            dir,
-            cookie::Signer::new(secret),
-            tls.is_some(),
-        ))
+        Arc::new(
+            web::Web::new(dir, cookie::Signer::new(secret), tls.is_some())
+                .with_mcp_sandbox_origin(cli.mcp_sandbox_origin.clone()),
+        )
     });
     let relay = Arc::new(Relay::with_push(cli.max_conns, push.clone()));
     push.spawn_background(relay.shutdown.clone());
@@ -293,6 +300,14 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         let files = ServeDir::new(dir).fallback(ServeFile::new(dir.join("index.html")));
         let site = Router::new().fallback_service(files);
         servers.spawn(serve(cli.site_listen, tls.clone(), site, handle.clone()));
+    }
+    if let Some(sandbox_addr) = cli.mcp_sandbox_listen {
+        servers.spawn(serve(
+            sandbox_addr,
+            tls.clone(),
+            web::mcp_sandbox_router(),
+            handle.clone(),
+        ));
     }
     tracing::info!(
         listen = %cli.listen,

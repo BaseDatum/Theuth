@@ -36,6 +36,7 @@ import { EnvDraftCard } from '@/components/environments/EnvDraftCard'
 import { EnvLoginCard } from '@/components/environments/EnvLoginCard'
 import { EnvRequestCard } from '@/components/environments/EnvRequestCard'
 import { AccessRequestCard } from '@/components/environments/AccessRequestCard'
+import { McpAppFrame } from './McpAppFrame'
 import { ProfileDraftCard } from '@/components/profiles/ProfileDraftCard'
 import { ToolEnvChips, extractToolCallEnvs } from './ToolEnvChips'
 
@@ -109,7 +110,9 @@ export const MessageTool = memo(function MessageTool({ tool, session, readOnly }
   if (asked && tool.result) return <AnsweredAskCard questions={asked} output={tool.result.output} session={session} callId={tool.callId} />
   if (roster.length > 0) return <RosterCard tool={tool} rows={roster} />
   const card =
-    tool.name === 'show' || tool.name === 'app' || tool.name === 'task_draft' || tool.name === 'agent_draft' || tool.name === 'routine_draft' || tool.name === 'autoresearch_draft' ? (
+    tool.mcpApp ? (
+      <McpAppCard tool={tool} session={session} readOnly={readOnly} />
+    ) : tool.name === 'show' || tool.name === 'app' || tool.name === 'task_draft' || tool.name === 'agent_draft' || tool.name === 'routine_draft' || tool.name === 'autoresearch_draft' ? (
       <ArtifactCard tool={tool} session={session} readOnly={readOnly} />
     ) : tool.name === 'show_web' ? (
       <WebViewCard tool={tool} session={session} />
@@ -162,6 +165,39 @@ export const MessageTool = memo(function MessageTool({ tool, session, readOnly }
     </>
   )
 })
+
+function McpAppCard({ tool, session, readOnly }: { tool: Tool; session: string; readOnly?: boolean }) {
+  const ref = tool.mcpApp
+  const [fallbackReason, setFallbackReason] = useState<string | null>(ref?.unavailable_reason ?? null)
+  const reason = ref?.unavailable_reason ?? fallbackReason
+
+  if (!ref || reason) {
+    return (
+      <div>
+        <PlainTool tool={tool} session={session} readOnly={readOnly} />
+        {reason && (
+          <div className="mt-1 px-1 text-[11px] text-fg-tertiary">
+            App view unavailable · {reason}
+          </div>
+        )}
+      </div>
+    )
+  }
+
+  return (
+    <div className="my-1.5 min-w-0">
+      <McpAppFrame
+        session={session}
+        callId={tool.callId}
+        toolName={tool.name}
+        args={tool.args}
+        server={ref.server}
+        prefersBorderHint={ref.prefers_border}
+        onUnavailable={setFallbackReason}
+      />
+    </div>
+  )
+}
 
 function PlainTool({ tool, session, readOnly }: { tool: Tool; session: string; readOnly?: boolean }) {
   const [expanded, setExpanded] = useDisclosure(toolKey(tool.callId))
