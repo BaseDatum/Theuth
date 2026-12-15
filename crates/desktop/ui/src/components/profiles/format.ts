@@ -47,3 +47,14 @@ export function groupLabel(id: string, engineLabel?: string | null): string {
   const words = id.replace(/^cat:/, '').replace(/[_-]+/g, ' ').trim()
   return words ? words[0]!.toUpperCase() + words.slice(1) : id
 }
+
+/**
+ * Human-readable display name for a profile slug (`coding` -> `Coding`, `docs-and-slides` -> `Docs and slides`,
+ * `3d-modeling` -> `3D modeling`).
+ */
+export function profileDisplayName(name: string): string {
+  const words = name.replace(/[_-]+/g, ' ').trim()
+  if (!words) return name
+  const normalized = words.replace(/^(\d+)([a-z])\b/i, (_, digits: string, letter: string) => `${digits}${letter.toUpperCase()}`)
+  return normalized[0]!.toUpperCase() + normalized.slice(1)
+}

@@ -298,7 +298,7 @@ export function Header({
       ) : null,
     loadout: (mode) =>
       !session ? null : mode === 'row' ? (
-        <MenuRow icon={SlidersHorizontal} label="Loadout" detail={<LoadoutRowDetail session={session} />} onSelect={() => setLoadout(true)} />
+        <MenuRow icon={SlidersHorizontal} label="Tools" detail={<LoadoutRowDetail session={session} />} onSelect={() => setLoadout(true)} />
       ) : (
         <LoadoutChip session={session} open={loadout} onToggle={() => setLoadout((o) => !o)} buttonRef={loadoutChip} />
       ),
