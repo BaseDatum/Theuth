@@ -619,6 +619,7 @@ function historyEntries(h: HistoryEntry): Entry[] {
           pending: false,
           child: h.call_id.includes("."),
           context,
+          ...(h.mcp_app ? { mcpApp: h.mcp_app } : {}),
           ...(h.result && out
             ? {
                 result: {
@@ -1568,7 +1569,13 @@ function turn(
       const next = patchTool(
         s,
         (t) => t.callId === e.call_id,
-        (t) => ({ ...t, result, finishedAt: Date.now(), ...(split.restart ? { restart: split.restart } : {}) }),
+        (t) => ({
+          ...t,
+          result,
+          finishedAt: Date.now(),
+          ...(split.restart ? { restart: split.restart } : {}),
+          ...(e.mcp_app ? { mcpApp: e.mcp_app } : {}),
+        }),
       );
       // 183 R1: followed mid-turn, a replica sees the result of a call it never saw start (the follow stream is live
       // only from the focus on); a bare "✓ …" line would sit in the transcript until the settle brings the real row.
