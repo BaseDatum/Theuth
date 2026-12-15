@@ -5,7 +5,7 @@ import { AppWindow, Box, FileCode2, FileDiff, FileText, Globe, Image as ImageIco
 import { Component, lazy, memo, Suspense, useEffect, useRef, useState, type ErrorInfo, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import type { CustomRendererProps } from 'streamdown'
-import { useFileUrl } from '@/components/chat/Attachments'
+import { useFileUrl } from '@/lib/useFileUrl'
 import { BareSurface } from '@/components/chat/surface/bare'
 import type { ViewPreset } from '@/components/model3d/camera'
 import { privateOwner } from '@/lib/private'

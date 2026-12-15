@@ -5,51 +5,20 @@ import { openMediaTile, refreshMediaTiles } from '@/components/tiles/open'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogClose, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { PinchZoom } from '@/components/ui/pinch-zoom'
-import { pin, resolveDocument, resolveFile, unpin } from '@/lib/files'
+import { resolveDocument } from '@/lib/files'
 import { MeasuredContext, recall, remember } from '@/lib/measured'
 import { privateOwner } from '@/lib/private'
 import { useApi } from '@/lib/rpc'
 import { disclosureKey, useToolRuns } from '@/lib/tool-runs'
+import { useFileUrl } from '@/lib/useFileUrl'
 import { cn } from '@/lib/utils'
-import { useEngines } from '@/link/engines'
 import type { ContextAttachment } from "@/rpc/bindings/method.agent.output"
 import { RemoveButton } from './MessageAssistant'
 import { useDisclosed, useScopeKey } from './disclosure'
 
-const IMAGE = /\.(png|jpe?g|gif|webp|bmp)$/i
+export { useFileUrl }
 
-/** A URL for an engine path via `resolveFile` (31 §9): immediate on macOS local; elsewhere `null` until the bytes arrive, `''` on failure.
- * `session` names a private owner (`privateOwner`, 51 §4.2): always over RPC, never `asset://`. */
-export function useFileUrl(path: string, session?: string): string | null {
-  const api = useApi()
-  const active = useEngines((s) => s.active)
-  // The local case is synchronous, so the first paint already has the URL; the RPC case is pinned below, so an LRU
-  // eviction cannot revoke it before the effect's <img> commits (the rail mounts more thumbs than the cache holds).
-  const [src, setSrc] = useState<string | null>(() => {
-    const r = resolveFile(api, path, active, session)
-    return typeof r === 'string' ? r : null
-  })
-  useEffect(() => {
-    const r = resolveFile(api, path, active, session)
-    if (typeof r === 'string') {
-      setSrc(r)
-      return
-    }
-    let live = true
-    setSrc(null)
-    // Held until unmount: an LRU eviction cannot revoke the URL out from under the mounted <img>.
-    pin(path)
-    r.then(
-      (url) => live && setSrc(url),
-      () => live && setSrc(''),
-    )
-    return () => {
-      live = false
-      unpin(path)
-    }
-  }, [api, path, active, session])
-  return src
-}
+const IMAGE = /\.(png|jpe?g|gif|webp|bmp)$/i
 
 /** A typed `blob:` URL for a document (PDF) frame via `resolveDocument` (120 §9b): `null` until the bytes arrive, `''` on failure; revoked on unmount. */
 export function useDocumentUrl(path: string, session?: string): string | null {

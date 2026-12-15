@@ -9,7 +9,7 @@ import { useNavigate } from '@tanstack/react-router'
 import { Check, ChevronRight, X } from 'lucide-react'
 import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useStore } from 'zustand'
-import { useNoteTitle } from '@/components/notes/NotePage'
+import { useNoteTitle } from '@/components/notes/useNoteTitle'
 import { useDocument } from '@/components/editor/useDocument'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { activeSpaceDefaultProject, resolveTargetProject } from '@/lib/cross-space'
@@ -27,14 +27,12 @@ import { useConnection } from '@/store/connection'
 import { useNotices } from '@/store/notices'
 import { useSessionField, useSessions } from '@/store/sessions'
 import { useLoadedSession, useTurnReply } from '@/components/chat/floating/useTurnReply'
-import { useTerminals } from '@/components/chat/TerminalViewer'
+import { useTerminals } from '@/lib/useTerminals'
 import { type AddKind, Cluster, type ClusterProps } from './Cluster'
 import { Bubble } from './Bubble'
-import { CardSheet } from './CardSheet'
 import { OutlineView, outlineText } from './OutlineView'
 import { type SessionPick, WhiteboardComposer, useSessionTitle } from './WhiteboardComposer'
 import { asUrl, excerptOf, parseFileRef, place, placeFromClipboard, placeImage } from './add'
-import { ViewPicker } from './ViewPicker'
 import { bubbleAnchor } from './reply'
 import type { PlannedImage, SendPlan, View, WhiteboardCanvasHandle, WhiteboardCanvasProps } from './canvas/api'
 import { lifeOf, type Board, type Id, type Meta } from './canvas/model'
@@ -49,7 +47,6 @@ import { pencilGestures } from './pencil-gestures'
 import { imageKey, sendWhiteboard, withoutImage } from './send/send'
 import { type WbTurnInfo, wbRpc } from './wire'
 import { awake, CURSOR_IDLE_MS, EXIT_SHOW_MS, presentKey, presentMode, revealsCluster, revealsExit } from './present'
-import { TasksPicker } from './TasksPicker'
 import { addTasks } from './task-cards'
 import {
   clampOutlineWidth,
@@ -62,6 +59,10 @@ import {
 
 const loadCanvas = () => import('./canvas/Canvas')
 const Canvas = lazy(loadCanvas)
+// Lazy: modal sheets/pickers stay out of whiteboard boot until the owner opens them.
+const CardSheet = lazy(() => import('./CardSheet').then((m) => ({ default: m.CardSheet })))
+const ViewPicker = lazy(() => import('./ViewPicker').then((m) => ({ default: m.ViewPicker })))
+const TasksPicker = lazy(() => import('./TasksPicker').then((m) => ({ default: m.TasksPicker })))
 // Lazy: the task store and its queries, only for a board with a task card.
 const TaskSync = lazy(() => import('./canvas/cards/TaskCard').then((m) => ({ default: m.TaskSync })))
 
@@ -1070,19 +1071,29 @@ export function WhiteboardShell({ doc, session: wanted = null, embedded = false,
         beside={clusterOpen && !fullOutline}
         hideOverlays={present}
       />
-      {card && !present && <CardSheet card={card} phone={phone} blobUrl={host.blobUrl} onClose={() => setOpenCard(null)} onSession={(s) => openSession(s)} />}
+      {card && !present && (
+        <Suspense fallback={null}>
+          <CardSheet card={card} phone={phone} blobUrl={host.blobUrl} onClose={() => setOpenCard(null)} onSession={(s) => openSession(s)} />
+        </Suspense>
+      )}
       {chooser && <ChooserDialog c={chooser} onDone={() => setChooser(null)} />}
-      {pickingView && <ViewPicker onPick={(path, t) => select(place(provider.doc, spot, 'view', t, { t: 'view', path }))} onDone={() => setPickingView(false)} />}
+      {pickingView && (
+        <Suspense fallback={null}>
+          <ViewPicker onPick={(path, t) => select(place(provider.doc, spot, 'view', t, { t: 'view', path }))} onDone={() => setPickingView(false)} />
+        </Suspense>
+      )}
       {pickingTasks && (
-        <TasksPicker
-          onPick={(tasks, t) => {
-            const r = addTasks(provider.doc, getBoard(), spot, tasks, t)
-            if (!r) return notify('Those tasks are already on the whiteboard')
-            store.getState().set({ selection: [r.frame] })
-            requestAnimationFrame(() => handle.current?.fit({ ids: [r.frame, ...r.cards] }))
-          }}
-          onDone={() => setPickingTasks(false)}
-        />
+        <Suspense fallback={null}>
+          <TasksPicker
+            onPick={(tasks, t) => {
+              const r = addTasks(provider.doc, getBoard(), spot, tasks, t)
+              if (!r) return notify('Those tasks are already on the whiteboard')
+              store.getState().set({ selection: [r.frame] })
+              requestAnimationFrame(() => handle.current?.fit({ ids: [r.frame, ...r.cards] }))
+            }}
+            onDone={() => setPickingTasks(false)}
+          />
+        </Suspense>
       )}
       {!readOnly && hasTaskCards && (
         <Suspense fallback={null}>
