@@ -1000,16 +1000,18 @@ pub enum ItemStatus {
     Moving,
     /// None `doing`, some in `review`.
     InReview,
-    /// Everything open is `blocked`.
+    /// Everything open is `blocked` ONLY on open tasks in other items.
     Waiting,
     /// Only `todo` (or empty item).
     Ready,
     /// Every task is `done` or `cancelled` (or the last open task left).
     Done,
+    /// Everything open is `blocked`, with at least one task blocked inside this item or on a non-task blocker.
+    Blocked,
 }
 
 impl ItemStatus {
-    /// Serde / display name (`moving`, `in_review`, `waiting`, `ready`, `done`).
+    /// Serde / display name (`moving`, `in_review`, `waiting`, `ready`, `done`, `blocked`).
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Moving => "moving",
@@ -1017,6 +1019,7 @@ impl ItemStatus {
             Self::Waiting => "waiting",
             Self::Ready => "ready",
             Self::Done => "done",
+            Self::Blocked => "blocked",
         }
     }
 }
@@ -1071,6 +1074,18 @@ pub struct CrossItemEdge {
     /// Item containing the blocker task(s).
     pub to: ItemId,
     /// Number of blocker links for the `(from, to)` pair.
+    pub count: u32,
+}
+
+/// One derived item-to-item dependency (`depends_on` or `blocks`), computed at read time from open crossing task blockers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct ItemDep {
+    /// The other item's id.
+    pub item: ItemId,
+    /// The other item's name.
+    pub name: String,
+    /// Number of open crossing blocker edges between the two items.
     pub count: u32,
 }
 
@@ -1132,6 +1147,12 @@ pub struct Item {
     /// Cross-item edges: tasks in this item (`from`) blocked on tasks in another item (`to`), counted per `(from, to)` pair.
     #[serde(default)]
     pub cross_item_edges: Vec<CrossItemEdge>,
+    /// Derived item dependencies: other items holding open blocker tasks that open tasks in this item wait on.
+    #[serde(default)]
+    pub depends_on: Vec<ItemDep>,
+    /// Derived reverse dependencies: other items whose open tasks wait on open blocker tasks in this item.
+    #[serde(default)]
+    pub blocks: Vec<ItemDep>,
     /// Ordered list of tasks in this item.
     #[serde(default)]
     pub tasks: Vec<Task>,

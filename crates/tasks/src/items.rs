@@ -13,7 +13,7 @@ use crate::ledger::Ledger;
 use crate::packet::{self, PacketKind};
 use crate::store::StoredItem;
 use crate::types::{
-    CrossItemEdge, Item, ItemChangeKind, ItemChanged, ItemCounts, ItemCreate, ItemEvent,
+    CrossItemEdge, Item, ItemChangeKind, ItemChanged, ItemCounts, ItemCreate, ItemDep, ItemEvent,
     ItemFilter, ItemId, ItemPatch, ItemStatus, ItemWaiting, Owner, Task, TaskFilter, TaskId,
     TaskState,
 };
@@ -30,23 +30,49 @@ fn db(e: anyhow::Error) -> String {
     format!("tasks store: {e:#}")
 }
 
-/// Compute an item's status from its tasks and close state (never set by hand):
+/// Compute an item's status from its tasks, blockers, and close state (never set by hand):
 /// - Moving: any task is `doing`.
 /// - In review: none `doing`, some in `review`.
-/// - Waiting: everything open is `blocked`.
-/// - Ready: only `todo` (or empty item; Upkeep never closes).
+/// - Waiting: everything open is `blocked` ONLY by unresolved open tasks in other items.
+/// - Blocked: everything open is `blocked`, with at least one task blocked by a task in this item,
+///   a non-task blocker (`decision:`, `person:`, …), an unitemed task, or no listed blocker.
+/// - Ready: some `todo`/`backlog` (or empty item; Upkeep never closes).
 /// - Done: every task is `done` or `cancelled` (or the last open task left a non-Upkeep item).
-pub fn compute_item_status(tasks: &[Task], closed_ms: Option<u64>, is_upkeep: bool) -> ItemStatus {
+pub fn compute_item_status(
+    item_id: &ItemId,
+    tasks: &[Task],
+    closed_ms: Option<u64>,
+    is_upkeep: bool,
+    task_to_item: &HashMap<&str, (&ItemId, TaskState)>,
+) -> ItemStatus {
     let mut has_doing = false;
     let mut has_review = false;
     let mut has_blocked = false;
     let mut has_ready = false;
+    let mut blocked_only_externally = true;
 
     for t in tasks {
         match t.state {
             TaskState::Doing => has_doing = true,
             TaskState::Review => has_review = true,
-            TaskState::Blocked => has_blocked = true,
+            TaskState::Blocked => {
+                has_blocked = true;
+                if t.blockers.is_empty()
+                    || !t.blockers.iter().all(|blk| {
+                        task_to_item
+                            .get(blk.as_str())
+                            .is_some_and(|(other_item, other_state)| {
+                                *other_item != item_id
+                                    && !matches!(
+                                        other_state,
+                                        TaskState::Done | TaskState::Cancelled
+                                    )
+                            })
+                    })
+                {
+                    blocked_only_externally = false;
+                }
+            }
             TaskState::Todo | TaskState::Backlog => has_ready = true,
             TaskState::Done | TaskState::Cancelled => {}
         }
@@ -57,7 +83,11 @@ pub fn compute_item_status(tasks: &[Task], closed_ms: Option<u64>, is_upkeep: bo
     } else if has_review {
         ItemStatus::InReview
     } else if has_blocked && !has_ready {
-        ItemStatus::Waiting
+        if blocked_only_externally {
+            ItemStatus::Waiting
+        } else {
+            ItemStatus::Blocked
+        }
     } else if has_ready || is_upkeep {
         ItemStatus::Ready
     } else if !tasks.is_empty() || closed_ms.is_some() {
@@ -138,6 +168,87 @@ pub fn compute_cross_item_edges(
             count,
         })
         .collect()
+}
+
+fn sort_item_deps(deps: &mut [ItemDep]) {
+    deps.sort_by(|a, b| {
+        b.count
+            .cmp(&a.count)
+            .then_with(|| a.name.cmp(&b.name))
+            .then_with(|| a.item.cmp(&b.item))
+    });
+}
+
+/// Compute `depends_on` for `item_id`: other items holding open blocker tasks that open tasks in `item_id` wait on.
+pub fn compute_item_depends_on(
+    item_id: &ItemId,
+    item_tasks: &[Task],
+    task_to_item: &HashMap<&str, (&ItemId, TaskState)>,
+    item_names: &HashMap<&str, &str>,
+) -> Vec<ItemDep> {
+    let mut by_other: BTreeMap<&str, u32> = BTreeMap::new();
+    for t in item_tasks {
+        if matches!(t.state, TaskState::Done | TaskState::Cancelled) {
+            continue;
+        }
+        for blk in &t.blockers {
+            if let Some((other_item, other_state)) = task_to_item.get(blk.as_str())
+                && *other_item != item_id
+                && !matches!(other_state, TaskState::Done | TaskState::Cancelled)
+            {
+                *by_other.entry(other_item.0.as_str()).or_insert(0) += 1;
+            }
+        }
+    }
+    let mut deps: Vec<ItemDep> = by_other
+        .into_iter()
+        .map(|(other, count)| ItemDep {
+            item: ItemId(other.to_owned()),
+            name: item_names.get(other).copied().unwrap_or(other).to_owned(),
+            count,
+        })
+        .collect();
+    sort_item_deps(&mut deps);
+    deps
+}
+
+/// Compute `blocks` for `item_id`: other items whose open tasks wait on open blocker tasks in `item_id`.
+pub fn compute_item_blocks(
+    item_id: &ItemId,
+    all_tasks: &[Task],
+    task_to_item: &HashMap<&str, (&ItemId, TaskState)>,
+    item_names: &HashMap<&str, &str>,
+) -> Vec<ItemDep> {
+    let mut by_other: BTreeMap<&str, u32> = BTreeMap::new();
+    for t in all_tasks {
+        if matches!(t.state, TaskState::Done | TaskState::Cancelled) {
+            continue;
+        }
+        let Some(t_item) = t.item.as_ref() else {
+            continue;
+        };
+        if t_item == item_id {
+            continue;
+        }
+        for blk in &t.blockers {
+            if let Some((blocker_item, blocker_state)) = task_to_item.get(blk.as_str())
+                && *blocker_item == item_id
+                && !matches!(blocker_state, TaskState::Done | TaskState::Cancelled)
+            {
+                *by_other.entry(t_item.0.as_str()).or_insert(0) += 1;
+            }
+        }
+    }
+    let mut deps: Vec<ItemDep> = by_other
+        .into_iter()
+        .map(|(other, count)| ItemDep {
+            item: ItemId(other.to_owned()),
+            name: item_names.get(other).copied().unwrap_or(other).to_owned(),
+            count,
+        })
+        .collect();
+    sort_item_deps(&mut deps);
+    deps
 }
 
 /// Whether a raw `item` argument names the built-in Upkeep item.
@@ -240,6 +351,7 @@ impl Ledger {
         row: StoredItem,
         all_tasks: &[Task],
         task_to_item: &HashMap<&str, (&ItemId, TaskState)>,
+        item_names: &HashMap<&str, &str>,
         include_events: bool,
     ) -> R<Item> {
         let raw_tasks: Vec<Task> = all_tasks
@@ -250,9 +362,12 @@ impl Ledger {
         let mut tasks = order_tasks(raw_tasks, &row.task_order);
         self.enrich_costs(&mut tasks).await;
         let counts = compute_item_counts(&tasks);
-        let status = compute_item_status(&tasks, row.closed_ms, row.is_upkeep);
+        let status =
+            compute_item_status(&row.id, &tasks, row.closed_ms, row.is_upkeep, task_to_item);
         let waiting_on_you = self.compute_item_waiting(&tasks).await?;
         let cross_item_edges = compute_cross_item_edges(&row.id, &tasks, task_to_item);
+        let depends_on = compute_item_depends_on(&row.id, &tasks, task_to_item, item_names);
+        let blocks = compute_item_blocks(&row.id, all_tasks, task_to_item, item_names);
         let events = if include_events {
             self.store.item_events(&row.id).await.map_err(db)?
         } else {
@@ -271,6 +386,8 @@ impl Ledger {
             counts,
             waiting_on_you,
             cross_item_edges,
+            depends_on,
+            blocks,
             tasks,
             events,
         })
@@ -485,7 +602,7 @@ impl Ledger {
     }
 
     /// Read one hydrated item including its ordered tasks, counts, `waiting_on_you`,
-    /// `cross_item_edges`, and item-level `events`.
+    /// `cross_item_edges`, `depends_on`, `blocks`, and item-level `events`.
     pub async fn get_item(&self, id: &ItemId) -> R<Item> {
         let row = self
             .store
@@ -493,6 +610,11 @@ impl Ledger {
             .await
             .map_err(db)?
             .ok_or_else(|| "no such item".to_owned())?;
+        let all_items = self.store.list_items(None, None).await.map_err(db)?;
+        let item_names: HashMap<&str, &str> = all_items
+            .iter()
+            .map(|it| (it.id.0.as_str(), it.name.as_str()))
+            .collect();
         let all_tasks = self.store.list(&TaskFilter::default()).await.map_err(db)?;
         let task_to_item: HashMap<&str, (&ItemId, TaskState)> = all_tasks
             .iter()
@@ -502,7 +624,7 @@ impl Ledger {
                     .map(|item| (t.id.0.as_str(), (item, t.state)))
             })
             .collect();
-        self.hydrate_item(row, &all_tasks, &task_to_item, true)
+        self.hydrate_item(row, &all_tasks, &task_to_item, &item_names, true)
             .await
     }
 
@@ -513,6 +635,20 @@ impl Ledger {
             .list_items(filter.project.as_deref(), filter.owner.as_deref())
             .await
             .map_err(db)?;
+        let extra_items = if filter.project.is_some() || filter.owner.is_some() {
+            Some(self.store.list_items(None, None).await.map_err(db)?)
+        } else {
+            None
+        };
+        let all_items: &[StoredItem] = extra_items.as_deref().unwrap_or(&rows);
+        let item_names: HashMap<String, String> = all_items
+            .iter()
+            .map(|it| (it.id.0.clone(), it.name.clone()))
+            .collect();
+        let item_name_refs: HashMap<&str, &str> = item_names
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
         let all_tasks = self.store.list(&TaskFilter::default()).await.map_err(db)?;
         let task_to_item: HashMap<&str, (&ItemId, TaskState)> = all_tasks
             .iter()
@@ -528,7 +664,7 @@ impl Ledger {
                 continue;
             }
             let item = self
-                .hydrate_item(row, &all_tasks, &task_to_item, false)
+                .hydrate_item(row, &all_tasks, &task_to_item, &item_name_refs, false)
                 .await?;
             if let Some(statuses) = &filter.status
                 && !statuses.contains(&item.status)
@@ -810,7 +946,7 @@ mod tests {
         );
         r.blocked(&t2.id, "person:bob", "user").await.unwrap();
         let got = r.ledger.get_item(&item.id).await.unwrap();
-        assert_eq!(got.status, ItemStatus::Waiting);
+        assert_eq!(got.status, ItemStatus::Blocked);
         assert_eq!(got.counts.blocked, 2);
 
         // Unblock t1 and move to review -> none doing, some in review -> InReview.
@@ -1616,6 +1752,76 @@ mod tests {
         assert!(!il_out.is_error, "item_list failed: {}", il_out.content);
         assert_eq!(il_out.structured.unwrap()["count"], 3);
 
+        // 3) Cross-item blocker surfaced via item_get/item_list tools and RPCs.
+        let tc2_out = reg
+            .ask(::tools::Invoke(::tools::ToolCall {
+                id: "tc2".into(),
+                name: "task_create".into(),
+                args: serde_json::json!({
+                    "title": "blocked on rpc_b task",
+                    "brief": "brief",
+                    "state": "todo",
+                    "owner": "user",
+                    "project": "theuth",
+                    "done_when": "done",
+                    "item": tool_item.id.0,
+                    "blockers": [task_id.0],
+                }),
+                session,
+                quiet: true,
+            }))
+            .await
+            .unwrap();
+        assert!(
+            !tc2_out.is_error,
+            "task_create tc2 failed: {}",
+            tc2_out.content
+        );
+
+        let ig_tool_out = reg
+            .ask(::tools::Invoke(::tools::ToolCall {
+                id: "ig2".into(),
+                name: "item_get".into(),
+                args: serde_json::json!({ "id": tool_item.id.0 }),
+                session,
+                quiet: true,
+            }))
+            .await
+            .unwrap();
+        assert!(!ig_tool_out.is_error);
+        let got_tool_item: Item = serde_json::from_value(ig_tool_out.structured.unwrap()).unwrap();
+        assert_eq!(got_tool_item.status, ItemStatus::Waiting);
+        assert_eq!(
+            got_tool_item.depends_on,
+            vec![ItemDep {
+                item: rpc_b.id.clone(),
+                name: "RPC Item B".into(),
+                count: 1,
+            }]
+        );
+        let got_b_rpc2 = server.item_get(rpc_b.id.0.clone()).await.unwrap();
+        assert_eq!(
+            got_b_rpc2.blocks,
+            vec![ItemDep {
+                item: tool_item.id.clone(),
+                name: "Tool Item".into(),
+                count: 1,
+            }]
+        );
+        let il_wait_out = reg
+            .ask(::tools::Invoke(::tools::ToolCall {
+                id: "il2".into(),
+                name: "item_list".into(),
+                args: serde_json::json!({ "project": "theuth", "status": "waiting" }),
+                session,
+                quiet: true,
+            }))
+            .await
+            .unwrap();
+        assert!(!il_wait_out.is_error);
+        assert!(il_wait_out.content.contains("waiting on RPC Item B (1)"));
+        assert_eq!(il_wait_out.structured.unwrap()["count"], 1);
+
         // Verify ItemChanged events streamed out.
         let mut events = Vec::new();
         while let Ok(ev) = rx.try_recv() {
@@ -1977,5 +2183,428 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(detached.item, None);
+    }
+
+    /// 9. Cross-item blockers yield `depends_on` and `blocks` with item id, name, and count
+    ///    on both items in `item_get` and `item_list` (ledger + tools).
+    #[tokio::test]
+    async fn item_depends_on_and_blocks_in_get_and_list() {
+        let r = rig().await;
+        let profiles = r
+            .ledger
+            .create_item(
+                ItemCreate {
+                    name: "Tool profiles".into(),
+                    outcome: "Profiles ship".into(),
+                    project: Some("theuth".into()),
+                    owner: Owner::User,
+                },
+                "user",
+            )
+            .await
+            .unwrap();
+        let graphs = r
+            .ledger
+            .create_item(
+                ItemCreate {
+                    name: "Task graphs".into(),
+                    outcome: "Graphs ship".into(),
+                    project: Some("theuth".into()),
+                    owner: Owner::User,
+                },
+                "user",
+            )
+            .await
+            .unwrap();
+
+        let mut p1_in = mk_task("profiles-1", Owner::Agent("ops".into()));
+        p1_in.item = Some(profiles.id.0.clone());
+        let p1 = r
+            .ledger
+            .create(p1_in, "user", None, WakeReason::Assigned)
+            .await
+            .unwrap();
+        let mut p2_in = mk_task("profiles-2", Owner::Agent("ops".into()));
+        p2_in.item = Some(profiles.id.0.clone());
+        let p2 = r
+            .ledger
+            .create(p2_in, "user", None, WakeReason::Assigned)
+            .await
+            .unwrap();
+
+        // Two tasks in Task graphs wait on Tool profiles (3 crossing edges total).
+        let mut g1_in = mk_task("graphs-1", Owner::Agent("ops".into()));
+        g1_in.item = Some(graphs.id.0.clone());
+        g1_in.blockers = vec![p1.id.0.clone(), p2.id.0.clone()];
+        r.ledger
+            .create(g1_in, "user", None, WakeReason::Assigned)
+            .await
+            .unwrap();
+        let mut g2_in = mk_task("graphs-2", Owner::Agent("ops".into()));
+        g2_in.item = Some(graphs.id.0.clone());
+        g2_in.blockers = vec![p2.id.0.clone()];
+        r.ledger
+            .create(g2_in, "user", None, WakeReason::Assigned)
+            .await
+            .unwrap();
+
+        let expected_dep = ItemDep {
+            item: profiles.id.clone(),
+            name: "Tool profiles".into(),
+            count: 3,
+        };
+        let expected_blk = ItemDep {
+            item: graphs.id.clone(),
+            name: "Task graphs".into(),
+            count: 3,
+        };
+
+        // item_get on both sides.
+        let got_graphs = r.ledger.get_item(&graphs.id).await.unwrap();
+        assert_eq!(got_graphs.depends_on, vec![expected_dep.clone()]);
+        assert!(got_graphs.blocks.is_empty());
+
+        let got_profiles = r.ledger.get_item(&profiles.id).await.unwrap();
+        assert!(got_profiles.depends_on.is_empty());
+        assert_eq!(got_profiles.blocks, vec![expected_blk.clone()]);
+
+        // item_list returns the same derived edges on both items.
+        let listed = r
+            .ledger
+            .list_items(&ItemFilter {
+                project: Some("theuth".into()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let list_graphs = listed.iter().find(|i| i.id == graphs.id).unwrap();
+        let list_profiles = listed.iter().find(|i| i.id == profiles.id).unwrap();
+        assert_eq!(list_graphs.depends_on, vec![expected_dep]);
+        assert!(list_graphs.blocks.is_empty());
+        assert!(list_profiles.depends_on.is_empty());
+        assert_eq!(list_profiles.blocks, vec![expected_blk]);
+    }
+
+    /// 10. Closing the last crossing blocker removes the derived edge on both items.
+    #[tokio::test]
+    async fn closing_last_crossing_blocker_removes_item_dep_edge() {
+        let mut r = rig().await;
+        let upstream = r
+            .ledger
+            .create_item(
+                ItemCreate {
+                    name: "Upstream".into(),
+                    outcome: "Blocker item".into(),
+                    project: Some("theuth".into()),
+                    owner: Owner::User,
+                },
+                "user",
+            )
+            .await
+            .unwrap();
+        let downstream = r
+            .ledger
+            .create_item(
+                ItemCreate {
+                    name: "Downstream".into(),
+                    outcome: "Waiting item".into(),
+                    project: Some("theuth".into()),
+                    owner: Owner::User,
+                },
+                "user",
+            )
+            .await
+            .unwrap();
+
+        let mut u1_in = mk_task("u1", Owner::Agent("ops".into()));
+        u1_in.item = Some(upstream.id.0.clone());
+        let u1 = r
+            .ledger
+            .create(u1_in, "user", None, WakeReason::Assigned)
+            .await
+            .unwrap();
+
+        let mut d1_in = mk_task("d1", Owner::Agent("ops".into()));
+        d1_in.item = Some(downstream.id.0.clone());
+        d1_in.blockers = vec![u1.id.0.clone()];
+        r.ledger
+            .create(d1_in, "user", None, WakeReason::Assigned)
+            .await
+            .unwrap();
+
+        let before_down = r.ledger.get_item(&downstream.id).await.unwrap();
+        assert_eq!(before_down.depends_on.len(), 1);
+        assert_eq!(before_down.depends_on[0].count, 1);
+        assert_eq!(before_down.status, ItemStatus::Waiting);
+        let before_up = r.ledger.get_item(&upstream.id).await.unwrap();
+        assert_eq!(before_up.blocks.len(), 1);
+
+        // Close the crossing blocker -> edge disappears on both sides.
+        r.done(&u1.id, crate::DoneBecause::CriteriaMet, "user")
+            .await
+            .unwrap();
+
+        let after_down = r.ledger.get_item(&downstream.id).await.unwrap();
+        assert!(
+            after_down.depends_on.is_empty(),
+            "depends_on must clear when last crossing blocker closes: {:?}",
+            after_down.depends_on
+        );
+        assert_eq!(after_down.status, ItemStatus::Ready);
+
+        let after_up = r.ledger.get_item(&upstream.id).await.unwrap();
+        assert!(
+            after_up.blocks.is_empty(),
+            "blocks must clear when last crossing blocker closes: {:?}",
+            after_up.blocks
+        );
+    }
+
+    /// 11. Blocked only by tasks in other items -> `waiting`; blocked inside or on non-task blocker -> `blocked`.
+    #[tokio::test]
+    async fn item_status_waiting_across_items_vs_blocked_inside() {
+        let mut r = rig().await;
+        let other = r
+            .ledger
+            .create_item(
+                ItemCreate {
+                    name: "Other".into(),
+                    outcome: "External dependency".into(),
+                    project: Some("theuth".into()),
+                    owner: Owner::User,
+                },
+                "user",
+            )
+            .await
+            .unwrap();
+        let waiting_item = r
+            .ledger
+            .create_item(
+                ItemCreate {
+                    name: "Only cross-item".into(),
+                    outcome: "Waits on Other".into(),
+                    project: Some("theuth".into()),
+                    owner: Owner::User,
+                },
+                "user",
+            )
+            .await
+            .unwrap();
+        let inside_item = r
+            .ledger
+            .create_item(
+                ItemCreate {
+                    name: "Blocked inside".into(),
+                    outcome: "Has internal blocker".into(),
+                    project: Some("theuth".into()),
+                    owner: Owner::User,
+                },
+                "user",
+            )
+            .await
+            .unwrap();
+        let non_task_item = r
+            .ledger
+            .create_item(
+                ItemCreate {
+                    name: "Blocked on person".into(),
+                    outcome: "Has non-task blocker".into(),
+                    project: Some("theuth".into()),
+                    owner: Owner::User,
+                },
+                "user",
+            )
+            .await
+            .unwrap();
+
+        let mut o1_in = mk_task("o1", Owner::Agent("ops".into()));
+        o1_in.item = Some(other.id.0.clone());
+        let o1 = r
+            .ledger
+            .create(o1_in, "user", None, WakeReason::Assigned)
+            .await
+            .unwrap();
+
+        // Waiting item: every open task is blocked solely by o1 (in Other).
+        let mut w1_in = mk_task("w1", Owner::Agent("ops".into()));
+        w1_in.item = Some(waiting_item.id.0.clone());
+        w1_in.blockers = vec![o1.id.0.clone()];
+        r.ledger
+            .create(w1_in, "user", None, WakeReason::Assigned)
+            .await
+            .unwrap();
+
+        // Inside-blocked item: i1 is blocked on person:alice, i2 is blocked on i1 (same item).
+        let mut i1_in = mk_task("i1", Owner::Agent("ops".into()));
+        i1_in.item = Some(inside_item.id.0.clone());
+        let i1 = r
+            .ledger
+            .create(i1_in, "user", None, WakeReason::Assigned)
+            .await
+            .unwrap();
+        r.blocked(&i1.id, "decision:d-1", "user").await.unwrap();
+        let mut i2_in = mk_task("i2", Owner::Agent("ops".into()));
+        i2_in.item = Some(inside_item.id.0.clone());
+        i2_in.blockers = vec![i1.id.0.clone()];
+        r.ledger
+            .create(i2_in, "user", None, WakeReason::Assigned)
+            .await
+            .unwrap();
+
+        // Non-task blocked item: blocked on person:alice.
+        let mut n1_in = mk_task("n1", Owner::Agent("ops".into()));
+        n1_in.item = Some(non_task_item.id.0.clone());
+        let n1 = r
+            .ledger
+            .create(n1_in, "user", None, WakeReason::Assigned)
+            .await
+            .unwrap();
+        r.blocked(&n1.id, "person:alice", "user").await.unwrap();
+
+        let got_waiting = r.ledger.get_item(&waiting_item.id).await.unwrap();
+        assert_eq!(got_waiting.status, ItemStatus::Waiting);
+        assert_eq!(got_waiting.depends_on.len(), 1);
+        assert_eq!(got_waiting.depends_on[0].item, other.id);
+
+        let got_inside = r.ledger.get_item(&inside_item.id).await.unwrap();
+        assert_eq!(got_inside.status, ItemStatus::Blocked);
+
+        let got_non_task = r.ledger.get_item(&non_task_item.id).await.unwrap();
+        assert_eq!(got_non_task.status, ItemStatus::Blocked);
+    }
+
+    /// 12. An item with BOTH a cross-item blocker and an internal/non-task blocker reads `blocked`.
+    #[tokio::test]
+    async fn item_status_blocked_when_both_cross_item_and_internal() {
+        let r = rig().await;
+        let other = r
+            .ledger
+            .create_item(
+                ItemCreate {
+                    name: "External".into(),
+                    outcome: "External".into(),
+                    project: Some("theuth".into()),
+                    owner: Owner::User,
+                },
+                "user",
+            )
+            .await
+            .unwrap();
+        let mixed = r
+            .ledger
+            .create_item(
+                ItemCreate {
+                    name: "Mixed blockers".into(),
+                    outcome: "Has both cross-item and internal blockers".into(),
+                    project: Some("theuth".into()),
+                    owner: Owner::User,
+                },
+                "user",
+            )
+            .await
+            .unwrap();
+
+        let mut ext_in = mk_task("ext", Owner::Agent("ops".into()));
+        ext_in.item = Some(other.id.0.clone());
+        let ext = r
+            .ledger
+            .create(ext_in, "user", None, WakeReason::Assigned)
+            .await
+            .unwrap();
+
+        // Task 1: blocked only on external item.
+        let mut m1_in = mk_task("m1", Owner::Agent("ops".into()));
+        m1_in.item = Some(mixed.id.0.clone());
+        m1_in.blockers = vec![ext.id.0.clone()];
+        let m1 = r
+            .ledger
+            .create(m1_in, "user", None, WakeReason::Assigned)
+            .await
+            .unwrap();
+
+        // Task 2: blocked on m1 (same item) AND ext (other item).
+        let mut m2_in = mk_task("m2", Owner::Agent("ops".into()));
+        m2_in.item = Some(mixed.id.0.clone());
+        m2_in.blockers = vec![ext.id.0.clone(), m1.id.0.clone()];
+        r.ledger
+            .create(m2_in, "user", None, WakeReason::Assigned)
+            .await
+            .unwrap();
+
+        let got = r.ledger.get_item(&mixed.id).await.unwrap();
+        assert_eq!(got.status, ItemStatus::Blocked);
+        assert_eq!(
+            got.depends_on,
+            vec![ItemDep {
+                item: other.id.clone(),
+                name: "External".into(),
+                count: 2,
+            }]
+        );
+
+        // Also test non-task + cross-item on a single task.
+        let mixed2 = r
+            .ledger
+            .create_item(
+                ItemCreate {
+                    name: "Mixed non-task".into(),
+                    outcome: "Cross-item + person".into(),
+                    project: Some("theuth".into()),
+                    owner: Owner::User,
+                },
+                "user",
+            )
+            .await
+            .unwrap();
+        let mut k1_in = mk_task("k1", Owner::Agent("ops".into()));
+        k1_in.item = Some(mixed2.id.0.clone());
+        k1_in.blockers = vec![ext.id.0.clone(), "person:alice".into()];
+        r.ledger
+            .create(k1_in, "user", None, WakeReason::Assigned)
+            .await
+            .unwrap();
+        let got2 = r.ledger.get_item(&mixed2.id).await.unwrap();
+        assert_eq!(got2.status, ItemStatus::Blocked);
+        assert_eq!(got2.depends_on.len(), 1);
+    }
+
+    /// 13. An intra-item blocker yields no `depends_on` or `blocks` edge.
+    #[tokio::test]
+    async fn intra_item_blocker_yields_no_item_dep_edge() {
+        let r = rig().await;
+        let solo = r
+            .ledger
+            .create_item(
+                ItemCreate {
+                    name: "Solo".into(),
+                    outcome: "Self-contained".into(),
+                    project: Some("theuth".into()),
+                    owner: Owner::User,
+                },
+                "user",
+            )
+            .await
+            .unwrap();
+
+        let mut t1_in = mk_task("t1", Owner::Agent("ops".into()));
+        t1_in.item = Some(solo.id.0.clone());
+        let t1 = r
+            .ledger
+            .create(t1_in, "user", None, WakeReason::Assigned)
+            .await
+            .unwrap();
+
+        let mut t2_in = mk_task("t2", Owner::Agent("ops".into()));
+        t2_in.item = Some(solo.id.0.clone());
+        t2_in.blockers = vec![t1.id.0.clone()];
+        r.ledger
+            .create(t2_in, "user", None, WakeReason::Assigned)
+            .await
+            .unwrap();
+
+        let got = r.ledger.get_item(&solo.id).await.unwrap();
+        assert!(got.depends_on.is_empty());
+        assert!(got.blocks.is_empty());
+        assert!(got.cross_item_edges.is_empty());
     }
 }

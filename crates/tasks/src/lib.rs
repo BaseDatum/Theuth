@@ -67,10 +67,10 @@ pub use graph::{
 };
 pub use types::{
     ACCENTS, Checkout, CrossItemEdge, Disposition, DoneBecause, Item, ItemChangeKind, ItemChanged,
-    ItemCounts, ItemCreate, ItemEvent, ItemFilter, ItemId, ItemPatch, ItemStatus, ItemWaiting,
-    Owner, Priority, StageTree, StageVerdict, StaleDoingTask, Task, TaskChangeKind, TaskChanged,
-    TaskCost, TaskCostFlag, TaskCreate, TaskEvent, TaskFilter, TaskId, TaskPatch, TaskState,
-    UserDecision, Wake, WakeComment, WakeReason, parse_accent,
+    ItemCounts, ItemCreate, ItemDep, ItemEvent, ItemFilter, ItemId, ItemPatch, ItemStatus,
+    ItemWaiting, Owner, Priority, StageTree, StageVerdict, StaleDoingTask, Task, TaskChangeKind,
+    TaskChanged, TaskCost, TaskCostFlag, TaskCreate, TaskEvent, TaskFilter, TaskId, TaskPatch,
+    TaskState, UserDecision, Wake, WakeComment, WakeReason, parse_accent,
 };
 
 /// Registry name of the [`Tasks`] actor.
@@ -1541,7 +1541,13 @@ impl Message<SubmitVerdict> for Tasks {
     ) -> Self::Reply {
         let out = self
             .ledger
-            .submit_verdict(&m.id, m.verdict, m.note.as_deref(), &m.actor, m.session.as_deref())
+            .submit_verdict(
+                &m.id,
+                m.verdict,
+                m.note.as_deref(),
+                &m.actor,
+                m.session.as_deref(),
+            )
             .await?;
         self.flush_released_continuing_children().await;
         self.spawn_pending_actions(ctx.actor_ref()).await;
@@ -1552,11 +1558,7 @@ impl Message<SubmitVerdict> for Tasks {
 impl Message<ReturnTask> for Tasks {
     type Reply = Result<Task, String>;
 
-    async fn handle(
-        &mut self,
-        m: ReturnTask,
-        ctx: &mut Context<Self, Self::Reply>,
-    ) -> Self::Reply {
+    async fn handle(&mut self, m: ReturnTask, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
         let out = self
             .ledger
             .return_to_manager(&m.id, &m.why, &m.actor, m.session.as_deref())
@@ -1570,11 +1572,7 @@ impl Message<ReturnTask> for Tasks {
 impl Message<RouteTask> for Tasks {
     type Reply = Result<Task, String>;
 
-    async fn handle(
-        &mut self,
-        m: RouteTask,
-        ctx: &mut Context<Self, Self::Reply>,
-    ) -> Self::Reply {
+    async fn handle(&mut self, m: RouteTask, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
         let out = self
             .ledger
             .route_task(
@@ -1631,7 +1629,11 @@ impl Message<ActionFinished> for Tasks {
 impl Message<RecoverActions> for Tasks {
     type Reply = ();
 
-    async fn handle(&mut self, _: RecoverActions, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
+    async fn handle(
+        &mut self,
+        _: RecoverActions,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
         match self.ledger.recover_actions().await {
             Ok(n) if n > 0 => {
                 tracing::info!(n, "243: recovered interrupted graph actions");
@@ -3049,9 +3051,7 @@ impl runtime::Plugin for TasksPlugin {
                     tracing::warn!("graphs: failed to register actor: {e}");
                 } else {
                     if let Err(e) = graph::spawn_watcher(&rt.data_dir, graphs_actor.clone()) {
-                        tracing::warn!(
-                            "graphs directory not watched: {e}; edits need a restart"
-                        );
+                        tracing::warn!("graphs directory not watched: {e}; edits need a restart");
                     }
                     if let Some(handle) = replica_handle {
                         let mut feed = handle.subscribe();
