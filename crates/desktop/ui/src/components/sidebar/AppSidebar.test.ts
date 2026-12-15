@@ -949,7 +949,7 @@ test('pinned decks get one row each after Costs and before the desks, in pin ord
   expect(railNav.querySelector(':scope > a[aria-label="Costs"]')!.nextElementSibling).toBe(railNav.querySelector(':scope > [role="separator"]'))
 })
 
-test('the open deck\'s row is the active one; opening: plain click follows the link, the pane button splits beside, shift-click opens a window', async () => {
+test('the open deck\'s row is the active one; opening: plain click tabs into the active pane (or follows the link with no pane), the pane button splits beside, shift-click opens a window', async () => {
   const ws = tiling(['a'])
   usePanes.getState().select('a')
   mockEnv.pathname = '/decks/d-second'
@@ -973,7 +973,7 @@ test('the open deck\'s row is the active one; opening: plain click follows the l
   await mount({ seed: seedDecks })
   ops = document.querySelector<HTMLElement>('[data-pinned-deck-row="d-first"]')!
 
-  // Plain click is left to the link (not prevented); jsdom must not navigate, so cancel after React has seen it.
+  // With an active pane: plain click opens the pinned deck as a new tab in the active pane (preventing route replacement).
   let prevented: boolean | undefined
   const sink = (e: Event) => { prevented = e.defaultPrevented; e.preventDefault() }
   document.addEventListener('click', sink)
@@ -982,16 +982,29 @@ test('the open deck\'s row is the active one; opening: plain click follows the l
   } finally {
     document.removeEventListener('click', sink)
   }
-  expect(prevented).toBe(false)
+  expect(prevented).toBe(true)
+  const leaf = tileLeaf(tileId('view', '', '/decks/d-first'))
+  expect(usePanes.getState().leaves).toContain(leaf)
+  expect(ws.view(leaf)!.panelId).toBe(ws.view('a')!.panelId)
   expect(openPopout).not.toHaveBeenCalled()
 
   await act(async () => ops.querySelector('a')!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, shiftKey: true })))
   expect(openPopout).toHaveBeenCalledExactlyOnceWith({ kind: 'deck', deck: 'd-first', title: 'Ops' })
 
   await click(ops.querySelector<HTMLButtonElement>('button[aria-label="Open Ops in new pane"]')!)
-  const leaf = tileLeaf(tileId('view', '', '/decks/d-first'))
   expect(usePanes.getState().leaves).toContain(leaf)
   expect(ws.view(leaf)!.panelId).not.toBe(ws.view('a')!.panelId)
+
+  // With no pane open: plain click is left to the link (not prevented).
+  untile()
+  prevented = undefined
+  document.addEventListener('click', sink)
+  try {
+    await click(ops.querySelector('a')!)
+  } finally {
+    document.removeEventListener('click', sink)
+  }
+  expect(prevented).toBe(false)
 })
 
 test('collapsed rail: one icon per pinned deck after Costs (before the separator), in pin order, with icon, colour, hover label, active state and open actions', async () => {

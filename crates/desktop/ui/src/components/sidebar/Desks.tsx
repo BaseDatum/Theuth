@@ -8,7 +8,7 @@ import { errorText } from '@/components/settings/shared'
 import { keys, useAgents } from '@/components/tasks/queries'
 import { SidebarGroupLabel, SidebarMenuButton, SidebarMenuItem, useOptionalSidebar } from '@/components/ui/sidebar'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
-import { usePanes } from '@/lib/panes'
+import { openTabInActivePane, usePanes } from '@/lib/panes'
 import { queryKeys, useApi } from '@/lib/rpc'
 import { canPopout, openPopout } from '@/lib/popout'
 import { isStream, live, notStream, subtrees } from '@/lib/session-tree'
@@ -125,10 +125,12 @@ function DeskTree({ id, name, active, tick }: { id: string; name: string; active
               {...drag}
               data-desk-header
               className="mx-1 flex h-7 items-center gap-1.5 rounded-md px-2 text-xs hover:bg-sidebar-accent pointer-fine:pr-8"
-              onClick={() => {
+              onClick={(e) => {
                 if (sidebar?.isMobile) {
                   usePanes.getState().show(id)
                   sidebar.setOpenMobile(false)
+                } else if (!e.defaultPrevented && e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+                  openTabInActivePane({ kind: 'chat', session: id })
                 }
               }}
             >
@@ -188,6 +190,8 @@ function DeskTile({
         if (sidebar?.isMobile) {
           usePanes.getState().show(session)
           sidebar.setOpenMobile(false)
+        } else {
+          openTabInActivePane({ kind: 'chat', session })
         }
         void navigate({ to: '/c/$session', params: { session } })
       }
@@ -249,10 +253,12 @@ function DeskTile({
                 to="/c/$session"
                 params={{ session: id }}
                 {...drag}
-                onClick={() => {
+                onClick={(e) => {
                   if (sidebar?.isMobile) {
                     usePanes.getState().show(id)
                     sidebar.setOpenMobile(false)
+                  } else if (!e.defaultPrevented && e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+                    openTabInActivePane({ kind: 'chat', session: id })
                   }
                 }}
               >

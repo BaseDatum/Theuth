@@ -47,7 +47,7 @@ import { GROUPS, sectionOf } from '@/lib/nav'
 import { resolveDefaultProject } from '@/lib/cross-space'
 import { inLens, lastProject, useActiveLens } from '@/lib/lens'
 import { notify as toast } from '@/lib/notify'
-import { type DragPayload, type DropPlacement, usePanes } from '@/lib/panes'
+import { type DragPayload, type DropPlacement, INSET_TARGET, openTabInActivePane, usePanes } from '@/lib/panes'
 import { canPopout, openPopout, type PopoutTarget } from '@/lib/popout'
 import { useLiveUserTerminals } from '@/lib/liveTerminals'
 import { queryKeys, useApi } from '@/lib/rpc'
@@ -104,8 +104,8 @@ export function resolveOpenMode(e: {
 }): OpenMode {
   if (e.shiftKey) return 'window'
   if (e.metaKey || e.ctrlKey) return 'replace'
-  if (e.altKey) return 'tab'
-  return 'beside'
+  if (e.altKey) return 'beside'
+  return 'tab'
 }
 
 /** Convert an `OpenMode` (other than `'window'`) into a `DropPlacement` targeting the current pane. */
@@ -120,8 +120,10 @@ export function placementForMode(mode: Exclude<OpenMode, 'window'>): DropPlaceme
  * Shared open helper for every Library popover row (new or recent).
  * - On mobile: runs `fallback()` (classic full-route open) and closes the sheet via caller.
  * - `'window'` when `canPopout()` is true: calls `openPopout(popout)`.
- * - Otherwise (or `'window'` when `!canPopout()`): opens in a pane using explicit placement
- *   (`right` for beside, `center` for replace, `tab` for tab, or a drag-drop `placement`).
+ * - `'tab'` (plain click / Enter): adds a new tab to the active pane (or focuses it if already open without duplicating);
+ *   when no pane is open, falls back to entering the workspace / full-route open as today.
+ * - Otherwise (`'beside'`, `'replace'`, drag-drop `placement`, or `'window'` when `!canPopout()`): opens in a pane using
+ *   explicit placement (`right` for beside, `center` for replace, or the drag-drop `placement`).
  */
 export function openLibraryTarget({
   payload,
@@ -146,6 +148,15 @@ export function openLibraryTarget({
   }
   if (!placement && mode === 'window' && canPopout()) {
     void openPopout(popout)
+    return
+  }
+  if (!placement && mode === 'tab') {
+    if (openTabInActivePane(payload) !== null) return
+    openCreatedInPane(payload, navigate, {
+      placement: { target: INSET_TARGET, edge: 'tab' },
+      isMobile: false,
+      fallback,
+    })
     return
   }
   const effectivePlacement =
@@ -336,6 +347,11 @@ function NewRow({
         onPointerEnter={onHighlight}
         onFocus={onHighlight}
         onClick={(e) => onOpen(resolveOpenMode(e))}
+        onAuxClick={(e) => {
+          if (e.button !== 1) return
+          e.preventDefault()
+          onOpen('beside')
+        }}
         onContextMenu={(e) => {
           e.preventDefault()
           onHighlight()
@@ -427,6 +443,11 @@ function RecentRow({
         onPointerEnter={onHighlight}
         onFocus={onHighlight}
         onClick={(e) => onOpen(resolveOpenMode(e))}
+        onAuxClick={(e) => {
+          if (e.button !== 1) return
+          e.preventDefault()
+          onOpen('beside')
+        }}
         onContextMenu={(e) => {
           e.preventDefault()
           onHighlight()
@@ -481,6 +502,11 @@ function TerminalNodeRow({
         className={POP_ROW}
         {...drag}
         onClick={(e) => onCreate(node, resolveOpenMode(e))}
+        onAuxClick={(e) => {
+          if (e.button !== 1) return
+          e.preventDefault()
+          onCreate(node, 'beside')
+        }}
       >
         {busy ? (
           <Loader2 className="size-3 shrink-0 animate-spin text-fg-secondary" aria-hidden />
@@ -1021,8 +1047,11 @@ export function LibraryPopoverBody({
             data-library-footer
             className={cn(POP_ROW, 'h-7 flex-1 text-xs text-fg-secondary')}
             {...dragFullLibrary}
-            onClick={() => {
+            onClick={(e) => {
               finishOpen()
+              if (!isMobile && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && openTabInActivePane({ kind: 'view', path: libraryPath, title: 'Library' }) !== null) {
+                return
+              }
               void navigate({ to: libraryPath })
             }}
           >
@@ -1051,7 +1080,7 @@ export function LibraryPopoverBody({
             className="px-2 pt-1 pb-0.5 text-[10px] text-fg-tertiary"
             data-library-hint
           >
-            ↵ pane · ⌘↵ replace · ⌥↵ tab · ⇧↵ window
+            ↵ tab · ⌘↵ replace · ⌥↵ pane · ⇧↵ window
           </div>
         )}
       </div>

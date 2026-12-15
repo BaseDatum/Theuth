@@ -193,11 +193,11 @@ describe('LibraryPopover', () => {
     document.body.innerHTML = ''
   })
 
-  test('resolveOpenMode maps modifiers to beside/replace/tab/window', () => {
-    expect(resolveOpenMode({})).toBe('beside')
+  test('resolveOpenMode maps modifiers to tab/replace/beside/window', () => {
+    expect(resolveOpenMode({})).toBe('tab')
     expect(resolveOpenMode({ metaKey: true })).toBe('replace')
     expect(resolveOpenMode({ ctrlKey: true })).toBe('replace')
-    expect(resolveOpenMode({ altKey: true })).toBe('tab')
+    expect(resolveOpenMode({ altKey: true })).toBe('beside')
     expect(resolveOpenMode({ shiftKey: true })).toBe('window')
   })
 
@@ -233,7 +233,7 @@ describe('LibraryPopover', () => {
     expect(footer.querySelector('.lucide-landmark')).not.toBeNull()
     expect(footer.querySelector('.lucide-folder-open')).toBeNull()
     expect(document.body.querySelector('[data-library-hint]')?.textContent?.trim()).toBe(
-      '↵ pane · ⌘↵ replace · ⌥↵ tab · ⇧↵ window',
+      '↵ tab · ⌘↵ replace · ⌥↵ pane · ⇧↵ window',
     )
 
     // Hover action buttons on rows: Columns2 ("Open in new pane") and AppWindow ("Open in new window").
@@ -288,12 +288,12 @@ describe('LibraryPopover', () => {
     expect(document.body.querySelectorAll('[data-library-recent]')).toHaveLength(0)
   })
 
-  test('Enter, Cmd+Enter, Alt+Enter, and Shift+Enter open with beside/replace/tab placement or openPopout', async () => {
+  test('Enter, Cmd+Enter, Alt+Enter, and Shift+Enter open with tab/replace/beside placement or openPopout', async () => {
     const ws = tiling(['a'])
     usePanes.getState().select('a')
     const host = await mountRow()
 
-    // 1) Enter on recent board (System Diagram) -> new pane beside ('right')
+    // 1) Enter on recent board (System Diagram) -> new tab in active pane ('tab')
     await openExpandedPopover(host)
     const input1 = document.body.querySelector<HTMLInputElement>('input[placeholder="Search library or create…"]')!
     await setInput(input1, 'System Diagram')
@@ -302,9 +302,9 @@ describe('LibraryPopover', () => {
     })
     const boardLeaf = tileLeaf(tileId('view', '', '/whiteboards/board-1'))
     expect(usePanes.getState().leaves).toEqual(['a', boardLeaf])
-    expect(ws.view(boardLeaf)!.panelId).not.toBe(ws.view('a')!.panelId)
+    expect(ws.view(boardLeaf)!.panelId).toBe(ws.view('a')!.panelId)
 
-    // 2) Alt+Enter on recent deck (Release Metrics) -> tab in current pane ('tab')
+    // 2) Alt+Enter on recent deck (Release Metrics) -> new pane beside ('right')
     usePanes.getState().select('a')
     await openExpandedPopover(host)
     const input2 = document.body.querySelector<HTMLInputElement>('input[placeholder="Search library or create…"]')!
@@ -313,7 +313,7 @@ describe('LibraryPopover', () => {
       input2.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', altKey: true, bubbles: true, cancelable: true }))
     })
     const deckLeaf = tileLeaf(tileId('view', '', '/decks/deck-1'))
-    expect(ws.view(deckLeaf)!.panelId).toBe(ws.view('a')!.panelId)
+    expect(ws.view(deckLeaf)!.panelId).not.toBe(ws.view('a')!.panelId)
 
     // 3) Cmd+Enter on recent note (Architecture Spec) -> replace current pane ('center')
     usePanes.getState().select(boardLeaf)
@@ -480,7 +480,7 @@ describe('LibraryPopover', () => {
     expect(mocks.createNote).toHaveBeenCalledTimes(1)
     expect(mocks.openPopout).toHaveBeenCalledWith({ kind: 'note', doc: 'n-new', fresh: true })
 
-    // New board via normal click -> new pane beside ('right')
+    // New board via normal click -> new tab in active pane ('tab')
     await openExpandedPopover(host)
     const newBoardBtn = document.body.querySelector<HTMLButtonElement>('[data-library-new="board"]')!
     await act(async () => {
@@ -489,7 +489,7 @@ describe('LibraryPopover', () => {
     expect(mocks.createWhiteboard).toHaveBeenCalledTimes(1)
     const wbLeaf = tileLeaf(tileId('view', '', '/whiteboards/wb-new'))
     expect(usePanes.getState().leaves).toContain(wbLeaf)
-    expect(ws.view(wbLeaf)!.panelId).not.toBe(ws.view('a')!.panelId)
+    expect(ws.view(wbLeaf)!.panelId).toBe(ws.view('a')!.panelId)
 
     // Multi-node terminal picker -> choose peer-1 -> launches shell on peer-1
     await openExpandedPopover(host)

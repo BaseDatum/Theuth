@@ -13,7 +13,7 @@ import { useSidebar } from '@/components/ui/sidebar'
 import { queryKeys, useApi } from '@/lib/rpc'
 import { openAcrossLenses } from '@/lib/cross-space'
 import { revealSection } from '@/lib/sidebar-reveal'
-import { chatLeaves, isDraft, storedChatLeaves, usePanes } from '@/lib/panes'
+import { chatLeaves, isDraft, openTabInActivePane, storedChatLeaves, usePanes } from '@/lib/panes'
 import { isRootChat } from '@/lib/remote-roots'
 import { live, notAdvisor, notStudy, rootOf } from '@/lib/session-tree'
 import { isHarnessSession } from '@/lib/sessionCaps'
@@ -404,7 +404,21 @@ function PopChat({
   return (
     <>
       <div className={cn('group/pop-row relative flex items-center rounded-md', recent && 'opacity-70')}>
-        <Link to="/c/$session" params={{ session: s.id }} {...drag} data-rail-item data-active={active || undefined} title={title} className={cn(POP_ROW, 'min-w-0 flex-1')} onClick={pop.close}>
+        <Link
+          to="/c/$session"
+          params={{ session: s.id }}
+          {...drag}
+          data-rail-item
+          data-active={active || undefined}
+          title={title}
+          className={cn(POP_ROW, 'min-w-0 flex-1')}
+          onClick={(e) => {
+            if (!e.defaultPrevented && e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+              openTabInActivePane({ kind: 'chat', session: s.id })
+            }
+            pop.close()
+          }}
+        >
           {s.pinned && <PinnedGlyph />}
           {isHarnessSession(s.agent) && (
             <span role="img" aria-label={s.agent} title={s.agent} className="flex shrink-0 text-fg-tertiary">
@@ -497,7 +511,19 @@ function PopChat({
 function PopSubagent({ id, name, row, onPick }: { id: string; name: string; row: SessionSummary; onPick(): void }) {
   const drag = useSessionDrag(id, name)
   return (
-    <Link to="/c/$session" params={{ session: id }} {...drag} data-rail-item className={cn(POP_ROW, 'h-7 pl-6 text-xs')} onClick={onPick}>
+    <Link
+      to="/c/$session"
+      params={{ session: id }}
+      {...drag}
+      data-rail-item
+      className={cn(POP_ROW, 'h-7 pl-6 text-xs')}
+      onClick={(e) => {
+        if (!e.defaultPrevented && e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+          openTabInActivePane({ kind: 'chat', session: id })
+        }
+        onPick()
+      }}
+    >
       <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-success" aria-hidden />
       <span className="min-w-0 flex-1 truncate">{name}</span>
       <MachineChip row={row} agent={row.agent} />
@@ -739,6 +765,7 @@ function PopDesk({ id, name, working, active, onPick }: { id: string | null; nam
     onSuccess: (session) => {
       void queryClient.invalidateQueries({ queryKey: keys.agents })
       void queryClient.invalidateQueries({ queryKey: queryKeys.sessions })
+      openTabInActivePane({ kind: 'chat', session })
       void navigate({ to: '/c/$session', params: { session } })
     },
     onError: (e) => toast.error(errorText(e)),
@@ -765,7 +792,20 @@ function PopDesk({ id, name, working, active, onPick }: { id: string | null; nam
       {body}
     </button>
   ) : (
-    <Link to="/c/$session" params={{ session: id }} {...drag} data-rail-item data-active={active || undefined} className={POP_ROW} onClick={onPick}>
+    <Link
+      to="/c/$session"
+      params={{ session: id }}
+      {...drag}
+      data-rail-item
+      data-active={active || undefined}
+      className={POP_ROW}
+      onClick={(e) => {
+        if (!e.defaultPrevented && e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+          openTabInActivePane({ kind: 'chat', session: id })
+        }
+        onPick()
+      }}
+    >
       {body}
     </Link>
   )

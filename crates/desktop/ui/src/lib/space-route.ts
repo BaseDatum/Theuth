@@ -5,7 +5,7 @@ import {
   setSpaceNavigator,
   type SpaceSwitchOpts,
   usePanes,
-  workspaceChatLeaves,
+  workspacePreferredChatLeaves,
   type WorkspaceRecord,
 } from '@/lib/panes'
 import { queryKeys } from '@/lib/rpc'
@@ -33,9 +33,9 @@ function navigateToSpace(go: SpaceNavigateCall, record: WorkspaceRecord, opts?: 
   let chat: string | null
   if (ws !== null && record.id === activeWorkspaceId) {
     const laid = chatLeaves(leaves).filter(ok)
-    chat = (focused !== null && laid.includes(focused) ? focused : null) ?? laid[0] ?? null
+    chat = (focused !== null && laid.includes(focused) ? focused : null) ?? workspacePreferredChatLeaves(record).find(ok) ?? laid[0] ?? null
   } else {
-    chat = workspaceChatLeaves(record).find(ok) ?? null
+    chat = workspacePreferredChatLeaves(record).find(ok) ?? null
   }
 
   return chat ? go({ to: '/c/$session', params: { session: chat } }) : go({ to: '/workspace' })

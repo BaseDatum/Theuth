@@ -1949,6 +1949,33 @@ html .bn-root .theuth-cite-pulse {
   font-size: 1rem;
   line-height: var(--default-line-height, 1.5);
 }
+/* Tab strip overflow & touch polish (desktop + iPad): keep tabs readable at a sensible minimum width so many tabs
+   scroll horizontally instead of crushing titles or close buttons; allow horizontal finger-scroll on coarse pointers
+   and keep close buttons visible and touch-sized where there is no hover. */
+.trellis [data-trellis-part='tabs'] {
+  overflow-x: auto;
+  overflow-y: hidden;
+  touch-action: pan-x;
+  -webkit-overflow-scrolling: touch;
+}
+.trellis [data-trellis-part='tab'] {
+  min-width: 108px;
+  max-width: 210px;
+}
+@media (pointer: coarse) {
+  .trellis {
+    --trellis-tabbar-height: 40px;
+  }
+  .trellis [data-trellis-part='tab'] {
+    min-width: 148px;
+    padding: 0 6px 0 12px;
+  }
+  .trellis [data-trellis-part='tab-close'] {
+    opacity: 0.65;
+    width: 28px;
+    height: 28px;
+  }
+}
 
 /* 214 routine graph: a clickable card (Prompt, History) lifts on hover; keyboard focus draws the accent ring. */
 html .react-flow__node:hover .rg-card.cursor-pointer {

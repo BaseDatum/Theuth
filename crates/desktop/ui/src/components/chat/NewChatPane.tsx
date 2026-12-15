@@ -32,7 +32,7 @@ import { useDraftTarget, useDrafts } from '@/lib/drafts'
 import { useKeyboardInset, usePointerCoarse } from '@/lib/mobile'
 import { notify } from '@/lib/notify'
 import { lastProject, rememberProject, useActiveLens } from '@/lib/lens'
-import { draftProject, newDraft, usePanes } from '@/lib/panes'
+import { activePaneLeaf, draftProject, isDraft, newDraft, openTabInActivePane, usePanes } from '@/lib/panes'
 import { BOOTSTRAPPING_HINT, bootstrappingLabel, isPeerBootstrapping, usePeerSync } from '@/lib/peer-sync'
 import { promoteDraft } from '@/lib/tiles'
 import { useCompactorLabel } from '@/lib/endless'
@@ -1033,22 +1033,23 @@ export function NewChat({
 }
 
 /**
- * The sidebar's New chat, ⇧⌘O and the project header's "New chat in <project>" (25 §12.3): with the view split, the
- * focused pane becomes a draft and the URL stays put; a single pane goes to the whole-window `/new`.
+ * The sidebar's New chat, ⇧⌘O and the project header's "New chat in <project>" (25 §12.3): when a workspace pane is
+ * active, opens a fresh draft as a new tab in that pane (focusing an already-active matching draft rather than stacking);
+ * when no pane is open (or on phone), goes to the whole-window `/new`.
  */
 export function openNewChat(navigate: UseNavigateResult<string>, project?: string | null): void {
   const effectiveProject = project !== undefined ? project : activeSpaceDefaultProject()
-  // Panes are drawn only under `/c/$session`: anywhere else (costs, settings, agents…) a draft pane would be made
-  // off screen and the press would do nothing visible, so every other page goes to the whole-window `/new`.
-  if (!window.location.pathname.startsWith('/c/')) {
-    void navigate({ to: '/new', search: effectiveProject ? { project: effectiveProject } : {} })
-    return
+  const active = activePaneLeaf()
+  if (active) {
+    if (isDraft(active) && draftProject(active) === (effectiveProject ?? undefined)) {
+      window.dispatchEvent(new Event('theuth:focus-composer'))
+      return
+    }
+    if (openTabInActivePane({ kind: 'chat', session: newDraft(effectiveProject) }) !== null) {
+      return
+    }
   }
-  const panes = usePanes.getState()
-  const draft = panes.fresh(effectiveProject)
-  if (!draft) void navigate({ to: '/new', search: effectiveProject ? { project: effectiveProject } : {} })
-  // A new draft's pane takes the caret on mount; a kept one has to be told.
-  else if (draft === panes.focused) window.dispatchEvent(new Event('theuth:focus-composer'))
+  void navigate({ to: '/new', search: effectiveProject ? { project: effectiveProject } : {} })
 }
 
 /** 183 §12.5: a new chat with its machine already picked (the sidebar's "New chat on ▸", ⌘K's entries). */

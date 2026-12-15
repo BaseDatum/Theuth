@@ -406,6 +406,16 @@ function Prepared(p: { session: string | null; types: string[]; icons: Icons; se
     const off = onMenuCloseTile(closeFocusedView)
     return () => void off.then((f) => f())
   }, [])
+  // Keep the active tab scrolled into view when a tab strip overflows horizontally (desktop & iPad).
+  const activeTab = usePanes((s) => s.selected ?? s.focused)
+  useEffect(() => {
+    if (!activeTab) return
+    const raf = requestAnimationFrame(() => {
+      const tab = document.querySelector(`[data-trellis-part='tab'][data-view=${JSON.stringify(activeTab)}]`)
+      if (tab instanceof HTMLElement) tab.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+    })
+    return () => cancelAnimationFrame(raf)
+  }, [activeTab])
   const detach = useRef<(() => void) | null>(null)
   const ref = useCallback((ws: WorkspaceHandle | null) => {
     detach.current?.()
