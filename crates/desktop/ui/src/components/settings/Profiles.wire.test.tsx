@@ -74,3 +74,17 @@ test('the panel Delete reaches the transport as params [name]', async () => {
   await flush()
   expect(sent('profile_delete')).toEqual([{ method: 'profile_delete', params: ['research'] }])
 })
+
+test('Duplicate reaches the transport as profile_put with the new name', async () => {
+  mounted = await render(createElement(Profiles))
+  await flush()
+  await click(buttonByText(mounted.host, 'Duplicate')!)
+  await click(buttonByText(mounted.host, 'Create profile')!)
+  await flush()
+  expect(sent('profile_put')).toEqual([
+    {
+      method: 'profile_put',
+      params: [{ name: 'research-copy', description: 'Reading and web', groups: { files: 'included', web: 'on_request' }, skills: ['*'], mcp: ['mcp:github'], tools: ['grep'] }],
+    },
+  ])
+})

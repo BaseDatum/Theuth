@@ -1,12 +1,12 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
-import { ChevronLeft, Plus, Users } from 'lucide-react'
+import { ChevronDown, ChevronLeft, Copy, LayoutTemplate, Plus, Users } from 'lucide-react'
 import { cn } from 'cn'
 import { Empty, errorText } from '@/components/settings/shared'
 import { SuggestedProfiles } from '@/components/profiles/SuggestedProfiles'
 import { GroupStateControl } from '@/components/profiles/GroupStateControl'
 import { GROUP_STATES, STATE_HELP, formatTokens, groupLabel, stateLabel } from '@/components/profiles/format'
 import { McpServerPicker, SkillPicker, ToolPicker } from '@/components/profiles/pickers'
-import { canonical, draftFromProfile, draftFromSummary, draftToProfile, emptyDraft, nameProblem, NAME_MAX, type Draft } from '@/components/profiles/draft'
+import { canonical, draftFromProfile, draftFromSummary, draftToProfile, duplicateDraft, emptyDraft, nameProblem, NAME_MAX, type Draft } from '@/components/profiles/draft'
 import { groupIds, useDeleteProfile, useGroupMeta, useProfileHolders, useProfiles, useProfilesSupported, usePutProfile, useSkillOptions, type GroupMeta, type ProfileHolder } from '@/components/profiles/queries'
 import type { GroupState } from '@/rpc/bindings/method.agent.input'
 import {
@@ -25,10 +25,17 @@ import { MobileScreen } from '@/components/ui/safe-chrome'
 import { useIsMobile } from '@/hooks/use-mobile'
 import type { ProfileSummary } from '@/rpc/bindings/method.agent.output'
 
-/** What is open on the right (or in the phone sheet): a saved profile, or a new one. `null` = nothing. */
-type Sel = { kind: 'profile'; name: string } | { kind: 'new' } | null
+type NewSeed = { draft: Draft; from: string; kind: 'duplicate' | 'template' }
 
-const sameSel = (a: Sel, b: Sel) => a === b || (a?.kind === b?.kind && (a?.kind !== 'profile' || (b?.kind === 'profile' && a.name === b.name)))
+/** What is open on the right (or in the phone sheet): a saved profile, or a new one (blank, duplicated, or from a built-in template). `null` = nothing. */
+type Sel = { kind: 'profile'; name: string } | { kind: 'new'; seed?: NewSeed; seq?: number } | null
+
+const sameSel = (a: Sel, b: Sel) =>
+  a === b ||
+  (a?.kind === b?.kind &&
+    (a?.kind === 'profile'
+      ? b?.kind === 'profile' && a.name === b.name
+      : a?.kind === 'new' && b?.kind === 'new' && a.seq === b.seq && a.seed?.from === b.seed?.from && a.seed?.kind === b.seed?.kind))
 
 /** Settings › Agent › Profiles: bundles of prompts, tools and skills an agent starts a session with (fixed for that whole session). */
 export function Profiles() {
@@ -45,6 +52,8 @@ function ProfilesPanel() {
   const [sel, setSel] = useState<Sel>(null)
   const [dirty, setDirty] = useState(false)
   const [asking, setAsking] = useState<{ to: Sel } | null>(null)
+  const [templatesOpen, setTemplatesOpen] = useState(false)
+  const seq = useRef(0)
   const opener = useRef<HTMLElement | null>(null)
 
   const list = profiles.data
@@ -53,6 +62,14 @@ function ProfilesPanel() {
   const summary = open?.kind === 'profile' ? list?.find((p) => p.name === open.name) : undefined
   const ids = useMemo(() => groupIds(list?.flatMap((p) => Object.keys(p.groups)) ?? [], meta), [list, meta])
   const existing = useMemo(() => list?.map((p) => p.name) ?? [], [list])
+  const templates = useMemo(() => (list ?? []).filter((p) => p.builtin), [list])
+
+  function startFrom(source: ProfileSummary, kind: 'duplicate' | 'template') {
+    const suffix = kind === 'template' ? 'custom' : 'copy'
+    const nextSeed: NewSeed = { draft: duplicateDraft(source, existing, skills.names, suffix), from: source.name, kind }
+    setTemplatesOpen(false)
+    go({ kind: 'new', seed: nextSeed, seq: ++seq.current })
+  }
 
   function go(to: Sel) {
     if (sameSel(to, open)) return
@@ -85,8 +102,10 @@ function ProfilesPanel() {
   const editor =
     open && !waiting && skillsReady ? (
       <ProfileEditor
-        key={open.kind === 'profile' ? `p:${open.name}` : 'new'}
+        key={open.kind === 'profile' ? `p:${open.name}` : `new:${open.seq ?? 0}`}
         summary={summary}
+        seed={open.kind === 'new' ? open.seed : undefined}
+        templates={templates}
         ids={ids}
         meta={meta}
         existing={existing}
@@ -95,6 +114,8 @@ function ProfilesPanel() {
         measuring={profiles.isFetching}
         onBack={() => go(null)}
         onDirty={setDirty}
+        onDuplicate={summary ? () => startFrom(summary, 'duplicate') : undefined}
+        onUseTemplate={(tpl) => startFrom(tpl, 'template')}
         onSaved={(name) => {
           setDirty(false)
           setSel({ kind: 'profile', name })
@@ -114,10 +135,47 @@ function ProfilesPanel() {
       </p>
       <div className="flex min-w-0 flex-col gap-6 @xl:flex-row @xl:items-start" inert={mobile && open !== null ? true : undefined}>
         <aside aria-label="Profiles" className="w-full min-w-0 @xl:sticky @xl:top-0 @xl:w-72 @xl:shrink-0 @3xl:w-80">
-          <Button variant="outline" size="sm" className="mb-3 w-full pointer-coarse:min-h-11" onClick={() => go({ kind: 'new' })}>
-            <Plus />
-            New profile
-          </Button>
+          <div className="mb-3 flex flex-col gap-1.5">
+            <Button variant="outline" size="sm" className="w-full pointer-coarse:min-h-11" onClick={() => go({ kind: 'new', seq: ++seq.current })}>
+              <Plus />
+              New profile
+            </Button>
+            {templates.length > 0 && (
+              <div className="flex flex-col gap-1.5">
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  aria-expanded={templatesOpen}
+                  className="w-full justify-between text-fg-secondary pointer-coarse:min-h-11"
+                  onClick={() => setTemplatesOpen((o) => !o)}
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    <LayoutTemplate className="size-3.5" aria-hidden />
+                    Start from a template
+                  </span>
+                  <ChevronDown aria-hidden className={cn('size-3.5 transition-transform', templatesOpen && 'rotate-180')} />
+                </Button>
+                {templatesOpen && (
+                  <div role="region" aria-label="Built-in templates" className="flex flex-col gap-1 rounded-lg border border-border-subtle bg-layer-1 p-1.5">
+                    {templates.map((tpl) => (
+                      <button
+                        key={tpl.name}
+                        type="button"
+                        onClick={() => startFrom(tpl, 'template')}
+                        className="flex w-full min-w-0 flex-col gap-0.5 rounded-md px-2.5 py-2 text-left transition-colors hover:bg-layer-2 focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 pointer-coarse:min-h-11"
+                      >
+                        <span className="flex min-w-0 items-baseline justify-between gap-2">
+                          <span className="truncate font-mono text-xs font-medium text-fg-primary">{tpl.name}</span>
+                          <span className="shrink-0 text-[11px] text-fg-tertiary tabular-nums">{formatTokens(tpl.token_size)}</span>
+                        </span>
+                        {tpl.description && <span className="line-clamp-2 text-xs text-fg-secondary">{tpl.description}</span>}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
           <div className={cn(!mobile && 'max-h-72 overflow-y-auto @xl:max-h-none')}>
             <ProfileList list={list ?? []} ids={ids} meta={meta} holders={holders.byProfile} holdersLoaded={holders.loaded} open={open} onOpen={go} />
           </div>
@@ -304,6 +362,8 @@ function BuiltinBadge({ edited }: { edited: boolean }) {
 
 function ProfileEditor({
   summary,
+  seed,
+  templates,
   ids,
   meta,
   existing,
@@ -312,11 +372,16 @@ function ProfileEditor({
   measuring,
   onBack,
   onDirty,
+  onDuplicate,
+  onUseTemplate,
   onSaved,
   onDeleted,
 }: {
   /** The listed profile being edited; `undefined` creates a new one. */
   summary: ProfileSummary | undefined
+  /** Initial values when duplicating a profile or starting from a built-in template. */
+  seed?: NewSeed
+  templates: readonly ProfileSummary[]
   ids: string[]
   meta: GroupMeta
   existing: string[]
@@ -327,13 +392,15 @@ function ProfileEditor({
   measuring: boolean
   onBack: () => void
   onDirty: (dirty: boolean) => void
+  onDuplicate?: () => void
+  onUseTemplate?: (tpl: ProfileSummary) => void
   onSaved: (name: string) => void
   onDeleted: () => void
 }) {
   const fresh = summary === undefined
   const uid = useId()
   const [base, setBase] = useState<Draft>(() => (summary ? draftFromSummary(summary, installedSkills) : emptyDraft()))
-  const [draft, setDraft] = useState<Draft>(base)
+  const [draft, setDraft] = useState<Draft>(() => (seed ? seed.draft : base))
   const [touched, setTouched] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const put = usePutProfile({
@@ -362,6 +429,24 @@ function ProfileEditor({
 
   const body = (
     <div className="@container flex min-w-0 flex-col gap-6">
+      {fresh && !seed && templates.length > 0 && onUseTemplate && (
+        <div className="flex flex-col gap-2 rounded-lg border border-border-subtle bg-layer-1 p-3">
+          <span className="text-xs font-medium text-fg-secondary">Or start from a built-in template</span>
+          <div className="flex flex-wrap gap-1.5">
+            {templates.map((tpl) => (
+              <button
+                key={tpl.name}
+                type="button"
+                onClick={() => onUseTemplate(tpl)}
+                className="inline-flex min-h-8 items-center gap-1.5 rounded-full border border-border bg-background px-2.5 py-1 text-xs transition-colors hover:bg-layer-2 focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
+              >
+                <span className="font-mono font-medium">{tpl.name}</span>
+                <span className="text-fg-tertiary tabular-nums">{formatTokens(tpl.token_size)}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
       <div className="flex min-w-0 flex-col gap-4">
         <div className="flex flex-col gap-1.5">
           <label htmlFor={`${uid}-name`} className="text-sm font-medium">
@@ -467,6 +552,12 @@ function ProfileEditor({
             Discard changes
           </Button>
         )}
+        {!fresh && onDuplicate && (
+          <Button variant="outline" disabled={busy} onClick={onDuplicate} className="pointer-coarse:min-h-11">
+            <Copy />
+            Duplicate
+          </Button>
+        )}
         {!fresh && (
           <Button variant="outline" disabled={busy} onClick={() => setConfirmDelete(true)} className="ml-auto text-danger pointer-coarse:min-h-11">
             Delete
@@ -488,6 +579,11 @@ function ProfileEditor({
         )}
         <div className={cn('min-w-0', sheet && 'px-3')}>
           <h3 className="truncate font-mono text-base font-semibold">{title}</h3>
+          {seed && (
+            <p className="text-[13px] text-fg-secondary">
+              {seed.kind === 'template' ? `Started from built-in template “${seed.from}”.` : `Duplicated from “${seed.from}”.`} Pick a name and save to create it.
+            </p>
+          )}
           <p className="text-[13px] text-fg-secondary" aria-busy={measuring}>
             {fresh ? (
               'Its size is measured by the engine after the first save.'

@@ -64,3 +64,29 @@ export function nameProblem(name: string, existing: readonly string[]): string |
   if (existing.includes(n)) return `A profile named “${n}” already exists.`
   return null
 }
+
+/** Pick a valid, unused profile name derived from `baseName` (e.g. `research-copy`, `research-copy-2`). */
+export function suggestCopyName(baseName: string, existing: readonly string[], suffix = 'copy'): string {
+  const taken = new Set(existing)
+  const clean = baseName
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^[^a-z0-9]+/, '') || 'profile'
+  const build = (tail: string) => {
+    const maxBase = Math.max(1, NAME_MAX - tail.length)
+    return `${clean.slice(0, maxBase)}${tail}`
+  }
+  const first = build(`-${suffix}`)
+  if (!taken.has(first)) return first
+  for (let i = 2; i < 1000; i++) {
+    const candidate = build(`-${suffix}-${i}`)
+    if (!taken.has(candidate)) return candidate
+  }
+  return build(`-${Date.now()}`)
+}
+
+/** A new unsaved draft copied from an existing profile or built-in template, with a unique suggested name. */
+export function duplicateDraft(s: ProfileSummary, existing: readonly string[], installedSkills: readonly string[] = [], suffix = 'copy'): Draft {
+  return { ...draftFromSummary(s, installedSkills), name: suggestCopyName(s.name, existing, suffix) }
+}

@@ -212,6 +212,69 @@ describe('New profile', () => {
   })
 })
 
+describe('Duplicate and Start from a template', () => {
+  test('Duplicate seeds a new profile from the open one with a unique name and saves via profile_put', async () => {
+    const host = await open()
+    await click(buttonByText(host, 'Duplicate')!)
+    const name = field(host, 'Name')
+    expect(name.readOnly).toBe(false)
+    expect(name.value).toBe('research-copy')
+    expect(radio(host, 'files', 'included').getAttribute('aria-checked')).toBe('true')
+    expect(radio(host, 'web', 'on_request').getAttribute('aria-checked')).toBe('true')
+    const create = buttonByText(host, 'Create profile')!
+    expect(create.disabled).toBe(false)
+    await typeInto(name, 'research-v2')
+    await click(create)
+    await flush()
+    expect(api.profile_put).toHaveBeenCalledWith({
+      name: 'research-v2',
+      description: 'Reading and web',
+      groups: { files: 'included', web: 'on_request' },
+      skills: ['*'],
+      mcp: ['mcp:github'],
+      tools: ['grep'],
+    })
+  })
+
+  test('Start from a template lists only built-in profiles and seeds a new profile from the chosen template', async () => {
+    // None built-in: button is hidden.
+    const hostNoBuiltins = await open()
+    expect(buttonByText(hostNoBuiltins, 'Start from a template')).toBeUndefined()
+    await mounted!.unmount()
+
+    stored = [
+      summary('coding', { builtin: true, source: 'builtin', description: 'Software dev', states: { files: 'included', shell: 'included' }, token_size: 11_400 }),
+      summary('writing', { builtin: true, source: 'builtin', description: 'Drafting docs', states: { knowledge: 'included' }, token_size: 4_200 }),
+      research(),
+    ]
+    const host = await open()
+    await click(buttonByText(host, 'Start from a template')!)
+    const picker = host.querySelector('[aria-label="Built-in templates"]')!
+    expect(picker).not.toBeNull()
+    const options = [...picker.querySelectorAll('button')].map((b) => b.textContent)
+    expect(options.join('|')).toContain('coding')
+    expect(options.join('|')).toContain('writing')
+    expect(options.join('|')).not.toContain('research')
+
+    await click([...picker.querySelectorAll('button')].find((b) => b.textContent?.includes('coding'))!)
+    const name = field(host, 'Name')
+    expect(name.readOnly).toBe(false)
+    expect(name.value).toBe('coding-custom')
+    expect(radio(host, 'files', 'included').getAttribute('aria-checked')).toBe('true')
+    expect(radio(host, 'shell', 'included').getAttribute('aria-checked')).toBe('true')
+    await click(buttonByText(host, 'Create profile')!)
+    await flush()
+    expect(api.profile_put).toHaveBeenCalledWith({
+      name: 'coding-custom',
+      description: 'Software dev',
+      groups: { files: 'included', shell: 'included' },
+      skills: [],
+      mcp: [],
+      tools: [],
+    })
+  })
+})
+
 test('an existing profile’s name is read-only', async () => {
   const host = await open()
   expect(field(host, 'Name').readOnly).toBe(true)
