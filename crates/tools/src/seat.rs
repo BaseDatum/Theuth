@@ -29,6 +29,32 @@ pub struct Seat {
 
 static SEATS: LazyLock<Mutex<HashMap<SessionId, Seat>>> = LazyLock::new(Default::default);
 
+/// Live Deck runtime sessions mapped to their `deck_id` (229). Populated by
+/// `decks` when a Deck session is registered and cleared by [`clear_deck_session`]
+/// or [`forget`]. Kept separate from [`SEATS`] so [`inherit`] never propagates
+/// Deck identity to a spawned child session.
+static DECK_SESSIONS: LazyLock<Mutex<HashMap<SessionId, String>>> = LazyLock::new(Default::default);
+
+/// Record that `session` is the isolated runtime session for Deck `deck_id`.
+pub fn set_deck_session(session: SessionId, deck_id: impl Into<String>) {
+    let deck_id = deck_id.into();
+    if deck_id.is_empty() {
+        lock(&DECK_SESSIONS).remove(&session);
+    } else {
+        lock(&DECK_SESSIONS).insert(session, deck_id);
+    }
+}
+
+/// Remove any Deck identity associated with `session`.
+pub fn clear_deck_session(session: SessionId) {
+    lock(&DECK_SESSIONS).remove(&session);
+}
+
+/// The `deck_id` whose runtime session is `session`, if any.
+pub fn deck_for_session(session: SessionId) -> Option<String> {
+    lock(&DECK_SESSIONS).get(&session).cloned()
+}
+
 /// Set (or with `None`, drop) the working directory of `session`.
 pub fn set_cwd(session: SessionId, cwd: Option<PathBuf>) {
     update(session, |s| s.cwd = cwd);
@@ -93,6 +119,7 @@ pub fn inherit(child: SessionId, parent: SessionId) {
 /// Forget `session`'s seat (tree close).
 pub fn forget(session: SessionId) {
     lock(&SEATS).remove(&session);
+    lock(&DECK_SESSIONS).remove(&session);
 }
 
 /// `path` as the tools open it: joined to the session's cwd when relative
@@ -472,5 +499,33 @@ mod tests {
         let rel = real(Path::new("nonexistent/../Cargo.toml"));
         assert!(rel.is_some());
         assert!(rel.unwrap().is_absolute());
+    }
+
+    #[test]
+    fn deck_session_registry_roundtrip_forget_and_no_inherit() {
+        let deck_s = SessionId::new();
+        let child_s = SessionId::new();
+        assert_eq!(deck_for_session(deck_s), None);
+
+        set_deck_session(deck_s, "dk-board");
+        assert_eq!(deck_for_session(deck_s).as_deref(), Some("dk-board"));
+
+        // Inheriting cwd/write_root seat must never copy Deck identity to child sessions.
+        set_cwd(deck_s, Some(PathBuf::from("/tmp")));
+        inherit(child_s, deck_s);
+        assert_eq!(seat_of(child_s).cwd, Some(PathBuf::from("/tmp")));
+        assert_eq!(deck_for_session(child_s), None);
+
+        clear_deck_session(deck_s);
+        assert_eq!(deck_for_session(deck_s), None);
+
+        // `forget` clears both Seat and Deck session registration.
+        set_deck_session(deck_s, "dk-board-2");
+        assert_eq!(deck_for_session(deck_s).as_deref(), Some("dk-board-2"));
+        forget(deck_s);
+        assert_eq!(deck_for_session(deck_s), None);
+        assert_eq!(seat_of(deck_s), Seat::default());
+
+        forget(child_s);
     }
 }

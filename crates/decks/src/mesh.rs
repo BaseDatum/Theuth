@@ -917,6 +917,7 @@ impl DeckSourceRuntime {
             last_state: self.last_state.clone(),
             last_snapshot: self.last_snapshot.clone(),
         };
+        tools::seat::set_deck_session(session_id, &self.deck_id);
         let dump_path = self.store.monty_dump_path(session_id);
         let cancel = tokio_util::sync::CancellationToken::new();
         let (checkout, _mode, effects) = DeckCheckout::open_or_restore(

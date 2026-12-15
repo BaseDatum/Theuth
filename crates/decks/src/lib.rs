@@ -8038,6 +8038,134 @@ async def on_step():
         );
     }
 
+    #[derive(Debug, Serialize, Deserialize, JsonSchema)]
+    struct ProbeDeckSessionArgs {}
+    struct ProbeDeckSessionTool;
+
+    #[async_trait::async_trait]
+    impl Tool for ProbeDeckSessionTool {
+        const NAME: &'static str = "probe_deck_session";
+        const RISK: Risk = Risk::ReadOnly;
+        const RETURNS: &'static str = "dict";
+        type Args = ProbeDeckSessionArgs;
+
+        fn description(&self) -> String {
+            "Return the Deck id registered on the calling session in tools::seat.".into()
+        }
+
+        async fn call(&self, _a: ProbeDeckSessionArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
+            let deck_id = ::tools::seat::deck_for_session(cx.session);
+            Ok(ToolOutput {
+                structured: Some(json!({ "deck_id": deck_id })),
+                ..ToolOutput::ok("ok")
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn deck_script_check_and_approved_run_register_deck_session_and_delete_clears_it() {
+        let h = setup_harness().await;
+        h.registry
+            .ask(RegisterTool(Arc::new(ProbeDeckSessionTool)))
+            .await
+            .unwrap();
+
+        let deck_id = new_deck(&h, "Board Reader").await;
+        let rec = h.shared.store.get_deck(&deck_id).await.unwrap().unwrap();
+        let code = r#"
+async def on_step():
+    res = await probe_deck_session()
+    deck_emit({"deck_id": res["deck_id"]}, durable=True)
+"#;
+
+        // 1. deck_script_check dry-run executes with `tools::seat::deck_for_session == Some(deck_id)`.
+        let check = h
+            .sup
+            .ask(crate::owner::ScriptCheckMsg {
+                deck_id: deck_id.clone(),
+                code: code.into(),
+                by: Principal::Owner { device: None },
+            })
+            .send()
+            .await
+            .unwrap();
+        assert!(
+            check.ok,
+            "deck_script_check failed: type_errors={:?} exc={:?}",
+            check.type_errors, check.exception
+        );
+        assert_eq!(
+            check.frame.as_ref().and_then(|f| f["deck_id"].as_str()),
+            Some(deck_id.as_str())
+        );
+
+        // 2. Approved revision RunOnce (`deck_script_run`) executes with the same Deck session registration.
+        let rev = h
+            .sup
+            .ask(ProposeScriptMsg {
+                deck_id: deck_id.clone(),
+                code: code.into(),
+                declared_actions: vec![],
+                triggers: vec![],
+                mode: ScriptMode::Oneshot,
+                interval_secs: None,
+                schedule_cron: None,
+                proposed_by: "owner".into(),
+                change_summary: "v1".into(),
+            })
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(rev.rev, 1);
+        h.sup
+            .ask(ApproveScriptMsg {
+                deck_id: deck_id.clone(),
+                rev: rev.rev,
+                expected_digest: rev.revision_sha256.clone(),
+                approved_by: "owner".into(),
+            })
+            .send()
+            .await
+            .unwrap();
+        let status = h
+            .sup
+            .ask(RuntimeControlMsg {
+                deck_id: deck_id.clone(),
+                op: RuntimeControlOp::RunOnce,
+            })
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(status.step_count, 1);
+        let detail = h
+            .sup
+            .ask(GetDeck {
+                deck_id: deck_id.clone(),
+                by: Principal::Owner { device: None },
+            })
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            detail
+                .last_snapshot
+                .as_ref()
+                .and_then(|s| s.data["deck_id"].as_str()),
+            Some(deck_id.as_str())
+        );
+
+        // 3. Deleting the Deck clears `tools::seat::deck_for_session(rec.session_id)`.
+        h.sup
+            .ask(crate::owner::DeckDeletedMsg {
+                deck_id: deck_id.clone(),
+                title: "Board Reader".into(),
+            })
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(::tools::seat::deck_for_session(rec.session_id), None);
+    }
+
     // ---- Test: deck_schedule_set without re-review, runtime_summary.last_error, section delete/purge ----
     #[tokio::test]
     async fn schedule_set_runtime_summary_last_error_and_section_delete_purge() {

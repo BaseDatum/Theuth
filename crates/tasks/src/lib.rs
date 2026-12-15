@@ -128,6 +128,13 @@ pub trait DeskRouter: Send + Sync {
         let _ = session;
         None
     }
+    /// Explicit Deck identity for a Deck script runtime session.
+    /// `Some(deck_id)` resolves as `deck:<deck_id>`; `None` defers to the
+    /// process-wide Deck session registry (`tools::seat::deck_for_session`).
+    async fn deck_for(&self, session: &str) -> Option<String> {
+        let _ = session;
+        None
+    }
     /// Every agent name, for explicit `@name` mentions in comments (67 §7.3; only `@name` wakes an agent).
     fn agents(&self) -> Vec<String> {
         Vec::new()
