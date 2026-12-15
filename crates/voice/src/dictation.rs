@@ -31,7 +31,7 @@ use crate::dictionary::{
 };
 use crate::history::{HistoryRow, Store, SuggestionAnswer as Answer, SuggestionId};
 use crate::live::{MODEL_RATE, Text, Utterer};
-use crate::mic::{Capture, Chunk, RATE};
+use crate::mic::{Capture, Chunk, OpenAttempt, OpenedMic, RATE, SkippedDevice};
 use crate::shape::end::EndParser;
 use crate::shape::{EndCommand, EndPhrases, Preset, ShapeConfig, ShapePresets, Shaped, Shaper};
 use crate::{
@@ -306,9 +306,9 @@ impl Engine {
 }
 
 /// What `Capture::open_on` returns: the capture, its chunks, the device name.
-type Opened = (Capture, Receiver<Chunk>, String);
+type Opened = OpenedMic;
 /// Opens the mic on a preference list; the task re-arms through it too. Tests inject a feed.
-type Opener = Arc<dyn Fn(&[String]) -> anyhow::Result<Opened> + Send + Sync>;
+type Opener = Arc<dyn Fn(&[String]) -> OpenAttempt + Send + Sync>;
 
 /// The audio a task reads: `cap` keeps a mic alive (`None` for a remote source).
 struct Feed {
@@ -469,7 +469,7 @@ impl Dictation {
                 standby: Duration::from_secs(cfg.standby_secs),
                 history: cfg.history,
             },
-            opener: Arc::new(Capture::open_on),
+            opener: Arc::new(Capture::open_on_detailed),
             stores_opened: false,
             store: None,
             dictionary: None,
@@ -594,16 +594,28 @@ impl Dictation {
             AudioSource::Mic => RATE,
             AudioSource::Remote { sample_rate } => sample_rate,
         };
+        let mut initial_skipped = Vec::new();
         let started = engine
             .set_rate(rate)
             .map_err(|e| format!("resampler: {e}"))
             .and_then(|()| match source {
-                AudioSource::Mic => self
-                    .take_standby()
-                    .map(Ok)
-                    .unwrap_or_else(|| (self.opener)(&self.cfg.input_devices))
-                    .map(|(cap, rx, device)| (Feed { cap: Some(cap), rx }, None, Some(device)))
-                    .map_err(|e| format!("microphone: {e:#}")),
+                AudioSource::Mic => {
+                    let (res, skipped) = self
+                        .take_standby()
+                        .map(|opened| (Ok(opened), Vec::new()))
+                        .unwrap_or_else(|| (self.opener)(&self.cfg.input_devices));
+                    record_skipped(&mut initial_skipped, skipped);
+                    res.map(|(cap, rx, device)| (Feed { cap: Some(cap), rx }, None, Some(device)))
+                        .map_err(|e| {
+                            let msg = format!("{e:#}");
+                            let base = if msg.starts_with("microphone: ") {
+                                msg
+                            } else {
+                                format!("microphone: {msg}")
+                            };
+                            append_skipped(base, &initial_skipped, None)
+                        })
+                }
                 AudioSource::Remote { .. } => {
                     let (tx, rx) = std::sync::mpsc::channel();
                     Ok((
@@ -696,6 +708,7 @@ impl Dictation {
             opener: self.opener.clone(),
             prefs: self.cfg.input_devices.clone(),
             device,
+            skipped: initial_skipped,
             tried_next: false,
             heard: false,
             peak: 0.0,
@@ -1258,6 +1271,110 @@ impl Message<Report> for Dictation {
     }
 }
 
+/// Maximum number of skipped/rejected devices appended to a microphone error.
+const MAX_SKIPPED_DEVICES: usize = 3;
+/// Maximum character length of each skipped device's error reason.
+const MAX_SKIPPED_REASON_CHARS: usize = 160;
+
+/// Record skipped/rejected devices (deduplicated by name, bounded to [`MAX_SKIPPED_DEVICES`]),
+/// sanitizing each reason to one line, no file paths, at most [`MAX_SKIPPED_REASON_CHARS`] chars.
+fn record_skipped(dst: &mut Vec<SkippedDevice>, incoming: Vec<SkippedDevice>) {
+    for item in incoming {
+        let name = single_line(&item.name);
+        let reason = sanitize_reason(&item.reason);
+        if name.is_empty() || reason.is_empty() {
+            continue;
+        }
+        if let Some(existing) = dst.iter_mut().find(|s| s.name == name) {
+            existing.reason = reason;
+        } else if dst.len() < MAX_SKIPPED_DEVICES {
+            dst.push(SkippedDevice { name, reason });
+        }
+    }
+}
+
+/// Append remembered skipped devices to a microphone error on one line.
+fn append_skipped(mut base: String, skipped: &[SkippedDevice], exclude: Option<&str>) -> String {
+    let entries: Vec<String> = skipped
+        .iter()
+        .filter(|s| exclude.is_none_or(|ex| s.name != ex))
+        .take(MAX_SKIPPED_DEVICES)
+        .map(|s| format!("{}: {}", s.name, s.reason))
+        .collect();
+    if !entries.is_empty() {
+        base.push_str("; also tried ");
+        base.push_str(&entries.join("; "));
+    }
+    base
+}
+
+fn single_line(raw: &str) -> String {
+    raw.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn sanitize_reason(raw: &str) -> String {
+    let mut body = raw.trim();
+    while let Some(rest) = body.strip_prefix("microphone: ") {
+        body = rest.trim_start();
+    }
+    let mut out = String::new();
+    for token in body.split_whitespace() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(&scrub_path_token(token));
+    }
+    truncate_chars(&out, MAX_SKIPPED_REASON_CHARS)
+}
+
+fn scrub_path_token(token: &str) -> String {
+    let lead = |c: char| matches!(c, '(' | '[' | '{' | '"' | '\'' | '`');
+    let trail = |c: char| {
+        matches!(
+            c,
+            ')' | ']' | '}' | '"' | '\'' | '`' | ',' | ';' | ':' | '.'
+        )
+    };
+    let prefix_len = token.find(|c: char| !lead(c)).unwrap_or(token.len());
+    let rest = &token[prefix_len..];
+    let suffix_start = rest
+        .rfind(|c: char| !trail(c))
+        .map(|i| i + rest[i..].chars().next().map_or(0, char::len_utf8))
+        .unwrap_or(0);
+    let prefix = &token[..prefix_len];
+    let core = &rest[..suffix_start];
+    let suffix = &rest[suffix_start..];
+    if looks_like_path(core) {
+        return format!("{prefix}[path]{suffix}");
+    }
+    if let Some((k, v)) = core.split_once('=')
+        && looks_like_path(v)
+    {
+        return format!("{prefix}{k}=[path]{suffix}");
+    }
+    token.to_owned()
+}
+
+fn looks_like_path(s: &str) -> bool {
+    if s.len() > 1 && s.starts_with('/') {
+        return true;
+    }
+    if s.starts_with("~/") || s.contains('\\') {
+        return true;
+    }
+    let bytes = s.as_bytes();
+    bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'/'
+}
+
+fn truncate_chars(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s.to_owned();
+    }
+    let mut out: String = s.chars().take(max.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
 /// Whole milliseconds, saturating.
 fn ms(d: Duration) -> u32 {
     u32::try_from(d.as_millis()).unwrap_or(u32::MAX)
@@ -1315,6 +1432,8 @@ struct Task {
     opener: Opener,
     prefs: Vec<String>,
     device: Option<String>,
+    /// Devices skipped or rejected while opening or switching microphones during this dictation.
+    skipped: Vec<SkippedDevice>,
     /// §8.3: the one next-device step was taken.
     tried_next: bool,
     /// §8.3: a non-silent window arrived; the detector is off.
@@ -1393,14 +1512,22 @@ impl Task {
                     Ok(true) => ready_by = Some(Instant::now() + READY_TIMEOUT),
                     Ok(false) => {
                         break Ok(FinishReason::Error {
-                            message: "microphone: device lost".into(),
+                            message: append_skipped(
+                                "microphone: device lost".into(),
+                                &self.skipped,
+                                None,
+                            ),
                         });
                     }
                     Err(e) => break Err(e),
                 },
                 Ok(Err(m)) => {
                     break Ok(FinishReason::Error {
-                        message: format!("microphone: {m}"),
+                        message: append_skipped(
+                            format!("microphone: {m}"),
+                            &self.skipped,
+                            self.device.as_deref(),
+                        ),
                     });
                 }
                 Err(RecvTimeoutError::Timeout) => {
@@ -1519,12 +1646,23 @@ impl Task {
                 device: None,
                 state: DeviceState::Lost,
             });
-            return Err(message);
+            return Err(append_skipped(message, &self.skipped, Some(&failed)));
         }
         self.tried_next = true;
         self.prefs.retain(|n| *n != failed);
         drop(feed.cap.take());
-        match (self.opener)(&self.prefs) {
+        let (res, skipped) = (self.opener)(&self.prefs);
+        record_skipped(&mut self.skipped, skipped);
+        match res {
+            Ok((cap, _rx, name)) if name == failed => {
+                drop(cap);
+                tracing::info!("voice: {message}; opener returned same device {name:?}");
+                self.report(Progress::Device {
+                    device: None,
+                    state: DeviceState::Lost,
+                });
+                Err(append_skipped(message, &self.skipped, Some(&failed)))
+            }
             Ok((cap, rx, name)) => {
                 tracing::info!("voice: {message}; next device {name:?}");
                 feed.cap = Some(cap);
@@ -1544,7 +1682,11 @@ impl Task {
                     device: None,
                     state: DeviceState::Lost,
                 });
-                Err(format!("{message}; next: {e:#}"))
+                Err(append_skipped(
+                    format!("{message}; next: {e:#}"),
+                    &self.skipped,
+                    Some(&failed),
+                ))
             }
         }
     }
@@ -1567,7 +1709,9 @@ impl Task {
             if cancel.is_cancelled() {
                 return Ok(true);
             }
-            match (self.opener)(&self.prefs) {
+            let (res, skipped) = (self.opener)(&self.prefs);
+            record_skipped(&mut self.skipped, skipped);
+            match res {
                 Ok((cap, rx, name)) => {
                     tracing::info!("voice: dictation {} re-armed on {name:?}", self.id);
                     feed.cap = Some(cap);
@@ -1814,10 +1958,10 @@ mod tests {
         d.opener = Arc::new(move |_prefs: &[String]| {
             let mut m = mics.lock();
             if m.is_empty() {
-                anyhow::bail!("no device");
+                return (Err(anyhow::anyhow!("no device")), Vec::new());
             }
             let (name, rx) = m.remove(0);
-            Ok((Capture::fake(), rx, name.into()))
+            (Ok((Capture::fake(), rx, name.into())), Vec::new())
         });
         (Dictation::spawn(d), rx)
     }
@@ -2195,6 +2339,146 @@ mod tests {
         assert!(
             matches!(&reason, FinishReason::Error { message } if message.contains("no sound from dead-mic")),
             "{reason:?}"
+        );
+        feeder.join().unwrap();
+    }
+
+    /// §8.3: if the opener hands back the same silent device on `next_device`,
+    /// the capture is dropped, `DeviceState::Lost` is reported, and the
+    /// dictation ends after one silent pass without switching to it again.
+    #[tokio::test]
+    async fn same_silent_device_ends_after_one_pass() {
+        let (tx1, rx1) = channel::<Chunk>();
+        let (tx2, rx2) = channel::<Chunk>();
+        let (actor, mut rx) = ready(vec![], vec![("dock-mic", rx1), ("dock-mic", rx2)]).await;
+        actor
+            .ask(Setting::InputDevices(vec![
+                "dock-mic".into(),
+                "other-mic".into(),
+            ]))
+            .await
+            .unwrap();
+        let id = actor
+            .ask(StartDictation {
+                source: AudioSource::Mic,
+                opts: DictationOpts::default(),
+            })
+            .await
+            .expect("start");
+        let feeder = std::thread::spawn(move || {
+            for _ in 0..30 {
+                if tx1.send(Ok(vec![0.0; 960])).is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+        let mut saw_changed = false;
+        let mut saw_lost = false;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        let reason = loop {
+            match tokio::time::timeout_at(deadline, rx.recv())
+                .await
+                .expect("finished in time")
+                .expect("event")
+            {
+                VoiceEvent::DictationDevice {
+                    state: DeviceState::Changed,
+                    ..
+                } => saw_changed = true,
+                VoiceEvent::DictationDevice {
+                    state: DeviceState::Lost,
+                    ..
+                } => saw_lost = true,
+                VoiceEvent::DictationFinished { id: fid, reason } if fid == id => break reason,
+                _ => {}
+            }
+        };
+        assert!(!saw_changed, "must not switch to the same silent device");
+        assert!(saw_lost, "expected DeviceState::Lost");
+        assert!(
+            matches!(&reason, FinishReason::Error { message } if message.contains("no sound from dock-mic")),
+            "{reason:?}"
+        );
+        // The duplicate capture's receiver was dropped instead of starting a second pass.
+        assert!(tx2.send(Ok(vec![0.0; 960])).is_err());
+        feeder.join().unwrap();
+    }
+
+    /// §8.3: a device skipped with an error during open is remembered and
+    /// appended to the final microphone error when the opened device is silent.
+    #[tokio::test]
+    async fn skipped_device_reason_included_in_silent_error() {
+        let (tx, frx) = channel::<Chunk>();
+        let rt = Runtime::new(figment::Figment::new(), std::env::temp_dir());
+        let (ev_tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let sink = Events::spawn_with_mailbox(Events(ev_tx), runtime::subscriber_mailbox());
+        rt.subscribe::<Events, VoiceEvent>(&sink).await;
+        let mut d = Dictation::new(
+            rt,
+            std::env::temp_dir().join("theuth-no-such-dictation-model"),
+            Duration::from_secs(20),
+        );
+        d.model = ModelState::Ready;
+        d.engine = Some(Engine::Fake(Fake {
+            script: vec![],
+            fed: 0,
+            open: false,
+            delay: Duration::ZERO,
+        }));
+        d.cfg.standby = Duration::ZERO;
+        d.stores_opened = true;
+        let opens = Mutex::new(vec![(
+            Ok((Capture::fake(), frx, "dock-mic".into())),
+            vec![SkippedDevice {
+                name: "intel-array".into(),
+                reason: "microphone: device in use by another application".into(),
+            }],
+        )]);
+        d.opener = Arc::new(move |_prefs: &[String]| {
+            let mut q = opens.lock();
+            if q.is_empty() {
+                return (Err(anyhow::anyhow!("no device")), Vec::new());
+            }
+            q.remove(0)
+        });
+        let actor = Dictation::spawn(d);
+        let id = actor
+            .ask(StartDictation {
+                source: AudioSource::Mic,
+                opts: DictationOpts::default(),
+            })
+            .await
+            .expect("start");
+        let feeder = std::thread::spawn(move || {
+            for _ in 0..30 {
+                if tx.send(Ok(vec![0.0; 960])).is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+        let e = until(
+            &mut rx,
+            Duration::from_secs(3),
+            |e| matches!(e, VoiceEvent::DictationFinished { id: fid, .. } if *fid == id),
+        )
+        .await
+        .expect("finished");
+        let VoiceEvent::DictationFinished { reason, .. } = e else {
+            unreachable!()
+        };
+        let FinishReason::Error { message } = reason else {
+            panic!("expected FinishReason::Error, got {reason:?}");
+        };
+        assert!(
+            message.starts_with("microphone: no sound from dock-mic"),
+            "missing prefix: {message}"
+        );
+        assert!(
+            message.contains("intel-array")
+                && message.contains("device in use by another application"),
+            "missing skipped device reason: {message}"
         );
         feeder.join().unwrap();
     }

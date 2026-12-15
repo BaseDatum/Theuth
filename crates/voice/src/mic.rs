@@ -28,6 +28,19 @@ const IDLE: Duration = Duration::from_millis(5);
 /// One mic delivery: 960 mono samples, or the device's error (sent once, then the channel closes).
 pub type Chunk = Result<Vec<f32>, String>;
 
+/// A device that failed to open while walking the preference list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SkippedDevice {
+    pub name: String,
+    pub reason: String,
+}
+
+/// What opening a microphone yields: the capture handle, its chunk receiver, and device name.
+pub(crate) type OpenedMic = (Capture, Receiver<Chunk>, String);
+
+/// Result of opening a microphone plus every device skipped along the way.
+pub(crate) type OpenAttempt = (anyhow::Result<OpenedMic>, Vec<SkippedDevice>);
+
 /// Echo cancellation on the mic: what was asked for, and what was opened.
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
@@ -64,14 +77,27 @@ impl Capture {
     /// skipped), then the system default, then the first input; the third
     /// value is the name that opened (`"default"` when the host names none).
     pub fn open_on(prefs: &[String]) -> anyhow::Result<(Capture, Receiver<Chunk>, String)> {
+        Self::open_on_detailed(prefs).0
+    }
+
+    /// Like [`Self::open_on`], also returning every device skipped with its error.
+    pub(crate) fn open_on_detailed(prefs: &[String]) -> OpenAttempt {
+        let mut skipped = Vec::new();
         let devices = list_input_devices();
         for name in prefs {
             if !devices.iter().any(|d| &d.name == name) {
                 continue;
             }
             match Self::open_named(Some(name.clone())) {
-                Ok((cap, rx)) => return Ok((cap, rx, name.clone())),
-                Err(e) => tracing::info!("voice: microphone {name:?}: {e:#}"),
+                Ok((cap, rx)) => return (Ok((cap, rx, name.clone())), skipped),
+                Err(e) => {
+                    let reason = format!("{e:#}");
+                    tracing::info!("voice: microphone {name:?}: {reason}");
+                    skipped.push(SkippedDevice {
+                        name: name.clone(),
+                        reason,
+                    });
+                }
             }
         }
         let default = devices
@@ -80,13 +106,29 @@ impl Capture {
             .or(devices.first())
             .map(|d| d.name.clone());
         let err = match Self::open_named(None) {
-            Ok((cap, rx)) => return Ok((cap, rx, default.unwrap_or_else(|| "default".into()))),
+            Ok((cap, rx)) => {
+                return (
+                    Ok((cap, rx, default.unwrap_or_else(|| "default".into()))),
+                    skipped,
+                );
+            }
             Err(e) => e,
         };
         match devices.first().filter(|d| !d.default) {
-            Some(first) => Self::open_named(Some(first.name.clone()))
-                .map(|(cap, rx)| (cap, rx, first.name.clone())),
-            None => Err(err),
+            Some(first) => {
+                if let Some(def_name) = default {
+                    let reason = format!("{err:#}");
+                    tracing::info!("voice: microphone {def_name:?}: {reason}");
+                    skipped.push(SkippedDevice {
+                        name: def_name,
+                        reason,
+                    });
+                }
+                let res = Self::open_named(Some(first.name.clone()))
+                    .map(|(cap, rx)| (cap, rx, first.name.clone()));
+                (res, skipped)
+            }
+            None => (Err(err), skipped),
         }
     }
 
