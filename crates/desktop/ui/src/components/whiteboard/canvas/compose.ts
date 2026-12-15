@@ -48,23 +48,25 @@ export async function composeImage(
   const cards = shownCards(board).filter((c) => intersects([c.x, c.y, c.w, c.h], image.world)).sort((a, b) => a.z - b.z)
   for (const c of cards) await drawCard(ctx, c, t, o.blobUrl)
 
-  // Ink over the cards: free strokes in world space, anchored ones in their card's (scaled) space.
-  for (const st of Object.values(board.ink).sort((a, b) => a.at - b.at)) {
+  // Ink over the cards: filter to strokes intersecting `image.world` BEFORE sorting and evaluating life.
+  const strokes = Object.values(board.ink)
+    .filter((st) => {
+      if (st.card) {
+        const c = board.cards[st.card]
+        return !!c && intersects([c.x, c.y, c.w, c.h], image.world)
+      }
+      return intersects(st.bb, image.world)
+    })
+    .sort((a, b) => a.at - b.at)
+  for (const st of strokes) {
     const look = lookOf(board, st, { showAnswered: o.showAnswered, scrub: o.scrub })
     if (look.opacity === 0) continue
     ctx.save()
     if (st.card) {
-      const c = board.cards[st.card]
-      if (!c || !intersects([c.x, c.y, c.w, c.h], image.world)) {
-        ctx.restore()
-        continue
-      }
+      const c = board.cards[st.card]!
       const [sx, sy] = scaleOf(st, c)
       ctx.translate(c.x, c.y)
       ctx.scale(sx, sy)
-    } else if (!intersects(st.bb, image.world)) {
-      ctx.restore()
-      continue
     }
     ctx.globalAlpha = look.opacity * (st.tool === 'marker' ? MARKER_OPACITY : 1)
     ctx.fillStyle = inkCss(st.colour, o.dark)

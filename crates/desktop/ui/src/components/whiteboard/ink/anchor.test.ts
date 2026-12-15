@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Board, Card, Stroke } from '../canvas/model'
-import { anchorOf, ridersOf, shareInside } from './anchor'
+import { anchorOf, ridersOf, ridersOfMoved, shareInside } from './anchor'
 import type { Pt } from './pack'
 import { buildStrokes } from './stroke'
 
@@ -61,5 +61,19 @@ describe('anchoring (§8.6)', () => {
   it('anchored strokes never ride (they move with their card already)', () => {
     const b = board([a], [stroke('s1', [10, 10, 20, 20], { card: 'A', ver: 1, cs: [100, 100] })])
     expect(ridersOf(b, 'A')).toEqual([])
+  })
+
+  it('ridersOfMoved matches per-card ridersOf in a single pass for multi-card frame drags', () => {
+    const b = board(
+      [a, card('B', 400, 0, 100, 100), card('C', 800, 0, 100, 100)],
+      [
+        stroke('rA', [90, 40, 30, 10]),
+        stroke('rB', [480, 40, 30, 10]),
+        stroke('bothAB', [90, 40, 320, 10]),
+        stroke('rC', [880, 40, 30, 10]),
+      ],
+    )
+    const res = ridersOfMoved(b, new Set(['A', 'B']))
+    expect(res.map((s) => s.id).sort()).toEqual(['rA', 'rB'])
   })
 })

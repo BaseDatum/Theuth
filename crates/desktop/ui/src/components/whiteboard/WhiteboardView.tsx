@@ -372,7 +372,7 @@ export function WhiteboardShell({ doc, session: wanted = null, embedded = false,
           ? p
           : next,
       )
-    }, 200)
+    }, 300)
   }, [offScreen])
   useEffect(() => {
     replan()
@@ -498,6 +498,7 @@ export function WhiteboardShell({ doc, session: wanted = null, embedded = false,
   const onViewChange = useCallback((view: View, phase: 'move' | 'end') => {
     if (phase === 'move') {
       clearTimeout(movingEndTimer.current)
+      clearTimeout(replanTimer.current)
       setGlassMoving(true)
     } else {
       clearTimeout(movingEndTimer.current)

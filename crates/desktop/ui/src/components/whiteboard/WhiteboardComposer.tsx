@@ -53,16 +53,30 @@ const Thumb = memo(function Thumb({ image, getBoard, compose, onRemove }: { imag
   useEffect(() => {
     let live = true
     let made: string | null = null
-    compose(imageRef.current).then(
-      (b) => {
-        if (!live) return
-        made = URL.createObjectURL(b)
-        setUrl(made)
-      },
-      () => {},
-    )
+    const run = () => {
+      if (!live) return
+      compose(imageRef.current).then(
+        (b) => {
+          if (!live) return
+          made = URL.createObjectURL(b)
+          setUrl(made)
+        },
+        () => {},
+      )
+    }
+    const cancel =
+      typeof requestIdleCallback === 'function'
+        ? (() => {
+            const id = requestIdleCallback(run, { timeout: 1500 })
+            return () => cancelIdleCallback(id)
+          })()
+        : (() => {
+            const id = setTimeout(run, 16)
+            return () => clearTimeout(id)
+          })()
     return () => {
       live = false
+      cancel()
       if (made) URL.revokeObjectURL(made)
     }
   }, [key, compose])

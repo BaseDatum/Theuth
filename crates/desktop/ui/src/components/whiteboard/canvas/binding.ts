@@ -1,7 +1,7 @@
 // The Yjs ↔ React Flow binding (§8.4), xyflow-free so it is testable: frames are parent nodes, the document keeps
 // absolute coordinates (§2.2, §12.11) and the binding converts to parent-relative for React Flow and back on drag end.
 // Nothing here writes; `dragEnd` returns the writes the canvas commits (positions are written on drag end only).
-import { ridersOf } from '../ink/anchor'
+import { ridersOfMoved } from '../ink/anchor'
 import { contains, containsPoint, intersects } from './geom'
 import { dragIntent } from './input'
 import type { Board, Box, Card, Frame, Id, Link, Port, Stroke } from './model'
@@ -216,14 +216,6 @@ export function dragEnd(board: Board, dropped: readonly { id: Id; position: { x:
     if (abs.x === c.x && abs.y === c.y && frame === undefined) continue
     cards.set(c.id, { id: c.id, x: abs.x, y: abs.y, ...(frame !== undefined ? { frame } : {}) })
   }
-  const riders: Stroke[] = []
-  const seen = new Set<Id>()
-  for (const id of cards.keys()) {
-    for (const s of ridersOf(board, id)) {
-      if (seen.has(s.id)) continue
-      seen.add(s.id)
-      riders.push(s)
-    }
-  }
+  const riders = ridersOfMoved(board, new Set(cards.keys()))
   return { cards: [...cards.values()], frames, riders }
 }
