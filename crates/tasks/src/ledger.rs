@@ -5347,19 +5347,21 @@ fn format_event_diff(before: Option<&str>, after: Option<&str>) -> String {
 }
 
 impl Ledger {
-    /// Whether `actor` may read `t`: the user, `system`, `agent:theuth`, and scheduled
-    /// routines (`schedule:<name>`) see everything; any other agent sees tasks owned by or
-    /// reviewed by itself or by any agent that reports (transitively) to it via
-    /// `DeskRouter::manager_of`.
+    /// Whether `actor` may read `t`: the user, `system`, `agent:theuth`, scheduled
+    /// routines (`schedule:<name>`), and Deck scripts (`deck:<deck_id>`) see
+    /// everything; any other agent sees tasks owned by or reviewed by itself or by
+    /// any agent that reports (transitively) to it via `DeskRouter::manager_of`.
     ///
-    /// Schedule routines read the whole board; they never write as `schedule:<name>` — all
-    /// write and authority checks stay fail-closed.
+    /// Schedule routines and Deck scripts read the whole board; they never get
+    /// owner write authority — all write and authority checks stay fail-closed.
     pub fn can_see(&self, actor: &str, t: &Task) -> bool {
         if is_user(actor)
             || actor == "system"
             || actor.strip_prefix("agent:") == Some(UNCAPPED_AGENT)
-            // Schedule routines read the whole board; they never write as `schedule:<name>`.
+            // Schedule routines and Deck scripts read the whole board; they never
+            // get owner write authority.
             || actor.starts_with("schedule:")
+            || actor.starts_with("deck:")
         {
             return true;
         }
@@ -14425,5 +14427,179 @@ pub(crate) mod tests {
             checkout_err.contains("not the owner"),
             "unexpected checkout error: {checkout_err}"
         );
+    }
+
+    #[tokio::test]
+    async fn deck_caller_can_see_and_read_board_while_writes_stay_fail_closed() {
+        let mut r = rig().await;
+        r.ledger.cfg.cross_task_write_cap = 1;
+
+        let t_ops = r
+            .ledger
+            .create(
+                TaskCreate {
+                    state: TaskState::Todo,
+                    title: "ops task".into(),
+                    brief: "b".into(),
+                    owner: Owner::Agent("ops".into()),
+                    reviewer: None,
+                    parent: None,
+                    project: Some("alpha".into()),
+                    where_: None,
+                    harness: None,
+                    external: vec![],
+                    done_when: None,
+                    attachments: vec![],
+                    priority: None,
+                    blockers: vec![],
+                    accent: None,
+                    why: None,
+                    item: None,
+                    graph: None,
+                    params: Default::default(),
+                    assign: Default::default(),
+                },
+                "user",
+                None,
+                WakeReason::Assigned,
+            )
+            .await
+            .unwrap();
+        let t_user = r
+            .ledger
+            .create(
+                TaskCreate {
+                    state: TaskState::Backlog,
+                    title: "user task".into(),
+                    brief: "b".into(),
+                    owner: Owner::User,
+                    reviewer: Some(Owner::User),
+                    parent: None,
+                    project: Some("alpha".into()),
+                    where_: None,
+                    harness: None,
+                    external: vec![],
+                    done_when: None,
+                    attachments: vec![],
+                    priority: None,
+                    blockers: vec![],
+                    accent: None,
+                    why: None,
+                    item: None,
+                    graph: None,
+                    params: Default::default(),
+                    assign: Default::default(),
+                },
+                "user",
+                None,
+                WakeReason::Assigned,
+            )
+            .await
+            .unwrap();
+        let t_lead = r.task("agent:lead").await;
+
+        assert!(r.ledger.can_see("deck:dk1", &t_ops));
+        assert!(r.ledger.can_see("deck:dk1", &t_user));
+        assert!(r.ledger.can_see("deck:dk1", &t_lead));
+        assert!(!r.ledger.can_see("unknown:s-ghost", &t_ops));
+
+        let page = r
+            .ledger
+            .list_visible(
+                &TaskListQuery {
+                    limit: 1000,
+                    ..Default::default()
+                },
+                "deck:dk1",
+            )
+            .await
+            .unwrap();
+        assert_eq!(page.total, 3);
+        let ids: HashSet<String> = page.tasks.iter().map(|t| t.id.0.clone()).collect();
+        assert_eq!(ids, set(&[&t_ops.id.0, &t_user.id.0, &t_lead.id.0]));
+
+        let by_project = r
+            .ledger
+            .events_visible(
+                &TaskEventsQuery {
+                    project: Some("alpha".into()),
+                    limit: 50,
+                    ..Default::default()
+                },
+                "deck:dk1",
+            )
+            .await
+            .unwrap();
+        let ev_tasks: HashSet<String> = by_project
+            .events
+            .iter()
+            .map(|e| e.task_id.clone())
+            .collect();
+        assert_eq!(ev_tasks, set(&[&t_ops.id.0, &t_user.id.0]));
+
+        // Writes stay fail-closed for `deck:dk1`.
+        let prio_err = r
+            .ledger
+            .create(
+                TaskCreate {
+                    state: TaskState::Backlog,
+                    title: "urgent by deck".into(),
+                    brief: "b".into(),
+                    owner: Owner::Agent("ops".into()),
+                    reviewer: None,
+                    parent: None,
+                    project: None,
+                    where_: None,
+                    harness: None,
+                    external: vec![],
+                    done_when: None,
+                    attachments: vec![],
+                    priority: Some(Priority::Urgent),
+                    blockers: vec![],
+                    accent: None,
+                    why: None,
+                    item: None,
+                    graph: None,
+                    params: Default::default(),
+                    assign: Default::default(),
+                },
+                "deck:dk1",
+                Some("s-deck"),
+                WakeReason::Assigned,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(prio_err, "only the user or a desk may set priority");
+
+        let move_err = r
+            .ledger
+            .move_to(
+                &t_user.id,
+                TaskState::Done,
+                None,
+                None,
+                None,
+                "deck:dk1",
+                Some("s-deck"),
+            )
+            .await
+            .unwrap_err();
+        assert!(move_err.contains("is not allowed"), "{move_err}");
+
+        let checkout_err = r
+            .ledger
+            .checkout(&t_ops.id, "s-deck", "deck:dk1")
+            .await
+            .unwrap_err();
+        assert!(checkout_err.contains("not the owner"), "{checkout_err}");
+
+        retitle(&mut r, &t_user, "deck:dk1", "s-deck")
+            .await
+            .unwrap();
+        let cap_err = retitle(&mut r, &t_lead, "deck:dk1", "s-deck")
+            .await
+            .unwrap_err();
+        assert!(cap_err.starts_with("tasks.cross_task_write_cap"), "{cap_err}");
+        assert!(cap_err.contains("as non-owner caller `deck:dk1`"), "{cap_err}");
     }
 }

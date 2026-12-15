@@ -48,8 +48,9 @@ fn resolve_caller_reply<E>(res: Result<String, E>, session: &str) -> String {
 
 /// Resolve a session that is not a roster agent desk/stream/subagent:
 /// 1. Explicit schedule-run session (`schedule:<name>`) via router or live `schedule::Schedule`.
-/// 2. Positive owner-chat check (`"user"`) via router or live `agent::Agents` (`agent::IsOwnerChat`).
-/// 3. Anything else fails closed to `unknown:<session>`.
+/// 2. Explicit Deck script session (`deck:<deck_id>`) via router or `tools::seat::deck_for_session`.
+/// 3. Positive owner-chat check (`"user"`) via router or live `agent::Agents` (`agent::IsOwnerChat`).
+/// 4. Anything else fails closed to `unknown:<session>`.
 pub async fn resolve_non_agent_caller(
     router: Option<&dyn crate::DeskRouter>,
     session: &str,
@@ -64,6 +65,16 @@ pub async fn resolve_non_agent_caller(
         && let Ok(Some(name)) = sched.ask(schedule::ScheduleFor(sid)).await
     {
         return format!("schedule:{name}");
+    }
+    if let Some(r) = router
+        && let Some(deck_id) = r.deck_for(session).await
+    {
+        return format!("deck:{deck_id}");
+    }
+    if let Ok(sid) = session.parse::<runtime::SessionId>()
+        && let Some(deck_id) = ::tools::seat::deck_for_session(sid)
+    {
+        return format!("deck:{deck_id}");
     }
     let owner_hint = match router {
         Some(r) => r.is_owner_chat(session).await,
@@ -85,8 +96,8 @@ pub async fn resolve_non_agent_caller(
 
 /// `ask` → `String`: the actor text of `session`'s caller — `agent:<name>`
 /// when the roster knows the session, `schedule:<name>` for a schedule run
-/// without `agent:`, `user` only on a positive owner-chat check, else
-/// `unknown:<session>` (fail closed).
+/// without `agent:`, `deck:<deck_id>` for a Deck script session, `user` only
+/// on a positive owner-chat check, else `unknown:<session>` (fail closed).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CallerOf(pub String);
 
@@ -5328,6 +5339,352 @@ mod task_list_events_tests {
             no_co.content
         );
 
+        tasks_actor.kill();
+        reg.kill();
+    }
+
+    /// A Deck script session (registered via `tools::seat::set_deck_session`)
+    /// resolves to `deck:<deck_id>`, reads the whole task board via `task_list`
+    /// and `task_events` across all owners/projects, and keeps write tools
+    /// fail-closed. Inherited child sessions and forgotten Deck sessions never
+    /// retain the Deck read scope.
+    #[tokio::test]
+    async fn deck_session_reads_whole_board_while_writes_stay_gated() {
+        let _lock = crate::tests::GLOBAL_ACTOR_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = figment::Figment::new()
+            .merge(("tools.approvals", false))
+            .merge(("tools.login_path", false));
+        let rt = runtime::Runtime::new(cfg, dir.path().to_path_buf());
+        let mut r = rig().await;
+        r.ledger.cfg.cross_task_write_cap = 1;
+
+        let t_ops = r
+            .ledger
+            .create(
+                TaskCreate {
+                    state: TaskState::Todo,
+                    title: "Ops migration".into(),
+                    brief: "b".into(),
+                    owner: Owner::Agent("ops".into()),
+                    reviewer: None,
+                    parent: None,
+                    project: Some("alpha".into()),
+                    where_: None,
+                    harness: None,
+                    external: vec![],
+                    done_when: None,
+                    attachments: vec![],
+                    priority: None,
+                    blockers: vec![],
+                    accent: None,
+                    why: None,
+                    item: None,
+                    graph: None,
+                    params: Default::default(),
+                    assign: Default::default(),
+                },
+                "user",
+                None,
+                crate::WakeReason::Assigned,
+            )
+            .await
+            .unwrap();
+        let t_user = r
+            .ledger
+            .create(
+                TaskCreate {
+                    state: TaskState::Backlog,
+                    title: "Owner review".into(),
+                    brief: "b".into(),
+                    owner: Owner::User,
+                    reviewer: Some(Owner::User),
+                    parent: None,
+                    project: Some("alpha".into()),
+                    where_: None,
+                    harness: None,
+                    external: vec![],
+                    done_when: None,
+                    attachments: vec![],
+                    priority: None,
+                    blockers: vec![],
+                    accent: None,
+                    why: None,
+                    item: None,
+                    graph: None,
+                    params: Default::default(),
+                    assign: Default::default(),
+                },
+                "user",
+                None,
+                crate::WakeReason::Assigned,
+            )
+            .await
+            .unwrap();
+        let t_lead = r
+            .ledger
+            .create(
+                TaskCreate {
+                    state: TaskState::Todo,
+                    title: "Lead planning".into(),
+                    brief: "b".into(),
+                    owner: Owner::Agent("lead".into()),
+                    reviewer: None,
+                    parent: None,
+                    project: Some("beta".into()),
+                    where_: None,
+                    harness: None,
+                    external: vec![],
+                    done_when: None,
+                    attachments: vec![],
+                    priority: None,
+                    blockers: vec![],
+                    accent: None,
+                    why: None,
+                    item: None,
+                    graph: None,
+                    params: Default::default(),
+                    assign: Default::default(),
+                },
+                "user",
+                None,
+                crate::WakeReason::Assigned,
+            )
+            .await
+            .unwrap();
+
+        let _guard = UnregisterGuard;
+        let tasks_actor = Tasks::spawn(Tasks {
+            ledger: r.ledger,
+            escalations: Default::default(),
+            action_runner: Default::default(),
+        });
+        tasks_actor.register(crate::TASKS_ACTOR).unwrap();
+        let reg = ::tools::registry::start(&rt).await.unwrap();
+        crate::tools::register(&reg).await;
+
+        let deck_session = runtime::SessionId::new();
+        ::tools::seat::set_deck_session(deck_session, "dk-command-center");
+
+        assert_eq!(
+            tasks_actor
+                .ask(CallerOf(deck_session.to_string()))
+                .await
+                .unwrap(),
+            "deck:dk-command-center"
+        );
+
+        // 1. task_list(limit=1000) returns all 3 tasks across owners and projects.
+        let listed = invoke(
+            &reg,
+            "d_list_all",
+            "task_list",
+            serde_json::json!({ "limit": 1000 }),
+            deck_session,
+        )
+        .await;
+        assert!(!listed.is_error, "deck task_list failed: {}", listed.content);
+        let listed_json = listed.structured.expect("task_list structured JSON");
+        assert_eq!(listed_json["total"].as_u64(), Some(3));
+        assert_eq!(listed_json["count"].as_u64(), Some(3));
+        assert_eq!(listed_json["truncated"].as_bool(), Some(false));
+
+        // Project and owner filters work in the Deck session.
+        let listed_alpha = invoke(
+            &reg,
+            "d_list_alpha",
+            "task_list",
+            serde_json::json!({ "project": "alpha" }),
+            deck_session,
+        )
+        .await;
+        assert!(!listed_alpha.is_error, "{}", listed_alpha.content);
+        assert_eq!(
+            listed_alpha.structured.unwrap()["total"].as_u64(),
+            Some(2),
+            "project filter should return both alpha tasks"
+        );
+
+        let listed_ops = invoke(
+            &reg,
+            "d_list_ops",
+            "task_list",
+            serde_json::json!({ "owner": "agent:ops" }),
+            deck_session,
+        )
+        .await;
+        assert!(!listed_ops.is_error, "{}", listed_ops.content);
+        assert_eq!(listed_ops.structured.unwrap()["total"].as_u64(), Some(1));
+
+        // 2. task_events(project="alpha") returns events for all tasks in project alpha.
+        let ev_proj = invoke(
+            &reg,
+            "d_ev_proj",
+            "task_events",
+            serde_json::json!({ "project": "alpha" }),
+            deck_session,
+        )
+        .await;
+        assert!(
+            !ev_proj.is_error,
+            "deck task_events(project) failed: {}",
+            ev_proj.content
+        );
+        let ev_proj_json = ev_proj.structured.expect("task_events structured JSON");
+        let ev_task_ids: std::collections::HashSet<String> = ev_proj_json["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["task_id"].as_str().unwrap().to_owned())
+            .collect();
+        assert!(
+            ev_task_ids.contains(&t_ops.id.0) && ev_task_ids.contains(&t_user.id.0),
+            "expected events for both alpha tasks, got {ev_task_ids:?}"
+        );
+        assert!(
+            !ev_task_ids.contains(&t_lead.id.0),
+            "beta task events must not leak into alpha query"
+        );
+
+        // task_events(task=...) also succeeds for agent-owned tasks.
+        let ev_task = invoke(
+            &reg,
+            "d_ev_task",
+            "task_events",
+            serde_json::json!({ "task": t_ops.id }),
+            deck_session,
+        )
+        .await;
+        assert!(
+            !ev_task.is_error,
+            "deck task_events(task) failed: {}",
+            ev_task.content
+        );
+        assert!(ev_task.structured.unwrap()["total"].as_u64().unwrap() > 0);
+
+        // 3. Write tools stay fail-closed (no owner escalation).
+        let create_prio = invoke(
+            &reg,
+            "d_create_prio",
+            "task_create",
+            serde_json::json!({
+                "title": "urgent by deck",
+                "brief": "b",
+                "owner": "agent:ops",
+                "priority": "urgent"
+            }),
+            deck_session,
+        )
+        .await;
+        assert!(create_prio.is_error, "deck session must not set priority");
+
+        let create_no_owner = invoke(
+            &reg,
+            "d_create_no_owner",
+            "task_create",
+            serde_json::json!({ "title": "implicit owner", "brief": "b" }),
+            deck_session,
+        )
+        .await;
+        assert!(
+            create_no_owner.is_error,
+            "deck session must not default owner to user: {}",
+            create_no_owner.content
+        );
+
+        let move_shortcut = invoke(
+            &reg,
+            "d_move_done",
+            "task_move",
+            serde_json::json!({ "task": t_user.id, "state": "done" }),
+            deck_session,
+        )
+        .await;
+        assert!(
+            move_shortcut.is_error,
+            "deck session must not bypass backlog -> done guard"
+        );
+
+        let checkout_err = invoke(
+            &reg,
+            "d_checkout",
+            "task_checkout",
+            serde_json::json!({ "id": t_ops.id }),
+            deck_session,
+        )
+        .await;
+        assert!(
+            checkout_err.is_error,
+            "deck session must not check out tasks"
+        );
+
+        // Cross-task write cap still applies to deck sessions.
+        let upd1 = invoke(
+            &reg,
+            "d_upd1",
+            "task_update",
+            serde_json::json!({ "id": t_user.id, "title": "deck edit 1" }),
+            deck_session,
+        )
+        .await;
+        assert!(!upd1.is_error, "{}", upd1.content);
+        let upd2 = invoke(
+            &reg,
+            "d_upd2",
+            "task_update",
+            serde_json::json!({ "id": t_lead.id, "title": "deck edit 2" }),
+            deck_session,
+        )
+        .await;
+        assert!(
+            upd2.is_error && upd2.content.contains("cross_task_write_cap"),
+            "deck session must remain subject to cross_task_write_cap: {}",
+            upd2.content
+        );
+
+        // 4. Child session inheriting seat does NOT inherit Deck read scope.
+        let child_session = runtime::SessionId::new();
+        ::tools::seat::inherit(child_session, deck_session);
+        let child_list = invoke(
+            &reg,
+            "d_child_list",
+            "task_list",
+            serde_json::json!({ "limit": 1000 }),
+            child_session,
+        )
+        .await;
+        assert!(!child_list.is_error, "{}", child_list.content);
+        assert_eq!(
+            child_list.structured.unwrap()["total"].as_u64(),
+            Some(0),
+            "child session must not inherit deck read scope"
+        );
+
+        // 5. Forgetting the Deck session revokes board read scope immediately.
+        ::tools::seat::forget(deck_session);
+        assert_eq!(
+            tasks_actor
+                .ask(CallerOf(deck_session.to_string()))
+                .await
+                .unwrap(),
+            format!("unknown:{deck_session}")
+        );
+        let after_forget = invoke(
+            &reg,
+            "d_after_forget",
+            "task_list",
+            serde_json::json!({ "limit": 1000 }),
+            deck_session,
+        )
+        .await;
+        assert!(!after_forget.is_error, "{}", after_forget.content);
+        assert_eq!(
+            after_forget.structured.unwrap()["total"].as_u64(),
+            Some(0),
+            "forgotten deck session must fail closed to 0 tasks"
+        );
+
+        ::tools::seat::forget(child_session);
         tasks_actor.kill();
         reg.kill();
     }

@@ -171,6 +171,11 @@ impl Tool for GraphDraftTool {
                 "graph_draft: caller session identity could not be resolved",
             ));
         }
+        if caller.starts_with("deck:") {
+            return Ok(ToolOutput::err(
+                "graph_draft: deck scripts cannot draft execution graphs",
+            ));
+        }
         let res = match graphs
             .ask(DraftGraph {
                 name: a.name,
