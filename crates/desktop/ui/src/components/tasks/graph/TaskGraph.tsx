@@ -222,11 +222,53 @@ export function TaskGraph({ project, onProject, variant }: { project: string | n
             <ArrowLeft /> All items
           </Button>
           <span className="min-w-0 truncate text-sm font-semibold">{drilledItem.name}</span>
-          <span className="inline-flex items-center gap-1 rounded-full border px-1.5 py-px text-xs font-medium" style={{ borderColor: ITEM_STATUS[drilledItem.status].colour }}>
+          <span data-status={drilledItem.status} className="inline-flex items-center gap-1 rounded-full border px-1.5 py-px text-xs font-medium" style={{ borderColor: ITEM_STATUS[drilledItem.status].colour }}>
             <span aria-hidden className="size-2 rounded-full" style={{ background: ITEM_STATUS[drilledItem.status].colour }} />
             {ITEM_STATUS[drilledItem.status].label}
           </span>
           <span className="min-w-0 truncate text-xs text-fg-tertiary">{drilledItem.outcome}</span>
+          {(drilledItem.depends_on.length > 0 || drilledItem.blocks.length > 0) && (
+            <div data-slot="drilled-item-deps" className="flex basis-full flex-wrap items-center gap-x-4 gap-y-1 pt-0.5 text-xs">
+              {drilledItem.depends_on.length > 0 && (
+                <span className="flex flex-wrap items-center gap-1.5">
+                  <span className="font-medium text-fg-tertiary">Depends on:</span>
+                  {drilledItem.depends_on.map((d) => (
+                    <a
+                      key={d.item}
+                      href={`#item-${d.item}`}
+                      data-dep-item={d.item}
+                      onClick={(e) => {
+                        e.preventDefault()
+                        setDrilled(d.item)
+                      }}
+                      className="rounded px-1 py-0.5 font-medium text-warning underline decoration-warning/40 underline-offset-2 hover:bg-warning-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                    >
+                      {d.name} · {d.count}
+                    </a>
+                  ))}
+                </span>
+              )}
+              {drilledItem.blocks.length > 0 && (
+                <span className="flex flex-wrap items-center gap-1.5">
+                  <span className="font-medium text-fg-tertiary">Blocks:</span>
+                  {drilledItem.blocks.map((d) => (
+                    <a
+                      key={d.item}
+                      href={`#item-${d.item}`}
+                      data-dep-item={d.item}
+                      onClick={(e) => {
+                        e.preventDefault()
+                        setDrilled(d.item)
+                      }}
+                      className="rounded px-1 py-0.5 font-medium text-warning underline decoration-warning/40 underline-offset-2 hover:bg-warning-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                    >
+                      {d.name} · {d.count}
+                    </a>
+                  ))}
+                </span>
+              )}
+            </div>
+          )}
         </div>
       )}
       <div className="relative min-h-0 flex-1 overflow-hidden bg-background">

@@ -401,6 +401,11 @@ pub struct LocalNodeStatus;
 /// and claims the single restart trigger (`true` iff the caller should spawn drain + exit 75).
 struct CommitApply(Option<UpdateReady>);
 
+/// `ask` (internal, from [`installer::SystemRestarter`]) → `()`: clears `restarting` and `ready`
+/// if a delegated desktop-host install handoff fails before shutdown so the node can report
+/// failure and accept a retry instead of staying stuck in `Updating`.
+pub(crate) struct ResetRestart;
+
 /// `ask` → [`UpdateSettings`]: current live channel and enabled state.
 pub struct GetSettings;
 
@@ -713,6 +718,14 @@ impl Message<CommitApply> for UpdateActor {
             return true;
         }
         false
+    }
+}
+
+impl Message<ResetRestart> for UpdateActor {
+    type Reply = ();
+    async fn handle(&mut self, _: ResetRestart, _: &mut Context<Self, Self::Reply>) {
+        self.restarting = false;
+        self.ready = None;
     }
 }
 
@@ -2005,7 +2018,8 @@ impl runtime::Plugin for UpdatePlugin {
         });
         use wire::RuntimeWire as _;
         let feed_rt = rt.clone();
-        let probe: Arc<dyn InstallProbe> = Arc::new(SystemInstallProbe);
+        let probe: Arc<dyn InstallProbe> =
+            Arc::new(SystemInstallProbe::with_data_dir(rt.data_dir.clone()));
         let u = evaluate_updateability(probe.as_ref(), &cfg, cfg!(debug_assertions));
         let actor = UpdateActor::spawn_with_mailbox(
             UpdateActor {
@@ -2341,7 +2355,13 @@ pub async fn apply_now(actor: &ActorRef<UpdateActor>) -> Result<UpdateApplyResul
                 .map_err(|e| format!("update actor unavailable: {e}"))?;
             if spawn {
                 tracing::info!("update_apply: {to} in place, scheduling detached restart");
-                restarter.schedule_restart(rt.clone(), kind, Some(exe));
+                restarter.schedule_restart(installer::RestartPlan {
+                    rt: rt.clone(),
+                    actor: actor.clone(),
+                    kind,
+                    from: from.clone(),
+                    to: Some(to.clone()),
+                });
             }
             Ok(UpdateApplyResult {
                 status: UpdateApplyStatus::Applied,
@@ -2366,7 +2386,13 @@ pub async fn apply_now(actor: &ActorRef<UpdateActor>) -> Result<UpdateApplyResul
                     tracing::info!(
                         "update_apply: already-applied {to} on disk, scheduling detached restart"
                     );
-                    restarter.schedule_restart(rt.clone(), kind, Some(exe));
+                    restarter.schedule_restart(installer::RestartPlan {
+                        rt: rt.clone(),
+                        actor: actor.clone(),
+                        kind,
+                        from: from.clone(),
+                        to: Some(to.clone()),
+                    });
                 }
                 Ok(UpdateApplyResult {
                     status: UpdateApplyStatus::Applied,
@@ -2428,7 +2454,13 @@ pub async fn apply_now(actor: &ActorRef<UpdateActor>) -> Result<UpdateApplyResul
                     .await
                     .map_err(|err| format!("update actor unavailable: {err}"))?;
                 if spawn {
-                    restarter.schedule_restart(rt.clone(), kind, Some(exe));
+                    restarter.schedule_restart(installer::RestartPlan {
+                        rt: rt.clone(),
+                        actor: actor.clone(),
+                        kind,
+                        from: from.clone(),
+                        to: Some(to.clone()),
+                    });
                 }
                 Ok(UpdateApplyResult {
                     status: UpdateApplyStatus::Applied,

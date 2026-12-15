@@ -158,6 +158,8 @@ pub mod transfer; // 139 W2
 mod view; // 176 E1
 pub(crate) use view::observed_state; // 208: the graph's node state
 mod waits;
+pub mod watchdog;
+pub use watchdog::{WatchdogRecovered, WatchdogSweep};
 #[cfg(not(target_os = "ios"))]
 pub use acp_resume::LastBootPass; // 146 D4
 pub use drain::{
@@ -627,7 +629,10 @@ impl LiveActor {
     /// never `kill()`, which drops the queued cancel with the mailbox.
     async fn stop(&self) {
         match self {
-            Self::Native(a) => transfer::stop_actor(a).await,
+            Self::Native(a) => {
+                let _ = a.tell(crate::loop_::MarkStopping).await;
+                transfer::stop_actor(a).await;
+            }
             #[cfg(not(target_os = "ios"))]
             Self::Acp(a) => transfer::stop_actor(a).await,
         }
@@ -2281,6 +2286,11 @@ impl Auth {
 
     /// The login `name` names: a kind's own, or an account instance's (its grant `oauth/<name>`).
     pub(crate) fn login_provider(&self, name: &str) -> Result<oauth::Provider, String> {
+        // Tests point a provider at a mock IdP on loopback; the real table is never touched.
+        #[cfg(test)]
+        if let Some(p) = crate::login_tile_tests::provider(name) {
+            return Ok(p);
+        }
         if let Some(p) = oauth::provider(name) {
             return Ok(p.clone());
         }

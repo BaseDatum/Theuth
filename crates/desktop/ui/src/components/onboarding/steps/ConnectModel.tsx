@@ -12,6 +12,7 @@ import { openLink } from '@/lib/open-link'
 import { isIos } from '@/lib/platform'
 import { queryKeys, useApi } from '@/lib/rpc'
 import { closeAuthBrowser, onAuthBrowserDismissed, openAuthBrowser } from '@/lib/tauri'
+import { useOauthTileSettings } from '@/lib/oauth-tile-settings'
 import { LOCAL, useEngines } from '@/link/engines'
 import { useQuerySupport } from '@/rpc/capabilities'
 import type { LocalServer } from '@/rpc/bindings/method.agent.output'
@@ -181,7 +182,7 @@ function Subscriptions({ login: state, setLogin }: { login: Login; setLogin(f: (
         await cancelling.current
         const url = await api.login(s.ns)
         setLogin((l) => (l.pending?.ns === s.ns ? { ...l, pending: { ns: s.ns, url } } : l))
-        if (isIos() && active === LOCAL) void openAuthBrowser(url, false)
+        if (isIos() && active === LOCAL && !useOauthTileSettings.getState().inTile) void openAuthBrowser(url, false)
       } catch (e) {
         setLogin((l) => (l.pending?.ns === s.ns ? { pending: null, failed: { ns: s.ns, message: errorText(e) } } : l))
       }

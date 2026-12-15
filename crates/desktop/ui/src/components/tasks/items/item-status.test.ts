@@ -3,14 +3,34 @@ import type { Item, ItemCounts, ItemStatus } from '@/rpc/bindings/method.tasks.o
 import { ITEM_STATUS, SEGMENTS, countLine, segments, splitItems, tint } from './item-status'
 
 const counts = (c: Partial<ItemCounts> = {}): ItemCounts => ({ backlog: 0, todo: 0, doing: 0, review: 0, blocked: 0, done: 0, cancelled: 0, ...c })
-const item = (name: string, status: ItemStatus, o: Partial<Item> = {}): Item =>
-  ({ id: name, name, outcome: '', owner: { type: 'user' }, project: null, is_upkeep: false, created_ms: 0, closed_ms: null, status, counts: counts(), waiting_on_you: [], cross_item_edges: [], tasks: [], events: [], ...o }) as Item
+const item = (name: string, status: ItemStatus, o: Partial<Item> = {}): Item => ({
+  id: name,
+  name,
+  outcome: '',
+  owner: { type: 'user' },
+  project: null,
+  is_upkeep: false,
+  created_ms: 0,
+  closed_ms: null,
+  status,
+  counts: counts(),
+  waiting_on_you: [],
+  cross_item_edges: [],
+  depends_on: [],
+  blocks: [],
+  tasks: [],
+  events: [],
+  ...o,
+})
 
-test('the status table: the five engine statuses, the labels and theme-token colours', () => {
-  expect(Object.keys(ITEM_STATUS).sort()).toEqual(['done', 'in_review', 'moving', 'ready', 'waiting'])
+test('the status table: the six engine statuses, distinct waiting vs blocked labels and theme-token colours', () => {
+  expect(Object.keys(ITEM_STATUS).sort()).toEqual(['blocked', 'done', 'in_review', 'moving', 'ready', 'waiting'])
   expect(ITEM_STATUS.moving).toMatchObject({ label: 'Moving', colour: 'var(--status-success-fg)' })
   expect(ITEM_STATUS.in_review).toMatchObject({ label: 'In review', colour: 'var(--status-info-fg)' })
   expect(ITEM_STATUS.waiting).toMatchObject({ label: 'Waiting', colour: 'var(--status-warning-fg)' })
+  expect(ITEM_STATUS.blocked).toMatchObject({ label: 'Blocked', colour: 'var(--status-danger-fg)' })
+  expect(ITEM_STATUS.waiting.colour).not.toBe(ITEM_STATUS.blocked.colour)
+  expect(ITEM_STATUS.waiting.label).not.toBe(ITEM_STATUS.blocked.label)
   expect(ITEM_STATUS.ready).toMatchObject({ label: 'Ready', colour: 'var(--muted-foreground)' })
   expect(ITEM_STATUS.done.label).toBe('Done')
   expect(ITEM_STATUS.done.colour).toBe('var(--fg-tertiary)')

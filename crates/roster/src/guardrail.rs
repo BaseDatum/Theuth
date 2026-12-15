@@ -65,6 +65,26 @@ impl GuardrailKind {
             Self::SpawnLoop => "spawn_loop",
         }
     }
+
+    /// Short "Why here" base reason label for Attention scoring (`score.rs`).
+    #[must_use]
+    pub const fn reason_text(self) -> &'static str {
+        match self {
+            Self::Pacer => "pacer pattern",
+            Self::SpawnLoop => "spawn loop",
+        }
+    }
+
+    /// Parse the detector kind from a `guardrail:<detector>:<scope>` Attention item id.
+    #[must_use]
+    pub fn from_attention_id(id: &str) -> Option<Self> {
+        let rest = id.strip_prefix("guardrail:")?;
+        match rest.split(':').next()? {
+            "pacer" => Some(Self::Pacer),
+            "spawn_loop" => Some(Self::SpawnLoop),
+            _ => None,
+        }
+    }
 }
 
 /// Active flag-only guardrail alert rendered as a single owner Attention item.

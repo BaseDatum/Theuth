@@ -3432,6 +3432,13 @@ impl Message<CancelTurn> for AcpChild {
     // `keep` (76 §7) is ignored: the harness owns the stream and its history;
     // theuth cannot persist a prefix into a transcript it does not write.
     async fn handle(&mut self, m: CancelTurn, ctx: &mut Context<Self, Self::Reply>) {
+        tracing::info!(
+            session = %self.id,
+            inflight = self.turn.is_some(),
+            drain_queue = m.drain_queue,
+            hold_queue = m.hold_queue,
+            "cancel turn"
+        );
         if m.drain_queue {
             self.drop_queued(|_| true, "stopped by parent", true).await;
         } else if m.hold_queue && self.turn.is_some() {

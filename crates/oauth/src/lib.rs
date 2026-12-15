@@ -1,6 +1,8 @@
 //! OAuth login plumbing shared by the agent (provider logins) and the tools
 //! plugin (MCP server logins); design doc 05.
 //!
+//! - [`tile`]: [`begin`], the one helper every harness-started flow opens its authorize URL
+//!   through (system browser, or theuth's browser tile when `oauth_in_tile` is on).
 //! - [`callback`]: one-shot loopback redirect listener, one per port.
 //! - [`Logins`]: the login tasks waiting on a browser, one per provider or server.
 //! - [`pkce`]: S256 verifier/challenge + CSRF state.
@@ -32,6 +34,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpSocket};
 use tokio::sync::{Notify, oneshot};
 use tokio::task::JoinHandle;
+
+pub mod tile;
+pub use tile::{Pending, Phase, Start, TileHost, begin, begin_with, set_host};
 
 /// How long a started login waits for the browser.
 pub const LOGIN_TIMEOUT: Duration = Duration::from_secs(300);

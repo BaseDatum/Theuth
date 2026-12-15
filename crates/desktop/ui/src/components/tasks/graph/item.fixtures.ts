@@ -59,6 +59,8 @@ export const item = (id: string, name: string, over: Partial<Item> & { waitsOn?:
     created_ms: 0,
     counts: counts({ doing: 1, todo: 2 }),
     cross_item_edges: waitsOn.map(([to, count]) => ({ from: id, to, count })),
+    depends_on: waitsOn.map(([to, count]) => ({ item: to, name: to, count })),
+    blocks: [],
     events: [],
     tasks: [],
     waiting_on_you: [],

@@ -7,6 +7,7 @@ import { Fragment, useEffect, useRef, useState } from 'react'
 import { notify as toast } from '@/lib/notify'
 import { isIos } from '@/lib/platform'
 import { closeAuthBrowser, onAuthBrowserDismissed, openAuthBrowser } from '@/lib/tauri'
+import { useOauthTileSettings } from '@/lib/oauth-tile-settings'
 import { type HomeAction, homeActions, homeChip, stateText } from '@/components/library/mcp-home'
 import { AlwaysAskSelect } from '@/components/library/AlwaysAskSelect'
 import { segments } from '@/components/library/names'
@@ -127,7 +128,7 @@ function useMcpActions(session: string | null): Actions {
     login: useAction(async (server: string) => {
       const local = active === LOCAL
       const url = await api.mcp_login(server)
-      if (isIos() && local) void openAuthBrowser(url, false)
+      if (isIos() && local && !useOauthTileSettings.getState().inTile) void openAuthBrowser(url, false)
       return { url, local }
     }),
     logout: useAction((server: string) => api.mcp_logout(server), { keys }),

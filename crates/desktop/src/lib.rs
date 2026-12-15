@@ -116,6 +116,7 @@ pub fn run() {
             // 240 §2.3: stop active window streams, restore moved windows, and tear down virtual displays.
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             window_driver::shutdown();
+            update::shutdown_host();
             quit::on_exit(app)
         }
         // 166 D2: a Dock click.
@@ -646,6 +647,7 @@ mod desktop {
             }
         });
         update::start(app);
+        update::start_host(app);
         models::start(app);
         Ok(())
     }

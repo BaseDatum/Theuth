@@ -58,7 +58,7 @@ pub fn base_class(item: &AttentionItem) -> BaseClass {
     match item.kind {
         K::Approval | K::Ask | K::Secret | K::Handoff | K::Decision | K::ContactFirst => StopsAgent,
         K::Resume => {
-            if id.starts_with("resume:boot:") {
+            if id.starts_with("resume:boot:") || id.starts_with("watchdog:") {
                 Notice
             } else {
                 StopsAgent
@@ -76,7 +76,9 @@ pub fn base_class(item: &AttentionItem) -> BaseClass {
         }
         K::Review | K::Hire => Yours,
         K::Budget => {
-            if item.id.starts_with("limit:") || paused_budget(item) {
+            if id.starts_with("guardrail:") {
+                Notice
+            } else if id.starts_with("limit:") || paused_budget(item) {
                 Yours
             } else {
                 Notice
@@ -128,6 +130,9 @@ pub fn base_text(item: &AttentionItem) -> &'static str {
     if id.starts_with("resume:boot:") {
         return "restart notice";
     }
+    if id.starts_with("watchdog:") {
+        return "watchdog recovery";
+    }
     if id.starts_with("misplaced:") {
         return "agent elsewhere";
     }
@@ -136,6 +141,10 @@ pub fn base_text(item: &AttentionItem) -> &'static str {
     }
     if id.starts_with("contact_roster:") {
         return "mesh alert";
+    }
+    if id.starts_with("guardrail:") {
+        return crate::guardrail::GuardrailKind::from_attention_id(id)
+            .map_or("guardrail", crate::guardrail::GuardrailKind::reason_text);
     }
     match item.kind {
         K::Home => "machine offline",
@@ -520,6 +529,51 @@ mod tests {
         assert_eq!(base_text(&it("misplaced:t", K::Home, 0)), "agent elsewhere");
         assert_eq!(base_text(&it("node:e", K::Home, 0)), "machine offline");
         assert_eq!(base_text(&it("contact_roster:r", K::Node, 0)), "mesh alert");
+    }
+
+    #[test]
+    fn guardrail_items_name_the_detector_not_budget() {
+        let pacer = it("guardrail:pacer:s-1", K::Budget, 0);
+        assert_eq!(base_class(&pacer), BaseClass::Notice);
+        assert_eq!(base_text(&pacer), "pacer pattern");
+        let (s, reasons) = score(&pacer, &w(), NOW);
+        assert_eq!(s, 120);
+        assert_eq!(reasons.len(), 1);
+        assert_eq!(
+            (
+                reasons[0].signal,
+                reasons[0].points,
+                reasons[0].text.as_str()
+            ),
+            (S::Base, 120, "pacer pattern")
+        );
+        assert!(!reasons[0].text.contains("budget"));
+
+        let spawn_loop = it("guardrail:spawn_loop:s-2", K::Budget, 0);
+        assert_eq!(base_class(&spawn_loop), BaseClass::Notice);
+        assert_eq!(base_text(&spawn_loop), "spawn loop");
+        let (s, reasons) = score(&spawn_loop, &w(), NOW);
+        assert_eq!(s, 120);
+        assert_eq!(
+            (
+                reasons[0].signal,
+                reasons[0].points,
+                reasons[0].text.as_str()
+            ),
+            (S::Base, 120, "spawn loop")
+        );
+        assert!(!reasons[0].text.contains("budget"));
+
+        let unknown = it("guardrail:future_detector:s-3", K::Budget, 0);
+        assert_eq!(base_class(&unknown), BaseClass::Notice);
+        assert_eq!(base_text(&unknown), "guardrail");
+        assert!(!base_text(&unknown).contains("budget"));
+
+        // Flag-only guardrail items stay notices even if the detail happens to start with "paused".
+        let mut paused_detail = it("guardrail:pacer:s-4", K::Budget, 0);
+        paused_detail.detail = Some("paused waiting for reply".into());
+        assert_eq!(base_class(&paused_detail), BaseClass::Notice);
+        assert_eq!(base_text(&paused_detail), "pacer pattern");
     }
 
     #[test]

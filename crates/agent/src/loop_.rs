@@ -820,6 +820,37 @@ pub(crate) fn bounded_usage_limit_reset_ms(
 /// `tell` (from the turn task to its own session): the turn ended.
 pub struct TurnDone(SessionState);
 
+/// `tell` (from [`spawn_turn_task`] to its own session): the turn ended with
+/// its spawn generation so a late handback after dead-task recovery is ignored.
+struct TurnTaskDone {
+    turn_gen: u64,
+    state: SessionState,
+}
+
+/// Outcome of [`RecoverDeadTurn`] when the turn task exited without handing
+/// back state.
+#[derive(Clone, Debug, kameo::Reply)]
+pub(crate) struct RecoveredTurn {
+    pub turn: Option<TurnId>,
+    pub detail: String,
+}
+
+/// `ask` → `Option<RecoveredTurn>`: supervisor watchdog probe. Recovers a
+/// session whose `inflight` is set while its tracked turn task has already
+/// finished without delivering [`TurnTaskDone`]; no-op returning `None` otherwise.
+pub(crate) struct RecoverDeadTurn;
+
+/// `tell` (from `LiveActor::stop`): the actor is being unloaded, so dead-turn
+/// recovery during the preceding `CancelTurn` must not open a new turn for
+/// queued inputs right before shutdown.
+pub(crate) struct MarkStopping;
+
+/// Test hook: abort the tracked turn task's tokio handle directly and wait
+/// until `is_finished()` becomes `true`, simulating a turn task that died
+/// without delivering [`TurnTaskDone`].
+#[cfg(test)]
+pub(crate) struct AbortTurnTaskForTest;
+
 /// `tell` (from the supervisor's `Drain`, 109 §9.2): the engine is leaving.
 /// The running turn opens no further model call — its next `round` writes
 /// `suspended` and stops — so the next start resumes from the journal.
@@ -1231,6 +1262,14 @@ pub struct Session {
     /// never runs them. Left only by [`ReleaseHeld`], withdraw or discard. In memory only,
     /// like the queue itself.
     held: Vec<Queued>,
+    /// Handle and recovery context of the spawned turn task; `None` when idle.
+    turn_task: Option<TurnTask>,
+    /// Monotonic counter incremented on each turn spawn so a stale handback
+    /// after dead-task recovery is ignored.
+    turn_gen: u64,
+    /// Set by [`MarkStopping`] right before `stop_gracefully()` so recovery
+    /// during unload never drains queued inputs into a fresh turn.
+    stopping: bool,
 }
 
 impl Actor for Session {
@@ -1259,6 +1298,9 @@ impl Actor for Session {
         _: ActorStopReason,
     ) -> Result<(), Infallible> {
         self.shared.closed.cancel();
+        if let Some(c) = &self.inflight {
+            c.cancel();
+        }
         if let Some(h) = self.pause_all_waiter.take() {
             h.abort();
         }
@@ -1548,7 +1590,8 @@ impl Current {
     }
 }
 
-/// What a panicking turn task still owes the actor.
+/// What a panicking or dead turn task still owes the actor.
+#[derive(Clone)]
 struct GuardedTurn {
     shared: Shared,
     turn: Option<TurnId>,
@@ -1556,6 +1599,40 @@ struct GuardedTurn {
     scope: Option<Uuid>,
     /// A contact cap was installed. A normal exit clears it in [`Turn::drive`].
     clear_limits: bool,
+}
+
+/// Shared one-shot callback invoked if a turn task panics or dies without
+/// delivering [`TurnTaskDone`].
+type OnTurnDead = Arc<Mutex<Option<Box<dyn FnOnce(&str) + Send>>>>;
+
+/// Tracked turn task kept on [`Session`] so [`CancelTurn`] and the supervisor
+/// watchdog can detect a task that exited without delivering [`TurnTaskDone`].
+struct TurnTask {
+    handle: tokio::task::AbortHandle,
+    done_sent: Arc<std::sync::atomic::AtomicBool>,
+    guard: GuardedTurn,
+    on_dead: OnTurnDead,
+}
+
+impl TurnTask {
+    /// `true` once the spawned task exited without delivering [`TurnTaskDone`].
+    /// `done_sent` is stored with `Release` before the future returns, so
+    /// observing `is_finished() && !done_sent` proves [`TurnTaskDone`] will
+    /// never arrive.
+    fn is_dead(&self) -> bool {
+        self.handle.is_finished() && !self.done_sent.load(Ordering::Acquire)
+    }
+
+    fn fire_on_dead(&self, msg: &str) {
+        if let Some(cb) = self
+            .on_dead
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+        {
+            cb(msg);
+        }
+    }
 }
 
 /// One delegated reply, sent at most once. The panic path calls [`ReplySlot::fail`]
@@ -1589,26 +1666,48 @@ impl<R> ReplySlot<R> {
 }
 
 /// Spawn `fut` as the turn task. A panic is logged, shown in the chat, and the
-/// actor still receives [`TurnDone`] with state rebuilt from the store — the
+/// actor still receives [`TurnTaskDone`] with state rebuilt from the store — the
 /// undo / [`RestartTurn`] path (`Store::frame` + [`SessionState::resume`] + the
-/// visible plan) — so `inflight` clears and queued inputs run.
+/// visible plan) — so `inflight` clears and queued inputs run. Returns a
+/// [`TurnTask`] handle so [`CancelTurn`] and the supervisor watchdog can run
+/// the same recovery if the task ever exits without sending [`TurnTaskDone`].
 fn spawn_turn_task(
+    turn_gen: u64,
     guard: GuardedTurn,
     me: ActorRef<Session>,
     fut: impl Future<Output = SessionState> + Send + 'static,
     on_panic: impl FnOnce(&str) + Send + 'static,
-) {
-    tokio::spawn(async move {
+) -> TurnTask {
+    let done_sent = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let done_sent_task = Arc::clone(&done_sent);
+    let on_dead: OnTurnDead = Arc::new(Mutex::new(Some(Box::new(on_panic))));
+    let on_dead_task = Arc::clone(&on_dead);
+    let guard_task = guard.clone();
+    let join = tokio::spawn(async move {
         let state = match AssertUnwindSafe(fut).catch_unwind().await {
             Ok(state) => state,
             Err(payload) => {
                 let msg = panic_payload(&payload);
-                on_panic(&msg);
-                recover_panicked_turn(&guard, &msg).await
+                if let Some(cb) = on_dead_task
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .take()
+                {
+                    cb(&msg);
+                }
+                recover_panicked_turn(&guard_task, &msg).await
             }
         };
-        let _ = me.tell(TurnDone(state)).await;
+        if me.tell(TurnTaskDone { turn_gen, state }).await.is_ok() {
+            done_sent_task.store(true, Ordering::Release);
+        }
     });
+    TurnTask {
+        handle: join.abort_handle(),
+        done_sent,
+        guard,
+        on_dead,
+    }
 }
 
 fn panic_payload(payload: &Box<dyn std::any::Any + Send>) -> String {
@@ -1844,6 +1943,9 @@ impl Session {
             quiet: Vec::new(),
             pause_all_waiter: None,
             held: Vec::new(),
+            turn_task: None,
+            turn_gen: 0,
+            stopping: false,
         }
     }
 
@@ -2019,6 +2121,57 @@ impl Session {
             turn,
         })
         .await;
+    }
+
+    /// Spawn a guarded turn task and store its handle on `self` so
+    /// [`CancelTurn`] and [`RecoverDeadTurn`] can recover if it ever exits
+    /// without delivering [`TurnTaskDone`].
+    fn spawn_turn(
+        &mut self,
+        guard: GuardedTurn,
+        me: ActorRef<Self>,
+        fut: impl Future<Output = SessionState> + Send + 'static,
+        on_panic: impl FnOnce(&str) + Send + 'static,
+    ) {
+        self.turn_gen = self.turn_gen.wrapping_add(1);
+        let turn_gen = self.turn_gen;
+        self.turn_task = Some(spawn_turn_task(turn_gen, guard, me, fut, on_panic));
+    }
+
+    /// `true` when `inflight` is set and the tracked turn task has already
+    /// finished without delivering [`TurnTaskDone`].
+    fn turn_task_dead(&self) -> bool {
+        self.inflight.is_some() && self.turn_task.as_ref().is_some_and(TurnTask::is_dead)
+    }
+
+    /// If `inflight` is set and the tracked turn task exited without handing
+    /// back state, run fix 2's recovery ([`recover_panicked_turn`]), restore
+    /// `self` to idle, and drain queued batches.
+    async fn recover_if_dead(
+        &mut self,
+        me: &ActorRef<Self>,
+        trigger: &'static str,
+    ) -> Option<RecoveredTurn> {
+        if !self.turn_task_dead() {
+            return None;
+        }
+        let task = self.turn_task.take()?;
+        let reason = format!("turn task exited without handing back state ({trigger})");
+        tracing::warn!(
+            session = %self.shared.id,
+            turn = ?task.guard.turn,
+            trigger,
+            "recovering session whose turn task already exited"
+        );
+        task.fire_on_dead(&reason);
+        let turn = task.guard.turn;
+        let state = recover_panicked_turn(&task.guard, &reason).await;
+        self.turn_gen = self.turn_gen.wrapping_add(1);
+        self.finish_turn(state, me).await;
+        Some(RecoveredTurn {
+            turn,
+            detail: reason,
+        })
     }
 
     /// The idle state, with any pending undo cut committed first: this is the
@@ -2557,7 +2710,7 @@ impl Session {
         let shared = task.shared.clone();
         let scope = task.scope.scope;
         let clear_limits = task.scope.cap.is_some();
-        spawn_turn_task(
+        self.spawn_turn(
             GuardedTurn {
                 shared,
                 turn: Some(turn),
@@ -3155,7 +3308,7 @@ impl Message<Resume> for Session {
         let scope = task.scope.scope;
         let clear_limits = task.scope.cap.is_some();
         let turn = plan.turn;
-        spawn_turn_task(
+        self.spawn_turn(
             GuardedTurn {
                 shared,
                 turn: Some(turn),
@@ -3809,7 +3962,17 @@ impl Message<RestartTurn> for Session {
 impl Message<CancelTurn> for Session {
     type Reply = ();
 
-    async fn handle(&mut self, m: CancelTurn, _: &mut Context<Self, Self::Reply>) {
+    async fn handle(&mut self, m: CancelTurn, ctx: &mut Context<Self, Self::Reply>) {
+        let inflight = self.inflight.is_some();
+        let task_dead = self.turn_task_dead();
+        tracing::info!(
+            session = %self.shared.id,
+            inflight,
+            task_dead,
+            drain_queue = m.drain_queue,
+            hold_queue = m.hold_queue,
+            "cancel turn"
+        );
         if let Some(c) = &self.inflight {
             *self.shared.keep.lock() = m.keep;
             c.cancel();
@@ -3837,6 +4000,48 @@ impl Message<CancelTurn> for Session {
                 }
             }
         }
+        if task_dead {
+            let me = ctx.actor_ref().clone();
+            self.recover_if_dead(&me, "cancel").await;
+        }
+    }
+}
+
+impl Message<RecoverDeadTurn> for Session {
+    type Reply = Option<RecoveredTurn>;
+
+    async fn handle(
+        &mut self,
+        _: RecoverDeadTurn,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let me = ctx.actor_ref().clone();
+        self.recover_if_dead(&me, "watchdog").await
+    }
+}
+
+impl Message<MarkStopping> for Session {
+    type Reply = ();
+
+    async fn handle(&mut self, _: MarkStopping, _: &mut Context<Self, Self::Reply>) {
+        self.stopping = true;
+    }
+}
+
+#[cfg(test)]
+impl Message<AbortTurnTaskForTest> for Session {
+    type Reply = bool;
+
+    async fn handle(&mut self, _: AbortTurnTaskForTest, _: &mut Context<Self, Self::Reply>) -> bool {
+        let Some(task) = self.turn_task.as_ref() else {
+            return false;
+        };
+        task.handle.abort();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while !task.handle.is_finished() && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        task.handle.is_finished()
     }
 }
 
@@ -4599,7 +4804,7 @@ impl Message<CompactNow> for Session {
         let CompactNow { style, head } = m;
         let reply_slot = ReplySlot::new(tx);
         let reply_ok = Arc::clone(&reply_slot);
-        spawn_turn_task(
+        self.spawn_turn(
             GuardedTurn {
                 shared,
                 turn: None,
@@ -4649,7 +4854,7 @@ impl Message<SetMemoryNow> for Session {
         let me = ctx.actor_ref().clone();
         let reply_slot = ReplySlot::new(tx);
         let reply_ok = Arc::clone(&reply_slot);
-        spawn_turn_task(
+        self.spawn_turn(
             GuardedTurn {
                 shared,
                 turn: None,
@@ -4693,7 +4898,7 @@ impl Message<HarvestNow> for Session {
         let me = ctx.actor_ref().clone();
         let reply_slot = ReplySlot::new(tx);
         let reply_ok = Arc::clone(&reply_slot);
-        spawn_turn_task(
+        self.spawn_turn(
             GuardedTurn {
                 shared,
                 turn: None,
@@ -4721,23 +4926,44 @@ impl Message<HarvestNow> for Session {
 impl Message<TurnDone> for Session {
     type Reply = ();
 
+    async fn handle(&mut self, TurnDone(state): TurnDone, ctx: &mut Context<Self, Self::Reply>) {
+        let me = ctx.actor_ref().clone();
+        self.finish_turn(state, &me).await;
+    }
+}
+
+impl Message<TurnTaskDone> for Session {
+    type Reply = ();
+
+    async fn handle(&mut self, m: TurnTaskDone, ctx: &mut Context<Self, Self::Reply>) {
+        if self.inflight.is_none() || self.turn_gen != m.turn_gen {
+            tracing::warn!(
+                session = %self.shared.id,
+                got_gen = m.turn_gen,
+                cur_gen = self.turn_gen,
+                "ignoring stale TurnTaskDone from already-recovered turn"
+            );
+            return;
+        }
+        let me = ctx.actor_ref().clone();
+        self.finish_turn(m.state, &me).await;
+    }
+}
+
+impl Session {
     /// The state is back: tell the supervisor first (47 §4.2: this handback,
     /// not `TurnFinished`, is the runner's own idle transition), then start
     /// the next queued batch (50 §6.3: the oldest input's scope and what it
     /// admits), whose tickets stayed pending meanwhile. A batch of nothing
     /// but suppressed peer input starts no turn; the next batch is tried.
-    async fn handle(
-        &mut self,
-        TurnDone(mut state): TurnDone,
-        ctx: &mut Context<Self, Self::Reply>,
-    ) {
+    async fn finish_turn(&mut self, mut state: SessionState, me: &ActorRef<Self>) {
         // 212 §8.3: a `set_status` title stands like a rename.
         if std::mem::take(&mut state.status_titled) {
             self.titled = true;
         }
         // 220 hook B: the planned nudge goes through the mailbox like an RPC's.
         if let Some(plan) = state.nudge_plan.take() {
-            let me = ctx.actor_ref().downgrade();
+            let me = me.downgrade();
             tokio::spawn(async move {
                 if let Some(me) = me.upgrade() {
                     let _ = me
@@ -4759,6 +4985,7 @@ impl Message<TurnDone> for Session {
         let parked_event = state.parked_event.take();
         self.state = Some(state);
         self.inflight = None;
+        self.turn_task = None;
         self.resumed = None;
         self.scope = TurnScope::default();
         if let Some(turn) = self.entered.take() {
@@ -4780,8 +5007,10 @@ impl Message<TurnDone> for Session {
                 .await;
             return;
         }
-        let me = ctx.actor_ref().clone();
-        self.drain_queued_batches(&me, true).await;
+        if self.stopping {
+            return;
+        }
+        self.drain_queued_batches(me, true).await;
     }
 }
 
@@ -9163,16 +9392,17 @@ impl Turn {
             ls.trims += 1;
             if keep_from > 0 {
                 let last_cut_seq = self.state.history[keep_from - 1].0;
+                let removed = keep_from.saturating_sub(pinned_keep.len());
                 self.state.history.drain(..keep_from);
                 if !pinned_keep.is_empty() {
                     let tail_rest = std::mem::take(&mut self.state.history);
                     self.state.history = pinned_keep;
                     self.state.history.extend(tail_rest);
                 }
-                // `ls` borrows `state.log_state`: clamp through the disjoint fields.
+                // `ls` borrows `state.log_state`: shift and clamp through the disjoint fields.
                 let n = self.state.history.len();
-                self.since = self.since.min(n);
-                self.hint_since = self.hint_since.min(n);
+                self.since = self.since.saturating_sub(removed).min(n);
+                self.hint_since = self.hint_since.saturating_sub(removed).min(n);
                 ls.first_seq = self
                     .state
                     .history
@@ -9310,12 +9540,15 @@ impl Turn {
             // 201 §8 (P4): images leaving the tail gain a description in
             // the background; the next generation shows it.
             endless.describe_left(id, left_from, g.first_seq, self.vision_model());
+            let removed = keep_from.saturating_sub(pinned_keep.len());
             self.state.history.drain(..keep_from);
             if !pinned_keep.is_empty() {
                 let tail_rest = std::mem::take(&mut self.state.history);
                 self.state.history = pinned_keep;
                 self.state.history.extend(tail_rest);
             }
+            self.since = self.since.saturating_sub(removed);
+            self.hint_since = self.hint_since.saturating_sub(removed);
             self.clamp_history_cursors();
             self.state.head = None;
             let kept = tail::bytes(&self.state.history);
@@ -23915,6 +24148,610 @@ mod tests {
         assert!(
             !query.contains("KEPT_TAIL_SENTINEL"),
             "clamped cursor must not rewind over the already-hinted tail, got {query:?}"
+        );
+    }
+
+    /// `Turn::log_tail` drains the oldest turns from `state.history`; both
+    /// `hint_since` and `since` must shift back by the net rows removed (not
+    /// merely clamp to `len`) so they keep pointing at the same message, with
+    /// and without a pinned survivor in the cut prefix.
+    #[tokio::test]
+    async fn log_tail_drain_keeps_hint_since_on_same_message() {
+        use crate::context_marks::{MarkKind, MarkTarget};
+
+        let dir = crate::test_dir("log-tail-hint-since");
+        let db = dir.path().join("sessions.sqlite");
+        let store = Store::open(&db, None).await.unwrap();
+        let log = crate::log_index::LogIndex::open(
+            dir.path().join("log.sqlite"),
+            db,
+            crate::LogConfig::default(),
+        )
+        .await
+        .unwrap();
+
+        for pin_prefix in [false, true] {
+            let id = SessionId::new();
+            store
+                .create_session(id, "fake/m", None, None, None)
+                .await
+                .unwrap();
+            store
+                .set_session_memory(id, MemoryMode::Log)
+                .await
+                .unwrap();
+            store
+                .set_endless_tail(
+                    id,
+                    Some(crate::TailOverride {
+                        mode: crate::TailMode::Fixed,
+                        low: 8_000.0,
+                        high: 16_000.0,
+                    }),
+                )
+                .await
+                .unwrap();
+
+            let s0 = store
+                .append(id, &ChatMessage::user("PINNED_PREFIX_TURN0"))
+                .await
+                .unwrap();
+            let _s1 = store
+                .append(
+                    id,
+                    &ChatMessage::assistant(format!("a0 {}", "x".repeat(10_000))),
+                )
+                .await
+                .unwrap();
+            let _s2 = store.append(id, &ChatMessage::user("t1")).await.unwrap();
+            let _s3 = store
+                .append(
+                    id,
+                    &ChatMessage::assistant(format!("a1 {}", "y".repeat(10_000))),
+                )
+                .await
+                .unwrap();
+            let s4 = store
+                .append(id, &ChatMessage::user("KEPT_BEFORE_CURSOR"))
+                .await
+                .unwrap();
+            let s5 = store
+                .append(
+                    id,
+                    &ChatMessage::assistant(format!("KEPT_AT_CURSOR {}", "z".repeat(500))),
+                )
+                .await
+                .unwrap();
+            let s6 = store
+                .append(id, &ChatMessage::user("KEPT_AFTER_CURSOR"))
+                .await
+                .unwrap();
+            let s7 = store
+                .append(
+                    id,
+                    &ChatMessage::assistant(format!("KEPT_LAST {}", "w".repeat(500))),
+                )
+                .await
+                .unwrap();
+
+            if pin_prefix {
+                store
+                    .add_context_marks(
+                        id,
+                        MarkKind::Pin,
+                        &[MarkTarget::SeqRange { from: s0, to: s0 }],
+                        "keep pinned prefix",
+                    )
+                    .await
+                    .unwrap();
+            }
+
+            let (mut s, _rx) =
+                gateway_session(dir.path(), store.clone(), id, "http://127.0.0.1:1".into()).await;
+            s = s.with_log(log.clone());
+            let (epoch, head, history) = store.frame(id).await.unwrap();
+            let mut turn = Turn::new(
+                s.shared.clone(),
+                Some(TurnId::new()),
+                CancellationToken::new(),
+                SessionState::resume(epoch, head, history),
+            );
+            // Cursor sits on `s5` inside the tail that will survive the drain.
+            turn.hint_since = 5;
+            turn.since = 5;
+            assert_eq!(turn.state.history[turn.hint_since].0, s5);
+
+            let view = turn.log_tail(&log, 200_000, false, false).await.unwrap();
+            assert!(view.trimmed, "log_tail should trigger trim (pin={pin_prefix})");
+
+            let kept_seqs: Vec<i64> = turn.state.history.iter().map(|(s, _)| *s).collect();
+            let expected_seqs = if pin_prefix {
+                vec![s0, s4, s5, s6, s7]
+            } else {
+                vec![s4, s5, s6, s7]
+            };
+            assert_eq!(kept_seqs, expected_seqs, "pin={pin_prefix}");
+
+            let expected_idx = if pin_prefix { 2 } else { 1 };
+            assert_eq!(
+                turn.hint_since, expected_idx,
+                "log_tail must shift hint_since to keep pointing at s5 (pin={pin_prefix})"
+            );
+            assert_eq!(
+                turn.since, expected_idx,
+                "log_tail must shift since to keep pointing at s5 (pin={pin_prefix})"
+            );
+            assert_eq!(turn.state.history[turn.hint_since].0, s5);
+            assert_eq!(turn.state.history[turn.since].0, s5);
+
+            let query = hint_query(hint_history_since(&turn.state.history, turn.hint_since));
+            assert!(
+                query.contains("KEPT_AT_CURSOR") && query.contains("KEPT_AFTER_CURSOR"),
+                "hint round after log_tail drain must see messages from s5 onward, got {query:?}"
+            );
+            assert!(
+                !query.contains("KEPT_BEFORE_CURSOR"),
+                "hint round after log_tail drain must not repeat messages before s5, got {query:?}"
+            );
+        }
+    }
+
+    /// `Turn::endless_tail` drains the oldest turns from `state.history`; both
+    /// `hint_since` and `since` must shift back by the net rows removed (not
+    /// merely clamp to `len`) so they keep pointing at the same message, with
+    /// and without a pinned survivor in the cut prefix.
+    #[tokio::test]
+    async fn endless_tail_drain_keeps_hint_since_on_same_message() {
+        use crate::context_marks::{MarkKind, MarkTarget};
+
+        let dir = crate::test_dir("endless-tail-hint-since");
+        let db = dir.path().join("sessions.sqlite");
+        let store = Store::open(&db, None).await.unwrap();
+        let rt = Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+        let endless = crate::Endless::new(
+            store.clone(),
+            rt,
+            Client::new().unwrap(),
+            Auth::stub(dir.path()),
+            Arc::new(models::Catalog::load(dir.path())),
+            crate::EndlessConfig::default(),
+            None,
+        );
+
+        for pin_prefix in [false, true] {
+            let id = SessionId::new();
+            store
+                .create_session(id, "fake/m", None, None, None)
+                .await
+                .unwrap();
+            store
+                .set_session_memory(id, MemoryMode::Endless)
+                .await
+                .unwrap();
+            store
+                .set_endless_tail(
+                    id,
+                    Some(crate::TailOverride {
+                        mode: crate::TailMode::Fixed,
+                        low: 8_000.0,
+                        high: 16_000.0,
+                    }),
+                )
+                .await
+                .unwrap();
+
+            let s0 = store
+                .append(id, &ChatMessage::user("PINNED_PREFIX_TURN0"))
+                .await
+                .unwrap();
+            let _s1 = store
+                .append(
+                    id,
+                    &ChatMessage::assistant(format!("a0 {}", "x".repeat(10_000))),
+                )
+                .await
+                .unwrap();
+            let _s2 = store.append(id, &ChatMessage::user("t1")).await.unwrap();
+            let _s3 = store
+                .append(
+                    id,
+                    &ChatMessage::assistant(format!("a1 {}", "y".repeat(10_000))),
+                )
+                .await
+                .unwrap();
+            let s4 = store
+                .append(id, &ChatMessage::user("KEPT_BEFORE_CURSOR"))
+                .await
+                .unwrap();
+            let s5 = store
+                .append(
+                    id,
+                    &ChatMessage::assistant(format!("KEPT_AT_CURSOR {}", "z".repeat(500))),
+                )
+                .await
+                .unwrap();
+            let s6 = store
+                .append(id, &ChatMessage::user("KEPT_AFTER_CURSOR"))
+                .await
+                .unwrap();
+            let s7 = store
+                .append(
+                    id,
+                    &ChatMessage::assistant(format!("KEPT_LAST {}", "w".repeat(500))),
+                )
+                .await
+                .unwrap();
+
+            if pin_prefix {
+                store
+                    .add_context_marks(
+                        id,
+                        MarkKind::Pin,
+                        &[MarkTarget::SeqRange { from: s0, to: s0 }],
+                        "keep pinned prefix",
+                    )
+                    .await
+                    .unwrap();
+            }
+
+            endless
+                .attach(
+                    id,
+                    crate::endless::Attached {
+                        model: Resolved {
+                            id: "fake/m".into(),
+                            genai: "fake::m".into(),
+                            provider: Some("fake".into()),
+                            model: None,
+                        },
+                        effort: None,
+                        agent: "theuth".into(),
+                        store: None,
+                    },
+                )
+                .await
+                .unwrap();
+            endless
+                .start_generation(id, Some(0), 64_000, false)
+                .await
+                .unwrap();
+
+            let (mut s, _rx) =
+                gateway_session(dir.path(), store.clone(), id, "http://127.0.0.1:1".into()).await;
+            s = s.with_endless(endless.clone());
+            let (epoch, head, history) = store.frame(id).await.unwrap();
+            let mut turn = Turn::new(
+                s.shared.clone(),
+                Some(TurnId::new()),
+                CancellationToken::new(),
+                SessionState::resume(epoch, head, history),
+            );
+            // Cursor sits on `s5` inside the tail that will survive the drain.
+            turn.hint_since = 5;
+            turn.since = 5;
+            assert_eq!(turn.state.history[turn.hint_since].0, s5);
+
+            let view = turn.endless_tail(&endless, 200_000, false).await.unwrap();
+            assert!(
+                view.trimmed,
+                "endless_tail should trigger trim (pin={pin_prefix})"
+            );
+
+            let kept_seqs: Vec<i64> = turn.state.history.iter().map(|(s, _)| *s).collect();
+            let expected_seqs = if pin_prefix {
+                vec![s0, s4, s5, s6, s7]
+            } else {
+                vec![s4, s5, s6, s7]
+            };
+            assert_eq!(kept_seqs, expected_seqs, "pin={pin_prefix}");
+
+            let expected_idx = if pin_prefix { 2 } else { 1 };
+            assert_eq!(
+                turn.hint_since, expected_idx,
+                "endless_tail must shift hint_since to keep pointing at s5 (pin={pin_prefix})"
+            );
+            assert_eq!(
+                turn.since, expected_idx,
+                "endless_tail must shift since to keep pointing at s5 (pin={pin_prefix})"
+            );
+            assert_eq!(turn.state.history[turn.hint_since].0, s5);
+            assert_eq!(turn.state.history[turn.since].0, s5);
+
+            let query = hint_query(hint_history_since(&turn.state.history, turn.hint_since));
+            assert!(
+                query.contains("KEPT_AT_CURSOR") && query.contains("KEPT_AFTER_CURSOR"),
+                "hint round after endless_tail drain must see messages from s5 onward, got {query:?}"
+            );
+            assert!(
+                !query.contains("KEPT_BEFORE_CURSOR"),
+                "hint round after endless_tail drain must not repeat messages before s5, got {query:?}"
+            );
+        }
+    }
+
+    /// Fake OpenAI server whose first request blocks until `release` fires (or
+    /// the client drops the connection), and whose subsequent requests return
+    /// a valid SSE completion.
+    async fn fake_openai_blocking_first() -> (
+        String,
+        Arc<std::sync::atomic::AtomicUsize>,
+        Arc<tokio::sync::Notify>,
+    ) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}/v1/", listener.local_addr().unwrap());
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let release = Arc::new(tokio::sync::Notify::new());
+        let (counter, rel) = (hits.clone(), release.clone());
+        tokio::spawn(async move {
+            let usage = r#"{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}"#;
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let n = counter.fetch_add(1, Ordering::SeqCst) + 1;
+                let rel = rel.clone();
+                let body = sse(usage);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let _ = sock.read(&mut buf).await;
+                    if n == 1 {
+                        rel.notified().await;
+                        return;
+                    }
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                    let _ = sock.shutdown().await;
+                });
+            }
+        });
+        (base_url, hits, release)
+    }
+
+    /// Minimal `tracing::Subscriber` that records formatted log lines into a
+    /// shared `Vec<String>` without touching global state.
+    struct LogCapture(Arc<Mutex<Vec<String>>>);
+
+    struct LogVisitor(String);
+
+    impl tracing::field::Visit for LogVisitor {
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+            use std::fmt::Write as _;
+            let _ = write!(self.0, " {}={:?}", field.name(), value);
+        }
+    }
+
+    impl tracing::Subscriber for LogCapture {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn max_level_hint(&self) -> Option<tracing::metadata::LevelFilter> {
+            Some(tracing::metadata::LevelFilter::TRACE)
+        }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            let mut v = LogVisitor(String::new());
+            event.record(&mut v);
+            self.0
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .push(v.0);
+        }
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
+    /// 01a25bee-7807: Stop (`CancelTurn`) on a session whose turn task already
+    /// exited without delivering `TurnDone` recovers it within 1 s, emits the
+    /// recovery error/TurnFinished, and drains queued inputs so they run.
+    #[test]
+    fn stop_recovers_dead_turn_within_one_second_and_runs_queued_input() {
+        crate::with_test_registry(async {
+            use kameo::actor::Spawn as _;
+
+            let scratch = crate::test_dir("stop-dead-turn-queue");
+            let dir = scratch.path();
+            tools::registry::start(&Runtime::new(figment::Figment::new(), dir.to_path_buf()))
+                .await
+                .unwrap();
+            let store = Store::open_memory().await.unwrap();
+            let id = SessionId::new();
+            store
+                .create_session(id, "fake/m", None, None, None)
+                .await
+                .unwrap();
+            let (base_url, hits, release) = fake_openai_blocking_first().await;
+            let (sess, mut rx) = gateway_session(dir, store.clone(), id, base_url).await;
+            let actor = Session::spawn_with_mailbox(sess, runtime::subscriber_mailbox());
+
+            // 1. Start a real turn that blocks on the fake model call.
+            actor.tell(plain_input("first")).await.unwrap();
+            let hit_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+            while hits.load(Ordering::SeqCst) == 0 && tokio::time::Instant::now() < hit_deadline {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert_eq!(hits.load(Ordering::SeqCst), 1, "first turn must reach model");
+            assert!(actor.ask(IsRunning).await.unwrap());
+
+            // 2. Queue a follow-up input behind the running turn.
+            actor
+                .tell(plain_input("queued-after-dead-turn"))
+                .await
+                .unwrap();
+
+            // 3. Kill the turn task directly without sending TurnDone (simulating a wedged session).
+            assert!(
+                actor.ask(AbortTurnTaskForTest).await.unwrap(),
+                "turn task handle must be tracked and abortable"
+            );
+            assert!(
+                actor.ask(IsRunning).await.unwrap(),
+                "session must still look running after its turn task died"
+            );
+
+            // 4. Press Stop (CancelTurn): must recover within 1 s and run the queued input.
+            let stop_at = Instant::now();
+            actor
+                .ask(CancelTurn {
+                    keep: None,
+                    drain_queue: false,
+                    hold_queue: false,
+                })
+                .await
+                .unwrap();
+            let cancel_elapsed = stop_at.elapsed();
+            assert!(
+                cancel_elapsed < Duration::from_secs(1),
+                "CancelTurn recovery took {cancel_elapsed:?} (>= 1 s)"
+            );
+
+            let mut saw_error = false;
+            let mut saw_queued_started = false;
+            let mut saw_queued_finished = false;
+            let mut seen = Vec::new();
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+            while tokio::time::Instant::now() < deadline && !saw_queued_finished {
+                match tokio::time::timeout(Duration::from_millis(100), rx.recv()).await {
+                    Ok(Some(AgentEvent::Error { session, message, .. }))
+                        if session == id && message.contains("exited without handing back state") =>
+                    {
+                        saw_error = true;
+                    }
+                    Ok(Some(AgentEvent::TurnStarted { session, text, .. }))
+                        if session == id && text == "queued-after-dead-turn" =>
+                    {
+                        saw_queued_started = true;
+                    }
+                    Ok(Some(AgentEvent::TurnFinished { session, .. }))
+                        if session == id && saw_queued_started =>
+                    {
+                        saw_queued_finished = true;
+                    }
+                    Ok(Some(ev)) => seen.push(format!("{ev:?}")),
+                    Ok(None) => panic!("event bus closed"),
+                    Err(_) => {}
+                }
+            }
+            assert!(saw_error, "Stop must emit recovery Error (seen {seen:?})");
+            assert!(
+                saw_queued_started,
+                "queued input must start after dead turn recovers (seen {seen:?})"
+            );
+            assert!(
+                saw_queued_finished,
+                "queued input must finish (hits={}, seen={seen:?})",
+                hits.load(Ordering::SeqCst)
+            );
+            assert!(
+                wait_not_running(&actor, Duration::from_secs(1)).await,
+                "session must return to idle"
+            );
+            let msgs = store.messages(id).await.unwrap();
+            assert!(
+                msgs.iter()
+                    .any(|(_, m)| text_of(&m.content).contains("queued-after-dead-turn")),
+                "queued input must persist after dead-turn recovery"
+            );
+            release.notify_waiters();
+            actor.kill();
+        });
+    }
+
+    /// 01a25bee-7807: Stop (`CancelTurn`) on a wedged session with no queued
+    /// input returns it to idle within 1 s AND logs every `CancelTurn`.
+    #[test]
+    fn stop_on_dead_turn_returns_to_idle_within_one_second_and_logs() {
+        let logs = Arc::new(Mutex::new(Vec::<String>::new()));
+        let sub = LogCapture(Arc::clone(&logs));
+        let id = tracing::subscriber::with_default(sub, || {
+            crate::with_test_registry(async {
+                use kameo::actor::Spawn as _;
+
+                tracing::callsite::rebuild_interest_cache();
+                let scratch = crate::test_dir("stop-dead-turn-idle");
+                let dir = scratch.path();
+                tools::registry::start(&Runtime::new(figment::Figment::new(), dir.to_path_buf()))
+                    .await
+                    .unwrap();
+                let store = Store::open_memory().await.unwrap();
+                let id = SessionId::new();
+                store
+                    .create_session(id, "fake/m", None, None, None)
+                    .await
+                    .unwrap();
+                let (base_url, hits, release) = fake_openai_blocking_first().await;
+                let (sess, _rx) = gateway_session(dir, store.clone(), id, base_url).await;
+                let actor = Session::spawn_with_mailbox(sess, runtime::subscriber_mailbox());
+
+                actor.tell(plain_input("hang")).await.unwrap();
+                let hit_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+                while hits.load(Ordering::SeqCst) == 0 && tokio::time::Instant::now() < hit_deadline
+                {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                assert_eq!(hits.load(Ordering::SeqCst), 1);
+                assert!(actor.ask(AbortTurnTaskForTest).await.unwrap());
+                assert!(actor.ask(IsRunning).await.unwrap());
+
+                tracing::callsite::rebuild_interest_cache();
+                let stop_at = Instant::now();
+                actor
+                    .ask(CancelTurn {
+                        keep: None,
+                        drain_queue: false,
+                        hold_queue: false,
+                    })
+                    .await
+                    .unwrap();
+                assert!(
+                    !actor.ask(IsRunning).await.unwrap(),
+                    "session must be idle immediately after CancelTurn recovers dead turn"
+                );
+                assert!(
+                    stop_at.elapsed() < Duration::from_secs(1),
+                    "CancelTurn must return session to idle within 1 s"
+                );
+
+                // Even an idle CancelTurn must still log.
+                actor
+                    .ask(CancelTurn {
+                        keep: None,
+                        drain_queue: false,
+                        hold_queue: false,
+                    })
+                    .await
+                    .unwrap();
+
+                release.notify_waiters();
+                actor.kill();
+                id
+            })
+        });
+
+        let captured = logs.lock().unwrap_or_else(|p| p.into_inner());
+        let id_str = id.to_string();
+        let cancel_lines: Vec<&String> = captured
+            .iter()
+            .filter(|l| l.contains("cancel turn") && l.contains(&id_str))
+            .collect();
+        assert!(
+            cancel_lines.len() >= 2,
+            "every CancelTurn must write a log line naming the session; got {captured:?}"
+        );
+        assert!(
+            cancel_lines
+                .iter()
+                .any(|l| l.contains("inflight=true") && l.contains("task_dead=true")),
+            "dead-turn CancelTurn log must report inflight=true task_dead=true; got {cancel_lines:?}"
+        );
+        assert!(
+            cancel_lines.iter().any(|l| l.contains("inflight=false")),
+            "idle CancelTurn log must still be emitted; got {cancel_lines:?}"
         );
     }
 }

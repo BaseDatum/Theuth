@@ -401,10 +401,18 @@ impl Message<Login> for Agents {
             .auth
             .instance(&m.provider)
             .map_or(m.provider.as_str(), |k| &k.ns);
-        if self.auth.instances_of(kind).is_empty() {
-            oauth::open_browser(&url);
-        }
+        let open = self.auth.instances_of(kind).is_empty();
         let cursor = kind == "cursor";
+        // The one place the URL opens: the system browser, or the browser tile.
+        let finish = oauth::begin(
+            oauth::Start {
+                label: &m.provider,
+                url: &url,
+                open,
+            },
+            finish,
+        )
+        .await;
         let me = ctx.actor_ref().clone();
         let rt = self.rt.clone();
         let provider = m.provider.clone();

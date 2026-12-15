@@ -1,10 +1,10 @@
-import { ChevronRight, MoreHorizontal } from 'lucide-react'
-import { type DragEvent, type HTMLAttributes, type ReactNode, useId, useMemo, useRef, useState } from 'react'
+import { ArrowRight, ChevronRight, MoreHorizontal } from 'lucide-react'
+import { type DragEvent, type HTMLAttributes, type ReactNode, useCallback, useId, useMemo, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { type Lens, inLens } from '@/lib/lens'
 import { cn } from '@/lib/utils'
-import type { Item, ItemCounts, Task } from '@/rpc/bindings/method.tasks.output'
+import type { Item, ItemCounts, ItemDep, Task } from '@/rpc/bindings/method.tasks.output'
 import { useQuerySupport } from '@/rpc/capabilities'
 import { type BoardSearch } from '../boardMemory'
 import { ITEM_STATUS, SEGMENTS, countLine, segments, splitItems, tint } from './item-status'
@@ -57,31 +57,61 @@ function MoveToItem({ task, from, targets, onMove }: { task: Task; from: string;
   )
 }
 
+/** A clickable item dependency chip used in the card's "Waiting on" strip and expanded detail row. */
+function DepLink({ dep, prefix, slot, onOpen }: { dep: ItemDep; prefix?: string; slot?: string; onOpen: (id: string) => void }) {
+  return (
+    <a
+      href={`#item-${dep.item}`}
+      data-slot={slot}
+      data-dep-item={dep.item}
+      onClick={(e) => {
+        e.preventDefault()
+        onOpen(dep.item)
+      }}
+      className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-medium text-warning underline decoration-warning/40 underline-offset-2 hover:bg-warning-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 pointer-coarse:min-h-11"
+    >
+      <ArrowRight className="size-3 shrink-0" aria-hidden />
+      <span>
+        {prefix ? `${prefix} ` : ''}
+        {dep.name} · {dep.count}
+      </span>
+    </a>
+  )
+}
+
 /**
- * One item: a collapsed row (name and outcome, the bar and its count line, the status pill, a "waiting on you" badge) whose
- * button opens the item's tasks. The whole block is a drop target for a dragged task.
+ * One item: a collapsed row (name and outcome, the bar and its count line, the status pill, a "waiting on you" badge,
+ * and any cross-item "Waiting on <item> · N" link) whose button opens the item's detail and tasks. The whole block is a
+ * drop target for a dragged task.
  */
 function ItemBlock({
   row,
   open,
   onToggle,
+  onOpenItem,
   over,
   dropProps,
+  sectionRef,
   children,
 }: {
   row: ItemRow
   open: boolean
   onToggle: () => void
+  onOpenItem: (id: string) => void
   over: boolean
   dropProps: HTMLAttributes<HTMLElement>
+  sectionRef: (el: HTMLElement | null) => void
   children: ReactNode
 }) {
   const { item, counts } = row
   const status = ITEM_STATUS[item.status]
   const panel = useId()
   const waiting = item.waiting_on_you.length
+  const firstDep = item.depends_on[0]
+  const extraDeps = item.depends_on.length > 1 ? item.depends_on.length - 1 : 0
+  const hasDepsDetail = item.depends_on.length > 0 || item.blocks.length > 0
   return (
-    <section data-item-id={item.id} data-drop-over={over || undefined} {...dropProps} className={cn('mb-2 rounded-[10px] border border-border-subtle bg-layer-1', over && 'border-primary bg-primary/10 ring-2 ring-primary')}>
+    <section ref={sectionRef} data-item-id={item.id} data-drop-over={over || undefined} {...dropProps} className={cn('mb-2 rounded-[10px] border border-border-subtle bg-layer-1', over && 'border-primary bg-primary/10 ring-2 ring-primary')}>
       <button
         type="button"
         aria-expanded={open}
@@ -115,14 +145,45 @@ function ItemBlock({
         </span>
         <span
           data-slot="status"
+          data-status={item.status}
           className="order-2 justify-self-end rounded-full border px-[9px] py-[3px] text-xs whitespace-nowrap md:order-3"
           style={{ color: status.colour, borderColor: tint(status.colour, 45), background: tint(status.colour, 12) }}
         >
           {status.label}
         </span>
       </button>
+      {firstDep && (
+        <div data-slot="waiting-on-dep" className="-mt-1 flex flex-wrap items-center gap-1.5 pr-3.5 pb-2.5 pl-8.5 text-xs text-fg-secondary">
+          <DepLink dep={firstDep} prefix="Waiting on" slot="waiting-on-dep-link" onOpen={onOpenItem} />
+          {extraDeps > 0 && (
+            <span data-slot="waiting-on-dep-more" className="rounded-full border border-border-subtle bg-layer-2 px-1.5 py-px text-[11px] font-medium text-fg-tertiary">
+              +{extraDeps}
+            </span>
+          )}
+        </div>
+      )}
       {open && (
         <div id={panel} className="px-3.5 pb-3">
+          {hasDepsDetail && (
+            <div data-slot="item-deps" className="mb-2.5 flex flex-wrap items-center gap-x-4 gap-y-1.5 rounded-md border border-border-subtle bg-layer-2/50 px-2.5 py-1.5 text-xs">
+              {item.depends_on.length > 0 && (
+                <div data-slot="item-depends-on" className="flex flex-wrap items-center gap-1">
+                  <span className="font-medium text-fg-tertiary">Depends on:</span>
+                  {item.depends_on.map((dep) => (
+                    <DepLink key={dep.item} dep={dep} onOpen={onOpenItem} />
+                  ))}
+                </div>
+              )}
+              {item.blocks.length > 0 && (
+                <div data-slot="item-blocks" className="flex flex-wrap items-center gap-1">
+                  <span className="font-medium text-fg-tertiary">Blocks:</span>
+                  {item.blocks.map((dep) => (
+                    <DepLink key={dep.item} dep={dep} onOpen={onOpenItem} />
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
           {children}
         </div>
       )}
@@ -162,6 +223,7 @@ export function ItemsBoard({
   const [foldOpen, setFoldOpen] = useState(false)
   const [over, setOver] = useState<string | null>(null)
   const dragRef = useRef<Drag | null>(null)
+  const sectionRefs = useRef<Map<string, HTMLElement>>(new Map())
   const doneId = useId()
 
   const scoped = useMemo(() => (items.data ?? []).filter((i) => !lens || inLens(lens, i.project ?? null)), [items.data, lens])
@@ -173,6 +235,24 @@ export function ItemsBoard({
   const openRows = open.flatMap((i) => byItem.get(i.id) ?? [])
   const doneRows = done.flatMap((i) => byItem.get(i.id) ?? [])
   const total = openRows.reduce((n, r) => n + openTasks(r.counts), 0)
+
+  const openItem = useCallback(
+    (id: string) => {
+      if (doneRows.some((r) => r.item.id === id)) setFoldOpen(true)
+      setOpenIds((s) => {
+        if (s.has(id)) return s
+        const next = new Set(s)
+        next.add(id)
+        return next
+      })
+      queueMicrotask(() => {
+        const el = sectionRefs.current.get(id)
+        el?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' })
+        el?.querySelector<HTMLButtonElement>('button[aria-expanded]')?.focus()
+      })
+    },
+    [doneRows],
+  )
 
   if (!supported) return <p role="status" className="p-6 text-center text-sm text-fg-tertiary">Items are not available on this engine.</p>
   if (items.isPending) return <p role="status" className="p-6 text-center text-sm text-fg-tertiary">Loading items…</p>
@@ -224,7 +304,19 @@ export function ItemsBoard({
     actions: <MoveToItem task={t} from={from} targets={targets} onMove={(id, item) => move.mutate({ id, item })} />,
   })
   const block = (row: ItemRow) => (
-    <ItemBlock key={row.item.id} row={row} open={openIds.has(row.item.id)} onToggle={() => toggle(row.item.id)} over={over === row.item.id} dropProps={drop(row.item.id)}>
+    <ItemBlock
+      key={row.item.id}
+      row={row}
+      open={openIds.has(row.item.id)}
+      onToggle={() => toggle(row.item.id)}
+      onOpenItem={openItem}
+      over={over === row.item.id}
+      dropProps={drop(row.item.id)}
+      sectionRef={(el) => {
+        if (el) sectionRefs.current.set(row.item.id, el)
+        else sectionRefs.current.delete(row.item.id)
+      }}
+    >
       {row.tasks.length === 0 ? (
         <p className="py-2 text-sm text-fg-tertiary">No tasks in this item.</p>
       ) : (

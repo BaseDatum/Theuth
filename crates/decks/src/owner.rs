@@ -154,6 +154,7 @@ impl SharedDeckState {
         self.session_index
             .lock()
             .insert(session_id, deck_id.to_owned());
+        tools::seat::set_deck_session(session_id, deck_id);
     }
 
     pub fn deck_for_session(&self, session_id: SessionId) -> Option<String> {
@@ -185,6 +186,15 @@ impl SharedDeckState {
 
     pub fn mark_deleted(&self, deck_id: &str) {
         self.deleted_decks.lock().insert(deck_id.to_owned());
+        let sessions: Vec<SessionId> = self
+            .session_index
+            .lock()
+            .iter()
+            .filter_map(|(sid, did)| (did == deck_id).then_some(*sid))
+            .collect();
+        for sid in sessions {
+            tools::seat::clear_deck_session(sid);
+        }
         if let Some(tok) = self.cancel_tokens.lock().remove(deck_id) {
             tok.cancel();
         }

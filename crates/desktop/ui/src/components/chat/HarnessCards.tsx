@@ -99,13 +99,26 @@ export const anomalyWindow = (windowMs: number): string => `last ${humanSecs(win
 
 /** A team-health wake (`<anomaly>`): the agent, the rule, the value against its threshold, the window and the sessions
  * that contributed, as links. A body that did not parse shows its text as written, never a half-empty card. */
-function AnomalyCard({ anomaly: { text, fields }, task }: { anomaly: Anomaly; task: string | undefined }) {
+function AnomalyCard({ anomaly: { text, fields }, task, count }: { anomaly: Anomaly; task: string | undefined; count: number | undefined }) {
   const head = (
     <div className={ANOMALY_HEAD}>
       <Badge variant="outline" className={ANOMALY_BADGE}>
         Anomaly
       </Badge>
-      <span>team health · wake, {task === undefined ? 'no task' : `task ${shortId(task)}`}</span>
+      {count !== undefined && count > 1 && <Badge variant="outline">×{count}</Badge>}
+      <span>
+        team health · wake,{' '}
+        {task === undefined ? (
+          'no task'
+        ) : (
+          <>
+            task{' '}
+            <Link to="/tasks/$id" params={{ id: task }} title={task} className="font-mono text-fg-accent underline underline-offset-2">
+              {shortId(task)}
+            </Link>
+          </>
+        )}
+      </span>
     </div>
   )
   if (fields === undefined) {
@@ -135,7 +148,7 @@ function AnomalyCard({ anomaly: { text, fields }, task }: { anomaly: Anomaly; ta
           <b>{value}</b> against a threshold of <b>{threshold}</b>
           <div className="relative mt-1.5 h-1.5 w-52 max-w-full rounded-full bg-layer-3" role="img" aria-label={`${value} of ${threshold}`}>
             <i className="absolute inset-y-0 left-0 rounded-full bg-danger" style={{ width: `${(value / scale) * 100}%` }} />
-            <u className="absolute -top-0.5 -bottom-0.5 w-0.5 bg-foreground no-underline" style={{ left: `${(threshold / scale) * 100}%` }} />
+            <u className="absolute -top-0.5 -bottom-0.5 w-0.5 bg-foreground no-underline" style={{ left: `min(${(threshold / scale) * 100}%, calc(100% - 2px))` }} />
           </div>
         </dd>
         <dt className="text-fg-tertiary">Window</dt>
@@ -147,7 +160,7 @@ function AnomalyCard({ anomaly: { text, fields }, task }: { anomaly: Anomaly; ta
             : sessions.map((session, i) => (
                 <span key={session}>
                   {i > 0 && ' · '}
-                  <Link to="/c/$session" params={{ session }} className="font-mono text-xs text-fg-accent underline underline-offset-2">
+                  <Link to="/c/$session" params={{ session }} title={session} className="font-mono text-xs text-fg-accent underline underline-offset-2">
                     {session.slice(0, 8)}
                   </Link>
                 </span>
@@ -158,7 +171,11 @@ function AnomalyCard({ anomaly: { text, fields }, task }: { anomaly: Anomaly; ta
             <dt className="text-fg-tertiary">Tasks</dt>
             <dd className="min-w-0 font-mono text-xs leading-5 break-all">
               {staleDoing.map((id) => (
-                <div key={id}>{id}</div>
+                <div key={id}>
+                  <Link to="/tasks/$id" params={{ id }} title={id} className="text-fg-accent underline underline-offset-2">
+                    {id}
+                  </Link>
+                </div>
               ))}
             </dd>
           </>
@@ -169,7 +186,7 @@ function AnomalyCard({ anomaly: { text, fields }, task }: { anomaly: Anomaly; ta
 }
 
 export function WakeCard({ task, title, reason, count, state, owner, reviewer, thread, body, roster, comments, anomaly }: Extract<Entry, { kind: 'wake' }>) {
-  if (anomaly !== undefined) return <AnomalyCard anomaly={anomaly} task={task} />
+  if (anomaly !== undefined) return <AnomalyCard anomaly={anomaly} task={task} count={count} />
   return (
     <div className={SHELL}>
       <div className="flex flex-wrap items-center gap-1.5 text-xs text-fg-secondary">

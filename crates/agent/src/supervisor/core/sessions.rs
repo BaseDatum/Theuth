@@ -1169,7 +1169,7 @@ impl Agents {
         };
         let parent = live.parent.as_ref().map(|(p, _)| *p);
         live.actor.stop().await;
-        self.running.remove(&session);
+        let was_running = self.running.remove(&session);
         self.running_turn_seq.remove(&session);
         // 178 F5: its turn is gone with the actor; a kept entry would leave
         // the next turn (here or after a move back) without a timer.
@@ -1183,6 +1183,10 @@ impl Agents {
         if let Some(p) = parent {
             self.recheck_suppressed_for(p).await;
         }
+        if was_running {
+            self.emit_activity_changed(session).await;
+        }
+        tracing::info!(%session, was_running, "unloaded session");
         true
     }
 

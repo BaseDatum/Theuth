@@ -7,7 +7,7 @@ use agent::{
     AgentInfo, Agents, CloseResult, DeleteSession, LeaveSession, ListAgents, ListProjectStyles,
     ListSessions, LoadSession, Loaded, OwnerStopSubagent, PinSession, ProjectStyle, ResumePrivate,
     SessionCost, SessionCostQuery, SessionOpen, SessionSummary, SetProjectStyle, SetSessionProject,
-    SpendReport, SpendReportQuery, StopChildReceipt, UserRenameSession,
+    SpendReport, SpendReportQuery, StopChildReceipt, UnloadSession, UserRenameSession,
 };
 use jsonrpsee::Extensions;
 use jsonrpsee::core::{RpcResult, async_trait};
@@ -83,6 +83,13 @@ pub trait AgentSessionsApi {
     /// follows on the stream. Refused while any of them is mid-turn.
     #[method(name = "delete_session", with_extensions)]
     async fn delete_session(&self, session: SessionId) -> RpcResult<()>;
+    /// Unload a session's live actor from memory without deleting its history:
+    /// cancels any in-flight turn, stops the actor, and clears running state so
+    /// the next open or message loads fresh from the store. Owner-only; works
+    /// for root desks and subagents alike. Returns `true` if a live actor was
+    /// unloaded, `false` if already unloaded.
+    #[method(name = "unload_session", with_extensions)]
+    async fn unload_session(&self, session: SessionId) -> RpcResult<bool>;
     /// Stop any session (and its descendants / queued spawns) as the owner: cancels
     /// in-flight turns, drains queued follow-ups, unloads idle actors, and by default
     /// (`kill_jobs: true`) kills background jobs/PTYs and cancels pending reminders.
@@ -248,6 +255,19 @@ impl AgentSessionsApiServer for Server {
             return Ok(r);
         }
         ask::<Agents, _>(agent::AGENT_ACTOR, DeleteSession { session }).await
+    }
+
+    async fn unload_session(&self, ext: &Extensions, session: SessionId) -> RpcResult<bool> {
+        rpc_core::owner(ext)?;
+        if forward::hooks_installed() {
+            self.authorize_fwd(ext, session).await?;
+            if let Some(r) = forward::route(ext, session, "unload_session", (session,)).await? {
+                return Ok(r);
+            }
+        } else {
+            self.authorize(ext, session).await?;
+        }
+        ask::<Agents, _>(agent::AGENT_ACTOR, UnloadSession { session }).await
     }
 
     async fn subagent_stop(

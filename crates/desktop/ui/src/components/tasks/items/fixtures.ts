@@ -29,6 +29,8 @@ export const item = (i: Partial<Item> & Pick<Item, 'id' | 'status'>, tasks: Task
   counts: tally(tasks),
   waiting_on_you: [],
   cross_item_edges: [],
+  depends_on: [],
+  blocks: [],
   events: [],
   ...i,
   tasks: tasks.map((t) => ({ ...t, item: i.id })),

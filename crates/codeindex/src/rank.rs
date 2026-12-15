@@ -753,7 +753,8 @@ fn is_snake_or_camel(s: &str) -> bool {
 }
 
 /// What [`persist`] wrote. `file_inserts` / `symbol_inserts` are the
-/// `INSERT` statements inside the single rank transaction, not the row counts.
+/// `INSERT` statements inside the rank transaction, not the row counts;
+/// `commits` is the SQLite commit count observed on the rank write.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Persisted {
     /// Graph nodes (files) whose rank was written.
@@ -766,6 +767,8 @@ pub struct Persisted {
     pub file_inserts: usize,
     /// `INSERT` statements used for `symbols.rank`.
     pub symbol_inserts: usize,
+    /// SQLite transaction commits observed during [`store::update_ranks`].
+    pub commits: usize,
 }
 
 /// Recompute the unpersonalised ranks (entry-point seeded, 60 §17 item 9)
@@ -794,6 +797,7 @@ pub async fn persist(pool: &SqlitePool) -> anyhow::Result<Persisted> {
         symbol_rows: symbols.len(),
         file_inserts: wrote.files,
         symbol_inserts: wrote.symbols,
+        commits: wrote.commits,
     })
 }
 
