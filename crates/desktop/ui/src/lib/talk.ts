@@ -5,10 +5,20 @@
 import { useSyncExternalStore } from 'react'
 import { notify as toast } from '@/lib/notify'
 import { chime } from '@/lib/cue'
+import {
+  IOS_CALL_SAMPLE_RATE,
+  type IosCallEvent,
+  getNativeCallStatus,
+  onNativeCallEvent,
+  startNativeCall,
+  stopNativeCall,
+} from '@/lib/ios-call'
 import { closeTap, openTap, type Tap, wireTap } from '@/lib/mic-tap'
+import { isIos } from '@/lib/platform'
 import * as speech from '@/lib/speech'
 import { useTalkSettings } from '@/lib/talk-settings'
 import { LOCAL, useEngines } from '@/link/engines'
+import { exportIdentitySecrets } from '@/link/keys'
 import type { Api } from '@/rpc/bindings/client'
 import type { Aec } from "@/rpc/bindings/method.talk.output"
 import type { State } from "@/rpc/bindings/method.talk.output"
@@ -176,6 +186,8 @@ export function onLevels(cb: (levels: number[]) => void): () => void {
 }
 /** A2: `Submitted` seen and the turn has not left `listening` yet — the next `thinking` is the model taking it. */
 let committed = false
+/** True while an iOS native CallKit call owns the live audio and Noise link. */
+let nativeCall = false
 
 function set(next: Talk): void {
   if (next === talk) return
@@ -222,7 +234,8 @@ export function handle(e: SubEvent): void {
       // A2: the turn cue — the state leaves `listening` for `thinking` after the user's utterance was committed
       // (`Submitted`). Not a typed turn elsewhere (no `Submitted`), not a barge-in resume (`Holding` → `Speaking`),
       // never while the user speaks (the gate closed before the submit). Only the client that owns the talk chimes.
-      if (e.state === 'thinking' && talk.state === 'listening' && committed && talk.mine && useTalkSettings.getState().cue) {
+      // On iOS native CallKit calls, never touch WebAudio (`speech.unlock`).
+      if (e.state === 'thinking' && talk.state === 'listening' && committed && talk.mine && !nativeCall && useTalkSettings.getState().cue) {
         chime(speech.unlock('talk'))
       }
       if (e.state !== 'listening') committed = false
@@ -235,7 +248,7 @@ export function handle(e: SubEvent): void {
       set({ ...talk, degraded: NO_AEC })
       return
     case 'Flush':
-      if (talk.mine) speech.stop()
+      if (talk.mine && !nativeCall) speech.stop()
       return
     case 'Submitted':
       // The user's utterance is committed; `TalkState thinking` follows and plays the cue.
@@ -244,6 +257,7 @@ export function handle(e: SubEvent): void {
       return
     case 'TalkFinished':
       committed = false
+      nativeCall = false
       endAudio()
       set(OFF)
       if (e.reason.reason === 'error') toast.error(e.reason.message)
@@ -253,21 +267,116 @@ export function handle(e: SubEvent): void {
   }
 }
 
+/** Mirror one native iOS CallKit event into the Talk store (exported for unit tests). */
+export function handleNativeCallEvent(ev: IosCallEvent): void {
+  switch (ev.kind) {
+    case 'connected':
+      nativeCall = true
+      committed = false
+      set({
+        ...talk,
+        phase: 'on',
+        id: ev.talkId,
+        session: ev.sessionId,
+        state: ev.state,
+        mine: true,
+        subs: talk.id === ev.talkId ? talk.subs : NO_SUBTITLES,
+      })
+      return
+    case 'reattached':
+      nativeCall = true
+      set({ ...talk, phase: 'on', id: ev.talkId, state: ev.state, mine: true })
+      return
+    case 'talk_event':
+      handle(ev.event)
+      return
+    case 'speech_finished':
+      handle({
+        type: 'SpeechFinished',
+        id: ev.id,
+        session: ev.session,
+        reason: ev.reason,
+        sink: ev.sink,
+      })
+      return
+    case 'playing':
+      handle({ type: 'Playing', speech: ev.speech, cut: ev.cut })
+      return
+    case 'ended':
+      nativeCall = false
+      committed = false
+      set(OFF)
+      if (ev.reason !== 'stopped' && ev.reason !== 'user_ended') {
+        toast.error(ev.reason)
+      }
+      return
+    default:
+      return
+  }
+}
+
+/** Re-sync the Talk store from native iOS CallKit state (e.g. after unlocking or returning to the app). */
+export async function syncNativeCallStatus(): Promise<void> {
+  const snap = await getNativeCallStatus()
+  if (!snap.active) {
+    if (nativeCall || talk.mine) {
+      nativeCall = false
+      committed = false
+      set(OFF)
+    }
+    return
+  }
+  nativeCall = true
+  const sameTalk = snap.talkId !== null && talk.id === snap.talkId
+  const baseSubs = sameTalk ? talk.subs : NO_SUBTITLES
+  set({
+    ...talk,
+    phase: 'on',
+    id: snap.talkId,
+    session: snap.sessionId,
+    state: snap.state,
+    mine: true,
+    subs: {
+      ...baseSubs,
+      agent: snap.agentSubtitle || baseSubs.agent,
+      user: snap.userSubtitle,
+    },
+  })
+}
+
 /** Wire `TalkEvent`s (and `SpeechFinished` for the agent line) to the store; once per app boot. Returns the unsubscribe. */
 export function installTalkListeners(): () => void {
+  const busHandle = (e: SubEvent) => {
+    // While an iOS CallKit call owns the live session, native `ios-call-event` is the single event source.
+    if (nativeCall) return
+    handle(e)
+  }
   const offs = [
-    on("talk.events@1", 'TalkStarted', handle),
-    on("talk.events@1", 'TalkState', handle),
-    on("talk.events@1", 'Heard', handle),
-    on("talk.events@1", 'TalkLevel', handle),
-    on("talk.events@1", 'Saying', handle),
-    on("talk.events@1", 'Submitted', handle),
-    on("talk.events@1", 'Interrupted', handle),
-    on("talk.events@1", 'Flush', handle),
-    on("talk.events@1", 'Degraded', handle),
-    on("talk.events@1", 'TalkFinished', handle),
-    on("voice.events@1", 'SpeechFinished', handle),
+    on("talk.events@1", 'TalkStarted', busHandle),
+    on("talk.events@1", 'TalkState', busHandle),
+    on("talk.events@1", 'Heard', busHandle),
+    on("talk.events@1", 'TalkLevel', busHandle),
+    on("talk.events@1", 'Saying', busHandle),
+    on("talk.events@1", 'Submitted', busHandle),
+    on("talk.events@1", 'Interrupted', busHandle),
+    on("talk.events@1", 'Flush', busHandle),
+    on("talk.events@1", 'Degraded', busHandle),
+    on("talk.events@1", 'TalkFinished', busHandle),
+    on("voice.events@1", 'SpeechFinished', busHandle),
   ]
+  if (isIos()) {
+    offs.push(onNativeCallEvent(handleNativeCallEvent))
+    if (typeof document !== 'undefined') {
+      const onVisibility = () => {
+        if (document.visibilityState === 'visible') {
+          void syncNativeCallStatus().catch(() => undefined)
+        }
+      }
+      document.addEventListener('visibilitychange', onVisibility)
+      offs.push(() => document.removeEventListener('visibilitychange', onVisibility))
+    }
+    void syncNativeCallStatus().catch(() => undefined)
+  }
   return () => {
     for (const off of offs) off()
   }
@@ -275,6 +384,10 @@ export function installTalkListeners(): () => void {
 
 /** `talk_status` → attach to a talk another window (or this one, before a reload) is running; ours no longer. */
 export async function refreshStatus(api: Api): Promise<void> {
+  if (isIos()) {
+    await syncNativeCallStatus().catch(() => undefined)
+    if (nativeCall) return
+  }
   const st = await api.talk_status()
   if (!st.active) {
     if (!talk.mine) set(OFF)
@@ -288,14 +401,52 @@ export async function refreshStatus(api: Api): Promise<void> {
 }
 
 /**
- * Start a talk on `session` (§5.1). A local peer hands the daemon the devices (`sink: device`); a relay client
- * (`useEngines.active !== LOCAL`, the dictation rule) taps its own mic inside this gesture and plays the Opus
- * leg (`sink: client`). Already talking on `session` → nothing to do; on another → refused by the daemon
- * ("already talking") and toasted.
+ * Start a talk on `session` (§5.1). On iOS, ALWAYS runs as a native CallKit system call against the
+ * paired remote engine (zero WKWebView/web-audio dependency). On desktop/web, a local peer hands the
+ * daemon the devices (`sink: device`) and a relay client taps its mic and plays Opus through `speech.ts`.
  */
 export async function start(api: Api, session: string): Promise<void> {
   if (talk.phase !== 'off') return
   set({ ...OFF, phase: 'starting', session, mine: true })
+  if (isIos()) {
+    try {
+      const { active, engines } = useEngines.getState()
+      const engine = active !== LOCAL ? engines.find((e) => e.id === active) : undefined
+      if (!engine) {
+        throw new Error('Select a paired remote engine to use Talk on iPhone.')
+      }
+      const secrets = await exportIdentitySecrets(engine.kind === 'mesh' ? engine.id : undefined)
+      const relayUrl = `${engine.secure ? 'wss' : 'ws'}://${engine.relayHost}`
+      nativeCall = true
+      const snap = await startNativeCall({
+        relayUrl,
+        engineId: engine.id,
+        engineName: engine.meshName ?? engine.name,
+        sessionId: session,
+        sampleRate: IOS_CALL_SAMPLE_RATE,
+        devicePrivateB64: secrets.devicePrivateB64,
+        deviceMlkemSeedB64: secrets.deviceMlkemSeedB64,
+        deviceMldsaSeedB64: secrets.deviceMldsaSeedB64,
+        ...(engine.mlkemPub !== undefined ? { engineMlkemPubB64: engine.mlkemPub } : {}),
+        ...(engine.mldsaPub !== undefined ? { engineMldsaPubB64: engine.mldsaPub } : {}),
+      })
+      if (snapshot().phase === 'starting') {
+        set({
+          ...snapshot(),
+          phase: 'on',
+          id: snap.talkId,
+          session: snap.sessionId ?? session,
+          state: snap.state,
+          mine: true,
+        })
+      }
+    } catch (e) {
+      nativeCall = false
+      set(OFF)
+      toast.error(e instanceof Error ? e.message : String(e))
+    }
+    return
+  }
   const remote = useEngines.getState().active !== LOCAL
   // Inside the gesture: the context the A2 chime plays on (a relay client's tap takes the same hold again).
   speech.unlock('talk')
@@ -339,6 +490,20 @@ export async function open(api: Api, session: string | null): Promise<string> {
 
 /** Stop the running talk (the orb's click, Ctrl/Cmd+T); `TalkFinished` completes the transition. */
 export async function stop(api: Api): Promise<void> {
+  if (isIos() && (nativeCall || talk.mine)) {
+    if (talk.phase === 'off' || talk.phase === 'stopping') return
+    set({ ...talk, phase: 'stopping' })
+    try {
+      await stopNativeCall()
+    } catch (e: unknown) {
+      toast.error(e instanceof Error ? e.message : String(e))
+    } finally {
+      nativeCall = false
+      committed = false
+      set(OFF)
+    }
+    return
+  }
   if (talk.id === null || talk.phase === 'stopping') return
   set({ ...talk, phase: 'stopping' })
   tap?.batcher?.flush()

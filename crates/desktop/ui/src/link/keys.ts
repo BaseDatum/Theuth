@@ -217,6 +217,36 @@ async function usable({ priv, pub }: X25519Keypair): Promise<boolean> {
   }
 }
 
+/** Raw device secrets exported from IndexedDB for native iOS CallKit Noise handshakes (`ios_call`). */
+export type ExportedIdentitySecrets = {
+  devicePrivateB64: string
+  deviceMlkemSeedB64: string
+  deviceMldsaSeedB64: string
+}
+
+/**
+ * Extract the device's raw X25519 scalar and PQ seeds from IndexedDB so the native iOS
+ * CallKit transport (`ios_call.rs`) can own the Noise WebSocket while `WKWebView` is frozen.
+ */
+export async function exportIdentitySecrets(meshId?: string): Promise<ExportedIdentitySecrets> {
+  const key = meshId ?? 'device'
+  const id = await getIdentity(meshId)
+  const stored = await idbGet<X25519Keypair | StoredIdentity>('identity', key)
+  if (!stored || !('pkcs8' in stored)) {
+    throw new Error('Device key is not exportable; re-pair this engine to use iOS Talk.')
+  }
+  const der = new Uint8Array(stored.pkcs8)
+  if (der.byteLength < 34 || der[der.byteLength - 34] !== 0x04 || der[der.byteLength - 33] !== 0x20) {
+    throw new Error('Unexpected X25519 PKCS#8 key encoding.')
+  }
+  const rawPriv = copyBytes(der.subarray(der.byteLength - 32))
+  return {
+    devicePrivateB64: b64url(rawPriv),
+    deviceMlkemSeedB64: b64url(id.mlkemSeed),
+    deviceMldsaSeedB64: b64url(id.mldsaSeed),
+  }
+}
+
 /**
  * The device identity from IndexedDB (`identity`/`device`; `identity/<mesh id>`
  * for a mesh row, so this device is a different identity to each mesh), created
