@@ -19,6 +19,7 @@ export const tally = (tasks: readonly Task[]): ItemCounts => {
 
 /** An item over `tasks` (their `item` field points back at it); counts follow the tasks unless given. */
 export const item = (i: Partial<Item> & Pick<Item, 'id' | 'status'>, tasks: Task[] = []): Item => ({
+  key: null,
   name: i.id,
   outcome: '',
   owner: { type: 'user' },

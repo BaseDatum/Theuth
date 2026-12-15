@@ -2,7 +2,7 @@ import { useQuerySupport } from '@/rpc/capabilities'
 import { isRootChat } from '@/lib/remote-roots'
 import { useQueries, useQuery } from '@tanstack/react-query'
 import { Command as CommandPrimitive } from 'cmdk'
-import { Check, type LucideIcon, Search } from 'lucide-react'
+import { Check, CheckSquare, FolderKanban, type LucideIcon, Search } from 'lucide-react'
 import { type KeyboardEvent, type PointerEvent, type ReactNode, type RefObject, useEffect, useMemo, useRef, useState } from 'react'
 import { GLYPH } from '@/components/chat/ArtifactCard'
 import { Img } from '@/components/chat/Attachments'
@@ -36,10 +36,13 @@ import { isPrivate } from '@/lib/private'
 import { queryKeys, useApi } from '@/lib/rpc'
 import { callScopedSearch, LIMITS, scopedSearchQueryKey, searchScopeForLens } from '@/lib/search'
 import { SearchQueue } from '@/lib/search-queue'
+import { type TaskMentionEntry, isKeyLikeQuery, rankTaskMentions } from '@/lib/task-keys'
 import { cn } from '@/lib/utils'
 import { useEngines } from '@/link/engines'
+import type { Task } from '@/rpc/bindings/method.roster.output'
 import type { SearchCategory } from '@/rpc/bindings/method.rpc_2dcompose.input'
 import type { SearchGroup } from "@/rpc/bindings/method.rpc_2dcompose.output"
+import type { Item } from '@/rpc/bindings/method.tasks.output'
 import { useEntries } from '@/store/sessions'
 import { useLiveUserTerminals } from '@/lib/liveTerminals'
 
@@ -49,7 +52,26 @@ const LONG_PRESS_MS = 450
 const NEXT_LIMIT: Record<number, number> = { 10: 30, 30: 50 }
 
 /** One activatable row: cmdk value/React key is the reference identity, never an index. */
-type Row = { key: string; ref: AttachRef; Icon: LucideIcon; badges: string[]; archived?: boolean; artifact?: ArtifactRecord }
+type Row = {
+  key: string
+  ref: AttachRef
+  Icon: LucideIcon
+  badges: string[]
+  archived?: boolean
+  artifact?: ArtifactRecord
+  mention?: TaskMentionEntry
+}
+
+function mentionRow(entry: TaskMentionEntry): Row {
+  const meta = [entry.kind, entry.status, entry.project].filter(Boolean).join(' · ')
+  return {
+    key: `mention:${entry.kind}:${entry.id}`,
+    ref: { kind: 'note', id: entry.key, title: entry.title, meta },
+    Icon: entry.kind === 'item' ? FolderKanban : CheckSquare,
+    badges: [],
+    mention: entry,
+  }
+}
 
 function row(src: Source, now: Date, extra: { badges?: string[]; archived?: boolean } = {}): Row {
   const ref = toRef(src, now)
@@ -96,6 +118,7 @@ export function AttachPicker({
   anchor,
   onClose,
   onAttach,
+  onMentionKey,
   onEmpty,
 }: {
   session: string | null
@@ -106,6 +129,8 @@ export function AttachPicker({
   onClose(): void
   /** Attach these and close. */
   onAttach(refs: AttachRef[]): void
+  /** Quiet `@` mode: picking a task or item inserts its human key (e.g. `T-412`) into the composer. */
+  onMentionKey?(key: string): void
   /** Quiet mode: the query matched nothing anywhere, the composer leaves the text as typed. */
   onEmpty?(): void
 }) {
@@ -116,6 +141,8 @@ export function AttachPicker({
   const canQuery1_5 = useQuerySupport(["meeting_list"])
   const canQuery1_6 = useQuerySupport(["search"])
   const canQuery1_7 = useQuerySupport(["search"])
+  const canQueryTasks = useQuerySupport(["tasks_list"])
+  const canQueryItems = useQuerySupport(["item_list"])
   const api = useApi()
   const engine = useEngines((s) => s.active)
   const isMobile = useIsMobile()
@@ -198,6 +225,19 @@ export function AttachPicker({
     queryKey: queryKeys.meetings,
     queryFn: () => api.meeting_list(30),
     enabled: canQuery1_5 && (open && (tab === 'all' || tab === 'meeting') && browsing),
+  })
+  const mentionEnabled = open && quiet && Boolean(onMentionKey)
+  const tasksQuery = useQuery<Task[]>({
+    queryKey: ['tasks', 'list', { owner: null, state: null, engine: null, project: null }],
+    queryFn: () => api.tasks_list({ owner: null, state: null, engine: null, project: null }),
+    enabled: canQueryTasks && mentionEnabled && typeof api?.tasks_list === 'function',
+    staleTime: 30_000,
+  })
+  const itemsQuery = useQuery<Item[]>({
+    queryKey: ['tasks', 'items', 'list', { include_closed: true, project: null }],
+    queryFn: () => api.item_list({ include_closed: true, project: null }),
+    enabled: canQueryItems && mentionEnabled && typeof api?.item_list === 'function',
+    staleTime: 30_000,
   })
   const entries = useEntries(session ?? '')
   const recents = useMemo(() => (open ? loadRecents(engine) : []), [open, engine])
@@ -443,18 +483,48 @@ export function AttachPicker({
       }
     }
   }
+  const mentionRows = useMemo(() => {
+    if (!mentionEnabled || tab !== 'all') return []
+    const scopedTasks = scope.scoped
+      ? (tasksQuery.data ?? []).filter((t) => inLens(activeLens, t.project ?? null))
+      : (tasksQuery.data ?? [])
+    const scopedItems = scope.scoped
+      ? (itemsQuery.data ?? []).filter((it) => inLens(activeLens, it.project ?? null))
+      : (itemsQuery.data ?? [])
+    return rankTaskMentions(scopedTasks, scopedItems, query, query ? 8 : 6).map(mentionRow)
+  }, [mentionEnabled, tab, scope.scoped, activeLens, tasksQuery.data, itemsQuery.data, query])
+
+  if (mentionRows.length > 0) {
+    const taskGroup: Group = { id: 'tasks-items', heading: 'Tasks & Items', rows: mentionRows }
+    const prioritize =
+      query !== '' &&
+      (isKeyLikeQuery(query) ||
+        mentionRows.some((r) => r.mention && r.mention.key.toLowerCase().includes(query.toLowerCase())))
+    if (prioritize || query !== '') {
+      groups.unshift(taskGroup)
+    } else {
+      const recentCount = groups.filter((g) => g.id === 'recent' || g.id === 'chat').length
+      groups.splice(recentCount, 0, taskGroup)
+    }
+  }
+
   const shown = groups.filter((g) => g.rows.length > 0 || g.section || (browsing && tab !== 'all'))
   const flat = shown.flatMap((g) => g.rows)
   const settled = !searching || (!!base.data && more.every((m) => m.data || m.error))
-  const pending = query !== debounced
+  const mentionsFetching = tasksQuery.isFetching || itemsQuery.isFetching
+  const pending = query !== debounced && mentionRows.length === 0
   const hits = flat.length
 
   // Quiet mode: nothing matched anywhere once the answer is in → the composer keeps the text as typed.
   useEffect(() => {
-    if (open && quiet && query !== '' && settled && !pending && hits === 0 && !base.isFetching) onEmpty?.()
-  }, [open, quiet, query, settled, pending, hits, base.isFetching, onEmpty])
+    if (open && quiet && query !== '' && settled && !pending && hits === 0 && !base.isFetching && !mentionsFetching) onEmpty?.()
+  }, [open, quiet, query, settled, pending, hits, base.isFetching, mentionsFetching, onEmpty])
 
-  // Keep the highlight on a row that exists.
+  // Keep the highlight on a row that exists; reset when the query or top task/item match changes so Enter picks the top hit.
+  const topMentionKey = query !== '' ? (mentionRows[0]?.key ?? '') : ''
+  useEffect(() => {
+    setHighlighted('')
+  }, [query, topMentionKey])
   const current = flat.find((r) => r.key === highlighted) ?? flat[0]
   useEffect(() => {
     if (current && current.key !== highlighted) setHighlighted(current.key)
@@ -468,6 +538,10 @@ export function AttachPicker({
       return n
     })
   const attach = (r?: Row) => {
+    if (r?.mention && onMentionKey) {
+      onMentionKey(r.mention.key)
+      return
+    }
     const refs = [...selected.values()]
     if (r && !selected.has(r.key)) refs.push(r.ref)
     if (refs.length > 0) onAttach(refs)
@@ -596,6 +670,8 @@ export function AttachPicker({
                 <CommandItem
                   key={r.key}
                   value={r.key}
+                  data-mention-key={r.mention?.key}
+                  data-mention-kind={r.mention?.kind}
                   onMouseDown={(e) => {
                     if (quiet) e.preventDefault()
                   }}
@@ -609,9 +685,16 @@ export function AttachPicker({
                 >
                   <r.Icon className="shrink-0" aria-hidden />
                   <div className="min-w-0 flex-1">
-                    <div className="truncate text-sm">
-                      {r.ref.title}
-                      {r.archived && <Archived />}
+                    <div className="flex min-w-0 items-center gap-1.5 text-sm">
+                      {r.mention && (
+                        <span data-slot="task-key" className="shrink-0 rounded bg-layer-2 px-1.5 py-px font-mono text-xs font-medium text-fg-accent">
+                          {r.mention.key}
+                        </span>
+                      )}
+                      <span className="truncate">
+                        {r.ref.title}
+                        {r.archived && <Archived />}
+                      </span>
                     </div>
                     <div className="truncate text-xs text-fg-tertiary">{r.ref.meta}</div>
                   </div>
@@ -625,7 +708,7 @@ export function AttachPicker({
                       aria-hidden
                       className={cn('size-4 shrink-0 rounded-full border', on ? 'border-fg-accent bg-fg-accent' : 'border-border')}
                     />
-                  ) : !isMobile ? (
+                  ) : !isMobile && !r.mention ? (
                     <button
                       type="button"
                       aria-label={on ? `Deselect ${r.ref.title}` : `Select ${r.ref.title}`}

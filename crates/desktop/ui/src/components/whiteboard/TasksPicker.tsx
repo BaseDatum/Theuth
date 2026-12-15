@@ -24,7 +24,13 @@ export function TasksPicker({ onPick, onDone }: { onPick(tasks: Task[], title: s
   const list = useTasks({ ...EMPTY_FILTER, project })
   const shown = useMemo(() => {
     const q = query.trim().toLowerCase()
-    return (list.data ?? []).filter((t) => !q || t.title.toLowerCase().includes(q) || t.id.toLowerCase().endsWith(q))
+    return (list.data ?? []).filter(
+      (t) =>
+        !q ||
+        t.title.toLowerCase().includes(q) ||
+        t.id.toLowerCase().endsWith(q) ||
+        (t.key !== null && t.key !== undefined && t.key.toLowerCase().includes(q)),
+    )
   }, [list.data, query])
   const pick = (tasks: Task[], title = framedTitle(tasks)) => {
     if (!tasks.length) return
@@ -91,7 +97,7 @@ export function TasksPicker({ onPick, onDone }: { onPick(tasks: Task[], title: s
                   </span>
                   <span className="min-w-0 flex-1 truncate">{t.title}</span>
                   <span className="shrink-0 text-xs text-fg-tertiary">
-                    {t.state} · {ownerLabel(t.owner)} · {shortId(t.id)}
+                    {t.state} · {ownerLabel(t.owner)} · {t.key ?? shortId(t.id)}
                   </span>
                 </button>
               </li>

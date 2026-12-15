@@ -1,6 +1,6 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate, useRouterState } from '@tanstack/react-router'
-import { Check, ChevronDown, ChevronsUpDown, CornerLeftUp, ExternalLink, Plus, X } from 'lucide-react'
+import { Check, ChevronDown, ChevronsUpDown, Copy, CornerLeftUp, ExternalLink, Plus, X } from 'lucide-react'
 import { type JSX, type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from 'react'
 import { PauseAllBanner } from '@/components/chat/PauseAllBanner'
 import { useArchivedProjectNames } from '@/components/chat/ProjectPicker'
@@ -736,7 +736,7 @@ export function CreateTaskForm({
           {children.map((c) => (
             <Badge key={c.id} variant="secondary" className="max-w-full gap-1 pr-1">
               <span className="truncate">{c.title}</span>
-              <span className="text-fg-tertiary">{shortId(c.id)}</span>
+              <span className="font-mono text-fg-tertiary">{c.key ?? shortId(c.id)}</span>
               <button
                 type="button"
                 aria-label={`Remove child ${c.title}`}
@@ -1386,7 +1386,24 @@ function EditTaskBody({
       <header className={cn('flex shrink-0 flex-wrap items-center gap-2 border-b border-border-subtle px-4 py-2.5', phone && 'min-h-14 pr-2')}>
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
           <ParentBreadcrumb task={t} onOpen={onSelect} />
-          <span className="font-mono text-xs text-fg-tertiary">#{shortId(t.id)}</span>
+          {t.key ? (
+            <button
+              type="button"
+              data-slot="task-key"
+              title={`Copy ${t.key}`}
+              aria-label={`Copy task key ${t.key}`}
+              onClick={() => {
+                void navigator.clipboard?.writeText(t.key!)
+                toast(`Copied ${t.key}`)
+              }}
+              className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border-subtle bg-layer-2 px-1.5 py-0.5 font-mono text-xs font-medium text-fg-secondary transition-colors hover:bg-layer-3 hover:text-foreground pointer-coarse:min-h-11 pointer-coarse:px-2.5"
+            >
+              <span>{t.key}</span>
+              <Copy className="size-3 opacity-60" aria-hidden />
+            </button>
+          ) : (
+            <span className="font-mono text-xs text-fg-tertiary">#{shortId(t.id)}</span>
+          )}
           {(busy || uploading) && <span className="text-[11px] text-fg-tertiary">{uploading ? 'Uploading…' : 'Saving…'}</span>}
         </div>
         <div className="ml-auto flex flex-wrap items-center gap-2">

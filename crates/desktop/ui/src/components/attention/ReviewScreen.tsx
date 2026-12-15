@@ -48,6 +48,11 @@ export function ReviewScreen({ item }: { item: AttentionItem }) {
         <div className="flex flex-col gap-2">
           <div className="flex flex-wrap items-center gap-2 text-xs text-fg-tertiary">
             <Chip kind="review" />
+            {(item.task_key ?? task.data?.key) && (
+              <span data-slot="task-key" className="rounded bg-layer-2 px-1.5 py-px font-mono text-[11px] font-medium text-fg-secondary">
+                {item.task_key ?? task.data?.key}
+              </span>
+            )}
             {by && <span>by {by}</span>}
             <span className="ml-auto tabular-nums">{age(item.at_ms)}</span>
           </div>

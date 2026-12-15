@@ -18,7 +18,7 @@ vi.mock('@tanstack/react-router', () => ({
 vi.mock('@/rpc/capabilities', () => ({ useQuerySupport: () => false, useSupported: () => false }))
 vi.mock('@/lib/rpc', async (original) => ({ ...(await original<object>()), useApi: () => ({}) }))
 vi.mock('@/lib/notify', () => ({ notify: Object.assign(vi.fn(), { error: vi.fn() }) }))
-vi.mock('streamdown', () => ({ Streamdown: ({ children }: { children: unknown }) => createElement('div', null, children as never) }))
+vi.mock('streamdown', () => ({ defaultRehypePlugins: {}, Streamdown: ({ children }: { children: unknown }) => createElement('div', null, children as never) }))
 vi.mock('@/components/chat/ProjectPicker', () => ({ ProjectPicker: () => null }))
 vi.mock('@/components/sidebar/ProjectStyle', () => ({ ProjectIcon: () => null }))
 vi.mock('@/components/editor/DocumentPage', () => ({

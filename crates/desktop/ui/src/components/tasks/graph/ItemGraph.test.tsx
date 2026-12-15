@@ -24,7 +24,7 @@ afterEach(async () => {
 
 const boxes = (host: HTMLElement) => [...host.querySelectorAll<HTMLButtonElement>('button[data-item]')]
 const box = (host: HTMLElement, id: string) => host.querySelector<HTMLButtonElement>(`button[data-item="${id}"]`)!
-const waiting = (task: string) => ({ head: 'Ship it?', key: `review:${task}`, kind: 'review' as const, since_ms: 0, task, title: task })
+const waiting = (task: string) => ({ head: 'Ship it?', key: `review:${task}`, kind: 'review' as const, since_ms: 0, task, task_key: null, title: task })
 
 const ALPHA = item('a', 'Tool profiles', {
   status: 'moving',

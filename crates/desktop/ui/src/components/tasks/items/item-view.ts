@@ -29,9 +29,15 @@ export const openTasks = (c: ItemCounts): number => c.backlog + c.todo + c.doing
  */
 export function itemRows(items: readonly Item[], search: BoardSearch, byId: ReadonlyMap<string, Task>): ItemRow[] {
   const on = filtering(search)
+  const q = search.q?.trim().toLowerCase()
   return items.flatMap((item) => {
-    const tasks = applyFilters(item.tasks, search, byId).filter((t) => search.engine === undefined || t.where === search.engine)
-    if (on && tasks.length === 0) return []
+    const itemMatchesQ =
+      !!q &&
+      (item.name.toLowerCase().includes(q) ||
+        (item.key !== null && item.key !== undefined && item.key.toLowerCase().includes(q)))
+    const taskSearch = itemMatchesQ ? { ...search, q: undefined } : search
+    const tasks = applyFilters(item.tasks, taskSearch, byId).filter((t) => search.engine === undefined || t.where === search.engine)
+    if (on && tasks.length === 0 && !itemMatchesQ) return []
     return [{ item, tasks, counts: on ? tally(tasks) : item.counts }]
   })
 }

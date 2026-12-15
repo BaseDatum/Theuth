@@ -32,6 +32,7 @@ const task = (n: number, over: Partial<Task> = {}): Task => ({
   harness: null,
   home: null,
   id: uuid(n),
+  key: null,
   item: null,
   next_wake_after_ms: null,
   no_progress_count: 0,

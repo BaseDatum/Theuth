@@ -28,6 +28,7 @@ import { ScreenContextCard } from './ScreenContextCard'
 import { SkillCard } from './SkillCard'
 import { SentResults } from './SentResults'
 import { Stamp, useStampToggle } from './Stamp'
+import { TaskKeyText } from './TaskKeyText'
 
 /** The message's references as a chip row above the bubble (66 §7.9); `onDrop` (editing) adds a `×` per chip. */
 function ChipRow({ refs, session, onDrop }: { refs: AttachRef[]; session?: string; onDrop?: (i: number) => void }) {
@@ -130,7 +131,11 @@ function SlackSegment({ segment: s, disclosure }: { segment: Segment; disclosure
         </span>
       </span>
     )
-  return s.text.trim() ? <LongText text={s.text} className={BUBBLE} disclosure={disclosure} /> : null
+  return s.text.trim() ? (
+    <LongText text={s.text} className={BUBBLE} disclosure={disclosure}>
+      <TaskKeyText text={s.text} />
+    </LongText>
+  ) : null
 }
 
 /** The bubble as a textarea: Enter sends, Shift+Enter breaks the line, Escape cancels. Its state is the store's `edit`
@@ -282,7 +287,11 @@ export const MessageUser = memo(function MessageUser({
       ) : segments ? (
         segments.map((s, i) => <SlackSegment key={i} segment={s} disclosure={disclosureKey(session, id, 'text', i)} />)
       ) : (
-        words && <LongText text={words} className={BUBBLE} disclosure={disclosureKey(session, id, 'text')} />
+        words && (
+          <LongText text={words} className={BUBBLE} disclosure={disclosureKey(session, id, 'text')}>
+            <TaskKeyText text={words} />
+          </LongText>
+        )
       )}
       {!editing &&
         screens.map((s, i) => (

@@ -59,7 +59,7 @@ export function useTask(id: string, enabled = true) {
   const api = useApi()
   return useQuery({
     queryKey: keys.task(id),
-    queryFn: () => (mockOn() ? TASKS.find((t) => t.id === id) ?? Promise.reject(new Error('no such task')) : api.task_get(id)),
+    queryFn: () => (mockOn() ? TASKS.find((t) => t.id === id || t.key === id) ?? Promise.reject(new Error('no such task')) : api.task_get(id)),
     enabled: canQuery2 && enabled,
   })
 }
@@ -233,7 +233,9 @@ export function useTaskUpdate(id: string) {
       api.task_update(id, typeof patch === 'function' ? patch(qc.getQueryData<Task>(keys.task(id))) : patch),
     onSuccess: (t) => {
       qc.setQueryData(keys.task(id), t)
-      invalidate(id)
+      if (t.id !== id) qc.setQueryData(keys.task(t.id), t)
+      if (t.key && t.key !== id) qc.setQueryData(keys.task(t.key), t)
+      invalidate(t.id)
     },
     onError: (e) => toast.error(errorText(e)),
   })

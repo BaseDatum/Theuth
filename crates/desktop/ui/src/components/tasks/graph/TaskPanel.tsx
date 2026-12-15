@@ -114,7 +114,9 @@ export function TaskPanel({ id, known, onSelect, onClose }: { id: string; known:
       style={{ width: PANEL_W }}
     >
       <header className="flex h-11 shrink-0 items-center gap-2 border-b border-border-subtle pr-1.5 pl-3">
-        <span className="font-mono text-xs text-fg-tertiary">#{shortId(id)}</span>
+        <span data-slot="task-key" className="font-mono text-xs text-fg-tertiary">
+          {t?.key ?? `#${shortId(id)}`}
+        </span>
         {/* In a popped graph window the task page opens in a window of its own, so the graph stays put. */}
         {isPopout() ? (
           <Button variant="ghost" size="xs" className="ml-auto text-fg-secondary" onClick={() => void openPopout({ kind: 'page', path: `/tasks/${encodeURIComponent(id)}` })}>

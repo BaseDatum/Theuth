@@ -24,6 +24,7 @@ export const task = (id: string, over: Partial<Task> = {}): Task => ({
   harness: null,
   home: null,
   id,
+  key: null,
   item: null,
   next_wake_after_ms: null,
   no_progress_count: 0,
@@ -49,6 +50,7 @@ export const item = (id: string, name: string, over: Partial<Item> & { waitsOn?:
   const { waitsOn = [], ...rest } = over
   return {
     id,
+    key: null,
     name,
     outcome: `${name} outcome`,
     owner: { type: 'user' },

@@ -2,7 +2,7 @@ import { useQuerySupport } from '@/rpc/capabilities'
 import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate, useParams } from '@tanstack/react-router'
 import { Command as CommandPrimitive } from 'cmdk'
-import { Check, ChevronDown, FileText, History, MessageSquare, Mic, Paperclip, RefreshCw, Search, SquarePen, StickyNote, Terminal } from 'lucide-react'
+import { Check, CheckSquare, ChevronDown, FileText, FolderKanban, History, MessageSquare, Mic, Paperclip, RefreshCw, Search, SquarePen, StickyNote, Terminal } from 'lucide-react'
 import { type ReactNode, type RefObject, useEffect, useRef, useState } from 'react'
 import { VoiceWave, useVoiceSource } from '@/components/voice/VoiceWave'
 import { Button } from '@/components/ui/button'
@@ -23,7 +23,7 @@ import { type AttachRef, attachTo, chatName, cleanTitle, toRef } from '@/lib/att
 import { previewText, stripSnippet } from '@/lib/channel-origin'
 import { type CrossSpaceTarget, openAcrossLenses } from '@/lib/cross-space'
 import * as dictation from '@/lib/dictation'
-import { MAIN_ID, useActiveLens } from '@/lib/lens'
+import { MAIN_ID, inLens, useActiveLens } from '@/lib/lens'
 import { isDraft, makeTileId, tileLeaf, tileType, usePanes } from '@/lib/panes'
 import { queryKeys, useApi } from '@/lib/rpc'
 import * as speech from '@/lib/speech'
@@ -65,6 +65,8 @@ import type { BlockHit } from '@/rpc/bindings/method.document.output'
 import type { SearchCategory } from '@/rpc/bindings/method.rpc_2dcompose.input'
 import type { MatchRange } from '@/rpc/bindings/method.artifact.output'
 import type { SessionSummary } from '@/rpc/bindings/method.agent.output'
+import type { Task } from '@/rpc/bindings/method.roster.output'
+import type { Item as TaskItem } from '@/rpc/bindings/method.tasks.output'
 import { Archived, Notice, Notices, Section, Snippet, status } from '@/components/search/parts'
 import { ago } from '@/components/sidebar/AgentTree'
 
@@ -312,6 +314,8 @@ export function SearchPanel({ mode, active, onClose, onActivate, inputRef: exter
   const canQuery1_2 = useQuerySupport(['search'])
   const canQuery1_3 = useQuerySupport(['search'])
   const canQuery1_4 = useQuerySupport(['list_sessions'])
+  const canQueryTasks = useQuerySupport(['tasks_list'])
+  const canQueryItems = useQuerySupport(['item_list'])
   const api = useApi()
   const qc = useQueryClient()
   const navigate = useNavigate()
@@ -533,6 +537,54 @@ export function SearchPanel({ mode, active, onClose, onActivate, inputRef: exter
     queryFn: () => api.list_sessions(),
     enabled: canQuery1_4 && active && debounced === '' && debouncedCats.includes('sessions'),
   })
+  const tasksQuery = useQuery<Task[]>({
+    queryKey: ['tasks', 'list', { owner: null, state: null, engine: null, project: null }],
+    queryFn: () => api.tasks_list({ owner: null, state: null, engine: null, project: null }),
+    enabled: canQueryTasks && active && debounced !== '' && typeof api.tasks_list === 'function',
+    staleTime: 30_000,
+  })
+  const itemsQuery = useQuery<TaskItem[]>({
+    queryKey: ['tasks', 'items', 'list', { include_closed: true, project: null }],
+    queryFn: () => api.item_list({ include_closed: true, project: null }),
+    enabled: canQueryItems && active && debounced !== '' && typeof api.item_list === 'function',
+    staleTime: 30_000,
+  })
+  const matchingTasks = (() => {
+    if (!active || debounced === '' || !tasksQuery.data) return []
+    const q = debounced.toLowerCase()
+    return tasksQuery.data
+      .filter((t) => {
+        if (scope.scoped && !inLens(activeLens, t.project ?? null)) return false
+        return (
+          t.title.toLowerCase().includes(q) ||
+          (t.key !== null && t.key !== undefined && t.key.toLowerCase().includes(q))
+        )
+      })
+      .sort((a, b) => {
+        const aExact = a.key?.toLowerCase() === q ? 1 : 0
+        const bExact = b.key?.toLowerCase() === q ? 1 : 0
+        return bExact - aExact || b.updated_ms - a.updated_ms
+      })
+      .slice(0, 8)
+  })()
+  const matchingItems = (() => {
+    if (!active || debounced === '' || !itemsQuery.data) return []
+    const q = debounced.toLowerCase()
+    return itemsQuery.data
+      .filter((it) => {
+        if (scope.scoped && !inLens(activeLens, it.project ?? null)) return false
+        return (
+          it.name.toLowerCase().includes(q) ||
+          (it.key !== null && it.key !== undefined && it.key.toLowerCase().includes(q))
+        )
+      })
+      .sort((a, b) => {
+        const aExact = a.key?.toLowerCase() === q ? 1 : 0
+        const bExact = b.key?.toLowerCase() === q ? 1 : 0
+        return bExact - aExact || Number(b.created_ms) - Number(a.created_ms)
+      })
+      .slice(0, 6)
+  })()
   const scopedRecent = scope.scoped
     ? filterSessionsByLens(recent.data ?? [], activeLens)
     : (recent.data ?? [])
@@ -674,7 +726,7 @@ export function SearchPanel({ mode, active, onClose, onActivate, inputRef: exter
 
   const allSelected = cats.length === CATEGORIES.length
   const settled = searching && !pending && !!base.data && more.every((m) => m.data || m.error)
-  const hits = display.reduce((n, d) => n + (d.group?.page.hits.length ?? 0), 0)
+  const hits = display.reduce((n, d) => n + (d.group?.page.hits.length ?? 0), 0) + matchingTasks.length + matchingItems.length
   const complete = display.every((d) => d.group?.page.state === 'ready' && d.group.page.coverage === 'complete')
   const announce = !settled
     ? ''
@@ -973,6 +1025,72 @@ export function SearchPanel({ mode, active, onClose, onActivate, inputRef: exter
                     ? 'No matches in selected categories.'
                     : 'No matches shown; some selected content was not searched.'}
                 </Notice>
+              )}
+              {matchingTasks.length > 0 && (
+                <CommandGroup heading="Tasks">
+                  {matchingTasks.map((t) => {
+                    const target = t.key ?? t.id
+                    return (
+                      <CommandItem
+                        key={`tasks:${t.id}`}
+                        value={`tasks:${t.id}`}
+                        disabled={pending}
+                        onSelect={() => {
+                          onActivate?.()
+                          if (mode === 'dialog') onClose?.()
+                          const href = `/tasks/${encodeURIComponent(target)}`
+                          if (mode === 'pane') {
+                            const opened = openViewTile({ path: href })
+                            if (opened) {
+                              usePanes.getState().select(tileLeaf(opened))
+                              return
+                            }
+                          }
+                          void navigate({ to: '/tasks/$id', params: { id: target } })
+                        }}
+                        className="min-h-11 gap-2.5"
+                      >
+                        <CheckSquare className="size-4 shrink-0 text-fg-tertiary" aria-hidden />
+                        {t.key && (
+                          <span data-slot="task-key" className="shrink-0 rounded bg-layer-2 px-1.5 py-px font-mono text-xs font-medium text-fg-secondary">
+                            {t.key}
+                          </span>
+                        )}
+                        <span className="min-w-0 flex-1 truncate">{t.title}</span>
+                        <span className="shrink-0 text-xs text-fg-tertiary">{t.state}</span>
+                      </CommandItem>
+                    )
+                  })}
+                </CommandGroup>
+              )}
+              {matchingItems.length > 0 && (
+                <CommandGroup heading="Items">
+                  {matchingItems.map((it) => {
+                    const target = it.key ?? it.id
+                    return (
+                      <CommandItem
+                        key={`items:${it.id}`}
+                        value={`items:${it.id}`}
+                        disabled={pending}
+                        onSelect={() => {
+                          onActivate?.()
+                          if (mode === 'dialog') onClose?.()
+                          void navigate({ to: '/tasks', search: { view: 'items', q: target } })
+                        }}
+                        className="min-h-11 gap-2.5"
+                      >
+                        <FolderKanban className="size-4 shrink-0 text-fg-tertiary" aria-hidden />
+                        {it.key && (
+                          <span data-slot="item-key" className="shrink-0 rounded bg-layer-2 px-1.5 py-px font-mono text-xs font-medium text-fg-secondary">
+                            {it.key}
+                          </span>
+                        )}
+                        <span className="min-w-0 flex-1 truncate">{it.name}</span>
+                        <span className="shrink-0 text-xs text-fg-tertiary">{it.status}</span>
+                      </CommandItem>
+                    )
+                  })}
+                </CommandGroup>
               )}
               {display.map(({ category, group, more: m, stale }) =>
                 group ? (

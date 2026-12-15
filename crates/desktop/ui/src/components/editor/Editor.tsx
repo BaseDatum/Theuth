@@ -54,6 +54,7 @@ import {
 } from '@/components/editor/noteImages'
 import { NoteLinkSuggestions } from '@/components/editor/noteLinks'
 import { revealExtension } from '@/components/editor/reveal'
+import { taskKeyLinksExtension } from '@/components/editor/taskKeyLinks'
 import { DictationButton } from '@/components/ui/dictation'
 import { parseTheuthHref } from '@/lib/citations'
 import type { AgentPresence, DocStatus, EngineProvider } from '@/lib/doc/provider'
@@ -278,6 +279,11 @@ export function Editor({
       },
       extensions: [
         revealExtension(provider, AGENT_COLOR_VAR),
+        taskKeyLinksExtension(() => {
+          const currentApi = connRef.current.api
+          if (!currentApi || typeof currentApi.resolve_task_keys !== 'function') return null
+          return (keys) => currentApi.resolve_task_keys(keys)
+        }),
         getHighlighter(),
         editorShortcutsExtension({
           onOpenLink: () => {
@@ -401,7 +407,10 @@ export function Editor({
         if (isPlainPasteKey(e)) plainPasteRef.current.mark()
       }}
       onClickCapture={(e) => {
-        const href = (e.target as Element).closest('a[href^="theuth://"]')?.getAttribute('href')
+        const el = e.target as Element
+        const href =
+          el.closest('a[href^="theuth://"]')?.getAttribute('href') ??
+          el.closest('[data-task-key-href]')?.getAttribute('data-task-key-href')
         const cite = href ? parseTheuthHref(href) : null
         if (!cite) return
         e.preventDefault()

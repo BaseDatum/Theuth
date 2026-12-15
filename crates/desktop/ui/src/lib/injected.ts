@@ -38,7 +38,7 @@ export type Injected =
    * `roster` is the fit-check block an assigned/reassigned wake carries (70 DESK-PROTOCOL); `comments` the markdown
    * block of new comments a comment wake carries (`format_wake_comments`, an omission line first when older ones were cut);
    * `anomaly` the `<anomaly>` block of a team-health wake (`health::format_anomaly_wake_body`). */
-  | { kind: 'wake'; task?: string; title?: string; reason: string; count?: number; state?: string; owner?: string; reviewer?: string; thread?: string; body?: string; roster?: string; comments?: string; anomaly?: Anomaly }
+  | { kind: 'wake'; task?: string; taskKey?: string; title?: string; reason: string; count?: number; state?: string; owner?: string; reviewer?: string; thread?: string; body?: string; roster?: string; comments?: string; anomaly?: Anomaly }
   /** 125 §5.4: one `<advisory severity="…">` element of an advisor row — a card, never a `you` bubble. */
   | { kind: 'advisory'; severity: AdvisorSeverity; text: string }
   | { kind: 'engine'; notice: keyof typeof ENGINE_NOTICES; text: string }
@@ -346,6 +346,11 @@ function wake(text: string): Extract<Injected, { kind: 'wake' }> | null {
   if (title !== undefined) w.title = title
   if (count !== undefined) w.count = Number(count)
   if (body !== undefined) {
+    const taskId = attr(open, 'id="')
+    const taskKey = attr(open, 'key="')
+    if (taskId !== undefined) w.task = taskId
+    if (taskKey !== undefined) w.taskKey = taskKey
+    else if (id !== undefined && /^[A-Z][A-Z0-9]{0,5}-\d+$/.test(id)) w.taskKey = id
     w.state = attr(open, 'state="') ?? ''
     w.owner = attr(open, 'owner="') ?? ''
     const reviewer = attr(open, 'reviewer="')
@@ -353,6 +358,8 @@ function wake(text: string): Extract<Injected, { kind: 'wake' }> | null {
     if (reviewer !== undefined) w.reviewer = reviewer
     if (thread !== undefined) w.thread = thread
     w.body = body
+  } else if (id !== undefined && /^[A-Z][A-Z0-9]{0,5}-\d+$/.test(id)) {
+    w.taskKey = id
   }
   if (roster !== undefined) w.roster = roster
   if (comments !== undefined) w.comments = comments

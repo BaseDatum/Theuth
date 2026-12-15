@@ -5,6 +5,7 @@ import { ITEM_STATUS, SEGMENTS, countLine, segments, splitItems, tint } from './
 const counts = (c: Partial<ItemCounts> = {}): ItemCounts => ({ backlog: 0, todo: 0, doing: 0, review: 0, blocked: 0, done: 0, cancelled: 0, ...c })
 const item = (name: string, status: ItemStatus, o: Partial<Item> = {}): Item => ({
   id: name,
+  key: null,
   name,
   outcome: '',
   owner: { type: 'user' },

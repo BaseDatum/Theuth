@@ -144,6 +144,7 @@ const SAMPLE_MCP_STATUS: McpStatusResult = {
 const SAMPLE_PROJECTS: Project[] = [
   {
     name: 'acme-infra',
+    key: 'AI',
     status: 'active',
     description: 'Terraform & Kubernetes',
     color: null,

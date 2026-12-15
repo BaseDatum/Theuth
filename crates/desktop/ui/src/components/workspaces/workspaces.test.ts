@@ -50,6 +50,7 @@ async function renderEl(el: React.ReactElement) {
 function makeProject(name: string): Project {
   return {
     name,
+    key: null,
     description: null,
     status: 'active',
     icon: null,

@@ -44,7 +44,7 @@ const at = (session: string): Pick<AttentionItem, 'session' | 'project' | 'root_
 const r = (signal: AttentionSignal, points: number, text: string): AttentionReason => ({ signal, points, text })
 
 const BLANK: Omit<AttentionItem, 'id' | 'kind' | 'title' | 'at_ms' | 'score' | 'reasons'> = {
-  detail: null, task: null, agent: null, session: null, approval: null, decision: null, packet: null, ask: null, turn: null,
+  detail: null, task: null, task_key: null, agent: null, session: null, approval: null, decision: null, packet: null, ask: null, turn: null,
   waiting_since_ms: null, summary: null, next_steps: [], context: null, priority: null, rank: 5, alert: null,
   risk: null, tool: null, deadline_ms: null, expires_ms: null, blocks: 0, session_live: false,
   project: null, root_session: null, parent_session: null, path: [], stop: null,

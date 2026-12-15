@@ -150,7 +150,7 @@ export function applyFilters(tasks: readonly Task[], s: BoardSearch, byId: Reado
       (!s.owners || s.owners.includes(ownerText(t.owner))) &&
       (!s.projects || s.projects.includes(t.project ?? '')) &&
       !(s.unblocked && hasOpenBlocker(t, byId)) &&
-      (!q || t.title.toLowerCase().includes(q)) &&
+      (!q || t.title.toLowerCase().includes(q) || (t.key !== null && t.key !== undefined && t.key.toLowerCase().includes(q))) &&
       (!s.prio || s.prio.includes(t.priority)) &&
       (!s.needsYou || needsYou(t)),
   )

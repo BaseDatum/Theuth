@@ -15,6 +15,7 @@ import { routed } from '@/lib/owner'
 import { queryKeys, useApi } from '@/lib/rpc'
 import { sessionCaps } from '@/lib/sessionCaps'
 import * as speech from '@/lib/speech'
+import { linkifyTaskKeysMarkdown, useResolvedTaskKeys } from '@/lib/task-keys'
 import { cn } from '@/lib/utils'
 import type { ContextEntry } from "@/rpc/bindings/method.agent.output"
 import type { ContextTarget } from "@/rpc/bindings/method.agent.output"
@@ -103,11 +104,13 @@ export const shikiTheme: ['github-light', 'github-dark'] = ['github-light', 'git
  * 144 §6: streamdown's sanitizer keeps only http/https/mailto-class hrefs and `harden` then prints `[blocked]` for a
  * link without one. `theuth://` citations need the scheme on the allow-list; everything else stays the default.
  */
-const sanitize = defaultRehypePlugins.sanitize as [unknown, { protocols?: { href?: string[] } }]
-export const rehypePlugins = Object.values({
-  ...defaultRehypePlugins,
-  sanitize: [sanitize[0], { ...sanitize[1], protocols: { ...sanitize[1].protocols, href: [...(sanitize[1].protocols?.href ?? []), 'theuth'] } }],
-}) as PluggableList
+const sanitize = defaultRehypePlugins?.sanitize as [unknown, { protocols?: { href?: string[] } }] | undefined
+export const rehypePlugins = sanitize
+  ? (Object.values({
+      ...defaultRehypePlugins,
+      sanitize: [sanitize[0], { ...sanitize[1], protocols: { ...sanitize[1].protocols, href: [...(sanitize[1].protocols?.href ?? []), 'theuth'] } }],
+    }) as PluggableList)
+  : ([] as PluggableList)
 
 /** `text` fenced with `language`; the fence outruns any backtick run inside. */
 export function fenced(text: string, language: string): string {
@@ -394,9 +397,14 @@ export const MessageAssistant = memo(function MessageAssistant({
   // first tool call) would remount every fence and cell in the reply mid-turn. Decided once per mount: a reply mounted
   // while it streams stays in streaming mode (settled, it renders the same); one mounted settled (a reload) is static.
   const [mode] = useState(open ? undefined : ('static' as const))
+  const resolvedTaskKeys = useResolvedTaskKeys(open ? '' : text)
+  const displayText = useMemo(
+    () => (open ? holdFenceOpener(text) : linkifyTaskKeysMarkdown(text, resolvedTaskKeys)),
+    [open, text, resolvedTaskKeys],
+  )
   return (
     <div className="group py-2" onClick={stamp.onClick}>
-      <CitationsProvider text={text}>
+      <CitationsProvider text={displayText}>
         <FenceContext value={fence}>
           <FenceText value={fenceText}>
             <CellOrdinals value={ordinals}>
@@ -413,7 +421,7 @@ export const MessageAssistant = memo(function MessageAssistant({
                   shikiTheme={shikiTheme}
                   className="[&_h1]:outside-openui:mb-2 [&_h1]:outside-openui:text-2xl [&_h1]:outside-openui:leading-8 [&_h1]:outside-openui:font-semibold [&_h2]:outside-openui:mb-2 [&_h2]:outside-openui:mt-6 [&_h2]:outside-openui:text-xl [&_h2]:outside-openui:font-semibold [&_h3]:outside-openui:mt-4 [&_h3]:outside-openui:font-semibold [&_p]:outside-openui:my-1 [&_p]:outside-openui:leading-[26px] [&_li]:outside-openui:pt-3 [&_li]:outside-openui:leading-[26px] [&_a]:outside-openui:underline [&_a]:outside-openui:underline-offset-2 [&_pre]:outside-openui:rounded-2xl [&_table]:outside-openui:w-max [&_table]:outside-openui:min-w-full [&_table_th]:outside-openui:font-semibold [&_table_th]:outside-openui:wrap-normal"
                 >
-                  {open ? holdFenceOpener(text) : text}
+                  {displayText}
                 </Streamdown>
               </ShakeFenceContext>
             </CellOrdinals>

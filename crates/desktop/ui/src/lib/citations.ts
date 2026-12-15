@@ -2,7 +2,7 @@
 import type { CiteKind as RpcCiteKind } from '@/rpc/bindings/method.agent.output'
 import type { CrossSpaceTargetKind } from '@/lib/cross-space'
 
-export type CiteKind = RpcCiteKind | 'whiteboards' | 'decks' | 'notebooks'
+export type CiteKind = RpcCiteKind | 'whiteboards' | 'decks' | 'notebooks' | 'tasks' | 'items'
 export type Cite = { href: string; kind: CiteKind; id: string; locator: string | null; sha8: string | null }
 
 const TIME = /^@(?:\d+:)?\d{1,2}:\d{2}$/
@@ -12,7 +12,7 @@ const TERMINAL_LOC = /^#(?:cmd-[1-9]\d*|L[1-9]\d*)$/
 
 /** `theuth://<kind>/<id><locator>?s=<sha8>`; `null` for any other scheme, kind, or malformed locator/query. */
 export function parseTheuthHref(href: string): Cite | null {
-  const m = /^theuth:\/\/(notes|sources|knowledge|meetings|sessions|terminals|whiteboards|decks|notebooks)\/([^?]*)(?:\?(.*))?$/.exec(href)
+  const m = /^theuth:\/\/(notes|sources|knowledge|meetings|sessions|terminals|whiteboards|decks|notebooks|tasks|items)\/([^?]*)(?:\?(.*))?$/.exec(href)
   if (!m) return null
   const kind = m[1] as CiteKind
   const query = /^(?:s=([0-9a-f]{8}))?$/.exec(m[3] ?? '')
@@ -31,18 +31,21 @@ export function parseTheuthHref(href: string): Cite | null {
       : kind === 'meetings' ? TIME.test(locator)
       : kind === 'notes' || kind === 'whiteboards' || kind === 'decks' || kind === 'notebooks' ? BLOCK.test(locator)
       : kind === 'terminals' ? TERMINAL_LOC.test(locator)
+      : kind === 'tasks' || kind === 'items' ? false
       : BLOCK.test(locator) || TIME.test(locator)
     if (!ok) return null
   }
   return { href, kind, id, locator, sha8 }
 }
 
-/** Every valid `theuth://` link destination in `markdown`, unique, in reading order. */
+/** Every valid `theuth://` citation link destination in `markdown`, unique, in reading order.
+ * Task and item key links (`theuth://tasks/…`, `theuth://items/…`) render inline rather than as numbered footnotes. */
 export function collectCitations(markdown: string): string[] {
   const out: string[] = []
   for (const m of markdown.matchAll(/\]\((theuth:\/\/[^\s)]+)\)/g)) {
     const href = m[1] as string
-    if (!out.includes(href) && parseTheuthHref(href)) out.push(href)
+    const cite = parseTheuthHref(href)
+    if (cite && cite.kind !== 'tasks' && cite.kind !== 'items' && !out.includes(href)) out.push(href)
   }
   return out
 }
@@ -80,6 +83,10 @@ export function routeOf(cite: Cite, nb?: string): CiteRoute {
       return { to: '/decks/$id', params: { id: cite.id }, search: {}, hash }
     case 'notebooks':
       return { to: '/notebooks/$id', params: { id: cite.id }, search: {}, hash }
+    case 'tasks':
+      return { to: '/tasks/$id', params: { id: cite.id }, search: {} }
+    case 'items':
+      return { to: '/tasks', search: { view: 'items', q: cite.id } }
   }
 }
 
@@ -104,6 +111,9 @@ export function citeCrossSpaceKind(kind: CiteKind): CrossSpaceTargetKind {
       return 'deck'
     case 'notebooks':
       return 'notebook'
+    case 'tasks':
+    case 'items':
+      return 'task'
   }
 }
 

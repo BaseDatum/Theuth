@@ -88,8 +88,8 @@ export function useCreateProject() {
   })
 }
 
-/** Absent fields stay as they are; `description: ''` clears it. */
-export type ProjectPatch = { description?: string; status?: 'active' | 'archived'; metadata?: Metadata }
+/** Absent fields stay as they are; `description: ''` clears it; `key` sets a custom project key (`[A-Z][A-Z0-9]{0,5}`). */
+export type ProjectPatch = { description?: string; status?: 'active' | 'archived'; metadata?: Metadata; key?: string }
 
 /** `project_update` for `name`: absent fields stay; on an implicit label it creates the row. */
 export function useUpdateProject(name: string) {
@@ -98,7 +98,7 @@ export function useUpdateProject(name: string) {
   const invalidate = useInvalidateProjects()
   return useMutation({
     scope: { id: `project-update:${name}` },
-    mutationFn: (p: ProjectPatch) => api.project_update(name, p.description ?? null, p.status ?? null, null, null, p.metadata ?? null),
+    mutationFn: (p: ProjectPatch) => api.project_update(name, p.description ?? null, p.status ?? null, null, null, p.metadata ?? null, p.key ?? null),
     onSuccess: (row) => {
       qc.setQueryData<Project[]>(projectsKey, (rows) => rows?.map((r) => (r.name === row.name ? row : r)))
       invalidate()

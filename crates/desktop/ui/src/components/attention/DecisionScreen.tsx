@@ -60,6 +60,11 @@ export function DecisionScreen({ item }: { item: AttentionItem }) {
       <div className="flex flex-col gap-2">
         <div className="flex flex-wrap items-center gap-2 text-xs text-fg-tertiary">
           <Chip kind="decision" />
+          {(item.task_key ?? task.data?.key) && (
+            <span data-slot="task-key" className="rounded bg-layer-2 px-1.5 py-px font-mono text-[11px] font-medium text-fg-secondary">
+              {item.task_key ?? task.data?.key}
+            </span>
+          )}
           <span>{item.agent ? `${item.agent} asks` : 'asks'}</span>
           {item.task && (
             <Link to="/tasks/$id" params={{ id: item.task }} className="min-w-0 truncate hover:underline">

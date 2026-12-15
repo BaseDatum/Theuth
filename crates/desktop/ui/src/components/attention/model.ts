@@ -38,9 +38,9 @@ export const KIND_ORDER: readonly AttentionKind[] = ['approval', 'ask', 'decisio
 const pathOf = (item: AttentionItem): readonly string[] => item.path ?? []
 const projectOf = (item: AttentionItem): string | null => item.project ?? null
 
-/** Lowercased haystack: title, detail, agent, tool, task, project, path (joined by space), summary, itemLabel, session's first 8 chars. */
+/** Lowercased haystack: title, detail, agent, tool, task, task_key, project, path (joined by space), summary, itemLabel, session's first 8 chars. */
 export function searchText(item: AttentionItem): string {
-  return [item.title, item.detail, item.agent, item.tool, item.task, projectOf(item), pathOf(item).join(' '), item.summary, itemLabel(item), item.session?.slice(0, 8)]
+  return [item.title, item.detail, item.agent, item.tool, item.task, item.task_key, projectOf(item), pathOf(item).join(' '), item.summary, itemLabel(item), item.session?.slice(0, 8)]
     .filter((x): x is string => typeof x === 'string' && x !== '')
     .join('\n')
     .toLowerCase()
