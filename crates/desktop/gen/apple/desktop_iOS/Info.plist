@@ -49,6 +49,7 @@
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>
+		<string>voip</string>
 	</array>
 	<key>NSAudioCaptureUsageDescription</key>
 	<string>theuth records the audio of the meeting app you choose while a meeting is recording.</string>
