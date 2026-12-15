@@ -56,8 +56,10 @@ fn has_prefix_ci(s: &str, prefix: &str) -> bool {
 }
 
 /// `text` without one leading owner-channel marker (`[voice note, …]`,
-/// `[spoken, …]`, `[command]`). Those markers are the owner's words arriving
-/// by voice or the agent key, not harness input.
+/// `[spoken, …]`, `[command]`) and the `[screen …]` lines (one per display)
+/// that ride with it, right after the marker or after the words. Those
+/// markers are the owner's words arriving by voice or the agent key, not
+/// harness input.
 pub fn strip_owner_marker(text: &str) -> &str {
     let t = text.trim_start();
     let Some(rest) = t.strip_prefix('[') else {
@@ -74,7 +76,25 @@ pub fn strip_owner_marker(text: &str) -> &str {
                 .is_some_and(|r| r.starts_with(','))
         || has_prefix_ci(tag, "spoken")
         || has_prefix_ci(tag, "voice note");
-    if owner { after } else { text }
+    if owner {
+        drop_screen_lines(after)
+    } else {
+        text
+    }
+}
+
+/// `s` without leading or trailing `[screen …]` lines.
+fn drop_screen_lines(mut s: &str) -> &str {
+    while s.trim_start().starts_with("[screen") {
+        s = s.trim_start().split_once('\n').map_or("", |(_, rest)| rest);
+    }
+    loop {
+        let t = s.trim_end();
+        match t.rsplit_once('\n') {
+            Some((head, last)) if last.trim_start().starts_with("[screen") => s = head,
+            _ => return s,
+        }
+    }
 }
 
 /// The string the `double.correction` ask scores: clock stamp and owner-channel
@@ -241,6 +261,30 @@ mod tests {
         assert!(!explicit_correction("wrongfully accused"));
         assert!(!explicit_correction("wrong"));
         assert!(!explicit_correction("please stop"));
+    }
+
+    #[test]
+    fn owner_marker_drops_the_screen_lines() {
+        assert_eq!(
+            owner_words(
+                "[command] use the staging relay\n[screen 1/1 \"Terminal\" · accessibility: on]"
+            ),
+            Some("use the staging relay")
+        );
+        assert_eq!(
+            owner_words("[command, 2 s]\n[screen 1/2 · a]\n[screen 2/2 · b]\nstop that"),
+            Some("stop that")
+        );
+        assert_eq!(
+            strip_owner_marker("[spoken, 3 s] stop\n[screen 1/1]").trim(),
+            "stop"
+        );
+        // Only the owner marker brings the screen line along; the text between stays.
+        assert_eq!(
+            strip_owner_marker("[attached file x \"y\"]\n[screen 1/1]"),
+            "[attached file x \"y\"]\n[screen 1/1]"
+        );
+        assert!(owner_words("[command]\n[screen 1/1]").is_none());
     }
 
     #[test]
