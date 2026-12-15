@@ -350,7 +350,7 @@ impl Message<GetShowGrant> for SecretsActor {
 
 /// Owner-only reveal helper called by `CredentialsApi::secret_show_reveal`.
 ///
-/// Enforces `press == true`, expiry, field allowlist, vault `copy_source_allowed` + seal +
+/// Enforces `press == true`, expiry, field allowlist, vault `show_source_allowed` + seal +
 /// `allow_vault_show`, or external `ConnSettings.allow_reveal`, and audits every reveal without
 /// ever logging the secret value or its length.
 pub async fn reveal_show_card(
@@ -430,7 +430,7 @@ pub async fn reveal_show_card(
                 return Err((sealed.code(), sealed.to_string()));
             }
             snap.vault
-                .copy_source_allowed(name)
+                .show_source_allowed(name)
                 .map_err(|e| (rpc_core::ASK_FAILED, e))?;
             if let Some(exp) = snap.vault.expires_ms(name)
                 && exp <= now
@@ -648,8 +648,9 @@ impl SecretShowTool {
             );
         }
         let (name, back) = parse_vault_ref(raw_ref)?;
-        // Always check reserved vault names & Send secrets first.
-        self.vault.copy_source_allowed(name)?;
+        // Always check reserved internal vault names first (Send secrets are allowed so the
+        // owner can reveal and copy them on their own card).
+        self.vault.show_source_allowed(name)?;
         if !vault::valid_name(name) {
             return Err(format!(
                 "invalid secret name {name:?}; names are [A-Za-z0-9_.-]{{1,64}}"
@@ -1249,7 +1250,89 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reserved_vault_names_and_send_secrets_are_refused() {
+    async fn send_source_secrets_are_shown_and_revealed_without_leaking_to_agent() {
+        let (_dir, vault, actor) = setup().await;
+        let cases = [
+            (
+                "send.jeff.gw-ai-key",
+                "https://vault.example/#/send/abc123/def456",
+            ),
+            (
+                "send-personal-3fa9c2d1",
+                "https://vault.example/#/send/default/link99",
+            ),
+            ("send.jeff.gw-ai-key-password", "correct-horse-send-pw-42"),
+        ];
+        for (name, val) in cases {
+            vault
+                .set(
+                    name,
+                    val,
+                    Some("Bitwarden Send on bw/personal"),
+                    crate::tools_send::SEND_SOURCE,
+                )
+                .await
+                .unwrap();
+        }
+
+        let tool = SecretShowTool {
+            vault: vault.clone(),
+            actor: actor.clone(),
+        };
+        for (name, secret_val) in cases {
+            let out = tool
+                .call(
+                    ShowArgs {
+                        r#ref: name.into(),
+                        reason: "Copy Send link for recipient".into(),
+                        fields: None,
+                    },
+                    cx(SessionId::new()),
+                )
+                .await
+                .unwrap();
+            assert!(!out.is_error, "{name} should be showable: {}", out.content);
+            let marker = "[secret_show:";
+            let marker_idx = out.content.find(marker).expect("receipt marker");
+            let start = marker_idx + marker.len();
+            let end = out.content[start..].find(']').expect("closing bracket") + start;
+            let card_id: uuid::Uuid = out.content[start..end].parse().expect("valid uuid");
+            assert!(
+                !out.content.contains(secret_val),
+                "receipt leaked Send secret value for {name}"
+            );
+            let non_uuid = format!("{}{}", &out.content[..start], &out.content[end..]);
+            assert!(
+                !non_uuid.contains(&secret_val.len().to_string()),
+                "receipt leaked Send secret length for {name}"
+            );
+
+            let card = actor
+                .ask(GetShowCard(card_id))
+                .await
+                .unwrap()
+                .expect("card");
+            assert_eq!(card.title, name);
+            assert!(!card.expired);
+            assert!(card.allow_reveal);
+
+            // Refused without human press.
+            let denied = reveal_show_card(&actor, false, card_id, None, SecretShowPurpose::Reveal)
+                .await
+                .unwrap_err();
+            assert_eq!(denied.0, rpc_core::UNAUTHORIZED);
+
+            // Allowed with human press.
+            let revealed = reveal_show_card(&actor, true, card_id, None, SecretShowPurpose::Reveal)
+                .await
+                .unwrap();
+            assert_eq!(revealed.value, secret_val);
+            assert!(revealed.totp.is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn reserved_vault_names_are_refused() {
         let (_dir, vault, actor) = setup().await;
         vault
             .set_if_version("mesh/device_key", "raw-key-bytes", "mesh", None)
@@ -1259,21 +1342,11 @@ mod tests {
             .set_if_version("oauth/google", "oauth-token-1234", "oauth", None)
             .await
             .unwrap();
-        vault
-            .set("send-personal-3fa9c2d1", "https://send.link", None, "user")
-            .await
-            .unwrap();
         let tool = SecretShowTool {
             vault: vault.clone(),
             actor: actor.clone(),
         };
-        for forbidden in [
-            "mesh/device_key",
-            "oauth/google",
-            "share/pw",
-            "plugins/foo",
-            "send-personal-3fa9c2d1",
-        ] {
+        for forbidden in ["mesh/device_key", "oauth/google", "share/pw", "plugins/foo"] {
             let out = tool
                 .call(
                     ShowArgs {

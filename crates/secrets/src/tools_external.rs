@@ -1198,22 +1198,44 @@ mod tests {
                 "aws/prod/app/ci/token exists; secret_external_update replaces it"
             );
 
-            // R1: backend rows and Send link/password secrets are never copied out.
+            // R1: backend rows and Send link/password secrets (by SEND_SOURCE, not name pattern)
+            // are never copied out.
+            for name in ["LINK", "send-prod-0123abcd", "send.jeff.gw-ai-key"] {
+                e.ext
+                    .vault
+                    .set(
+                        name,
+                        "https://vault/#/send/a/b",
+                        None,
+                        crate::tools_send::SEND_SOURCE,
+                    )
+                    .await
+                    .unwrap();
+            }
+            // A regular user secret whose name happens to match `send-<conn>-<8 hex>` is not
+            // classified as a Send secret.
             e.ext
                 .vault
-                .set(
-                    "LINK",
-                    "https://vault/#/send/a/b",
-                    None,
-                    crate::tools_send::SEND_SOURCE,
-                )
+                .set("send-prod-deadbeef", "regular-user-secret", None, "user")
                 .await
                 .unwrap();
+            assert!(!e.ext.vault.is_send_link("send-prod-deadbeef"));
+            assert!(
+                e.ext
+                    .vault
+                    .copy_source_allowed("send-prod-deadbeef")
+                    .is_ok()
+            );
+
             for (from, want) in [
                 ("mesh/device_key", "mesh/device_key is not a user secret"),
                 (
                     "send-prod-0123abcd",
                     "send-prod-0123abcd is a Send link or password; it is never copied",
+                ),
+                (
+                    "send.jeff.gw-ai-key",
+                    "send.jeff.gw-ai-key is a Send link or password; it is never copied",
                 ),
                 (
                     "LINK",
@@ -1232,6 +1254,19 @@ mod tests {
                     .await
                     .unwrap();
                 assert_eq!(out.content, want);
+
+                let upd = UpdateTool(e.ext.clone())
+                    .call(
+                        ExtUpdateArgs {
+                            r#ref: "aws/prod/app/ci/token".into(),
+                            from: from.into(),
+                            expected: "v1".into(),
+                        },
+                        cx(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(upd.content, want);
             }
 
             use ::tools::secrets::Secrets as _;
