@@ -1004,7 +1004,7 @@ export function Transcript({
     // `min-w-0`: this is a flex item of the pane's row (LiveSession), whose automatic minimum is its content's min-content
     // width. A wide table or code block (`w-max`) would size the whole column past a phone viewport, and every paragraph
     // would wrap at that width; with 0 the column is the pane's width and the table scrolls inside its own wrapper.
-    <div className="relative min-h-0 min-w-0 flex-1">
+    <div data-composer-above="" className="relative min-h-0 min-w-0 flex-1">
       {/* Never a page-wide horizontal scroll: long words wrap (inherited; `pre` and `nowrap` cells keep scrolling inside their own boxes). */}
       <div ref={ref} onScroll={onScroll} className="h-full overflow-x-hidden overflow-y-auto wrap-anywhere [overflow-anchor:none]">
         <div ref={contentRef}>

@@ -2468,9 +2468,11 @@ html[data-glass="on"]:not([data-window-glass="on"]) {
   --composer-fade-color: color-mix(in srgb, var(--lg-base) var(--lg-alpha-content), var(--lg-opaque-backdrop));
 }
 /* The dash row is 24px tall (`min-h-6`) with the 5px pill centred: its midpoint is 12px below the dock's top edge. The
-   dock and the transcript root above it are siblings, so each takes the variable itself. */
+   dock and the transcript root above it (`[data-composer-above]`) are siblings, so each takes the variable itself.
+   Scope the subject to `[data-composer-above]` rather than bare `div` so Blink does not walk every ancestor div on
+   unrelated DOM mutations (e.g. typing inside a whiteboard card). */
 [data-composer-dock]:has([data-dash-row]),
-div:has(+ [data-composer-dock] [data-dash-row]) {
+[data-composer-above]:has(+ [data-composer-dock] [data-dash-row]) {
   --composer-fade-anchor: 12px;
 }
 [data-composer-dock] {
@@ -2505,15 +2507,15 @@ div:has(+ [data-composer-dock] [data-dash-row]) {
    rail). Bound message-internal z-indices inside the scroller so they fade beneath `[data-composer-dock]::before`;
    let the scroller reach `--composer-fade-anchor` under the dock (the dock paints later, above it) so text continues to
    the line; and pad the scroll content's bottom, measured from the line, so the last message clears the whole fade. */
-:is(div:has(+ [data-composer-dock]), div:has(+ [data-composer-dock]) > div) > .overflow-y-auto {
+:is([data-composer-above]:has(+ [data-composer-dock]), [data-composer-above]:has(+ [data-composer-dock]) > div) > .overflow-y-auto {
   isolation: isolate;
   height: calc(100% + var(--composer-fade-anchor));
 }
-:is(div:has(+ [data-composer-dock]), div:has(+ [data-composer-dock]) > div) > .overflow-y-auto > div {
+:is([data-composer-above]:has(+ [data-composer-dock]), [data-composer-above]:has(+ [data-composer-dock]) > div) > .overflow-y-auto > div {
   padding-bottom: calc(var(--composer-fade-height) + 8px);
 }
 /* Keep the transcript's floating scroll-to-bottom button and turn ruler crisp above the fade (below composer popups). */
-:is(div:has(+ [data-composer-dock]), div:has(+ [data-composer-dock]) > div) > button[aria-label="Scroll to bottom"],
-:is(div:has(+ [data-composer-dock]), div:has(+ [data-composer-dock]) > div) > .group.absolute {
+:is([data-composer-above]:has(+ [data-composer-dock]), [data-composer-above]:has(+ [data-composer-dock]) > div) > button[aria-label="Scroll to bottom"],
+:is([data-composer-above]:has(+ [data-composer-dock]), [data-composer-above]:has(+ [data-composer-dock]) > div) > .group.absolute {
   z-index: 1;
 }
