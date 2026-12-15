@@ -9163,16 +9163,17 @@ impl Turn {
             ls.trims += 1;
             if keep_from > 0 {
                 let last_cut_seq = self.state.history[keep_from - 1].0;
+                let removed = keep_from.saturating_sub(pinned_keep.len());
                 self.state.history.drain(..keep_from);
                 if !pinned_keep.is_empty() {
                     let tail_rest = std::mem::take(&mut self.state.history);
                     self.state.history = pinned_keep;
                     self.state.history.extend(tail_rest);
                 }
-                // `ls` borrows `state.log_state`: clamp through the disjoint fields.
+                // `ls` borrows `state.log_state`: shift and clamp through the disjoint fields.
                 let n = self.state.history.len();
-                self.since = self.since.min(n);
-                self.hint_since = self.hint_since.min(n);
+                self.since = self.since.saturating_sub(removed).min(n);
+                self.hint_since = self.hint_since.saturating_sub(removed).min(n);
                 ls.first_seq = self
                     .state
                     .history
@@ -9310,12 +9311,15 @@ impl Turn {
             // 201 §8 (P4): images leaving the tail gain a description in
             // the background; the next generation shows it.
             endless.describe_left(id, left_from, g.first_seq, self.vision_model());
+            let removed = keep_from.saturating_sub(pinned_keep.len());
             self.state.history.drain(..keep_from);
             if !pinned_keep.is_empty() {
                 let tail_rest = std::mem::take(&mut self.state.history);
                 self.state.history = pinned_keep;
                 self.state.history.extend(tail_rest);
             }
+            self.since = self.since.saturating_sub(removed);
+            self.hint_since = self.hint_since.saturating_sub(removed);
             self.clamp_history_cursors();
             self.state.head = None;
             let kept = tail::bytes(&self.state.history);
@@ -23841,5 +23845,323 @@ mod tests {
             !query.contains("KEPT_TAIL_SENTINEL"),
             "clamped cursor must not rewind over the already-hinted tail, got {query:?}"
         );
+    }
+
+    /// `Turn::log_tail` drains the oldest turns from `state.history`; both
+    /// `hint_since` and `since` must shift back by the net rows removed (not
+    /// merely clamp to `len`) so they keep pointing at the same message, with
+    /// and without a pinned survivor in the cut prefix.
+    #[tokio::test]
+    async fn log_tail_drain_keeps_hint_since_on_same_message() {
+        use crate::context_marks::{MarkKind, MarkTarget};
+
+        let dir = crate::test_dir("log-tail-hint-since");
+        let db = dir.path().join("sessions.sqlite");
+        let store = Store::open(&db, None).await.unwrap();
+        let log = crate::log_index::LogIndex::open(
+            dir.path().join("log.sqlite"),
+            db,
+            crate::LogConfig::default(),
+        )
+        .await
+        .unwrap();
+
+        for pin_prefix in [false, true] {
+            let id = SessionId::new();
+            store
+                .create_session(id, "fake/m", None, None, None)
+                .await
+                .unwrap();
+            store
+                .set_session_memory(id, MemoryMode::Log)
+                .await
+                .unwrap();
+            store
+                .set_endless_tail(
+                    id,
+                    Some(crate::TailOverride {
+                        mode: crate::TailMode::Fixed,
+                        low: 8_000.0,
+                        high: 16_000.0,
+                    }),
+                )
+                .await
+                .unwrap();
+
+            let s0 = store
+                .append(id, &ChatMessage::user("PINNED_PREFIX_TURN0"))
+                .await
+                .unwrap();
+            let _s1 = store
+                .append(
+                    id,
+                    &ChatMessage::assistant(format!("a0 {}", "x".repeat(10_000))),
+                )
+                .await
+                .unwrap();
+            let _s2 = store.append(id, &ChatMessage::user("t1")).await.unwrap();
+            let _s3 = store
+                .append(
+                    id,
+                    &ChatMessage::assistant(format!("a1 {}", "y".repeat(10_000))),
+                )
+                .await
+                .unwrap();
+            let s4 = store
+                .append(id, &ChatMessage::user("KEPT_BEFORE_CURSOR"))
+                .await
+                .unwrap();
+            let s5 = store
+                .append(
+                    id,
+                    &ChatMessage::assistant(format!("KEPT_AT_CURSOR {}", "z".repeat(500))),
+                )
+                .await
+                .unwrap();
+            let s6 = store
+                .append(id, &ChatMessage::user("KEPT_AFTER_CURSOR"))
+                .await
+                .unwrap();
+            let s7 = store
+                .append(
+                    id,
+                    &ChatMessage::assistant(format!("KEPT_LAST {}", "w".repeat(500))),
+                )
+                .await
+                .unwrap();
+
+            if pin_prefix {
+                store
+                    .add_context_marks(
+                        id,
+                        MarkKind::Pin,
+                        &[MarkTarget::SeqRange { from: s0, to: s0 }],
+                        "keep pinned prefix",
+                    )
+                    .await
+                    .unwrap();
+            }
+
+            let (mut s, _rx) =
+                gateway_session(dir.path(), store.clone(), id, "http://127.0.0.1:1".into()).await;
+            s = s.with_log(log.clone());
+            let (epoch, head, history) = store.frame(id).await.unwrap();
+            let mut turn = Turn::new(
+                s.shared.clone(),
+                Some(TurnId::new()),
+                CancellationToken::new(),
+                SessionState::resume(epoch, head, history),
+            );
+            // Cursor sits on `s5` inside the tail that will survive the drain.
+            turn.hint_since = 5;
+            turn.since = 5;
+            assert_eq!(turn.state.history[turn.hint_since].0, s5);
+
+            let view = turn.log_tail(&log, 200_000, false, false).await.unwrap();
+            assert!(view.trimmed, "log_tail should trigger trim (pin={pin_prefix})");
+
+            let kept_seqs: Vec<i64> = turn.state.history.iter().map(|(s, _)| *s).collect();
+            let expected_seqs = if pin_prefix {
+                vec![s0, s4, s5, s6, s7]
+            } else {
+                vec![s4, s5, s6, s7]
+            };
+            assert_eq!(kept_seqs, expected_seqs, "pin={pin_prefix}");
+
+            let expected_idx = if pin_prefix { 2 } else { 1 };
+            assert_eq!(
+                turn.hint_since, expected_idx,
+                "log_tail must shift hint_since to keep pointing at s5 (pin={pin_prefix})"
+            );
+            assert_eq!(
+                turn.since, expected_idx,
+                "log_tail must shift since to keep pointing at s5 (pin={pin_prefix})"
+            );
+            assert_eq!(turn.state.history[turn.hint_since].0, s5);
+            assert_eq!(turn.state.history[turn.since].0, s5);
+
+            let query = hint_query(hint_history_since(&turn.state.history, turn.hint_since));
+            assert!(
+                query.contains("KEPT_AT_CURSOR") && query.contains("KEPT_AFTER_CURSOR"),
+                "hint round after log_tail drain must see messages from s5 onward, got {query:?}"
+            );
+            assert!(
+                !query.contains("KEPT_BEFORE_CURSOR"),
+                "hint round after log_tail drain must not repeat messages before s5, got {query:?}"
+            );
+        }
+    }
+
+    /// `Turn::endless_tail` drains the oldest turns from `state.history`; both
+    /// `hint_since` and `since` must shift back by the net rows removed (not
+    /// merely clamp to `len`) so they keep pointing at the same message, with
+    /// and without a pinned survivor in the cut prefix.
+    #[tokio::test]
+    async fn endless_tail_drain_keeps_hint_since_on_same_message() {
+        use crate::context_marks::{MarkKind, MarkTarget};
+
+        let dir = crate::test_dir("endless-tail-hint-since");
+        let db = dir.path().join("sessions.sqlite");
+        let store = Store::open(&db, None).await.unwrap();
+        let rt = Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+        let endless = crate::Endless::new(
+            store.clone(),
+            rt,
+            Client::new().unwrap(),
+            Auth::stub(dir.path()),
+            Arc::new(models::Catalog::load(dir.path())),
+            crate::EndlessConfig::default(),
+            None,
+        );
+
+        for pin_prefix in [false, true] {
+            let id = SessionId::new();
+            store
+                .create_session(id, "fake/m", None, None, None)
+                .await
+                .unwrap();
+            store
+                .set_session_memory(id, MemoryMode::Endless)
+                .await
+                .unwrap();
+            store
+                .set_endless_tail(
+                    id,
+                    Some(crate::TailOverride {
+                        mode: crate::TailMode::Fixed,
+                        low: 8_000.0,
+                        high: 16_000.0,
+                    }),
+                )
+                .await
+                .unwrap();
+
+            let s0 = store
+                .append(id, &ChatMessage::user("PINNED_PREFIX_TURN0"))
+                .await
+                .unwrap();
+            let _s1 = store
+                .append(
+                    id,
+                    &ChatMessage::assistant(format!("a0 {}", "x".repeat(10_000))),
+                )
+                .await
+                .unwrap();
+            let _s2 = store.append(id, &ChatMessage::user("t1")).await.unwrap();
+            let _s3 = store
+                .append(
+                    id,
+                    &ChatMessage::assistant(format!("a1 {}", "y".repeat(10_000))),
+                )
+                .await
+                .unwrap();
+            let s4 = store
+                .append(id, &ChatMessage::user("KEPT_BEFORE_CURSOR"))
+                .await
+                .unwrap();
+            let s5 = store
+                .append(
+                    id,
+                    &ChatMessage::assistant(format!("KEPT_AT_CURSOR {}", "z".repeat(500))),
+                )
+                .await
+                .unwrap();
+            let s6 = store
+                .append(id, &ChatMessage::user("KEPT_AFTER_CURSOR"))
+                .await
+                .unwrap();
+            let s7 = store
+                .append(
+                    id,
+                    &ChatMessage::assistant(format!("KEPT_LAST {}", "w".repeat(500))),
+                )
+                .await
+                .unwrap();
+
+            if pin_prefix {
+                store
+                    .add_context_marks(
+                        id,
+                        MarkKind::Pin,
+                        &[MarkTarget::SeqRange { from: s0, to: s0 }],
+                        "keep pinned prefix",
+                    )
+                    .await
+                    .unwrap();
+            }
+
+            endless
+                .attach(
+                    id,
+                    crate::endless::Attached {
+                        model: Resolved {
+                            id: "fake/m".into(),
+                            genai: "fake::m".into(),
+                            provider: Some("fake".into()),
+                            model: None,
+                        },
+                        effort: None,
+                        agent: "theuth".into(),
+                        store: None,
+                    },
+                )
+                .await
+                .unwrap();
+            endless
+                .start_generation(id, Some(0), 64_000, false)
+                .await
+                .unwrap();
+
+            let (mut s, _rx) =
+                gateway_session(dir.path(), store.clone(), id, "http://127.0.0.1:1".into()).await;
+            s = s.with_endless(endless.clone());
+            let (epoch, head, history) = store.frame(id).await.unwrap();
+            let mut turn = Turn::new(
+                s.shared.clone(),
+                Some(TurnId::new()),
+                CancellationToken::new(),
+                SessionState::resume(epoch, head, history),
+            );
+            // Cursor sits on `s5` inside the tail that will survive the drain.
+            turn.hint_since = 5;
+            turn.since = 5;
+            assert_eq!(turn.state.history[turn.hint_since].0, s5);
+
+            let view = turn.endless_tail(&endless, 200_000, false).await.unwrap();
+            assert!(
+                view.trimmed,
+                "endless_tail should trigger trim (pin={pin_prefix})"
+            );
+
+            let kept_seqs: Vec<i64> = turn.state.history.iter().map(|(s, _)| *s).collect();
+            let expected_seqs = if pin_prefix {
+                vec![s0, s4, s5, s6, s7]
+            } else {
+                vec![s4, s5, s6, s7]
+            };
+            assert_eq!(kept_seqs, expected_seqs, "pin={pin_prefix}");
+
+            let expected_idx = if pin_prefix { 2 } else { 1 };
+            assert_eq!(
+                turn.hint_since, expected_idx,
+                "endless_tail must shift hint_since to keep pointing at s5 (pin={pin_prefix})"
+            );
+            assert_eq!(
+                turn.since, expected_idx,
+                "endless_tail must shift since to keep pointing at s5 (pin={pin_prefix})"
+            );
+            assert_eq!(turn.state.history[turn.hint_since].0, s5);
+            assert_eq!(turn.state.history[turn.since].0, s5);
+
+            let query = hint_query(hint_history_since(&turn.state.history, turn.hint_since));
+            assert!(
+                query.contains("KEPT_AT_CURSOR") && query.contains("KEPT_AFTER_CURSOR"),
+                "hint round after endless_tail drain must see messages from s5 onward, got {query:?}"
+            );
+            assert!(
+                !query.contains("KEPT_BEFORE_CURSOR"),
+                "hint round after endless_tail drain must not repeat messages before s5, got {query:?}"
+            );
+        }
     }
 }
