@@ -157,7 +157,9 @@ mod mobile {
             // 218: Pencil double-tap/squeeze and handwriting recognition for the web whiteboard (iPadOS 17.5+).
             .plugin(tauri_plugin_ink::init())
             // 42 §6: remote push notification registration (APNs on iOS, FCM FID on Android).
-            .plugin(tauri_plugin_push::init());
+            .plugin(tauri_plugin_push::init())
+            // CallKit system call + continuous VPIO audio for lock-screen/background Talk on iOS.
+            .plugin(tauri_plugin_call::init());
         #[cfg(target_os = "ios")]
         let builder = builder.manage(crate::ios_engine::IosEngine::new());
         builder
@@ -202,12 +204,22 @@ mod mobile {
                 crate::apple_tile::wb_capture,
                 #[cfg(target_os = "ios")]
                 crate::ios_keyboard::hardware_keyboard_connected,
+                #[cfg(target_os = "ios")]
+                crate::ios_call::call_start,
+                #[cfg(target_os = "ios")]
+                crate::ios_call::call_stop,
+                #[cfg(target_os = "ios")]
+                crate::ios_call::call_mute,
+                #[cfg(target_os = "ios")]
+                crate::ios_call::call_status,
                 #[cfg(not(target_os = "ios"))]
                 crate::wb_capture
             ])
             .setup(|app| {
                 #[cfg(target_os = "ios")]
                 crate::ios_engine::init(app.handle());
+                #[cfg(target_os = "ios")]
+                crate::ios_call::init(app.handle());
                 let builder =
                     WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                         .background_color(crate::page_background(system_dark()));
@@ -262,12 +274,19 @@ mod mobile {
             RunEvent::WindowEvent {
                 event: WindowEvent::Suspended | WindowEvent::Focused(false),
                 ..
-            } => background::hold(),
+            } => {
+                // During an active CallKit call, UIBackgroundModes:[audio] holds the process
+                // assertion natively; skip the 30 s UIBackgroundTask so resigning never interferes.
+                if !crate::ios_call::is_call_active() {
+                    background::hold();
+                }
+            }
             RunEvent::WindowEvent {
                 event: WindowEvent::Resumed | WindowEvent::Focused(true),
                 ..
             } => background::release(),
             RunEvent::Exit => {
+                crate::ios_call::shutdown();
                 crate::ios_keyboard::unwatch_hardware_keyboard();
                 crate::ios_engine::shutdown(app);
                 crate::apple_cookies::unwatch(app);

@@ -286,6 +286,517 @@ pub struct CallSessionHandle {
     snapshot: Arc<Mutex<CallSnapshot>>,
 }
 
+/// Native CallKit + audio engine bridge implemented by `tauri-plugin-call` on iOS
+/// and by a mock in host lifecycle tests.
+pub(crate) trait CallAudioBridge: Send + Sync {
+    fn start_outgoing(&self, handle_name: &str) -> bool;
+    fn report_connected(&self);
+    fn end_call(&self);
+    fn end_call_remote(&self);
+    fn set_muted(&self, muted: bool);
+    fn speech_start(&self, id: &str);
+    fn speech_audio(&self, id: &str, seq: u32, opus_bytes: &[u8]);
+    fn speech_finish(&self, id: &str, ok: bool);
+    fn speech_flush(&self);
+}
+
+/// Unified 1:1 lifecycle coordinator binding `CallAudioBridge` (CallKit + AVAudioEngine)
+/// to `CallSession` (Noise WebSocket), with zero `WKWebView` dependency during a live call.
+pub(crate) struct CallController {
+    bridge: Arc<dyn CallAudioBridge>,
+    ui_emit: Arc<dyn Fn(&str, serde_json::Value) + Send + Sync>,
+    active: Mutex<Option<ActiveCall>>,
+    next_gen: Mutex<u64>,
+}
+
+struct ActiveCall {
+    generation: u64,
+    handle: CallSessionHandle,
+    app_ending: bool,
+}
+
+/// Event name emitted to the WebView when foregrounded (best-effort mirror; live calls
+/// never depend on the WebView being awake).
+pub const CALL_EVENT_NAME: &str = "ios-call-event";
+
+impl CallController {
+    pub(crate) fn new(
+        bridge: Arc<dyn CallAudioBridge>,
+        ui_emit: Arc<dyn Fn(&str, serde_json::Value) + Send + Sync>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            bridge,
+            ui_emit,
+            active: Mutex::new(None),
+            next_gen: Mutex::new(0),
+        })
+    }
+
+    pub(crate) fn start_on(
+        self: &Arc<Self>,
+        rt: &tokio::runtime::Handle,
+        config: CallLinkConfig,
+        timing: CallTiming,
+    ) -> Result<CallSnapshot, String> {
+        // Validate credentials & sample_rate before touching CallKit.
+        config.parse().map_err(|e| e.to_string())?;
+
+        // Reserve active call slot atomically.
+        let generation = {
+            let active = self.active.lock();
+            if active.is_some() {
+                return Err("already talking".to_owned());
+            }
+            let mut g = self.next_gen.lock();
+            *g += 1;
+            *g
+        };
+
+        if !self.bridge.start_outgoing(&config.engine_name) {
+            return Err("call already active".to_owned());
+        }
+
+        let ctrl = Arc::clone(self);
+        let on_event: Arc<dyn Fn(CallEvent) + Send + Sync> = Arc::new(move |ev| {
+            ctrl.handle_session_event(generation, ev);
+        });
+
+        let handle = match CallSession::start_on(rt, config, timing, on_event) {
+            Ok(h) => h,
+            Err(e) => {
+                self.bridge.end_call_remote();
+                return Err(e.to_string());
+            }
+        };
+
+        let snap = handle.status();
+        *self.active.lock() = Some(ActiveCall {
+            generation,
+            handle,
+            app_ending: false,
+        });
+        Ok(snap)
+    }
+
+    pub(crate) fn start(
+        self: &Arc<Self>,
+        config: CallLinkConfig,
+    ) -> Result<CallSnapshot, String> {
+        self.start_on(call_runtime().handle(), config, CallTiming::default())
+    }
+
+    fn handle_session_event(&self, generation: u64, ev: CallEvent) {
+        match ev {
+            CallEvent::Connected {
+                talk_id,
+                session_id,
+                state,
+            } => {
+                self.bridge.report_connected();
+                (self.ui_emit)(
+                    CALL_EVENT_NAME,
+                    serde_json::json!({
+                        "kind": "connected",
+                        "talkId": talk_id,
+                        "sessionId": session_id,
+                        "state": state,
+                    }),
+                );
+            }
+            CallEvent::Reconnecting { attempt } => {
+                (self.ui_emit)(
+                    CALL_EVENT_NAME,
+                    serde_json::json!({
+                        "kind": "reconnecting",
+                        "attempt": attempt,
+                    }),
+                );
+            }
+            CallEvent::Reattached { talk_id, state } => {
+                (self.ui_emit)(
+                    CALL_EVENT_NAME,
+                    serde_json::json!({
+                        "kind": "reattached",
+                        "talkId": talk_id,
+                        "state": state,
+                    }),
+                );
+            }
+            CallEvent::TalkEvent { event } => {
+                if event.get("type").and_then(|v| v.as_str()) == Some("Flush") {
+                    self.bridge.speech_flush();
+                }
+                (self.ui_emit)(
+                    CALL_EVENT_NAME,
+                    serde_json::json!({
+                        "kind": "talk_event",
+                        "event": event,
+                    }),
+                );
+            }
+            CallEvent::SpeechStarted { id, session, sink } => {
+                self.bridge.speech_start(&id);
+                (self.ui_emit)(
+                    CALL_EVENT_NAME,
+                    serde_json::json!({
+                        "kind": "speech_started",
+                        "id": id,
+                        "session": session,
+                        "sink": sink,
+                    }),
+                );
+            }
+            CallEvent::SpeechAudio { id, seq, opus, .. } => {
+                // Decode base64 Opus in Rust and hand straight to native Swift AVAudioPlayerNode
+                // without crossing WKWebView IPC.
+                if let Ok(bytes) = STANDARD.decode(&opus) {
+                    self.bridge.speech_audio(&id, seq, &bytes);
+                }
+            }
+            CallEvent::SpeechFinished {
+                id,
+                session,
+                reason,
+                sink,
+            } => {
+                let ok = reason.get("reason").and_then(|v| v.as_str()) == Some("done");
+                self.bridge.speech_finish(&id, ok);
+                (self.ui_emit)(
+                    CALL_EVENT_NAME,
+                    serde_json::json!({
+                        "kind": "speech_finished",
+                        "id": id,
+                        "session": session,
+                        "reason": reason,
+                        "sink": sink,
+                    }),
+                );
+            }
+            CallEvent::Ended { reason } => {
+                let end_remote = {
+                    let mut guard = self.active.lock();
+                    if guard.as_ref().is_some_and(|a| a.generation == generation) {
+                        let old = guard.take().expect("checked");
+                        !old.app_ending
+                    } else {
+                        false
+                    }
+                };
+                if end_remote {
+                    self.bridge.end_call_remote();
+                }
+                (self.ui_emit)(
+                    CALL_EVENT_NAME,
+                    serde_json::json!({
+                        "kind": "ended",
+                        "reason": reason,
+                    }),
+                );
+            }
+        }
+    }
+
+    pub(crate) fn stop_from_app(&self) {
+        let handle = {
+            let mut guard = self.active.lock();
+            let Some(active) = guard.as_mut() else {
+                return;
+            };
+            active.app_ending = true;
+            active.handle.stop();
+            guard.take()
+        };
+        if handle.is_some() {
+            self.bridge.end_call();
+        }
+    }
+
+    pub(crate) fn set_muted(&self, muted: bool) {
+        if let Some(active) = self.active.lock().as_ref() {
+            active.handle.set_muted(muted);
+        }
+        self.bridge.set_muted(muted);
+    }
+
+    pub(crate) fn status(&self) -> CallSnapshot {
+        self.active
+            .lock()
+            .as_ref()
+            .map(|a| a.handle.status())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn is_active(&self) -> bool {
+        self.active
+            .lock()
+            .as_ref()
+            .is_some_and(|a| !a.handle.is_stopped() && a.handle.status().active)
+    }
+
+    pub(crate) fn on_native_audio(
+        &self,
+        pcm_i16_le: Vec<u8>,
+        played_seq: Option<u32>,
+        played_speech: Option<String>,
+    ) {
+        if let Some(active) = self.active.lock().as_ref() {
+            active.handle.push_audio(AudioFrame {
+                pcm_i16_le,
+                played_seq,
+                played_speech,
+            });
+        }
+    }
+
+    pub(crate) fn on_native_user_ended(&self) {
+        let active = self.active.lock().take();
+        if let Some(a) = active {
+            a.handle.stop();
+            (self.ui_emit)(
+                CALL_EVENT_NAME,
+                serde_json::json!({
+                    "kind": "ended",
+                    "reason": "user_ended",
+                }),
+            );
+        }
+    }
+
+    pub(crate) fn on_native_mute_changed(&self, muted: bool) {
+        if let Some(active) = self.active.lock().as_ref() {
+            active.handle.set_muted(muted);
+        }
+        (self.ui_emit)(
+            CALL_EVENT_NAME,
+            serde_json::json!({
+                "kind": "mute_changed",
+                "muted": muted,
+            }),
+        );
+    }
+
+    pub(crate) fn on_native_hold_changed(&self, held: bool) {
+        (self.ui_emit)(
+            CALL_EVENT_NAME,
+            serde_json::json!({
+                "kind": "hold_changed",
+                "held": held,
+            }),
+        );
+    }
+
+    pub(crate) fn on_native_call_failed(&self) {
+        let active = self.active.lock().take();
+        if let Some(a) = active {
+            a.handle.stop();
+            (self.ui_emit)(
+                CALL_EVENT_NAME,
+                serde_json::json!({
+                    "kind": "ended",
+                    "reason": "call_failed",
+                }),
+            );
+        }
+    }
+
+    pub(crate) fn on_native_network_change(&self) {
+        if let Some(active) = self.active.lock().as_ref() {
+            active.handle.notify_network_change();
+        }
+    }
+
+    pub(crate) fn on_native_playing(&self, speech: Option<String>, cut: bool) {
+        (self.ui_emit)(
+            CALL_EVENT_NAME,
+            serde_json::json!({
+                "kind": "playing",
+                "speech": speech,
+                "cut": cut,
+            }),
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// iOS Tauri bridge + C-ABI callbacks (`tauri-plugin-call`)
+// ---------------------------------------------------------------------------
+
+#[cfg(target_os = "ios")]
+mod ios_bridge {
+    use std::ffi::{c_char, c_void};
+    use std::sync::{Arc, OnceLock};
+
+    use tauri::{AppHandle, Emitter};
+    use tauri_plugin_call::models::NativeCallAction;
+    use tauri_plugin_call::native;
+
+    use super::{CallAudioBridge, CallController, CallLinkConfig, CallSnapshot};
+
+    struct IosCallBridge;
+
+    impl CallAudioBridge for IosCallBridge {
+        fn start_outgoing(&self, handle_name: &str) -> bool {
+            native::start_outgoing(handle_name)
+        }
+        fn report_connected(&self) {
+            native::report_connected();
+        }
+        fn end_call(&self) {
+            native::end_call();
+        }
+        fn end_call_remote(&self) {
+            native::end_call_remote();
+        }
+        fn set_muted(&self, muted: bool) {
+            native::set_muted(muted);
+        }
+        fn speech_start(&self, id: &str) {
+            native::speech_start(id);
+        }
+        fn speech_audio(&self, id: &str, seq: u32, opus_bytes: &[u8]) {
+            native::speech_audio(id, seq, opus_bytes);
+        }
+        fn speech_finish(&self, id: &str, ok: bool) {
+            native::speech_finish(id, ok);
+        }
+        fn speech_flush(&self) {
+            native::speech_flush();
+        }
+    }
+
+    static CONTROLLER: OnceLock<Arc<CallController>> = OnceLock::new();
+
+    unsafe extern "C" fn on_audio_cb(
+        _ctx: *mut c_void,
+        pcm_ptr: *const u8,
+        pcm_len: usize,
+        played_seq: i32,
+        played_speech: *const c_char,
+    ) {
+        let Some(ctrl) = CONTROLLER.get() else {
+            return;
+        };
+        if pcm_ptr.is_null() || pcm_len == 0 {
+            return;
+        }
+        let pcm = unsafe { std::slice::from_raw_parts(pcm_ptr, pcm_len) }.to_vec();
+        let seq = (played_seq >= 0).then_some(played_seq as u32);
+        let speech = unsafe { native::cstr_opt(played_speech) };
+        ctrl.on_native_audio(pcm, seq, speech);
+    }
+
+    unsafe extern "C" fn on_action_cb(_ctx: *mut c_void, action: i32, arg: i32) {
+        let Some(ctrl) = CONTROLLER.get() else {
+            return;
+        };
+        match native::decode_action(action) {
+            Some(NativeCallAction::UserEnded) => ctrl.on_native_user_ended(),
+            Some(NativeCallAction::MuteChanged) => ctrl.on_native_mute_changed(arg != 0),
+            Some(NativeCallAction::HoldChanged) => ctrl.on_native_hold_changed(arg != 0),
+            Some(NativeCallAction::CallFailed) => ctrl.on_native_call_failed(),
+            Some(NativeCallAction::AudioActivated) => {
+                tracing::info!("ios_call: CallKit AVAudioSession activated");
+            }
+            Some(NativeCallAction::AudioDeactivated) => {
+                tracing::info!("ios_call: CallKit AVAudioSession deactivated");
+            }
+            None => {}
+        }
+    }
+
+    unsafe extern "C" fn on_network_cb(_ctx: *mut c_void, satisfied: i32) {
+        let Some(ctrl) = CONTROLLER.get() else {
+            return;
+        };
+        tracing::info!(satisfied = (satisfied != 0), "ios_call: NWPathMonitor path changed");
+        if satisfied != 0 {
+            ctrl.on_native_network_change();
+        }
+    }
+
+    unsafe extern "C" fn on_playing_cb(
+        _ctx: *mut c_void,
+        speech_id: *const c_char,
+        cut: i32,
+    ) {
+        let Some(ctrl) = CONTROLLER.get() else {
+            return;
+        };
+        let speech = unsafe { native::cstr_opt(speech_id) };
+        ctrl.on_native_playing(speech, cut != 0);
+    }
+
+    /// Initialize the process-wide iOS CallKit ↔ `ios_call` controller and register C-ABI callbacks.
+    pub fn init(app: &AppHandle) {
+        let app_emit = app.clone();
+        let _ = CONTROLLER.get_or_init(|| {
+            CallController::new(
+                Arc::new(IosCallBridge),
+                Arc::new(move |event_name, payload| {
+                    // Best-effort mirror to WKWebView when foregrounded; never blocks or fails the call.
+                    let _ = app_emit.emit(event_name, payload);
+                }),
+            )
+        });
+        unsafe {
+            native::register_callbacks(
+                std::ptr::null_mut(),
+                on_audio_cb,
+                on_action_cb,
+                on_network_cb,
+                on_playing_cb,
+            );
+        }
+    }
+
+    /// Whether an active CallKit Talk session is running.
+    pub fn is_call_active() -> bool {
+        CONTROLLER.get().is_some_and(|c| c.is_active())
+    }
+
+    /// Cleanly end any active CallKit session on app exit.
+    pub fn shutdown() {
+        if let Some(ctrl) = CONTROLLER.get() {
+            ctrl.stop_from_app();
+        }
+    }
+
+    #[tauri::command]
+    pub fn call_start(config: CallLinkConfig) -> Result<CallSnapshot, String> {
+        let ctrl = CONTROLLER
+            .get()
+            .ok_or_else(|| "ios_call not initialized".to_owned())?;
+        ctrl.start(config)
+    }
+
+    #[tauri::command]
+    pub fn call_stop() -> Result<(), String> {
+        if let Some(ctrl) = CONTROLLER.get() {
+            ctrl.stop_from_app();
+        }
+        Ok(())
+    }
+
+    #[tauri::command]
+    pub fn call_mute(muted: bool) -> Result<(), String> {
+        if let Some(ctrl) = CONTROLLER.get() {
+            ctrl.set_muted(muted);
+        }
+        Ok(())
+    }
+
+    #[tauri::command]
+    pub fn call_status() -> CallSnapshot {
+        CONTROLLER
+            .get()
+            .map(|c| c.status())
+            .unwrap_or_default()
+    }
+}
+
+#[cfg(target_os = "ios")]
+pub use ios_bridge::{call_mute, call_start, call_status, call_stop, init, is_call_active, shutdown};
+
 impl CallSessionHandle {
     /// Enqueue one captured audio frame without blocking the audio callback thread.
     pub fn push_audio(&self, frame: AudioFrame) -> bool {
@@ -1862,5 +2373,152 @@ mod tests {
         let dbg = format!("{cfg:?}");
         assert!(!dbg.contains("SUPER_SECRET"));
         assert!(cfg.parse().is_err());
+    }
+
+    #[derive(Default)]
+    struct MockBridge {
+        started: Mutex<Vec<String>>,
+        connected: AtomicU32,
+        ended_app: AtomicU32,
+        ended_remote: AtomicU32,
+        muted: Mutex<Vec<bool>>,
+        speech_starts: Mutex<Vec<String>>,
+        speech_packets: Mutex<Vec<(String, u32, Vec<u8>)>>,
+        speech_finishes: Mutex<Vec<(String, bool)>>,
+        flushes: AtomicU32,
+    }
+
+    impl CallAudioBridge for MockBridge {
+        fn start_outgoing(&self, handle_name: &str) -> bool {
+            self.started.lock().push(handle_name.to_owned());
+            true
+        }
+        fn report_connected(&self) {
+            self.connected.fetch_add(1, Ordering::SeqCst);
+        }
+        fn end_call(&self) {
+            self.ended_app.fetch_add(1, Ordering::SeqCst);
+        }
+        fn end_call_remote(&self) {
+            self.ended_remote.fetch_add(1, Ordering::SeqCst);
+        }
+        fn set_muted(&self, muted: bool) {
+            self.muted.lock().push(muted);
+        }
+        fn speech_start(&self, id: &str) {
+            self.speech_starts.lock().push(id.to_owned());
+        }
+        fn speech_audio(&self, id: &str, seq: u32, opus_bytes: &[u8]) {
+            self.speech_packets
+                .lock()
+                .push((id.to_owned(), seq, opus_bytes.to_vec()));
+        }
+        fn speech_finish(&self, id: &str, ok: bool) {
+            self.speech_finishes.lock().push((id.to_owned(), ok));
+        }
+        fn speech_flush(&self) {
+            self.flushes.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    #[tokio::test]
+    async fn controller_wires_bidirectional_lifecycle_and_native_audio_directly() {
+        let mut dev_priv = [0u8; 32];
+        rand::fill(&mut dev_priv);
+        let dev_id = Identity::from_private(dev_priv);
+        let mock = MockEngine::spawn(dev_id.public, false).await;
+
+        let bridge = Arc::new(MockBridge::default());
+        let ui_events = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
+        let ui_cap = ui_events.clone();
+        let ctrl = CallController::new(
+            bridge.clone(),
+            Arc::new(move |_name, payload| {
+                ui_cap.lock().push(payload);
+            }),
+        );
+
+        let cfg = CallLinkConfig {
+            relay_url: mock.relay_url.clone(),
+            engine_id: mock.engine_id.clone(),
+            engine_name: "Mac Studio".into(),
+            session_id: uuid::Uuid::now_v7().to_string(),
+            sample_rate: 16_000,
+            device_private_b64: b64(&dev_priv),
+            device_mlkem_seed_b64: None,
+            device_mldsa_seed_b64: None,
+            engine_mlkem_pub_b64: None,
+            engine_mldsa_pub_b64: None,
+        };
+
+        // 1. App starts call -> CallKit starts outgoing & reports connected once talk_start succeeds.
+        ctrl.start_on(
+            &tokio::runtime::Handle::current(),
+            cfg.clone(),
+            CallTiming::default(),
+        )
+        .expect("start_on must succeed");
+        assert_eq!(bridge.started.lock().as_slice(), &["Mac Studio"]);
+
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while bridge.connected.load(Ordering::SeqCst) == 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("CallKit report_connected must be called on Connected");
+        assert!(ctrl.is_active());
+
+        // 2. Native Swift audio arrives directly -> routed to engine -> SpeechAudio routed directly to Swift!
+        ctrl.on_native_audio(vec![0u8; 3200], None, None);
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while bridge.speech_packets.lock().is_empty() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("SpeechAudio must flow directly to CallAudioBridge");
+        assert_eq!(bridge.speech_packets.lock()[0].0, "sp-1");
+        assert_eq!(bridge.speech_packets.lock()[0].2, vec![1u8, 2, 3, 4]);
+
+        // 3. System CallKit End Call -> sends talk_stop to engine and ends session!
+        ctrl.on_native_user_ended();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while !mock.stop_received.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("System CallKit End Call must send talk_stop to engine");
+        assert!(!ctrl.is_active());
+
+        // 4. Second call ended from the app UI ("End talk") -> ends CallKit AND sends talk_stop!
+        mock.stop_received.store(false, Ordering::SeqCst);
+        ctrl.start_on(
+            &tokio::runtime::Handle::current(),
+            cfg,
+            CallTiming::default(),
+        )
+        .expect("second start_on must succeed");
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while bridge.connected.load(Ordering::SeqCst) < 2 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("second call connected");
+
+        ctrl.stop_from_app();
+        assert_eq!(bridge.ended_app.load(Ordering::SeqCst), 1);
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while !mock.stop_received.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("App stop_from_app must send talk_stop to engine");
+        assert!(!ctrl.is_active());
+
+        mock.shutdown.cancel();
     }
 }
