@@ -107,15 +107,98 @@ pub fn explicit_correction(text: &str) -> bool {
     CORRECTION_CUES.iter().any(|cue| cue_at_start(&lower, cue))
 }
 
+/// `no,` openers that are an answer or a pleasantry, not a correction.
+const NO_COMMA_DENY: &[&str] = &[
+    "thanks",
+    "thank you",
+    "go ahead",
+    "worries",
+    "problem",
+    "rush",
+    "need",
+    "that's fine",
+    "all good",
+    "no worries",
+    "no problem",
+    "no rush",
+];
+
+/// Words after `not that` that make it a degree phrase (`not that bad`), not a
+/// pointer at the prior action (`not that one`). Adverbs in `-ly` are rejected too.
+const NOT_THAT_DEGREE: &[&str] = &[
+    "bad",
+    "urgent",
+    "big",
+    "important",
+    "hard",
+    "much",
+    "many",
+    "long",
+    "far",
+    "good",
+    "great",
+    "difficult",
+    "serious",
+    "sure",
+    "late",
+    "early",
+    "often",
+    "soon",
+    "small",
+    "fast",
+    "slow",
+    "expensive",
+    "complicated",
+    "interested",
+    "critical",
+    "different",
+    "old",
+    "new",
+    "high",
+    "low",
+    "easy",
+    "simple",
+    "likely",
+];
+
+/// Whether `s` starts with the word or phrase `head` at a token boundary.
+fn starts_with_word(s: &str, head: &str) -> bool {
+    s.strip_prefix(head).is_some_and(|rest| {
+        rest.chars()
+            .next()
+            .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '\'')
+    })
+}
+
+/// Whether what follows a matched cue still reads as a correction.
+fn continues_as_correction(cue: &str, rest: &str) -> bool {
+    let rest = rest.trim_start();
+    match cue {
+        "no," => !NO_COMMA_DENY.iter().any(|d| starts_with_word(rest, d)),
+        "not that" => {
+            let word: String = rest
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '\'')
+                .collect();
+            // End of text, or punctuation straight after: `not that.`, `not that,`.
+            word.is_empty()
+                || !(NOT_THAT_DEGREE.contains(&word.as_str())
+                    || (word.len() > 4 && word.ends_with("ly")))
+        }
+        _ => true,
+    }
+}
+
 fn cue_at_start(lower: &str, cue: &str) -> bool {
     let Some(rest) = lower.strip_prefix(cue) else {
         return false;
     };
-    cue.ends_with(|c: char| !c.is_ascii_alphanumeric())
+    let boundary = cue.ends_with(|c: char| !c.is_ascii_alphanumeric())
         || rest
             .chars()
             .next()
-            .is_none_or(|c| !c.is_ascii_alphanumeric())
+            .is_none_or(|c| !c.is_ascii_alphanumeric());
+    boundary && continues_as_correction(cue, rest)
 }
 
 /// Whether `text` (the turn's input) corrects the previous action: the oracle's
@@ -172,6 +255,44 @@ mod tests {
             "do not forget the tests",
         ] {
             assert!(!explicit_correction(text), "{text:?} is not a correction");
+        }
+    }
+
+    /// 01a25f61-818e: `not that` is a pointer at the prior action, `no,` an objection;
+    /// `not that bad` and `no, thanks` are neither.
+    #[test]
+    fn degree_and_pleasantry_openers_do_not_pin() {
+        for text in [
+            "not that bad",
+            "Not that urgent, take your time",
+            "not that important",
+            "not that much",
+            "not that likely",
+            "not bad",
+            "no, thanks",
+            "No, thank you",
+            "no, go ahead",
+            "no, no worries",
+            "no problem",
+            "no, problem solved",
+            "no, no rush",
+            "no, need to wait",
+            "no, that\u{2019}s fine",
+            "no, all good",
+        ] {
+            assert!(!explicit_correction(text), "{text:?} is not a correction");
+        }
+        for text in [
+            "no, use staging",
+            "not that one, the other",
+            "not that.",
+            "not that",
+            "not that,",
+            "not that file",
+            "Not that relay, the staging one",
+            "no, needle is the wrong index",
+        ] {
+            assert!(explicit_correction(text), "{text:?} is a correction");
         }
     }
 
