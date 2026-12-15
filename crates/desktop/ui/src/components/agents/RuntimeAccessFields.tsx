@@ -10,6 +10,7 @@ import { Switch } from '@/components/ui/switch'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { cn } from '@/lib/utils'
 import type { CompactorProfile, MemoryMode, TailMode } from '@/rpc/bindings/method.roster.input'
+import { EnvironmentsField } from './EnvironmentsField'
 import { useEndlessSettings, useHarnesses, useMcpServers, useModels } from './queries'
 import { FallbackModelEditor, fallbackError } from './FallbackModelEditor'
 import { RpcError } from '@/rpc/client'
@@ -326,8 +327,10 @@ function TailFields({ d, set }: { d: Draft; set: Setter }) {
   )
 }
 
-/** Paperclip's Tools tab: which MCP servers the agent's sessions see. `null` = every server, `[]` = none, else an allowlist. */
-export function AccessFields({ d, set }: { d: Draft; set: Setter }) {
+/** Paperclip's Tools tab: which MCP servers the agent's sessions see. `null` = every server, `[]` = none, else an allowlist.
+ * `envs` adds the environments lock below the picker (the detail tab of a hired agent; the hire wizard and the built-in
+ * root have none): `canEdit` is the owner, `error` the engine's refusal of the list. */
+export function AccessFields({ d, set, envs }: { d: Draft; set: Setter; envs?: { canEdit: boolean; error?: string } }) {
   const servers = useMcpServers()
   const mcp = d.mcp ?? []
   // "Only these" with nothing checked yet is still `[]` on the wire; remember the user is picking so the list stays open.
@@ -402,6 +405,7 @@ export function AccessFields({ d, set }: { d: Draft; set: Setter }) {
           />
         </Field>
       )}
+      {envs && <EnvironmentsField value={d.environments ?? []} onChange={(next) => set('environments', next)} canEdit={envs.canEdit} error={envs.error} />}
     </div>
   )
 }
