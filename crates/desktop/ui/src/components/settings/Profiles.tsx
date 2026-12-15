@@ -8,6 +8,7 @@ import { GroupStateControl } from '@/components/profiles/GroupStateControl'
 import { GROUP_STATES, STATE_HELP, formatTokenDelta, formatTokens, groupLabel, stateLabel } from '@/components/profiles/format'
 import { McpServerPicker, SkillPicker, ToolPicker } from '@/components/profiles/pickers'
 import { canonical, draftFromProfile, draftFromSummary, draftToProfile, duplicateDraft, emptyDraft, nameProblem, NAME_MAX, type Draft } from '@/components/profiles/draft'
+import { useDecideProfileDraft, useProfileDraftStore, type PendingProfileDraftEdit } from '@/components/profiles/profile-draft'
 import { groupIds, useDebouncedProfileMeasure, useDeleteProfile, useGroupMeta, useProfileDraftSupported, useProfileHolders, useProfiles, useProfilesSupported, usePutProfile, useSkillOptions, type GroupMeta, type ProfileHolder } from '@/components/profiles/queries'
 import { EMPTY as EMPTY_CHAT_DRAFT, useDrafts } from '@/lib/drafts'
 import type { GroupState } from '@/rpc/bindings/method.agent.input'
@@ -56,6 +57,8 @@ function ProfilesPanel() {
   const canDraftWithTheuth = useProfileDraftSupported()
   const router = useRouter({ warn: false })
   const mobile = useIsMobile()
+  const pendingEdit = useProfileDraftStore((s) => s.pendingEdit)
+  const clearEdit = useProfileDraftStore((s) => s.clearEdit)
   const [sel, setSel] = useState<Sel>(null)
   const [dirty, setDirty] = useState(false)
   const [asking, setAsking] = useState<{ to: Sel } | null>(null)
@@ -64,8 +67,8 @@ function ProfilesPanel() {
   const opener = useRef<HTMLElement | null>(null)
 
   const list = profiles.data
-  // Wide layouts always show an editor: the first profile until the owner picks another.
-  const open: Sel = sel ?? (!mobile && list?.[0] ? { kind: 'profile', name: list[0].name } : null)
+  // Wide layouts always show an editor: the first profile until the owner picks another (or a pending draft Edit).
+  const open: Sel = sel ?? (pendingEdit ? { kind: 'new' } : !mobile && list?.[0] ? { kind: 'profile', name: list[0].name } : null)
   const summary = open?.kind === 'profile' ? list?.find((p) => p.name === open.name) : undefined
   const ids = useMemo(() => groupIds(list?.flatMap((p) => Object.keys(p.groups)) ?? [], meta), [list, meta])
   const existing = useMemo(() => list?.map((p) => p.name) ?? [], [list])
@@ -86,6 +89,7 @@ function ProfilesPanel() {
   function go(to: Sel) {
     if (sameSel(to, open)) return
     if (dirty) return setAsking({ to })
+    if (pendingEdit) clearEdit()
     opener.current = to ? (document.activeElement as HTMLElement | null) : opener.current
     setSel(to)
   }
@@ -114,9 +118,10 @@ function ProfilesPanel() {
   const editor =
     open && !waiting && skillsReady ? (
       <ProfileEditor
-        key={open.kind === 'profile' ? `p:${open.name}` : `new:${open.seq ?? 0}`}
+        key={open.kind === 'profile' ? `p:${open.name}` : pendingEdit && !open.seed ? `draft:${pendingEdit.draftId}` : `new:${open.seq ?? 0}`}
         summary={summary}
         seed={open.kind === 'new' ? open.seed : undefined}
+        pendingDraft={open.kind === 'new' && !open.seed ? pendingEdit : null}
         templates={templates}
         ids={ids}
         meta={meta}
@@ -129,6 +134,7 @@ function ProfilesPanel() {
         onDuplicate={summary ? () => startFrom(summary, 'duplicate') : undefined}
         onUseTemplate={(tpl) => startFrom(tpl, 'template')}
         onSaved={(name) => {
+          if (pendingEdit) clearEdit()
           setDirty(false)
           setSel({ kind: 'profile', name })
         }}
@@ -226,6 +232,7 @@ function ProfilesPanel() {
             <AlertDialogCancel>Keep editing</AlertDialogCancel>
             <AlertDialogAction
               onClick={() => {
+                if (pendingEdit) clearEdit()
                 setDirty(false)
                 setSel(asking?.to ?? null)
                 setAsking(null)
@@ -379,6 +386,7 @@ function BuiltinBadge({ edited }: { edited: boolean }) {
 function ProfileEditor({
   summary,
   seed,
+  pendingDraft,
   templates,
   ids,
   meta,
@@ -397,6 +405,8 @@ function ProfileEditor({
   summary: ProfileSummary | undefined
   /** Initial values when duplicating a profile or starting from a built-in template. */
   seed?: NewSeed
+  /** Optional prefilled draft from a chat `profile_draft` card (Edit flow). */
+  pendingDraft?: PendingProfileDraftEdit | null
   templates: readonly ProfileSummary[]
   ids: string[]
   meta: GroupMeta
@@ -416,10 +426,10 @@ function ProfileEditor({
   const fresh = summary === undefined
   const uid = useId()
   const [base, setBase] = useState<Draft>(() => (summary ? draftFromSummary(summary, installedSkills) : emptyDraft()))
-  const [draft, setDraft] = useState<Draft>(() => (seed ? seed.draft : base))
+  const [draft, setDraft] = useState<Draft>(() => (seed ? seed.draft : pendingDraft ? pendingDraft.draft : base))
   const [touched, setTouched] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
-  const measureBase = seed ? seed.draft : base
+  const measureBase = seed ? seed.draft : pendingDraft ? pendingDraft.draft : base
   const baseTokens = summary ? summary.token_size : seed?.baseTokens
   const liveMeasure = useDebouncedProfileMeasure(draft, measureBase, baseTokens)
   const deltaTokens = liveMeasure.result && baseTokens !== undefined ? liveMeasure.result.token_size - baseTokens : undefined
@@ -432,6 +442,14 @@ function ProfileEditor({
       onSaved(next.name)
     },
   })
+  const decideDraft = useDecideProfileDraft({
+    onSuccess: (res) => {
+      const next = res.profile ? draftFromProfile(res.profile) : draft
+      setBase(next)
+      setDraft(next)
+      onSaved(res.saved_profile ?? next.name)
+    },
+  })
   const del = useDeleteProfile({ onSuccess: onDeleted })
 
   const dirty = canonical(draft) !== canonical(base)
@@ -440,17 +458,18 @@ function ProfileEditor({
   const problem = fresh ? nameProblem(draft.name, existing) : null
   // Typed text is judged as it is typed; an empty field only after the owner leaves it.
   const showProblem = problem !== null && (touched || draft.name.trim() !== '')
-  const busy = put.isPending || del.isPending
+  const busy = put.isPending || decideDraft.isPending || del.isPending
   const set = (patch: Partial<Draft>) => {
     put.reset()
+    decideDraft.reset()
     setDraft((d) => ({ ...d, ...patch }))
   }
-  const error = put.error ?? del.error
-  const title = fresh ? 'New profile' : draft.name
+  const error = put.error ?? decideDraft.error ?? del.error
+  const title = fresh ? (pendingDraft ? `Edit draft: ${draft.name || pendingDraft.draft.name}` : 'New profile') : draft.name
 
   const body = (
     <div className="@container flex min-w-0 flex-col gap-6">
-      {fresh && !seed && templates.length > 0 && onUseTemplate && (
+      {fresh && !seed && !pendingDraft && templates.length > 0 && onUseTemplate && (
         <div className="flex flex-col gap-2 rounded-lg border border-border-subtle bg-layer-1 p-3">
           <span className="text-xs font-medium text-fg-secondary">Or start from a built-in template</span>
           <div className="flex flex-wrap gap-1.5">
@@ -556,17 +575,39 @@ function ProfileEditor({
     <div className="flex min-w-0 flex-col gap-2">
       {error && (
         <p role="alert" className="rounded-md border border-danger-border/60 bg-danger-bg px-3 py-2 text-[13px] text-fg-primary">
-          {put.error ? 'Could not save: ' : 'Could not delete: '}
+          {put.error || decideDraft.error ? 'Could not save: ' : 'Could not delete: '}
           {errorText(error)}
         </p>
       )}
       <div className="flex flex-wrap items-center gap-2">
         <Button
           disabled={busy || !dirty || (fresh && problem !== null)}
-          onClick={() => (fresh && problem ? setTouched(true) : put.mutate(draftToProfile(draft)))}
+          onClick={() => {
+            if (fresh && problem) return setTouched(true)
+            const payload = draftToProfile(draft)
+            if (pendingDraft) {
+              decideDraft.mutate({
+                draftId: pendingDraft.draftId,
+                choice: pendingDraft.assignTo ? 'save_and_assign' : 'save',
+                assignTo: pendingDraft.assignTo,
+                edited: payload,
+                cardKey: pendingDraft.cardKey,
+              })
+            } else {
+              put.mutate(payload)
+            }
+          }}
           className="pointer-coarse:min-h-11"
         >
-          {put.isPending ? 'Saving…' : fresh ? 'Create profile' : 'Save'}
+          {put.isPending || decideDraft.isPending
+            ? 'Saving…'
+            : pendingDraft
+              ? pendingDraft.assignTo
+                ? `Save and assign to ${pendingDraft.assignTo}`
+                : 'Save draft'
+              : fresh
+                ? 'Create profile'
+                : 'Save'}
         </Button>
         {liveMeasure.active && (
           <span className="text-xs text-fg-secondary tabular-nums">
