@@ -71,8 +71,8 @@ describe('MCP App json-render catalog & registry (design 246 §5)', () => {
       spec: {
         root: 'c',
         elements: {
-          c: { type: 'Card', props: { title: 'System' }, children: ['t'] },
-          t: { type: 'Text', props: { text: 'All green' }, children: [] },
+          c: { type: 'Card', props: { title: 'System', description: null }, children: ['t'] },
+          t: { type: 'Text', props: { text: 'All green', variant: null }, children: [] },
         },
       },
     })

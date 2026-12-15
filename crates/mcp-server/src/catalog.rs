@@ -801,6 +801,23 @@ fn escape_pointer(token: &str) -> String {
     token.replace('~', "~0").replace('/', "~1")
 }
 
+fn strip_null_fields(v: &mut Value) {
+    match v {
+        Value::Object(map) => {
+            map.retain(|_, val| !val.is_null());
+            for val in map.values_mut() {
+                strip_null_fields(val);
+            }
+        }
+        Value::Array(arr) => {
+            for val in arr.iter_mut() {
+                strip_null_fields(val);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// 246 §5: validate a `render_ui` spec and build its plain-text fallback + `structuredContent`.
 fn execute_render_ui(a: RenderUiArgs) -> Result<Out, Error> {
     let raw = serde_json::to_string(&a.spec)
@@ -871,11 +888,10 @@ fn execute_render_ui(a: RenderUiArgs) -> Result<Out, Error> {
         None => rendered,
     };
 
+    let mut spec_value = serde_json::to_value(&parsed.spec).unwrap_or(Value::Null);
+    strip_null_fields(&mut spec_value);
     let mut structured = Map::new();
-    structured.insert(
-        "spec".into(),
-        serde_json::to_value(&parsed.spec).unwrap_or(Value::Null),
-    );
+    structured.insert("spec".into(), spec_value);
     if let Some(t) = title {
         structured.insert("title".into(), Value::String(t));
     }
@@ -1680,6 +1696,16 @@ mod mcp_app_tests {
         let structured = res.structured_content.as_ref().expect("structured_content");
         assert_eq!(structured["title"], "Health Check");
         assert_eq!(structured["spec"]["root"], "c");
+        assert!(
+            structured["spec"]["elements"]["c"]["props"].get("description").is_none(),
+            "omitted optional props must not serialize as null: {}",
+            structured["spec"]
+        );
+        assert!(
+            structured["spec"]["elements"]["m"]["props"].get("spark").is_none(),
+            "omitted optional props must not serialize as null: {}",
+            structured["spec"]
+        );
 
         let wire = CallToolResult::from(res);
         assert_eq!(wire.is_error, Some(false));

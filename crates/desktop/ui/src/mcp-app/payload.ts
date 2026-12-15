@@ -9,6 +9,19 @@ function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v)
 }
 
+/** Recursively strip `null` object properties so optional fields serialized as `null` pass strict Zod `.optional()`. */
+function stripNullFields(v: unknown): unknown {
+  if (Array.isArray(v)) return v.map(stripNullFields)
+  if (isRecord(v)) {
+    const out: Record<string, unknown> = {}
+    for (const [k, val] of Object.entries(v)) {
+      if (val !== null) out[k] = stripNullFields(val)
+    }
+    return out
+  }
+  return v
+}
+
 /** Drop any excluded components from a partial spec (or reject a complete spec containing them). */
 function filterExcludedPartial(spec: Spec | null): Spec | null {
   if (!spec) return null
@@ -57,7 +70,8 @@ export function parseCompletePayload(payload: unknown): CompletePayloadResult {
   if (rawSpec === undefined || rawSpec === null) {
     return { ok: false, error: 'Missing "spec" in render_ui payload', title }
   }
-  const serialized = typeof rawSpec === 'string' ? rawSpec : JSON.stringify(rawSpec)
+  const serialized =
+    typeof rawSpec === 'string' ? rawSpec : JSON.stringify(stripNullFields(rawSpec))
   const parsed = parseSpec(serialized)
   if ('error' in parsed) {
     return { ok: false, error: parsed.error, title }
