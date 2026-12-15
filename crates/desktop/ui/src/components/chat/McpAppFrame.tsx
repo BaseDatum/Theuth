@@ -16,6 +16,7 @@
 import { Globe, Maximize2, Minimize2, Shield, ShieldOff, X } from 'lucide-react'
 import { useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
+import { SafeChrome } from '@/components/ui/safe-chrome'
 import {
   type DisplayMode,
   HANDSHAKE_TIMEOUT_MS,
@@ -217,7 +218,7 @@ export function McpAppFrame({
   const [report, setReport] = useState<number | null>(recalled)
   const [errors, setErrors] = useState<string[]>([])
   const [showErrors, setShowErrors] = useScopedDisclosure(`mcp-app-errors|${callId}`)
-  const [showDomains, setShowDomains] = useState(false)
+  const [showDomains, setShowDomains] = useScopedDisclosure(`mcp-app-domains|${callId}`)
 
   // Constrained device protection (`page-weight.ts`).
   const [constrained] = useState(constrainedDevice)
@@ -593,9 +594,9 @@ export function McpAppFrame({
 
   if (displayMode === 'fullscreen') {
     return (
-      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs">
+      <SafeChrome className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs">
         <div className="h-full w-full max-w-6xl">{frameBody}</div>
-      </div>
+      </SafeChrome>
     )
   }
 

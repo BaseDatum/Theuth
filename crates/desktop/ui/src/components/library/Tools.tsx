@@ -238,7 +238,7 @@ export function Tools({ session }: { session: string | null }) {
           />
         )
       })}
-      {canStrictOffline && (
+      {session === null && canStrictOffline && (
         <div className="mt-4 border-t border-border-subtle pt-3">
           <Row
             label="Strict offline MCP Apps"
