@@ -16,6 +16,8 @@ public static class MeetingWire
         "PostProgress", "ReviewReady", "Summarized", "Deleted", "OracleDeciding", "OracleDecision", "Level",
         // 158 §4.5 (W1): the prompt events; `Detected` / `DetectionCleared` carry no `meeting`. §9.4 (W3): `Upcoming` neither.
         "Detected", "DetectionCleared", "AppReleased", "Upcoming",
+        // 173: capture track health.
+        "Capture",
     };
 
     public static readonly IReadOnlySet<string> ActivityTypes = new HashSet<string>(StringComparer.Ordinal)
@@ -43,12 +45,20 @@ public static class MeetingWire
         string meeting = Str(e, "meeting") ?? "";
         switch (type)
         {
-            case "Started": return new MeetingChange.Started(meeting, Str(e, "session") ?? "");
+            case "Started":
+            {
+                string? startedApp = e.TryGetProperty("process", out var pr) && Process(pr) is { } proc ? proc.Display : null;
+                return new MeetingChange.Started(meeting, Str(e, "session") ?? "", startedApp);
+            }
             case "State":
             {
                 var (word, stage) = StateWord(e.TryGetProperty("state", out var st) ? st : default);
                 return new MeetingChange.State(meeting, word, Words(e, "degraded"), stage);
             }
+            case "Capture":
+                return e.TryGetProperty("capture", out var cap)
+                    ? new MeetingChange.Capture(meeting, CaptureStatusOf(cap))
+                    : new MeetingChange.Capture(meeting, MeetingCaptureStatus.Ok);
             case "TopicAdded": return e.TryGetProperty("topic", out var t) && Topic(t) is { } topic ? new MeetingChange.TopicAdded(meeting, topic) : null;
             case "TopicRemoved": return new MeetingChange.TopicRemoved(meeting, Str(e, "topic") ?? "", Str(e, "why") ?? "");
             case "Brief": return e.TryGetProperty("brief", out var b) && Brief(b) is { } brief ? new MeetingChange.Brief(meeting, brief) : null;
@@ -103,7 +113,39 @@ public static class MeetingWire
                 lines.Add(new MeetingLine(Str(u, "track") ?? "System", Long(u, "t0_ms"), Str(u, "text") ?? "", Bool(u, "request"), Open: false, Str(u, "speaker")));
         return MeetingReducer.Hydrate(Str(status, "meeting"), Str(status, "session"), word, Words(status, "degraded"), Long(status, "elapsed_ms"),
             Str(status, "cursor"), topics, Bool(status, "approval_waiting"), bs, lines, now,
-            status.TryGetProperty("detection", out var det) ? Detection(det) : null);
+            status.TryGetProperty("detection", out var det) ? Detection(det) : null,
+            status.TryGetProperty("capture", out var cap) ? CaptureStatusOf(cap) : MeetingCaptureStatus.Ok);
+    }
+
+    /// <summary>173: decodes <c>CaptureStatus</c> JSON into <see cref="MeetingCaptureStatus"/>; missing/unknown fields default to <c>Ok</c>.</summary>
+    public static MeetingCaptureStatus CaptureStatusOf(JsonElement e)
+    {
+        if (e.ValueKind != JsonValueKind.Object) return MeetingCaptureStatus.Ok;
+        var mic = e.TryGetProperty("mic", out var m) ? CaptureHealthOf(m) : MeetingCaptureHealth.Ok;
+        var sys = e.TryGetProperty("system", out var s) ? CaptureHealthOf(s) : MeetingCaptureHealth.Ok;
+        return new MeetingCaptureStatus(mic, sys);
+    }
+
+    private static MeetingCaptureHealth CaptureHealthOf(JsonElement e)
+    {
+        if (e.ValueKind != JsonValueKind.Object) return MeetingCaptureHealth.Ok;
+        string state = Str(e, "state") ?? "";
+        string reason = Str(e, "reason") switch
+        {
+            "Stalled" => "Stalled",
+            "Silent" => "Silent",
+            "PermissionDenied" => "PermissionDenied",
+            "Failed" => "Failed",
+            _ => "Unknown",
+        };
+        string since = Str(e, "since") ?? "";
+        return state switch
+        {
+            "Recovering" => new MeetingCaptureHealth("Recovering", reason, since),
+            "Lost" => new MeetingCaptureHealth("Lost", reason, since),
+            "Degraded" => new MeetingCaptureHealth("Degraded", reason),
+            _ => MeetingCaptureHealth.Ok,
+        };
     }
 
     /// <summary><c>MeetingState</c>: a word, or <c>{"Post": "Transcribing"}</c>.</summary>

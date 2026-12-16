@@ -43,6 +43,7 @@ public sealed class Models149Tests
             """{"type":"Deleted","meeting":"m1"}""",
             """{"type":"OracleDeciding","meeting":"m1","batch_id":"k"}""",
             """{"type":"OracleDecision","meeting":"m1","decision":{"batch_id":"k","family":"x","mode":"shadow","disposition":"Skip","stages":[["a",0.5]],"mentions":[],"subject":null,"tier2":null}}""",
+            """{"type":"Capture","meeting":"m1","capture":{"mic":{"state":"Ok"},"system":{"state":"Recovering","reason":"Stalled","since":"2026-10-10T10:00:00Z"}}}""",
         };
         var decoded = items.Select(WireEvent.Decode).ToList();
         Assert.All(decoded, e => Assert.IsType<MeetingEvent>(e.Payload));
@@ -68,7 +69,9 @@ public sealed class Models149Tests
         Assert.Equal(new[] { "a", "b" }, events[8].Brief!.Bullets);
         Assert.True(events[9].Held);
         Assert.Equal((byte)40, events[11].Pct);
-        Assert.Equal(15, MeetingEvent.Types.Count);
+        Assert.Equal(CaptureHealth.Recovering("Stalled", "2026-10-10T10:00:00Z"), events[17].Capture!.System);
+        Assert.True(events[17].Capture!.Mic.IsOk);
+        Assert.Equal(16, MeetingEvent.Types.Count);
     }
 
     [Fact]
@@ -156,6 +159,47 @@ public sealed class Models149Tests
         // 158 §5.2 (c) / §5.4: the upcoming brief's Start — no process; title + context from the event, the calendar source, the event and the project.
         Assert.Equal("""[{"title":"Weekly sync","context":"Agenda: DR runbook","consent":true,"source":{"kind":"calendar","event":"ics:weekly:"},"event":"ics:weekly:","project":"theuth"}]""",
             TheuthJson.EncodeParams(new StartMeeting { Title = "Weekly sync", Context = "Agenda: DR runbook", Consent = true, Source = StartSource.Calendar("ics:weekly:"), Event = "ics:weekly:", Project = "theuth" }));
+    }
+
+    [Fact]
+    public void CaptureStatusAndCalendarModelsDecodeAndEncode() // 173 + 158 §7.2
+    {
+        var withCap = TheuthJson.Deserialize<MeetingStatus>("""{"state":"Recording","meeting":"m1","session":"s1","elapsed_ms":1000,"degraded":[],"supported":{"kind":"Full"},"capture":{"mic":{"state":"Lost","reason":"PermissionDenied","since":"2026-10-10T10:05:00Z"},"system":{"state":"Degraded","reason":"Silent"}}}""");
+        Assert.Equal(CaptureHealth.Lost(CaptureFault.PermissionDenied, "2026-10-10T10:05:00Z"), withCap.Capture.Mic);
+        Assert.Equal(CaptureHealth.Degraded(CaptureFault.Silent), withCap.Capture.System);
+        // Missing capture or unknown state/reason never throw.
+        var withoutCap = TheuthJson.Deserialize<MeetingStatus>("""{"state":"Idle","meeting":null,"session":null,"elapsed_ms":0,"degraded":[],"supported":{"kind":"Full"}}""");
+        Assert.True(withoutCap.Capture.IsOk);
+        var futureCap = TheuthJson.Deserialize<CaptureStatus>("""{"mic":{"state":"Unknown2027"},"system":{"state":"Lost","reason":"NewFault","since":"2026-10-10T10:00:00Z"}}""");
+        Assert.True(futureCap.Mic.IsOk);
+        Assert.Equal(CaptureFault.Unknown, futureCap.System.Reason);
+
+        // CalendarConfig defaults to eventkit=false (matches macOS default).
+        var cfgDefault = TheuthJson.Deserialize<CalendarConfig>("{}");
+        Assert.False(cfgDefault.Eventkit);
+        Assert.True(cfgDefault.Prebrief);
+        Assert.Equal(900u, cfgDefault.PollSecs);
+        var cfgOn = TheuthJson.Deserialize<CalendarConfig>("""{"eventkit":true,"prebrief":false,"poll_secs":600}""");
+        Assert.True(cfgOn.Eventkit);
+        Assert.False(cfgOn.Prebrief);
+        Assert.Equal(600u, cfgOn.PollSecs);
+
+        // CalEvent round-trips in snake_case.
+        var ev = new CalEvent
+        {
+            Id = "eventkit:u1:",
+            Source = "eventkit",
+            Uid = "u1",
+            Title = "Standup",
+            Start = "2026-10-10T09:00:00Z",
+            End = "2026-10-10T09:30:00Z",
+            JoinUrl = "https://zoom.us/j/123",
+            JoinHost = "zoom.us",
+            Attendees = new ValueList<Attendee> { new() { Name = "Priya", Email = "p@x", Status = "ACCEPTED", IsMe = false } },
+        };
+        var json = TheuthJson.Serialize(ev);
+        Assert.Contains("\"join_url\":\"https://zoom.us/j/123\"", json);
+        Assert.Equal(ev, TheuthJson.Deserialize<CalEvent>(json));
     }
 }
 

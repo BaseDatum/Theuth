@@ -281,13 +281,21 @@ public sealed class MeetingReducerTests
             Briefs = new[] { Brief("b1", "Auto", "t1"), Brief("b2", "Tap", "t2"), Brief("b3", "Deeper", "t1") },
             Cursor = 2,
         };
-        // J/↓ from the newest wraps to the oldest; K/↑ from the oldest wraps to the newest.
-        Assert.Equal(0, MeetingReducer.CycleIndex(s, +1));
-        Assert.Equal(1, MeetingReducer.CycleIndex(s, -1));
+        // J/↓ (-1, older) from the newest steps to the older brief, and from the oldest wraps to the newest;
+        // K/↑ (+1, newer) from the oldest steps to the newer brief, and from the newest wraps to the oldest.
+        Assert.Equal(-1, MeetingReducer.NextBriefDelta);
+        Assert.Equal(+1, MeetingReducer.PreviousBriefDelta);
+        Assert.Equal(1, MeetingReducer.CycleIndex(s, MeetingReducer.NextBriefDelta));     // J from newest (2) → older (1)
+        Assert.Equal(0, MeetingReducer.CycleIndex(s, MeetingReducer.PreviousBriefDelta)); // K from newest (2) wraps → oldest (0)
         var first = MeetingReducer.ShowAt(s, 0);
         Assert.Equal("b1", first.Current?.Id);
-        Assert.Equal(2, MeetingReducer.CycleIndex(first, -1));
-        Assert.Equal(1, MeetingReducer.CycleIndex(first, +1));
+        Assert.Equal(2, MeetingReducer.CycleIndex(first, MeetingReducer.NextBriefDelta));     // J from oldest (0) wraps → newest (2)
+        Assert.Equal(1, MeetingReducer.CycleIndex(first, MeetingReducer.PreviousBriefDelta)); // K from oldest (0) → newer (1)
+        // Focused topic follows the shown brief's topic and E dismisses the focused topic (not always Topics[0]).
+        Assert.Equal(1, MeetingReducer.FocusedTopicAfterBriefMove(MeetingReducer.ShowAt(s, 1), 0));
+        Assert.Equal("t2", MeetingReducer.FocusedTopicId(s, 1));
+        Assert.Equal("t3", MeetingReducer.FocusedTopicId(s, 99)); // clamped
+        Assert.Null(MeetingReducer.FocusedTopicId(Recording(), 0));
         // A pill walks to its topic's brief (its own brief id first, else the newest naming it); none → -1 (tap asks for one).
         Assert.Equal(1, MeetingReducer.TopicBriefIndex(s, "t2"));
         Assert.Equal(2, MeetingReducer.TopicBriefIndex(s, "t1"));
@@ -621,5 +629,158 @@ public sealed class MeetingReducerTests
         Assert.False(m.Collapse());
         m.Present("m1", "Recording", prompt: false);
         Assert.Equal(IslandMode.Closed, m.Mode); // the per-meeting collapse memory still stands
+    }
+
+    // MARK: Lane 3 — 173 capture health warnings, keptReleasedForS mute, detected Title/Context, calendar mapping
+
+    [Fact]
+    public void KeepRecordingMutesGrowingAppReleasedCountsAndRePromptsOnFreshEpisode()
+    {
+        var s = Recording();
+        var stop30 = R(s, new MeetingChange.AppReleased("m1", Zoom, 30));
+        Assert.IsType<MeetingPrompt.Stop>(stop30.Prompt);
+        var kept = MeetingReducer.KeepRecording(stop30);
+        Assert.Null(kept.Prompt);
+        Assert.Equal(30u, kept.KeptReleasedForS);
+        // Engine re-sends every 30 s with growing counts (60, 90): suppressed.
+        Assert.Same(kept, R(kept, new MeetingChange.AppReleased("m1", Zoom, 60)));
+        Assert.Same(kept, R(kept, new MeetingChange.AppReleased("m1", Zoom, 90)));
+        // Fresh release episode (smaller or equal count): asks again and clears the mute.
+        var fresh = R(kept, new MeetingChange.AppReleased("m1", Zoom, 30));
+        var p = Assert.IsType<MeetingPrompt.Stop>(fresh.Prompt);
+        Assert.Equal(30u, p.ReleasedForS);
+        Assert.Null(fresh.KeptReleasedForS);
+        // Ending the recording clears KeptReleasedForS too.
+        Assert.Null(R(kept, new MeetingChange.State("m1", "Done", Array.Empty<string>())).KeptReleasedForS);
+    }
+
+    [Fact]
+    public void DetectedStartMetadataPassesTitleAndTruncatedContext()
+    {
+        var detNoEvent = Zoomed();
+        Assert.Equal((null, null), MeetingReducer.DetectedStartMetadata(detNoEvent));
+        var longDesc = new string('x', 1200);
+        var ev = Weekly with { Description = longDesc };
+        var det = detNoEvent with { Event = ev };
+        var (title, ctx) = MeetingReducer.DetectedStartMetadata(det);
+        Assert.Equal("Weekly sync", title);
+        Assert.Equal(1000, ctx!.Length);
+    }
+
+    [Fact]
+    public void CaptureHealthReducesRendersWarningsBadgesAndCollapsedPill()
+    {
+        var s = R(MeetingSnapshot.Empty, new MeetingChange.Started("m1", "s1", "Zoom"));
+        Assert.Equal("Zoom", s.App);
+        Assert.True(s.Capture.IsOk);
+        Assert.Null(MeetingReducer.CaptureWarning(s.Capture, s.App));
+        Assert.Null(MeetingReducer.CaptureBadge(s.Capture));
+        Assert.Null(MeetingReducer.CapturePill(s.Capture, s.App));
+
+        // Another meeting's Capture event is ignored.
+        var rec = new MeetingCaptureStatus(MeetingCaptureHealth.Ok, new MeetingCaptureHealth("Recovering", "Stalled", "2026-10-10T10:15:00Z"));
+        Assert.Same(s, R(s, new MeetingChange.Capture("other", rec)));
+
+        var s1 = R(s, new MeetingChange.Capture("m1", rec));
+        Assert.Contains("Not hearing Zoom since", MeetingReducer.CaptureWarning(s1.Capture, s1.App));
+        Assert.Contains("reconnecting…", MeetingReducer.CaptureWarning(s1.Capture, s1.App));
+        Assert.Equal("reconnecting audio", MeetingReducer.CaptureBadge(s1.Capture));
+        Assert.Equal("Not hearing Zoom", MeetingReducer.CapturePill(s1.Capture, s1.App));
+
+        // Both tracks lost: system first, then mic joined with " · ".
+        var bothLost = new MeetingCaptureStatus(
+            new MeetingCaptureHealth("Lost", "PermissionDenied", "2026-10-10T10:16:00Z"),
+            new MeetingCaptureHealth("Lost", "Silent", "2026-10-10T10:15:00Z"));
+        var s2 = R(s1, new MeetingChange.Capture("m1", bothLost));
+        var warn = MeetingReducer.CaptureWarning(s2.Capture, s2.App)!;
+        Assert.Contains("Still silent — check the output device", warn);
+        Assert.Contains(" · ", warn);
+        Assert.Contains("Microphone permission is off", warn);
+        Assert.Equal("system audio lost", MeetingReducer.CaptureBadge(s2.Capture));
+        Assert.Equal("Not hearing Zoom", MeetingReducer.CapturePill(s2.Capture, s2.App));
+
+        // System degraded fallback + StripBadges dedupes against SystemAudioFallback degradation.
+        var degraded = new MeetingCaptureStatus(MeetingCaptureHealth.Ok, new MeetingCaptureHealth("Degraded", "Silent"));
+        var s3 = R(s2, new MeetingChange.Capture("m1", degraded));
+        s3 = R(s3, new MeetingChange.State("m1", "Recording", new[] { "MicNoAec", "PermissionDenied:Microphone", """SystemAudioFallback:{"reason":"Silent","at_ms":10,"until_ms":null}""" }));
+        Assert.Equal("Zoom's audio tap failed; recording all system audio instead", MeetingReducer.CaptureWarning(s3.Capture, s3.App));
+        Assert.Equal("Recording all system audio", MeetingReducer.CapturePill(s3.Capture, s3.App));
+        var badges = MeetingReducer.StripBadges(s3);
+        Assert.Equal(new[] { "headphones recommended", "system audio fallback" }, badges);
+
+        // Mic-only warning when system is Ok.
+        var micLost = new MeetingCaptureStatus(new MeetingCaptureHealth("Lost", "Failed", "2026-10-10T10:20:00Z"), MeetingCaptureHealth.Ok);
+        var s4 = R(s3, new MeetingChange.Capture("m1", micLost));
+        Assert.Equal("mic lost", MeetingReducer.CaptureBadge(s4.Capture));
+        Assert.Equal("Not hearing your microphone", MeetingReducer.CapturePill(s4.Capture, s4.App));
+
+        // Leaving live state resets Capture to Ok.
+        var done = R(s4, new MeetingChange.State("m1", "Done", Array.Empty<string>()));
+        Assert.True(done.Capture.IsOk);
+    }
+
+    [Fact]
+    public void CalendarMappingExtractsJoinLinksAndMapsFieldsToCalEvent()
+    {
+        // Google redirect unwrap + meeting host matching.
+        var wrapped = new Uri("https://www.google.com/url?q=https%3A%2F%2Fus02web.zoom.us%2Fj%2F123456&sa=D");
+        var found = CalendarJoinLink.Find(wrapped, null, null);
+        Assert.Equal("https://us02web.zoom.us/j/123456", found!.AbsoluteUri);
+        Assert.Equal("us02web.zoom.us", found.Host);
+
+        // Bare link in notes with trailing punctuation; non-meeting URI ignored.
+        var fromNotes = CalendarJoinLink.Find(new Uri("https://example.com/agenda"), "Room 4", "Join at meet.google.com/abc-defg-hij.");
+        Assert.Equal("https://meet.google.com/abc-defg-hij", fromNotes!.AbsoluteUri);
+        Assert.Equal("meet.google.com", fromNotes.Host);
+
+        // Teams & Webex hosts match; unrelated URL returns null.
+        Assert.Equal("teams.microsoft.com", CalendarJoinLink.Find(null, "https://teams.microsoft.com/l/meetup-join/xyz", null)!.Host);
+        Assert.Equal("acme.webex.com", CalendarJoinLink.Find(null, null, "https://acme.webex.com/meet/room")!.Host);
+        Assert.Null(CalendarJoinLink.Find(new Uri("https://example.com"), "Cafe", "No link here"));
+
+        // Full CalEvent mapping: id, RFC 3339 UTC whole seconds, attendee email local-part fallback, mailto: strip, ICS status.
+        var start = new DateTimeOffset(2026, 10, 10, 14, 0, 0, TimeSpan.FromHours(2)); // 12:00 UTC
+        var end = start.AddMinutes(30);
+        var occ = start;
+        var fields = new CalendarEventFields(
+            Uid: "uid-42",
+            Title: "Weekly sync",
+            Start: start,
+            End: end,
+            IsAllDay: false,
+            Tz: "Europe/Berlin",
+            Location: "https://teams.live.com/meet/999",
+            Notes: "Agenda notes",
+            Organizer: new CalendarPerson("", "mailto:alice@example.com", CalendarResponseStatus.Accepted),
+            Attendees: new[]
+            {
+                new CalendarPerson("Bob", "bob@example.com", CalendarResponseStatus.Tentative, IsMe: true),
+                new CalendarPerson(null, "mailto:carol@example.com", CalendarResponseStatus.Declined),
+                new CalendarPerson("Dan", null, CalendarResponseStatus.Pending),
+            },
+            Occurrence: occ,
+            Cancelled: false);
+
+        var cal = CalendarMapping.ToCalEvent(fields);
+        Assert.Equal("eventkit:uid-42:2026-10-10T12:00:00Z", cal.Id);
+        Assert.Equal("eventkit", cal.Source);
+        Assert.Equal("2026-10-10T12:00:00Z", cal.Start);
+        Assert.Equal("2026-10-10T12:30:00Z", cal.End);
+        Assert.Equal("2026-10-10T12:00:00Z", cal.RecurrenceId);
+        Assert.Equal("https://teams.live.com/meet/999", cal.JoinUrl);
+        Assert.Equal("teams.live.com", cal.JoinHost);
+        Assert.Equal(("alice", "alice@example.com", "ACCEPTED"), (cal.Organizer!.Name, cal.Organizer.Email, cal.Organizer.Status));
+        Assert.Equal(3, cal.Attendees.Count);
+        Assert.Equal(("Bob", "TENTATIVE", true), (cal.Attendees[0].Name, cal.Attendees[0].Status, cal.Attendees[0].IsMe));
+        Assert.Equal(("carol", "carol@example.com", "DECLINED"), (cal.Attendees[1].Name, cal.Attendees[1].Email, cal.Attendees[1].Status));
+        Assert.Equal(("Dan", null, "NEEDS-ACTION"), (cal.Attendees[2].Name, cal.Attendees[2].Email, cal.Attendees[2].Status));
+
+        // Window is -1d .. +14d; EventKit stream toggle decodes.
+        var (w0, w1) = CalendarMapping.Window(T10);
+        Assert.Equal(T10 - TimeSpan.FromDays(1), w0);
+        Assert.Equal(T10 + TimeSpan.FromDays(14), w1);
+        Assert.True(CalendarMapping.DecodeEventKitToggle("EventKit", """{"type":"EventKit","enabled":true}"""u8));
+        Assert.False(CalendarMapping.DecodeEventKitToggle("EventKit", """{"type":"EventKit","enabled":false}"""u8));
+        Assert.Null(CalendarMapping.DecodeEventKitToggle("SourcesChanged", """{"type":"SourcesChanged"}"""u8));
     }
 }

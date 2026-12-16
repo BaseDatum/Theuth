@@ -114,6 +114,18 @@ public sealed partial class RpcClient
     /// <summary><c>meeting_detection_dismiss(app_id, never)</c>: "Not now" (10-minute cooldown) or "Never for &lt;App&gt;" (joins <c>meeting.detect.ignore</c>).</summary>
     public Task MeetingDetectionDismissAsync(string appId, bool never) => CallRawAsync("meeting_detection_dismiss", appId, never);
 
+    // MARK: 158 §7.2 — calendar push (companion only)
+
+    /// <summary><c>calendar_settings_get()</c>: <c>meeting.calendar.*</c> (<c>eventkit</c> toggles companion push).</summary>
+    public Task<CalendarConfig> CalendarSettingsGetAsync() => CallAsync<CalendarConfig>("calendar_settings_get");
+
+    /// <summary><c>calendar_push(source, window, events)</c> → rows written.</summary>
+    public Task<uint> CalendarPushAsync(string source, (string From, string To) window, IReadOnlyList<CalEvent> events) =>
+        CallAsync<uint>("calendar_push", source, new[] { window.From, window.To }, events.ToArray());
+
+    /// <summary><c>calendar_source_state(source, state)</c>: <c>granted</c> / <c>denied</c> / <c>not_determined</c> / <c>unavailable</c>.</summary>
+    public Task CalendarSourceStateAsync(string source, string state) => CallRawAsync("calendar_source_state", source, state);
+
     // MARK: briefs and speech (api.rs:1912 brief_get · :1895 brief_search · :1467 speak · :1470 stop_speaking)
 
     /// <summary><c>brief_get(id)</c>: one cached brief.</summary>

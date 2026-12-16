@@ -100,7 +100,8 @@ public sealed class Fixture149Tests
         var events = items.Select(WireEvent.Decode).ToList();
         Assert.All(events, e => Assert.IsType<MeetingEvent>(e.Payload));
         var typed = events.Select(e => (MeetingEvent)e.Payload!).ToList();
-        Assert.Equal(MeetingEvent.Types.OrderBy(t => t, StringComparer.Ordinal), typed.Select(t => t.Type).Distinct().OrderBy(t => t, StringComparer.Ordinal));
+        // meeting_events_149.json carries the original 15 149 variants (173 added Capture later, tested in Models149Tests).
+        Assert.Equal(MeetingEvent.Types.Where(t => t != "Capture").OrderBy(t => t, StringComparer.Ordinal), typed.Select(t => t.Type).Distinct().OrderBy(t => t, StringComparer.Ordinal));
         var started = typed.Single(t => t.Type == "Started");
         Assert.Equal("s-meeting-1", started.Session);
         var utterances = typed.Where(t => t.Type == "Utterance").ToList();

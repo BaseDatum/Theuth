@@ -10,8 +10,8 @@ namespace Theuth.Companion.Core;
 /// </list>
 /// The rule: a window that has never been shown defers every change until right after its first show (no ghost). Once it has been
 /// shown at least once (<see cref="EverShown"/>) it no longer ghosts, so an EXCLUDE is applied IMMEDIATELY on request, even while
-/// the window is hidden, and any still-pending EXCLUDE is applied BEFORE the next show (<see cref="BeforeShow"/>); only a pending
-/// NONE (un-exclude) may wait until after the show (<see cref="Shown"/>) — staying excluded a little longer is the safe direction.
+/// the window is hidden; only a pending NONE (un-exclude) may wait until after the show (<see cref="Shown"/>) — staying excluded
+/// a little longer is the safe direction.
 /// </summary>
 public sealed class CaptureAffinityGate
 {
@@ -45,14 +45,6 @@ public sealed class CaptureAffinityGate
         if (!EverShown) return false; // never shown: ghost rule, wait for the first show
         if (!hidden && !shown) return false; // un-exclude of a hidden window: wait until after the next show
         Applied = hidden;
-        return true;
-    }
-
-    /// <summary>The window is about to be shown: a pending EXCLUDE to apply first (true), else null. Never returns NONE.</summary>
-    public bool? BeforeShow()
-    {
-        if (!EverShown || !Pending || !Wanted) return null;
-        Applied = true;
         return true;
     }
 

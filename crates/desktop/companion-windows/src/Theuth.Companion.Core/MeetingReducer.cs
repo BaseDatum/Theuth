@@ -97,15 +97,32 @@ public abstract record MeetingPrompt
     public sealed record Stop(string Meeting, MeetingProcess App, uint ReleasedForS) : MeetingPrompt;
 }
 
+/// <summary>173: one capture track's health (<c>Ok</c> · <c>Recovering</c> · <c>Lost</c> · <c>Degraded</c>).</summary>
+public sealed record MeetingCaptureHealth(string State, string? Reason = null, string? Since = null)
+{
+    public static readonly MeetingCaptureHealth Ok = new("Ok");
+    public bool IsOk => State is "" or "Ok";
+}
+
+/// <summary>173: both capture tracks' health (<c>Capture</c> event / <c>meeting_status.capture</c>); all <see cref="MeetingCaptureHealth.Ok"/> outside a recording.</summary>
+public sealed record MeetingCaptureStatus(MeetingCaptureHealth Mic, MeetingCaptureHealth System)
+{
+    public static readonly MeetingCaptureStatus Ok = new(MeetingCaptureHealth.Ok, MeetingCaptureHealth.Ok);
+    public bool IsOk => Mic.IsOk && System.IsOk;
+}
+
 /// <summary>What the reducer consumes: the <c>MeetingEvent</c> variants the island reads plus the meeting session's turn activity.</summary>
 public abstract record MeetingChange
 {
     private MeetingChange() { }
 
-    public sealed record Started(string Meeting, string Session) : MeetingChange;
+    public sealed record Started(string Meeting, string Session, string? App = null) : MeetingChange;
 
     /// <summary><see cref="State"/> is the <c>MeetingState</c> word (<c>Post</c> for the tagged variant, with <see cref="PostStage"/>).</summary>
     public sealed record State(string Meeting, string StateWord, IReadOnlyList<string> Degraded, string? PostStage = null) : MeetingChange;
+
+    /// <summary>173: a capture track's health changed.</summary>
+    public sealed record Capture(string Meeting, MeetingCaptureStatus Status) : MeetingChange;
 
     public sealed record TopicAdded(string Meeting, MeetingTopic Topic) : MeetingChange;
 
@@ -213,6 +230,15 @@ public sealed record MeetingSnapshot
     /// <summary>The event id the user dismissed (158 §5.2 c "Dismiss"): the engine re-sends <c>Upcoming</c> each minute, so the reducer ignores that one.</summary>
     public string? UpcomingDismissed { get; init; }
 
+    /// <summary>"Keep recording" answered at this <c>released_for_s</c>: the engine re-sends <c>AppReleased</c> every 30 s with a growing count and those are muted; a smaller/equal count is a fresh episode and asks again.</summary>
+    public uint? KeptReleasedForS { get; init; }
+
+    /// <summary>173: both capture tracks' health (<c>Capture</c> events / <c>meeting_status.capture</c>); all <see cref="MeetingCaptureHealth.Ok"/> outside a recording.</summary>
+    public MeetingCaptureStatus Capture { get; init; } = MeetingCaptureStatus.Ok;
+
+    /// <summary>The tapped app's display name (<c>Started.process.name</c>); null after a reconnect (<c>meeting_status</c> has none).</summary>
+    public string? App { get; init; }
+
     /// <summary>158 §5.1: the island shows for a prompt or an upcoming brief (<see cref="IslandModel.ShouldShow"/>).</summary>
     public bool Prompting => Prompt is not null || Upcoming is not null;
 
@@ -263,7 +289,7 @@ public static class MeetingReducer
         switch (e)
         {
             case MeetingChange.Started st:
-                return MeetingSnapshot.Empty with { Meeting = st.Meeting, Session = st.Session, State = "Recording", ClockAt = now };
+                return MeetingSnapshot.Empty with { Meeting = st.Meeting, Session = st.Session, App = st.App, State = "Recording", ClockAt = now };
             case MeetingChange.State c:
             {
                 if (s.Meeting is not null && s.Meeting != c.Meeting) return s;
@@ -279,12 +305,16 @@ public static class MeetingReducer
                     Listening = live && s.Listening,
                     ApprovalWaiting = live && s.ApprovalWaiting,
                     Activity = live ? s.Activity : null,
+                    Capture = live ? s.Capture : MeetingCaptureStatus.Ok,
                     Progress = c.StateWord == "Post" ? s.Progress : null,
                     // 158 §5.2 (d): the stop prompt ends with the recording; a detection prompt is not the meeting's. (c) never shows beside a live meeting.
                     Prompt = s.Prompt is MeetingPrompt.Stop && !live ? null : s.Prompt,
+                    KeptReleasedForS = live ? s.KeptReleasedForS : null,
                     Upcoming = live ? null : s.Upcoming,
                 };
             }
+            case MeetingChange.Capture cap:
+                return s.Meeting == cap.Meeting ? s with { Capture = cap.Status } : s;
             case MeetingChange.TopicAdded t:
                 return s with { Topics = s.Topics.Where(x => x.Id != t.Topic.Id).Append(t.Topic).ToArray() };
             case MeetingChange.TopicRemoved r:
@@ -347,7 +377,9 @@ public static class MeetingReducer
             case MeetingChange.DetectionCleared dc:
                 return s.Prompt is MeetingPrompt.Detected pd && pd.Detection.AppId == dc.AppId ? s with { Prompt = null } : s;
             case MeetingChange.AppReleased ar:
-                return s.Meeting == ar.Meeting && Live(s.State) ? s with { Prompt = new MeetingPrompt.Stop(ar.Meeting, ar.App, ar.ReleasedForS) } : s;
+                if (s.Meeting != ar.Meeting || !Live(s.State)) return s;
+                if (s.KeptReleasedForS is { } keptForS && ar.ReleasedForS > keptForS) return s; // re-send of the episode the user kept
+                return s with { Prompt = new MeetingPrompt.Stop(ar.Meeting, ar.App, ar.ReleasedForS), KeptReleasedForS = null };
             case MeetingChange.Upcoming up:
             {
                 // W3M parity (2): not beside a live meeting; (1) a dismissed event stays dismissed; a re-send with an empty brief keeps the bullets it had.
@@ -359,6 +391,10 @@ public static class MeetingReducer
                 return s;
         }
     }
+
+    /// <summary>158 §5.2 (d) "Keep recording": clears the stop prompt and mutes the engine's 30 s re-sends of this release episode (<see cref="MeetingSnapshot.KeptReleasedForS"/>).</summary>
+    public static MeetingSnapshot KeepRecording(MeetingSnapshot s) =>
+        s.Prompt is MeetingPrompt.Stop st ? s with { Prompt = null, KeptReleasedForS = st.ReleasedForS } : s;
 
     /// <summary>158 §5.2 (c) Dismiss: the upcoming brief goes and its event is not shown again (the engine keeps re-sending it until <c>start + 5 min</c>).</summary>
     public static MeetingSnapshot DismissUpcoming(MeetingSnapshot s) =>
@@ -388,13 +424,45 @@ public static class MeetingReducer
         return s with { Cursor = cursor, Unseen = Math.Min(s.Unseen, s.Briefs.Count - 1 - cursor) };
     }
 
-    /// <summary>J/↓ (+1) and K/↑ (−1): the brief index <paramref name="delta"/> away from the cursor, wrapping at both ends; −1 when there are none.</summary>
+    /// <summary>J/↓ = next down the stack (−1, older); K/↑ = previous up the stack (+1, newer), matching macOS <c>IslandPanel.swift:323</c>.</summary>
+    public const int NextBriefDelta = -1;
+
+    /// <summary>K/↑ = previous up the stack (+1, newer).</summary>
+    public const int PreviousBriefDelta = +1;
+
+    /// <summary>J/↓ (−1, older) and K/↑ (+1, newer): the brief index <paramref name="delta"/> away from the cursor, wrapping at both ends; −1 when there are none.</summary>
     public static int CycleIndex(MeetingSnapshot s, int delta)
     {
         int n = s.Briefs.Count;
         if (n == 0) return -1;
         int from = s.Cursor < 0 ? (delta > 0 ? -1 : 0) : s.Cursor;
         return ((from + delta) % n + n) % n;
+    }
+
+    /// <summary>The focused topic index after a cursor move (follows <see cref="MeetingBrief.Topic"/> when present, else clamps).</summary>
+    public static int FocusedTopicAfterBriefMove(MeetingSnapshot s, int currentFocused)
+    {
+        if (s.Topics.Count == 0) return 0;
+        if (s.Current?.Topic is { } topicId)
+        {
+            int idx = IndexOf(s.Topics, t => t.Id == topicId);
+            if (idx >= 0) return idx;
+        }
+        return Math.Clamp(currentFocused, 0, s.Topics.Count - 1);
+    }
+
+    /// <summary>The topic id <c>E</c> dismisses for <paramref name="focusedIndex"/> (clamped into <see cref="MeetingSnapshot.Topics"/>), or null when empty.</summary>
+    public static string? FocusedTopicId(MeetingSnapshot s, int focusedIndex) =>
+        s.Topics.Count == 0 ? null : s.Topics[Math.Clamp(focusedIndex, 0, s.Topics.Count - 1)].Id;
+
+    /// <summary>158 §5.4: <c>title</c> and <c>context</c> (description capped at 1 000 chars) passed to <c>meeting_start</c> from a detected prompt.</summary>
+    public static (string? Title, string? Context) DetectedStartMetadata(MeetingDetection d)
+    {
+        if (d.Event is not { } ev) return (null, null);
+        string? ctx = ev.Description is { Length: > 0 } desc
+            ? (desc.Length > 1000 ? desc[..1000] : desc)
+            : null;
+        return (ev.Title, ctx);
     }
 
     /// <summary>The newest brief of <paramref name="topic"/> (its own <c>brief</c> id first, else the latest brief naming it), or −1: a pill click walks to it.</summary>
@@ -417,7 +485,7 @@ public static class MeetingReducer
     public static MeetingSnapshot Hydrate(
         string? meeting, string? session, string state, IReadOnlyList<string> degraded, long elapsedMs, string? cursor,
         IReadOnlyList<MeetingTopic> topics, bool approvalWaiting, IReadOnlyList<MeetingBrief> briefs, IReadOnlyList<MeetingLine> lines, DateTimeOffset now,
-        MeetingDetection? detection = null)
+        MeetingDetection? detection = null, MeetingCaptureStatus? capture = null)
     {
         int at = cursor is null ? -1 : IndexOf(briefs, b => b.Id == cursor);
         return MeetingSnapshot.Empty with
@@ -434,7 +502,118 @@ public static class MeetingReducer
             ApprovalWaiting = approvalWaiting,
             Lines = lines.TakeLast(LinesKeep).ToArray(),
             Prompt = detection is null ? null : new MeetingPrompt.Detected(detection),
+            Capture = capture ?? MeetingCaptureStatus.Ok,
         };
+    }
+
+    // MARK: 173 capture health warnings & strip badges (macOS MeetingReducer.swift:289-375)
+
+    /// <summary>Local <c>HH:mm</c> of an RFC 3339 stamp; the stamp itself when it does not parse.</summary>
+    public static string HhMm(string rfc3339) =>
+        DateTimeOffset.TryParse(rfc3339, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var d)
+            ? d.ToLocalTime().ToString("HH:mm", CultureInfo.InvariantCulture)
+            : rfc3339;
+
+    private static string? TrackWarning(MeetingCaptureHealth h, string source, string device, string permission) => h.State switch
+    {
+        "Recovering" => $"Not hearing {source} since {HhMm(h.Since ?? "")} — reconnecting…",
+        "Lost" when h.Reason == "PermissionDenied" =>
+            $"Not hearing {source} since {HhMm(h.Since ?? "")} — {permission} permission is off (Settings → Privacy & security). Retrying…",
+        "Lost" =>
+            $"Not hearing {source} since {HhMm(h.Since ?? "")}. Still silent — check the {device} device or {permission} permission. Retrying…",
+        "Degraded" => $"{source}'s audio tap failed; recording all system audio instead",
+        _ => null,
+    };
+
+    /// <summary>173: what the user should read about capture health — system track first, then mic; null when both are heard.</summary>
+    public static string? CaptureWarning(MeetingCaptureStatus capture, string? app)
+    {
+        var sys = TrackWarning(capture.System, app ?? "the meeting app", "output", "System Audio Recording");
+        var mic = TrackWarning(capture.Mic, "your microphone", "input", "Microphone");
+        if (sys is not null && mic is not null) return $"{sys} · {mic}";
+        return sys ?? mic;
+    }
+
+    /// <summary>173: the strip's badge word for capture health, system track first; null when both are heard.</summary>
+    public static string? CaptureBadge(MeetingCaptureStatus c)
+    {
+        string? sys = c.System.State switch
+        {
+            "Lost" when c.System.Reason == "PermissionDenied" => "no system audio permission",
+            "Lost" => "system audio lost",
+            "Recovering" => "reconnecting audio",
+            "Degraded" => "system audio fallback",
+            _ => null,
+        };
+        if (sys is not null) return sys;
+        return c.Mic.State switch
+        {
+            "Lost" when c.Mic.Reason == "PermissionDenied" => "no mic permission",
+            "Lost" => "mic lost",
+            "Recovering" => "reconnecting mic",
+            _ => null,
+        };
+    }
+
+    /// <summary>173: the collapsed pill's warning while a track is not heard, system track first; null when both are heard.</summary>
+    public static string? CapturePill(MeetingCaptureStatus c, string? app)
+    {
+        string? sys = c.System.State switch
+        {
+            "Recovering" or "Lost" => $"Not hearing {app ?? "the meeting app"}",
+            "Degraded" => "Recording all system audio",
+            _ => null,
+        };
+        if (sys is not null) return sys;
+        return c.Mic.State switch
+        {
+            "Recovering" or "Lost" or "Degraded" => "Not hearing your microphone",
+            _ => null,
+        };
+    }
+
+    /// <summary>One degradation's strip word; denied permissions return null (live capture badge carries them), ended fallbacks return null.</summary>
+    public static string? Badge(string degradation)
+    {
+        if (degradation.StartsWith("SttDown", StringComparison.Ordinal)) return "transcription down";
+        if (degradation.StartsWith("PermissionDenied", StringComparison.Ordinal)) return null;
+        if (degradation.StartsWith("SystemAudioFallback", StringComparison.Ordinal))
+        {
+            if (degradation.Contains("ended", StringComparison.Ordinal)) return null;
+            // Raw JSON from Rpc.Degradation.Detail: ended when until_ms is a non-null number.
+            int idx = degradation.IndexOf("\"until_ms\":", StringComparison.Ordinal);
+            if (idx >= 0)
+            {
+                var rest = degradation.AsSpan(idx + "\"until_ms\":".Length).TrimStart();
+                if (!rest.StartsWith("null", StringComparison.Ordinal)) return null;
+            }
+            return "system audio fallback";
+        }
+        return degradation switch
+        {
+            "MicNoAec" => "headphones recommended",
+            "ModelDown" => "model down",
+            "DiskLow" => "disk low",
+            "NearMaxLength" => "10 min left",
+            "NoNote" => "no note",
+            "DiarizationDown" => "speaker labels down",
+            _ => null,
+        };
+    }
+
+    /// <summary>The live strip's badges: degradations (deduped against the capture badge), capture badge, then approval/listening cues.</summary>
+    public static IReadOnlyList<string> StripBadges(MeetingSnapshot s)
+    {
+        var alert = CaptureBadge(s.Capture);
+        var list = new List<string>();
+        foreach (var d in s.Degraded)
+        {
+            if (Badge(d) is { } word && word != alert && !list.Contains(word)) list.Add(word);
+        }
+        if (alert is not null) list.Add(alert);
+        if (s.ApprovalWaiting) list.Add("approval waiting");
+        if (s.Listening) list.Add("listening…");
+        return list;
     }
 
     /// <summary>57 §3.4 counters as one line: <c>14 skipped · 3 briefs · 2 escalated · 5 tier 2 calls · agreed 92 %</c>; null when nothing ran.</summary>
