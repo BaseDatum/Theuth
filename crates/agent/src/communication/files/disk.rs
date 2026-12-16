@@ -1,16 +1,108 @@
 //! The file-system half of 199: the egress gate (D6) and the protected set, BLAKE3 from
-//! a handle (D9), the macOS quarantine and no-clobber publication by inode (Storage).
+//! a handle (D9), quarantine (macOS `com.apple.quarantine`, Windows `Zone.Identifier`)
+//! and no-clobber publication by inode / file index (Storage).
 
 use std::collections::HashSet;
 use std::fmt;
 use std::fs::{File, OpenOptions};
 use std::io;
+#[cfg(unix)]
 use std::os::unix::fs::{FileExt as _, MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 
 use uuid::Uuid;
 
 use super::{FILE_MAX, candidate};
+
+/// Whether `e` reports out-of-space on this OS.
+pub(crate) fn is_disk_full(e: &io::Error) -> bool {
+    #[cfg(unix)]
+    {
+        e.raw_os_error() == Some(libc::ENOSPC)
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{ERROR_DISK_FULL, ERROR_HANDLE_DISK_FULL};
+        matches!(
+            e.raw_os_error().map(|c| c as u32),
+            Some(ERROR_DISK_FULL | ERROR_HANDLE_DISK_FULL)
+        )
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = e;
+        false
+    }
+}
+
+/// Volume serial number and 64-bit NTFS file index of an open handle.
+#[cfg(windows)]
+fn file_id(file: &File) -> io::Result<(u64, u64)> {
+    use std::os::windows::io::AsRawHandle as _;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+    };
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: `file` owns an open handle and `info` is valid for writes.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let dev = u64::from(info.dwVolumeSerialNumber);
+    let ino = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+    Ok((dev, ino))
+}
+
+/// `(volume serial, file index)` of `path` using a metadata-only handle (`access_mode(0)`),
+/// so live SQLite stores and locked files can still be identified.
+#[cfg(windows)]
+fn path_id(path: &Path, follow_symlinks: bool) -> io::Result<(u64, u64)> {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE,
+        FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+    let flags = if follow_symlinks {
+        FILE_FLAG_BACKUP_SEMANTICS
+    } else {
+        FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS
+    };
+    let file = OpenOptions::new()
+        .access_mode(0)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(flags)
+        .open(path)?;
+    file_id(&file)
+}
+
+/// The final normalized DOS path (`\\?\C:\...`) of an open handle.
+#[cfg(windows)]
+fn final_path(file: &File) -> io::Result<PathBuf> {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt as _;
+    use std::os::windows::io::AsRawHandle as _;
+    use windows_sys::Win32::Storage::FileSystem::{GetFinalPathNameByHandleW, VOLUME_NAME_DOS};
+    let handle = file.as_raw_handle();
+    // SAFETY: `handle` is open; a null buffer with length 0 queries the needed size.
+    let needed = unsafe { GetFinalPathNameByHandleW(handle, std::ptr::null_mut(), 0, VOLUME_NAME_DOS) };
+    if needed == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut buf = vec![0u16; needed as usize];
+    loop {
+        // SAFETY: `buf` is writable for `buf.len()` wide chars.
+        let n = unsafe {
+            GetFinalPathNameByHandleW(handle, buf.as_mut_ptr(), buf.len() as u32, VOLUME_NAME_DOS)
+        };
+        if n == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if (n as usize) < buf.len() {
+            buf.truncate(n as usize);
+            return Ok(PathBuf::from(OsString::from_wide(&buf)));
+        }
+        buf.resize(n as usize + 1, 0);
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Egress gate (D6)
@@ -88,8 +180,16 @@ pub fn protected_set(roots: &[&Path]) -> HashSet<(u64, u64)> {
     roots
         .iter()
         .flat_map(|r| protected_paths(r))
-        .filter_map(|p| std::fs::metadata(p).ok())
-        .map(|m| (m.dev(), m.ino()))
+        .filter_map(|p| {
+            #[cfg(unix)]
+            {
+                std::fs::metadata(p).ok().map(|m| (m.dev(), m.ino()))
+            }
+            #[cfg(windows)]
+            {
+                path_id(&p, true).ok()
+            }
+        })
         .collect()
 }
 
@@ -97,7 +197,11 @@ pub fn protected_set(roots: &[&Path]) -> HashSet<(u64, u64)> {
 /// different, the default `~/.theuth`.
 fn gate_roots(root: &Path) -> Vec<PathBuf> {
     let mut roots = vec![root.to_path_buf()];
-    if let Some(home) = std::env::var_os("HOME") {
+    #[cfg(unix)]
+    let home = std::env::var_os("HOME");
+    #[cfg(windows)]
+    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"));
+    if let Some(home) = home {
         let default = PathBuf::from(home).join(".theuth");
         if default != root {
             roots.push(default);
@@ -205,21 +309,31 @@ pub fn open_checked(path: &Path, protected: &HashSet<(u64, u64)>) -> Result<Egre
     if !path.is_absolute() {
         return Err(refuse(Refusal::NotAbsolute));
     }
-    // 1. Non-blocking, so a FIFO with no writer answers at once (std sets O_CLOEXEC).
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(path)
-        .map_err(|e| {
-            refuse(match e.kind() {
-                io::ErrorKind::NotFound => Refusal::NotFound,
-                // A socket does not open (ENXIO on Linux, EOPNOTSUPP on macOS): name what it
-                // is. The stat only words the refusal; nothing is let out on it.
-                _ if std::fs::metadata(path).is_ok_and(|m| !m.is_file()) => Refusal::NotRegular,
-                _ => Refusal::Io(e),
-            })
-        })?;
-    // 2. fstat the handle.
+    // 1. Non-blocking on Unix, so a FIFO with no writer answers at once (std sets O_CLOEXEC);
+    //    a normal read-only open on Windows.
+    let mut open = OpenOptions::new();
+    open.read(true);
+    #[cfg(unix)]
+    open.custom_flags(libc::O_NONBLOCK);
+    let file = open.open(path).map_err(|e| {
+        refuse(match e.kind() {
+            io::ErrorKind::NotFound => Refusal::NotFound,
+            // A socket (Unix) or directory (Windows) does not open: name what it is.
+            // The stat only words the refusal; nothing is let out on it.
+            _ if std::fs::metadata(path).is_ok_and(|m| !m.is_file()) => Refusal::NotRegular,
+            _ => Refusal::Io(e),
+        })
+    })?;
+    // 2. fstat the handle (on Windows, refuse pipes/character devices before metadata).
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle as _;
+        use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_DISK, GetFileType};
+        // SAFETY: `file` owns an open handle.
+        if unsafe { GetFileType(file.as_raw_handle()) } != FILE_TYPE_DISK {
+            return Err(refuse(Refusal::NotRegular));
+        }
+    }
     let meta = file.metadata().map_err(|e| refuse(Refusal::Io(e)))?;
     if !meta.file_type().is_file() {
         return Err(refuse(Refusal::NotRegular));
@@ -228,11 +342,15 @@ pub fn open_checked(path: &Path, protected: &HashSet<(u64, u64)>) -> Result<Egre
     if meta.len() > FILE_MAX {
         return Err(refuse(Refusal::TooLarge(meta.len())));
     }
+    #[cfg(unix)]
     let (dev, inode) = (meta.dev(), meta.ino());
+    #[cfg(windows)]
+    let (dev, inode) = file_id(&file).map_err(|e| refuse(Refusal::Io(e)))?;
     if protected.contains(&(dev, inode)) {
         return Err(refuse(Refusal::Protected));
     }
-    // 5. Blocking again for the reads that follow.
+    // 5. Blocking again for the reads that follow (Unix).
+    #[cfg(unix)]
     clear_nonblock(&file).map_err(|e| refuse(Refusal::Io(e)))?;
     Ok(Egress {
         file,
@@ -242,6 +360,7 @@ pub fn open_checked(path: &Path, protected: &HashSet<(u64, u64)>) -> Result<Egre
     })
 }
 
+#[cfg(unix)]
 fn clear_nonblock(file: &File) -> io::Result<()> {
     use std::os::fd::AsRawFd as _;
     let fd = file.as_raw_fd();
@@ -261,9 +380,45 @@ fn clear_nonblock(file: &File) -> io::Result<()> {
 // BLAKE3 (D9)
 // ---------------------------------------------------------------------------
 
-/// BLAKE3 of the first `len` bytes of `file`, 64 lowercase hex, read with `pread`
-/// (the handle's offset is untouched). A file shorter than `len` is `UnexpectedEof`;
-/// bytes past `len` (an original that grew) are never read.
+/// Positional read from `file` at `offset` (`pread` on Unix, `seek_read` on Windows).
+fn read_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<usize> {
+    #[cfg(unix)]
+    {
+        file.read_at(buf, offset)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileExt as _;
+        file.seek_read(buf, offset)
+    }
+}
+
+/// Read exactly `buf.len()` bytes from `file` starting at `offset`.
+#[cfg(unix)]
+pub fn read_exact_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<()> {
+    file.read_exact_at(buf, offset)
+}
+
+/// Read exactly `buf.len()` bytes from `file` starting at `offset`.
+#[cfg(windows)]
+pub fn read_exact_at(file: &File, mut buf: &mut [u8], mut offset: u64) -> io::Result<()> {
+    while !buf.is_empty() {
+        match read_at(file, buf, offset) {
+            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+            Ok(n) => {
+                buf = &mut buf[n..];
+                offset += n as u64;
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+/// BLAKE3 of the first `len` bytes of `file`, 64 lowercase hex, read positionally.
+/// A file shorter than `len` is `UnexpectedEof`; bytes past `len` (an original that
+/// grew) are never read.
 pub fn blake3_of(file: &File, len: u64) -> io::Result<String> {
     let mut hasher = blake3::Hasher::new();
     let mut buf = vec![0u8; 1 << 16];
@@ -272,7 +427,7 @@ pub fn blake3_of(file: &File, len: u64) -> io::Result<String> {
         let want = usize::try_from(len - at)
             .unwrap_or(usize::MAX)
             .min(buf.len());
-        let n = file.read_at(&mut buf[..want], at)?;
+        let n = read_at(file, &mut buf[..want], at)?;
         if n == 0 {
             return Err(io::ErrorKind::UnexpectedEof.into());
         }
@@ -286,6 +441,10 @@ pub fn blake3_of(file: &File, len: u64) -> io::Result<String> {
 // Quarantine (Storage, step 3)
 // ---------------------------------------------------------------------------
 
+/// The Windows Mark-of-the-Web `Zone.Identifier` ADS content (Internet zone).
+#[cfg(windows)]
+pub const ZONE_IDENTIFIER: &str = "[ZoneTransfer]\r\nZoneId=3\r\n";
+
 /// The `com.apple.quarantine` value: `0081;<unix seconds, lowercase hex>;theuth;<UUID, uppercase>`.
 pub fn quarantine_value(unix_secs: u64, id: Uuid) -> String {
     format!(
@@ -294,8 +453,10 @@ pub fn quarantine_value(unix_secs: u64, id: Uuid) -> String {
     )
 }
 
-/// Set `com.apple.quarantine` to `value` on `file`, read it back and compare
-/// (macOS; a no-op elsewhere).
+/// Mark `file` quarantined, read it back and compare:
+/// - macOS: `com.apple.quarantine` xattr set to `value`.
+/// - Windows: `Zone.Identifier` ADS set to `ZoneId=3`.
+/// - Elsewhere (Linux, iOS): no-op.
 pub fn quarantine(file: &File, value: &str) -> io::Result<()> {
     #[cfg(target_os = "macos")]
     {
@@ -328,7 +489,29 @@ pub fn quarantine(file: &File, value: &str) -> io::Result<()> {
             )));
         }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        use std::io::Write as _;
+        let _ = value;
+        let mut ads = final_path(file)?.into_os_string();
+        ads.push(":Zone.Identifier");
+        let ads = PathBuf::from(ads);
+        let mut stream = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&ads)?;
+        stream.write_all(ZONE_IDENTIFIER.as_bytes())?;
+        stream.sync_all()?;
+        drop(stream);
+        let back = std::fs::read_to_string(&ads)?;
+        if back != ZONE_IDENTIFIER {
+            return Err(io::Error::other(format!(
+                "quarantine read back {back:?}, not {ZONE_IDENTIFIER:?}"
+            )));
+        }
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     let _ = (file, value);
     Ok(())
 }
@@ -339,8 +522,15 @@ pub fn quarantine(file: &File, value: &str) -> io::Result<()> {
 
 /// `(dev, inode)` of `path` itself, not following a symlink.
 pub fn inode_of(path: &Path) -> io::Result<(u64, u64)> {
-    let m = std::fs::symlink_metadata(path)?;
-    Ok((m.dev(), m.ino()))
+    #[cfg(unix)]
+    {
+        let m = std::fs::symlink_metadata(path)?;
+        Ok((m.dev(), m.ino()))
+    }
+    #[cfg(windows)]
+    {
+        path_id(path, false)
+    }
 }
 
 /// Steps 3–5: quarantine the verified partial (macOS), then for each candidate name
@@ -422,6 +612,7 @@ pub fn resolve(partial: &Path, target: &Path, dev: u64, inode: u64) -> io::Resul
 #[cfg(test)]
 mod tests {
     use std::io::Write as _;
+    #[cfg(unix)]
     use std::time::{Duration, Instant};
 
     use super::*;
@@ -435,6 +626,7 @@ mod tests {
         r.expect_err("refused").refusal
     }
 
+    #[cfg(unix)]
     fn mkfifo(p: &Path) {
         use std::os::unix::ffi::OsStrExt as _;
         let c = std::ffi::CString::new(p.as_os_str().as_bytes()).unwrap();
@@ -446,23 +638,33 @@ mod tests {
     fn gate_refuses_special_files_at_once() {
         let d = tempfile::tempdir().unwrap();
         let none = HashSet::new();
-        let fifo = d.path().join("fifo");
-        mkfifo(&fifo);
-        let t = Instant::now();
-        assert!(matches!(
-            refusal(open_checked(&fifo, &none)),
-            Refusal::NotRegular
-        ));
-        assert!(
-            t.elapsed() < Duration::from_secs(2),
-            "a FIFO with no writer must not block"
-        );
-        let sock = d.path().join("sock");
-        let _l = std::os::unix::net::UnixListener::bind(&sock).unwrap();
-        assert!(matches!(
-            refusal(open_checked(&sock, &none)),
-            Refusal::NotRegular
-        ));
+        #[cfg(unix)]
+        {
+            let fifo = d.path().join("fifo");
+            mkfifo(&fifo);
+            let t = Instant::now();
+            assert!(matches!(
+                refusal(open_checked(&fifo, &none)),
+                Refusal::NotRegular
+            ));
+            assert!(
+                t.elapsed() < Duration::from_secs(2),
+                "a FIFO with no writer must not block"
+            );
+            let sock = d.path().join("sock");
+            let _l = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+            assert!(matches!(
+                refusal(open_checked(&sock, &none)),
+                Refusal::NotRegular
+            ));
+        }
+        #[cfg(windows)]
+        {
+            assert!(matches!(
+                refusal(open_checked(Path::new(r"\\.\NUL"), &none)),
+                Refusal::NotRegular
+            ));
+        }
         assert!(matches!(
             refusal(open_checked(d.path(), &none)),
             Refusal::NotRegular
@@ -486,9 +688,13 @@ mod tests {
         write(&ok, b"hello");
         let e = open_checked(&ok, &none).unwrap();
         assert_eq!(e.size, 5);
-        // SAFETY: the fd is open.
-        let fl = unsafe { libc::fcntl(std::os::fd::AsRawFd::as_raw_fd(&e.file), libc::F_GETFL) };
-        assert_eq!(fl & libc::O_NONBLOCK, 0);
+        #[cfg(unix)]
+        {
+            // SAFETY: the fd is open.
+            let fl =
+                unsafe { libc::fcntl(std::os::fd::AsRawFd::as_raw_fd(&e.file), libc::F_GETFL) };
+            assert_eq!(fl & libc::O_NONBLOCK, 0);
+        }
     }
 
     #[test]
@@ -525,11 +731,24 @@ mod tests {
         let elsewhere = tempfile::tempdir().unwrap();
         // A symlink and a hardlink outside the root.
         let link = elsewhere.path().join("innocent.txt");
-        std::os::unix::fs::symlink(&identity, &link).unwrap();
-        assert!(matches!(
-            refusal(open_checked(&link, &set)),
-            Refusal::Protected
-        ));
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&identity, &link).unwrap();
+            assert!(matches!(
+                refusal(open_checked(&link, &set)),
+                Refusal::Protected
+            ));
+        }
+        #[cfg(windows)]
+        {
+            // Symlink creation on Windows needs Developer Mode or SeCreateSymbolicLinkPrivilege.
+            if std::os::windows::fs::symlink_file(&identity, &link).is_ok() {
+                assert!(matches!(
+                    refusal(open_checked(&link, &set)),
+                    Refusal::Protected
+                ));
+            }
+        }
         let hard = root.join("files/hard");
         std::fs::create_dir_all(hard.parent().unwrap()).unwrap();
         std::fs::hard_link(&identity, &hard).unwrap();
@@ -639,7 +858,13 @@ mod tests {
                 .ok()
                 .map(|n| String::from_utf8_lossy(&buf[..n]).into_owned())
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(windows)]
+        {
+            let mut ads = p.as_os_str().to_os_string();
+            ads.push(":Zone.Identifier");
+            std::fs::read_to_string(ads).ok()
+        }
+        #[cfg(not(any(target_os = "macos", windows)))]
         {
             let _ = p;
             None
@@ -647,6 +872,21 @@ mod tests {
     }
 
     const Q: &str = "0081;6744f1a0;theuth;0193F0A2-6B1C-7D3E-9F40-1A2B3C4D5E6F";
+
+    fn expected_quarantine() -> Option<&'static str> {
+        #[cfg(target_os = "macos")]
+        {
+            Some(Q)
+        }
+        #[cfg(windows)]
+        {
+            Some(ZONE_IDENTIFIER)
+        }
+        #[cfg(not(any(target_os = "macos", windows)))]
+        {
+            None
+        }
+    }
 
     #[test]
     fn quarantine_value_matches_the_spec() {
@@ -660,9 +900,7 @@ mod tests {
         let target = publish(partial, dir, name, Q, async |t: &Path, dev, ino| {
             assert_eq!(inode_of(partial).unwrap(), (dev, ino));
             // Step 3 happened before the intent and the link.
-            if cfg!(target_os = "macos") {
-                assert_eq!(quarantine_of(partial).as_deref(), Some(Q));
-            }
+            assert_eq!(quarantine_of(partial).as_deref(), expected_quarantine());
             intents.push(t.to_path_buf());
             Ok(())
         })
@@ -692,10 +930,7 @@ mod tests {
             vec![dir.join("report.pdf"), dir.join("report (2).pdf")]
         );
         assert_eq!(std::fs::read(dir.join("report.pdf")).unwrap(), b"theirs");
-        assert_eq!(
-            quarantine_of(&t1).as_deref(),
-            cfg!(target_os = "macos").then_some(Q)
-        );
+        assert_eq!(quarantine_of(&t1).as_deref(), expected_quarantine());
         finish(&p1).unwrap();
         assert!(!p1.exists());
         assert_eq!(std::fs::read(&t1).unwrap(), b"ours");

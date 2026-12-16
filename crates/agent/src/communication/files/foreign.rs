@@ -369,7 +369,6 @@ pub async fn admit(
         Utc::now(),
     );
     if admit_rows(store, &exchange.to_string(), &rows, authority).await? {
-        #[cfg(unix)]
         super::service::kick();
     }
     Ok(())
@@ -469,11 +468,9 @@ fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 fn disk(e: &std::io::Error, machine: &str) -> Failure {
-    #[cfg(unix)]
-    if e.raw_os_error() == Some(libc::ENOSPC) {
+    if super::disk::is_disk_full(e) {
         return Failure::Fatal(format!("disk full on {machine}"));
     }
-    let _ = machine;
     Failure::Fatal(format!("saving failed: {e}"))
 }
 
@@ -634,7 +631,7 @@ mod tests {
 
 /// The queue end to end over a loopback HTTPS server (199-W's test CA and exact
 /// `ip:port` allowlist, `crates/web/tests/fixtures/tls`).
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod queue {
     use std::net::SocketAddr;
     use std::sync::Arc;
@@ -866,8 +863,11 @@ mod queue {
             received_dir(&rig.svc.root, "acme", chrono::Local::now().date_naive()).join("dot.png")
         );
         assert_eq!(std::fs::read(&saved).unwrap(), bytes);
-        use std::os::unix::fs::MetadataExt as _;
-        assert_eq!(std::fs::metadata(&saved).unwrap().mode() & 0o777, 0o600);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            assert_eq!(std::fs::metadata(&saved).unwrap().mode() & 0o777, 0o600);
+        }
         let notice = row.notice.unwrap();
         assert!(
             notice.starts_with("<message_file from=\"peer:acme\""),

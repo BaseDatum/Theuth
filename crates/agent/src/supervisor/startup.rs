@@ -226,7 +226,6 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
     // 199: this engine's file service, after the restart accounting (its first pass fails
     // the files of the exchanges that failed there); it registers the offers the a2a file
     // route serves through.
-    #[cfg(unix)]
     crate::communication::files::service::FileService::new(
         store.clone(),
         rt.data_dir.clone(),

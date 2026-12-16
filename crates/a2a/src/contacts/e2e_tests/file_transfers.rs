@@ -5,6 +5,7 @@
 //! engine, so each engine's notice door is the owner's own admission (`AdmitNotice`); the
 //! front door's routing is `rpc-compose`'s test.
 
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt as _;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -108,8 +109,13 @@ impl Cutting {
     fn sizes(&self) -> Vec<u64> {
         std::fs::read_dir(&self.partials)
             .map(|d| {
-                d.filter_map(|e| e.ok()?.metadata().ok().map(|m| m.len()))
-                    .collect()
+                d.filter_map(|e| {
+                    let path = e.ok()?.path();
+                    // On NTFS, `DirEntry::metadata` reads the directory index (stale while
+                    // a writer still holds the file open); opening queries the live MFT size.
+                    std::fs::File::open(path).ok()?.metadata().ok().map(|m| m.len())
+                })
+                .collect()
             })
             .unwrap_or_default()
     }
@@ -130,9 +136,8 @@ impl cf::FileOffers for Cutting {
             return Ok(handle);
         };
         use std::io::Write as _;
-        use std::os::unix::fs::FileExt as _;
         let mut head = vec![0; cut as usize];
-        handle.file.read_exact_at(&mut head, 0).unwrap();
+        cf::disk::read_exact_at(&handle.file, &mut head, 0).unwrap();
         let (reader, mut writer) = std::io::pipe().unwrap();
         let hold = self.hold.lock().take();
         std::thread::spawn(move || {
@@ -142,7 +147,7 @@ impl cf::FileOffers for Cutting {
             }
         });
         Ok(OfferHandle {
-            file: std::os::fd::OwnedFd::from(reader).into(),
+            file: pipe_to_file(reader),
             ..handle
         })
     }
@@ -379,8 +384,23 @@ async fn check_received(
     for (f, src) in got.iter().zip(sources) {
         let path = f.path.clone().expect("a received file has its path");
         assert_eq!(std::fs::read(&path).unwrap(), std::fs::read(src).unwrap());
-        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600, "{}", path.display());
+        #[cfg(unix)]
+        {
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "{}", path.display());
+        }
+        #[cfg(windows)]
+        {
+            let mut ads = path.as_os_str().to_os_string();
+            ads.push(":Zone.Identifier");
+            let zone = std::fs::read_to_string(&ads)
+                .unwrap_or_else(|e| panic!("Zone.Identifier missing on {}: {e}", path.display()));
+            assert!(
+                zone.contains("ZoneId=3"),
+                "Zone.Identifier on {}: {zone:?}",
+                path.display()
+            );
+        }
         assert_eq!(f.state, FileState::In(InState::Received));
     }
     let notice = |r: &str, f: &cf::ContactFile| {
