@@ -1157,6 +1157,352 @@ use super::*;
         assert_eq!(info.stream_fork_seq, Some(reply_seq));
     }
 
+    #[tokio::test]
+    async fn non_desk_log_session_fork_gets_stream_notice_sibling_note_and_end_note() {
+        let (_scratch, mut a) = agents_with(true).await;
+        let (rt, store) = (a.rt.clone(), a.store.clone());
+        let (chat, _) = a.session(None, None, None, (None, None)).await.unwrap();
+        store
+            .set_session_memory(chat, MemoryMode::Log)
+            .await
+            .unwrap();
+        store
+            .append(chat, &ChatMessage::user("chat opener"))
+            .await
+            .unwrap();
+        let mut rx = tap(&rt).await;
+        let agents = Agents::spawn(a);
+
+        // Fork a plain non-desk log-mode session (`desk == None`).
+        let s1 = agents
+            .ask(ForkStream {
+                desk: chat,
+                label: "s1".into(),
+            })
+            .await
+            .expect("fork non-desk log chat");
+
+        let notice = agents
+            .ask(crate::StreamNoticeQuery(s1))
+            .await
+            .unwrap()
+            .expect("registered non-desk stream must produce a <stream> notice");
+        assert!(
+            notice.starts_with("<stream>\nYou are parallel stream `s1` of this session"),
+            "unexpected chat stream notice: {notice}"
+        );
+        assert!(notice.contains(&format!("s0 (session:{chat})")), "{notice}");
+        assert!(notice.ends_with("\n</stream>"), "{notice}");
+
+        // Simulate an overlapping file touch and a knowledge write during s1's turn, then end it.
+        let turn = TurnId::new();
+        for ev in [
+            AgentEvent::ToolCallStarted {
+                session: chat,
+                turn,
+                call_id: "c0".into(),
+                name: "edit".into(),
+                args: serde_json::json!({"path": "src/app.rs"}),
+            },
+            AgentEvent::ToolCallFinished {
+                session: chat,
+                turn,
+                call_id: "c0".into(),
+                output: "ok".into(),
+                is_error: false,
+                files: vec![],
+                mcp_app: None,
+            },
+            AgentEvent::ToolCallStarted {
+                session: s1,
+                turn,
+                call_id: "c1".into(),
+                name: "edit".into(),
+                args: serde_json::json!({"path": "./src/app.rs"}),
+            },
+            AgentEvent::ToolCallFinished {
+                session: s1,
+                turn,
+                call_id: "c1".into(),
+                output: "ok".into(),
+                is_error: false,
+                files: vec![],
+                mcp_app: None,
+            },
+            AgentEvent::ToolCallStarted {
+                session: s1,
+                turn,
+                call_id: "c2".into(),
+                name: "knowledge_put".into(),
+                args: serde_json::json!({"id": "facts/deploy"}),
+            },
+            AgentEvent::ToolCallFinished {
+                session: s1,
+                turn,
+                call_id: "c2".into(),
+                output: "ok".into(),
+                is_error: false,
+                files: vec![],
+                mcp_app: None,
+            },
+        ] {
+            agents.ask(ev).await.unwrap();
+        }
+        agents
+            .ask(PeerTurnFinished {
+                session: s1,
+                turn,
+                scope: None,
+                text: "checked staging deploy".into(),
+                stop_reason: "end_turn".into(),
+                tools: Vec::new(),
+            })
+            .await
+            .unwrap();
+        agents
+            .ask(AgentEvent::TurnFinished {
+                session: s1,
+                turn,
+                stop_reason: "end_turn".into(),
+                usage: crate::Usage::default(),
+                context: 0,
+            })
+            .await
+            .unwrap();
+
+        // Collect the two passive StreamNote events delivered to `chat` (`<sibling s1>` and `<stream s1 done>`).
+        let mut sibling_note = None;
+        let mut done_note = None;
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+        while (sibling_note.is_none() || done_note.is_none())
+            && tokio::time::Instant::now() < deadline
+        {
+            if let Ok(Some(AgentEvent::StreamNote { session, text, .. })) =
+                tokio::time::timeout(std::time::Duration::from_millis(200), rx.recv()).await
+            {
+                if session == chat {
+                    if text.starts_with("<sibling s1>") {
+                        sibling_note = Some(text);
+                    } else if text.starts_with("<stream s1 done>") {
+                        done_note = Some(text);
+                    }
+                }
+            }
+        }
+        let sib = sibling_note.expect("chat stream 0 must receive <sibling s1> note");
+        assert!(sib.contains("touched src/app.rs"), "{sib}");
+        assert!(sib.contains("knowledge facts/deploy"), "{sib}");
+
+        let done = done_note.expect("chat stream 0 must receive <stream s1 done> end note");
+        assert!(
+            done.starts_with("<stream s1 done> checked staging deploy, 1 turns, $0.00"),
+            "unexpected end note: {done}"
+        );
+
+        let archived: i64 = sqlx::query_scalar("SELECT archived FROM sessions WHERE id = ?")
+            .bind(s1.to_string())
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+        assert_eq!(archived, 1, "finished non-desk stream must be archived");
+    }
+
+    #[test]
+    fn fork_stream_send_rpc_on_busy_log_chat_returns_stream_without_interrupting_parent() {
+        use crate::rpc_turns::TurnsApiServer as _;
+        crate::rpc_forward::install_forward_hooks(crate::rpc_forward::ForwardHooks {
+            sessions_running: || false,
+            expected: |_| None,
+            attachment_name: |_| None,
+            attachments_dir: |d| d.join("attachments"),
+            fetch_attachment: |_, _, _, _| Box::pin(async { Err(anyhow::anyhow!("unused")) }),
+            fetch_contact_file: |_, _, _, _, _| Box::pin(async { Ok(None) }),
+        });
+        crate::with_test_registry(async {
+            let (_scratch, mut a) = agents_with(true).await;
+            let (rt, store) = (a.rt.clone(), a.store.clone());
+
+            // 1. Log-mode chat (non-desk), busy with an active running turn.
+            let (chat, _) = a.session(None, None, None, (None, None)).await.unwrap();
+            store
+                .set_session_memory(chat, MemoryMode::Log)
+                .await
+                .unwrap();
+            store
+                .append(chat, &ChatMessage::user("first turn"))
+                .await
+                .unwrap();
+            store
+                .append(chat, &ChatMessage::assistant("first reply"))
+                .await
+                .unwrap();
+            let busy_seq = store
+                .append(chat, &ChatMessage::user("still running turn"))
+                .await
+                .unwrap();
+
+            // 2. Non-log chats (epochs and fractal/endless) and a private chat for refusal checks.
+            let (epochs_chat, _) = a.session(None, None, None, (None, None)).await.unwrap();
+            store
+                .set_session_memory(epochs_chat, MemoryMode::Epochs)
+                .await
+                .unwrap();
+            let (endless_chat, _) = a.session(None, None, None, (None, None)).await.unwrap();
+            store
+                .set_session_memory(endless_chat, MemoryMode::Endless)
+                .await
+                .unwrap();
+
+            // Simulate an in-flight turn on `chat` so we can prove `fork_stream_send` does not interrupt it.
+            a.running.insert(chat);
+            a.running_turn_seq.insert(chat, busy_seq);
+
+            let mut rx = tap(&rt).await;
+            let agents = Agents::spawn(a);
+            kameo::registry::ACTOR_REGISTRY
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .remove(crate::AGENT_ACTOR);
+            agents.register(crate::AGENT_ACTOR).unwrap();
+
+            let server = rpc_core::Server::new(rt);
+            let (owner_peer, _owner_guard) = rpc_core::RpcPeer::open();
+            let owner_peer_id = owner_peer.id();
+            let mut owner_ext = jsonrpsee::Extensions::new();
+            owner_ext.insert(owner_peer);
+
+            let private_chat = agents
+                .ask(CreateSession {
+                    options: crate::CreateSessionOptions {
+                        retention: Retention::Private,
+                        view: Some("v1".into()),
+                        ..Default::default()
+                    },
+                    peer: Some((owner_peer_id, CancellationToken::new())),
+                })
+                .await
+                .unwrap()
+                .session;
+
+            // Call `fork_stream_send` on the busy Log-mode chat.
+            let s1 = server
+                .fork_stream_send(
+                    &owner_ext,
+                    chat,
+                    "investigate build flake".into(),
+                    None,
+                )
+                .await
+                .expect("fork_stream_send on busy log chat must succeed");
+            assert_ne!(s1, chat);
+
+            let s1_row = store.session(s1).await.unwrap().expect("s1 row exists");
+            assert_eq!(s1_row.kind, SessionKind::Stream);
+            assert_eq!(s1_row.parent, Some(chat));
+            assert_eq!(s1_row.stream_of, Some(chat));
+            assert_eq!(s1_row.name.as_deref(), Some("s1"));
+
+            // Verify parent's busy turn was NOT interrupted and has no queued steers.
+            let (parent_still_running, parent_turn_seq, parent_queued) = agents
+                .ask(With(move |a: &mut Agents| {
+                    (
+                        a.running.contains(&chat),
+                        a.running_turn_seq.get(&chat).copied(),
+                        a.last_stop.contains_key(&chat),
+                    )
+                }))
+                .await
+                .unwrap();
+            assert!(
+                parent_still_running,
+                "parent running turn must not be interrupted"
+            );
+            assert_eq!(parent_turn_seq, Some(busy_seq));
+            assert!(!parent_queued, "parent must not have stopped");
+            assert!(
+                agents.ask(ListQueued { session: chat }).await.unwrap().is_empty(),
+                "fork_stream_send must not queue a steer on the parent"
+            );
+
+            // Wait for `s1`'s TurnStarted event and verify it carries the `<stream>` notice + prompt.
+            let started = next_event(&mut rx, |e| {
+                matches!(e, AgentEvent::TurnStarted { session, .. } if *session == s1)
+            })
+            .await;
+            let AgentEvent::TurnStarted { text, .. } = started else {
+                unreachable!()
+            };
+            assert!(
+                text.starts_with("<stream>\nYou are parallel stream `s1` of this session"),
+                "s1 opener must carry <stream> notice: {text}"
+            );
+            assert!(
+                text.ends_with("investigate build flake"),
+                "s1 opener must include user message: {text}"
+            );
+
+            // Second fork_stream_send auto-labels `s2` and lists `s1` as a live sibling.
+            let s2 = server
+                .fork_stream_send(&owner_ext, chat, "check metrics".into(), None)
+                .await
+                .expect("second fork_stream_send must succeed");
+            let s2_row = store.session(s2).await.unwrap().expect("s2 row exists");
+            assert_eq!(s2_row.name.as_deref(), Some("s2"));
+            let s2_notice = agents
+                .ask(crate::StreamNoticeQuery(s2))
+                .await
+                .unwrap()
+                .expect("s2 notice");
+            assert!(s2_notice.contains(&format!("s1 (session:{s1})")), "{s2_notice}");
+
+            // Refusals match `fork_stream_before` / `ForkStream` verbatim.
+            let err_epochs = server
+                .fork_stream_send(&owner_ext, epochs_chat, "nope".into(), None)
+                .await
+                .unwrap_err();
+            assert!(
+                err_epochs.message().contains("desk streams require log memory mode"),
+                "unexpected epochs refusal: {err_epochs:?}"
+            );
+            let err_endless = server
+                .fork_stream_send(&owner_ext, endless_chat, "nope".into(), None)
+                .await
+                .unwrap_err();
+            assert!(
+                err_endless.message().contains("desk streams require log memory mode"),
+                "unexpected endless refusal: {err_endless:?}"
+            );
+            let err_nested = server
+                .fork_stream_send(&owner_ext, s1, "nope".into(), None)
+                .await
+                .unwrap_err();
+            assert!(
+                err_nested.message().contains("streams cannot fork"),
+                "unexpected nested stream refusal: {err_nested:?}"
+            );
+            let err_private = server
+                .fork_stream_send(&owner_ext, private_chat, "nope".into(), None)
+                .await
+                .unwrap_err();
+            assert!(
+                err_private
+                    .message()
+                    .contains("cannot fork stream from private session"),
+                "unexpected private refusal: {err_private:?}"
+            );
+            let err_missing = server
+                .fork_stream_send(&owner_ext, SessionId::new(), "nope".into(), None)
+                .await
+                .unwrap_err();
+            assert!(
+                err_missing.message().contains("no such session"),
+                "unexpected missing session refusal: {err_missing:?}"
+            );
+
+            agents.kill();
+        });
+    }
+
 
     #[tokio::test]
     async fn archive_session_emits_metadata_changed() {

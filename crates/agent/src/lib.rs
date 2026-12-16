@@ -184,6 +184,7 @@ pub mod space_tools;
 pub mod spill;
 pub mod status;
 pub mod store;
+pub mod streams;
 pub mod suggest;
 pub mod supervisor;
 pub mod task_graph;
@@ -720,17 +721,72 @@ pub struct CellPromote {
     pub body: String,
 }
 
-/// `ask` → `Result<SessionId, String>`: fork `desk` (a log-mode desk session)
+/// `ask` → `Result<SessionId, String>`: fork `desk` (a log-mode desk or chat session)
 /// into a parallel stream session (`SessionKind::Stream`, `parent = desk`,
-/// `stream_of = desk`, `name = label`, `desk = NULL`) through the desk's last
+/// `stream_of = desk`, `name = label`, `desk = NULL`) through the session's last
 /// committed safe message boundary (design doc 238 §3.1).
 /// `Err("no such session" | "cannot fork an external harness session" | "cannot fork stream from private session" | "streams cannot fork" | "desk streams require log memory mode")`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ForkStream {
-    /// Desk session (stream 0) to fork from.
+    /// Root session (stream 0) to fork from.
     pub desk: SessionId,
     /// Episode stream label (`"s1"`, `"s2"`, …).
     pub label: String,
+}
+
+/// `ask` → `Result<SessionId, String>`: fork `session` (a log-mode chat or desk) into a
+/// `SessionKind::Stream` child with the next auto label (`"s1"`, `"s2"`, …), prepend the
+/// `<stream>` notice, and send `text` (+ `files`) in one call without interrupting the parent's
+/// running turn. Refuses with the exact same errors as [`ForkStream`].
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ForkStreamSend {
+    /// Root session (stream 0) to fork from.
+    pub session: SessionId,
+    /// Message text to send to the new stream.
+    pub text: String,
+    /// Optional image/file attachments.
+    #[serde(default)]
+    pub files: Vec<PathBuf>,
+}
+
+/// `ask` → `Result<SessionId, String>`: owner-ingress wrapper for [`ForkStreamSend`], constructed
+/// ONLY at the owner's own client RPC (`fork_stream_send`).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct OwnerForkStreamSend(pub ForkStreamSend);
+
+/// `ask` → `Option<String>`: read the formatted opening `<stream>` notice for a stream registered
+/// in [`Agents`]'s shared stream registry.
+#[derive(Clone, Copy, Debug)]
+pub struct StreamNoticeQuery(pub SessionId);
+
+/// `ask` → [`StreamEndReport`]: end a parallel stream — remove it from the shared live stream
+/// registry, compute its USD spend delta, archive its session, append one closed summary entry to
+/// the shared ledger, and deliver `<stream sN done> …` to stream 0.
+#[derive(Clone, Debug)]
+pub struct EndStream {
+    /// Stream session to close.
+    pub stream: SessionId,
+    /// Root session (stream 0).
+    pub root: SessionId,
+    /// Stream label (`"s1"`, `"s2"`, …).
+    pub label: String,
+    /// One-line summary of the stream's outcome.
+    pub summary: String,
+    /// Completed turns in this stream.
+    pub turns: u32,
+    /// Direct session USD spend snapshot taken when the stream started.
+    pub start_cost_usd: f64,
+}
+
+/// Report returned by [`EndStream`].
+#[derive(Clone, Debug, kameo::Reply)]
+pub struct StreamEndReport {
+    /// Direct spend delta in USD.
+    pub cost_usd: f64,
+    /// Ledger entry appended to the shared ledger.
+    pub ledger_entry: AppendDeskLedger,
+    /// Passive `<stream sN done> …` note delivered to stream 0.
+    pub done_note: String,
 }
 
 /// `ask` → `Result<(), String>`: deliver a passive one-line sibling or

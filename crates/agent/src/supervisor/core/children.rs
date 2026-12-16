@@ -34,6 +34,15 @@ impl Agents {
             return identity;
         }
         let source = self.identity.as_ref()?;
+        // 238: any parallel stream (`SessionKind::Stream`) speaks with stream 0's exact identity
+        // so the system prompt prefix stays byte-identical (for both desk streams and user-forked
+        // streams).
+        if let Ok(Some(row)) = self.store_for(session).session(session).await
+            && row.kind == SessionKind::Stream
+            && let Some(root) = row.stream_of
+        {
+            return source.identity(&[root]).await;
+        }
         let lineage = self.lineage_of(session).await;
         source.identity(&lineage).await
     }

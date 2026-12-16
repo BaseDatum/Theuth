@@ -350,6 +350,7 @@
   "file_view_read",
   "fire_schedule",
   "fork_session",
+  "fork_stream_send",
   "get_always_ask",
   "get_app",
   "get_approval_ux_settings",

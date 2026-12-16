@@ -396,6 +396,7 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
             attached_terminals: HashMap::new(),
             running: HashSet::new(),
             running_turn_seq: HashMap::new(),
+            streams: crate::streams::StreamRegistry::default(),
             #[cfg(not(target_os = "ios"))]
             boot: None,
             last_boot: None,
@@ -863,6 +864,7 @@ pub(crate) async fn bare_agents(rt: Runtime, engine: Option<&str>, communication
         acp_fallbacks: HashMap::new(),
         running: HashSet::new(),
         running_turn_seq: HashMap::new(),
+        streams: crate::streams::StreamRegistry::default(),
         #[cfg(not(target_os = "ios"))]
         boot: None,
         last_boot: None,

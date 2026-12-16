@@ -20,7 +20,14 @@ impl Agents {
         self.last_stop
             .insert(session, (stop_reason.to_owned(), Utc::now()));
         self.search.invalidate();
+        let stream_turn_reply = if self.streams.is_auto_end_stream(session) {
+            self.turn_text.get(&(session, turn)).cloned()
+        } else {
+            None
+        };
         self.child_finished(session, turn, stop_reason).await;
+        self.on_stream_turn_finished(session, stop_reason, stream_turn_reply.as_deref())
+            .await;
         for u in self.undelivered.remove(&session).unwrap_or_default() {
             match self
                 .deliver_result(

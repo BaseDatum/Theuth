@@ -235,6 +235,7 @@ impl Message<PeerTurnFinished> for Agents {
             .sessions
             .get(&m.session)
             .is_some_and(|l| l.parent.is_some())
+            || self.streams.is_auto_end_stream(m.session)
         {
             self.turn_text.insert((m.session, m.turn), m.text.clone());
         }
