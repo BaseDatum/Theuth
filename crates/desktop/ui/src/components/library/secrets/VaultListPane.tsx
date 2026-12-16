@@ -592,60 +592,9 @@ export function VaultListPane({
 
       {/* Scrollable list content */}
       <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
-        {/* LOCAL SECRETS */}
-        {showLocalSection && (
-          <section aria-label="Local vault secrets" className="mb-3">
-            <div className="flex items-center justify-between px-2 py-1 text-[10.5px] font-semibold tracking-wider text-fg-tertiary uppercase">
-              <span>Local vault</span>
-              <span className="font-mono font-normal tabular-nums">{filteredLocal.length}</span>
-            </div>
-
-            {filteredLocal.length === 0 ? (
-              <div className="px-2.5 py-3 text-xs text-fg-tertiary">
-                {secrets.length === 0 ? 'No local secrets yet.' : 'No local secrets match.'}
-              </div>
-            ) : flatLocalRows.length > VIRTUALIZE_THRESHOLD ? (
-              <VirtualizedLocalRows
-                rows={flatLocalRows}
-                selectedName={selectedLocalName}
-                onToggleGroup={toggleGroup}
-                onSelectLocal={(name) => onSelect({ kind: 'local', name })}
-              />
-            ) : (
-              <div className="flex flex-col gap-0.5">
-                {groups.map((g) => {
-                  const collapsed = collapsedGroups.has(g.id)
-                  return (
-                    <div key={g.id} className="mb-1 last:mb-0">
-                      <GroupHeader
-                        label={g.label}
-                        count={g.secrets.length}
-                        collapsed={collapsed}
-                        onToggle={() => toggleGroup(g.id)}
-                      />
-                      {!collapsed && (
-                        <div className="flex flex-col gap-0.5">
-                          {g.secrets.map((s) => (
-                            <SecretRow
-                              key={s.name}
-                              secret={s}
-                              selected={selectedLocalName === s.name}
-                              onSelect={() => onSelect({ kind: 'local', name: s.name })}
-                            />
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  )
-                })}
-              </div>
-            )}
-          </section>
-        )}
-
         {/* EXTERNAL CONNECTIONS */}
         {showExternalSection && (
-          <section aria-label="External connections" className="mb-3 border-t border-border-subtle pt-2.5">
+          <section aria-label="External connections" className="mb-3 last:mb-0">
             <div className="flex items-center justify-between px-2 py-1">
               <span className="text-[10.5px] font-semibold tracking-wider text-fg-tertiary uppercase">External</span>
               <Button variant="ghost" size="xs" className="h-6 px-1.5 text-[11px] text-fg-secondary" onClick={onOpenAddConnection}>
@@ -748,9 +697,66 @@ export function VaultListPane({
           </section>
         )}
 
+        {/* LOCAL SECRETS */}
+        {showLocalSection && (
+          <section
+            aria-label="Local vault secrets"
+            className={cn('mb-3 last:mb-0', showExternalSection && 'border-t border-border-subtle pt-2.5')}
+          >
+            <div className="flex items-center justify-between px-2 py-1 text-[10.5px] font-semibold tracking-wider text-fg-tertiary uppercase">
+              <span>Local vault</span>
+              <span className="font-mono font-normal tabular-nums">{filteredLocal.length}</span>
+            </div>
+
+            {filteredLocal.length === 0 ? (
+              <div className="px-2.5 py-3 text-xs text-fg-tertiary">
+                {secrets.length === 0 ? 'No local secrets yet.' : 'No local secrets match.'}
+              </div>
+            ) : flatLocalRows.length > VIRTUALIZE_THRESHOLD ? (
+              <VirtualizedLocalRows
+                rows={flatLocalRows}
+                selectedName={selectedLocalName}
+                onToggleGroup={toggleGroup}
+                onSelectLocal={(name) => onSelect({ kind: 'local', name })}
+              />
+            ) : (
+              <div className="flex flex-col gap-0.5">
+                {groups.map((g) => {
+                  const collapsed = collapsedGroups.has(g.id)
+                  return (
+                    <div key={g.id} className="mb-1 last:mb-0">
+                      <GroupHeader
+                        label={g.label}
+                        count={g.secrets.length}
+                        collapsed={collapsed}
+                        onToggle={() => toggleGroup(g.id)}
+                      />
+                      {!collapsed && (
+                        <div className="flex flex-col gap-0.5">
+                          {g.secrets.map((s) => (
+                            <SecretRow
+                              key={s.name}
+                              secret={s}
+                              selected={selectedLocalName === s.name}
+                              onSelect={() => onSelect({ kind: 'local', name: s.name })}
+                            />
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+          </section>
+        )}
+
         {/* SENDS */}
         {showSendsSection && (
-          <section aria-label="Bitwarden Sends" className="border-t border-border-subtle pt-2.5">
+          <section
+            aria-label="Bitwarden Sends"
+            className={cn((showExternalSection || showLocalSection) && 'border-t border-border-subtle pt-2.5')}
+          >
             <div className="flex items-center justify-between px-2 py-1">
               <span className="text-[10.5px] font-semibold tracking-wider text-fg-tertiary uppercase">Sends</span>
               {canSendFile && onSendFile && (
