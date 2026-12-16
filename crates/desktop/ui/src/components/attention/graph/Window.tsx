@@ -23,7 +23,7 @@ export default function GraphWindow() {
   const onSubtree = useCallback((f: SubtreeFilter | null) => setSubtree(f?.session ?? null), [])
   const openSession = useCallback((session: string) => void openPopout({ kind: 'chat', session }), [])
   return (
-    <div className="flex h-full min-h-0 flex-col">
+    <div className="relative flex h-full min-h-0 flex-col overflow-hidden">
       <GraphRegion items={items} live={live} highlight={subtree} focus={null} subtree={subtree} onSubtree={onSubtree} onOpenSession={openSession} standalone />
     </div>
   )

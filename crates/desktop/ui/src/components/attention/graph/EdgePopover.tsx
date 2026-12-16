@@ -8,7 +8,21 @@ import { useApi } from '@/lib/rpc'
 import type { GraphEdge, GraphNode, PeerRecord } from '@/rpc/bindings/method.agent.output'
 import { endpointId, nodeLabel } from './selectors'
 
-export function EdgePopover({ edge, nodes, at, now, onClose }: { edge: GraphEdge; nodes: ReadonlyMap<string, GraphNode>; at: { x: number; y: number }; now: number; onClose: () => void }) {
+export function EdgePopover({
+  edge,
+  nodes,
+  at,
+  now,
+  container,
+  onClose,
+}: {
+  edge: GraphEdge
+  nodes: ReadonlyMap<string, GraphNode>
+  at: { x: number; y: number }
+  now: number
+  container?: HTMLElement | null
+  onClose: () => void
+}) {
   const api = useApi()
   const [messages, setMessages] = useState<PeerRecord[] | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -28,9 +42,9 @@ export function EdgePopover({ edge, nodes, at, now, onClose }: { edge: GraphEdge
   return (
     <Popover open onOpenChange={(o) => !o && onClose()}>
       <PopoverAnchor asChild>
-        <span className="fixed size-px" style={{ left: at.x, top: at.y }} />
+        <span className="pointer-events-none absolute size-px" style={{ left: at.x, top: at.y }} />
       </PopoverAnchor>
-      <PopoverContent className="w-80 p-3 text-xs" align="center">
+      <PopoverContent container={container} collisionBoundary={container} className="w-80 max-w-[calc(100%-1rem)] p-3 text-xs" align="center">
         <div className="flex flex-col gap-1.5">
           <p className="font-medium text-sm">
             {name(edge.a, a)} ↔ {name(edge.b, b)}

@@ -13,7 +13,7 @@ const ROWS: { key: keyof TtlPrefs; label: string }[] = [
   { key: 'edge_min', label: 'Messages stay lit' },
 ]
 
-export function TtlPopover() {
+export function TtlPopover({ container }: { container?: HTMLElement | null }) {
   const ttl = useGraphPrefs((s) => s.ttl)
   const set = useGraphPrefs((s) => s.set)
   return (
@@ -23,7 +23,7 @@ export function TtlPopover() {
           <Timer />
         </Button>
       </PopoverTrigger>
-      <PopoverContent align="end" className="w-64 p-3 text-xs">
+      <PopoverContent container={container} collisionBoundary={container} align="end" className="w-64 max-w-[calc(100%-1rem)] p-3 text-xs">
         <p className="mb-1 font-medium text-sm">Fade after (minutes)</p>
         <p className="mb-2 text-fg-tertiary">Counted from each node's last event. Working and waiting nodes never fade.</p>
         <div className="flex flex-col gap-1.5">

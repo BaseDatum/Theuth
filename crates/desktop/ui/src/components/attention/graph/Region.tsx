@@ -2,9 +2,10 @@
 // Follow, Full screen and TTL; full screen over the app. Owns the data hook, the TTL clock and the list ↔ graph wiring;
 // the canvas itself (and `@xyflow/react`) loads lazily on first expand.
 import { ChevronLeft, Crosshair, ExternalLink, Maximize2, Minimize2, Scan } from 'lucide-react'
-import { Fragment, lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { CONTROL } from '@/components/attention/Page'
 import type { SubtreeFilter } from '@/components/attention/model'
+import { useInsideTile, useTileVisible } from '@/components/tiles/tile-context'
 import { Button } from '@/components/ui/button'
 import { ResizeHandle } from '@/components/ui/resize-handle'
 import { useIsMobile } from '@/hooks/use-mobile'
@@ -53,6 +54,8 @@ const editable = (t: EventTarget | null) => t instanceof HTMLElement && (t.isCon
 export function GraphRegion({ items, live, highlight, focus, subtree, onSubtree, onOpenSession, standalone = false }: GraphRegionProps) {
   const prefs = useGraphPrefs()
   const mobile = useIsMobile()
+  const insideTile = useInsideTile()
+  const paneVisible = useTileVisible()
   // Under md the region starts collapsed and opens as a full-screen pane; full screen is never stored.
   const [open, setOpen] = useState(() => standalone || (!mobile && prefs.expanded))
   const [fullState, setFull] = useState(false)
@@ -62,9 +65,13 @@ export function GraphRegion({ items, live, highlight, focus, subtree, onSubtree,
   const [fitNonce, setFitNonce] = useState(0)
   const realNow = Date.now()
   const include = useMemo(() => includeSessions(items ?? [], realNow), [items, Math.floor(realNow / 60_000)])
-  // The stream lives with the page while the document is visible (review U4); the canvas mounts only when shown.
-  const { state, supported, error } = useAgentGraph(prefs.ttl, include)
+  // The stream lives with the page while the document and enclosing pane are visible (review U4); the canvas mounts only when shown.
+  const { state, supported, error } = useAgentGraph(prefs.ttl, include, paneVisible)
   const attention = useMemo(() => attentionBySession(items ?? [], Date.now()), [items])
+
+  useEffect(() => {
+    if (!paneVisible) setEdgeAt(null)
+  }, [paneVisible])
 
   // The TTL clock: re-derived on every graph change and at the next visible change (nextTtlTick), never per second.
   // The clock is read in the same render as a new state (review U8: one derivation per delta, not one with the old
@@ -73,10 +80,10 @@ export function GraphRegion({ items, live, highlight, focus, subtree, onSubtree,
   const now = useMemo(() => graphNow(), [state, tick])
   const view = useMemo(() => (state ? visibleGraph(state, attention, prefs.ttl, now) : null), [state, attention, prefs.ttl, now])
   useEffect(() => {
-    if (!state || !view) return
+    if (!paneVisible || !state || !view) return
     const t = setTimeout(() => setTick((n) => n + 1), nextTtlTick(state, view, prefs.ttl, now))
     return () => clearTimeout(t)
-  }, [state, view, prefs.ttl, now])
+  }, [paneVisible, state, view, prefs.ttl, now])
 
   // Keep the list's subtree filter in step with the graph: its ids follow spawns and deletions.
   const sent = useRef<ReadonlySet<string> | null>(null)
@@ -112,7 +119,7 @@ export function GraphRegion({ items, live, highlight, focus, subtree, onSubtree,
   const latest = useRef({ toggle, full, setFull })
   latest.current = { toggle, full, setFull }
   useEffect(() => {
-    if (standalone) return
+    if (standalone || !paneVisible) return
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || editable(e.target)) return
       const l = latest.current
@@ -140,14 +147,21 @@ export function GraphRegion({ items, live, highlight, focus, subtree, onSubtree,
       window.removeEventListener('keydown', onKey)
       window.removeEventListener('keydown', onEsc, true)
     }
-  }, [])
+  }, [standalone, paneVisible])
 
   const regionRef = useRef<HTMLDivElement>(null)
+  const [regionEl, setRegionEl] = useState<HTMLDivElement | null>(null)
+  const setRegion = useCallback((el: HTMLDivElement | null) => {
+    regionRef.current = el
+    setRegionEl(el)
+  }, [])
   const top = useRef(0)
   // The page's height bounds the drag; the region's direct parent is a `display: contents` wrapper (height 0).
   const maxH = () => Math.max(MIN_H, 0.8 * (regionRef.current?.closest('article')?.clientHeight ?? globalThis.innerHeight ?? 1000))
   const setHeight = (h: number) => prefs.set({ height: Math.round(Math.min(maxH(), Math.max(MIN_H, h))) })
 
+  // Stop rendering when the enclosing Trellis tab/pane is inactive so React Flow nodes and popovers never bleed through.
+  if (!paneVisible) return null
   // Legacy discovery counts every method as present: an engine that then rejects `agent_graph` shows no region either.
   if (!supported || (error !== null && state === null)) return null
   // "need you" is the list's own count (the header's number); working / finished come from the graph, once loaded.
@@ -177,6 +191,8 @@ export function GraphRegion({ items, live, highlight, focus, subtree, onSubtree,
     // The tap opens the session itself beside the list; the inspector stays for the item and the filter.
     onOpenSession(id)
   }
+  // Inside a full-pane graph (`standalone` or `full`), keep popovers portalled inside the region so nothing portals to body.
+  const portalContainer = full ? regionEl : undefined
   const controls = (
     <>
       <Button size="icon-xs" variant="ghost" aria-label="Fit" title="Fit and re-pack" onClick={() => setFitNonce((n) => n + 1)}>
@@ -185,8 +201,8 @@ export function GraphRegion({ items, live, highlight, focus, subtree, onSubtree,
       <Button size="icon-xs" variant={prefs.follow ? 'secondary' : 'ghost'} aria-label="Follow activity" aria-pressed={prefs.follow} title="Follow activity" onClick={() => prefs.set({ follow: !prefs.follow })}>
         <Crosshair />
       </Button>
-      <LegendPopover />
-      <TtlPopover />
+      <LegendPopover container={portalContainer} />
+      <TtlPopover container={portalContainer} />
       {!standalone && canPopout() && (
         <Button size="icon-xs" variant="ghost" aria-label="Open in new window" title="Open in new window" onClick={() => void popOutGraph()}>
           <ExternalLink />
@@ -200,7 +216,7 @@ export function GraphRegion({ items, live, highlight, focus, subtree, onSubtree,
     </>
   )
   const canvas = state && view && (
-    <div className="relative min-h-0 flex-1">
+    <div className="relative min-h-0 flex-1 overflow-hidden">
       <Suspense fallback={<div className="size-full bg-background" />}>
         <Canvas
           state={state}
@@ -227,7 +243,7 @@ export function GraphRegion({ items, live, highlight, focus, subtree, onSubtree,
           }}
         />
       )}
-      {edge && edgeAt && <EdgePopover edge={edge} nodes={state.nodes} at={edgeAt.at} now={now} onClose={() => setEdgeAt(null)} />}
+      {edge && edgeAt && <EdgePopover edge={edge} nodes={state.nodes} at={edgeAt.at} now={now} container={portalContainer} onClose={() => setEdgeAt(null)} />}
     </div>
   )
 
@@ -236,9 +252,17 @@ export function GraphRegion({ items, live, highlight, focus, subtree, onSubtree,
   const shown = open || full
   return (
     <div
-      ref={regionRef}
+      ref={setRegion}
       // Full screen sits under the phone's status bar and home indicator: pad by the safe area so the back button is reachable.
-      className={standalone ? 'flex size-full min-h-0 flex-col bg-background' : full ? `fixed inset-0 z-40 flex flex-col bg-background ${safeChromeClass()}` : 'relative flex shrink-0 flex-col border-b border-border-subtle'}
+      className={
+        standalone
+          ? 'relative flex size-full min-h-0 flex-col overflow-hidden bg-background'
+          : full
+            ? insideTile
+              ? 'absolute inset-0 z-40 flex flex-col overflow-hidden bg-background'
+              : `fixed inset-0 z-40 flex flex-col overflow-hidden bg-background ${safeChromeClass()}`
+            : 'relative flex shrink-0 flex-col overflow-hidden border-b border-border-subtle'
+      }
       style={!full && open ? { height } : undefined}
       role="region"
       aria-label={full ? 'Agent graph, full screen' : 'Agent graph'}

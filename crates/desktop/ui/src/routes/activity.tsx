@@ -28,7 +28,7 @@ function ActivityPage() {
   const mobile = useIsMobile()
 
   const content = (
-    <article className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
+    <article className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background">
       <header
         data-tauri-drag-region={(!insideTile && mac) || undefined}
         className={cn(
@@ -40,7 +40,7 @@ function ActivityPage() {
         {!insideTile && <SidebarLead />}
         <h1 className="min-w-0 flex-1 truncate text-sm font-semibold text-foreground">Activity</h1>
       </header>
-      <div className="min-h-0 flex-1">
+      <div className="relative min-h-0 flex-1 overflow-hidden">
         <Suspense fallback={<div className="size-full bg-background" />}>
           <GraphWindow />
         </Suspense>

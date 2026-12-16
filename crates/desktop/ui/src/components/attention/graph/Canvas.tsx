@@ -296,7 +296,7 @@ function Flow(p: CanvasProps) {
     <LodContext.Provider value={lod}>
       <div
         ref={box}
-        className="size-full"
+        className="relative size-full overflow-hidden"
         data-lod={lod}
         data-pinch-zoom="exempt"
         onFocus={(e) => {
@@ -339,7 +339,11 @@ function Flow(p: CanvasProps) {
             else p.onNodeClick(n.id)
           }}
           onEdgeClick={(e, edge) => {
-            if (edge.type === 'message') p.onEdgeClick(edge.id, { x: e.clientX, y: e.clientY })
+            if (edge.type === 'message') {
+              const rect = box.current?.getBoundingClientRect()
+              const at = rect ? { x: e.clientX - rect.left, y: e.clientY - rect.top } : { x: e.clientX, y: e.clientY }
+              p.onEdgeClick(edge.id, at)
+            }
           }}
           onPaneClick={p.onPaneClick}
         >

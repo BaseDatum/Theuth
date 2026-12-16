@@ -1,4 +1,5 @@
-import { createContext, type ReactNode, useContext } from 'react'
+import { useOptionalView } from '@danfessler/trellis-react'
+import { createContext, type ReactNode, useCallback, useContext, useSyncExternalStore } from 'react'
 
 /** True inside a tile body: nested views suppress window-level chrome (SidebarLead, macOS traffic-light cornerPad, data-tauri-drag-region). */
 export const InsideTileCtx = createContext(false)
@@ -39,4 +40,18 @@ export function useTileClose(): (() => void) | null {
 /** Update the enclosing tile's title when the nested view resolves a more specific subject title. */
 export function useSetTileTitle(): ((title: string) => void) | null {
   return useContext(TileTitleCtx)
+}
+
+/**
+ * True when the enclosing Trellis pane/tab is visible on screen (active tab of its panel, and not framed away or
+ * hidden). Always true outside a Trellis workspace (phone, full-screen route, pop-out window).
+ */
+export function useTileVisible(): boolean {
+  const view = useOptionalView()
+  const subscribe = useCallback((changed: () => void) => view?.on('visibility', changed) ?? (() => undefined), [view])
+  return useSyncExternalStore(
+    subscribe,
+    () => view?.visible ?? true,
+    () => true,
+  )
 }

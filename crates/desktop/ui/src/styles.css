@@ -1853,6 +1853,18 @@ html .bn-root .theuth-cite-pulse {
   will-change: transform;
 }
 
+/* Trellis hides inactive tabs with `visibility: hidden` + `inert` so they keep their layout box. Any descendant that
+   explicitly sets `visibility: visible` (e.g. React Flow's `.react-flow__node` inline style) would otherwise paint
+   right over the active tab in the same panel. Isolate each surface's stacking context and force inert surfaces'
+   subtrees hidden so nothing in a background tab can bleed through. */
+.trellis [data-trellis-part='surface'] {
+  isolation: isolate;
+}
+.trellis [data-trellis-part='surface'][inert],
+.trellis [data-trellis-part='surface'][inert] * {
+  visibility: hidden !important;
+}
+
 /* Trellis panes (`components/chat/Panes.tsx`): every chrome token from the theuth palette, so light and dark follow
    `.dark` like the rest of the app and none of Trellis's stock colours show. Panes sit edge to edge on a hairline, as
    the split view always did; tab bars appear only for a panel holding several views (`tabbar: "auto"`). */

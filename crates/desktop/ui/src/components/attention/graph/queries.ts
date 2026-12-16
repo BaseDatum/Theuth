@@ -42,7 +42,7 @@ const subscribeVisibility = (cb: () => void) => {
  * retries failed calls with backoff; collapsed or not, so the strip's counts stay live. Hidden: everything pauses and
  * the engine's lease runs out; visible again starts from a full snapshot. One caller (`GraphRegion`) owns the stream.
  */
-export function useAgentGraph(ttl: TtlPrefs, include: readonly string[]): { state: GraphState | null; supported: boolean; error: string | null } {
+export function useAgentGraph(ttl: TtlPrefs, include: readonly string[], active = true): { state: GraphState | null; supported: boolean; error: string | null } {
   const engineSupports = useSupported(graphRequirements)
   const api = useConnection((s) => s.api)
   const conn = useConnection((s) => s.state)
@@ -59,7 +59,7 @@ export function useAgentGraph(ttl: TtlPrefs, include: readonly string[]): { stat
     [api],
   )
   const supported = override !== null || engineSupports
-  const enabled = streamRuns({ supported, source: source !== null, visible })
+  const enabled = streamRuns({ supported, source: source !== null, visible: visible && active })
   const [state, setState] = useState<GraphState | null>(null)
   const [error, setError] = useState<string | null>(null)
   const window = windowMs(ttl)

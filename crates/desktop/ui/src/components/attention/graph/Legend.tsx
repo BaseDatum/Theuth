@@ -58,7 +58,7 @@ function Swatch({ s }: { s: LegendSwatch }) {
   }
 }
 
-export function LegendPopover() {
+export function LegendPopover({ container }: { container?: HTMLElement | null }) {
   return (
     <Popover>
       <PopoverTrigger asChild>
@@ -67,7 +67,13 @@ export function LegendPopover() {
           <span className="max-sm:hidden">Legend</span>
         </Button>
       </PopoverTrigger>
-      <PopoverContent align="end" className="w-[min(36rem,calc(100vw-1rem))] p-0 text-xs" data-graph-legend="">
+      <PopoverContent
+        container={container}
+        collisionBoundary={container}
+        align="end"
+        className="max-h-[calc(100%-1rem)] w-[min(36rem,calc(100vw-1rem))] max-w-[calc(100%-1rem)] overflow-y-auto p-0 text-xs"
+        data-graph-legend=""
+      >
         <div className="grid gap-x-5 gap-y-3 p-3 sm:grid-cols-2">
           {sections().map((sec) => (
             <section key={sec.title} className={cn(sec.title === 'Cards' && 'sm:row-span-2')} aria-label={sec.title}>
