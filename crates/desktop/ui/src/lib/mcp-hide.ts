@@ -58,7 +58,10 @@ export function useMcpHide(session: string | null): (ops: HideOp[]) => Promise<n
         else await api.set_mcp_hidden(session, op.names, op.hidden)
       }
     } finally {
-      await qc.invalidateQueries({ queryKey: ['tool-categories'] })
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ['tool-categories'] }),
+        qc.invalidateQueries({ queryKey: ['effective-tools'] }),
+      ])
     }
     return null
   }

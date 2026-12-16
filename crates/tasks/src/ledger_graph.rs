@@ -237,15 +237,26 @@ impl Ledger {
 
     /// 243 D9: guard raw state transitions (`task_move` / `task_update`) on a graph task so
     /// non-user agents cannot skip the graph's transitions. Freeform tasks and user/system actors
-    /// pass straight through unchanged.
+    /// pass straight through unchanged. Root `theuth` desk acting on the owner's explicit request
+    /// may also close directly to `done` from `doing`/`todo`/`blocked`/`review`.
     pub(crate) async fn guard_graph_transition(
         &self,
         t: &Task,
         to: TaskState,
         actor: &str,
+        session: Option<&str>,
         _blockers: &[String],
     ) -> R<()> {
         if t.graph.is_none() || to == t.state || is_user(actor) || actor == "system" {
+            return Ok(());
+        }
+        if to == TaskState::Done
+            && matches!(
+                t.state,
+                TaskState::Doing | TaskState::Todo | TaskState::Blocked | TaskState::Review
+            )
+            && self.is_root_theuth_desk(actor, session)
+        {
             return Ok(());
         }
         match (t.state, to) {

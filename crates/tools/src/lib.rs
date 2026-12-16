@@ -46,6 +46,7 @@ pub mod categories;
 pub mod communication;
 pub mod doc;
 pub mod edit;
+pub mod effective_tools;
 pub mod egress;
 mod email;
 pub mod fs;
@@ -111,6 +112,13 @@ pub use categories::{
     default_category_for_group, tool_category_key,
 };
 pub use communication::{CommunicationAccess, Disabled};
+pub use effective_tools::{
+    ASK_GROUP_PREFIX, ASK_MCP_PREFIX, CategorySwitchState, ComputedEffectiveTools, DraftToolsInput,
+    EffectiveCategorySection, EffectiveGroupRow, EffectiveMcpRow, GroupOverride, McpOverride,
+    ON_GROUP_PREFIX, ON_MCP_PREFIX, ON_TOOL_PREFIX, ResolvedEntryState, SessionEffectiveTools,
+    ToolEffectiveReason, ToolOverrideKind, ask_group_key, ask_mcp_key, is_override_key,
+    on_group_key, on_mcp_key, on_tool_key,
+};
 pub use jobs::CloseSessions;
 #[cfg(not(target_os = "ios"))]
 pub use jobs::SetOwnerIdle;
@@ -176,9 +184,10 @@ pub use registry::{
     SetToolCategory, UpsertToolCategory, mcp_server_key,
 };
 pub use registry::{
-    Allowlisted, CancelCalls, ContactScoped, EffectiveCap, GetLoadout, InstallResources,
-    IsOwnerAbsent, ListToolCatalog, LoadGroup, RemoveResources, RestoreApprovals, RestoreHidden,
-    SetAllowOnly, SetLoadout, SetNoLan, SetNonOwnerThread, SetPromoteAfter, SetTurnCap,
+    Allowlisted, CancelCalls, ComputeEffectiveTools, ContactScoped, EffectiveCap,
+    GetEffectiveLoadout, GetLoadout, InstallResources, IsOwnerAbsent, ListToolCatalog, LoadGroup,
+    RemoveResources, ResetSessionToolOverrides, RestoreApprovals, RestoreHidden, SetAllowOnly,
+    SetLoadout, SetNoLan, SetNonOwnerThread, SetPromoteAfter, SetSessionToolOverride, SetTurnCap,
     mark_non_owner_thread,
 };
 pub use reminder::{

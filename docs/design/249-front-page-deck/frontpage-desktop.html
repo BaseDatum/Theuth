@@ -1,0 +1,120 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>249 · Front page deck — desktop</title><script>if(location.hash.indexOf("dark")>=0){document.documentElement.classList.add("dark")}</script><style>
+:root{
+ --background:#fbfaf8;--foreground:#1a1612;--muted:#f2efea;--muted-foreground:#6d655c;--card:#ffffff;--border:#e6e1d9;
+ --primary:#1a1612;--primary-foreground:#ffffff;--accent:#efe9df;--radius:10px;
+ --font-sans:ui-sans-serif,system-ui,-apple-system,"SF Pro Text","Segoe UI",sans-serif;
+ --font-serif:"New York","Iowan Old Style",Charter,Georgia,serif;--font-mono:ui-monospace,"SF Mono",Menlo,monospace;
+ --danger:#b42318;--danger-bg:#fdecea;--warn:#a15c07;--warn-bg:#fdf3e1;--ok:#157347;--ok-bg:#e8f6ee;--info:#1d5fd1;--info-bg:#eaf1fd;
+ --chart-1:#7c3aed;--chart-2:#d97706;--chart-3:#0d9488;--chart-4:#2563eb;--chart-5:#db2777;--chart-6:#64748b;
+}
+.dark{
+ --background:#121110;--foreground:#ece8e1;--muted:#1c1a18;--muted-foreground:#9d958a;--card:#181715;--border:#2c2926;
+ --primary:#ece8e1;--primary-foreground:#121110;--accent:#23201d;
+ --danger:#f97066;--danger-bg:#2b1714;--warn:#f5b748;--warn-bg:#2a2113;--ok:#4ade80;--ok-bg:#122318;--info:#7aa7f7;--info-bg:#152035;
+ --chart-1:#a78bfa;--chart-2:#fbbf24;--chart-3:#2dd4bf;--chart-4:#60a5fa;--chart-5:#f472b6;--chart-6:#94a3b8;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--background,#fbfaf8);color:var(--foreground,#1a1612);font-family:var(--font-sans,system-ui,sans-serif);font-size:13px;line-height:1.5;-webkit-font-smoothing:antialiased}
+a{color:inherit;text-decoration:none}
+.muted{color:var(--muted-foreground,#6d655c)} .mono{font-family:var(--font-mono,Menlo,monospace);font-size:11.5px}
+.row{display:flex;align-items:center;gap:8px}.grow{flex:1;min-width:0}
+.btn{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 11px;border-radius:7px;border:1px solid var(--border,#e6e1d9);background:var(--card,#fff);color:var(--foreground,#1a1612);font:500 12.5px var(--font-sans,system-ui);white-space:nowrap}
+.btn.primary{background:var(--primary,#1a1612);color:var(--primary-foreground,#fff);border-color:var(--primary,#1a1612)}
+.btn.ghost{border-color:transparent;background:transparent;color:var(--muted-foreground,#6d655c)}
+.tag{display:inline-flex;align-items:center;height:18px;padding:0 6px;border-radius:5px;font:600 10px var(--font-sans,system-ui);letter-spacing:.04em;text-transform:uppercase;white-space:nowrap}
+.tag.danger{background:var(--danger-bg,#fdecea);color:var(--danger,#b42318)} .tag.warn{background:var(--warn-bg,#fdf3e1);color:var(--warn,#a15c07)}
+.tag.ok{background:var(--ok-bg,#e8f6ee);color:var(--ok,#157347)} .tag.info{background:var(--info-bg,#eaf1fd);color:var(--info,#1d5fd1)}
+.tag.soft{background:var(--muted,#f2efea);color:var(--muted-foreground,#6d655c)}
+.chip{display:inline-flex;align-items:center;gap:5px;height:22px;padding:0 8px;border-radius:999px;background:var(--muted,#f2efea);color:var(--muted-foreground,#6d655c);font-size:11.5px;font-weight:500;white-space:nowrap}
+.dot{width:7px;height:7px;border-radius:50%;display:inline-block;flex:none}
+.g{width:18px;height:18px;border-radius:5px;display:inline-flex;align-items:center;justify-content:center;color:#fff;font-size:10px;font-weight:700;flex:none}
+.card{background:var(--card,#fff);border:1px solid var(--border,#e6e1d9);border-radius:var(--radius,10px)}
+.sec-h{display:flex;align-items:center;gap:8px;padding:9px 14px;border-bottom:1px solid var(--border,#e6e1d9);font-size:11.5px;color:var(--muted-foreground,#6d655c)}
+.sec-h b{color:var(--foreground,#1a1612);font-weight:600}
+.kind{font:500 10px var(--font-mono,Menlo,monospace);border:1px solid var(--border,#e6e1d9);border-radius:4px;padding:0 4px;color:var(--muted-foreground,#6d655c)}
+.src{display:inline-flex;align-items:center;gap:4px;font-size:11.5px;font-weight:500;color:var(--info,#1d5fd1);white-space:nowrap}
+.src .g{width:14px;height:14px;font-size:8.5px;border-radius:4px}
+.src+.src::before{content:"·";color:var(--muted-foreground,#6d655c);margin-right:4px}
+.serif{font-family:var(--font-serif,Georgia,serif)}
+.s1{background:var(--chart-1,#7c3aed)}.s2{background:var(--chart-2,#d97706)}.s3{background:var(--chart-3,#0d9488)}.s4{background:var(--chart-4,#2563eb)}.s5{background:var(--chart-5,#db2777)}.s6{background:var(--chart-6,#64748b)}
+
+.app{display:flex;min-height:100vh}
+.rail{width:52px;flex:none;border-right:1px solid var(--border,#e6e1d9);background:var(--muted,#f2efea);display:flex;flex-direction:column;align-items:center;gap:6px;padding:14px 0}
+.rail i{width:30px;height:30px;border-radius:8px;display:block;background:transparent;border:1px solid transparent;position:relative}
+.rail i::after{content:"";position:absolute;inset:8px;border-radius:4px;border:1.5px solid var(--muted-foreground,#6d655c);opacity:.7}
+.rail i.on{background:var(--card,#fff);border-color:var(--border,#e6e1d9)}
+.main{flex:1;min-width:0;display:flex;flex-direction:column}
+.top{height:50px;display:flex;align-items:center;gap:10px;padding:0 20px;border-bottom:1px solid var(--border,#e6e1d9)}
+.crumb{font-size:13px;color:var(--muted-foreground,#6d655c)} .crumb b{color:var(--foreground,#1a1612);font-weight:600}
+.live{display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 9px;border-radius:999px;background:var(--ok-bg,#e8f6ee);color:var(--ok,#157347);font-size:11.5px;font-weight:600}
+.grid{display:grid;grid-template-columns:repeat(12,1fr);gap:14px;padding:18px 20px 28px;max-width:1360px}
+.c12{grid-column:span 12}.c8{grid-column:span 8}.c4{grid-column:span 4}
+.mast{padding:18px 26px 8px;display:flex;align-items:flex-end;gap:16px;border-bottom:3px double var(--border,#e6e1d9)}
+.mast h1{margin:0;font:700 30px/1.1 var(--font-serif,Georgia,serif);letter-spacing:-.01em}
+.mast .meta{font-size:12px;color:var(--muted-foreground,#6d655c);margin-left:auto;text-align:right}
+.lead{display:grid;grid-template-columns:1.25fr 1fr;gap:28px;padding:20px 26px 22px}
+.kicker{font:700 10.5px var(--font-sans,system-ui);letter-spacing:.09em;text-transform:uppercase;color:var(--danger,#b42318)}
+.lead h2{margin:6px 0 8px;font:700 32px/1.12 var(--font-serif,Georgia,serif);letter-spacing:-.015em}
+.dek{font:400 16.5px/1.45 var(--font-serif,Georgia,serif);color:var(--muted-foreground,#6d655c);margin:0}
+.sent{margin:0 0 11px;font:400 15px/1.55 var(--font-serif,Georgia,serif)}
+.sent .srcs{display:inline;margin-left:6px;font-family:var(--font-sans,system-ui)}
+.cover{margin-top:14px;display:flex;align-items:center;gap:8px;font-size:11.5px;color:var(--muted-foreground,#6d655c)}
+.stories{display:grid;grid-template-columns:1fr 1fr;gap:0}
+.story{padding:16px 20px 16px;border-bottom:1px solid var(--border,#e6e1d9)}
+.story:nth-child(odd){border-right:1px solid var(--border,#e6e1d9)}
+.story h3{margin:4px 0 6px;font:700 18px/1.25 var(--font-serif,Georgia,serif)}
+.story p{margin:0 0 6px;font:400 14px/1.5 var(--font-serif,Georgia,serif)}
+.story .foot{display:flex;flex-wrap:wrap;gap:4px 0;align-items:center;margin-top:6px}
+.briefs{padding:6px 16px 8px}
+.brief{padding:9px 0;border-bottom:1px solid var(--border,#e6e1d9);font:400 13.5px/1.45 var(--font-serif,Georgia,serif)}
+.brief:last-child{border-bottom:0}
+.brief .src{margin-left:4px}
+.also{padding:4px 16px 12px}
+.also h4{margin:12px 0 4px;font:600 11px var(--font-sans,system-ui);letter-spacing:.05em;text-transform:uppercase;color:var(--muted-foreground,#6d655c);display:flex;align-items:center;gap:6px}
+.also a{display:block;padding:3px 0;font-size:12.5px;color:var(--foreground,#1a1612)}
+.also a span{color:var(--muted-foreground,#6d655c);font-size:11px;margin-left:4px}
+table{width:100%;border-collapse:collapse;font-size:12px}
+th{text-align:left;font-weight:500;color:var(--muted-foreground,#6d655c);padding:7px 10px;border-bottom:1px solid var(--border,#e6e1d9);font-size:11px}
+td{padding:7px 10px;border-bottom:1px solid var(--border,#e6e1d9)}
+tr:last-child td{border-bottom:0}
+.meter{height:8px;border-radius:99px;background:var(--muted,#f2efea);overflow:hidden;width:100%}
+.meter i{display:block;height:100%;width:42%;background:var(--ok,#157347);border-radius:99px}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:6px 14px;font-size:12px}
+.kv span:nth-child(odd){color:var(--muted-foreground,#6d655c)}
+.withheld{padding:8px 26px 12px;font-size:11.5px;color:var(--muted-foreground,#6d655c);border-top:1px dashed var(--border,#e6e1d9)}
+</style></head><body><div class="app">
+<div class="rail"><i></i><i></i><i class="on"></i><i></i><i></i><i></i></div>
+<div class="main">
+ <div class="top"><span class="crumb">Decks / <b>My front page</b></span><span class="live"><span class="dot" style="background:var(--ok,#157347)"></span>live · every 30 min · next fetch 14:35</span>
+  <div class="grow"></div><button class="btn ghost">Edition 41 · 14:05 ▾</button><button class="btn">Write now</button><button class="btn">Settings</button><button class="btn ghost">⋯</button></div>
+ <div class="grid">
+  <div class="card c12">
+   <div class="sec-h"><span class="kind">note</span><b>Masthead &amp; lead</b><span>· s1</span></div>
+   <div class="mast"><h1>My front page</h1><div class="meta"><b style="color:var(--foreground,#1a1612)">Wednesday, 16 December</b><br>Edition 41 · 14:05 · 9 new since 13:05 · 23 feeds · written by claude-haiku-4.5 · $0.031</div></div>
+   <div class="lead">
+    <div><div class="kicker">Lead · 3 sources</div><h2>A reusable upper stage flies and lands for the first time</h2><p class="dek">The test carried no payload, and the data that matters most, heat-shield wear, has not been published.</p>
+     <div class="cover"><span class="tag info">New</span>Covered by Orbit Weekly, Kestrel Science, Northwind Tech · first seen 12:52</div></div>
+    <div>
+     <p class="sent">Halcyon Launch says its Petrel upper stage returned to the pad after a 41-minute flight on Tuesday. <span class="srcs"><a class="src" href="#"><span class="g s1">O</span>Orbit Weekly</a><a class="src" href="#"><span class="g s4">N</span>Northwind Tech</a></span></p>
+     <p class="sent">Kestrel Science notes the stage flew empty and that Halcyon has not released heat-shield inspection results. <span class="srcs"><a class="src" href="#"><span class="g s3">K</span>Kestrel Science</a></span></p>
+     <p class="sent">The next flight is planned for March with a customer satellite aboard, according to Orbit Weekly. <span class="srcs"><a class="src" href="#"><span class="g s1">O</span>Orbit Weekly</a></span></p>
+    </div>
+   </div>
+   <div class="withheld">1 sentence withheld (a name not found in its sources) · every link opens the original item</div>
+  </div>
+  <div class="card c8"><div class="sec-h"><span class="kind">note</span><b>Stories</b><span>· s2 · 6 clusters across 7 feeds</span></div><div class="stories"><div class="story"><div class="row"><span class="tag info">New</span><span class="muted" style="font-size:11px">2 sources · 11:20</span></div><h3>Rust 1.94 stabilises async closures in traits</h3><p>The release lets trait methods take async closures without boxing, the project's announcement says.</p><p>Open Source Wire reports that two large web frameworks have already merged support on their main branches.</p><div class="foot"><a class="src" href="#"><span class="g s6">W</span>Open Source Wire</a><a class="src" href="#"><span class="g s1">La</span>Lattice</a></div></div><div class="story"><div class="row"><span class="tag warn">Updated</span><span class="muted" style="font-size:11px">2 sources · updated 13:48</span></div><h3>Local-first sync library reaches 1.0 with a new merge format</h3><p>Version 1.0 changes the on-disk merge format, and the maintainers say older documents migrate on first open.</p><p>Northwind Tech adds that the hosted relay stays free for personal use.</p><div class="foot"><a class="src" href="#"><span class="g s1">La</span>Lattice</a><a class="src" href="#"><span class="g s4">N</span>Northwind Tech</a></div></div><div class="story"><div class="row"><span class="muted" style="font-size:11px">2 sources · 09:05</span></div><h3>Grid operator delays battery-storage auction by one quarter</h3><p>The Ledger reports the auction moves to the second quarter after 14 bidders asked for more time.</p><p>Harbor Daily quotes the operator as saying the total capacity on offer is unchanged at 1.2 GW.</p><div class="foot"><a class="src" href="#"><span class="g s2">L</span>The Ledger</a><a class="src" href="#"><span class="g s5">H</span>Harbor Daily</a></div></div><div class="story"><div class="row"><span class="tag info">New</span><span class="muted" style="font-size:11px">4 sources · 12:41</span></div><h3>Browser vendors publish a shared extension manifest draft</h3><p>Northwind Tech says the draft covers permissions and background workers, and is open for comment until February.</p><p>Open Source Wire notes that one vendor has not signed the draft.</p><div class="foot"><a class="src" href="#"><span class="g s4">N</span>Northwind Tech</a><a class="src" href="#"><span class="g s6">W</span>Open Source Wire</a><span class="chip" style="margin-left:6px">+2 more</span></div></div><div class="story"><div class="row"><span class="muted" style="font-size:11px">1 source · 08:30</span></div><h3>Study links fewer foggy days on the coast to warmer nights</h3><p>Kestrel Science reports a 30-year record from 22 coastal stations showing fog days falling as night temperatures rose.</p><div class="foot"><a class="src" href="#"><span class="g s3">K</span>Kestrel Science</a></div></div><div class="story"><div class="row"><span class="muted" style="font-size:11px">1 source · 07:55</span></div><h3>Export rules revised, adding three equipment categories</h3><p>The Ledger says the revision takes effect on January 15 and covers lithography parts, test gear and design software.</p><div class="foot"><a class="src" href="#"><span class="g s2">L</span>The Ledger</a></div></div></div></div>
+  <div class="c4" style="display:flex;flex-direction:column;gap:14px">
+   <div class="card"><div class="sec-h"><span class="kind">note</span><b>Briefs</b><span>· s3</span></div><div class="briefs"><div class="brief">A second test flight of the small lunar lander slipped to late January. <a class="src" href="#"><span class="g s1">O</span>Orbit Weekly</a></div><div class="brief">City transit agency trials contactless fares on two ferry routes. <a class="src" href="#"><span class="g s5">H</span>Harbor Daily</a></div><div class="brief">New paper reports a 9% efficiency gain in perovskite tandem cells. <a class="src" href="#"><span class="g s3">K</span>Kestrel Science</a></div><div class="brief">SQLite adds a JSONB-backed index type in its latest beta. <a class="src" href="#"><span class="g s6">W</span>Open Source Wire</a></div><div class="brief">Retail rents in the harbour district fell for a third quarter. <a class="src" href="#"><span class="g s2">L</span>The Ledger</a></div></div></div>
+   <div class="card"><div class="sec-h"><span class="kind">note</span><b>Also in your feeds</b><span>· 6 new, not used</span></div><div class="also"><h4><span class="g s4" style="width:14px;height:14px;font-size:8.5px">N</span>Northwind Tech · 3</h4><a href="#">Hands-on: a foldable e-reader that runs for a month<span>13:52</span></a><a href="#">The quiet return of the trackball<span>12:10</span></a><a href="#">Podcast: building offline-first apps<span>10:02</span></a><h4><span class="g s5" style="width:14px;height:14px;font-size:8.5px">H</span>Harbor Daily · 2</h4><a href="#">Weekend road closures for the bridge inspection<span>13:30</span></a><a href="#">Farmers market moves indoors for winter<span>11:45</span></a><h4><span class="g s1" style="width:14px;height:14px;font-size:8.5px">O</span>Orbit Weekly · 1</h4><a href="#">Photo set: the night launch from three vantage points<span>13:05</span></a></div></div>
+  </div>
+  <div class="card c12"><div class="sec-h"><span class="kind">json_render</span><b>Sources &amp; spend</b><span>· s4</span></div>
+   <div style="display:grid;grid-template-columns:2fr 1fr;gap:0">
+    <table><thead><tr><th>Feed</th><th>Status</th><th>Items 24 h</th><th>Next fetch</th></tr></thead><tbody><tr><td><div class="row"><span class="g s1">O</span>Orbit Weekly</div></td><td><span class="tag ok">ok</span></td><td class="mono">14</td><td class="muted">14:35</td></tr><tr><td><div class="row"><span class="g s3">K</span>Kestrel Science</div></td><td><span class="tag soft">not modified</span></td><td class="mono">6</td><td class="muted">14:35</td></tr><tr><td><div class="row"><span class="g s4">N</span>Northwind Tech</div></td><td><span class="tag ok">ok</span></td><td class="mono">22</td><td class="muted">14:35</td></tr><tr><td><div class="row"><span class="g s2">L</span>The Ledger</div></td><td><span class="tag ok">ok</span> <span title="summary only">🔒</span></td><td class="mono">9</td><td class="muted">14:35</td></tr><tr><td><div class="row"><span class="g s6">W</span>Open Source Wire</div></td><td><span class="tag warn">rate limited</span></td><td class="mono">11</td><td class="muted">14:52 (Retry-After)</td></tr><tr><td><div class="row"><span class="g s5">Pa</span>Pixel Almanac</div></td><td><span class="tag danger">dead since Dec 12</span></td><td class="mono">0</td><td class="muted">daily · <a href="#" style="color:var(--info,#1d5fd1)">Retry</a> · <a href="#" style="color:var(--danger,#b42318)">Remove</a></td></tr></tbody></table>
+    <div style="padding:14px 18px;border-left:1px solid var(--border,#e6e1d9)">
+     <div class="row" style="justify-content:space-between;margin-bottom:6px"><b>Today</b><span class="mono">$0.21 of $0.50</span></div><div class="meter"><i></i></div>
+     <div class="kv" style="margin-top:14px"><span>Editions</span><span>6 of 24 · last 14:05</span><span>Per edition</span><span>≤ 30 k in · ≤ 2.5 k out · ≤ $0.05</span><span>Model calls skipped</span><span>17 ticks with nothing new</span><span>Window</span><span>48 h · 142 items</span><span>Script</span><span>rev 3 · approved</span></div>
+    </div>
+   </div>
+  </div>
+ </div>
+</div></div></body></html>

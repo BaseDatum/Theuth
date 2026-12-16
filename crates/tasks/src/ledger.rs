@@ -1251,6 +1251,21 @@ impl Ledger {
         self.agent_for(session).filter(|a| a != UNCAPPED_AGENT)
     }
 
+    /// Whether `(actor, session)` is the root `theuth` desk itself (not a subagent,
+    /// forked stream, or another agent's desk). Matches `DeskRouter::is_root_theuth_desk`
+    /// when a session is present; fails closed for non-`theuth` actors or non-root sessions.
+    pub(crate) fn is_root_theuth_desk(&self, actor: &str, session: Option<&str>) -> bool {
+        if actor.strip_prefix("agent:") != Some(UNCAPPED_AGENT) {
+            return false;
+        }
+        match (self.router.as_ref(), session) {
+            (Some(r), Some(s)) => r.is_root_theuth_desk(s),
+            (None, None) => true,
+            (Some(r), None) => r.desk_for(UNCAPPED_AGENT).is_none(),
+            (None, Some(_)) => false,
+        }
+    }
+
     /// `owner` is `agent` or reports to it, transitively (D2). Bounded:
     /// `reports_to` can loop.
     fn in_line(&self, agent: &str, owner: &Owner) -> bool {
@@ -1708,8 +1723,7 @@ impl Ledger {
             input.state
         };
         let explicit_project = match input.project.as_deref() {
-            Some(raw) if raw.trim().is_empty() => None,
-            Some(raw) => agent::project::normalize_project(Some(raw))?,
+            Some(raw) => self.store.resolve_project_ref(raw).await.map_err(db)??,
             None => None,
         };
         let inherited_project = parent
@@ -2279,7 +2293,16 @@ impl Ledger {
     // ---- transitions -----------------------------------------------------------
 
     /// 67 §7.2. `blockers` is the list as it will be after this update.
-    fn guard(t: &Task, to: TaskState, actor: &str, blockers: &[String]) -> R<()> {
+    /// `root_theuth` is true only when the caller is the root `theuth` desk itself
+    /// (acting on the owner's explicit request), which may close directly to `done`
+    /// from `doing`, `todo`, `blocked`, or `review`.
+    fn guard_with(
+        t: &Task,
+        to: TaskState,
+        actor: &str,
+        blockers: &[String],
+        root_theuth: bool,
+    ) -> R<()> {
         use TaskState::*;
         let from = t.state;
         // The board's owner moves a task anywhere: any column to any other,
@@ -2298,6 +2321,9 @@ impl Ledger {
         }
         if matches!(from, Done | Cancelled) {
             return Err(format!("task is {}", from.as_str()));
+        }
+        if root_theuth && to == Done && matches!(from, Doing | Todo | Blocked | Review) {
+            return Ok(());
         }
         match (from, to) {
             (_, Cancelled) => Ok(()),
@@ -2379,22 +2405,22 @@ impl Ledger {
         self.reconcile_terminal_graph_stage(&mut t).await?;
         self.check_home(actor, &t)?;
         self.charge(actor, session, &t).await?;
-        self.check_epoch(session, &t).await?;
+        let root_theuth = self.is_root_theuth_desk(actor, session);
+        if !is_user(actor) && !(root_theuth && patch.state == Some(TaskState::Done)) {
+            self.check_epoch(session, &t).await?;
+        }
         let before = t.clone();
         if let Some(desired) = patch.priority {
             self.check_update_priority(&t, actor, desired).await?;
         }
 
         let mut patch = patch;
-        // 233 §6.2–6.3: normalize non-empty project labels; allow moving out of an archived
-        // project (to None or an active project), refuse staying in or moving into one.
-        let next_project = match patch.project.as_deref() {
-            Some(raw) if raw.trim().is_empty() => None,
-            Some(raw) => {
-                let norm = agent::project::normalize_project(Some(raw))?;
-                patch.project = norm.clone();
-                norm
-            }
+        // 233 §6.2–6.3: resolve project by name or key ("" / "none" unfiles); allow moving
+        // out of an archived project (to None or an active project), refuse staying in or
+        // moving into one.
+        let explicit_project_change = patch.project.is_some();
+        let mut next_project = match patch.project.take() {
+            Some(raw) => self.store.resolve_project_ref(&raw).await.map_err(db)??,
             None => t.project.clone(),
         };
         tools::project_gate::check_not_archived(next_project.as_deref())?;
@@ -2426,9 +2452,38 @@ impl Ledger {
         };
         let accent = patch.accent.take().map(|a| parse_accent(&a)).transpose()?;
         let next_item: Option<Option<ItemId>> = match patch.item.take() {
-            None => None,
+            None => {
+                // Moving projects without an explicit `item` detaches an existing item
+                // belonging to a different project so task/item membership stays consistent.
+                if next_project != t.project
+                    && let Some(ref cur_item_id) = t.item
+                    && let Some(cur_item) = self.store.get_item(cur_item_id).await.map_err(db)?
+                    && cur_item.project != next_project
+                {
+                    Some(None)
+                } else {
+                    None
+                }
+            }
             Some(raw) => {
                 let resolved = self.resolve_item_ref(&raw, next_project.as_deref()).await?;
+                if let Some(ref it) = resolved {
+                    if explicit_project_change {
+                        if it.project != next_project {
+                            return Err(format!(
+                                "item {} belongs to project {}, not {}",
+                                it.key.as_deref().unwrap_or(it.id.0.as_str()),
+                                it.project.as_deref().unwrap_or("none"),
+                                next_project.as_deref().unwrap_or("none"),
+                            ));
+                        }
+                    } else if it.project != next_project {
+                        // Moving a task into an item of another project moves the task's
+                        // project (and re-keys it) to match the target item's project.
+                        tools::project_gate::check_not_archived(it.project.as_deref())?;
+                        next_project = it.project.clone();
+                    }
+                }
                 Some(resolved.map(|it| it.id))
             }
         };
@@ -2514,9 +2569,20 @@ impl Ledger {
         if let Some(to) = patch.state
             && to != t.state
         {
-            self.guard_graph_transition(&t, to, actor, &blockers).await?;
-            Self::guard(&t, to, actor, &blockers)?;
+            self.guard_graph_transition(&t, to, actor, session, &blockers)
+                .await?;
+            Self::guard_with(&t, to, actor, &blockers, root_theuth)?;
         }
+        let closed_on_owners_word = patch.state == Some(TaskState::Done)
+            && before.state != TaskState::Done
+            && (if is_user(actor) {
+                before.state != TaskState::Review
+            } else if root_theuth {
+                before.state != TaskState::Review
+                    || Self::guard_with(&before, TaskState::Done, actor, &blockers, false).is_err()
+            } else {
+                false
+            });
         if t.graph.is_some()
             && t.stage.is_some()
             && !is_user(actor)
@@ -2533,7 +2599,9 @@ impl Ledger {
         // a self-reviewer may only claim the criteria. `user`/`system` default to intent.
         let done_because = match (patch.state, &patch.done_because) {
             (Some(TaskState::Done), Some(b)) if t.state != TaskState::Done => {
-                if t.reviewer.as_ref().is_some_and(|r| *r == t.owner)
+                if !is_user(actor)
+                    && !closed_on_owners_word
+                    && t.reviewer.as_ref().is_some_and(|r| *r == t.owner)
                     && t.owner != Owner::User
                     && *b != DoneBecause::CriteriaMet
                 {
@@ -2604,18 +2672,17 @@ impl Ledger {
         }
         set!(reviewer, "reviewer");
         set!(where_, "where");
-        // 223: an empty label clears the project (`project_delete` detaches its tasks so).
-        if patch
-            .project
-            .as_deref()
-            .is_some_and(|p| p.trim().is_empty())
-        {
-            patch.project = None;
-            if let Some(old) = t.project.take() {
-                changes.push(("project", Some(old), None));
-            }
+        if next_project != t.project {
+            changes.push(("project", t.project.clone(), next_project.clone()));
+            t.project = next_project;
         }
-        set!(project, "project");
+        struct ProjectMoveInfo {
+            from: Option<String>,
+            to: Option<String>,
+            old_key: Option<String>,
+            new_key: String,
+        }
+        let mut project_moved_event: Option<ProjectMoveInfo> = None;
         if t.project != before.project {
             let now = self.now();
             if let Some(old_k) = before.key.as_deref() {
@@ -2630,6 +2697,12 @@ impl Ledger {
                 .await
                 .map_err(db)?;
             changes.push(("key", t.key.clone(), Some(new_key.clone())));
+            project_moved_event = Some(ProjectMoveInfo {
+                from: before.project.clone(),
+                to: t.project.clone(),
+                old_key: before.key.clone(),
+                new_key: new_key.clone(),
+            });
             t.key = Some(new_key);
         }
         set!(harness, "harness");
@@ -2770,6 +2843,7 @@ impl Ledger {
             t.state = to;
             if to == TaskState::Review
                 || to == TaskState::Cancelled
+                || to == TaskState::Done
                 || (is_user(actor) && before.state == TaskState::Doing)
             {
                 t.checkout = None;
@@ -2841,6 +2915,36 @@ impl Ledger {
         for (field, b, a) in changes {
             self.event(&t, actor, session, field, b, a).await;
         }
+        if let Some(ProjectMoveInfo {
+            from: from_proj,
+            to: to_proj,
+            old_key,
+            new_key,
+        }) = project_moved_event
+        {
+            let payload = serde_json::json!({
+                "from": from_proj,
+                "to": to_proj,
+                "old_key": old_key,
+                "new_key": new_key,
+            });
+            let e = TaskEvent {
+                at_ms: self.now(),
+                actor: actor.to_owned(),
+                session: session.map(str::to_owned),
+                field: "project_moved".to_owned(),
+                before: from_proj.clone(),
+                after: Some(payload.to_string()),
+            };
+            let from_label = from_proj.as_deref().unwrap_or("unfiled");
+            let to_label = to_proj.as_deref().unwrap_or("unfiled");
+            let old_k = old_key.as_deref().unwrap_or("∅");
+            let line = format!(
+                "- {} **{actor}** project_moved: {from_label} → {to_label} ({old_k} → {new_key})",
+                stamp(e.at_ms),
+            );
+            self.record(&t, &e, &line).await;
+        }
         if let Some((from_item, to_item)) = item_moved {
             self.handle_task_item_move(&t, from_item.as_ref(), to_item.as_ref(), actor)
                 .await?;
@@ -2859,7 +2963,12 @@ impl Ledger {
             .await;
         }
         if let Some(b) = &done_because {
-            self.say(&t, actor, &format!("done because: {b}")).await;
+            let line = if closed_on_owners_word {
+                format!("closed on the owner's word — done because: {b}")
+            } else {
+                format!("done because: {b}")
+            };
+            self.say(&t, actor, &line).await;
         }
 
         if t.owner != before.owner {
@@ -2932,10 +3041,16 @@ impl Ledger {
 
     /// The states `actor` may move `t` to right now (67 §7.2 guards, current blockers).
     pub fn allowed_moves(t: &Task, actor: &str) -> Vec<TaskState> {
+        Self::allowed_moves_with(t, actor, false)
+    }
+
+    fn allowed_moves_with(t: &Task, actor: &str, root_theuth: bool) -> Vec<TaskState> {
         use TaskState::*;
         [Backlog, Todo, Doing, Review, Blocked, Done, Cancelled]
             .into_iter()
-            .filter(|&to| to != t.state && Self::guard(t, to, actor, &t.blockers).is_ok())
+            .filter(|&to| {
+                to != t.state && Self::guard_with(t, to, actor, &t.blockers, root_theuth).is_ok()
+            })
             .collect()
     }
 
@@ -2961,8 +3076,10 @@ impl Ledger {
         let id = &canonical_id;
         tools::project_gate::check_not_archived(t.project.as_deref())?;
         self.check_home(actor, &t)?;
+        let root_theuth = self.is_root_theuth_desk(actor, session);
         // 243 D9: `task_move review → done | todo | doing` on a graph verdict stage maps to
-        // `accept` / `send_back`.
+        // `accept` / `send_back` (except when root `theuth` desk closes on the owner's word
+        // without being the stage holder).
         if let Some(pin) = t.graph.clone()
             && t.state == TaskState::Review
             && matches!(to, TaskState::Done | TaskState::Todo | TaskState::Doing)
@@ -2971,6 +3088,8 @@ impl Ledger {
             if let Some(stage_id) = t.stage.as_deref()
                 && let Some(st) = resolved.spec.stage(stage_id)
                 && st.verdict
+                && (acts_for(actor, &Self::current_stage_holder(&t, Some(st)))
+                    || !(to == TaskState::Done && root_theuth))
             {
                 let mut next_move = None;
                 if let Some(n) = next {
@@ -3066,12 +3185,13 @@ impl Ledger {
             }
         }
         if to != t.state {
-            self.guard_graph_transition(&t, to, actor, &t.blockers).await?;
+            self.guard_graph_transition(&t, to, actor, session, &t.blockers)
+                .await?;
         }
         if to != t.state
-            && let Err(why) = Self::guard(&t, to, actor, &t.blockers)
+            && let Err(why) = Self::guard_with(&t, to, actor, &t.blockers, root_theuth)
         {
-            let allowed: Vec<_> = Self::allowed_moves(&t, actor)
+            let allowed: Vec<_> = Self::allowed_moves_with(&t, actor, root_theuth)
                 .into_iter()
                 .map(TaskState::as_str)
                 .collect();

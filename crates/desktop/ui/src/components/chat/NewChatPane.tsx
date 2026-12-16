@@ -1,13 +1,16 @@
 import { Capability, Unavailable, useSupported, useQuerySupport } from '@/rpc/capabilities'
 import { privateRequirements, endlessRequirements, logRequirements } from './requirements'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { type UseNavigateResult, useNavigate } from '@tanstack/react-router'
-import { Box, Check, ChevronDown, ChevronRight, Cpu, Folder, HatGlasses, Loader2, Plus, Pyramid } from 'lucide-react'
-import { createContext, type ReactNode, useContext, useEffect, useId, useRef, useState } from 'react'
+import { type UseNavigateResult, useNavigate, useRouter } from '@tanstack/react-router'
+import { Box, Check, ChevronDown, ChevronRight, Cpu, Folder, HatGlasses, Layers, Loader2, Plus, Pyramid } from 'lucide-react'
+import { createContext, type ReactNode, useContext, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { Composer, type DraftCreate } from '@/components/chat/Composer'
 import { ModeInfo } from '@/components/chat/ModeInfo'
 import { ModePicker } from '@/components/chat/ModePicker'
 import { Header } from '@/components/chat/Header'
+import { formatTokens, profileDisplayName } from '@/components/profiles/format'
+import { isMeasureResult, useProfileMeasureSupported, useProfiles, useProfilesSupported } from '@/components/profiles/queries'
+import { buildStackMeasurePlan, type StackProfile } from '@/components/profiles/stack'
 import { EclipseMark } from '@/components/Mark'
 import { LinkBanner } from '@/components/link/LinkFailure'
 import { useArchivedProjectNames, useProjects } from '@/components/chat/ProjectPicker'
@@ -70,11 +73,13 @@ function PickerLabel({ children }: { children: ReactNode }) {
 
 function PickerItem({
   disabled,
+  keepOpen = false,
   className,
   onSelect,
   children,
 }: {
   disabled?: boolean
+  keepOpen?: boolean
   className?: string
   onSelect(): void
   children: ReactNode
@@ -90,7 +95,7 @@ function PickerItem({
           className,
         )}
         onClick={() => {
-          close()
+          if (!keepOpen) close()
           onSelect()
         }}
       >
@@ -99,7 +104,14 @@ function PickerItem({
     )
   }
   return (
-    <DropdownMenuItem disabled={disabled} onSelect={onSelect} className={cn('pointer-coarse:min-h-11', className)}>
+    <DropdownMenuItem
+      disabled={disabled}
+      onSelect={(e) => {
+        if (keepOpen) e.preventDefault()
+        onSelect()
+      }}
+      className={cn('pointer-coarse:min-h-11', className)}
+    >
       {children}
     </DropdownMenuItem>
   )
@@ -157,7 +169,11 @@ function IconPickerMenu({
   active = false,
   activeValue,
   disabled = false,
+  open: openProp,
+  onOpenChange: onOpenChangeProp,
   trigger,
+  header,
+  footer,
   contentClassName,
   children,
 }: {
@@ -168,14 +184,23 @@ function IconPickerMenu({
   active?: boolean
   activeValue?: string
   disabled?: boolean
+  open?: boolean
+  onOpenChange?(open: boolean): void
   trigger: ReactNode
+  header?: ReactNode
+  footer?: ReactNode
   contentClassName?: string
   children: ReactNode
 }) {
   const mobile = useIsMobile()
   const coarse = usePointerCoarse()
-  const [menu, setMenu] = useState(false)
+  const [uncontrolledMenu, setUncontrolledMenu] = useState(false)
   const [tip, setTip] = useState(false)
+  const menu = openProp !== undefined ? openProp : uncontrolledMenu
+  const setMenu = (next: boolean) => {
+    if (openProp === undefined) setUncontrolledMenu(next)
+    onOpenChangeProp?.(next)
+  }
   const button = (
     <Button
       id={id}
@@ -198,7 +223,9 @@ function IconPickerMenu({
   if (mobile) {
     return (
       <PickerBottomSheet open={menu} onOpenChange={setMenu} title={title} description={tooltip} trigger={button}>
+        {header}
         {children}
+        {footer && <div className="mt-2">{footer}</div>}
       </PickerBottomSheet>
     )
   }
@@ -223,7 +250,9 @@ function IconPickerMenu({
         </Tooltip>
       )}
       <DropdownMenuContent align="center" collisionPadding={8} className={cn('max-w-[calc(100vw-1rem)]', contentClassName)}>
+        {header}
         <div className="max-h-[min(22rem,calc(var(--visible-band,100dvh)-10rem))] overflow-y-auto">{children}</div>
+        {footer}
       </DropdownMenuContent>
     </DropdownMenu>
   )
@@ -381,6 +410,309 @@ function NewChatProjectMenu({
   )
 }
 
+/** Visible chip label for the picked new-chat profiles: `'Everything'`, `'Coding'`, `'Coding + Research'`, or `'N profiles'`. */
+export function profileChipLabel(selected: readonly string[]): string {
+  const clean = selected.filter((n) => n.trim() !== '')
+  if (clean.length === 0) return 'Everything'
+  if (clean.length === 1) return profileDisplayName(clean[0]!)
+  if (clean.length === 2) return `${profileDisplayName(clean[0]!)} + ${profileDisplayName(clean[1]!)}`
+  return `${clean.length} profiles`
+}
+
+/**
+ * Checkbox stacking transition for the new-chat profile picker:
+ * - Ticking `'everything'` clears all stacked profiles (`undefined` = Everything default).
+ * - Ticking any profile unticks Everything and adds it to the stack.
+ * - Unticking the last picked profile returns to Everything (`undefined`).
+ */
+export function toggleProfileSelection(current: readonly string[], name: string): string[] | undefined {
+  const clean = name.trim()
+  if (!clean || clean === 'everything') return undefined
+  const selected = current.filter((n) => n.trim() !== '')
+  const next = selected.includes(clean) ? selected.filter((n) => n !== clean) : [...selected, clean]
+  return next.length > 0 ? next : undefined
+}
+
+function ProfileCheckboxItem({
+  checked,
+  name,
+  description,
+  tokenSize,
+  tokenModel,
+  warning,
+  keepOpen = true,
+  onToggle,
+}: {
+  checked: boolean
+  name: string
+  description?: string | null
+  tokenSize?: number
+  tokenModel?: string
+  warning?: string
+  keepOpen?: boolean
+  onToggle(): void
+}) {
+  const close = useContext(PickerSheetContext)
+  const content = (
+    <>
+      <span
+        aria-hidden="true"
+        className={cn(
+          'mt-0.5 grid size-4 shrink-0 place-items-center rounded-[4px] border transition-colors',
+          checked ? 'border-primary bg-primary text-primary-foreground' : 'border-foreground/35 bg-transparent',
+        )}
+      >
+        {checked && <Check className="size-3 stroke-[2.5]" />}
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="block font-medium leading-tight">{name}</span>
+        {warning ? (
+          <span className="mt-0.5 block text-[11.5px] leading-snug text-warning">{warning}</span>
+        ) : description ? (
+          <span className="mt-0.5 block line-clamp-2 text-[11.5px] leading-snug text-fg-secondary">{description}</span>
+        ) : null}
+      </span>
+      {tokenSize !== undefined && (
+        <span
+          className="ml-auto shrink-0 pt-0.5 font-mono text-[11px] whitespace-nowrap text-fg-tertiary tabular-nums"
+          title={tokenModel ? `measured for ${tokenModel}` : undefined}
+        >
+          {formatTokens(tokenSize)}
+        </span>
+      )}
+    </>
+  )
+  if (close) {
+    return (
+      <button
+        type="button"
+        role="checkbox"
+        aria-checked={checked}
+        className="flex min-h-11 w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
+        onClick={() => {
+          if (!keepOpen) close()
+          onToggle()
+        }}
+      >
+        {content}
+      </button>
+    )
+  }
+  return (
+    <DropdownMenuItem
+      role="menuitemcheckbox"
+      aria-checked={checked}
+      onSelect={(e) => {
+        if (keepOpen) e.preventDefault()
+        onToggle()
+      }}
+      className="items-start gap-2.5 rounded-lg px-2 py-1.5 pointer-coarse:min-h-11"
+    >
+      {content}
+    </DropdownMenuItem>
+  )
+}
+
+/**
+ * Compact borderless Tool Profile icon picker (`IconPickerMenu` with `Layers` icon, matching Settings › Profiles)
+ * for the new-chat options row (after the machine/target chip). Only shown for native theuth-harness chats;
+ * never for external ACP harnesses. Checkboxes stack profiles; ticking any profile unticks Everything, and
+ * clearing all returns to Everything.
+ */
+export function NewChatProfileMenu({
+  id,
+  value,
+  onChange,
+  disabled = false,
+  leadingSeparator = false,
+}: {
+  id?: string
+  value: readonly string[]
+  onChange(v: string[] | undefined): void
+  disabled?: boolean
+  leadingSeparator?: boolean
+}) {
+  const supported = useProfilesSupported()
+  const measureSupported = useProfileMeasureSupported()
+  const api = useApi()
+  const router = useRouter({ warn: false })
+  const profiles = useProfiles()
+  const mobile = useIsMobile()
+  const [menu, setMenu] = useState(false)
+
+  const selected = useMemo(() => value.filter((n) => n.trim() !== ''), [value])
+  const byName = useMemo(() => new Map((profiles.data ?? []).map((p) => [p.name, p])), [profiles.data])
+  const everythingSummary = byName.get('everything')
+  const listed = useMemo(() => (profiles.data ?? []).filter((p) => p.name !== 'everything'), [profiles.data])
+  const unknownSelected = useMemo(() => selected.filter((name) => !byName.has(name)), [selected, byName])
+
+  const selectedSummaries = useMemo(
+    () => selected.flatMap((name) => (byName.has(name) ? [byName.get(name)!] : [])),
+    [selected, byName],
+  )
+  const stackedPlan = useMemo(() => {
+    if (selectedSummaries.length < 2) return null
+    const stackProfiles: StackProfile[] = selectedSummaries.map((p) => ({
+      name: p.name,
+      groups: p.groups,
+      skills: p.skills,
+      mcp: p.mcp,
+      tools: p.tools,
+    }))
+    const groupIds = [...new Set(selectedSummaries.flatMap((p) => Object.keys(p.groups)))]
+    return buildStackMeasurePlan({ profiles: stackProfiles, extra: [], never: [], groupIds }).profilesOnly
+  }, [selectedSummaries])
+  const stackedKey = useMemo(() => (stackedPlan ? JSON.stringify(stackedPlan) : ''), [stackedPlan])
+  const stackedMeasure = useQuery({
+    enabled: supported && measureSupported && menu && stackedPlan !== null && unknownSelected.length === 0,
+    queryKey: ['new-chat-profile-measure', stackedKey],
+    staleTime: 30_000,
+    queryFn: async () => {
+      const res = await api.profile_measure(stackedPlan!)
+      return isMeasureResult(res) ? res : null
+    },
+  })
+
+  if (!supported) return null
+
+  const active = selected.length > 0
+  const chipLabel = profileChipLabel(selected)
+  const fullNames = active ? selected.map(profileDisplayName).join(' + ') : 'Everything'
+  const label = `Profile: ${fullNames}`
+
+  const everythingTokens = stackedMeasure.data?.everything_size ?? everythingSummary?.token_size
+  const fallbackSum = selectedSummaries.reduce((acc, p) => acc + p.token_size, 0)
+  const fallbackStacked = everythingTokens !== undefined ? Math.min(fallbackSum, everythingTokens) : fallbackSum
+
+  let footerSummary: ReactNode
+  if (!active) {
+    footerSummary = everythingTokens !== undefined ? (
+      <span>
+        Everything: <b className="font-semibold text-foreground">{formatTokens(everythingTokens)}</b> per request
+      </span>
+    ) : (
+      <span>Everything · default</span>
+    )
+  } else if (selectedSummaries.length === 1 && unknownSelected.length === 0) {
+    footerSummary = (
+      <span>
+        Selected: <b className="font-semibold text-foreground">{formatTokens(selectedSummaries[0]!.token_size)}</b> per request
+        {everythingTokens !== undefined && ` (vs ${formatTokens(everythingTokens)})`}
+      </span>
+    )
+  } else if (selectedSummaries.length >= 2) {
+    if (stackedMeasure.data) {
+      footerSummary = (
+        <span>
+          Stacked: <b className="font-semibold text-foreground">{formatTokens(stackedMeasure.data.token_size)}</b> per request
+          {everythingTokens !== undefined && ` (vs ${formatTokens(everythingTokens)})`}
+        </span>
+      )
+    } else if (measureSupported && stackedMeasure.isPending && unknownSelected.length === 0) {
+      footerSummary = <span>Stacked: Measuring…</span>
+    } else {
+      footerSummary = (
+        <span>
+          Stacked: <b className="font-semibold text-foreground">~{formatTokens(fallbackStacked)}</b> per request
+          {everythingTokens !== undefined && ` (vs ${formatTokens(everythingTokens)})`}
+        </span>
+      )
+    }
+  } else {
+    footerSummary = <span>{chipLabel}</span>
+  }
+
+  const menuHeader = mobile ? (
+    <p className="px-2 pb-1.5 text-xs text-fg-tertiary">fixed once the chat starts</p>
+  ) : (
+    <div className="flex items-baseline justify-between gap-2 px-2 pt-1.5 pb-1 text-[11px] text-fg-tertiary">
+      <span className="font-medium">Tool profile for this chat</span>
+      <span className="shrink-0 opacity-80">fixed once the chat starts</span>
+    </div>
+  )
+
+  const menuFooter = (
+    <div className="flex items-center justify-between gap-3 border-t border-border px-2 pt-2 pb-1 text-[11.5px] text-fg-secondary">
+      <span className="min-w-0 truncate">{footerSummary}</span>
+      <a
+        href="/settings/profiles"
+        className="shrink-0 text-fg-secondary underline underline-offset-2 hover:text-foreground"
+        onClick={(e) => {
+          e.preventDefault()
+          setMenu(false)
+          void router?.navigate({ to: '/settings/$tab', params: { tab: 'profiles' } })
+        }}
+      >
+        Edit profiles…
+      </a>
+    </div>
+  )
+
+  return (
+    <>
+      {leadingSeparator && ROW_SEP}
+      <IconPickerMenu
+        id={id}
+        title="Tool profile for this chat"
+        ariaLabel={label}
+        tooltip={label}
+        active={active}
+        activeValue={active ? chipLabel : undefined}
+        disabled={disabled}
+        open={menu}
+        onOpenChange={setMenu}
+        contentClassName="w-[min(23rem,calc(100vw-1rem))] p-1.5"
+        trigger={<Layers className={cn('size-4 shrink-0', active && 'text-foreground')} aria-hidden="true" />}
+        header={menuHeader}
+        footer={menuFooter}
+      >
+        <ProfileCheckboxItem
+          checked={!active}
+          name="Everything"
+          description="Every tool group, skill and MCP server. Default."
+          tokenSize={everythingSummary?.token_size}
+          tokenModel={everythingSummary?.token_model}
+          keepOpen={false}
+          onToggle={() => onChange(undefined)}
+        />
+        <PickerSeparator />
+        {profiles.isPending ? (
+          <p role="status" className="px-2 py-1.5 text-xs text-fg-tertiary">Loading profiles…</p>
+        ) : profiles.isError ? (
+          <p role="alert" className="px-2 py-1.5 text-xs text-danger">Could not load profiles: {errorText(profiles.error)}</p>
+        ) : listed.length === 0 && unknownSelected.length === 0 ? (
+          <p className="px-2 py-1.5 text-xs text-fg-tertiary">No custom profiles saved yet.</p>
+        ) : (
+          <>
+            {listed.map((p) => (
+              <ProfileCheckboxItem
+                key={p.name}
+                checked={selected.includes(p.name)}
+                name={profileDisplayName(p.name)}
+                description={p.description}
+                tokenSize={p.token_size}
+                tokenModel={p.token_model}
+                keepOpen
+                onToggle={() => onChange(toggleProfileSelection(selected, p.name))}
+              />
+            ))}
+            {unknownSelected.map((name) => (
+              <ProfileCheckboxItem
+                key={name}
+                checked
+                name={profileDisplayName(name)}
+                warning="Profile not found on this engine"
+                keepOpen
+                onToggle={() => onChange(toggleProfileSelection(selected, name))}
+              />
+            ))}
+          </>
+        )}
+      </IconPickerMenu>
+    </>
+  )
+}
+
 /** 183 §12.5 / mock panel 5: one machine a new chat can start on; `id` `null` is this machine (the default). */
 export type MachineRow = { id: string | null; name: string; detail: string; status: string; online: boolean; syncing?: boolean; repos: string[] }
 
@@ -451,6 +783,7 @@ export function pickMachine(engine: string | null): void {
     draft.resetPick()
     if (draft.settings.create?.advisor) draft.setCreate({ advisor: null })
     if (draft.settings.create?.harness) draft.setCreate({ harness: null })
+    if (draft.settings.create?.profiles?.length) draft.setCreate({ profiles: undefined })
   }
   target.set({ engine, cwd: null })
 }
@@ -485,7 +818,7 @@ export function pickHarness(harness: string | null): void {
   draft.resetPick()
   draft.setCreate(
     next
-      ? { harness: next, retention: 'durable', view: null, advisor: null, memory: undefined }
+      ? { harness: next, retention: 'durable', view: null, advisor: null, memory: undefined, profiles: undefined }
       : { harness: null },
   )
 }
@@ -983,12 +1316,14 @@ export function NewChat({
     : create?.memory !== undefined || mode !== defaultMode || mode !== 'epochs'
       ? mode
       : undefined
+  const profiles = caps.can('toolset') && create?.profiles?.length ? create.profiles : undefined
   const draft: DraftCreate = {
     private: priv,
     project: project?.trim() || null,
     memory: draftMemory,
     harness,
     ...(create?.environments !== undefined ? { environments: create.environments } : {}),
+    ...(profiles ? { profiles } : {}),
     ...(meshId !== undefined ? { meshId } : {}),
     ...(needsMeshChoice ? { needsMeshChoice: true } : {}),
     ...(syncingNote ? { waitingReason: syncingNote } : {}),
@@ -1014,6 +1349,8 @@ export function NewChat({
             rememberProject(activeLens.id, picked)
             setCreate({ project: picked })
           }}
+          profiles={profiles ?? []}
+          onProfiles={(next) => setCreate({ profiles: next })}
           memory={mode}
           onMemory={(memory) => setCreate({ memory })}
           harness={harness}
@@ -1127,6 +1464,8 @@ export function CreateOptions({
   onPriv,
   project,
   onProject,
+  profiles = [],
+  onProfiles,
   memory,
   onMemory,
   harness = null,
@@ -1138,6 +1477,8 @@ export function CreateOptions({
   onPriv(v: boolean): void
   project: string | null
   onProject(v: string | null): void
+  profiles?: readonly string[]
+  onProfiles?: (v: string[] | undefined) => void
   memory: MemoryMode
   onMemory(v: MemoryMode): void
   harness?: string | null
@@ -1151,8 +1492,10 @@ export function CreateOptions({
   const caps = sessionCaps(harness)
   const allowPrivate = caps.can('privateRetention')
   const allowMemory = caps.can('sessionMemory')
+  const allowProfiles = caps.can('toolset')
   // Two draft panes may be open at once; label ids must not collide.
   const pid = useId()
+  const profId = useId()
   const supported = useSupported(endlessRequirements)
   const logSupported = useSupported(logRequirements)
   const effectiveMemory: MemoryMode = priv && memory === 'log' ? 'epochs' : memory
@@ -1193,6 +1536,15 @@ export function CreateOptions({
         )}
         <NewChatProjectMenu id={pid} value={project} onChange={onProject} />
         {target}
+        {allowProfiles && (
+          <NewChatProfileMenu
+            id={profId}
+            value={profiles}
+            onChange={(next) => onProfiles?.(next)}
+            disabled={opening !== null}
+            leadingSeparator
+          />
+        )}
       </div>
       {allowMemory && (
         <Capability required={endlessRequirements} hide>

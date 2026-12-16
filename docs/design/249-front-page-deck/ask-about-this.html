@@ -1,0 +1,175 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>249 · Ask about this — a front-page story in a chat</title><script>if(location.hash.indexOf("dark")>=0){document.documentElement.classList.add("dark")}</script><style>
+
+:root{
+ --background:#fbfaf8;--foreground:#1a1612;--muted:#f2efea;--muted-foreground:#6d655c;--card:#ffffff;--border:#e6e1d9;
+ --primary:#1a1612;--primary-foreground:#ffffff;--accent:#efe9df;--radius:10px;
+ --font-sans:ui-sans-serif,system-ui,-apple-system,"SF Pro Text","Segoe UI",sans-serif;
+ --font-serif:"New York","Iowan Old Style",Charter,Georgia,serif;--font-mono:ui-monospace,"SF Mono",Menlo,monospace;
+ --danger:#b42318;--danger-bg:#fdecea;--warn:#a15c07;--warn-bg:#fdf3e1;--ok:#157347;--ok-bg:#e8f6ee;--info:#1d5fd1;--info-bg:#eaf1fd;
+ --chart-1:#7c3aed;--chart-2:#d97706;--chart-3:#0d9488;--chart-4:#2563eb;--chart-5:#db2777;--chart-6:#64748b;
+}
+.dark{
+ --background:#121110;--foreground:#ece8e1;--muted:#1c1a18;--muted-foreground:#9d958a;--card:#181715;--border:#2c2926;
+ --primary:#ece8e1;--primary-foreground:#121110;--accent:#23201d;
+ --danger:#f97066;--danger-bg:#2b1714;--warn:#f5b748;--warn-bg:#2a2113;--ok:#4ade80;--ok-bg:#122318;--info:#7aa7f7;--info-bg:#152035;
+ --chart-1:#a78bfa;--chart-2:#fbbf24;--chart-3:#2dd4bf;--chart-4:#60a5fa;--chart-5:#f472b6;--chart-6:#94a3b8;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--background,#fbfaf8);color:var(--foreground,#1a1612);font-family:var(--font-sans,system-ui,sans-serif);font-size:13px;line-height:1.5;-webkit-font-smoothing:antialiased}
+a{color:inherit;text-decoration:none}
+.muted{color:var(--muted-foreground,#6d655c)} .mono{font-family:var(--font-mono,Menlo,monospace);font-size:11.5px}
+.row{display:flex;align-items:center;gap:8px}.grow{flex:1;min-width:0}
+.btn{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 11px;border-radius:7px;border:1px solid var(--border,#e6e1d9);background:var(--card,#fff);color:var(--foreground,#1a1612);font:500 12.5px var(--font-sans,system-ui);white-space:nowrap}
+.btn.primary{background:var(--primary,#1a1612);color:var(--primary-foreground,#fff);border-color:var(--primary,#1a1612)}
+.btn.ghost{border-color:transparent;background:transparent;color:var(--muted-foreground,#6d655c)}
+.tag{display:inline-flex;align-items:center;height:18px;padding:0 6px;border-radius:5px;font:600 10px var(--font-sans,system-ui);letter-spacing:.04em;text-transform:uppercase;white-space:nowrap}
+.tag.danger{background:var(--danger-bg,#fdecea);color:var(--danger,#b42318)} .tag.warn{background:var(--warn-bg,#fdf3e1);color:var(--warn,#a15c07)}
+.tag.ok{background:var(--ok-bg,#e8f6ee);color:var(--ok,#157347)} .tag.info{background:var(--info-bg,#eaf1fd);color:var(--info,#1d5fd1)}
+.tag.soft{background:var(--muted,#f2efea);color:var(--muted-foreground,#6d655c)}
+.chip{display:inline-flex;align-items:center;gap:5px;height:22px;padding:0 8px;border-radius:999px;background:var(--muted,#f2efea);color:var(--muted-foreground,#6d655c);font-size:11.5px;font-weight:500;white-space:nowrap}
+.dot{width:7px;height:7px;border-radius:50%;display:inline-block;flex:none}
+.g{width:18px;height:18px;border-radius:5px;display:inline-flex;align-items:center;justify-content:center;color:#fff;font-size:10px;font-weight:700;flex:none}
+.card{background:var(--card,#fff);border:1px solid var(--border,#e6e1d9);border-radius:var(--radius,10px)}
+.sec-h{display:flex;align-items:center;gap:8px;padding:9px 14px;border-bottom:1px solid var(--border,#e6e1d9);font-size:11.5px;color:var(--muted-foreground,#6d655c)}
+.sec-h b{color:var(--foreground,#1a1612);font-weight:600}
+.kind{font:500 10px var(--font-mono,Menlo,monospace);border:1px solid var(--border,#e6e1d9);border-radius:4px;padding:0 4px;color:var(--muted-foreground,#6d655c)}
+.src{display:inline-flex;align-items:center;gap:4px;font-size:11.5px;font-weight:500;color:var(--info,#1d5fd1);white-space:nowrap}
+.src .g{width:14px;height:14px;font-size:8.5px;border-radius:4px}
+.src+.src::before{content:"·";color:var(--muted-foreground,#6d655c);margin-right:4px}
+.serif{font-family:var(--font-serif,Georgia,serif)}
+.s1{background:var(--chart-1,#7c3aed)}.s2{background:var(--chart-2,#d97706)}.s3{background:var(--chart-3,#0d9488)}.s4{background:var(--chart-4,#2563eb)}.s5{background:var(--chart-5,#db2777)}.s6{background:var(--chart-6,#64748b)}
+
+
+.app{display:flex;min-height:100vh}
+.rail{width:52px;flex:none;border-right:1px solid var(--border);background:var(--muted);display:flex;flex-direction:column;align-items:center;gap:6px;padding:14px 0}
+.rail i{width:30px;height:30px;border-radius:8px;display:block;border:1px solid transparent;position:relative}
+.rail i::after{content:"";position:absolute;inset:8px;border-radius:4px;border:1.5px solid var(--muted-foreground);opacity:.7}
+.rail i.on{background:var(--card);border-color:var(--border)}
+.pane{display:flex;flex-direction:column;min-width:0}
+.deck{width:650px;flex:none;border-right:1px solid var(--border)}
+.chat{flex:1;background:var(--card)}
+.top{height:50px;display:flex;align-items:center;gap:10px;padding:0 18px;border-bottom:1px solid var(--border);flex:none}
+.crumb{font-size:13px;color:var(--muted-foreground)} .crumb b{color:var(--foreground);font-weight:600}
+.live{display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 9px;border-radius:999px;background:var(--ok-bg);color:var(--ok);font-size:11.5px;font-weight:600}
+.body{padding:16px 18px 24px;display:flex;flex-direction:column;gap:14px}
+.mast{padding:14px 22px 8px;display:flex;align-items:flex-end;gap:12px;border-bottom:3px double var(--border)}
+.mast h1{margin:0;font:700 24px/1.1 var(--font-serif)}
+.mast .meta{font-size:11.5px;color:var(--muted-foreground);margin-left:auto;text-align:right}
+.lead{padding:16px 22px 14px}
+.kicker{font:700 10.5px var(--font-sans);letter-spacing:.09em;text-transform:uppercase;color:var(--danger)}
+.lead h2{margin:6px 0 6px;font:700 26px/1.15 var(--font-serif);letter-spacing:-.01em}
+.dek{font:400 15px/1.45 var(--font-serif);color:var(--muted-foreground);margin:0 0 12px}
+.sent{margin:0 0 9px;font:400 14.5px/1.55 var(--font-serif)}
+.sent .srcs{margin-left:6px;font-family:var(--font-sans)}
+.askrow{display:flex;align-items:center;gap:8px;margin-top:12px;padding-top:10px;border-top:1px solid var(--border)}
+.ask{display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 10px;border-radius:999px;border:1px solid var(--border);background:var(--card);font:600 12px var(--font-sans);color:var(--foreground);white-space:nowrap}
+.ask svg{width:13px;height:13px}
+.ask.hot{border-color:var(--info);box-shadow:0 0 0 3px var(--info-bg);color:var(--info)}
+.step{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border-radius:50%;background:var(--info);color:#fff;font:700 11px var(--font-sans);flex:none}
+.dark .step{color:#0b1220}
+.stories{display:grid;grid-template-columns:1fr 1fr}
+.story{padding:14px 18px;border-top:1px solid var(--border);position:relative}
+.story:nth-child(odd){border-right:1px solid var(--border)}
+.story h3{margin:4px 0 5px;font:700 16px/1.25 var(--font-serif)}
+.story p{margin:0 0 6px;font:400 13.5px/1.5 var(--font-serif)}
+.story .foot{display:flex;align-items:center;gap:8px;margin-top:8px}
+.ask.sm{height:22px;font-size:11px;padding:0 8px}
+.menu{position:absolute;left:70px;top:214px;z-index:3;background:var(--card);border:1px solid var(--border);border-radius:9px;box-shadow:0 10px 28px rgba(0,0,0,.14);padding:4px;width:208px;font-size:12.5px}
+.dark .menu{box-shadow:0 10px 28px rgba(0,0,0,.5)}
+.menu div{padding:6px 9px;border-radius:6px;display:flex;align-items:center;gap:8px}
+.menu div.on{background:var(--muted)}
+.menu .k{margin-left:auto;color:var(--muted-foreground);font-size:11px}
+.src.hover{background:var(--info-bg);border-radius:4px;padding:0 3px;outline:1px solid var(--info)}
+.hint{font-size:11.5px;color:var(--muted-foreground);display:flex;align-items:center;gap:6px}
+/* chat */
+.chathead{gap:8px}
+.thread{flex:1;padding:20px 28px 16px;display:flex;flex-direction:column;gap:16px;max-width:760px}
+.user{align-self:flex-end;max-width:560px;display:flex;flex-direction:column;align-items:flex-end;gap:6px}
+.att{display:flex;align-items:center;gap:9px;padding:8px 11px;border:1px solid var(--border);border-radius:10px;background:var(--background);max-width:540px;position:relative}
+.att .ic{width:28px;height:28px;border-radius:7px;background:var(--accent);display:flex;align-items:center;justify-content:center;flex:none}
+.att .ic svg{width:15px;height:15px}
+.att .t{font-weight:600;font-size:12.5px;line-height:1.3}
+.att .m{font-size:11px;color:var(--muted-foreground)}
+.att .kindlab{font:600 9.5px var(--font-sans);letter-spacing:.06em;text-transform:uppercase;color:var(--info)}
+.bubble{background:var(--muted);border-radius:12px 12px 4px 12px;padding:9px 13px;font-size:13.5px;line-height:1.45}
+.tools{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted-foreground);border:1px solid var(--border);border-radius:8px;padding:7px 10px;background:var(--background)}
+.tools .mono{color:var(--foreground)}
+.ans{font-size:13.5px;line-height:1.6}
+.ans p{margin:0 0 10px}
+.ans h4{margin:14px 0 6px;font:600 12px var(--font-sans);letter-spacing:.04em;text-transform:uppercase;color:var(--muted-foreground);display:flex;align-items:center;gap:8px}
+.ans ul{margin:0 0 10px;padding-left:18px}
+.ans li{margin:2px 0}
+.cite{display:inline-flex;align-items:center;gap:3px;font-size:11.5px;font-weight:500;color:var(--info);background:var(--info-bg);border-radius:5px;padding:0 5px;white-space:nowrap}
+.links{border:1px solid var(--border);border-radius:9px;overflow:hidden}
+.links .lr{display:grid;grid-template-columns:22px 1fr auto;gap:10px;align-items:baseline;padding:7px 12px;border-bottom:1px solid var(--border)}
+.links .lr:last-child{border-bottom:0}
+.links .n{font:600 11px var(--font-mono);color:var(--muted-foreground)}
+.links a{color:var(--info);font-weight:500}
+.links .u{font:400 11px var(--font-mono);color:var(--muted-foreground);display:block;margin-top:1px}
+.links .from{font-size:11px;color:var(--muted-foreground);white-space:nowrap}
+.pw{display:flex;gap:8px;align-items:flex-start;background:var(--warn-bg);color:var(--warn);border-radius:8px;padding:8px 11px;font-size:12.5px;line-height:1.45;margin:0 0 10px}
+.pw span{color:var(--foreground)}
+.composer{margin:0 28px 14px;border:1px solid var(--border);border-radius:12px;padding:10px 12px;display:flex;align-items:center;gap:10px;color:var(--muted-foreground);font-size:13px;background:var(--background)}
+.note{margin:0 28px 18px;border:1px dashed var(--border);border-radius:8px;padding:8px 11px;font-size:11px;color:var(--muted-foreground)}
+.note .mono{display:block;margin-top:4px;color:var(--foreground);font-size:10.5px;overflow-wrap:anywhere;line-height:1.45}
+</style></head><body><div class="app">
+<div class="rail"><i></i><i></i><i class="on"></i><i></i><i></i><i></i></div>
+
+<div class="pane deck">
+ <div class="top"><span class="crumb">Decks / <b>My front page</b></span><span class="live"><span class="dot" style="background:var(--ok)"></span>live · next fetch 14:35</span><div class="grow"></div><button class="btn ghost">Edition 41 ▾</button><button class="btn ghost">⋯</button></div>
+ <div class="body">
+  <div class="card">
+   <div class="sec-h"><span class="kind">note</span><b>Masthead &amp; lead</b><span>· s1</span></div>
+   <div class="mast"><h1>My front page</h1><div class="meta"><b style="color:var(--foreground)">Wednesday, 16 December</b><br>Edition 41 · 14:05 · 9 new since 13:05</div></div>
+   <div class="lead">
+    <div class="kicker">Lead · 3 sources</div>
+    <h2>A reusable upper stage flies and lands for the first time</h2>
+    <p class="dek">The test carried no payload, and the data that matters most, heat-shield wear, has not been published.</p>
+    <p class="sent">Halcyon Launch says its Petrel upper stage returned to the pad after a 41-minute flight on Tuesday. <span class="srcs"><a class="src" href="#"><span class="g s1">O</span>Orbit Weekly</a><a class="src" href="#"><span class="g s4">N</span>Northwind Tech</a></span></p>
+    <p class="sent">Kestrel Science notes the stage flew empty and that Halcyon has not released heat-shield inspection results. <span class="srcs"><a class="src" href="#"><span class="g s3">K</span>Kestrel Science</a></span></p>
+    <div class="askrow"><span class="step">1</span><span class="ask hot"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M2.5 3.5h11v7h-6l-3 2.5v-2.5h-2z"/></svg>Ask about this</span><span class="hint">tap · or drag it into a chat · right-click to copy its link</span></div>
+   </div>
+  </div>
+  <div class="card" style="position:relative">
+   <div class="sec-h"><span class="kind">note</span><b>Stories</b><span>· s2</span></div>
+   <div class="stories" style="border-top:0">
+    <div class="story" style="border-top:0"><div class="row"><span class="tag info">New</span><span class="muted" style="font-size:11px">2 sources · 11:20</span></div><h3>Rust 1.94 stabilises async closures in traits</h3><p>The release lets trait methods take async closures without boxing, the project's announcement says.</p><div class="foot"><a class="src hover" href="#"><span class="g s6">W</span>Open Source Wire</a><a class="src" href="#"><span class="g s1">La</span>Lattice</a></div><div class="foot"><span class="ask sm"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M2.5 3.5h11v7h-6l-3 2.5v-2.5h-2z"/></svg>Ask about this</span></div></div>
+    <div class="story" style="border-top:0"><div class="row"><span class="tag warn">Updated</span><span class="muted" style="font-size:11px">2 sources · 13:48</span></div><h3>Grid operator delays battery-storage auction by one quarter</h3><p>The Ledger reports the auction moves to the second quarter after 14 bidders asked for more time.</p><div class="foot"><a class="src" href="#"><span class="g s2">L</span>The Ledger</a> <span title="summary only">🔒</span><a class="src" href="#"><span class="g s5">H</span>Harbor Daily</a></div><div class="foot"><span class="ask sm"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M2.5 3.5h11v7h-6l-3 2.5v-2.5h-2z"/></svg>Ask about this</span></div></div>
+   </div>
+   <div class="menu"><div>Open original <span class="k">↗</span></div><div class="on">Ask about this item</div><div>Copy link <span class="k">theuth://…/items/it-…</span></div></div>
+   <div style="padding:8px 18px 12px;font-size:11.5px" class="muted">Source chips keep opening the article; hovering one offers the same actions for that single item.</div>
+  </div>
+ </div>
+</div>
+
+<div class="pane chat">
+ <div class="top chathead"><span class="crumb"><b>Petrel upper stage flight</b> · new chat beside My front page</span><div class="grow"></div><span class="chip">claude-sonnet-4.6</span><span class="chip">$0.04</span></div>
+ <div class="thread">
+  <div class="user">
+   <div class="row" style="gap:8px"><span class="step">2</span>
+   <div class="att"><div class="ic"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="2.5" width="12" height="11" rx="1.5"/><path d="M4.5 5.5h7M4.5 8h7M4.5 10.5h4"/></svg></div><div><div class="kindlab">Front page · story</div><div class="t">A reusable upper stage flies and lands for the first time</div><div class="m">3 sources · edition 41 · My front page</div></div></div></div>
+   <div class="bubble">Tell me more about this. Read the articles and list the links they mention.</div>
+  </div>
+
+  <div class="tools"><span>▸</span><span>Looked up the story and read its 3 articles</span><span class="grow"></span><span class="mono">frontpage_get · article_read</span><span class="tag ok">2 read</span><span class="tag warn">1 paywalled</span></div>
+
+  <div class="ans">
+   <p>Halcyon Launch flew its Petrel upper stage on Tuesday and brought it back to the pad after 41 minutes. It is the first time this stage has flown to orbital speed and landed intact <a class="cite" href="#">Orbit Weekly ↗</a>. The stage separated from its booster at about 70 km, fired its engine twice, and came back under a lifting-body entry before a powered landing <a class="cite" href="#">Northwind Tech ↗</a>.</p>
+   <p>What is still unknown is whether it can fly again soon. Kestrel Science points out the flight carried no payload and that Halcyon has not released the heat-shield inspection, the number that decides turnaround cost <a class="cite" href="#">Kestrel Science ↗</a>. Orbit Weekly quotes Halcyon's flight summary, which gives timings and peak heating but no wear data.</p>
+   <div class="pw">🔒 <span>Kestrel Science's article is paywalled, so I used only its feed summary for that point. <a href="#" style="color:var(--info)">Open it in a browser tile</a> if you have a subscription.</span></div>
+   <h4><span class="step">3</span>Links mentioned in the articles</h4>
+   <div class="links">
+    <div class="lr"><span class="n">1</span><span><a href="#">flight data summary</a><span class="u">halcyonlaunch.example/flights/petrel-7/summary</span></span><span class="from">Orbit Weekly</span></div>
+    <div class="lr"><span class="n">2</span><span><a href="#">launch licence modification notice</a><span class="u">aviation-regulator.example/notices/2026-1184</span></span><span class="from">Orbit Weekly</span></div>
+    <div class="lr"><span class="n">3</span><span><a href="#">video of the March hop test</a><span class="u">video.example/watch?v=petrel-hop-3</span></span><span class="from">Northwind Tech</span></div>
+    <div class="lr"><span class="n">4</span><span><a href="#">Halcyon's reusability roadmap</a><span class="u">halcyonlaunch.example/blog/reuse-roadmap</span></span><span class="from">Northwind Tech</span></div>
+    <div class="lr"><span class="n">5</span><span><a href="#">earlier coverage: Petrel static fire</a><span class="u">orbitweekly.example/2026/10/petrel-static-fire</span></span><span class="from">Orbit Weekly</span></div>
+   </div>
+   <p style="margin-top:10px" class="muted">Story: <a class="cite" href="#">My front page · edition 41 ↗</a> · Every link above is one the articles themselves contain.</p>
+  </div>
+ </div>
+ <div class="composer"><span>＋</span><span class="grow">Ask a follow-up…</span><span class="btn primary" style="height:26px">Send</span></div>
+ <div class="note">Mock annotation, not UI · what the model reads at the top of the message:
+  <span class="mono">[attached frontpage fp7cq2mz9x4kd1rw8tbn3e6hya/stories/st-8e41c0a2d7@41 "A reusable upper stage flies and lands for the first time" · story · 3 sources · edition 41 · My front page]</span></div>
+</div>
+</div></body></html>

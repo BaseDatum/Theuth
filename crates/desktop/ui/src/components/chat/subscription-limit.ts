@@ -7,10 +7,11 @@ import type {
   UsageLimits,
   UsageWindow,
 } from '@/rpc/bindings/method.agent.output'
-import { when } from '@/lib/costs/format'
+import { ago, when } from '@/lib/costs/format'
 import { subscriptionProviders } from '@/lib/onboarding/subscription-value'
 
 export type LimitTone = 'ok' | 'warn' | 'limited'
+export type LimitDisplayMode = 'used' | 'remaining'
 
 export type LimitGlance = {
   text: string
@@ -19,6 +20,51 @@ export type LimitGlance = {
   ariaLabel: string
   windowId: string
   rowId: string
+}
+
+export type AgyBucket = 'gemini' | 'claude_gpt'
+
+/** True when `agent` names an Antigravity (`agy`) harness, local or on a mesh node (`agy@P50`). */
+export function isAgyHarness(agent: string | null | undefined): boolean {
+  if (!agent) return false
+  const base = agent.trim().split('@')[0]?.trim().toLowerCase() ?? ''
+  return (
+    base === 'agy' ||
+    base === 'antigravity' ||
+    base.startsWith('agy-') ||
+    base.startsWith('agy_') ||
+    base.startsWith('antigravity-') ||
+    base.startsWith('antigravity_')
+  )
+}
+
+/** Which `agy` quota pool `modelId` draws from: Gemini models vs Claude & GPT models. */
+export function agyBucketOfModel(modelId: string | null | undefined): AgyBucket | null {
+  if (!modelId) return null
+  const slug = (modelId.includes('/') ? modelId.slice(modelId.indexOf('/') + 1) : modelId).trim().toLowerCase()
+  if (!slug) return null
+  if (slug.includes('gemini') || slug.includes('orchestrator')) return 'gemini'
+  if (
+    slug.includes('claude') ||
+    slug.includes('opus') ||
+    slug.includes('sonnet') ||
+    slug.includes('haiku') ||
+    slug.includes('gpt') ||
+    /(^|[-_/])o[134]($|[-_/])/.test(slug)
+  ) {
+    return 'claude_gpt'
+  }
+  return null
+}
+
+/** Which `agy` quota pool a `UsageWindow` belongs to (`gemini:*` vs `claude_gpt:*`). */
+export function agyBucketOfWindow(w: Pick<UsageWindow, 'id' | 'label'>): AgyBucket | null {
+  if (w.id.startsWith('gemini:')) return 'gemini'
+  if (w.id.startsWith('claude_gpt:')) return 'claude_gpt'
+  const lower = w.label.toLowerCase()
+  if (lower.includes('gemini')) return 'gemini'
+  if (lower.includes('claude') || lower.includes('gpt')) return 'claude_gpt'
+  return null
 }
 
 const CLAUDE_FAMILIES = ['opus', 'sonnet', 'haiku'] as const
@@ -38,9 +84,15 @@ const normSlug = (s: string): string =>
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-|-$/g, '')
 
-/** True when `w` applies to `modelId` (drops windows scoped to a different model family). */
+/** True when `w` applies to `modelId` (drops windows scoped to a different model family or `agy` bucket). */
 function windowMatchesModel(w: UsageWindow, modelId: string | null | undefined): boolean {
   if (!modelId) return true
+  const winAgy = agyBucketOfWindow(w)
+  if (winAgy !== null) {
+    const modelAgy = agyBucketOfModel(modelId)
+    if (modelAgy !== null && winAgy !== modelAgy) return false
+    return true
+  }
   const winClaude = claudeFamilyOf(w.id) ?? claudeFamilyOf(w.label)
   if (winClaude !== null) {
     const sessionClaude = claudeFamilyOf(modelId)
@@ -133,30 +185,53 @@ export function limitTone(w: Pick<UsageWindow, 'used_fraction'>, status?: LimitS
 }
 
 /**
- * Format one window for the composer strip: e.g. `5h 42% · 14:20`, or `5h limited · 14:20` when exhausted/limited.
- * The span comes from `window_secs` and the reset time uses `when()`.
+ * Format one window for the composer strip: e.g. `5h 42% · 14:20`, `7d 77% left · Mon 10:34` (in `remaining` mode),
+ * or `5h limited · 14:20` when exhausted/limited. The span comes from `window_secs` and the reset time uses `when()`.
  */
-export function formatLimitGlance(w: UsageWindow, now: number, status?: LimitStatus): string {
+export function formatLimitGlance(
+  w: UsageWindow,
+  now: number,
+  status?: LimitStatus,
+  mode: LimitDisplayMode = 'used',
+): string {
   const eff = effectiveWindow(w, now)
   const label = windowShortLabel(eff)
   const limited = limitTone(eff, status) === 'limited'
-  const head = limited ? `${label} limited` : `${label} ${Math.round(Math.max(0, eff.used_fraction) * 100)}%`
+  const head = limited
+    ? `${label} limited`
+    : mode === 'remaining'
+      ? `${label} ${Math.round(Math.min(100, Math.max(0, (1 - eff.used_fraction) * 100)))}% left`
+      : `${label} ${Math.round(Math.max(0, eff.used_fraction) * 100)}%`
   const reset = eff.resets_at_ms != null && eff.resets_at_ms > now ? when(eff.resets_at_ms, now) : null
   return reset ? `${head} · ${reset}` : head
 }
 
-/** Tooltip listing every window of `row` with % and reset time, plus the session's estimated cost when present. */
+/** Tooltip listing every window of `row` with % and reset time, plus cached age (in `remaining` mode) and estimated cost. */
 export function formatLimitTitle(
-  row: Pick<ProviderLimits, 'windows'>,
+  row: Pick<ProviderLimits, 'windows'> & { observed_at_ms?: number | null },
   now: number,
   cost?: { exact: string } | null,
+  mode: LimitDisplayMode = 'used',
 ): string {
   const lines = row.windows.map((raw) => {
     const w = effectiveWindow(raw, now)
+    if (mode === 'remaining') {
+      const left = Math.round(Math.min(100, Math.max(0, (1 - w.used_fraction) * 100)))
+      const suffix =
+        w.resets_at_ms != null && w.resets_at_ms > now
+          ? ` · resets ${when(w.resets_at_ms, now)}`
+          : w.used_fraction === 0
+            ? ' · unused'
+            : ''
+      return `${w.label}: ${left}% left${suffix}`
+    }
     const pct = Math.round(Math.max(0, w.used_fraction) * 100)
     const reset = w.resets_at_ms != null && w.resets_at_ms > now ? ` · resets ${when(w.resets_at_ms, now)}` : ''
     return `${w.label}: ${pct}%${reset}`
   })
+  if (mode === 'remaining' && row.observed_at_ms != null) {
+    lines.push(`Updated ${ago(row.observed_at_ms, now)}`)
+  }
   if (cost) lines.push(`Estimated cost: ${cost.exact}`)
   return lines.join('\n')
 }
@@ -188,6 +263,7 @@ export function subscriptionLimitRowId(
 
 /** Resolve the composer's subscription limit glance, or `null` to fall back to the session price. */
 export function resolveSubscriptionLimit(args: {
+  agent?: string | null
   modelId: string | null | undefined
   models: readonly ModelInfo[]
   logins: readonly LoginInfo[] | undefined
@@ -196,9 +272,30 @@ export function resolveSubscriptionLimit(args: {
   now: number
   cost?: { exact: string } | null
 }): LimitGlance | null {
+  if (!args.limits) return null
+  if (isAgyHarness(args.agent)) {
+    const row = args.limits.providers.find((r) => r.id === 'agy:cli' || r.provider === 'agy')
+    if (!row) return null
+    const win = pickRelevantWindow(row, args.modelId, args.now)
+    if (!win) return null
+    // Independent quota pools (Gemini vs Claude & GPT): derive tone from the matching bucket's window alone.
+    const tone = limitTone(win)
+    const text = formatLimitGlance(win, args.now, undefined, 'remaining')
+    const title = formatLimitTitle(row, args.now, args.cost, 'remaining')
+    const bucket = agyBucketOfWindow(win)
+    const bucketLabel = bucket === 'gemini' ? 'Gemini' : bucket === 'claude_gpt' ? 'Claude & GPT' : null
+    return {
+      text,
+      tone,
+      title,
+      ariaLabel: bucketLabel ? `${row.label} · ${bucketLabel} usage limit ${text}` : `${row.label} usage limit ${text}`,
+      windowId: win.id,
+      rowId: row.id,
+    }
+  }
   const provider = resolveModelProvider(args.modelId, args.models)
   const rowId = subscriptionLimitRowId(provider, args.logins, args.providers)
-  if (!rowId || !args.limits) return null
+  if (!rowId) return null
   const row = args.limits.providers.find((r) => r.id === rowId)
   if (!row) return null
   const win = pickRelevantWindow(row, args.modelId, args.now)

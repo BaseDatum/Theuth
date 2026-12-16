@@ -524,3 +524,30 @@ test('speakBlock does not speak for the session with a live talk, and still does
   speech.setVoiceMode('talking', false)
   speech.setVoiceMode('other', false)
 })
+
+test('setNativeCallActive(true) suppresses WebView audioSession writes, speakBlock, and SpeechStarted playback', async () => {
+  const flush = async () => {
+    for (let i = 0; i < 20; i++) await Promise.resolve()
+  }
+  const nav = navigator as Navigator & { audioSession?: { type: string } }
+  const initialType = nav.audioSession?.type
+  sessionsState.callSess = { entries: [{ kind: 'user', id: 'u1' }, { kind: 'assistant', id: 'a1', text: 'spoken natively' }] }
+  speech.setVoiceMode('callSess', true)
+  speakRpc.mockClear()
+
+  speech.setNativeCallActive(true)
+  try {
+    emit('TurnFinished', { session: 'callSess' })
+    emit('SpeechStarted', { id: 'sp-native', session: 'callSess', sample_rate: 24_000, chars: 10, sink: 'client' })
+    emit('SpeechAudio', { id: 'sp-native', session: 'callSess', seq: 0, opus: 'AA==' })
+    await speech.release('speak')
+    await flush()
+
+    expect(speakRpc).not.toHaveBeenCalled()
+    expect(sources).toHaveLength(0)
+    expect(nav.audioSession?.type).toBe(initialType)
+  } finally {
+    speech.setNativeCallActive(false)
+    speech.setVoiceMode('callSess', false)
+  }
+})

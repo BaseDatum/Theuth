@@ -1,0 +1,210 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>248 · Needs you — desktop</title><link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet"><script>if(location.hash.indexOf('dark')>=0){document.documentElement.classList.add('dark')}</script><style>
+:root{
+ --background:#ffffff;--foreground:#17171c;--muted:#f4f4f6;--muted-foreground:#6b6b76;--card:#ffffff;--border:#e6e6ea;
+ --primary:#1f1f27;--primary-foreground:#ffffff;--accent:#f1f0f5;--radius:10px;--font-sans:"Inter",ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;
+ --danger:#c2410c;--danger-bg:#fff1ea;--warn:#a16207;--warn-bg:#fef7e0;--ok:#15803d;--ok-bg:#eaf8ee;--layer:#fafafb;
+ --e-violet:#7c3aed;--e-amber:#d97706;--e-teal:#0d9488;--e-blue:#2563eb;--e-pink:#db2777;--e-slate:#64748b;
+}
+.dark{
+ --background:#111114;--foreground:#ececf1;--muted:#1b1b20;--muted-foreground:#9a9aa6;--card:#17171b;--border:#2a2a31;
+ --primary:#ececf1;--primary-foreground:#111114;--accent:#202027;--layer:#141418;
+ --danger:#fb923c;--danger-bg:#2a1a12;--warn:#facc15;--warn-bg:#262011;--ok:#4ade80;--ok-bg:#112418;
+ --e-violet:#a78bfa;--e-amber:#fbbf24;--e-teal:#2dd4bf;--e-blue:#60a5fa;--e-pink:#f472b6;--e-slate:#94a3b8;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--background);color:var(--foreground);font-family:var(--font-sans);font-size:13px;line-height:1.45;-webkit-font-smoothing:antialiased}
+.muted{color:var(--muted-foreground)} .mono{font-family:ui-monospace,"SF Mono",Menlo,monospace;font-size:12px}
+.row{display:flex;align-items:center;gap:8px}.col{display:flex;flex-direction:column}.grow{flex:1;min-width:0}
+.btn{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 11px;border-radius:calc(var(--radius) - 3px);border:1px solid var(--border);background:var(--card);color:var(--foreground);font:500 12.5px var(--font-sans);white-space:nowrap}
+.btn.primary{background:var(--primary);color:var(--primary-foreground);border-color:var(--primary)}
+.btn.ghost{border-color:transparent;background:transparent;color:var(--muted-foreground)}
+.btn.danger{color:var(--danger)}
+.kbd{font:500 10.5px ui-monospace,Menlo,monospace;color:var(--muted-foreground);border:1px solid var(--border);border-bottom-width:2px;border-radius:4px;padding:0 4px;margin-left:2px}
+.tag{display:inline-flex;align-items:center;height:18px;padding:0 6px;border-radius:5px;font:600 10px var(--font-sans);letter-spacing:.04em;text-transform:uppercase}
+.tag.danger{background:var(--danger-bg);color:var(--danger)} .tag.warn{background:var(--warn-bg);color:var(--warn)} .tag.ok{background:var(--ok-bg);color:var(--ok)}
+.tag.soft{background:var(--muted);color:var(--muted-foreground)}
+.chip{display:inline-flex;align-items:center;gap:5px;height:22px;padding:0 8px;border-radius:999px;background:var(--muted);color:var(--muted-foreground);font-size:11.5px;font-weight:500}
+.dot{width:8px;height:8px;border-radius:50%;display:inline-block;flex:none}
+.glyph{width:22px;height:22px;border-radius:6px;display:inline-flex;align-items:center;justify-content:center;color:#fff;font-size:11px;font-weight:700;flex:none}
+.harness{font:500 10.5px ui-monospace,Menlo,monospace;color:var(--muted-foreground);border:1px solid var(--border);border-radius:4px;padding:0 4px}
+.card{background:var(--card);border:1px solid var(--border);border-radius:var(--radius)}
+.lane-h{display:flex;align-items:baseline;gap:8px;margin:22px 0 10px}
+.lane-h h2{font-size:13px;margin:0;font-weight:650;letter-spacing:.01em}
+.lane-h .n{font-weight:600;color:var(--muted-foreground)}
+.effort{overflow:hidden;margin-bottom:12px;position:relative}
+.effort:before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;background:var(--ec)}
+.eh{display:flex;align-items:center;gap:10px;padding:10px 14px 10px 16px;border-bottom:1px solid var(--border);background:var(--layer)}
+.eh .name{font-weight:650;font-size:13.5px}
+.chain{font-size:11.5px;color:var(--muted-foreground)} .chain b{color:var(--foreground);font-weight:600}
+.why{margin-left:auto;font-size:11.5px;font-weight:600;color:var(--danger);white-space:nowrap}
+.why.calm{color:var(--muted-foreground);font-weight:500}
+.req{padding:12px 14px 12px 16px;border-bottom:1px solid var(--border)} .req:last-child{border-bottom:0}
+.req.sel{background:var(--accent);box-shadow:inset 2px 0 0 var(--primary)}
+.asker{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.asker .role{font-weight:650;font-size:13px}
+.status{color:var(--muted-foreground);font-size:12px;font-style:italic}
+.prog{font:600 11px var(--font-sans);color:var(--muted-foreground);background:var(--muted);border-radius:4px;padding:0 5px}
+.ask{font-size:14px;margin:6px 0 4px;font-weight:500;line-height:1.4}
+.ask code,.mono-in{font-family:ui-monospace,Menlo,monospace;font-size:12.5px;background:var(--muted);padding:1px 5px;border-radius:4px}
+.out{display:grid;grid-template-columns:auto 1fr;gap:2px 8px;font-size:12px;color:var(--muted-foreground);margin:4px 0 8px}
+.out b{color:var(--foreground);font-weight:600}
+.assist{display:flex;align-items:center;gap:8px;margin-bottom:8px;font-size:11.5px}
+.double{display:inline-flex;gap:5px;align-items:center;color:var(--muted-foreground)}
+.double i{font-style:normal;font-weight:600;color:var(--foreground)}
+.acts{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.behind{margin-top:8px;font-size:11.5px;color:var(--muted-foreground);display:flex;gap:6px;align-items:center}
+.behind:before{content:"";width:10px;height:10px;border-left:1.5px solid var(--border);border-bottom:1.5px solid var(--border);border-bottom-left-radius:4px;margin:-6px 2px 0 4px}
+.line{display:flex;align-items:center;gap:8px;padding:9px 14px 9px 16px;border-bottom:1px solid var(--border);font-size:12.5px}
+.line:last-child{border-bottom:0}
+
+body{min-height:100vh}
+.app{display:grid;grid-template-columns:212px 1fr 372px;min-height:100vh}
+.side{border-right:1px solid var(--border);background:var(--layer);padding:14px 10px;display:flex;flex-direction:column;gap:2px}
+.side .logo{font-weight:700;font-size:14px;padding:4px 8px 14px}
+.nav{display:flex;align-items:center;gap:8px;height:30px;padding:0 8px;border-radius:7px;color:var(--muted-foreground);font-weight:500}
+.nav.on{background:var(--accent);color:var(--foreground)}
+.nav .b{margin-left:auto;background:var(--danger);color:#fff;border-radius:999px;font-size:10.5px;font-weight:700;padding:0 6px;line-height:17px}
+.side .sec{font-size:10.5px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted-foreground);padding:16px 8px 6px;font-weight:600}
+.sess{display:flex;align-items:center;gap:8px;padding:4px 8px;font-size:12.5px}
+.main{padding:18px 28px 28px}
+.top{display:flex;align-items:center;gap:12px}
+.top h1{font-size:19px;margin:0;font-weight:700;letter-spacing:-.01em}
+.sum{font-size:12.5px;color:var(--muted-foreground)} .sum b{color:var(--foreground)}
+.seg{display:inline-flex;border:1px solid var(--border);border-radius:8px;padding:2px;background:var(--muted)}
+.seg span{padding:3px 10px;border-radius:6px;font-size:12px;font-weight:500;color:var(--muted-foreground)}
+.seg span.on{background:var(--card);color:var(--foreground);box-shadow:0 1px 2px rgba(0,0,0,.08)}
+.search{height:28px;border:1px solid var(--border);border-radius:7px;padding:0 10px;display:flex;align-items:center;gap:6px;color:var(--muted-foreground);width:180px;font-size:12px}
+.brief{background:var(--primary);color:var(--primary-foreground);border-color:var(--primary);height:32px;padding:0 14px;font-weight:600}
+.rule{font-size:11.5px;color:var(--muted-foreground);margin-top:6px}
+.peek{border-left:1px solid var(--border);background:var(--layer);padding:18px 18px;overflow:hidden}
+.peek h3{margin:0;font-size:15px}
+.psec{margin-top:16px}
+.psec .t{font-size:10.5px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted-foreground);font-weight:600;margin-bottom:6px}
+.todo{display:flex;gap:7px;align-items:flex-start;font-size:12.5px;padding:2px 0}
+.cb{width:13px;height:13px;border:1.5px solid var(--border);border-radius:4px;margin-top:2px;flex:none}
+.cb.done{background:var(--ok);border-color:var(--ok)}
+.cb.now{border-color:var(--e-violet)}
+.act{font-size:12px;padding:3px 0;color:var(--muted-foreground)} .act b{color:var(--foreground);font-weight:500}
+.tree{font-size:12px;line-height:1.9}
+.tree .ind{display:inline-block;width:16px;color:var(--border)}
+.diff{border:1px solid var(--border);border-radius:8px;background:var(--card);padding:8px 10px;font:12px ui-monospace,Menlo,monospace;line-height:1.6}
+</style></head><body>
+<div class="app">
+ <aside class="side">
+  <div class="logo">theuth</div>
+  <div class="nav">💬 Chats</div>
+  <div class="nav on">● Needs you <span class="b">4</span></div>
+  <div class="nav">☰ Tasks</div>
+  <div class="nav">◎ Activity</div>
+  <div class="nav">✎ Notes</div>
+  <div class="sec">Efforts</div>
+  <div class="sess"><span class="glyph" style="background:var(--e-violet);width:16px;height:16px;font-size:9px">◆</span>Vault redesign</div>
+  <div class="sess"><span class="glyph" style="background:var(--e-amber);width:16px;height:16px;font-size:9px">▲</span>Release v2.44</div>
+  <div class="sess"><span class="glyph" style="background:var(--e-blue);width:16px;height:16px;font-size:9px">●</span>Channel setup</div>
+  <div class="sess"><span class="glyph" style="background:var(--e-teal);width:16px;height:16px;font-size:9px">■</span>Listing scraper</div>
+  <div class="sess"><span class="glyph" style="background:var(--e-pink);width:16px;height:16px;font-size:9px">✦</span>eng-lead desk</div>
+ </aside>
+
+ <main class="main">
+  <div class="top">
+   <h1>Needs you</h1>
+   <span class="sum"><b>4 stopped on you</b> · 5 agents waiting · longest 11 min</span>
+   <span class="grow"></span>
+   <div class="search">⌕ Search <span class="kbd">/</span></div>
+   <button class="btn brief">🎧 Brief me</button>
+  </div>
+  <div class="row" style="margin-top:12px">
+   <div class="seg"><span class="on">By effort</span><span>By asker</span><span>Oldest first</span></div>
+   <span class="rule">Efforts with more agents waiting first, then the longest wait. Inside an effort, longest wait first.</span>
+  </div>
+
+  <div class="lane-h"><span class="dot" style="background:var(--danger)"></span><h2>Stopped on you</h2><span class="n">4</span><span class="muted" style="font-size:11.5px">— an agent is idle until you answer</span></div>
+
+  <section class="card effort" style="--ec:var(--e-violet)">
+   <div class="eh">
+    <span class="glyph" style="background:var(--e-violet)">◆</span>
+    <div class="col"><span class="name">Vault redesign</span><span class="chain">project vault · 3 agents · you ← <b>theuth</b> ← <b>Vault lead</b></span></div>
+    <span class="why">stops 2 agents · 11 min</span>
+   </div>
+   <div class="req sel">
+    <div class="asker"><span class="dot" style="background:var(--e-violet)"></span><span class="role">Build fixer</span><span class="harness">claude-acp</span><span class="status">“Running cargo build after the schema split”</span><span class="prog">3/7</span></div>
+    <div class="ask">Wants to delete <code>target/</code> for a clean rebuild (about 6 min). <span class="tag danger">Destructive</span></div>
+    <div class="out"><b>Allow →</b><span>it rebuilds; Test runner resumes when it finishes.</span><b>Deny →</b><span>Build fixer stops and reports back to Vault lead.</span></div>
+    <div class="assist"><span class="double">double says <i>Allow</i> · L1 suggest</span><span class="tag warn">times out in 4 min</span></div>
+    <div class="acts"><button class="btn primary">Allow <span class="kbd" style="color:inherit;border-color:rgba(255,255,255,.35)">A</span></button><button class="btn">Deny <span class="kbd">D</span></button><button class="btn">Send back… <span class="kbd">R</span></button><button class="btn">Later ▾</button><button class="btn ghost">⋯</button></div>
+    <div class="behind">waiting behind it: <span class="dot" style="background:var(--e-violet)"></span><b style="color:var(--foreground);font-weight:600">Test runner</b> <span class="status">“Waiting for a fresh build”</span></div>
+   </div>
+   <div class="req">
+    <div class="asker"><span class="dot" style="background:var(--e-violet)"></span><span class="role">Migration writer</span><span class="harness">theuth</span><span class="status">“Writing the v2 export migration”</span><span class="prog">5/9</span></div>
+    <div class="ask">Keep the v1 export endpoint for one more release, or remove it now?</div>
+    <div class="out"><b>Keep →</b><span>adds a deprecation header; removal moves to v2.45.</span><b>Remove →</b><span>2 integration tests and the CLI <span class="mono-in">export --v1</span> flag go too.</span></div>
+    <div class="acts"><button class="btn primary">Keep one release <span class="kbd" style="color:inherit;border-color:rgba(255,255,255,.35)">1</span></button><button class="btn">Remove now <span class="kbd">2</span></button><button class="btn">Reply…</button><button class="btn">Later ▾</button><button class="btn ghost">⋯</button></div>
+   </div>
+  </section>
+
+  <section class="card effort" style="--ec:var(--e-amber)">
+   <div class="eh">
+    <span class="glyph" style="background:var(--e-amber)">▲</span>
+    <div class="col"><span class="name">Release v2.44</span><span class="chain">project theuth · 2 agents · you ← <b>Release captain</b></span></div>
+    <span class="why">stops 2 agents · 3 min</span>
+   </div>
+   <div class="req">
+    <div class="asker"><span class="dot" style="background:var(--e-amber)"></span><span class="role">Release captain</span><span class="harness">theuth</span><span class="status">“Tagging v2.44.0”</span><span class="prog">6/8</span></div>
+    <div class="ask">Push the tag and main to <span class="mono-in">bd</span>: <code>git push bd main --tags</code> <span class="tag warn">Public</span></div>
+    <div class="out"><b>Allow →</b><span>CI publishes all platforms and TestFlight (~25 min).</span><b>Deny →</b><span>release stays local; iOS build waits.</span></div>
+    <div class="acts"><button class="btn primary">Allow</button><button class="btn">Deny</button><button class="btn">Send back…</button><button class="btn">Later ▾</button><button class="btn ghost">⋯</button></div>
+   </div>
+  </section>
+
+  <section class="card effort" style="--ec:var(--e-blue)">
+   <div class="eh">
+    <span class="glyph" style="background:var(--e-blue)">●</span>
+    <div class="col"><span class="name">Channel setup</span><span class="chain">no project · 1 agent · you ← <b>Channel setup</b> (chat)</span></div>
+    <span class="why">stops 1 agent · 2 min</span>
+   </div>
+   <div class="req">
+    <div class="asker"><span class="dot" style="background:var(--e-blue)"></span><span class="role">Channel setup</span><span class="harness">theuth</span><span class="status">“Linking the Telegram bot”</span></div>
+    <div class="ask">Needs the Telegram bot token. <span class="tag soft">Secret · screen only</span></div>
+    <div class="acts"><button class="btn primary">Enter token…</button><button class="btn">Decline</button><button class="btn">Later ▾</button></div>
+   </div>
+  </section>
+
+  <div class="lane-h"><span class="dot" style="background:var(--warn)"></span><h2>When you can</h2><span class="n">3</span><span class="muted" style="font-size:11.5px">— yours, nobody idle behind it</span></div>
+  <section class="card effort" style="--ec:var(--e-teal)">
+   <div class="line"><span class="glyph" style="background:var(--e-teal);width:18px;height:18px;font-size:9px">■</span><b>Listing scraper</b><span class="muted">ops ·</span><span class="tag soft">Decision</span> Proxy provider for T-412: Bright Data $480/mo or ScraperAPI $149/mo<span class="grow"></span><span class="muted">2 h</span></div>
+   <div class="line"><span class="glyph" style="background:var(--e-teal);width:18px;height:18px;font-size:9px">■</span><b>Listing scraper</b><span class="muted">ops ·</span><span class="tag soft">Budget</span> ops is paused at 100 % of its December budget ($60)<span class="grow"></span><span class="muted">40 min</span></div>
+   <div class="line"><span class="glyph" style="background:var(--e-pink);width:18px;height:18px;font-size:9px">✦</span><b>eng-lead desk</b><span class="muted">eng-lead ·</span><span class="tag soft">Hire</span> Proposes <b>docs-writer</b>, reports to eng-lead, $20/mo<span class="grow"></span><span class="muted">1 d</span></div>
+  </section>
+
+  <div class="lane-h"><span class="dot" style="background:var(--muted-foreground)"></span><h2>Since you looked</h2><span class="n">12</span></div>
+  <section class="card" style="padding:10px 14px;display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+   <span class="chip">✓ 4 finished</span><span class="chip">◫ 2 shown</span><span class="chip">double answered 6</span><span class="chip">p50 back online</span><span class="grow"></span><button class="btn ghost">Show</button><button class="btn">Mark seen</button>
+  </section>
+ </main>
+
+ <aside class="peek">
+  <div class="row"><span class="glyph" style="background:var(--e-violet)">◆</span><div class="col"><h3>Build fixer</h3><span class="muted" style="font-size:12px">Vault redesign · claude-acp · started 34 min ago</span></div></div>
+  <div class="psec"><div class="t">Mission</div><div style="font-size:13px">Get the vault workspace building and green after the schema split, without touching the public API.</div></div>
+  <div class="psec"><div class="t">The request</div>
+   <div class="diff">$ rm -rf target/<br><span class="muted"># cwd ~/Develop/vault · 4.1 GB</span></div>
+   <div class="muted" style="font-size:12px;margin-top:6px">title model: Deletes the build cache so the next build starts clean; nothing outside <span class="mono-in">target/</span> is touched.</div>
+  </div>
+  <div class="psec"><div class="t">Progress · 3 of 7</div>
+   <div class="todo"><span class="cb done"></span>Reproduce the failing build</div>
+   <div class="todo"><span class="cb done"></span>Fix the moved schema imports</div>
+   <div class="todo"><span class="cb done"></span>Patch the two derive macros</div>
+   <div class="todo"><span class="cb now"></span><b>Clean rebuild of the workspace</b></div>
+   <div class="todo muted"><span class="cb"></span>Run the vault test suite</div>
+  </div>
+  <div class="psec"><div class="t">Last actions</div>
+   <div class="act"><b>cargo build</b> — 3 errors in vault-store (stale artifacts) · 2 min</div>
+   <div class="act"><b>edit</b> crates/vault-store/src/schema.rs · 5 min</div>
+   <div class="act"><b>grep</b> "SchemaV1" — 14 hits · 7 min</div>
+  </div>
+  <div class="psec"><div class="t">Where it sits</div>
+   <div class="tree">you<br><span class="ind">└</span>theuth <span class="muted">desk</span><br><span class="ind"></span><span class="ind">└</span>Vault lead <span class="muted">root chat</span><br><span class="ind"></span><span class="ind"></span><span class="ind">├</span><b>Build fixer</b> <span class="tag danger">asks you</span><br><span class="ind"></span><span class="ind"></span><span class="ind">├</span>Test runner <span class="muted">waiting on Build fixer</span><br><span class="ind"></span><span class="ind"></span><span class="ind">└</span><span class="muted">Migration writer · 1 other running fine</span></div>
+  </div>
+  <div class="row" style="margin-top:18px"><button class="btn">Open session</button><button class="btn ghost">Rename agent</button></div>
+ </aside>
+</div>
+</body></html>

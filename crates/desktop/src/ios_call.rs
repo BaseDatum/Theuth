@@ -338,43 +338,54 @@ impl CallController {
         config: CallLinkConfig,
         timing: CallTiming,
     ) -> Result<CallSnapshot, String> {
-        // Validate credentials & sample_rate before touching CallKit.
-        config.parse().map_err(|e| e.to_string())?;
+        let engine_name = config.engine_name.clone();
+        let session_id = config.session_id.clone();
 
-        // Reserve active call slot atomically.
-        let generation = {
-            let active = self.active.lock();
+        // Reserve active call slot atomically and prepare the session handle BEFORE calling
+        // CallKit `start_outgoing`, so any immediate `on_native_call_failed` callback on
+        // another thread sees the active call slot and cancels it cleanly without leaving a
+        // zombie `ActiveCall`.
+        let (generation, prepared, snap) = {
+            let mut active = self.active.lock();
             if active.is_some() {
                 return Err("already talking".to_owned());
             }
             let mut g = self.next_gen.lock();
             *g += 1;
-            *g
+            let generation = *g;
+            let ctrl = Arc::clone(self);
+            let on_event: Arc<dyn Fn(CallEvent) + Send + Sync> = Arc::new(move |ev| {
+                ctrl.handle_session_event(generation, ev);
+            });
+            let (handle, prepared) = CallSession::prepare(config, timing, on_event)
+                .map_err(|e| e.to_string())?;
+            let snap = handle.status();
+            *active = Some(ActiveCall {
+                generation,
+                handle,
+                app_ending: false,
+            });
+            (generation, prepared, snap)
         };
 
-        if !self.bridge.start_outgoing(&config.engine_name) {
+        tracing::info!(
+            generation,
+            %engine_name,
+            %session_id,
+            "ios_call: starting CallKit outgoing call"
+        );
+
+        if !self.bridge.start_outgoing(&engine_name) {
+            let mut guard = self.active.lock();
+            if guard.as_ref().is_some_and(|a| a.generation == generation)
+                && let Some(old) = guard.take()
+            {
+                old.handle.stop();
+            }
             return Err("call already active".to_owned());
         }
 
-        let ctrl = Arc::clone(self);
-        let on_event: Arc<dyn Fn(CallEvent) + Send + Sync> = Arc::new(move |ev| {
-            ctrl.handle_session_event(generation, ev);
-        });
-
-        let handle = match CallSession::start_on(rt, config, timing, on_event) {
-            Ok(h) => h,
-            Err(e) => {
-                self.bridge.end_call_remote();
-                return Err(e.to_string());
-            }
-        };
-
-        let snap = handle.status();
-        *self.active.lock() = Some(ActiveCall {
-            generation,
-            handle,
-            app_ending: false,
-        });
+        prepared.spawn_on(rt);
         Ok(snap)
     }
 
@@ -392,6 +403,7 @@ impl CallController {
                 session_id,
                 state,
             } => {
+                tracing::info!(generation, %talk_id, %session_id, %state, "ios_call: connected");
                 self.bridge.report_connected();
                 (self.ui_emit)(
                     CALL_EVENT_NAME,
@@ -435,6 +447,7 @@ impl CallController {
                 );
             }
             CallEvent::SpeechStarted { id, session, sink } => {
+                tracing::info!(generation, speech_id = %id, %sink, "ios_call: SpeechStarted -> native engine");
                 self.bridge.speech_start(&id);
                 (self.ui_emit)(
                     CALL_EVENT_NAME,
@@ -449,8 +462,27 @@ impl CallController {
             CallEvent::SpeechAudio { id, seq, opus, .. } => {
                 // Decode base64 Opus in Rust and hand straight to native Swift AVAudioPlayerNode
                 // without crossing WKWebView IPC.
-                if let Ok(bytes) = STANDARD.decode(&opus) {
-                    self.bridge.speech_audio(&id, seq, &bytes);
+                match STANDARD.decode(&opus) {
+                    Ok(bytes) => {
+                        if seq == 0 {
+                            tracing::info!(
+                                generation,
+                                speech_id = %id,
+                                bytes = bytes.len(),
+                                "ios_call: first SpeechAudio packet -> native engine"
+                            );
+                        }
+                        self.bridge.speech_audio(&id, seq, &bytes);
+                    }
+                    Err(e) => {
+                        tracing::warn!(
+                            generation,
+                            speech_id = %id,
+                            seq,
+                            error = %e,
+                            "ios_call: failed to base64-decode SpeechAudio opus"
+                        );
+                    }
                 }
             }
             CallEvent::SpeechFinished {
@@ -587,6 +619,7 @@ impl CallController {
 
     pub(crate) fn on_native_call_failed(&self) {
         let active = self.active.lock().take();
+        tracing::warn!(had_active = active.is_some(), "ios_call: native CallKit call_failed");
         if let Some(a) = active {
             a.handle.stop();
             (self.ui_emit)(
@@ -597,6 +630,26 @@ impl CallController {
                 }),
             );
         }
+    }
+
+    pub(crate) fn on_native_audio_activated(&self) {
+        tracing::info!(active = self.active.lock().is_some(), "ios_call: CallKit AVAudioSession activated");
+        (self.ui_emit)(
+            CALL_EVENT_NAME,
+            serde_json::json!({
+                "kind": "audio_activated",
+            }),
+        );
+    }
+
+    pub(crate) fn on_native_audio_deactivated(&self) {
+        tracing::info!(active = self.active.lock().is_some(), "ios_call: CallKit AVAudioSession deactivated");
+        (self.ui_emit)(
+            CALL_EVENT_NAME,
+            serde_json::json!({
+                "kind": "audio_deactivated",
+            }),
+        );
     }
 
     pub(crate) fn on_native_network_change(&self) {
@@ -694,12 +747,8 @@ mod ios_bridge {
             Some(NativeCallAction::MuteChanged) => ctrl.on_native_mute_changed(arg != 0),
             Some(NativeCallAction::HoldChanged) => ctrl.on_native_hold_changed(arg != 0),
             Some(NativeCallAction::CallFailed) => ctrl.on_native_call_failed(),
-            Some(NativeCallAction::AudioActivated) => {
-                tracing::info!("ios_call: CallKit AVAudioSession activated");
-            }
-            Some(NativeCallAction::AudioDeactivated) => {
-                tracing::info!("ios_call: CallKit AVAudioSession deactivated");
-            }
+            Some(NativeCallAction::AudioActivated) => ctrl.on_native_audio_activated(),
+            Some(NativeCallAction::AudioDeactivated) => ctrl.on_native_audio_deactivated(),
             None => {}
         }
     }
@@ -836,17 +885,43 @@ impl CallSessionHandle {
     }
 }
 
+/// Prepared [`CallSession`] ready to spawn on a Tokio runtime after CallKit starts.
+struct PreparedSession {
+    parsed: ParsedLink,
+    timing: CallTiming,
+    audio_rx: mpsc::Receiver<AudioFrame>,
+    net_notify: Arc<Notify>,
+    stop: CancellationToken,
+    snapshot: Arc<Mutex<CallSnapshot>>,
+    on_event: Arc<dyn Fn(CallEvent) + Send + Sync>,
+}
+
+impl PreparedSession {
+    fn spawn_on(self, rt: &tokio::runtime::Handle) {
+        rt.spawn(async move {
+            run_session(
+                self.parsed,
+                self.timing,
+                self.audio_rx,
+                self.net_notify,
+                self.stop,
+                self.snapshot,
+                self.on_event,
+            )
+            .await;
+        });
+    }
+}
+
 /// Native Noise-link call session driver.
 pub struct CallSession;
 
 impl CallSession {
-    /// Start a new [`CallSession`] on the provided Tokio handle (or dedicated call runtime).
-    pub fn start_on(
-        rt: &tokio::runtime::Handle,
+    fn prepare(
         config: CallLinkConfig,
         timing: CallTiming,
         on_event: Arc<dyn Fn(CallEvent) + Send + Sync>,
-    ) -> anyhow::Result<CallSessionHandle> {
+    ) -> anyhow::Result<(CallSessionHandle, PreparedSession)> {
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let parsed = config.parse()?;
         let (audio_tx, audio_rx) = mpsc::channel(64);
@@ -864,19 +939,34 @@ impl CallSession {
             user_subtitle: String::new(),
         }));
 
-        let task_net = net_notify.clone();
-        let task_stop = stop.clone();
-        let task_snap = snapshot.clone();
-        rt.spawn(async move {
-            run_session(parsed, timing, audio_rx, task_net, task_stop, task_snap, on_event).await;
-        });
-
-        Ok(CallSessionHandle {
+        let handle = CallSessionHandle {
             audio_tx,
+            net_notify: net_notify.clone(),
+            stop: stop.clone(),
+            snapshot: snapshot.clone(),
+        };
+        let prepared = PreparedSession {
+            parsed,
+            timing,
+            audio_rx,
             net_notify,
             stop,
             snapshot,
-        })
+            on_event,
+        };
+        Ok((handle, prepared))
+    }
+
+    /// Start a new [`CallSession`] on the provided Tokio handle (or dedicated call runtime).
+    pub fn start_on(
+        rt: &tokio::runtime::Handle,
+        config: CallLinkConfig,
+        timing: CallTiming,
+        on_event: Arc<dyn Fn(CallEvent) + Send + Sync>,
+    ) -> anyhow::Result<CallSessionHandle> {
+        let (handle, prepared) = Self::prepare(config, timing, on_event)?;
+        prepared.spawn_on(rt);
+        Ok(handle)
     }
 
     /// Start on the dedicated `theuth-ios-call` Tokio runtime (isolated from `ios_engine`).
@@ -1387,6 +1477,7 @@ async fn pump_connection(
     ping_interval.tick().await;
 
     let mut pong_deadline: Option<tokio::time::Instant> = None;
+    let mut logged_first_audio = false;
 
     loop {
         let pong_sleep = async {
@@ -1413,6 +1504,14 @@ async fn pump_connection(
             Some(frame) = audio_rx.recv() => {
                 let id = conn.next_id;
                 conn.next_id += 1;
+                if !logged_first_audio {
+                    logged_first_audio = true;
+                    tracing::info!(
+                        %talk_id,
+                        bytes = frame.pcm_i16_le.len(),
+                        "ios_call: sending first captured talk_audio chunk"
+                    );
+                }
                 let pcm_b64 = STANDARD.encode(&frame.pcm_i16_le);
                 let req = serde_json::json!({
                     "jsonrpc": "2.0",
@@ -1468,10 +1567,14 @@ async fn pump_connection(
                             };
                             if let Some(msg) = maybe
                                 && let Ok(val) = serde_json::from_slice::<serde_json::Value>(&msg)
-                                && let Some(reason) = ctx.handle_incoming(&val)
                             {
-                                let _ = conn.ws.close(None).await;
-                                return PumpOutcome::RemoteEnded(reason);
+                                if let Some(err) = val.get("error") {
+                                    tracing::warn!(%talk_id, error = %err, "ios_call: JSON-RPC error during call");
+                                }
+                                if let Some(reason) = ctx.handle_incoming(&val) {
+                                    let _ = conn.ws.close(None).await;
+                                    return PumpOutcome::RemoteEnded(reason);
+                                }
                             }
                         }
                         OP_CLOSE => {
@@ -2476,6 +2579,14 @@ mod tests {
         .await
         .expect("CallKit report_connected must be called on Connected");
         assert!(ctrl.is_active());
+
+        // 1b. CallKit audio activation / deactivation callbacks MUST NOT end the call.
+        ctrl.on_native_audio_activated();
+        ctrl.on_native_audio_deactivated();
+        ctrl.on_native_audio_activated();
+        assert!(ctrl.is_active());
+        assert_eq!(bridge.ended_app.load(Ordering::SeqCst), 0);
+        assert_eq!(bridge.ended_remote.load(Ordering::SeqCst), 0);
 
         // 2. Native Swift audio arrives directly -> routed to engine -> SpeechAudio routed directly to Swift!
         ctrl.on_native_audio(vec![0u8; 3200], None, None);

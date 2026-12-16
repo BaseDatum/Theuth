@@ -56,7 +56,12 @@ export function SubscriptionValue({ ix, now }: { ix: Index; now: number }) {
 }
 
 function Plan({ r, now }: { r: Row; now: number }) {
-  const plan = r.plan && `${r.plan.charAt(0).toUpperCase()}${r.plan.slice(1)} plan`
+  const plan =
+    r.plan &&
+    (r.plan.toLowerCase().includes('plan') || r.plan.includes(' ')
+      ? r.plan
+      : `${r.plan.charAt(0).toUpperCase()}${r.plan.slice(1)} plan`)
+  const showRemaining = r.provider === 'agy'
   return (
     <div className="flex min-w-0 flex-col gap-2.5 rounded-[10px] border border-border px-3 py-2.5">
       <div className="min-w-0">
@@ -78,7 +83,7 @@ function Plan({ r, now }: { r: Row; now: number }) {
       {r.windows.length > 0 && (
         <div className="flex flex-col gap-2">
           {r.windows.map((w) => (
-            <Window key={w.id} w={w} now={now} />
+            <Window key={w.id} w={w} now={now} showRemaining={showRemaining} />
           ))}
         </div>
       )}
@@ -86,16 +91,19 @@ function Plan({ r, now }: { r: Row; now: number }) {
   )
 }
 
-/** One plan window as a quiet bar: label, percent used and when it resets. */
-function Window({ w, now }: { w: UsageWindow; now: number }) {
+/** One plan window as a quiet bar: label, percent used (or remaining for `agy`) and when it resets. */
+function Window({ w, now, showRemaining = false }: { w: UsageWindow; now: number; showRemaining?: boolean }) {
   const pct = Math.round(w.used_fraction * 100)
+  const left = Math.max(0, 100 - pct)
   const color = w.used_fraction >= 1 ? 'var(--status-danger-fg)' : w.used_fraction >= 0.9 ? 'var(--status-warning-fg)' : 'var(--fg-accent)'
+  const suffix = w.resets_at_ms != null ? ` · resets ${resetIn(w.resets_at_ms, now)}` : w.used_fraction === 0 ? ' · unused' : ''
   return (
     <div className="flex flex-col gap-[3px] text-[12px] text-fg-secondary">
       <div className="flex items-baseline gap-2">
         <span className="min-w-0 truncate">{w.label}</span>
         <span className="ml-auto font-mono text-[11px] whitespace-nowrap tabular-nums">
-          {pct}% used{w.resets_at_ms != null && ` · resets ${resetIn(w.resets_at_ms, now)}`}
+          {showRemaining ? `${left}% left` : `${pct}% used`}
+          {suffix}
         </span>
       </div>
       <div className="h-1 overflow-hidden rounded-full bg-layer-2" role="meter" aria-label={`${w.label} used`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.min(100, pct)}>

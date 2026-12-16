@@ -31,11 +31,12 @@ pub(crate) enum Source {
     OpencodeGo,
     DeepSeek,
     Xai,
+    Agy,
     Probe,
 }
 
 impl Source {
-    pub(crate) const ALL: [Source; 8] = [
+    pub(crate) const ALL: [Source; 9] = [
         Source::Local,
         Source::Codex,
         Source::Claude,
@@ -43,6 +44,7 @@ impl Source {
         Source::OpencodeGo,
         Source::DeepSeek,
         Source::Xai,
+        Source::Agy,
         Source::Probe,
     ];
 
@@ -56,6 +58,7 @@ impl Source {
             Source::OpencodeGo => "opencode-go",
             Source::DeepSeek => "deepseek",
             Source::Xai => "xai",
+            Source::Agy => "agy",
         }
     }
 
@@ -68,6 +71,7 @@ impl Source {
             Source::OpencodeGo => Some("opencode-go:api_key"),
             Source::DeepSeek => Some("deepseek:api_key"),
             Source::Xai => Some("xai:oauth"),
+            Source::Agy => Some("agy:cli"),
             Source::Local | Source::Probe => None,
         }
     }
@@ -76,6 +80,9 @@ impl Source {
     pub(crate) fn cadence(self) -> (u64, u64) {
         match self {
             Source::Codex => (60 * MIN, 5 * MIN),
+            // Background 10 min (±20 % jitter => 8-12 min) and kicked refreshes
+            // >= 5 min apart: never spawns `agy -p "/usage"` more than once per 5 min.
+            Source::Agy => (10 * MIN, 5 * MIN),
             Source::Probe => (10 * MIN, 10 * MIN),
             _ => (10 * MIN, MIN),
         }
@@ -247,6 +254,7 @@ pub(crate) fn has_credential(source: Source, auth: &Auth) -> bool {
         Source::OpencodeGo => auth.opencode_go_key().is_some(),
         Source::DeepSeek => key(auth, "deepseek", "DEEPSEEK_API_KEY").is_some(),
         Source::Xai => auth.oauth.load("xai").is_some(),
+        Source::Agy => false,
         Source::Probe => anthropic_key(auth).is_some(),
     }
 }
@@ -370,7 +378,7 @@ pub(crate) async fn fetch(
             data.account = t.account_id.as_deref().map(truncate_account);
             Ok(Some(data))
         }
-        Source::Local | Source::Probe => Ok(None),
+        Source::Local | Source::Probe | Source::Agy => Ok(None),
     }
 }
 

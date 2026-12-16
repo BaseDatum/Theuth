@@ -2049,7 +2049,7 @@ impl Store {
     /// 01a25c7c-51e0 + 01a25c7c-8688: load `id`'s persisted Anthropic tail cache
     /// and keep-warm ping state (default if absent).
     pub async fn tail_cache(&self, id: SessionId) -> anyhow::Result<crate::loop_::TailCacheState> {
-        let row: Option<(
+        type TailCacheRow = (
             i64,
             Option<String>,
             Option<i64>,
@@ -2057,7 +2057,8 @@ impl Store {
             Option<String>,
             i64,
             i64,
-        )> = sqlx::query_as(
+        );
+        let row: Option<TailCacheRow> = sqlx::query_as(
             "SELECT promoted, last_started_at, last_prompt_tokens, \
                     idle_pings, last_ping_at, consecutive_ping_misses, keep_warm_disabled \
              FROM session_tail_cache WHERE session_id = ?",
@@ -2296,6 +2297,17 @@ impl Store {
             .await?;
         tx.commit().await?;
         Ok(())
+    }
+
+    /// Whether `id` has at least one persisted message row (used to detect mid-chat tool changes
+    /// that invalidate prompt caching on the next request).
+    pub async fn has_messages(&self, id: SessionId) -> anyhow::Result<bool> {
+        let row: Option<(i64,)> =
+            sqlx::query_as("SELECT 1 FROM messages WHERE session_id = ? LIMIT 1")
+                .bind(id.to_string())
+                .fetch_optional(&self.read)
+                .await?;
+        Ok(row.is_some())
     }
 
     /// The names [`Store::set_session_hidden`] wrote; empty when none or the
