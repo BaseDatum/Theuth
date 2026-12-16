@@ -332,18 +332,50 @@ fn is_shell_chrome_class(class_name: &str) -> bool {
 struct ActiveStream {
     raw_hwnd: u64,
     is_display: bool,
+    display_key: Option<String>,
     background_input: bool,
     capture: WgcCaptureHandle,
 }
 
 #[derive(Clone, Debug)]
-struct WinMonitorInfo {
-    hmonitor: HMONITOR,
-    rect_px: RectI32,
-    descriptor: DisplayDescriptor,
+pub(crate) struct WinMonitorInfo {
+    pub(crate) hmonitor: HMONITOR,
+    pub(crate) rect_px: RectI32,
+    pub(crate) descriptor: DisplayDescriptor,
 }
 
-fn enumerate_win_monitors() -> Vec<WinMonitorInfo> {
+pub(crate) fn windows_machine_name() -> Option<String> {
+    std::env::var("COMPUTERNAME")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+}
+
+pub(crate) fn locked_placeholder_monitor() -> WinMonitorInfo {
+    WinMonitorInfo {
+        hmonitor: HMONITOR(std::ptr::null_mut()),
+        rect_px: RectI32 {
+            left: 0,
+            top: 0,
+            right: 1280,
+            bottom: 720,
+        },
+        descriptor: DisplayDescriptor {
+            id: "display-1".to_owned(),
+            index: 1,
+            native_id: 0,
+            name: "Primary Display".to_owned(),
+            main: true,
+            x: 0.0,
+            y: 0.0,
+            width: 1280.0,
+            height: 720.0,
+            scale: 1.0,
+        },
+    }
+}
+
+pub(crate) fn enumerate_win_monitors() -> Vec<WinMonitorInfo> {
     unsafe extern "system" fn mon_proc(
         hmon: HMONITOR,
         _hdc: HDC,
@@ -446,7 +478,7 @@ fn enumerate_win_monitors() -> Vec<WinMonitorInfo> {
     monitors
 }
 
-fn resolve_win_monitor(key: &str) -> Result<WinMonitorInfo, HostError> {
+pub(crate) fn resolve_win_monitor(key: &str) -> Result<WinMonitorInfo, HostError> {
     let monitors = enumerate_win_monitors();
     if monitors.is_empty() {
         return Err(HostError::Unavailable(
@@ -727,10 +759,17 @@ impl Host for WindowsHost {
     }
 
     async fn list_displays(&self) -> Result<Vec<DisplayDescriptor>, HostError> {
-        Ok(enumerate_win_monitors()
+        let mut displays: Vec<DisplayDescriptor> = enumerate_win_monitors()
             .into_iter()
             .map(|m| m.descriptor)
-            .collect())
+            .collect();
+        if displays.is_empty() && capture::is_session_locked_now() {
+            // While the workstation is locked on some lid-closed/headless setups, Win32 may
+            // temporarily report zero active monitors until unlock. Expose a primary placeholder
+            // so clients can open the stream directly into the locked state and auto-resume.
+            displays.push(locked_placeholder_monitor().descriptor);
+        }
+        Ok(displays)
     }
 
     async fn capture_permission(&self, _prompt: bool) -> Result<CapturePermissionState, HostError> {
@@ -754,7 +793,11 @@ impl Host for WindowsHost {
         config: StreamConfig,
     ) -> Result<OpenedStream, HostError> {
         if let WindowId::Display(key) = window_id {
-            let mon = resolve_win_monitor(key)?;
+            let mon = match resolve_win_monitor(key) {
+                Ok(m) => m,
+                Err(_) if capture::is_session_locked_now() => locked_placeholder_monitor(),
+                Err(e) => return Err(e),
+            };
             let d3d = {
                 let mut inner = self
                     .inner
@@ -771,6 +814,7 @@ impl Host for WindowsHost {
             let shared = Arc::new(CaptureSharedState::new(false, false, ControlMode::Hid));
             let (tx, rx) = mpsc::channel::<Frame>(STREAM_CHANNEL_CAPACITY);
             let (capture, init_info) = WgcCaptureHandle::start_monitor(
+                key.clone(),
                 mon.hmonitor,
                 mon.descriptor.name.clone(),
                 bounds,
@@ -799,6 +843,7 @@ impl Host for WindowsHost {
                     ActiveStream {
                         raw_hwnd: mon.descriptor.native_id,
                         is_display: true,
+                        display_key: Some(key.clone()),
                         background_input: false,
                         capture,
                     },
@@ -987,6 +1032,7 @@ impl Host for WindowsHost {
                 ActiveStream {
                     raw_hwnd,
                     is_display: false,
+                    display_key: None,
                     background_input,
                     capture,
                 },
@@ -1074,6 +1120,12 @@ impl Host for WindowsHost {
     ) -> Result<WindowInputReply, HostError> {
         check_input_allowed(&event, HostPlatform::Windows)?;
         if let WindowId::Display(key) = window_id {
+            if capture::is_session_locked_now() {
+                return Err(HostError::Unavailable(
+                    "Windows session is locked; unlock the workstation before sending input"
+                        .to_owned(),
+                ));
+            }
             let mon = resolve_win_monitor(key)?;
             return dispatch_display_input(
                 mon.rect_px.left,
@@ -1144,7 +1196,11 @@ impl Host for WindowsHost {
         height: f64,
     ) -> Result<WindowResizeResult, HostError> {
         if let WindowId::Display(key) = window_id {
-            let mon = resolve_win_monitor(key)?;
+            let mon = match resolve_win_monitor(key) {
+                Ok(m) => m,
+                Err(_) if capture::is_session_locked_now() => locked_placeholder_monitor(),
+                Err(e) => return Err(e),
+            };
             return Ok(WindowResizeResult {
                 requested_w: width,
                 requested_h: height,
@@ -1217,7 +1273,7 @@ impl Host for WindowsHost {
         mode: ControlMode,
     ) -> Result<ControlModeReply, HostError> {
         if let WindowId::Display(key) = window_id {
-            let mon = resolve_win_monitor(key)?;
+            let native_id = resolve_win_monitor(key).ok().map(|m| m.descriptor.native_id);
             let encoder = self
                 .inner
                 .lock()
@@ -1226,7 +1282,11 @@ impl Host for WindowsHost {
                     inner
                         .streams
                         .values()
-                        .find(|s| s.is_display && s.raw_hwnd == mon.descriptor.native_id)
+                        .find(|s| {
+                            s.is_display
+                                && (s.display_key.as_deref() == Some(key.as_str())
+                                    || native_id.is_some_and(|nid| s.raw_hwnd == nid))
+                        })
                         .map(|s| s.capture.shared.encoder_backend())
                 })
                 .unwrap_or(EncoderBackend::Mediafoundation);
@@ -1294,14 +1354,13 @@ impl Host for WindowsHost {
 
     async fn request_idr(&self, window_id: &WindowId) -> Result<(), HostError> {
         if let WindowId::Display(key) = window_id {
-            if let Ok(mon) = resolve_win_monitor(key)
-                && let Ok(inner) = self.inner.lock()
-            {
-                for s in inner
-                    .streams
-                    .values()
-                    .filter(|s| s.is_display && s.raw_hwnd == mon.descriptor.native_id)
-                {
+            let native_id = resolve_win_monitor(key).ok().map(|m| m.descriptor.native_id);
+            if let Ok(inner) = self.inner.lock() {
+                for s in inner.streams.values().filter(|s| {
+                    s.is_display
+                        && (s.display_key.as_deref() == Some(key.as_str())
+                            || native_id.is_some_and(|nid| s.raw_hwnd == nid))
+                }) {
                     s.capture.shared.request_idr();
                 }
             }
@@ -1323,14 +1382,13 @@ impl Host for WindowsHost {
         quality: QualityUpdate,
     ) -> Result<(), HostError> {
         if let WindowId::Display(key) = window_id {
-            if let Ok(mon) = resolve_win_monitor(key)
-                && let Ok(inner) = self.inner.lock()
-            {
-                for s in inner
-                    .streams
-                    .values()
-                    .filter(|s| s.is_display && s.raw_hwnd == mon.descriptor.native_id)
-                {
+            let native_id = resolve_win_monitor(key).ok().map(|m| m.descriptor.native_id);
+            if let Ok(inner) = self.inner.lock() {
+                for s in inner.streams.values().filter(|s| {
+                    s.is_display
+                        && (s.display_key.as_deref() == Some(key.as_str())
+                            || native_id.is_some_and(|nid| s.raw_hwnd == nid))
+                }) {
                     s.capture.shared.update_quality(quality);
                 }
             }

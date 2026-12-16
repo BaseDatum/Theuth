@@ -30,11 +30,10 @@ pub mod linux;
 pub use avcc::{AnnexBFramer, AvccError, FramedAccessUnit};
 pub use fallback::UnsupportedHost;
 pub use frame::{
-    ClientControlMsg, ClosedPayload, CodecKind, ErrorPayload, Frame, FrameError, FrameFlags,
-    FrameHeader, FrameType, GeometryPayload, HEADER_LEN, MAX_PAYLOAD_BYTES, MAX_QUEUED_FRAMES,
-    PointerTarget,
-    REASON_APP_QUIT, REASON_DRIVER_EXITED, REASON_REVOKED, REASON_WINDOW_CLOSED, ServerControlMsg,
-    VideoConfigPayload, WIRE_VERSION, WindowOpenAck,
+    ClientControlMsg, ClosedPayload, CodecKind, ERROR_CODE_SESSION_LOCKED, ErrorPayload, Frame,
+    FrameError, FrameFlags, FrameHeader, FrameType, GeometryPayload, HEADER_LEN, MAX_PAYLOAD_BYTES,
+    MAX_QUEUED_FRAMES, PointerTarget, REASON_APP_QUIT, REASON_DRIVER_EXITED, REASON_REVOKED,
+    REASON_WINDOW_CLOSED, ServerControlMsg, VideoConfigPayload, WIRE_VERSION, WindowOpenAck,
 };
 pub use host::{
     CapturePermissionState, ControlMode, ControlModeReply, DEFAULT_LOCAL_FPS,

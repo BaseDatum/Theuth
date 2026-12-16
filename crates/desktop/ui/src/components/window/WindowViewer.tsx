@@ -12,6 +12,7 @@ import {
   ExternalLink,
   Hand,
   Keyboard,
+  Lock,
   Maximize2,
   Minimize2,
   Monitor,
@@ -47,6 +48,9 @@ import {
   type CodecKind,
   type ControlMode,
   type DisplayDescriptor,
+  ERROR_CODE_SESSION_LOCKED,
+  type ErrorPayload,
+  FrameFlags,
   FrameType,
   type GeometryPayload,
   type HostPlatform,
@@ -355,6 +359,57 @@ function closedReasonLabel(reason: string): string {
   }
 }
 
+/** Whether a recoverable stream error frame represents a locked host session (e.g. Windows lock screen). */
+export function isSessionLockedError(err: ErrorPayload): boolean {
+  if (err.code === ERROR_CODE_SESSION_LOCKED) return true
+  if (!err.recoverable) return false
+  const lower = err.message.toLowerCase()
+  return (
+    lower.includes('session locked') ||
+    lower.includes('session is locked') ||
+    lower.includes('is locked — unlock')
+  )
+}
+
+/** Extract a human-readable machine name from the viewer's initial title or friendly engine label. */
+export function lockedMachineLabel(title?: string, engine?: string): string | null {
+  const trimmedTitle = title?.trim() ?? ''
+  if (trimmedTitle) {
+    // e.g. "P50 Desktop" -> "P50"
+    if (trimmedTitle.endsWith(' Desktop') && trimmedTitle.length > ' Desktop'.length) {
+      return trimmedTitle.slice(0, -' Desktop'.length).trim() || null
+    }
+    // e.g. "P50 · \\.\DISPLAY1" -> "P50" (ignore generic "Desktop · ...")
+    const sep = trimmedTitle.indexOf(' · ')
+    if (sep > 0) {
+      const prefix = trimmedTitle.slice(0, sep).trim()
+      if (prefix && !/^desktop$/i.test(prefix)) return prefix
+    }
+  }
+  const trimmedEngine = engine?.trim() ?? ''
+  // Avoid surfacing opaque hex/UUID peer IDs when a friendly name is absent.
+  if (
+    trimmedEngine &&
+    !/^(?:[0-9a-f]{8,}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i.test(trimmedEngine)
+  ) {
+    return trimmedEngine
+  }
+  return null
+}
+
+/** Format the user-facing locked overlay copy, preferring the mesh node's friendly name. */
+export function formatLockedMessage(title?: string, engine?: string, hostMessage?: string): string {
+  const label = lockedMachineLabel(title, engine)
+  if (label) {
+    return `${label} is locked — unlock it to view; the view resumes automatically`
+  }
+  const trimmedHost = hostMessage?.trim() ?? ''
+  if (trimmedHost && trimmedHost.toLowerCase().includes('unlock')) {
+    return trimmedHost
+  }
+  return 'This machine is locked — unlock it to view; the view resumes automatically'
+}
+
 // ---------------------------------------------------------------------------
 // Capability-driven header bar (§4.2) — exported for direct unit testing
 // ---------------------------------------------------------------------------
@@ -381,6 +436,8 @@ export interface WindowToolbarProps {
   touchMode: TouchMode
   /** Whole-desktop mode (`windowId` starts with `display-`): viewing is default, take control is explicit toggle. */
   isDesktop?: boolean
+  /** True while the remote workstation session is locked and waiting for unlock to auto-resume. */
+  locked?: boolean
   /** Whether the user has explicitly toggled Take control in whole-desktop mode. */
   desktopTakingControl?: boolean
   /** Whether the host permits taking control in whole-desktop mode (policy + OS input permission). */
@@ -426,8 +483,9 @@ export function WindowToolbar(p: WindowToolbarProps) {
     null
   const zoom = p.zoom ?? 1
 
-  const dotColor =
-    p.conn === 'connected'
+  const dotColor = p.locked
+    ? 'bg-amber-500'
+    : p.conn === 'connected'
       ? 'bg-emerald-500'
       : p.conn === 'failed' || p.conn === 'closed'
         ? 'bg-destructive'
@@ -444,9 +502,9 @@ export function WindowToolbar(p: WindowToolbarProps) {
     >
       {/* Connection status dot + codec/encoder pill */}
       <span
-        data-window-status={p.conn}
+        data-window-status={p.locked ? 'locked' : p.conn}
         className="inline-flex shrink-0 items-center gap-1.5"
-        title={caps ? `Encoder: ${caps.encoder} (${caps.platform})` : p.conn}
+        title={p.locked ? 'Locked — resumes automatically on unlock' : caps ? `Encoder: ${caps.encoder} (${caps.platform})` : p.conn}
       >
         <span className={cn('size-2 rounded-full', dotColor)} aria-hidden />
         <span
@@ -458,18 +516,18 @@ export function WindowToolbar(p: WindowToolbarProps) {
         </span>
       </span>
 
-      {/* Whole-desktop viewing/controlling state badge */}
+      {/* Whole-desktop viewing/controlling/locked state badge */}
       {isDesktop && (
         <span
-          data-desktop-control-state={desktopControlling ? 'controlling' : 'viewing'}
+          data-desktop-control-state={p.locked ? 'locked' : desktopControlling ? 'controlling' : 'viewing'}
           className={cn(
             'shrink-0 rounded px-1.5 py-0.5 text-[11px] font-medium',
-            desktopControlling
+            p.locked || desktopControlling
               ? 'bg-amber-500/20 text-amber-600 dark:text-amber-300'
               : 'bg-layer-2 text-fg-tertiary',
           )}
         >
-          {desktopControlling ? 'controlling' : 'viewing'}
+          {p.locked ? 'locked' : desktopControlling ? 'controlling' : 'viewing'}
         </span>
       )}
 
@@ -846,6 +904,7 @@ export function WindowViewer({
   const [attempt, setAttempt] = useState(0)
   const [forceJpeg, setForceJpeg] = useState(false)
   const [bannerError, setBannerError] = useState<{ message: string; recoverable: boolean } | null>(null)
+  const [sessionLocked, setSessionLocked] = useState<string | null>(null)
   const [closedReason, setClosedReason] = useState<string | null>(null)
 
   const [codec, setCodec] = useState<CodecKind>('avc1')
@@ -882,7 +941,8 @@ export function WindowViewer({
   logicalSizeRef.current = { w: logicalW, h: logicalH }
   const decodedSizeRef = useRef({ w: 0, h: 0 })
   // Whole-desktop mode starts in view-only mode; zero input is sent until Take control is toggled.
-  const effectiveInteractive = isDesktopView ? interactive && desktopTakingControl : interactive
+  const effectiveInteractive =
+    sessionLocked !== null ? false : isDesktopView ? interactive && desktopTakingControl : interactive
   const resizeCapRef = useRef(false)
   resizeCapRef.current = Boolean(
     !isDesktopView && capabilities?.resize && syncSize && conn === 'connected' && effectiveInteractive,
@@ -946,6 +1006,7 @@ export function WindowViewer({
       setDegradedInplace(reply.degraded_inplace)
       setCapabilities(reply.capabilities)
       setBannerError(null)
+      setSessionLocked(null)
       setClosedReason(null)
       if (reply.title) onTitleChange?.(reply.title)
     },
@@ -995,6 +1056,7 @@ export function WindowViewer({
     let connected = false
 
     setConn(consecutiveFailuresRef.current === 0 ? 'connecting' : 'reconnecting')
+    setSessionLocked(null)
     setClosedReason(null)
 
     const isRemote = !client.loopback || Boolean(engine)
@@ -1085,9 +1147,20 @@ export function WindowViewer({
           }
           switch (frame.header.frameType) {
             case FrameType.VideoConfig:
+              decoder?.handleFrame(frame)
+              break
             case FrameType.VideoKey:
             case FrameType.VideoDelta:
             case FrameType.JpegFrame:
+              setSessionLocked(null)
+              setBannerError((prev) => (prev?.recoverable ? null : prev))
+              setCodec(
+                frame.header.frameType === FrameType.JpegFrame
+                  ? 'jpeg'
+                  : (frame.header.flags & FrameFlags.CODEC_HEVC) !== 0
+                    ? 'hvc1'
+                    : 'avc1',
+              )
               if (frame.header.logicalW > 0 && frame.header.logicalH > 0) {
                 setLogicalW(frame.header.logicalW)
                 setLogicalH(frame.header.logicalH)
@@ -1112,6 +1185,7 @@ export function WindowViewer({
               } catch {
                 setClosedReason('window_closed')
               }
+              setSessionLocked(null)
               setDesktopTakingControl(false)
               setConn('closed')
               dead = true
@@ -1120,11 +1194,18 @@ export function WindowViewer({
             case FrameType.Error:
               try {
                 const err = decodeErrorPayload(frame.payload)
-                setBannerError(err)
-                if (!err.recoverable) {
-                  setConn('failed')
-                  dead = true
-                  ch.close(1000)
+                if (isSessionLockedError(err)) {
+                  setSessionLocked(err.message)
+                  setDesktopTakingControl(false)
+                  setBannerError(null)
+                } else {
+                  setBannerError(err)
+                  if (!err.recoverable) {
+                    setSessionLocked(null)
+                    setConn('failed')
+                    dead = true
+                    ch.close(1000)
+                  }
                 }
               } catch {
                 // Ignore malformed error payload.
@@ -1835,6 +1916,7 @@ export function WindowViewer({
     setFirstFrame(false)
     consecutiveFailuresRef.current = 0
     setClosedReason(null)
+    setSessionLocked(null)
     setBannerError(null)
     setAttempt((n) => n + 1)
   }, [])
@@ -1881,6 +1963,7 @@ export function WindowViewer({
     setDesktopTakingControl(false)
     setZoomState({ zoom: 1, panX: 0, panY: 0 })
     setClosedReason(null)
+    setSessionLocked(null)
     setBannerError(null)
   }, [activeWindowId])
 
@@ -1892,6 +1975,7 @@ export function WindowViewer({
     consecutiveFailuresRef.current = 0
     setForceJpeg(false)
     setClosedReason(null)
+    setSessionLocked(null)
     setBannerError(null)
     setAttempt((n) => n + 1)
   }, [])
@@ -1954,8 +2038,9 @@ export function WindowViewer({
         showTouchModeToggle={touchPrimary}
         touchMode={touchMode}
         isDesktop={isDesktopView}
+        locked={sessionLocked !== null}
         desktopTakingControl={desktopTakingControl}
-        desktopCanControl={interactive}
+        desktopCanControl={interactive && sessionLocked === null}
         displays={displays}
         activeDisplayId={activeWindowId}
         zoom={zoomState.zoom}
@@ -2076,6 +2161,20 @@ export function WindowViewer({
             }
           }}
         />
+
+        {/* Locked workstation state overlay — resumes automatically on unlock (no error / Reconnect button) */}
+        {conn === 'connected' && sessionLocked !== null && (
+          <div
+            role="status"
+            data-window-locked=""
+            className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-neutral-950/85 p-4 text-center text-sm text-neutral-200"
+          >
+            <Lock className="size-6 text-amber-400" aria-hidden />
+            <p className="max-w-md wrap-anywhere">
+              {formatLockedMessage(initialTitle, engine, sessionLocked)}
+            </p>
+          </div>
+        )}
 
         {/* Status / error / closed overlay */}
         {conn !== 'connected' && (
