@@ -58,7 +58,7 @@ import { attach, attachRef, drop, expand, type Pastes, reconcileShelved, type Sh
 import { pasteText } from '@/lib/paste-markdown'
 import { applyText } from '@/lib/text-edit'
 import { MENU_EDIT_EVENT } from '@/lib/menuEditRouter'
-import { isDesktop, touch } from '@/lib/platform'
+import { isDesktop, isIos, touch } from '@/lib/platform'
 import { sessionLocation } from '@/lib/session-location'
 import { engineLabel, ownerUnreachable, parkIfOffline, retryNotOwner, routed, sessionDraining, useOwnerOffline } from '@/lib/owner'
 import { VIEW, isPrivate, usePrivate } from '@/lib/private'
@@ -777,7 +777,7 @@ export function Composer({
       api,
       text.slice(0, at),
       text.slice(at),
-      useEngines.getState().active !== LOCAL,
+      useEngines.getState().active !== LOCAL || isIos(),
       false,
       dictationCommands(harnessCommands),
       composerId,

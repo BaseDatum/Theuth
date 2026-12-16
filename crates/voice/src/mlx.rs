@@ -30,18 +30,21 @@ const COMPLETE: &str = ".complete";
 pub const MAX_FAILURES: u32 = 3;
 const MODEL_RATE: usize = 16_000;
 
-/// `voice.stt_engine` (202 §5): which model makes whole-utterance text.
+/// `voice.stt_engine` (202 §5, 247 §6): which model makes whole-utterance text.
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
 )]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
 pub enum SttEngine {
-    /// Parakeet TDT v3, ONNX int8, built in.
-    #[default]
+    /// Parakeet TDT v3, ONNX int8, built in (default on desktop).
+    #[cfg_attr(not(target_os = "ios"), default)]
     Onnx,
     /// Parakeet TDT v3 on MLX (Apple silicon), after an explicit download.
     Mlx,
+    /// Apple on-device SpeechAnalyzer / SpeechTranscriber (macOS 26+ / iOS 26+, default on iOS).
+    #[cfg_attr(target_os = "ios", default)]
+    Apple,
 }
 
 /// Where the MLX engine stands (202 §4); the settings UI shows it.
@@ -72,7 +75,7 @@ pub enum MlxState {
     },
 }
 
-/// `voice_mlx_status` (202 §4, §5): the engine in effect and where MLX stands.
+/// `voice_mlx_status` (202 §4, §5; 247 §6): the engine in effect, where MLX stands, and Apple STT availability.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct MlxStatus {
@@ -82,6 +85,9 @@ pub struct MlxStatus {
     pub available: bool,
     /// Download / readiness of the MLX weights.
     pub state: MlxState,
+    /// Apple on-device SpeechAnalyzer availability and visible fallback reason (247 §6).
+    #[serde(default)]
+    pub apple: crate::apple::AppleStatus,
 }
 
 /// The MLX model is compiled into this build.
@@ -119,13 +125,14 @@ pub fn state(data_dir: &Path) -> MlxState {
     }
 }
 
-/// [`state`] plus the engine in effect.
+/// [`state`] plus the engine in effect and Apple STT readiness.
 pub fn status(data_dir: &Path) -> MlxStatus {
     let state = state(data_dir);
     MlxStatus {
         engine: selected(),
         available: !matches!(state, MlxState::Unavailable { .. }),
         state,
+        apple: crate::apple::status(),
     }
 }
 
@@ -628,6 +635,8 @@ impl Whole for Mlx {
 /// until then. Publishes the engine to the live paths and the voice-note path ([`current`]) and
 /// prewarms it when installed; [`switch`] calls it again at run time.
 pub fn select(engine: SttEngine, data_dir: &Path, idle: Duration) -> Option<Arc<Mlx>> {
+    let mut apple_engine: Option<Arc<crate::apple::Apple>> = None;
+    let mut live_whole: Option<Arc<dyn Whole>> = None;
     let m = match engine {
         SttEngine::Onnx => None,
         SttEngine::Mlx if !compiled() => {
@@ -645,10 +654,33 @@ pub fn select(engine: SttEngine, data_dir: &Path, idle: Duration) -> Option<Arc<
                     model_dir(data_dir).display()
                 );
             }
+            live_whole = Some(m.clone() as Arc<dyn Whole>);
             Some(m)
         }
+        SttEngine::Apple => {
+            let st = crate::apple::status();
+            match &st.state {
+                crate::apple::AppleState::Ready { locale } => {
+                    tracing::info!(
+                        "voice: stt_engine apple: whole-utterance text on Apple SpeechAnalyzer ({locale}, on-device)"
+                    );
+                }
+                crate::apple::AppleState::Unavailable { reason } => {
+                    tracing::warn!(
+                        "voice: stt_engine apple: {reason}; falling back to the ONNX engine"
+                    );
+                }
+            }
+            if crate::apple::compiled() {
+                let a = crate::apple::Apple::new(None);
+                live_whole = Some(a.clone() as Arc<dyn Whole>);
+                apple_engine = Some(a);
+            }
+            None
+        }
     };
-    set_live(m.clone().map(|m| m as Arc<dyn Whole>));
+    crate::apple::set_current(apple_engine);
+    set_live(live_whole);
     *SELECTED.write() = Selected {
         engine,
         idle: Some(idle),
@@ -666,7 +698,7 @@ struct Selected {
 
 static SELECTED: LazyLock<RwLock<Selected>> = LazyLock::new(|| {
     RwLock::new(Selected {
-        engine: SttEngine::Onnx,
+        engine: SttEngine::default(),
         idle: None,
         mlx: None,
     })
@@ -899,18 +931,25 @@ mod tests {
         assert_eq!(c.stt_engine, SttEngine::Onnx);
         let c: C = serde_json::from_str(r#"{"stt_engine":"mlx"}"#).unwrap();
         assert_eq!(c.stt_engine, SttEngine::Mlx);
+        let c: C = serde_json::from_str(r#"{"stt_engine":"apple"}"#).unwrap();
+        assert_eq!(c.stt_engine, SttEngine::Apple);
         let dir = std::env::temp_dir().join(format!("theuth-mlx-{}", uuid::Uuid::now_v7()));
         assert!(select(SttEngine::Onnx, &dir, Duration::ZERO).is_none());
         assert!(live().is_none());
-        // The runtime switch (`set_stt_engine`): MLX published to both paths, then cleared.
+        // The runtime switch (`set_stt_engine`): MLX published to both paths, then Apple, then cleared.
         switch(SttEngine::Mlx, &dir);
         assert_eq!(selected(), SttEngine::Mlx);
         assert_eq!(current().is_some(), compiled());
         assert_eq!(live().is_some(), compiled());
         let held = current();
+        switch(SttEngine::Apple, &dir);
+        assert_eq!(selected(), SttEngine::Apple);
+        assert!(current().is_none());
+        assert_eq!(crate::apple::current().is_some(), crate::apple::compiled());
+        assert_eq!(live().is_some(), crate::apple::compiled());
         switch(SttEngine::Onnx, &dir);
         assert_eq!(selected(), SttEngine::Onnx);
-        assert!(current().is_none() && live().is_none());
+        assert!(current().is_none() && crate::apple::current().is_none() && live().is_none());
         // An utterance that took the engine before the switch keeps it.
         assert_eq!(held.is_some(), compiled());
         // Not downloaded (and, without the feature, not compiled): nothing is ready, ONNX runs.

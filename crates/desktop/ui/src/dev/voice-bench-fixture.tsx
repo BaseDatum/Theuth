@@ -66,7 +66,12 @@ bootRealApp({
   path: '/settings/dictation',
   rows: [],
   answers: {
-    voice_mlx_status: () => ({ engine: 'onnx', available: true, state: { state: 'absent' } }),
+    voice_mlx_status: () => ({
+      engine: 'onnx',
+      available: true,
+      state: { state: 'absent' },
+      apple: { available: true, state: { state: 'ready', locale: 'en_US' } },
+    }),
     voice_settings: () => ({ shape: { enabled: true, composer: 'full', phone: 'full' }, end_commands: { send: ['send it'], scratch: ['scratch that'], literal: 'literal' }, polish_enabled: true }),
     voice_bench_last: () => (state === 'empty' || state === 'running' ? null : run),
     voice_bench: () => new Promise(() => {}),

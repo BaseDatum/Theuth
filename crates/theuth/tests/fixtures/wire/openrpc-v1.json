@@ -172933,16 +172933,21 @@
         "type": "string"
       },
       "method.talk.input.SttEngine": {
-        "description": "`voice.stt_engine` (202 §5): which model makes whole-utterance text.",
+        "description": "`voice.stt_engine` (202 §5, 247 §6): which model makes whole-utterance text.",
         "oneOf": [
           {
             "const": "onnx",
-            "description": "Parakeet TDT v3, ONNX int8, built in.",
+            "description": "Parakeet TDT v3, ONNX int8, built in (default on desktop).",
             "type": "string"
           },
           {
             "const": "mlx",
             "description": "Parakeet TDT v3 on MLX (Apple silicon), after an explicit download.",
+            "type": "string"
+          },
+          {
+            "const": "apple",
+            "description": "Apple on-device SpeechAnalyzer / SpeechTranscriber (macOS 26+ / iOS 26+, default on iOS).",
             "type": "string"
           }
         ]
@@ -173127,6 +173132,69 @@
             "type": "string"
           }
         ]
+      },
+      "method.talk.output.AppleState": {
+        "description": "Readiness state of Apple's on-device `SpeechAnalyzer` backend (247 §3, §6).",
+        "oneOf": [
+          {
+            "description": "Cannot run on-device here (non-Apple OS, OS older than macOS 26 / iOS 26, or locale lacks an installed on-device model).",
+            "properties": {
+              "reason": {
+                "description": "Human-readable reason surfaced in Settings › Voice and engine logs.",
+                "type": "string"
+              },
+              "state": {
+                "const": "unavailable",
+                "type": "string"
+              }
+            },
+            "required": [
+              "state",
+              "reason"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Ready to transcribe on-device for `locale` with no model download.",
+            "properties": {
+              "locale": {
+                "description": "Resolved system locale identifier (e.g. `en_US`).",
+                "type": "string"
+              },
+              "state": {
+                "const": "ready",
+                "type": "string"
+              }
+            },
+            "required": [
+              "state",
+              "locale"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "method.talk.output.AppleStatus": {
+        "description": "Snapshot embedded in [`crate::mlx::MlxStatus`] (`voice_mlx_status`) so Settings › Voice can\noffer Apple Speech and explain any fallback without an extra required RPC method.",
+        "properties": {
+          "available": {
+            "description": "True iff Apple's on-device recognizer can transcribe right now.",
+            "type": "boolean"
+          },
+          "state": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.talk.output.AppleState"
+              }
+            ],
+            "description": "Readiness or visible unavailable reason."
+          }
+        },
+        "required": [
+          "available",
+          "state"
+        ],
+        "type": "object"
       },
       "method.talk.output.DictationId": {
         "description": "One dictation (mic open → mic closed). Time-ordered like [`SpeechId`].",
@@ -173772,8 +173840,23 @@
         ]
       },
       "method.talk.output.MlxStatus": {
-        "description": "`voice_mlx_status` (202 §4, §5): the engine in effect and where MLX stands.",
+        "description": "`voice_mlx_status` (202 §4, §5; 247 §6): the engine in effect, where MLX stands, and Apple STT availability.",
         "properties": {
+          "apple": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.talk.output.AppleStatus"
+              }
+            ],
+            "default": {
+              "available": false,
+              "state": {
+                "reason": "Apple speech recognition requires macOS 26 or iOS 26",
+                "state": "unavailable"
+              }
+            },
+            "description": "Apple on-device SpeechAnalyzer availability and visible fallback reason (247 §6)."
+          },
           "available": {
             "description": "MLX can run in this process; when not, `state` is `unavailable` with the reason.",
             "type": "boolean"
@@ -173798,7 +173881,8 @@
         "required": [
           "engine",
           "available",
-          "state"
+          "state",
+          "apple"
         ],
         "type": "object"
       },
@@ -174116,16 +174200,21 @@
         ]
       },
       "method.talk.output.SttEngine": {
-        "description": "`voice.stt_engine` (202 §5): which model makes whole-utterance text.",
+        "description": "`voice.stt_engine` (202 §5, 247 §6): which model makes whole-utterance text.",
         "oneOf": [
           {
             "const": "onnx",
-            "description": "Parakeet TDT v3, ONNX int8, built in.",
+            "description": "Parakeet TDT v3, ONNX int8, built in (default on desktop).",
             "type": "string"
           },
           {
             "const": "mlx",
             "description": "Parakeet TDT v3 on MLX (Apple silicon), after an explicit download.",
+            "type": "string"
+          },
+          {
+            "const": "apple",
+            "description": "Apple on-device SpeechAnalyzer / SpeechTranscriber (macOS 26+ / iOS 26+, default on iOS).",
             "type": "string"
           }
         ]
@@ -174712,6 +174801,69 @@
             "type": "string"
           }
         ]
+      },
+      "method.talk.receiver.AppleState": {
+        "description": "Readiness state of Apple's on-device `SpeechAnalyzer` backend (247 §3, §6).",
+        "oneOf": [
+          {
+            "description": "Cannot run on-device here (non-Apple OS, OS older than macOS 26 / iOS 26, or locale lacks an installed on-device model).",
+            "properties": {
+              "reason": {
+                "description": "Human-readable reason surfaced in Settings › Voice and engine logs.",
+                "type": "string"
+              },
+              "state": {
+                "const": "unavailable",
+                "type": "string"
+              }
+            },
+            "required": [
+              "state",
+              "reason"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Ready to transcribe on-device for `locale` with no model download.",
+            "properties": {
+              "locale": {
+                "description": "Resolved system locale identifier (e.g. `en_US`).",
+                "type": "string"
+              },
+              "state": {
+                "const": "ready",
+                "type": "string"
+              }
+            },
+            "required": [
+              "state",
+              "locale"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "method.talk.receiver.AppleStatus": {
+        "description": "Snapshot embedded in [`crate::mlx::MlxStatus`] (`voice_mlx_status`) so Settings › Voice can\noffer Apple Speech and explain any fallback without an extra required RPC method.",
+        "properties": {
+          "available": {
+            "description": "True iff Apple's on-device recognizer can transcribe right now.",
+            "type": "boolean"
+          },
+          "state": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.talk.receiver.AppleState"
+              }
+            ],
+            "description": "Readiness or visible unavailable reason."
+          }
+        },
+        "required": [
+          "available",
+          "state"
+        ],
+        "type": "object"
       },
       "method.talk.receiver.DictationId": {
         "description": "One dictation (mic open → mic closed). Time-ordered like [`SpeechId`].",
@@ -175329,8 +175481,23 @@
         ]
       },
       "method.talk.receiver.MlxStatus": {
-        "description": "`voice_mlx_status` (202 §4, §5): the engine in effect and where MLX stands.",
+        "description": "`voice_mlx_status` (202 §4, §5; 247 §6): the engine in effect, where MLX stands, and Apple STT availability.",
         "properties": {
+          "apple": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.talk.receiver.AppleStatus"
+              }
+            ],
+            "default": {
+              "available": false,
+              "state": {
+                "reason": "Apple speech recognition requires macOS 26 or iOS 26",
+                "state": "unavailable"
+              }
+            },
+            "description": "Apple on-device SpeechAnalyzer availability and visible fallback reason (247 §6)."
+          },
           "available": {
             "description": "MLX can run in this process; when not, `state` is `unavailable` with the reason.",
             "type": "boolean"
@@ -175662,16 +175829,21 @@
         ]
       },
       "method.talk.receiver.SttEngine": {
-        "description": "`voice.stt_engine` (202 §5): which model makes whole-utterance text.",
+        "description": "`voice.stt_engine` (202 §5, 247 §6): which model makes whole-utterance text.",
         "oneOf": [
           {
             "const": "onnx",
-            "description": "Parakeet TDT v3, ONNX int8, built in.",
+            "description": "Parakeet TDT v3, ONNX int8, built in (default on desktop).",
             "type": "string"
           },
           {
             "const": "mlx",
             "description": "Parakeet TDT v3 on MLX (Apple silicon), after an explicit download.",
+            "type": "string"
+          },
+          {
+            "const": "apple",
+            "description": "Apple on-device SpeechAnalyzer / SpeechTranscriber (macOS 26+ / iOS 26+, default on iOS).",
             "type": "string"
           }
         ]

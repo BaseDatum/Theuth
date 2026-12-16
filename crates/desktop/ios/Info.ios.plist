@@ -6,6 +6,8 @@
   <string>theuth uses the camera to scan pairing and contact QR codes.</string>
   <key>NSMicrophoneUsageDescription</key>
   <string>theuth uses the microphone for live Talk voice calls and voice notes with your harness.</string>
+  <key>NSSpeechRecognitionUsageDescription</key>
+  <string>theuth transcribes your voice input on-device using Apple speech recognition.</string>
   <key>UIBackgroundModes</key>
   <array>
     <string>audio</string>

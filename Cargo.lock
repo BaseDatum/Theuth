@@ -6163,6 +6163,7 @@ dependencies = [
  "tracing-appender",
  "tracing-subscriber",
  "uuid",
+ "voice-apple",
  "web",
  "windows-sys 0.61.2",
  "winstream",
@@ -28371,11 +28372,21 @@ dependencies = [
  "tracing",
  "ts-rs",
  "uuid",
+ "voice-apple",
  "voice-mlx",
  "wavekat-vad",
  "wire",
  "wiremock",
  "xn",
+]
+
+[[package]]
+name = "voice-apple"
+version = "2.22.2"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
