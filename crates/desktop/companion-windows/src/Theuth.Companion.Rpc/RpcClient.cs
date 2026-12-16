@@ -37,9 +37,18 @@ public sealed partial class RpcClient : IAsyncDisposable
         public readonly Action<byte[]>? OnResult = onResult;
     }
 
+    /// <summary>How long a socket must stay up before a later drop redials from the shortest backoff again (176 K3).</summary>
+    public static readonly TimeSpan StableAfter = TimeSpan.FromSeconds(10);
+
+    /// <summary>Maximum reassembled WebSocket message size (64 MiB, matching macOS <c>maximumMessageSize = 64 &lt;&lt; 20</c>).</summary>
+    public const int MaxMessageBytes = 64 * 1024 * 1024;
+
     private readonly Func<EngineLocation?> locate;
     private readonly Action<State> onState;
     private readonly Action<byte[]> onEvent;
+    private readonly TimeSpan stableAfter;
+    private readonly int maxMessageBytes;
+    private readonly Func<TimeSpan, CancellationToken, Task> delay;
     private readonly object gate = new();
     private readonly SemaphoreSlim sendLock = new(1, 1);
     private readonly Dictionary<int, Pending> pending = new();
@@ -60,10 +69,35 @@ public sealed partial class RpcClient : IAsyncDisposable
 
     /// <summary><paramref name="locate"/> runs before every dial; null (no token yet) waits and retries like a lost socket.</summary>
     public RpcClient(Func<EngineLocation?> locate, Action<State> onState, Action<byte[]> onEvent)
+        : this(locate, onState, onEvent, StableAfter, MaxMessageBytes, Task.Delay) { }
+
+    /// <summary>Test seam with injectable stability window, frame cap, and delay clock.</summary>
+    internal RpcClient(
+        Func<EngineLocation?> locate,
+        Action<State> onState,
+        Action<byte[]> onEvent,
+        TimeSpan stableAfter,
+        int maxMessageBytes,
+        Func<TimeSpan, CancellationToken, Task> delay)
     {
         this.locate = locate;
         this.onState = onState;
         this.onEvent = onEvent;
+        this.stableAfter = stableAfter;
+        this.maxMessageBytes = maxMessageBytes;
+        this.delay = delay;
+    }
+
+    /// <summary>Appends <c>client=companion</c> to the WebSocket URL (176 C3: engine ws open/close logs name this socket <c>companion</c>).</summary>
+    internal static Uri ConnectUri(Uri baseUri)
+    {
+        var b = new UriBuilder(baseUri);
+        var q = b.Query.TrimStart('?');
+        if (!q.Split('&', StringSplitOptions.RemoveEmptyEntries).Any(p => p.StartsWith("client=", StringComparison.Ordinal)))
+        {
+            b.Query = q.Length == 0 ? "client=companion" : q + "&client=companion";
+        }
+        return b.Uri;
     }
 
     // MARK: lifecycle
@@ -150,7 +184,7 @@ public sealed partial class RpcClient : IAsyncDisposable
                 bool connected = false;
                 try
                 {
-                    await ws.ConnectAsync(location.Url, ct).ConfigureAwait(false);
+                    await ws.ConnectAsync(ConnectUri(location.Url), ct).ConfigureAwait(false);
                     connected = true;
                 }
                 catch (Exception) when (!ct.IsCancellationRequested) { }
@@ -173,14 +207,19 @@ public sealed partial class RpcClient : IAsyncDisposable
                         }
                         socket = ws;
                         open = true;
-                        attempt = 0;
                         subscriptionId = null;
                         subscribing = false;
                         subscribe = wantsEvents;
                     }
                     Notify(State.Open);
                     if (subscribe) _ = IssueSubscriptionAsync();
+                    // 176 K3: connecting only proves the upgrade (an engine that accepts and drops would redial at 1 s forever).
+                    // Backoff resets once the socket stays up for StableAfter, or on the first RPC call that succeeds (Dispatch).
+                    using var stabilityCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    var stabilityTask = MarkStableAfterAsync(ws, stabilityCts.Token);
                     await ReceiveLoopAsync(ws, ct).ConfigureAwait(false);
+                    stabilityCts.Cancel();
+                    try { await stabilityTask.ConfigureAwait(false); } catch (Exception) { }
                     Lost(ws);
                     lock (gate)
                     {
@@ -195,14 +234,30 @@ public sealed partial class RpcClient : IAsyncDisposable
 
             // Capped exponential backoff (1 s → 30 s), then dial again (re-locating the engine).
             Notify(State.Reconnecting);
-            double delay;
+            double backoffSecs;
             lock (gate)
             {
-                delay = Math.Min(30.0, Math.Pow(2.0, attempt));
+                backoffSecs = Math.Min(30.0, Math.Pow(2.0, attempt));
                 attempt += 1;
             }
-            try { await Task.Delay(TimeSpan.FromSeconds(delay), ct).ConfigureAwait(false); }
+            try { await delay(TimeSpan.FromSeconds(backoffSecs), ct).ConfigureAwait(false); }
             catch (OperationCanceledException) { return; }
+        }
+    }
+
+    private async Task MarkStableAfterAsync(ClientWebSocket ws, CancellationToken ct)
+    {
+        try
+        {
+            await delay(stableAfter, ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+        lock (gate)
+        {
+            if (open && ReferenceEquals(socket, ws)) attempt = 0;
         }
     }
 
@@ -216,6 +271,7 @@ public sealed partial class RpcClient : IAsyncDisposable
             {
                 var r = await ws.ReceiveAsync(buffer, ct).ConfigureAwait(false);
                 if (r.MessageType == WebSocketMessageType.Close) return;
+                if (message.Length + r.Count > maxMessageBytes) return;
                 message.Write(buffer, 0, r.Count);
                 if (!r.EndOfMessage) continue;
                 var data = message.ToArray();
@@ -409,6 +465,10 @@ public sealed partial class RpcClient : IAsyncDisposable
                 return;
             }
             var result = root.TryGetProperty("result", out var r) ? Encoding.UTF8.GetBytes(r.GetRawText()) : "null"u8.ToArray();
+            lock (gate)
+            {
+                if (open) attempt = 0; // 176 K3: a successful RPC proves the connection is healthy
+            }
             try { p.OnResult?.Invoke(result); }
             catch (Exception) { }
             p.Result.TrySetResult(result);

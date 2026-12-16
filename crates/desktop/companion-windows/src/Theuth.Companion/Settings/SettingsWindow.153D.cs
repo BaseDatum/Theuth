@@ -32,7 +32,7 @@ internal sealed partial class SettingsWindow
         Toggle(page, "Check that the text landed", "settings-anyapp-check-landed", prefs.CheckPasteLanded, on => Write(AnyAppPrefs.CheckPasteLandedKey, on));
         Caption(page, "On (leave): your clipboard keeps the dictated text instead of getting its contents back. The check reads the field at 150, 350 and 1000 ms; a paste that never landed opens a card with the words.");
         Toggle(page, "Pause media while dictating", "settings-anyapp-pause-media", prefs.PauseMedia, on => Write(AnyAppPrefs.PauseMediaKey, on));
-        Caption(page, "Pauses playing media through Windows media controls and resumes it when dictation ends (falls back to Play/Pause if unavailable).");
+        Caption(page, "Pauses the active Windows media session while you dictate and resumes it when you finish (only if it was playing). Falls back to the Play/Pause key when Windows media sessions are unavailable.");
         Toggle(page, "Type short text directly", "settings-anyapp-direct", prefs.DirectInsertion, on => Write(AnyAppPrefs.DirectInsertionKey, on));
         Caption(page, "Off: every sentence is pasted — typed keystrokes can drop characters in some apps (Notepad). On: up to 60 characters are typed without touching the clipboard.");
 
@@ -73,7 +73,7 @@ internal sealed partial class SettingsWindow
                 for (int k = 0; k < 4; k++) row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
                 var name = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
                 name.Children.Add(new TextBlock { Text = AppProfileList.Label(p), TextTrimming = TextTrimming.CharacterEllipsis });
-                if (AppProfileList.Removable(p)) name.Children.Add(new TextBlock { Text = id, FontSize = 11, Opacity = 0.6, FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Cascadia Mono, Consolas") });
+                if (AppProfileList.Removable(p)) name.Children.Add(new TextBlock { Text = id, FontSize = 12, Foreground = Theuth.Companion.Ui.Theme.Brush(NativeLook.TextSecondary, ElementTheme.Default), FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Cascadia Mono, Consolas") });
                 row.Children.Add(name);
                 CheckBox Box(string label, bool value, int col, Func<AppProfile, bool, AppProfile> set)
                 {
@@ -95,7 +95,7 @@ internal sealed partial class SettingsWindow
                 row.Children.Add(remove);
                 list.Children.Add(row);
             }
-            if (rows.Count == 0) list.Children.Add(new TextBlock { Text = "No apps yet: every app is dictated into with polish and learn off.", Opacity = 0.7 });
+            if (rows.Count == 0) list.Children.Add(new TextBlock { Text = "No apps yet: every app is dictated into with polish and learn off.", FontSize = 12, Foreground = Theuth.Companion.Ui.Theme.Brush(NativeLook.TextTertiary, ElementTheme.Default) });
             addDefault.Visibility = AppProfileList.HasDefault(rows) ? Visibility.Collapsed : Visibility.Visible;
         }
 

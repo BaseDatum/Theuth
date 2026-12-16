@@ -50,6 +50,7 @@ internal sealed partial class ShortcutRecorder : Button
     private readonly SettingsModel model;
     private readonly TextBlock text = new() { FontSize = 12, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextAlignment = TextAlignment.Center };
     private bool recording;
+    private bool suspendedHotkeys;
     /// <summary>153 §12.6: the left/right modifier pressed alone since recording began (0 = none, or another key came too).</summary>
     private ushort loneModifier;
 
@@ -69,6 +70,14 @@ internal sealed partial class ShortcutRecorder : Button
         PreviewKeyDown += OnPreviewKeyDown;
         PreviewKeyUp += OnPreviewKeyUp;
         LostFocus += (_, _) => { if (recording) End(); };
+        Unloaded += (_, _) =>
+        {
+            if (recording || suspendedHotkeys)
+            {
+                recording = false;
+                RestoreHotkeys();
+            }
+        };
         Redraw();
     }
 
@@ -99,6 +108,11 @@ internal sealed partial class ShortcutRecorder : Button
     {
         recording = true;
         loneModifier = 0;
+        if (!suspendedHotkeys && Hotkeys.Current is { } hk)
+        {
+            hk.Suspend();
+            suspendedHotkeys = true;
+        }
         Focus(FocusState.Programmatic);
         Redraw();
     }
@@ -106,7 +120,15 @@ internal sealed partial class ShortcutRecorder : Button
     private void End()
     {
         recording = false;
+        RestoreHotkeys();
         Redraw();
+    }
+
+    private void RestoreHotkeys()
+    {
+        if (!suspendedHotkeys) return;
+        suspendedHotkeys = false;
+        Hotkeys.Current?.Resume();
     }
 
     private void OnPreviewKeyDown(object sender, KeyRoutedEventArgs e)

@@ -40,7 +40,7 @@ internal sealed class WW3Install : IDisposable
         var settings = Settings.SettingsModel.Shared.Store;
         var island = new IslandController(store, dispatcher, settings);
         var point = new PointController(store, dispatcher, island, surfaces.Hotkeys, () => island.PointSettings, store.Speaker); // the ONE shared speaker (spoken replies)
-        island.EyeChanged += hidden => point.SetHiddenFromCapture(hidden);
+        island.EyeChanged += hidden => { point.SetHiddenFromCapture(hidden); Ui.ToolWindow.SetAllHiddenFromCapture(hidden, island.Window.Hwnd); };
         // 149 R2: WW2's seam — P on a card (attach the screen to its reply) and the rail's point glyph (a locked gesture).
         store.InstallWw3();
         surfaces.PointRequested += card => point.OnPointRequested(card?.Item.Session);

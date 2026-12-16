@@ -232,6 +232,33 @@ public sealed class StoreModel149Tests
         Assert.Equal(new[] { "down voiceKey", "up voiceKey 250" }, seen);
     }
 
+    [Fact]
+    public async Task RefetchThrottlesListSessionsToThirtySecondsAndResetsOnReconnect()
+    {
+        engine.Sessions = ValueList.Of(new SessionSummary { Id = "s1", Title = "one" });
+        await store.Refetch();
+        Assert.Equal(1, engine.Calls.Count(c => c == "list_sessions"));
+        Assert.Equal(1, engine.Calls.Count(c => c == "mesh_status"));
+
+        // 5 s later: refetch runs mesh_status and sessions_status, but skips list_sessions (keeps cached sessions).
+        clock.Advance(5);
+        await store.Refetch();
+        Assert.Equal(1, engine.Calls.Count(c => c == "list_sessions"));
+        Assert.Equal(2, engine.Calls.Count(c => c == "mesh_status"));
+        Assert.Single(store.Sessions);
+
+        // 25 s later (30 s since first): list_sessions rides along again.
+        clock.Advance(25);
+        await store.Refetch();
+        Assert.Equal(2, engine.Calls.Count(c => c == "list_sessions"));
+
+        // 4 s later after a reconnect: Connected() resets the 30 s throttle so list_sessions runs on the next refetch.
+        clock.Advance(4);
+        store.HandleState(RpcClient.State.Open);
+        await store.Refetch();
+        Assert.Equal(3, engine.Calls.Count(c => c == "list_sessions"));
+    }
+
     private static async Task WaitAsync(Func<bool> condition, double seconds = 5)
     {
         var until = DateTime.UtcNow.AddSeconds(seconds);

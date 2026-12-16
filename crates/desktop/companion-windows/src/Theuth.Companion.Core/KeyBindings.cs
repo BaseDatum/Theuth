@@ -734,3 +734,43 @@ public sealed class ModeKeySettings : IEquatable<ModeKeySettings>
     public override int GetHashCode() =>
         HashCode.Combine(DictateAnywhereEnabled, CommandKeyEnabled, ModifierOnlyKeys, GestureFor(PointMode.Ask), GestureFor(PointMode.Dictate), GestureFor(PointMode.Command));
 }
+
+/// <summary>
+/// Ref-counted suspension gate for global hotkeys while a <c>ShortcutRecorder</c> is capturing a chord (parity with
+/// <c>mac:Companion/Settings/ShortcutRecorder.swift:57-82</c>). Suspends on the 0 → 1 transition, defers any <c>Apply</c>
+/// calls received while suspended, and resumes (re-applying) on the 1 → 0 transition.
+/// </summary>
+public sealed class HotkeySuspension
+{
+    public int Depth { get; private set; }
+    public bool IsSuspended => Depth > 0;
+    public bool PendingApply { get; private set; }
+
+    /// <summary>Returns true on the 0 → 1 transition when the caller must unregister active hotkeys.</summary>
+    public bool Suspend()
+    {
+        Depth++;
+        return Depth == 1;
+    }
+
+    /// <summary>Returns true on the 1 → 0 transition when the caller must re-apply the hotkey table.</summary>
+    public bool Resume()
+    {
+        if (Depth == 0) return false;
+        Depth--;
+        if (Depth > 0) return false;
+        PendingApply = false;
+        return true;
+    }
+
+    /// <summary>Returns false while suspended (recording a pending apply for <see cref="Resume"/>); true when active.</summary>
+    public bool AllowApply()
+    {
+        if (IsSuspended)
+        {
+            PendingApply = true;
+            return false;
+        }
+        return true;
+    }
+}

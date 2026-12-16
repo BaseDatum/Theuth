@@ -30,6 +30,7 @@ internal abstract partial class ToolWindow : Window
     private bool noNonClient;
     private WindowChrome frameChrome = new(WindowBorder.SystemDefault, WindowCorners.SystemDefault, NonClientInset: 3);
     private double lastScale = 1;
+    private readonly CaptureAffinityGate captureGate;
 
     [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
     private struct StyleStruct
@@ -86,9 +87,15 @@ internal abstract partial class ToolWindow : Window
         }
         Win32.FrameChanged(Hwnd);
         ExcludedFromCapture = excludeFromCapture;
+        captureGate = new CaptureAffinityGate(excludeFromCapture);
         if (excludeFromCapture && !PInvoke.SetWindowDisplayAffinity(Hwnd, WINDOW_DISPLAY_AFFINITY.WDA_EXCLUDEFROMCAPTURE))
         {
             Log.Write($"{title}: SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE) failed {Win32.LastError()}");
+        }
+        // If the Island Eye already toggled capture visibility before this surface was constructed, defer syncing until first show (no DWM ghost).
+        if (!Flags.Shareable && excludeFromCapture && !EyeHidden)
+        {
+            captureGate.Request(hidden: false, shown: false);
         }
         AppWindow.Closing += (_, e) =>
         {
@@ -103,6 +110,62 @@ internal abstract partial class ToolWindow : Window
     /// <summary>Every tool window not closed yet (153 W153D-R3: windows created after the surfaces — the answer card, the suggestion card,
     /// the Ask bar — were never closed for good at quit, their Closing cancelled Application.Exit and the process stayed alive).</summary>
     private static readonly List<ToolWindow> Live = new();
+
+    /// <summary>Non-ToolWindow companion surfaces (e.g. <see cref="Settings.SettingsWindow"/>) that follow the Island Eye toggle.</summary>
+    private static readonly List<Action<bool>> CaptureTargets = new();
+
+    /// <summary>Current companion-wide capture exclusion state driven by the Island Eye (always false under <c>--shareable</c>).</summary>
+    public static bool EyeHidden { get; private set; } = !Flags.Shareable;
+
+    /// <summary>Registers a non-<see cref="ToolWindow"/> companion surface to follow the Island Eye toggle; returns an unregister callback.</summary>
+    public static Action RegisterCaptureTarget(Action<bool> onEyeChanged)
+    {
+        lock (CaptureTargets) CaptureTargets.Add(onEyeChanged);
+        return () => { lock (CaptureTargets) CaptureTargets.Remove(onEyeChanged); };
+    }
+
+    /// <summary>
+    /// Updates <c>WDA_EXCLUDEFROMCAPTURE</c> across all live <see cref="ToolWindow"/>s (except an optional caller-managed HWND such as the
+    /// Island itself) and every registered external surface (e.g. SettingsWindow), matching macOS's <c>IslandPanel.setEye</c>.
+    /// Uses each window's <see cref="CaptureAffinityGate"/> so never-shown windows defer the change until first show (no DWM white ghost).
+    /// </summary>
+    public static void SetAllHiddenFromCapture(bool hidden, HWND except = default)
+    {
+        bool effective = hidden && !Flags.Shareable;
+        EyeHidden = effective;
+        ToolWindow[] open;
+        lock (Live) open = Live.ToArray();
+        int count = 0;
+        foreach (var w in open)
+        {
+            if (!except.IsNull && w.Hwnd == except) continue;
+            w.SetCaptureExcluded(effective);
+            count++;
+        }
+        Action<bool>[] targets;
+        lock (CaptureTargets) targets = CaptureTargets.ToArray();
+        foreach (var t in targets)
+        {
+            try { t(effective); count++; }
+            catch (Exception e) { Log.Write($"eye: capture target failed: {e.GetType().Name}: {e.Message}"); }
+        }
+        Log.Write($"eye: capture affinity → {(effective ? "exclude" : "none")} across {count} companion window(s)");
+    }
+
+    /// <summary>Sets this window's capture exclusion through <see cref="CaptureAffinityGate"/> (ghost-safe).</summary>
+    public void SetCaptureExcluded(bool hidden)
+    {
+        bool effective = hidden && !Flags.Shareable;
+        if (captureGate.Request(effective, IsShown)) ApplyCaptureAffinity(effective);
+    }
+
+    private void ApplyCaptureAffinity(bool exclude)
+    {
+        if (!PInvoke.SetWindowDisplayAffinity(Hwnd, exclude ? WINDOW_DISPLAY_AFFINITY.WDA_EXCLUDEFROMCAPTURE : WINDOW_DISPLAY_AFFINITY.WDA_NONE))
+        {
+            Log.Write($"{Title}: SetWindowDisplayAffinity({(exclude ? "exclude" : "none")}) failed {Win32.LastError()}");
+        }
+    }
 
     /// <summary>The app quits: every tool window still open is closed for good (idempotent; a failure is logged and the rest go on).</summary>
     public static void CloseAllForGood()
@@ -161,11 +224,14 @@ internal abstract partial class ToolWindow : Window
     /// default handling: a window whose geometry is computed in epx × scale lays itself out again (the island does the same in <c>DisplayChanged</c>).</summary>
     protected virtual void OnDpiChanged() { }
 
-    /// <summary>Runs just before every show (<see cref="ShowPassive"/> and <see cref="ShowActive"/>). The island applies a pending capture-affinity EXCLUDE here.</summary>
+    /// <summary>Runs just before every show (<see cref="ShowPassive"/> and <see cref="ShowActive"/>).</summary>
     protected virtual void OnBeforeShow() { }
 
-    /// <summary>Runs just after every show. The island applies the rest of its pending capture affinity here and marks itself shown.</summary>
-    protected virtual void OnAfterShow() { }
+    /// <summary>Runs just after every show. Applies any pending capture-affinity change and marks the window shown; the island overrides with its own gate.</summary>
+    protected virtual void OnAfterShow()
+    {
+        if (captureGate.Shown() is { } after) ApplyCaptureAffinity(after);
+    }
 
     // ShowPassive/ShowActive stay public for other windows; every show runs the hooks above (Core.ShowHooks fixes the order), so the
     // island's affinity is applied by the hooks and no caller can show it around the capture-affinity gate (01a24f13-a183).

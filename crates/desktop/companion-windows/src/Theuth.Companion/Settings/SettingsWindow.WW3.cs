@@ -43,7 +43,7 @@ internal sealed partial class SettingsWindow
         ShowEye(island.Model.HiddenFromCapture);
         Theuth.Companion.Ui.Theme.Follow(eyeState, () => ShowEye(island.Model.HiddenFromCapture));
         page.Children.Add(eyeState);
-        Caption(page, "Applies to the island and the point-and-say overlays (WDA_EXCLUDEFROMCAPTURE). Best effort: Windows honours it for screenshots and most capture apps.");
+        Caption(page, "Applies to all companion windows (WDA_EXCLUDEFROMCAPTURE). Best effort: Windows honours it for screenshots and most capture apps.");
         Caption(page, $"Push-to-talk {ChordText(KeyAction.MeetingPtt)} · eye {ChordText(KeyAction.MeetingEye)} — while a meeting is live; change them in Keys.");
 
         page.Children.Add(new TextBlock { Text = "Position", FontSize = 14, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Margin = new Thickness(0, 8, 0, 0) });

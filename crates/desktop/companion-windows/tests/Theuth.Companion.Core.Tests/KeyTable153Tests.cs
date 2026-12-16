@@ -237,4 +237,38 @@ public sealed class KeyTableTests153
         Assert.Equal("Ctrl+Alt+Space follow up · J K thread · Ctrl+L list · O open · Esc collapse", CardKeys.Footer(new CardKeyContext(Expanded: true), false));
         Assert.Equal("Ctrl+L back · Esc collapse", CardKeys.Footer(list, false, "Ctrl+Alt+C"));
     }
+
+    [Fact]
+    public void HotkeySuspensionRefCountsAndDefersApplyWhileCapturing()
+    {
+        var gate = new HotkeySuspension();
+        Assert.False(gate.IsSuspended);
+        Assert.True(gate.AllowApply());
+
+        // First recorder begins capturing → 0 → 1 transition unregisters active hotkeys.
+        Assert.True(gate.Suspend());
+        Assert.True(gate.IsSuspended);
+        Assert.Equal(1, gate.Depth);
+
+        // Nested suspend does not trigger a second unregister; Apply is deferred while suspended.
+        Assert.False(gate.Suspend());
+        Assert.Equal(2, gate.Depth);
+        Assert.False(gate.AllowApply());
+        Assert.True(gate.PendingApply);
+
+        // First resume stays suspended until depth reaches 0.
+        Assert.False(gate.Resume());
+        Assert.True(gate.IsSuspended);
+        Assert.True(gate.PendingApply);
+
+        // Final resume transitions 1 → 0 and signals re-apply.
+        Assert.True(gate.Resume());
+        Assert.False(gate.IsSuspended);
+        Assert.False(gate.PendingApply);
+        Assert.True(gate.AllowApply());
+
+        // Extra resume is a safe no-op.
+        Assert.False(gate.Resume());
+        Assert.Equal(0, gate.Depth);
+    }
 }
