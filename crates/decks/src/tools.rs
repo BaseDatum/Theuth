@@ -18,13 +18,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tools::{RegisterPrompt, RegisterTool, Risk, Tool, ToolCx, ToolOutput, ToolRegistry};
 
+use crate::article_read::{ArticleReadTool, ArticleReader};
+use crate::frontpage::FrontpageSearchQuery;
 use crate::model::{
     BindStatus, DeclaredAction, RunOnceToolResult, RuntimeControlOp, ScriptMode, TriggerSpec,
 };
 use crate::owner::{
-    ArchivedPurgeMsg, CreateDeckMsg, DeckSupervisor, FocusSectionMsg, GetDeck, InteractMsg,
-    ListDecks, ProposeScriptMsg, ReadScriptMsg, RuntimeControlMsg, ScriptCheckMsg, SectionAddMsg,
-    SectionArchiveMsg, SectionDeleteMsg, SectionHistoryMsg, SectionMoveMsg, SectionPatchMsg,
+    ArchivedPurgeMsg, CreateDeckMsg, DeckSupervisor, FocusSectionMsg, FrontpageGetMsg,
+    FrontpageSearchMsg, GetDeck, InteractMsg, ListDecks, ProposeScriptMsg, ReadScriptMsg,
+    RuntimeControlMsg, ScriptCheckMsg, SectionAddMsg, SectionArchiveMsg, SectionDeleteMsg,
+    SectionHistoryMsg, SectionMoveMsg, SectionPatchMsg,
 };
 
 /// Embedded onboarding & authoring guide for Decks (installed into `<data_dir>/skills/decks.md`).
@@ -42,16 +45,29 @@ pub struct DecksTools {
     rt: Runtime,
 }
 
-/// Register all Deck agent tools and concise system prompt note on `ToolRegistry`.
+/// Register all Deck and Front-page agent tools and concise system prompt note on `ToolRegistry`.
 pub async fn register(reg: &ActorRef<ToolRegistry>, actor: ActorRef<DeckSupervisor>, rt: Runtime) {
-    let t = DecksTools { actor, rt };
+    register_with_article_reader(reg, actor, rt, None).await;
+}
+
+/// Register all Deck and Front-page agent tools (including `article_read` when `article_reader` is present).
+pub async fn register_with_article_reader(
+    reg: &ActorRef<ToolRegistry>,
+    actor: ActorRef<DeckSupervisor>,
+    rt: Runtime,
+    article_reader: Option<ArticleReader>,
+) {
+    let t = DecksTools {
+        actor: actor.clone(),
+        rt,
+    };
     let _ = reg
         .ask(RegisterPrompt {
             plugin: "decks",
             text: PROMPT_REMINDER.into(),
         })
         .await;
-    let tools: Vec<tools::DynTool> = vec![
+    let mut tools: Vec<tools::DynTool> = vec![
         Arc::new(DeckListTool(t.clone())),
         Arc::new(DeckCreateTool(t.clone())),
         Arc::new(DeckReadTool(t.clone())),
@@ -70,8 +86,13 @@ pub async fn register(reg: &ActorRef<ToolRegistry>, actor: ActorRef<DeckSupervis
         Arc::new(DeckRuntimeTool(t.clone())),
         Arc::new(DeckInteractTool(t.clone())),
         Arc::new(DeckRenderTool(t.clone())),
-        Arc::new(ShowDeckTool(t)),
+        Arc::new(ShowDeckTool(t.clone())),
+        Arc::new(FrontpageSearchTool(t.clone())),
+        Arc::new(FrontpageGetTool(t)),
     ];
+    if let Some(reader) = article_reader {
+        tools.push(Arc::new(ArticleReadTool { actor, reader }));
+    }
     for tool in tools {
         let _ = reg.ask(RegisterTool(tool)).await;
     }
@@ -90,15 +111,16 @@ fn structured<T: Serialize>(text: String, data: &T) -> ToolOutput {
     }
 }
 
-fn clean_deck_id(raw: &str) -> String {
-    raw.trim()
+pub fn clean_deck_id(raw: &str) -> String {
+    let trimmed = raw.trim();
+    trimmed
         .strip_prefix("theuth://decks/")
-        .or_else(|| raw.trim().strip_prefix("/decks/"))
-        .or_else(|| raw.trim().strip_prefix("deck:"))
-        .unwrap_or(raw.trim())
-        .split('#')
+        .or_else(|| trimmed.strip_prefix("/decks/"))
+        .or_else(|| trimmed.strip_prefix("deck:"))
+        .unwrap_or(trimmed)
+        .split(['#', '/'])
         .next()
-        .unwrap_or(raw.trim())
+        .unwrap_or(trimmed)
         .to_owned()
 }
 
@@ -1389,5 +1411,163 @@ impl Tool for ShowDeckTool {
                 "show_deck: timed out waiting for the desktop app to answer",
             )),
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// frontpage_search (design doc 249 §9.6)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
+pub struct FrontpageSearchArgs {
+    /// Search words (titles, summaries, headlines, sentences); omit to list newest first.
+    #[serde(default)]
+    pub query: Option<String>,
+    /// Deck id or `theuth://decks/<id>` link; omit to search every readable front-page deck.
+    #[serde(default)]
+    pub deck: Option<String>,
+    /// Filter kind: `"item"`, `"story"`, or `"edition"`; omit for items and stories.
+    #[serde(default)]
+    pub kind: Option<String>,
+    /// Filter by feed display name or URL substring.
+    #[serde(default)]
+    pub feed: Option<String>,
+    /// Lower time bound: RFC 3339 timestamp or shorthand like `"24h"` / `"7d"`.
+    #[serde(default)]
+    pub since: Option<String>,
+    /// Upper time bound: RFC 3339 timestamp or shorthand.
+    #[serde(default)]
+    pub until: Option<String>,
+    /// `true`: only items cited in an edition; `false`: only uncited items ("also in your feeds").
+    #[serde(default)]
+    pub cited: Option<bool>,
+    /// Maximum rows to return (default 20, max 100).
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+pub struct FrontpageSearchTool(DecksTools);
+
+#[async_trait::async_trait]
+impl Tool for FrontpageSearchTool {
+    const NAME: &'static str = "frontpage_search";
+    const RISK: Risk = Risk::ReadOnly;
+    const RETURNS: &'static str = "dict";
+    type Args = FrontpageSearchArgs;
+
+    fn description(&self) -> String {
+        "Search or list front-page deck stories, items, and editions across readable front-page \
+         decks. Returns {rows, total, searched, kept_days}. With no query, lists newest first. \
+         Every row's `ref` resolves with frontpage_get()."
+            .to_owned()
+    }
+
+    async fn call(&self, a: FrontpageSearchArgs, _cx: ToolCx) -> anyhow::Result<ToolOutput> {
+        let res = self
+            .0
+            .actor
+            .ask(FrontpageSearchMsg {
+                query: FrontpageSearchQuery {
+                    query: a.query,
+                    deck: a.deck,
+                    kind: a.kind,
+                    feed: a.feed,
+                    since: a.since,
+                    until: a.until,
+                    cited: a.cited,
+                    limit: a.limit,
+                },
+            })
+            .send()
+            .await
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let text = if res.rows.is_empty() {
+            format!(
+                "No front-page matches across {} deck(s).",
+                res.searched.len()
+            )
+        } else {
+            res.rows
+                .iter()
+                .map(|r| format!("- [{}] {} ({}) — {}", r.kind, r.title, r.deck, r.ref_link))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        Ok(ToolOutput {
+            is_error: false,
+            structured: serde_json::to_value(&res).ok(),
+            ..ToolOutput::ok(text)
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// frontpage_get (design doc 249 §9.6)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct FrontpageGetArgs {
+    /// Front-page link (`theuth://decks/<deck>/(editions/<n>|stories/<st-id>[@<n>]|items/<it-id>)`),
+    /// attachment id (`<deck>/stories/<st-id>@<n>`), or bare `st-`/`it-` id.
+    #[serde(rename = "ref")]
+    pub ref_link: String,
+}
+
+pub struct FrontpageGetTool(DecksTools);
+
+#[async_trait::async_trait]
+impl Tool for FrontpageGetTool {
+    const NAME: &'static str = "frontpage_get";
+    const RISK: Risk = Risk::ReadOnly;
+    const RETURNS: &'static str = "dict";
+    type Args = FrontpageGetArgs;
+
+    fn description(&self) -> String {
+        "Read one front-page story, item, or edition with full provenance, feeds, sources, \
+         summary, and edition sentences citing it. Accepts a theuth:// link, attachment id, or \
+         bare st-/it- id. Never raises for not_found, forbidden, or invalid_ref."
+            .to_owned()
+    }
+
+    async fn call(&self, a: FrontpageGetArgs, _cx: ToolCx) -> anyhow::Result<ToolOutput> {
+        let res = self
+            .0
+            .actor
+            .ask(FrontpageGetMsg {
+                raw_ref: a.ref_link,
+            })
+            .send()
+            .await
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let text = match &res {
+            crate::frontpage::FrontpageGetResult::Story {
+                headline,
+                ref_link,
+                items,
+                ..
+            } => format!("Story: {headline} ({ref_link}, {} items)", items.len()),
+            crate::frontpage::FrontpageGetResult::Item {
+                title,
+                ref_link,
+                link,
+                ..
+            } => format!("Item: {title} ({ref_link} -> {link})"),
+            crate::frontpage::FrontpageGetResult::Edition {
+                n,
+                at,
+                stories,
+                ..
+            } => format!("Edition {n} ({at}, {} stories)", stories.len()),
+            crate::frontpage::FrontpageGetResult::Error {
+                status,
+                ref_link,
+                why,
+            } => format!("frontpage_get {status} for {ref_link}: {why}"),
+        };
+        Ok(ToolOutput {
+            is_error: false,
+            structured: serde_json::to_value(&res).ok(),
+            ..ToolOutput::ok(text)
+        })
     }
 }

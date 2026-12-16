@@ -916,6 +916,7 @@ impl DeckSourceRuntime {
         let turn_cx = TurnContext {
             last_state: self.last_state.clone(),
             last_snapshot: self.last_snapshot.clone(),
+            ..TurnContext::default()
         };
         tools::seat::set_deck_session(session_id, &self.deck_id);
         let dump_path = self.store.monty_dump_path(session_id);
@@ -949,6 +950,7 @@ impl DeckSourceRuntime {
         let turn_cx = TurnContext {
             last_state: self.last_state.clone(),
             last_snapshot: self.last_snapshot.clone(),
+            ..TurnContext::default()
         };
         let Some(checkout) = self.checkout.as_mut() else {
             return Err("local Monty checkout is not attached to this source runtime".into());

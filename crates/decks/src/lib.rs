@@ -10,8 +10,11 @@
 
 #![allow(missing_docs)]
 
+pub mod article_cache;
+pub mod article_read;
 pub mod binding;
 pub mod example;
+pub mod frontpage;
 pub mod hub;
 pub mod mesh;
 pub mod model;
@@ -22,6 +25,8 @@ pub mod runtime;
 pub mod store;
 pub mod tools;
 pub mod triggers;
+#[cfg(test)]
+mod frontpage_tests;
 
 use ::runtime::Runtime;
 use ::tools::{ApprovalRequested, ApprovalResolved, ToolRegistry};
@@ -36,12 +41,12 @@ pub use mesh::{
     TriggerEvidenceDecision, TriggerFireState, classify_trigger_evidence,
 };
 pub use model::{
-    BindStatus, DeckChanged, DeckDetail, DeckRuntimeEvent, DeckRuntimeStatus, DeckSnapshot,
-    DeckSummary, DeckTrustAuditEvent, DeckTrustState, DeclaredAction, ElementBindEntry,
-    InteractErrorCode, InteractResponse, LastErrorInfo, LiveFrame, MetricSample, MetricValue,
-    PendingApproval, RunOnceToolResult, RuntimeControlOp, RuntimeState, RuntimeSummary,
-    RuntimeSummaryState, ScriptCheckResult, ScriptMode, ScriptRevision, ScriptStatus,
-    ScriptTypeError, SectionBindReport, TriggerOp, TriggerResetMode, TriggerSpec,
+    BindStatus, DeckChanged, DeckDetail, DeckInvokeLimits, DeckRuntimeEvent, DeckRuntimeStatus,
+    DeckSnapshot, DeckSummary, DeckTrustAuditEvent, DeckTrustState, DeclaredAction,
+    ElementBindEntry, InteractErrorCode, InteractResponse, LastErrorInfo, LiveFrame, MetricSample,
+    MetricValue, PendingApproval, RunOnceToolResult, RuntimeControlOp, RuntimeState,
+    RuntimeSummary, RuntimeSummaryState, ScriptCheckResult, ScriptMode, ScriptRevision,
+    ScriptStatus, ScriptTypeError, SectionBindReport, TriggerOp, TriggerResetMode, TriggerSpec,
 };
 pub use owner::{DECKS_ACTOR, DeckApprovalWatcher, DeckSupervisor, SetDeckTrustMsg};
 pub use render::{
@@ -111,6 +116,43 @@ impl ::runtime::Plugin for DecksPlugin {
 
         let (sup, shared) =
             DeckSupervisor::new(store, rt.clone(), doc_actor, registry.clone(), None);
+        let article_reader = match article_cache::ArticleCache::open(&rt.data_dir).await {
+            Ok(cache) => {
+                shared.set_article_cache(cache.clone());
+                let scrape_cfg: scrape::ScrapeConfig = rt.section("scrape").unwrap_or_default();
+                let web_cfg: web::WebConfig = rt.section("web").unwrap_or_default();
+                match web::fetch::Fetcher::new_with_timeouts(
+                    &web_cfg.user_agent,
+                    web_cfg.max_fetch_bytes.max(8 * 1024 * 1024),
+                    web_cfg.max_redirects,
+                    std::time::Duration::from_millis(scrape_cfg.page_timeout_ms.max(1)),
+                    web::fetch::CONNECT_TIMEOUT,
+                )
+                .and_then(|f| {
+                    f.with_policy(
+                        web_cfg.impersonate,
+                        web_cfg.header_ladder,
+                        Some(&web_cfg.accept_language),
+                    )
+                    .with_private_network(web_cfg.allow_private_network)
+                }) {
+                    Ok(fetcher) => {
+                        let scraper = std::sync::Arc::new(
+                            scrape::Scrape::new(fetcher, scrape_cfg).with_runtime(rt.clone()),
+                        );
+                        Some(article_read::ArticleReader::new(scraper, cache))
+                    }
+                    Err(e) => {
+                        tracing::warn!("decks: article_read fetcher init failed: {e:#}");
+                        None
+                    }
+                }
+            }
+            Err(e) => {
+                tracing::warn!("decks: article cache unavailable: {e:#}");
+                None
+            }
+        };
         if let Ok(Some(mesh_actor)) =
             kameo::actor::ActorRef::<::mesh::Mesh>::lookup(::mesh::MESH_ACTOR)
             && let Ok(lease) = mesh_actor.ask(::mesh::Lease).send().await
@@ -132,7 +174,8 @@ impl ::runtime::Plugin for DecksPlugin {
             .await;
         rt.subscribe::<DeckApprovalWatcher, document::DocumentChanged>(&watcher)
             .await;
-        tools::register(&registry, actor.clone(), rt.clone()).await;
+        tools::register_with_article_reader(&registry, actor.clone(), rt.clone(), article_reader)
+            .await;
 
         // 229 H3: index all live Deck sessions/seats and resume previously enabled Decks before start() returns.
         if let Err(e) = actor.ask(owner::RecoverEnabledDecksMsg).send().await {
@@ -2573,6 +2616,7 @@ async def on_step():
         let cx = crate::runtime::TurnContext {
             last_state: json!(null),
             last_snapshot: json!(null),
+            ..Default::default()
         };
         let mut sink = |_: &crate::runtime::EmittedPayload| {};
         let cancel = tokio_util::sync::CancellationToken::new();
@@ -2613,6 +2657,7 @@ async def on_step():
         let cx2 = crate::runtime::TurnContext {
             last_state: durable_state,
             last_snapshot: json!(null),
+            ..Default::default()
         };
         let (mut recovered, mode2, _) = crate::runtime::DeckCheckout::open_or_restore(
             pool,
@@ -5873,6 +5918,7 @@ async def collect():
             revision_sha256: "test".into(),
             declared_actions: vec![],
             triggers: vec![],
+            limits: None,
             mode: ScriptMode::Oneshot,
             interval_secs: None,
             schedule_cron: None,
@@ -6401,6 +6447,7 @@ async def on_step():
             code_sha256: "src-code-health".into(),
             declared_actions: vec![],
             triggers: vec![],
+            limits: None,
             mode: ScriptMode::Oneshot,
             interval_secs: None,
             schedule_cron: None,

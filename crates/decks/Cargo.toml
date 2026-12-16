@@ -17,9 +17,11 @@ rpc-core = { workspace = true }
 rpc-core-macros = { workspace = true }
 runtime = { workspace = true }
 schedule = { workspace = true }
+scrape = { workspace = true }
 surface = { workspace = true }
 theuth-3d-spec = { workspace = true }
 tools = { workspace = true }
+web = { workspace = true }
 wire = { workspace = true }
 
 anyhow = { workspace = true }
@@ -42,13 +44,16 @@ sqlx = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }
 tracing = { workspace = true }
+url = { workspace = true }
 uuid = { workspace = true }
+zstd = { workspace = true }
 
 [dev-dependencies]
 agent = { workspace = true, features = ["test-support"] }
 figment = { workspace = true }
 tempfile = "3"
 tracing-subscriber = { workspace = true }
+wiremock = { workspace = true }
 yrs = { workspace = true }
 
 [features]
