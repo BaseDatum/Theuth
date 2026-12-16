@@ -96,7 +96,8 @@ describe('NewChatProfileMenu', () => {
 
     const trigger = () => mounted!.host.querySelector<HTMLButtonElement>('button')!
     expect(trigger().getAttribute('aria-label')).toBe('Profile: Everything')
-    expect(trigger().textContent).toContain('Everything')
+    expect(trigger().querySelector('svg.lucide-layers')).not.toBeNull()
+    expect(trigger().textContent).toBe('')
     await click(trigger())
     await flush()
 
@@ -125,14 +126,14 @@ describe('NewChatProfileMenu', () => {
     expect(checkboxByName('Everything').getAttribute('aria-checked')).toBe('true')
     expect(checkboxByName('Coding').getAttribute('aria-checked')).toBe('false')
 
-    // Ticking Coding unticks Everything and updates the chip label.
+    // Ticking Coding unticks Everything and highlights the Layers icon in foreground colour.
     await click(checkboxByName('Coding'))
     await flush()
     expect(history.at(-1)).toEqual(['coding'])
     expect(checkboxByName('Everything').getAttribute('aria-checked')).toBe('false')
     expect(checkboxByName('Coding').getAttribute('aria-checked')).toBe('true')
     expect(trigger().getAttribute('aria-label')).toBe('Profile: Coding')
-    expect(trigger().textContent).toContain('Coding')
+    expect(trigger().className).toContain('text-foreground')
     expect(sheet.textContent).toContain('34k tok')
     expect(sheet.textContent).toContain('vs 88k tok')
 
@@ -143,19 +144,18 @@ describe('NewChatProfileMenu', () => {
     expect(checkboxByName('Coding').getAttribute('aria-checked')).toBe('true')
     expect(checkboxByName('Research').getAttribute('aria-checked')).toBe('true')
     expect(trigger().getAttribute('aria-label')).toBe('Profile: Coding + Research')
-    expect(trigger().textContent).toContain('Coding + Research')
     expect(api.profile_measure).toHaveBeenCalledTimes(1)
     expect(sheet.textContent).toContain('41k tok')
     expect(sheet.textContent).toContain('vs 88k tok')
 
-    // Ticking a 3rd profile collapses chip label to "3 profiles".
+    // Ticking a 3rd profile lists all names in aria-label and collapses mobile active value to "3 profiles".
     await click(checkboxByName('Writing'))
     await flush()
     expect(history.at(-1)).toEqual(['coding', 'research', 'writing'])
-    expect(trigger().getAttribute('aria-label')).toBe('Profile: 3 profiles')
-    expect(trigger().textContent).toContain('3 profiles')
+    expect(trigger().getAttribute('aria-label')).toBe('Profile: Coding + Research + Writing')
+    expect(trigger().querySelector('[data-active-value]')?.textContent).toBe('3 profiles')
 
-    // Unticking all 3 returns to Everything (undefined).
+    // Unticking all 3 returns to Everything (undefined) and mutes the icon again.
     await click(checkboxByName('Coding'))
     await click(checkboxByName('Research'))
     await click(checkboxByName('Writing'))
@@ -163,6 +163,7 @@ describe('NewChatProfileMenu', () => {
     expect(history.at(-1)).toBeUndefined()
     expect(checkboxByName('Everything').getAttribute('aria-checked')).toBe('true')
     expect(trigger().getAttribute('aria-label')).toBe('Profile: Everything')
+    expect(trigger().querySelector('[data-active-value]')).toBeNull()
 
     // Footer includes an 'Edit profiles…' link to /settings/profiles.
     const editLink = sheet.querySelector<HTMLAnchorElement>('a[href="/settings/profiles"]')!

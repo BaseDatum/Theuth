@@ -2,7 +2,7 @@ import { Capability, Unavailable, useSupported, useQuerySupport } from '@/rpc/ca
 import { privateRequirements, endlessRequirements, logRequirements } from './requirements'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type UseNavigateResult, useNavigate, useRouter } from '@tanstack/react-router'
-import { Box, Check, ChevronDown, ChevronRight, Cpu, Folder, HatGlasses, Loader2, Plus, Pyramid, SlidersHorizontal } from 'lucide-react'
+import { Box, Check, ChevronDown, ChevronRight, Cpu, Folder, HatGlasses, Layers, Loader2, Plus, Pyramid } from 'lucide-react'
 import { createContext, type ReactNode, useContext, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { Composer, type DraftCreate } from '@/components/chat/Composer'
 import { ModeInfo } from '@/components/chat/ModeInfo'
@@ -169,7 +169,11 @@ function IconPickerMenu({
   active = false,
   activeValue,
   disabled = false,
+  open: openProp,
+  onOpenChange: onOpenChangeProp,
   trigger,
+  header,
+  footer,
   contentClassName,
   children,
 }: {
@@ -180,14 +184,23 @@ function IconPickerMenu({
   active?: boolean
   activeValue?: string
   disabled?: boolean
+  open?: boolean
+  onOpenChange?(open: boolean): void
   trigger: ReactNode
+  header?: ReactNode
+  footer?: ReactNode
   contentClassName?: string
   children: ReactNode
 }) {
   const mobile = useIsMobile()
   const coarse = usePointerCoarse()
-  const [menu, setMenu] = useState(false)
+  const [uncontrolledMenu, setUncontrolledMenu] = useState(false)
   const [tip, setTip] = useState(false)
+  const menu = openProp !== undefined ? openProp : uncontrolledMenu
+  const setMenu = (next: boolean) => {
+    if (openProp === undefined) setUncontrolledMenu(next)
+    onOpenChangeProp?.(next)
+  }
   const button = (
     <Button
       id={id}
@@ -210,7 +223,9 @@ function IconPickerMenu({
   if (mobile) {
     return (
       <PickerBottomSheet open={menu} onOpenChange={setMenu} title={title} description={tooltip} trigger={button}>
+        {header}
         {children}
+        {footer && <div className="mt-2">{footer}</div>}
       </PickerBottomSheet>
     )
   }
@@ -235,7 +250,9 @@ function IconPickerMenu({
         </Tooltip>
       )}
       <DropdownMenuContent align="center" collisionPadding={8} className={cn('max-w-[calc(100vw-1rem)]', contentClassName)}>
+        {header}
         <div className="max-h-[min(22rem,calc(var(--visible-band,100dvh)-10rem))] overflow-y-auto">{children}</div>
+        {footer}
       </DropdownMenuContent>
     </DropdownMenu>
   )
@@ -497,9 +514,10 @@ function ProfileCheckboxItem({
 }
 
 /**
- * Visible tool-profile chip for the new-chat options row (after the machine/target chip).
- * Only shown for native theuth-harness chats; never for external ACP harnesses.
- * Checkboxes stack profiles; ticking any profile unticks Everything, and clearing all returns to Everything.
+ * Compact borderless Tool Profile icon picker (`IconPickerMenu` with `Layers` icon, matching Settings › Profiles)
+ * for the new-chat options row (after the machine/target chip). Only shown for native theuth-harness chats;
+ * never for external ACP harnesses. Checkboxes stack profiles; ticking any profile unticks Everything, and
+ * clearing all returns to Everything.
  */
 export function NewChatProfileMenu({
   id,
@@ -520,9 +538,7 @@ export function NewChatProfileMenu({
   const router = useRouter({ warn: false })
   const profiles = useProfiles()
   const mobile = useIsMobile()
-  const coarse = usePointerCoarse()
   const [menu, setMenu] = useState(false)
-  const [tip, setTip] = useState(false)
 
   const selected = useMemo(() => value.filter((n) => n.trim() !== ''), [value])
   const byName = useMemo(() => new Map((profiles.data ?? []).map((p) => [p.name, p])), [profiles.data])
@@ -561,10 +577,8 @@ export function NewChatProfileMenu({
 
   const active = selected.length > 0
   const chipLabel = profileChipLabel(selected)
-  const ariaLabel = `Profile: ${chipLabel}`
-  const tooltip = active
-    ? `Tool profile: ${selected.map(profileDisplayName).join(' + ')}`
-    : 'Tool profile: Everything'
+  const fullNames = active ? selected.map(profileDisplayName).join(' + ') : 'Everything'
+  const label = `Profile: ${fullNames}`
 
   const everythingTokens = stackedMeasure.data?.everything_size ?? everythingSummary?.token_size
   const fallbackSum = selectedSummaries.reduce((acc, p) => acc + p.token_size, 0)
@@ -608,58 +622,13 @@ export function NewChatProfileMenu({
     footerSummary = <span>{chipLabel}</span>
   }
 
-  const menuHeader = (
+  const menuHeader = mobile ? (
+    <p className="px-2 pb-1.5 text-xs text-fg-tertiary">fixed once the chat starts</p>
+  ) : (
     <div className="flex items-baseline justify-between gap-2 px-2 pt-1.5 pb-1 text-[11px] text-fg-tertiary">
       <span className="font-medium">Tool profile for this chat</span>
       <span className="shrink-0 opacity-80">fixed once the chat starts</span>
     </div>
-  )
-
-  const menuList = (
-    <>
-      <ProfileCheckboxItem
-        checked={!active}
-        name="Everything"
-        description="Every tool group, skill and MCP server. Default."
-        tokenSize={everythingSummary?.token_size}
-        tokenModel={everythingSummary?.token_model}
-        keepOpen={false}
-        onToggle={() => onChange(undefined)}
-      />
-      <PickerSeparator />
-      {profiles.isPending ? (
-        <p role="status" className="px-2 py-1.5 text-xs text-fg-tertiary">Loading profiles…</p>
-      ) : profiles.isError ? (
-        <p role="alert" className="px-2 py-1.5 text-xs text-danger">Could not load profiles: {errorText(profiles.error)}</p>
-      ) : listed.length === 0 && unknownSelected.length === 0 ? (
-        <p className="px-2 py-1.5 text-xs text-fg-tertiary">No custom profiles saved yet.</p>
-      ) : (
-        <>
-          {listed.map((p) => (
-            <ProfileCheckboxItem
-              key={p.name}
-              checked={selected.includes(p.name)}
-              name={profileDisplayName(p.name)}
-              description={p.description}
-              tokenSize={p.token_size}
-              tokenModel={p.token_model}
-              keepOpen
-              onToggle={() => onChange(toggleProfileSelection(selected, p.name))}
-            />
-          ))}
-          {unknownSelected.map((name) => (
-            <ProfileCheckboxItem
-              key={name}
-              checked
-              name={profileDisplayName(name)}
-              warning="Profile not found on this engine"
-              keepOpen
-              onToggle={() => onChange(toggleProfileSelection(selected, name))}
-            />
-          ))}
-        </>
-      )}
-    </>
   )
 
   const menuFooter = (
@@ -679,63 +648,67 @@ export function NewChatProfileMenu({
     </div>
   )
 
-  const triggerBtn = (
-    <Button
-      id={id}
-      variant="ghost"
-      size="sm"
-      disabled={disabled}
-      aria-label={ariaLabel}
-      data-profile-active={active ? '' : undefined}
-      className={cn(
-        'h-7 max-w-52 gap-1.5 rounded-md px-2 text-xs font-medium touch-manipulation text-fg-secondary hover:text-foreground data-[state=open]:bg-accent data-[state=open]:text-foreground dark:data-[state=open]:bg-accent/50 pointer-coarse:min-h-10 pointer-coarse:px-2.5',
-        active && 'bg-accent text-foreground ring-1 ring-inset ring-foreground/20',
-      )}
-    >
-      <SlidersHorizontal className="size-3.5 shrink-0" aria-hidden="true" />
-      <span className="min-w-0 truncate">{chipLabel}</span>
-      <ChevronDown className="size-3 shrink-0 opacity-70" aria-hidden="true" />
-    </Button>
-  )
-
-  const picker = mobile ? (
-    <PickerBottomSheet open={menu} onOpenChange={setMenu} title="Tool profile for this chat" description={tooltip} trigger={triggerBtn}>
-      <p className="px-2 pb-1.5 text-xs text-fg-tertiary">fixed once the chat starts</p>
-      {menuList}
-      <div className="mt-2">{menuFooter}</div>
-    </PickerBottomSheet>
-  ) : (
-    <DropdownMenu
-      open={menu}
-      onOpenChange={(next) => {
-        setMenu(next)
-        if (next) setTip(false)
-      }}
-    >
-      {coarse ? (
-        <DropdownMenuTrigger asChild>{triggerBtn}</DropdownMenuTrigger>
-      ) : (
-        <Tooltip open={!menu && tip} onOpenChange={setTip}>
-          <TooltipTrigger asChild>
-            <span className="inline-flex">
-              <DropdownMenuTrigger asChild>{triggerBtn}</DropdownMenuTrigger>
-            </span>
-          </TooltipTrigger>
-          <TooltipContent side="bottom">{tooltip}</TooltipContent>
-        </Tooltip>
-      )}
-      <DropdownMenuContent align="center" collisionPadding={8} className="w-[min(23rem,calc(100vw-1rem))] p-1.5">
-        {menuHeader}
-        <div className="max-h-[min(20rem,calc(var(--visible-band,100dvh)-13rem))] overflow-y-auto">{menuList}</div>
-        {menuFooter}
-      </DropdownMenuContent>
-    </DropdownMenu>
-  )
-
   return (
     <>
       {leadingSeparator && ROW_SEP}
-      {picker}
+      <IconPickerMenu
+        id={id}
+        title="Tool profile for this chat"
+        ariaLabel={label}
+        tooltip={label}
+        active={active}
+        activeValue={active ? chipLabel : undefined}
+        disabled={disabled}
+        open={menu}
+        onOpenChange={setMenu}
+        contentClassName="w-[min(23rem,calc(100vw-1rem))] p-1.5"
+        trigger={<Layers className={cn('size-4 shrink-0', active && 'text-foreground')} aria-hidden="true" />}
+        header={menuHeader}
+        footer={menuFooter}
+      >
+        <ProfileCheckboxItem
+          checked={!active}
+          name="Everything"
+          description="Every tool group, skill and MCP server. Default."
+          tokenSize={everythingSummary?.token_size}
+          tokenModel={everythingSummary?.token_model}
+          keepOpen={false}
+          onToggle={() => onChange(undefined)}
+        />
+        <PickerSeparator />
+        {profiles.isPending ? (
+          <p role="status" className="px-2 py-1.5 text-xs text-fg-tertiary">Loading profiles…</p>
+        ) : profiles.isError ? (
+          <p role="alert" className="px-2 py-1.5 text-xs text-danger">Could not load profiles: {errorText(profiles.error)}</p>
+        ) : listed.length === 0 && unknownSelected.length === 0 ? (
+          <p className="px-2 py-1.5 text-xs text-fg-tertiary">No custom profiles saved yet.</p>
+        ) : (
+          <>
+            {listed.map((p) => (
+              <ProfileCheckboxItem
+                key={p.name}
+                checked={selected.includes(p.name)}
+                name={profileDisplayName(p.name)}
+                description={p.description}
+                tokenSize={p.token_size}
+                tokenModel={p.token_model}
+                keepOpen
+                onToggle={() => onChange(toggleProfileSelection(selected, p.name))}
+              />
+            ))}
+            {unknownSelected.map((name) => (
+              <ProfileCheckboxItem
+                key={name}
+                checked
+                name={profileDisplayName(name)}
+                warning="Profile not found on this engine"
+                keepOpen
+                onToggle={() => onChange(toggleProfileSelection(selected, name))}
+              />
+            ))}
+          </>
+        )}
+      </IconPickerMenu>
     </>
   )
 }

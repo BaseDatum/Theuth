@@ -87,26 +87,38 @@ function PaceChart({ p, color, tip }: { p: Pace; color: string; tip: string }) {
  * One subscription window: the real percent, label and share of time gone; the verdict; the pace chart from window start
  * to reset. Without a reset time or window length there is no pace: percent and label only.
  */
-function PaceTile({ w, now }: { w: UsageWindow; now: number }) {
+function PaceTile({ w, now, showRemaining = false }: { w: UsageWindow; now: number; showRemaining?: boolean }) {
   const real = Math.round(w.used_fraction * 100)
+  const left = Math.max(0, 100 - real)
   const reset = w.resets_at_ms == null ? null : resetIn(w.resets_at_ms, now)
   const p = useMemo(() => pace(w, now), [w, now])
   const head = (
     <div className="flex min-w-0 items-baseline gap-1.5">
-      <span className="font-mono text-[18px] font-semibold">{real}%</span>
+      <span className="font-mono text-[18px] font-semibold">
+        {showRemaining ? `${left}%` : `${real}%`}
+      </span>
+      {showRemaining && <span className="text-[11px] text-fg-tertiary">left</span>}
       <span className="min-w-0 truncate text-[11.5px] text-fg-secondary" title={w.label}>
         {w.label}
       </span>
       {p ? (
         <span className="ml-auto font-mono text-[10.5px] whitespace-nowrap text-fg-tertiary">{Math.round(p.elapsed * 100)}% of time gone</span>
+      ) : reset ? (
+        <span className="ml-auto font-mono text-[10.5px] whitespace-nowrap text-fg-tertiary">resets {reset}</span>
       ) : (
-        reset && <span className="ml-auto font-mono text-[10.5px] whitespace-nowrap text-fg-tertiary">resets {reset}</span>
+        w.used_fraction === 0 && <span className="ml-auto font-mono text-[10.5px] whitespace-nowrap text-fg-tertiary">unused</span>
       )}
     </div>
   )
   if (!p) return <div className="min-w-0 rounded-[10px] border border-border px-2.5 py-2">{head}</div>
   const color = heat(p.projected ?? p.used, 0.9, 1)
-  const tip = [`used ${real}%`, p.projected != null && `projected ${Math.round(p.projected * 100)}%`, reset && `resets ${reset}`].filter(Boolean).join(' · ')
+  const tip = [
+    showRemaining ? `${left}% left (${real}% used)` : `used ${real}%`,
+    p.projected != null && `projected ${Math.round(p.projected * 100)}%`,
+    reset && `resets ${reset}`,
+  ]
+    .filter(Boolean)
+    .join(' · ')
   return (
     <div className="flex min-w-0 flex-col rounded-[10px] border border-border px-2.5 pt-2 pb-1.5">
       {head}
@@ -183,7 +195,7 @@ function ProviderCard({ p, now }: { p: ProviderLimits; now: number }) {
       {p.windows.length > 0 && (
         <div className="grid gap-2.5 [grid-template-columns:repeat(auto-fit,minmax(200px,1fr))]">
           {p.windows.map((w) => (
-            <PaceTile key={w.id} w={w} now={now} />
+            <PaceTile key={w.id} w={w} now={now} showRemaining={p.provider === 'agy'} />
           ))}
         </div>
       )}

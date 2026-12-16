@@ -8,13 +8,15 @@
 //! survives restarts in `<data_dir>/limits/snapshot.json`, served as `stale`
 //! until fresh data arrives.
 
+pub(crate) mod agy;
 mod budgets;
 pub(crate) mod headers;
 mod poll;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
@@ -194,6 +196,11 @@ const RECENT_MS: u64 = 30 * 24 * 60 * MIN;
 /// real Anthropic call refreshed the buckets for 5 minutes (recon §3.1).
 const PROBE_VISIBLE_MS: u64 = 3 * MIN;
 const PROBE_IDLE_MS: u64 = 5 * MIN;
+/// `agy -p "/usage"` runs only while an `agy` session is active or the Costs
+/// view / an `agy` chat kicked within this window, and never sooner than
+/// [`AGY_MIN_INTERVAL_MS`] since the last observation or attempt.
+const AGY_VISIBLE_MS: u64 = 3 * MIN;
+pub(crate) const AGY_MIN_INTERVAL_MS: u64 = 5 * MIN;
 /// Snapshot writes trail the last change by this much.
 const WRITE_DEBOUNCE: Duration = Duration::from_secs(2);
 /// Pollers wait this long after engine start (the engine has better things to do).
@@ -223,7 +230,31 @@ struct Inner {
     changed: Notify,
     dirty: AtomicBool,
     last_kick_ms: AtomicU64,
+    /// Number of currently live local `agy` ACP sessions on this engine.
+    agy_sessions: AtomicUsize,
+    /// Last time an `agy` chat or `agy` kick signalled interest (Unix ms).
+    agy_activity_ms: AtomicU64,
+    /// Last successful `agy` observation (from ACP `/usage` or `agy -p "/usage"`, Unix ms).
+    agy_last_observed_ms: AtomicU64,
+    /// Suppress repeated logs when `agy` is missing or unparseable until recovery.
+    agy_warned: AtomicBool,
     started: AtomicBool,
+}
+
+/// RAII registration for a live local `agy` ACP session on [`LimitsHub`].
+#[cfg(not(target_os = "ios"))]
+pub(crate) struct AgySessionGuard {
+    hub: LimitsHub,
+}
+
+#[cfg(not(target_os = "ios"))]
+impl Drop for AgySessionGuard {
+    fn drop(&mut self) {
+        self.hub
+            .inner
+            .agy_sessions
+            .fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 impl std::fmt::Debug for LimitsHub {
@@ -288,7 +319,11 @@ impl LimitsHub {
 
     /// Ask the pollers to refresh soon (debounced per source; returns immediately).
     pub fn kick(&self, provider: Option<&str>) {
-        self.inner.last_kick_ms.store(now_ms(), Ordering::Relaxed);
+        let now = now_ms();
+        self.inner.last_kick_ms.store(now, Ordering::Relaxed);
+        if provider == Some("agy") {
+            self.inner.agy_activity_ms.store(now, Ordering::Relaxed);
+        }
         for (source, wake) in self.inner.sources.lock().iter() {
             let hit = match provider {
                 None => true,
@@ -296,6 +331,101 @@ impl LimitsHub {
             };
             if hit {
                 wake.notify_one();
+            }
+        }
+    }
+
+    /// Register a live local `agy` ACP session so the hub knows `agy` is active.
+    #[cfg(not(target_os = "ios"))]
+    pub(crate) fn register_agy_session(&self) -> AgySessionGuard {
+        self.inner.agy_sessions.fetch_add(1, Ordering::Relaxed);
+        AgySessionGuard { hub: self.clone() }
+    }
+
+    /// True when no `agy` quota observation was recorded within [`AGY_MIN_INTERVAL_MS`].
+    pub(crate) fn agy_needs_refresh(&self, now_ms: u64) -> bool {
+        let last = self.inner.agy_last_observed_ms.load(Ordering::Relaxed);
+        last == 0 || now_ms.saturating_sub(last) >= AGY_MIN_INTERVAL_MS
+    }
+
+    /// Record parsed `agy` quota windows (from ACP `/usage` or `agy -p "/usage"`).
+    pub(crate) fn observe_agy(&self, data: PollData, source_label: &str, now_ms: u64) {
+        if data.windows.is_empty() {
+            return;
+        }
+        self.inner
+            .agy_last_observed_ms
+            .fetch_max(now_ms, Ordering::Relaxed);
+        self.inner
+            .agy_activity_ms
+            .fetch_max(now_ms, Ordering::Relaxed);
+        self.inner.agy_warned.store(false, Ordering::Relaxed);
+        self.inner
+            .state
+            .lock()
+            .apply_agy(now_ms, data, source_label);
+        self.mark_changed();
+    }
+
+    /// Record the Antigravity subscription tier reported in ACP session `_meta`
+    /// (e.g. `"Google AI Ultra"`), attached to the `agy:cli` row once observed.
+    #[cfg(not(target_os = "ios"))]
+    pub(crate) fn set_agy_plan(&self, plan: &str) {
+        if self.inner.state.lock().set_agy_plan(plan) {
+            self.mark_changed();
+        }
+    }
+
+    /// Run one gated, rate-limited `agy -p "/usage"` poll step.
+    ///
+    /// Skips silently when neither an `agy` session is active nor the Costs view /
+    /// an `agy` chat recently kicked, or when fresh `agy` data was already observed
+    /// within [`AGY_MIN_INTERVAL_MS`]. Missing binary or unparseable output logs
+    /// once and leaves cached data intact with no error banner.
+    pub(crate) async fn poll_agy_once(
+        &self,
+        data_dir: &Path,
+        path_env: Option<&OsStr>,
+        now: u64,
+    ) -> Outcome {
+        let kicked = self.inner.last_kick_ms.load(Ordering::Relaxed);
+        let agy_act = self.inner.agy_activity_ms.load(Ordering::Relaxed);
+        let active = self.inner.agy_sessions.load(Ordering::Relaxed) > 0
+            || (kicked > 0 && now >= kicked && now - kicked <= AGY_VISIBLE_MS)
+            || (agy_act > 0 && now >= agy_act && now - agy_act <= AGY_VISIBLE_MS);
+        if !active {
+            return Outcome::Done;
+        }
+        if !self.agy_needs_refresh(now) {
+            return Outcome::Done;
+        }
+        let Some(cmd) = agy::resolve_binary_with_path(data_dir, path_env) else {
+            if !self.inner.agy_warned.swap(true, Ordering::Relaxed) {
+                tracing::debug!("limits: agy binary not found; agy quota disabled until available");
+            }
+            return Outcome::Throttled;
+        };
+        match agy::fetch_cli(&cmd).await {
+            agy::AgyFetch::Ok(data) => {
+                self.observe_agy(data, "agy cli", now);
+                Outcome::Done
+            }
+            agy::AgyFetch::Absent => {
+                if !self.inner.agy_warned.swap(true, Ordering::Relaxed) {
+                    tracing::debug!(
+                        "limits: agy binary {} missing; suppressing further logs",
+                        cmd.program.display()
+                    );
+                }
+                Outcome::Throttled
+            }
+            agy::AgyFetch::Failed(why) => {
+                if !self.inner.agy_warned.swap(true, Ordering::Relaxed) {
+                    tracing::warn!(
+                        "limits: agy quota check failed ({why}); keeping cached values and suppressing further logs until recovery"
+                    );
+                }
+                Outcome::Throttled
             }
         }
     }
@@ -314,6 +444,16 @@ impl LimitsHub {
         }
         let path = rt.data_dir.join(DIR).join(SNAPSHOT);
         if let Some(snap) = load(&path) {
+            if let Some(obs) = snap
+                .providers
+                .iter()
+                .find(|p| p.id == "agy:cli")
+                .and_then(|p| p.observed_at_ms)
+            {
+                self.inner
+                    .agy_last_observed_ms
+                    .fetch_max(obs, Ordering::Relaxed);
+            }
             *self.inner.state.lock() = State::restore(snap);
         }
         let cfg: LimitsConfig = if rt.config.contains("limits") {
@@ -465,6 +605,10 @@ impl LimitsHub {
                 drop(st);
                 self.mark_changed();
                 Outcome::Done
+            }
+            Source::Agy => {
+                self.poll_agy_once(&ctx.data_dir, std::env::var_os("PATH").as_deref(), now)
+                    .await
             }
             Source::Probe => {
                 let kicked = self.inner.last_kick_ms.load(Ordering::Relaxed);
@@ -737,6 +881,8 @@ struct Row {
     known: bool,
     headers: bool,
     poll_every_ms: Option<u64>,
+    /// Explicit display source label when a row is fed by a CLI/ACP source rather than HTTP headers/poll.
+    source_override: Option<String>,
     windows: Vec<UsageWindow>,
     rates: Vec<RateObs>,
     balance: Option<Balance>,
@@ -767,6 +913,8 @@ struct State {
     budgets: Vec<BudgetLimit>,
     /// Providers with calls in the last 30 days.
     recent: HashSet<String>,
+    /// Last Antigravity subscription tier reported by ACP session `_meta`.
+    agy_plan: Option<String>,
 }
 
 /// Row key: `<provider>:<auth>`, bare for providers with one way in.
@@ -792,6 +940,7 @@ fn label(provider: &str, auth: &str) -> String {
         ("deepseek", _) => "DeepSeek".into(),
         ("xai", _) => "xAI".into(),
         ("groq", _) => "Groq".into(),
+        ("agy", _) => "Antigravity".into(),
         (p, "gateway") => format!("{p} · gateway"),
         (p, _) => p.into(),
     }
@@ -1059,11 +1208,51 @@ impl State {
         }
     }
 
+    /// Record parsed `agy` CLI/ACP quota windows without ever emitting an error banner.
+    fn apply_agy(&mut self, now: u64, data: PollData, source_label: &str) {
+        let plan = data.plan.or_else(|| self.agy_plan.clone());
+        let row = self.row_mut("agy", "cli");
+        row.known = true;
+        row.configured = true;
+        row.poll_every_ms = Some(Source::Agy.cadence().0);
+        row.source_override = Some(source_label.to_owned());
+        merge_windows(&mut row.windows, data.windows, now);
+        if let Some(plan) = plan {
+            row.plan = Some(plan);
+        }
+        if let Some(account) = data.account {
+            row.account = Some(account);
+        }
+        row.observed_at_ms = row.observed_at_ms.max(Some(now));
+        row.failure = None;
+        row.restored = false;
+    }
+
+    #[cfg(not(target_os = "ios"))]
+    fn set_agy_plan(&mut self, plan: &str) -> bool {
+        let trimmed = plan.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        self.agy_plan = Some(trimmed.to_owned());
+        if let Some(row) = self.rows.get_mut("agy:cli")
+            && row.plan.as_deref() != Some(trimmed)
+        {
+            row.plan = Some(trimmed.to_owned());
+            return true;
+        }
+        false
+    }
+
     /// Re-read credentials: listed rows get their label, sources and
     /// configured flag; a row no longer listed but once listed is unconfigured.
     fn apply_presence(&mut self, presence: Vec<Present>) {
         let listed: HashSet<String> = presence.iter().map(|p| p.id.clone()).collect();
-        for row in self.rows.iter_mut().filter(|(id, _)| !listed.contains(*id)) {
+        for row in self
+            .rows
+            .iter_mut()
+            .filter(|(id, _)| id.as_str() != "agy:cli" && !listed.contains(*id))
+        {
             if row.1.known {
                 row.1.configured = false;
             }
@@ -1218,6 +1407,10 @@ impl State {
         let mut unconfigured_shown = HashSet::new();
         let mut providers: Vec<ProviderLimits> = Vec::new();
         for (id, row) in &self.rows {
+            // `agy:cli` is silent when no valid quota has ever been parsed.
+            if id == "agy:cli" && row.windows.is_empty() {
+                continue;
+            }
             if !row.configured
                 && (!self.recent.contains(&row.provider)
                     || configured.contains(row.provider.as_str())
@@ -1234,12 +1427,15 @@ impl State {
                 continue;
             }
             let (status, message) = Self::status(row, now);
-            let source = match (row.headers, row.poll_every_ms.is_some()) {
+            let source = row.source_override.as_deref().unwrap_or(match (
+                row.headers,
+                row.poll_every_ms.is_some(),
+            ) {
                 (true, true) => "headers + usage endpoint",
                 (true, false) => "response headers",
                 (false, true) => "usage endpoint",
                 (false, false) => "none",
-            };
+            });
             providers.push(ProviderLimits {
                 id: id.clone(),
                 provider: row.provider.clone(),
@@ -1278,20 +1474,25 @@ impl State {
             ..State::default()
         };
         for p in snap.providers {
+            if p.id == "agy:cli" && p.windows.is_empty() {
+                continue;
+            }
             let poll = Source::ALL
                 .into_iter()
                 .find(|s| s.row() == Some(p.id.as_str()));
+            let is_agy = p.id == "agy:cli";
             let row = Row {
                 fixed: (p.status == LimitStatus::Unavailable)
                     .then(|| p.message.clone().unwrap_or_default()),
                 configured: p.status != LimitStatus::NotConfigured,
-                known: false,
+                known: is_agy,
                 headers: p.source.contains("headers"),
-                poll_every_ms: if p.source.contains("usage endpoint") {
+                poll_every_ms: if is_agy || p.source.contains("usage endpoint") {
                     poll.map(|s| s.cadence().0)
                 } else {
                     None
                 },
+                source_override: is_agy.then(|| p.source.clone()),
                 rates: p
                     .rates
                     .into_iter()

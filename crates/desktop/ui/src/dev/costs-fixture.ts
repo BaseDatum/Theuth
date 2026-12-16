@@ -252,6 +252,16 @@ export function limitsFixture(now: number): UsageLimits {
         rates: [], balance: { label: 'Credits', currency: 'credits', remaining: 0, limit: null, used: null },
       },
       {
+        id: 'agy:cli', provider: 'agy', label: 'Antigravity', auth: 'cli', account: null, plan: 'Google AI Ultra', status: 'ok', message: null, source: 'agy cli', observed_at_ms: at(-3),
+        windows: [
+          { id: 'gemini:weekly', label: 'Gemini · Weekly', used_fraction: 0.23, resets_at_ms: at(4 * 1440 + 600), window_secs: 604_800, history: [] },
+          { id: 'gemini:five_hour', label: 'Gemini · 5-hour', used_fraction: 0.06, resets_at_ms: at(156), window_secs: 18_000, history: [] },
+          { id: 'claude_gpt:weekly', label: 'Claude & GPT · Weekly', used_fraction: 0, resets_at_ms: null, window_secs: 604_800, history: [] },
+          { id: 'claude_gpt:five_hour', label: 'Claude & GPT · 5-hour', used_fraction: 0, resets_at_ms: null, window_secs: 18_000, history: [] },
+        ],
+        rates: [], balance: null,
+      },
+      {
         id: 'openrouter', provider: 'openrouter', label: 'OpenRouter', auth: 'api_key', account: null, plan: null, status: 'stale', message: 'last poll timed out; showing the last good values', source: 'usage endpoint', observed_at_ms: at(-48),
         windows: [], rates: [], balance: { label: 'Key limit', currency: 'USD', remaining: 31.4, limit: 50, used: 18.6 },
       },

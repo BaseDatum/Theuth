@@ -1,0 +1,109 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>249 · Front page deck — configuration</title><script>if(location.hash.indexOf("dark")>=0){document.documentElement.classList.add("dark")}</script><style>
+:root{
+ --background:#fbfaf8;--foreground:#1a1612;--muted:#f2efea;--muted-foreground:#6d655c;--card:#ffffff;--border:#e6e1d9;
+ --primary:#1a1612;--primary-foreground:#ffffff;--accent:#efe9df;--radius:10px;
+ --font-sans:ui-sans-serif,system-ui,-apple-system,"SF Pro Text","Segoe UI",sans-serif;
+ --font-serif:"New York","Iowan Old Style",Charter,Georgia,serif;--font-mono:ui-monospace,"SF Mono",Menlo,monospace;
+ --danger:#b42318;--danger-bg:#fdecea;--warn:#a15c07;--warn-bg:#fdf3e1;--ok:#157347;--ok-bg:#e8f6ee;--info:#1d5fd1;--info-bg:#eaf1fd;
+ --chart-1:#7c3aed;--chart-2:#d97706;--chart-3:#0d9488;--chart-4:#2563eb;--chart-5:#db2777;--chart-6:#64748b;
+}
+.dark{
+ --background:#121110;--foreground:#ece8e1;--muted:#1c1a18;--muted-foreground:#9d958a;--card:#181715;--border:#2c2926;
+ --primary:#ece8e1;--primary-foreground:#121110;--accent:#23201d;
+ --danger:#f97066;--danger-bg:#2b1714;--warn:#f5b748;--warn-bg:#2a2113;--ok:#4ade80;--ok-bg:#122318;--info:#7aa7f7;--info-bg:#152035;
+ --chart-1:#a78bfa;--chart-2:#fbbf24;--chart-3:#2dd4bf;--chart-4:#60a5fa;--chart-5:#f472b6;--chart-6:#94a3b8;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--background,#fbfaf8);color:var(--foreground,#1a1612);font-family:var(--font-sans,system-ui,sans-serif);font-size:13px;line-height:1.5;-webkit-font-smoothing:antialiased}
+a{color:inherit;text-decoration:none}
+.muted{color:var(--muted-foreground,#6d655c)} .mono{font-family:var(--font-mono,Menlo,monospace);font-size:11.5px}
+.row{display:flex;align-items:center;gap:8px}.grow{flex:1;min-width:0}
+.btn{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 11px;border-radius:7px;border:1px solid var(--border,#e6e1d9);background:var(--card,#fff);color:var(--foreground,#1a1612);font:500 12.5px var(--font-sans,system-ui);white-space:nowrap}
+.btn.primary{background:var(--primary,#1a1612);color:var(--primary-foreground,#fff);border-color:var(--primary,#1a1612)}
+.btn.ghost{border-color:transparent;background:transparent;color:var(--muted-foreground,#6d655c)}
+.tag{display:inline-flex;align-items:center;height:18px;padding:0 6px;border-radius:5px;font:600 10px var(--font-sans,system-ui);letter-spacing:.04em;text-transform:uppercase;white-space:nowrap}
+.tag.danger{background:var(--danger-bg,#fdecea);color:var(--danger,#b42318)} .tag.warn{background:var(--warn-bg,#fdf3e1);color:var(--warn,#a15c07)}
+.tag.ok{background:var(--ok-bg,#e8f6ee);color:var(--ok,#157347)} .tag.info{background:var(--info-bg,#eaf1fd);color:var(--info,#1d5fd1)}
+.tag.soft{background:var(--muted,#f2efea);color:var(--muted-foreground,#6d655c)}
+.chip{display:inline-flex;align-items:center;gap:5px;height:22px;padding:0 8px;border-radius:999px;background:var(--muted,#f2efea);color:var(--muted-foreground,#6d655c);font-size:11.5px;font-weight:500;white-space:nowrap}
+.dot{width:7px;height:7px;border-radius:50%;display:inline-block;flex:none}
+.g{width:18px;height:18px;border-radius:5px;display:inline-flex;align-items:center;justify-content:center;color:#fff;font-size:10px;font-weight:700;flex:none}
+.card{background:var(--card,#fff);border:1px solid var(--border,#e6e1d9);border-radius:var(--radius,10px)}
+.sec-h{display:flex;align-items:center;gap:8px;padding:9px 14px;border-bottom:1px solid var(--border,#e6e1d9);font-size:11.5px;color:var(--muted-foreground,#6d655c)}
+.sec-h b{color:var(--foreground,#1a1612);font-weight:600}
+.kind{font:500 10px var(--font-mono,Menlo,monospace);border:1px solid var(--border,#e6e1d9);border-radius:4px;padding:0 4px;color:var(--muted-foreground,#6d655c)}
+.src{display:inline-flex;align-items:center;gap:4px;font-size:11.5px;font-weight:500;color:var(--info,#1d5fd1);white-space:nowrap}
+.src .g{width:14px;height:14px;font-size:8.5px;border-radius:4px}
+.src+.src::before{content:"·";color:var(--muted-foreground,#6d655c);margin-right:4px}
+.serif{font-family:var(--font-serif,Georgia,serif)}
+.s1{background:var(--chart-1,#7c3aed)}.s2{background:var(--chart-2,#d97706)}.s3{background:var(--chart-3,#0d9488)}.s4{background:var(--chart-4,#2563eb)}.s5{background:var(--chart-5,#db2777)}.s6{background:var(--chart-6,#64748b)}
+
+.top{height:50px;display:flex;align-items:center;gap:10px;padding:0 20px;border-bottom:1px solid var(--border,#e6e1d9)}
+.wrap{max-width:1120px;margin:18px auto 30px;padding:0 20px}
+.panel{background:var(--card,#fff);border:1px solid var(--border,#e6e1d9);border-radius:12px;overflow:hidden}
+.ph{display:flex;align-items:center;gap:10px;padding:14px 20px;border-bottom:1px solid var(--border,#e6e1d9)}
+.ph h2{margin:0;font-size:16px}
+.body{display:grid;grid-template-columns:1.55fr 1fr}
+.colA{padding:18px 20px;border-right:1px solid var(--border,#e6e1d9)}
+.colB{padding:18px 20px;display:flex;flex-direction:column;gap:18px}
+h3{margin:0 0 4px;font-size:13px;font-weight:600}
+.help{font-size:12px;color:var(--muted-foreground,#6d655c);margin:0 0 10px}
+.input{display:flex;align-items:center;height:32px;padding:0 10px;border:1px solid var(--border,#e6e1d9);border-radius:7px;background:var(--background,#fbfaf8);font-size:12.5px;color:var(--muted-foreground,#6d655c);flex:1}
+.ta{border:1px solid var(--border,#e6e1d9);border-radius:7px;background:var(--background,#fbfaf8);padding:9px 10px;font-size:12.5px;line-height:1.5;min-height:92px}
+table{width:100%;border-collapse:collapse;font-size:12px;margin-top:10px}
+th{text-align:left;font-weight:500;color:var(--muted-foreground,#6d655c);padding:6px 8px;border-bottom:1px solid var(--border,#e6e1d9);font-size:11px}
+td{padding:7px 8px;border-bottom:1px solid var(--border,#e6e1d9);vertical-align:middle}
+.host{font-size:11px;color:var(--muted-foreground,#6d655c)}
+.seg{display:inline-flex;border:1px solid var(--border,#e6e1d9);border-radius:6px;overflow:hidden}
+.seg span{padding:2px 7px;font-size:11px;color:var(--muted-foreground,#6d655c)}
+.seg span.on{background:var(--primary,#1a1612);color:var(--primary-foreground,#fff)}
+.tog{width:28px;height:16px;border-radius:99px;background:var(--muted,#f2efea);border:1px solid var(--border,#e6e1d9);position:relative;display:inline-block}
+.tog::after{content:"";position:absolute;top:1px;left:1px;width:12px;height:12px;border-radius:50%;background:var(--muted-foreground,#6d655c)}
+.tog.on{background:var(--ok,#157347);border-color:var(--ok,#157347)} .tog.on::after{left:13px;background:#fff}
+.model{border:1px solid var(--border,#e6e1d9);border-radius:8px;overflow:hidden}
+.model div{display:flex;align-items:center;gap:8px;padding:8px 10px;border-bottom:1px solid var(--border,#e6e1d9);font-size:12.5px}
+.model div:last-child{border-bottom:0}
+.model .sel{background:var(--accent,#efe9df)}
+.radio{width:13px;height:13px;border-radius:50%;border:1.5px solid var(--muted-foreground,#6d655c);flex:none}
+.radio.on{border:4px solid var(--primary,#1a1612)}
+.kv{display:grid;grid-template-columns:1fr auto;gap:8px 10px;font-size:12.5px;align-items:center}
+.num{font-family:var(--font-mono,Menlo,monospace);font-size:12px;border:1px solid var(--border,#e6e1d9);border-radius:6px;padding:3px 8px;background:var(--background,#fbfaf8);text-align:right;min-width:70px}
+.meter{height:6px;border-radius:99px;background:var(--muted,#f2efea);overflow:hidden;margin-top:8px}.meter i{display:block;height:100%;width:42%;background:var(--ok,#157347)}
+.foot{display:flex;align-items:center;gap:10px;padding:12px 20px;border-top:1px solid var(--border,#e6e1d9);background:var(--muted,#f2efea);font-size:12px}
+.note{font-size:11.5px;color:var(--muted-foreground,#6d655c);margin-top:6px}
+</style></head><body>
+<div class="top"><span class="muted">Decks / <b style="color:var(--foreground,#1a1612)">My front page</b> / Settings</span><div class="grow"></div><span class="kind">openui</span><span class="muted" style="font-size:12px">section s5 · changes are declared actions, never a new script revision</span></div>
+<div class="wrap"><div class="panel">
+ <div class="ph"><h2>Front page settings</h2><span class="chip">23 feeds · 1 muted · 1 dead</span><div class="grow"></div><button class="btn ghost">Close</button></div>
+ <div class="body">
+  <div class="colA">
+   <h3>Feeds</h3><p class="help">Paste a feed or a site address. A site is searched for its feed. Weight changes how often a feed's stories lead. Muted feeds keep being fetched but are left out of the page.</p>
+   <div class="row"><div class="input">https://</div><button class="btn primary">Add feed</button><button class="btn">Import OPML…</button><button class="btn">Export OPML</button></div>
+   <div class="note">Last import: 41 feeds in <span class="mono">reader-export.opml</span> · 18 already present, skipped · 23 added</div>
+   <table><thead><tr><th>Feed</th><th>Status</th><th>24 h</th><th>Weight</th><th>On</th><th></th></tr></thead><tbody><tr style=""><td><div class="row"><span class="g s1">O</span><div><div>Orbit Weekly</div><div class="host">orbitweekly.example/feed</div></div></div></td><td><span class="tag ok">ok</span></td><td class="mono">14</td><td><span class="seg"><span class="">Less</span><span class="">Normal</span><span class="on">More</span></span></td><td><span class="tog on"></span></td><td class="muted">⋯</td></tr><tr style=""><td><div class="row"><span class="g s3">K</span><div><div>Kestrel Science</div><div class="host">kestrel.example/atom.xml</div></div></div></td><td><span class="tag soft">not modified</span></td><td class="mono">6</td><td><span class="seg"><span class="">Less</span><span class="">Normal</span><span class="on">More</span></span></td><td><span class="tog on"></span></td><td class="muted">⋯</td></tr><tr style=""><td><div class="row"><span class="g s4">N</span><div><div>Northwind Tech</div><div class="host">northwind.example/rss</div></div></div></td><td><span class="tag ok">ok</span></td><td class="mono">22</td><td><span class="seg"><span class="">Less</span><span class="on">Normal</span><span class="">More</span></span></td><td><span class="tog on"></span></td><td class="muted">⋯</td></tr><tr style=""><td><div class="row"><span class="g s2">L</span><div><div>The Ledger</div><div class="host">ledger.example/markets.rss</div></div></div></td><td><span class="tag ok">ok · 🔒 summary only</span></td><td class="mono">9</td><td><span class="seg"><span class="">Less</span><span class="on">Normal</span><span class="">More</span></span></td><td><span class="tog on"></span></td><td class="muted">⋯</td></tr><tr style=""><td><div class="row"><span class="g s6">W</span><div><div>Open Source Wire</div><div class="host">oswire.example/feed.json</div></div></div></td><td><span class="tag warn">rate limited · 14:52</span></td><td class="mono">11</td><td><span class="seg"><span class="">Less</span><span class="on">Normal</span><span class="">More</span></span></td><td><span class="tog on"></span></td><td class="muted">⋯</td></tr><tr style=""><td><div class="row"><span class="g s1">La</span><div><div>Lattice</div><div class="host">lattice.example/index.xml</div></div></div></td><td><span class="tag ok">ok</span></td><td class="mono">2</td><td><span class="seg"><span class="">Less</span><span class="">Normal</span><span class="on">More</span></span></td><td><span class="tog on"></span></td><td class="muted">⋯</td></tr><tr style=""><td><div class="row"><span class="g s5">H</span><div><div>Harbor Daily</div><div class="host">harbordaily.example/local.rss</div></div></div></td><td><span class="tag ok">ok</span></td><td class="mono">31</td><td><span class="seg"><span class="on">Less</span><span class="">Normal</span><span class="">More</span></span></td><td><span class="tog on"></span></td><td class="muted">⋯</td></tr><tr style="opacity:.55"><td><div class="row"><span class="g s6">Ce</span><div><div>Celeb Roundup</div><div class="host">celebroundup.example/rss</div></div></div></td><td><span class="tag ok">ok</span></td><td class="mono">48</td><td><span class="seg"><span class="">Less</span><span class="on">Normal</span><span class="">More</span></span></td><td><span class="tog "></span></td><td class="muted">⋯</td></tr><tr style=""><td><div class="row"><span class="g s5">Pa</span><div><div>Pixel Almanac</div><div class="host">pixelalmanac.example/feed</div></div></div></td><td><span class="tag danger">dead since Dec 12</span></td><td class="mono">0</td><td><span class="seg"><span class="">Less</span><span class="on">Normal</span><span class="">More</span></span></td><td><span class="tog on"></span></td><td class="muted">⋯</td></tr></tbody></table>
+   <div class="note" style="margin-top:8px">+ 14 more feeds · <a href="#" style="color:var(--info,#1d5fd1)">show all</a></div>
+  </div>
+  <div class="colB">
+   <div><h3>Editorial brief</h3><p class="help">What you care about. The editor uses this to choose and order stories. It can't add facts the feeds didn't publish.</p>
+    <div class="ta">I care about space launches, Rust and local-first software, and my city's transit and housing. Skip celebrity and sports news. Prefer primary sources, and say when a story has only one source.</div>
+    <div class="note" style="text-align:right">212 / 1 000</div></div>
+   <div><h3>Model</h3><p class="help">Runs only when a feed has something new. Estimated cost per edition at the current window (142 items).</p>
+    <div class="model">
+     <div class="sel"><span class="radio on"></span><span class="grow">Default <span class="muted">· my subagent model (claude-haiku-4.5)</span></span><span class="mono">≈ $0.03</span></div>
+     <div><span class="radio"></span><span class="grow">gpt-5.2-mini</span><span class="mono">≈ $0.02</span></div>
+     <div><span class="radio"></span><span class="grow">claude-sonnet-4.7</span><span class="mono">≈ $0.11</span></div>
+     <div><span class="radio"></span><span class="grow">local · qwen3-14b <span class="muted">(this Mac)</span></span><span class="mono">$0.00</span></div>
+    </div></div>
+   <div><h3>Cadence</h3>
+    <div class="kv"><span>Check feeds</span><span class="row"><span class="num">every 30 min</span><button class="btn" style="height:24px">Change…</button></span>
+     <span>Minimum gap between editions</span><span class="num">60 min</span>
+     <span>Window</span><span class="num">48 h · ≤ 150 items</span></div>
+    <div class="note">Feed checks use the deck's own schedule. Each feed is fetched at most every 15 min and honours its cache headers.</div></div>
+   <div><h3>Budget</h3>
+    <div class="kv"><span>Per edition</span><span class="num">$0.05</span><span>Per day</span><span class="num">$0.50</span><span>Editions per day</span><span class="num">24</span></div>
+    <div class="row" style="justify-content:space-between;margin-top:10px;font-size:12px"><span class="muted">Today</span><span class="mono">$0.21 of $0.50 · 6 editions</span></div><div class="meter"><i></i></div>
+    <div class="note">At the cap, the last edition stays up and new items are listed under it. Feed checks continue. Only you can raise the daily cap.</div></div>
+  </div>
+ </div>
+ <div class="foot"><span class="tag ok">approved</span><span>Script rev 3 · uses <span class="mono">feed_fetch</span> (read-only) and <span class="mono">invoke</span> (read-only) · daily cap enforced by theuth</span><div class="grow"></div><button class="btn">Write now</button></div>
+</div></div></body></html>

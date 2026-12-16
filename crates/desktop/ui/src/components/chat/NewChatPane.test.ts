@@ -459,25 +459,27 @@ test('CreateOptions centers its wrapping control row horizontally under the comp
   expect(html).toContain('class="flex min-h-7 flex-wrap items-center justify-center gap-1 text-fg-secondary"')
 })
 
-test('CreateOptions shows the visible tool profile chip after target for theuth-harness chats and hides it for external harnesses', () => {
+test('CreateOptions shows an icon-only Layers profile picker (IconPickerMenu) after target for theuth-harness chats and hides it for external harnesses', () => {
   const defaultHtml = render({ target: createElement('span', { 'data-test-target': '' }, 'target-chip') })
-  expect(defaultHtml).toMatch(/data-test-target=""[^>]*>target-chip<\/span>.*aria-label="Profile: Everything"[^>]*>.*lucide-sliders-horizontal.*>Everything<.*lucide-chevron-down/s)
-  expect(defaultHtml).not.toContain('data-profile-active=""')
+  expect(defaultHtml).toMatch(
+    /data-test-target=""[^>]*>target-chip<\/span>.*data-variant="ghost"[^>]*aria-label="Profile: Everything"[^>]*>.*lucide-layers.*lucide-chevron-down/s,
+  )
+  expect(defaultHtml).not.toContain('data-active-dot=""')
+  expect(defaultHtml).not.toMatch(/>Everything</)
 
   const pickedHtml = render({ profiles: ['coding'], onProfiles() {} })
-  expect(pickedHtml).toContain('aria-label="Profile: Coding"')
-  expect(pickedHtml).toContain('>Coding<')
-  expect(pickedHtml).toContain('data-profile-active=""')
+  expect(pickedHtml).toMatch(/aria-label="Profile: Coding"[^>]*>.*lucide-layers[^"]*text-foreground.*data-active-dot=""/s)
+  expect(pickedHtml).not.toMatch(/>Coding</)
 
   const stackedHtml = render({ profiles: ['coding', 'research'], onProfiles() {} })
   expect(stackedHtml).toContain('aria-label="Profile: Coding + Research"')
-  expect(stackedHtml).toContain('>Coding + Research<')
-  expect(stackedHtml).toContain('data-profile-active=""')
+  expect(stackedHtml).toContain('data-active-dot=""')
+  expect(stackedHtml).not.toMatch(/>Coding \+ Research</)
 
   const threeHtml = render({ profiles: ['coding', 'research', 'writing'], onProfiles() {} })
-  expect(threeHtml).toContain('aria-label="Profile: 3 profiles"')
-  expect(threeHtml).toContain('>3 profiles<')
-  expect(threeHtml).toContain('data-profile-active=""')
+  expect(threeHtml).toContain('aria-label="Profile: Coding + Research + Writing"')
+  expect(threeHtml).toContain('data-active-dot=""')
+  expect(threeHtml).not.toMatch(/>3 profiles</)
 
   const harnessHtml = render({ harness: 'omp', profiles: ['coding'], onProfiles() {} })
   expect(harnessHtml).not.toContain('aria-label="Profile:')
