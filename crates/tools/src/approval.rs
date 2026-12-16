@@ -314,6 +314,14 @@ pub struct ApprovalExplained {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub outliers: Vec<ApprovalOutlier>,
+    /// 248 §6.2: plain-language consequence if allowed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub on_allow: Option<String>,
+    /// 248 §6.2: plain-language consequence if denied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub on_deny: Option<String>,
 }
 
 impl wire::WireEvent for ApprovalExplained {
@@ -1608,6 +1616,8 @@ pub(crate) mod tests {
                 text: "Removes target directory.".into(),
                 caution: Some("Deletes".into()),
             }],
+            on_allow: Some("Rebuilds workspace cleanly.".into()),
+            on_deny: Some("Build fixer stops and reports.".into()),
         };
         let json = serde_json::to_value(&ev).unwrap();
         assert_eq!(json["type"], "ApprovalExplained");

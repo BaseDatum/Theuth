@@ -3425,12 +3425,16 @@ pub(crate) mod tests {
                     question: "Which database?".into(),
                     options: vec![choice("Postgres"), choice("SQLite")],
                     recommended: Some(0),
+                    if_yes: None,
+                    if_no: None,
                 },
                 Question {
                     id: "more".into(),
                     question: "Anything else?".into(),
                     options: vec![],
                     recommended: None,
+                    if_yes: None,
+                    if_no: None,
                 },
             ],
         }

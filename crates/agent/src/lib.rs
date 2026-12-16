@@ -172,6 +172,7 @@ pub mod polish;
 pub mod project;
 pub mod projects;
 /// System prompt section listing, overrides, and reset helpers.
+pub mod identity;
 pub mod prompt_sections;
 pub mod providers;
 pub mod reminder_nudge;
@@ -1511,6 +1512,7 @@ pub struct ApprovalModel {
 // 57 §2 side-call types live in `runtime` (00 §10: `decision` sits below `agent`); re-exported
 // so `agent::SideCall` etc. keep working.
 pub use runtime::side_call::{ModelRole, SideCall, SideCallable, SideReply};
+pub use supervisor::{DeckInvokeSpend, QueryDeckInvokeSpend, local_day_bounds};
 
 /// `ask` → `Result<Option<ModelInfo>, String>`: persist `agent.subagents.model`
 /// and use it for every child spawned without an explicit `model`; the system

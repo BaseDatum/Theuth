@@ -209,6 +209,7 @@ pub use providers::*;
 pub use jobs::*;
 pub use roster::*;
 pub use startup::*;
+pub use role_models::{DeckInvokeSpend, QueryDeckInvokeSpend, local_day_bounds};
 
 /// The supervisor actor. Look up with `ActorRef::<Agents>::lookup(AGENT_ACTOR)`.
 #[derive(kameo::Actor)]
@@ -548,6 +549,8 @@ pub struct Agents {
     display_activity: view::DisplayActivityTracker,
     /// 01a25c7c-8688: optional `tasks` probe for pending wakes and live task blockers.
     pub(crate) task_wake_probe: Option<Arc<dyn TaskWakeProbe>>,
+    /// 249 §8.2: per-deck `invoke` concurrency semaphores (keyed by Deck `SessionId`).
+    pub(crate) deck_invoke_sems: HashMap<SessionId, Arc<tokio::sync::Semaphore>>,
 }
 
 /// One pending `send_message{await_reply}` (50 §5.3).

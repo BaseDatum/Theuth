@@ -468,6 +468,47 @@ impl Store {
         Ok(nanos as f64 / 1e9)
     }
 
+    /// 249 §6.2: USD and call count for `model_calls.kind = 'invoke'` owned by
+    /// `id` at or after `since` (RFC 3339 UTC). Counts returned cost when
+    /// present, otherwise estimated cost (USD rows only).
+    pub async fn invoke_spend_since(
+        &self,
+        id: SessionId,
+        since: &str,
+    ) -> anyhow::Result<(f64, u64)> {
+        let row: (i64, i64) = sqlx::query_as(
+            "SELECT COALESCE(SUM(CASE \
+                WHEN returned_nanos IS NOT NULL THEN IIF(returned_currency = 'USD', returned_nanos, 0) \
+                WHEN estimated_currency = 'USD' THEN estimated_nanos ELSE 0 END), 0), \
+                COUNT(*) \
+             FROM model_calls WHERE owner_id = ? AND kind = ? AND created_at >= ?",
+        )
+        .bind(id.to_string())
+        .bind(crate::cost::CallKind::Invoke.as_str())
+        .bind(since)
+        .fetch_one(&self.read)
+        .await?;
+        Ok((row.0 as f64 / 1e9, u64::try_from(row.1).unwrap_or(0)))
+    }
+
+    /// 249 §8.2: ensure a root `cost_owners` row exists for a Deck `SessionId`
+    /// without creating a `sessions` transcript row, so `model_calls` rows for
+    /// deck `invoke` calls reserve and settle cleanly.
+    pub async fn ensure_deck_cost_owner(&self, id: SessionId) -> anyhow::Result<()> {
+        let sid = id.to_string();
+        let mut tx = self.begin_write().await?;
+        sqlx::query(
+            "INSERT OR IGNORE INTO cost_owners \
+             (id, root_id, parent_id, deleted_at, history_coverage, revision, hlc) \
+             VALUES (?1, ?1, NULL, NULL, 'native', 0, '0000000000000000-0000-standin')",
+        )
+        .bind(&sid)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
     /// Fix the filter and base at switch-on (R1-D4, R1-D6).
     pub async fn set_endless_meta(
         &self,

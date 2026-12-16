@@ -1,5 +1,5 @@
 import { useNavigate } from '@tanstack/react-router'
-import { AppWindow, BookOpen, Copy, Download, ExternalLink, File as FileIcon, FileSearch, FileText, type LucideIcon, MessageSquare, Mic, NotebookText, Paperclip, Presentation, StickyNote, Terminal, X } from 'lucide-react'
+import { AppWindow, BookOpen, Copy, Download, ExternalLink, File as FileIcon, FileSearch, FileText, type LucideIcon, MessageSquare, Mic, Newspaper, NotebookText, Paperclip, Presentation, StickyNote, Terminal, X } from 'lucide-react'
 import { type DragEvent, useEffect, useState } from 'react'
 import { notify as toast } from '@/lib/notify'
 import { openTerminalPane } from '@/components/sidebar/CreateTerminal'
@@ -8,6 +8,7 @@ import { Dialog, DialogClose, DialogContent, DialogTitle } from '@/components/ui
 import { PinchZoom } from '@/components/ui/pinch-zoom'
 import { ResponsivePopover } from '@/components/ui/responsive-popover'
 import { type AttachRef, DRAG_TYPE, KIND_LABEL, type Kind, attachTo } from '@/lib/attach'
+import { openDeepLink } from '@/lib/open-deep-link'
 import { extOf, peekBlob, readBytes, resolveDocument, resolveFile, saveBlob, saveLabel, saveOrOfferShare, sharesFiles } from '@/lib/files'
 import { openLink } from '@/lib/open-link'
 import { container, isMobile, touch } from '@/lib/platform'
@@ -30,6 +31,7 @@ export const KIND_ICON: Record<Kind, LucideIcon> = {
   whiteboard: Presentation,
   file: FileIcon,
   terminal: Terminal,
+  frontpage: Newspaper,
 }
 
 const IMAGE_EXT = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp'])
@@ -143,6 +145,13 @@ export function useOpenRef(): (ref: AttachRef) => void {
         openTerminalPane({ engine: parsed.engine, shell: parsed.shell, name: ref.title, node: ref.meta ?? '' }, navigate)
         return
       }
+      case 'frontpage': {
+        openDeepLink(`theuth://decks/${ref.id}`, {
+          navigate: (href) => navigate({ href }),
+          title: ref.title,
+        })
+        return
+      }
     }
   }
 }
@@ -167,6 +176,7 @@ export function popoutOf(ref: AttachRef): PopoutTarget | null {
     case 'notebook':
     case 'source':
     case 'file':
+    case 'frontpage':
       return null
   }
 }

@@ -21,7 +21,10 @@ use kameo::message::{Context, Message};
 use runtime::Runtime;
 use serde::{Deserialize, Serialize};
 use sqlx::sqlite::SqlitePool;
-use tools::{ApprovalId, ApprovalRequested, ApprovalResolved, AskRequested};
+use tools::{
+    ApprovalExplainState, ApprovalExplained, ApprovalId, ApprovalRequested, ApprovalResolved,
+    AskRequested,
+};
 
 use crate::store::Store;
 use crate::types::{AgentStatus, AgentSummary, Budget};
@@ -57,6 +60,129 @@ pub struct AttentionAction {
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     #[cfg_attr(feature = "ts", ts(type = "Record<string, string>", optional))]
     pub params: std::collections::BTreeMap<String, String>,
+}
+
+/// Design 248 §3.1: which lane an [`AttentionItem`] sits in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "snake_case")]
+pub enum AttentionLane {
+    /// Lane 1 — an agent or task is idle until the owner answers (counts on the badge).
+    Stopped,
+    /// Lane 2 — yours to act on, nobody idle behind it.
+    WhenYouCan,
+    /// Lane 3 — information only, cleared by looking at it.
+    Digest,
+}
+
+impl AttentionLane {
+    /// Top-to-bottom lane order (`0` = Stopped, `1` = WhenYouCan, `2` = Digest).
+    #[must_use]
+    pub const fn rank(self) -> u8 {
+        match self {
+            Self::Stopped => 0,
+            Self::WhenYouCan => 1,
+            Self::Digest => 2,
+        }
+    }
+}
+
+/// Design 248 §3.2: what kind of effort owns an [`AttentionItem`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(rename_all = "snake_case")]
+pub enum EffortKind {
+    /// A task Item (the level above tasks).
+    Item,
+    /// A roster agent's desk stream.
+    Desk,
+    /// A root chat session (or standalone item fallback).
+    Root,
+}
+
+/// Design 248 §3.2 / §6.1: the effort card that groups requests.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct AttentionEffort {
+    /// Stable effort identifier (`item:<id>` | `desk:<name>` | `root:<session>`).
+    pub id: String,
+    /// Human-readable effort name.
+    pub name: String,
+    /// Effort origin kind.
+    pub kind: EffortKind,
+    /// Optional project label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub project: Option<String>,
+    /// Stable 10-colour palette slot (`0..10`) hashed from `id`.
+    pub hue: u8,
+}
+
+/// Design 248 §3.2 / §6.1: identity of the asking agent or session.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct AttentionAsker {
+    /// Asking session id, if session-born.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub session: Option<String>,
+    /// Short role name (≤ 3 words, e.g. `"Build fixer"`).
+    pub role: String,
+    /// Execution harness (`"claude-acp"`, `"codex"`, `"theuth"`), when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub harness: Option<String>,
+    /// Fixed one-sentence mission captured at spawn, task title, or desk charter first line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub mission: Option<String>,
+    /// Live one-line status (`set_status`), while a turn is running.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub status: Option<String>,
+    /// Todo progress `[done, total]`, when the session has a todo list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub todo: Option<[u32; 2]>,
+}
+
+/// Design 248 §6.1: one selectable answer and its plain-language consequence.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct ItemOutcome {
+    /// Stable action key (`allow`, `deny`, `option:0`, `approve`, `send_back`, `hire`, `decline`, …).
+    pub action: String,
+    /// Human-readable label shown on the button / outcome line.
+    pub label: String,
+    /// Plain-language consequence of choosing this action.
+    pub consequence: String,
+}
+
+/// Design 248 §3.2 / §6.1: an agent transitively waiting behind the asking session.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct WaitingAgent {
+    /// Waiting session id.
+    pub session: String,
+    /// Human-readable role name of the waiting agent.
+    pub role: String,
+    /// Live status line of the waiting agent, if known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub status: Option<String>,
+}
+
+/// Cached 239 single-approval explanation kept on [`Attention`] while the approval is pending.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ApprovalExplainCache {
+    /// One plain-language sentence describing the call.
+    pub text: Option<String>,
+    /// Optional short caution label.
+    pub caution: Option<String>,
+    /// Consequence if allowed (248 §6.2).
+    pub on_allow: Option<String>,
+    /// Consequence if denied (248 §6.2).
+    pub on_deny: Option<String>,
 }
 
 /// What kind of decision an item wants.
@@ -243,6 +369,34 @@ pub struct AttentionItem {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(feature = "ts", ts(as = "Option<Vec<AttentionAction>>", optional))]
     pub actions: Vec<AttentionAction>,
+    /// Design 248 §3.1: which lane this item sits in (`stopped` | `when_you_can` | `digest`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub lane: Option<AttentionLane>,
+    /// Design 248 §3.2: the effort (task item → desk → root session) that owns this request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub effort: Option<AttentionEffort>,
+    /// Design 248 §3.2: identity of the asking agent (role, harness, mission, live status, todo).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub asker: Option<AttentionAsker>,
+    /// Design 248 §6.1: one plain-language line stating the ask (≤ 140 chars).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub ask_line: Option<String>,
+    /// Design 248 §6.1: selectable answers and what each does.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<Vec<ItemOutcome>>", optional))]
+    pub outcomes: Vec<ItemOutcome>,
+    /// Design 248 §3.2 / §6.1: agents transitively waiting behind this request.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<Vec<WaitingAgent>>", optional))]
+    pub waiting_behind: Vec<WaitingAgent>,
+    /// Design 248 §6.1: one-line reason this item sits where it does (e.g. `"stops 2 agents · 11 min"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub why_here: Option<String>,
 }
 
 impl AttentionItem {
@@ -294,6 +448,13 @@ impl AttentionItem {
             path: Vec::new(),
             stop: None,
             actions: Vec::new(),
+            lane: None,
+            effort: None,
+            asker: None,
+            ask_line: None,
+            outcomes: Vec::new(),
+            waiting_behind: Vec::new(),
+            why_here: None,
         }
     }
 }
@@ -841,6 +1002,22 @@ pub struct Inputs {
     pub deadlines: HashMap<String, u64>,
     /// 207: weights and timers.
     pub config: crate::config::AttentionConfig,
+    /// Design 248 §3.2: task Items (the level above tasks) for effort grouping.
+    pub items: Vec<tasks::Item>,
+    /// Design 248 §6.2: session id → persisted role & fixed spawn mission.
+    pub identities: HashMap<String, agent::identity::SessionIdentity>,
+    /// Design 248 §3.2: session id → live status line (`set_status`).
+    pub session_status: HashMap<String, String>,
+    /// Design 248 §3.2: session id → todo progress `[done, total]`.
+    pub session_todos: HashMap<String, [u32; 2]>,
+    /// Design 248 §3.2: session id → execution harness (`Some("claude-acp")` for external, `None` for native).
+    pub session_harness: HashMap<String, Option<String>>,
+    /// Design 248 §3.2: session id → session title (for root chat roles and missions).
+    pub session_titles: HashMap<String, String>,
+    /// Design 248 §6.1 / 239: approval id → cached plain-language explanation + consequences.
+    pub approval_explanations: HashMap<ApprovalId, ApprovalExplainCache>,
+    /// Design 248 §3.2 / §6.1: session id → sorted session ids transitively waiting behind it.
+    pub waiting_behind: HashMap<String, Vec<String>>,
 }
 
 /// 207: where a session sits in its tree.
@@ -913,10 +1090,10 @@ pub fn lineage_map(
         .collect()
 }
 
-/// 207 D5: session → count of distinct sessions transitively awaiting it.
+/// Design 248 §3.2 / 207 D5: session → sorted distinct session ids transitively awaiting it.
 /// An `Awaiting { from }` row waits on its parent (`"parent"`), a child or a
 /// sibling of that peer name, or `session:<uuid>`; anything else is unresolved.
-pub fn blocks_map(rows: &[agent::AgentInfo]) -> HashMap<String, u32> {
+pub fn waiting_behind_map(rows: &[agent::AgentInfo]) -> HashMap<String, Vec<String>> {
     let mut edges: HashMap<runtime::SessionId, Vec<runtime::SessionId>> = HashMap::new();
     for t in rows {
         let agent::AgentState::Awaiting { from } = &t.state else {
@@ -956,7 +1133,19 @@ pub fn blocks_map(rows: &[agent::AgentInfo]) -> HashMap<String, u32> {
     }
     reached
         .into_iter()
-        .map(|(s, by)| (s.to_string(), by.len() as u32))
+        .map(|(s, by)| {
+            let mut ids: Vec<String> = by.into_iter().map(|id| id.to_string()).collect();
+            ids.sort();
+            (s.to_string(), ids)
+        })
+        .collect()
+}
+
+/// 207 D5: session → count of distinct sessions transitively awaiting it.
+pub fn blocks_map(rows: &[agent::AgentInfo]) -> HashMap<String, u32> {
+    waiting_behind_map(rows)
+        .into_iter()
+        .map(|(s, ids)| (s, ids.len() as u32))
         .collect()
 }
 
@@ -1804,58 +1993,566 @@ pub fn derive(inputs: &Inputs, states: &HashMap<String, State>, now_ms: u64) -> 
             .cloned();
     }
 
-    // 207 R3/R5/D5: where each item sits, whether its session is live, what waits on it, its deadline.
-    let task_project: HashMap<&str, Option<&str>> = inputs
+    // 207 R3/R5/D5 + 248 §3/§6: lineage, liveness, waiting_behind, effort, asker, ask_line, outcomes, lane, why_here.
+    let task_by_id: HashMap<&str, &tasks::Task> = inputs
         .tasks
         .iter()
         .chain(inputs.misplaced.iter().map(|m| &m.task))
-        .map(|t| (t.id.0.as_str(), t.project.as_deref()))
+        .map(|t| (t.id.0.as_str(), t))
         .collect();
-    let task_keys: HashMap<&str, &str> = inputs
-        .tasks
+    let item_by_id: HashMap<&str, &tasks::Item> = inputs
+        .items
         .iter()
-        .chain(inputs.misplaced.iter().map(|m| &m.task))
-        .filter_map(|t| t.key.as_deref().map(|k| (t.id.0.as_str(), k)))
+        .map(|it| (it.id.0.as_str(), it))
         .collect();
+    let agent_by_name: HashMap<&str, &AgentSummary> = inputs
+        .agents
+        .iter()
+        .map(|a| (a.file.name.as_str(), a))
+        .collect();
+    let session_role = |session: &str, agent_opt: Option<&str>| -> String {
+        if let Some(role) = inputs
+            .identities
+            .get(session)
+            .and_then(|id| id.role.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return role.to_owned();
+        }
+        let lineage = inputs.lineage.get(session);
+        let is_child = lineage.is_some_and(|l| l.parent.is_some());
+        if is_child
+            && let Some(tail) = lineage.and_then(|l| l.path.last()).map(String::as_str)
+            && !tail.trim().is_empty()
+        {
+            return tail.trim().to_owned();
+        }
+        if let Some(a) = agent_opt.and_then(|n| agent_by_name.get(n))
+            && !a.file.title.trim().is_empty()
+        {
+            return a.file.title.trim().to_owned();
+        }
+        if let Some(title) = inputs
+            .session_titles
+            .get(session)
+            .map(String::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return title.to_owned();
+        }
+        if let Some(tail) = lineage.and_then(|l| l.path.last()).map(String::as_str)
+            && !tail.trim().is_empty()
+        {
+            return tail.trim().to_owned();
+        }
+        who(agent_opt, session)
+    };
+    let clip_line = |s: &str, max: usize| -> String {
+        let collapsed = s.split_whitespace().collect::<Vec<_>>().join(" ");
+        let trimmed = collapsed.trim();
+        if trimmed.chars().count() <= max {
+            trimmed.to_owned()
+        } else {
+            let mut out: String = trimmed.chars().take(max.saturating_sub(1)).collect();
+            if let Some(sp) = out.rfind(' ')
+                && sp > max / 2
+            {
+                out.truncate(sp);
+            }
+            out.push('\u{2026}');
+            out
+        }
+    };
+
     for i in &mut out {
         if i.task_key.is_none()
             && let Some(tid) = i.task.as_ref()
-            && let Some(k) = task_keys.get(tid.0.as_str())
+            && let Some(t) = task_by_id.get(tid.0.as_str())
+            && let Some(k) = t.key.as_deref()
         {
-            i.task_key = Some((*k).to_owned());
+            i.task_key = Some(k.to_owned());
         }
         if let Some(d) = inputs.deadlines.get(&i.id) {
             i.deadline_ms = Some(*d);
         }
-        let Some(s) = i.session.as_deref() else {
+        if let Some(s) = i.session.as_deref() {
+            match inputs.lineage.get(s) {
+                Some(l) => {
+                    i.project = l.project.clone();
+                    i.root_session = Some(l.root.clone());
+                    i.parent_session = l.parent.clone();
+                    i.path = l.path.clone();
+                }
+                None => {
+                    i.project = i
+                        .task
+                        .as_ref()
+                        .and_then(|t| task_by_id.get(t.0.as_str()))
+                        .and_then(|t| t.project.clone());
+                }
+            }
+            // Task-born items are live only through the task's own checkout session.
+            i.session_live = inputs.live.contains(s)
+                && i.task
+                    .as_ref()
+                    .is_none_or(|t| checkouts.get(s).is_some_and(|c| c.id == *t));
+            let waiters = inputs
+                .waiting_behind
+                .get(s)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            i.waiting_behind = waiters
+                .iter()
+                .map(|ws| {
+                    let w_desk = inputs.desks.get(ws).map(String::as_str);
+                    WaitingAgent {
+                        session: ws.clone(),
+                        role: session_role(ws, w_desk),
+                        status: inputs.session_status.get(ws).cloned(),
+                    }
+                })
+                .collect();
+            let raw_blocks = inputs.blocks.get(s).copied().unwrap_or(0);
+            i.blocks = raw_blocks.max(i.waiting_behind.len() as u32);
+        } else {
             i.project = i
                 .task
                 .as_ref()
-                .and_then(|t| task_project.get(t.0.as_str()).copied().flatten())
-                .map(str::to_owned);
-            continue;
-        };
-        match inputs.lineage.get(s) {
-            Some(l) => {
-                i.project = l.project.clone();
-                i.root_session = Some(l.root.clone());
-                i.parent_session = l.parent.clone();
-                i.path = l.path.clone();
-            }
-            None => {
-                i.project = i
-                    .task
-                    .as_ref()
-                    .and_then(|t| task_project.get(t.0.as_str()).copied().flatten())
-                    .map(str::to_owned);
-            }
+                .and_then(|t| task_by_id.get(t.0.as_str()))
+                .and_then(|t| t.project.clone());
         }
-        // Task-born items are live only through the task's own checkout session.
-        i.session_live = inputs.live.contains(s)
-            && i.task
+
+        // Design 248 §3.2: effort (task Item → desk → root session → task → item fallback).
+        let linked_task = i
+            .task
+            .as_ref()
+            .and_then(|tid| task_by_id.get(tid.0.as_str()).copied())
+            .or_else(|| i.session.as_deref().and_then(|s| checkouts.get(s).copied()));
+        let effort = if let Some(item_obj) = linked_task
+            .and_then(|t| t.item.as_ref())
+            .and_then(|iid| item_by_id.get(iid.0.as_str()).copied())
+        {
+            let eid = format!("item:{}", item_obj.id.0);
+            AttentionEffort {
+                hue: crate::score::effort_hue(&eid),
+                id: eid,
+                name: item_obj.name.clone(),
+                kind: EffortKind::Item,
+                project: item_obj.project.clone().or_else(|| i.project.clone()),
+            }
+        } else if let Some(desk_name) = i
+            .agent
+            .as_deref()
+            .or_else(|| i.session.as_deref().and_then(|s| inputs.desks.get(s).map(String::as_str)))
+        {
+            let eid = format!("desk:{desk_name}");
+            let name = agent_by_name
+                .get(desk_name)
+                .map(|a| {
+                    let t = a.file.title.trim();
+                    if t.is_empty() || t.eq_ignore_ascii_case(desk_name) {
+                        format!("{desk_name} desk")
+                    } else {
+                        t.to_owned()
+                    }
+                })
+                .unwrap_or_else(|| format!("{desk_name} desk"));
+            AttentionEffort {
+                hue: crate::score::effort_hue(&eid),
+                id: eid,
+                name,
+                kind: EffortKind::Desk,
+                project: i.project.clone(),
+            }
+        } else if let Some(root) = i.root_session.as_deref() {
+            let eid = format!("root:{root}");
+            let name = i
+                .path
+                .first()
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    inputs
+                        .session_titles
+                        .get(root)
+                        .map(|s| s.trim().to_owned())
+                        .filter(|s| !s.is_empty())
+                })
+                .unwrap_or_else(|| root.chars().take(8).collect());
+            AttentionEffort {
+                hue: crate::score::effort_hue(&eid),
+                id: eid,
+                name,
+                kind: EffortKind::Root,
+                project: i.project.clone(),
+            }
+        } else if let Some(t) = linked_task {
+            let eid = format!("task:{}", t.id.0);
+            AttentionEffort {
+                hue: crate::score::effort_hue(&eid),
+                id: eid,
+                name: t.title.clone(),
+                kind: EffortKind::Item,
+                project: t.project.clone().or_else(|| i.project.clone()),
+            }
+        } else {
+            let eid = format!("item:{}", i.id);
+            let name = match i.kind {
+                AttentionKind::Node | AttentionKind::Home => "Mesh".to_owned(),
+                AttentionKind::ContactFirst => i
+                    .id
+                    .strip_prefix("contact_first:")
+                    .and_then(|r| r.split(':').next())
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| "Contact".to_owned()),
+                _ => clip_line(&i.title, 48),
+            };
+            AttentionEffort {
+                hue: crate::score::effort_hue(&eid),
+                id: eid,
+                name,
+                kind: EffortKind::Root,
+                project: i.project.clone(),
+            }
+        };
+        i.effort = Some(effort);
+
+        // Design 248 §3.2 / §6.2: asker identity (role, harness, mission, status, todo).
+        let role = if let Some(s) = i.session.as_deref() {
+            session_role(s, i.agent.as_deref())
+        } else if let Some(a) = i.agent.as_deref() {
+            agent_by_name
+                .get(a)
+                .map(|ag| ag.file.title.trim())
+                .filter(|t| !t.is_empty())
+                .unwrap_or(a)
+                .to_owned()
+        } else if let Some(rest) = i.id.strip_prefix("contact_first:") {
+            rest.split(':')
+                .next()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Contact")
+                .to_owned()
+        } else if i.kind == AttentionKind::Home || i.kind == AttentionKind::Node {
+            i.id.strip_prefix("node:")
+                .and_then(|eid| inputs.engines.get(eid).cloned())
+                .unwrap_or_else(|| "Mesh".to_owned())
+        } else {
+            "System".to_owned()
+        };
+        let harness = i.session.as_deref().map(|s| {
+            inputs
+                .session_harness
+                .get(s)
+                .and_then(|h| h.clone())
+                .unwrap_or_else(|| "theuth".to_owned())
+        });
+        let mission = i
+            .session
+            .as_deref()
+            .and_then(|s| inputs.identities.get(s))
+            .and_then(|id| id.mission.clone())
+            .or_else(|| linked_task.map(|t| t.title.clone()))
+            .or_else(|| {
+                i.agent
+                    .as_deref()
+                    .and_then(|n| agent_by_name.get(n))
+                    .and_then(|a| {
+                        agent::identity::extract_mission(&a.file.body)
+                            .or_else(|| a.file.capabilities.clone())
+                    })
+            })
+            .or_else(|| i.context.as_ref().and_then(|c| c.request.clone()))
+            .or_else(|| {
+                i.session
+                    .as_deref()
+                    .and_then(|s| inputs.session_titles.get(s))
+                    .map(|t| t.trim().to_owned())
+                    .filter(|t| !t.is_empty())
+            })
+            .or_else(|| {
+                i.path
+                    .first()
+                    .map(|p| p.trim().to_owned())
+                    .filter(|p| !p.is_empty())
+            })
+            .or_else(|| i.detail.clone().filter(|d| !d.trim().is_empty()))
+            .or_else(|| Some(i.title.clone()));
+        let status = i
+            .session
+            .as_deref()
+            .and_then(|s| inputs.session_status.get(s).cloned());
+        let todo = i
+            .session
+            .as_deref()
+            .and_then(|s| inputs.session_todos.get(s).copied())
+            .filter(|[_, total]| *total > 0);
+        i.asker = Some(AttentionAsker {
+            session: i.session.clone(),
+            role: role.clone(),
+            harness,
+            mission,
+            status,
+            todo,
+        });
+
+        // Design 248 §6.1: ask_line (≤ 140 chars) and outcomes.
+        let explain = i
+            .approval
+            .and_then(|aid| inputs.approval_explanations.get(&aid));
+        let ask_line = match i.kind {
+            AttentionKind::Approval => {
+                if let Some(txt) = explain.and_then(|e| e.text.as_deref()) {
+                    clip_line(txt, 140)
+                } else if let (Some(tool), Some(det)) = (i.tool.as_deref(), i.detail.as_deref()) {
+                    clip_line(&format!("Wants to run {tool}: {det}"), 140)
+                } else {
+                    clip_line(&i.title, 140)
+                }
+            }
+            AttentionKind::Ask => i
+                .ask
                 .as_ref()
-                .is_none_or(|t| checkouts.get(s).is_some_and(|c| c.id == *t));
-        i.blocks = inputs.blocks.get(s).copied().unwrap_or(0);
+                .and_then(|a| a.questions.first())
+                .map(|q| clip_line(&q.question, 140))
+                .unwrap_or_else(|| clip_line(&i.title, 140)),
+            AttentionKind::Decision => {
+                let pkt = i.packet.as_deref().and_then(|k| packets.get(k).copied());
+                pkt.and_then(|p| p.question.as_deref())
+                    .map(|q| clip_line(q, 140))
+                    .unwrap_or_else(|| clip_line(&i.title, 140))
+            }
+            AttentionKind::Review => linked_task
+                .map(|t| clip_line(&format!("{} \u{2014} ready for review", t.title), 140))
+                .unwrap_or_else(|| clip_line(&i.title, 140)),
+            _ => clip_line(&i.title, 140),
+        };
+        i.ask_line = Some(ask_line);
+
+        let outcomes = match i.kind {
+            AttentionKind::Approval => {
+                let allow_consequence = explain
+                    .and_then(|e| e.on_allow.clone())
+                    .unwrap_or_else(|| {
+                        if !i.waiting_behind.is_empty() {
+                            let names: Vec<&str> =
+                                i.waiting_behind.iter().map(|w| w.role.as_str()).collect();
+                            let verb = if names.len() == 1 { "resumes" } else { "resume" };
+                            format!("continues; {} {verb}.", names.join(", "))
+                        } else if i.blocks > 0 {
+                            let unit = if i.blocks == 1 { "agent resumes" } else { "agents resume" };
+                            format!("continues; {} {unit}.", i.blocks)
+                        } else if let Some(tool) = i.tool.as_deref() {
+                            format!("runs {tool} and continues.")
+                        } else {
+                            "continues.".to_owned()
+                        }
+                    });
+                let deny_consequence = explain
+                    .and_then(|e| e.on_deny.clone())
+                    .unwrap_or_else(|| format!("{role} stops and reports back."));
+                vec![
+                    ItemOutcome {
+                        action: "allow".into(),
+                        label: "Allow".into(),
+                        consequence: allow_consequence,
+                    },
+                    ItemOutcome {
+                        action: "deny".into(),
+                        label: "Deny".into(),
+                        consequence: deny_consequence,
+                    },
+                ]
+            }
+            AttentionKind::Ask => {
+                if let Some(q) = i.ask.as_ref().and_then(|a| a.questions.first()) {
+                    if !q.options.is_empty() {
+                        q.options
+                            .iter()
+                            .enumerate()
+                            .map(|(idx, o)| {
+                                let consequence = o
+                                    .description
+                                    .clone()
+                                    .or_else(|| if idx == 0 { q.if_yes.clone() } else { None })
+                                    .or_else(|| if idx == 1 { q.if_no.clone() } else { None })
+                                    .unwrap_or_default();
+                                ItemOutcome {
+                                    action: format!("option:{idx}"),
+                                    label: o.label.clone(),
+                                    consequence,
+                                }
+                            })
+                            .collect()
+                    } else {
+                        let mut v = Vec::new();
+                        if let Some(yes) = q.if_yes.clone() {
+                            v.push(ItemOutcome {
+                                action: "yes".into(),
+                                label: "Yes".into(),
+                                consequence: yes,
+                            });
+                        }
+                        if let Some(no) = q.if_no.clone() {
+                            v.push(ItemOutcome {
+                                action: "no".into(),
+                                label: "No".into(),
+                                consequence: no,
+                            });
+                        }
+                        v
+                    }
+                } else {
+                    Vec::new()
+                }
+            }
+            AttentionKind::Decision => {
+                if let Some(p) = i.packet.as_deref().and_then(|k| packets.get(k).copied()) {
+                    if !p.options.is_empty() {
+                        p.options
+                            .iter()
+                            .enumerate()
+                            .map(|(idx, o)| {
+                                let consequence = o
+                                    .description
+                                    .clone()
+                                    .or_else(|| if idx == 0 { p.if_yes.clone() } else { None })
+                                    .or_else(|| if idx == 1 { p.if_no.clone() } else { None })
+                                    .unwrap_or_default();
+                                ItemOutcome {
+                                    action: format!("option:{idx}"),
+                                    label: o.label.clone(),
+                                    consequence,
+                                }
+                            })
+                            .collect()
+                    } else {
+                        let mut v = Vec::new();
+                        if let Some(yes) = p.if_yes.clone() {
+                            v.push(ItemOutcome {
+                                action: "yes".into(),
+                                label: "Yes".into(),
+                                consequence: yes,
+                            });
+                        }
+                        if let Some(no) = p.if_no.clone() {
+                            v.push(ItemOutcome {
+                                action: "no".into(),
+                                label: "No".into(),
+                                consequence: no,
+                            });
+                        }
+                        v
+                    }
+                } else {
+                    Vec::new()
+                }
+            }
+            AttentionKind::Review => vec![
+                ItemOutcome {
+                    action: "approve".into(),
+                    label: "Approve".into(),
+                    consequence: "marks the task done.".into(),
+                },
+                ItemOutcome {
+                    action: "send_back".into(),
+                    label: "Send back".into(),
+                    consequence: format!("returns the task to {role} with your note."),
+                },
+            ],
+            AttentionKind::Hire => {
+                let target = i.agent.as_deref().unwrap_or("the agent");
+                vec![
+                    ItemOutcome {
+                        action: "hire".into(),
+                        label: "Hire".into(),
+                        consequence: format!("adds {target} to the roster."),
+                    },
+                    ItemOutcome {
+                        action: "decline".into(),
+                        label: "Decline".into(),
+                        consequence: "cancels the proposal.".into(),
+                    },
+                ]
+            }
+            AttentionKind::Handoff => vec![
+                ItemOutcome {
+                    action: "done".into(),
+                    label: "Done".into(),
+                    consequence: format!("{role} continues from the desktop state you left."),
+                },
+                ItemOutcome {
+                    action: "cancel".into(),
+                    label: "Cancel".into(),
+                    consequence: "cancels the desktop hand-off.".into(),
+                },
+            ],
+            AttentionKind::Secret => vec![
+                ItemOutcome {
+                    action: "enter".into(),
+                    label: "Enter secret".into(),
+                    consequence: format!("stores the secret and unblocks {role}."),
+                },
+                ItemOutcome {
+                    action: "decline".into(),
+                    label: "Decline".into(),
+                    consequence: format!("{role} continues without the secret."),
+                },
+            ],
+            AttentionKind::Resume
+                if !i.id.starts_with("resume:boot:")
+                    && !i.id.starts_with("watchdog:")
+                    && i.detail.is_none() =>
+            {
+                vec![ItemOutcome {
+                    action: "resume".into(),
+                    label: "Resume".into(),
+                    consequence: "picks up the interrupted turn.".into(),
+                }]
+            }
+            AttentionKind::ContactFirst => vec![
+                ItemOutcome {
+                    action: "allow_once".into(),
+                    label: "Allow once".into(),
+                    consequence: "delivers this message only.".into(),
+                },
+                ItemOutcome {
+                    action: "always".into(),
+                    label: "Always".into(),
+                    consequence: "allows future messages on this export.".into(),
+                },
+                ItemOutcome {
+                    action: "block".into(),
+                    label: "Block".into(),
+                    consequence: "rejects this and future messages from this contact.".into(),
+                },
+            ],
+            AttentionKind::Budget if i.id.starts_with("limit:") => vec![ItemOutcome {
+                action: LIMIT_LIFT_ACTION_ID.into(),
+                label: "Lift".into(),
+                consequence: "resets the window and resumes spawns.".into(),
+            }],
+            AttentionKind::Budget
+                if i.detail
+                    .as_deref()
+                    .is_some_and(|d| d.starts_with("paused") || d.starts_with("wakes held")) =>
+            {
+                vec![ItemOutcome {
+                    action: "unpause".into(),
+                    label: "Lift limit".into(),
+                    consequence: "overrides the monthly cap and resumes wakes.".into(),
+                }]
+            }
+            _ => Vec::new(),
+        };
+        i.outcomes = outcomes;
+
+        let item_lane = crate::score::lane(i);
+        i.lane = Some(item_lane);
+        i.why_here = Some(crate::score::why_here(i, now_ms));
     }
 
     out.retain(|i| {
@@ -1866,9 +2563,6 @@ pub fn derive(inputs: &Inputs, states: &HashMap<String, State>, now_ms: u64) -> 
             .hidden(now_ms, i.at_ms)
             && i.expires_ms.is_none_or(|e| e > now_ms)
     });
-    for i in &mut out {
-        (i.score, i.reasons) = crate::score::score(i, &inputs.config.weights, now_ms);
-    }
     crate::score::order(&mut out);
     out
 }
@@ -2047,6 +2741,8 @@ struct GatherSnapshot {
     watchdog_recoveries: Vec<agent::WatchdogRecovered>,
     sources: Vec<std::sync::Arc<dyn Source>>,
     resume_ask: bool,
+    session_status: HashMap<String, String>,
+    approval_explanations: HashMap<ApprovalId, ApprovalExplainCache>,
 }
 
 /// Result produced by a background `gather_snapshot` task and merged on the actor.
@@ -2096,6 +2792,16 @@ async fn gather_snapshot(snap: GatherSnapshot) -> Result<GatherOutput, String> {
                     ]),
                     ..Default::default()
                 }))
+                .await
+                .ok()
+                .unwrap_or_default(),
+            None => vec![],
+        }
+    };
+    let items_fut = async {
+        match &tasks_actor {
+            Some(t) => t
+                .ask(tasks::ListItems(tasks::ItemFilter::default()))
                 .await
                 .ok()
                 .unwrap_or_default(),
@@ -2230,6 +2936,7 @@ async fn gather_snapshot(snap: GatherSnapshot) -> Result<GatherOutput, String> {
 
     let (
         tasks,
+        items,
         agents,
         limit_breaches,
         guardrail_alerts,
@@ -2248,6 +2955,7 @@ async fn gather_snapshot(snap: GatherSnapshot) -> Result<GatherOutput, String> {
         external,
     ) = tokio::join!(
         tasks_fut,
+        items_fut,
         agents_fut,
         limit_breaches_fut,
         guardrail_alerts_fut,
@@ -2505,18 +3213,28 @@ async fn gather_snapshot(snap: GatherSnapshot) -> Result<GatherOutput, String> {
         taken_from: None,
     }));
 
-    // Wave 3: fetch last_exchange for all session-born items concurrently.
+    // Wave 3: fetch last_exchange, todo counts, and session identities concurrently.
     let mut session_context = HashMap::new();
+    let mut session_todos = HashMap::new();
+    let identities = match store.as_ref() {
+        Some(store) => store.session_identities().await.unwrap_or_else(|e| {
+            tracing::warn!("attention: session_identities: {e:#}");
+            HashMap::new()
+        }),
+        None => HashMap::new(),
+    };
     if let Some(store) = store.as_ref() {
         let mut wanted: HashSet<String> = HashSet::new();
         wanted.extend(asks.iter().map(|a| a.session.to_string()));
         wanted.extend(snap.pending.values().map(|(a, _)| a.session.to_string()));
         wanted.extend(finished.iter().map(|f| f.session.clone()));
         wanted.extend(resumes.iter().map(|r| r.session.clone()));
+        wanted.extend(handoffs.iter().map(|h| h.session.clone()));
+        wanted.extend(secrets.iter().map(|s| s.session.clone()));
         wanted.extend(
             tasks
                 .iter()
-                .filter(|t| matches!(t.state, tasks::TaskState::Blocked))
+                .filter(|t| matches!(t.state, tasks::TaskState::Blocked | tasks::TaskState::Review))
                 .filter_map(|t| {
                     t.checkout
                         .as_ref()
@@ -2531,14 +3249,17 @@ async fn gather_snapshot(snap: GatherSnapshot) -> Result<GatherOutput, String> {
                     continue;
                 };
                 let store = store.clone();
-                set.spawn(async move { (s, store.last_exchange(id).await) });
+                set.spawn(async move {
+                    let (exchange, todos) = tokio::join!(store.last_exchange(id), store.todos(id));
+                    (s, exchange, todos)
+                });
             }
             while let Some(res) = set.join_next().await {
-                if let Ok((s, exchange)) = res {
+                if let Ok((s, exchange, todos)) = res {
                     match exchange {
                         Ok((request, reply)) => {
                             session_context.insert(
-                                s,
+                                s.clone(),
                                 ItemContext {
                                     request: request.as_deref().and_then(clip_context),
                                     last_reply: clip_context(&reply),
@@ -2546,6 +3267,17 @@ async fn gather_snapshot(snap: GatherSnapshot) -> Result<GatherOutput, String> {
                             );
                         }
                         Err(e) => tracing::warn!("attention: last_exchange {s}: {e:#}"),
+                    }
+                    if let Ok(snap) = todos {
+                        let total = snap.items.len() as u32;
+                        if total > 0 {
+                            let done = snap
+                                .items
+                                .iter()
+                                .filter(|t| t.status == agent::todo::Status::Done)
+                                .count() as u32;
+                            session_todos.insert(s, [done, total]);
+                        }
                     }
                 }
             }
@@ -2564,6 +3296,19 @@ async fn gather_snapshot(snap: GatherSnapshot) -> Result<GatherOutput, String> {
         .unwrap_or_default()
         .attention;
     let lineage = lineage_map(&sessions, &desks);
+    let session_harness: HashMap<String, Option<String>> = sessions
+        .iter()
+        .map(|s| (s.id.to_string(), s.agent.clone()))
+        .collect();
+    let session_titles: HashMap<String, String> = sessions
+        .iter()
+        .map(|s| (s.id.to_string(), s.title.clone()))
+        .collect();
+    let waiting_behind = waiting_behind_map(&activity);
+    let blocks: HashMap<String, u32> = waiting_behind
+        .iter()
+        .map(|(s, ids)| (s.clone(), ids.len() as u32))
+        .collect();
     let inputs = Inputs {
         tasks,
         packets,
@@ -2598,9 +3343,17 @@ async fn gather_snapshot(snap: GatherSnapshot) -> Result<GatherOutput, String> {
         misplaced,
         lineage,
         live: live_set(&activity, &sessions),
-        blocks: blocks_map(&activity),
+        blocks,
         deadlines: deadlines.clone(),
         config,
+        items,
+        identities,
+        session_status: snap.session_status,
+        session_todos,
+        session_harness,
+        session_titles,
+        approval_explanations: snap.approval_explanations,
+        waiting_behind,
     };
     Ok(GatherOutput {
         inputs,
@@ -2669,6 +3422,10 @@ pub struct Attention {
     episodes: crate::alert::Episodes,
     /// 155 §7.4: the ms the armed [`AlertDue`] fires at; `None` when none is armed.
     alert_due: Option<u64>,
+    /// Design 248 §3.2: live session status lines (`AgentEvent::StatusChanged`), cleared on turn start/end.
+    session_status: HashMap<String, String>,
+    /// Design 248 §6.1 / 239: cached single-approval explanations + consequences while pending.
+    approval_explanations: HashMap<ApprovalId, ApprovalExplainCache>,
 }
 
 /// `tell` (internal, 155 §7.4): the earliest `alert_delay_ms` passed —
@@ -2711,12 +3468,15 @@ impl Attention {
                 watchdog_recoveries: HashMap::new(),
                 episodes: crate::alert::Episodes::default(),
                 alert_due: None,
+                session_status: HashMap::new(),
+                approval_explanations: HashMap::new(),
             },
             runtime::subscriber_mailbox(),
         );
         actor.register(ATTENTION_ACTOR)?;
         rt.subscribe::<Self, ApprovalRequested>(&actor).await;
         rt.subscribe::<Self, ApprovalResolved>(&actor).await;
+        rt.subscribe::<Self, ApprovalExplained>(&actor).await;
         rt.subscribe::<Self, ArtifactShown>(&actor).await;
         rt.subscribe::<Self, agent::AgentEvent>(&actor).await;
         rt.subscribe::<Self, agent::durability::BootPass>(&actor)
@@ -2789,6 +3549,8 @@ impl Attention {
             watchdog_recoveries: self.watchdog_recoveries.values().cloned().collect(),
             sources: self.sources.clone(),
             resume_ask: self.resume_ask,
+            session_status: self.session_status.clone(),
+            approval_explanations: self.approval_explanations.clone(),
         }
     }
 
@@ -3104,6 +3866,7 @@ pub fn changed(
         score: 0,
         reasons: Vec::new(),
         alert: None,
+        why_here: None,
         ..i.clone()
     };
     let before: HashMap<&str, &AttentionItem> = prev.iter().map(|i| (i.id.as_str(), i)).collect();
@@ -3509,6 +4272,7 @@ impl Message<agent::AgentEvent> for Attention {
                 self.errors.remove(&session);
                 // 207 §4: the session is live again — its stopped card goes.
                 let session_str = session.to_string();
+                self.session_status.remove(&session_str);
                 match clear_finished(&self.pool, &session_str).await {
                     Ok(true) => {
                         let prefix = format!("finished:{session_str}:");
@@ -3518,6 +4282,18 @@ impl Message<agent::AgentEvent> for Attention {
                     }
                     Ok(false) => {}
                     Err(e) => tracing::warn!("attention: clear finished {session}: {e:#}"),
+                }
+            }
+            agent::AgentEvent::StatusChanged {
+                session, status, ..
+            } => {
+                let sid = session.to_string();
+                let changed = self.session_status.get(&sid).map(String::as_str) != Some(status.as_str());
+                if changed {
+                    self.session_status.insert(sid, status);
+                    if self.cached.iter().any(|i| i.session.as_deref() == Some(&session.to_string())) {
+                        self.schedule_gather(ctx.actor_ref().clone(), Some(GATHER_DEBOUNCE));
+                    }
                 }
             }
             agent::AgentEvent::ToolCallStarted { session, .. } => {
@@ -3538,12 +4314,44 @@ impl Message<agent::AgentEvent> for Attention {
                 stop_reason,
                 ..
             } => {
+                self.session_status.remove(&session.to_string());
                 // 207 §4: every stop but the resume path's own gets a card.
                 self.finish_turn(session, turn, stop_reason, ctx.actor_ref().clone())
                     .await;
             }
             _ => {}
         }
+    }
+}
+
+impl Message<ApprovalExplained> for Attention {
+    type Reply = ();
+
+    async fn handle(
+        &mut self,
+        m: ApprovalExplained,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        if m.group_id.is_some() || m.state != ApprovalExplainState::Ready {
+            return;
+        }
+        let Ok(uuid) = uuid::Uuid::parse_str(&m.id) else {
+            return;
+        };
+        let id = ApprovalId(uuid);
+        if !self.pending.contains_key(&id) {
+            return;
+        }
+        self.approval_explanations.insert(
+            id,
+            ApprovalExplainCache {
+                text: m.text,
+                caution: m.caution,
+                on_allow: m.on_allow,
+                on_deny: m.on_deny,
+            },
+        );
+        self.schedule_gather(ctx.actor_ref().clone(), Some(GATHER_DEBOUNCE));
     }
 }
 
@@ -3556,6 +4364,7 @@ impl Message<ApprovalResolved> for Attention {
         ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
         self.pending.remove(&m.id);
+        self.approval_explanations.remove(&m.id);
         self.schedule_gather(ctx.actor_ref().clone(), None);
     }
 }
@@ -4330,6 +5139,8 @@ mod tests {
             items: vec![],
             to: None,
             if_wrong: None,
+            if_yes: None,
+            if_no: None,
             left_to_agent_ms: None,
         }
     }
@@ -5204,6 +6015,8 @@ mod tests {
                         })
                         .collect(),
                     recommended: None,
+                    if_yes: None,
+                    if_no: None,
                 })
                 .collect(),
         }
@@ -5471,14 +6284,14 @@ mod tests {
         assert_eq!(ev.order, std::slice::from_ref(&id_one));
         assert_eq!(ev.items.len(), 1);
 
-        // The ask's `at_ms` is its first-seen time: stable across derives; only the age drifts.
+        // The ask's `at_ms` is its first-seen time: stable across derives; only `why_here` age drifts.
         let later = derive(&inputs, &HashMap::new(), 100 + 120_000);
         assert_eq!(later[0].at_ms, 10);
-        assert_ne!(later[0].score, first[0].score);
+        assert_ne!(later[0].why_here, first[0].why_here);
         assert_eq!(
             changed(&first, &later, 2, 2, 7),
             None,
-            "score-only: nothing"
+            "why_here age drift alone: nothing"
         );
 
         let mut retitled = first.clone();
@@ -5900,14 +6713,16 @@ mod tests {
                 error: Some("rate limited".into()),
             })
         );
-        assert_eq!(f.reasons[0].text, "failed");
+        assert_eq!(crate::score::base_text(f), "failed");
+        assert_eq!(f.lane, Some(AttentionLane::WhenYouCan));
         assert_eq!(by("s-cancel").title, "s-cancel was cancelled");
+        assert_eq!(by("s-cancel").lane, Some(AttentionLane::Digest));
         assert_eq!(by("s-cancel").detail.as_deref(), Some("half"));
         assert_eq!(by("s-late").title, "s-late timed out");
         assert_eq!(
-            by("s-late").score,
-            150,
-            "failed and timed out share the higher base"
+            by("s-late").lane,
+            Some(AttentionLane::WhenYouCan),
+            "failed and timed out land in When you can"
         );
 
         // Past the ttl the item leaves the list before the tick deletes the row.
@@ -5934,10 +6749,11 @@ mod tests {
 
     // ---- 207 ATTENTION-FLAT-LIST ----------------------------------------------------
 
-    /// 207 §3.4: score desc → waiting_since asc → at_ms desc; `rank` is still filled
-    /// (132) but sorts nothing; a session item borrows its checkout task's priority.
+    /// Design 248 §3.4: lane → efforts by agents waiting desc, then longest wait asc →
+    /// within an effort longest wait asc → oldest id asc; `rank` is still filled (132)
+    /// for backward compatibility but sorts nothing.
     #[test]
-    fn order_is_score_then_waiting_then_newest() {
+    fn order_is_lane_then_agents_waiting_then_longest_wait() {
         let ops = tasks::Owner::Agent("ops".into());
         let mut urgent = task(
             "urgent one",
@@ -6020,18 +6836,22 @@ mod tests {
         assert_eq!(
             ids,
             [
-                "handoff:h-checked",                       // 600: stops an agent
-                format!("blocked:{}", urgent.id).as_str(), // 300 + 90
-                format!("blocked:{}", old.id).as_str(),    // 300 + 50, waiting since 10
-                format!("blocked:{}", new.id).as_str(),    // 300 + 50, waiting since 80
-                format!("blocked:{}", ranked.id).as_str(), // 300 + 2 × 10 + 10
-                "show:c1",            // 120 + 70 borrowed from the checkout task
-                "finished:root-1:t1", // 80
+                // Lane 1 (Stopped): handoff
+                "handoff:h-checked",
+                // Lane 2 (When you can): all share `desk:ops` effort → longest wait first (10, 80, 90, 95)
+                format!("blocked:{}", old.id).as_str(),
+                format!("blocked:{}", new.id).as_str(),
+                format!("blocked:{}", urgent.id).as_str(),
+                format!("blocked:{}", ranked.id).as_str(),
+                // Lane 3 (Digest): oldest wait first (60 then 99)
+                "show:c1",
+                "finished:root-1:t1",
             ],
             "{items:#?}"
         );
-        let scores: Vec<u32> = items.iter().map(|i| i.score).collect();
-        assert_eq!(scores, [600, 390, 350, 350, 330, 190, 80]);
+        assert_eq!(items[0].lane, Some(AttentionLane::Stopped));
+        assert_eq!(items[1].lane, Some(AttentionLane::WhenYouCan));
+        assert_eq!(items[5].lane, Some(AttentionLane::Digest));
         assert_eq!(
             (items[4].priority, items[4].rank),
             (Some(tasks::Priority::Low), 102)
@@ -6041,7 +6861,7 @@ mod tests {
             (Some(tasks::Priority::High), 7)
         );
         assert_eq!((items[0].priority, items[0].rank), (None, 5));
-        // Equal score, wait and time: the id decides, so every client shows one order.
+        // Equal lane, effort agents, and wait: the id decides, so every client shows one order.
         let twins = Inputs {
             handoffs: vec![
                 handoff("h-b", None, 50, false),
@@ -6305,7 +7125,8 @@ mod tests {
         assert_eq!(ap.path, ["Ship 2.5 release", "builder"]);
         assert!(ap.session_live);
         assert_eq!(ap.blocks, 2);
-        assert_eq!(ap.score, 600 + 300 + 100 + 80);
+        assert_eq!(ap.lane, Some(AttentionLane::Stopped));
+        assert_eq!(ap.why_here.as_deref(), Some("stops 3 agents · <1 min"));
         let b = items
             .iter()
             .find(|i| i.kind == AttentionKind::Blocked)
@@ -6579,10 +7400,8 @@ mod tests {
         assert_eq!(a.session.as_deref(), Some(s.to_string().as_str()));
         assert_eq!(a.waiting_since_ms, None);
         assert!(a.session_live);
-        // 120 shown + 1 min of age; no +300 for the live session.
-        assert_eq!(a.score, 121, "{:?}", a.reasons);
-        assert!(a.reasons.iter().all(|r| r.signal != AttentionSignal::Live));
-        assert_eq!(a.reasons[0].text, "web page");
+        assert_eq!(a.lane, Some(AttentionLane::Digest));
+        assert_eq!(a.why_here.as_deref(), Some("web page"));
         let b = items
             .iter()
             .find(|i| i.id == "web_view:00000000000000bb")
@@ -7350,7 +8169,8 @@ mod tests {
         );
         assert_eq!(derived.len(), 2);
         for it in &derived {
-            assert_eq!(it.reasons[0].text, "unpinned routine");
+            assert_eq!(crate::score::base_text(it), "unpinned routine");
+            assert_eq!(it.lane, Some(AttentionLane::Stopped));
             assert_eq!(
                 crate::alert::class_of(it),
                 Some(crate::alert::AlertClass::NeedsYou)
@@ -7426,8 +8246,10 @@ mod tests {
         let clock = Arc::new(AtomicU64::new(1_760_000_000_000));
         let clk = clock.clone();
         let thread = Arc::new(MemThread(std::sync::Mutex::new(HashMap::new())));
-        let mut cfg = tasks::TasksConfig::default();
-        cfg.max_wake_retries = 5;
+        let cfg = tasks::TasksConfig {
+            max_wake_retries: 5,
+            ..Default::default()
+        };
         let mut ledger = tasks::ledger::Ledger::new(
             store,
             cfg,
@@ -7468,15 +8290,14 @@ mod tests {
             .unwrap();
 
         let derive_for_task = |task: tasks::Task, now: u64| {
-            let items = derive(
+            derive(
                 &Inputs {
                     tasks: vec![task],
                     ..Default::default()
                 },
                 &HashMap::new(),
                 now,
-            );
-            items
+            )
         };
 
         // Failures 1..4: backoff applies, 0 attention items raised (never one per failure).
@@ -7552,5 +8373,244 @@ mod tests {
         assert!(derive_for_task(unblocked, clock.load(Ordering::SeqCst)).is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Design 248 P2: `derive` populates `lane`, `effort` (Item → Desk → Root precedence),
+    /// `asker` (role, harness, mission, live status, todo), `ask_line`, `outcomes`,
+    /// `waiting_behind`, and `why_here`, and orders by the §3.4 rule.
+    #[test]
+    fn design_248_derives_identity_effort_outcomes_and_waiting_behind() {
+        let now = 1_795_269_600_000u64;
+        let root_id = runtime::SessionId::new();
+        let build_id = runtime::SessionId::new();
+        let test_id = runtime::SessionId::new();
+        let mig_id = runtime::SessionId::new();
+        let aid = ApprovalId(uuid::Uuid::now_v7());
+
+        let item_id = tasks::ItemId::new();
+        let vault_item = tasks::Item {
+            id: item_id.clone(),
+            key: Some("V-1".into()),
+            project: Some("vault".into()),
+            name: "Vault redesign".into(),
+            outcome: "Split vault schema cleanly.".into(),
+            owner: tasks::Owner::User,
+            is_upkeep: false,
+            created_ms: now - 3_600_000,
+            closed_ms: None,
+            status: tasks::ItemStatus::Moving,
+            counts: tasks::ItemCounts::default(),
+            waiting_on_you: vec![],
+            cross_item_edges: vec![],
+            depends_on: vec![],
+            blocks: vec![],
+            tasks: vec![],
+            events: vec![],
+        };
+        let mut checkout_task = task(
+            "Rebuild vault workspace",
+            tasks::TaskState::Doing,
+            tasks::Owner::Agent("theuth".into()),
+            &[],
+            None,
+            now - 1_200_000,
+        );
+        checkout_task.project = Some("vault".into());
+        checkout_task.item = Some(item_id.clone());
+        checkout_task.checkout = Some(tasks::Checkout {
+            session: build_id.to_string(),
+            engine: "e1".into(),
+            epoch: 1,
+            progress_at_ms: now - 600_000,
+            orphaned: false,
+            taken: false,
+        });
+
+        let ask_req = tools::AskRequested {
+            id: tools::AskId(uuid::Uuid::now_v7()),
+            session: mig_id,
+            questions: vec![tools::Question {
+                id: "v1".into(),
+                question: "Keep the v1 export endpoint for one more release, or remove it now?".into(),
+                options: vec![
+                    tools::Choice {
+                        label: "Keep one release".into(),
+                        description: None,
+                    },
+                    tools::Choice {
+                        label: "Remove now".into(),
+                        description: None,
+                    },
+                ],
+                recommended: Some(0),
+                if_yes: Some("adds a deprecation header; removal moves to v2.45.".into()),
+                if_no: Some("2 integration tests and export --v1 go too.".into()),
+            }],
+        };
+
+        let approval_req = ApprovalRequested {
+            id: aid,
+            session: build_id,
+            root_session: Some(root_id),
+            tool: "shell".into(),
+            args: serde_json::json!({"command": "rm -rf target/"}),
+            risk: tools::Risk::Destructive,
+            always_ask: false,
+            always_ask_why: None,
+            human_only: false,
+            secret_reads: vec![],
+            deadline_ms: None,
+        };
+
+        let inputs = Inputs {
+            tasks: vec![checkout_task],
+            items: vec![vault_item],
+            approvals: vec![(approval_req, now - 11 * 60_000)],
+            asks: vec![ask_req.clone()],
+            ask_since: HashMap::from([(ask_req.id, now - 5 * 60_000)]),
+            lineage: HashMap::from([
+                (
+                    build_id.to_string(),
+                    Lineage {
+                        project: Some("vault".into()),
+                        root: root_id.to_string(),
+                        parent: Some(root_id.to_string()),
+                        path: vec!["Vault lead".into(), "w2-a7f3".into()],
+                    },
+                ),
+                (
+                    mig_id.to_string(),
+                    Lineage {
+                        project: Some("vault".into()),
+                        root: root_id.to_string(),
+                        parent: Some(root_id.to_string()),
+                        path: vec!["Vault lead".into(), "mig-1".into()],
+                    },
+                ),
+            ]),
+            identities: HashMap::from([
+                (
+                    build_id.to_string(),
+                    agent::identity::SessionIdentity {
+                        role: Some("Build fixer".into()),
+                        mission: Some(
+                            "Get the vault workspace building after the schema split.".into(),
+                        ),
+                    },
+                ),
+                (
+                    test_id.to_string(),
+                    agent::identity::SessionIdentity {
+                        role: Some("Test runner".into()),
+                        mission: Some("Run the vault test suite.".into()),
+                    },
+                ),
+                (
+                    mig_id.to_string(),
+                    agent::identity::SessionIdentity {
+                        role: Some("Migration writer".into()),
+                        mission: Some("Write the v2 export migration.".into()),
+                    },
+                ),
+            ]),
+            session_status: HashMap::from([
+                (
+                    build_id.to_string(),
+                    "Running cargo build after the schema split".into(),
+                ),
+                (test_id.to_string(), "Waiting for a fresh build".into()),
+            ]),
+            session_todos: HashMap::from([(build_id.to_string(), [3, 7]), (mig_id.to_string(), [5, 9])]),
+            session_harness: HashMap::from([
+                (build_id.to_string(), Some("claude-acp".into())),
+                (mig_id.to_string(), None),
+            ]),
+            approval_explanations: HashMap::from([(
+                aid,
+                ApprovalExplainCache {
+                    text: Some("Wants to delete target/ for a clean rebuild (~6 min).".into()),
+                    caution: Some("Deletes".into()),
+                    on_allow: Some("it rebuilds; Test runner resumes when it finishes.".into()),
+                    on_deny: Some("Build fixer stops and reports back to Vault lead.".into()),
+                },
+            )]),
+            waiting_behind: HashMap::from([(build_id.to_string(), vec![test_id.to_string()])]),
+            live: [build_id.to_string(), mig_id.to_string()].into_iter().collect(),
+            ..Default::default()
+        };
+
+        let derived = derive(&inputs, &HashMap::new(), now);
+        assert_eq!(derived.len(), 2);
+
+        // Approval from Build fixer comes first (item effort with 2 agents waiting, 11 min)
+        let ap = &derived[0];
+        assert_eq!(ap.lane, Some(AttentionLane::Stopped));
+        let eff = ap.effort.as_ref().expect("effort populated");
+        assert_eq!(eff.kind, EffortKind::Item);
+        assert_eq!(eff.name, "Vault redesign");
+        assert_eq!(eff.project.as_deref(), Some("vault"));
+        assert!(eff.hue < 10);
+
+        let asker = ap.asker.as_ref().expect("asker populated");
+        assert_eq!(asker.role, "Build fixer");
+        assert_eq!(asker.harness.as_deref(), Some("claude-acp"));
+        assert_eq!(
+            asker.mission.as_deref(),
+            Some("Get the vault workspace building after the schema split.")
+        );
+        assert_eq!(
+            asker.status.as_deref(),
+            Some("Running cargo build after the schema split")
+        );
+        assert_eq!(asker.todo, Some([3, 7]));
+
+        assert_eq!(
+            ap.ask_line.as_deref(),
+            Some("Wants to delete target/ for a clean rebuild (~6 min).")
+        );
+        assert_eq!(ap.outcomes.len(), 2);
+        assert_eq!(ap.outcomes[0].action, "allow");
+        assert_eq!(
+            ap.outcomes[0].consequence,
+            "it rebuilds; Test runner resumes when it finishes."
+        );
+        assert_eq!(ap.outcomes[1].action, "deny");
+        assert_eq!(
+            ap.outcomes[1].consequence,
+            "Build fixer stops and reports back to Vault lead."
+        );
+        assert_eq!(ap.waiting_behind.len(), 1);
+        assert_eq!(ap.waiting_behind[0].role, "Test runner");
+        assert_eq!(
+            ap.waiting_behind[0].status.as_deref(),
+            Some("Waiting for a fresh build")
+        );
+        assert_eq!(ap.why_here.as_deref(), Some("stops 2 agents · 11 min"));
+
+        // Ask from Migration writer: root effort, native "theuth" harness, if_yes/if_no outcomes
+        let ask_item = &derived[1];
+        assert_eq!(ask_item.lane, Some(AttentionLane::Stopped));
+        assert_eq!(ask_item.effort.as_ref().unwrap().kind, EffortKind::Root);
+        let mig_asker = ask_item.asker.as_ref().unwrap();
+        assert_eq!(mig_asker.role, "Migration writer");
+        assert_eq!(mig_asker.harness.as_deref(), Some("theuth"));
+        assert_eq!(mig_asker.todo, Some([5, 9]));
+        assert_eq!(ask_item.outcomes.len(), 2);
+        assert_eq!(
+            ask_item.outcomes[0].consequence,
+            "adds a deprecation header; removal moves to v2.45."
+        );
+        assert_eq!(
+            ask_item.outcomes[1].consequence,
+            "2 integration tests and export --v1 go too."
+        );
+
+        // Every lane-1 item has non-empty role, mission, and ask_line (acceptance §9 P2)
+        for it in derived.iter().filter(|i| i.lane == Some(AttentionLane::Stopped)) {
+            let a = it.asker.as_ref().expect("asker");
+            assert!(!a.role.is_empty());
+            assert!(a.mission.as_deref().is_some_and(|m| !m.is_empty()));
+            assert!(it.ask_line.as_deref().is_some_and(|l| !l.is_empty()));
+        }
     }
 }

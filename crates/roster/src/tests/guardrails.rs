@@ -111,13 +111,13 @@ fn pacer_fixture_fires_exactly_once_and_does_not_pause() {
             "Attention detail must carry sample reply: {:?}",
             matching[0]
         );
-        let base_reason = matching[0]
-            .reasons
-            .iter()
-            .find(|r| r.signal == attention::AttentionSignal::Base)
-            .expect("pacer Attention item must have a base reason");
-        assert_eq!(base_reason.text, "pacer pattern");
-        assert!(!base_reason.text.contains("budget"));
+        assert_eq!(matching[0].lane, Some(attention::AttentionLane::Digest));
+        let why = matching[0]
+            .why_here
+            .as_deref()
+            .expect("pacer Attention item must have why_here");
+        assert_eq!(why, "pacer pattern");
+        assert!(!why.contains("budget"));
 
         // Second pass (3 more pacer turns) MUST NOT add a second alert or Attention item.
         for _ in 0..3 {
@@ -333,13 +333,13 @@ fn spawn_loop_six_near_identical_spawns_fires_once() {
             1,
             "Attention must contain exactly one spawn-loop item: {items:?}"
         );
-        let base_reason = matching[0]
-            .reasons
-            .iter()
-            .find(|r| r.signal == attention::AttentionSignal::Base)
-            .expect("spawn-loop Attention item must have a base reason");
-        assert_eq!(base_reason.text, "spawn loop");
-        assert!(!base_reason.text.contains("budget"));
+        assert_eq!(matching[0].lane, Some(attention::AttentionLane::Digest));
+        let why = matching[0]
+            .why_here
+            .as_deref()
+            .expect("spawn-loop Attention item must have why_here");
+        assert_eq!(why, "spawn loop");
+        assert!(!why.contains("budget"));
         assert!(
             !actor.ask(GetAgent("ops".into())).await.unwrap().paused,
             "spawn loop detector must never pause the agent"

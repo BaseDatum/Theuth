@@ -5,7 +5,7 @@ import { act, createElement, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
-import { Card } from '@/components/attention/Card'
+import { PeekPane } from '@/components/attention/PeekPane'
 import { Source } from '@/components/attention/source'
 import { DeckView } from '@/components/decks/DeckView'
 import { makeDetail, makeStub } from '@/components/decks/deck.fixtures'
@@ -90,10 +90,10 @@ describe('Copy link actions across tasks, Deck sections, and attention items', (
     expect(writeText).toHaveBeenCalledWith(`theuth://attention/${item.id}`)
     expect(notifyMock).toHaveBeenCalledWith('Copied attention link')
 
-    // Attention inbox list Card
+    // Attention inbox PeekPane
     writeText.mockClear()
     await act(async () => {
-      root!.render(wrap(createElement(Card, { item, now: NOW, onSelect: () => undefined })))
+      root!.render(wrap(createElement(PeekPane, { item, now: NOW })))
     })
     const cardBtn = container!.querySelector<HTMLButtonElement>('button[aria-label="Copy link"]')
     expect(cardBtn).not.toBeNull()

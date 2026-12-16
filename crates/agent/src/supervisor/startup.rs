@@ -489,6 +489,7 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
             advisors: HashSet::new(),
             advisor_cfg: cfg.advisor.clone(),
             activity: crate::activity::Monitor::default(),
+            deck_invoke_sems: HashMap::new(),
         },
         runtime::subscriber_mailbox(),
     );
@@ -807,6 +808,27 @@ impl Agents {
     pub(crate) fn oauth_store(&self) -> oauth::Store {
         self.auth.oauth.clone()
     }
+
+    /// Install a fake gateway + subagent default model for `invoke` unit tests.
+    pub(crate) fn set_test_fake_provider(&self, base_url: String, model: Resolved) {
+        self.auth
+            .gateways
+            .write()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(
+                "fake".into(),
+                crate::providers::Gateway {
+                    base_url,
+                    key: "k".into(),
+                    runtime: None,
+                    protocol: None,
+                },
+            );
+        *self
+            .subagent_model
+            .write()
+            .unwrap_or_else(|p| p.into_inner()) = Some(model);
+    }
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -989,6 +1011,7 @@ pub(crate) async fn bare_agents(rt: Runtime, engine: Option<&str>, communication
         advisors: HashSet::new(),
         advisor_cfg: AdvisorConfig::default(),
         activity: crate::activity::Monitor::default(),
+        deck_invoke_sems: HashMap::new(),
     }
 }
 

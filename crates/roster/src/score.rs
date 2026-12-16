@@ -1,17 +1,18 @@
-//! 207 §3: the flat Attention list's score — pure. Every item gets a base by
-//! its class plus live / blocks / deadline / risk / task / age points, each
-//! listed as an [`AttentionReason`]; the list is ordered by the sum
-//! ([`order`]). Weights come from `roster.attention.weights`
-//! ([`ScoreWeights`]).
+//! Design 248 §3: deterministic Attention lane assignment, effort palette hashing,
+//! `why_here` text, and the total order rule (§3.4).
+//!
+//! Replaces the hidden weighted score of 207 (§7):
+//! - Lanes top to bottom: `stopped` → `when_you_can` → `digest`.
+//! - Within a lane: efforts with more agents waiting first, then the effort waiting longest.
+//! - Within an effort: the request waiting longest first.
+//! - Ties: oldest request id.
 
 use std::cmp::Ordering;
+use std::collections::{HashMap, HashSet};
 
-use crate::attention::{
-    AttentionItem, AttentionKind, AttentionReason, AttentionSignal, StopOutcome,
-};
-use crate::config::ScoreWeights;
+use crate::attention::{AttentionItem, AttentionKind, AttentionLane, StopOutcome};
 
-/// 207 §3.2: the base class of an item (R2, with D2's id-prefix overrides).
+/// 207 §3.2 (reused by 248 §3.1/§7): the base class of an item, with id-prefix overrides.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BaseClass {
     /// The item stops an agent until the user acts.
@@ -32,24 +33,7 @@ pub enum BaseClass {
     Double,
 }
 
-impl BaseClass {
-    /// This class's base points.
-    #[must_use]
-    pub fn points(self, w: &ScoreWeights) -> u32 {
-        match self {
-            Self::StopsAgent => w.stops_agent,
-            Self::Mesh => w.mesh,
-            Self::Yours => w.yours,
-            Self::Shown => w.shown,
-            Self::Notice => w.notice,
-            Self::StoppedFailed => w.stopped_failed,
-            Self::Stopped => w.stopped,
-            Self::Double => w.double,
-        }
-    }
-}
-
-/// 207 §3.2: the class of `item`.
+/// 207 §3.2 (reused by 248 §3.1): the class of `item`.
 #[must_use]
 pub fn base_class(item: &AttentionItem) -> BaseClass {
     use AttentionKind as K;
@@ -111,7 +95,41 @@ pub fn left_decision(item: &AttentionItem) -> bool {
         && item.detail.as_deref() == Some(crate::attention::LEFT_DECISION)
 }
 
-/// 207 §3.2: the `base` reason's text; the first matching row wins.
+/// Design 248 §3.1: which lane `item` sits in. Pure function of `base_class`, kind/id,
+/// and waiting state (`blocks` / `task`).
+///
+/// - **Stopped (`stopped`)**: an agent or task is waiting on this answer now (`approval`,
+///   `ask`, `secret`, `handoff`, `decision`, `contact_first`, `resume:<session>`,
+///   `autoresearch:launch:*`, `home`/`node` with tasks waiting).
+/// - **When you can (`when_you_can`)**: yours to act on, nobody idle behind it (`review`,
+///   `hire`, `blocked` on you, `budget` paused/limit, `plugin:*` approvals, `finished`
+///   failed/timed out, `node` without waiting tasks).
+/// - **Since you looked (`digest`)**: information only (`finished` clean/cancelled, `show`,
+///   `web_view`, `double`, notices: `resume:boot:*`, `watchdog:*`, `guardrail:*`, budget
+///   at 80 %, `plugin-notify:*`, decisions left to the agent).
+#[must_use]
+pub fn lane(item: &AttentionItem) -> AttentionLane {
+    match base_class(item) {
+        BaseClass::StopsAgent => AttentionLane::Stopped,
+        BaseClass::Mesh => {
+            if item.kind == AttentionKind::Home
+                || item.blocks > 0
+                || !item.waiting_behind.is_empty()
+                || item.task.is_some()
+            {
+                AttentionLane::Stopped
+            } else {
+                AttentionLane::WhenYouCan
+            }
+        }
+        BaseClass::Yours | BaseClass::StoppedFailed => AttentionLane::WhenYouCan,
+        BaseClass::Shown | BaseClass::Notice | BaseClass::Stopped | BaseClass::Double => {
+            AttentionLane::Digest
+        }
+    }
+}
+
+/// 207 §3.2: short label for an item's base kind; first matching row wins.
 #[must_use]
 pub fn base_text(item: &AttentionItem) -> &'static str {
     use AttentionKind as K;
@@ -185,647 +203,412 @@ pub fn countdown(ms: u64) -> String {
     }
 }
 
-/// 207 §3.3: deadline points — 0 while at least half the span is left,
-/// rising to `deadline_max` at the deadline; `deadline_max` when due or when
-/// the span is empty. Rounded half up.
+/// Design 248 §3.2: stable 10-colour palette slot (`0..10`) hashed from an effort id (FNV-1a 32-bit).
 #[must_use]
-pub fn deadline_points(start_ms: u64, deadline_ms: u64, now_ms: u64, max: u32) -> u32 {
-    if deadline_ms <= start_ms || now_ms >= deadline_ms {
-        return max;
+pub fn effort_hue(effort_id: &str) -> u8 {
+    let mut h: u32 = 2_166_136_261;
+    for b in effort_id.as_bytes() {
+        h ^= u32::from(*b);
+        h = h.wrapping_mul(16_777_619);
     }
-    let share = (deadline_ms - now_ms) as f64 / (deadline_ms - start_ms) as f64;
-    if share >= 0.5 {
-        return 0;
-    }
-    (f64::from(max) * (1.0 - 2.0 * share) + 0.5).floor() as u32
+    (h % 10) as u8
 }
 
-/// 207 §3: score and reasons of `item` at `now_ms`. Pure. Integer arithmetic except the deadline share.
+/// Short human span for `why_here`: `"<1 min"`, `"11 min"`, `"2 h"`, `"1 d"`.
 #[must_use]
-pub fn score(item: &AttentionItem, w: &ScoreWeights, now_ms: u64) -> (u32, Vec<AttentionReason>) {
-    use AttentionKind as K;
-    let reason = |signal, points, text: String| AttentionReason {
-        signal,
-        points,
-        text,
-    };
-    let class = base_class(item);
-    let mut reasons = vec![reason(
-        AttentionSignal::Base,
-        class.points(w),
-        base_text(item).to_owned(),
-    )];
-    // D3: a double's session approval is its own item; a stopped session is not live. 205: a web
-    // page waits on nobody, so a running session does not lift it above the asks.
-    if item.session_live && !matches!(item.kind, K::Double | K::Finished | K::WebView) && w.live > 0
-    {
-        let text = if class == BaseClass::StopsAgent {
-            "agent waiting on you"
-        } else {
-            "session running"
-        };
-        reasons.push(reason(AttentionSignal::Live, w.live, text.to_owned()));
+pub fn wait_span(ms: u64) -> String {
+    let mins = ms / 60_000;
+    if mins < 1 {
+        "<1 min".to_owned()
+    } else if mins < 60 {
+        format!("{mins} min")
+    } else if mins < 24 * 60 {
+        format!("{} h", mins / 60)
+    } else {
+        format!("{} d", mins / (24 * 60))
     }
-    if item.blocks > 0 {
-        let points = clamp(u64::from(item.blocks) * u64::from(w.blocks_each)).min(w.blocks_max);
-        let text = if item.blocks == 1 {
-            "blocks 1 agent".to_owned()
-        } else {
-            format!("blocks {} agents", item.blocks)
-        };
-        if points > 0 {
-            reasons.push(reason(AttentionSignal::Blocks, points, text));
-        }
-    }
-    if let Some(d) = item.deadline_ms {
-        let start = item.waiting_since_ms.unwrap_or(item.at_ms);
-        let points = deadline_points(start, d, now_ms, w.deadline_max);
-        if points > 0 {
-            let text = if now_ms >= d {
-                "due now".to_owned()
-            } else {
-                let verb = match item.kind {
-                    K::Approval => "denies itself in",
-                    K::Double => "double answers in",
-                    _ => "times out in",
-                };
-                format!("{verb} {}", countdown(d - now_ms))
-            };
-            reasons.push(reason(AttentionSignal::Deadline, points, text));
-        }
-    }
-    match item.risk {
-        Some(tools::Risk::Destructive) if w.destructive > 0 => {
-            reasons.push(reason(
-                AttentionSignal::Risk,
-                w.destructive,
-                "destructive".into(),
-            ));
-        }
-        Some(tools::Risk::Mutating) if w.mutating > 0 => {
-            reasons.push(reason(AttentionSignal::Risk, w.mutating, "mutating".into()));
-        }
-        _ => {}
-    }
-    // D4: only items with a task priority; `rank` = project step × 100 + weight.
-    if let Some(p) = item.priority {
-        let ranked = item.rank >= 100;
-        // E6: in u64, clamped — configured weights may be huge.
-        let raw = u64::from(item.rank % 100) * u64::from(w.task_per_weight)
-            + if ranked {
-                u64::from(w.task_ranked_project)
-            } else {
-                0
-            };
-        let points = w.task_max.min(clamp(raw));
-        if points > 0 {
-            let mut text = format!("{} priority", p.as_str());
-            if ranked {
-                text.push_str(" \u{b7} ranked project");
-            }
-            reasons.push(reason(AttentionSignal::Task, points, text));
-        }
-    }
-    let since = item.waiting_since_ms.unwrap_or(item.at_ms);
-    let mins = now_ms.saturating_sub(since) / 60_000;
-    let points = u32::try_from(mins.saturating_mul(u64::from(w.age_per_min)))
-        .unwrap_or(u32::MAX)
-        .min(w.age_max);
-    if points > 0 {
-        let span = if mins >= 60 {
-            format!("{} h", mins / 60)
-        } else {
-            format!("{mins} min")
-        };
-        let text = if item.waiting_since_ms.is_some() {
-            format!("waiting {span}")
-        } else if item.kind == K::Finished {
-            format!("stopped {span} ago")
-        } else {
-            format!("{span} ago")
-        };
-        reasons.push(reason(AttentionSignal::Age, points, text));
-    }
-    // Points desc, ties in signal declaration order (the push order above is that order).
-    reasons.sort_by(|a, b| {
-        b.points
-            .cmp(&a.points)
-            .then((a.signal as u8).cmp(&(b.signal as u8)))
-    });
-    let total = clamp(reasons.iter().map(|r| u64::from(r.points)).sum());
-    (total, reasons)
 }
 
-/// 207 E6: a u64 sum or product as points, saturating at `u32::MAX`.
-fn clamp(points: u64) -> u32 {
-    u32::try_from(points).unwrap_or(u32::MAX)
+/// Effective wait timestamp of `item` (smaller = waiting longer).
+#[must_use]
+pub fn wait_since(item: &AttentionItem) -> u64 {
+    item.waiting_since_ms.unwrap_or(item.at_ms)
 }
 
-/// 207 §3.4: `score` desc → `waiting_since_ms` asc (`None` last) → `at_ms` desc → `id` asc.
+/// Number of agents directly or transitively stopped on this item.
+#[must_use]
+pub fn agents_waiting_on(item: &AttentionItem) -> u32 {
+    let behind = item.blocks.max(item.waiting_behind.len() as u32);
+    let item_lane = item.lane.unwrap_or_else(|| lane(item));
+    match item_lane {
+        AttentionLane::Stopped => 1u32.saturating_add(behind),
+        AttentionLane::WhenYouCan | AttentionLane::Digest => behind,
+    }
+}
+
+/// Design 248 §6.1: one-line explanation of why `item` sits where it does
+/// (e.g. `"stops 2 agents · 11 min"` for lane 1, `"40 min"` for lane 2, base label for digest).
+#[must_use]
+pub fn why_here(item: &AttentionItem, now_ms: u64) -> String {
+    let item_lane = item.lane.unwrap_or_else(|| lane(item));
+    let elapsed = now_ms.saturating_sub(wait_since(item));
+    let span = wait_span(elapsed);
+    match item_lane {
+        AttentionLane::Stopped => {
+            let n = agents_waiting_on(item);
+            let unit = if n == 1 { "agent" } else { "agents" };
+            format!("stops {n} {unit} \u{b7} {span}")
+        }
+        AttentionLane::WhenYouCan => span,
+        AttentionLane::Digest => base_text(item).to_owned(),
+    }
+}
+
+/// Stable effort grouping key for ordering (§3.2 / §3.4).
+fn effort_key(item: &AttentionItem) -> &str {
+    item.effort
+        .as_ref()
+        .map(|e| e.id.as_str())
+        .or(item.root_session.as_deref())
+        .or(item.session.as_deref())
+        .unwrap_or(item.id.as_str())
+}
+
+#[derive(Default)]
+struct EffortStats {
+    /// Distinct sessions stopped in this effort (askers + waiting_behind).
+    sessions: HashSet<String>,
+    /// Extra blocks counted when `blocks > waiting_behind.len()` (e.g. direct test inputs).
+    extra_blocks: u32,
+    /// Earliest `wait_since` across all items in the effort (smaller = waiting longer).
+    longest_wait_since: u64,
+}
+
+impl EffortStats {
+    fn agents_waiting(&self) -> u32 {
+        (self.sessions.len() as u32).saturating_add(self.extra_blocks)
+    }
+}
+
+/// Design 248 §3.4: total order of the Attention list:
+/// 1. Lanes top to bottom (`stopped` → `when_you_can` → `digest`).
+/// 2. Within a lane, efforts with more agents waiting first, then the effort waiting longest.
+/// 3. Within an effort, the request waiting longest first.
+/// 4. Ties: oldest request id (`id` ascending).
 pub fn order(items: &mut [AttentionItem]) {
-    items.sort_by(cmp);
+    let mut stats: HashMap<(u8, String), EffortStats> = HashMap::new();
+    for item in items.iter() {
+        let l = item.lane.unwrap_or_else(|| lane(item));
+        let key = (l.rank(), effort_key(item).to_owned());
+        let entry = stats.entry(key).or_insert_with(|| EffortStats {
+            sessions: HashSet::new(),
+            extra_blocks: 0,
+            longest_wait_since: u64::MAX,
+        });
+        entry.longest_wait_since = entry.longest_wait_since.min(wait_since(item));
+        if l == AttentionLane::Stopped {
+            let asker_key = item
+                .session
+                .as_deref()
+                .unwrap_or(item.id.as_str())
+                .to_owned();
+            entry.sessions.insert(asker_key);
+        }
+        for w in &item.waiting_behind {
+            entry.sessions.insert(w.session.clone());
+        }
+        let excess = item.blocks.saturating_sub(item.waiting_behind.len() as u32);
+        entry.extra_blocks = entry.extra_blocks.saturating_add(excess);
+    }
+
+    items.sort_by(|a, b| cmp_with_stats(a, b, &stats));
 }
 
-/// 207 §3.4: the list's total order.
-#[must_use]
-pub fn cmp(a: &AttentionItem, b: &AttentionItem) -> Ordering {
-    b.score
-        .cmp(&a.score)
-        .then_with(|| match (a.waiting_since_ms, b.waiting_since_ms) {
-            (Some(x), Some(y)) => x.cmp(&y),
-            (Some(_), None) => Ordering::Less,
-            (None, Some(_)) => Ordering::Greater,
-            (None, None) => Ordering::Equal,
+fn cmp_with_stats(
+    a: &AttentionItem,
+    b: &AttentionItem,
+    stats: &HashMap<(u8, String), EffortStats>,
+) -> Ordering {
+    let la = a.lane.unwrap_or_else(|| lane(a)).rank();
+    let lb = b.lane.unwrap_or_else(|| lane(b)).rank();
+    la.cmp(&lb)
+        .then_with(|| {
+            let ea = effort_key(a);
+            let eb = effort_key(b);
+            if ea == eb {
+                return Ordering::Equal;
+            }
+            let sa = stats.get(&(la, ea.to_owned()));
+            let sb = stats.get(&(lb, eb.to_owned()));
+            let wa = sa.map_or(0, EffortStats::agents_waiting);
+            let wb = sb.map_or(0, EffortStats::agents_waiting);
+            wb.cmp(&wa)
+                .then_with(|| {
+                    let ta = sa.map_or(u64::MAX, |s| s.longest_wait_since);
+                    let tb = sb.map_or(u64::MAX, |s| s.longest_wait_since);
+                    ta.cmp(&tb)
+                })
+                .then_with(|| ea.as_bytes().cmp(eb.as_bytes()))
         })
-        .then_with(|| b.at_ms.cmp(&a.at_ms))
+        .then_with(|| wait_since(a).cmp(&wait_since(b)))
         .then_with(|| a.id.as_bytes().cmp(b.id.as_bytes()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::attention::AttentionStop;
+    use crate::attention::{AttentionEffort, AttentionStop, EffortKind, WaitingAgent};
     use AttentionKind as K;
-    use AttentionSignal as S;
 
-    /// Any instant; the fixture is relative to it.
     const NOW: u64 = 1_795_269_600_000;
 
-    fn w() -> ScoreWeights {
-        ScoreWeights::default()
-    }
-
     fn it(id: &str, kind: AttentionKind, ago_ms: u64) -> AttentionItem {
-        AttentionItem::new(id.into(), kind, "t".into(), None, NOW - ago_ms)
+        let mut i = AttentionItem::new(id.into(), kind, "t".into(), None, NOW - ago_ms);
+        i.lane = Some(lane(&i));
+        i
     }
 
-    fn signals(r: &[AttentionReason]) -> Vec<(AttentionSignal, u32)> {
-        r.iter().map(|r| (r.signal, r.points)).collect()
-    }
-
-    /// 207 E6: huge configured weights saturate at `u32::MAX` instead of
-    /// overflowing (a debug-build panic, a wrapped score in release).
-    #[test]
-    fn huge_weights_saturate() {
-        let m = u32::MAX;
-        let huge = ScoreWeights {
-            stops_agent: m,
-            live: m,
-            blocks_each: m,
-            blocks_max: m,
-            deadline_max: m,
-            destructive: m,
-            task_per_weight: m,
-            task_ranked_project: m,
-            task_max: m,
-            age_per_min: m,
-            age_max: m,
-            ..w()
-        };
-        let mut i = it("approval:1", K::Approval, 3_600_000);
-        i.session_live = true;
-        i.blocks = m;
-        i.deadline_ms = Some(NOW - 1);
-        i.risk = Some(tools::Risk::Destructive);
-        i.priority = Some(tasks::Priority::Urgent);
-        i.rank = 199;
-        let (s, r) = score(&i, &huge, NOW);
-        assert_eq!(s, m);
-        let task = r.iter().find(|r| r.signal == S::Task).unwrap();
-        assert_eq!(task.points, m);
-        let blocks = r.iter().find(|r| r.signal == S::Blocks).unwrap();
-        assert_eq!(blocks.points, m);
+    fn effort(id: &str, name: &str) -> AttentionEffort {
+        AttentionEffort {
+            id: id.into(),
+            name: name.into(),
+            kind: EffortKind::Root,
+            project: None,
+            hue: effort_hue(id),
+        }
     }
 
     #[test]
-    fn base_only_for_a_fresh_item() {
-        let (s, r) = score(&it("approval:1", K::Approval, 0), &w(), NOW);
-        assert_eq!(s, 600);
-        assert_eq!(r.len(), 1);
-        assert_eq!((r[0].signal, r[0].text.as_str()), (S::Base, "approval"));
-    }
+    fn lane_assignment_matches_design_248_section_3_1() {
+        // Lane 1 — Stopped on you
+        assert_eq!(lane(&it("approval:1", K::Approval, 0)), AttentionLane::Stopped);
+        assert_eq!(lane(&it("ask:1", K::Ask, 0)), AttentionLane::Stopped);
+        assert_eq!(lane(&it("secret:1", K::Secret, 0)), AttentionLane::Stopped);
+        assert_eq!(lane(&it("handoff:1", K::Handoff, 0)), AttentionLane::Stopped);
+        assert_eq!(lane(&it("decision:t:d", K::Decision, 0)), AttentionLane::Stopped);
+        assert_eq!(
+            lane(&it("contact_first:maria:cal", K::ContactFirst, 0)),
+            AttentionLane::Stopped
+        );
+        assert_eq!(lane(&it("resume:s1:t1", K::Resume, 0)), AttentionLane::Stopped);
+        assert_eq!(
+            lane(&it("autoresearch:launch:x:1", K::Blocked, 0)),
+            AttentionLane::Stopped
+        );
+        assert_eq!(lane(&it("node:lab", K::Home, 0)), AttentionLane::Stopped);
+        assert_eq!(lane(&it("misplaced:t1", K::Home, 0)), AttentionLane::Stopped);
 
-    #[test]
-    fn each_signal_and_its_text() {
-        let mut i = it("approval:1", K::Approval, 180_000);
-        i.session_live = true;
-        i.blocks = 2;
-        i.deadline_ms = Some(NOW + 120_000);
-        i.risk = Some(tools::Risk::Destructive);
-        i.priority = Some(tasks::Priority::High);
-        i.rank = 107;
-        let (s, r) = score(&i, &w(), NOW);
-        assert_eq!(s, 1213);
-        let texts: Vec<(AttentionSignal, u32, &str)> = r
-            .iter()
-            .map(|r| (r.signal, r.points, r.text.as_str()))
-            .collect();
-        assert_eq!(
-            texts,
-            [
-                (S::Base, 600, "approval"),
-                (S::Live, 300, "agent waiting on you"),
-                (S::Risk, 100, "destructive"),
-                (S::Blocks, 80, "blocks 2 agents"),
-                (S::Task, 80, "high priority \u{b7} ranked project"),
-                (S::Deadline, 50, "denies itself in 2:00"),
-                (S::Age, 3, "waiting 3 min"),
-            ]
-        );
-        // A mutating risk, one blocker, a show's live text.
-        let mut m = it("show:c", K::Show, 0);
-        m.session_live = true;
-        m.blocks = 1;
-        m.risk = Some(tools::Risk::Mutating);
-        let (_, r) = score(&m, &w(), NOW);
-        let texts: Vec<&str> = r.iter().map(|r| r.text.as_str()).collect();
-        assert_eq!(
-            texts,
-            [
-                "session running",
-                "shown to you",
-                "blocks 1 agent",
-                "mutating"
-            ]
-        );
-        // Read-only risk adds nothing.
-        let mut ro = it("approval:2", K::Approval, 0);
-        ro.risk = Some(tools::Risk::ReadOnly);
-        assert_eq!(score(&ro, &w(), NOW).0, 600);
-    }
+        // Node with waiting tasks/blocks → Stopped; unreachable node without waiting tasks → WhenYouCan
+        let mut node_blocking = it("node:studio", K::Node, 0);
+        node_blocking.blocks = 1;
+        assert_eq!(lane(&node_blocking), AttentionLane::Stopped);
+        assert_eq!(lane(&it("node:studio", K::Node, 0)), AttentionLane::WhenYouCan);
 
-    #[test]
-    fn caps() {
-        let mut i = it("blocked:t", K::Blocked, 90 * 60_000);
-        i.blocks = 6;
-        i.priority = Some(tasks::Priority::Urgent);
-        i.rank = 209;
-        let (_, r) = score(&i, &w(), NOW);
+        // Lane 2 — When you can
+        assert_eq!(lane(&it("review:t1", K::Review, 0)), AttentionLane::WhenYouCan);
+        assert_eq!(lane(&it("hire:docs", K::Hire, 0)), AttentionLane::WhenYouCan);
+        assert_eq!(lane(&it("blocked:t1", K::Blocked, 0)), AttentionLane::WhenYouCan);
         assert_eq!(
-            signals(&r),
-            [
-                (S::Base, 300),
-                (S::Blocks, 200),
-                (S::Task, 100),
-                (S::Age, 60)
-            ]
+            lane(&it("plugin:foo:a:b:1", K::Plugin, 0)),
+            AttentionLane::WhenYouCan
         );
-        assert_eq!(r[3].text, "waiting 1 h");
-    }
-
-    #[test]
-    fn deadline_rounding() {
-        let max = 250;
-        // share 0.5 → 0; 0.4 → 50; 0.0 (due) → 250; passed → 250; zero span → 250.
-        assert_eq!(deadline_points(0, 1000, 500, max), 0);
-        assert_eq!(deadline_points(0, 1000, 600, max), 50);
-        assert_eq!(deadline_points(0, 1000, 1000, max), 250);
-        assert_eq!(deadline_points(0, 1000, 2000, max), 250);
-        assert_eq!(deadline_points(1000, 1000, 10, max), 250);
-        assert_eq!(deadline_points(2000, 1000, 10, max), 250);
-        // Half up: 250 × (1 − 2 × 7/15) = 16.67 → 17; 250 × 0.002 = 0.5 → 1.
-        assert_eq!(deadline_points(0, 30_000, 16_000, max), 17);
-        assert_eq!(deadline_points(0, 1000, 501, max), 1);
-        let mut i = it("ask:1", K::Ask, 60_000);
-        i.deadline_ms = Some(NOW - 1);
-        let (_, r) = score(&i, &w(), NOW);
+        let mut paused = it("budget:ops", K::Budget, 0);
+        paused.detail = Some("paused at the cap".into());
+        assert_eq!(lane(&paused), AttentionLane::WhenYouCan);
         assert_eq!(
-            r.iter().find(|r| r.signal == S::Deadline).unwrap().text,
-            "due now"
+            lane(&it("limit:ops:max_spawns_per_hour", K::Budget, 0)),
+            AttentionLane::WhenYouCan
         );
-        assert_eq!(countdown(3_723_000), "1:02:03");
-        assert_eq!(countdown(725_999), "12:05");
-    }
-
-    #[test]
-    fn d2_overrides() {
-        assert_eq!(
-            base_class(&it("autoresearch:launch:x:1", K::Blocked, 0)),
-            BaseClass::StopsAgent
-        );
-        assert_eq!(
-            base_class(&it("autoresearch:paused:x:b", K::Blocked, 0)),
-            BaseClass::Yours
-        );
-        assert_eq!(
-            base_class(&it("resume:boot:5", K::Resume, 0)),
-            BaseClass::Notice
-        );
-        assert_eq!(
-            base_class(&it("resume:s:t", K::Resume, 0)),
-            BaseClass::StopsAgent
-        );
-        let mut b = it("budget:a", K::Budget, 0);
-        b.detail = Some("at 80 %: the cap pauses it".into());
-        assert_eq!(
-            (base_class(&b), base_text(&b)),
-            (BaseClass::Notice, "budget at 80 %")
-        );
-        b.detail = Some("paused at the cap".into());
-        assert_eq!(
-            (base_class(&b), base_text(&b)),
-            (BaseClass::Yours, "budget paused")
-        );
-        assert_eq!(base_text(&it("misplaced:t", K::Home, 0)), "agent elsewhere");
-        assert_eq!(base_text(&it("node:e", K::Home, 0)), "machine offline");
-        assert_eq!(base_text(&it("contact_roster:r", K::Node, 0)), "mesh alert");
-    }
-
-    #[test]
-    fn guardrail_items_name_the_detector_not_budget() {
-        let pacer = it("guardrail:pacer:s-1", K::Budget, 0);
-        assert_eq!(base_class(&pacer), BaseClass::Notice);
-        assert_eq!(base_text(&pacer), "pacer pattern");
-        let (s, reasons) = score(&pacer, &w(), NOW);
-        assert_eq!(s, 120);
-        assert_eq!(reasons.len(), 1);
-        assert_eq!(
-            (
-                reasons[0].signal,
-                reasons[0].points,
-                reasons[0].text.as_str()
-            ),
-            (S::Base, 120, "pacer pattern")
-        );
-        assert!(!reasons[0].text.contains("budget"));
-
-        let spawn_loop = it("guardrail:spawn_loop:s-2", K::Budget, 0);
-        assert_eq!(base_class(&spawn_loop), BaseClass::Notice);
-        assert_eq!(base_text(&spawn_loop), "spawn loop");
-        let (s, reasons) = score(&spawn_loop, &w(), NOW);
-        assert_eq!(s, 120);
-        assert_eq!(
-            (
-                reasons[0].signal,
-                reasons[0].points,
-                reasons[0].text.as_str()
-            ),
-            (S::Base, 120, "spawn loop")
-        );
-        assert!(!reasons[0].text.contains("budget"));
-
-        let unknown = it("guardrail:future_detector:s-3", K::Budget, 0);
-        assert_eq!(base_class(&unknown), BaseClass::Notice);
-        assert_eq!(base_text(&unknown), "guardrail");
-        assert!(!base_text(&unknown).contains("budget"));
-
-        // Flag-only guardrail items stay notices even if the detail happens to start with "paused".
-        let mut paused_detail = it("guardrail:pacer:s-4", K::Budget, 0);
-        paused_detail.detail = Some("paused waiting for reply".into());
-        assert_eq!(base_class(&paused_detail), BaseClass::Notice);
-        assert_eq!(base_text(&paused_detail), "pacer pattern");
-    }
-
-    #[test]
-    fn d3_double_and_finished_take_no_live_points() {
-        let mut d = it("double:1", K::Double, 0);
-        d.session_live = true;
-        d.waiting_since_ms = None;
-        assert_eq!(score(&d, &w(), NOW).0, 20);
-        let mut f = it("finished:s:t", K::Finished, 0);
-        f.session_live = true;
-        f.waiting_since_ms = None;
-        f.stop = Some(AttentionStop {
+        let mut failed = it("finished:s:1", K::Finished, 0);
+        failed.stop = Some(AttentionStop {
+            outcome: StopOutcome::Failed,
+            reason: "error".into(),
+            error: Some("boom".into()),
+        });
+        assert_eq!(lane(&failed), AttentionLane::WhenYouCan);
+        let mut timed_out = it("finished:s:2", K::Finished, 0);
+        timed_out.stop = Some(AttentionStop {
             outcome: StopOutcome::TimedOut,
             reason: "timed_out".into(),
             error: None,
         });
-        let (s, r) = score(&f, &w(), NOW);
-        assert_eq!((s, r[0].text.as_str()), (150, "timed out"));
-        f.stop = None;
+        assert_eq!(lane(&timed_out), AttentionLane::WhenYouCan);
+
+        // Lane 3 — Since you looked (Digest)
+        let mut clean = it("finished:s:3", K::Finished, 0);
+        clean.stop = Some(AttentionStop {
+            outcome: StopOutcome::Finished,
+            reason: "end_turn".into(),
+            error: None,
+        });
+        assert_eq!(lane(&clean), AttentionLane::Digest);
+        assert_eq!(lane(&it("show:c1", K::Show, 0)), AttentionLane::Digest);
+        assert_eq!(lane(&it("web_view:w1", K::WebView, 0)), AttentionLane::Digest);
+        assert_eq!(lane(&it("double:d1", K::Double, 0)), AttentionLane::Digest);
+        assert_eq!(lane(&it("resume:boot:123", K::Resume, 0)), AttentionLane::Digest);
+        assert_eq!(lane(&it("watchdog:s1", K::Resume, 0)), AttentionLane::Digest);
         assert_eq!(
-            score(&f, &w(), NOW),
-            (
-                80,
-                vec![AttentionReason {
-                    signal: S::Base,
-                    points: 80,
-                    text: "finished".into(),
-                }]
-            )
+            lane(&it("guardrail:pacer:s1", K::Budget, 0)),
+            AttentionLane::Digest
         );
+        let mut warn80 = it("budget:analyst", K::Budget, 0);
+        warn80.detail = Some("at 80 %: the cap pauses it".into());
+        assert_eq!(lane(&warn80), AttentionLane::Digest);
+        assert_eq!(
+            lane(&it("plugin-notify:foo:1", K::Plugin, 0)),
+            AttentionLane::Digest
+        );
+        let mut left = it("blocked:t2", K::Blocked, 0);
+        left.detail = Some(crate::attention::LEFT_DECISION.into());
+        assert_eq!(lane(&left), AttentionLane::Digest);
     }
 
     #[test]
-    fn d4_no_priority_no_task_points() {
-        let mut i = it("show:c", K::Show, 0);
-        i.rank = 209;
-        assert_eq!(score(&i, &w(), NOW).0, 120);
-    }
+    fn order_follows_design_248_section_3_4() {
+        // Effort A: 2 requests (s1 + Test runner waiting behind = 2, plus s2 = 3 distinct agents), longest wait 11 min
+        let mut a_old = it("approval:01", K::Approval, 11 * 60_000);
+        a_old.session = Some("s-build".into());
+        a_old.effort = Some(effort("root:vault", "Vault redesign"));
+        a_old.waiting_behind = vec![WaitingAgent {
+            session: "s-test".into(),
+            role: "Test runner".into(),
+            status: None,
+        }];
+        a_old.blocks = 1;
 
-    #[test]
-    fn weights_come_from_config() {
-        let weights = ScoreWeights {
-            stops_agent: 1,
-            age_max: 5,
-            ..ScoreWeights::default()
-        };
-        assert_eq!(score(&it("ask:1", K::Ask, 3_600_000), &weights, NOW).0, 6);
-    }
+        let mut a_new = it("ask:02", K::Ask, 5 * 60_000);
+        a_new.session = Some("s-mig".into());
+        a_new.effort = Some(effort("root:vault", "Vault redesign"));
 
-    /// One fixture row with its expected score and `(signal, points)` reasons.
-    type Expected = (Row, u32, Vec<(AttentionSignal, u32)>);
+        // Effort B: 2 agents waiting (Release captain + CI watcher), longest wait 3 min
+        let mut b_only = it("approval:03", K::Approval, 3 * 60_000);
+        b_only.session = Some("s-rel".into());
+        b_only.effort = Some(effort("root:release", "Release v2.44"));
+        b_only.waiting_behind = vec![WaitingAgent {
+            session: "s-ci".into(),
+            role: "CI watcher".into(),
+            status: None,
+        }];
+        b_only.blocks = 1;
 
-    /// 207 contract §9: one fixture row — the fields `score` reads.
-    struct Row {
-        id: String,
-        kind: AttentionKind,
-        at: u64,
-        waiting: bool,
-        detail: Option<&'static str>,
-        deadline: Option<i64>,
-        priority: Option<tasks::Priority>,
-        rank: u32,
-        risk: Option<tools::Risk>,
-        blocks: u32,
-        live: bool,
-        stop: Option<StopOutcome>,
-    }
+        // Effort C: 1 agent waiting, waited 20 min (older than A & B, but fewer agents waiting!)
+        let mut c_old = it("secret:04", K::Secret, 20 * 60_000);
+        c_old.session = Some("s-chan".into());
+        c_old.effort = Some(effort("root:channel", "Channel setup"));
 
-    fn row(id: impl Into<String>, kind: AttentionKind, at: u64) -> Row {
-        Row {
-            id: id.into(),
-            kind,
-            at,
-            waiting: true,
-            detail: None,
-            deadline: None,
-            priority: None,
-            rank: 5,
-            risk: None,
-            blocks: 0,
-            live: false,
-            stop: None,
-        }
-    }
+        // Effort D: 1 agent waiting, waited 2 min (same agents waiting as C, shorter wait → after C)
+        let mut d_new = it("ask:05", K::Ask, 2 * 60_000);
+        d_new.session = Some("s-quick".into());
+        d_new.effort = Some(effort("root:quick", "Quick ask"));
 
-    impl Row {
-        fn item(&self) -> AttentionItem {
-            let mut i = AttentionItem::new(
-                self.id.clone(),
-                self.kind,
-                "t".into(),
-                self.detail.map(str::to_owned),
-                NOW - self.at,
-            );
-            if !self.waiting {
-                i.waiting_since_ms = None;
-            }
-            i.deadline_ms = self.deadline.map(|d| (NOW as i64 + d) as u64);
-            i.priority = self.priority;
-            i.rank = self.rank;
-            i.risk = self.risk;
-            i.blocks = self.blocks;
-            i.session_live = self.live;
-            i.stop = self.stop.map(|outcome| AttentionStop {
-                outcome,
-                reason: String::new(),
-                error: None,
-            });
-            i
-        }
-    }
+        // Lane 2 (When you can): oldest first (all 0 agents waiting)
+        let mut l2_old = it("hire:docs", K::Hire, 120 * 60_000);
+        l2_old.effort = Some(effort("desk:eng-lead", "eng-lead desk"));
+        let mut l2_new = it("review:t1", K::Review, 30 * 60_000);
+        l2_new.effort = Some(effort("item:scraper", "Listing scraper"));
 
-    /// 207 contract §9.2: the 34-item fixture's scores, reasons and order.
-    #[test]
-    fn fixture_scores_and_order() {
-        use tasks::Priority as P;
-        use tools::Risk;
-        let talk = "019a2070-0000-7000-8000-000000000004";
-        let migrate = "019a2070-0000-7000-8000-000000000008";
-        let changelog = "019a2070-0000-7000-8000-000000000010";
-        let scratch = "019a2070-0000-7000-8000-000000000009";
-        let digest = "019a2070-0000-7000-8000-000000000007";
-        let live = |mut r: Row| {
-            r.live = true;
-            r
-        };
-        #[rustfmt::skip]
-        let table: Vec<Expected> = vec![
-            (Row { risk: Some(Risk::Destructive), deadline: Some(120_000), priority: Some(P::High), rank: 107, blocks: 2, ..live(row("approval:019a2072-0000-7000-8000-000000000001", K::Approval, 180_000)) },
-             1213, vec![(S::Base, 600), (S::Live, 300), (S::Risk, 100), (S::Blocks, 80), (S::Task, 80), (S::Deadline, 50), (S::Age, 3)]),
-            (Row { deadline: Some(300_000), priority: Some(P::High), rank: 107, blocks: 1, ..live(row("ask:019a2073-0000-7000-8000-000000000002", K::Ask, 1_500_000)) },
-             1212, vec![(S::Base, 600), (S::Live, 300), (S::Deadline, 167), (S::Task, 80), (S::Blocks, 40), (S::Age, 25)]),
-            (Row { priority: Some(P::Urgent), rank: 209, blocks: 3, ..live(row("decision:019a2071-0000-7000-8000-000000000001:decision:019a2074-0000-7000-8000-000000000001", K::Decision, 60_000)) },
-             1121, vec![(S::Base, 600), (S::Live, 300), (S::Blocks, 120), (S::Task, 100), (S::Age, 1)]),
-            (Row { risk: Some(Risk::Mutating), deadline: Some(60_000), ..live(row("approval:019a2072-0000-7000-8000-000000000004", K::Approval, 240_000)) },
-             1084, vec![(S::Base, 600), (S::Live, 300), (S::Deadline, 150), (S::Risk, 30), (S::Age, 4)]),
-            (Row { risk: Some(Risk::Mutating), deadline: Some(180_000), ..live(row("approval:019a2072-0000-7000-8000-000000000003", K::Approval, 120_000)) },
-             932, vec![(S::Base, 600), (S::Live, 300), (S::Risk, 30), (S::Age, 2)]),
-            (Row { risk: Some(Risk::Mutating), deadline: Some(240_000), ..live(row("approval:019a2072-0000-7000-8000-000000000002", K::Approval, 60_000)) },
-             931, vec![(S::Base, 600), (S::Live, 300), (S::Risk, 30), (S::Age, 1)]),
-            (Row { risk: Some(Risk::Mutating), deadline: Some(270_000), ..live(row("approval:019a2072-0000-7000-8000-000000000005", K::Approval, 30_000)) },
-             930, vec![(S::Base, 600), (S::Live, 300), (S::Risk, 30)]),
-            (Row { deadline: Some(1_200_000), ..live(row("ask:019a2073-0000-7000-8000-000000000001", K::Ask, 600_000)) },
-             910, vec![(S::Base, 600), (S::Live, 300), (S::Age, 10)]),
-            (Row { deadline: Some(1_440_000), ..live(row("handoff:019a2076-0000-7000-8000-000000000001", K::Handoff, 360_000)) },
-             906, vec![(S::Base, 600), (S::Live, 300), (S::Age, 6)]),
-            (Row { deadline: Some(1_680_000), ..live(row("secret:019a2075-0000-7000-8000-000000000001", K::Secret, 120_000)) },
-             902, vec![(S::Base, 600), (S::Live, 300), (S::Age, 2)]),
-            (Row { deadline: Some(120_000), ..row("secret:019a2075-0000-7000-8000-000000000002", K::Secret, 1_680_000) },
-             845, vec![(S::Base, 600), (S::Deadline, 217), (S::Age, 28)]),
-            (Row { priority: Some(P::Medium), ..row("decision:019a2071-0000-7000-8000-000000000002:decision:019a2074-0000-7000-8000-000000000002", K::Decision, 2_700_000) },
-             695, vec![(S::Base, 600), (S::Task, 50), (S::Age, 45)]),
-            (row(format!("resume:{talk}:019a2077-0000-7000-8000-000000000001"), K::Resume, 1_200_000),
-             620, vec![(S::Base, 600), (S::Age, 20)]),
-            (row("autoresearch:launch:blurb-tone:3", K::Blocked, 720_000),
-             612, vec![(S::Base, 600), (S::Age, 12)]),
-            (row("contact_first:maria:calendar", K::ContactFirst, 420_000),
-             607, vec![(S::Base, 600), (S::Age, 7)]),
-            (row("node:engine-studio-0002", K::Node, 10_800_000),
-             510, vec![(S::Base, 450), (S::Age, 60)]),
-            (Row { priority: Some(P::Medium), ..row("misplaced:019a2071-0000-7000-8000-000000000003", K::Home, 300_000) },
-             505, vec![(S::Base, 450), (S::Task, 50), (S::Age, 5)]),
-            (Row { priority: Some(P::High), rank: 107, ..live(row("show:toolu_01AZQL17aTdoAMD49A3uZkDa", K::Show, 240_000)) },
-             504, vec![(S::Live, 300), (S::Base, 120), (S::Task, 80), (S::Age, 4)]),
-            (row("node:engine-lab-0001", K::Home, 1_800_000),
-             480, vec![(S::Base, 450), (S::Age, 30)]),
-            (row("contact_roster:rec-7f3a", K::Node, 120_000),
-             452, vec![(S::Base, 450), (S::Age, 2)]),
-            (Row { priority: Some(P::Medium), ..row("blocked:019a2071-0000-7000-8000-000000000005", K::Blocked, 5_400_000) },
-             410, vec![(S::Base, 300), (S::Age, 60), (S::Task, 50)]),
-            (Row { priority: Some(P::High), rank: 207, ..row("review:019a2071-0000-7000-8000-000000000004", K::Review, 1_800_000) },
-             410, vec![(S::Base, 300), (S::Task, 80), (S::Age, 30)]),
-            (row("hire:summarizer", K::Hire, 7_200_000),
-             360, vec![(S::Base, 300), (S::Age, 60)]),
-            (Row { detail: Some("paused at the cap; un-pause to override for the month"), ..row("budget:research", K::Budget, 900_000) },
-             315, vec![(S::Base, 300), (S::Age, 15)]),
-            (row("autoresearch:paused:blurb-tone:budget", K::Blocked, 480_000),
-             308, vec![(S::Base, 300), (S::Age, 8)]),
-            (Row { waiting: false, priority: Some(P::Urgent), rank: 209, stop: Some(StopOutcome::Failed), ..row(format!("finished:{migrate}:019a2078-0000-7000-8000-000000000002"), K::Finished, 300_000) },
-             255, vec![(S::Base, 150), (S::Task, 100), (S::Age, 5)]),
-            (Row { waiting: false, stop: Some(StopOutcome::TimedOut), ..row(format!("finished:{changelog}:019a2078-0000-7000-8000-000000000004"), K::Finished, 2_400_000) },
-             190, vec![(S::Base, 150), (S::Age, 40)]),
-            (Row { detail: Some("at 80 %: the cap pauses it"), ..row("budget:analyst", K::Budget, 12_000_000) },
-             180, vec![(S::Base, 120), (S::Age, 60)]),
-            (row("show:toolu_01AZQL17aTdoAMD49A3uZkDb", K::Show, 2_400_000),
-             160, vec![(S::Base, 120), (S::Age, 40)]),
-            (row(format!("resume:boot:{}", NOW - 180_000), K::Resume, 180_000),
-             123, vec![(S::Base, 120), (S::Age, 3)]),
-            (Row { waiting: false, stop: Some(StopOutcome::Cancelled), ..row(format!("finished:{scratch}:019a2078-0000-7000-8000-000000000003"), K::Finished, 1_200_000) },
-             100, vec![(S::Base, 80), (S::Age, 20)]),
-            (Row { waiting: false, stop: Some(StopOutcome::Finished), ..row(format!("finished:{digest}:019a2078-0000-7000-8000-000000000001"), K::Finished, 600_000) },
-             90, vec![(S::Base, 80), (S::Age, 10)]),
-            (Row { waiting: false, ..row("double:019a2079-0000-7000-8000-000000000002", K::Double, 3_000_000) },
-             70, vec![(S::Age, 50), (S::Base, 20)]),
-            (Row { waiting: false, deadline: Some(14_000), ..live(row("double:019a2079-0000-7000-8000-000000000001", K::Double, 16_000)) },
-             37, vec![(S::Base, 20), (S::Deadline, 17)]),
+        // Lane 3 (Digest)
+        let mut l3 = it("show:s1", K::Show, 240 * 60_000);
+        l3.effort = Some(effort("root:digest", "Digest"));
+
+        // Start in scrambled order and verify exact §3.4 order.
+        let mut list = vec![
+            l3.clone(),
+            d_new.clone(),
+            l2_new.clone(),
+            a_new.clone(),
+            c_old.clone(),
+            l2_old.clone(),
+            b_only.clone(),
+            a_old.clone(),
         ];
-        assert_eq!(table.len(), 34);
-        let mut items = Vec::new();
-        for (r, want_score, want) in &table {
-            let mut i = r.item();
-            let (s, reasons) = score(&i, &w(), NOW);
-            assert_eq!(
-                (s, signals(&reasons)),
-                (*want_score, want.clone()),
-                "{}",
-                r.id
-            );
-            i.score = s;
-            i.reasons = reasons;
-            items.push(i);
-        }
-        let expected: Vec<String> = items.iter().map(|i| i.id.clone()).collect();
-        items.reverse();
+        order(&mut list);
+        let ids: Vec<&str> = list.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                // Lane 1: Effort A (3 agents), oldest request first inside Effort A
+                "approval:01",
+                "ask:02",
+                // Lane 1: Effort B (2 agents)
+                "approval:03",
+                // Lane 1: Effort C (1 agent, 20m) before Effort D (1 agent, 2m)
+                "secret:04",
+                "ask:05",
+                // Lane 2: oldest wait first
+                "hire:docs",
+                "review:t1",
+                // Lane 3: digest last
+                "show:s1",
+            ]
+        );
+    }
+
+    #[test]
+    fn deadline_does_not_reorder_items() {
+        // Shorter wait with an imminent deadline must NOT jump ahead of a longer wait in the same effort.
+        let mut older = it("approval:older", K::Approval, 10 * 60_000);
+        older.session = Some("s1".into());
+        older.effort = Some(effort("root:e", "E"));
+
+        let mut imminent = it("approval:imminent", K::Approval, 2 * 60_000);
+        imminent.session = Some("s1".into());
+        imminent.effort = Some(effort("root:e", "E"));
+        imminent.deadline_ms = Some(NOW + 30_000);
+
+        let mut items = vec![imminent, older];
         order(&mut items);
-        let got: Vec<String> = items.iter().map(|i| i.id.clone()).collect();
-        assert_eq!(got, expected);
-        // A few texts of the fixture.
-        let text = |id: &str, sig: AttentionSignal| {
-            items
-                .iter()
-                .find(|i| i.id == id)
-                .and_then(|i| i.reasons.iter().find(|r| r.signal == sig))
-                .map(|r| r.text.clone())
-                .unwrap()
-        };
-        assert_eq!(
-            text("ask:019a2073-0000-7000-8000-000000000002", S::Deadline),
-            "times out in 5:00"
-        );
-        assert_eq!(text("node:engine-studio-0002", S::Age), "waiting 3 h");
-        assert_eq!(
-            text("double:019a2079-0000-7000-8000-000000000002", S::Age),
-            "50 min ago"
-        );
-        assert_eq!(
-            text("double:019a2079-0000-7000-8000-000000000001", S::Deadline),
-            "double answers in 0:14"
-        );
-        assert_eq!(
-            text(
-                &format!("finished:{migrate}:019a2078-0000-7000-8000-000000000002"),
-                S::Age
-            ),
-            "stopped 5 min ago"
-        );
-        assert_eq!(
-            text(
-                &format!("finished:{migrate}:019a2078-0000-7000-8000-000000000002"),
-                S::Base
-            ),
-            "failed"
-        );
+        assert_eq!(items[0].id, "approval:older");
+        assert_eq!(items[1].id, "approval:imminent");
+    }
+
+    #[test]
+    fn ties_break_by_oldest_request_id() {
+        let mut a = it("approval:019a-a", K::Approval, 5 * 60_000);
+        a.effort = Some(effort("root:same", "Same"));
+        let mut b = it("approval:019a-b", K::Approval, 5 * 60_000);
+        b.effort = Some(effort("root:same", "Same"));
+
+        let mut items = vec![b, a];
+        order(&mut items);
+        assert_eq!(items[0].id, "approval:019a-a");
+        assert_eq!(items[1].id, "approval:019a-b");
+    }
+
+    #[test]
+    fn why_here_formats_lane_and_wait_span() {
+        let mut ap = it("approval:1", K::Approval, 11 * 60_000);
+        ap.blocks = 1;
+        assert_eq!(why_here(&ap, NOW), "stops 2 agents · 11 min");
+
+        let single = it("ask:1", K::Ask, 60_000);
+        assert_eq!(why_here(&single, NOW), "stops 1 agent · 1 min");
+
+        let rev = it("review:t1", K::Review, 40 * 60_000);
+        assert_eq!(why_here(&rev, NOW), "40 min");
+
+        let show = it("show:1", K::Show, 60_000);
+        assert_eq!(why_here(&show, NOW), "shown to you");
+    }
+
+    #[test]
+    fn effort_hue_is_stable_and_in_ten_colour_palette() {
+        let h1 = effort_hue("root:vault");
+        let h2 = effort_hue("root:vault");
+        assert_eq!(h1, h2);
+        assert!(h1 < 10);
+    }
+
+    #[test]
+    fn guardrail_items_name_the_detector_and_land_in_digest() {
+        let pacer = it("guardrail:pacer:s-1", K::Budget, 0);
+        assert_eq!(base_class(&pacer), BaseClass::Notice);
+        assert_eq!(base_text(&pacer), "pacer pattern");
+        assert_eq!(lane(&pacer), AttentionLane::Digest);
+
+        let spawn_loop = it("guardrail:spawn_loop:s-2", K::Budget, 0);
+        assert_eq!(base_class(&spawn_loop), BaseClass::Notice);
+        assert_eq!(base_text(&spawn_loop), "spawn loop");
+        assert_eq!(lane(&spawn_loop), AttentionLane::Digest);
     }
 }

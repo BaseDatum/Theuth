@@ -244,6 +244,14 @@ pub struct Packet {
     /// required for a decision to the user, optional on a review, inherited on forward.
     #[serde(default)]
     pub if_wrong: Option<String>,
+    /// 248 §6.2: plain-language consequence of picking the affirmative / first option.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub if_yes: Option<String>,
+    /// 248 §6.2: plain-language consequence of declining / picking the alternative.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub if_no: Option<String>,
     /// 207 §5.2: ms since epoch the user left this decision to the agent (Attention dismiss).
     #[serde(default)]
     #[cfg_attr(feature = "ts", ts(optional, type = "number | null"))]
@@ -272,6 +280,12 @@ pub struct Ask {
     pub items: Vec<Item>,
     /// The cost of a wrong answer (132 D2); required when the user decides.
     pub if_wrong: Option<String>,
+    /// 248 §6.2: consequence of picking the affirmative / first option.
+    #[serde(default)]
+    pub if_yes: Option<String>,
+    /// 248 §6.2: consequence of declining / picking the alternative.
+    #[serde(default)]
+    pub if_no: Option<String>,
 }
 
 impl Ask {
@@ -760,6 +774,8 @@ mod tests {
             items: vec![],
             to: None,
             if_wrong: None,
+            if_yes: None,
+            if_no: None,
             left_to_agent_ms: None,
         }
     }

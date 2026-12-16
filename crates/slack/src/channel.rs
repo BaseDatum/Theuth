@@ -3725,12 +3725,16 @@ pub(crate) mod tests {
                     question: "Which database?".into(),
                     options: vec![choice("sqlite"), choice("postgres")],
                     recommended: Some(0),
+                    if_yes: None,
+                    if_no: None,
                 },
                 tools::Question {
                     id: "name".into(),
                     question: "Project name?".into(),
                     options: Vec::new(),
                     recommended: None,
+                    if_yes: None,
+                    if_no: None,
                 },
             ],
         }

@@ -11,10 +11,16 @@ use serde::{Deserialize, Serialize};
 use web::fetch::Fetcher;
 pub(crate) use web::progress::ProgressCx;
 
+pub mod article;
 mod crawl;
 mod engine;
 mod provider;
 mod tools;
+
+pub use article::{
+    ArticleImage, ArticleLink, ArticleStatus, classify_article, classify_scrape_error,
+    detect_paywall, extract_article_images, extract_article_links,
+};
 
 pub use crawl::{CrawlOpts, Crawled, MapHit, Page, SitemapMode};
 pub use engine::Scrape;

@@ -1859,6 +1859,7 @@
                 .ask(SpawnChild {
                     parent: p,
                     name: args.name,
+                    role: None,
                     task: args.task,
                     agent: args.agent,
                     cwd: args.cwd,

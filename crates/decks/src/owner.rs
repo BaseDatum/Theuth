@@ -13,7 +13,7 @@
 //! - Concurrent tool approvals are queued per Deck and restore the exact pre-approval runtime state
 //!   when cleared (229 M1).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -41,7 +41,12 @@ use tools::{
     ToolRegistry,
 };
 
+use crate::article_cache::ArticleCache;
 use crate::binding::{compute_bind_report, extract_error_line, merge_section_payload};
+use crate::frontpage::{
+    FrontpageGetResult, FrontpageSearchQuery, FrontpageSearchResult, ResolvedItemBinding,
+    find_item_by_url, get_frontpage, resolve_ref_for_article_read, search_frontpage,
+};
 use crate::hub::{DeckHub, MAX_LIVE_FRAME_BYTES, MAX_SNAPSHOT_BYTES};
 use crate::mesh::{
     DeckMeshStatus, DeckMoveHomeResult, DeckSourceEvent, DeckSourceStatus, IngestSourceAck,
@@ -50,8 +55,8 @@ use crate::mesh::{
     sanitize_and_validate_source_event, validate_engine_id,
 };
 use crate::model::{
-    DeckChanged, DeckDetail, DeckPin, DeckRuntimeEvent, DeckRuntimeStatus, DeckSnapshot,
-    DeckSummary, DeckTrustState, DeclaredAction, InteractErrorCode, InteractResponse,
+    DeckChanged, DeckDetail, DeckInvokeLimits, DeckPin, DeckRuntimeEvent, DeckRuntimeStatus,
+    DeckSnapshot, DeckSummary, DeckTrustState, DeclaredAction, InteractErrorCode, InteractResponse,
     LastErrorInfo, LiveFrame, MAX_INTERVAL_SECS, MAX_SCRIPT_CODE_BYTES, MetricSample,
     PendingApproval, RuntimeControlOp, RuntimeState, RuntimeSummary, RuntimeSummaryState,
     ScriptCheckResult, ScriptMode, ScriptRevision, ScriptStatus, TriggerSpec,
@@ -115,9 +120,18 @@ pub struct SharedDeckState {
     pub deleted_decks: Arc<Mutex<HashSet<String>>>,
     /// Per-Deck cancellation tokens used to immediately abort active execution on trust revoke or delete.
     pub cancel_tokens: Arc<Mutex<HashMap<String, CancellationToken>>>,
+    /// Engine-local article cache at `<data_dir>/cache/articles.sqlite` (249 §9.7, D12).
+    pub article_cache: Arc<RwLock<Option<ArticleCache>>>,
 }
 
 impl SharedDeckState {
+    pub fn set_article_cache(&self, cache: ArticleCache) {
+        *self.article_cache.write() = Some(cache);
+    }
+
+    pub fn article_cache(&self) -> Option<ArticleCache> {
+        self.article_cache.read().clone()
+    }
     pub fn local_engine_id(&self) -> String {
         self.local_engine_id.read().clone()
     }
@@ -197,6 +211,12 @@ impl SharedDeckState {
         }
         if let Some(tok) = self.cancel_tokens.lock().remove(deck_id) {
             tok.cancel();
+        }
+        if let Some(cache) = self.article_cache() {
+            let did = deck_id.to_owned();
+            tokio::spawn(async move {
+                let _ = cache.delete_deck_bindings(&did).await;
+            });
         }
         self.live_cache.lock().remove(deck_id);
         self.home_online_override.lock().remove(deck_id);
@@ -569,6 +589,7 @@ impl DeckSupervisor {
             live_cache: Arc::new(Mutex::new(HashMap::new())),
             deleted_decks: Arc::new(Mutex::new(HashSet::new())),
             cancel_tokens: Arc::new(Mutex::new(HashMap::new())),
+            article_cache: Arc::new(RwLock::new(None)),
         };
         let sup = Self {
             shared: shared.clone(),
@@ -633,6 +654,17 @@ impl DeckSupervisor {
             .map(|(_, _, h)| h)
             .unwrap_or(false);
         let trusted = is_home && self.shared.store.is_trusted(deck_id).await.unwrap_or(false);
+        if let Ok(Some(meta)) = self.shared.store.get_deck(deck_id).await {
+            let active = self
+                .shared
+                .store
+                .get_active_script(deck_id)
+                .await
+                .ok()
+                .flatten();
+            let eff = meta.effective_limits(active.as_ref());
+            tools::seat::set_deck_invoke_limits(session_id, eff);
+        }
         let _ = self
             .shared
             .registry
@@ -1073,6 +1105,9 @@ impl DeckOwner {
                 .as_ref()
                 .map(|s| s.data.clone())
                 .unwrap_or(Value::Null),
+            deck_id: Some(self.deck_id.clone()),
+            store: Some(self.shared.store.clone()),
+            dry_run: false,
         }
     }
 
@@ -3435,6 +3470,172 @@ impl Message<ScheduleSetMsg> for DeckSupervisor {
     }
 }
 
+/// Owner-only update of host-enforced daily `invoke` limits without re-review (249 §6.2).
+#[derive(Clone, Debug)]
+pub struct SetLimitsMsg {
+    pub deck_id: String,
+    pub invoke_usd_per_day: Option<f64>,
+    pub invoke_calls_per_day: Option<u32>,
+}
+
+impl Message<SetLimitsMsg> for DeckSupervisor {
+    type Reply = Result<DeckInvokeLimits, String>;
+
+    async fn handle(
+        &mut self,
+        m: SetLimitsMsg,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let _ = self.verify_deck_exists(&m.deck_id).await?;
+        self.shared.check_deck_project_active(&m.deck_id).await?;
+        let _ = self.require_home(&m.deck_id).await?;
+        let (rec, limits) = self
+            .shared
+            .store
+            .set_limits(&m.deck_id, m.invoke_usd_per_day, m.invoke_calls_per_day)
+            .await
+            .map_err(|e| format!("{e:#}"))?;
+        tools::seat::set_deck_invoke_limits(rec.session_id, limits);
+        Ok(limits)
+    }
+}
+
+impl DeckSupervisor {
+    /// Collect `(readable_decks: deck_id -> title, all_known_deck_ids)` matching `deck_list` / `deck_read` visibility.
+    async fn readable_deck_catalog(&self) -> (BTreeMap<String, String>, HashSet<String>) {
+        let mut readable = BTreeMap::new();
+        if let Ok(docs) = self
+            .shared
+            .document
+            .ask(ListDocs {
+                kind: Some(DocKind::Deck),
+                limit: Some(500),
+            })
+            .send()
+            .await
+        {
+            for d in docs {
+                let id = d.id.0;
+                if !self.shared.is_deleted(&id) {
+                    readable.insert(id, d.title);
+                }
+            }
+        }
+        let mut all_known: HashSet<String> = readable.keys().cloned().collect();
+        if let Ok(metas) = self.shared.store.list_decks().await {
+            for r in metas {
+                if !self.shared.is_deleted(&r.deck_id) {
+                    all_known.insert(r.deck_id);
+                }
+            }
+        }
+        (readable, all_known)
+    }
+}
+
+/// Read-only search across readable front-page decks (249 §9.6).
+#[derive(Clone, Debug)]
+pub struct FrontpageSearchMsg {
+    pub query: FrontpageSearchQuery,
+}
+
+impl Message<FrontpageSearchMsg> for DeckSupervisor {
+    type Reply = Result<FrontpageSearchResult, String>;
+
+    async fn handle(
+        &mut self,
+        m: FrontpageSearchMsg,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let (readable, _) = self.readable_deck_catalog().await;
+        let cache = self.shared.article_cache();
+        search_frontpage(
+            self.shared.store.pool(),
+            cache.as_ref(),
+            &readable,
+            &m.query,
+        )
+        .await
+        .map_err(|e| format!("{e:#}"))
+    }
+}
+
+/// Read-only get of one front-page edition, story, or item (249 §9.6).
+#[derive(Clone, Debug)]
+pub struct FrontpageGetMsg {
+    pub raw_ref: String,
+}
+
+impl Message<FrontpageGetMsg> for DeckSupervisor {
+    type Reply = Result<FrontpageGetResult, String>;
+
+    async fn handle(
+        &mut self,
+        m: FrontpageGetMsg,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let (readable, all_known) = self.readable_deck_catalog().await;
+        let cache = self.shared.article_cache();
+        get_frontpage(
+            self.shared.store.pool(),
+            cache.as_ref(),
+            &readable,
+            &all_known,
+            &m.raw_ref,
+        )
+        .await
+        .map_err(|e| format!("{e:#}"))
+    }
+}
+
+/// Resolve a front-page story or item ref for `article_read(ref=...)`.
+#[derive(Clone, Debug)]
+pub struct ResolveArticleRefMsg {
+    pub raw_ref: String,
+}
+
+impl Message<ResolveArticleRefMsg> for DeckSupervisor {
+    type Reply = Result<Result<(Option<String>, Vec<ResolvedItemBinding>), (String, String)>, String>;
+
+    async fn handle(
+        &mut self,
+        m: ResolveArticleRefMsg,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let (readable, all_known) = self.readable_deck_catalog().await;
+        resolve_ref_for_article_read(
+            self.shared.store.pool(),
+            &readable,
+            &all_known,
+            &m.raw_ref,
+        )
+        .await
+        .map_err(|e| format!("{e:#}"))
+    }
+}
+
+/// Resolve a URL to a known feed item binding (if any) for `article_read(url=...)`.
+#[derive(Clone, Debug)]
+pub struct ResolveArticleUrlMsg {
+    pub url: String,
+}
+
+impl Message<ResolveArticleUrlMsg> for DeckSupervisor {
+    type Reply = Option<ResolvedItemBinding>;
+
+    async fn handle(
+        &mut self,
+        m: ResolveArticleUrlMsg,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let (readable, _) = self.readable_deck_catalog().await;
+        find_item_by_url(self.shared.store.pool(), &readable, &m.url)
+            .await
+            .ok()
+            .flatten()
+    }
+}
+
 /// Owner-only sidebar pin update persisted in the replicated Deck Y.Doc (`meta.pin`) and mirrored
 /// into the engine-local `deck_meta` cache.
 #[derive(Clone, Debug)]
@@ -3631,6 +3832,9 @@ impl Message<ScriptCheckMsg> for DeckSupervisor {
         let turn_cx = TurnContext {
             last_state,
             last_snapshot,
+            deck_id: Some(m.deck_id.clone()),
+            store: Some(self.shared.store.clone()),
+            dry_run: true,
         };
         let pool = match self.resolve_pool().await {
             Ok(p) => p,

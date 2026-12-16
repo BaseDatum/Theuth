@@ -15,8 +15,8 @@ use tools::{
 
 /// Timeout for every explanation side call (single or group).
 pub const EXPLAIN_TIMEOUT: Duration = Duration::from_secs(6);
-/// Token cap for a single-approval explanation.
-pub const SINGLE_MAX_TOKENS: u32 = 180;
+/// Token cap for a single-approval explanation (+40 tokens for 248 §6.2 `on_allow`/`on_deny`).
+pub const SINGLE_MAX_TOKENS: u32 = 220;
 /// Token cap for a group explanation (summary + outlier list).
 pub const GROUP_MAX_TOKENS: u32 = 450;
 /// Maximum characters kept from the session's last user message for prompt context.
@@ -97,6 +97,10 @@ pub struct SingleExplanation {
     pub text: String,
     /// Optional short caution label (e.g. `"Public"`, `"Deletes"`).
     pub caution: Option<String>,
+    /// 248 §6.2: plain-language consequence if allowed.
+    pub on_allow: Option<String>,
+    /// 248 §6.2: plain-language consequence if denied.
+    pub on_deny: Option<String>,
 }
 
 /// Parsed group explanation from the title model.
@@ -115,10 +119,11 @@ pub const SINGLE_SYSTEM: &str = "\
 You explain a single pending tool call for a human approver in ONE plain-language sentence.
 State what the call actually does — never give a safety verdict, recommendation, or 'approve/deny' advice.
 If the call reaches beyond the local workspace or carries an external/destructive consequence (e.g. public exposure, production system, deleting data, writing outside the repo, network/credentials), also emit a short 1-3 word `caution` label (such as \"Public\", \"Production\", \"Outside this repo\", \"Deletes\", \"Network\").
+Also include brief one-clause `on_allow` and `on_deny` strings stating what happens in each case.
 Reply with a single compact JSON object and nothing else:
-{\"text\": \"One plain sentence.\", \"caution\": null}
+{\"text\": \"One plain sentence.\", \"caution\": null, \"on_allow\": \"What happens if allowed.\", \"on_deny\": \"What happens if denied.\"}
 or with a caution label:
-{\"text\": \"One plain sentence.\", \"caution\": \"Deletes\"}";
+{\"text\": \"One plain sentence.\", \"caution\": \"Deletes\", \"on_allow\": \"What happens if allowed.\", \"on_deny\": \"What happens if denied.\"}";
 
 /// System prompt for grouped-approval plain-language explanation + outlier detection.
 pub const GROUP_SYSTEM: &str = "\
@@ -289,9 +294,11 @@ fn clean_caution(c: Option<&str>) -> Option<String> {
 struct RawSingle {
     text: Option<String>,
     caution: Option<String>,
+    on_allow: Option<String>,
+    on_deny: Option<String>,
 }
 
-/// Leniently parse a single-approval explanation response. Accepts JSON (`{"text", "caution"}`)
+/// Leniently parse a single-approval explanation response. Accepts JSON (`{"text", "caution", "on_allow", "on_deny"}`)
 /// optionally inside markdown code fences, or falls back to a plain single-line sentence
 /// (recognizing `Caution: <label> — <sentence>` / `<LABEL>: <sentence>`).
 #[must_use]
@@ -303,6 +310,8 @@ pub fn parse_single_response(raw: &str) -> Option<SingleExplanation> {
         return Some(SingleExplanation {
             text,
             caution: clean_caution(parsed.caution.as_deref()),
+            on_allow: parsed.on_allow.as_deref().and_then(clean_sentence),
+            on_deny: parsed.on_deny.as_deref().and_then(clean_sentence),
         });
     }
 
@@ -320,12 +329,16 @@ pub fn parse_single_response(raw: &str) -> Option<SingleExplanation> {
         return Some(SingleExplanation {
             text,
             caution: Some(prefix),
+            on_allow: None,
+            on_deny: None,
         });
     }
 
     clean_sentence(first_line).map(|text| SingleExplanation {
         text,
         caution: None,
+        on_allow: None,
+        on_deny: None,
     })
 }
 
@@ -491,6 +504,8 @@ pub fn single_event(
         error,
         source,
         outliers: Vec::new(),
+        on_allow: None,
+        on_deny: None,
     }
 }
 
@@ -517,6 +532,8 @@ pub fn group_event(
         error,
         source,
         outliers,
+        on_allow: None,
+        on_deny: None,
     }
 }
 
@@ -712,7 +729,7 @@ pub async fn execute_single_explain<F, Fut, P, PFut>(
     match reply {
         Ok(raw) => match parse_single_response(&raw) {
             Some(parsed) => {
-                publish(single_event(
+                let mut ev = single_event(
                     req.id,
                     session,
                     ApprovalExplainState::Ready,
@@ -720,8 +737,10 @@ pub async fn execute_single_explain<F, Fut, P, PFut>(
                     parsed.caution,
                     None,
                     Some(SINGLE_SOURCE.to_owned()),
-                ))
-                .await;
+                );
+                ev.on_allow = parsed.on_allow;
+                ev.on_deny = parsed.on_deny;
+                publish(ev).await;
             }
             None => {
                 publish(single_event(
@@ -1226,5 +1245,21 @@ mod tests {
         let got2 = events2.lock().await;
         assert_eq!(got2.len(), 1);
         assert_eq!(got2[0].state, ApprovalExplainState::Explaining);
+    }
+
+    #[test]
+    fn parse_single_response_extracts_on_allow_and_on_deny() {
+        let raw = r#"{"text":"Deletes target/ for a clean rebuild.","caution":"Deletes","on_allow":"Rebuilds cleanly; waiting tests resume.","on_deny":"Build fixer stops and reports back."}"#;
+        let parsed = parse_single_response(raw).expect("valid single explanation");
+        assert_eq!(parsed.text, "Deletes target/ for a clean rebuild.");
+        assert_eq!(parsed.caution.as_deref(), Some("Deletes"));
+        assert_eq!(
+            parsed.on_allow.as_deref(),
+            Some("Rebuilds cleanly; waiting tests resume.")
+        );
+        assert_eq!(
+            parsed.on_deny.as_deref(),
+            Some("Build fixer stops and reports back.")
+        );
     }
 }

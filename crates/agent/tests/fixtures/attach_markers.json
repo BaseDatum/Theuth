@@ -252,6 +252,24 @@
       "body": "run cargo check in there"
     },
     {
+      "name": "frontpage story",
+      "input": "[attached frontpage fp7cq2mz9x4kd1rw8tbn3e6hya/stories/st-8e41c0a2d7@41 \"A reusable upper stage flies and lands for the first time\" · story · 3 sources · edition 41 · My front page]\nTell me more about this. Read the articles and list the links they mention.",
+      "refs": [{"kind": "frontpage", "id": "fp7cq2mz9x4kd1rw8tbn3e6hya/stories/st-8e41c0a2d7@41", "title": "A reusable upper stage flies and lands for the first time", "meta": "story · 3 sources · edition 41 · My front page"}],
+      "body": "Tell me more about this. Read the articles and list the links they mention."
+    },
+    {
+      "name": "frontpage item",
+      "input": "[attached frontpage fp7cq2mz9x4kd1rw8tbn3e6hya/items/it-5f0b9e13c2a47d68 \"Petrel upper stage returns to the pad after 41-minute flight\" · item · Orbit Weekly · Dec 15 21:04 · My front page]\nRead the full article",
+      "refs": [{"kind": "frontpage", "id": "fp7cq2mz9x4kd1rw8tbn3e6hya/items/it-5f0b9e13c2a47d68", "title": "Petrel upper stage returns to the pad after 41-minute flight", "meta": "item · Orbit Weekly · Dec 15 21:04 · My front page"}],
+      "body": "Read the full article"
+    },
+    {
+      "name": "frontpage edition",
+      "input": "[attached frontpage fp7cq2mz9x4kd1rw8tbn3e6hya/editions/41 \"My front page, edition 41\" · edition · 14:05 · 6 stories]\nsummarise today",
+      "refs": [{"kind": "frontpage", "id": "fp7cq2mz9x4kd1rw8tbn3e6hya/editions/41", "title": "My front page, edition 41", "meta": "edition · 14:05 · 6 stories"}],
+      "body": "summarise today"
+    },
+    {
       "name": "empty text",
       "input": "",
       "refs": [],

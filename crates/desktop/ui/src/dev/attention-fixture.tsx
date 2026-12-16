@@ -1,20 +1,24 @@
-// 207 visual check, dev only: `bunx vite` then open `/src/dev/attention-fixture.html` (`?theme=dark`, `?id=<item id>`
-// to open one item). The real Attention page — toolbar, flat list, bulk bar, detail pane — on the 34-item fixture of
-// `settings/attention-fixtures.ts`, no engine and no pairing: discovery is `legacy` (every method counts as present, so
-// the "Leave to agent" wording shows) and `?mock=crowded` is forced, so the list, Dismiss, Snooze, the bulk bar and the
-// reply resolve locally. The per-kind buttons (Allow, an ask's option, Hire, Done, …) are answered by the fake api below
-// and take their item out of the list; every other call fails.
+// Design 248 visual check, dev only: `bunx vite` then open `/src/dev/attention-fixture.html`
+// (`?theme=dark`, `?mock=248` [default] or `?mock=crowded`, `?id=<item id>`).
+// Renders the real Design 248 Inbox (three lanes, effort cards, printed order rule, right peek pane,
+// phone layout) inside a lightweight sidebar shell on desktop so headless Chrome screenshots can be
+// compared directly against `docs/design/248-attention-inbox-redesign/png/`.
 import '@/styles.css'
 import { QueryClientProvider } from '@tanstack/react-query'
 import { Link, Outlet, RouterProvider, createMemoryHistory, createRootRoute, createRoute, createRouter } from '@tanstack/react-router'
+import { Bird, Hourglass, MessageCircle, Orbit, StickyNote } from 'lucide-react'
 import { StrictMode, useRef } from 'react'
 import { createRoot } from 'react-dom/client'
-import { entryHead } from '@/components/attention/model'
+import { effortBgClass, effortGlyph } from '@/components/attention/effort-style'
+import { entryHead, groupByEffort, lane1Count, laneOf } from '@/components/attention/model'
 import { Page, useAttentionView } from '@/components/attention/Page'
-import { Screen } from '@/components/attention/Screen'
+import { PeekPane } from '@/components/attention/PeekPane'
 import { ATTENTION_KEY, dropFromList, useAttention } from '@/components/hud/queries'
+import { design248Fixture } from '@/components/settings/attention-fixtures'
 import { SidebarProvider } from '@/components/ui/sidebar'
 import { TooltipProvider } from '@/components/ui/tooltip'
+import { useIsMobile } from '@/hooks/use-mobile'
+import { cn } from '@/lib/utils'
 import type { Api } from '@/rpc/bindings/client'
 import type { AttentionItem } from '@/rpc/bindings/method.roster.output'
 import type { RpcClient } from '@/rpc/client'
@@ -22,15 +26,17 @@ import { active } from '@/store/engine-scope'
 
 const query = new URLSearchParams(location.search)
 document.documentElement.classList.toggle('dark', query.get('theme') === 'dark')
-// The list and the §8.3 hooks read `?mock=crowded` from the page's own URL.
-if (query.get('mock') !== 'crowded') {
-  query.set('mock', 'crowded')
+if (!query.get('mock')) {
+  query.set('mock', '248')
   history.replaceState(null, '', `${location.pathname}?${query}`)
 }
 
 const qc = active().qc
+if (query.get('mock') === '248') {
+  qc.setQueryData(ATTENTION_KEY, design248Fixture(Date.now()))
+}
+
 type Match = (i: AttentionItem, args: unknown[]) => boolean
-/** The mutations the cards call, each with the items it resolves; the answer the engine would give. */
 const ANSWERS: Record<string, [Match, unknown]> = {
   resolve_approval: [(i, [a]) => i.approval === a, true],
   answer_ask: [(i, [a]) => i.ask?.id === a, true],
@@ -45,10 +51,19 @@ const ANSWERS: Record<string, [Match, unknown]> = {
   attention_dismiss: [(i, [a]) => i.id === a, null],
   attention_snooze: [(i, [a]) => i.id === a, null],
   double_take_over: [(i, [a]) => i.id === `double:${a}`, true],
+  send_input: [(i, [s]) => i.session === s, 'sent'],
 }
 const api = new Proxy({} as Api, {
   get: (_t, name: string) => {
     if (name === 'then') return undefined
+    if (name === 'attention_list') return async () => qc.getQueryData<AttentionItem[]>(ATTENTION_KEY) ?? design248Fixture(Date.now())
+    if (name === 'profile_offers_list') return async () => []
+    if (name === 'workspaces_list') return async () => []
+    if (name === 'sandboxes_list') return async () => []
+    if (name === 'secret_requests_list') return async () => []
+    if (name === 'list_sessions') return async () => []
+    if (name === 'tasks_list') return async () => []
+    if (name === 'mesh_status') return async () => null
     return async (...args: unknown[]) => {
       const answer = ANSWERS[name]
       if (!answer) throw new Error(`fixture: ${name} not answered`)
@@ -61,20 +76,68 @@ const api = new Proxy({} as Api, {
 })
 active().connection.setState({ api, client: {} as RpcClient, info: null, state: 'open', discovery: { ...active().connection.getState().discovery, phase: 'legacy' } })
 
-/** `/attention` with nothing picked: the first card of the list as filtered and sorted (`routes/attention.index.tsx`). */
-function Index() {
-  const first = useAttentionView()?.entries[0]
-  return first ? <Screen item={entryHead(first)} /> : null
+function FixtureSidebar() {
+  const mobile = useIsMobile()
+  const items = useAttention().data ?? []
+  if (mobile) return null
+  const badge = lane1Count(items)
+  const efforts = groupByEffort(items.filter((i) => laneOf(i) !== 'digest'), Date.now())
+  return (
+    <aside className="hidden w-[212px] shrink-0 flex-col gap-0.5 border-r border-border-subtle bg-layer-1 px-2.5 py-3.5 md:flex">
+      <div className="px-2 pt-1 pb-3.5 text-sm font-bold text-foreground">theuth</div>
+      <div className="flex h-[30px] items-center gap-2 rounded-[7px] px-2 text-[13px] font-medium text-fg-tertiary">
+        <MessageCircle className="size-4" /> Chats
+      </div>
+      <div className="flex h-[30px] items-center gap-2 rounded-[7px] bg-accent px-2 text-[13px] font-medium text-foreground">
+        <Bird className="size-4" /> Inbox
+        {badge > 0 && (
+          <span className="ml-auto rounded-full bg-danger px-1.5 text-[10.5px] leading-[17px] font-bold text-primary-foreground tabular-nums">
+            {badge}
+          </span>
+        )}
+      </div>
+      <div className="flex h-[30px] items-center gap-2 rounded-[7px] px-2 text-[13px] font-medium text-fg-tertiary">
+        <Hourglass className="size-4" /> Tasks
+      </div>
+      <div className="flex h-[30px] items-center gap-2 rounded-[7px] px-2 text-[13px] font-medium text-fg-tertiary">
+        <Orbit className="size-4" /> Activity
+      </div>
+      <div className="flex h-[30px] items-center gap-2 rounded-[7px] px-2 text-[13px] font-medium text-fg-tertiary">
+        <StickyNote className="size-4" /> Notes
+      </div>
+      <div className="px-2 pt-4 pb-1.5 text-[10.5px] font-semibold tracking-[0.06em] text-fg-tertiary uppercase">Efforts</div>
+      {efforts.map((g) => (
+        <div key={g.key} className="flex items-center gap-2 px-2 py-1 text-[12.5px] text-foreground">
+          <span
+            aria-hidden
+            className={cn(
+              'inline-flex size-4 shrink-0 items-center justify-center rounded-[4px] text-[9px] font-bold text-primary-foreground',
+              effortBgClass(g.effort.hue),
+            )}
+          >
+            {effortGlyph(g.effort.hue)}
+          </span>
+          <span className="truncate">{g.effort.name}</span>
+        </div>
+      ))}
+    </aside>
+  )
 }
 
-/** `/attention/$id` (`routes/attention.$id.tsx`): an item that left the list stays on screen until the user moves. */
+function Index() {
+  const view = useAttentionView()
+  const first = view?.entries[0]
+  return first ? <PeekPane item={entryHead(first)} now={view.now} /> : null
+}
+
 function Selected() {
   const { id } = detail.useParams()
+  const view = useAttentionView()
   const held = useRef<AttentionItem | null>(null)
   const live = useAttention().data?.find((i) => i.id === id)
   if (live) held.current = live
   const item = live ?? (held.current?.id === id ? held.current : undefined)
-  if (item) return <Screen item={item} />
+  if (item) return <PeekPane key={item.id} item={item} now={view?.now ?? Date.now()} />
   return (
     <div className="m-auto flex flex-col items-center gap-2 p-6 text-center text-sm text-fg-tertiary">
       <p>This item is no longer in the inbox.</p>
@@ -85,12 +148,16 @@ function Selected() {
   )
 }
 
+const phonePreview = query.get('phone') === '1'
 const root = createRootRoute({
   component: () => (
     <TooltipProvider>
-      <SidebarProvider>
-        <div className="flex h-dvh min-w-0 flex-1 flex-col bg-background">
-          <Outlet />
+      <SidebarProvider className={cn('min-h-0 overflow-x-hidden', phonePreview ? 'w-[390px] max-w-[390px]' : 'w-full max-w-full')}>
+        <div className={cn('flex h-dvh min-w-0 flex-1 overflow-x-hidden bg-background', phonePreview ? 'w-[390px] max-w-[390px]' : 'w-full max-w-full')}>
+          <FixtureSidebar />
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden">
+            <Outlet />
+          </div>
         </div>
       </SidebarProvider>
     </TooltipProvider>

@@ -10,6 +10,7 @@ import { scope } from '@/store/engine-scope'
 import { useEventRate } from '@/store/event-rate'
 import { useNotices } from '@/store/notices'
 import { useUpdateWindow } from '@/store/update-window'
+import { ATTENTION_KEY } from '@/components/hud/queries'
 import { SPARK_COMPACT_W, SPARK_FULL_W, SPARK_H, dotOf, smoothBuckets, sparkPath } from './model'
 import { PhoneStatusLine } from './PhoneStatusLine'
 import { StatusBar } from './StatusBar'
@@ -29,6 +30,7 @@ beforeEach(() => {
   st.approvals.setState({ pending: [] })
   st.asks.setState({ pending: [] })
   st.secretRequests.setState({ pending: [] })
+  st.qc.removeQueries({ queryKey: ATTENTION_KEY })
   navigate.mockClear()
   retryNow.mockClear()
   layout.mobile = false
@@ -172,6 +174,29 @@ test('needs-you badge counts approvals, asks and secrets, and opens the inbox', 
     st.secretRequests.setState({ pending: [] })
   })
   expect(bar().textContent).not.toContain('need you')
+  await act(async () => root.unmount())
+})
+
+test('Design 248: needs-you counts lane 1 (stopped) items only when the attention list is cached', async () => {
+  const { host, root, bar } = await mount()
+  await act(async () => {
+    st.qc.setQueryData(ATTENTION_KEY, [
+      { id: 'approval:1', kind: 'approval', lane: 'stopped' },
+      { id: 'ask:2', kind: 'ask', lane: 'stopped' },
+      { id: 'review:3', kind: 'review', lane: 'when_you_can' },
+      { id: 'finished:4', kind: 'finished', lane: 'digest' },
+    ])
+  })
+  expect(bar().textContent).toContain('2 need you')
+  expect(dot(host).dataset.tone).toBe('attn')
+  await act(async () => {
+    st.qc.setQueryData(ATTENTION_KEY, [
+      { id: 'review:3', kind: 'review', lane: 'when_you_can' },
+      { id: 'finished:4', kind: 'finished', lane: 'digest' },
+    ])
+  })
+  expect(bar().textContent).not.toContain('need you')
+  expect(dot(host).dataset.tone).toBe('ok')
   await act(async () => root.unmount())
 })
 

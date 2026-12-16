@@ -64,6 +64,8 @@ def deck_checkpoint(state: Any) -> None: ...
 def deck_sleep(seconds: float) -> None: ...
 def deck_state() -> Any: ...
 def deck_last_snapshot() -> Any: ...
+def deck_spend() -> dict[str, Any]: ...
+def frontpage_record(items: list[dict[str, Any]] | None = None, edition: dict[str, Any] | None = None) -> dict[str, Any]: ...
 ";
 
 /// Tools excluded from Deck script execution:
@@ -179,11 +181,41 @@ pub struct TurnOutcome {
     pub effects: TurnEffects,
 }
 
-/// Read-only context snapshot provided to cooperative builtins during a turn.
-#[derive(Clone, Debug)]
+/// Read-only context snapshot and host handles provided to cooperative builtins during a turn.
+#[derive(Clone)]
 pub struct TurnContext {
     pub last_state: Value,
     pub last_snapshot: Value,
+    /// Owning Deck id when executing inside a Deck turn (for `frontpage_record`).
+    pub deck_id: Option<String>,
+    /// Store handle for `frontpage_record` persistence (skipped when `dry_run` is true).
+    pub store: Option<crate::store::DeckStore>,
+    /// When true (`deck_script_check`), `frontpage_record` validates without writing.
+    pub dry_run: bool,
+}
+
+impl Default for TurnContext {
+    fn default() -> Self {
+        Self {
+            last_state: Value::Null,
+            last_snapshot: Value::Null,
+            deck_id: None,
+            store: None,
+            dry_run: false,
+        }
+    }
+}
+
+impl std::fmt::Debug for TurnContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TurnContext")
+            .field("last_state", &self.last_state)
+            .field("last_snapshot", &self.last_snapshot)
+            .field("deck_id", &self.deck_id)
+            .field("has_store", &self.store.is_some())
+            .field("dry_run", &self.dry_run)
+            .finish()
+    }
 }
 
 /// Mode by which a [`DeckCheckout`] was initialized.
@@ -845,7 +877,8 @@ await _deck_action_fn(_deck_action_name, _deck_action_args, _deck_action_ctx)
                 TurnEvent::NameLookup { name, .. } => {
                     let answer = match name.as_str() {
                         "deck_emit" | "deck_metric" | "deck_checkpoint" | "deck_sleep"
-                        | "deck_state" | "deck_last_snapshot" | "tools" | "help" | "bindings" => {
+                        | "deck_state" | "deck_last_snapshot" | "deck_spend"
+                        | "frontpage_record" | "tools" | "help" | "bindings" => {
                             NameLookupResult::Value(MontyObject::function(name, None))
                         }
                         blocked if is_blocked_deck_tool(blocked) => {
@@ -885,6 +918,10 @@ await _deck_action_fn(_deck_action_name, _deck_action_args, _deck_action_ctx)
                         "deck_last_snapshot" => {
                             ResumeValue::Return(to_monty(&turn_cx.last_snapshot))
                         }
+                        "deck_spend" => handle_deck_spend(self.session).await,
+                        "frontpage_record" => {
+                            handle_frontpage_record(&args, self.session, turn_cx).await
+                        }
                         "bindings" => ResumeValue::Return(MontyObject::list(
                             [
                                 "bindings",
@@ -893,7 +930,9 @@ await _deck_action_fn(_deck_action_name, _deck_action_args, _deck_action_ctx)
                                 "deck_last_snapshot",
                                 "deck_metric",
                                 "deck_sleep",
+                                "deck_spend",
                                 "deck_state",
+                                "frontpage_record",
                                 "help",
                                 "tools",
                             ]
@@ -1307,6 +1346,156 @@ fn handle_deck_metric(args: &CallArgs, effects: &mut TurnEffects) -> ResumeValue
         observed_at_ms: chrono::Utc::now().timestamp_millis(),
     });
     ResumeValue::Return(MontyObject::none())
+}
+
+async fn handle_deck_spend(session: SessionId) -> ResumeValue {
+    let spend = if let Ok(Some(agents)) =
+        kameo::actor::ActorRef::<agent::Agents>::lookup(agent::AGENT_ACTOR)
+    {
+        match agents
+            .ask(agent::QueryDeckInvokeSpend { session })
+            .await
+        {
+            Ok(s) => s,
+            Err(e) => {
+                return ResumeValue::Error(MontyException::new(
+                    ExcType::RuntimeError,
+                    Some(format!("deck_spend: {e}")),
+                ));
+            }
+        }
+    } else {
+        let (day, _) = agent::local_day_bounds();
+        let limits = tools::seat::deck_invoke_limits(session);
+        agent::DeckInvokeSpend {
+            day,
+            usd: 0.0,
+            calls: 0,
+            cap_usd: limits.invoke_usd_per_day,
+            cap_calls: limits.invoke_calls_per_day,
+        }
+    };
+    let val = serde_json::json!({
+        "day": spend.day,
+        "usd": spend.usd,
+        "calls": spend.calls,
+        "cap_usd": spend.cap_usd,
+        "cap_calls": spend.cap_calls,
+    });
+    ResumeValue::Return(to_monty(&val))
+}
+
+async fn handle_frontpage_record(
+    args: &CallArgs,
+    session: SessionId,
+    turn_cx: &TurnContext,
+) -> ResumeValue {
+    let items_val = args
+        .arg(0)
+        .or_else(|| args.kwarg("items"))
+        .map(from_monty)
+        .unwrap_or(Value::Null);
+    let edition_val = args
+        .arg(1)
+        .or_else(|| args.kwarg("edition"))
+        .map(from_monty)
+        .unwrap_or(Value::Null);
+
+    let mut payload = serde_json::json!({
+        "items": items_val,
+        "edition": edition_val,
+    });
+    tools::secrets::redact_value(&mut payload);
+    let raw_bytes = serde_json::to_vec(&payload)
+        .map(|b| b.len())
+        .unwrap_or(usize::MAX);
+    if raw_bytes > crate::frontpage::MAX_FRONTPAGE_RECORD_BYTES {
+        return ResumeValue::Error(MontyException::new(
+            ExcType::ValueError,
+            Some(format!(
+                "frontpage_record payload ({raw_bytes} bytes) exceeds cap ({} bytes)",
+                crate::frontpage::MAX_FRONTPAGE_RECORD_BYTES
+            )),
+        ));
+    }
+
+    let items: Vec<crate::frontpage::RecordItemInput> = match &payload["items"] {
+        Value::Null => Vec::new(),
+        v => match serde_json::from_value(v.clone()) {
+            Ok(list) => list,
+            Err(e) => {
+                return ResumeValue::Error(MontyException::new(
+                    ExcType::ValueError,
+                    Some(format!("frontpage_record invalid items: {e}")),
+                ));
+            }
+        },
+    };
+    let edition: Option<crate::frontpage::RecordEditionInput> = match &payload["edition"] {
+        Value::Null => None,
+        v => match serde_json::from_value(v.clone()) {
+            Ok(ed) => Some(ed),
+            Err(e) => {
+                return ResumeValue::Error(MontyException::new(
+                    ExcType::ValueError,
+                    Some(format!("frontpage_record invalid edition: {e}")),
+                ));
+            }
+        },
+    };
+
+    let Some(deck_id) = turn_cx.deck_id.as_deref() else {
+        return ResumeValue::Error(MontyException::new(
+            ExcType::RuntimeError,
+            Some("frontpage_record requires a deck context".into()),
+        ));
+    };
+
+    if turn_cx.dry_run {
+        // Validate grammar & links without writing to SQLite during `deck_script_check`.
+        if let Some(owner_deck) = tools::seat::deck_for_session(session)
+            && owner_deck != deck_id
+        {
+            return ResumeValue::Error(MontyException::new(
+                ExcType::RuntimeError,
+                Some(format!(
+                    "frontpage_record may only be called by deck `{deck_id}`'s own session"
+                )),
+            ));
+        }
+        let receipt = serde_json::json!({
+            "items_recorded": items.len(),
+            "edition_recorded": edition.as_ref().map(|e| e.n),
+        });
+        return ResumeValue::Return(to_monty(&receipt));
+    }
+
+    let Some(store) = turn_cx.store.as_ref() else {
+        return ResumeValue::Error(MontyException::new(
+            ExcType::RuntimeError,
+            Some("frontpage_record store unavailable".into()),
+        ));
+    };
+
+    match crate::frontpage::record_frontpage(
+        store.pool(),
+        deck_id,
+        Some(session),
+        &items,
+        edition.as_ref(),
+        raw_bytes,
+    )
+    .await
+    {
+        Ok(receipt) => {
+            let val = serde_json::to_value(&receipt).unwrap_or(Value::Null);
+            ResumeValue::Return(to_monty(&val))
+        }
+        Err(e) => ResumeValue::Error(MontyException::new(
+            ExcType::ValueError,
+            Some(format!("frontpage_record: {e}")),
+        )),
+    }
 }
 
 fn merge_effects(dst: &mut TurnEffects, src: TurnEffects) {

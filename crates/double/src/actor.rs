@@ -2436,6 +2436,8 @@ mod tests {
                 })
                 .collect(),
             recommended: None,
+            if_yes: None,
+            if_no: None,
         };
         let ask_id = tools::AskId(uuid::Uuid::now_v7());
         h.rt.publish(AgentEvent::ToolCallStarted {
@@ -2539,6 +2541,8 @@ mod tests {
                     })
                     .collect(),
                 recommended: None,
+                if_yes: None,
+                if_no: None,
             }],
         })
         .await;

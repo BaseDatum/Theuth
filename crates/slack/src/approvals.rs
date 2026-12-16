@@ -347,6 +347,8 @@ mod tests {
                 question: "Which?".into(),
                 options: vec![],
                 recommended: None,
+                if_yes: None,
+                if_no: None,
             }],
         }
     }

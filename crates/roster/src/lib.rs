@@ -8486,6 +8486,7 @@ pub(crate) mod tests {
                     .ask(agent::supervisor::SpawnChild {
                         parent: desk,
                         name: None,
+                        role: None,
                         task: "check".into(),
                         agent: None,
                         cwd: None,
@@ -10363,6 +10364,8 @@ pub(crate) mod tests {
                                 description: None,
                             }],
                             recommended: None,
+                            if_yes: None,
+                            if_no: None,
                         }],
                         call_id: Some("c2".into()),
                     })
@@ -11445,6 +11448,7 @@ pub(crate) mod tests {
                 .ask(agent::supervisor::SpawnChild {
                     parent: s1,
                     name: Some("helper".into()),
+                    role: None,
                     task: "check logs".into(),
                     agent: None,
                     cwd: None,
@@ -13251,6 +13255,7 @@ pub(crate) mod tests {
                 .ask(agent::supervisor::SpawnChild {
                     parent: s1,
                     name: Some("worker".into()),
+                    role: None,
                     task: "do work".into(),
                     agent: None,
                     cwd: None,
@@ -14353,6 +14358,7 @@ pub(crate) mod tests {
                 .ask(agent::supervisor::SpawnChild {
                     parent: s1,
                     name: Some("worker".into()),
+                    role: None,
                     task: "run".into(),
                     agent: None,
                     cwd: None,

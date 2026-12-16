@@ -539,8 +539,82 @@ impl Message<SideCall> for Agents {
     }
 }
 
-/// 245: one-shot `invoke` side call forwarded to the session's actor, which
-/// bounds concurrency via its per-session semaphore and runs detached.
+/// Today's local-day `YYYY-MM-DD` label and RFC 3339 UTC timestamp of local midnight (249 §6.2).
+pub fn local_day_bounds() -> (String, String) {
+    use chrono::{Local, TimeZone as _, Utc};
+    let now_local = Local::now();
+    let day = now_local.format("%Y-%m-%d").to_string();
+    let midnight_naive = now_local
+        .date_naive()
+        .and_hms_opt(0, 0, 0)
+        .expect("00:00:00 is always valid");
+    let start_utc = Local
+        .from_local_datetime(&midnight_naive)
+        .earliest()
+        .map(|dt| dt.with_timezone(&Utc))
+        .unwrap_or_else(|| {
+            let today_utc = Utc::now().date_naive().and_hms_opt(0, 0, 0).expect("00:00:00");
+            Utc.from_utc_datetime(&today_utc)
+        });
+    (day, start_utc.to_rfc3339())
+}
+
+/// Today's `invoke` spend and host-enforced caps for a Deck session (design doc 249 §6.2).
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct DeckInvokeSpend {
+    /// Local calendar day (`YYYY-MM-DD`).
+    pub day: String,
+    /// USD spent today across `model_calls` rows (`kind = "invoke"`) for this deck session.
+    pub usd: f64,
+    /// Number of `invoke` model calls recorded today for this deck session.
+    pub calls: u64,
+    /// Host-enforced daily USD cap.
+    pub cap_usd: f64,
+    /// Host-enforced daily call cap.
+    pub cap_calls: u32,
+}
+
+/// Query today's `invoke` spend and active caps for a Deck session (used by `deck_spend()`).
+#[derive(Clone, Copy, Debug)]
+pub struct QueryDeckInvokeSpend {
+    /// The Deck's dedicated `SessionId`.
+    pub session: SessionId,
+}
+
+impl Message<QueryDeckInvokeSpend> for Agents {
+    type Reply = kameo::reply::DelegatedReply<Result<DeckInvokeSpend, String>>;
+
+    async fn handle(
+        &mut self,
+        m: QueryDeckInvokeSpend,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let (reply, tx) = ctx.reply_sender();
+        let store = self.store.clone();
+        let limits = tools::seat::deck_invoke_limits(m.session);
+        tokio::spawn(async move {
+            let (day, since) = local_day_bounds();
+            let out = match store.invoke_spend_since(m.session, &since).await {
+                Ok((usd, calls)) => Ok(DeckInvokeSpend {
+                    day,
+                    usd,
+                    calls,
+                    cap_usd: limits.invoke_usd_per_day,
+                    cap_calls: limits.invoke_calls_per_day,
+                }),
+                Err(e) => Err(format!("deck spend query failed: {e}")),
+            };
+            if let Some(tx) = tx {
+                tx.send(out);
+            }
+        });
+        reply
+    }
+}
+
+/// 245 / 249 §8.2: one-shot `invoke` side call forwarded to the session's actor,
+/// or run directly via `Side::call_cancellable` when `m.session` is a live Deck
+/// session (with host-enforced daily USD/call caps and a per-deck semaphore).
 impl Message<crate::loop_::InvokeSideCall> for Agents {
     type Reply = kameo::reply::DelegatedReply<Result<SideReply, String>>;
 
@@ -558,16 +632,134 @@ impl Message<crate::loop_::InvokeSideCall> for Agents {
             }
             return reply;
         }
-        let actor = self.side_target(m.session);
-        tokio::spawn(async move {
-            let out = match actor {
-                Ok(a) => a.ask(m).await.map_err(|e| e.to_string()),
-                Err(e) => Err(e),
-            };
-            if let Some(tx) = tx {
-                tx.send(out);
+        match self.side_target(m.session) {
+            Ok(actor) => {
+                tokio::spawn(async move {
+                    let out = actor.ask(m).await.map_err(|e| e.to_string());
+                    if let Some(tx) = tx {
+                        tx.send(out);
+                    }
+                });
             }
-        });
+            Err(_) if tools::seat::deck_for_session(m.session).is_some() => {
+                // 249 §8.2: Deck session path — no agent `Session` actor created.
+                let resolved: Result<(Resolved, Option<String>), String> = match &m.model {
+                    Some(id) => self
+                        .catalog
+                        .resolve(id, &*self.configured)
+                        .map(|r| (r, m.effort.clone())),
+                    None => {
+                        let sub = self
+                            .subagent_model
+                            .read()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .clone();
+                        match sub {
+                            Some(r) => {
+                                let sub_eff = self.subagent_effort();
+                                Ok((r, m.effort.clone().or(sub_eff)))
+                            }
+                            None => self
+                                .catalog
+                                .resolve(&self.default_model, &*self.configured)
+                                .map(|r| (r, m.effort.clone().or_else(|| self.default_effort.clone()))),
+                        }
+                    }
+                };
+                let limits = tools::seat::deck_invoke_limits(m.session);
+                let max_in_flight = self.cfg.invoke.max_in_flight.max(1);
+                let sem = self
+                    .deck_invoke_sems
+                    .entry(m.session)
+                    .or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(max_in_flight)))
+                    .clone();
+                let side = crate::loop_::side::Side::for_deck(
+                    m.session,
+                    self.store.clone(),
+                    self.rt.clone(),
+                    self.limit_gate.read().clone(),
+                    self.client.clone(),
+                    self.auth.clone(),
+                );
+                let store = self.store.clone();
+                let closed = self.rt.shutdown.clone();
+                tokio::spawn(async move {
+                    let out = match resolved {
+                        Ok((model, effort)) => {
+                            let started = std::time::Instant::now();
+                            let permit = tokio::select! {
+                                biased;
+                                () = m.cancel.cancelled() => Err("cancelled".to_owned()),
+                                () = closed.cancelled() => Err("cancelled".to_owned()),
+                                res = tokio::time::timeout(m.budget, sem.acquire_owned()) => match res {
+                                    Ok(Ok(p)) => Ok(p),
+                                    Ok(Err(_)) => Err("cancelled".to_owned()),
+                                    Err(_) => Err("timed out".to_owned()),
+                                },
+                            };
+                            match permit {
+                                Ok(_permit) => {
+                                    let (_, since) = local_day_bounds();
+                                    let cap_err = match store.invoke_spend_since(m.session, &since).await {
+                                        Ok((spent_usd, calls)) => {
+                                            if limits.invoke_usd_per_day <= 0.0
+                                                || spent_usd >= limits.invoke_usd_per_day
+                                            {
+                                                Some(format!(
+                                                    "deck daily budget reached (${:.2})",
+                                                    limits.invoke_usd_per_day
+                                                ))
+                                            } else if limits.invoke_calls_per_day == 0
+                                                || calls >= u64::from(limits.invoke_calls_per_day)
+                                            {
+                                                Some(format!(
+                                                    "deck daily call limit reached ({})",
+                                                    limits.invoke_calls_per_day
+                                                ))
+                                            } else {
+                                                None
+                                            }
+                                        }
+                                        Err(e) => Some(format!("deck spend check failed: {e}")),
+                                    };
+                                    if let Some(err) = cap_err {
+                                        Err(err)
+                                    } else if let Err(e) = store.ensure_deck_cost_owner(m.session).await {
+                                        Err(format!("deck cost owner setup failed: {e}"))
+                                    } else {
+                                        let remaining = m.budget.saturating_sub(started.elapsed());
+                                        if remaining.is_zero() {
+                                            Err("timed out".to_owned())
+                                        } else {
+                                            side.effort(&model, effort.as_deref())
+                                                .call_cancellable(
+                                                    model,
+                                                    &m.system,
+                                                    m.user,
+                                                    remaining,
+                                                    CallKind::Invoke,
+                                                    m.cancel,
+                                                )
+                                                .await
+                                        }
+                                    }
+                                }
+                                Err(e) => Err(e),
+                            }
+                        }
+                        Err(e) => Err(e),
+                    };
+                    if let Some(tx) = tx {
+                        tx.send(out);
+                    }
+                });
+            }
+            Err(e) => {
+                if let Some(tx) = tx {
+                    tx.send(Err(e));
+                }
+            }
+        }
         reply
     }
 }
@@ -605,6 +797,9 @@ impl Message<SideCallable> for Agents {
     async fn handle(&mut self, m: SideCallable, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
         if self.rt.is_paused_all() && !self.rt.is_owner_driven(m.session) {
             return Err(runtime::PAUSED_ERROR.to_owned());
+        }
+        if tools::seat::deck_for_session(m.session).is_some() {
+            return Ok(());
         }
         self.side_target(m.session).map(drop)
     }

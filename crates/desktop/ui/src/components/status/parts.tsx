@@ -1,24 +1,38 @@
 import { LoaderCircle } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { lane1Count } from '@/components/attention/model'
+import { ATTENTION_KEY } from '@/components/hud/queries'
 import { LOCAL, LOCAL_NAME, useEngines } from '@/link/engines'
 import { useOutbox } from '@/lib/outbox'
 import { isIos } from '@/lib/platform'
 import { POPOUT } from '@/lib/popout'
 import { cn } from '@/lib/utils'
+import type { AttentionItem } from '@/rpc/bindings/method.roster.output'
 import type { ConnState } from '@/rpc/client'
 import { useApprovals, useAsks, useSecretRequests } from '@/store/approvals'
 import { useConnection } from '@/store/connection'
+import { scope as engineScope } from '@/store/engine-scope'
 import { rate, useEventRate } from '@/store/event-rate'
 import { type Notice, useNotices } from '@/store/notices'
 import { useRelaunch } from '@/store/relaunch'
 import { useEngineUpdating } from '@/store/update-window'
 import { DOT_BG, type Dot, KIND_TAG, dotOf, liveState } from './model'
 
-/** §5: approvals, asks and secret requests waiting on the active engine. */
+/**
+ * Design 248 §7: status bar "needs you" count = lane-1 (`stopped`) count from the active engine's
+ * cached attention list, falling back to live pending approvals + asks + secrets when the list has not loaded yet.
+ */
 export function useNeedsYou(): number {
   const approvals = useApprovals((s) => s.pending.length)
   const asks = useAsks((s) => s.pending.length)
   const secrets = useSecretRequests((s) => s.pending.length)
+  const activeEngine = useEngines((s) => s.active)
+  const cached = useSyncExternalStore(
+    (cb) => engineScope(activeEngine).qc.getQueryCache().subscribe(cb),
+    () => engineScope(activeEngine).qc.getQueryData<AttentionItem[]>(ATTENTION_KEY),
+    () => undefined,
+  )
+  if (cached !== undefined) return lane1Count(cached)
   return approvals + asks + secrets
 }
 

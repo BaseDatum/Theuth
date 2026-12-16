@@ -64,10 +64,10 @@ test('the Inbox page shows the offer on top of an otherwise empty list, counts i
   const list = host.querySelector('ul[aria-label="Suggested profiles"]')!
   expect(list.textContent).toContain('Suggested profile')
   expect(list.textContent).toContain('demo-reader')
-  expect(host.querySelector('h2')!.textContent).toBe('Inbox 1')
+  expect(host.querySelector('[data-testid="inbox-summary"]')!.textContent).toContain('1 stopped on you')
   await click(buttonByText(list, 'Dismiss')!)
   await flush()
   expect(api.profile_offer_dismiss).toHaveBeenCalledWith('plugin:demo:1')
   expect(host.querySelector('ul[aria-label="Suggested profiles"]')).toBeNull()
-  expect(host.querySelector('h2')!.textContent).toBe('Inbox 0')
+  expect(host.querySelector('[data-testid="inbox-summary"]')!.textContent).toContain('0 stopped on you')
 })

@@ -17,24 +17,26 @@ use rpc_core::{NOT_RUNNING, Server, UNAUTHORIZED, failed, lookup, owner};
 use runtime::SessionId;
 use serde_json::Value;
 
+use crate::frontpage::{FrontpageGetResult, FrontpageSearchQuery, FrontpageSearchResult};
 use crate::hub::DeckHub;
 use crate::render::{DeckRenderAnswer, DeckRenderId};
 use crate::mesh::{
     DeckMeshStatus, DeckMoveHomeResult, DeckSourceEvent, DeckSourceStatus, IngestSourceAck,
 };
 use crate::model::{
-    DeckDetail, DeckRuntimeEvent, DeckRuntimeStatus, DeckSnapshot, DeckSummary, DeckTrustState,
-    DeclaredAction, InteractResponse, RuntimeControlOp, RuntimeSummary, ScriptCheckResult,
-    ScriptMode, ScriptRevision, TriggerSpec,
+    DeckDetail, DeckInvokeLimits, DeckRuntimeEvent, DeckRuntimeStatus, DeckSnapshot, DeckSummary,
+    DeckTrustState, DeclaredAction, InteractResponse, RuntimeControlOp, RuntimeSummary,
+    ScriptCheckResult, ScriptMode, ScriptRevision, TriggerSpec,
 };
 use crate::owner::{
     ApproveScriptMsg, ArchivedPurgeMsg, CreateDeckMsg, DECKS_ACTOR, DeckSupervisor,
-    FocusSectionMsg, GetDeck, GetLocalEngineIdMsg, GetMeshStatusMsg, GetSnapshotMsg,
-    IngestSourceEventMsg, InteractMsg, ListDecks, ListSnapshotsMsg, MoveHomeMsg, PinSetMsg,
-    ProposeScriptMsg, ReadScriptMsg, RegisterSourceMsg, RejectScriptMsg, RuntimeControlMsg,
-    ScheduleSetMsg, ScriptCheckMsg, SectionAddMsg, SectionArchiveMsg, SectionDeleteMsg,
-    SectionHistoryMsg, SectionMoveMsg, SectionPatchMsg, SetDeckTrustMsg, SubscribeDeckMsg,
-    UNAUTHORIZED_INTERACT_ERR, UnregisterSourceMsg,
+    FocusSectionMsg, FrontpageGetMsg, FrontpageSearchMsg, GetDeck, GetLocalEngineIdMsg,
+    GetMeshStatusMsg, GetSnapshotMsg, IngestSourceEventMsg, InteractMsg, ListDecks,
+    ListSnapshotsMsg, MoveHomeMsg, PinSetMsg, ProposeScriptMsg, ReadScriptMsg, RegisterSourceMsg,
+    RejectScriptMsg, RuntimeControlMsg, ScheduleSetMsg, ScriptCheckMsg, SectionAddMsg,
+    SectionArchiveMsg, SectionDeleteMsg, SectionHistoryMsg, SectionMoveMsg, SectionPatchMsg,
+    SetDeckTrustMsg, SetLimitsMsg, SubscribeDeckMsg, UNAUTHORIZED_INTERACT_ERR,
+    UnregisterSourceMsg,
 };
 
 fn decks_actor() -> RpcResult<ActorRef<DeckSupervisor>> {
@@ -369,6 +371,33 @@ pub trait DecksApi {
         interval_secs: Option<u64>,
         cron: Option<String>,
     ) -> RpcResult<RuntimeSummary>;
+
+    /// Owner-only update of host-enforced daily `invoke` spend limits without re-review (249 §6.2).
+    #[method(name = "deck_limits_set", with_extensions)]
+    async fn deck_limits_set(
+        &self,
+        deck_id: String,
+        invoke_usd_per_day: Option<f64>,
+        invoke_calls_per_day: Option<u32>,
+    ) -> RpcResult<DeckInvokeLimits>;
+
+    /// Search across readable front-page decks (editions, stories, items; 249 §9.6).
+    #[method(name = "frontpage.search", with_extensions)]
+    async fn frontpage_search(
+        &self,
+        query: Option<String>,
+        deck: Option<String>,
+        kind: Option<String>,
+        feed: Option<String>,
+        since: Option<String>,
+        until: Option<String>,
+        cited: Option<bool>,
+        limit: Option<usize>,
+    ) -> RpcResult<FrontpageSearchResult>;
+
+    /// Resolve one front-page edition, story, or item by link, attachment id, or bare id (249 §9.5, §9.6).
+    #[method(name = "frontpage.get", with_extensions)]
+    async fn frontpage_get(&self, ref_link: String) -> RpcResult<FrontpageGetResult>;
 
     /// Owner-only sidebar pin update: pin or unpin a Deck in the left sidebar with an optional
     /// Lucide icon key, accent colour, label override, and sort order.
@@ -842,6 +871,72 @@ impl DecksApiServer for Server {
                 interval_secs,
                 cron,
             })
+            .send()
+            .await
+            .map_err(map_send_err)
+    }
+
+    async fn deck_limits_set(
+        &self,
+        ext: &Extensions,
+        deck_id: String,
+        invoke_usd_per_day: Option<f64>,
+        invoke_calls_per_day: Option<u32>,
+    ) -> RpcResult<DeckInvokeLimits> {
+        let _ = human_press(ext)?;
+        let actor = decks_actor()?;
+        actor
+            .ask(SetLimitsMsg {
+                deck_id,
+                invoke_usd_per_day,
+                invoke_calls_per_day,
+            })
+            .send()
+            .await
+            .map_err(map_send_err)
+    }
+
+    async fn frontpage_search(
+        &self,
+        ext: &Extensions,
+        query: Option<String>,
+        deck: Option<String>,
+        kind: Option<String>,
+        feed: Option<String>,
+        since: Option<String>,
+        until: Option<String>,
+        cited: Option<bool>,
+        limit: Option<usize>,
+    ) -> RpcResult<FrontpageSearchResult> {
+        let _ = owner_only(ext)?;
+        let actor = decks_actor()?;
+        actor
+            .ask(FrontpageSearchMsg {
+                query: FrontpageSearchQuery {
+                    query,
+                    deck,
+                    kind,
+                    feed,
+                    since,
+                    until,
+                    cited,
+                    limit,
+                },
+            })
+            .send()
+            .await
+            .map_err(map_send_err)
+    }
+
+    async fn frontpage_get(
+        &self,
+        ext: &Extensions,
+        ref_link: String,
+    ) -> RpcResult<FrontpageGetResult> {
+        let _ = owner_only(ext)?;
+        let actor = decks_actor()?;
+        actor
+            .ask(FrontpageGetMsg { raw_ref: ref_link })
             .send()
             .await
             .map_err(map_send_err)
