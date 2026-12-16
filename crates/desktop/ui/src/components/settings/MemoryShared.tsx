@@ -3,7 +3,7 @@ import { Count, Range, Row, Section } from '@/components/settings/shared'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { ENDLESS_DEFAULTS, scaledMarks, tailPairError, tokenEstimate } from '@/lib/endless'
-import type { EndlessConfig, ModelInfo, TailMode } from '@/rpc/bindings/method.agent.output'
+import type { EndlessConfig, ModelInfo, TailCacheTtl, TailMode } from '@/rpc/bindings/method.agent.output'
 import type { Info } from '@/rpc/bindings/method.rpc_2dcompose.output'
 
 export interface SharedMemoryProps {
@@ -121,8 +121,28 @@ export function TailSection({ s, busy, savePending, saveError, patch, models, in
           {tailProblem}
         </p>
       )}
-      <Row label="Trim early when idle" description="After this many idle seconds the provider's cache has expired anyway, so the next turn trims down to Kept after a trim at no extra cost. Empty = automatic: the provider's cache lifetime (300 s on Anthropic). 0–86400 seconds.">
+      <Row label="Trim early when idle" description="After this many idle seconds the provider's cache has expired anyway, so the next turn trims down to Kept after a trim at no extra cost. Empty = automatic: the provider's active cache lifetime (5 min or 1 hour on Anthropic). 0–86400 seconds.">
         <Count aria-label="Trim early when idle in seconds" value={s ? s.cold_after_secs || undefined : undefined} placeholder={s ? 'automatic' : undefined} blank={0} min={0} max={86_400} action={{ mutate: (n) => patch({ cold_after_secs: n }), isPending: savePending }} />
+      </Row>
+      <Row
+        label="Anthropic tail cache"
+        description="Prompt cache TTL on the conversation tail for Anthropic models. Auto stays on 5 minutes until the first real expiry after 5 minutes, then switches to 1 hour (subagents stay on 5 minutes). Default Auto."
+      >
+        <Select
+          name="tail_cache_ttl"
+          value={s?.tail_cache_ttl ?? ENDLESS_DEFAULTS.tail_cache_ttl}
+          disabled={busy}
+          onValueChange={(v) => patch({ tail_cache_ttl: v as TailCacheTtl })}
+        >
+          <SelectTrigger className="w-48" aria-label="Anthropic tail cache">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="auto">Auto (5m → 1h)</SelectItem>
+            <SelectItem value="5m">5 minutes</SelectItem>
+            <SelectItem value="1h">1 hour</SelectItem>
+          </SelectContent>
+        </Select>
       </Row>
     </Section>
   )

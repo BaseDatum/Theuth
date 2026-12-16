@@ -120,6 +120,10 @@ pub struct EndlessConfig {
     /// 0 = the transport's cache lifetime.
     #[cfg_attr(feature = "ts", ts(as = "Option<u32>", optional))]
     pub cold_after_secs: u32,
+    /// 01a25c7c-51e0: Anthropic conversation-tail prompt cache TTL policy
+    /// (`auto` | `5m` | `1h`). Default `auto`.
+    #[cfg_attr(feature = "ts", ts(as = "Option<TailCacheTtl>", optional))]
+    pub tail_cache_ttl: TailCacheTtl,
     /// 201 §7.1: compactor profile (`auto` | `standard` | `small`).
     #[cfg_attr(feature = "ts", ts(as = "Option<Profile>", optional))]
     pub profile: Profile,
@@ -179,6 +183,7 @@ impl Default for EndlessConfig {
             tail_low_share: 0.10,
             tail_high_share: 0.25,
             cold_after_secs: 0,
+            tail_cache_ttl: TailCacheTtl::Auto,
             profile: Profile::Auto,
             merge_at: 0.75,
             ledger: true,
@@ -464,6 +469,54 @@ impl std::str::FromStr for TailMode {
             "fixed" => Ok(Self::Fixed),
             "scaled" => Ok(Self::Scaled),
             _ => Err(format!("unknown tail mode: {s:?}")),
+        }
+    }
+}
+
+/// 01a25c7c-51e0: Anthropic conversation-tail prompt cache TTL policy (`agent.endless.tail_cache_ttl`).
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub enum TailCacheTtl {
+    /// Start on 5m and promote to 1h on the first real expiry (> 300 s since the
+    /// previous request start with a tail read miss); subagents always stay on 5m.
+    #[default]
+    #[serde(rename = "auto")]
+    Auto,
+    /// Stay on the 5-minute Anthropic tail cache mark (never promote).
+    #[serde(rename = "5m")]
+    FiveMin,
+    /// Start on the 1-hour Anthropic tail cache mark (subagents always stay on 5m).
+    #[serde(rename = "1h")]
+    OneHour,
+}
+
+impl TailCacheTtl {
+    /// The stored string form (`"auto"` | `"5m"` | `"1h"`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::FiveMin => "5m",
+            Self::OneHour => "1h",
+        }
+    }
+}
+
+impl std::fmt::Display for TailCacheTtl {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl std::str::FromStr for TailCacheTtl {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, String> {
+        match s {
+            "auto" => Ok(Self::Auto),
+            "5m" => Ok(Self::FiveMin),
+            "1h" => Ok(Self::OneHour),
+            _ => Err(format!("unknown tail cache TTL: {s:?}")),
         }
     }
 }

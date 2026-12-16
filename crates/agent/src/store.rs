@@ -64,13 +64,13 @@ pub mod communication;
 pub mod contact_files;
 pub mod contacts;
 pub mod context_marks;
-pub mod loadouts;
-pub mod mcp_apps;
 pub mod dreaming;
 pub mod durability;
 pub mod endless;
 pub mod harness;
 mod knowledge_harvester;
+pub mod loadouts;
+pub mod mcp_apps;
 mod moved;
 pub mod project_envs;
 pub mod projects;
@@ -1988,6 +1988,55 @@ impl Store {
                 .fetch_optional(&self.read)
                 .await?;
         Ok(row.is_some())
+    }
+
+    /// 01a25c7c-51e0: persist `id`'s Anthropic conversation-tail cache state
+    /// (`promoted`, previous request start timestamp, and previous prompt token count)
+    /// so the 1h tier and expiry baseline survive engine restarts.
+    pub async fn save_tail_cache(
+        &self,
+        id: SessionId,
+        state: crate::loop_::TailCacheState,
+    ) -> anyhow::Result<()> {
+        let mut tx = self.begin_write().await?;
+        sqlx::query(
+            "INSERT INTO session_tail_cache (session_id, promoted, last_started_at, last_prompt_tokens) \
+             VALUES (?1, ?2, ?3, ?4) \
+             ON CONFLICT(session_id) DO UPDATE SET \
+             promoted = excluded.promoted, \
+             last_started_at = excluded.last_started_at, \
+             last_prompt_tokens = excluded.last_prompt_tokens",
+        )
+        .bind(id.to_string())
+        .bind(i64::from(state.promoted))
+        .bind(state.last_started_at.map(|t| t.to_rfc3339()))
+        .bind(state.last_prompt_tokens.map(i64::from))
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// 01a25c7c-51e0: load `id`'s persisted Anthropic tail cache state (default if absent).
+    pub async fn tail_cache(&self, id: SessionId) -> anyhow::Result<crate::loop_::TailCacheState> {
+        let row: Option<(i64, Option<String>, Option<i64>)> = sqlx::query_as(
+            "SELECT promoted, last_started_at, last_prompt_tokens \
+             FROM session_tail_cache WHERE session_id = ?",
+        )
+        .bind(id.to_string())
+        .fetch_optional(&self.read)
+        .await?;
+        Ok(match row {
+            Some((promoted, started, prompt)) => crate::loop_::TailCacheState {
+                promoted: promoted != 0,
+                last_started_at: started
+                    .as_deref()
+                    .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+                    .map(|dt| dt.with_timezone(&chrono::Utc)),
+                last_prompt_tokens: prompt.and_then(|n| u32::try_from(n).ok()),
+            },
+            None => crate::loop_::TailCacheState::default(),
+        })
     }
 
     /// Record the reasoning effort; `None` clears it (provider default).
@@ -4780,6 +4829,11 @@ impl Store {
                 .await?;
             // 01a25fc9-e3ef #4: explicit model pick marker.
             sqlx::query("DELETE FROM session_model_explicit WHERE session_id = ?")
+                .bind(&sid)
+                .execute(&mut *tx)
+                .await?;
+            // 01a25c7c-51e0: per-session Anthropic tail cache tier state.
+            sqlx::query("DELETE FROM session_tail_cache WHERE session_id = ?")
                 .bind(&sid)
                 .execute(&mut *tx)
                 .await?;
