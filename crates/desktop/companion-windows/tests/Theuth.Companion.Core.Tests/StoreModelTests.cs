@@ -153,28 +153,38 @@ public sealed class StoreModelTests
     };
 
     [Fact]
-    public void EventsDebounceIntoOneRefetchAndTheImmediateOnesDoNot()
+    public void EventsDebounceIntoOneRefetchAndTheImmediateOnesRespectPacing()
     {
         var approval = Json("""{"type":"ApprovalRequested","id":"ap1","session":"s","tool":"shell","args":{},"risk":"mutating"}""");
         store.HandleEvent(approval);
         store.HandleEvent(Json("""{"type":"AskResolved","id":"x","dismissed":false,"timed_out":false}"""));
         clock.Advance(0.1);
         store.HandleEvent(Json("""{"type":"ActivityAppended"}"""));
-        clock.Advance(0.2);
-        Assert.Equal(0, engine.Count("attention_list")); // 250 ms after the last event
-        clock.Advance(0.06);
-        Assert.Equal(1, engine.Count("attention_list"));
+        clock.Advance(0.14);
+        Assert.Equal(0, engine.Count("attention_list")); // 250 ms after the first event (t=0.25)
+        clock.Advance(0.02);
+        Assert.Equal(1, engine.Count("attention_list")); // fired at t=0.25
         Assert.True(store.Approvals.ContainsKey("ap1"));
-        store.HandleEvent(Pending); // PendingPrompts: at once, and it replaces the approvals
-        Assert.Equal(2, engine.Count("attention_list"));
+
+        // Inside the 2 s spacing window, even immediate events (PendingPrompts) join the trailing start (t=2.25).
+        store.HandleEvent(Pending);
+        Assert.Equal(1, engine.Count("attention_list"));
         Assert.Empty(store.Approvals);
+        clock.Advance(2.0);
+        Assert.Equal(2, engine.Count("attention_list"));
+
+        // Outside the 2 s spacing window, Lagged fires immediately; AttentionChanged right after waits for the 2 s window.
+        clock.Advance(2.5);
         store.HandleEvent(Json("""{"type":"Lagged","count":3}"""));
         store.HandleEvent(Json("""{"type":"AttentionChanged","count":0,"ids_added":[],"ids_removed":[],"at_ms":1}"""));
-        Assert.Equal(3, engine.Count("attention_list")); // Lagged at once; AttentionChanged debounced
+        Assert.Equal(3, engine.Count("attention_list")); // Lagged ran at once
         clock.Advance(0.25);
+        Assert.Equal(3, engine.Count("attention_list")); // paced by 2 s spacing
+        clock.Advance(1.8);
         Assert.Equal(4, engine.Count("attention_list"));
+
         store.HandleEvent(Json("""{"type":"TextDelta","session":"s","text":"x"}"""));
-        clock.Advance(1);
+        clock.Advance(3);
         Assert.Equal(4, engine.Count("attention_list")); // other stream items do not refetch
     }
 
@@ -190,7 +200,9 @@ public sealed class StoreModelTests
         engine.HangAttention = null;
         gate.SetResult(new ValueList<AttentionItem>());
         Assert.True(first.IsCompleted);
-        Assert.Equal(2, engine.Count("attention_list")); // coalesced into exactly one more (Swift's defer ordering lost it)
+        Assert.Equal(1, engine.Count("attention_list")); // follow-up is paced by RefetchPacer (2 s)
+        clock.Advance(2.0);
+        Assert.Equal(2, engine.Count("attention_list")); // coalesced into exactly one more
     }
 
     [Fact]
@@ -411,5 +423,61 @@ public sealed class StoreModelTests
         Assert.Equal(1, asked);
         Assert.NotNull(first);
         Assert.Null(opened); // nothing focused, nothing to open
+    }
+}
+
+/// <summary>176 K1/K2 (mirror of <c>mac:CompanionCoreTests/ParityTests.swift</c> <c>RefetchPacerTests</c>).</summary>
+public sealed class RefetchPacerTests
+{
+    private static readonly DateTimeOffset Origin = DateTimeOffset.FromUnixTimeSeconds(1_791_448_800);
+    private static DateTimeOffset T(double s) => Origin.AddSeconds(s);
+
+    [Fact]
+    public void ABurstCoalescesIntoOneTrailingStartTwoSecondsAfterTheLast()
+    {
+        var p = new RefetchPacer();
+        var first = p.Request(T(0));
+        Assert.Equal(T(0.25), first);
+        _ = p.Start(T(0.25));
+        foreach (var s in new[] { 0.3, 0.5, 1.0, 2.0 })
+            Assert.Equal(T(2.25), p.Request(T(s)));
+        _ = p.Start(T(2.25));
+        Assert.Equal(T(10.25), p.Request(T(10)));
+    }
+
+    [Fact]
+    public void ImmediateStartsAtOnceOnlyOutsideTheWindow()
+    {
+        var p = new RefetchPacer();
+        Assert.Equal(T(0), p.Request(T(0), immediate: true));
+        _ = p.Start(T(0));
+        var debounced = p.Request(T(0.5));
+        var joined = p.Request(T(1), immediate: true);
+        Assert.Equal(T(2), debounced);
+        Assert.Equal(T(2), joined);
+        _ = p.Start(T(2));
+        Assert.Equal(T(4.5), p.Request(T(4.5), immediate: true));
+    }
+
+    [Fact]
+    public void ASpentTrailingStartIsNotReused()
+    {
+        var p = new RefetchPacer();
+        _ = p.Start(T(0));
+        var due = p.Request(T(0.5));
+        var next = p.Request(T(3));
+        Assert.Equal(T(2), due);
+        Assert.Equal(T(3.25), next);
+    }
+
+    [Fact]
+    public void ListSessionsRidesAlongEveryThirtySecondsAndOnConnect()
+    {
+        var p = new RefetchPacer();
+        var reads = new[] { 0.0, 2, 10, 29.9, 30, 32 }.Select(s => p.Start(T(s))).ToArray();
+        Assert.Equal(new[] { true, false, false, false, true, false }, reads);
+        p.Connected();
+        Assert.True(p.Start(T(34)));
+        Assert.False(p.Start(T(36)));
     }
 }

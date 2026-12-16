@@ -13,6 +13,9 @@ using Theuth.Companion.Notifications;
 using Theuth.Companion.Rpc;
 using Theuth.Companion.Ui;
 using Windows.Graphics;
+using Windows.Win32;
+using Windows.Win32.Foundation;
+using Windows.Win32.UI.WindowsAndMessaging;
 
 namespace Theuth.Companion.Settings;
 
@@ -45,9 +48,11 @@ internal sealed class SettingsController
             window.Closed += (_, _) => window = null;
         }
         if (!string.IsNullOrEmpty(page)) window.SelectPage(page);
+        window.BeforeShow();
         if (activate) window.Activate();
         else window.AppWindow.Show(false);
-        Log.Write($"settings: window shown page={window.CurrentPage} activate={(activate ? "true" : "false")} hwnd=0x{window.Hwnd:X}");
+        window.AfterShow();
+        Log.Write($"settings: window shown page={window.CurrentPage} activate={(activate ? "true" : "false")} hwnd=0x{window.Hwnd:X} hiddenFromCapture={(window.HiddenFromCapture ? "true" : "false")}");
     });
 
     public void Close() => window?.Close();
@@ -74,11 +79,16 @@ internal sealed partial class SettingsWindow : Window
     private readonly DispatcherQueueTimer refresh;
     /// <summary>The current page's live texts (Engine counts, the Run value): refreshed in place every 2 s.</summary>
     private readonly List<Action> live = new();
+    private readonly CaptureAffinityGate captureGate = new(applied: false);
+    private readonly Action detachTheme;
     private ToggleSwitch? loginToggle;
 
     public string CurrentPage { get; private set; } = Pages[0];
 
     public nint Hwnd => WinRT.Interop.WindowNative.GetWindowHandle(this);
+
+    /// <summary>True once <c>WDA_EXCLUDEFROMCAPTURE</c> is applied on this window (after first show via <see cref="CaptureAffinityGate"/>).</summary>
+    public bool HiddenFromCapture => captureGate.Applied;
 
     public SettingsWindow(Store store, Notifier notifier, DoubleTapSource doubleTap)
     {
@@ -107,10 +117,14 @@ internal sealed partial class SettingsWindow : Window
         };
         Content = nav;
         // 149 NATIVE: Mica on the Settings window (the framework's own controller for a titled window; Desktop Acrylic where Mica
-        // is unsupported), the system theme followed live — pages re-render with the current theme's brushes.
+        // is unsupported), the system theme followed live — pages re-render with the current theme's brushes and DWM titlebar follows dark mode.
         if (Microsoft.UI.Composition.SystemBackdrops.MicaController.IsSupported()) SystemBackdrop = new MicaBackdrop();
         else if (Microsoft.UI.Composition.SystemBackdrops.DesktopAcrylicController.IsSupported()) SystemBackdrop = new DesktopAcrylicBackdrop();
-        Theme.Follow(nav, () => { if (CurrentPage is { } cp) ShowPage(cp); });
+        detachTheme = Theme.Follow(nav, () => { FrameworkBackdrop.ImmersiveDark(Hwnd, nav.ActualTheme); if (CurrentPage is { } cp) ShowPage(cp); });
+        FrameworkBackdrop.ImmersiveDark(Hwnd, nav.ActualTheme);
+        // Capture exclusion (Mac parity: SettingsWindow.swift:35 sharingType = Flags.shareable ? .readOnly : .none):
+        // deferred until after first show via CaptureAffinityGate (no DWM white ghost).
+        captureGate.Request(!Flags.Shareable, shown: false);
         Place(720, 520);
         nav.SelectedItem = nav.MenuItems[0];
         model.Changed += OnSettingsChanged;
@@ -128,11 +142,41 @@ internal sealed partial class SettingsWindow : Window
         Closed += (_, _) =>
         {
             refresh.Stop();
+            detachTheme();
             model.Changed -= OnSettingsChanged;
             model.NoticesChanged -= OnNoticesChanged;
             notifier.Changed -= OnNotifierChanged;
             store.PropertyChanged -= OnStoreChanged;
         };
+    }
+
+    public void BeforeShow()
+    {
+        if (captureGate.BeforeShow() is { } before) ApplyCaptureAffinity(before);
+    }
+
+    public void AfterShow()
+    {
+        if (captureGate.Shown() is { } after) ApplyCaptureAffinity(after);
+    }
+
+    public void SetHiddenFromCapture(bool hidden)
+    {
+        bool effective = hidden && !Flags.Shareable;
+        if (captureGate.Request(effective, Visible)) ApplyCaptureAffinity(effective);
+    }
+
+    private void ApplyCaptureAffinity(bool exclude)
+    {
+        var affinity = exclude ? WINDOW_DISPLAY_AFFINITY.WDA_EXCLUDEFROMCAPTURE : WINDOW_DISPLAY_AFFINITY.WDA_NONE;
+        if (!PInvoke.SetWindowDisplayAffinity((HWND)Hwnd, affinity))
+        {
+            Log.Write($"settings: SetWindowDisplayAffinity({(exclude ? "exclude" : "none")}) failed {Interop.Win32.LastError()}");
+        }
+        else
+        {
+            Log.Write($"settings: capture affinity → {(exclude ? "exclude" : "none")}");
+        }
     }
 
     public void SelectPage(string key)
@@ -174,7 +218,7 @@ internal sealed partial class SettingsWindow : Window
 
     private void OnStoreChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
-        if (CurrentPage == "engine" && e.PropertyName is nameof(Store.Connection)) foreach (var update in live) update();
+        if (CurrentPage == "engine" && (e.PropertyName is nameof(Store.Connection) or nameof(Store.Mesh) || EngineInfo.ShouldRefreshOnStoreProperty(e.PropertyName))) foreach (var update in live) update();
         if (CurrentPage == "dictation" && e.PropertyName is nameof(Store.Connection) && store.Connection == RpcClient.State.Open) ShowPage(CurrentPage); // 153 W153B: the engine's values load once connected
         if (CurrentPage == "keys" && e.PropertyName is nameof(Store.HotkeyNotice) or nameof(Store.Keys)) ShowPage(CurrentPage); // W2's resolution notice
     }

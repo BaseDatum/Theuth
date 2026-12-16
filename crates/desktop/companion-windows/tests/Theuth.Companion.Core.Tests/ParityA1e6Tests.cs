@@ -62,6 +62,52 @@ public sealed class TrayMenuParityTests
     }
 
     [Fact]
+    public void TrayMenu_AcceleratorDelegationHonoursSubmenusAndSyntheticCommandIds()
+    {
+        // Matches how TrayMenu.cs constructs TrayEntry nodes with synthetic Win32 command IDs and delegates chord lookup to FindAccelerator.
+        var entries = new TrayEntry[]
+        {
+            new(null, "Pause", Enabled: true, Sub: new TrayEntry[]
+            {
+                new((TrayCommand)101, "Pause 1h", Enabled: true, Accel: new TrayAccel("P", 'P')),
+            }),
+            new(null, "DisabledSub", Enabled: false, Sub: new TrayEntry[]
+            {
+                new((TrayCommand)102, "Inner", Enabled: true, Accel: new TrayAccel("X", 'X')),
+            }),
+            TrayEntry.Separator,
+            new((TrayCommand)201, "Settings…", Enabled: true, Accel: new TrayAccel("", VirtualKeys.OemComma)),
+            new(null, "NoAction", Enabled: true, Accel: new TrayAccel("", 'N')),
+        };
+        Assert.Equal((TrayCommand)101, TrayMenuModel.FindAccelerator(entries, 'P', ctrl: true));
+        Assert.Null(TrayMenuModel.FindAccelerator(entries, 'P', ctrl: false));
+        Assert.Null(TrayMenuModel.FindAccelerator(entries, 'X', ctrl: true)); // disabled parent submenu blocks inner chord
+        Assert.Equal((TrayCommand)201, TrayMenuModel.FindAccelerator(entries, VirtualKeys.OemComma, ctrl: true));
+        Assert.Null(TrayMenuModel.FindAccelerator(entries, 'N', ctrl: true)); // no action/command bound
+    }
+
+    [Fact]
+    public void TrayMenu_DelegatesAcceleratorsToTrayMenuModelWithoutPrivateMap()
+    {
+        var src = ReadAppSource("Windows", "TrayMenu.cs");
+        Assert.Contains("TrayMenuModel.FindAccelerator(", src);
+        Assert.DoesNotContain("Dictionary<ushort, uint>", src);
+        Assert.DoesNotContain("accels", src);
+    }
+
+    internal static string ReadAppSource(string folder, string file)
+    {
+        var d = new DirectoryInfo(AppContext.BaseDirectory);
+        while (d is not null)
+        {
+            var p = Path.Combine(d.FullName, "src", "Theuth.Companion", folder, file);
+            if (File.Exists(p)) return File.ReadAllText(p);
+            d = d.Parent;
+        }
+        throw new FileNotFoundException($"Could not locate src/Theuth.Companion/{folder}/{file}");
+    }
+
+    [Fact]
     public void TrayMenu_PauseAndLoginRowsKeepTheirStates()
     {
         var m = Menu(login: true, canLogin: false, canPause: false);
@@ -116,6 +162,56 @@ public sealed class HubNameTests
         };
         Assert.Equal("mbp", EngineInfo.HubName(peer));
         Assert.NotEqual("— (Ask bar wave)", EngineInfo.HubName(self)); // the hard-coded string is gone
+    }
+
+    [Fact]
+    public async Task EnginePageModel_UpdatesHubRowImmediatelyWhenMeshStatusArrives()
+    {
+        Assert.True(EngineInfo.ShouldRefreshOnStoreProperty(nameof(StoreModel.Connection)));
+        Assert.True(EngineInfo.ShouldRefreshOnStoreProperty(nameof(StoreModel.Mesh)));
+        Assert.False(EngineInfo.ShouldRefreshOnStoreProperty(nameof(StoreModel.Items)));
+
+        var clock = new ManualScheduler();
+        var engine = new Engine149
+        {
+            Mesh = new MeshStatus
+            {
+                SelfId = "eng-a",
+                SelfName = "p50",
+                LeaseInfo = new MeshStatus.Lease { Holder = "eng-b" },
+                Peers = ValueList.Of(new MeshStatus.Peer { Id = "eng-b", Name = "mbp", Reachable = true }),
+            },
+        };
+        var store = new StoreModel(engine, clock, () => clock.Now);
+        using var page = new EnginePageModel(store);
+        int refreshes = 0;
+        page.Changed += () => refreshes++;
+
+        Assert.Equal("—", page.Hub);
+        Assert.Equal("connecting", page.Connection);
+
+        // Connection state updates immediately.
+        store.HandleState(RpcClient.State.Open);
+        Assert.Equal("open", page.Connection);
+        Assert.Equal(1, refreshes);
+
+        // Mesh status arriving refreshes the Hub row immediately (no 2 s poll wait).
+        await store.Refetch149Async();
+        Assert.Equal("mbp", page.Hub);
+        Assert.Equal(2, refreshes);
+
+        // Lease moves to self: Hub updates immediately again.
+        engine.Mesh = engine.Mesh with { LeaseInfo = new MeshStatus.Lease { Holder = "eng-a" } };
+        await store.Refetch149Async();
+        Assert.Equal("p50", page.Hub);
+        Assert.Equal(3, refreshes);
+
+        // Verify SettingsWindow.cs wires Store.Mesh, CaptureAffinityGate, and ImmersiveDark.
+        var src = TrayMenuParityTests.ReadAppSource("Settings", "SettingsWindow.cs");
+        Assert.Contains("nameof(Store.Mesh)", src);
+        Assert.Contains("CaptureAffinityGate", src);
+        Assert.Contains("WDA_EXCLUDEFROMCAPTURE", src);
+        Assert.Contains("FrameworkBackdrop.ImmersiveDark", src);
     }
 }
 

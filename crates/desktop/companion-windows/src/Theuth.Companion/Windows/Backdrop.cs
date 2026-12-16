@@ -33,10 +33,16 @@ internal static class FrameworkBackdrop
     /// <summary>DWM's own dark-mode flag for the HWND (title bar / the material's tint on Win32 surfaces) — set from the element theme.</summary>
     public static void ImmersiveDark(Windows.Win32.Foundation.HWND hwnd, ElementTheme theme)
     {
-        int dark = Theme.Resolve(theme) == ElementTheme.Dark ? 1 : 0;
         nint h;
         unsafe { h = (nint)hwnd.Value; }
-        _ = DwmSetWindowAttribute(h, DwmwaUseImmersiveDarkMode, ref dark, sizeof(int));
+        ImmersiveDark(h, theme);
+    }
+
+    /// <summary>DWM's own dark-mode flag for a raw HWND handle (e.g. <see cref="Settings.SettingsWindow"/>).</summary>
+    public static void ImmersiveDark(nint hwnd, ElementTheme theme)
+    {
+        int dark = Theme.Resolve(theme) == ElementTheme.Dark ? 1 : 0;
+        _ = DwmSetWindowAttribute(hwnd, DwmwaUseImmersiveDarkMode, ref dark, sizeof(int));
     }
 
     private static bool Supported(Func<bool> probe)

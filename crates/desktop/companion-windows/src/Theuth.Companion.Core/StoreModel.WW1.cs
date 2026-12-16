@@ -20,7 +20,7 @@ public partial class StoreModel
     private readonly List<Utterance> live = new();
     private float meetingMicLevel, meetingSystemLevel;
     private bool meetingListening;
-    private bool fetching149, fetchAgain149;
+    private bool fetching149, fetchAgain149, fetchAgain149Sessions;
     private bool fetchingMeeting, fetchMeetingAgain;
 
     /// <summary>The most recent transcript lines kept (<see cref="Live"/>); the island shows the tail.</summary>
@@ -258,22 +258,26 @@ public partial class StoreModel
 
     // MARK: refetch
 
-    /// <summary><c>list_sessions</c> + <c>sessions_status</c> + <c>mesh_status</c>; each tolerated alone (an older engine answers -32601 to some).</summary>
-    public async Task Refetch149Async()
+    /// <summary><c>list_sessions</c> (when <paramref name="includeSessions"/> is true, throttled to 30 s by <see cref="RefetchPacer"/>) + <c>sessions_status</c> + <c>mesh_status</c>; each tolerated alone (an older engine answers -32601 to some).</summary>
+    public async Task Refetch149Async(bool includeSessions = true)
     {
         if (fetching149)
         {
             fetchAgain149 = true;
+            fetchAgain149Sessions |= includeSessions;
             return;
         }
         fetching149 = true;
         try
         {
-            var s = engine.ListSessionsAsync();
+            Task<ValueList<SessionSummary>>? s = includeSessions ? engine.ListSessionsAsync() : null;
             var st = engine.SessionsStatusAsync();
             var m = engine.MeshStatusAsync();
-            try { sessions = await s.ConfigureAwait(true); OnPropertyChanged(nameof(Sessions)); }
-            catch (Exception e) { log($"list_sessions failed: {Describe(e)}"); }
+            if (s is not null)
+            {
+                try { sessions = await s.ConfigureAwait(true); OnPropertyChanged(nameof(Sessions)); }
+                catch (Exception e) { log($"list_sessions failed: {Describe(e)}"); }
+            }
             try { sessionsStatus = await st.ConfigureAwait(true); OnPropertyChanged(nameof(SessionsStatus)); }
             catch (Exception e) { log($"sessions_status failed: {Describe(e)}"); }
             try { mesh = await m.ConfigureAwait(true); OnPropertyChanged(nameof(Mesh)); }
@@ -286,8 +290,10 @@ public partial class StoreModel
         }
         if (fetchAgain149)
         {
+            bool nextSessions = fetchAgain149Sessions;
             fetchAgain149 = false;
-            await Refetch149Async().ConfigureAwait(true);
+            fetchAgain149Sessions = false;
+            await Refetch149Async(nextSessions).ConfigureAwait(true);
         }
     }
 

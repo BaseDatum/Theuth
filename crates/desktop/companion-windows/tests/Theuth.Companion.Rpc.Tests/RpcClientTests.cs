@@ -26,7 +26,11 @@ internal sealed class FakeEngine : IAsyncDisposable
     public Uri Url { get; }
     public ConcurrentQueue<string> Requests { get; } = new();
     public ConcurrentQueue<(string? Authorization, string? Client)> Upgrades { get; } = new();
+    public ConcurrentQueue<string> UpgradeQueries { get; } = new();
     public int Connections;
+
+    /// <summary>When set, runs instead of the normal serve loop (e.g. to drop immediately on connect).</summary>
+    public Func<WebSocket, Task>? OnAccept { get; set; }
 
     /// <summary>Request → reply text (null: no reply); runs on the server's receive loop.</summary>
     public Func<JsonElement, string?> Respond { get; set; }
@@ -68,10 +72,12 @@ internal sealed class FakeEngine : IAsyncDisposable
         {
             if (!ctx.WebSockets.IsWebSocketRequest) { ctx.Response.StatusCode = 400; return; }
             engine!.Upgrades.Enqueue((ctx.Request.Headers.Authorization.ToString(), ctx.Request.Headers["X-Theuth-Client"].ToString()));
+            engine.UpgradeQueries.Enqueue(ctx.Request.QueryString.Value ?? "");
             using var ws = await ctx.WebSockets.AcceptWebSocketAsync();
             Interlocked.Increment(ref engine.Connections);
             engine.current = ws;
-            await engine.ServeAsync(ws, ctx.RequestAborted);
+            if (engine.OnAccept is { } onAccept) await onAccept(ws);
+            else await engine.ServeAsync(ws, ctx.RequestAborted);
         });
         await app.StartAsync().WaitAsync(Bound);
         var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First();
@@ -334,5 +340,125 @@ public sealed class RpcClientTests
         await Task.Delay(1500);
         Assert.Equal(RpcClient.State.Closed, rec.StatesSnapshot()[^1]); // no redial after close
         await client.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task UpgradeAppendsClientCompanionQueryParam()
+    {
+        Assert.Equal("ws://127.0.0.1:9000/?client=companion", RpcClient.ConnectUri(new Uri("ws://127.0.0.1:9000/")).ToString());
+        Assert.Equal("ws://127.0.0.1:9000/?v=1&client=companion", RpcClient.ConnectUri(new Uri("ws://127.0.0.1:9000/?v=1")).ToString());
+        Assert.Equal("ws://127.0.0.1:9000/?client=companion", RpcClient.ConnectUri(new Uri("ws://127.0.0.1:9000/?client=companion")).ToString());
+
+        await using var engine = await FakeEngine.StartAsync();
+        var rec = new Recorder();
+        await using var client = new RpcClient(new EngineLocation(engine.Url, "tok"), rec.OnState, rec.OnEvent);
+        client.Start();
+        await rec.WaitOpenCountAsync(1);
+        Assert.True(engine.UpgradeQueries.TryPeek(out var query));
+        Assert.Equal("?client=companion", query);
+    }
+
+    [Fact]
+    public async Task FlappingSocketDoesNotResetBackoffBeforeStableAfter()
+    {
+        await using var engine = await FakeEngine.StartAsync();
+        // Accept the upgrade and immediately close: must back off 1 s, 2 s, 4 s, 8 s (not 1 s forever).
+        engine.OnAccept = ws => ws.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "bye", CancellationToken.None);
+        var rec = new Recorder();
+        var backoffs = new ConcurrentQueue<TimeSpan>();
+        var stableWindow = TimeSpan.FromSeconds(10);
+        await using var client = new RpcClient(
+            () => new EngineLocation(engine.Url, "tok"),
+            rec.OnState,
+            rec.OnEvent,
+            stableAfter: stableWindow,
+            maxMessageBytes: RpcClient.MaxMessageBytes,
+            delay: (d, ct) =>
+            {
+                if (d == stableWindow) return Task.Delay(Timeout.InfiniteTimeSpan, ct);
+                backoffs.Enqueue(d);
+                return Task.Delay(10, ct);
+            });
+        client.Start();
+        await rec.WaitAsync(() => backoffs.Count >= 4);
+        client.Close();
+
+        var first4 = backoffs.Take(4).Select(d => d.TotalSeconds).ToArray();
+        Assert.Equal(new[] { 1.0, 2.0, 4.0, 8.0 }, first4);
+    }
+
+    [Fact]
+    public async Task SocketStayingUpPastStableAfterResetsBackoff()
+    {
+        await using var engine = await FakeEngine.StartAsync();
+        int conn = 0;
+        var stayUp = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        engine.OnAccept = async ws =>
+        {
+            int n = Interlocked.Increment(ref conn);
+            if (n <= 2)
+            {
+                // First two connections drop immediately → backoff grows 1 s, 2 s.
+                await ws.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "flap", CancellationToken.None);
+                return;
+            }
+            // Third connection stays open until the test releases it after StableAfter fires.
+            await stayUp.Task;
+            ws.Abort();
+        };
+
+        var rec = new Recorder();
+        var backoffs = new ConcurrentQueue<TimeSpan>();
+        var stableHit = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var stableWindow = TimeSpan.FromMilliseconds(120);
+        await using var client = new RpcClient(
+            () => new EngineLocation(engine.Url, "tok"),
+            rec.OnState,
+            rec.OnEvent,
+            stableAfter: stableWindow,
+            maxMessageBytes: RpcClient.MaxMessageBytes,
+            delay: async (d, ct) =>
+            {
+                if (d == stableWindow)
+                {
+                    await Task.Delay(d, ct);
+                    if (Volatile.Read(ref conn) >= 3) stableHit.TrySetResult();
+                    return;
+                }
+                backoffs.Enqueue(d);
+                await Task.Delay(10, ct);
+            });
+        client.Start();
+        await B(stableHit.Task);
+        await Task.Delay(30); // let attempt = 0 commit after MarkStableAfterAsync resumes
+        stayUp.TrySetResult();
+        await rec.WaitAsync(() => backoffs.Count >= 3);
+        client.Close();
+
+        var seen = backoffs.Take(3).Select(d => d.TotalSeconds).ToArray();
+        Assert.Equal(new[] { 1.0, 2.0, 1.0 }, seen); // third backoff reset to 1 s after stability window elapsed
+    }
+
+    [Fact]
+    public async Task OversizedMessageDropsConnectionAndRedials()
+    {
+        await using var engine = await FakeEngine.StartAsync();
+        engine.Respond = r => r.GetProperty("method").GetString() == "attention_list"
+            ? FakeEngine.Reply(r, $"\"{new string('x', 2048)}\"")
+            : FakeEngine.DefaultRespond(r);
+
+        var rec = new Recorder();
+        await using var client = new RpcClient(
+            () => new EngineLocation(engine.Url, "tok"),
+            rec.OnState,
+            rec.OnEvent,
+            stableAfter: TimeSpan.FromSeconds(10),
+            maxMessageBytes: 1024,
+            delay: (_, ct) => Task.Delay(20, ct));
+        client.Start();
+        await rec.WaitOpenCountAsync(1);
+        var e = await Assert.ThrowsAsync<RpcException>(() => B(client.CallRawAsync("attention_list")));
+        Assert.Equal("connection closed", e.Message);
+        await rec.WaitOpenCountAsync(2); // client dropped the oversized-frame socket and redialled
     }
 }

@@ -48,7 +48,7 @@ public partial class StoreModel : INotifyPropertyChanged
         public sealed record Reply(string Who, string Text, string? Session, string Markdown = "", bool Streaming = false, ThinkingView? Thinking = null) : ReceiptRow;
     }
 
-    public static readonly TimeSpan RefetchDebounce = TimeSpan.FromMilliseconds(250);
+    public static readonly TimeSpan RefetchDebounce = RefetchPacer.Debounce;
     public static readonly TimeSpan TickInterval = TimeSpan.FromMilliseconds(100);
 
     private readonly IStoreEngine engine;
@@ -56,6 +56,7 @@ public partial class StoreModel : INotifyPropertyChanged
     private readonly Func<DateTimeOffset> clock;
     private readonly Action<string> log;
     private UndoQueue<Held> undo;
+    private RefetchPacer pacer;
     private IDisposable? refetchTimer;
     private IDisposable? tickTimer;
     private IDisposable? receiptTimer;
@@ -199,6 +200,7 @@ public partial class StoreModel : INotifyPropertyChanged
     {
         Connection = state;
         if (state != RpcClient.State.Open) return;
+        pacer.Connected(); // 176 K2: the next refetch reads list_sessions whatever its age
         opens++;
         if (opens == 1) return; // the first dial is not a reconnect
         // 189w D1/D2: a new connection has no focus set, and everything between the loss and now was missed.
@@ -255,24 +257,27 @@ public partial class StoreModel : INotifyPropertyChanged
         EventReceived?.Invoke(e.Type, data); // 149 WW1: the raw hook, last, on the owner thread
     }
 
-    /// <summary>Debounced 250 ms (130 §5.2); never on a timer of its own.</summary>
+    /// <summary>Paced by <see cref="RefetchPacer"/> (176 K1): 250 ms debounce, ≥ 2 s between starts, a burst coalesced into one trailing run.</summary>
     private void ScheduleRefetch(bool immediate = false)
     {
+        var nowTime = clock();
+        var due = pacer.Request(nowTime, immediate);
+        var delay = due - nowTime;
         refetchTimer?.Dispose();
         refetchTimer = null;
-        if (immediate)
+        if (delay <= TimeSpan.Zero)
         {
             _ = Refetch();
             return;
         }
-        refetchTimer = scheduler.After(RefetchDebounce, () =>
+        refetchTimer = scheduler.After(delay, () =>
         {
             refetchTimer = null;
             _ = Refetch();
         });
     }
 
-    /// <summary>The three lists at once, then the packets; one in flight, a request during it runs once after it.</summary>
+    /// <summary>The three lists at once, then the packets; one in flight, a request during it runs once after it (paced). <c>list_sessions</c> at most every 30 s and on connect (176 K2).</summary>
     public async Task Refetch()
     {
         if (fetching)
@@ -281,6 +286,9 @@ public partial class StoreModel : INotifyPropertyChanged
             return;
         }
         fetching = true;
+        refetchTimer?.Dispose();
+        refetchTimer = null;
+        bool withSessions = pacer.Start(clock());
         try
         {
             var a = engine.AttentionListAsync();
@@ -290,7 +298,7 @@ public partial class StoreModel : INotifyPropertyChanged
             Apply(a.Result, g.Result, l.Result);
             await LoadPackets();
             Refetched?.Invoke();
-            _ = Refetch149Async(); // 149 WW1: sessions · sessions_status · mesh_status (StoreModel.WW1.cs)
+            _ = Refetch149Async(withSessions); // 149 WW1 + 176 K2: sessions (throttled 30 s) · sessions_status · mesh_status (StoreModel.WW1.cs)
         }
         catch (Exception e)
         {
@@ -303,7 +311,7 @@ public partial class StoreModel : INotifyPropertyChanged
         if (fetchAgain)
         {
             fetchAgain = false;
-            await Refetch();
+            ScheduleRefetch();
         }
     }
 
@@ -1032,4 +1040,61 @@ public partial class StoreModel : INotifyPropertyChanged
 
     /// <summary>An error as the Swift log prints it: <c>rpc &lt;code&gt;: &lt;message&gt;</c> for engine errors.</summary>
     protected static string Describe(Exception e) => e is RpcException r ? r.ToString() : e.Message;
+}
+
+/// <summary>
+/// 176 K1/K2 (port of <c>mac:CompanionCore/Commit.swift:101-134</c>): refetch starts at least <see cref="Spacing"/> (2 s) apart,
+/// so an event burst (many subagents) cannot run the engine's list handlers back to back; every request inside the window shares one
+/// trailing start. <c>list_sessions</c> (MBs per reply) rides along at most every <see cref="SessionsEvery"/> (30 s), and on the first
+/// refetch after a (re)connect. Pure — the caller owns the timer and the clock.
+/// </summary>
+public struct RefetchPacer : IEquatable<RefetchPacer>
+{
+    public static readonly TimeSpan Spacing = TimeSpan.FromSeconds(2);
+    public static readonly TimeSpan Debounce = TimeSpan.FromMilliseconds(250);
+    public static readonly TimeSpan SessionsEvery = TimeSpan.FromSeconds(30);
+
+    private DateTimeOffset? due;
+    private DateTimeOffset? lastStart;
+    private DateTimeOffset? sessionsAt;
+
+    /// <summary>The trailing start every pending request shares; past it, the timer fired and it is spent.</summary>
+    public readonly DateTimeOffset? Due => due;
+
+    /// <summary>
+    /// An event wants a refetch: when to start it (<c>&lt;= now</c>: at once). <paramref name="immediate"/> (connect, <c>Lagged</c>)
+    /// skips the debounce, but never the spacing: inside the window it joins the trailing start.
+    /// </summary>
+    public DateTimeOffset Request(DateTimeOffset now, bool immediate = false)
+    {
+        var open = lastStart is { } last ? (last + Spacing > now ? last + Spacing : now) : now;
+        var at = immediate ? open : (now + Debounce > open ? now + Debounce : open);
+        if (due is { } d && d >= now && d <= at) return d;
+        due = at;
+        return at;
+    }
+
+    /// <summary>A refetch starts (any caller): the trailing request is covered. Returns true when it should read <c>list_sessions</c> too.</summary>
+    public bool Start(DateTimeOffset now)
+    {
+        due = null;
+        lastStart = now;
+        if (sessionsAt is { } s && now - s < SessionsEvery) return false;
+        sessionsAt = now;
+        return true;
+    }
+
+    /// <summary>The socket (re)opened: the next refetch reads <c>list_sessions</c> whatever its age.</summary>
+    public void Connected() => sessionsAt = null;
+
+    public readonly bool Equals(RefetchPacer other) =>
+        due == other.due && lastStart == other.lastStart && sessionsAt == other.sessionsAt;
+
+    public override readonly bool Equals(object? obj) => obj is RefetchPacer other && Equals(other);
+
+    public override readonly int GetHashCode() => HashCode.Combine(due, lastStart, sessionsAt);
+
+    public static bool operator ==(RefetchPacer left, RefetchPacer right) => left.Equals(right);
+
+    public static bool operator !=(RefetchPacer left, RefetchPacer right) => !left.Equals(right);
 }

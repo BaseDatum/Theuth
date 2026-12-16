@@ -1,3 +1,4 @@
+using Theuth.Companion.Core;
 using Theuth.Companion.Interop;
 using Windows.Win32;
 using Windows.Win32.Foundation;
@@ -29,22 +30,24 @@ internal sealed class TrayMenu
     public void Show(IReadOnlyList<Item> items, System.Drawing.Point at)
     {
         var actions = new Dictionary<uint, (string Text, Action Act)>();
-        var accels = new Dictionary<ushort, uint>();
         uint next = 1;
         var menus = new List<HMENU>();
-        var root = Build(items, actions, accels, menus, ref next);
+        var (root, entries) = Build(items, actions, menus, ref next);
         PInvoke.SetForegroundWindow(host.Handle); // else the menu does not close on an outside click
         uint cmd;
-        // Real accelerators: the row's "Ctrl+X" text is only text to a native popup, so while the menu's modal loop runs, a thread-local
-        // keyboard hook turns Ctrl+<chord> into that row's command and ends the menu (Mac: keyEquivalent + .command on the NSMenuItem).
+        // Real accelerators (01a24f41): chord lookup delegates to Core's TrayMenuModel.FindAccelerator while the modal menu loop runs.
         uint chosen = 0;
         HookProc proc = (code, w, l) =>
         {
-            if (code == 0 && ((long)l & 0x80000000L) == 0 && (GetKeyState(0x11) & 0x8000) != 0 && accels.TryGetValue((ushort)(long)w, out var id))
+            if (code == 0 && ((long)l & 0x80000000L) == 0)
             {
-                chosen = id;
-                EndMenu();
-                return 1;
+                bool ctrl = (GetKeyState(0x11) & 0x8000) != 0;
+                if (TrayMenuModel.FindAccelerator(entries, (ushort)(long)w, ctrl) is { } hitCmd)
+                {
+                    chosen = (uint)(int)hitCmd;
+                    EndMenu();
+                    return 1;
+                }
             }
             return CallNextHookEx(0, code, w, l);
         };
@@ -81,15 +84,17 @@ internal sealed class TrayMenu
     [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern short GetKeyState(int vk);
     [System.Runtime.InteropServices.DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
 
-    private static unsafe HMENU Build(IReadOnlyList<Item> items, Dictionary<uint, (string, Action)> actions, Dictionary<ushort, uint> accels, List<HMENU> menus, ref uint next)
+    private static unsafe (HMENU Menu, IReadOnlyList<TrayEntry> Entries) Build(IReadOnlyList<Item> items, Dictionary<uint, (string, Action)> actions, List<HMENU> menus, ref uint next)
     {
         var menu = PInvoke.CreatePopupMenu();
         menus.Add(menu);
+        var entries = new List<TrayEntry>(items.Count);
         foreach (var it in items)
         {
             if (it.IsSeparator)
             {
                 PInvoke.AppendMenu(menu, MENU_ITEM_FLAGS.MF_SEPARATOR, 0, default(PCWSTR));
+                entries.Add(TrayEntry.Separator);
                 continue;
             }
             var flags = MENU_ITEM_FLAGS.MF_STRING;
@@ -98,21 +103,25 @@ internal sealed class TrayMenu
             nuint id;
             if (it.Sub is { } sub)
             {
-                var child = Build(sub, actions, accels, menus, ref next);
+                var (child, childEntries) = Build(sub, actions, menus, ref next);
                 flags |= MENU_ITEM_FLAGS.MF_POPUP;
                 id = (nuint)(nint)child.Value;
+                entries.Add(new TrayEntry(null, it.Text, it.Enabled, it.Checked, Sub: childEntries));
             }
             else
             {
                 id = next++;
+                TrayCommand? command = null;
                 if (it.Act is { } act)
                 {
                     actions[(uint)id] = (it.Text, act);
-                    if (it.AccelVk != 0 && it.Enabled) accels[it.AccelVk] = (uint)id;
+                    command = (TrayCommand)(int)id;
                 }
+                var accel = it.AccelVk != 0 ? new TrayAccel("", it.AccelVk) : null;
+                entries.Add(new TrayEntry(command, it.Text, it.Enabled, it.Checked, accel));
             }
             fixed (char* text = it.Text) PInvoke.AppendMenu(menu, flags, id, text);
         }
-        return menu;
+        return (menu, entries);
     }
 }

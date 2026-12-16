@@ -56,6 +56,7 @@ internal sealed class Hotkeys : IDisposable
     private ushort llDown;
     private bool llChorded;
     private DateTimeOffset llStarted;
+    private readonly HotkeySuspension suspension = new();
     private bool disposed;
 
     public Hotkeys(HostWindow host, DispatcherQueue dispatcher)
@@ -142,12 +143,44 @@ internal sealed class Hotkeys : IDisposable
     /// <summary>A mode key is held right now (a re-registration waits until it comes up).</summary>
     public bool AnyHeld => releaseTimers.Count > 0 || llDown != 0;
 
+    /// <summary>True while a <c>ShortcutRecorder</c> is capturing a new chord and global hotkeys are temporarily unregistered.</summary>
+    public bool IsSuspended => suspension.IsSuspended;
+
+    /// <summary>Temporarily unregisters global hotkeys and suppresses modifier-only hook triggers while a recorder is capturing (ref-counted).</summary>
+    public void Suspend()
+    {
+        if (disposed || !suspension.Suspend()) return;
+        CancelRetry();
+        UnregisterAll();
+        llDown = 0;
+        llChorded = false;
+        Log.Write("hotkey: suspended (shortcut recorder)");
+    }
+
+    /// <summary>Re-registers global hotkeys when the last recorder stops capturing.</summary>
+    public void Resume()
+    {
+        if (disposed || !suspension.Resume()) return;
+        Log.Write("hotkey: resumed");
+        if (Applied is { } table)
+        {
+            var before = Notice;
+            Apply(table);
+            if (Notice != before) NoticeChanged?.Invoke();
+        }
+    }
+
     /// <summary>(Re-)registers the table's global rows; W3 calls it again when Settings › Keys changes. A running retry stops first.</summary>
     public void Apply(KeyTable table)
     {
+        Applied = table;
+        if (!suspension.AllowApply())
+        {
+            Log.Write("hotkey: apply deferred while suspended");
+            return;
+        }
         CancelRetry();
         UnregisterAll();
-        Applied = table;
         altGr.Clear();
         modifierOnly.Clear();
         var layout = ForegroundLayout();
@@ -301,7 +334,7 @@ internal sealed class Hotkeys : IDisposable
     /// <summary>The layout changed (WM_INPUTLANGCHANGE or the 2 s look): re-register only when an AltGr answer differs.</summary>
     private void CheckLayout(string why)
     {
-        if (disposed || Applied is not { } table) return;
+        if (disposed || IsSuspended || Applied is not { } table) return;
         var layout = ForegroundLayout();
         if (layout == probedLayout || layout == 0) return;
         if (AnyHeld) return; // never pull a chord out from under a held key; the next look retries
@@ -507,7 +540,7 @@ internal sealed class Hotkeys : IDisposable
 
     private nint LowLevelProc(int nCode, nuint wParam, nint lParam)
     {
-        if (nCode >= 0)
+        if (nCode >= 0 && !IsSuspended)
         {
             try
             {
