@@ -100,10 +100,10 @@ pub async fn thumbnail(
 
 /// `contact_file_export(holder, id, dest)` on the holder: a copy of the saved file at
 /// `dest`, which must not exist (never replaced). SEC-A6: the copy is written beside `dest`
-/// as `0600` with the quarantine xattr set and read back, then linked into place without
-/// clobbering, so `dest` never shows a copy without either. Unix only, like `disk`.
-#[cfg(unix)]
+/// as `0600` (Unix) with quarantine set and read back, then linked into place without
+/// clobbering, so `dest` never shows a copy without either.
 pub async fn export(store: &Store, r: &Render, id: &str, dest: PathBuf) -> Result<PathBuf, String> {
+    #[cfg(unix)]
     use std::os::unix::fs::OpenOptionsExt as _;
     let row = row(store, r, id).await?;
     let src = local(&row)
@@ -120,12 +120,11 @@ pub async fn export(store: &Store, r: &Render, id: &str, dest: PathBuf) -> Resul
         }
         let mut from = std::fs::File::open(&src).map_err(|_| missing)?;
         let tmp = dest.with_file_name(format!(".theuth-export-{}", uuid::Uuid::new_v4().simple()));
-        let mut to = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&tmp)
-            .map_err(fail)?;
+        let mut open = std::fs::OpenOptions::new();
+        open.write(true).create_new(true);
+        #[cfg(unix)]
+        open.mode(0o600);
+        let mut to = open.open(&tmp).map_err(fail)?;
         let value = super::disk::quarantine_value(
             chrono::Utc::now().timestamp().max(0) as u64,
             uuid::Uuid::new_v4(),
@@ -148,14 +147,7 @@ pub async fn export(store: &Store, r: &Render, id: &str, dest: PathBuf) -> Resul
     .map_err(|e| e.to_string())?
 }
 
-/// `contact_file_export` on a non-unix engine: the copy needs `disk`'s quarantine and
-/// no-clobber link, so it is unavailable (P2's fetch answers the same).
-#[cfg(not(unix))]
-pub async fn export(_: &Store, _: &Render, _: &str, _: PathBuf) -> Result<PathBuf, String> {
-    Err(UNAVAILABLE.to_owned())
-}
-
-/// What a holder RPC that needs the unix-only `disk` answers elsewhere.
+/// What a holder RPC that needs a platform with `disk` answers elsewhere.
 pub const UNAVAILABLE: &str = "contact files need a unix engine";
 
 #[cfg(test)]
@@ -239,12 +231,10 @@ mod tests {
         );
     }
 
-    /// Export copies the saved bytes, `0600` and quarantined like the received file (SEC-A6),
+    /// Export copies the saved bytes, `0600` (Unix) and quarantined like the received file (SEC-A6),
     /// leaves no temporary beside it, and never replaces an existing file.
-    #[cfg(unix)]
     #[tokio::test]
     async fn export_never_clobbers() {
-        use std::os::unix::fs::PermissionsExt as _;
         let (store, d, r) = fixture().await;
         let src = d.path().join("report.pdf");
         std::fs::write(&src, b"ours").unwrap();
@@ -261,10 +251,14 @@ mod tests {
             dest
         );
         assert_eq!(std::fs::read(&dest).unwrap(), b"ours");
-        assert_eq!(
-            std::fs::metadata(&dest).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            assert_eq!(
+                std::fs::metadata(&dest).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
         assert_eq!(
             std::fs::read_dir(&out).unwrap().count(),
             1,
@@ -279,6 +273,15 @@ mod tests {
                 .unwrap();
             let q = String::from_utf8(q.stdout).unwrap();
             assert!(q.starts_with("0081;") && q.contains(";theuth;"), "{q:?}");
+        }
+        #[cfg(windows)]
+        {
+            let mut ads = dest.as_os_str().to_os_string();
+            ads.push(":Zone.Identifier");
+            assert_eq!(
+                std::fs::read_to_string(&ads).unwrap(),
+                super::super::disk::ZONE_IDENTIFIER
+            );
         }
         std::fs::write(&dest, b"theirs").unwrap();
         let e = export(&store, &r, &row.id, dest.clone()).await.unwrap_err();

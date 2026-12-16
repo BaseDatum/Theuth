@@ -136,10 +136,7 @@ pub fn session_tool_excluded(name: &str) -> bool {
         return true;
     }
     let lower = name.to_ascii_lowercase();
-    if lower.contains("approve") || has_token(&lower, "hire") {
-        return true;
-    }
-    false
+    lower.contains("approve") || has_token(&lower, "hire")
 }
 
 /// Whether `name` (optionally coming from external MCP server `mcp_server`) is opt-in
@@ -173,7 +170,7 @@ pub fn session_tool_opt_in(name: &str, mcp_server: Option<&str>) -> bool {
     }
 
     let lower = name.to_ascii_lowercase();
-    if lower.contains("mikrotik")
+    lower.contains("mikrotik")
         || lower.contains("routeros")
         || lower.contains("kubernetes")
         || lower.contains("kubectl")
@@ -183,11 +180,6 @@ pub fn session_tool_opt_in(name: &str, mcp_server: Option<&str>) -> bool {
         || lower.starts_with("kube-")
         || lower.starts_with("argo_")
         || lower.starts_with("argo-")
-    {
-        return true;
-    }
-
-    false
 }
 
 /// Whether `t mcp --session` should offer `name` (optionally from `mcp_server`) given

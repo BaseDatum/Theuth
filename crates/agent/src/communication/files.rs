@@ -7,8 +7,9 @@
 //! - Types: [`ContactFile`] and its states, the notice operation's answers.
 //! - [`sanitise`] and [`candidate`]: the saved name (Storage and sanitisation).
 //! - [`placeholders`], [`notice`], [`ended_notice`]: every line the model sees.
-//! - [`disk`] (unix): the egress gate, the protected set, BLAKE3 from a handle, the
-//!   macOS quarantine and no-clobber publication by inode.
+//! - [`disk`]: the egress gate, the protected set, BLAKE3 from a handle, quarantine
+//!   (macOS `com.apple.quarantine`, Windows `Zone.Identifier`) and no-clobber publication
+//!   by inode / file index.
 //! - [`HeldContactFile`]: the seam the artifact mesh (P2) asks for a held file.
 //! - [`FileOffers`] (this crate implements, a2a's file route calls) and [`FileFetch`] (a2a
 //!   implements over the contact connection, this crate's receive queue calls): the seams
@@ -28,7 +29,6 @@ use crate::store::Store;
 use crate::supervisor::Agents;
 
 /// Egress gate, protected set, hashing, quarantine and publication.
-#[cfg(unix)]
 pub mod disk;
 /// P3 (199-E3): foreign peers' inline and public HTTPS files, inline sends toward them.
 pub mod foreign;
@@ -39,10 +39,8 @@ pub mod intake;
 /// D17: the typed notice, its admission on the chat's owner and the holder's door.
 pub mod notices;
 /// Sending: the gate, clones, hashes and staged offers of one message.
-#[cfg(unix)]
 pub mod send;
 /// The queue, publication, States, receipts, the outbox, the offers and recovery.
-#[cfg(unix)]
 pub mod service;
 
 /// The one limit (D7): 5 GB per file, decimal as Finder shows sizes.
@@ -1164,5 +1162,39 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(found(&lying.id).await.unwrap(), None);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_contact_files_egress_and_zone_identifier() {
+        let root = tempfile::tempdir().unwrap();
+        let identity = root.path().join("mesh").join("identity");
+        std::fs::create_dir_all(identity.parent().unwrap()).unwrap();
+        std::fs::write(&identity, b"secret").unwrap();
+        let hard = root.path().join("innocent.txt");
+        std::fs::hard_link(&identity, &hard).unwrap();
+        for p in [&identity, &hard, &root.path().join("MESH").join("IDENTITY")] {
+            assert!(
+                matches!(
+                    disk::egress_open(p, root.path()).unwrap_err().refusal,
+                    disk::Refusal::Protected
+                ),
+                "{} must be refused",
+                p.display()
+            );
+        }
+        let partial = root.path().join(PARTIAL_DIR).join("win1");
+        std::fs::create_dir_all(partial.parent().unwrap()).unwrap();
+        std::fs::write(&partial, b"hello windows").unwrap();
+        let dir = root.path().join(RECEIVED_DIR).join("maya").join("2026-12-16");
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = disk::publish(&partial, &dir, "note.txt", "", async |_, _, _| Ok(()))
+            .await
+            .unwrap();
+        disk::finish(&partial).unwrap();
+        let mut ads = target.as_os_str().to_os_string();
+        ads.push(":Zone.Identifier");
+        let got = std::fs::read_to_string(&ads).expect("Zone.Identifier ADS must be written");
+        assert!(got.contains("ZoneId=3"), "unexpected Zone.Identifier: {got:?}");
     }
 }

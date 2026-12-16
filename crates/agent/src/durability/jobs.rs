@@ -643,6 +643,7 @@ mod tests {
     /// A live local process group standing in for one another engine
     /// spawned (same pid namespace in the test): `(pgid, tree, child)` —
     /// the caller kills the tree and `wait`s the child.
+    #[cfg(unix)]
     fn foreign_group() -> (i64, ProcessTree, std::process::Child) {
         use std::os::unix::process::CommandExt;
         let child = std::process::Command::new("sleep")
@@ -659,6 +660,7 @@ mod tests {
     /// 139 I6 / D14: on engine `b`, a `running` row with `engine = "a"`
     /// is neither adopted nor killed by the reaper — its group is not
     /// ours — and is not reported; `b`'s own row is reaped as before.
+    #[cfg(unix)]
     #[tokio::test]
     async fn reaper_ignores_foreign_engine_rows() {
         let scratch = temp();
@@ -705,6 +707,7 @@ mod tests {
     /// `started` call of the open turn gets no body (the batch reports it),
     /// a PTY gets its replicated screen — and signals nothing; `b`'s own
     /// row is not touched.
+    #[cfg(unix)]
     #[tokio::test]
     async fn settle_transferred_never_signals() {
         let scratch = temp();

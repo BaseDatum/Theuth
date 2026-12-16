@@ -555,7 +555,6 @@ async fn answer_with_files(
     send_files(session, reply_to, text, files, store, alias).await
 }
 
-#[cfg(unix)]
 async fn send_files(
     session: SessionId,
     reply_to: Uuid,
@@ -594,18 +593,6 @@ async fn send_files(
     // Provenance: the human answered for this session.
     let _ = store.owner_answer(reply_to, session, &text).await;
     Ok(receipt)
-}
-
-#[cfg(not(unix))]
-async fn send_files(
-    _: SessionId,
-    _: Uuid,
-    _: String,
-    _: Vec<PathBuf>,
-    _: agent::store::Store,
-    _: String,
-) -> RpcResult<PeerReceipt> {
-    Err(rpc_core::failed(files::NOT_YET))
 }
 
 pub(super) fn rpc_module(server: rpc_core::Server) -> rpc_core::DescribedModule {

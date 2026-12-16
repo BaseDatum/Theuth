@@ -729,6 +729,8 @@ fn set_private_file(path: &Path) {
         use std::os::unix::fs::PermissionsExt as _;
         let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
     }
+    #[cfg(not(unix))]
+    let _ = path;
 }
 
 fn touch_mtime(path: &Path) {

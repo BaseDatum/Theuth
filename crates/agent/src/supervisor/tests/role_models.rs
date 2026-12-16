@@ -1854,6 +1854,7 @@ use super::*;
     /// default model (dropping its effort) and effort each return `Err` and leave
     /// both the live and the on-disk value as they were. Under the registry lock
     /// (the advisor setter tells the global `Advisors`).
+    #[cfg(unix)]
     #[test]
     fn a_failed_config_write_changes_no_effort_setting() {
         crate::with_test_registry(async {

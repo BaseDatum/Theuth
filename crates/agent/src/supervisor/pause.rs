@@ -262,7 +262,6 @@ pub(super) async fn boot_accounting_with_peers(
     // 199 (Restart): `publishing` rows resolved by inode before `files/partial/` is emptied;
     // unfinished downloads restart from byte 0. The files of the exchanges failed above
     // fail at the file service's first pass (no notice; failed receipts).
-    #[cfg(unix)]
     crate::communication::files::service::recover(store, data_dir).await;
     paused
 }
