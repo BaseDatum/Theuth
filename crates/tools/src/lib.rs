@@ -471,6 +471,21 @@ pub trait Tool: Send + Sync + 'static {
     /// Description shown to the model.
     fn description(&self) -> String;
 
+    /// Session-aware tool spec (defaults to [`ErasedTool::spec`]). Override when a
+    /// tool's description or schema depends on the viewing session (for example,
+    /// `spawn_subagent` naming the actual child default model for a desk session).
+    fn spec_for_session(&self, session: Option<SessionId>) -> ToolSpec {
+        let _ = session;
+        ToolSpec {
+            name: Self::NAME.to_string(),
+            description: self.description(),
+            schema: serde_json::to_value(schemars::schema_for!(Self::Args)).unwrap_or_default(),
+            risk: Self::RISK,
+            direct: Self::DIRECT,
+            returns: Self::RETURNS.to_owned(),
+        }
+    }
+
     /// A call may be promoted to a background job (145 §0.4). `false` for
     /// shell/start/send/wait/screen/jobs/cancel_job (job-shaped), ask_user,
     /// desktop_handoff, secret_request, secret_request_form, approval-shaped
@@ -580,6 +595,12 @@ pub trait Tool: Send + Sync + 'static {
 pub trait ErasedTool: Send + Sync + 'static {
     /// Spec for the model.
     fn spec(&self) -> ToolSpec;
+    /// Spec for the model when viewed by `session` (`None` = global/sessionless).
+    /// Defaults to [`Self::spec`].
+    fn spec_for_session(&self, session: Option<SessionId>) -> ToolSpec {
+        let _ = session;
+        self.spec()
+    }
     /// Origin for display. Natives and plugin tools keep the default.
     fn source(&self) -> ToolSource {
         ToolSource::native()
@@ -677,6 +698,10 @@ impl<T: Tool> ErasedTool for T {
             direct: T::DIRECT,
             returns: T::RETURNS.to_owned(),
         }
+    }
+
+    fn spec_for_session(&self, session: Option<SessionId>) -> ToolSpec {
+        Tool::spec_for_session(self, session)
     }
 
     fn consumes_secrets(&self) -> bool {

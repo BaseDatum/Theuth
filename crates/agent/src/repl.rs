@@ -5757,6 +5757,7 @@ arr[0] = 2
                 crate::peers::SpawnSubagentTool {
                     data_dir: dir.to_path_buf(),
                     nodes,
+                    child_defaults: None,
                 },
             )))
             .await;

@@ -17,11 +17,15 @@ use std::time::Duration;
 
 use kameo::actor::ActorRef;
 use kameo::error::SendError;
+use models::{Catalog, Resolved};
+use runtime::SessionId;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tools::communication::{Disabled, refused};
-use tools::{Risk, Tool, ToolCx, ToolOutput};
+use tools::{Risk, Tool, ToolCx, ToolOutput, ToolSpec};
 use uuid::Uuid;
+
+use crate::frame::{ChildDefaultSource, ChildDefaults};
 
 use crate::activity::{
     DropPeerMessageWait, GetPeerWord, ParsedWaitPeerUntil, PeerMessageWaitOutcome,
@@ -83,12 +87,224 @@ pub(crate) type Nodes = Arc<RwLock<BTreeMap<String, (String, Arc<dyn acp::Dialer
 #[cfg(target_os = "ios")]
 pub(crate) type Nodes = Arc<RwLock<BTreeMap<String, String>>>;
 
+/// Single source of truth for resolving a native child's `(model, effort)` and
+/// the provenance of the defaults (design 148 E2, 194, F6).
+///
+/// Used by:
+/// - `Agents::session` when launching a native child (`pick` from `SpawnChild`),
+/// - `Agents::resolve_child_defaults` for the system prompt (`Session::rebase`, `ShowPrompt`),
+/// - [`ChildDefaultsView::resolve`] for [`SpawnSubagentTool::spec_for_session`].
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn resolve_child_model_and_effort(
+    is_desk: bool,
+    desk_model: Option<&str>,
+    desk_effort: Option<&str>,
+    subagent_model: Option<&str>,
+    subagent_effort: Option<&str>,
+    default_model: &str,
+    default_effort: Option<&str>,
+    pick: (Option<&str>, Option<&str>),
+    catalog: &Catalog,
+    configured: &(dyn Fn(&str) -> bool + Send + Sync),
+) -> ((Resolved, Option<String>), Option<String>, ChildDefaults) {
+    let (raw_model, model_source) = if let Some(m) = pick.0 {
+        (m.to_owned(), ChildDefaultSource::SessionDefault)
+    } else if let Some(m) = desk_model {
+        (m.to_owned(), ChildDefaultSource::Desk)
+    } else if let Some(m) = subagent_model {
+        (m.to_owned(), ChildDefaultSource::Subagent)
+    } else {
+        (default_model.to_owned(), ChildDefaultSource::SessionDefault)
+    };
+
+    let (raw_effort, raw_effort_source) = if let Some(e) = pick.1 {
+        (Some(e.to_owned()), None)
+    } else if let Some(e) = desk_effort {
+        (Some(e.to_owned()), Some(ChildDefaultSource::Desk))
+    } else if let Some(e) = subagent_effort {
+        (Some(e.to_owned()), Some(ChildDefaultSource::Subagent))
+    } else if let Some(e) = default_effort {
+        (Some(e.to_owned()), Some(ChildDefaultSource::SessionDefault))
+    } else {
+        (None, None)
+    };
+
+    let resolved = match catalog.resolve(&raw_model, configured) {
+        Ok(r) => (r, None),
+        Err(e) => (
+            Resolved {
+                id: raw_model.clone(),
+                genai: raw_model,
+                provider: None,
+                model: None,
+            },
+            Some(e),
+        ),
+    };
+
+    // 148 R1 F6: an inherited default effort (not an explicit pick) that the
+    // chosen model does not take would 400 the first call: drop it, as
+    // `set_model` does for an in-session switch.
+    let effort = raw_effort.filter(|e| {
+        pick.1.is_some()
+            || resolved
+                .0
+                .model
+                .as_ref()
+                .is_none_or(|m| m.validate_effort(e).is_ok())
+    });
+    let effort_source = effort.as_ref().and(raw_effort_source);
+    let defaults = ChildDefaults {
+        is_desk,
+        model: resolved.0.id.clone(),
+        model_source,
+        effort: effort.clone(),
+        effort_source,
+    };
+    (resolved, effort, defaults)
+}
+
+struct ChildDefaultsSnapshot {
+    desk_models: HashMap<SessionId, Option<String>>,
+    desk_efforts: HashMap<SessionId, String>,
+    stream_owners: HashMap<SessionId, SessionId>,
+    default_model: String,
+    default_effort: Option<String>,
+    catalog: Arc<Catalog>,
+    configured: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+}
+
+/// Live read-only handle shared between `Agents` and [`SpawnSubagentTool`] so
+/// `ToolRegistry::handle(ListTools(session))` resolves the exact same child
+/// defaults as `Agents::session` without actor-to-actor round-trips.
+pub struct ChildDefaultsView {
+    subagent_model: Arc<RwLock<Option<Resolved>>>,
+    subagent_effort: Arc<RwLock<Option<String>>>,
+    snapshot: RwLock<ChildDefaultsSnapshot>,
+}
+
+impl ChildDefaultsView {
+    pub(crate) fn new(
+        subagent_model: Arc<RwLock<Option<Resolved>>>,
+        subagent_effort: Arc<RwLock<Option<String>>>,
+        default_model: String,
+        default_effort: Option<String>,
+        catalog: Arc<Catalog>,
+        configured: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    ) -> Self {
+        Self {
+            subagent_model,
+            subagent_effort,
+            snapshot: RwLock::new(ChildDefaultsSnapshot {
+                desk_models: HashMap::new(),
+                desk_efforts: HashMap::new(),
+                stream_owners: HashMap::new(),
+                default_model,
+                default_effort,
+                catalog,
+                configured,
+            }),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn sync(
+        &self,
+        desk_models: &HashMap<SessionId, Option<String>>,
+        desk_efforts: &HashMap<SessionId, String>,
+        stream_owners: &HashMap<SessionId, SessionId>,
+        default_model: &str,
+        default_effort: Option<&str>,
+        catalog: &Arc<Catalog>,
+        configured: &Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    ) {
+        let mut s = self.snapshot.write().unwrap_or_else(|p| p.into_inner());
+        s.desk_models = desk_models.clone();
+        s.desk_efforts = desk_efforts.clone();
+        s.stream_owners = stream_owners.clone();
+        s.default_model = default_model.to_owned();
+        s.default_effort = default_effort.map(str::to_owned);
+        s.catalog = catalog.clone();
+        s.configured = configured.clone();
+    }
+
+    /// Resolve the child defaults for `session` using the exact same resolver as
+    /// `Agents::session`.
+    pub(crate) fn resolve(&self, session: Option<SessionId>) -> ChildDefaults {
+        let sub_model = self
+            .subagent_model
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .map(|r| r.id.clone());
+        let sub_effort = self
+            .subagent_effort
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        let s = self.snapshot.read().unwrap_or_else(|p| p.into_inner());
+        let subject = session.map(|id| s.stream_owners.get(&id).copied().unwrap_or(id));
+        let desk_entry = subject.and_then(|id| s.desk_models.get(&id));
+        let is_desk = desk_entry.is_some();
+        let desk_model = desk_entry.and_then(|m| m.as_deref());
+        let desk_effort = subject
+            .and_then(|id| s.desk_efforts.get(&id))
+            .map(String::as_str);
+        resolve_child_model_and_effort(
+            is_desk,
+            desk_model,
+            desk_effort,
+            sub_model.as_deref(),
+            sub_effort.as_deref(),
+            &s.default_model,
+            s.default_effort.as_deref(),
+            (None, None),
+            &s.catalog,
+            &*s.configured,
+        )
+        .2
+    }
+}
+
+const SPAWN_DEFAULTS_START: &str = "For a theuth subagent, ";
+const SPAWN_DEFAULTS_END: &str = " `tools: read_only`";
+
+/// Rewrite a `spawn_subagent` [`ToolSpec`]'s description and `model`/`effort`
+/// schema descriptions to reflect `defaults` (idempotent).
+pub(crate) fn apply_child_defaults_to_spec(spec: &mut ToolSpec, defaults: &ChildDefaults) {
+    let sentence = ChildDefaults::spawn_tool_sentence(Some(defaults));
+    if let Some(start) = spec.description.find(SPAWN_DEFAULTS_START)
+        && let Some(rel_end) = spec.description[start..].find(SPAWN_DEFAULTS_END)
+    {
+        let end = start + rel_end;
+        spec.description.replace_range(start..end, &sentence);
+    }
+    if let Some(props) = spec
+        .schema
+        .get_mut("properties")
+        .and_then(|p| p.as_object_mut())
+    {
+        if let Some(desc) = defaults.spawn_model_arg_description()
+            && let Some(model_prop) = props.get_mut("model").and_then(|v| v.as_object_mut())
+        {
+            model_prop.insert("description".to_owned(), serde_json::Value::String(desc));
+        }
+        if let Some(desc) = defaults.spawn_effort_arg_description()
+            && let Some(effort_prop) = props.get_mut("effort").and_then(|v| v.as_object_mut())
+        {
+            effort_prop.insert("description".to_owned(), serde_json::Value::String(desc));
+        }
+    }
+}
+
 /// Non-blocking delegation to a child session.
 pub struct SpawnSubagentTool {
     /// For `acp/agents.yaml`: the harness names the description offers.
     pub data_dir: PathBuf,
     /// The nodes the description offers.
     pub nodes: Nodes,
+    /// Live child-default resolver shared with `Agents` (148 E2).
+    pub child_defaults: Option<Arc<ChildDefaultsView>>,
 }
 
 /// The configured harnesses, empty (and logged) when the file is unreadable.
@@ -257,6 +473,22 @@ impl Tool for SpawnSubagentTool {
             s.push_str(&line);
         }
         s
+    }
+
+    fn spec_for_session(&self, session: Option<SessionId>) -> ToolSpec {
+        let mut spec = ToolSpec {
+            name: Self::NAME.to_string(),
+            description: self.description(),
+            schema: serde_json::to_value(schemars::schema_for!(Self::Args)).unwrap_or_default(),
+            risk: Self::RISK,
+            direct: Self::DIRECT,
+            returns: Self::RETURNS.to_owned(),
+        };
+        if let Some(view) = &self.child_defaults {
+            let defaults = view.resolve(session);
+            apply_child_defaults_to_spec(&mut spec, &defaults);
+        }
+        spec
     }
 
     async fn call(&self, args: SpawnSubagentArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
@@ -1808,6 +2040,7 @@ mod tests {
         let plain = SpawnSubagentTool {
             data_dir: dir.clone(),
             nodes: Nodes::default(),
+            child_defaults: None,
         }
         .description();
         assert!(plain.contains("none configured"));
@@ -1835,6 +2068,7 @@ mod tests {
         let with = SpawnSubagentTool {
             data_dir: dir.clone(),
             nodes: Nodes::default(),
+            child_defaults: None,
         }
         .description();
         assert!(with.contains("External harnesses: codex"));
@@ -1869,6 +2103,7 @@ mod tests {
         let desc = SpawnSubagentTool {
             data_dir: dir.clone(),
             nodes: nodes.clone(),
+            child_defaults: None,
         }
         .description();
         let line =
@@ -1879,6 +2114,131 @@ mod tests {
         let err = unknown("box", &harnesses(&dir), &node_lines(&nodes));
         assert!(err.starts_with("unknown agent `box`"), "{err}");
         assert!(err.ends_with("nodes: build-box, mac-mini"), "{err}");
+    }
+
+    /// 148 E2: `SpawnSubagentTool::spec_for_session` names the resolved desk model/effort
+    /// for desk sessions (and the user's subagent default for bare desks and non-desk sessions),
+    /// and `apply_child_defaults_to_spec` is idempotent across repeated updates.
+    #[test]
+    fn spawn_spec_for_session_names_resolved_desk_or_subagent_defaults() {
+        let scratch = crate::test_dir("peers-child-defaults");
+        let dir = scratch.path().to_path_buf();
+        let catalog = Arc::new(Catalog::load(&dir));
+        let configured: Arc<dyn Fn(&str) -> bool + Send + Sync> = Arc::new(|_| true);
+        let sub_model = Arc::new(RwLock::new(Some(Resolved {
+            id: "provider/subagent-fast".into(),
+            genai: "provider/subagent-fast".into(),
+            provider: Some("provider".into()),
+            model: None,
+        })));
+        let sub_effort = Arc::new(RwLock::new(Some("high".to_owned())));
+        let view = Arc::new(ChildDefaultsView::new(
+            sub_model,
+            sub_effort,
+            "provider/session-default".into(),
+            None,
+            catalog.clone(),
+            configured.clone(),
+        ));
+
+        let desk = SessionId::new();
+        let bare_desk = SessionId::new();
+        let stream = SessionId::new();
+        let plain = SessionId::new();
+        let mut desk_models = HashMap::new();
+        desk_models.insert(desk, Some("provider/desk-opus".to_owned()));
+        desk_models.insert(bare_desk, None);
+        let mut desk_efforts = HashMap::new();
+        desk_efforts.insert(desk, "medium".to_owned());
+        let mut stream_owners = HashMap::new();
+        stream_owners.insert(stream, desk);
+        view.sync(
+            &desk_models,
+            &desk_efforts,
+            &stream_owners,
+            "provider/session-default",
+            None,
+            &catalog,
+            &configured,
+        );
+
+        let tool = SpawnSubagentTool {
+            data_dir: dir,
+            nodes: Nodes::default(),
+            child_defaults: Some(view.clone()),
+        };
+
+        // Desk with its own model + effort: description and schema both name it.
+        let desk_spec = tool.spec_for_session(Some(desk));
+        assert!(
+            desk_spec.description.contains(
+                "For a theuth subagent, omitting `model` and `effort` starts it on provider/desk-opus at effort medium (this desk's setting)."
+            ),
+            "{}",
+            desk_spec.description
+        );
+        assert!(
+            !desk_spec.description.contains("provider/subagent-fast"),
+            "{}",
+            desk_spec.description
+        );
+        assert!(
+            !desk_spec
+                .description
+                .contains("the user's subagent defaults apply"),
+            "{}",
+            desk_spec.description
+        );
+        let model_prop = desk_spec.schema["properties"]["model"]["description"]
+            .as_str()
+            .unwrap();
+        assert!(
+            model_prop.contains("default: provider/desk-opus (this desk's model)"),
+            "{model_prop}"
+        );
+        let effort_prop = desk_spec.schema["properties"]["effort"]["description"]
+            .as_str()
+            .unwrap();
+        assert!(
+            effort_prop.contains("default: medium (this desk's effort)"),
+            "{effort_prop}"
+        );
+
+        // Parallel stream of the desk gets the exact same spec.
+        let stream_spec = tool.spec_for_session(Some(stream));
+        assert_eq!(stream_spec.description, desk_spec.description);
+        assert_eq!(stream_spec.schema, desk_spec.schema);
+
+        // Bare desk (no model in agent file) names the user's subagent default.
+        let bare_spec = tool.spec_for_session(Some(bare_desk));
+        assert!(
+            bare_spec.description.contains(
+                "For a theuth subagent, omitting `model` and `effort` starts it on provider/subagent-fast at effort high (the user's subagent defaults)."
+            ),
+            "{}",
+            bare_spec.description
+        );
+
+        // Non-desk session keeps naming the user's subagent default.
+        let plain_spec = tool.spec_for_session(Some(plain));
+        assert!(
+            plain_spec.description.contains(
+                "For a theuth subagent, omit `model` and `effort`: the user's subagent defaults apply (provider/subagent-fast, effort high)."
+            ),
+            "{}",
+            plain_spec.description
+        );
+        assert!(
+            !plain_spec.description.contains("provider/desk-opus"),
+            "{}",
+            plain_spec.description
+        );
+
+        // `apply_child_defaults_to_spec` is idempotent and can re-rewrite an already rewritten spec.
+        let mut rewritten = plain_spec.clone();
+        apply_child_defaults_to_spec(&mut rewritten, &view.resolve(Some(desk)));
+        assert_eq!(rewritten.description, desk_spec.description);
+        assert_eq!(rewritten.schema, desk_spec.schema);
     }
 
     /// 67 §8: `agent` is `<name>` or `<harness>@<node>`; nothing else.

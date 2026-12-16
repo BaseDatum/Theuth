@@ -3952,7 +3952,7 @@ impl Message<ListTools> for ToolRegistry {
                 t.model_visible()
                     && session.is_none_or(|s| !self.is_hidden(s, name) && self.communicable(s, name))
             })
-            .map(|(_, t)| t.spec())
+            .map(|(_, t)| t.spec_for_session(session))
             .filter(|spec| session.is_none_or(|s| self.capped(s, &spec.name, spec.risk).is_none()))
             .collect();
         specs.sort_by(|a, b| a.name.cmp(&b.name));
@@ -4816,6 +4816,12 @@ impl crate::ErasedTool for PrefixedMcpTool {
         spec
     }
 
+    fn spec_for_session(&self, session: Option<SessionId>) -> ToolSpec {
+        let mut spec = self.inner.spec_for_session(session);
+        spec.name = self.name.clone();
+        spec
+    }
+
     fn source(&self) -> ToolSource {
         self.inner.source()
     }
@@ -5581,6 +5587,9 @@ struct Brokered {
 impl crate::ErasedTool for Brokered {
     fn spec(&self) -> ToolSpec {
         self.inner.spec()
+    }
+    fn spec_for_session(&self, session: Option<SessionId>) -> ToolSpec {
+        self.inner.spec_for_session(session)
     }
     fn source(&self) -> ToolSource {
         self.inner.source()

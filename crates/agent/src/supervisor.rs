@@ -243,6 +243,11 @@ pub struct Agents {
     /// 194: desk session → its agent's configured effort ([`SetDeskModel`]); a native
     /// child of the desk spawned without `effort` starts on it before `subagent_effort`.
     desk_efforts: HashMap<SessionId, String>,
+    /// 238: desk parallel stream session → its owner desk session (`row.stream_of`).
+    stream_owners: HashMap<SessionId, SessionId>,
+    /// Shared live view of child-default inputs so `SpawnSubagentTool::spec_for_session`
+    /// resolves the exact same defaults as `Agents::session` without actor round-trips.
+    child_defaults: Arc<crate::peers::ChildDefaultsView>,
     /// Desk session → its agent's `suggestions` setting ([`SetDeskSuggestions`]).
     desk_suggestions: HashMap<SessionId, bool>,
     /// Desk session → its agent's usage-limit `fallback:` list ([`SetDeskFallback`]); a native

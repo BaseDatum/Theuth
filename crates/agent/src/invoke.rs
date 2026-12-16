@@ -2175,6 +2175,7 @@ b = await invoke("reply with unclosed opener")
                 .ask(RegisterTool(Arc::new(crate::peers::SpawnSubagentTool {
                     data_dir: dir.to_path_buf(),
                     nodes: crate::peers::Nodes::default(),
+                    child_defaults: None,
                 })))
                 .await;
 

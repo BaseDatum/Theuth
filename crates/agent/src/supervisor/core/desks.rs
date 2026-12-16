@@ -134,6 +134,112 @@ impl Agents {
 }
 
 impl Agents {
+    /// Resolve `session` to its owning desk session when `session` is a parallel
+    /// desk stream (`SessionKind::Stream`), otherwise `session` itself.
+    pub(crate) fn desk_subject(&self, session: SessionId) -> SessionId {
+        if let Some(&desk) = self.stream_owners.get(&session) {
+            return desk;
+        }
+        if let Some(live) = self.sessions.get(&session)
+            && live.kind == SessionKind::Stream
+            && let Some((desk, _)) = live.parent
+        {
+            return desk;
+        }
+        session
+    }
+
+    /// Push the supervisor's current desk/default/catalog state into the shared
+    /// [`crate::peers::ChildDefaultsView`] read by `SpawnSubagentTool::spec_for_session`.
+    pub(crate) fn sync_child_defaults(&self) {
+        self.child_defaults.sync(
+            &self.desk_models,
+            &self.desk_efforts,
+            &self.stream_owners,
+            &self.default_model,
+            self.default_effort.as_deref(),
+            &self.catalog,
+            &self.configured,
+        );
+    }
+
+    /// Synchronise and return the shared [`crate::peers::ChildDefaultsView`] handle.
+    #[cfg(test)]
+    pub(crate) fn child_defaults_view(&self) -> Arc<crate::peers::ChildDefaultsView> {
+        self.sync_child_defaults();
+        self.child_defaults.clone()
+    }
+
+    /// Single source of truth for resolving a native child's model, effort, and
+    /// default provenance (design 148 E2, 194, F6).
+    pub(crate) fn resolve_child_launch(
+        &self,
+        parent: Option<SessionId>,
+        pick: (Option<&str>, Option<&str>),
+    ) -> (
+        (Resolved, Option<String>),
+        Option<String>,
+        crate::frame::ChildDefaults,
+    ) {
+        let subject = parent.map(|p| self.desk_subject(p));
+        let desk_entry = subject.and_then(|s| self.desk_models.get(&s));
+        let is_desk = desk_entry.is_some();
+        let desk_model = desk_entry.and_then(|m| m.as_deref());
+        let desk_effort = subject
+            .and_then(|s| self.desk_efforts.get(&s))
+            .map(String::as_str);
+        let sub_model = self
+            .subagent_model
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .map(|r| r.id.clone());
+        let sub_effort = self
+            .subagent_effort
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        crate::peers::resolve_child_model_and_effort(
+            is_desk,
+            desk_model,
+            desk_effort,
+            sub_model.as_deref(),
+            sub_effort.as_deref(),
+            &self.default_model,
+            self.default_effort.as_deref(),
+            pick,
+            &self.catalog,
+            &*self.configured,
+        )
+    }
+
+    /// Resolve the model and effort a native child of `parent` gets when
+    /// `spawn_subagent` omits `model` and `effort`.
+    pub(crate) fn resolve_child_defaults(
+        &self,
+        parent: Option<SessionId>,
+    ) -> crate::frame::ChildDefaults {
+        self.resolve_child_launch(parent, (None, None)).2
+    }
+
+    /// Async variant of [`Self::resolve_child_defaults`] that also resolves a cold
+    /// (not-yet-loaded) desk parallel stream's `stream_of` from the store.
+    pub(crate) async fn resolve_child_defaults_for(
+        &self,
+        session: Option<SessionId>,
+    ) -> crate::frame::ChildDefaults {
+        let mut subject = session.map(|s| self.desk_subject(s));
+        if let Some(s) = subject
+            && !self.desk_models.contains_key(&s)
+            && !self.sessions.contains_key(&s)
+            && let Ok(Some(row)) = self.store_for(s).session(s).await
+            && let Some(desk) = row.stream_of
+        {
+            subject = Some(desk);
+        }
+        self.resolve_child_defaults(subject)
+    }
+
     /// A desk's configured model id (the one its `fallback:` list is set against).
     fn desk_primary(&self, desk: SessionId) -> String {
         self.desk_models

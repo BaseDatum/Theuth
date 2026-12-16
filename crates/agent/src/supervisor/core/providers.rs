@@ -129,6 +129,7 @@ impl Agents {
     /// and announce [`AgentEvent::DefaultModelChanged`].
     async fn apply_default_model(&mut self, model: String) {
         self.default_model = model.clone();
+        self.sync_child_defaults();
         // ponytail: writes <data_dir>/config.yaml; a `--config <other>` file is not written back.
         let path = self.rt.data_dir.join("config.yaml");
         if let Err(e) = runtime::write_config_value(&path, "agent", "model", &model) {
@@ -442,6 +443,7 @@ impl Agents {
     /// Swap in a reloaded catalog everywhere it is read.
     async fn reload_catalog(&mut self) {
         self.catalog = Arc::new(load_catalog(&self.rt.data_dir, &self.auth));
+        self.sync_child_defaults();
         self.costs.set_catalog(self.catalog.clone());
         self.endless.set_catalog(self.catalog.clone());
         // 177 E6: the role models (title, polish, subagent, vision, escalate)
