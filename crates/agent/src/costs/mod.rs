@@ -45,8 +45,8 @@ impl Prices {
         let mut h = Sha256::new();
         for (id, c) in &rates {
             h.update(format!(
-                "{id}:{}:{}:{:?}:{:?};",
-                c.input, c.output, c.cache_read, c.cache_write
+                "{id}:{}:{}:{:?}:{:?}:{:?};",
+                c.input, c.output, c.cache_read, c.cache_write, c.cache_write_1h
             ));
         }
         let hash = hex::encode(&h.finalize()[..8]);
@@ -65,14 +65,19 @@ impl Prices {
     }
 
     /// `loop_::estimate` in nanos: uncached input, cache read and write
-    /// (each at its rate, else the input rate) and output.
-    pub(crate) fn estimate(r: &models::Cost, input: u64, output: u64, cr: u64, cw: u64) -> u64 {
-        let uncached = input.saturating_sub(cr).saturating_sub(cw);
-        let usd = uncached as f64 * r.input
-            + cr as f64 * r.cache_read.unwrap_or(r.input)
-            + cw as f64 * r.cache_write.unwrap_or(r.input)
-            + output as f64 * r.output;
-        let nanos = (usd / 1e6 * crate::cost::NANOS_PER_UNIT as f64).round();
+    /// (split into 5m / 1h when recorded, else at the single cache-write rate,
+    /// falling back to the input rate) and output.
+    pub(crate) fn estimate(
+        r: &models::Cost,
+        input: u64,
+        output: u64,
+        cr: u64,
+        cw: u64,
+        cw5m: Option<u64>,
+        cw1h: Option<u64>,
+    ) -> u64 {
+        let usd = r.estimate_usd(input, output, cr, cw, cw5m, cw1h);
+        let nanos = (usd * crate::cost::NANOS_PER_UNIT as f64).round();
         if nanos.is_finite() && nanos > 0.0 {
             nanos as u64
         } else {

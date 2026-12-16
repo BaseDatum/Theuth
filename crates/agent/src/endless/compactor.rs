@@ -796,6 +796,13 @@ pub fn sum_usage(calls: &[CallRow]) -> Option<Usage> {
             let od = o.prompt_tokens_details.get_or_insert_with(Default::default);
             add(&mut od.cached_tokens, d.cached_tokens);
             add(&mut od.cache_creation_tokens, d.cache_creation_tokens);
+            if let Some(cw) = &d.cache_creation_details {
+                let ocw = od
+                    .cache_creation_details
+                    .get_or_insert_with(Default::default);
+                add(&mut ocw.ephemeral_5m_tokens, cw.ephemeral_5m_tokens);
+                add(&mut ocw.ephemeral_1h_tokens, cw.ephemeral_1h_tokens);
+            }
         }
     }
     out
@@ -1412,29 +1419,37 @@ async fn build_one(
 /// `model_calls` agree.
 pub fn estimate_usd(u: &Usage, rates: &models::Cost) -> f64 {
     let obs = observe(u);
-    let read = obs.cache_read_tokens.unwrap_or(0);
-    let write = obs.cache_write_tokens.unwrap_or(0);
-    let uncached = obs
-        .input_tokens
-        .unwrap_or(0)
-        .saturating_sub(read)
-        .saturating_sub(write);
-    (f64::from(uncached) * rates.input
-        + f64::from(read) * rates.cache_read.unwrap_or(rates.input)
-        + f64::from(write) * rates.cache_write.unwrap_or(rates.input)
-        + f64::from(obs.output_tokens.unwrap_or(0)) * rates.output)
-        / 1e6
+    rates.estimate_usd(
+        u64::from(obs.input_tokens.unwrap_or(0)),
+        u64::from(obs.output_tokens.unwrap_or(0)),
+        u64::from(obs.cache_read_tokens.unwrap_or(0)),
+        u64::from(obs.cache_write_tokens.unwrap_or(0)),
+        obs.cache_write_5m_tokens.map(u64::from),
+        obs.cache_write_1h_tokens.map(u64::from),
+    )
 }
 
 /// Token buckets of a genai usage (the fields `loop_::observe` reads).
 pub fn observe(u: &Usage) -> CostObservation {
     let tokens = |n: Option<i32>| n.and_then(|n| u32::try_from(n).ok());
     let details = u.prompt_tokens_details.as_ref();
+    let cw_details = details.and_then(|d| d.cache_creation_details.as_ref());
+    let cache_write_5m_tokens = tokens(cw_details.and_then(|d| d.ephemeral_5m_tokens));
+    let cache_write_1h_tokens = tokens(cw_details.and_then(|d| d.ephemeral_1h_tokens));
+    let cache_write_tokens =
+        tokens(details.and_then(|d| d.cache_creation_tokens)).or_else(|| {
+            match (cache_write_5m_tokens, cache_write_1h_tokens) {
+                (None, None) => None,
+                (a, b) => Some(a.unwrap_or(0).saturating_add(b.unwrap_or(0))),
+            }
+        });
     CostObservation {
         input_tokens: tokens(u.prompt_tokens),
         output_tokens: tokens(u.completion_tokens),
         cache_read_tokens: tokens(details.and_then(|d| d.cached_tokens)),
-        cache_write_tokens: tokens(details.and_then(|d| d.cache_creation_tokens)),
+        cache_write_tokens,
+        cache_write_5m_tokens,
+        cache_write_1h_tokens,
         ..Default::default()
     }
 }
@@ -2702,6 +2717,7 @@ mod tests {
                 output: 15.0,
                 cache_read: None,
                 cache_write: None,
+                cache_write_1h: None,
             })
         }
     }

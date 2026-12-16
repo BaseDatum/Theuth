@@ -1066,7 +1066,8 @@ impl Store {
         let mut tx = self.begin_write().await?;
         let owner: Option<(String,)> = sqlx::query_as(
             "UPDATE model_calls SET status = ?, input_tokens = ?, output_tokens = ?, cache_read_tokens = ?, \
-             cache_write_tokens = ?, context_tokens = ?, provider = COALESCE(?, provider), \
+             cache_write_tokens = ?, cache_write_5m_tokens = ?, cache_write_1h_tokens = ?, \
+             context_tokens = ?, provider = COALESCE(?, provider), \
              requested_model = COALESCE(?, requested_model), served_model = ?, provider_request_id = ?, \
              returned_nanos = ?, returned_currency = ?, returned_source = ?, \
              estimated_nanos = ?, estimated_currency = ?, estimate_source = ?, \
@@ -1077,6 +1078,8 @@ impl Store {
         .bind(obs.output_tokens.map(i64::from))
         .bind(obs.cache_read_tokens.map(i64::from))
         .bind(obs.cache_write_tokens.map(i64::from))
+        .bind(obs.cache_write_5m_tokens.map(i64::from))
+        .bind(obs.cache_write_1h_tokens.map(i64::from))
         .bind(obs.context_tokens.map(i64::from))
         .bind(&obs.provider)
         .bind(&obs.requested_model)
@@ -1735,7 +1738,9 @@ impl Store {
                      ELSE 0 END) AS nanos, \
                  SUM(COALESCE(m.input_tokens, 0)) AS input, SUM(COALESCE(m.output_tokens, 0)) AS output, \
                  SUM(COALESCE(m.cache_read_tokens, 0)) AS cache_read, \
-                 SUM(COALESCE(m.cache_write_tokens, 0)) AS cache_write "
+                 SUM(COALESCE(m.cache_write_tokens, 0)) AS cache_write, \
+                 SUM(m.cache_write_5m_tokens) AS cache_write_5m, \
+                 SUM(m.cache_write_1h_tokens) AS cache_write_1h "
             };
         }
         // Split filtered vs unfiltered queries so SQLite avoids `(?1 IS NULL OR ...)`
@@ -1857,7 +1862,8 @@ impl Store {
                 "SELECT * FROM (SELECT m.call_id, m.created_at, c.root_id, m.owner_id, m.provider, \
                  m.requested_model, m.kind, m.status, m.returned_nanos, m.returned_currency, \
                  m.estimated_nanos, m.estimated_currency, m.input_tokens, m.output_tokens, \
-                 m.cache_read_tokens, m.cache_write_tokens, m.unknown_reason, \
+                 m.cache_read_tokens, m.cache_write_tokens, \
+                 m.cache_write_5m_tokens, m.cache_write_1h_tokens, m.unknown_reason, \
                  CASE WHEN m.returned_nanos IS NOT NULL THEN 0 WHEN m.estimated_nanos IS NOT NULL THEN 2 \
                       WHEN (m.input_tokens IS NOT NULL OR m.output_tokens IS NOT NULL) \
                            AND m.requested_model IN (SELECT value FROM json_each(",
@@ -2253,6 +2259,8 @@ pub(crate) struct NativeGroup {
     pub(crate) output: i64,
     pub(crate) cache_read: i64,
     pub(crate) cache_write: i64,
+    pub(crate) cache_write_5m: Option<i64>,
+    pub(crate) cache_write_1h: Option<i64>,
 }
 
 /// One meter of [`Store::cost_meters`].
@@ -2317,6 +2325,8 @@ pub(crate) struct CallRowOut {
     pub(crate) output_tokens: Option<i64>,
     pub(crate) cache_read_tokens: Option<i64>,
     pub(crate) cache_write_tokens: Option<i64>,
+    pub(crate) cache_write_5m_tokens: Option<i64>,
+    pub(crate) cache_write_1h_tokens: Option<i64>,
     pub(crate) unknown_reason: Option<String>,
     pub(crate) basis: i64,
 }

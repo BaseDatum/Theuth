@@ -176,10 +176,10 @@ mod tests {
     /// 218 §5: the table is node-local — not attached to the session log, so 0077 left the
     /// wire schema at 70; `0078_session_always_ask` (78), `0080_session_mesh_id` (80),
     /// `0091_desk_streams` (91), `0092_session_environments` (92), `0095_remote_parent` (95),
-    /// and `0096_remote_engine` (96) bumped it since.
+    /// `0096_remote_engine` (96), and `0106_cache_write_split` (106) bumped it since.
     #[tokio::test]
     async fn node_local_no_wire_bump() {
-        assert_eq!(crate::store::SESSIONS_WIRE_SCHEMA, 96);
+        assert_eq!(crate::store::SESSIONS_WIRE_SCHEMA, 106);
         assert!(
             !super::super::capture::ATTACHED
                 .iter()

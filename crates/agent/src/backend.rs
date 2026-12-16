@@ -2255,6 +2255,7 @@ mod tests {
                     output: 2.0,
                     cache_read: Some(0.25),
                     cache_write: None,
+                    cache_write_1h: None,
                 }),
                 reasoning: false,
                 tool_call: true,

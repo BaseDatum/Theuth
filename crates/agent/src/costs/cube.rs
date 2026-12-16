@@ -424,7 +424,15 @@ impl Cube {
             2 => (2, 0),
             _ => match (g.solo.is_some(), rate) {
                 (true, Some(r)) => {
-                    m.nanos = Prices::estimate(r, m.input, m.output, m.cache_read, m.cache_write);
+                    m.nanos = Prices::estimate(
+                        r,
+                        m.input,
+                        m.output,
+                        m.cache_read,
+                        m.cache_write,
+                        g.cache_write_5m.and_then(|v| u64::try_from(v).ok()),
+                        g.cache_write_1h.and_then(|v| u64::try_from(v).ok()),
+                    );
                     m.repriced = m.calls;
                     (2, 0)
                 }

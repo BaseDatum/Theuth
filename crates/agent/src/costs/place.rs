@@ -146,6 +146,8 @@ pub(crate) fn place(
                             u64::try_from(t.output_tokens).unwrap_or(0),
                             u64::try_from(t.cache_read_tokens).unwrap_or(0),
                             u64::try_from(t.cache_write_tokens).unwrap_or(0),
+                            None,
+                            None,
                         )
                     })
                 })
