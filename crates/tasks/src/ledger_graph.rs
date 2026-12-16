@@ -809,6 +809,8 @@ impl Ledger {
                 items: Vec::new(),
                 to: Some("user".to_owned()),
                 if_wrong: None,
+                if_yes: None,
+                if_no: None,
                 left_to_agent_ms: None,
             };
             let _ = self.store.put_packet(&pkt).await;

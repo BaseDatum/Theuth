@@ -1402,6 +1402,7 @@ use super::*;
                     .ask(SpawnChild {
                         parent,
                         name: None,
+                        role: None,
                         task: "extract".into(),
                         agent: None,
                         cwd: None,

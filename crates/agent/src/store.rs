@@ -2049,6 +2049,7 @@ impl Store {
     /// 01a25c7c-51e0 + 01a25c7c-8688: load `id`'s persisted Anthropic tail cache
     /// and keep-warm ping state (default if absent).
     pub async fn tail_cache(&self, id: SessionId) -> anyhow::Result<crate::loop_::TailCacheState> {
+        #[allow(clippy::type_complexity)]
         let row: Option<(
             i64,
             Option<String>,
@@ -2427,6 +2428,79 @@ impl Store {
                 Ok((id, session, engine))
             })
             .collect()
+    }
+
+    /// Design 248 §6.2: persist the session's role name and fixed spawn mission
+    /// in the node-local `session_identity` table.
+    pub async fn set_session_identity(
+        &self,
+        id: SessionId,
+        role: Option<&str>,
+        mission: Option<&str>,
+    ) -> anyhow::Result<()> {
+        let mut tx = self.begin_write().await?;
+        sqlx::query(
+            "INSERT INTO session_identity (session_id, role, mission) VALUES (?1, ?2, ?3) \
+             ON CONFLICT(session_id) DO UPDATE SET \
+               role = COALESCE(excluded.role, session_identity.role), \
+               mission = COALESCE(session_identity.mission, excluded.mission)",
+        )
+        .bind(id.to_string())
+        .bind(role)
+        .bind(mission)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Design 248 §6.2: replace a session's stored role only when it still matches
+    /// `expected` (so an async title-model refinement never overwrites a user rename).
+    pub async fn refine_session_role(
+        &self,
+        id: SessionId,
+        expected: &str,
+        role: &str,
+    ) -> anyhow::Result<bool> {
+        let mut tx = self.begin_write().await?;
+        let r = sqlx::query(
+            "UPDATE session_identity SET role = ?1 WHERE session_id = ?2 AND role = ?3",
+        )
+        .bind(role)
+        .bind(id.to_string())
+        .bind(expected)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(r.rows_affected() > 0)
+    }
+
+    /// Design 248 §6.2: read one session's stored role and fixed mission.
+    pub async fn session_identity(
+        &self,
+        id: SessionId,
+    ) -> anyhow::Result<Option<crate::identity::SessionIdentity>> {
+        let row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
+            "SELECT role, mission FROM session_identity WHERE session_id = ?1",
+        )
+        .bind(id.to_string())
+        .fetch_optional(&self.read)
+        .await?;
+        Ok(row.map(|(role, mission)| crate::identity::SessionIdentity { role, mission }))
+    }
+
+    /// Design 248 §6.2: read every session's stored role and fixed mission in one query.
+    pub async fn session_identities(
+        &self,
+    ) -> anyhow::Result<HashMap<String, crate::identity::SessionIdentity>> {
+        let rows: Vec<(String, Option<String>, Option<String>)> =
+            sqlx::query_as("SELECT session_id, role, mission FROM session_identity")
+                .fetch_all(&self.read)
+                .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(id, role, mission)| (id, crate::identity::SessionIdentity { role, mission }))
+            .collect())
     }
 
     /// 136 R-22: persist the session's money cap (`None` clears) so a

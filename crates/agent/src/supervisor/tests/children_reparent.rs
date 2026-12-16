@@ -37,6 +37,7 @@ use super::*;
             .ask(SpawnChild {
                 parent: s1,
                 name: Some("worker".into()),
+                role: None,
                 task: "run".into(),
                 agent: None,
                 cwd: None,
@@ -136,6 +137,7 @@ use super::*;
             .ask(SpawnChild {
                 parent: s1,
                 name: Some("worker".into()),
+                role: None,
                 task: "run".into(),
                 agent: None,
                 cwd: None,
@@ -298,6 +300,7 @@ use super::*;
             .ask(SpawnChild {
                 parent: s1,
                 name: Some("worker".into()),
+                role: None,
                 task: "run".into(),
                 agent: None,
                 cwd: None,
@@ -463,6 +466,7 @@ use super::*;
             .ask(SpawnChild {
                 parent: s1,
                 name: Some("worker".into()),
+                role: None,
                 task: "run".into(),
                 agent: None,
                 cwd: None,

@@ -261,8 +261,8 @@ impl Store {
         let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
 
         let mut project_first_ms: HashMap<String, i64> = HashMap::new();
-        let mut combined: Vec<(i64, String, EntityKind, Option<String>, Option<String>)> =
-            Vec::new();
+        type CombinedRow = (i64, String, EntityKind, Option<String>, Option<String>);
+        let mut combined: Vec<CombinedRow> = Vec::new();
 
         let task_rows: Vec<(String, Option<String>, i64, Option<String>)> = sqlx::query_as(
             "SELECT id, project, created_ms, hlc FROM tasks WHERE key IS NULL ORDER BY created_ms ASC, id ASC",
@@ -828,8 +828,9 @@ impl Store {
         .fetch_all(&mut *tx)
         .await?;
 
+        type DupKeyRow = (String, String, Option<String>, i64, Option<String>);
         for dup_key in dup_keys {
-            let rows: Vec<(String, String, Option<String>, i64, Option<String>)> = sqlx::query_as(
+            let rows: Vec<DupKeyRow> = sqlx::query_as(
                 "SELECT 'item' AS kind, id, project, created_ms, hlc FROM items WHERE key = ? \
                  UNION ALL \
                  SELECT 'task' AS kind, id, project, created_ms, hlc FROM tasks WHERE key = ? \

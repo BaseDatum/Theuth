@@ -718,6 +718,7 @@ mod turns;
         SpawnChild {
             parent,
             name: Some(name.into()),
+            role: None,
             task: task.into(),
             agent: None,
             cwd: None,

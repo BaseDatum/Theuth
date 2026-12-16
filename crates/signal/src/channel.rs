@@ -3989,6 +3989,8 @@ mod tests {
             question: q.into(),
             options,
             recommended: None,
+            if_yes: None,
+            if_no: None,
         };
         let last_text = || {
             f.transport

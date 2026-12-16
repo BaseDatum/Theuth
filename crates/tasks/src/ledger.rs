@@ -3777,6 +3777,12 @@ impl Ledger {
             if ask.if_wrong.as_deref().is_none_or(|w| w.trim().is_empty()) {
                 ask.if_wrong = par.if_wrong.clone();
             }
+            if ask.if_yes.as_deref().is_none_or(|w| w.trim().is_empty()) {
+                ask.if_yes = par.if_yes.clone();
+            }
+            if ask.if_no.as_deref().is_none_or(|w| w.trim().is_empty()) {
+                ask.if_no = par.if_no.clone();
+            }
         }
         let decision = format!("decision:{}", uuid::Uuid::now_v7());
         let packet_wanted = parent.is_some()
@@ -3803,6 +3809,14 @@ impl Ledger {
             to: Some(manager.to_string()),
             if_wrong: ask
                 .if_wrong
+                .map(|w| w.trim().to_owned())
+                .filter(|w| !w.is_empty()),
+            if_yes: ask
+                .if_yes
+                .map(|w| w.trim().to_owned())
+                .filter(|w| !w.is_empty()),
+            if_no: ask
+                .if_no
                 .map(|w| w.trim().to_owned())
                 .filter(|w| !w.is_empty()),
             left_to_agent_ms: None,
@@ -3886,6 +3900,8 @@ impl Ledger {
             items: vec![],
             to: Some(self.effective_reviewer(&t, None).to_string()),
             if_wrong: m.if_wrong,
+            if_yes: None,
+            if_no: None,
             left_to_agent_ms: None,
         };
         packet::validate(&p)?;

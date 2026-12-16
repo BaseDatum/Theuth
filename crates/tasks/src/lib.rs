@@ -477,6 +477,12 @@ pub struct Escalate {
     pub items: Vec<packet::Item>,
     /// The cost of a wrong answer (132 D2); required when the user decides.
     pub if_wrong: Option<String>,
+    /// 248 §6.2: consequence of picking the affirmative / first option.
+    #[serde(default)]
+    pub if_yes: Option<String>,
+    /// 248 §6.2: consequence of declining / picking the alternative.
+    #[serde(default)]
+    pub if_no: Option<String>,
     /// Who.
     pub actor: String,
     /// Session.
@@ -1836,6 +1842,8 @@ impl Message<Escalate> for Tasks {
             recommendation: m.recommendation,
             items: m.items,
             if_wrong: m.if_wrong,
+            if_yes: m.if_yes,
+            if_no: m.if_no,
         };
         let (decision, manager) = self
             .ledger
@@ -1899,6 +1907,8 @@ async fn ask_user(me: ActorRef<Tasks>, p: packet::Packet, session: Option<String
             .and_then(|r| r.option)
             .or(p.recommended)
             .map(|r| r as usize),
+        if_yes: p.if_yes.clone(),
+        if_no: p.if_no.clone(),
     };
     let Ok(out) = ask
         .ask(::tools::ask::Request {
@@ -3400,6 +3410,8 @@ mod tests {
             items: vec![],
             to: None,
             if_wrong: None,
+            if_yes: None,
+            if_no: None,
             left_to_agent_ms: None,
         };
         assert_eq!(
@@ -3465,6 +3477,8 @@ mod tests {
                 recommendation: None,
                 items: vec![],
                 if_wrong: Some("low, the release is a tag".into()),
+                if_yes: None,
+                if_no: None,
                 actor: "agent:lead".into(),
                 session: Some(session.clone()),
             })
@@ -3568,6 +3582,8 @@ mod tests {
             recommendation: None,
             items: vec![],
             if_wrong: Some("low, the release is a tag".into()),
+            if_yes: None,
+            if_no: None,
             actor: "agent:lead".into(),
             session: None,
         };

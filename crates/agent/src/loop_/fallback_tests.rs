@@ -355,6 +355,7 @@ async fn child_case(tag: &str, named: bool) {
         .ask(crate::supervisor::SpawnChild {
             parent: r.sid,
             name: Some("worker".into()),
+            role: None,
             task: "go".into(),
             agent: None,
             cwd: None,

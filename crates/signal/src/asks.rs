@@ -205,6 +205,8 @@ mod tests {
                 choice("Python", None),
             ],
             recommended: Some(0),
+            if_yes: None,
+            if_no: None,
         }
     }
 
@@ -214,6 +216,8 @@ mod tests {
             question: "Project name?".into(),
             options: Vec::new(),
             recommended: None,
+            if_yes: None,
+            if_no: None,
         }
     }
 

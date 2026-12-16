@@ -282,10 +282,10 @@ fn stream_chat_close_summary(stop_reason: &str, turn_reply: Option<&str>) -> Str
     if !stop_reason.is_empty() && !matches!(stop_reason, "end_turn" | "stop") {
         return format!("ended ({stop_reason})");
     }
-    if let Some(reply) = turn_reply {
-        if let Some(first_line) = reply.lines().map(str::trim).find(|l| !l.is_empty()) {
-            return crate::streams::cap_chars(first_line, 120);
-        }
+    if let Some(reply) = turn_reply
+        && let Some(first_line) = reply.lines().map(str::trim).find(|l| !l.is_empty())
+    {
+        return crate::streams::cap_chars(first_line, 120);
     }
     "done".to_owned()
 }

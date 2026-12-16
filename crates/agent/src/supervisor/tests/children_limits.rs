@@ -60,6 +60,7 @@ use super::*;
         let spawn_req = |name: &str, call_id: &str| SpawnChild {
             parent,
             name: Some(name.into()),
+            role: None,
             task: "work".into(),
             agent: None,
             cwd: None,
@@ -106,6 +107,7 @@ use super::*;
         let spawn_req = |name: &str, call_id: &str| SpawnChild {
             parent,
             name: Some(name.into()),
+            role: None,
             task: "work".into(),
             agent: None,
             cwd: None,
@@ -318,6 +320,7 @@ use super::*;
             .ask(SpawnChild {
                 parent,
                 name: Some("fresh".into()),
+                role: None,
                 task: "work".into(),
                 agent: None,
                 cwd: None,
@@ -395,6 +398,7 @@ use super::*;
             .ask(SpawnChild {
                 parent,
                 name: Some("fresh".into()),
+                role: None,
                 task: "work".into(),
                 agent: None,
                 cwd: None,
@@ -483,6 +487,7 @@ use super::*;
             .ask(SpawnChild {
                 parent,
                 name: Some("fresh".into()),
+                role: None,
                 task: "work".into(),
                 agent: None,
                 cwd: None,

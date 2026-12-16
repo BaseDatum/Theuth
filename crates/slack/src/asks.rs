@@ -257,12 +257,16 @@ mod tests {
                         },
                     ],
                     recommended: Some(1),
+                    if_yes: None,
+                    if_no: None,
                 },
                 Question {
                     id: "name".into(),
                     question: "Project name?".into(),
                     options: Vec::new(),
                     recommended: None,
+                    if_yes: None,
+                    if_no: None,
                 },
             ],
         }

@@ -32,6 +32,8 @@ pub struct SpawnChild {
     pub parent: SessionId,
     /// Requested peer name; generated when `None`, uniquified within the parent.
     pub name: Option<String>,
+    /// Short human-readable role name (≤ 3 words, design 248 §6.2); generated from `task` when omitted.
+    pub role: Option<String>,
     /// First input of the child.
     pub task: String,
     /// External harness (`agents.yaml` key) or registered node (32 §6.5); `None` runs a theuth subagent (design doc 06 §3.2).

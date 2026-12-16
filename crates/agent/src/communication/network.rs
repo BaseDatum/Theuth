@@ -6752,6 +6752,7 @@ mod tests {
         let spawn = |parent| crate::supervisor::SpawnChild {
             parent,
             name: Some("x".into()),
+            role: None,
             task: "read the owner's notes".into(),
             agent: None,
             cwd: None,
@@ -6788,6 +6789,7 @@ mod tests {
             let spawn = || crate::supervisor::SpawnChild {
                 parent: chat,
                 name: Some("x".into()),
+                role: None,
                 task: "read the owner's notes".into(),
                 agent: None,
                 cwd: None,

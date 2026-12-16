@@ -58,6 +58,14 @@ pub struct Question {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub recommended: Option<usize>,
+    /// 248 §6.2: plain-language consequence of picking the affirmative / first option.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub if_yes: Option<String>,
+    /// 248 §6.2: plain-language consequence of declining / picking the alternative.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub if_no: Option<String>,
 }
 
 /// The user's answer to one question.
@@ -705,6 +713,8 @@ mod tests {
                 })
                 .collect(),
             recommended: None,
+            if_yes: None,
+            if_no: None,
         };
         let qs = [q("a", 2), q("b", 0), q("c", 2), q("d", 1)];
         let out = render(
@@ -738,6 +748,8 @@ mod tests {
                 })
                 .collect(),
             recommended: None,
+            if_yes: None,
+            if_no: None,
         };
         let qs = [
             q("Ship tonight? ", &["Yes", "No"]),
@@ -796,6 +808,8 @@ mod tests {
                     description: None,
                 }],
                 recommended: Some(0),
+                if_yes: None,
+                if_no: None,
             }],
         };
         let cx = ToolCx {
@@ -831,6 +845,8 @@ mod tests {
                     question: String::new(),
                     options: Vec::new(),
                     recommended: None,
+                    if_yes: None,
+                    if_no: None,
                 }],
             },
             ToolCx {
@@ -857,6 +873,8 @@ mod tests {
                 description: None,
             }],
             recommended: Some(0),
+            if_yes: None,
+            if_no: None,
         }]
     }
 
