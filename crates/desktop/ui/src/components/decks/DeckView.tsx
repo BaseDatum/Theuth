@@ -36,10 +36,13 @@ import {
   Trash2,
   X,
 } from 'lucide-react'
-import { type KeyboardEvent, useContext, useEffect, useMemo, useState } from 'react'
+import { type KeyboardEvent, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import type { DeckInteractContextValue } from '@/components/chat/surface/deck-context'
 import { keepLibraryOrigin, useLibraryOrigin } from '@/components/library/origin'
+import { keys as meshQueryKeys, useMesh } from '@/components/tasks/queries'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { type DeckAnchor, deckDeepLink } from '@/lib/deep-links'
+import { engineLabel } from '@/lib/owner'
 import { useConnection } from '@/store/connection'
 import { SidebarLead } from '@/components/nav/SectionBand'
 import { useInsideTile, useSetTileTitle } from '@/components/tiles/tile-context'
@@ -128,30 +131,111 @@ export function formatLagMs(lagMs?: number | null): string {
   return `${Math.round(clamped / 1000)}s`
 }
 
-async function copyIdToClipboard(label: string, id: string): Promise<void> {
+async function copyIdToClipboard(label: string, id: string): Promise<boolean> {
   try {
     await navigator.clipboard.writeText(id)
     notify(`Copied ${label}`)
+    return true
   } catch {
     notify.error(`Could not copy ${label}`)
+    return false
   }
 }
 
-export function DeckMeshBar({
+export type DeckMeshRoster = {
+  self_id?: string
+  self_name?: string
+  peers?: readonly { id: string; name: string }[]
+  quarantined?: readonly { id: string; name: string }[]
+}
+
+export function resolveDeckEngineName(
+  engineId: string,
+  roster?: DeckMeshRoster | null,
+): { label: string; resolved: boolean } {
+  if (!engineId) return { label: '?', resolved: false }
+  if (roster?.self_id === engineId && roster.self_name?.trim()) {
+    return { label: roster.self_name.trim(), resolved: true }
+  }
+  const peerName =
+    roster?.peers?.find((p) => p.id === engineId)?.name?.trim() ||
+    roster?.quarantined?.find((p) => p.id === engineId)?.name?.trim()
+  if (peerName) return { label: peerName, resolved: true }
+  return { label: engineLabel(engineId, []), resolved: false }
+}
+
+export type DeckMeshBarProps = {
+  mesh: DeckMeshStatus
+  hasLastSnapshot: boolean
+  embedded?: boolean
+  /** Optional pre-supplied mesh roster; defaults to live `useMesh()` when available. */
+  meshRoster?: DeckMeshRoster | null
+}
+
+export function DeckMeshBar(props: DeckMeshBarProps) {
+  const qc = useContext(QueryClientContext)
+  const canUseLiveMesh = useConnection((s) => Boolean(s?.api && s?.discovery))
+  if (props.meshRoster === undefined && qc && canUseLiveMesh) {
+    return <DeckMeshBarWithMesh {...props} />
+  }
+  const cachedRoster =
+    props.meshRoster !== undefined
+      ? props.meshRoster
+      : qc?.getQueryData<DeckMeshRoster>(meshQueryKeys.mesh)
+  return <DeckMeshBarInner {...props} meshRoster={cachedRoster} />
+}
+
+function DeckMeshBarWithMesh(props: DeckMeshBarProps) {
+  const { data } = useMesh()
+  return <DeckMeshBarInner {...props} meshRoster={data} />
+}
+
+function DeckMeshBarInner({
   mesh,
   hasLastSnapshot,
   embedded = false,
+  meshRoster,
 }: {
   mesh: DeckMeshStatus
   hasLastSnapshot: boolean
   embedded?: boolean
+  meshRoster?: DeckMeshRoster | null
 }) {
-  const pausedBecauseRemote = !mesh.is_home
+  const [copied, setCopied] = useState(false)
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  useEffect(
+    () => () => {
+      if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current)
+    },
+    [],
+  )
+
+  const showHomeRow = !mesh.is_home
   const pausedOffline = !mesh.home_online || mesh.execution_paused_reason === 'home_offline'
+  const hasTopContent = showHomeRow || pausedOffline
+
+  if (!hasTopContent && mesh.sources.length === 0) {
+    return null
+  }
+
+  const homeEngine = resolveDeckEngineName(mesh.home_engine_id, meshRoster)
+  const localEngine = resolveDeckEngineName(mesh.local_engine_id, meshRoster)
+
+  const handleCopyHomeId = async () => {
+    const ok = await copyIdToClipboard('home engine ID', mesh.home_engine_id)
+    if (!ok) return
+    setCopied(true)
+    if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current)
+    copyTimerRef.current = setTimeout(() => {
+      copyTimerRef.current = null
+      setCopied(false)
+    }, 2000)
+  }
+
   return (
     <div
       className={cn(
-        'rounded-xl border border-border-subtle bg-layer-1/50 text-xs',
+        'min-w-0 rounded-xl border border-border-subtle bg-layer-1/50 text-xs',
         embedded ? 'p-2' : 'px-3 py-2.5',
       )}
       data-deck-mesh-status
@@ -159,41 +243,109 @@ export function DeckMeshBar({
       data-deck-is-home={mesh.is_home ? 'true' : 'false'}
       data-deck-home-online={mesh.home_online ? 'true' : 'false'}
     >
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="inline-flex items-center gap-1.5 font-medium text-fg-primary">
-          <Server className="size-3.5 text-fg-secondary" />
-          Home:{' '}
-          <code className="rounded bg-layer-2 px-1 py-0.5 font-mono text-[11px]">{mesh.home_engine_id}</code>
-        </span>
-        <span className="rounded bg-layer-2 px-1.5 py-0.5 font-mono text-[10px] text-fg-tertiary">
-          home e{mesh.home_epoch}
-        </span>
-        <span
-          className={cn(
-            'rounded-full px-2 py-0.5 text-[10px] font-medium',
-            mesh.is_home ? 'bg-success/15 text-success' : 'bg-info/15 text-info',
+      {showHomeRow ? (
+        <div className="flex min-w-0 flex-wrap items-center gap-2" data-deck-home-row>
+          <span className="inline-flex min-w-0 max-w-full items-center gap-1.5 font-medium text-fg-primary">
+            <Server className="size-3.5 shrink-0 text-fg-secondary" />
+            <span className="shrink-0">Home:</span>
+            <Popover>
+              <PopoverTrigger asChild>
+                <button
+                  type="button"
+                  data-deck-home-engine-button
+                  title={`Home engine ID: ${mesh.home_engine_id}`}
+                  aria-label={`Home engine ${homeEngine.label}. Show and copy engine ID`}
+                  className={cn(
+                    'inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1 rounded bg-layer-2 px-1.5 py-0.5 text-[11px] font-medium text-fg-primary transition-colors hover:bg-layer-2/80 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-fg-accent',
+                    !homeEngine.resolved && 'font-mono',
+                  )}
+                >
+                  <span className="truncate">{homeEngine.label}</span>
+                </button>
+              </PopoverTrigger>
+              <PopoverContent
+                align="start"
+                sideOffset={6}
+                collisionPadding={12}
+                className="w-64 max-w-[calc(100vw-1.5rem)] p-3 text-xs sm:w-72"
+                data-deck-home-engine-popover
+              >
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="min-w-0 truncate font-medium text-fg-primary">
+                      {homeEngine.resolved ? homeEngine.label : 'Home engine'}
+                    </span>
+                    <span className="shrink-0 text-[10px] text-fg-tertiary">Engine ID</span>
+                  </div>
+                  <div className="flex items-start gap-1.5 rounded-md border border-border-subtle bg-layer-1 px-2 py-1.5">
+                    <code
+                      className="min-w-0 flex-1 break-all font-mono text-[11px] text-fg-secondary select-all"
+                      data-deck-home-engine-id
+                    >
+                      {mesh.home_engine_id}
+                    </code>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      className="h-6 shrink-0 px-1.5 text-[11px] text-fg-secondary hover:text-fg-primary"
+                      aria-label="Copy home engine ID"
+                      data-deck-home-engine-copy
+                      onClick={() => void handleCopyHomeId()}
+                    >
+                      {copied ? (
+                        <>
+                          <Check className="size-3 text-success" /> Copied
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="size-3" /> Copy
+                        </>
+                      )}
+                    </Button>
+                  </div>
+                </div>
+              </PopoverContent>
+            </Popover>
+          </span>
+          <span className="shrink-0 rounded bg-layer-2 px-1.5 py-0.5 font-mono text-[10px] text-fg-tertiary">
+            home e{mesh.home_epoch}
+          </span>
+          <span
+            className="inline-flex min-w-0 max-w-full items-center rounded-full bg-info/15 px-2 py-0.5 text-[10px] font-medium text-info"
+            title={`Local engine ID: ${mesh.local_engine_id}`}
+          >
+            <span className="truncate">viewer ({localEngine.label})</span>
+          </span>
+          {pausedOffline && (
+            <span
+              className="inline-flex items-center gap-1 rounded-full bg-warning/15 px-2 py-0.5 text-[10px] font-medium text-warning"
+              data-deck-home-offline
+            >
+              <AlertTriangle className="size-3 shrink-0" />
+              home offline — execution paused{hasLastSnapshot ? ' (last-good Deck visible)' : ''}
+            </span>
           )}
-        >
-          {mesh.is_home ? 'authoritative home' : `viewer (${mesh.local_engine_id})`}
-        </span>
-        {pausedOffline && (
+          {!pausedOffline && (
+            <span className="text-[11px] text-fg-tertiary" data-deck-remote-readonly>
+              Read-only viewer · runtime and triggers execute on home engine
+            </span>
+          )}
+        </div>
+      ) : pausedOffline ? (
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
           <span
             className="inline-flex items-center gap-1 rounded-full bg-warning/15 px-2 py-0.5 text-[10px] font-medium text-warning"
             data-deck-home-offline
           >
-            <AlertTriangle className="size-3" />
+            <AlertTriangle className="size-3 shrink-0" />
             home offline — execution paused{hasLastSnapshot ? ' (last-good Deck visible)' : ''}
           </span>
-        )}
-        {!pausedOffline && pausedBecauseRemote && (
-          <span className="text-[11px] text-fg-tertiary" data-deck-remote-readonly>
-            Read-only viewer · runtime and triggers execute on home engine
-          </span>
-        )}
-      </div>
+        </div>
+      ) : null}
 
       {mesh.sources.length > 0 && (
-        <div className="mt-2 flex flex-wrap gap-1.5" data-deck-mesh-sources>
+        <div className={cn('flex flex-wrap gap-1.5', hasTopContent && 'mt-2')} data-deck-mesh-sources>
           {mesh.sources.map((src) => (
             <div
               key={src.source_id}
@@ -868,7 +1020,8 @@ function DeckViewInner({
   const [trustConfirmOpen, setTrustConfirmOpen] = useState(false)
   const [trustBusy, setTrustBusy] = useState(false)
   const [nowMs, setNowMs] = useState(() => Date.now())
-  const hasQueryClient = Boolean(useContext(QueryClientContext))
+  const queryClient = useContext(QueryClientContext)
+  const hasQueryClient = Boolean(queryClient)
 
   const detail = state.detail
   const rt = state.runtime
@@ -1058,6 +1211,11 @@ function DeckViewInner({
     return map
   }, [detail?.bind_report])
 
+  const frontpageConfig = useMemo(
+    () => extractFrontPageConfig(state.activeData, detail?.active_script ?? null),
+    [state.activeData, detail?.active_script],
+  )
+
   if (state.isPending && !detail) {
     return <div className="p-4 text-xs text-fg-tertiary">Loading Deck…</div>
   }
@@ -1232,13 +1390,9 @@ function DeckViewInner({
   }
 
   const isNonHome = Boolean(rt?.mesh && !rt.mesh.is_home)
-  const frontpageConfig = useMemo(
-    () => extractFrontPageConfig(state.activeData, detail.active_script ?? null),
-    [state.activeData, detail.active_script],
-  )
   const nonHomeTitle =
     rt?.mesh && !rt.mesh.is_home
-      ? `Execution is owned by home engine ${rt.mesh.home_engine_id}`
+      ? `Execution is owned by home engine ${resolveDeckEngineName(rt.mesh.home_engine_id, queryClient?.getQueryData<DeckMeshRoster>(meshQueryKeys.mesh)).label}`
       : undefined
 
   const pillTone = SUMMARY_STATE_STYLE[runtimeSummary.state]
