@@ -2401,19 +2401,30 @@ mod tests {
         let why = r.as_ref().err().cloned().unwrap_or_default();
         assert!(why.contains("exit status: 17"), "{r:?}");
 
-        // Answer two requests by echoing their ids back, then die loudly.
+        // Answer two requests by echoing their ids back, then wait for the
+        // sentinel before dying loudly so process exit cannot race `session/new`.
         const SCRIPT: &str = r#"
 reply() { i=${1##*\"id\":}; i=${i%%,*}; i=${i%%\}*}; printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$i" "$2"; }
 read -r l; reply "$l" '{"protocolVersion":1,"agentCapabilities":{},"authMethods":[]}'
 read -r l; reply "$l" '{"sessionId":"s1"}'
+while [ ! -e "$1" ]; do sleep 0.01; done
 echo "harness fell over" >&2
 exit 3
 "#;
+        let die = dir.join("die");
+        let dying = Transport::Process(
+            AcpAgentConfig::new("sh")
+                .arg("-c")
+                .arg(SCRIPT)
+                .arg("_")
+                .arg(die.to_string_lossy().as_ref()),
+        );
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let h = Harness::connect(connect_to(sh(SCRIPT), &dir, Vec::new()), tx)
+        let h = Harness::connect(connect_to(dying, &dir, Vec::new()), tx)
             .await
             .unwrap();
         assert_eq!(h.session_id(), "s1");
+        std::fs::write(&die, b"").unwrap();
         let closed = tokio::time::timeout(Duration::from_secs(10), rx.recv())
             .await
             .expect("closed within 10 s")
