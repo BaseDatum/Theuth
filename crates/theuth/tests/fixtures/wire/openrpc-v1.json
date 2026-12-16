@@ -55614,6 +55614,238 @@
         ],
         "type": "object"
       },
+      "method.agent.output.ContextBlock": {
+        "description": "One block in the assembled request context, in exact request order.",
+        "properties": {
+          "bytes": {
+            "description": "Exact text/JSON bytes contributing to `tokens`.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "cache": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.output.ContextCacheState"
+              }
+            ],
+            "description": "Cached or fresh status."
+          },
+          "cache_note": {
+            "description": "Short explanation of cache status (e.g. `\"1h breakpoint\"`, `\"cached prefix\"`, `\"cache cold\"`, `\"uncached trailer\"`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "content": {
+            "description": "Formatted readable body for the card view.",
+            "type": "string"
+          },
+          "entered_at": {
+            "description": "RFC 3339 timestamp of when this block entered the session, when known.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "flat_tokens": {
+            "default": 0,
+            "description": "Flat media tokens (images/PDFs) included in `tokens`.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "group": {
+            "description": "Tool group key when `kind == Tools` (`mcp:<server>`, `plugin:<name>`, `cat:<id>`, `local:<group>`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "Stable unique id within this snapshot.",
+            "type": "string"
+          },
+          "kind": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.output.ContextBlockKind"
+              }
+            ],
+            "description": "Block category for color-coded chips and filtering."
+          },
+          "label": {
+            "description": "Human-readable card title.",
+            "type": "string"
+          },
+          "mark": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.output.ContextBlockMark"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Active pin/trim mark on this block, if any."
+          },
+          "mark_applied": {
+            "default": false,
+            "description": "True when a trim mark has already been applied (replaced with a reversible stub).",
+            "type": "boolean"
+          },
+          "mark_reason": {
+            "description": "Reason recorded on the pin/trim mark, if any.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "raw": {
+            "description": "Exact wire text or serialized JSON for the Raw view.",
+            "type": "string"
+          },
+          "raw_is_json": {
+            "default": false,
+            "description": "True when `raw` is JSON.",
+            "type": "boolean"
+          },
+          "section_id": {
+            "description": "System prompt section id when `kind == SystemSection`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "seq": {
+            "description": "Persisted `messages.seq` when tied to a conversation row.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "subtitle": {
+            "description": "Optional secondary metadata line (section id, call id, seq range, MIME info).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tokens": {
+            "description": "Estimated tokens for this block (text bytes ÷ `bytes_per_token` + `flat_tokens`).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "window_share": {
+            "description": "Share of the model's context window (`tokens / window_tokens`).",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "label",
+          "tokens",
+          "bytes",
+          "flat_tokens",
+          "window_share",
+          "cache",
+          "mark_applied",
+          "content",
+          "raw",
+          "raw_is_json"
+        ],
+        "type": "object"
+      },
+      "method.agent.output.ContextBlockKind": {
+        "description": "Category of one block in the assembled request context.",
+        "oneOf": [
+          {
+            "const": "system_section",
+            "description": "One section of the assembled system prompt (`core.header`, `prompt.md`, skills, plugins, guidance, runtime, log/endless docs).",
+            "type": "string"
+          },
+          {
+            "const": "tools",
+            "description": "Direct tool definitions grouped by MCP server, plugin, or built-in category.",
+            "type": "string"
+          },
+          {
+            "const": "summary",
+            "description": "Epochs-mode `<context_summary>` head message.",
+            "type": "string"
+          },
+          {
+            "const": "memory_view",
+            "description": "Endless-mode rendered memory view band.",
+            "type": "string"
+          },
+          {
+            "const": "log_marker",
+            "description": "Log-mode `<log seq=\"a-b\" ...>` marker for trimmed turns.",
+            "type": "string"
+          },
+          {
+            "const": "ledger",
+            "description": "Frozen `<ledger>` snapshot or ledger change note.",
+            "type": "string"
+          },
+          {
+            "const": "knowledge",
+            "description": "`<knowledge>` hint block injected into the conversation.",
+            "type": "string"
+          },
+          {
+            "const": "user",
+            "description": "User message text in the verbatim tail.",
+            "type": "string"
+          },
+          {
+            "const": "assistant",
+            "description": "Assistant message text (and reasoning, if carried) in the verbatim tail.",
+            "type": "string"
+          },
+          {
+            "const": "tool_call",
+            "description": "One assistant `tool_call` in the verbatim tail.",
+            "type": "string"
+          },
+          {
+            "const": "tool_result",
+            "description": "One `tool_result` in the verbatim tail.",
+            "type": "string"
+          },
+          {
+            "const": "attachment",
+            "description": "Image, PDF, or binary attachment (in head, user message, or tool response).",
+            "type": "string"
+          },
+          {
+            "const": "note",
+            "description": "Harness-injected note (`<session_context>` trailer, `<memory>`, `<nudge>`, `<advisory>`, `<recovery>`, `<context_pressure>`, etc.).",
+            "type": "string"
+          }
+        ]
+      },
+      "method.agent.output.ContextBlockMark": {
+        "description": "Active model-directed trim or pin mark on a block.",
+        "oneOf": [
+          {
+            "const": "pin",
+            "description": "Protected from trim and compaction verbatim.",
+            "type": "string"
+          },
+          {
+            "const": "trim",
+            "description": "Marked to drop into a reversible stub at the next boundary (or already stubbed).",
+            "type": "string"
+          }
+        ]
+      },
       "method.agent.output.ContextBreakdown": {
         "description": "Where the tokens of the model's frame go (70 COMPACT-SIZE): the estimate\nthe engine drives compaction and the post-compaction gauge with, beside\nthe provider's last bill, so the two can be compared without sqlite.",
         "properties": {
@@ -55687,6 +55919,21 @@
           "live"
         ],
         "type": "object"
+      },
+      "method.agent.output.ContextCacheState": {
+        "description": "Whether a block sits inside the warm prompt cache or will be processed fresh.",
+        "oneOf": [
+          {
+            "const": "cached",
+            "description": "Covered by the warm prompt cache prefix.",
+            "type": "string"
+          },
+          {
+            "const": "fresh",
+            "description": "Uncached (new since last call, uncached trailer, or cache currently cold).",
+            "type": "string"
+          }
+        ]
       },
       "method.agent.output.ContextEntry": {
         "description": "Context metadata of one raw history row (48 §3.2).",
@@ -56362,6 +56609,127 @@
             "type": "object"
           }
         ]
+      },
+      "method.agent.output.ContextView": {
+        "description": "Complete model's-eye context snapshot for a session.",
+        "properties": {
+          "blocks": {
+            "description": "Ordered context blocks in exact request order.",
+            "items": {
+              "$ref": "#/components/schemas/method.agent.output.ContextBlock"
+            },
+            "type": "array"
+          },
+          "bytes_per_token": {
+            "description": "Effective bytes-per-token ratio used for text/JSON blocks.",
+            "format": "double",
+            "type": "number"
+          },
+          "cache_warm": {
+            "description": "True when the prompt cache is currently warm for this session.",
+            "type": "boolean"
+          },
+          "cached_tokens": {
+            "description": "Sum of cached blocks' tokens.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "estimated_tokens": {
+            "description": "Sum of `blocks[*].tokens`.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "external_harness": {
+            "description": "Set when the session runs an external harness (e.g. `\"claude-code\"`, `\"codex\"`), whose context is owned externally.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "fresh_tokens": {
+            "description": "Sum of fresh blocks' tokens.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "last_cache_read_tokens": {
+            "description": "Provider's last billed cache-read tokens for this session, if recorded.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "last_input_tokens": {
+            "description": "Provider's last billed input (prompt) tokens for this session, if recorded.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "live": {
+            "description": "True when read from a live session actor; false when reconstructed from the store.",
+            "type": "boolean"
+          },
+          "memory_mode": {
+            "description": "Active memory mode (`\"epochs\"`, `\"endless\"`, or `\"log\"`).",
+            "type": "string"
+          },
+          "model": {
+            "description": "Effective model id.",
+            "type": "string"
+          },
+          "raw_system_prompt": {
+            "description": "Exact assembled system prompt string (byte-identical to `Frame.system`).",
+            "type": "string"
+          },
+          "session": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.output.SessionId"
+              }
+            ],
+            "description": "Session id."
+          },
+          "total_bytes": {
+            "description": "Sum of `blocks[*].bytes`.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "transport": {
+            "description": "Transport family (`\"anthropic\"`, `\"openai_like\"`, `\"openai_resp\"`, or `\"plain\"`).",
+            "type": "string"
+          },
+          "window_tokens": {
+            "description": "Context window limit in tokens.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "session",
+          "model",
+          "memory_mode",
+          "transport",
+          "window_tokens",
+          "estimated_tokens",
+          "total_bytes",
+          "cached_tokens",
+          "fresh_tokens",
+          "bytes_per_token",
+          "cache_warm",
+          "live",
+          "raw_system_prompt",
+          "blocks"
+        ],
+        "type": "object"
       },
       "method.agent.output.CostBasis": {
         "description": "Where a cell's money comes from (160 D5).",
@@ -69991,6 +70359,235 @@
         ],
         "type": "object"
       },
+      "method.agent.receiver.ContextBlock": {
+        "description": "One block in the assembled request context, in exact request order.",
+        "properties": {
+          "bytes": {
+            "description": "Exact text/JSON bytes contributing to `tokens`.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "cache": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.receiver.ContextCacheState"
+              }
+            ],
+            "description": "Cached or fresh status."
+          },
+          "cache_note": {
+            "description": "Short explanation of cache status (e.g. `\"1h breakpoint\"`, `\"cached prefix\"`, `\"cache cold\"`, `\"uncached trailer\"`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "content": {
+            "description": "Formatted readable body for the card view.",
+            "type": "string"
+          },
+          "entered_at": {
+            "description": "RFC 3339 timestamp of when this block entered the session, when known.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "flat_tokens": {
+            "default": 0,
+            "description": "Flat media tokens (images/PDFs) included in `tokens`.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "group": {
+            "description": "Tool group key when `kind == Tools` (`mcp:<server>`, `plugin:<name>`, `cat:<id>`, `local:<group>`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "Stable unique id within this snapshot.",
+            "type": "string"
+          },
+          "kind": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.receiver.ContextBlockKind"
+              }
+            ],
+            "description": "Block category for color-coded chips and filtering."
+          },
+          "label": {
+            "description": "Human-readable card title.",
+            "type": "string"
+          },
+          "mark": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.receiver.ContextBlockMark"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Active pin/trim mark on this block, if any."
+          },
+          "mark_applied": {
+            "default": false,
+            "description": "True when a trim mark has already been applied (replaced with a reversible stub).",
+            "type": "boolean"
+          },
+          "mark_reason": {
+            "description": "Reason recorded on the pin/trim mark, if any.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "raw": {
+            "description": "Exact wire text or serialized JSON for the Raw view.",
+            "type": "string"
+          },
+          "raw_is_json": {
+            "default": false,
+            "description": "True when `raw` is JSON.",
+            "type": "boolean"
+          },
+          "section_id": {
+            "description": "System prompt section id when `kind == SystemSection`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "seq": {
+            "description": "Persisted `messages.seq` when tied to a conversation row.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "subtitle": {
+            "description": "Optional secondary metadata line (section id, call id, seq range, MIME info).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tokens": {
+            "description": "Estimated tokens for this block (text bytes ÷ `bytes_per_token` + `flat_tokens`).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "window_share": {
+            "description": "Share of the model's context window (`tokens / window_tokens`).",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "label",
+          "tokens",
+          "bytes",
+          "window_share",
+          "cache",
+          "content",
+          "raw"
+        ],
+        "type": "object"
+      },
+      "method.agent.receiver.ContextBlockKind": {
+        "description": "Category of one block in the assembled request context.",
+        "oneOf": [
+          {
+            "const": "system_section",
+            "description": "One section of the assembled system prompt (`core.header`, `prompt.md`, skills, plugins, guidance, runtime, log/endless docs).",
+            "type": "string"
+          },
+          {
+            "const": "tools",
+            "description": "Direct tool definitions grouped by MCP server, plugin, or built-in category.",
+            "type": "string"
+          },
+          {
+            "const": "summary",
+            "description": "Epochs-mode `<context_summary>` head message.",
+            "type": "string"
+          },
+          {
+            "const": "memory_view",
+            "description": "Endless-mode rendered memory view band.",
+            "type": "string"
+          },
+          {
+            "const": "log_marker",
+            "description": "Log-mode `<log seq=\"a-b\" ...>` marker for trimmed turns.",
+            "type": "string"
+          },
+          {
+            "const": "ledger",
+            "description": "Frozen `<ledger>` snapshot or ledger change note.",
+            "type": "string"
+          },
+          {
+            "const": "knowledge",
+            "description": "`<knowledge>` hint block injected into the conversation.",
+            "type": "string"
+          },
+          {
+            "const": "user",
+            "description": "User message text in the verbatim tail.",
+            "type": "string"
+          },
+          {
+            "const": "assistant",
+            "description": "Assistant message text (and reasoning, if carried) in the verbatim tail.",
+            "type": "string"
+          },
+          {
+            "const": "tool_call",
+            "description": "One assistant `tool_call` in the verbatim tail.",
+            "type": "string"
+          },
+          {
+            "const": "tool_result",
+            "description": "One `tool_result` in the verbatim tail.",
+            "type": "string"
+          },
+          {
+            "const": "attachment",
+            "description": "Image, PDF, or binary attachment (in head, user message, or tool response).",
+            "type": "string"
+          },
+          {
+            "const": "note",
+            "description": "Harness-injected note (`<session_context>` trailer, `<memory>`, `<nudge>`, `<advisory>`, `<recovery>`, `<context_pressure>`, etc.).",
+            "type": "string"
+          }
+        ]
+      },
+      "method.agent.receiver.ContextBlockMark": {
+        "description": "Active model-directed trim or pin mark on a block.",
+        "oneOf": [
+          {
+            "const": "pin",
+            "description": "Protected from trim and compaction verbatim.",
+            "type": "string"
+          },
+          {
+            "const": "trim",
+            "description": "Marked to drop into a reversible stub at the next boundary (or already stubbed).",
+            "type": "string"
+          }
+        ]
+      },
       "method.agent.receiver.ContextBreakdown": {
         "description": "Where the tokens of the model's frame go (70 COMPACT-SIZE): the estimate\nthe engine drives compaction and the post-compaction gauge with, beside\nthe provider's last bill, so the two can be compared without sqlite.",
         "properties": {
@@ -70062,6 +70659,21 @@
           "live"
         ],
         "type": "object"
+      },
+      "method.agent.receiver.ContextCacheState": {
+        "description": "Whether a block sits inside the warm prompt cache or will be processed fresh.",
+        "oneOf": [
+          {
+            "const": "cached",
+            "description": "Covered by the warm prompt cache prefix.",
+            "type": "string"
+          },
+          {
+            "const": "fresh",
+            "description": "Uncached (new since last call, uncached trailer, or cache currently cold).",
+            "type": "string"
+          }
+        ]
       },
       "method.agent.receiver.ContextEntry": {
         "description": "Context metadata of one raw history row (48 §3.2).",
@@ -70732,6 +71344,127 @@
             "type": "object"
           }
         ]
+      },
+      "method.agent.receiver.ContextView": {
+        "description": "Complete model's-eye context snapshot for a session.",
+        "properties": {
+          "blocks": {
+            "description": "Ordered context blocks in exact request order.",
+            "items": {
+              "$ref": "#/components/schemas/method.agent.receiver.ContextBlock"
+            },
+            "type": "array"
+          },
+          "bytes_per_token": {
+            "description": "Effective bytes-per-token ratio used for text/JSON blocks.",
+            "format": "double",
+            "type": "number"
+          },
+          "cache_warm": {
+            "description": "True when the prompt cache is currently warm for this session.",
+            "type": "boolean"
+          },
+          "cached_tokens": {
+            "description": "Sum of cached blocks' tokens.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "estimated_tokens": {
+            "description": "Sum of `blocks[*].tokens`.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "external_harness": {
+            "description": "Set when the session runs an external harness (e.g. `\"claude-code\"`, `\"codex\"`), whose context is owned externally.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "fresh_tokens": {
+            "description": "Sum of fresh blocks' tokens.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "last_cache_read_tokens": {
+            "description": "Provider's last billed cache-read tokens for this session, if recorded.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "last_input_tokens": {
+            "description": "Provider's last billed input (prompt) tokens for this session, if recorded.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "live": {
+            "description": "True when read from a live session actor; false when reconstructed from the store.",
+            "type": "boolean"
+          },
+          "memory_mode": {
+            "description": "Active memory mode (`\"epochs\"`, `\"endless\"`, or `\"log\"`).",
+            "type": "string"
+          },
+          "model": {
+            "description": "Effective model id.",
+            "type": "string"
+          },
+          "raw_system_prompt": {
+            "description": "Exact assembled system prompt string (byte-identical to `Frame.system`).",
+            "type": "string"
+          },
+          "session": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.receiver.SessionId"
+              }
+            ],
+            "description": "Session id."
+          },
+          "total_bytes": {
+            "description": "Sum of `blocks[*].bytes`.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "transport": {
+            "description": "Transport family (`\"anthropic\"`, `\"openai_like\"`, `\"openai_resp\"`, or `\"plain\"`).",
+            "type": "string"
+          },
+          "window_tokens": {
+            "description": "Context window limit in tokens.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "session",
+          "model",
+          "memory_mode",
+          "transport",
+          "window_tokens",
+          "estimated_tokens",
+          "total_bytes",
+          "cached_tokens",
+          "fresh_tokens",
+          "bytes_per_token",
+          "cache_warm",
+          "live",
+          "raw_system_prompt",
+          "blocks"
+        ],
+        "type": "object"
       },
       "method.agent.receiver.CostBasis": {
         "description": "Where a cell's money comes from (160 D5).",
@@ -207856,6 +208589,32 @@
         },
         "x-theuth-receiverSchema": {
           "$ref": "#/components/schemas/method.agent.receiver.ContextBreakdown"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
+      "name": "session_context_view",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "session",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.agent.input.SessionId"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.agent.output.ContextView"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.agent.receiver.ContextView"
         }
       },
       "x-theuth-audience": "owner",

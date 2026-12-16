@@ -8,10 +8,11 @@ use crate::todo::TodoSnapshot;
 use crate::{
     AgentInfo, Agents, Broadcast, BroadcastOutcome, BroadcastReceipt, BroadcastRequest,
     BroadcastTargets, Cancel, CancelScope, CellPromote, Compact, CompactStyle, ContextBreakdown,
-    ContextItems, ContextRemoval, ContextSnapshot, ContextTarget, Delivery, EditTurn, ForkSession,
-    GetTodos, ListActivity, ListQueued, MemoryMode, PeerDeliver, PeerEnvelope, PeerReceipt,
-    QueueDiscardHeld, QueueReleaseHeld, QueuedInput, Redo, Regenerate, RemoveContext, SendInput,
-    SessionContextBreakdown, SessionMemory, Steer, TailOverride, Undo, ViewLine, Withdraw,
+    ContextItems, ContextRemoval, ContextSnapshot, ContextTarget, ContextView, Delivery, EditTurn,
+    ForkSession, GetTodos, ListActivity, ListQueued, MemoryMode, PeerDeliver, PeerEnvelope,
+    PeerReceipt, QueueDiscardHeld, QueueReleaseHeld, QueuedInput, Redo, Regenerate, RemoveContext,
+    SendInput, SessionContextBreakdown, SessionContextView, SessionMemory, Steer, TailOverride,
+    Undo, ViewLine, Withdraw,
 };
 use jsonrpsee::Extensions;
 use jsonrpsee::core::{RpcResult, async_trait};
@@ -175,6 +176,12 @@ pub trait TurnsApi {
     /// Live figures from an idle actor; the stored frame otherwise.
     #[method(name = "session_context_breakdown", with_extensions)]
     async fn session_context_breakdown(&self, session: SessionId) -> RpcResult<ContextBreakdown>;
+    /// Model's-eye view of the session's assembled next (or last) request context:
+    /// system prompt sections, grouped tool definitions, memory/ledger/log markers,
+    /// messages, tool calls and results, attachments, notes, and pin/trim marks,
+    /// in exact request order with token estimates and cache status.
+    #[method(name = "session_context_view", with_extensions)]
+    async fn session_context_view(&self, session: SessionId) -> RpcResult<ContextView>;
     /// 137 §11.2: the session's memory mode, its view, settle state,
     /// compactor stats and backfill progress; `mode: epochs` + an empty view
     /// for an epochs session.
@@ -638,6 +645,18 @@ impl TurnsApiServer for Server {
     ) -> RpcResult<ContextBreakdown> {
         self.authorize(ext, session).await?;
         ask::<Agents, _>(agent::AGENT_ACTOR, SessionContextBreakdown { session }).await
+    }
+
+    async fn session_context_view(
+        &self,
+        ext: &Extensions,
+        session: SessionId,
+    ) -> RpcResult<ContextView> {
+        self.authorize_fwd(ext, session).await?;
+        if let Some(r) = forward::route(ext, session, "session_context_view", (session,)).await? {
+            return Ok(r);
+        }
+        ask::<Agents, _>(agent::AGENT_ACTOR, SessionContextView { session }).await
     }
 
     // 137 §11.2 (137-contract.md §3): forwarded to the owning engine like

@@ -4197,6 +4197,44 @@ impl Store {
         Ok((active.epoch, head, tail))
     }
 
+    /// `seq -> at` (RFC 3339 timestamp) for persisted messages at or after `from_seq`.
+    pub async fn message_times(
+        &self,
+        id: SessionId,
+        from_seq: i64,
+    ) -> anyhow::Result<HashMap<i64, String>> {
+        let rows: Vec<(i64, String)> = sqlx::query_as(
+            "SELECT seq, at FROM messages WHERE session_id = ?1 AND seq >= ?2 AND at IS NOT NULL",
+        )
+        .bind(id.to_string())
+        .bind(from_seq)
+        .fetch_all(&self.read)
+        .await?;
+        Ok(rows.into_iter().collect())
+    }
+
+    /// Latest billed round usage `(input_tokens, cache_read_tokens, created_at)` from `model_calls`.
+    pub async fn last_round_usage(
+        &self,
+        id: SessionId,
+    ) -> anyhow::Result<Option<(u32, Option<u32>, Option<String>)>> {
+        let row: Option<(i64, Option<i64>, Option<String>)> = sqlx::query_as(
+            "SELECT input_tokens, cache_read_tokens, created_at FROM model_calls \
+             WHERE owner_id = ?1 AND kind = 'round' AND input_tokens IS NOT NULL AND input_tokens > 0 \
+             ORDER BY created_at DESC LIMIT 1",
+        )
+        .bind(id.to_string())
+        .fetch_optional(&self.read)
+        .await?;
+        Ok(row.map(|(inp, cached, at)| {
+            (
+                u32::try_from(inp).unwrap_or(u32::MAX),
+                cached.and_then(|c| u32::try_from(c).ok()),
+                at,
+            )
+        }))
+    }
+
     /// Decimal `sessions.context_revision`; `Err` for an unknown session.
     pub async fn context_revision(&self, id: SessionId) -> anyhow::Result<String> {
         let mut conn = self.read.acquire().await?;

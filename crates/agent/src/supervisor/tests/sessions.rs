@@ -403,6 +403,92 @@ use super::*;
         assert_eq!(b.total_estimate, view);
     }
 
+    #[tokio::test]
+    async fn session_context_view_returns_system_sections_tools_and_history() {
+        let (_scratch, a) = agents_with(false).await;
+        let store = a.store.clone();
+        let agents = Agents::spawn(a);
+        let session = agents
+            .ask(CreateSession {
+                options: crate::CreateSessionOptions::default(),
+                peer: None,
+            })
+            .await
+            .unwrap()
+            .session;
+        store
+            .append(
+                session,
+                &ChatMessage::user(
+                    "Inspect context view.\n\n<knowledge>\n- arch/context: block layout\n</knowledge>",
+                ),
+            )
+            .await
+            .unwrap();
+        store
+            .append(session, &ChatMessage::assistant("Context view ready."))
+            .await
+            .unwrap();
+
+        let view = agents
+            .ask(SessionContextView { session })
+            .await
+            .unwrap();
+        assert_eq!(view.session, session);
+        assert!(view.window_tokens > 0);
+        assert!(view.estimated_tokens > 0);
+        assert_eq!(
+            view.blocks.iter().map(|b| b.tokens).sum::<u64>(),
+            view.estimated_tokens
+        );
+        assert_eq!(
+            view.cached_tokens + view.fresh_tokens,
+            view.estimated_tokens
+        );
+        assert!(
+            view.blocks
+                .iter()
+                .any(|b| b.kind == crate::ContextBlockKind::SystemSection
+                    && b.section_id.as_deref() == Some("core.header"))
+        );
+        assert!(
+            view.blocks
+                .iter()
+                .any(|b| b.kind == crate::ContextBlockKind::User
+                    && b.content.contains("Inspect context view."))
+        );
+        assert!(
+            view.blocks
+                .iter()
+                .any(|b| b.kind == crate::ContextBlockKind::Knowledge
+                    && b.content.contains("arch/context"))
+        );
+        assert!(
+            view.blocks
+                .iter()
+                .any(|b| b.kind == crate::ContextBlockKind::Assistant
+                    && b.content.contains("Context view ready."))
+        );
+        // Joining system prompt sections matches `raw_system_prompt`.
+        let joined_sys = view
+            .blocks
+            .iter()
+            .filter(|b| b.kind == crate::ContextBlockKind::SystemSection)
+            .map(|b| b.content.as_str())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        assert_eq!(joined_sys, view.raw_system_prompt);
+        // Unknown session returns Err.
+        assert!(
+            agents
+                .ask(SessionContextView {
+                    session: SessionId::new(),
+                })
+                .await
+                .is_err()
+        );
+    }
+
 
     /// 137 §11.2 / §14: `session_memory` of an epochs session is `mode:
     /// epochs` with an empty view; `create_session.options.memory` lands in

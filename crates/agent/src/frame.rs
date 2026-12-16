@@ -850,6 +850,188 @@ pub fn advisor_baseline(identity: &str) -> String {
     )
 }
 
+/// One named section of the assembled system prompt, in exact request order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PromptPart {
+    /// Stable section identifier (e.g. `"core.header"`, `"core.standing"`, `"skills.index"`, `"plugin.surface"`).
+    pub id: String,
+    /// Human-readable section title for the UI card header.
+    pub label: String,
+    /// Trimmed section body text.
+    pub content: String,
+}
+
+/// Structured equivalent of [`baseline_dated_with_skills`], returning each non-empty
+/// system prompt section in exact assembly order. Joining `parts[*].content` with
+/// `"\n\n"` is byte-identical to [`baseline_dated_with_skills`] when `plugin_parts`
+/// contains the same blocks in the same order.
+#[allow(clippy::too_many_arguments)]
+pub fn baseline_parts(
+    data_dir: &Path,
+    identity: Option<&str>,
+    peer_line: &str,
+    plugin_parts: &[PromptPart],
+    subagent_model: Option<&str>,
+    subagent_effort: Option<&str>,
+    attended: bool,
+    advised: bool,
+    consult: bool,
+    dated: bool,
+    cwd: &Path,
+    loadout: Option<&tools::SessionLoadout>,
+) -> Vec<PromptPart> {
+    let cwd_disp = cwd.display();
+    let state = crate::prompt_sections::load_state(data_dir);
+    let (persona, standing) = match identity {
+        Some(id) => (id, String::new()),
+        None => (
+            state.resolve("core.header", THEUTH_HEADER),
+            if state.is_disabled(crate::prompt_sections::STANDING_ID) {
+                String::new()
+            } else {
+                root_only(
+                    &std::fs::read_to_string(data_dir.join("prompt.md")).unwrap_or_default(),
+                    attended,
+                )
+            },
+        ),
+    };
+    let m = platform::process::machine();
+    let mut header = format!(
+        "{persona}\nMachine: {} ({}, {})\nWorking directory: {cwd_disp}",
+        m.name, m.os_name, m.arch
+    );
+    if dated {
+        header.push_str(&format!(
+            "\nDate: {}",
+            chrono::Local::now().format("%Y-%m-%d")
+        ));
+    }
+    match (subagent_model, subagent_effort) {
+        (Some(m), None) => header.push_str(&format!(
+            "\nSubagent default model: {m} (the user's setting; spawn_subagent uses it when you omit `model` - pass \
+             `model` only when the user asks for a specific model)"
+        )),
+        (Some(m), Some(e)) => header.push_str(&format!(
+            "\nSubagent default model: {m}, effort {e} (the user's setting; spawn_subagent uses them when you omit \
+             `model`/`effort` - pass them only when the user asks for a specific one)"
+        )),
+        (None, Some(e)) => header.push_str(&format!(
+            "\nSubagent default effort: {e} (the user's setting; spawn_subagent uses it when you omit `effort` - pass \
+             `effort` only when the user asks for a specific one)"
+        )),
+        (None, None) => {}
+    }
+    let skills_dir = skills::dir(data_dir);
+    let mut skills = skills::index(&skills_dir);
+    if let Some(l) = loadout
+        && !l.is_everything
+    {
+        skills.retain(|s| l.is_skill_allowed(&s.name));
+    }
+    let always_skills = skills::always_bodies(&skills_dir, &skills);
+    let skills_index = skills::prompt_index(&skills);
+    let guidance = if state.is_disabled("core.guidance") {
+        String::new()
+    } else {
+        state
+            .overrides
+            .get("core.guidance")
+            .cloned()
+            .unwrap_or_else(|| default_guidance(attended))
+    };
+
+    let mut out = Vec::new();
+    let mut push = |id: &str, label: &str, text: &str| {
+        let trimmed = text.trim();
+        if !trimmed.is_empty() {
+            out.push(PromptPart {
+                id: id.to_owned(),
+                label: label.to_owned(),
+                content: trimmed.to_owned(),
+            });
+        }
+    };
+
+    push(
+        "core.header",
+        if identity.is_some() {
+            "Charter & environment"
+        } else {
+            "Persona & environment"
+        },
+        &header,
+    );
+    push("core.standing", "Standing instructions (prompt.md)", &standing);
+    push("skills.always", "Always-inlined skills", &always_skills);
+    push("skills.index", "Skills index", &skills_index);
+    push("core.peers", "Peers", peer_line);
+    for p in plugin_parts {
+        push(&p.id, &p.label, &p.content);
+    }
+    if advised {
+        push(
+            "core.advisory",
+            "Advisor notes",
+            state.resolve("core.advisory", ADVISORY_PARAGRAPH),
+        );
+    }
+    if consult {
+        push(
+            "core.consult",
+            "Advisor consult",
+            state.resolve("core.consult", CONSULT_PARAGRAPH),
+        );
+    }
+    push("core.guidance", "Guidance", &guidance);
+    out
+}
+
+/// Structured parts matching [`contact_baseline`].
+pub fn contact_baseline_parts(identity: Option<&str>, dated: bool) -> Vec<PromptPart> {
+    let mut rule = CONTACT_RULE.to_owned();
+    if dated {
+        rule.push_str(&format!(
+            "\nDate: {}",
+            chrono::Local::now().format("%Y-%m-%d")
+        ));
+    }
+    vec![
+        PromptPart {
+            id: "contact.persona".to_owned(),
+            label: "Contact persona".to_owned(),
+            content: identity.unwrap_or(CONTACT_PERSONA).trim().to_owned(),
+        },
+        PromptPart {
+            id: "contact.rule".to_owned(),
+            label: "Contact boundary".to_owned(),
+            content: rule,
+        },
+    ]
+}
+
+/// Structured parts matching [`advisor_baseline`].
+pub fn advisor_baseline_parts(identity: &str) -> Vec<PromptPart> {
+    let cwd = std::env::current_dir()
+        .map(|p| p.display().to_string())
+        .unwrap_or_default();
+    vec![
+        PromptPart {
+            id: "advisor.identity".to_owned(),
+            label: "Advisor identity".to_owned(),
+            content: identity.trim().to_owned(),
+        },
+        PromptPart {
+            id: "advisor.env".to_owned(),
+            label: "Environment".to_owned(),
+            content: format!(
+                "Working directory: {cwd}\nDate: {}",
+                chrono::Local::now().format("%Y-%m-%d")
+            ),
+        },
+    ]
+}
+
 /// Char-boundary-safe prefix with a marker when cut (UI copies of tool output;
 /// model-facing output goes through [`crate::spill::cap`]).
 pub fn truncate(s: &str, max: usize) -> String {

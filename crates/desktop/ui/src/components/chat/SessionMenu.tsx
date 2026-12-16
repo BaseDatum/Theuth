@@ -43,7 +43,8 @@ import { alwaysAskEntries, alwaysAskSummary, useAlwaysAsk } from '@/lib/always-a
 import { usePanes } from '@/lib/panes'
 import { tileable } from '@/lib/tiles'
 import { trace, traceMenu } from '@/lib/trace'
-import { openJobsTile, openPromptTile, openTasksGraphTile } from '@/components/tiles/open'
+import { openContextTile, openJobsTile, openPromptTile, openTasksGraphTile } from '@/components/tiles/open'
+import { CONTEXT_VIEW_NOTE, ContextViewBody, PROMPT_VIEW_NOTE, PromptViewBody } from '@/components/context-view'
 import { canPopout, openPopout } from '@/lib/popout'
 import { engineLabel, ownerUnreachable, parkIfOffline, routed, useOwnerOffline } from '@/lib/owner'
 import { RpcError } from '@/rpc/client'
@@ -210,7 +211,7 @@ function PromptSheet({
 }) {
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent className="w-full sm:w-[640px] sm:max-w-[640px]">
+      <SheetContent className="w-full sm:w-[680px] sm:max-w-[680px]">
         <SheetHeader>
           <SheetTitle>System prompt</SheetTitle>
           <SheetDescription>{PROMPT_NOTE}</SheetDescription>
@@ -221,22 +222,33 @@ function PromptSheet({
   )
 }
 
-export const PROMPT_NOTE = 'What the model sees at the top of this session.'
+function ContextSheet({
+  session,
+  open,
+  onOpenChange,
+}: {
+  session: string
+  open: boolean
+  onOpenChange(o: boolean): void
+}) {
+  return (
+    <Sheet open={open} onOpenChange={onOpenChange}>
+      <SheetContent className="w-full sm:w-[740px] sm:max-w-[740px]">
+        <SheetHeader>
+          <SheetTitle>Context</SheetTitle>
+          <SheetDescription>{CONTEXT_VIEW_NOTE}</SheetDescription>
+        </SheetHeader>
+        <ContextViewBody session={session} />
+      </SheetContent>
+    </Sheet>
+  )
+}
+
+export const PROMPT_NOTE = PROMPT_VIEW_NOTE
 
 /** The session's system prompt, in `PromptSheet` or a `prompt` tile; read while mounted. */
 export function PromptBody({ session, className }: { session: string; className?: string }) {
-  const canQuery1 = useQuerySupport(["get_prompt"])
-  const api = useApi()
-  const { data, error } = useQuery({
-    queryKey: queryKeys.prompt(session),
-    queryFn: () => api.get_prompt(session),
-    enabled: canQuery1,
-  })
-  return (
-    <pre className={cn('mx-4 mb-4 min-h-0 flex-1 overflow-auto rounded-xl bg-layer-2 p-4 font-mono text-xs leading-5 whitespace-pre-wrap', className)}>
-      {error ? (error instanceof Error ? error.message : String(error)) : (data ?? 'Loading…')}
-    </pre>
-  )
+  return <PromptViewBody session={session} className={className} />
 }
 
 
@@ -339,16 +351,17 @@ export function SessionMenu({ session }: { session: string }) {
 
   const focused = usePanes((s) => s.focused === session)
   /** Desktop: beside the chat as a tile; the sheet stays for phones and chats outside the pane tree. */
-  const show = (s: 'prompt' | 'jobs') => {
+  const show = (s: 'prompt' | 'context' | 'jobs') => {
     if (!tileable(session)) setSheet(s)
     else if (s === 'prompt') openPromptTile(session)
+    else if (s === 'context') openContextTile(session)
     else openJobsTile(session)
   }
   useEffect(() => {
     if (!focused) return
     const on = (e: Event) => {
       const s = surfaceOf(e)
-      if (s === 'prompt' || s === 'jobs') show(s)
+      if (s === 'prompt' || s === 'context' || s === 'jobs') show(s)
     }
     window.addEventListener('theuth:open', on)
     return () => window.removeEventListener('theuth:open', on)
@@ -530,6 +543,7 @@ export function SessionMenu({ session }: { session: string }) {
             Harvest knowledge
           </DropdownMenuItem>
           <DropdownMenuItem onSelect={() => show('prompt')}>Show prompt</DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => show('context')}>Context</DropdownMenuItem>
           <DropdownMenuItem onSelect={() => show('jobs')}>Jobs</DropdownMenuItem>
           {/* 214 D6: the chat's project's task graph beside it (the page where nothing tiles). */}
           <DropdownMenuItem
@@ -578,6 +592,11 @@ export function SessionMenu({ session }: { session: string }) {
       <PromptSheet
         session={session}
         open={sheet === 'prompt'}
+        onOpenChange={(o) => !o && setSheet(null)}
+      />
+      <ContextSheet
+        session={session}
+        open={sheet === 'context'}
         onOpenChange={(o) => !o && setSheet(null)}
       />
       <JobsSheet

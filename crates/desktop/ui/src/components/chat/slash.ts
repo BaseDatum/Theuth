@@ -118,6 +118,7 @@ export const COMMANDS: readonly { name: string; hint: string; desc: string }[] =
   },
   { name: '/logout', hint: '<name>', desc: 'forget a login' },
   { name: '/prompt', hint: '', desc: 'show the assembled system prompt' },
+  { name: '/context', hint: '', desc: 'inspect what the model sees as context blocks' },
   { name: '/agents', hint: '', desc: 'subagents of this session' },
   {
     name: '/jobs',
@@ -279,7 +280,7 @@ export function isCommand(line: string, skills: readonly string[] | null, plugin
 }
 
 /** Surfaces a command can open via `theuth:open`: the header's, and (215 C1) `model`, the composer's `ComposerModel`. */
-export type Surface = 'model' | 'prompt' | 'jobs' | 'todos' | 'memory'
+export type Surface = 'model' | 'prompt' | 'context' | 'jobs' | 'todos' | 'memory'
 
 export function openSurface(surface: Surface): void {
   window.dispatchEvent(new CustomEvent('theuth:open', { detail: surface }))
@@ -288,7 +289,7 @@ export function openSurface(surface: Surface): void {
 /** `theuth:open` detail, when it names a surface. */
 export function surfaceOf(e: Event): Surface | null {
   const d: unknown = e instanceof CustomEvent ? e.detail : null
-  return d === 'model' || d === 'prompt' || d === 'jobs' || d === 'todos' || d === 'memory' ? d : null
+  return d === 'model' || d === 'prompt' || d === 'context' || d === 'jobs' || d === 'todos' || d === 'memory' ? d : null
 }
 
 type Navigate = UseNavigateResult<string>
@@ -791,6 +792,8 @@ export async function run(line: string, ctx: Ctx): Promise<void> {
     }
     case '/prompt':
       return openSurface('prompt')
+    case '/context':
+      return openSurface('context')
     case '/agents':
       need(session)
       toast('Subagents are listed under this chat in the sidebar')

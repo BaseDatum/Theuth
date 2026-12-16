@@ -138,6 +138,7 @@ pub mod communication;
 pub mod compact;
 pub mod context;
 pub mod context_marks;
+pub mod context_view;
 pub mod continuation;
 pub mod correction_pin;
 mod diff_output;
@@ -361,6 +362,9 @@ pub use compact::CompactStyle;
 pub use context::{
     ContextAttachment, ContextBreakdown, ContextEntry, ContextItem, ContextKind, ContextOwner,
     ContextPiece, ContextRemoval, ContextSnapshot, ContextTarget,
+};
+pub use context_view::{
+    ContextBlock, ContextBlockKind, ContextBlockMark, ContextCacheState, ContextView,
 };
 pub use cost::{
     CallId, CallKind, CallStatus, ChildCost, CostBucket, CostObservation, CostScope, Coverage,
@@ -1794,6 +1798,16 @@ pub struct ContextItems {
 /// (`system_tokens: 0`, no calibration). `Err("unknown session")`.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct SessionContextBreakdown {
+    /// Target session.
+    pub session: SessionId,
+}
+
+/// `ask` → `Result<ContextView, String>`: the assembled model's-eye context for
+/// a session's next (or last) turn — system prompt sections, grouped tool
+/// definitions, memory/ledger/log markers, messages, tool calls/results,
+/// attachments, notes, and pin/trim marks, in exact request order.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct SessionContextView {
     /// Target session.
     pub session: SessionId,
 }
