@@ -95,11 +95,11 @@ impl Store {
 
     /// Names of every project row whose status is `'archived'`.
     pub async fn archived_project_names(&self) -> anyhow::Result<Vec<String>> {
-        Ok(sqlx::query_scalar(
-            "SELECT name FROM projects WHERE status = 'archived' ORDER BY name",
+        Ok(
+            sqlx::query_scalar("SELECT name FROM projects WHERE status = 'archived' ORDER BY name")
+                .fetch_all(&self.read)
+                .await?,
         )
-        .fetch_all(&self.read)
-        .await?)
     }
 
     /// The row of project `name`, if any.
@@ -427,7 +427,7 @@ mod tests {
 
     #[tokio::test]
     async fn record_table_no_wire_bump() {
-        assert_eq!(crate::store::SESSIONS_WIRE_SCHEMA, 96);
+        assert_eq!(crate::store::SESSIONS_WIRE_SCHEMA, 106);
         assert!(
             !super::super::capture::ATTACHED
                 .iter()

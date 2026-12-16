@@ -64,13 +64,13 @@ pub mod communication;
 pub mod contact_files;
 pub mod contacts;
 pub mod context_marks;
-pub mod loadouts;
-pub mod mcp_apps;
 pub mod dreaming;
 pub mod durability;
 pub mod endless;
 pub mod harness;
 mod knowledge_harvester;
+pub mod loadouts;
+pub mod mcp_apps;
 mod moved;
 pub mod project_envs;
 pub mod projects;
@@ -842,8 +842,9 @@ const ROOT_HOPS: usize = 32;
 /// **92 (232):** `0092_session_environments` adds `sessions.environments`.
 /// **95:** `0095_remote_parent` adds `sessions.remote_parent_session` and
 /// `sessions.remote_parent_engine`. **96:** `0096_remote_engine` adds
-/// `sessions.remote_engine`.
-pub const SESSIONS_WIRE_SCHEMA: u32 = 96;
+/// `sessions.remote_engine`. **106:** `0106_cache_write_split` adds
+/// `model_calls.cache_write_5m_tokens` and `model_calls.cache_write_1h_tokens`.
+pub const SESSIONS_WIRE_SCHEMA: u32 = 106;
 
 impl Store {
     /// Open (creating) the database in WAL mode and run migrations. Two
@@ -6031,7 +6032,7 @@ mod tests {
     #[tokio::test]
     async fn sessions_wire_schema_tracks_the_replicated_columns() {
         const SNAPSHOT: (u32, &str) = (
-            96,
+            106,
             "sessions: id,created_at,title,model,parent,name,effort,cut_at,agent,acp_session,cwd,updated_at,pinned,todo_version,context_revision,scope,alias,project,archived,tags,harness_model,unattended,owner,epoch,desk,harness_commands,context_size,acp_skills,last_stop,finished_at,kind,memory,endless_base,endless_filter,endless_view_bytes,budget,observed_source,observed_state,observed_stop,observed_cancel,observed_description,observed_tool_call,observed_detail,observed_cursor,observed_cost_rule,notebook,acp_previous,endless_paused,endless_spend_override,endless_model,endless_agent_model,approvals,communication,contact_inbox,hidden_tools,endless_effort,endless_agent_effort,knowledge_identity,endless_tail_mode,endless_tail_low,endless_tail_high,always_ask,mesh_id,stream_of,stream_fork_seq,environments,remote_parent_session,remote_parent_engine,remote_engine
 messages: session_id,seq,body,excluded,vision,at,thinking_ms,advisory,channel,moved,peer
 epochs: session_id,n,at_seq,tail_from,head,created_at,excluded
@@ -6039,7 +6040,7 @@ todo_snapshots: session_id,at_seq,k,source,items
 errors: id,session_id,at_seq,text
 inner_calls: session_id,parent_id,n,at_seq,name,args,output,is_error,files,at
 reminders: id,session,message,set_at,fires_at,seconds
-model_calls: call_id,owner_id,request_id,attempt,turn_id,kind,status,provider,requested_model,served_model,provider_request_id,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,context_tokens,returned_nanos,returned_currency,returned_source,estimated_nanos,estimated_currency,estimate_source,unknown_reason,coverage,source_metadata,created_at,dispatched_at,settled_at
+model_calls: call_id,owner_id,request_id,attempt,turn_id,kind,status,provider,requested_model,served_model,provider_request_id,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,context_tokens,returned_nanos,returned_currency,returned_source,estimated_nanos,estimated_currency,estimate_source,unknown_reason,coverage,source_metadata,created_at,dispatched_at,settled_at,cache_write_5m_tokens,cache_write_1h_tokens
 remote_meters: id,owner_id,origin,external_session,epoch,source,currency,baseline_nanos,high_water_nanos,attributed_nanos,baseline_kind,scope,coverage,coverage_boundary,last_report_id,source_metadata,updated_at
 turn_steps: session_id,turn_id,n,kind,at_seq,call_id,payload,at
 tool_calls: session_id,call_id,turn_id,at_seq,name,args,risk,state,attempt,started_at,finished_at,output,is_error,files

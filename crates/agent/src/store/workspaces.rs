@@ -11,11 +11,8 @@ use crate::workspaces::{
 };
 
 /// The replicated workspace tables, attached by [`Store::replicate_records`].
-pub const WORKSPACE_TABLES: [&str; 3] = [
-    "workspaces",
-    "workspace_projects",
-    "workspace_environments",
-];
+pub const WORKSPACE_TABLES: [&str; 3] =
+    ["workspaces", "workspace_projects", "workspace_environments"];
 
 /// One-time `local_meta` marker written after re-announcing workspace rows on upgrade (design 233 §11).
 pub const WORKSPACES_REANNOUNCED_META_KEY: &str = "workspaces_reannounced_v1";
@@ -722,12 +719,11 @@ impl Store {
 
         let mut emptied = Vec::new();
         for ws_id in affected_ws {
-            let live: Option<i64> = sqlx::query_scalar(
-                "SELECT 1 FROM workspaces WHERE id = ? AND deleted_ms IS NULL",
-            )
-            .bind(&ws_id)
-            .fetch_optional(&mut *tx)
-            .await?;
+            let live: Option<i64> =
+                sqlx::query_scalar("SELECT 1 FROM workspaces WHERE id = ? AND deleted_ms IS NULL")
+                    .bind(&ws_id)
+                    .fetch_optional(&mut *tx)
+                    .await?;
             if live.is_none() {
                 continue;
             }
@@ -841,13 +837,12 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(w1.projects, ["Beta", "Gamma"]);
-        let present_alpha: i64 = sqlx::query_scalar(
-            "SELECT present FROM workspace_projects WHERE id = ?",
-        )
-        .bind(synthetic_key("ws-1", "Alpha"))
-        .fetch_one(&store.read)
-        .await
-        .unwrap();
+        let present_alpha: i64 =
+            sqlx::query_scalar("SELECT present FROM workspace_projects WHERE id = ?")
+                .bind(synthetic_key("ws-1", "Alpha"))
+                .fetch_one(&store.read)
+                .await
+                .unwrap();
         assert_eq!(present_alpha, 0);
 
         let w1 = store
@@ -878,10 +873,11 @@ mod tests {
         assert!(store.delete_workspace("ws-1", 500).await.unwrap());
         assert!(!store.delete_workspace("ws-1", 600).await.unwrap());
         assert!(store.workspace_get("ws-1").await.unwrap().is_none());
-        let row_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM workspaces WHERE id = 'ws-1'")
-            .fetch_one(&store.read)
-            .await
-            .unwrap();
+        let row_count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM workspaces WHERE id = 'ws-1'")
+                .fetch_one(&store.read)
+                .await
+                .unwrap();
         assert_eq!(row_count, 1, "soft delete must never DELETE the row");
         // Cannot recreate or update a deleted id.
         assert!(
@@ -1027,19 +1023,18 @@ mod tests {
                 mode: "on".into(),
             }]
         );
-        let present: i64 = sqlx::query_scalar(
-            "SELECT present FROM workspace_environments WHERE id = ?",
-        )
-        .bind(synthetic_key("ws-e", "prod"))
-        .fetch_one(&store.read)
-        .await
-        .unwrap();
+        let present: i64 =
+            sqlx::query_scalar("SELECT present FROM workspace_environments WHERE id = ?")
+                .bind(synthetic_key("ws-e", "prod"))
+                .fetch_one(&store.read)
+                .await
+                .unwrap();
         assert_eq!(present, 0);
     }
 
     #[tokio::test]
     async fn workspace_tables_do_not_bump_session_wire_schema() {
-        assert_eq!(crate::store::SESSIONS_WIRE_SCHEMA, 96);
+        assert_eq!(crate::store::SESSIONS_WIRE_SCHEMA, 106);
         for t in WORKSPACE_TABLES {
             assert!(
                 !super::super::capture::ATTACHED.iter().any(|(a, _)| *a == t),
@@ -1171,9 +1166,17 @@ mod tests {
         let (b, eb, _hb, _db) = open_rep("ws-reannounce-b").await;
         let mut a_feed = ea.subscribe();
 
-        a.create_workspace("ws-1", "Client A", &["Alpha".into()], None, None, Some("a0"), 1)
-            .await
-            .unwrap();
+        a.create_workspace(
+            "ws-1",
+            "Client A",
+            &["Alpha".into()],
+            None,
+            None,
+            Some("a0"),
+            1,
+        )
+        .await
+        .unwrap();
         a.set_workspace_environment("ws-1", "dev", true, "on")
             .await
             .unwrap();

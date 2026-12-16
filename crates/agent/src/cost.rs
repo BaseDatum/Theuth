@@ -242,8 +242,14 @@ pub struct CostObservation {
     pub output_tokens: Option<u32>,
     /// Prompt tokens served from cache.
     pub cache_read_tokens: Option<u32>,
-    /// Prompt tokens written to cache.
+    /// Prompt tokens written to cache (total across all TTLs).
     pub cache_write_tokens: Option<u32>,
+    /// Prompt tokens written to Anthropic's 5-minute ephemeral cache.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write_5m_tokens: Option<u32>,
+    /// Prompt tokens written to Anthropic's 1-hour ephemeral cache.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write_1h_tokens: Option<u32>,
     /// Current context size after the call.
     pub context_tokens: Option<u32>,
     /// Provider namespace.

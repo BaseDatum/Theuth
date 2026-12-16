@@ -47,6 +47,8 @@ pub enum CallKind {
     ApprovalExplain,
     /// 245: one-shot, schema-typed model call from a Monty python cell (`invoke`).
     Invoke,
+    /// Background prompt-cache keep-warm call.
+    KeepWarm,
 }
 
 impl CallKind {
@@ -68,6 +70,7 @@ impl CallKind {
             Self::CellNudge => "cell_nudge",
             Self::ApprovalExplain => "approval_explain",
             Self::Invoke => "invoke",
+            Self::KeepWarm => "keep_warm",
         }
     }
 }
@@ -97,6 +100,7 @@ impl FromStr for CallKind {
             "cell_nudge" => Ok(Self::CellNudge),
             "approval_explain" => Ok(Self::ApprovalExplain),
             "invoke" => Ok(Self::Invoke),
+            "keep_warm" => Ok(Self::KeepWarm),
             _ => Err(format!("unknown CallKind: {s:?}")),
         }
     }
@@ -208,6 +212,7 @@ mod tests {
             CallKind::CellNudge,
             CallKind::ApprovalExplain,
             CallKind::Invoke,
+            CallKind::KeepWarm,
         ] {
             assert_eq!(k.as_str().parse::<CallKind>().unwrap(), k);
         }

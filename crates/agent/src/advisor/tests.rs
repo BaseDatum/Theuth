@@ -1597,6 +1597,7 @@ async fn consult_gates(r: &mut Rig) {
         output,
         cache_read: None,
         cache_write: None,
+        cache_write_1h: None,
     };
     use crate::supervisor::advisor::pairing_warning;
     assert_eq!(

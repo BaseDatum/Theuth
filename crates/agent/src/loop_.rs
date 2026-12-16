@@ -4032,7 +4032,11 @@ impl Message<MarkStopping> for Session {
 impl Message<AbortTurnTaskForTest> for Session {
     type Reply = bool;
 
-    async fn handle(&mut self, _: AbortTurnTaskForTest, _: &mut Context<Self, Self::Reply>) -> bool {
+    async fn handle(
+        &mut self,
+        _: AbortTurnTaskForTest,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> bool {
         let Some(task) = self.turn_task.as_ref() else {
             return false;
         };
@@ -4182,7 +4186,7 @@ fn advisory_input(
 /// - **HOLD / REFUSE** even inside an owner-driven tree (background side calls):
 ///   `Title` (auto-title — owner sees default/untitled name until resume),
 ///   `Consult` (advisor — owner sees no background advisor nudges until resume),
-///   `Dream`, `Autoresearch`, `CodeMap`, `CellNudge`, `Polish`.
+///   `Dream`, `Autoresearch`, `CodeMap`, `CellNudge`, `Polish`, `KeepWarm`.
 #[inline]
 pub(crate) fn side_call_allowed_while_paused(kind: CallKind) -> bool {
     matches!(
@@ -6082,8 +6086,17 @@ fn observe(usage: Option<&genai::chat::Usage>, model: &Resolved) -> CostObservat
     obs.input_tokens = tokens(u.prompt_tokens);
     obs.output_tokens = tokens(u.completion_tokens);
     let details = u.prompt_tokens_details.as_ref();
+    let cw_details = details.and_then(|d| d.cache_creation_details.as_ref());
     obs.cache_read_tokens = tokens(details.and_then(|d| d.cached_tokens));
-    obs.cache_write_tokens = tokens(details.and_then(|d| d.cache_creation_tokens));
+    obs.cache_write_5m_tokens = tokens(cw_details.and_then(|d| d.ephemeral_5m_tokens));
+    obs.cache_write_1h_tokens = tokens(cw_details.and_then(|d| d.ephemeral_1h_tokens));
+    obs.cache_write_tokens =
+        tokens(details.and_then(|d| d.cache_creation_tokens)).or_else(|| {
+            match (obs.cache_write_5m_tokens, obs.cache_write_1h_tokens) {
+                (None, None) => None,
+                (a, b) => Some(a.unwrap_or(0).saturating_add(b.unwrap_or(0))),
+            }
+        });
     obs.context_tokens = match (obs.input_tokens, obs.output_tokens) {
         (None, None) => None,
         (i, o) => Some(i.unwrap_or(0).saturating_add(o.unwrap_or(0))),
@@ -6104,22 +6117,20 @@ fn observe(usage: Option<&genai::chat::Usage>, model: &Resolved) -> CostObservat
 
 /// Catalog rates (USD per million) × this call's tokens. `input_tokens` is the
 /// whole prompt (genai sums cache reads and writes into it), so the uncached
-/// part is what remains after both cache buckets; a cache rate the catalog
-/// lacks falls back to the input rate.
+/// part is what remains after both cache buckets; when the 5m/1h cache-write
+/// split is present, 1h writes use `rates.cache_write_1h_rate()` (2x base) and
+/// 5m writes use `rates.cache_write_5m_rate()`; otherwise all cache writes use
+/// the single `cache_write` rate (falling back to `input`).
 fn estimate(obs: &CostObservation, rates: &models::Cost) -> Money {
-    let read = obs.cache_read_tokens.unwrap_or(0);
-    let write = obs.cache_write_tokens.unwrap_or(0);
-    let uncached = obs
-        .input_tokens
-        .unwrap_or(0)
-        .saturating_sub(read)
-        .saturating_sub(write);
-    let usd = f64::from(uncached) * rates.input
-        + f64::from(read) * rates.cache_read.unwrap_or(rates.input)
-        + f64::from(write) * rates.cache_write.unwrap_or(rates.input)
-        + f64::from(obs.output_tokens.unwrap_or(0)) * rates.output;
-    Money::from_f64(usd / 1e6, "USD")
-        .unwrap_or_else(|_| Money::from_f64(0.0, "USD").expect("zero USD"))
+    let usd = rates.estimate_usd(
+        u64::from(obs.input_tokens.unwrap_or(0)),
+        u64::from(obs.output_tokens.unwrap_or(0)),
+        u64::from(obs.cache_read_tokens.unwrap_or(0)),
+        u64::from(obs.cache_write_tokens.unwrap_or(0)),
+        obs.cache_write_5m_tokens.map(u64::from),
+        obs.cache_write_1h_tokens.map(u64::from),
+    );
+    Money::from_f64(usd, "USD").unwrap_or_else(|_| Money::from_f64(0.0, "USD").expect("zero USD"))
 }
 
 /// `history[hint_since..]` for a knowledge-hint round. A cursor left past
@@ -7626,7 +7637,12 @@ impl Turn {
         {
             let mut current = self.shared.model.lock().unwrap_or_else(|p| p.into_inner());
             let effort = current.effort.take().filter(|_| keep_effort);
-            *current = Current::new(primary.clone(), None, &self.shared.client, &self.shared.auth);
+            *current = Current::new(
+                primary.clone(),
+                None,
+                &self.shared.client,
+                &self.shared.auth,
+            );
             current.effort = effort;
         }
         if let Some(e) = &self.shared.endless {
@@ -7639,7 +7655,12 @@ impl Turn {
                     .and_then(crate::effort_of),
             );
         }
-        if let Err(e) = self.shared.store.set_model(self.shared.id, &primary.id).await {
+        if let Err(e) = self
+            .shared
+            .store
+            .set_model(self.shared.id, &primary.id)
+            .await
+        {
             tracing::warn!(session = %self.shared.id, "model fallback revert: set_model: {e:#}");
         }
         tracing::info!(
@@ -13445,8 +13466,7 @@ impl Turn {
                 display.push(']');
             }
             // Design 246: persist captured MCP App view snapshot + content-addressed HTML blob.
-            let mcp_app = if let Some(mut cap) =
-                tools::take_mcp_app_capture(session, &call.call_id)
+            let mcp_app = if let Some(mut cap) = tools::take_mcp_app_capture(session, &call.call_id)
             {
                 tools::secrets::redact_value(&mut cap.content);
                 if let Some(s) = cap.structured_content.as_mut() {
@@ -19563,6 +19583,7 @@ mod tests {
                     output: 15.0,
                     cache_read: Some(0.3),
                     cache_write: Some(3.75),
+                    cache_write_1h: None,
                 }),
                 reasoning: false,
                 tool_call: false,
@@ -19587,6 +19608,153 @@ mod tests {
             &priced,
         );
         assert!(reported.estimated.is_none() && reported.returned.is_some());
+    }
+
+    #[tokio::test]
+    async fn observe_and_store_anthropic_cache_write_split_opus_and_sonnet_5_5() {
+        let dir = crate::test_dir("kw-split-observe");
+        let store = Store::open(&dir.path().join("sessions.sqlite"), None)
+            .await
+            .unwrap();
+        let owner = SessionId::new();
+        store
+            .create_session(owner, "anthropic/claude-opus-5-5", None, None, None)
+            .await
+            .unwrap();
+        let catalog = models::Catalog::load(Path::new("/unused"));
+
+        let usage_with_split = genai::chat::Usage {
+            prompt_tokens: Some(1_000_000),
+            completion_tokens: Some(50_000),
+            prompt_tokens_details: Some(genai::chat::PromptTokensDetails {
+                cached_tokens: Some(200_000),
+                cache_creation_tokens: Some(700_000),
+                cache_creation_details: Some(genai::chat::CacheCreationDetails {
+                    ephemeral_5m_tokens: Some(300_000),
+                    ephemeral_1h_tokens: Some(400_000),
+                }),
+                audio_tokens: None,
+            }),
+            ..Default::default()
+        };
+        let usage_without_split = genai::chat::Usage {
+            prompt_tokens: Some(1_000_000),
+            completion_tokens: Some(50_000),
+            prompt_tokens_details: Some(genai::chat::PromptTokensDetails {
+                cached_tokens: Some(200_000),
+                cache_creation_tokens: Some(700_000),
+                cache_creation_details: None,
+                audio_tokens: None,
+            }),
+            ..Default::default()
+        };
+
+        // 100k uncached + 200k read + 300k 5m write + 400k 1h write + 50k out:
+        // Opus 5.5:   (100k*4 + 200k*0.2 + 300k*5   + 400k*8 + 50k*20)/1e6 = $6.14 (split), $4.94 (unsplit)
+        // Sonnet 5.5: (100k*2 + 200k*0.1 + 300k*2.5 + 400k*4 + 50k*10)/1e6 = $3.07 (split), $2.47 (unsplit)
+        for (model_id, split_nanos, legacy_nanos) in [
+            (
+                "anthropic/claude-opus-5-5",
+                6_140_000_000i64,
+                4_940_000_000i64,
+            ),
+            (
+                "anthropic/claude-sonnet-5-5",
+                3_070_000_000i64,
+                2_470_000_000i64,
+            ),
+        ] {
+            let resolved = catalog.resolve(model_id, &|_| true).unwrap();
+
+            // With 5m/1h split: both counts stored, total kept in cache_write_tokens, 1h priced at 2x.
+            let obs = observe(Some(&usage_with_split), &resolved);
+            assert_eq!(obs.cache_write_tokens, Some(700_000));
+            assert_eq!(obs.cache_write_5m_tokens, Some(300_000));
+            assert_eq!(obs.cache_write_1h_tokens, Some(400_000));
+            assert_eq!(
+                obs.estimated.as_ref().map(|m| m.nanos as i64),
+                Some(split_nanos),
+                "{model_id} split"
+            );
+            let call = store
+                .reserve_call(
+                    owner,
+                    &format!("split-{model_id}"),
+                    0,
+                    None,
+                    CallKind::Round,
+                    Some("anthropic"),
+                    Some(model_id),
+                )
+                .await
+                .unwrap();
+            store.mark_dispatched(&call).await.unwrap();
+            store
+                .settle_call(&call, CallStatus::Settled, obs)
+                .await
+                .unwrap();
+
+            let row: (Option<i64>, Option<i64>, Option<i64>, Option<i64>) = sqlx::query_as(
+                "SELECT cache_write_tokens, cache_write_5m_tokens, cache_write_1h_tokens, estimated_nanos \
+                 FROM model_calls WHERE call_id = ?",
+            )
+            .bind(&call.0)
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+            assert_eq!(
+                row,
+                (
+                    Some(700_000),
+                    Some(300_000),
+                    Some(400_000),
+                    Some(split_nanos)
+                ),
+                "{model_id} stored split row"
+            );
+
+            // Without split: split columns stay NULL and pricing matches today's 1.25x rate.
+            let legacy_obs = observe(Some(&usage_without_split), &resolved);
+            assert_eq!(legacy_obs.cache_write_tokens, Some(700_000));
+            assert_eq!(legacy_obs.cache_write_5m_tokens, None);
+            assert_eq!(legacy_obs.cache_write_1h_tokens, None);
+            assert_eq!(
+                legacy_obs.estimated.as_ref().map(|m| m.nanos as i64),
+                Some(legacy_nanos),
+                "{model_id} without split"
+            );
+            let legacy_call = store
+                .reserve_call(
+                    owner,
+                    &format!("legacy-{model_id}"),
+                    0,
+                    None,
+                    CallKind::Round,
+                    Some("anthropic"),
+                    Some(model_id),
+                )
+                .await
+                .unwrap();
+            store.mark_dispatched(&legacy_call).await.unwrap();
+            store
+                .settle_call(&legacy_call, CallStatus::Settled, legacy_obs)
+                .await
+                .unwrap();
+
+            let legacy_row: (Option<i64>, Option<i64>, Option<i64>, Option<i64>) = sqlx::query_as(
+                "SELECT cache_write_tokens, cache_write_5m_tokens, cache_write_1h_tokens, estimated_nanos \
+                 FROM model_calls WHERE call_id = ?",
+            )
+            .bind(&legacy_call.0)
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+            assert_eq!(
+                legacy_row,
+                (Some(700_000), None, None, Some(legacy_nanos)),
+                "{model_id} stored unsplit row"
+            );
+        }
     }
 
     /// Every `AgentEvent` published on a runtime, in order.
@@ -24176,10 +24344,7 @@ mod tests {
                 .create_session(id, "fake/m", None, None, None)
                 .await
                 .unwrap();
-            store
-                .set_session_memory(id, MemoryMode::Log)
-                .await
-                .unwrap();
+            store.set_session_memory(id, MemoryMode::Log).await.unwrap();
             store
                 .set_endless_tail(
                     id,
@@ -24262,7 +24427,10 @@ mod tests {
             assert_eq!(turn.state.history[turn.hint_since].0, s5);
 
             let view = turn.log_tail(&log, 200_000, false, false).await.unwrap();
-            assert!(view.trimmed, "log_tail should trigger trim (pin={pin_prefix})");
+            assert!(
+                view.trimmed,
+                "log_tail should trigger trim (pin={pin_prefix})"
+            );
 
             let kept_seqs: Vec<i64> = turn.state.history.iter().map(|(s, _)| *s).collect();
             let expected_seqs = if pin_prefix {
@@ -24537,10 +24705,7 @@ mod tests {
         fn event(&self, event: &tracing::Event<'_>) {
             let mut v = LogVisitor(String::new());
             event.record(&mut v);
-            self.0
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .push(v.0);
+            self.0.lock().unwrap_or_else(|p| p.into_inner()).push(v.0);
         }
         fn enter(&self, _: &tracing::span::Id) {}
         fn exit(&self, _: &tracing::span::Id) {}
@@ -24575,7 +24740,11 @@ mod tests {
             while hits.load(Ordering::SeqCst) == 0 && tokio::time::Instant::now() < hit_deadline {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
-            assert_eq!(hits.load(Ordering::SeqCst), 1, "first turn must reach model");
+            assert_eq!(
+                hits.load(Ordering::SeqCst),
+                1,
+                "first turn must reach model"
+            );
             assert!(actor.ask(IsRunning).await.unwrap());
 
             // 2. Queue a follow-up input behind the running turn.
@@ -24617,8 +24786,10 @@ mod tests {
             let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
             while tokio::time::Instant::now() < deadline && !saw_queued_finished {
                 match tokio::time::timeout(Duration::from_millis(100), rx.recv()).await {
-                    Ok(Some(AgentEvent::Error { session, message, .. }))
-                        if session == id && message.contains("exited without handing back state") =>
+                    Ok(Some(AgentEvent::Error {
+                        session, message, ..
+                    })) if session == id
+                        && message.contains("exited without handing back state") =>
                     {
                         saw_error = true;
                     }

@@ -278,7 +278,7 @@ async fn legs_reconcile_with_the_ledger() {
     )
     .await as u64;
     let rate = r.prices.rate(HAIKU).unwrap();
-    let repriced = Prices::estimate(rate, 2000, 300, 1000, 500);
+    let repriced = Prices::estimate(rate, 2000, 300, 1000, 500, None, None);
     assert!(repriced > 0);
     assert_eq!(total(&f, Some(0)), 100_000_000, "known");
     assert_eq!(
@@ -1210,9 +1210,18 @@ async fn measure_on_a_real_ledger() {
             .fetch_one(store.pool())
             .await
             .unwrap();
-    type Tok = (String, Option<i64>, Option<i64>, Option<i64>, Option<i64>);
+    type Tok = (
+        String,
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+        Option<i64>,
+    );
     let unpriced_tok: Vec<Tok> = sqlx::query_as(
-        "SELECT requested_model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens \
+        "SELECT requested_model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, \
+         cache_write_5m_tokens, cache_write_1h_tokens \
          FROM model_calls WHERE status <> 'not_dispatched' AND returned_nanos IS NULL AND estimated_nanos IS NULL \
          AND (input_tokens IS NOT NULL OR output_tokens IS NOT NULL)",
     )
@@ -1220,12 +1229,13 @@ async fn measure_on_a_real_ledger() {
     .await
     .unwrap();
     let n = |v: Option<i64>| v.map_or(0, |v| v as u64);
+    let opt = |v: Option<i64>| v.and_then(|v| u64::try_from(v).ok());
     let repriced: u64 = unpriced_tok
         .iter()
-        .filter_map(|(m, i, o, cr, cw)| {
+        .filter_map(|(m, i, o, cr, cw, cw5, cw1)| {
             prices
                 .rate(m)
-                .map(|r| Prices::estimate(r, n(*i), n(*o), n(*cr), n(*cw)))
+                .map(|r| Prices::estimate(r, n(*i), n(*o), n(*cr), n(*cw), opt(*cw5), opt(*cw1)))
         })
         .sum();
 
@@ -1356,4 +1366,177 @@ fn harness_model_names_the_vendor() {
         harness_model("claude-acp", "anthropic/opus".into()),
         "anthropic/opus"
     );
+}
+
+#[tokio::test]
+async fn keep_warm_kind_appears_as_own_row_in_cube_and_calls() {
+    let r = rig().await;
+    let me = SessionId::new();
+    r.store
+        .create_session(me, "anthropic/claude-opus-5-5", None, None, None)
+        .await
+        .unwrap();
+    call(
+        &r.store,
+        me,
+        CallKind::Round,
+        "anthropic/claude-opus-5-5",
+        CallStatus::Settled,
+        CostObservation {
+            estimated: Some(usd(0.50)),
+            ..tokens(10_000, 1_000, 8_000, 0)
+        },
+    )
+    .await;
+    call(
+        &r.store,
+        me,
+        CallKind::KeepWarm,
+        "anthropic/claude-opus-5-5",
+        CallStatus::Settled,
+        CostObservation {
+            estimated: Some(usd(0.05)),
+            ..tokens(10_000, 10, 9_000, 1_000)
+        },
+    )
+    .await;
+
+    let cube = Cube::build(&r.store, &r.catalog, &r.prices, "e")
+        .await
+        .unwrap()
+        .answer(None);
+    assert!(
+        cube.kinds.iter().any(|k| k == "keep_warm"),
+        "kinds={:?}",
+        cube.kinds
+    );
+    assert!(
+        cube.kinds.iter().any(|k| k == "round"),
+        "kinds={:?}",
+        cube.kinds
+    );
+    let mut by_kind: BTreeMap<String, (u64, u32)> = BTreeMap::new();
+    for i in 0..cube.cells.hour.len() {
+        let kind = cube.kinds[cube.cells.kind[i] as usize].clone();
+        let entry = by_kind.entry(kind).or_default();
+        entry.0 += cube.cells.nanos[i];
+        entry.1 += cube.cells.calls[i];
+    }
+    assert_eq!(by_kind.get("round"), Some(&(500_000_000, 1)));
+    assert_eq!(by_kind.get("keep_warm"), Some(&(50_000_000, 1)));
+
+    let page = calls::page(
+        &r.store,
+        &r.prices,
+        &[],
+        &CostCallsQuery {
+            kinds: Some(vec!["keep_warm".into()]),
+            ..Default::default()
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(page.calls.len(), 1);
+    assert_eq!(page.calls[0].kind, "keep_warm");
+    assert_eq!(page.calls[0].nanos, Some(50_000_000));
+}
+
+#[tokio::test]
+async fn cache_write_split_repricing_and_old_rows_preserved() {
+    let r = rig().await;
+    let me = SessionId::new();
+    const OPUS: &str = "anthropic/claude-opus-5-5";
+    r.store
+        .create_session(me, OPUS, None, None, None)
+        .await
+        .unwrap();
+
+    // 1) Old settled row (pre-existing estimated_nanos, NULL split columns): never rewritten.
+    let old_call = r
+        .store
+        .reserve_call(
+            me,
+            "old",
+            0,
+            None,
+            CallKind::Round,
+            Some("anthropic"),
+            Some(OPUS),
+        )
+        .await
+        .unwrap();
+    r.store.mark_dispatched(&old_call).await.unwrap();
+    r.store
+        .settle_call(
+            &old_call,
+            CallStatus::Settled,
+            CostObservation {
+                estimated: Some(usd(1.23)),
+                ..tokens(1_000_000, 50_000, 200_000, 700_000)
+            },
+        )
+        .await
+        .unwrap();
+
+    // 2) Unpriced row WITH 5m/1h split: read-time repricing uses 2x for 1h and 1.25x for 5m ($6.14).
+    let split_obs = CostObservation {
+        cache_write_5m_tokens: Some(300_000),
+        cache_write_1h_tokens: Some(400_000),
+        ..tokens(1_000_000, 50_000, 200_000, 700_000)
+    };
+    call(
+        &r.store,
+        me,
+        CallKind::KeepWarm,
+        OPUS,
+        CallStatus::Settled,
+        split_obs,
+    )
+    .await;
+
+    // 3) Unpriced row WITHOUT split: read-time repricing keeps today's 1.25x pricing ($4.94).
+    call(
+        &r.store,
+        me,
+        CallKind::Title,
+        OPUS,
+        CallStatus::Settled,
+        tokens(1_000_000, 50_000, 200_000, 700_000),
+    )
+    .await;
+
+    let cube = Cube::build(&r.store, &r.catalog, &r.prices, "e")
+        .await
+        .unwrap()
+        .answer(None);
+    let mut by_kind: BTreeMap<String, u64> = BTreeMap::new();
+    for i in 0..cube.cells.hour.len() {
+        let kind = cube.kinds[cube.cells.kind[i] as usize].clone();
+        *by_kind.entry(kind).or_default() += cube.cells.nanos[i];
+    }
+    assert_eq!(by_kind.get("round"), Some(&1_230_000_000));
+    assert_eq!(by_kind.get("keep_warm"), Some(&6_140_000_000));
+    assert_eq!(by_kind.get("title"), Some(&4_940_000_000));
+
+    // cost_calls agrees row-for-row with the cube.
+    let page = calls::page(&r.store, &r.prices, &[], &CostCallsQuery::default(), None)
+        .await
+        .unwrap();
+    let call_nanos: BTreeMap<String, Option<u64>> =
+        page.calls.into_iter().map(|c| (c.kind, c.nanos)).collect();
+    assert_eq!(call_nanos.get("round"), Some(&Some(1_230_000_000)));
+    assert_eq!(call_nanos.get("keep_warm"), Some(&Some(6_140_000_000)));
+    assert_eq!(call_nanos.get("title"), Some(&Some(4_940_000_000)));
+
+    // Confirm the old row in SQLite was not rewritten.
+    let stored: (Option<i64>, Option<i64>, Option<i64>) = sqlx::query_as(
+        "SELECT estimated_nanos, cache_write_5m_tokens, cache_write_1h_tokens \
+         FROM model_calls WHERE call_id = ?",
+    )
+    .bind(&old_call.0)
+    .fetch_one(r.store.pool())
+    .await
+    .unwrap();
+    assert_eq!(stored, (Some(1_230_000_000), None, None));
 }

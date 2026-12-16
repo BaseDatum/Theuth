@@ -207,6 +207,18 @@ test('the ledger kind `invoke` shows as Invoke under its session; an unknown kin
   expect(breakdown(ix, r, { kind: ['invoke'] }, 'owner').map((x) => [x.label, x.usd])).toEqual([['builder', 2]])
 })
 
+test('the ledger kind `keep_warm` shows as Keep warm as its own row; ids, filters and the CSV keep `keep_warm`', () => {
+  const ix = index(cube([{ hour: h('2026-10-04T05:00:00Z'), kind: 0, usd: 2 }, { hour: h('2026-10-04T06:00:00Z'), kind: 1, usd: 0.5 }], { kinds: ['round', 'keep_warm'] }), 'UTC')
+  const r = range('2026-10-04T00:00:00Z', '2026-10-05T00:00:00Z')
+  expect(KIND_LABEL.keep_warm).toBe('Keep warm')
+  expect(breakdown(ix, r, {}, 'kind').map((x) => [x.id, x.label, x.usd])).toEqual([['round', 'round', 2], ['keep_warm', 'Keep warm', 0.5]])
+  expect(options(ix, r, {}).kind.map((x) => [x.id, x.label])).toContainEqual(['keep_warm', 'Keep warm'])
+  const s = series(ix, { ...r, gran: 'day', groupBy: 'kind', metric: 'usd', filters: { kind: ['keep_warm'] } })
+  expect(s.series.map((x) => [x.id, x.label])).toEqual([['keep_warm', 'Keep warm']])
+  expect(s.total).toBe(0.5)
+  expect(toCsv(s, 'usd', false).split('\n')[0]).toBe('bucket_start,bucket,keep_warm,total')
+})
+
 test('the ledger kind `endless` shows as Fractal context; ids, filters and the CSV keep `endless`', () => {
   const ix = index(cube([{ hour: h('2026-10-04T05:00:00Z'), kind: 1, usd: 2 }, { hour: h('2026-10-04T06:00:00Z'), kind: 0, usd: 1 }]), 'UTC')
   const r = range('2026-10-04T00:00:00Z', '2026-10-05T00:00:00Z')

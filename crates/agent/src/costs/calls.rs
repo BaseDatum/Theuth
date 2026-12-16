@@ -65,6 +65,8 @@ fn native(r: CallRowOut, prices: &Prices) -> Option<CostCall> {
                     output.unwrap_or(0),
                     cache_read.unwrap_or(0),
                     cache_write.unwrap_or(0),
+                    t(r.cache_write_5m_tokens),
+                    t(r.cache_write_1h_tokens),
                 )
             }),
             true,

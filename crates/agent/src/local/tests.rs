@@ -351,6 +351,7 @@ async fn local_summary_call_switches_thinking_off_by_chat_template() {
         output: 1.0,
         cache_read: None,
         cache_write: None,
+        cache_write_1h: None,
     });
     let c = compactor_for(cloud, &auth);
     assert!(!c.quiet && c.local.is_none());

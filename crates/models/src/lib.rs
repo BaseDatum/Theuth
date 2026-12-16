@@ -400,9 +400,64 @@ pub struct Cost {
     /// Cache read tokens.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_read: Option<f64>,
-    /// Cache write tokens.
+    /// Cache write tokens (5-minute ephemeral TTL on Anthropic).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_write: Option<f64>,
+    /// 1-hour cache write tokens (Anthropic: 2x base input).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write_1h: Option<f64>,
+}
+
+impl Cost {
+    /// Effective 5-minute (default) cache-write rate in USD per million tokens.
+    pub fn cache_write_5m_rate(&self) -> f64 {
+        self.cache_write.unwrap_or(self.input)
+    }
+
+    /// Effective 1-hour cache-write rate in USD per million tokens: the explicit
+    /// `cache_write_1h` rate when set, else 2x the base input rate (Anthropic's
+    /// documented 1-hour TTL multiplier).
+    pub fn cache_write_1h_rate(&self) -> f64 {
+        self.cache_write_1h.unwrap_or(self.input * 2.0)
+    }
+
+    /// Estimated USD for one call's token counts. `input` is the whole prompt
+    /// (including cache reads and cache writes), so the uncached share is what
+    /// remains after subtracting cache reads and total cache writes.
+    ///
+    /// When `cache_write_5m` or `cache_write_1h` is present, 1-hour writes are
+    /// billed at [`Self::cache_write_1h_rate`] and 5-minute writes (plus any
+    /// unsplit remainder of `cache_write`) at [`Self::cache_write_5m_rate`].
+    /// Calls without the split bill all `cache_write` tokens at
+    /// [`Self::cache_write_5m_rate`].
+    pub fn estimate_usd(
+        &self,
+        input: u64,
+        output: u64,
+        cache_read: u64,
+        cache_write: u64,
+        cache_write_5m: Option<u64>,
+        cache_write_1h: Option<u64>,
+    ) -> f64 {
+        let rate_5m = self.cache_write_5m_rate();
+        let (total_write, write_usd) = if cache_write_5m.is_some() || cache_write_1h.is_some() {
+            let w5 = cache_write_5m.unwrap_or(0);
+            let w1h = cache_write_1h.unwrap_or(0);
+            let split_sum = w5.saturating_add(w1h);
+            let rest = cache_write.saturating_sub(split_sum);
+            let usd = (w5.saturating_add(rest)) as f64 * rate_5m
+                + w1h as f64 * self.cache_write_1h_rate();
+            (cache_write.max(split_sum), usd)
+        } else {
+            (cache_write, cache_write as f64 * rate_5m)
+        };
+        let uncached = input.saturating_sub(cache_read).saturating_sub(total_write);
+        (uncached as f64 * self.input
+            + cache_read as f64 * self.cache_read.unwrap_or(self.input)
+            + write_usd
+            + output as f64 * self.output)
+            / 1e6
+    }
 }
 
 /// Outcome of [`Catalog::resolve`].
@@ -484,9 +539,40 @@ fn vendor_of(family: &str) -> Option<&'static str> {
         .map(|(_, p)| *p)
 }
 
+fn is_anthropic_model(provider: &str, m: &Model) -> bool {
+    provider == "anthropic"
+        || provider == "google-vertex-anthropic"
+        || m.protocol == Some(Protocol::Anthropic)
+        || m.canonical
+            .as_deref()
+            .is_some_and(|c| c.starts_with("anthropic/"))
+        || m.id.starts_with("claude-")
+        || m.id.starts_with("anthropic.claude-")
+        || m.id.starts_with("anthropic/claude-")
+}
+
+/// Fill Anthropic's documented 1-hour cache-write rate (2x base input) when the
+/// catalog lists a 5-minute `cache_write` rate without an explicit `cache_write_1h`.
+fn populate_cache_write_1h(providers: &mut BTreeMap<String, Provider>) {
+    for (pid, p) in providers {
+        for m in p.models.values_mut() {
+            if is_anthropic_model(pid, m)
+                && let Some(c) = m.cost.as_mut()
+                && c.cache_write.is_some()
+                && c.cache_write_1h.is_none()
+            {
+                c.cache_write_1h = Some(c.input * 2.0);
+            }
+        }
+    }
+}
+
 static BUNDLED: LazyLock<BTreeMap<String, Provider>> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("../data/models.json"))
-        .expect("bundled data/models.json is valid")
+    let mut providers: BTreeMap<String, Provider> =
+        serde_json::from_str(include_str!("../data/models.json"))
+            .expect("bundled data/models.json is valid");
+    populate_cache_write_1h(&mut providers);
+    providers
 });
 
 /// 177 E7: the window memory and summary budgets assume for a local model whose
@@ -558,6 +644,7 @@ impl Catalog {
                 }
             }
         }
+        populate_cache_write_1h(&mut providers);
         let mut cat = Catalog { providers, aliases };
         let fills: Vec<(String, String, Model)> = cat
             .providers
@@ -1326,5 +1413,76 @@ mod tests {
             .resolve("claude-sonnet-4-5", &|ns| ns.starts_with("anthropic"))
             .unwrap();
         assert_eq!(r.provider.as_deref(), Some("anthropic"));
+    }
+
+    #[test]
+    fn anthropic_cache_write_1h_rates_and_estimate() {
+        let cat = Catalog {
+            aliases: BTreeMap::new(),
+            providers: BUNDLED.clone(),
+        };
+        let opus = cat
+            .get("anthropic/claude-opus-5-5")
+            .unwrap()
+            .1
+            .cost
+            .unwrap();
+        assert_eq!(opus.input, 4.0);
+        assert_eq!(opus.output, 20.0);
+        assert_eq!(opus.cache_read, Some(0.2));
+        assert_eq!(opus.cache_write, Some(5.0));
+        assert_eq!(opus.cache_write_1h, Some(8.0));
+
+        let sonnet = cat
+            .get("anthropic/claude-sonnet-5-5")
+            .unwrap()
+            .1
+            .cost
+            .unwrap();
+        assert_eq!(sonnet.input, 2.0);
+        assert_eq!(sonnet.output, 10.0);
+        assert_eq!(sonnet.cache_read, Some(0.1));
+        assert_eq!(sonnet.cache_write, Some(2.5));
+        assert_eq!(sonnet.cache_write_1h, Some(4.0));
+
+        // Other Anthropic models also derive 1h = 2x base input.
+        let opus46 = cat
+            .get("anthropic/claude-opus-4-6")
+            .unwrap()
+            .1
+            .cost
+            .unwrap();
+        assert_eq!(opus46.cache_write_1h, Some(opus46.input * 2.0));
+
+        // With 5m/1h split: 100k uncached + 200k read + 300k 5m + 400k 1h + 50k out.
+        let opus_split = opus.estimate_usd(
+            1_000_000,
+            50_000,
+            200_000,
+            700_000,
+            Some(300_000),
+            Some(400_000),
+        );
+        assert!((opus_split - 6.14).abs() < 1e-9, "opus_split={opus_split}");
+
+        let sonnet_split = sonnet.estimate_usd(
+            1_000_000,
+            50_000,
+            200_000,
+            700_000,
+            Some(300_000),
+            Some(400_000),
+        );
+        assert!(
+            (sonnet_split - 3.07).abs() < 1e-9,
+            "sonnet_split={sonnet_split}"
+        );
+
+        // Without split: all 700k cache writes billed at existing 5m rate.
+        let opus_legacy = opus.estimate_usd(1_000_000, 50_000, 200_000, 700_000, None, None);
+        assert!(
+            (opus_legacy - 4.94).abs() < 1e-9,
+            "opus_legacy={opus_legacy}"
+        );
     }
 }
