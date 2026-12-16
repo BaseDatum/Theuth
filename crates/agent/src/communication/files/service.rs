@@ -8,6 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io;
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -63,12 +64,13 @@ fn reason(s: &str) -> String {
     s[..n].to_owned()
 }
 
-/// `dir` and its missing parents, 0700.
+/// `dir` and its missing parents, 0700 on Unix.
 fn mkdirs(dir: &Path) -> io::Result<()> {
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)
+    let mut b = std::fs::DirBuilder::new();
+    b.recursive(true);
+    #[cfg(unix)]
+    b.mode(0o700);
+    b.create(dir)
 }
 
 fn remove(p: &Path) {
@@ -83,9 +85,7 @@ fn remove(p: &Path) {
 fn fatal(e: &TransferError, machine: &str) -> Option<String> {
     match e {
         TransferError::Idle | TransferError::Transport(_) | TransferError::NotYet => None,
-        TransferError::Disk(e) if e.raw_os_error() == Some(libc::ENOSPC) => {
-            Some(format!("disk full on {machine}"))
-        }
+        TransferError::Disk(e) if disk::is_disk_full(e) => Some(format!("disk full on {machine}")),
         other => Some(other.to_string()),
     }
 }
@@ -529,15 +529,15 @@ impl FileService {
         }
     }
 
-    /// The partial at `p`, created 0600 when missing: the bytes already in it (a partial
+    /// The partial at `p`, created 0600 on Unix when missing: the bytes already in it (a partial
     /// longer than `size` starts over).
     fn open_partial(&self, p: &Path, size: u64) -> io::Result<u64> {
         mkdirs(p.parent().unwrap_or(&self.root))?;
-        let f = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .mode(0o600)
-            .open(p)?;
+        let mut open = std::fs::OpenOptions::new();
+        open.create(true).append(true);
+        #[cfg(unix)]
+        open.mode(0o600);
+        let f = open.open(p)?;
         let n = f.metadata()?.len();
         if n > size {
             f.set_len(0)?;
@@ -557,9 +557,10 @@ impl FileService {
             }
             Ok(None) => {}
             Err(e) => {
-                let why = match e.raw_os_error() {
-                    Some(libc::ENOSPC) => format!("disk full on {}", r.machine),
-                    _ => format!("saving failed: {e}"),
+                let why = if disk::is_disk_full(&e) {
+                    format!("disk full on {}", r.machine)
+                } else {
+                    format!("saving failed: {e}")
                 };
                 self.fail(r, row, &why).await;
             }
@@ -807,6 +808,7 @@ async fn publish_here(
     let alias = store.contact_alias(&row.contact_id).await.map_err(io)?;
     let dir = received_dir(root, &alias, chrono::Local::now().date_naive());
     mkdirs(&dir)?;
+    #[cfg(unix)]
     std::fs::set_permissions(&partial, std::fs::Permissions::from_mode(0o600))?;
     let value = disk::quarantine_value(
         chrono::Utc::now().timestamp().max(0) as u64,
@@ -1401,8 +1403,20 @@ mod tests {
             std::fs::read(rig.dir().join("report.pdf")).unwrap(),
             b"theirs"
         );
-        use std::os::unix::fs::MetadataExt as _;
-        assert_eq!(std::fs::metadata(&ours).unwrap().mode() & 0o777, 0o600);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            assert_eq!(std::fs::metadata(&ours).unwrap().mode() & 0o777, 0o600);
+        }
+        #[cfg(windows)]
+        {
+            let mut ads = ours.as_os_str().to_os_string();
+            ads.push(":Zone.Identifier");
+            assert_eq!(
+                std::fs::read_to_string(&ads).unwrap(),
+                disk::ZONE_IDENTIFIER
+            );
+        }
         assert!(!rig.svc.partial(&id).exists());
         // One notice id, sent twice (the status read `unknown` once): one row on the owner.
         let sent = rig.door.notices.lock().clone();

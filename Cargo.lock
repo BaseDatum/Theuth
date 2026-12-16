@@ -402,6 +402,7 @@ dependencies = [
  "uuid",
  "voice",
  "web",
+ "windows-sys 0.61.2",
  "wire",
  "wiremock",
  "zstd 0.13.4",

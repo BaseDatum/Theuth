@@ -318,14 +318,24 @@ describe('DecksList cards and empty state', () => {
     el.remove()
   })
 
-  it('shows a one-sentence empty state explaining what a Deck is', async () => {
+  it('shows a one-sentence empty state explaining what a Deck is and offers Front page template (249 D10)', async () => {
     mockEnv.rows = []
+    mockEnv.createMutate.mockReset()
     await act(async () => {
       root.render(h(QueryClientProvider, { client: qc }, h(DecksList)))
     })
     const empty = el.querySelector('[data-decks-empty-state]')
     expect(empty).not.toBeNull()
     expect(empty!.textContent).toContain(DECKS_BLURB)
+    const tplBtn = empty!.querySelector<HTMLButtonElement>('[data-deck-template="front-page"]')
+    expect(tplBtn).not.toBeNull()
+    await act(async () => {
+      tplBtn!.click()
+    })
+    expect(mockEnv.createMutate).toHaveBeenCalledWith(
+      { template: 'front-page' },
+      expect.any(Object),
+    )
   })
 
   it('renders Deck cards with title, description, live pill, sparkline, and no raw UUIDs', async () => {

@@ -943,15 +943,13 @@ impl PeerClient {
 /// is empty), then each file as an inline `raw` part, read through this engine's offers (the
 /// egress gate's re-checks apply) and checked against the offered BLAKE3. Only when the whole
 /// request fits the 64 KiB envelope; nothing is ever uploaded elsewhere.
-#[cfg(unix)]
 async fn inline_message(
     agents: &ActorRef<Agents>,
     name: &str,
     text: String,
     files: &[agent::communication::files::ContactFile],
 ) -> Result<Message, RemoteSendError> {
-    use agent::communication::files::{FileOffers as _, foreign, service::FileServiceOf};
-    use std::os::unix::fs::FileExt as _;
+    use agent::communication::files::{FileOffers as _, disk, foreign, service::FileServiceOf};
     let sizes = files.iter().map(|f| {
         (
             f.name.as_str(),
@@ -975,7 +973,7 @@ async fn inline_message(
         let h = svc.open(&f.contact_id, &f.id).await.map_err(|_| gone())?;
         let len = usize::try_from(h.len).map_err(|_| gone())?;
         let mut bytes = vec![0; len];
-        h.file.read_exact_at(&mut bytes, 0).map_err(|_| gone())?;
+        disk::read_exact_at(&h.file, &mut bytes, 0).map_err(|_| gone())?;
         parts.push(inline_part(f, bytes, &h.blake3)?);
     }
     Ok(Message::new(Role::User, parts))
@@ -983,8 +981,7 @@ async fn inline_message(
 
 /// One inline file as sent: its `raw` part, only when the bytes read are the bytes offered
 /// (SEC-P6: the very buffer is hashed, so a source changed between read and check cannot
-/// slip through). Unix only, like its caller [`inline_message`].
-#[cfg(unix)]
+/// slip through).
 fn inline_part(
     f: &agent::communication::files::ContactFile,
     bytes: Vec<u8>,
@@ -1063,20 +1060,7 @@ fn wire_fit(
     ))
 }
 
-#[cfg(not(unix))]
-async fn inline_message(
-    _: &ActorRef<Agents>,
-    name: &str,
-    _: String,
-    _: &[agent::communication::files::ContactFile],
-) -> Result<Message, RemoteSendError> {
-    Err(RemoteSendError::Refused(format!(
-        "{name} cannot receive files from this engine"
-    )))
-}
-
 /// The peer accepted a message with inline `files`: each offer settles as sent.
-#[cfg(unix)]
 async fn inline_sent(
     agents: &ActorRef<Agents>,
     files: &[agent::communication::files::ContactFile],
@@ -1091,9 +1075,6 @@ async fn inline_sent(
         }
     }
 }
-
-#[cfg(not(unix))]
-async fn inline_sent(_: &ActorRef<Agents>, _: &[agent::communication::files::ContactFile]) {}
 
 /// The `Arc<dyn PeerSender>` the agent registers: a handle to the client, so
 /// followers spawned by a send own the client for as long as they run.
@@ -1460,7 +1441,6 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     fn inline_file(name: &str, bytes: &[u8]) -> agent::communication::files::ContactFile {
         use agent::communication::files::{ContactFile, FileState, OutState, foreign};
         ContactFile {
@@ -1485,7 +1465,6 @@ mod tests {
     /// SEC-P1: the inline bound is the encoded request. 12,000 U+0001 are 72,000 bytes once
     /// JSON-escaped, so they and a one-byte file are refused with the design's text naming
     /// the file; the same request with plain text fits.
-    #[cfg(unix)]
     #[test]
     fn inline_sends_are_measured_as_encoded() {
         let f = inline_file("dot.png", b"x");
@@ -1519,7 +1498,6 @@ mod tests {
 
     /// SEC-P6: the buffer that goes out is the one hashed: other bytes than those offered
     /// are refused, whatever the source reads now.
-    #[cfg(unix)]
     #[test]
     fn an_inline_part_carries_only_the_offered_bytes() {
         let f = inline_file("a.png", b"version A");

@@ -14,6 +14,7 @@ import {
   Loader2,
   Mic,
   MoreHorizontal,
+  Newspaper,
   Notebook,
   Paperclip,
   Plus,
@@ -557,20 +558,37 @@ export function UnifiedLibrary() {
                   </DropdownMenuItem>
                 )}
                 {capabilities.deck && (
-                  <DropdownMenuItem
-                    disabled={createDeck.isPending}
-                    onSelect={() =>
-                      createDeck.mutate(
-                        { title: 'Untitled Deck' },
-                        {
-                          onSuccess: (detail) =>
-                            void navigate({ to: '/decks/$id', params: { id: detail.doc.doc_id } }),
-                        },
-                      )
-                    }
-                  >
-                    <Layers /> New deck
-                  </DropdownMenuItem>
+                  <>
+                    <DropdownMenuItem
+                      disabled={createDeck.isPending}
+                      onSelect={() =>
+                        createDeck.mutate(
+                          { title: 'Untitled Deck' },
+                          {
+                            onSuccess: (detail) =>
+                              void navigate({ to: '/decks/$id', params: { id: detail.doc.doc_id } }),
+                          },
+                        )
+                      }
+                    >
+                      <Layers /> New deck
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      disabled={createDeck.isPending}
+                      data-library-new-frontpage
+                      onSelect={() =>
+                        createDeck.mutate(
+                          { template: 'front-page' },
+                          {
+                            onSuccess: (detail) =>
+                              void navigate({ to: '/decks/$id', params: { id: detail.doc.doc_id } }),
+                          },
+                        )
+                      }
+                    >
+                      <Newspaper /> Front page (template)
+                    </DropdownMenuItem>
+                  </>
                 )}
                 {capabilities.notebook && (
                   <DropdownMenuItem

@@ -803,7 +803,6 @@ impl Tool for SendMessageTool {
         // 199: contacts, and (199-E3) HTTP peers when the files fit inline; every file
         // through the egress gate once (its errors are the design's texts), cloned and hashed
         // once, then offered per recipient. Nothing is sent when that fails.
-        #[cfg(unix)]
         let staged = match args.files.is_empty() {
             true => None,
             false => match crate::communication::files::send::stage(
@@ -820,22 +819,12 @@ impl Tool for SendMessageTool {
                 Err(e) => return Ok(ToolOutput::err(e)),
             },
         };
-        #[cfg(not(unix))]
-        if !args.files.is_empty() {
-            return Ok(ToolOutput::err(crate::communication::files::NOT_YET));
-        }
         let mut receipts = Vec::with_capacity(canonical.len());
         let mut waits = Vec::with_capacity(canonical.len());
         for (n, c) in canonical.into_iter().enumerate() {
-            #[cfg(unix)]
             let request_id = match &staged {
                 Some(s) => Some(s.request_ids[n].clone()),
                 None => args.request_id.clone(),
-            };
-            #[cfg(not(unix))]
-            let request_id = {
-                let _ = n;
-                args.request_id.clone()
             };
             match agents
                 .ask(Deliver {
@@ -863,7 +852,6 @@ impl Tool for SendMessageTool {
                 }
             }
         }
-        #[cfg(unix)]
         if let Some(s) = &staged {
             s.finish().await;
         }
@@ -934,9 +922,7 @@ impl Tool for SendMessageTool {
         if !awaited.is_empty() {
             journal.wait(None, cx.session, &cx.call_id).await;
         }
-        #[allow(unused_mut)]
         let mut out = receipts_output(&receipts);
-        #[cfg(unix)]
         if let Some(s) = &staged {
             s.annotate(&receipts, &mut out);
         }

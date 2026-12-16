@@ -119,7 +119,6 @@ pub async fn admit(
         Utc::now(),
     );
     if store.admit_in_files(&exchange.to_string(), &rows).await? {
-        #[cfg(unix)]
         super::service::kick();
     }
     Ok(())

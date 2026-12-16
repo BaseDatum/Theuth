@@ -5,6 +5,7 @@
 //! ([`staged_tag`]) and become the exchange's when `Store::exchange_record` reads it for
 //! the outbound message, so the a2a client sees them as `PeerRecord.files`.
 
+#[cfg(unix)]
 use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -74,9 +75,11 @@ fn clone_into(src: &std::fs::File, dst: &Path) -> bool {
 fn pick(path: &Path, root: &Path) -> Result<Picked, String> {
     let e = disk::egress_open(path, root).map_err(|e| e.to_string())?;
     let outgoing = root.join(OUTGOING_DIR);
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    builder.mode(0o700);
+    builder
         .create(&outgoing)
         .map_err(|err| format!("files: {}: {err}", path.display()))?;
     let staging = outgoing.join(local_id());
@@ -369,9 +372,9 @@ mod tests {
     use super::*;
 
     /// Every refusal comes before anything is staged: theuth's own secret state by
-    /// symlink, hardlink and (on a case-insensitive volume) case variant; a FIFO; a
-    /// 5,000,000,001-byte sparse file; a relative path. A plain file (a received store
-    /// too) is cloned where the volume can and hashed once.
+    /// symlink, hardlink and (on a case-insensitive volume) case variant; a FIFO (Unix)
+    /// or special device (Windows); a 5,000,000,001-byte sparse file; a relative path.
+    /// A plain file (a received store too) is cloned where the volume can and hashed once.
     #[test]
     fn the_gate_refuses_before_anything_is_staged() {
         let d = crate::test_dir("send");
@@ -379,24 +382,29 @@ mod tests {
         std::fs::create_dir_all(root.join("mesh")).unwrap();
         let identity = root.join("mesh/identity");
         std::fs::write(&identity, b"secret").unwrap();
-        let link = d.path().join("link");
-        std::os::unix::fs::symlink(&identity, &link).unwrap();
         let hard = d.path().join("hard");
         std::fs::hard_link(&identity, &hard).unwrap();
-        let fifo = d.path().join("fifo");
-        {
-            use std::os::unix::ffi::OsStrExt as _;
-            let c = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
-            // SAFETY: a valid NUL-terminated path.
-            assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
-        }
         let big = d.path().join("big.bin");
         std::fs::File::create(&big)
             .unwrap()
             .set_len(FILE_MAX + 1)
             .unwrap();
         let err = |p: &Path| pick(p, &root).unwrap_err();
-        for p in [&identity, &link, &hard] {
+        let mut protected = vec![identity.clone(), hard];
+        #[cfg(unix)]
+        {
+            let link = d.path().join("link");
+            std::os::unix::fs::symlink(&identity, &link).unwrap();
+            protected.push(link);
+        }
+        #[cfg(windows)]
+        {
+            let link = d.path().join("link");
+            if std::os::windows::fs::symlink_file(&identity, &link).is_ok() {
+                protected.push(link);
+            }
+        }
+        for p in &protected {
             assert_eq!(
                 err(p),
                 format!(
@@ -409,10 +417,25 @@ mod tests {
         if upper.exists() {
             assert!(err(&upper).contains("theuth's own secret state"));
         }
-        assert_eq!(
-            err(&fifo),
-            format!("files: {}: not a regular file", fifo.display())
-        );
+        #[cfg(unix)]
+        {
+            let fifo = d.path().join("fifo");
+            use std::os::unix::ffi::OsStrExt as _;
+            let c = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
+            // SAFETY: a valid NUL-terminated path.
+            assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+            assert_eq!(
+                err(&fifo),
+                format!("files: {}: not a regular file", fifo.display())
+            );
+        }
+        #[cfg(windows)]
+        {
+            assert_eq!(
+                err(d.path()),
+                format!("files: {}: not a regular file", d.path().display())
+            );
+        }
         assert_eq!(
             err(&big),
             format!(

@@ -36,7 +36,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react'
-import { type KeyboardEvent, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { type CSSProperties, type KeyboardEvent, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import type { DeckInteractContextValue } from '@/components/chat/surface/deck-context'
 import { keepLibraryOrigin, useLibraryOrigin } from '@/components/library/origin'
 import { keys as meshQueryKeys, useMesh } from '@/components/tasks/queries'
@@ -706,9 +706,10 @@ function SectionItem({
     <section
       data-deck-section={section.id}
       data-deck-section-kind={section.kind}
-      style={!embedded ? { gridColumn: `span ${span} / span ${span}` } : undefined}
+      style={!embedded ? ({ '--deck-span': String(span) } as CSSProperties) : undefined}
       className={cn(
         'group/section flex min-w-0 flex-col rounded-xl border bg-layer-1/60 transition-colors',
+        !embedded && 'col-span-12 md:[grid-column:span_var(--deck-span)_/_span_var(--deck-span)]',
         focused ? 'border-fg-accent ring-1 ring-fg-accent/40' : 'border-border-subtle',
         embedded ? 'p-2.5' : 'p-4',
       )}

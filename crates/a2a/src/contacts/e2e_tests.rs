@@ -2941,14 +2941,12 @@ async fn a_hold_fails_on_a_block_wherever_it_is_written() {
 
 /// 199: the agent's offers as A's file route reaches them, registered in A's runtime, each
 /// offer under its contact's record id and the sender's id.
-#[cfg(unix)]
 #[derive(Default)]
 struct FileOffers(
     parking_lot::Mutex<std::collections::HashMap<(String, String), (std::fs::File, u64)>>,
     parking_lot::Mutex<Vec<(String, String, agent::communication::files::Receipt)>>,
 );
 
-#[cfg(unix)]
 impl FileOffers {
     fn on(e: &Engine) -> Arc<Self> {
         let o = Arc::new(FileOffers::default());
@@ -2964,7 +2962,6 @@ impl FileOffers {
     }
 }
 
-#[cfg(unix)]
 #[async_trait::async_trait]
 impl agent::communication::files::FileOffers for FileOffers {
     async fn open(
@@ -2997,11 +2994,21 @@ impl agent::communication::files::FileOffers for FileOffers {
     }
 }
 
+fn pipe_to_file(reader: std::io::PipeReader) -> std::fs::File {
+    #[cfg(unix)]
+    {
+        std::os::fd::OwnedFd::from(reader).into()
+    }
+    #[cfg(windows)]
+    {
+        std::os::windows::io::OwnedHandle::from(reader).into()
+    }
+}
+
 /// 199 (D2, D10) over real iroh: B downloads A's offer on a stream of its own (A's route
 /// authorises B by B's record id on A) and posts its receipt; a URL host that is no machine
 /// of A is refused with nothing dialled; B blocking A mid-transfer cuts B's download, and A
 /// blocking B cuts A's transfers of B.
-#[cfg(unix)]
 #[tokio::test]
 async fn a_contact_file_streams_on_its_own_stream_and_a_block_cuts_it() {
     use agent::communication::files::{
@@ -3075,12 +3082,7 @@ async fn a_contact_file_streams_on_its_own_stream_and_a_block_cuts_it() {
     // B blocks A mid-download: B's own pass cuts it.
     let (reader, mut writer) = std::io::pipe().unwrap();
     let piped = uuid::Uuid::new_v4().simple().to_string();
-    offers.offer(
-        &rec_b,
-        &piped,
-        std::os::fd::OwnedFd::from(reader).into(),
-        1_000_000,
-    );
+    offers.offer(&rec_b, &piped, pipe_to_file(reader), 1_000_000);
     let moved = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let task = {
         let (w, moved) = (Arc::downgrade(&b.ctx), moved.clone());
@@ -3143,7 +3145,6 @@ async fn a_contact_file_streams_on_its_own_stream_and_a_block_cuts_it() {
     drop(writer);
 }
 
-#[cfg(unix)]
 mod file_transfers;
 mod forward;
 mod full_access;

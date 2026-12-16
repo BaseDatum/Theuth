@@ -2267,11 +2267,18 @@ impl DeckOwner {
         } else {
             let frame_data = match emit.section.as_deref() {
                 Some(sec_key) => {
-                    let base = self
-                        .live_frame
-                        .as_ref()
-                        .map(|f| &f.data)
-                        .or_else(|| self.last_snapshot.as_ref().map(|s| &s.data));
+                    let base = match (&self.live_frame, &self.last_snapshot) {
+                        (Some(f), Some(s)) => {
+                            if (f.run_epoch, f.seq) >= (s.run_epoch, s.seq) {
+                                Some(&f.data)
+                            } else {
+                                Some(&s.data)
+                            }
+                        }
+                        (Some(f), None) => Some(&f.data),
+                        (None, Some(s)) => Some(&s.data),
+                        (None, None) => None,
+                    };
                     let merged = merge_section_payload(base, sec_key, emit.data);
                     let encoded_len = serde_json::to_vec(&merged)
                         .map(|b| b.len())
@@ -2778,6 +2785,7 @@ pub struct CreateDeckMsg {
     pub title: Option<String>,
     pub description: Option<String>,
     pub example: bool,
+    pub template: Option<String>,
     pub project: Option<String>,
     pub by: Principal,
 }
@@ -2796,7 +2804,26 @@ impl Message<CreateDeckMsg> for DeckSupervisor {
             None => None,
         };
         tools::project_gate::check_not_archived(project.as_deref())?;
-        let detail = if m.example {
+        let template = m
+            .template
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let detail = if let Some(tpl) = template {
+            match tpl {
+                crate::frontpage_template::FRONT_PAGE_TEMPLATE_ID => {
+                    crate::frontpage_template::create_front_page_deck(
+                        self,
+                        m.title,
+                        m.description,
+                        m.by,
+                    )
+                    .await?
+                }
+                "workspace-pulse" => crate::example::create_workspace_pulse_example(self, m.by).await?,
+                other => return Err(format!("unknown deck template `{other}`")),
+            }
+        } else if m.example {
             crate::example::create_workspace_pulse_example(self, m.by).await?
         } else {
             let created: DeckCreated = self

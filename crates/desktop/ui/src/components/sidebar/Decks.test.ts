@@ -66,7 +66,7 @@ describe('Decks menu helpers', () => {
     document.body.innerHTML = ''
   })
 
-  it('popover lists recent decks capped at POPOVER_CAP plus New deck, Workspace Pulse (Example), and All decks', () => {
+  it('popover lists recent decks capped at POPOVER_CAP plus New deck, Workspace Pulse (Example), From template, and All decks', () => {
     const rows = Array.from({ length: POPOVER_CAP + 4 }, (_, i) => deck(i))
     const html = renderToString(
       h(DecksMenu, {
@@ -74,6 +74,7 @@ describe('Decks menu helpers', () => {
         active: 'deck-0',
         onNew: () => {},
         onNewExample: () => {},
+        onNewTemplate: () => {},
         onPick: () => {},
       }),
     )
@@ -82,6 +83,8 @@ describe('Decks menu helpers', () => {
     expect(html).not.toContain(`/decks/deck-${POPOVER_CAP}"`)
     expect(html).toContain('New deck')
     expect(html).toContain('Workspace Pulse (Example)')
+    expect(html).toContain('From template')
+    expect(html.indexOf('Workspace Pulse (Example)')).toBeLessThan(html.indexOf('From template'))
     expect(html).toContain('href="/decks"')
     expect(html.replace(/<!-- -->/g, '')).toContain(`All decks (${POPOVER_CAP + 4})`)
   })

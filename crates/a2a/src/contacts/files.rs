@@ -916,16 +916,8 @@ async fn fetch_with<S: AsyncRead + AsyncWrite + Unpin>(
     })
 }
 
-#[cfg(unix)]
 fn digest(file: &std::fs::File, len: u64) -> io::Result<String> {
     agent::communication::files::disk::blake3_of(file, len)
-}
-
-// ponytail: the receiving side (publication, quarantine) is unix-only in `agent`; a port
-// starts here.
-#[cfg(not(unix))]
-fn digest(_: &std::fs::File, _: u64) -> io::Result<String> {
-    Err(io::Error::other("contact files need a unix host"))
 }
 
 /// The receiver's `POST /a2a/files/<id>` to `member` of `contact`: `Ok` on 200,
@@ -1404,9 +1396,7 @@ mod tests {
 
     /// The route and the client over an in-memory stream, against a fake of the agent's
     /// offers (E1b implements the real one).
-    #[cfg(unix)]
     mod transfer {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
         use std::path::{Path, PathBuf};
         use std::time::Duration;
 
@@ -1434,7 +1424,7 @@ mod tests {
             contact: String,
             path: PathBuf,
             len: u64,
-            inode: u64,
+            inode: (u64, u64),
             deadline: DateTime<Utc>,
         }
 
@@ -1452,7 +1442,7 @@ mod tests {
                     contact: ME.into(),
                     path: path.into(),
                     len,
-                    inode: std::fs::metadata(path).unwrap().ino(),
+                    inode: agent::communication::files::disk::inode_of(path).unwrap(),
                     deadline: Utc::now() + chrono::Duration::days(7),
                 };
                 self.offers.lock().insert(id.into(), offer);
@@ -1474,7 +1464,7 @@ mod tests {
                     .ok_or(OfferError::Unknown)?;
                 let file =
                     std::fs::File::open(&o.path).map_err(|_| OfferError::Gone(Gone::Missing))?;
-                if file.metadata().map(|m| m.ino()).ok() != Some(o.inode) {
+                if agent::communication::files::disk::inode_of(&o.path).ok() != Some(o.inode) {
                     return Err(OfferError::Gone(Gone::Changed));
                 }
                 Ok(OfferHandle {
@@ -1746,10 +1736,14 @@ mod tests {
             assert!(!asked.await.unwrap().contains("range:"));
             let have = std::fs::metadata(&f.partial).unwrap().len();
             assert_eq!((have, seen.last()), (half, Some(&half)));
-            assert_eq!(
-                std::fs::metadata(&f.partial).unwrap().permissions().mode() & 0o777,
-                0o600
-            );
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                assert_eq!(
+                    std::fs::metadata(&f.partial).unwrap().permissions().mode() & 0o777,
+                    0o600
+                );
+            }
 
             let (s, _h) = route_to(&fake, ME, &cut, 1 << 20);
             let got = over(s, &cut, &Fetch { have, ..f.clone() }, &mut seen)

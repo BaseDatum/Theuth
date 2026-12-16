@@ -86,6 +86,10 @@ monty-pool = { workspace = true }
 # 144 §10: the audio overview asks the `voice` actor for a two-voice dialogue clip (`SynthesizeDialogue`).
 voice = { workspace = true }
 
+[target.'cfg(windows)'.dependencies]
+# 199 (D6): `GetFileInformationByHandle`, `GetFileType`, `GetFinalPathNameByHandleW`, disk-full codes.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+
 [dev-dependencies]
 figment = { workspace = true }
 wiremock = { workspace = true }
