@@ -15,7 +15,7 @@ public sealed class MeetingWireTests
     [Fact]
     public void DecodesEveryIslandEvent()
     {
-        Assert.Equal(new MeetingChange.Started("m1", "s1"), D("""{"type":"Started","meeting":"m1","session":"s1","process":{"pid":0,"name":"System audio","bundle_id":null,"active":true},"at":"2026-10-09T01:00:00Z"}"""));
+        Assert.Equal(new MeetingChange.Started("m1", "s1", "System audio"), D("""{"type":"Started","meeting":"m1","session":"s1","process":{"pid":0,"name":"System audio","bundle_id":null,"active":true},"at":"2026-10-09T01:00:00Z"}"""));
         var st = Assert.IsType<MeetingChange.State>(D("""{"type":"State","meeting":"m1","state":"Paused","degraded":["MicNoAec",{"SttDown":"Mic"}]}"""));
         Assert.Equal("Paused", st.StateWord);
         Assert.Equal(new[] { "MicNoAec", "SttDown:Mic" }, st.Degraded);
@@ -100,5 +100,31 @@ public sealed class MeetingWireTests
         var idle = MeetingWire.Hydrate(JsonDocument.Parse("""{"state":"Idle","meeting":null,"session":null,"elapsed_ms":0,"degraded":[],"supported":{"kind":"Full"}}""").RootElement, null, null, now);
         Assert.Null(idle.Meeting);
         Assert.Equal(-1, idle.Cursor);
+    }
+
+    [Fact]
+    public void DecodesCaptureEventsAndHydratesStatusCapture() // 173
+    {
+        var cap = Assert.IsType<MeetingChange.Capture>(D("""{"type":"Capture","meeting":"m1","capture":{"mic":{"state":"Ok"},"system":{"state":"Lost","reason":"PermissionDenied","since":"2026-10-10T10:15:00Z"}}}"""));
+        Assert.Equal("m1", cap.Meeting);
+        Assert.True(cap.Status.Mic.IsOk);
+        Assert.Equal(("Lost", "PermissionDenied", "2026-10-10T10:15:00Z"), (cap.Status.System.State, cap.Status.System.Reason, cap.Status.System.Since));
+
+        // Unknown state reads as Ok; unknown reason reads as Unknown (never throws).
+        var unknown = Assert.IsType<MeetingChange.Capture>(D("""{"type":"Capture","meeting":"m1","capture":{"mic":{"state":"FutureState"},"system":{"state":"Degraded","reason":"BrandNew"}}}"""));
+        Assert.True(unknown.Status.Mic.IsOk);
+        Assert.Equal(("Degraded", "Unknown"), (unknown.Status.System.State, unknown.Status.System.Reason));
+
+        // Started extracts process Display (strips .exe).
+        var started = Assert.IsType<MeetingChange.Started>(D("""{"type":"Started","meeting":"m1","session":"s1","process":{"pid":42,"name":"Zoom.exe","bundle_id":null,"active":true},"at":"2026-10-10T10:00:00Z"}"""));
+        Assert.Equal("Zoom", started.App);
+
+        // meeting_status.capture hydrates into snapshot.Capture.
+        var now = new DateTimeOffset(2026, 10, 10, 10, 20, 0, TimeSpan.Zero);
+        using var st = JsonDocument.Parse("""{"state":"Recording","meeting":"m1","session":"s1","elapsed_ms":1000,"degraded":[],"supported":{"kind":"Full"},"capture":{"mic":{"state":"Recovering","reason":"Stalled","since":"2026-10-10T10:19:00Z"},"system":{"state":"Ok"}}}""");
+        var hydrated = MeetingWire.Hydrate(st.RootElement, null, null, now);
+        Assert.Equal("Recovering", hydrated.Capture.Mic.State);
+        Assert.Equal("Stalled", hydrated.Capture.Mic.Reason);
+        Assert.True(hydrated.Capture.System.IsOk);
     }
 }

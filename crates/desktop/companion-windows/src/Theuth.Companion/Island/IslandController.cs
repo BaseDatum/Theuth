@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using Microsoft.UI.Dispatching;
+using Theuth.Companion.Calendar;
 using Theuth.Companion.Core;
 using Theuth.Companion.PointAndSay;
 using Theuth.Companion.Rpc;
@@ -24,6 +25,7 @@ internal sealed class IslandController : IDisposable
     private readonly DispatcherQueueTimer oracleTimer;
     private readonly DispatcherQueueTimer engineLost;
     private readonly DispatcherQueueTimer upcomingTimer;
+    private readonly WindowsCalendarSource? calendar;
     private DateTimeOffset? lostSince;
     private DispatcherQueueTimer? fixtureTimer;
     private PointSettings point;
@@ -41,7 +43,7 @@ internal sealed class IslandController : IDisposable
         model.FrameRejected += (device, off) => Log.Write($"island: saved frame for {device} ({off.Dx},{off.Dy}) is off its work area — rejected and forgotten");
         point = PointSettings.Load(settings);
         modeKeys = ModeKeySettings.Load(settings); // 153 §14.3: gesture per mode, the two new rows' switches, modifier-only keys
-        Window = new IslandWindow(dispatcher, model, Act, SaveModel);
+        Window = new IslandWindow(dispatcher, model, Act, SaveModel, () => Settings.SettingsModel.Shared.Value.UndoDelay);
         Window.DisplayChanged += () => dispatcher.TryEnqueue(() => { if (Window.IsShown) Window.Relayout(); });
         if (!Flags.Shareable && Window.HiddenFromCapture != model.HiddenFromCapture) Window.SetHiddenFromCapture(model.HiddenFromCapture);
         // D11: the oracle chip queries decision_mode('meeting') every 30 s while a meeting is on the island.
@@ -62,11 +64,20 @@ internal sealed class IslandController : IDisposable
         store.GlobalKeyPressed += OnGlobalDown;
         store.GlobalKeyReleased += OnGlobalUp;
         store.PropertyChanged += OnStoreChanged;
-        if (Environment.GetCommandLineArgs().Contains("--island-always")) model.AlwaysShow = true;
+        var args = Environment.GetCommandLineArgs();
+        bool isFixture = args.Contains("--island-fixture") || args.Contains("--island-prompt") || args.Contains("--island-upcoming") || args.Contains("--island-shots");
+        if (!isFixture && Flags.Probe is null)
+        {
+            calendar = new WindowsCalendarSource(store, dispatcher);
+            Window.PowerResumed += () => dispatcher.TryEnqueue(() => calendar?.OnPowerResumed());
+        }
+        if (args.Contains("--calendar-probe")) _ = WindowsCalendarSource.ProbeAsync();
+        if (args.Contains("--island-always")) model.AlwaysShow = true;
         Hydrate();
-        if (Environment.GetCommandLineArgs().Contains("--island-fixture")) Fixture();
-        else if (Environment.GetCommandLineArgs().Contains("--island-prompt")) FixturePrompt();
-        else if (Environment.GetCommandLineArgs().Contains("--island-upcoming")) FixtureUpcoming();
+        if (args.Contains("--island-shots")) FixtureShots(args);
+        else if (args.Contains("--island-fixture")) Fixture();
+        else if (args.Contains("--island-prompt")) FixturePrompt();
+        else if (args.Contains("--island-upcoming")) FixtureUpcoming();
         Log.Write($"island: installed (frames={model.Frames.Count} always={(model.AlwaysShow ? "on" : "off")} window={Window.Hwnd})");
     }
 
@@ -165,10 +176,14 @@ internal sealed class IslandController : IDisposable
         var detection = m.Detection is { } det
             ? new MeetingDetection(Process(det.App), det.AppId, det.Since, det.Also.Select(Process).ToArray(), det.Event is { } em ? Event(em.Event) : null, det.Project, det.Brief)
             : null;
-        var s = MeetingReducer.Hydrate(m.Meeting, m.Session, m.State.Word, degraded, (long)m.ElapsedMs, m.Cursor, topics, m.ApprovalWaiting, briefs, lines, DateTimeOffset.Now, detection);
+        var capture = new MeetingCaptureStatus(CaptureHealth(m.Capture.Mic), CaptureHealth(m.Capture.System));
+        var s = MeetingReducer.Hydrate(m.Meeting, m.Session, m.State.Word, degraded, (long)m.ElapsedMs, m.Cursor, topics, m.ApprovalWaiting, briefs, lines, DateTimeOffset.Now, detection, capture);
         Apply(s, null);
         Log.Write($"island: hydrated — state={m.State} topics={topics.Length} briefs={briefs.Length} lines={lines.Length} cursor={s.Cursor}{(detection is null ? "" : $" prompt={detection.AppId}")}");
     }
+
+    private static MeetingCaptureHealth CaptureHealth(CaptureHealth h) =>
+        h.IsOk ? MeetingCaptureHealth.Ok : new MeetingCaptureHealth(h.State, h.Reason, h.Since);
 
     private static MeetingProcess Process(ProcessInfo p) => new(p.Pid, p.Name, p.BundleId, p.Active);
 
@@ -316,7 +331,8 @@ internal sealed class IslandController : IDisposable
             if (a is IslandAction.Mute) Apply(MeetingReducer.Reduce(snapshot, new MeetingChange.State("fixture-meeting", snapshot.State == "Paused" ? "Recording" : "Paused", Array.Empty<string>()), DateTimeOffset.Now), null);
             if (a is IslandAction.Stop) FixtureStop();
             if (a is IslandAction.StartRecording or IslandAction.StartUpcoming) { FixtureStart(); return; }
-            if (a is IslandAction.NotNow or IslandAction.NeverForApp or IslandAction.KeepRecording) Apply(snapshot with { Prompt = null }, null);
+            if (a is IslandAction.NotNow or IslandAction.NeverForApp) Apply(snapshot with { Prompt = null }, null);
+            if (a is IslandAction.KeepRecording) Apply(MeetingReducer.KeepRecording(snapshot), null);
             if (a is IslandAction.DismissUpcoming) Apply(MeetingReducer.DismissUpcoming(snapshot), null);
             return;
         }
@@ -340,13 +356,16 @@ internal sealed class IslandController : IDisposable
             // 158 §5.4: one frozen RPC; the engine fills the defaults (model, memory, template) server-side; the event and the
             // remembered project ride along when the prompt carried them (W2/W3).
             case IslandAction.StartRecording sr:
+            {
+                var (title, context) = MeetingReducer.DetectedStartMetadata(sr.Detection);
                 Log.Write($"island: start recording — {sr.Detection.App.Display} (pid {sr.Detection.App.Pid}, {sr.Detection.AppId}){(sr.Detection.Event is { } ev1 ? $" event={ev1.Id}" : "")}{(sr.Detection.Project is { } pr1 ? $" project={pr1}" : "")}");
                 Fire(store.MeetingStartAsync(new StartMeeting
                 {
-                    Process = sr.Detection.App.Pid, Consent = true, Source = StartSource.Detected(sr.Detection.AppId),
-                    Event = sr.Detection.Event?.Id, Project = sr.Detection.Project,
+                    Process = sr.Detection.App.Pid, Title = title, Context = context, Consent = true,
+                    Source = StartSource.Detected(sr.Detection.AppId), Event = sr.Detection.Event?.Id, Project = sr.Detection.Project,
                 }), "meeting_start");
                 break;
+            }
             // 158 §5.2 (c) / §5.4: Start from the upcoming brief — no mic holder yet, so no `process`; the calendar event is the source,
             // its title and description (first 1 000 chars) the title and context.
             case IslandAction.StartUpcoming su:
@@ -370,7 +389,7 @@ internal sealed class IslandController : IDisposable
                 Fire(store.MeetingDetectionDismissAsync(nv.AppId, never: true), "meeting_detection_dismiss(never)");
                 break;
             case IslandAction.KeepRecording:
-                Apply(snapshot with { Prompt = null }, null); // the engine re-sends `AppReleased` every 30 s while the app stays off the mic
+                Apply(MeetingReducer.KeepRecording(snapshot), null); // mutes 30 s re-sends of this release episode (keptReleasedForS)
                 break;
         }
     }
@@ -425,9 +444,9 @@ internal sealed class IslandController : IDisposable
     {
         var now = DateTimeOffset.Now;
         fixture = true;
-        var s = MeetingReducer.Reduce(MeetingSnapshot.Empty, new MeetingChange.Started("fixture-meeting", "fixture-session"), now - TimeSpan.FromSeconds(751));
-        s = MeetingReducer.Reduce(s, new MeetingChange.TopicAdded("fixture-meeting", new MeetingTopic("t1", "PROJ-12", 600_000)), now);
-        s = MeetingReducer.Reduce(s, new MeetingChange.TopicAdded("fixture-meeting", new MeetingTopic("t2", "Standup", 700_000)), now);
+        var s = MeetingReducer.Reduce(MeetingSnapshot.Empty, new MeetingChange.Started("fixture-meeting", "fixture-session", "Zoom"), now - TimeSpan.FromSeconds(751));
+        s = MeetingReducer.Reduce(s, new MeetingChange.TopicAdded("fixture-meeting", new MeetingTopic("t1", "PROJ-12", 600_000, Cached: "c1")), now);
+        s = MeetingReducer.Reduce(s, new MeetingChange.TopicAdded("fixture-meeting", new MeetingTopic("t2", "Standup", 700_000, Source: "Oracle")), now);
         s = MeetingReducer.Reduce(s, new MeetingChange.Brief("fixture-meeting", new MeetingBrief("b1", "t1", "PROJ-12 — the ingest retry",
             new[] { "Opened Tuesday by Sky; retries the ingest job three times before it files an incident", "Blocked on the schema change in PR #418", "Owner: ops desk" }, "Auto", 650_000)), now);
         // Island fix R1: the two degradations a model-less build-B meeting shows, so the badge row is proven on the fixture too.
@@ -437,10 +456,14 @@ internal sealed class IslandController : IDisposable
             new[] { "Ingest retry fix is in review", "Pricing page layout still open", "Demo moved to Friday" }, "Tap", 700_500)), now);
         s = MeetingReducer.Reduce(s, new MeetingChange.Brief("fixture-meeting", new MeetingBrief("b3", "t1", "PROJ-12 — deeper: the schema change",
             new[] { "PR #418 adds the nullable column the retry reads", "Lands tomorrow after review" }, "Deeper", 720_000, Parent: "b1")), now);
+        s = MeetingReducer.Reduce(s, new MeetingChange.Utterance("fixture-meeting", "System", 710_000, "Let's check the rollout checklist before Friday.", false, true, "s1"), now);
+        s = MeetingReducer.Reduce(s, new MeetingChange.Utterance("fixture-meeting", "Mic", 720_000, "Sure, starting with the ingest retry PR.", false, true, null), now);
+        s = MeetingReducer.Reduce(s, new MeetingChange.Utterance("fixture-meeting", "System", 730_000, "Any risk on the nullable column migration?", false, true, "s2"), now);
+        s = MeetingReducer.Reduce(s, new MeetingChange.Utterance("fixture-meeting", "Mic", 735_000, "No, it is additive and backfilled lazily.", false, true, null), now);
         s = MeetingReducer.Reduce(s, new MeetingChange.Utterance("fixture-meeting", "System", 740_000, "so the ingest retry is still failing on the schema", false, true, "s2"), now);
         s = MeetingReducer.Reduce(s, new MeetingChange.Utterance("fixture-meeting", "Mic", 745_000, "yes, PR 418 lands tomorrow", false, true, null), now);
         s = MeetingReducer.Reduce(s, new MeetingChange.OracleDecision("fixture-meeting", new MeetingOracleRow("batch-1", "brief", false, true)), now);
-        Apply(s, new MeetingChange.TopicAdded("fixture-meeting", new MeetingTopic("t2", "Standup", 700_000)));
+        Apply(s, new MeetingChange.TopicAdded("fixture-meeting", new MeetingTopic("t2", "Standup", 700_000, Source: "Oracle")));
         Window.SetOracleMode("shadow");
         // Level pulses at 6/s, as the engine sends them.
         int tick = 0;
@@ -594,12 +617,74 @@ internal sealed class IslandController : IDisposable
         t.Start();
     }
 
+    /// <summary>
+    /// Lane 3 P50 verification + screenshot capture (<c>--island-shots &lt;dir&gt;</c>): renders live capture warning banner,
+    /// expandable 6-line transcript, Stop undo countdown, and collapsed capture warning pill in both Dark and Light themes,
+    /// saving PNGs to <paramref name="dir"/>, then exits cleanly via <c>WM_CLOSE</c> / app quit.
+    /// </summary>
+    private void FixtureShots(string[] args)
+    {
+        int idx = Array.IndexOf(args, "--island-shots");
+        string dir = idx >= 0 && idx + 1 < args.Length ? args[idx + 1] : Path.GetTempPath();
+        Directory.CreateDirectory(dir);
+        Fixture();
+        fixtureTalk?.Stop();
+        var captureWarn = new MeetingCaptureStatus(
+            MeetingCaptureHealth.Ok,
+            new MeetingCaptureHealth("Lost", "Silent", DateTimeOffset.Now.AddMinutes(-2).ToUniversalTime().ToString("O")));
+        var steps = new (int At, string Name, Action Do)[]
+        {
+            (1, "island-live-dark", () => { Window.SetThemeOverride(Microsoft.UI.Xaml.ElementTheme.Dark); Window.SetTranscriptOpen(true); Apply(MeetingReducer.Reduce(snapshot, new MeetingChange.Capture("fixture-meeting", captureWarn), DateTimeOffset.Now), null); }),
+            (3, "island-stop-undo-dark", () => { Window.BeginStopHoldForFixture(); }),
+            (5, "island-collapsed-warn-dark", () => { Window.CancelStopHoldForFixture(); Window.CollapseForFixture(); }),
+            (7, "island-live-light", () => { Window.ExpandForFixture(); Window.SetThemeOverride(Microsoft.UI.Xaml.ElementTheme.Light); Window.SetTranscriptOpen(true); }),
+            (9, "island-stop-undo-light", () => { Window.BeginStopHoldForFixture(); }),
+            (11, "island-collapsed-warn-light", () => { Window.CancelStopHoldForFixture(); Window.CollapseForFixture(); }),
+            (13, "island-idle-light", () => { model.AlwaysShow = true; Apply(MeetingSnapshot.Empty, null); }),
+            (15, "island-idle-dark", () => { Window.SetThemeOverride(Microsoft.UI.Xaml.ElementTheme.Dark); }),
+        };
+        foreach (var (at, name, action) in steps)
+        {
+            var t = dispatcher.CreateTimer();
+            fixtureTimers.Add(t);
+            t.Interval = TimeSpan.FromSeconds(at);
+            t.IsRepeating = false;
+            t.Tick += (_, _) =>
+            {
+                action();
+                var cap = dispatcher.CreateTimer();
+                fixtureTimers.Add(cap);
+                cap.Interval = TimeSpan.FromMilliseconds(350);
+                cap.IsRepeating = false;
+                cap.Tick += (_, _) =>
+                {
+                    var png = Path.Combine(dir, $"{name}.png");
+                    Log.Write($"lane3-shot: {name} text=“{Window.RenderedText()}”");
+                    _ = Window.CapturePng(png).ContinueWith(x => Log.Write($"lane3-shot: {name} -> {(x.Result ? png : "FAILED")}"), TaskScheduler.Default);
+                };
+                cap.Start();
+            };
+            t.Start();
+        }
+        var quitTimer = dispatcher.CreateTimer();
+        fixtureTimers.Add(quitTimer);
+        quitTimer.Interval = TimeSpan.FromSeconds(18);
+        quitTimer.IsRepeating = false;
+        quitTimer.Tick += (_, _) =>
+        {
+            Log.Write("lane3-shot: done — quitting");
+            if (Microsoft.UI.Xaml.Application.Current is App app) app.Quit(0);
+        };
+        quitTimer.Start();
+    }
+
     private readonly List<DispatcherQueueTimer> fixtureTimers = new();
 
     public void Dispose()
     {
         if (disposed) return;
         disposed = true;
+        calendar?.Dispose();
         oracleTimer.Stop();
         upcomingTimer.Stop();
         engineLost.Stop();

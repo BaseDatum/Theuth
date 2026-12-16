@@ -1,8 +1,12 @@
+using System.Globalization;
+using System.Numerics;
 using Microsoft.UI;
+using Microsoft.UI.Composition;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Hosting;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml.Controls.Primitives;
@@ -93,10 +97,14 @@ internal sealed partial class IslandWindow : ToolWindow, IAffinityTarget
     public const double GripWidth = 24;
     public const double VoiceMinHeight = 64;
 
+    private const string GlyphChevronDown = "\uE70D";
+    private const string GlyphLightning = "\uE945";
+
     private readonly DispatcherQueue dispatcher;
     private readonly IslandModel model;
     private readonly Action<IslandAction> act;
     private readonly Action save;
+    private readonly Func<double> undoDelay;
     private readonly Grid root;
     private readonly ContentControl focusHost;
     private readonly Border shell;
@@ -104,19 +112,27 @@ internal sealed partial class IslandWindow : ToolWindow, IAffinityTarget
     private readonly DispatcherQueueTimer clockTimer;
     private readonly DispatcherQueueTimer dragTimer;
     private readonly DispatcherQueueTimer renderRetry;
-    private readonly DispatcherQueueTimer fadeTimer;
+    private readonly DispatcherQueueTimer hideFallbackTimer;
+    private readonly DispatcherQueueTimer stopHoldTimer;
     private readonly SUBCLASSPROC subclass149; // referenced for the window's lifetime
     private const nuint Subclass149Id = 0x149;
     private MeetingSnapshot snapshot = MeetingSnapshot.Empty;
     private VoiceView? voice;
     private TextBox? request;
     private TextBlock? clock;
-    private TextBlock? transcript;
+    private TextBlock? transcriptCountText;
+    private StackPanel? transcriptLinesPanel;
+    private TextBlock? stopCountdownText;
+    private readonly List<Border> topicBorders = new();
     private string? renderedKey;
     private string requestDraft = "";
     private bool requestFocused;
-    private DateTimeOffset fadeStart;
+    private bool transcriptOpen;
+    private int focusedTopic;
+    private DateTimeOffset? stopHoldStarted;
+    private TimeSpan stopHoldDuration;
     private bool hiding;
+    private IslandMode lastRenderedMode = IslandMode.Closed;
     private double dragScale = 1;
     private double dragStartScale = 1;
     private ScreenMonitor? monitor;
@@ -126,21 +142,20 @@ internal sealed partial class IslandWindow : ToolWindow, IAffinityTarget
     private int dragDx, dragDy;
     private DateTimeOffset lastGripPress;
     private bool wantsKey;
-    private bool hiddenFromCapture;
-    private readonly CaptureAffinityGate affinityGate;
     private readonly IslandShowSequence affinitySequence;
     private Rectangle? micBar, sysBar;
     private float micLevel, sysLevel;
     private string? oracleMode;
     private DateTimeOffset verdictAt;
 
-    public IslandWindow(DispatcherQueue dispatcher, IslandModel model, Action<IslandAction> act, Action save)
+    public IslandWindow(DispatcherQueue dispatcher, IslandModel model, Action<IslandAction> act, Action save, Func<double>? undoDelay = null)
         : base("theuth island", WINDOW_EX_STYLE.WS_EX_NOACTIVATE, excludeFromCapture: !Flags.Shareable)
     {
         this.dispatcher = dispatcher;
         this.model = model;
         this.act = act;
         this.save = save;
+        this.undoDelay = undoDelay ?? (() => 3.0);
         // 149 NATIVE: the island follows Windows light/dark like every other surface (it was forced dark); the shell is the theme's
         // SolidBackgroundFillColorBase with a CardStroke hairline — an un-regioned NOACTIVATE tool window whose shape is the Border's own
         // rounded rectangle over a transparent root, so a system backdrop (which fills the whole HWND rectangle) cannot be used here.
@@ -151,8 +166,8 @@ internal sealed partial class IslandWindow : ToolWindow, IAffinityTarget
         body = new StackPanel { Orientation = Orientation.Vertical, Spacing = 6 };
         shell = new Border
         {
-            Background = Theme.Brush(NativeLook.SolidBackgroundBase, ElementTheme.Default),
-            BorderBrush = Theme.Brush(NativeLook.CardStroke, ElementTheme.Default),
+            Background = IslandBrush(NativeLook.SolidBackgroundBase, ElementTheme.Default),
+            BorderBrush = IslandBrush(NativeLook.CardStroke, ElementTheme.Default),
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(8),
             Padding = new Thickness(10, 4, 10, 4),
@@ -164,8 +179,8 @@ internal sealed partial class IslandWindow : ToolWindow, IAffinityTarget
         Theme.Follow(root, () =>
         {
             FlatButtons.Apply(root.Resources, theme: root.ActualTheme);
-            shell.Background = Theme.Brush(NativeLook.SolidBackgroundBase, root.ActualTheme);
-            shell.BorderBrush = Theme.Brush(NativeLook.CardStroke, root.ActualTheme);
+            shell.Background = IslandBrush(NativeLook.SolidBackgroundBase, root.ActualTheme);
+            shell.BorderBrush = IslandBrush(NativeLook.CardStroke, root.ActualTheme);
             Render();
         });
         // Island fix §N: a focusable host around the content, so a click on the strip/pane can give the island keyboard focus (a Grid
@@ -193,15 +208,14 @@ internal sealed partial class IslandWindow : ToolWindow, IAffinityTarget
         // A re-render that lands while the left button is down over the island would replace the control under the press and
         // the click would never fire (a live meeting re-renders on every partial utterance): it waits for the release.
         renderRetry = Timer(40, () => Render());
-        fadeTimer = Timer(16, FadeTick);
-        fadeTimer.IsRepeating = true;
+        hideFallbackTimer = Timer((int)IslandModel.CloseAnimation.TotalMilliseconds + 120, () => { if (hiding) FinishHide(); });
+        stopHoldTimer = Timer(100, StopHoldTick);
+        stopHoldTimer.IsRepeating = true;
         clockTimer = Timer(1000, () => clock?.SetValue(TextBlock.TextProperty, IslandModel.Clock(snapshot.Elapsed(DateTimeOffset.Now))));
         clockTimer.IsRepeating = true;
         dragTimer = Timer(16, DragTick);
         dragTimer.IsRepeating = true;
-        hiddenFromCapture = ExcludedFromCapture;
-        affinityGate = new CaptureAffinityGate(ExcludedFromCapture);
-        affinitySequence = new IslandShowSequence(affinityGate, this);
+        affinitySequence = new IslandShowSequence(new CaptureAffinityGate(ExcludedFromCapture), this, ShowPassive);
         subclass149 = Subclass149;
         if (!PInvoke.SetWindowSubclass(Hwnd, subclass149, Subclass149Id, 0)) Log.Write($"island: SetWindowSubclass failed {Win32.LastError()}");
         Render();
@@ -213,12 +227,16 @@ internal sealed partial class IslandWindow : ToolWindow, IAffinityTarget
     /// <summary><c>WM_DISPLAYCHANGE</c> / <c>WM_DPICHANGED</c>: the controller re-places the island.</summary>
     public event Action? DisplayChanged;
 
+    /// <summary><c>WM_POWERBROADCAST</c> resume: the calendar source refreshes after sleep.</summary>
+    public event Action? PowerResumed;
+
     private LRESULT Subclass149(HWND h, uint msg, WPARAM w, LPARAM l, nuint id, nuint data)
     {
         try
         {
             if (msg == PInvoke.WM_HOTKEY) Hotkey?.Invoke((int)w.Value);
             else if (msg == PInvoke.WM_DISPLAYCHANGE || msg == 0x02E0 /* WM_DPICHANGED */) DisplayChanged?.Invoke();
+            else if (msg == 0x0218 /* WM_POWERBROADCAST */ && (w.Value == 0x0012 /* PBT_APMRESUMEAUTOMATIC */ || w.Value == 0x0007 /* PBT_APMRESUMESUSPEND */)) PowerResumed?.Invoke();
         }
         catch (Exception e)
         {
@@ -228,38 +246,31 @@ internal sealed partial class IslandWindow : ToolWindow, IAffinityTarget
     }
 
     /// <summary>The eye (Alt+Shift+E): toggles <c>WDA_EXCLUDEFROMCAPTURE</c> on this window; the controller mirrors it on the overlays.</summary>
-    public bool HiddenFromCapture => hiddenFromCapture;
+    public bool HiddenFromCapture => affinitySequence.HiddenFromCapture;
 
     public void SetHiddenFromCapture(bool hidden)
     {
-        hiddenFromCapture = hidden;
-        // White-ghost fix (01a24e17): never change the affinity of an island that was never shown — DWM would compose its never-painted
-        // surface as a white, immovable rectangle until the process exits. Privacy rule (01a24f13-a183): once it has been shown, an
-        // EXCLUDE is applied at once even while hidden (never after a later show); only a NONE may wait for the next show.
-        if (!affinitySequence.SetExcluded(hidden, IsShown) && affinityGate.Pending)
+        // White-ghost fix (01a24e17) & privacy rule (01a24f13-a183 / 01a24f30): all eye/show affinity ordering lives in Core's IslandShowSequence.
+        if (!affinitySequence.SetExcluded(hidden) && affinitySequence.Gate.Pending)
         {
-            Log.Write($"island: capture affinity {(hidden ? "exclude" : "none")} deferred until the island is shown (everShown={affinityGate.EverShown})");
+            Log.Write($"island: capture affinity {(hidden ? "exclude" : "none")} deferred until the island is shown (everShown={affinitySequence.Gate.EverShown})");
         }
         Render();
     }
 
-    /// <summary>The island's affinity is applied by <see cref="OnBeforeShow"/>/<see cref="OnAfterShow"/> around every show (ShowPassive and ShowActive), never by a caller.</summary>
-    protected override void OnBeforeShow() => affinitySequence.BeforeShow();
-
+    /// <summary>The island's post-show hook forwards directly to <see cref="IslandShowSequence.AfterShow"/>.</summary>
     protected override void OnAfterShow() => affinitySequence.AfterShow();
 
-    void IAffinityTarget.ApplyAffinity(bool exclude) => ApplyAffinity(exclude);
-
-    // The raw show the hooks wrap; the island itself is shown with ShowPassive/ShowActive, which run the hooks.
-    void IAffinityTarget.Show() => AppWindow.Show(false);
-
-    private void ApplyAffinity(bool hidden)
+    void IAffinityTarget.ApplyAffinity(bool exclude)
     {
-        if (!PInvoke.SetWindowDisplayAffinity(Hwnd, hidden ? WINDOW_DISPLAY_AFFINITY.WDA_EXCLUDEFROMCAPTURE : WINDOW_DISPLAY_AFFINITY.WDA_NONE))
+        if (!PInvoke.SetWindowDisplayAffinity(Hwnd, exclude ? WINDOW_DISPLAY_AFFINITY.WDA_EXCLUDEFROMCAPTURE : WINDOW_DISPLAY_AFFINITY.WDA_NONE))
         {
-            Log.Write($"island: SetWindowDisplayAffinity({(hidden ? "exclude" : "none")}) failed {Win32.LastError()}");
+            Log.Write($"island: SetWindowDisplayAffinity({(exclude ? "exclude" : "none")}) failed {Win32.LastError()}");
         }
     }
+
+    // The raw show the hooks wrap; IslandShowSequence drives the ShowPassive callback.
+    void IAffinityTarget.Show() => AppWindow.Show(false);
 
     private DispatcherQueueTimer Timer(int ms, Action tick)
     {
@@ -281,17 +292,18 @@ internal sealed partial class IslandWindow : ToolWindow, IAffinityTarget
         monitor = m;
         if (hiding)
         {
-            // A meeting went live again while the close animation ran: stay.
+            // A meeting went live again while the close animation ran: cancel the close and restore opacity/scale.
             hiding = false;
-            fadeTimer.Stop();
-            root.Opacity = 1;
+            hideFallbackTimer.Stop();
+            ResetVisual(root);
             Log.Write("island: close animation cancelled (live again)");
         }
         Render();
         Relayout();
         if (!IsShown)
         {
-            ShowPassive(); // the show hooks apply the pending affinity: an EXCLUDE before the show, the rest right after it
+            affinitySequence.Show(); // Core orchestrates ShowPassive and post-show deferred affinity (01a24f30)
+            AnimateOpen(root, fromScale: 0.96f, durationMs: 180);
             dispatcher.TryEnqueue(DispatcherQueuePriority.Low, () => { root.InvalidateMeasure(); root.UpdateLayout(); Render(); });
             Log.Write($"island shown: rect={Win32.Text(ScreenRect)} on {m.Device} mode={model.Mode} exstyle={Win32.ExStyleText(Win32.ExStyle(Hwnd))} affinity=0x{Win32.DisplayAffinity(Hwnd):X}");
         }
@@ -302,13 +314,14 @@ internal sealed partial class IslandWindow : ToolWindow, IAffinityTarget
     public bool IsHiding => hiding;
 
     /// <summary>
-    /// Island fix D2: the meeting ended (Done · Failed · anything not live) — a <see cref="IslandModel.CloseAnimation"/> fade, then
-    /// the window is gone. With Windows' "Animation effects" off it goes at once.
+    /// Island fix D2: the meeting ended (Done · Failed · anything not live) — a <see cref="IslandModel.CloseAnimation"/> Composition
+    /// close animation, then the window is gone. With Windows' "Animation effects" off it goes at once.
     /// </summary>
     public void HideIsland()
     {
         if (!IsShown || hiding) return;
         clockTimer.Stop();
+        CancelStopHold(rerender: false);
         EndDrag(snap: false);
         if (!SystemEffects.AnimationsOn)
         {
@@ -316,29 +329,93 @@ internal sealed partial class IslandWindow : ToolWindow, IAffinityTarget
             return;
         }
         hiding = true;
-        fadeStart = DateTimeOffset.Now;
-        fadeTimer.Start();
-        Log.Write($"island: closing ({IslandModel.CloseAnimation.TotalMilliseconds:0} ms fade)");
-    }
-
-    private void FadeTick()
-    {
-        if (!hiding) { fadeTimer.Stop(); return; }
-        double t = (DateTimeOffset.Now - fadeStart) / IslandModel.CloseAnimation;
-        if (t >= 1)
+        hideFallbackTimer.Start();
+        try
         {
+            var visual = ElementCompositionPreview.GetElementVisual(root);
+            var compositor = visual.Compositor;
+            float w = (float)(root.ActualWidth > 0 ? root.ActualWidth : (model.Mode == IslandMode.Closed ? PillWidth : OpenWidth));
+            visual.CenterPoint = new Vector3(w / 2f, 0f, 0f);
+            var ease = compositor.CreateCubicBezierEasingFunction(new Vector2(0.4f, 0f), new Vector2(1f, 1f));
+            var opacity = compositor.CreateScalarKeyFrameAnimation();
+            opacity.Duration = IslandModel.CloseAnimation;
+            opacity.InsertKeyFrame(0f, visual.Opacity);
+            opacity.InsertKeyFrame(1f, 0f, ease);
+            var scale = compositor.CreateVector3KeyFrameAnimation();
+            scale.Duration = IslandModel.CloseAnimation;
+            scale.InsertKeyFrame(0f, visual.Scale);
+            scale.InsertKeyFrame(1f, new Vector3(0.97f, 0.97f, 1f), ease);
+
+            var batch = compositor.CreateScopedBatch(CompositionBatchTypes.Animation);
+            visual.StartAnimation("Opacity", opacity);
+            visual.StartAnimation("Scale", scale);
+            batch.Completed += (_, _) => dispatcher.TryEnqueue(() => { if (hiding) FinishHide(); });
+            batch.End();
+        }
+        catch (Exception e)
+        {
+            Log.Write($"island: composition close animation failed ({e.Message}) — hiding immediately");
             FinishHide();
             return;
         }
-        root.Opacity = 1 - t * t; // ease-in
+        Log.Write($"island: closing ({IslandModel.CloseAnimation.TotalMilliseconds:0} ms composition fade)");
+    }
+
+    private void AnimateOpen(UIElement element, float fromScale, int durationMs)
+    {
+        if (!SystemEffects.AnimationsOn)
+        {
+            ResetVisual(element);
+            return;
+        }
+        try
+        {
+            var visual = ElementCompositionPreview.GetElementVisual(element);
+            var compositor = visual.Compositor;
+            double width = element is FrameworkElement fe && fe.ActualWidth > 0 ? fe.ActualWidth : (model.Mode == IslandMode.Closed ? PillWidth : OpenWidth);
+            visual.CenterPoint = new Vector3((float)(width / 2.0), 0f, 0f);
+            var ease = compositor.CreateCubicBezierEasingFunction(new Vector2(0.1f, 0.9f), new Vector2(0.2f, 1f));
+            var dur = TimeSpan.FromMilliseconds(durationMs);
+
+            var opacity = compositor.CreateScalarKeyFrameAnimation();
+            opacity.Duration = dur;
+            opacity.InsertKeyFrame(0f, 0f);
+            opacity.InsertKeyFrame(1f, 1f, ease);
+
+            var scale = compositor.CreateVector3KeyFrameAnimation();
+            scale.Duration = dur;
+            scale.InsertKeyFrame(0f, new Vector3(fromScale, fromScale, 1f));
+            scale.InsertKeyFrame(1f, Vector3.One, ease);
+
+            visual.StartAnimation("Opacity", opacity);
+            visual.StartAnimation("Scale", scale);
+        }
+        catch (Exception)
+        {
+            ResetVisual(element);
+        }
+    }
+
+    private static void ResetVisual(UIElement element)
+    {
+        try
+        {
+            var visual = ElementCompositionPreview.GetElementVisual(element);
+            visual.StopAnimation("Opacity");
+            visual.StopAnimation("Scale");
+            visual.Opacity = 1f;
+            visual.Scale = Vector3.One;
+        }
+        catch (Exception) { }
     }
 
     private void FinishHide()
     {
         hiding = false;
-        fadeTimer.Stop();
+        hideFallbackTimer.Stop();
         HideWindow();
-        root.Opacity = 1;
+        affinitySequence.Hide();
+        ResetVisual(root);
         Log.Write("island hidden");
     }
 
@@ -404,7 +481,12 @@ internal sealed partial class IslandWindow : ToolWindow, IAffinityTarget
     public void Update(MeetingSnapshot s)
     {
         if ((s.Oracle.Count > 0 ? s.Oracle[^1] : null) != (snapshot.Oracle.Count > 0 ? snapshot.Oracle[^1] : null)) verdictAt = DateTimeOffset.Now;
+        bool cursorMoved = s.Cursor != snapshot.Cursor || s.Current?.Id != snapshot.Current?.Id;
         snapshot = s;
+        if (cursorMoved) focusedTopic = MeetingReducer.FocusedTopicAfterBriefMove(s, focusedTopic);
+        else if (s.Topics.Count == 0) focusedTopic = 0;
+        else if (focusedTopic >= s.Topics.Count) focusedTopic = s.Topics.Count - 1;
+        if (!MeetingReducer.Live(s.State) && stopHoldStarted is not null) CancelStopHold(rerender: false);
         // Start only when stopped: Start() on a running DispatcherQueueTimer restarts its interval, and a talking meeting updates
         // several times a second — the clock would never tick.
         if (s.State == "Recording" && IsShown) { if (!clockTimer.IsRunning) clockTimer.Start(); } else clockTimer.Stop();
@@ -412,7 +494,7 @@ internal sealed partial class IslandWindow : ToolWindow, IAffinityTarget
         // rebuild under a press loses the click, and a rebuild under typing loses the request box's focus).
         if (renderedKey is not null && renderedKey == RenderKey())
         {
-            if (transcript is not null && s.Lines.Count > 0) { var l = s.Lines[^1]; transcript.Text = $"{l.Who} {l.Text}"; }
+            UpdateTranscriptInPlace(s);
             clock?.SetValue(TextBlock.TextProperty, IslandModel.Clock(s.Elapsed(DateTimeOffset.Now)));
             return;
         }
@@ -426,10 +508,14 @@ internal sealed partial class IslandWindow : ToolWindow, IAffinityTarget
         var last = s.Oracle.Count > 0 ? s.Oracle[^1] : null;
         bool verdictFresh = last is not null && DateTimeOffset.Now - verdictAt < TimeSpan.FromSeconds(6);
         return string.Join('\u001f',
-            model.Mode, hiddenFromCapture, root.ActualTheme, oracleMode, verdictFresh, last?.BatchId, last?.Disposition, s.Deciding,
-            s.Meeting, s.State, string.Join(',', s.Topics.Select(t => t.Id + "=" + t.Label)), string.Join(',', s.Tapped),
-            s.Cursor, s.Briefs.Count, s.Current?.Id, s.Unseen, string.Join(',', s.Degraded), s.Listening, s.ApprovalWaiting, s.Activity,
-            s.Lines.Count > 0, s.Lines.Count > 0 && s.Lines[^1].Open, SpeakerWord(s), s.Prompt, s.Upcoming, s.Upcoming?.Headline(DateTimeOffset.Now));
+            model.Mode, HiddenFromCapture, root.ActualTheme, oracleMode, verdictFresh, last?.BatchId, last?.Disposition, s.Deciding,
+            s.Meeting, s.App, s.State,
+            string.Join(',', s.Topics.Select(t => $"{t.Id}={t.Label}:{t.Source}:{t.Cached}")),
+            string.Join(',', s.Tapped), focusedTopic,
+            s.Cursor, s.Briefs.Count, s.Current?.Id, s.Unseen, string.Join(',', s.Degraded),
+            s.Capture, s.Progress, s.Listening, s.ApprovalWaiting, s.Activity,
+            transcriptOpen, stopHoldStarted is not null,
+            SpeakerWord(s), s.Prompt, s.Upcoming, s.Upcoming?.Headline(DateTimeOffset.Now));
     }
 
     /// <summary>The meters (<c>MeetingEvent::Level</c>, ~6/s): the two bars resize in place, no re-render.</summary>
@@ -644,8 +730,9 @@ internal sealed partial class IslandWindow : ToolWindow, IAffinityTarget
         bool inBox = request is not null && request.FocusState != FocusState.Unfocused;
         if (key.KeyCode == VirtualKeys.Escape)
         {
-            // 158 §5.3: Esc on a detection prompt is "Not now" (the island's existing escape path).
+            // 158 §5.3 + macOS IslandPanel.swift:363-370: Esc leaves box → cancels stop hold → dismisses prompt/upcoming → collapses.
             if (inBox) LeaveBox();
+            else if (stopHoldStarted is not null) { Log.Write("island: key Esc → undo stop"); CancelStopHold(); }
             else if (snapshot.Prompt is MeetingPrompt.Detected pd) { Log.Write("island: key Esc → not now"); act(new IslandAction.NotNow(pd.Detection.AppId)); HandBack(); }
             else if (snapshot.Upcoming is not null) { Log.Write("island: key Esc → dismiss upcoming"); act(new IslandAction.DismissUpcoming()); HandBack(); }
             else { CollapseIsland("Esc"); HandBack(); }
@@ -654,7 +741,7 @@ internal sealed partial class IslandWindow : ToolWindow, IAffinityTarget
         }
         if (key.KeyCode == VirtualKeys.Return && !inBox && snapshot.Prompt is { } pr)
         {
-            // 158 §5.3: ⏎ = Start recording on (a); ⏎ = Keep recording on (d) — the safe default; Ctrl+M (above) is Stop.
+            // 158 §5.3: ⏎ = Start recording on (a); ⏎ = Keep recording on (d) — the safe default; Ctrl+Shift+M (below) is Stop.
             switch (pr)
             {
                 case MeetingPrompt.Detected d: Log.Write("island: key Enter → start recording"); act(new IslandAction.StartRecording(d.Detection)); break;
@@ -677,12 +764,11 @@ internal sealed partial class IslandWindow : ToolWindow, IAffinityTarget
             e.Handled = true;
             return;
         }
-        if (key.Modifiers.HasFlag(ChordModifiers.Control) && !key.Modifiers.HasFlag(ChordModifiers.Alt) && key.KeyCode == 'M')
+        if (key.Modifiers == (ChordModifiers.Control | ChordModifiers.Shift) && key.KeyCode == 'M')
         {
-            // Island fix: Ctrl+M stops the meeting from the request box too — the box is the only place the NOACTIVATE island
-            // keeps keyboard focus (every other press hands the foreground back), so the island-scope key was unreachable.
-            Log.Write($"island: key Ctrl+M → stop{(inBox ? " (from the request box)" : "")}");
-            act(new IslandAction.Stop());
+            // Aligned with tooltip & macOS ⌃⇧M: Ctrl+Shift+M starts the Stop undo hold (from the request box too).
+            Log.Write($"island: key Ctrl+Shift+M → stop hold{(inBox ? " (from the request box)" : "")}");
+            BeginStopHold();
             e.Handled = true;
             return;
         }
@@ -695,27 +781,30 @@ internal sealed partial class IslandWindow : ToolWindow, IAffinityTarget
                 e.Handled = true;
             }
             // §N: J/K type letters here; ↓/↑ walk the briefs only while the box is empty (else they move the caret).
+            // Down = older (-1), Up = newer (+1), matching macOS IslandPanel.swift:323.
             else if (plain && (key.KeyCode == VirtualKeys.Down || key.KeyCode == VirtualKeys.Up) && request is { Text.Length: 0 })
             {
-                Walk(key.KeyCode == VirtualKeys.Down ? +1 : -1, key.KeyCode == VirtualKeys.Down ? "Down (empty box)" : "Up (empty box)");
+                Walk(key.KeyCode == VirtualKeys.Down ? MeetingReducer.NextBriefDelta : MeetingReducer.PreviousBriefDelta,
+                    key.KeyCode == VirtualKeys.Down ? "Down (empty box)" : "Up (empty box)");
                 e.Handled = true;
             }
             return;
         }
         if (voice is null && plain && (key.KeyCode == VirtualKeys.Down || key.KeyCode == VirtualKeys.Up))
         {
-            Walk(key.KeyCode == VirtualKeys.Down ? +1 : -1, key.KeyCode == VirtualKeys.Down ? "Down" : "Up");
+            Walk(key.KeyCode == VirtualKeys.Down ? MeetingReducer.NextBriefDelta : MeetingReducer.PreviousBriefDelta,
+                key.KeyCode == VirtualKeys.Down ? "Down" : "Up");
             e.Handled = true;
             return;
         }
         if (key.Modifiers != ChordModifiers.None && key.Modifiers != ChordModifiers.Shift) return;
         switch (key.Chars.ToLowerInvariant())
         {
-            case "j" when voice is null: Walk(+1, "J"); e.Handled = true; break;
-            case "k" when voice is null: Walk(-1, "K"); e.Handled = true; break;
+            case "j" when voice is null: Walk(MeetingReducer.NextBriefDelta, "J"); e.Handled = true; break;
+            case "k" when voice is null: Walk(MeetingReducer.PreviousBriefDelta, "K"); e.Handled = true; break;
             case "m": act(new IslandAction.Mute()); e.Handled = true; break;
             case "e":
-                if (snapshot.Topics.Count > 0) act(new IslandAction.Dismiss(snapshot.Topics[0].Id));
+                if (MeetingReducer.FocusedTopicId(snapshot, focusedTopic) is { } topicId) act(new IslandAction.Dismiss(topicId));
                 e.Handled = true;
                 break;
             case "d":
@@ -729,7 +818,54 @@ internal sealed partial class IslandWindow : ToolWindow, IAffinityTarget
         }
     }
 
-    /// <summary>§N: J/↓ next, K/↑ previous brief, wrapping — the controller's one brief-walk path (the same as a pill click).</summary>
+    private void BeginStopHold()
+    {
+        if (!MeetingReducer.Live(snapshot.State)) return;
+        if (stopHoldStarted is not null) return;
+        double secs = Math.Clamp(undoDelay(), 0, 5);
+        if (secs <= 0)
+        {
+            act(new IslandAction.Stop());
+            return;
+        }
+        stopHoldStarted = DateTimeOffset.Now;
+        stopHoldDuration = TimeSpan.FromSeconds(secs);
+        stopHoldTimer.Start();
+        Log.Write($"island: stop undo countdown started ({secs:0.#} s)");
+        Render();
+    }
+
+    private void StopHoldTick()
+    {
+        if (stopHoldStarted is not { } started) { stopHoldTimer.Stop(); return; }
+        var left = stopHoldDuration - (DateTimeOffset.Now - started);
+        if (left <= TimeSpan.Zero)
+        {
+            stopHoldStarted = null;
+            stopHoldTimer.Stop();
+            Render();
+            act(new IslandAction.Stop());
+            return;
+        }
+        if (stopCountdownText is not null)
+        {
+            stopCountdownText.Text = StopCountdownLabel(left.TotalSeconds);
+        }
+    }
+
+    private void CancelStopHold(bool rerender = true)
+    {
+        if (stopHoldStarted is null) return;
+        stopHoldStarted = null;
+        stopHoldTimer.Stop();
+        Log.Write("island: stop hold cancelled");
+        if (rerender) Render();
+    }
+
+    private static string StopCountdownLabel(double secondsLeft) =>
+        string.Format(CultureInfo.InvariantCulture, "stopping in {0:0.0} s · Esc undo", Math.Max(0, secondsLeft));
+
+    /// <summary>§N: J/↓ older (−1), K/↑ newer (+1), wrapping — the controller's one brief-walk path (the same as a pill click).</summary>
     private void Walk(int delta, string via) => act(new IslandAction.Cycle(delta, via));
 
     private void LeaveBox()
@@ -758,9 +894,13 @@ internal sealed partial class IslandWindow : ToolWindow, IAffinityTarget
         body.Children.Clear();
         request = null;
         clock = null;
-        transcript = null;
+        transcriptCountText = null;
+        transcriptLinesPanel = null;
+        stopCountdownText = null;
+        topicBorders.Clear();
         micBar = null;
         sysBar = null;
+        bool modeChanged = voice is null && lastRenderedMode != model.Mode;
         if (voice is { } v)
         {
             // §P: during a voice gesture with a live meeting the pill sits directly below the meeting's strip.
@@ -769,6 +909,7 @@ internal sealed partial class IslandWindow : ToolWindow, IAffinityTarget
         }
         else if (model.Mode == IslandMode.Closed) RenderPill();
         else RenderOpen();
+        if (voice is null) lastRenderedMode = model.Mode;
         renderedKey = voice is null ? RenderKey() : null;
         if (request is { } box)
         {
@@ -776,7 +917,11 @@ internal sealed partial class IslandWindow : ToolWindow, IAffinityTarget
             box.SelectionStart = box.Text.Length;
             if (requestFocused) box.Focus(FocusState.Programmatic);
         }
-        if (IsShown) Resize();
+        if (IsShown)
+        {
+            Resize();
+            if (modeChanged) AnimateOpen(shell, fromScale: 0.97f, durationMs: 160);
+        }
     }
 
     /// <summary>The left button is down and the cursor is over this window.</summary>
@@ -791,11 +936,55 @@ internal sealed partial class IslandWindow : ToolWindow, IAffinityTarget
     {
         Text = s,
         FontSize = size <= 12.5 ? 12 : size <= 16 ? 14 : 20, // the Fluent ramp: caption 12 · body 14 · subtitle 20
-        Foreground = Theme.Brush(key, root.ActualTheme),
+        Foreground = IslandBrush(key, root.ActualTheme),
         VerticalAlignment = VerticalAlignment.Center,
         TextTrimming = TextTrimming.CharacterEllipsis,
         FontWeight = weight ?? FontWeights.Normal,
     };
+
+    /// <summary>
+    /// Theme-accurate brush for <paramref name="key"/>: WinUI defines brushes like <c>SolidBackgroundFillColorBaseBrush</c>,
+    /// <c>SystemFillColorCautionBrush</c>, and <c>SystemFillColorCriticalBrush</c> at the top level referencing a
+    /// ThemeDictionary <c>Color</c> key (same name without <c>Brush</c>). Looking up that <c>Color</c> in the requested
+    /// theme dictionary first keeps Light and Dark modes accurate even when switched live.
+    /// </summary>
+    private static Brush IslandBrush(string key, ElementTheme theme)
+    {
+        var resolved = Theme.Resolve(theme);
+        if (key.EndsWith("Brush", StringComparison.Ordinal) && Application.Current?.Resources is { } res)
+        {
+            string colorKey = key[..^5];
+            string dictKey = resolved == ElementTheme.Light ? "Light" : "Default";
+            if (FindColorInTheme(res, dictKey, colorKey, 0) is global::Windows.UI.Color c)
+                return new SolidColorBrush(c);
+        }
+        return Theme.Brush(key, resolved);
+    }
+
+    private static global::Windows.UI.Color? FindColorInTheme(ResourceDictionary dict, string themeKey, string key, int depth)
+    {
+        if (depth > 6) return null;
+        if (dict.ThemeDictionaries.TryGetValue(themeKey, out var td) && td is ResourceDictionary themed)
+        {
+            if (themed.TryGetValue(key, out var v))
+            {
+                if (v is global::Windows.UI.Color c) return c;
+                if (v is SolidColorBrush sb) return sb.Color;
+            }
+        }
+        foreach (var m in dict.MergedDictionaries)
+        {
+            if (FindColorInTheme(m, themeKey, key, depth + 1) is { } c) return c;
+        }
+        return null;
+    }
+
+    private static FontIcon IslandIcon(string glyph, ElementTheme theme, string foregroundKey = NativeLook.TextSecondary, double size = 12)
+    {
+        var icon = Theme.Icon(glyph, theme, foregroundKey, size);
+        icon.Foreground = IslandBrush(foregroundKey, theme);
+        return icon;
+    }
 
     private Button Btn(string label, string tip, Action click, string? id = null)
     {
@@ -876,7 +1065,7 @@ internal sealed partial class IslandWindow : ToolWindow, IAffinityTarget
 
     private Ellipse Dot(string key, double size = 8) => new()
     {
-        Width = size, Height = size, Fill = Theme.Brush(key, root.ActualTheme), VerticalAlignment = VerticalAlignment.Center,
+        Width = size, Height = size, Fill = IslandBrush(key, root.ActualTheme), VerticalAlignment = VerticalAlignment.Center,
     };
 
     private StackPanel Row(double spacing = 8) => new() { Orientation = Orientation.Horizontal, Spacing = spacing, VerticalAlignment = VerticalAlignment.Center };
@@ -929,33 +1118,60 @@ internal sealed partial class IslandWindow : ToolWindow, IAffinityTarget
         row.Height = PillHeight - 2;
         AutomationProperties.SetAutomationId(row, "island-pill");
         var s = snapshot;
-        if (s.Meeting is not null) row.Children.Add(Meters());
-        if (SpeakerWord(s) is { } who) row.Children.Add(Text(who, 12, NativeLook.TextSecondary));
-        if (s.State == "Recording") row.Children.Add(Dot(NativeLook.Critical));
-        else if (s.State == "Paused") row.Children.Add(Dot(NativeLook.TextTertiary));
-        else row.Children.Add(Dot(NativeLook.Accent, 6));
-        clock = Text(s.Meeting is null ? "no meeting" : IslandModel.Clock(s.Elapsed(DateTimeOffset.Now)), 13, NativeLook.TextPrimary, FontWeights.SemiBold);
-        AutomationProperties.SetAutomationId(clock, "island-clock");
-        row.Children.Add(clock);
-        if (s.State is "Paused") row.Children.Add(Text("paused", 12, NativeLook.TextSecondary));
-        else if (s.State is "Starting" or "Stopping") row.Children.Add(Text(s.State.ToLowerInvariant() + "…", 12, NativeLook.TextSecondary));
-        if (s.Listening) row.Children.Add(Text("listening…", 12, NativeLook.AccentText));
-        else if (s.ApprovalWaiting) row.Children.Add(Text("approval waiting", 12, NativeLook.AccentText));
-        else if (s.Activity is { } a) row.Children.Add(Text(a, 12, NativeLook.TextSecondary));
-        var spacer = new Border { Width = 1 };
-        row.Children.Add(spacer);
-        int n = s.Topics.Count;
-        var count = new Border
+        if (s.Meeting is not null && IslandModel.IsLive(s.State))
         {
-            Background = n > 0 ? Theme.Brush(NativeLook.Accent, root.ActualTheme) : Theme.Brush(NativeLook.ControlFillSecondary, root.ActualTheme),
-            CornerRadius = new CornerRadius(8),
-            Padding = new Thickness(7, 0, 7, 1),
-            VerticalAlignment = VerticalAlignment.Center,
-            Child = n > 0 ? OnAccentText(n == 1 ? "1 topic" : $"{n} topics", 11.5, FontWeights.SemiBold) : Text($"{n} topics", 11.5, NativeLook.TextSecondary, FontWeights.SemiBold),
-        };
-        AutomationProperties.SetAutomationId(count, "island-topics");
-        row.Children.Add(count);
-        if (s.Unseen > 0) row.Children.Add(Unseen(s.Unseen));
+            // 173: capture warning replaces speaker word; paused has nothing heard by design.
+            string? warn = s.State == "Paused" ? null : MeetingReducer.CapturePill(s.Capture, s.App);
+            row.Children.Add(Meters());
+            if (warn is not null)
+            {
+                row.Children.Add(Dot(NativeLook.Caution, 6));
+                var warnText = Text(warn, 12.5, NativeLook.Caution, FontWeights.SemiBold);
+                warnText.MaxWidth = 155;
+                AutomationProperties.SetAutomationId(warnText, "island-pill-warning");
+                ToolTipService.SetToolTip(warnText, MeetingReducer.CaptureWarning(s.Capture, s.App) ?? warn);
+                row.Children.Add(warnText);
+            }
+            else if (SpeakerWord(s) is { } who)
+            {
+                row.Children.Add(Text(who, 12, NativeLook.TextSecondary));
+            }
+            if (s.State == "Recording") row.Children.Add(Dot(NativeLook.Critical));
+            else if (s.State == "Paused") row.Children.Add(Theme.Icon(NativeLook.Glyph.Pause, root.ActualTheme, NativeLook.Caution, 11));
+            else row.Children.Add(Dot(NativeLook.Accent, 6));
+            clock = Text(IslandModel.Clock(s.Elapsed(DateTimeOffset.Now)), 13, NativeLook.TextPrimary, FontWeights.SemiBold);
+            AutomationProperties.SetAutomationId(clock, "island-clock");
+            row.Children.Add(clock);
+            if (s.State is "Paused") row.Children.Add(Text("paused", 12, NativeLook.Caution));
+            else if (s.State is "Starting" or "Stopping") row.Children.Add(Text(s.State.ToLowerInvariant() + "…", 12, NativeLook.TextSecondary));
+            if (s.Listening) row.Children.Add(Text("listening…", 12, NativeLook.AccentText));
+            else if (s.ApprovalWaiting) row.Children.Add(Text("approval waiting", 12, NativeLook.AccentText));
+            else if (s.Activity is { } a) row.Children.Add(Text(a, 12, NativeLook.TextSecondary));
+            int n = s.Topics.Count;
+            if (n > 0)
+            {
+                var count = new Border
+                {
+                    Background = Theme.Brush(NativeLook.Accent, root.ActualTheme),
+                    CornerRadius = new CornerRadius(8),
+                    Padding = new Thickness(7, 0, 7, 1),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Child = OnAccentText(n == 1 ? "1 topic" : $"{n} topics", 11.5, FontWeights.SemiBold),
+                };
+                AutomationProperties.SetAutomationId(count, "island-topics");
+                row.Children.Add(count);
+            }
+            if (s.Unseen > 0) row.Children.Add(Unseen(s.Unseen));
+        }
+        else
+        {
+            // Idle ("Always show", nothing live): wordmark + brief count, matching macOS ClosedPill.
+            row.Children.Add(Dot(NativeLook.Accent, 7));
+            string idleLabel = s.Briefs.Count == 0 ? "theuth" : $"{s.Briefs.Count} brief{(s.Briefs.Count == 1 ? "" : "s")}";
+            clock = Text(idleLabel, 13, NativeLook.TextSecondary, FontWeights.SemiBold);
+            AutomationProperties.SetAutomationId(clock, "island-clock");
+            row.Children.Add(clock);
+        }
         body.Children.Add(row);
     }
 
@@ -967,7 +1183,12 @@ internal sealed partial class IslandWindow : ToolWindow, IAffinityTarget
         // 158 §5.2: (c) the upcoming brief stands alone or above (a)/(b) — or, when both name the same event, merges into the detection
         // prompt (one pane, W3M parity); (a)/(b) the detection prompt stands alone before a meeting; (d) the stop prompt sits under the
         // live strip and pane.
-        if (s.Meeting is not null) RenderStrip();
+        if (s.Meeting is not null)
+        {
+            RenderStrip();
+            if (MeetingReducer.CaptureWarning(s.Capture, s.App) is { } warn) RenderCaptureWarning(warn);
+            if (stopHoldStarted is { } started) RenderStopCountdown(started);
+        }
         bool upcomingShown = s.Upcoming is not null && !s.UpcomingMerged;
         if (upcomingShown) RenderUpcoming(s.Upcoming!, head: s.Meeting is null);
         switch (s.Prompt)
@@ -976,6 +1197,62 @@ internal sealed partial class IslandWindow : ToolWindow, IAffinityTarget
             case MeetingPrompt.Stop st: RenderPane(s); RenderStopPrompt(st); break;
             default: if (!upcomingShown) RenderPane(s); break;
         }
+    }
+
+    /// <summary>173: caution banner under the live strip while a capture track is not heard; gone once both tracks are Ok.</summary>
+    private void RenderCaptureWarning(string text)
+    {
+        var grid = new Grid { ColumnSpacing = 6 };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        var icon = IslandIcon(NativeLook.Glyph.Warning, root.ActualTheme, NativeLook.Caution, 14);
+        icon.VerticalAlignment = VerticalAlignment.Top;
+        icon.Margin = new Thickness(0, 2, 0, 0);
+        var label = Text(text, 12, NativeLook.TextPrimary);
+        label.TextWrapping = TextWrapping.Wrap;
+        label.TextTrimming = TextTrimming.CharacterEllipsis;
+        label.MaxLines = 2;
+        Grid.SetColumn(label, 1);
+        grid.Children.Add(icon);
+        grid.Children.Add(label);
+        var bar = new Border
+        {
+            Background = IslandBrush(NativeLook.ControlFill, root.ActualTheme),
+            BorderBrush = IslandBrush(NativeLook.Caution, root.ActualTheme),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(6),
+            Padding = new Thickness(8, 5, 8, 5),
+            Child = grid,
+        };
+        ToolTipService.SetToolTip(bar, text);
+        AutomationProperties.SetAutomationId(bar, "island-capture-warning");
+        AutomationProperties.SetName(bar, text);
+        body.Children.Add(bar);
+    }
+
+    /// <summary>Stop undo countdown strip (macOS <c>undoDelay</c>): shows remaining time and lets Esc or Undo cancel.</summary>
+    private void RenderStopCountdown(DateTimeOffset started)
+    {
+        double left = Math.Max(0, (stopHoldDuration - (DateTimeOffset.Now - started)).TotalSeconds);
+        var grid = new Grid { ColumnSpacing = 8 };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        stopCountdownText = Text(StopCountdownLabel(left), 12, NativeLook.Critical, FontWeights.SemiBold);
+        AutomationProperties.SetAutomationId(stopCountdownText, "island-stop-countdown");
+        grid.Children.Add(stopCountdownText);
+        var undo = Btn("Undo", "Cancel stopping the meeting (Esc)", () => CancelStopHold(), "island-stop-undo");
+        Grid.SetColumn(undo, 1);
+        grid.Children.Add(undo);
+        var bar = new Border
+        {
+            Background = IslandBrush(NativeLook.ControlFill, root.ActualTheme),
+            BorderBrush = IslandBrush(NativeLook.Critical, root.ActualTheme),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(6),
+            Padding = new Thickness(8, 4, 8, 4),
+            Child = grid,
+        };
+        body.Children.Add(bar);
     }
 
     /// <summary>The prompt's head row: the grip and the eye when there is no strip above (<paramref name="head"/>), the title row between them.</summary>
@@ -993,7 +1270,7 @@ internal sealed partial class IslandWindow : ToolWindow, IAffinityTarget
         grid.Children.Add(title);
         if (head)
         {
-            var eye = IconBtn(EyeGlyph(hiddenFromCapture), EyeLabel(hiddenFromCapture) + " — Alt+Shift+E", () => act(new IslandAction.Eye()), "island-eye", tint: EyeTint(hiddenFromCapture));
+            var eye = IconBtn(EyeGlyph(HiddenFromCapture), EyeLabel(HiddenFromCapture) + " — Alt+Shift+E", () => act(new IslandAction.Eye()), "island-eye", tint: EyeTint(HiddenFromCapture));
             Grid.SetColumn(eye, 1);
             grid.Children.Add(eye);
         }
@@ -1113,7 +1390,7 @@ internal sealed partial class IslandWindow : ToolWindow, IAffinityTarget
         group.Children.Add(line);
         var row = Row(6);
         row.Children.Add(Text("Stop recording?", 12.5, NativeLook.TextPrimary, FontWeights.SemiBold));
-        row.Children.Add(Btn("Stop", "Stop the meeting (Ctrl+M)", () => act(new IslandAction.Stop()), "island-stop-prompt-stop"));
+        row.Children.Add(Btn("Stop", "Stop the meeting (Ctrl+Shift+M)", () => act(new IslandAction.Stop()), "island-stop-prompt-stop"));
         row.Children.Add(Btn("Keep recording", "Keep recording (Enter)", () => act(new IslandAction.KeepRecording()), "island-stop-prompt-keep"));
         group.Children.Add(row);
         body.Children.Add(group);
@@ -1144,19 +1421,33 @@ internal sealed partial class IslandWindow : ToolWindow, IAffinityTarget
             if (badgeRow is null || badgeRow.Children.Count == 2) { badgeRow = Row(4); badges.Children.Add(badgeRow); }
             badgeRow.Children.Add(b);
         }
-        foreach (var d in s.Degraded.Take(4)) AddBadge(Badge(Degraded(d), NativeLook.Accent));
-        if (s.Listening) strip.Children.Add(Badge("listening…", NativeLook.Accent));
-        else if (s.ApprovalWaiting) strip.Children.Add(Badge("approval waiting", NativeLook.Accent));
-        else if (s.Activity is { } a) { var act0 = Text(a, 12, NativeLook.TextSecondary); ToolTipService.SetToolTip(act0, a); badges.Children.Add(act0); }
+        string? captureAlert = MeetingReducer.CaptureBadge(s.Capture);
+        foreach (var word in MeetingReducer.StripBadges(s))
+        {
+            if (word is "listening…" or "approval waiting") strip.Children.Add(Badge(word, NativeLook.Accent));
+            else AddBadge(Badge(word, word == captureAlert ? NativeLook.Caution : NativeLook.Accent));
+        }
+        if (!s.Listening && !s.ApprovalWaiting && s.Activity is { } a)
+        {
+            var act0 = Text(a, 12, NativeLook.TextSecondary);
+            ToolTipService.SetToolTip(act0, a);
+            badges.Children.Add(act0);
+        }
+        if (s.Progress is { } prog)
+        {
+            var progText = Text($"{prog.Stage.ToLowerInvariant()} {prog.Pct} %", 12, NativeLook.TextTertiary);
+            AutomationProperties.SetAutomationId(progText, "island-progress");
+            badges.Children.Add(progText);
+        }
         var right = Row(2);
         right.HorizontalAlignment = HorizontalAlignment.Right;
         if (s.Meeting is not null && MeetingReducer.Live(s.State))
         {
             right.Children.Add(Btn(s.State == "Paused" ? "resume" : "mute", s.State == "Paused" ? "Resume (M)" : "Mute — pause the recording (M)", () => act(new IslandAction.Mute()), "island-mute"));
-            right.Children.Add(Btn("stop", "Stop the meeting (Ctrl+Shift+M)", () => act(new IslandAction.Stop()), "island-stop"));
+            right.Children.Add(Btn("stop", "Stop the meeting (Ctrl+Shift+M)", BeginStopHold, "island-stop"));
         }
         // Sky 16:06: exposure at a glance — visible to screen sharing = the eye in Caution, hidden = the eye-slash in Success.
-        right.Children.Add(IconBtn(EyeGlyph(hiddenFromCapture), EyeLabel(hiddenFromCapture) + " — Alt+Shift+E", () => act(new IslandAction.Eye()), "island-eye", tint: EyeTint(hiddenFromCapture)));
+        right.Children.Add(IconBtn(EyeGlyph(HiddenFromCapture), EyeLabel(HiddenFromCapture) + " — Alt+Shift+E", () => act(new IslandAction.Eye()), "island-eye", tint: EyeTint(HiddenFromCapture)));
         if (s.Meeting is not null && model.Meeting is not null)
             right.Children.Add(IconBtn(NativeLook.Glyph.ChevronUp, "Collapse the island (Esc) — for this meeting", () => CollapseIsland("click"), "island-collapse"));
         var stripGrid = new Grid();
@@ -1171,28 +1462,84 @@ internal sealed partial class IslandWindow : ToolWindow, IAffinityTarget
 
     private void RenderPane(MeetingSnapshot s)
     {
-
-        // Topic buttons (tapped = greyed until the brief lands).
+        // Topic pills: all topics (horizontally scrollable), oracle ⚡ / cached dot badges, focus ring for E dismiss.
         if (s.Topics.Count > 0)
         {
             var topics = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
             AutomationProperties.SetAutomationId(topics, "island-topic-row");
-            int i = 1;
-            foreach (var t in s.Topics.TakeLast(4))
+            int focusIdx = Math.Clamp(focusedTopic, 0, s.Topics.Count - 1);
+            for (int idx = 0; idx < s.Topics.Count; idx++)
             {
+                var t = s.Topics[idx];
+                int pillIndex = idx;
+                int uiNum = idx + 1;
                 bool tapped = s.Tapped.Contains(t.Id);
-                var row = Row(0);
-                var tap = Btn(t.Label, $"Brief me on \"{t.Label}\"", () => act(new IslandAction.Tap(t.Id)), $"island-topic-{i}");
-                tap.Opacity = tapped ? 0.5 : 1;
-                tap.Background = Theme.Brush(NativeLook.CardBackgroundSecondary, root.ActualTheme);
-                var x = IconBtn(NativeLook.Glyph.Cancel, $"Dismiss \"{t.Label}\" (E)", () => act(new IslandAction.Dismiss(t.Id)), $"island-topic-{i}-dismiss");
+                bool isFocused = idx == focusIdx;
+
+                var labelRow = Row(4);
+                var labelText = Text(t.Label, 12.5, NativeLook.TextPrimary);
+                labelText.MaxWidth = 104;
+                labelRow.Children.Add(labelText);
+                if (string.Equals(t.Source, "Oracle", StringComparison.OrdinalIgnoreCase))
+                {
+                    var bolt = Theme.Icon(GlyphLightning, root.ActualTheme, NativeLook.AccentText, 10);
+                    AutomationProperties.SetAutomationId(bolt, $"island-topic-oracle-{uiNum}");
+                    AutomationProperties.SetName(bolt, "published by the decision oracle");
+                    ToolTipService.SetToolTip(bolt, "Published by the decision oracle");
+                    labelRow.Children.Add(bolt);
+                }
+                else if (!string.IsNullOrEmpty(t.Cached))
+                {
+                    var dot = Dot(NativeLook.Accent, 5);
+                    AutomationProperties.SetAutomationId(dot, $"island-topic-cached-{uiNum}");
+                    AutomationProperties.SetName(dot, "cached brief");
+                    ToolTipService.SetToolTip(dot, "Cached brief");
+                    labelRow.Children.Add(dot);
+                }
+
+                var tap = new Button
+                {
+                    Content = labelRow,
+                    Padding = new Thickness(8, 2, 6, 2),
+                    MinHeight = 24,
+                    MaxWidth = 136,
+                    CornerRadius = new CornerRadius(4),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Opacity = tapped ? 0.5 : 1,
+                    Background = Theme.Brush(NativeLook.CardBackgroundSecondary, root.ActualTheme),
+                };
+                ToolTipService.SetToolTip(tap, $"Brief me on \"{t.Label}\" (E dismisses focused topic)");
+                AutomationProperties.SetAutomationId(tap, $"island-topic-{uiNum}");
+                AutomationProperties.SetName(tap, $"Topic {t.Label}; tap for brief, E dismisses");
+                tap.Click += (_, _) => Clicked($"island-topic-{uiNum}", () => act(new IslandAction.Tap(t.Id)));
+
+                var x = IconBtn(NativeLook.Glyph.Cancel, $"Dismiss \"{t.Label}\" (E)", () => act(new IslandAction.Dismiss(t.Id)), $"island-topic-{uiNum}-dismiss");
                 x.Padding = new Thickness(4, 2, 4, 2);
+
+                var row = Row(0);
                 row.Children.Add(tap);
                 row.Children.Add(x);
-                topics.Children.Add(row);
-                i++;
+
+                var pillFrame = new Border
+                {
+                    CornerRadius = new CornerRadius(5),
+                    BorderThickness = new Thickness(1),
+                    BorderBrush = isFocused ? Theme.Brush(NativeLook.Accent, root.ActualTheme) : Theme.Transparent,
+                    Child = row,
+                };
+                pillFrame.PointerEntered += (_, _) => SetFocusedTopic(pillIndex);
+                topicBorders.Add(pillFrame);
+                topics.Children.Add(pillFrame);
             }
-            body.Children.Add(topics);
+            var scroller = new ScrollViewer
+            {
+                HorizontalScrollMode = ScrollMode.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden,
+                VerticalScrollMode = ScrollMode.Disabled,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                Content = topics,
+            };
+            body.Children.Add(scroller);
         }
 
         // The brief pane.
@@ -1209,8 +1556,8 @@ internal sealed partial class IslandWindow : ToolWindow, IAffinityTarget
             foreach (var bullet in b.Bullets.Take(3)) pane.Children.Add(Bullet(bullet));
             var nav = Row(4);
             nav.Children.Add(Btn("deeper", "Go deeper on this brief (D)", () => act(new IslandAction.Deeper(b.Id)), "island-deeper"));
-            if (s.Cursor > 0) nav.Children.Add(IconBtn(NativeLook.Glyph.ChevronLeft, "Older brief", () => act(new IslandAction.Move(-1)), "island-older", "older"));
-            if (s.Cursor < s.Briefs.Count - 1) nav.Children.Add(IconBtn(NativeLook.Glyph.ChevronRight, "Newer brief", () => act(new IslandAction.Move(+1)), "island-newer", "newer", iconFirst: false));
+            if (s.Cursor > 0) nav.Children.Add(IconBtn(NativeLook.Glyph.ChevronLeft, "Older brief (J / Down)", () => act(new IslandAction.Move(-1)), "island-older", "older"));
+            if (s.Cursor < s.Briefs.Count - 1) nav.Children.Add(IconBtn(NativeLook.Glyph.ChevronRight, "Newer brief (K / Up)", () => act(new IslandAction.Move(+1)), "island-newer", "newer", iconFirst: false));
             nav.Children.Add(Text(b.Source.ToLowerInvariant(), 11, NativeLook.TextTertiary));
             pane.Children.Add(nav);
             body.Children.Add(pane);
@@ -1225,14 +1572,41 @@ internal sealed partial class IslandWindow : ToolWindow, IAffinityTarget
             body.Children.Add(none);
         }
 
-        // The collapsed transcript row: the newest line.
-        if (s.Lines.Count > 0)
+        // Expandable 6-line live transcript drawer (macOS TranscriptRow: ▸ Transcript N / ▾ Transcript N).
+        if (s.Meeting is not null)
         {
-            var l = s.Lines[^1];
-            var line = Text($"{l.Who} {l.Text}", 11.5, l.Open ? NativeLook.TextTertiary : NativeLook.TextSecondary);
-            AutomationProperties.SetAutomationId(line, "island-transcript");
-            body.Children.Add(line);
-            transcript = line;
+            var drawer = new StackPanel { Spacing = 3 };
+            AutomationProperties.SetAutomationId(drawer, "island-transcript");
+            var headerRow = Row(4);
+            headerRow.Children.Add(Theme.Icon(transcriptOpen ? GlyphChevronDown : NativeLook.Glyph.ChevronRight, root.ActualTheme, NativeLook.TextTertiary, 10));
+            headerRow.Children.Add(Text("Transcript", 12, NativeLook.TextTertiary));
+            transcriptCountText = Text(s.Lines.Count.ToString(CultureInfo.InvariantCulture), 11.5, NativeLook.TextTertiary);
+            transcriptCountText.FontFamily = new FontFamily("Cascadia Mono, Consolas");
+            headerRow.Children.Add(transcriptCountText);
+            var toggle = new Button
+            {
+                Content = headerRow,
+                Padding = new Thickness(4, 2, 6, 2),
+                MinHeight = 22,
+                CornerRadius = new CornerRadius(4),
+                HorizontalAlignment = HorizontalAlignment.Left,
+                Background = Theme.Transparent,
+                BorderThickness = new Thickness(0),
+            };
+            ToolTipService.SetToolTip(toggle, transcriptOpen ? "Collapse live transcript" : "Expand last 6 transcript lines");
+            AutomationProperties.SetAutomationId(toggle, "island-transcript-toggle");
+            AutomationProperties.SetName(toggle, $"Transcript ({s.Lines.Count} lines)");
+            toggle.Click += (_, _) => Clicked("island-transcript-toggle", () => { transcriptOpen = !transcriptOpen; Render(); });
+            drawer.Children.Add(toggle);
+
+            if (transcriptOpen)
+            {
+                transcriptLinesPanel = new StackPanel { Spacing = 2, Padding = new Thickness(4, 0, 0, 2) };
+                AutomationProperties.SetAutomationId(transcriptLinesPanel, "island-transcript-lines");
+                PopulateTranscriptLines(transcriptLinesPanel, s);
+                drawer.Children.Add(transcriptLinesPanel);
+            }
+            body.Children.Add(drawer);
         }
 
         // The request box.
@@ -1259,6 +1633,52 @@ internal sealed partial class IslandWindow : ToolWindow, IAffinityTarget
             boxRow.Children.Add(request);
             boxRow.Children.Add(send);
             body.Children.Add(boxRow);
+        }
+    }
+
+    private void SetFocusedTopic(int idx)
+    {
+        if (idx < 0 || idx >= topicBorders.Count || idx == focusedTopic) return;
+        focusedTopic = idx;
+        for (int i = 0; i < topicBorders.Count; i++)
+        {
+            topicBorders[i].BorderBrush = i == focusedTopic ? Theme.Brush(NativeLook.Accent, root.ActualTheme) : Theme.Transparent;
+        }
+    }
+
+    private void UpdateTranscriptInPlace(MeetingSnapshot s)
+    {
+        if (transcriptCountText is not null) transcriptCountText.Text = s.Lines.Count.ToString(CultureInfo.InvariantCulture);
+        if (transcriptOpen && transcriptLinesPanel is not null)
+        {
+            PopulateTranscriptLines(transcriptLinesPanel, s);
+            if (IsShown) Resize();
+        }
+    }
+
+    private void PopulateTranscriptLines(StackPanel panel, MeetingSnapshot s)
+    {
+        panel.Children.Clear();
+        if (s.Lines.Count == 0)
+        {
+            panel.Children.Add(Text("Waiting for speech…", 11.5, NativeLook.TextTertiary));
+            return;
+        }
+        foreach (var l in s.Lines.TakeLast(6))
+        {
+            var grid = new Grid { ColumnSpacing = 6 };
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            var who = Text(l.Who, 12, l.Track == "Mic" ? NativeLook.Success : NativeLook.TextSecondary, FontWeights.SemiBold);
+            who.VerticalAlignment = VerticalAlignment.Top;
+            var txt = Text(l.Text, 12, l.Open ? NativeLook.TextTertiary : NativeLook.TextPrimary);
+            txt.TextWrapping = TextWrapping.Wrap;
+            txt.MaxLines = 2;
+            txt.VerticalAlignment = VerticalAlignment.Top;
+            Grid.SetColumn(txt, 1);
+            grid.Children.Add(who);
+            grid.Children.Add(txt);
+            panel.Children.Add(grid);
         }
     }
 
@@ -1466,8 +1886,8 @@ internal sealed partial class IslandWindow : ToolWindow, IAffinityTarget
         label.MaxWidth = 196;
         var b = new Border
         {
-            Background = Theme.Brush(NativeLook.ControlFill, root.ActualTheme),
-            BorderBrush = Theme.Brush(key, root.ActualTheme), BorderThickness = new Thickness(1),
+            Background = IslandBrush(NativeLook.ControlFill, root.ActualTheme),
+            BorderBrush = IslandBrush(key, root.ActualTheme), BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(4),
             Padding = new Thickness(6, 0, 6, 1),
             VerticalAlignment = VerticalAlignment.Center,
@@ -1504,17 +1924,28 @@ internal sealed partial class IslandWindow : ToolWindow, IAffinityTarget
         return t;
     }
 
-    /// <summary>The degradation badges of <c>Island.tsx:37-47</c>, by word.</summary>
-    private static string Degraded(string d) => d switch
+    // MARK: fixture / screenshot helpers (Lane 3 P50 check)
+
+    internal void SetThemeOverride(ElementTheme theme)
     {
-        "MicNoAec" => "no echo cancel",
-        "ModelDown" => "model down",
-        "DiskLow" => "disk low",
-        "NearMaxLength" => "near max length",
-        "NoNote" => "no note",
-        "DiarizationDown" => "diarization down",
-        _ when d.StartsWith("SttDown", StringComparison.Ordinal) => "transcription down",
-        _ when d.StartsWith("PermissionDenied", StringComparison.Ordinal) => "permission denied",
-        _ => d,
-    };
+        root.RequestedTheme = theme;
+        FlatButtons.Apply(root.Resources, theme: theme);
+        shell.Background = IslandBrush(NativeLook.SolidBackgroundBase, theme);
+        shell.BorderBrush = IslandBrush(NativeLook.CardStroke, theme);
+        Render();
+    }
+
+    internal void SetTranscriptOpen(bool open)
+    {
+        transcriptOpen = open;
+        Render();
+    }
+
+    internal void BeginStopHoldForFixture() => BeginStopHold();
+
+    internal void CancelStopHoldForFixture() => CancelStopHold();
+
+    internal void CollapseForFixture() => CollapseIsland("fixture");
+
+    internal void ExpandForFixture() => ExpandIsland();
 }

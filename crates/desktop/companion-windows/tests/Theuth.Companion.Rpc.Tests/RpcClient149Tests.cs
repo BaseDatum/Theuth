@@ -34,6 +34,8 @@ public sealed class RpcClient149Tests
             "brief_get" => FakeEngine.Reply(r, """{"id":"cb1","title":"PR","bullets":[],"aliases":[],"tags":[],"source":"user","created_at":"","updated_at":"","uses":0,"last_used_at":null}"""),
             "brief_search" => FakeEngine.Reply(r, """[]"""),
             "speak" => FakeEngine.Reply(r, "\"sp-1\""),
+            "calendar_settings_get" => FakeEngine.Reply(r, """{"eventkit":true,"prebrief":true,"poll_secs":900}"""),
+            "calendar_push" => FakeEngine.Reply(r, "3"),
             _ => FakeEngine.DefaultRespond(r),
         };
         var rec = new Recorder();
@@ -81,6 +83,11 @@ public sealed class RpcClient149Tests
         Assert.Equal("sp-1", await B(client.SpeakAsync("s1", "done")));
         await B(client.StopSpeakingAsync("sp-1"));
         await B(client.StopSpeakingAsync());
+        Assert.True((await B(client.CalendarSettingsGetAsync())).Eventkit);
+        var pushed = await B(client.CalendarPushAsync("eventkit", ("2026-10-09T00:00:00Z", "2026-10-24T00:00:00Z"),
+            new[] { new CalEvent { Id = "eventkit:u1:", Source = "eventkit", Uid = "u1", Title = "Sync", Start = "2026-10-10T09:00:00Z", End = "2026-10-10T09:30:00Z" } }));
+        Assert.Equal(3u, pushed);
+        await B(client.CalendarSourceStateAsync("eventkit", "granted"));
 
         string P(string method, int nth = 0) => Params(engine.RequestsFor(method).ElementAt(nth));
         Assert.Equal("[]", P("list_sessions"));
@@ -116,6 +123,9 @@ public sealed class RpcClient149Tests
         Assert.Equal("""["s1","done"]""", P("speak"));
         Assert.Equal("""["sp-1"]""", P("stop_speaking"));
         Assert.Equal("[null]", P("stop_speaking", 1));
+        Assert.Equal("[]", P("calendar_settings_get"));
+        Assert.Contains("""["eventkit",["2026-10-09T00:00:00Z","2026-10-24T00:00:00Z"],[{""", P("calendar_push"));
+        Assert.Equal("""["eventkit","granted"]""", P("calendar_source_state"));
     }
 
     [Fact]

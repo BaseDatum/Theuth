@@ -596,6 +596,7 @@ public sealed record WireEvent(string Type, object? Payload)
         ["Deleted"] = typeof(MeetingEvent),
         ["OracleDeciding"] = typeof(MeetingEvent),
         ["OracleDecision"] = typeof(MeetingEvent),
+        ["Capture"] = typeof(MeetingEvent),
     };
 
     /// <summary>Decodes one stream item; throws when it has no string <c>type</c> or a typed kind does not decode.</summary>

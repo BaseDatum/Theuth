@@ -285,6 +285,111 @@ public sealed record Utterance
     public string Who => Track == "Mic" ? "me" : Speaker ?? "them";
 }
 
+/// <summary>173 <c>meeting::CaptureFault</c> wire words; an unknown word decodes as <see cref="Unknown"/>.</summary>
+public static class CaptureFault
+{
+    public const string Stalled = "Stalled";
+    public const string Silent = "Silent";
+    public const string PermissionDenied = "PermissionDenied";
+    public const string Failed = "Failed";
+    public const string Unknown = "Unknown";
+
+    public static string Normalize(string? raw) => raw switch
+    {
+        Stalled => Stalled,
+        Silent => Silent,
+        PermissionDenied => PermissionDenied,
+        Failed => Failed,
+        _ => Unknown,
+    };
+}
+
+/// <summary>
+/// 173 <c>meeting::CaptureHealth</c> (<c>#[serde(tag = "state")]</c>): <c>Ok</c> · <c>Recovering(reason, since)</c> ·
+/// <c>Lost(reason, since)</c> · <c>Degraded(reason)</c>. Unknown <c>state</c> reads as <see cref="Ok"/>; unknown <c>reason</c>
+/// reads as <see cref="CaptureFault.Unknown"/>.
+/// </summary>
+[JsonConverter(typeof(CaptureHealthConverter))]
+public readonly record struct CaptureHealth(string State, string? Reason = null, string? Since = null)
+{
+    public static CaptureHealth Ok => new("Ok");
+    public static CaptureHealth Recovering(string reason, string since) => new("Recovering", CaptureFault.Normalize(reason), since);
+    public static CaptureHealth Lost(string reason, string since) => new("Lost", CaptureFault.Normalize(reason), since);
+    public static CaptureHealth Degraded(string reason) => new("Degraded", CaptureFault.Normalize(reason));
+
+    public bool IsOk => State is "" or "Ok";
+}
+
+public sealed class CaptureHealthConverter : JsonConverter<CaptureHealth>
+{
+    public override bool HandleNull => true;
+
+    public override CaptureHealth Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        if (reader.TokenType == JsonTokenType.Null) return CaptureHealth.Ok;
+        using var doc = JsonDocument.ParseValue(ref reader);
+        var e = doc.RootElement;
+        if (e.ValueKind != JsonValueKind.Object) return CaptureHealth.Ok;
+        string state = e.TryGetProperty("state", out var st) && st.ValueKind == JsonValueKind.String ? st.GetString() ?? "" : "";
+        string reason = CaptureFault.Normalize(e.TryGetProperty("reason", out var r) && r.ValueKind == JsonValueKind.String ? r.GetString() : null);
+        string since = e.TryGetProperty("since", out var s) && s.ValueKind == JsonValueKind.String ? s.GetString() ?? "" : "";
+        return state switch
+        {
+            "Recovering" => CaptureHealth.Recovering(reason, since),
+            "Lost" => CaptureHealth.Lost(reason, since),
+            "Degraded" => CaptureHealth.Degraded(reason),
+            _ => CaptureHealth.Ok,
+        };
+    }
+
+    public override void Write(Utf8JsonWriter writer, CaptureHealth value, JsonSerializerOptions options)
+    {
+        writer.WriteStartObject();
+        writer.WriteString("state", value.IsOk ? "Ok" : value.State);
+        if (!value.IsOk && value.Reason is not null) writer.WriteString("reason", value.Reason);
+        if (value.State is "Recovering" or "Lost" && value.Since is not null) writer.WriteString("since", value.Since);
+        writer.WriteEndObject();
+    }
+}
+
+/// <summary>173 <c>meeting::CaptureStatus</c>: both capture tracks' health (<c>Capture</c> events, <c>meeting_status.capture</c>). Missing/null tracks read as <see cref="CaptureHealth.Ok"/>.</summary>
+[JsonConverter(typeof(CaptureStatusConverter))]
+public sealed record CaptureStatus
+{
+    public static readonly CaptureStatus Ok = new();
+
+    public CaptureHealth Mic { get; init; } = CaptureHealth.Ok;
+    public CaptureHealth System { get; init; } = CaptureHealth.Ok;
+
+    public bool IsOk => Mic.IsOk && System.IsOk;
+}
+
+public sealed class CaptureStatusConverter : JsonConverter<CaptureStatus>
+{
+    public override bool HandleNull => true;
+
+    public override CaptureStatus Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        if (reader.TokenType == JsonTokenType.Null) return CaptureStatus.Ok;
+        using var doc = JsonDocument.ParseValue(ref reader);
+        var e = doc.RootElement;
+        if (e.ValueKind != JsonValueKind.Object) return CaptureStatus.Ok;
+        var mic = e.TryGetProperty("mic", out var m) ? JsonSerializer.Deserialize<CaptureHealth>(m.GetRawText(), options) : CaptureHealth.Ok;
+        var sys = e.TryGetProperty("system", out var s) ? JsonSerializer.Deserialize<CaptureHealth>(s.GetRawText(), options) : CaptureHealth.Ok;
+        return new CaptureStatus { Mic = mic, System = sys };
+    }
+
+    public override void Write(Utf8JsonWriter writer, CaptureStatus value, JsonSerializerOptions options)
+    {
+        writer.WriteStartObject();
+        writer.WritePropertyName("mic");
+        JsonSerializer.Serialize(writer, value.Mic, options);
+        writer.WritePropertyName("system");
+        JsonSerializer.Serialize(writer, value.System, options);
+        writer.WriteEndObject();
+    }
+}
+
 /// <summary><c>meeting_status</c> (<c>meeting::Status</c>, ts name <c>MeetingStatus</c>): the whole island state in one read.</summary>
 public sealed record MeetingStatus
 {
@@ -300,6 +405,8 @@ public sealed record MeetingStatus
     public string Accelerator { get; init; } = "";
     /// <summary>158 §4.5: the current detection prompt, for a companion connecting mid-prompt.</summary>
     public Detection? Detection { get; init; }
+    /// <summary>173: both capture tracks' health; all <see cref="CaptureHealth.Ok"/> when idle or from older engines.</summary>
+    public CaptureStatus Capture { get; init; } = CaptureStatus.Ok;
 
     public bool IsLive => State.IsLive;
 }
@@ -355,6 +462,36 @@ public sealed record EventMatch
     [JsonRequired] public EventRef Event { get; init; } = new();
     public float Score { get; init; }
     public ValueList<EventRef> Alternatives { get; init; } = new();
+}
+
+/// <summary><c>calendar::CalEvent</c> (158 §7.4): one calendar row sent by <c>calendar_push</c>.</summary>
+public sealed record CalEvent
+{
+    [JsonRequired] public string Id { get; init; } = "";
+    [JsonRequired] public string Source { get; init; } = "";
+    [JsonRequired] public string Uid { get; init; } = "";
+    [JsonRequired] public string Title { get; init; } = "";
+    [JsonRequired] public string Start { get; init; } = "";
+    [JsonRequired] public string End { get; init; } = "";
+    public string? JoinUrl { get; init; }
+    public string? JoinHost { get; init; }
+    public Attendee? Organizer { get; init; }
+    public ValueList<Attendee> Attendees { get; init; } = new();
+    public string? Description { get; init; }
+    public bool AllDay { get; init; }
+    public string? Tz { get; init; }
+    public bool Cancelled { get; init; }
+    public uint Sequence { get; init; }
+    public string? Location { get; init; }
+    public string? RecurrenceId { get; init; }
+}
+
+/// <summary><c>calendar::CalendarConfig</c> (<c>calendar_settings_get</c>, 158 §6.1); <see cref="Eventkit"/> defaults to false.</summary>
+public sealed record CalendarConfig
+{
+    public bool Eventkit { get; init; }
+    public bool Prebrief { get; init; } = true;
+    public uint PollSecs { get; init; } = 900;
 }
 
 /// <summary><c>detect::Source</c> (158 §15.1; TS <c>StartSource</c>): <c>{"kind":"manual"|"detected"|"calendar", app_id?, event?}</c>.</summary>
@@ -441,6 +578,7 @@ public sealed record MeetingEvent
 
     // Started
     public string? Session { get; init; }
+    public ProcessInfo? Process { get; init; }
     public string? At { get; init; }
 
     // State
@@ -483,11 +621,14 @@ public sealed record MeetingEvent
     public string? BatchId { get; init; }
     public JsonValue? Decision { get; init; }
 
-    /// <summary>The 15 words of <c>meeting::MeetingEvent</c> — what <see cref="WireEvent"/> routes here.</summary>
+    // 173 Capture
+    public CaptureStatus? Capture { get; init; }
+
+    /// <summary>The 16 words of <c>meeting::MeetingEvent</c> — what <see cref="WireEvent"/> routes here.</summary>
     public static readonly IReadOnlySet<string> Types = new HashSet<string>(StringComparer.Ordinal)
     {
         "Started", "State", "Level", "Utterance", "TopicAdded", "TopicRemoved", "Brief", "Listening", "ApprovalWaiting",
-        "PostProgress", "ReviewReady", "Summarized", "Deleted", "OracleDeciding", "OracleDecision",
+        "PostProgress", "ReviewReady", "Summarized", "Deleted", "OracleDeciding", "OracleDecision", "Capture",
     };
 
     /// <summary><c>TopicAdded</c>'s topic, decoded; null for every other type or a malformed object.</summary>

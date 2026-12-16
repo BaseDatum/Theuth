@@ -1,11 +1,13 @@
+using System.Text.RegularExpressions;
 using Xunit;
 using Theuth.Companion.Core;
 
 namespace Theuth.Companion.Core.Tests;
 
 /// <summary>
-/// 01a24f13-a183: the order of the island's show and capture-affinity calls. A recording fake stands in for the window; the rule is
-/// in <see cref="CaptureAffinityGate"/> (never shown: after the first show; shown once: an EXCLUDE at once / before the next show).
+/// 01a24f13-a183 / 01a24f30: the order of the island's show and capture-affinity calls. A recording fake stands in for
+/// the window and its show callback; the rule is in <see cref="CaptureAffinityGate"/> (never shown: after the first show;
+/// shown once: an EXCLUDE at once and never after a show; only NONE may wait until after the next show).
 /// </summary>
 public sealed class IslandShowSequenceTests
 {
@@ -17,18 +19,23 @@ public sealed class IslandShowSequenceTests
         public string Order => string.Join(",", Calls);
     }
 
-    private static (IslandShowSequence seq, Recorder rec, CaptureAffinityGate gate) Make(bool excludedAtCreation)
+    private static (IslandShowSequence seq, Recorder rec, CaptureAffinityGate gate) Make(bool excludedAtCreation, bool wireHooks = false)
     {
         var rec = new Recorder();
         var gate = new CaptureAffinityGate(excludedAtCreation);
-        return (new IslandShowSequence(gate, rec), rec, gate);
+        IslandShowSequence? seq = null;
+        Action showCallback = wireHooks
+            ? () => ShowHooks.Run(() => { }, rec.Show, () => seq!.AfterShow())
+            : rec.Show;
+        seq = new IslandShowSequence(gate, rec, showCallback);
+        return (seq, rec, gate);
     }
 
     [Fact]
     public void NeverShownWindowGetsNoAffinityCallBeforeItsFirstShow()
     {
         var (seq, rec, _) = Make(excludedAtCreation: true);
-        Assert.False(seq.SetExcluded(false, isShown: false)); // the saved eye state is mirrored at launch, window never shown
+        Assert.False(seq.SetExcluded(false)); // the saved eye state is mirrored at launch, window never shown
         Assert.Empty(rec.Calls);
         seq.Show();
         Assert.Equal("show,none", rec.Order); // ghost fix: the change comes right AFTER the first show
@@ -38,7 +45,7 @@ public sealed class IslandShowSequenceTests
     public void NeverShownWindowExcludeIsAlsoDeferredUntilAfterTheFirstShow()
     {
         var (seq, rec, _) = Make(excludedAtCreation: false);
-        Assert.False(seq.SetExcluded(true, isShown: false));
+        Assert.False(seq.SetExcluded(true));
         Assert.Empty(rec.Calls);
         seq.Show();
         Assert.Equal("show,exclude", rec.Order);
@@ -47,10 +54,11 @@ public sealed class IslandShowSequenceTests
     [Fact]
     public void ExcludeRequestedWhileHiddenAfterAShowIsAppliedAtOnceNeverAfterTheNextShow()
     {
-        var (seq, rec, gate) = Make(excludedAtCreation: false);
+        var (seq, rec, gate) = Make(excludedAtCreation: false, wireHooks: true);
         seq.Show(); // shown once, eye "visible"
+        seq.Hide();
         rec.Calls.Clear();
-        Assert.True(seq.SetExcluded(true, isShown: false)); // hidden now, eye switched to exclude
+        Assert.True(seq.SetExcluded(true)); // hidden now, eye switched to exclude
         Assert.Equal("exclude", rec.Order); // applied immediately
         Assert.False(gate.Pending);
         seq.Show();
@@ -63,7 +71,6 @@ public sealed class IslandShowSequenceTests
         var never = new CaptureAffinityGate(applied: false);
         Assert.False(never.Request(true, shown: false)); // ghost rule: never shown
         Assert.True(never.Pending);
-        Assert.Null(never.BeforeShow()); // still never shown: after the first show, not before
         Assert.True(never.Shown());
         Assert.True(never.Applied);
 
@@ -77,11 +84,12 @@ public sealed class IslandShowSequenceTests
     [Fact]
     public void ExcludeThenUnexcludeWhileHiddenEndsNoneAndNoExcludeFollowsTheShow()
     {
-        var (seq, rec, gate) = Make(excludedAtCreation: false);
+        var (seq, rec, gate) = Make(excludedAtCreation: false, wireHooks: true);
         seq.Show();
+        seq.Hide();
         rec.Calls.Clear();
-        seq.SetExcluded(true, isShown: false);  // exclude (applied at once)
-        seq.SetExcluded(false, isShown: false); // un-exclude while hidden: may wait until after the show
+        seq.SetExcluded(true);  // exclude (applied at once)
+        seq.SetExcluded(false); // un-exclude while hidden: may wait until after the show
         Assert.Equal("exclude", rec.Order);
         Assert.True(gate.Pending);
         seq.Show();
@@ -93,11 +101,12 @@ public sealed class IslandShowSequenceTests
     [Fact]
     public void UnexcludeThenExcludeWhileHiddenNeverLeavesAnExcludePendingAfterTheShow()
     {
-        var (seq, rec, gate) = Make(excludedAtCreation: true);
-        seq.Show(); // shown once, excluded (never shown: the creation affinity stays)
+        var (seq, rec, gate) = Make(excludedAtCreation: true, wireHooks: true);
+        seq.Show(); // shown once, excluded
+        seq.Hide();
         rec.Calls.Clear();
-        seq.SetExcluded(false, isShown: false); // pending NONE
-        seq.SetExcluded(true, isShown: false);  // back to exclude: nothing to do
+        seq.SetExcluded(false); // pending NONE
+        seq.SetExcluded(true);  // back to exclude: nothing to do
         Assert.Empty(rec.Calls);
         seq.Show();
         Assert.Equal("show", rec.Order);
@@ -107,12 +116,61 @@ public sealed class IslandShowSequenceTests
     [Fact]
     public void ShownWindowStillAppliesBothDirectionsAtOnce()
     {
-        var (seq, rec, _) = Make(excludedAtCreation: false);
+        var (seq, rec, _) = Make(excludedAtCreation: false, wireHooks: true);
         seq.Show();
         rec.Calls.Clear();
-        Assert.True(seq.SetExcluded(true, isShown: true));
-        Assert.True(seq.SetExcluded(false, isShown: true));
+        Assert.True(seq.ToggleExcluded());
+        Assert.True(seq.ToggleExcluded());
         Assert.Equal("exclude,none", rec.Order);
+    }
+
+    [Theory]
+    [InlineData("hide,exclude,show")]
+    [InlineData("exclude,hide,show")]
+    [InlineData("hide,none,exclude,show")]
+    [InlineData("hide,exclude,none,exclude,show")]
+    [InlineData("none,hide,exclude,show")]
+    [InlineData("hide,toggle,show")]
+    [InlineData("toggle,hide,show")]
+    public void ForEveryCallerOrderAfterFirstShow_ExcludeIsRecordedBeforeShowNeverAfter(string script)
+    {
+        // 01a24f30 behavioural test: start from an already-shown, visible (not excluded) island and run every order of
+        // hide / exclude / none / toggle / show. Whenever the sequence ends on a show with HiddenFromCapture == true,
+        // the last recorded "exclude" MUST strictly precede the last "show" and ZERO affinity calls may follow that show.
+        var (seq, rec, gate) = Make(excludedAtCreation: false, wireHooks: true);
+        seq.Show(); // first show establishes EverShown
+        rec.Calls.Clear();
+
+        foreach (var step in script.Split(','))
+        {
+            switch (step)
+            {
+                case "hide": seq.Hide(); break;
+                case "show": seq.Show(); break;
+                case "exclude": seq.SetExcluded(true); break;
+                case "none": seq.SetExcluded(false); break;
+                case "toggle": seq.ToggleExcluded(); break;
+                default: throw new InvalidOperationException(step);
+            }
+        }
+
+        Assert.True(seq.HiddenFromCapture);
+        Assert.True(gate.Applied);
+        int showIdx = rec.Calls.LastIndexOf("show");
+        int excludeIdx = rec.Calls.LastIndexOf("exclude");
+        Assert.True(showIdx >= 0, $"expected a show in [{rec.Order}]");
+        Assert.True(excludeIdx >= 0 && excludeIdx < showIdx,
+            $"expected exclude strictly before show for '{script}', got [{rec.Order}]");
+        // No affinity call (neither exclude nor none) may occur after the show (catches mutation C).
+        Assert.Equal(rec.Calls.Count - 1, showIdx);
+    }
+
+    [Fact]
+    public void CaptureAffinityGateHasNoDeadBeforeShowMethod()
+    {
+        // 01a24f30: BeforeShow was unreachable because Request(true, shown: false) applies immediately once EverShown is true.
+        Assert.Null(typeof(CaptureAffinityGate).GetMethod("BeforeShow"));
+        Assert.Null(typeof(IslandShowSequence).GetMethod("BeforeShow"));
     }
 
     [Fact]
@@ -137,13 +195,35 @@ public sealed class IslandShowSequenceTests
     }
 
     [Fact]
-    public void IslandAppliesAffinityOnlyThroughTheHooks()
+    public void IslandWindowOnlyForwardsAffinityAndShowToIslandShowSequence()
     {
-        var src = Source("Island", "IslandWindow.cs");
-        Assert.Contains("protected override void OnBeforeShow() => affinitySequence.BeforeShow();", src);
+        // 01a24f30: IslandWindow delegates all eye-toggle + show/hide orchestration to Core's IslandShowSequence.
+        // Any reworded regression that re-applies affinity after ShowPassive / Show in IslandWindow.cs fails here:
+        // SetWindowDisplayAffinity and ApplyAffinity may each appear only ONCE (in the explicit IAffinityTarget impl),
+        // and ShowPassive may appear only ONCE (as the callback passed to IslandShowSequence).
+        var src = StripCommentsAndStrings(Source("Island", "IslandWindow.cs"));
+        Assert.Contains("new IslandShowSequence(new CaptureAffinityGate(ExcludedFromCapture), this, ShowPassive)", src);
         Assert.Contains("protected override void OnAfterShow() => affinitySequence.AfterShow();", src);
-        Assert.DoesNotContain("affinityGate.Shown()", src); // ShowOn must not run its own show-then-affinity order
-        Assert.DoesNotContain("affinityGate.Request(", src);
+        Assert.Contains("affinitySequence.Show();", src);
+        Assert.Contains("affinitySequence.Hide();", src);
+        Assert.DoesNotContain("affinityGate", src);
+
+        int setWdaCalls = Regex.Matches(src, @"\bSetWindowDisplayAffinity\b").Count;
+        Assert.Equal(1, setWdaCalls); // strictly inside IAffinityTarget.ApplyAffinity
+        int applyAffinityMentions = Regex.Matches(src, @"\bApplyAffinity\b").Count;
+        Assert.Equal(1, applyAffinityMentions); // strictly the explicit interface declaration, never called from IslandWindow
+        int showPassiveMentions = Regex.Matches(src, @"\bShowPassive\b").Count;
+        Assert.Equal(1, showPassiveMentions); // strictly passed as callback to IslandShowSequence, never called directly in ShowOn
+        int showActiveMentions = Regex.Matches(src, @"\bShowActive\b").Count;
+        Assert.Equal(0, showActiveMentions);
+    }
+
+    private static string StripCommentsAndStrings(string src)
+    {
+        // Strip comments and string literals so log text does not count as code calls while any real call anywhere in code does.
+        var noBlock = Regex.Replace(src, @"/\*.*?\*/", "", RegexOptions.Singleline);
+        var noLine = Regex.Replace(noBlock, @"//[^\r\n]*", "");
+        return Regex.Replace(noLine, @"\$?""(?:\\.|[^""\\])*""", "\"\"");
     }
 
     private static string Source(string folder, string file)
