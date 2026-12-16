@@ -31,6 +31,8 @@ pub(crate) mod ios_call;
 mod ios_engine;
 #[cfg(target_os = "ios")]
 mod ios_keyboard;
+#[cfg(any(target_os = "ios", test))]
+mod ios_share_queue;
 #[cfg(target_os = "ios")]
 mod ios_webview;
 #[cfg(target_os = "ios")]
@@ -213,6 +215,14 @@ mod mobile {
                 crate::ios_call::call_mute,
                 #[cfg(target_os = "ios")]
                 crate::ios_call::call_status,
+                #[cfg(target_os = "ios")]
+                crate::ios_share_queue::share_queue_list,
+                #[cfg(target_os = "ios")]
+                crate::ios_share_queue::share_queue_read_file,
+                #[cfg(target_os = "ios")]
+                crate::ios_share_queue::share_queue_ack,
+                #[cfg(target_os = "ios")]
+                crate::ios_share_queue::share_targets_sync,
                 #[cfg(not(target_os = "ios"))]
                 crate::wb_capture
             ])
@@ -221,6 +231,8 @@ mod mobile {
                 crate::ios_engine::init(app.handle());
                 #[cfg(target_os = "ios")]
                 crate::ios_call::init(app.handle());
+                #[cfg(target_os = "ios")]
+                crate::ios_share_queue::init(app.handle());
                 let builder =
                     WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                         .background_color(crate::page_background(system_dark()));
@@ -285,8 +297,12 @@ mod mobile {
             RunEvent::WindowEvent {
                 event: WindowEvent::Resumed | WindowEvent::Focused(true),
                 ..
-            } => background::release(),
+            } => {
+                background::release();
+                crate::ios_share_queue::notify_changed(app);
+            }
             RunEvent::Exit => {
+                crate::ios_share_queue::shutdown();
                 crate::ios_call::shutdown();
                 crate::ios_keyboard::unwatch_hardware_keyboard();
                 crate::ios_engine::shutdown(app);
