@@ -576,7 +576,7 @@ async fn a_sign_in_form_goes_to_the_chat_and_back_into_the_page() {
             .await
             .expect("note");
     }
-    drop(store);
+    store.close().await;
     assert!(
         !files_containing(data_dir.path(), b"signed in with [typed value]").is_empty(),
         "the store holds no transcript"
