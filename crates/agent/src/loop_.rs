@@ -6973,7 +6973,7 @@ fn fetch_visibility_boxed(
             .await
             .unwrap_or_default();
         let loadout = registry
-            .ask(tools::GetLoadout(session))
+            .ask(tools::GetEffectiveLoadout(session))
             .await
             .ok()
             .flatten()

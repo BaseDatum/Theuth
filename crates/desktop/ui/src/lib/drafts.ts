@@ -89,6 +89,8 @@ type Store = {
   /** Set explicit environment names for the draft (`undefined` clears the override to inherit defaults). */
   setEnvironments(environments: string[] | undefined): void
   setHidden(names: string[], hidden: boolean): void
+  /** Replace (or clear with `undefined`) the draft's pending tool override map. */
+  replaceHidden(hidden: Record<string, boolean> | undefined): void
   /** 219: mark (`on`) or unmark `name` always-ask in the draft; the last unmark drops the setting (nothing pending). */
   setAlwaysAsk(name: string, on: boolean): void
   setOpening(opening: Opening | null): void
@@ -195,6 +197,14 @@ export const useDrafts = create<Store>()((set, get) => ({
   },
   setHidden(names, hidden) {
     get().setSettings({ hidden: { ...get().settings.hidden, ...Object.fromEntries(names.map((name) => [name, hidden])) } })
+  },
+  replaceHidden(hidden) {
+    const spaceId = currentSpaceId()
+    const { hidden: _prev, ...others } = get().settings
+    const settings = hidden && Object.keys(hidden).length > 0 ? { ...others, hidden } : others
+    spaceSettingsCache = { ...spaceSettingsCache, [spaceId]: settings }
+    save({ ...get(), settings })
+    set({ settings })
   },
   setAlwaysAsk(name, on) {
     const spaceId = currentSpaceId()
@@ -416,10 +426,10 @@ export async function openDraftSession(
     effort: (rawWanted ? rawWanted.effort : pick.effort) ?? null,
   }
   const sanitizedPick = harness ? sanitizeHarnessPick(harness, requestedPick, cachedOptions) : pick
-  // External harnesses refuse private retention, advisor and endless memory at create time; strip them here.
+  // External harnesses refuse private retention, advisor, endless memory, and native profiles at create time; strip them here.
   const wanted = rawWanted && harness
     ? (() => {
-        const { memory: _m, advisor: _a, ...rest } = rawWanted
+        const { memory: _m, advisor: _a, profiles: _p, ...rest } = rawWanted
         return {
           ...rest,
           retention: 'durable' as const,

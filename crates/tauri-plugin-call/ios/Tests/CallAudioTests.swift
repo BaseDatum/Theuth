@@ -1,9 +1,11 @@
 import Foundation
 
-// Standalone Swift unit test suite for `OpusPlaybackQueue` and `PcmCaptureBuffer`.
+// Standalone Swift unit test suite for `OpusPlaybackQueue`, `PcmCaptureBuffer`,
+// `CallLifecycleState`, and `PendingOpusBuffer`.
 // Executed on macOS via:
 //   swiftc crates/tauri-plugin-call/ios/Sources/OpusPlaybackQueue.swift \
 //          crates/tauri-plugin-call/ios/Sources/PcmCaptureBuffer.swift \
+//          crates/tauri-plugin-call/ios/Sources/CallLifecycleState.swift \
 //          crates/tauri-plugin-call/ios/Tests/CallAudioTests.swift \
 //          -o /tmp/call_audio_tests && /tmp/call_audio_tests
 
@@ -106,12 +108,73 @@ private func testPcmCaptureBufferChunkingAndMuteZeroing() {
   check(mutedOut[0].allSatisfy { $0 == 0 }, "muted chunk is completely zeroed")
 }
 
+private func testCallLifecycleDefersConnectedAndNeverEndsOnAudioEvents() {
+  let st = CallLifecycleState()
+  let call1 = UUID()
+  let call2 = UUID()
+
+  check(st.beginOutgoing(uuid: call1) == true, "first outgoing call accepted")
+  check(st.beginOutgoing(uuid: call2) == false, "second concurrent outgoing call rejected")
+
+  // Rust connects BEFORE CXStartCallAction callback runs -> reportConnected defers!
+  check(st.onReportConnected() == nil, "reportConnected defers until CXStartCallAction fulfills")
+
+  // Audio activation / deactivation MUST NEVER end the call.
+  check(st.onAudioActivated() == true, "audioActivated sees active call")
+  check(st.activeUUID == call1, "audioActivated keeps call active")
+  st.onAudioDeactivated()
+  check(st.activeUUID == call1, "audioDeactivated keeps call active")
+  check(st.isAudioActive == false, "audioDeactivated clears audioActive flag")
+
+  // Now CXStartCallAction runs -> returns true so manager reports connectedAt immediately after fulfill().
+  check(st.onStartActionPerformed(uuid: call1) == true, "startAction triggers deferred connectedAt")
+  check(st.onReportConnected() == call1, "subsequent reportConnected returns UUID immediately")
+
+  // App ends call -> programmatic end suppresses userEnded callback.
+  check(st.beginEndFromApp() == call1, "beginEndFromApp returns active UUID")
+  let appEnd = st.onEndActionPerformed(uuid: call1)
+  check(appEnd == CallLifecycleState.EndActionOutcome(isCurrentCall: true, shouldEmitUserEnded: false), "programmatic end does not emit userEnded")
+  check(st.activeUUID == nil, "activeUUID cleared after end")
+
+  // Start call2; a stale CXEndCallAction for call1 MUST NOT end call2!
+  check(st.beginOutgoing(uuid: call2) == true, "call2 accepted")
+  let staleEnd = st.onEndActionPerformed(uuid: call1)
+  check(staleEnd == CallLifecycleState.EndActionOutcome(isCurrentCall: false, shouldEmitUserEnded: false), "stale CXEndCallAction ignored")
+  check(st.activeUUID == call2, "call2 remains active after stale end")
+
+  // User hangs up call2 from CallKit UI -> emits userEnded.
+  let userEnd = st.onEndActionPerformed(uuid: call2)
+  check(userEnd == CallLifecycleState.EndActionOutcome(isCurrentCall: true, shouldEmitUserEnded: true), "system hangup emits userEnded")
+  check(st.activeUUID == nil, "activeUUID cleared after user hangup")
+}
+
+private func testPendingOpusBufferFifoCapacityAndClear() {
+  let buf = PendingOpusBuffer(capacity: 3)
+  check(buf.isEmpty, "starts empty")
+
+  buf.enqueue(id: "s1", seq: 0, data: Data([1]))
+  buf.enqueue(id: "s1", seq: 1, data: Data([2]))
+  buf.enqueue(id: "s1", seq: 2, data: Data([3]))
+  buf.enqueue(id: "s1", seq: 3, data: Data([4])) // drops seq 0
+
+  let drained = buf.drain()
+  check(drained.count == 3, "capacity caps buffered packets at 3")
+  check(drained.map { $0.seq } == [1, 2, 3], "drains newest 3 in FIFO order")
+  check(buf.isEmpty, "drain empties buffer")
+
+  buf.enqueue(id: "s2", seq: 0, data: Data([9]))
+  buf.clear()
+  check(buf.isEmpty && buf.drain().isEmpty, "clear discards buffered packets on flush/stop")
+}
+
 @main
 struct CallAudioTestsRunner {
   static func main() {
     testFifoMultiUtteranceQueueAndTailPreservation()
     testFlushCutsImmediatelyAndIgnoresStaleCallbacks()
     testPcmCaptureBufferChunkingAndMuteZeroing()
+    testCallLifecycleDefersConnectedAndNeverEndsOnAudioEvents()
+    testPendingOpusBufferFifoCapacityAndClear()
     print("Swift CallAudioTests: \(passed) checks passed, \(failed) failed")
     exit(failed == 0 ? 0 : 1)
   }

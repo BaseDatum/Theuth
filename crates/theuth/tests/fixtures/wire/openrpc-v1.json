@@ -51738,6 +51738,50 @@
         "description": "A document id: 26 lowercase base32 characters (§4.1). Bound documents (knowledge, artifact,\nmeeting note) render uuid v5 of the binding key under [`DocId::NAMESPACE`], so every engine of a\nmesh mints the same id for the same thing (69 §5); notes, which have no natural key, render uuid v7.",
         "type": "string"
       },
+      "method.agent.input.DraftToolsInput": {
+        "description": "Inputs for previewing effective tool state on a not-yet-created draft chat (`session == None`).",
+        "properties": {
+          "never": {
+            "description": "Optional groups/tools unconditionally disabled (`never:`).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "overrides": {
+            "description": "Active override keys in the draft (same format as `sessions.hidden_tools`).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "profiles": {
+            "description": "Selected profile names for the draft (`None` = Everything, `Some([])` = base floor only).",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "tools_extra": {
+            "description": "Optional extra groups/tools added on top of `profiles`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "unhidden": {
+            "description": "Default-disabled `tcat:` keys explicitly cleared in the draft.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
       "method.agent.input.EndlessConfig": {
         "description": "`agent.endless` (137 §11.1). Every key optional in YAML; the whole struct\nis what Settings › Memory reads and writes (`endless_settings_get/set`).",
         "properties": {
@@ -53845,6 +53889,26 @@
           }
         ]
       },
+      "method.agent.input.ToolOverrideKind": {
+        "description": "Target kind for `set_session_tool_override`.",
+        "oneOf": [
+          {
+            "const": "group",
+            "description": "A canonical builtin tool group (e.g. `\"shell\"`, `\"files\"`).",
+            "type": "string"
+          },
+          {
+            "const": "mcp",
+            "description": "An MCP server by bare name (e.g. `\"kubernetes\"`).",
+            "type": "string"
+          },
+          {
+            "const": "category",
+            "description": "A high-level tool category (e.g. `\"engineering\"`).",
+            "type": "string"
+          }
+        ]
+      },
       "method.agent.input.WaitArgs": {
         "description": "Arguments for [`WaitTool`] (22 §2.1).",
         "properties": {
@@ -55565,6 +55629,26 @@
           "hidden"
         ],
         "type": "object"
+      },
+      "method.agent.output.CategorySwitchState": {
+        "description": "Aggregate toggle state of a high-level category header.",
+        "oneOf": [
+          {
+            "const": "on",
+            "description": "Every flippable group in this category is `Included` (and at least one group is on).",
+            "type": "string"
+          },
+          {
+            "const": "off",
+            "description": "Every flippable group in this category is `Off`.",
+            "type": "string"
+          },
+          {
+            "const": "mixed",
+            "description": "Mix of states across the category's groups.",
+            "type": "string"
+          }
+        ]
       },
       "method.agent.output.Cell": {
         "description": "One cell. `wide`/`continuation` are omitted on the wire when false.",
@@ -58420,6 +58504,214 @@
         ],
         "type": "object"
       },
+      "method.agent.output.EffectiveCategorySection": {
+        "description": "One high-level category section containing its builtin tool groups.",
+        "properties": {
+          "description": {
+            "description": "One-line summary.",
+            "type": "string"
+          },
+          "groups": {
+            "description": "Builtin group rows belonging to this category, in display order.",
+            "items": {
+              "$ref": "#/components/schemas/method.agent.output.EffectiveGroupRow"
+            },
+            "type": "array"
+          },
+          "id": {
+            "description": "Stable category id (e.g. `\"engineering\"`).",
+            "type": "string"
+          },
+          "label": {
+            "description": "Display name (e.g. `\"Engineering\"`).",
+            "type": "string"
+          },
+          "on_count": {
+            "description": "Number of groups in this section with `effective_state == Included`.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "switch_state": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.output.CategorySwitchState"
+              }
+            ],
+            "description": "Aggregate state of the section header's all-on / all-off switch."
+          },
+          "total_count": {
+            "description": "Total number of groups in this section.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "description",
+          "groups",
+          "on_count",
+          "total_count",
+          "switch_state"
+        ],
+        "type": "object"
+      },
+      "method.agent.output.EffectiveGroupRow": {
+        "description": "One builtin tool group row inside a category section.",
+        "properties": {
+          "changed": {
+            "description": "True when a per-session override caused this row's effective state.",
+            "type": "boolean"
+          },
+          "description": {
+            "description": "One-line description.",
+            "type": "string"
+          },
+          "effective_state": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.output.GroupState"
+              }
+            ],
+            "description": "Final effective state after profile stack, session overrides, and harness-wide off/never."
+          },
+          "id": {
+            "description": "Canonical builtin group id (e.g. `\"shell\"`, `\"files\"`).",
+            "type": "string"
+          },
+          "label": {
+            "description": "Display label (e.g. `\"Shell and jobs\"`).",
+            "type": "string"
+          },
+          "locked": {
+            "description": "True when fixed by Settings / `never:` / base floor and not flippable here.",
+            "type": "boolean"
+          },
+          "profile_state": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.output.GroupState"
+              }
+            ],
+            "description": "Baseline state from the profile stack alone (before session overrides)."
+          },
+          "reason": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.output.ToolEffectiveReason"
+              }
+            ],
+            "description": "Why this row has `effective_state`."
+          },
+          "tool_count": {
+            "description": "Number of registered native tools in this group.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "tools": {
+            "description": "Registered native tool names in this group, sorted.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "description",
+          "tools",
+          "tool_count",
+          "effective_state",
+          "profile_state",
+          "reason",
+          "locked",
+          "changed"
+        ],
+        "type": "object"
+      },
+      "method.agent.output.EffectiveMcpRow": {
+        "description": "One MCP server row in the MCP servers section.",
+        "properties": {
+          "changed": {
+            "description": "True when a per-session override caused this server's effective state.",
+            "type": "boolean"
+          },
+          "effective_state": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.output.GroupState"
+              }
+            ],
+            "description": "Final effective state (`Included`, `OnRequest`, `Off`)."
+          },
+          "locked": {
+            "description": "True when disabled harness-wide (`gate == Off` / `never:`) and not flippable here.",
+            "type": "boolean"
+          },
+          "name": {
+            "description": "Bare MCP server name.",
+            "type": "string"
+          },
+          "profile_state": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.output.GroupState"
+              }
+            ],
+            "description": "Baseline state from the profile stack alone."
+          },
+          "reason": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.output.ToolEffectiveReason"
+              }
+            ],
+            "description": "Why this server has `effective_state`."
+          },
+          "running": {
+            "description": "True when the server is currently running (`connected && state == Running`).",
+            "type": "boolean"
+          },
+          "server_state": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.output.McpState"
+              }
+            ],
+            "description": "Runtime state of the MCP server on the engine."
+          },
+          "tool_count": {
+            "description": "Number of tools exposed by this server.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "tools": {
+            "description": "Registered tool names on this server, sorted.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "name",
+          "running",
+          "server_state",
+          "tools",
+          "tool_count",
+          "effective_state",
+          "profile_state",
+          "reason",
+          "locked",
+          "changed"
+        ],
+        "type": "object"
+      },
       "method.agent.output.EndlessConfig": {
         "description": "`agent.endless` (137 §11.1). Every key optional in YAML; the whole struct\nis what Settings › Memory reads and writes (`endless_settings_get/set`).",
         "properties": {
@@ -61190,6 +61482,46 @@
           {
             "const": "other",
             "description": "Any other MCP tool result.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.agent.output.McpState": {
+        "description": "187: a server's state on the engine asked.",
+        "oneOf": [
+          {
+            "const": "running",
+            "description": "Connected; its tools are registered here.",
+            "type": "string"
+          },
+          {
+            "const": "connecting",
+            "description": "A start is in flight.",
+            "type": "string"
+          },
+          {
+            "const": "elsewhere",
+            "description": "Not started here: its home is another engine.",
+            "type": "string"
+          },
+          {
+            "const": "off_here",
+            "description": "Turned off on this engine ([`McpHomeAction::OffHere`]).",
+            "type": "string"
+          },
+          {
+            "const": "off",
+            "description": "`off` in `mcp/config.yaml`, on every engine.",
+            "type": "string"
+          },
+          {
+            "const": "unavailable_here",
+            "description": "Its command (or `cwd`) is not on this machine; retried with backoff.",
+            "type": "string"
+          },
+          {
+            "const": "error",
+            "description": "The last start failed; retried with backoff.",
             "type": "string"
           }
         ]
@@ -64929,6 +65261,106 @@
         ],
         "type": "object"
       },
+      "method.agent.output.SessionEffectiveTools": {
+        "description": "Complete effective tool state for a live session or draft chat, computed by the engine.",
+        "properties": {
+          "categories": {
+            "description": "High-level category sections with their builtin groups, in display order.",
+            "items": {
+              "$ref": "#/components/schemas/method.agent.output.EffectiveCategorySection"
+            },
+            "type": "array"
+          },
+          "changes_count": {
+            "description": "Count of rows (builtin groups + MCP servers) currently overridden from the profile baseline.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "has_messages": {
+            "description": "True when the chat already has at least one message (tool changes invalidate prompt cache).",
+            "type": "boolean"
+          },
+          "is_everything": {
+            "description": "True when the session/draft runs on unrestricted `Everything`.",
+            "type": "boolean"
+          },
+          "mcp_on_count": {
+            "description": "Count of MCP servers with `effective_state == Included`.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "mcp_servers": {
+            "description": "Configured MCP servers with their effective states, sorted by name.",
+            "items": {
+              "$ref": "#/components/schemas/method.agent.output.EffectiveMcpRow"
+            },
+            "type": "array"
+          },
+          "mcp_total_count": {
+            "description": "Total count of configured MCP servers.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "profiles": {
+            "description": "Stacked profile names (empty when running on unrestricted `Everything`).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "session": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.output.SessionId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Session id (`None` for a new-chat draft preview)."
+          },
+          "token_model": {
+            "description": "Model id whose bytes-per-token ratio was used for `token_size`.",
+            "type": "string"
+          },
+          "token_size": {
+            "description": "Estimated request size in tokens, measured from an assembled request.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "tools_on": {
+            "description": "Total callable tools currently ON (native + MCP + plugin).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "tools_on_request": {
+            "description": "Total tools currently ON REQUEST (in `OnRequest` groups/servers).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "profiles",
+          "is_everything",
+          "has_messages",
+          "changes_count",
+          "categories",
+          "mcp_servers",
+          "mcp_on_count",
+          "mcp_total_count",
+          "tools_on",
+          "tools_on_request",
+          "token_size",
+          "token_model"
+        ],
+        "type": "object"
+      },
       "method.agent.output.SessionEnvironmentsResponse": {
         "description": "Extended wire response of `get_session_environments` / `set_session_environments`\n(design doc 232 §13.4, §17.4 L5, §22, §23.2).",
         "properties": {
@@ -68290,6 +68722,46 @@
         ],
         "type": "object"
       },
+      "method.agent.output.ToolEffectiveReason": {
+        "description": "Why a tool group or MCP server has its current effective state.",
+        "oneOf": [
+          {
+            "const": "profile",
+            "description": "Set by the session's active profile stack (including `Everything`).",
+            "type": "string"
+          },
+          {
+            "const": "not_in_profile",
+            "description": "Not included by the session's active profile stack.",
+            "type": "string"
+          },
+          {
+            "const": "you_on",
+            "description": "Turned on by a per-session override for this chat.",
+            "type": "string"
+          },
+          {
+            "const": "you_off",
+            "description": "Turned off by a per-session override for this chat.",
+            "type": "string"
+          },
+          {
+            "const": "you_ask",
+            "description": "Set to on-request (\"Ask\") by a per-session override for this chat.",
+            "type": "string"
+          },
+          {
+            "const": "always_on",
+            "description": "Unremovable base tool floor (always on; cannot be flipped here).",
+            "type": "string"
+          },
+          {
+            "const": "off_everywhere",
+            "description": "Disabled harness-wide (Settings / `never:` list); cannot be flipped here.",
+            "type": "string"
+          }
+        ]
+      },
       "method.agent.output.ToolOutput": {
         "description": "Result returned to the model. Errors are content, not `Err`: the model\nmust see them.",
         "properties": {
@@ -70415,6 +70887,26 @@
           "hidden"
         ],
         "type": "object"
+      },
+      "method.agent.receiver.CategorySwitchState": {
+        "description": "Aggregate toggle state of a high-level category header.",
+        "oneOf": [
+          {
+            "const": "on",
+            "description": "Every flippable group in this category is `Included` (and at least one group is on).",
+            "type": "string"
+          },
+          {
+            "const": "off",
+            "description": "Every flippable group in this category is `Off`.",
+            "type": "string"
+          },
+          {
+            "const": "mixed",
+            "description": "Mix of states across the category's groups.",
+            "type": "string"
+          }
+        ]
       },
       "method.agent.receiver.Cell": {
         "description": "One cell. `wide`/`continuation` are omitted on the wire when false.",
@@ -73236,6 +73728,214 @@
         ],
         "type": "object"
       },
+      "method.agent.receiver.EffectiveCategorySection": {
+        "description": "One high-level category section containing its builtin tool groups.",
+        "properties": {
+          "description": {
+            "description": "One-line summary.",
+            "type": "string"
+          },
+          "groups": {
+            "description": "Builtin group rows belonging to this category, in display order.",
+            "items": {
+              "$ref": "#/components/schemas/method.agent.receiver.EffectiveGroupRow"
+            },
+            "type": "array"
+          },
+          "id": {
+            "description": "Stable category id (e.g. `\"engineering\"`).",
+            "type": "string"
+          },
+          "label": {
+            "description": "Display name (e.g. `\"Engineering\"`).",
+            "type": "string"
+          },
+          "on_count": {
+            "description": "Number of groups in this section with `effective_state == Included`.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "switch_state": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.receiver.CategorySwitchState"
+              }
+            ],
+            "description": "Aggregate state of the section header's all-on / all-off switch."
+          },
+          "total_count": {
+            "description": "Total number of groups in this section.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "description",
+          "groups",
+          "on_count",
+          "total_count",
+          "switch_state"
+        ],
+        "type": "object"
+      },
+      "method.agent.receiver.EffectiveGroupRow": {
+        "description": "One builtin tool group row inside a category section.",
+        "properties": {
+          "changed": {
+            "description": "True when a per-session override caused this row's effective state.",
+            "type": "boolean"
+          },
+          "description": {
+            "description": "One-line description.",
+            "type": "string"
+          },
+          "effective_state": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.receiver.GroupState"
+              }
+            ],
+            "description": "Final effective state after profile stack, session overrides, and harness-wide off/never."
+          },
+          "id": {
+            "description": "Canonical builtin group id (e.g. `\"shell\"`, `\"files\"`).",
+            "type": "string"
+          },
+          "label": {
+            "description": "Display label (e.g. `\"Shell and jobs\"`).",
+            "type": "string"
+          },
+          "locked": {
+            "description": "True when fixed by Settings / `never:` / base floor and not flippable here.",
+            "type": "boolean"
+          },
+          "profile_state": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.receiver.GroupState"
+              }
+            ],
+            "description": "Baseline state from the profile stack alone (before session overrides)."
+          },
+          "reason": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.receiver.ToolEffectiveReason"
+              }
+            ],
+            "description": "Why this row has `effective_state`."
+          },
+          "tool_count": {
+            "description": "Number of registered native tools in this group.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "tools": {
+            "description": "Registered native tool names in this group, sorted.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "description",
+          "tools",
+          "tool_count",
+          "effective_state",
+          "profile_state",
+          "reason",
+          "locked",
+          "changed"
+        ],
+        "type": "object"
+      },
+      "method.agent.receiver.EffectiveMcpRow": {
+        "description": "One MCP server row in the MCP servers section.",
+        "properties": {
+          "changed": {
+            "description": "True when a per-session override caused this server's effective state.",
+            "type": "boolean"
+          },
+          "effective_state": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.receiver.GroupState"
+              }
+            ],
+            "description": "Final effective state (`Included`, `OnRequest`, `Off`)."
+          },
+          "locked": {
+            "description": "True when disabled harness-wide (`gate == Off` / `never:`) and not flippable here.",
+            "type": "boolean"
+          },
+          "name": {
+            "description": "Bare MCP server name.",
+            "type": "string"
+          },
+          "profile_state": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.receiver.GroupState"
+              }
+            ],
+            "description": "Baseline state from the profile stack alone."
+          },
+          "reason": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.receiver.ToolEffectiveReason"
+              }
+            ],
+            "description": "Why this server has `effective_state`."
+          },
+          "running": {
+            "description": "True when the server is currently running (`connected && state == Running`).",
+            "type": "boolean"
+          },
+          "server_state": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.receiver.McpState"
+              }
+            ],
+            "description": "Runtime state of the MCP server on the engine."
+          },
+          "tool_count": {
+            "description": "Number of tools exposed by this server.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "tools": {
+            "description": "Registered tool names on this server, sorted.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "name",
+          "running",
+          "server_state",
+          "tools",
+          "tool_count",
+          "effective_state",
+          "profile_state",
+          "reason",
+          "locked",
+          "changed"
+        ],
+        "type": "object"
+      },
       "method.agent.receiver.EndlessConfig": {
         "description": "`agent.endless` (137 §11.1). Every key optional in YAML; the whole struct\nis what Settings › Memory reads and writes (`endless_settings_get/set`).",
         "properties": {
@@ -75891,6 +76591,46 @@
           {
             "const": "other",
             "description": "Any other MCP tool result.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.agent.receiver.McpState": {
+        "description": "187: a server's state on the engine asked.",
+        "oneOf": [
+          {
+            "const": "running",
+            "description": "Connected; its tools are registered here.",
+            "type": "string"
+          },
+          {
+            "const": "connecting",
+            "description": "A start is in flight.",
+            "type": "string"
+          },
+          {
+            "const": "elsewhere",
+            "description": "Not started here: its home is another engine.",
+            "type": "string"
+          },
+          {
+            "const": "off_here",
+            "description": "Turned off on this engine ([`McpHomeAction::OffHere`]).",
+            "type": "string"
+          },
+          {
+            "const": "off",
+            "description": "`off` in `mcp/config.yaml`, on every engine.",
+            "type": "string"
+          },
+          {
+            "const": "unavailable_here",
+            "description": "Its command (or `cwd`) is not on this machine; retried with backoff.",
+            "type": "string"
+          },
+          {
+            "const": "error",
+            "description": "The last start failed; retried with backoff.",
             "type": "string"
           }
         ]
@@ -79522,6 +80262,106 @@
         ],
         "type": "object"
       },
+      "method.agent.receiver.SessionEffectiveTools": {
+        "description": "Complete effective tool state for a live session or draft chat, computed by the engine.",
+        "properties": {
+          "categories": {
+            "description": "High-level category sections with their builtin groups, in display order.",
+            "items": {
+              "$ref": "#/components/schemas/method.agent.receiver.EffectiveCategorySection"
+            },
+            "type": "array"
+          },
+          "changes_count": {
+            "description": "Count of rows (builtin groups + MCP servers) currently overridden from the profile baseline.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "has_messages": {
+            "description": "True when the chat already has at least one message (tool changes invalidate prompt cache).",
+            "type": "boolean"
+          },
+          "is_everything": {
+            "description": "True when the session/draft runs on unrestricted `Everything`.",
+            "type": "boolean"
+          },
+          "mcp_on_count": {
+            "description": "Count of MCP servers with `effective_state == Included`.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "mcp_servers": {
+            "description": "Configured MCP servers with their effective states, sorted by name.",
+            "items": {
+              "$ref": "#/components/schemas/method.agent.receiver.EffectiveMcpRow"
+            },
+            "type": "array"
+          },
+          "mcp_total_count": {
+            "description": "Total count of configured MCP servers.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "profiles": {
+            "description": "Stacked profile names (empty when running on unrestricted `Everything`).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "session": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.receiver.SessionId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Session id (`None` for a new-chat draft preview)."
+          },
+          "token_model": {
+            "description": "Model id whose bytes-per-token ratio was used for `token_size`.",
+            "type": "string"
+          },
+          "token_size": {
+            "description": "Estimated request size in tokens, measured from an assembled request.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "tools_on": {
+            "description": "Total callable tools currently ON (native + MCP + plugin).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "tools_on_request": {
+            "description": "Total tools currently ON REQUEST (in `OnRequest` groups/servers).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "profiles",
+          "is_everything",
+          "has_messages",
+          "changes_count",
+          "categories",
+          "mcp_servers",
+          "mcp_on_count",
+          "mcp_total_count",
+          "tools_on",
+          "tools_on_request",
+          "token_size",
+          "token_model"
+        ],
+        "type": "object"
+      },
       "method.agent.receiver.SessionEnvironmentsResponse": {
         "description": "Extended wire response of `get_session_environments` / `set_session_environments`\n(design doc 232 §13.4, §17.4 L5, §22, §23.2).",
         "properties": {
@@ -82773,6 +83613,46 @@
           "mcp_servers"
         ],
         "type": "object"
+      },
+      "method.agent.receiver.ToolEffectiveReason": {
+        "description": "Why a tool group or MCP server has its current effective state.",
+        "oneOf": [
+          {
+            "const": "profile",
+            "description": "Set by the session's active profile stack (including `Everything`).",
+            "type": "string"
+          },
+          {
+            "const": "not_in_profile",
+            "description": "Not included by the session's active profile stack.",
+            "type": "string"
+          },
+          {
+            "const": "you_on",
+            "description": "Turned on by a per-session override for this chat.",
+            "type": "string"
+          },
+          {
+            "const": "you_off",
+            "description": "Turned off by a per-session override for this chat.",
+            "type": "string"
+          },
+          {
+            "const": "you_ask",
+            "description": "Set to on-request (\"Ask\") by a per-session override for this chat.",
+            "type": "string"
+          },
+          {
+            "const": "always_on",
+            "description": "Unremovable base tool floor (always on; cannot be flipped here).",
+            "type": "string"
+          },
+          {
+            "const": "off_everywhere",
+            "description": "Disabled harness-wide (Settings / `never:` list); cannot be flipped here.",
+            "type": "string"
+          }
+        ]
       },
       "method.agent.receiver.ToolOutput": {
         "description": "Result returned to the model. Errors are content, not `Err`: the model\nmust see them.",
@@ -208708,6 +209588,32 @@
       "x-theuth-owner": "agent"
     },
     {
+      "name": "reset_session_tool_overrides",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "session",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.agent.input.SessionId"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "null"
+        },
+        "x-theuth-receiverSchema": {
+          "type": "null"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
       "name": "resolve_access_request",
       "paramStructure": "by-position",
       "params": [
@@ -210663,6 +211569,54 @@
         },
         "x-theuth-receiverSchema": {
           "$ref": "#/components/schemas/method.agent.receiver.SessionCost"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
+      "name": "session_effective_tools",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "session",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.input.SessionId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "draft",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.input.DraftToolsInput"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.agent.output.SessionEffectiveTools"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.agent.receiver.SessionEffectiveTools"
         }
       },
       "x-theuth-audience": "owner",
@@ -213534,6 +214488,60 @@
         },
         "x-theuth-receiverSchema": {
           "$ref": "#/components/schemas/method.agent.receiver.SessionMemory"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
+    },
+    {
+      "name": "set_session_tool_override",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "session",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.agent.input.SessionId"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "target_kind",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.agent.input.ToolOverrideKind"
+          },
+          "x-theuth-aliases": [
+            "targetKind"
+          ]
+        },
+        {
+          "name": "target_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": [
+            "targetId"
+          ]
+        },
+        {
+          "name": "state",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.agent.input.GroupState"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "null"
+        },
+        "x-theuth-receiverSchema": {
+          "type": "null"
         }
       },
       "x-theuth-audience": "owner",

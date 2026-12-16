@@ -1240,8 +1240,8 @@ impl Message<CreateSession> for Agents {
             }
         }
         // 245 Ruling 5: resolve and validate profile loadout BEFORE creating any session row.
-        // Owner chats (non-system root sessions without a parent) ALWAYS resolve to Everything;
-        // asking for a narrower profile set is refused with a clear error.
+        // Owner chats default to Everything when no profile is chosen, and accept chosen
+        // profiles like any other session; only the root `theuth` desk is pinned to Everything.
         let now_ms = chrono::Utc::now().timestamp_millis();
         let initial_subject = if m.options.parent_session.is_none() && !m.options.system {
             tools::SessionSubject::OwnerChat
@@ -1538,6 +1538,27 @@ pub struct ProfileMeasureConfig {
 #[derive(Clone, Copy, Debug)]
 pub struct GetProfileMeasureConfig;
 
+/// Session metadata needed by `session_effective_tools` and `set_session_tool_override`.
+#[derive(Clone, Debug, kameo::Reply)]
+pub struct SessionEffectiveContext {
+    /// Frozen profile loadout for the session (resolved from registry or SQLite).
+    pub loadout: tools::SessionLoadout,
+    /// Persisted `sessions.hidden_tools` entries (used if the session is cold in `ToolRegistry`).
+    pub persisted_hidden: Vec<String>,
+    /// True when the session already has at least one persisted message.
+    pub has_messages: bool,
+    /// Model and prompt flags for exact token measurement.
+    pub measure_cfg: ProfileMeasureConfig,
+}
+
+/// `ask` → `Result<SessionEffectiveContext, String>`: load session loadout, persisted hides,
+/// message presence, and measure config for `session`.
+#[derive(Clone, Copy, Debug)]
+pub struct GetSessionEffectiveContext {
+    /// Target session id.
+    pub session: SessionId,
+}
+
 /// 245: Record a session-scoped error in the session's transcript (`errors` table /
 /// `HistoryEntry::Error`) and publish [`AgentEvent::Error`] on the runtime bus so the
 /// owner sees it in chat and Attention.
@@ -1572,6 +1593,38 @@ impl Message<GetProfileMeasureConfig> for Agents {
             status_tool: self.cfg.status_tool,
             has_pool: self.pool.is_some(),
         }
+    }
+}
+
+impl Message<GetSessionEffectiveContext> for Agents {
+    type Reply = Result<SessionEffectiveContext, String>;
+
+    async fn handle(
+        &mut self,
+        m: GetSessionEffectiveContext,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let store = self.store_for(m.session);
+        let row = store
+            .session(m.session)
+            .await
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("unknown session {}", m.session))?;
+        let loadout = self.effective_loadout_of(m.session).await;
+        let persisted_hidden = store.session_hidden(m.session).await.unwrap_or_default();
+        let has_messages = store.has_messages(m.session).await.unwrap_or(false);
+        let model = self.resolve_model(&row.model).0.id;
+        Ok(SessionEffectiveContext {
+            loadout,
+            persisted_hidden,
+            has_messages,
+            measure_cfg: ProfileMeasureConfig {
+                model,
+                runtime_only: self.cfg.runtime_only,
+                status_tool: self.cfg.status_tool,
+                has_pool: self.pool.is_some(),
+            },
+        })
     }
 }
 
@@ -1641,15 +1694,11 @@ impl Message<InstallSessionLoadout> for Agents {
             }
             Some(row) => {
                 let is_root_theuth = row.parent.is_none() && row.desk.as_deref() == Some("theuth");
-                let is_owner_chat = self.is_owner_chat_session(m.session).await;
-                if (is_root_theuth || is_owner_chat) && !m.loadout.is_everything {
-                    return Err(if is_root_theuth {
+                if is_root_theuth && !m.loadout.is_everything {
+                    return Err(
                         "root theuth desk always resolves to Everything; narrower profiles are refused"
-                            .into()
-                    } else {
-                        "owner chats always resolve to Everything; narrower profiles are refused"
-                            .into()
-                    });
+                            .into(),
+                    );
                 }
                 m.loadout
             }
@@ -1707,7 +1756,9 @@ impl Message<RestartWithProfiles> for Agents {
             .ok_or_else(|| format!("unknown session {}", m.session))?;
         let now_ms = chrono::Utc::now().timestamp_millis();
 
-        // 245 Ruling 5: root `theuth` desk and owner chats (durable or private) ALWAYS resolve to Everything.
+        // 245 Ruling 5: only the root `theuth` desk (`parent == None && desk == Some("theuth")`)
+        // is pinned to Everything. Owner chats default to Everything when unprofiled and accept
+        // chosen profiles via `RestartWithProfiles` like any other session.
         let is_root_theuth = row.parent.is_none() && row.desk.as_deref() == Some("theuth");
         let is_owner_chat = self.is_owner_chat_session(m.session).await;
         let subject = if is_root_theuth {

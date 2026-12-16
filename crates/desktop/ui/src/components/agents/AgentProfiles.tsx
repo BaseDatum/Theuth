@@ -58,7 +58,7 @@ function EverythingLocked() {
           <div className="h-full w-full bg-fg-accent/70" />
         </div>
       </div>
-      <p className="text-[13px] text-fg-secondary">theuth and your own chats always run on Everything: every tool group, every skill and every MCP server. Profiles cannot narrow them.</p>
+      <p className="text-[13px] text-fg-secondary">theuth always runs on Everything: every tool group, every skill and every MCP server. Profiles cannot narrow the root theuth desk.</p>
     </div>
   )
 }

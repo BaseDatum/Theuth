@@ -21,8 +21,10 @@ import { useConnection } from '@/store/connection'
 import { dispatch, useSessions } from '@/store/sessions'
 import { ComposerMeta, useComposerMeta } from './ComposerMeta'
 import {
+  agyBucketOfModel,
   formatLimitGlance,
   formatLimitTitle,
+  isAgyHarness,
   limitTone,
   pickRelevantWindow,
   resolveSubscriptionLimit,
@@ -347,25 +349,33 @@ function Harness({ session }: { session: string }) {
 async function mountSession(opts: {
   sessionId?: string
   modelId: string
+  agent?: string | null
+  harnessModel?: string | null
   models: ModelInfo[]
   logins: LoginInfo[]
   providers: ProviderInfo[]
   limits: UsageLimits | Error
   cost?: SessionCost
   remoteEngine?: string
+  proxyRemoteEngine?: string
   remoteLimits?: UsageLimits | Error
 }) {
   vi.spyOn(Date, 'now').mockReturnValue(NOW)
   const sessionId = opts.sessionId ?? 's1'
   const selfId = 'eng-local'
   const remote = opts.remoteEngine
+  const proxyRemote = opts.proxyRemoteEngine
+  const peers = [
+    ...(remote ? [{ id: remote, name: 'remote-box', reachable: true }] : []),
+    ...(proxyRemote ? [{ id: proxyRemote, name: 'P50', reachable: true }] : []),
+  ]
   const sessions = [
     {
       id: sessionId,
       here: !remote,
       owner: remote ?? selfId,
-      agent: null,
-      remote_engine: null,
+      agent: opts.agent ?? null,
+      remote_engine: proxyRemote ?? null,
     },
   ]
   const fakeApi = {
@@ -374,7 +384,7 @@ async function mountSession(opts: {
     mesh_status: vi.fn(async () => ({
       self_id: selfId,
       self_name: 'local',
-      peers: remote ? [{ id: remote, name: 'remote-box', reachable: true }] : [],
+      peers,
     })),
     list_models: vi.fn(async () => opts.models),
     list_logins: vi.fn(async () => opts.logins),
@@ -383,9 +393,11 @@ async function mountSession(opts: {
       if (opts.limits instanceof Error) throw opts.limits
       return opts.limits
     }),
+    usage_limits_refresh: vi.fn(async () => null),
     engine_call: vi.fn(async (_target: string, method: string) => {
       if (method === 'list_logins') return opts.logins
       if (method === 'list_providers') return opts.providers
+      if (method === 'usage_limits_refresh') return null
       if (method === 'usage_limits') {
         if (opts.remoteLimits instanceof Error) throw opts.remoteLimits
         return opts.remoteLimits
@@ -408,6 +420,7 @@ async function mountSession(opts: {
         'list_logins',
         'list_providers',
         'usage_limits',
+        'usage_limits_refresh',
         'engine_call',
       ]),
       unavailable: new Set(),
@@ -418,8 +431,8 @@ async function mountSession(opts: {
       [sessionId]: {
         model: opts.modelId,
         effort: null,
-        agent: null,
-        harnessModel: null,
+        agent: opts.agent ?? null,
+        harnessModel: opts.harnessModel ?? null,
         kind: 'normal',
         running: false,
       } as never,
@@ -681,5 +694,118 @@ describe('useComposerMeta and ComposerMeta integration', () => {
     await vi.waitFor(() => expect(btn()).not.toBeNull())
     expect(btn()!.textContent).toBe(`7d 55% · ${when(AT_THU_0900, NOW)}`)
     expect(btn()!.dataset.limitTone).toBe('ok')
+  })
+
+  test('agy harness picks Gemini vs Claude & GPT bucket, formats % remaining + reset, and supports mesh agy@P50', async () => {
+    expect(isAgyHarness('agy')).toBe(true)
+    expect(isAgyHarness('agy@P50')).toBe(true)
+    expect(isAgyHarness('antigravity-acp')).toBe(true)
+    expect(isAgyHarness('claude-acp')).toBe(false)
+    expect(agyBucketOfModel('gemini-4-neon')).toBe('gemini')
+    expect(agyBucketOfModel('gemini-pro-orchestrator-neon')).toBe('gemini')
+    expect(agyBucketOfModel('claude-opus-5-5')).toBe('claude_gpt')
+    expect(agyBucketOfModel('gpt-oss-120b-medium')).toBe('claude_gpt')
+
+    const agyRow = row('agy:cli', 'agy', 'cli', {
+      label: 'Antigravity',
+      plan: 'Google AI Ultra',
+      source: 'agy cli',
+      status: 'warn', // Suppose Gemini is warn while Claude & GPT is untouched.
+      observed_at_ms: NOW - 120_000,
+      windows: [
+        win('gemini:weekly', 'Gemini · Weekly', 0.23, AT_THU_0900, 604_800),
+        win('gemini:five_hour', 'Gemini · 5-hour', 0.06, AT_1420, 18_000),
+        win('claude_gpt:weekly', 'Claude & GPT · Weekly', 0.0, null, 604_800),
+        win('claude_gpt:five_hour', 'Claude & GPT · 5-hour', 0.0, null, 18_000),
+      ],
+    })
+    const limits: UsageLimits = { generated_at_ms: NOW, budgets: [], providers: [agyRow] }
+
+    // 1. Gemini model picks Gemini Weekly (77% remaining < 94% remaining) with reset time.
+    const gem = resolveSubscriptionLimit({
+      agent: 'agy',
+      modelId: 'gemini-4-neon',
+      models: [],
+      logins: [],
+      providers: [],
+      limits,
+      now: NOW,
+    })
+    expect(gem).toMatchObject({
+      text: `7d 77% left · ${when(AT_THU_0900, NOW)}`,
+      tone: 'ok',
+      windowId: 'gemini:weekly',
+      rowId: 'agy:cli',
+    })
+    expect(gem!.title).toContain('Gemini · Weekly: 77% left')
+    expect(gem!.title).toContain('Claude & GPT · Weekly: 100% left · unused')
+    expect(gem!.title).toContain('Updated 2 min ago')
+
+    // 2. Claude model picks Claude & GPT bucket (untouched -> 100% left, no reset, ok tone).
+    const claude = resolveSubscriptionLimit({
+      agent: 'agy',
+      modelId: 'claude-opus-5-5',
+      models: [],
+      logins: [],
+      providers: [],
+      limits,
+      now: NOW,
+    })
+    expect(claude).toMatchObject({
+      text: '5h 100% left',
+      tone: 'ok',
+      windowId: 'claude_gpt:five_hour',
+      rowId: 'agy:cli',
+    })
+
+    // 3. Local agy session in useComposerMeta shows the binding Gemini quota and kicks agy refresh.
+    const { fakeApi } = await mountSession({
+      modelId: 'agy',
+      agent: 'agy',
+      harnessModel: 'gemini-4-neon',
+      models: [],
+      logins: [],
+      providers: [],
+      limits,
+    })
+    const btn = () => host!.querySelector<HTMLButtonElement>('[data-meta="limit"]')
+    await vi.waitFor(() => expect(btn()).not.toBeNull())
+    expect(btn()!.textContent).toBe(`7d 77% left · ${when(AT_THU_0900, NOW)}`)
+    expect(fakeApi.usage_limits).toHaveBeenCalled()
+    expect(fakeApi.usage_limits_refresh).toHaveBeenCalledWith('agy')
+
+    // 4. Remote mesh agy@P50 forwards usage_limits + refresh to P50 and picks Claude & GPT bucket.
+    act(() => root?.unmount())
+    host?.remove()
+    const p50Limits: UsageLimits = {
+      generated_at_ms: NOW,
+      budgets: [],
+      providers: [
+        row('agy:cli', 'agy', 'cli', {
+          label: 'Antigravity',
+          source: 'agy cli',
+          windows: [
+            win('gemini:weekly', 'Gemini · Weekly', 0.1, AT_THU_0900, 604_800),
+            win('claude_gpt:five_hour', 'Claude & GPT · 5-hour', 0.4, AT_1420, 18_000),
+            win('claude_gpt:weekly', 'Claude & GPT · Weekly', 0.15, AT_THU_0900, 604_800),
+          ],
+        }),
+      ],
+    }
+    const { fakeApi: remoteApi } = await mountSession({
+      modelId: 'agy@P50',
+      agent: 'agy@P50',
+      harnessModel: 'claude-opus-5-5',
+      proxyRemoteEngine: 'eng-p50',
+      models: [],
+      logins: [],
+      providers: [],
+      limits: { generated_at_ms: NOW, budgets: [], providers: [] },
+      remoteLimits: p50Limits,
+    })
+    await vi.waitFor(() => expect(btn()).not.toBeNull())
+    expect(btn()!.textContent).toBe(`5h 60% left · ${when(AT_1420, NOW)}`)
+    expect(remoteApi.engine_call).toHaveBeenCalledWith('eng-p50', 'usage_limits', {})
+    expect(remoteApi.engine_call).toHaveBeenCalledWith('eng-p50', 'usage_limits_refresh', { provider: 'agy' })
   })
 })

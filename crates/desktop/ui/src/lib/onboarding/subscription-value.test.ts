@@ -113,5 +113,31 @@ test('plan and windows come from the non-key usage_limits rows of that provider'
 test('wording', () => {
   expect(coveredLine({ name: 'Claude', month: 41.2 }, usd)).toBe('Your Claude subscription covered $41.20 of usage at API rates this month')
   expect(planName('openai')).toBe('ChatGPT')
+  expect(planName('agy')).toBe('Antigravity')
   expect(planName('acme')).toBe('acme')
+})
+
+test('includes Antigravity row from agy:cli usage_limits even without an OAuth login', () => {
+  const limits: UsageLimits = {
+    generated_at_ms: NOW,
+    budgets: [],
+    providers: [
+      limitsRow('agy', 'cli', {
+        id: 'agy:cli',
+        label: 'Antigravity',
+        plan: 'Google AI Ultra',
+        source: 'agy cli',
+        windows: [win('gemini:weekly', 0.23), win('claude_gpt:weekly', 0)],
+      }),
+    ],
+  }
+  const rows = subscriptionValue(index(emptyCube(), 'UTC'), [], [], limits, NOW)
+  expect(rows).toHaveLength(1)
+  expect(rows[0]).toMatchObject({
+    provider: 'agy',
+    name: 'Antigravity',
+    plan: 'Google AI Ultra',
+    month: 0,
+  })
+  expect(rows[0]!.windows.map((w) => w.id)).toEqual(['gemini:weekly', 'claude_gpt:weekly'])
 })

@@ -13,6 +13,7 @@ export const PLAN_NAME: Readonly<Record<string, string>> = {
   xai: 'Grok',
   cursor: 'Cursor',
   google: 'Gemini',
+  agy: 'Antigravity',
   'github-copilot': 'Copilot',
 }
 
@@ -62,36 +63,53 @@ export function subscriptionValue(
   now: number,
 ): SubscriptionValue[] {
   const subs = subscriptionProviders(logins, providers)
-  if (!subs.length) return []
+  const agyRow = !subs.some((l) => l.name === 'agy')
+    ? (limits?.providers ?? []).find((r) => (r.id === 'agy:cli' || r.provider === 'agy') && r.windows.length > 0)
+    : undefined
+  if (!subs.length && !agyRow) return []
   const estimated = ix.dict.basis.at.get('estimated')
   const nowHour = Math.floor(now / HOUR_MS)
   const fromHour = Math.floor((now - 30 * DAY_MS) / HOUR_MS)
   const thisMonth = monthOfDay(Math.floor(ix.zone.local(nowHour) / 24))
   const at = new Map<number, number>()
   const sums = subs.map(() => ({ month: 0, last30: 0, calls30: 0 }))
+  const agySum = { month: 0, last30: 0, calls30: 0 }
+  const agyProv = agyRow ? ix.dict.provider.at.get('agy') : undefined
+  const agyVia = agyRow ? ix.dict.via.at.get('agy') : undefined
   subs.forEach((l, k) => {
     const p = ix.dict.provider.at.get(l.name)
     if (p !== undefined) at.set(p, k)
   })
-  if (estimated !== undefined && at.size) {
+  if (estimated !== undefined && (at.size || agyProv !== undefined || agyVia !== undefined)) {
     const prov = ix.col.provider
+    const via = ix.col.via
     const basis = ix.col.basis
     for (let i = 0; i < ix.n; i++) {
       if (basis[i] !== estimated) continue
-      const k = at.get(prov[i]!)
-      if (k === undefined) continue
       const h = ix.hour[i]!
       if (h > nowHour) continue
+      const k = at.get(prov[i]!)
+      const isAgyCell = agyRow !== undefined && ((agyProv !== undefined && prov[i] === agyProv) || (agyVia !== undefined && via[i] === agyVia))
+      if (k === undefined && !isAgyCell) continue
       const usd = ix.nanos[i]! / 1e9
-      const s = sums[k]!
-      if (ix.month[i] === thisMonth) s.month += usd
-      if (h >= fromHour) {
-        s.last30 += usd
-        s.calls30 += ix.calls[i]!
+      if (k !== undefined) {
+        const s = sums[k]!
+        if (ix.month[i] === thisMonth) s.month += usd
+        if (h >= fromHour) {
+          s.last30 += usd
+          s.calls30 += ix.calls[i]!
+        }
+      }
+      if (isAgyCell) {
+        if (ix.month[i] === thisMonth) agySum.month += usd
+        if (h >= fromHour) {
+          agySum.last30 += usd
+          agySum.calls30 += ix.calls[i]!
+        }
       }
     }
   }
-  return subs.map((l, k) => {
+  const out: SubscriptionValue[] = subs.map((l, k) => {
     const rows = (limits?.providers ?? []).filter((r) => r.provider === l.name && r.auth !== 'api_key')
     return {
       provider: l.name,
@@ -102,6 +120,17 @@ export function subscriptionValue(
       windows: rows.flatMap((r) => r.windows),
     }
   })
+  if (agyRow) {
+    out.push({
+      provider: 'agy',
+      name: planName('agy'),
+      account: agyRow.account,
+      plan: agyRow.plan,
+      ...agySum,
+      windows: agyRow.windows,
+    })
+  }
+  return out
 }
 
 /** The card's headline for one row: "Your Claude subscription covered $41.20 of usage at API rates this month". */

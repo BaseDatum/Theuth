@@ -486,6 +486,8 @@ pub struct Harness {
     agent: Option<Implementation>,
     /// Detected Antigravity server variant, when applicable.
     antigravity: Option<crate::antigravity::Variant>,
+    /// Optional subscription tier name from `_meta.antigravity.tier.name` (e.g. `"Google AI Ultra"`).
+    antigravity_tier: Option<String>,
     /// Harness-native mid-turn steering capability detected at `initialize`.
     native_steer: Option<crate::steer_native::NativeSteer>,
     /// `initialize.agentCapabilities.promptCapabilities`.
@@ -555,10 +557,25 @@ struct Opened {
     agent: Option<Implementation>,
     /// Detected Antigravity variant.
     antigravity: Option<crate::antigravity::Variant>,
+    /// Optional Antigravity subscription tier name from session `_meta`.
+    antigravity_tier: Option<String>,
     /// Detected native steering capability.
     native_steer: Option<crate::steer_native::NativeSteer>,
     /// `initialize.agentCapabilities.promptCapabilities`.
     prompt_capabilities: agent_client_protocol::v1::schema::PromptCapabilities,
+}
+
+/// Extract `_meta.antigravity.tier.name` from a `session/new` or `session/load`
+/// response when present and non-empty.
+fn antigravity_tier_name(meta: Option<&Meta>) -> Option<String> {
+    meta?
+        .get("antigravity")?
+        .get("tier")?
+        .get("name")?
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
 }
 
 impl Link {
@@ -778,11 +795,11 @@ impl Link {
         let cmd_args = config.map_or(&[][..], |c| c.arguments());
         let native_steer = crate::steer_native::detect(&init, cmd_str.as_deref(), cmd_args);
         let antigravity = crate::antigravity::detect(crate::antigravity::Probe {
+            key: harness_key,
             command: cmd_str.as_deref(),
             args: cmd_args,
             agent_name: init.agent_info.as_ref().map(|a| a.name.as_str()),
             agent_version: init.agent_info.as_ref().map(|a| a.version.as_str()),
-            ..Default::default()
         });
         self.auth_methods = init.auth_methods.clone();
         let mut load = resume.filter(|_| init.agent_capabilities.load_session);
@@ -834,6 +851,7 @@ impl Link {
                             SessionId::new(sid.as_str()),
                             true,
                             r.config_options.unwrap_or_default(),
+                            antigravity_tier_name(r.meta.as_ref()),
                         )
                     }),
                 None => self
@@ -843,16 +861,24 @@ impl Link {
                             .mcp_servers(servers),
                     )
                     .await
-                    .map(|r| (r.session_id, false, r.config_options.unwrap_or_default())),
+                    .map(|r| {
+                        (
+                            r.session_id,
+                            false,
+                            r.config_options.unwrap_or_default(),
+                            antigravity_tier_name(r.meta.as_ref()),
+                        )
+                    }),
             };
             match opened {
-                Ok((session, resumed, options)) => {
+                Ok((session, resumed, options, antigravity_tier)) => {
                     return Ok(Opened {
                         session,
                         resumed,
                         options,
                         agent: init.agent_info,
                         antigravity,
+                        antigravity_tier,
                         native_steer,
                         prompt_capabilities: init.agent_capabilities.prompt_capabilities,
                     });
@@ -946,6 +972,7 @@ impl Harness {
             mut options,
             agent,
             antigravity,
+            antigravity_tier,
             native_steer,
             prompt_capabilities,
         } = match link
@@ -1079,11 +1106,25 @@ impl Harness {
             resumed,
             agent,
             antigravity,
+            antigravity_tier,
             native_steer,
             prompt_capabilities,
             options: shared,
             shutdown: Arc::new(Mutex::new(Some(shutdown))),
         })
+    }
+
+    /// Detected Antigravity server variant (`Legacy` or `Cli`), when applicable.
+    #[must_use]
+    pub fn antigravity_variant(&self) -> Option<crate::antigravity::Variant> {
+        self.antigravity
+    }
+
+    /// Optional Antigravity subscription tier name reported in session `_meta`
+    /// (e.g. `"Google AI Ultra"`), when sent by the harness.
+    #[must_use]
+    pub fn antigravity_tier(&self) -> Option<&str> {
+        self.antigravity_tier.as_deref()
     }
 
     /// `initialize.agentInfo` as `(name, version)`, when sent.
@@ -2401,19 +2442,30 @@ mod tests {
         let why = r.as_ref().err().cloned().unwrap_or_default();
         assert!(why.contains("exit status: 17"), "{r:?}");
 
-        // Answer two requests by echoing their ids back, then die loudly.
+        // Answer two requests by echoing their ids back, then wait for the
+        // sentinel before dying loudly so process exit cannot race `session/new`.
         const SCRIPT: &str = r#"
 reply() { i=${1##*\"id\":}; i=${i%%,*}; i=${i%%\}*}; printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$i" "$2"; }
 read -r l; reply "$l" '{"protocolVersion":1,"agentCapabilities":{},"authMethods":[]}'
 read -r l; reply "$l" '{"sessionId":"s1"}'
+while [ ! -e "$1" ]; do sleep 0.01; done
 echo "harness fell over" >&2
 exit 3
 "#;
+        let die = dir.join("die");
+        let dying = Transport::Process(
+            AcpAgentConfig::new("sh")
+                .arg("-c")
+                .arg(SCRIPT)
+                .arg("_")
+                .arg(die.to_string_lossy().as_ref()),
+        );
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let h = Harness::connect(connect_to(sh(SCRIPT), &dir, Vec::new()), tx)
+        let h = Harness::connect(connect_to(dying, &dir, Vec::new()), tx)
             .await
             .unwrap();
         assert_eq!(h.session_id(), "s1");
+        std::fs::write(&die, b"").unwrap();
         let closed = tokio::time::timeout(Duration::from_secs(10), rx.recv())
             .await
             .expect("closed within 10 s")

@@ -148,12 +148,14 @@ pub struct LoadGroupResult {
     pub loadout: SessionLoadout,
 }
 
-/// Subject class for Ruling 5 enforcement (root `theuth` desk and owner chats always Everything).
+/// Subject class for Ruling 5 enforcement (only the root `theuth` desk is pinned to Everything;
+/// owner chats default to Everything when unprofiled and accept chosen profiles).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SessionSubject {
-    /// Root `theuth` desk (`parent == None && desk == Some("theuth")`).
+    /// Root `theuth` desk (`parent == None && desk == Some("theuth")`). Always pinned to Everything.
     RootTheuth,
-    /// Owner chat (`parent == None && desk == None && PeerScope::Owner`).
+    /// Owner chat (`parent == None && desk == None && PeerScope::Owner`). Defaults to Everything
+    /// when unprofiled, and accepts chosen profiles.
     OwnerChat,
     /// Any other session (non-theuth agent desk, subagent, scheduled/routine, contact, etc.).
     Scoped,
@@ -1279,14 +1281,14 @@ pub fn resolve_profiles(
 }
 
 /// Resolve from profile names on disk (`<data_dir>/profiles/<name>.yaml`) plus `tools_extra`
-/// and `never`, enforcing Ruling 5 for [`SessionSubject::RootTheuth`] and
-/// [`SessionSubject::OwnerChat`].
+/// and `never`, enforcing Ruling 5 for [`SessionSubject::RootTheuth`].
 ///
-/// - When `profile_names` is `None` (unprofiled agent/session) and `never` is empty and
-///   `tools_extra` is empty, returns [`SessionLoadout::everything`].
-/// - When `profile_names` is `None` and `never` is non-empty on a [`SessionSubject::Scoped`]
-///   session, starts from Everything and subtracts `never` (preserving the base floor).
-/// - When `subject` is `RootTheuth` or `OwnerChat`, any requested narrowing (`profile_names`
+/// - When `profile_names` is `None` (unprofiled agent/session or owner chat with no choice) and
+///   `never` is empty and `tools_extra` is empty, returns [`SessionLoadout::everything`].
+/// - When `profile_names` is `None` and `never` is non-empty on an [`SessionSubject::OwnerChat`]
+///   or [`SessionSubject::Scoped`] session, starts from Everything and subtracts `never`
+///   (preserving the base floor).
+/// - When `subject` is [`SessionSubject::RootTheuth`], any requested narrowing (`profile_names`
 ///   is `Some`, or `never` / `tools_extra` non-empty) is REFUSED with a clear error.
 pub fn resolve_for_subject(
     data_dir: &Path,
@@ -1310,16 +1312,7 @@ pub fn resolve_for_subject(
             }
             return Ok(SessionLoadout::everything(frozen_at_ms));
         }
-        SessionSubject::OwnerChat => {
-            if asks_narrowing {
-                return Err(
-                    "owner chats always resolve to Everything; narrower profiles are refused"
-                        .into(),
-                );
-            }
-            return Ok(SessionLoadout::everything(frozen_at_ms));
-        }
-        SessionSubject::Scoped => {}
+        SessionSubject::OwnerChat | SessionSubject::Scoped => {}
     }
 
     match profile_names {
@@ -1752,5 +1745,52 @@ mod tests {
         assert!(!listed.contains("ignored-ext"));
         assert!(load_profile(tmp.path(), "valid-ext").is_ok());
         assert!(load_profile(tmp.path(), "ignored-ext").is_err());
+    }
+
+    #[test]
+    fn root_theuth_desk_refuses_narrowing_owner_chat_allows_profiles() {
+        let tmp = crate::test_dir("profiles-subject-policy");
+
+        // Root `theuth` desk is always pinned to Everything.
+        let root_err = resolve_for_subject(
+            tmp.path(),
+            SessionSubject::RootTheuth,
+            Some(&["coding".into()]),
+            &[],
+            &[],
+            1_000,
+        )
+        .unwrap_err();
+        assert!(
+            root_err.contains("root theuth desk") && root_err.contains("Everything"),
+            "root theuth desk narrowing must be refused, got: {root_err}"
+        );
+        assert!(
+            resolve_for_subject(tmp.path(), SessionSubject::RootTheuth, None, &[], &[], 1_000)
+                .unwrap()
+                .is_everything
+        );
+
+        // Owner chat with no choice resolves to Everything.
+        assert!(
+            resolve_for_subject(tmp.path(), SessionSubject::OwnerChat, None, &[], &[], 1_000)
+                .unwrap()
+                .is_everything
+        );
+
+        // Owner chat with an explicit profile narrows to that profile.
+        let coding = resolve_for_subject(
+            tmp.path(),
+            SessionSubject::OwnerChat,
+            Some(&["coding".into()]),
+            &[],
+            &[],
+            1_000,
+        )
+        .expect("owner chat must accept chosen profiles");
+        assert!(!coding.is_everything);
+        assert_eq!(coding.profiles, vec!["coding".to_owned()]);
+        assert_eq!(coding.effective_group_state("files"), GroupState::Included);
+        assert_eq!(coding.effective_group_state("setup"), GroupState::Off);
     }
 }
