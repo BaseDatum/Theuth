@@ -37,6 +37,23 @@ internal static class Theme
     /// <summary>A brush for a status tone (the shared mapping table).</summary>
     public static Brush Status(StatusTone tone, ElementTheme theme) => Brush(NativeLook.Brush(tone), theme);
 
+    /// <summary>Convert a portable Core <see cref="NativeLook.ArgbColor"/> token into a WinUI <see cref="Color"/>.</summary>
+    public static Color FromToken(NativeLook.ArgbColor token) => Color.FromArgb(token.A, token.R, token.G, token.B);
+
+    /// <summary>Convert a portable Core <see cref="NativeLook.ArgbColor"/> token into a WinUI <see cref="SolidColorBrush"/>.</summary>
+    public static SolidColorBrush BrushOf(NativeLook.ArgbColor token) => new(FromToken(token));
+
+    /// <summary>
+    /// Adaptive mineral project colour brush (parity with <c>mac:Companion/LucideIcons.swift:415-423</c>).
+    /// Unknown or null keys fall back to <see cref="NativeLook.TextTertiary"/>.
+    /// </summary>
+    public static Brush ProjectColor(string? colorKey, ElementTheme theme)
+    {
+        var resolved = Resolve(theme);
+        var token = NativeLook.ProjectColorPalette.Color(colorKey, resolved == ElementTheme.Dark);
+        return token is { } c ? BrushOf(c) : Brush(NativeLook.TextTertiary, resolved);
+    }
+
     public static Color ColorOf(string key, ElementTheme theme) => Brush(key, theme) is SolidColorBrush s ? s.Color : Microsoft.UI.Colors.Transparent;
 
     /// <summary>The system accent colour itself (<c>SystemAccentColor</c>) — e.g. for the point-and-say trail raster.</summary>
