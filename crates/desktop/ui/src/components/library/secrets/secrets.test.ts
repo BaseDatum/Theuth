@@ -396,6 +396,37 @@ test('AddSecretModal validates secret name (rejects "/") and submits masked valu
   expect(onCreated).toHaveBeenCalledWith('porkbun.api_key')
 })
 
+test('VaultListPane renders External connections before Local vault secrets and Bitwarden Sends', async () => {
+  await mount(
+    h(VaultListPane, {
+      secrets: [sampleLocal],
+      keyStore: 'keychain',
+      connections: [info(true)],
+      canConns: true,
+      canSends: true,
+      canSendFile: false,
+      filter: { kind: 'all' },
+      onFilterChange: () => undefined,
+      query: '',
+      onQueryChange: () => undefined,
+      selection: null,
+      onSelect: () => undefined,
+      expandedConns: new Set<string>(['personal']),
+      onToggleConnExpand: () => undefined,
+      onOpenAddSecret: () => undefined,
+      onOpenAddConnection: () => undefined,
+    }),
+  )
+
+  const sections = [...document.querySelectorAll<HTMLElement>('aside[aria-label="Vault items"] section[aria-label]')].map((s) =>
+    s.getAttribute('aria-label'),
+  )
+  expect(sections).toEqual(['External connections', 'Local vault secrets', 'Bitwarden Sends'])
+
+  const rows = [...document.querySelectorAll<HTMLElement>('[data-vault-row]')].map((el) => el.dataset.vaultRow)
+  expect(rows).toEqual(['connection', 'external', 'local', 'send'])
+})
+
 test('§8: ExternalSettingsPanel omits the removed Send file size row and keeps Copy link press setting', async () => {
   await mount(h(ExternalSettingsPanel))
   expect(document.body.textContent).toContain('Copying a Send link needs your press')
