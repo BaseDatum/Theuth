@@ -898,6 +898,16 @@ function Main({ initialConnection }: { initialConnection?: Promise<Connection> }
       ),
     )
     mount(import('@/lib/web-profile').then((m) => m.startWebProfileSync()))
+    if (isIos()) {
+      mount(
+        import('@/lib/ios-share-queue').then((m) =>
+          m.installIosShareQueue((engineId, sessionId) => {
+            if (useEngines.getState().active !== engineId) useEngines.getState().setActive(engineId)
+            void router.navigate({ to: '/c/$session', params: { session: sessionId } })
+          }),
+        ),
+      )
+    }
     return () => {
       disposed = true
       for (const stop of cleanups) stop()

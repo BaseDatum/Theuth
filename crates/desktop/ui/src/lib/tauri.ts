@@ -261,3 +261,63 @@ export const onHardwareKeyboard = (cb: (connected: boolean) => void): Promise<Un
 // transparent webview background for the calling window, other platforms return Ok(()) no-op.
 export const setWindowGlass = (enabled: boolean): Promise<void> =>
   isTauri() ? invoke<void>('set_window_glass', { enabled }) : Promise.resolve()
+
+// iOS/iPadOS Share Extension App Group queue (`crates/desktop/src/ios_share_queue.rs`). No-ops outside iOS.
+export type ShareTargetKind = 'default' | 'desk' | 'session' | 'new'
+export type ShareTarget = {
+  id: string
+  kind: ShareTargetKind
+  engine_id?: string
+  session_id?: string
+  desk_name?: string
+  title: string
+  subtitle?: string
+}
+export type ShareTargetsSnapshot = {
+  version: number
+  updated_at_ms: number
+  default_target_id: string
+  engine_name?: string
+  targets: ShareTarget[]
+}
+export type SharedUrl = { url: string; title?: string }
+export type SharedFile = {
+  stored_name: string
+  original_name: string
+  mime_type?: string
+  ext: string
+  bytes: number
+  is_image: boolean
+}
+export type SharedPayload = {
+  urls: SharedUrl[]
+  texts: string[]
+  files: SharedFile[]
+}
+export type QueuedShareItem = {
+  version: number
+  id: string
+  client_input_id: string
+  created_at_ms: number
+  note: string
+  target: ShareTarget
+  payload: SharedPayload
+}
+
+/** Pending share items from the iOS App Group queue in FIFO order; empty off iOS. */
+export const shareQueueList = (): Promise<QueuedShareItem[]> =>
+  isIos() ? invoke<QueuedShareItem[]>('share_queue_list') : Promise.resolve([])
+/** Read a queued share attachment as standard base64 for `put_attachment`; fails off iOS. */
+export const shareQueueReadFile = (itemId: string, storedName: string): Promise<string> =>
+  isIos()
+    ? invoke<string>('share_queue_read_file', { itemId, storedName })
+    : Promise.reject(new Error('share_queue_read_file is iOS-only'))
+/** Acknowledge delivery of a queued share item, removing its JSON and copied files. */
+export const shareQueueAck = (itemId: string): Promise<boolean> =>
+  isIos() ? invoke<boolean>('share_queue_ack', { itemId }) : Promise.resolve(false)
+/** Persist the target-picker snapshot (`targets.json`) into the App Group container; no-op off iOS. */
+export const shareTargetsSync = (snapshot: ShareTargetsSnapshot): Promise<void> =>
+  isIos() ? invoke<void>('share_targets_sync', { snapshot }) : Promise.resolve()
+/** Fired on iOS when the Share Extension posts a Darwin notification or the app returns to foreground. */
+export const onIosShareQueueUpdated = (cb: () => void): Promise<UnlistenFn> =>
+  isIos() ? on<null>('ios-share-queue-updated', () => cb()) : Promise.resolve(() => {})
