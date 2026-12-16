@@ -18,6 +18,7 @@ import { Desks } from '@/components/sidebar/Desks'
 import { EMPTY_FILTER, keys as taskKeys } from '@/components/tasks/queries'
 import { SidebarGroup, SidebarGroupContent, SidebarMenu, SidebarProvider } from '@/components/ui/sidebar'
 import { TooltipProvider } from '@/components/ui/tooltip'
+import { useDrafts } from '@/lib/drafts'
 import { usePanes } from '@/lib/panes'
 import { queryKeys } from '@/lib/rpc'
 import type { Api } from '@/rpc/bindings/client'
@@ -30,11 +31,15 @@ import { empty } from '@/store/reduce'
 import type { Entry, SessionSlice } from '@/store/sessions'
 import type { AgentInfo } from '@/store/ui-events'
 
-type ViewKind = 'A' | 'B' | 'C' | 'D'
+type ViewKind = 'A' | 'B' | 'C' | 'D' | 'E' | 'F'
 const query = new URLSearchParams(location.search)
 const rawView = (query.get('view') ?? 'A').toUpperCase()
-const VIEW: ViewKind = rawView === 'B' || rawView === 'C' || rawView === 'D' ? rawView : 'A'
+const VIEW: ViewKind =
+  rawView === 'B' || rawView === 'C' || rawView === 'D' || rawView === 'E' || rawView === 'F'
+    ? rawView
+    : 'A'
 const THEME = query.get('theme') === 'dark' ? 'dark' : 'light'
+const FOCUS_TIP = query.get('tip') === '1'
 document.documentElement.classList.toggle('dark', THEME === 'dark')
 
 const NOW_MS = Date.parse('2026-12-04T17:30:00Z')
@@ -46,6 +51,10 @@ const DESK_SEC = 'desk-security'
 const STREAM_S1 = 'desk-ops-s1'
 const STREAM_S1_CHILD = 'desk-ops-s1-check'
 const STREAM_S2 = 'desk-ops-s2'
+const CHAT_LOG = 'chat-log-main'
+const CHAT_LOG_S1 = 'chat-log-s1'
+const CHAT_LOG_S2 = 'chat-log-s2'
+const CHAT_EPOCHS = 'chat-epochs-main'
 
 const msgContext = (seq: number) => ({
   target: { kind: 'message' as const, seq },
@@ -163,6 +172,55 @@ const SESSIONS_LIST: SessionSummary[] = [
     finished_at: isoAgo(12),
     updated_at: isoAgo(12),
   }),
+  // Non-desk Log-mode chat with parallel streams (`view=E`)
+  makeSummary({
+    id: CHAT_LOG,
+    desk: null,
+    memory: 'log',
+    title: 'Release readiness check',
+    running: true,
+    updated_at: isoAgo(0.2),
+  }),
+  makeSummary({
+    id: CHAT_LOG_S1,
+    kind: 'stream',
+    desk: null,
+    memory: 'log',
+    parent: CHAT_LOG,
+    stream_of: CHAT_LOG,
+    stream_fork_seq: 12,
+    name: 's1',
+    title: 'Release readiness check · s1',
+    running: true,
+    archived: false,
+    created_at: isoAgo(3),
+    updated_at: isoAgo(0.1),
+  }),
+  makeSummary({
+    id: CHAT_LOG_S2,
+    kind: 'stream',
+    desk: null,
+    memory: 'log',
+    parent: CHAT_LOG,
+    stream_of: CHAT_LOG,
+    stream_fork_seq: 8,
+    name: 's2',
+    title: 'Release readiness check · s2',
+    running: false,
+    archived: true,
+    created_at: isoAgo(10),
+    finished_at: isoAgo(5),
+    updated_at: isoAgo(5),
+  }),
+  // Non-desk Epochs chat (`view=F`, parallel stream action disabled with refusal tooltip)
+  makeSummary({
+    id: CHAT_EPOCHS,
+    desk: null,
+    memory: 'epochs',
+    title: 'Draft changelog notes',
+    running: true,
+    updated_at: isoAgo(0.3),
+  }),
 ]
 
 const AGENT_INFO_S1: AgentInfo = receiveComponent('method.agent.output.AgentInfo', {
@@ -208,6 +266,37 @@ const AGENT_INFO_S2: AgentInfo = receiveComponent('method.agent.output.AgentInfo
   finished_at: isoAgo(12),
   last: 'T-398 → review',
 })
+
+const CHAT_LOG_CHILDREN: AgentInfo[] = [
+  receiveComponent('method.agent.output.AgentInfo', {
+    id: CHAT_LOG_S1,
+    parent: CHAT_LOG,
+    depth: 1,
+    name: 's1',
+    kind: 'stream',
+    stream_fork_seq: 12,
+    agent: null,
+    model: 'claude-sonnet-4',
+    state: { state: 'running' },
+    started_at: isoAgo(3),
+    finished_at: null,
+    last: 'Comparing staging migrations against main',
+  }),
+  receiveComponent('method.agent.output.AgentInfo', {
+    id: CHAT_LOG_S2,
+    parent: CHAT_LOG,
+    depth: 1,
+    name: 's2',
+    kind: 'stream',
+    stream_fork_seq: 8,
+    agent: null,
+    model: 'claude-sonnet-4',
+    state: { state: 'idle' },
+    started_at: isoAgo(10),
+    finished_at: isoAgo(5),
+    last: 'Checked CI flake history',
+  }),
+]
 
 const OPS_CHILDREN: AgentInfo[] = VIEW === 'A'
   ? [AGENT_INFO_S1, AGENT_INFO_S2]
@@ -427,6 +516,137 @@ const seedSlices: Record<string, SessionSlice> = {
       },
     ],
   }),
+  [CHAT_LOG]: makeSlice(CHAT_LOG, {
+    title: 'Release readiness check',
+    model: 'claude-sonnet-4',
+    running: true,
+    activity: 'thinking',
+    statusText: 'Auditing API compatibility diffs…',
+    entries: [
+      {
+        id: 'cl-e1',
+        kind: 'user',
+        text: 'Audit the release branch against `main` for breaking API or schema changes before we cut v2.15.',
+        turn: 8,
+        at: NOW_MS - 11 * 60_000,
+        context: msgContext(8),
+      },
+      {
+        id: 'cl-e2',
+        kind: 'assistant',
+        text: 'Checking the OpenRPC schema diff and migration list now. I will flag any breaking wire or database changes.',
+        open: false,
+        turn: 8,
+        at: NOW_MS - 9 * 60_000,
+        context: msgContext(12),
+      },
+      {
+        id: 'cl-e3',
+        kind: 'sibling_note',
+        stream: 's1',
+        text: 'touched db/migrations/0094_sessions.sql; knowledge release/v2.15-notes',
+        seq: 13,
+        at: NOW_MS - 2 * 60_000,
+      },
+      {
+        id: 'cl-e4',
+        kind: 'stream_done',
+        stream: 's2',
+        text: 'Checked CI flake history — last 12 runs green, 2 turns, $0.03',
+        summary: 'Checked CI flake history — last 12 runs green',
+        turns: 2,
+        cost: '$0.03',
+        seq: 14,
+        at: NOW_MS - 5 * 60_000,
+      },
+      {
+        id: 'cl-e5',
+        kind: 'assistant',
+        text: 'The OpenRPC diff adds only `fork_stream_send` with backward-compatible optional params. Verifying the remaining RPC forwarder tests while `s1` checks the SQLite migrations…',
+        open: true,
+        turn: 8,
+        at: NOW_MS - 15_000,
+        context: msgContext(15),
+      },
+    ],
+    children: Object.fromEntries(CHAT_LOG_CHILDREN.map((c) => [c.id, c])),
+  }),
+  [CHAT_LOG_S1]: makeSlice(CHAT_LOG_S1, {
+    title: 'Release readiness check · s1',
+    name: 's1',
+    kind: 'stream',
+    parent: CHAT_LOG,
+    model: 'claude-sonnet-4',
+    running: true,
+    activity: 'thinking',
+    statusText: 'Inspecting SQLite migrations…',
+    entries: [
+      {
+        id: 'cl-s1-e0',
+        kind: 'stream_start',
+        label: 's1',
+        agent: '',
+        siblings: ['s0'],
+        text: '<stream>\nYou are parallel stream `s1` of this session\n</stream>',
+        message: 'Check whether any SQLite migrations require table rewrites on upgrade',
+        at: NOW_MS - 3 * 60_000,
+      },
+      {
+        id: 'cl-s1-e1',
+        kind: 'assistant',
+        text: 'Inspecting `crates/agent/migrations/0091..0094` — all four are additive `ALTER TABLE ADD COLUMN` or `CREATE INDEX IF NOT EXISTS` statements, safe for online upgrades.',
+        open: true,
+        turn: 13,
+        at: NOW_MS - 20_000,
+        context: msgContext(13),
+      },
+    ],
+  }),
+  [CHAT_LOG_S2]: makeSlice(CHAT_LOG_S2, {
+    title: 'Release readiness check · s2',
+    name: 's2',
+    kind: 'stream',
+    parent: CHAT_LOG,
+    model: 'claude-sonnet-4',
+    running: false,
+    entries: [
+      {
+        id: 'cl-s2-e1',
+        kind: 'assistant',
+        text: 'Checked the last 12 CI runs on `main` — zero flakes in `agent` or `roster`.',
+        open: false,
+        turn: 9,
+        at: NOW_MS - 5 * 60_000,
+        context: msgContext(9),
+      },
+    ],
+  }),
+  [CHAT_EPOCHS]: makeSlice(CHAT_EPOCHS, {
+    title: 'Draft changelog notes',
+    model: 'claude-sonnet-4',
+    running: true,
+    activity: 'thinking',
+    statusText: 'Summarizing commits since v2.14…',
+    entries: [
+      {
+        id: 'ce-e1',
+        kind: 'user',
+        text: 'Draft user-facing release notes for v2.15 from the merged PRs.',
+        turn: 1,
+        at: NOW_MS - 2 * 60_000,
+        context: msgContext(1),
+      },
+      {
+        id: 'ce-e2',
+        kind: 'assistant',
+        text: 'Grouping highlights by workspace feature and filtering out internal refactors…',
+        open: true,
+        turn: 1,
+        at: NOW_MS - 10_000,
+        context: msgContext(2),
+      },
+    ],
+  }),
 }
 
 const bucket = (nanos: string): CostBucket => ({
@@ -458,9 +678,16 @@ qc.setQueryData(taskKeys.agents, AGENTS_LIST)
 qc.setQueryData(queryKeys.sessionCost(STREAM_S1), costResp('40000000'))
 qc.setQueryData(queryKeys.sessionCost(STREAM_S2), costResp('60000000'))
 qc.setQueryData(queryKeys.sessionCost(DESK_OPS), costResp('110000000'))
+qc.setQueryData(queryKeys.sessionCost(CHAT_LOG_S1), costResp('20000000'))
+qc.setQueryData(queryKeys.sessionCost(CHAT_LOG_S2), costResp('30000000'))
 
 active().sessions.setState({ sessions: seedSlices })
-usePanes.setState({ focused: DESK_OPS })
+usePanes.setState({ focused: VIEW === 'E' ? CHAT_LOG : VIEW === 'F' ? CHAT_EPOCHS : DESK_OPS })
+if (VIEW === 'E') {
+  useDrafts.getState().setText(CHAT_LOG, 'Also verify whether the iOS build check passed on this branch')
+} else if (VIEW === 'F') {
+  useDrafts.getState().setText(CHAT_EPOCHS, 'Check if any docs links broke')
+}
 
 const api = new Proxy({} as Api, {
   get: (_t, name: string) => {
@@ -470,7 +697,7 @@ const api = new Proxy({} as Api, {
         case 'list_sessions':
           return SESSIONS_LIST
         case 'list_agents':
-          return args[0] === DESK_OPS ? OPS_CHILDREN : []
+          return args[0] === DESK_OPS ? OPS_CHILDREN : args[0] === CHAT_LOG ? CHAT_LOG_CHILDREN : []
         case 'tasks_list':
           return TASKS_LIST
         case 'agents_list':
@@ -627,10 +854,49 @@ function GraphStreamsView() {
   )
 }
 
+function ChatStreamsView({ session, autoOpenS1 }: { session: string; autoOpenS1: boolean }) {
+  useEffect(() => {
+    if (!FOCUS_TIP) return
+    const focusWrap = () => {
+      const el = document.querySelector<HTMLElement>('[data-parallel-stream-wrap]')
+      el?.focus()
+    }
+    const t = setTimeout(focusWrap, 250)
+    return () => clearTimeout(t)
+  }, [])
+  useEffect(() => {
+    if (!autoOpenS1) return
+    let done = false
+    const tryOpen = () => {
+      if (done) return
+      const btn = document.querySelector<HTMLButtonElement>('button[title^="s1"]')
+      if (btn) {
+        done = true
+        btn.click()
+      }
+    }
+    tryOpen()
+    const t1 = setTimeout(tryOpen, 80)
+    const t2 = setTimeout(tryOpen, 250)
+    return () => {
+      clearTimeout(t1)
+      clearTimeout(t2)
+    }
+  }, [autoOpenS1])
+
+  return (
+    <div className="flex h-dvh min-w-0 flex-1 flex-col bg-background">
+      <LiveSession session={session} first />
+    </div>
+  )
+}
+
 function FixturePage() {
   if (VIEW === 'A') return <DeskChatView autoOpenS1 />
   if (VIEW === 'B') return <DeskChatView autoOpenS1={false} />
   if (VIEW === 'C') return <SidebarStreamsView />
+  if (VIEW === 'E') return <ChatStreamsView session={CHAT_LOG} autoOpenS1 />
+  if (VIEW === 'F') return <ChatStreamsView session={CHAT_EPOCHS} autoOpenS1={false} />
   return <GraphStreamsView />
 }
 

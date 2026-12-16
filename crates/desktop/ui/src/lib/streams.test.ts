@@ -10,6 +10,7 @@ import {
   isStreamRow,
   liveStreamsOf,
   nonStreamChildren,
+  parallelStreamRefusal,
   streamColor,
   streamTaskLabel,
   streamTaskOf,
@@ -82,15 +83,16 @@ test('streamColor uses mineral chart palette and never carnelian', () => {
   }
 })
 
-test('liveStreamsOf hides archived streams and returns empty for non-desks', () => {
+test('liveStreamsOf hides archived streams and works for both desks and log-mode chats', () => {
   const deskId = 'desk-ops'
   const chatId = 'chat-plain'
   const sessions: SessionSummary[] = [
     summary(deskId, { desk: 'ops', running: true }),
-    summary(chatId, { desk: null }),
+    summary(chatId, { desk: null, memory: 'log', running: true }),
     summary('st-1', { kind: 'stream', parent: deskId, stream_of: deskId, name: 's1', stream_fork_seq: 184, running: true, archived: false }),
     summary('st-2', { kind: 'stream', parent: deskId, stream_of: deskId, name: 's2', stream_fork_seq: 179, running: false, archived: true }),
-    summary('st-3', { kind: 'stream', parent: chatId, stream_of: chatId, name: 's1', running: true, archived: false }),
+    summary('st-3', { kind: 'stream', parent: chatId, stream_of: chatId, name: 's1', stream_fork_seq: 42, running: true, archived: false }),
+    summary('st-4', { kind: 'stream', parent: chatId, stream_of: chatId, name: 's2', stream_fork_seq: 30, running: false, archived: true }),
   ]
   const children: Record<string, AgentInfo> = {
     'st-1': agentRow('st-1', deskId, { name: 's1', kind: 'stream', stream_fork_seq: 184 }),
@@ -98,7 +100,14 @@ test('liveStreamsOf hides archived streams and returns empty for non-desks', () 
     'sub-1': agentRow('sub-1', deskId, { name: 'scout', kind: 'chat' }),
   }
 
-  expect(liveStreamsOf(chatId, sessions, {})).toEqual([])
+  const chatLive = liveStreamsOf(chatId, sessions, {})
+  expect(chatLive.map((s) => [s.id, s.label, s.live, s.forkSeq])).toEqual([['st-3', 's1', true, 42]])
+  const chatAll = allStreamsOf(chatId, sessions, {})
+  expect(chatAll.map((s) => [s.id, s.label, s.live, s.archived])).toEqual([
+    ['st-3', 's1', true, false],
+    ['st-4', 's2', false, true],
+  ])
+
   const live = liveStreamsOf(deskId, sessions, children)
   expect(live.map((s) => [s.id, s.label, s.live, s.forkSeq])).toEqual([['st-1', 's1', true, 184]])
 
@@ -107,6 +116,31 @@ test('liveStreamsOf hides archived streams and returns empty for non-desks', () 
     ['st-1', 's1', true, false],
     ['st-2', 's2', false, true],
   ])
+})
+
+test('parallelStreamRefusal mirrors ForkStream and fork_stream_before refusals verbatim', () => {
+  expect(parallelStreamRefusal({ priv: false, memory: 'log' })).toBeNull()
+  expect(parallelStreamRefusal({ priv: false, retention: 'durable', memory: 'epochs' })).toBe(
+    'desk streams require log memory mode',
+  )
+  expect(parallelStreamRefusal({ priv: false, retention: 'durable', memory: 'endless' })).toBe(
+    'desk streams require log memory mode',
+  )
+  expect(parallelStreamRefusal({ priv: true, memory: 'log' })).toBe(
+    'cannot fork stream from private session',
+  )
+  expect(parallelStreamRefusal({ priv: false, retention: 'private', memory: 'log' })).toBe(
+    'cannot fork stream from private session',
+  )
+  expect(parallelStreamRefusal({ priv: false, kind: 'stream', memory: 'log' })).toBe(
+    'streams cannot fork',
+  )
+  expect(parallelStreamRefusal({ priv: false, streamOf: 'root-1', memory: 'log' })).toBe(
+    'streams cannot fork',
+  )
+  expect(parallelStreamRefusal({ priv: false, harness: 'claude', memory: 'log' })).toBe(
+    'cannot fork an external harness session',
+  )
 })
 
 test('nonStreamChildren excludes kind=stream rows while keeping subagents spawned by streams', () => {

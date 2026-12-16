@@ -192,7 +192,7 @@ export function LiveSession({ session, first, aboveComposer }: { session: string
   // Keyed so refs/drafts reset per session; the keys must differ between siblings.
   return (
     <>
-      {hasLiveStreams && <DeskStreamsLiveTasks />}
+      {hasLiveStreams && deskStreams.isDesk && <DeskStreamsLiveTasks />}
       <Header session={session} first={first} onClose={split ? close : undefined} streams={headerStreams} />
       <LinkBanner />
       <PrivateStrip session={session} />
@@ -205,7 +205,7 @@ export function LiveSession({ session, first, aboveComposer }: { session: string
               <SearchReturn />
             </div>
           )}
-          <StreamInspectContext value={deskStreams.isDesk ? inspectByLabel : null}>
+          <StreamInspectContext value={deskStreams.isDesk || deskStreams.allStreams.length > 0 ? inspectByLabel : null}>
             <div data-composer-above="" className="flex min-h-0 min-w-0 flex-1">
               {hasLiveStreams && (
                 <StreamRail

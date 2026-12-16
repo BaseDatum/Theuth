@@ -526,10 +526,10 @@ export function parseStreamNote(
   return null
 }
 
-const STREAM_HEAD = /^You are parallel stream `([^`\n]+)` of agent `([^`\n]+)`'s desk/
+const STREAM_HEAD = /^You are parallel stream `([^`\n]+)` of (?:agent `([^`\n]+)`'s desk|this session)/
 
-/** The `<stream>…</stream>` notice a desk stream's first input opens with. `null` when its header is not the roster's
- * sentence, so a lookalike stays a bubble and a card is never half empty. */
+/** The `<stream>…</stream>` notice a parallel stream's first input opens with (desk or chat session). `null` when its
+ * header is not the engine's sentence, so a lookalike stays a bubble and a card is never half empty. */
 function parseStreamStart(block: string): Extract<Injected, { kind: 'stream_start' }> | null {
   const inner = block.slice('<stream>\n'.length, block.length - '\n</stream>'.length)
   const head = STREAM_HEAD.exec(inner)
@@ -537,7 +537,7 @@ function parseStreamStart(block: string): Extract<Injected, { kind: 'stream_star
   const from = inner.indexOf('Live sibling streams: ')
   const list = from < 0 ? '' : inner.slice(from + 'Live sibling streams: '.length).split('. You share', 1)[0] as string
   const siblings = [...list.matchAll(/(?:^|, )(s\d+) \(session:/g)].map((m) => m[1] as string)
-  return { kind: 'stream_start', label: head[1] as string, agent: head[2] as string, siblings, text: block }
+  return { kind: 'stream_start', label: head[1] as string, agent: head[2] ?? '', siblings, text: block }
 }
 
 /**
