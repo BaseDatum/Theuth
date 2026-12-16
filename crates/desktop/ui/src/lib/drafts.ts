@@ -416,10 +416,10 @@ export async function openDraftSession(
     effort: (rawWanted ? rawWanted.effort : pick.effort) ?? null,
   }
   const sanitizedPick = harness ? sanitizeHarnessPick(harness, requestedPick, cachedOptions) : pick
-  // External harnesses refuse private retention, advisor and endless memory at create time; strip them here.
+  // External harnesses refuse private retention, advisor, endless memory, and native profiles at create time; strip them here.
   const wanted = rawWanted && harness
     ? (() => {
-        const { memory: _m, advisor: _a, ...rest } = rawWanted
+        const { memory: _m, advisor: _a, profiles: _p, ...rest } = rawWanted
         return {
           ...rest,
           retention: 'durable' as const,

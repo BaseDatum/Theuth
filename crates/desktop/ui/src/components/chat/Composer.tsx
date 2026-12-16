@@ -145,6 +145,8 @@ export type DraftCreate = {
   harness?: string | null
   /** Explicit environment names chosen for this draft (`undefined` = inherit Space/project defaults). */
   environments?: string[] | null
+  /** Tool profile names chosen for this draft (`undefined` / `null` / empty = Everything default). */
+  profiles?: string[] | null
   /** Shape A: mesh id for a local chat, `null` for device-only, or `undefined` when unscoped / not yet chosen. */
   meshId?: string | null
   /** True when the user has >1 paired mesh on the local engine and must pick a mesh (or device-only) before sending. */
@@ -176,6 +178,7 @@ export function createOptions(draft: DraftCreate, pick: { model: string | null; 
     ...(harness ? { harness } : {}),
     memory,
     ...(draft.environments !== undefined ? { environments: draft.environments } : {}),
+    ...(!harness && draft.profiles && draft.profiles.length > 0 ? { profiles: draft.profiles } : {}),
     ...(draft.meshId !== undefined ? { mesh_id: draft.meshId } : {}),
   }
 }
@@ -1453,7 +1456,7 @@ export function Composer({
         // draft with the text (a split pane's draft leaf via `onUncreated`).
         await sendFirst({
           api,
-          options: draftCreate && (draftCreate.private || draftCreate.project || draftCreate.memory !== undefined || draftCreate.harness || draftCreate.environments !== undefined || draftCreate.meshId !== undefined) ? createOptions(draftCreate, useDrafts.getState().pick) : null,
+          options: draftCreate && (draftCreate.private || draftCreate.project || draftCreate.memory !== undefined || draftCreate.harness || draftCreate.environments !== undefined || draftCreate.meshId !== undefined || (draftCreate.profiles != null && draftCreate.profiles.length > 0)) ? createOptions(draftCreate, useDrafts.getState().pick) : null,
           input: clientId,
           deferSpend: true,
           machine: (engine) => (engine !== mesh?.self_id ? engineLabel(engine, mesh?.peers) : null),
