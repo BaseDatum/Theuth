@@ -2206,4 +2206,152 @@ b = await invoke("reply with unclosed opener")
             repl.close().await;
         });
     }
+
+    /// 249 P1-3: a Deck session (no live native `Session` actor) can call `invoke`
+    /// through `Agents`, writes `model_calls` rows with `kind = "invoke"`, enforces
+    /// the host daily USD and call caps before hitting the provider, and
+    /// `QueryDeckInvokeSpend` agrees with `model_calls`.
+    #[tokio::test]
+    async fn deck_invoke_runs_without_session_and_enforces_daily_caps() {
+        struct AgentsBackend(ActorRef<crate::supervisor::Agents>);
+
+        #[async_trait::async_trait]
+        impl InvokeBackend for AgentsBackend {
+            async fn call(&self, req: InvokeSideCall) -> Result<SideReply, String> {
+                self.0.ask(req).await.map_err(|e| match e {
+                    kameo::error::SendError::HandlerError(msg) => msg,
+                    other => format!("agent supervisor: {other}"),
+                })
+            }
+        }
+
+        let scratch = crate::test_dir("deck-invoke-cap");
+        let dir = scratch.path();
+        let rt = Runtime::new(figment::Figment::new(), dir.to_path_buf());
+
+        let provider_hits = Arc::new(AtomicU32::new(0));
+        let hits_clone = Arc::clone(&provider_hits);
+        let fake = FakeOpenAi::start(Duration::ZERO, move |_seq, _body| {
+            hits_clone.fetch_add(1, Ordering::SeqCst);
+            sse_text("OK", 100, 20, 0.012)
+        })
+        .await;
+
+        let agents_val = crate::supervisor::bare_agents(rt.clone(), None, false).await;
+        let store = agents_val.store.clone();
+        agents_val.set_test_fake_provider(
+            fake.base_url.clone(),
+            Resolved {
+                id: "fake/deck-default".into(),
+                genai: "fake::deck-default".into(),
+                provider: Some("fake".into()),
+                model: None,
+            },
+        );
+        let agents = <crate::supervisor::Agents as kameo::actor::Spawn>::spawn(agents_val);
+
+        let deck_sid = SessionId::new();
+        tools::seat::set_deck_session(deck_sid, "fp-deck-1");
+        tools::seat::set_deck_invoke_limits(
+            deck_sid,
+            tools::seat::DeckInvokeLimits {
+                invoke_usd_per_day: 0.01,
+                invoke_calls_per_day: 60,
+            },
+        );
+
+        let tool = InvokeTool::with_backend(Arc::new(AgentsBackend(agents.clone())));
+
+        // Call 1: succeeds without any native Session actor and records cost $0.012.
+        let out1 = tool
+            .call(
+                InvokeArgs {
+                    instruction: "Reply with the single word OK.".into(),
+                    schema: None,
+                    model: None,
+                    effort: None,
+                    budget: None,
+                    timeout_secs: Some(10),
+                    vars: Map::new(),
+                },
+                tool_cx(dir, deck_sid, "deck-call-1"),
+            )
+            .await
+            .unwrap();
+        assert!(!out1.is_error, "first deck invoke failed: {}", out1.content);
+        assert_eq!(out1.content, "OK");
+        assert_eq!(provider_hits.load(Ordering::SeqCst), 1);
+
+        let rows = model_call_rows(&store, deck_sid).await;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].0, "invoke");
+        assert_eq!(rows[0].1, "settled");
+
+        let spend = agents
+            .ask(crate::QueryDeckInvokeSpend { session: deck_sid })
+            .await
+            .unwrap();
+        assert_eq!(spend.calls, 1);
+        assert!(spend.usd >= 0.01, "expected spend >= 0.01, got {}", spend.usd);
+        assert!((spend.cap_usd - 0.01).abs() < 1e-9);
+        assert_eq!(spend.cap_calls, 60);
+
+        // Call 2: daily USD cap ($0.01) already exceeded -> refused before provider hit.
+        let out2 = tool
+            .call(
+                InvokeArgs {
+                    instruction: "Reply with OK again.".into(),
+                    schema: None,
+                    model: None,
+                    effort: None,
+                    budget: None,
+                    timeout_secs: Some(10),
+                    vars: Map::new(),
+                },
+                tool_cx(dir, deck_sid, "deck-call-2"),
+            )
+            .await
+            .unwrap();
+        assert!(out2.is_error, "expected budget refusal, got: {}", out2.content);
+        assert!(
+            out2.content.contains("InvokeError: deck daily budget reached ($0.01)"),
+            "unexpected error text: {}",
+            out2.content
+        );
+        assert_eq!(provider_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(model_call_rows(&store, deck_sid).await.len(), 1);
+
+        // Raising USD cap but setting call cap to 1 refuses on call cap.
+        tools::seat::set_deck_invoke_limits(
+            deck_sid,
+            tools::seat::DeckInvokeLimits {
+                invoke_usd_per_day: 10.0,
+                invoke_calls_per_day: 1,
+            },
+        );
+        let out3 = tool
+            .call(
+                InvokeArgs {
+                    instruction: "Reply with OK a third time.".into(),
+                    schema: None,
+                    model: None,
+                    effort: None,
+                    budget: None,
+                    timeout_secs: Some(10),
+                    vars: Map::new(),
+                },
+                tool_cx(dir, deck_sid, "deck-call-3"),
+            )
+            .await
+            .unwrap();
+        assert!(out3.is_error);
+        assert!(
+            out3.content.contains("InvokeError: deck daily call limit reached (1)"),
+            "unexpected call-cap error text: {}",
+            out3.content
+        );
+        assert_eq!(provider_hits.load(Ordering::SeqCst), 1);
+
+        tools::seat::clear_deck_session(deck_sid);
+    }
 }

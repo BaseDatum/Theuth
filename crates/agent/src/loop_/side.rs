@@ -185,6 +185,34 @@ impl Shared {
 }
 
 impl Side {
+    /// Construct a detached side-call handle for a Deck session (design doc 249 §8.2):
+    /// no agent `Session` actor, no transcript, no context, no tools.
+    pub(crate) fn for_deck(
+        session: runtime::SessionId,
+        store: crate::store::Store,
+        rt: runtime::Runtime,
+        limit_gate: Option<Arc<dyn crate::AgentLimitGate>>,
+        client: genai::Client,
+        auth: crate::supervisor::Auth,
+    ) -> Self {
+        let closed = rt.shutdown.clone();
+        Self {
+            session,
+            turn: None,
+            store,
+            rt,
+            closed,
+            budget: None,
+            limit_gate,
+            stream_of: None,
+            client,
+            auth,
+            short: false,
+            effort: None,
+            cap: None,
+        }
+    }
+
     /// 177 R2-6: mark the call a title — a short summary-style call that gets
     /// the thinking-off template kwargs on a local server.
     pub(crate) fn short(mut self, short: bool) -> Self {

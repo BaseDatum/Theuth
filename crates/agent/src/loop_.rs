@@ -17518,7 +17518,7 @@ fn progress_due(prev: Option<&Progress>, now: Instant, len: usize) -> bool {
     }
 }
 
-mod side;
+pub(crate) mod side;
 pub(crate) use side::RoleEfforts;
 
 /// 137 §9: `zoom`, `recall`, `date` — specs and handlers of an endless turn.

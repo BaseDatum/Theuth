@@ -146,6 +146,12 @@ impl Scrape {
         }
     }
 
+    /// Underlying HTTP fetcher (used by `article_read` for conditional revalidation).
+    #[must_use]
+    pub fn fetcher(&self) -> &Arc<Fetcher> {
+        &self.fetcher
+    }
+
     /// Attach the bus so crawl/scrape emit [`crate::ScrapeProgress`].
     #[must_use]
     pub fn with_runtime(mut self, rt: Runtime) -> Self {

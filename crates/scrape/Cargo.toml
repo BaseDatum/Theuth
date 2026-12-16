@@ -23,9 +23,11 @@ tracing = { workspace = true }
 kameo = { workspace = true }
 url = { workspace = true }
 html-to-markdown-rs = { workspace = true }
+html-escape = { workspace = true }
 uuid = { workspace = true }
 reqwest = { workspace = true }
 chrono = { workspace = true }
+regex = { workspace = true }
 
 [target.'cfg(not(target_os = "ios"))'.dependencies]
 browser = { workspace = true }

@@ -266,6 +266,18 @@ pub(crate) fn deep_link_route(url: &tauri::Url) -> Option<String> {
             | "settings",
             [id],
         ) => format!("/{host}/{id}"),
+        // 249 §9.3: front-page deck sub-paths (`editions/<n>`, `stories/<st-id>[@<n>]`, `items/<it-id>`).
+        ("decks", [id, "editions", n])
+            if !id.is_empty() && n.parse::<u64>().ok().is_some_and(|v| v >= 1) =>
+        {
+            format!("/decks/{id}/editions/{n}")
+        }
+        ("decks", [id, "stories", target]) if !id.is_empty() && valid_frontpage_story_seg(target) => {
+            format!("/decks/{id}/stories/{target}")
+        }
+        ("decks", [id, "items", target]) if !id.is_empty() && valid_frontpage_item_seg(target) => {
+            format!("/decks/{id}/items/{target}")
+        }
         ("agents" | "routines", [name]) => format!("/{host}/{name}"),
         ("agents" | "routines", [name, sub]) => format!("/{host}/{name}/{sub}"),
         ("terminal", [engine, shell]) => format!("/terminal/{engine}/{shell}"),
@@ -301,6 +313,36 @@ pub(crate) fn deep_link_route(url: &tauri::Url) -> Option<String> {
         out.push_str(&f);
     }
     Some(out)
+}
+
+/// Validate a front-page story path segment `st-<10 lowercase hex>[@<n>=1..]` (249 §9.3).
+fn valid_frontpage_story_seg(seg: &str) -> bool {
+    let (id, edition) = match seg.split_once('@') {
+        Some((i, e)) => (i, Some(e)),
+        None => (seg, None),
+    };
+    let Some(hex) = id.strip_prefix("st-") else {
+        return false;
+    };
+    if hex.len() != 10
+        || !hex
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return false;
+    }
+    edition.is_none_or(|e| e.parse::<u64>().ok().is_some_and(|n| n >= 1))
+}
+
+/// Validate a front-page item path segment `it-<16 lowercase hex>` (249 §9.3).
+fn valid_frontpage_item_seg(seg: &str) -> bool {
+    let Some(hex) = seg.strip_prefix("it-") else {
+        return false;
+    };
+    hex.len() == 16
+        && hex
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// The phone (31 §8): plugins, the one window, and the background grace period.
@@ -1257,6 +1299,25 @@ mod desktop {
                 route("theuth://decks/d-1#sec-overview").as_deref(),
                 Some("/decks/d-1#sec-overview")
             );
+            assert_eq!(
+                route("theuth://decks/d-1/editions/41").as_deref(),
+                Some("/decks/d-1/editions/41")
+            );
+            assert_eq!(
+                route("theuth://decks/d-1/stories/st-8e41c0a2d7@41").as_deref(),
+                Some("/decks/d-1/stories/st-8e41c0a2d7@41")
+            );
+            assert_eq!(
+                route("theuth://decks/d-1/stories/st-8e41c0a2d7").as_deref(),
+                Some("/decks/d-1/stories/st-8e41c0a2d7")
+            );
+            assert_eq!(
+                route("theuth://decks/d-1/items/it-5f0b9e13c2a47d68").as_deref(),
+                Some("/decks/d-1/items/it-5f0b9e13c2a47d68")
+            );
+            assert_eq!(route("theuth://decks/d-1/editions/0"), None);
+            assert_eq!(route("theuth://decks/d-1/stories/not-a-story"), None);
+            assert_eq!(route("theuth://decks/d-1/items/it-short"), None);
             assert_eq!(
                 route("theuth://notes/n-1#blk-9").as_deref(),
                 Some("/notes/n-1#blk-9")

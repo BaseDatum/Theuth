@@ -15,8 +15,43 @@ use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, OnceLock};
 
 use runtime::SessionId;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 
 use crate::jobs::lock;
+
+/// Default per-deck daily USD cap for `invoke` calls (design doc 249 §6.2, D6).
+pub const DEFAULT_DECK_INVOKE_USD_PER_DAY: f64 = 0.50;
+/// Default per-deck daily call cap for `invoke` calls (design doc 249 §6.2, D6).
+pub const DEFAULT_DECK_INVOKE_CALLS_PER_DAY: u32 = 60;
+
+fn default_deck_invoke_usd_per_day() -> f64 {
+    DEFAULT_DECK_INVOKE_USD_PER_DAY
+}
+
+fn default_deck_invoke_calls_per_day() -> u32 {
+    DEFAULT_DECK_INVOKE_CALLS_PER_DAY
+}
+
+/// Host-enforced daily `invoke` spend limits for a Deck session (design doc 249 §6.2, D6).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct DeckInvokeLimits {
+    /// Maximum USD spent per local day across `CallKind::Invoke` calls for this deck session.
+    #[serde(default = "default_deck_invoke_usd_per_day")]
+    pub invoke_usd_per_day: f64,
+    /// Maximum `invoke` calls per local day for this deck session.
+    #[serde(default = "default_deck_invoke_calls_per_day")]
+    pub invoke_calls_per_day: u32,
+}
+
+impl Default for DeckInvokeLimits {
+    fn default() -> Self {
+        Self {
+            invoke_usd_per_day: DEFAULT_DECK_INVOKE_USD_PER_DAY,
+            invoke_calls_per_day: DEFAULT_DECK_INVOKE_CALLS_PER_DAY,
+        }
+    }
+}
 
 /// One session's seat; both halves are independent.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -35,11 +70,16 @@ static SEATS: LazyLock<Mutex<HashMap<SessionId, Seat>>> = LazyLock::new(Default:
 /// Deck identity to a spawned child session.
 static DECK_SESSIONS: LazyLock<Mutex<HashMap<SessionId, String>>> = LazyLock::new(Default::default);
 
+/// Host-enforced per-deck daily `invoke` limits keyed by deck `SessionId` (249 §6.2).
+static DECK_INVOKE_LIMITS: LazyLock<Mutex<HashMap<SessionId, DeckInvokeLimits>>> =
+    LazyLock::new(Default::default);
+
 /// Record that `session` is the isolated runtime session for Deck `deck_id`.
 pub fn set_deck_session(session: SessionId, deck_id: impl Into<String>) {
     let deck_id = deck_id.into();
     if deck_id.is_empty() {
         lock(&DECK_SESSIONS).remove(&session);
+        lock(&DECK_INVOKE_LIMITS).remove(&session);
     } else {
         lock(&DECK_SESSIONS).insert(session, deck_id);
     }
@@ -48,11 +88,25 @@ pub fn set_deck_session(session: SessionId, deck_id: impl Into<String>) {
 /// Remove any Deck identity associated with `session`.
 pub fn clear_deck_session(session: SessionId) {
     lock(&DECK_SESSIONS).remove(&session);
+    lock(&DECK_INVOKE_LIMITS).remove(&session);
 }
 
 /// The `deck_id` whose runtime session is `session`, if any.
 pub fn deck_for_session(session: SessionId) -> Option<String> {
     lock(&DECK_SESSIONS).get(&session).cloned()
+}
+
+/// Set the active host-enforced daily `invoke` limits for a Deck's `session`.
+pub fn set_deck_invoke_limits(session: SessionId, limits: DeckInvokeLimits) {
+    lock(&DECK_INVOKE_LIMITS).insert(session, limits);
+}
+
+/// Active host-enforced daily `invoke` limits for a Deck's `session` (D6 defaults when unset).
+pub fn deck_invoke_limits(session: SessionId) -> DeckInvokeLimits {
+    lock(&DECK_INVOKE_LIMITS)
+        .get(&session)
+        .copied()
+        .unwrap_or_default()
 }
 
 /// Set (or with `None`, drop) the working directory of `session`.
@@ -120,6 +174,7 @@ pub fn inherit(child: SessionId, parent: SessionId) {
 pub fn forget(session: SessionId) {
     lock(&SEATS).remove(&session);
     lock(&DECK_SESSIONS).remove(&session);
+    lock(&DECK_INVOKE_LIMITS).remove(&session);
 }
 
 /// `path` as the tools open it: joined to the session's cwd when relative
