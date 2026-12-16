@@ -264,7 +264,7 @@ test('the desktop sidebar animates no layout property: no width, left/right, mar
   const cls = (slot: string) => document.querySelector<HTMLElement>(`[data-slot="${slot}"]`)!.className
   for (const slot of ['sidebar-gap', 'sidebar-container']) expect(cls(slot)).not.toMatch(/transition-\[[^\]]*(width|left|right)/)
   expect(cls('sidebar-wrapper').split(' ')).toContain('overflow-x-clip')
-  const markup = renderToStaticMarkup(h(SidebarProvider, null, h(SidebarMenuButton, null, 'Chat'), h(SidebarGroupLabel, null, 'Desks')))
+  const markup = renderToStaticMarkup(h(SidebarProvider, null, h(SidebarMenuButton, null, 'Chat'), h(SidebarGroupLabel, null, 'Agents')))
   expect(markup).not.toMatch(/transition-\[[^\]]*(width|height|padding|margin)/)
   await act(async () => root.unmount())
 })

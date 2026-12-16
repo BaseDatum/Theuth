@@ -43,7 +43,11 @@ const s = (id: string, project: string | null, updated_at: string, pinned = fals
     here: true,
   })
 
-const env = vi.hoisted(() => ({ sessions: [] as SessionSummary[], active: new Set<string>() }))
+const env = vi.hoisted(() => ({
+  sessions: [] as SessionSummary[],
+  active: new Set<string>(),
+  desks: [] as { name: string; id: string | null; working: boolean }[],
+}))
 vi.mock('./SessionList', async (original) => {
   const m = await original<typeof SessionListModule>()
   return { ...m, useSidebarSessions: () => ({ sessions: env.sessions, subs: new Map(), activeSet: env.active, recent: new Map(), prompting: new Set() }) }
@@ -59,7 +63,7 @@ vi.mock('./AgentTree', async (original) => ({
   AgentTree: ({ session, liveOnly }: { session: string; liveOnly?: boolean }) =>
     h('div', { 'data-agent-tree': session, 'data-live-only': String(!!liveOnly) }, h('a', { href: `/c/${session}-sub` }, 'sub')),
 }))
-vi.mock('./Desks', () => ({ useDeskList: () => [] }))
+vi.mock('./Desks', () => ({ useDeskList: () => env.desks }))
 vi.mock('@/rpc/capabilities', () => ({ Capability: ({ children }: { children: ReactNode }) => children, useQuerySupport: () => false }))
 vi.mock('@/components/chat/NewChatPane', () => ({ openNewChat: vi.fn() }))
 const api = vi.hoisted(() => ({ pin_session: vi.fn(async () => {}), rename_session: vi.fn(async () => {}) }))
@@ -101,6 +105,7 @@ beforeEach(() => {
     s('u1', null, '2026-11-09T10:00:00Z'),
   ]
   env.active = new Set(['run'])
+  env.desks = []
   useSidebarReveal.setState({ key: null })
   usePanes.setState({ leaves: [], focused: null })
   useSessions.setState({ sessions: {} })
@@ -458,4 +463,23 @@ test('settleRail: a sideways or past-the-end scroll is undone, and the scroll la
   const fits = scroller({ scrollHeight: 400, clientHeight: 300, scrollTop: 40, scrollLeft: 0 })
   settleRail(fits.el)
   expect(fits.el.scrollTop).toBe(40)
+})
+
+test('T-823: the rail desks group uses the "Agents" label in its aria-label and popover header', async () => {
+  env.desks = [
+    { name: 'theuth', id: 'd-theuth', working: true },
+    { name: 'scout', id: 'd-scout', working: false },
+  ]
+  await mount()
+  const btn = icon('desks')
+  expect(btn.getAttribute('aria-label')).toBe('Agents, 2')
+  await click(btn)
+  const pop = popover()!
+  expect(pop.getAttribute('aria-label')).toBe('Agents, 2')
+  expect(pop.textContent).toContain('Agents')
+  expect(pop.textContent).not.toContain('Desks')
+  expect(pop.querySelector('a[href="/c/d-theuth"]')).not.toBeNull()
+  expect(pop.querySelector('a[href="/c/d-scout"]')).not.toBeNull()
+  expect(pop.querySelector('button[aria-label*="new window"]')).toBeNull()
+  expect(pop.querySelector('button[aria-label*="new pane"]')).toBeNull()
 })

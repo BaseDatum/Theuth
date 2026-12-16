@@ -10,7 +10,6 @@ import { SidebarGroupLabel, SidebarMenuButton, SidebarMenuItem, useOptionalSideb
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { openTabInActivePane, usePanes } from '@/lib/panes'
 import { queryKeys, useApi } from '@/lib/rpc'
-import { canPopout, openPopout } from '@/lib/popout'
 import { isStream, live, notStream, subtrees } from '@/lib/session-tree'
 import { cn } from '@/lib/utils'
 import { type Desk, deskList } from '@/lib/desks'
@@ -61,7 +60,7 @@ export function Desks({ active, tick }: { active: string | undefined; tick?: Tic
   return (
     <>
       <SidebarGroupLabel className="mt-2" data-desks>
-        Desks
+        Agents
       </SidebarGroupLabel>
       <SidebarMenuItem>
         {/* Fine pointer 44 px min per column, a finger 64 px (room for the short name; see `DeskTile`). */}
@@ -183,22 +182,18 @@ function DeskTile({
   const subRunning = useSessions((s) => runningSubagents(subagents, s.sessions))
   const streamRunning = useSessions((s) => runningSubagents(subagents.filter(isStream), s.sessions))
   const otherRunning = subRunning - streamRunning
-  // `popout`: the tile's "Open in new window" — the same `desk_open`, then the desk's chat in its own window.
   const open = useMutation({
-    mutationFn: (_popout: boolean) => api.desk_open(name),
-    onSuccess: (session, popout) => {
+    mutationFn: () => api.desk_open(name),
+    onSuccess: (session) => {
       void queryClient.invalidateQueries({ queryKey: keys.agents })
       void queryClient.invalidateQueries({ queryKey: queryKeys.sessions })
-      if (popout) void openPopout({ kind: 'chat', session })
-      else {
-        if (sidebar?.isMobile) {
-          usePanes.getState().show(session)
-          sidebar.setOpenMobile(false)
-        } else {
-          openTabInActivePane({ kind: 'chat', session })
-        }
-        void navigate({ to: '/c/$session', params: { session } })
+      if (sidebar?.isMobile) {
+        usePanes.getState().show(session)
+        sidebar.setOpenMobile(false)
+      } else {
+        openTabInActivePane({ kind: 'chat', session })
       }
+      void navigate({ to: '/c/$session', params: { session } })
     },
     onError: (e) => toast.error(errorText(e)),
   })
@@ -218,12 +213,12 @@ function DeskTile({
           {subRunning}
         </span>
       )}
-      <span className={cn('pointer-coarse:hidden', canPopout() && 'group-hover/popout-row:opacity-0 group-focus-within/popout-row:opacity-0')}>{label}</span>
+      <span className="pointer-coarse:hidden">{label}</span>
       <span className="hidden max-w-full truncate px-3 text-xs pointer-coarse:block">{name}</span>
     </>
   )
   return (
-    <li className={cn('relative', !tick && 'group/popout-row')}>
+    <li className="relative">
       <Tooltip>
         <TooltipTrigger asChild>
           <SidebarMenuButton
@@ -249,7 +244,7 @@ function DeskTile({
                 {body}
               </label>
             ) : id === null ? (
-              <button type="button" disabled={open.isPending} aria-busy={open.isPending} onClick={() => open.mutate(false)}>
+              <button type="button" disabled={open.isPending} aria-busy={open.isPending} onClick={() => open.mutate()}>
                 {body}
               </button>
             ) : (
@@ -275,9 +270,6 @@ function DeskTile({
           {name} · {tick && id === null ? 'no desk session yet' : state}
         </TooltipContent>
       </Tooltip>
-      {!tick && (
-        <SidebarPopoutButton target={id !== null ? { kind: 'chat', session: id } : () => { if (!open.isPending) open.mutate(true) }} className="inset-0! m-auto size-6 bg-sidebar-accent" />
-      )}
     </li>
   )
 }

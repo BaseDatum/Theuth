@@ -728,7 +728,7 @@ export function RailSections({ active }: { active: string | undefined }) {
   )
 }
 
-/** The Desks group as one rail icon; its popover lists the desks with their working dot. */
+/** The Agents (desks) group as one rail icon; its popover lists the desks with their working dot. */
 function RailDesks({ pop, active, onShowAll }: { pop: Pop; active: string | undefined; onShowAll(): void }) {
   const desks = useDeskList()
   if (desks.length === 0) return null
@@ -736,11 +736,11 @@ function RailDesks({ pop, active, onShowAll }: { pop: Pop; active: string | unde
     <RailPopover
       id="desks"
       pop={pop}
-      label={`Desks, ${desks.length}`}
+      label={`Agents, ${desks.length}`}
       active={desks.some((d) => d.id !== null && d.id === active)}
       icon={<Briefcase />}
     >
-      <PopHeader icon={<Briefcase className="size-4" />} label="Desks" count={desks.length} />
+      <PopHeader icon={<Briefcase className="size-4" />} label="Agents" count={desks.length} />
       <ul>
         {desks.slice(0, POPOVER_CAP).map((d) => (
           <li key={d.name}>

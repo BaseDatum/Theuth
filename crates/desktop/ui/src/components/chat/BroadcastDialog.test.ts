@@ -270,7 +270,7 @@ test('the view is the new chat\'s composer, then delivery, preview and the prese
   for (const s of ['Steer (inside the running turn)', 'Running roots', 'All roots', 'None', 'All desks']) expect(at(s), s).toBeGreaterThan(-1)
   const firstBox = v.host.querySelector('input[type="checkbox"]')!
   expect(composer.compareDocumentPosition(firstBox) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-  expect(at('Running roots')).toBeLessThan(at('Desks'))
+  expect(at('Running roots')).toBeLessThan(at('Agents'))
 })
 
 test('the list is the sidebar\'s, a checkbox on every row: desk tiles (one without a session cannot be ticked), Pinned, the open chat\'s tree', async () => {

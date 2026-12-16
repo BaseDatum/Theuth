@@ -144,7 +144,7 @@ function GlassFixture() {
                       </button>
                     </div>
                     <div className="flex flex-1 flex-col gap-1 overflow-y-auto px-2 pb-3 text-sm">
-                      <div className="px-2.5 pt-1 pb-1 text-xs font-medium text-fg-tertiary">Desks</div>
+                      <div className="px-2.5 pt-1 pb-1 text-xs font-medium text-fg-tertiary">Agents</div>
                       <div className="grid grid-cols-4 gap-1 px-1 pb-2">
                         {['T', 'A', 'R', 'M'].map((letter, i) => (
                           <button

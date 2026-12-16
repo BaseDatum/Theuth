@@ -61,11 +61,17 @@ test('a tile shows the first letter; names sharing it get the shortest prefix (â
   expect(deskLabels(['x'])).toEqual(['X'])
 })
 
-test('one tile per active desk in a wrapping grid, theuth first; text, aria-label, working dot and subagent state inside', async () => {
+test('one tile per active desk in a wrapping grid under the Agents heading, theuth first; text, aria-label, working dot and subagent state inside', async () => {
   const { host, root, tile } = await mount(undefined)
+  const heading = host.querySelector<HTMLElement>('[data-sidebar="group-label"][data-desks]')!
+  expect(heading.textContent?.trim()).toBe('Agents')
   const grid = host.querySelector('ul.grid')!
   const tiles = [...grid.querySelectorAll<HTMLElement>('[data-sidebar="menu-button"]')]
   expect(tiles.map((t) => t.querySelector('.pointer-coarse\\:hidden')!.textContent)).toEqual(['T', 'Se', 'St', 'M'])
+  // Desk chips do not fade out their label on hover (no popout overlay).
+  for (const t of tiles) {
+    expect(t.querySelector('.pointer-coarse\\:hidden')!.className).not.toContain('opacity-0')
+  }
   expect(tiles.map((t) => t.getAttribute('aria-label'))).toEqual([
     'theuth desk, working',
     'sergei desk, idle, 2 subagents running',
@@ -153,42 +159,43 @@ test('a desk with a session drags into a pane like any session row, tile and tre
   await act(async () => root.unmount())
 })
 
-test('desk tiles and the desk-tree header pop out their own chats', async () => {
+test('T-823: desk chips have no open-in-pane or open-in-window buttons while the full-width desk-tree header still pops out', async () => {
   vi.mocked(openPopout).mockClear()
   useSessions.getState().setChildren('d-sergei', [info('sub-1', 'd-sergei', 'running')])
   const { host, root, tile } = await mount('d-sergei')
-  for (const name of ['theuth', 'sergei', 'stas']) {
-    const button = tile(name).closest('li')!.querySelector<HTMLButtonElement>('button[aria-label="Open in new window"]')!
-    expect(button.title).toBe('Open in new window')
-    expect(button.querySelector('.lucide-app-window')).not.toBeNull()
-    expect(button.closest('a')).toBeNull()
-    expect(await dragOf(button)).toBeUndefined()
-    await act(async () => button.click())
-    expect(openPopout).toHaveBeenLastCalledWith({ kind: 'chat', session: `d-${name}` })
+  for (const name of ['theuth', 'sergei', 'stas', 'maya']) {
+    const li = tile(name).closest('li')!
+    expect(li.querySelector('button[aria-label*="new window"]')).toBeNull()
+    expect(li.querySelector('button[aria-label*="new pane"]')).toBeNull()
+    expect(li.querySelector('[data-sidebar="popout-action"]')).toBeNull()
+    expect(li.querySelector('[data-sidebar-row-action]')).toBeNull()
   }
   const header = host.querySelector<HTMLElement>('[data-desk-header]')!
   const button = header.parentElement!.querySelector<HTMLButtonElement>('button[aria-label="Open in new window"]')!
+  expect(button.title).toBe('Open in new window')
+  expect(button.querySelector('.lucide-app-window')).not.toBeNull()
   await act(async () => button.click())
-  expect(openPopout).toHaveBeenLastCalledWith({ kind: 'chat', session: 'd-sergei' })
-  expect(openPopout).toHaveBeenCalledTimes(4)
+  expect(openPopout).toHaveBeenCalledExactlyOnceWith({ kind: 'chat', session: 'd-sergei' })
   await act(async () => root.unmount())
 })
 
-test('an unopened desk pops out through its own desk_open, then opens the desk chat; a refusal toasts and opens nothing', async () => {
+test('an unopened desk chip opens through desk_open on click; a refusal toasts and opens nothing', async () => {
   vi.mocked(openPopout).mockClear()
+  vi.mocked(toast.error).mockClear()
+  deskOpen.mockClear()
   const { host, root, tile } = await mount(undefined)
-  // The group label has no Broadcast to desks button and is not a destination.
+  // The group label reads Agents, has no Broadcast button and is not a popout destination.
+  expect(host.querySelector('[data-sidebar="group-label"]')?.textContent?.trim()).toBe('Agents')
   expect(host.querySelector('button[aria-label="Broadcast to desks"]')).toBeNull()
   expect(host.querySelector('[data-sidebar="group-label"] [aria-label="Open in new window"]')).toBeNull()
-  const button = () => tile('maya').closest('li')!.querySelector<HTMLButtonElement>('button[aria-label="Open in new window"]')!
   deskOpen.mockResolvedValueOnce('d-maya')
-  await act(async () => button().click())
+  await act(async () => tile('maya').click())
   expect(deskOpen).toHaveBeenCalledExactlyOnceWith('maya')
-  expect(openPopout).toHaveBeenCalledExactlyOnceWith({ kind: 'chat', session: 'd-maya' })
+  expect(openPopout).not.toHaveBeenCalled()
   deskOpen.mockRejectedValueOnce(new Error('roster busy'))
-  await act(async () => button().click())
+  await act(async () => tile('maya').click())
   expect(toast.error).toHaveBeenCalledExactlyOnceWith('roster busy')
-  expect(openPopout).toHaveBeenCalledTimes(1)
+  expect(openPopout).not.toHaveBeenCalled()
   await act(async () => root.unmount())
 })
 
