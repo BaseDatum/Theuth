@@ -1,6 +1,9 @@
 import { Link, useRouterState } from '@tanstack/react-router'
 import {
+  ChevronRight,
+  LayoutTemplate,
   MoreHorizontal,
+  Newspaper,
   Palette,
   Pin,
   PinOff,
@@ -156,8 +159,17 @@ function DeckMenuItem({
   )
 }
 
+/** Built-in deck templates offered under "From template" (249 D10). */
+export const DECK_TEMPLATES = [
+  {
+    id: 'front-page',
+    title: 'Front page',
+    description: 'Personal front page written from your RSS feeds',
+  },
+] as const
+
 /**
- * The Decks menu: New deck, Workspace Pulse (Example), the newest `POPOVER_CAP` decks, and All decks.
+ * The Decks menu: New deck, Workspace Pulse (Example), From template, the newest `POPOVER_CAP` decks, and All decks.
  * Pure, directly unit-tested.
  */
 export function DecksMenu({
@@ -169,6 +181,7 @@ export function DecksMenu({
   errorMessage,
   onNew,
   onNewExample,
+  onNewTemplate,
   onPick,
   onPin,
   onCustomizePin,
@@ -182,6 +195,7 @@ export function DecksMenu({
   errorMessage?: string
   onNew(placement?: DropPlacement): void
   onNewExample?(placement?: DropPlacement): void
+  onNewTemplate?(template: string, placement?: DropPlacement): void
   onPick(): void
   onPin?(deck: DeckSummary): void
   onCustomizePin?(deck: DeckSummary): void
@@ -211,6 +225,38 @@ export function DecksMenu({
         <button type="button" className={ROW} disabled={creating} {...dragExample} onClick={() => onNewExample()} data-rail-item>
           <Sparkles className="size-4 shrink-0" /> <span className="truncate">Workspace Pulse (Example)</span>
         </button>
+      )}
+      {onNewTemplate && (
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <button
+              type="button"
+              className={ROW}
+              disabled={creating}
+              data-decks-from-template
+              data-rail-item
+            >
+              <LayoutTemplate className="size-4 shrink-0" />
+              <span className="min-w-0 flex-1 truncate">From template</span>
+              <ChevronRight className="size-3.5 shrink-0 text-fg-tertiary" aria-hidden />
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent side="right" align="start" className="w-56">
+            {DECK_TEMPLATES.map((tpl) => (
+              <DropdownMenuItem
+                key={tpl.id}
+                data-deck-template={tpl.id}
+                onSelect={() => onNewTemplate(tpl.id)}
+              >
+                <Newspaper className="size-4 shrink-0" />
+                <div className="min-w-0">
+                  <div className="truncate text-xs font-medium">{tpl.title}</div>
+                  <div className="truncate text-[11px] text-fg-tertiary">{tpl.description}</div>
+                </div>
+              </DropdownMenuItem>
+            ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
       )}
       {rows.length > 0 && (
         <>

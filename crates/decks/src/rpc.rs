@@ -209,7 +209,7 @@ pub trait DecksApi {
     #[method(name = "deck_list", with_extensions)]
     async fn deck_list(&self, limit: Option<u32>) -> RpcResult<Vec<DeckSummary>>;
 
-    /// Create a new collaborative Deck (or the built-in Workspace Pulse example when `example` is true).
+    /// Create a new collaborative Deck (or a built-in template such as `"front-page"`, or Workspace Pulse when `example` is true).
     #[method(name = "deck_create", with_extensions)]
     async fn deck_create(
         &self,
@@ -217,6 +217,7 @@ pub trait DecksApi {
         description: Option<String>,
         example: Option<bool>,
         project: Option<String>,
+        template: Option<String>,
     ) -> RpcResult<DeckDetail>;
 
     /// Load a Deck's collaborative sections, runtime status, active/pending script revisions, and latest snapshot/frame.
@@ -530,6 +531,7 @@ impl DecksApiServer for Server {
         description: Option<String>,
         example: Option<bool>,
         project: Option<String>,
+        template: Option<String>,
     ) -> RpcResult<DeckDetail> {
         let (_, by) = owner_only(ext)?;
         let actor = decks_actor()?;
@@ -538,6 +540,7 @@ impl DecksApiServer for Server {
                 title,
                 description,
                 example: example.unwrap_or(false),
+                template,
                 project,
                 by,
             })

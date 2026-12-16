@@ -1,11 +1,15 @@
 // 249 live visual fixture, dev only:
 //   bunx vite --host 127.0.0.1
+//   /src/dev/frontpage-fixture.html?screen=deck&theme=light
+//   /src/dev/frontpage-fixture.html?screen=deck&theme=dark
+//   /src/dev/frontpage-fixture.html?screen=deck&theme=light&mobile=1
+//   /src/dev/frontpage-fixture.html?screen=deck&theme=dark&mobile=1
 //   /src/dev/frontpage-fixture.html?screen=config&theme=light
 //   /src/dev/frontpage-fixture.html?screen=config&theme=dark
 //   /src/dev/frontpage-fixture.html?screen=ask&theme=light
 //   /src/dev/frontpage-fixture.html?screen=ask&theme=dark
-// Renders the REAL `FrontPageSettingsPanel`, `DeckNoteSection`, `AttachChip`, and `Composer`
-// against typed fixtures matching docs/design/249-front-page-deck/{config-panel,ask-about-this}.html.
+// Renders the REAL `DeckView` (with the 5 front-page template sections), `FrontPageSettingsPanel`,
+// `DeckNoteSection`, `AttachChip`, and `Composer` against typed fixtures matching design 249.
 
 import '@/styles.css'
 import { QueryClientProvider } from '@tanstack/react-query'
@@ -17,6 +21,7 @@ import { AttachChip } from '@/components/chat/AttachChip'
 import { Composer } from '@/components/chat/Composer'
 import { modelRequirements } from '@/components/chat/requirements'
 import { DeckNoteSection } from '@/components/decks/deck-markdown'
+import { DeckView } from '@/components/decks/DeckView'
 import { FRONTPAGE_ASK_PROMPT } from '@/components/decks/frontpage-ask'
 import {
   type FrontPageConfigData,
@@ -25,6 +30,8 @@ import {
   setFrontpageLocalResolver,
 } from '@/components/decks/frontpage-rpc'
 import { FrontPageSettingsPanel } from '@/components/decks/FrontPageSettingsPanel'
+import type { DeckDetail, DeckRuntimeStatus, DeckSnapshot, ScriptRevision } from '@/components/decks/types'
+import type { DeckLiveState } from '@/components/decks/useDeckLive'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { type AttachRef, frontpageRef, marker } from '@/lib/attach'
 import { useDrafts } from '@/lib/drafts'
@@ -36,9 +43,11 @@ import { active } from '@/store/engine-scope'
 import { useSessions } from '@/store/sessions'
 
 const query = new URLSearchParams(location.search)
-const screen = query.get('screen') === 'ask' ? 'ask' : 'config'
+const rawScreen = query.get('screen')
+const screen = rawScreen === 'ask' ? 'ask' : rawScreen === 'deck' ? 'deck' : 'config'
 const isDark = query.get('theme') === 'dark' || location.hash.includes('dark')
 const isPhoneFrame = query.get('mobile') === '1'
+const isFallbackMode = query.get('fallback') === '1'
 document.documentElement.classList.toggle('dark', isDark)
 
 const DECK_ID = 'fp7cq2mz9x4kd1rw8tbn3e6hya'
@@ -204,6 +213,8 @@ const api = new Proxy(
     list_skills: () => ok([]),
     vision_model: () => ok(null),
     list_sessions: () => ok([]),
+    deck_list: () => ok([]),
+    list_projects: () => ok([]),
     voice_status: () => ok({ model: { state: 'ready' }, accelerator: '', voice: 'af', voices: [], speaking: null, queued: [], input_devices: [] }),
     list_mcp: () => ok([]),
   } as unknown as Api,
@@ -505,12 +516,387 @@ function AskScreen() {
   )
 }
 
+const TEMPLATE_SOURCES_JSON = JSON.stringify({
+  root: 'root',
+  elements: {
+    root: {
+      type: 'Stack',
+      props: { direction: 'vertical', gap: 'md' },
+      children: ['summary', 'feeds_table', 'spend_progress', 'spend_kv', 'actions'],
+    },
+    summary: {
+      type: 'Text',
+      props: { text: '{{sources.summary|0 feeds · waiting for first fetch}}', variant: 'muted' },
+    },
+    feeds_table: {
+      type: 'Table',
+      bind: 'sources.table',
+      props: { columns: ['Feed', 'Status', '24 h', 'Next fetch'], rows: [] },
+    },
+    spend_progress: {
+      type: 'Progress',
+      bind: 'spend.meter',
+      props: { label: 'Today · $0.00 of $0.50', value: 0, max: 100 },
+    },
+    spend_kv: {
+      type: 'KeyValueList',
+      bind: 'spend.details',
+      props: { items: [] },
+    },
+    actions: {
+      type: 'Stack',
+      props: { direction: 'horizontal', gap: 'sm' },
+      children: ['btn_write_now'],
+    },
+    btn_write_now: {
+      type: 'ActionButton',
+      props: { action: 'write_now', label: 'Write now', args_json: '{}', tone: 'default' },
+    },
+  },
+})
+
+const TEMPLATE_SETTINGS_OPENUI = [
+  'live = Query("deck_data", {}, {})',
+  'st = Query("deck_status", {}, {})',
+  'root = Card([TextContent("Configure feeds, OPML import/export, model, editorial brief, cadence, and budgets using Settings in the toolbar above.")])',
+].join('\n')
+
+function DeckScreen() {
+  const [cfg, setCfg] = useState<FrontPageConfigData>(INITIAL_CONFIG)
+
+  const bannerMd = isFallbackMode
+    ? "> **Couldn't write a new edition** (provider timeout). Showing edition 41 from 14:05 and 6 new items. Next try 15:10."
+    : ''
+
+  const mastheadMd = [
+    '## My front page',
+    `**Edition 41** · 14:05 · 9 new since 13:05 · ${cfg.feeds.length} feeds · written by claude-haiku-4.5 · $0.031 · [Previous edition](theuth://decks/${DECK_ID}/editions/40)`,
+  ].join('\n')
+
+  const leadMd = [
+    '**LEAD · 3 sources**',
+    '### A reusable upper stage flies and lands for the first time',
+    '_The test carried no payload, and the data that matters most, heat-shield wear, has not been published._',
+    `Halcyon Launch says its Petrel upper stage returned to the pad after a 41-minute flight on Tuesday. [Orbit Weekly](https://orbitweekly.example/petrel "theuth://decks/${DECK_ID}/items/${ITEM_ORBIT}") [Northwind Tech](https://northwind.example/petrel "theuth://decks/${DECK_ID}/items/${ITEM_NORTHWIND}")`,
+    `Kestrel Science notes the stage flew empty and that Halcyon has not released heat-shield inspection results. [Kestrel Science](https://kestrel.example/petrel "theuth://decks/${DECK_ID}/items/${ITEM_KESTREL}")`,
+    '**NEW** · Covered by Orbit Weekly, Northwind Tech, Kestrel Science',
+    `[Ask about this](theuth://decks/${DECK_ID}/stories/${LEAD_STORY_ID}@41)`,
+    '---\n_1 sentence withheld (unsupported) · every link opens the original item_',
+  ].join('\n\n')
+
+  const storiesMd = [
+    [
+      '**NEW** · 2 sources',
+      '### Rust 1.94 stabilises async closures in traits',
+      `The release lets trait methods take async closures without boxing, the project's announcement says. [Open Source Wire](https://oswire.example/rust-194 "theuth://decks/${DECK_ID}/items/${ITEM_OSWIRE}") [Lattice](https://lattice.example/rust-194 "theuth://decks/${DECK_ID}/items/${ITEM_LATTICE}")`,
+      `[Ask about this](theuth://decks/${DECK_ID}/stories/${RUST_STORY_ID}@41)`,
+    ].join('\n\n'),
+    [
+      '**UPDATED** · 2 sources',
+      '### Grid operator delays battery-storage auction by one quarter',
+      `The Ledger reports the auction moves to the second quarter after 14 bidders asked for more time. [The Ledger](https://ledger.example/auction "theuth://decks/${DECK_ID}/items/${ITEM_LEDGER}") [Harbor Daily](https://harbordaily.example/auction "theuth://decks/${DECK_ID}/items/${ITEM_HARBOR}")`,
+      `[Ask about this](theuth://decks/${DECK_ID}/stories/${GRID_STORY_ID}@41)`,
+    ].join('\n\n'),
+  ].join('\n\n---\n\n')
+
+  const briefsMd = [
+    '#### Briefs',
+    `- A second test flight of the small lunar lander slipped to late January. [Orbit Weekly](https://orbitweekly.example/lunar "theuth://decks/${DECK_ID}/items/${ITEM_ORBIT}") [Ask about this](theuth://decks/${DECK_ID}/items/${ITEM_ORBIT})`,
+    `- City transit agency trials contactless fares on two ferry routes. [Harbor Daily](https://harbordaily.example/ferry "theuth://decks/${DECK_ID}/items/${ITEM_HARBOR}") [Ask about this](theuth://decks/${DECK_ID}/items/${ITEM_HARBOR})`,
+  ].join('\n')
+
+  const alsoMd = [
+    '#### Also in your feeds (3 new)',
+    '',
+    '**Northwind Tech** · 2',
+    `- [Hands-on: a foldable e-reader that runs for a month](https://northwind.example/ereader "theuth://decks/${DECK_ID}/items/${ITEM_NORTHWIND}") · 13:52`,
+    `- [Podcast: building offline-first apps](https://northwind.example/offline-podcast "theuth://decks/${DECK_ID}/items/${ITEM_NORTHWIND}") · 10:02`,
+    '',
+    '**Harbor Daily** · 1',
+    `- [Weekend road closures for the bridge inspection](https://harbordaily.example/bridge "theuth://decks/${DECK_ID}/items/${ITEM_HARBOR}") · 13:30`,
+  ].join('\n')
+
+  const frameData = {
+    page: {
+      banner_md: bannerMd,
+      masthead_md: mastheadMd,
+      lead_md: leadMd,
+      stories_md: storiesMd,
+      briefs_md: briefsMd,
+    },
+    raw: { also_md: alsoMd, new_count: 3 },
+    sources: {
+      summary: `${cfg.feeds.length} feeds · 1 muted · 1 dead · $${cfg.spend.usd.toFixed(2)} / $${cfg.spend.cap_usd.toFixed(2)}`,
+      table: {
+        columns: ['Feed', 'Status', '24 h', 'Next fetch'],
+        rows: cfg.feeds.slice(0, 6).map((f) => [
+          f.title,
+          f.dead_since ? 'dead' : f.outcome === 'rate_limited' ? 'rate limited · retry 14:52' : f.summary_only ? 'ok · summary only' : (f.outcome ?? 'ok').replaceAll('_', ' '),
+          String(f.items_24h ?? 0),
+          f.dead_since ? 'daily' : '14:35',
+        ]),
+      },
+    },
+    spend: {
+      day: cfg.spend.day,
+      usd: cfg.spend.usd,
+      editions: cfg.spend.editions,
+      calls: 7,
+      cap_usd: cfg.spend.cap_usd,
+      cap_calls: 60,
+      cap_editions: cfg.limits.editions_per_day,
+      meter: {
+        label: `Today · $${cfg.spend.usd.toFixed(2)} of $${cfg.spend.cap_usd.toFixed(2)}`,
+        value: Math.round((cfg.spend.usd / cfg.spend.cap_usd) * 100),
+        max: 100,
+      },
+      details: {
+        items: [
+          { key: 'Today', value: `$${cfg.spend.usd.toFixed(2)} of $${cfg.spend.cap_usd.toFixed(2)}` },
+          { key: 'Editions', value: `${cfg.spend.editions} of ${cfg.limits.editions_per_day} · last 14:05` },
+          { key: 'Per edition', value: '≤ 30 k in · ≤ 2.5 k out · ≤ $0.05' },
+          { key: 'Model calls skipped', value: '17 ticks with nothing new' },
+          { key: 'Window', value: `48 h · ${cfg.window_item_count ?? 142} items` },
+        ],
+      },
+    },
+    config: {
+      feeds: cfg.feeds,
+      model: cfg.model,
+      brief: cfg.brief,
+      min_gap_min: cfg.limits.min_gap_min,
+      limits: {
+        input_tokens: cfg.limits.input_tokens,
+        output_tokens: cfg.limits.output_tokens,
+        usd_per_edition: cfg.limits.usd_per_edition,
+        usd_per_day: cfg.limits.usd_per_day,
+        editions_per_day: cfg.limits.editions_per_day,
+      },
+      window: { hours: cfg.limits.window_hours, max_items: cfg.limits.max_items },
+      window_item_count: cfg.window_item_count,
+      last_import: cfg.last_import,
+    },
+    frontpage: FRONTPAGE_DATA.frontpage,
+  }
+
+  const activeScript: ScriptRevision = {
+    deck_id: DECK_ID,
+    rev: 1,
+    code: '# Front page template script',
+    code_sha256: 'sha-code',
+    revision_sha256: 'sha-rev',
+    declared_actions: [
+      { name: 'add_feed', title: 'Add feed', description: '', schema: {}, mutates_state: true, allow_while_paused: true },
+      { name: 'set_feed', title: 'Update feed', description: '', schema: {}, mutates_state: true, allow_while_paused: true },
+      { name: 'remove_feed', title: 'Remove feed', description: '', schema: {}, mutates_state: true, allow_while_paused: true },
+      { name: 'import_opml', title: 'Import OPML', description: '', schema: {}, mutates_state: true, allow_while_paused: true },
+      { name: 'set_model', title: 'Set model', description: '', schema: {}, mutates_state: true, allow_while_paused: true },
+      { name: 'set_brief', title: 'Set brief', description: '', schema: {}, mutates_state: true, allow_while_paused: true },
+      { name: 'set_limits', title: 'Set limits', description: '', schema: {}, mutates_state: true, allow_while_paused: true },
+      { name: 'write_now', title: 'Write now', description: '', schema: {}, mutates_state: true, allow_while_paused: false },
+      { name: 'retry_feed', title: 'Retry feed', description: '', schema: {}, mutates_state: true, allow_while_paused: false },
+      { name: 'export_config', title: 'Export config', description: '', schema: {}, mutates_state: false, allow_while_paused: true },
+    ],
+    mode: 'oneshot',
+    interval_secs: 1800,
+    status: 'approved',
+    proposed_by: 'front_page_template',
+    approved_by: 'owner',
+    change_summary: 'Front page RSS template',
+    created_at: '2026-12-16T10:00:00Z',
+    approved_at: '2026-12-16T10:01:00Z',
+  }
+
+  const runtime: DeckRuntimeStatus = {
+    deck_id: DECK_ID,
+    session_id: 'sess-fp-template',
+    state: 'scheduled_idle',
+    run_epoch: 1,
+    active_rev: 1,
+    pending_rev: null,
+    stale: false,
+    last_ok_snapshot_id: 'snap_41',
+    last_ok_at: '2026-12-16T14:05:00Z',
+    last_error: null,
+    last_error_at: null,
+    consecutive_failures: 0,
+    step_count: 41,
+    checkout_alive: true,
+    pending_approval: null,
+  }
+
+  const snap: DeckSnapshot = {
+    snapshot_id: 'snap_41',
+    deck_id: DECK_ID,
+    script_rev: 1,
+    run_epoch: 1,
+    seq: 41,
+    data: frameData,
+    created_at: '2026-12-16T14:05:00Z',
+  }
+
+  const nowMs = Date.parse('2026-12-16T14:05:00Z')
+  const detail: DeckDetail = {
+    doc: {
+      doc_id: DECK_ID,
+      title: 'My front page',
+      description: 'Personal front page written from your RSS feeds.',
+      layout: 'grid',
+      columns: 12,
+      script_ref: {
+        active_rev: 1,
+        pending_rev: null,
+        mode: 'interval',
+        schedule: '1800s',
+        updated_at: nowMs,
+      },
+      sections: [
+        {
+          id: 'sec-s1',
+          alias: 's1',
+          kind: 'note',
+          title: 'Masthead & lead',
+          content: '{{page.banner_md|}}\n\n{{page.masthead_md|}}\n\n{{page.lead_md|}}',
+          col_span: 12,
+          rank: 1,
+          rev: 1,
+          archived: false,
+          created_at: nowMs,
+          updated_at: nowMs,
+          created_by: 'owner',
+          updated_by: 'owner',
+        },
+        {
+          id: 'sec-s2',
+          alias: 's2',
+          kind: 'note',
+          title: 'Stories',
+          content: '{{page.stories_md|}}',
+          col_span: 8,
+          rank: 2,
+          rev: 1,
+          archived: false,
+          created_at: nowMs,
+          updated_at: nowMs,
+          created_by: 'owner',
+          updated_by: 'owner',
+        },
+        {
+          id: 'sec-s3',
+          alias: 's3',
+          kind: 'note',
+          title: 'Briefs & also new',
+          content: '{{page.briefs_md|}}\n\n{{raw.also_md|}}',
+          col_span: 4,
+          rank: 3,
+          rev: 1,
+          archived: false,
+          created_at: nowMs,
+          updated_at: nowMs,
+          created_by: 'owner',
+          updated_by: 'owner',
+        },
+        {
+          id: 'sec-s4',
+          alias: 's4',
+          kind: 'json_render',
+          title: 'Sources & spend',
+          content: TEMPLATE_SOURCES_JSON,
+          col_span: 12,
+          rank: 4,
+          rev: 1,
+          archived: false,
+          created_at: nowMs,
+          updated_at: nowMs,
+          created_by: 'owner',
+          updated_by: 'owner',
+        },
+        {
+          id: 'sec-s5',
+          alias: 's5',
+          kind: 'openui',
+          title: 'Settings',
+          content: TEMPLATE_SETTINGS_OPENUI,
+          col_span: 12,
+          rank: 5,
+          data_key: 'config',
+          rev: 1,
+          archived: false,
+          created_at: nowMs,
+          updated_at: nowMs,
+          created_by: 'owner',
+          updated_by: 'owner',
+        },
+      ],
+      archived_sections: [],
+    },
+    runtime,
+    runtime_summary: {
+      state: 'live',
+      interval_secs: 1800,
+      next_run_at: '2026-12-16T14:35:00Z',
+      last_frame_at: '2026-12-16T14:05:00Z',
+    },
+    active_script: activeScript,
+    pending_script: null,
+    last_snapshot: snap,
+    live_frame: null,
+  }
+
+  const liveState: DeckLiveState = {
+    detail,
+    isPending: false,
+    isError: false,
+    error: null,
+    runtime,
+    lastSnapshot: snap,
+    liveFrame: null,
+    globalSnapshot: snap,
+    globalFrame: null,
+    sectionSnapshots: {},
+    sectionFrames: {},
+    dataVersion: 1,
+    activeData: frameData,
+    pendingApproval: null,
+    lastResult: null,
+    actionBusy: false,
+    controlBusy: false,
+    refetch: () => {},
+    invokeAction: async (action, args) => {
+      if (action === 'set_brief') {
+        setCfg((prev) => ({ ...prev, brief: String(args.brief ?? '') }))
+      } else if (action === 'set_model') {
+        setCfg((prev) => ({ ...prev, model: (args.model as string | null) ?? null }))
+      }
+      return { ok: true, action, request_id: 'fixture', private: false, cached: false, run_epoch: 1, script_rev: 1 }
+    },
+    controlRuntime: async () => {},
+    approveScript: async () => activeScript,
+    rejectScript: async () => activeScript,
+    setTrust: async () => null,
+    resolveApproval: async () => {},
+    sectionAdd: async () => detail.doc.sections[0]!,
+    sectionPatch: async () => detail.doc.sections[0]!,
+    sectionMove: async () => [],
+    sectionArchive: async () => detail.doc.sections[0]!,
+    sectionHistory: async () => [],
+    focusSection: async () => {},
+    setSchedule: async () => true,
+  }
+
+  return (
+    <div className="min-h-screen bg-background text-foreground">
+      <DeckView deckId={DECK_ID} liveState={liveState} />
+    </div>
+  )
+}
+
 function FixtureApp() {
-  const body = screen === 'ask' ? <AskScreen /> : <ConfigScreen />
+  const body = screen === 'ask' ? <AskScreen /> : screen === 'deck' ? <DeckScreen /> : <ConfigScreen />
   return (
     <TooltipProvider>
       {isPhoneFrame ? (
-        <div className="mx-auto w-[390px] max-w-full overflow-x-hidden border-x border-border">{body}</div>
+        <div className="w-[390px] max-w-full overflow-x-hidden">{body}</div>
       ) : (
         body
       )}

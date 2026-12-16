@@ -195577,6 +195577,17 @@
             ]
           },
           "x-theuth-aliases": []
+        },
+        {
+          "name": "template",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
         }
       ],
       "result": {

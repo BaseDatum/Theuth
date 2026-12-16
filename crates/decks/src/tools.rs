@@ -190,7 +190,7 @@ impl Tool for DeckListTool {
 
 #[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
 pub struct DeckCreateArgs {
-    /// Deck title (optional when `example` is true).
+    /// Deck title (optional when `example` is true or `template` is set).
     #[serde(default)]
     pub title: Option<String>,
     /// Short description of the Deck's purpose.
@@ -199,6 +199,9 @@ pub struct DeckCreateArgs {
     /// When true, scaffold the built-in `Workspace Pulse (Example)` Deck with hybrid sections and review-gated example script.
     #[serde(default)]
     pub example: bool,
+    /// Optional built-in template slug (e.g. `"front-page"` for the personal RSS front-page deck).
+    #[serde(default)]
+    pub template: Option<String>,
     /// Optional project label; omitted defaults to the calling session's project, `""` opts out (Unfiled).
     #[serde(default)]
     pub project: Option<String>,
@@ -214,7 +217,7 @@ impl Tool for DeckCreateTool {
     type Args = DeckCreateArgs;
 
     fn description(&self) -> String {
-        "Create a new collaborative Deck (DocKind::Deck) with its own isolated Monty SessionId. Set example=true to scaffold the Workspace Pulse (Example) Deck.".into()
+        "Create a new collaborative Deck (DocKind::Deck) with its own isolated Monty SessionId. Pass template=\"front-page\" for the personal RSS front-page deck, or example=true for Workspace Pulse (Example).".into()
     }
 
     async fn call(&self, a: DeckCreateArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
@@ -237,6 +240,7 @@ impl Tool for DeckCreateTool {
                 title: a.title,
                 description: a.description,
                 example: a.example,
+                template: a.template,
                 project,
                 by: agent_principal(&cx),
             })

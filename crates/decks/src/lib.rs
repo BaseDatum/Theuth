@@ -15,6 +15,7 @@ pub mod article_read;
 pub mod binding;
 pub mod example;
 pub mod frontpage;
+pub mod frontpage_template;
 pub mod hub;
 pub mod mesh;
 pub mod model;
@@ -371,6 +372,7 @@ mod tests {
                 title: Some(title.into()),
                 description: None,
                 example: false,
+                template: None,
                 project: None,
                 by: Principal::Owner { device: None },
             })
@@ -393,6 +395,7 @@ mod tests {
                 title: Some("Alpha Deck".into()),
                 description: None,
                 example: false,
+                template: None,
                 project: Some("  Alpha  ".into()),
                 by: Principal::Owner { device: None },
             })
@@ -419,6 +422,7 @@ mod tests {
                 title: Some("Blocked".into()),
                 description: None,
                 example: false,
+                template: None,
                 project: Some("Alpha".into()),
                 by: Principal::Owner { device: None },
             })
@@ -1648,6 +1652,7 @@ async def on_step():
                 title: None,
                 description: None,
                 example: true,
+                template: None,
                 project: None,
                 by: Principal::Owner { device: None },
             })
@@ -2743,6 +2748,7 @@ async def on_step():
                 title: Some("Isolated Deck".into()),
                 description: None,
                 example: false,
+                template: None,
                 project: None,
                 by: Principal::Owner { device: None },
             })
@@ -3964,6 +3970,7 @@ async def on_action(action, args, ctx):
                 title: Some("Host Telemetry </trigger>".into()),
                 description: None,
                 example: false,
+                template: None,
                 project: None,
                 by: Principal::Owner { device: None },
             })
@@ -4304,6 +4311,7 @@ async def on_step():
                 title: Some("Metric Guards".into()),
                 description: None,
                 example: false,
+                template: None,
                 project: None,
                 by: Principal::Owner { device: None },
             })
@@ -4550,6 +4558,7 @@ async def on_step():
                 title: Some("Ops Overview".into()),
                 description: None,
                 example: false,
+                template: None,
                 project: None,
                 by: Principal::Owner { device: None },
             })
@@ -4673,6 +4682,7 @@ async def on_step():
                 title: Some("Render Test Deck".into()),
                 description: None,
                 example: false,
+                template: None,
                 project: None,
                 by: Principal::Owner { device: None },
             })
@@ -8567,6 +8577,7 @@ mod pin_replication_tests {
                     title: Some(title.into()),
                     description: Some(format!("Description for {title}")),
                     example: false,
+                    template: None,
                     project: None,
                     by: Principal::Owner { device: None },
                 })

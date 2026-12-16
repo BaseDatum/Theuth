@@ -2,9 +2,12 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
 import {
   AlertTriangle,
+  ChevronDown,
   Copy,
   Layers,
+  LayoutTemplate,
   MoreHorizontal,
+  Newspaper,
   Pencil,
   Plus,
   ShieldCheck,
@@ -290,9 +293,13 @@ export function DecksList() {
   )
   const create = useCreateDeck()
 
-  const createAndOpen = (example: boolean) => {
+  const createAndOpen = (opts: { example?: boolean; template?: string }) => {
     create.mutate(
-      example ? { example: true } : { title: 'Untitled Deck' },
+      opts.template
+        ? { template: opts.template }
+        : opts.example
+          ? { example: true }
+          : { title: 'Untitled Deck' },
       {
         onSuccess: (detail) => {
           void navigate({ to: '/decks/$id', params: { id: detail.doc.doc_id } })
@@ -311,15 +318,36 @@ export function DecksList() {
             variant="outline"
             size="sm"
             disabled={create.isPending}
-            onClick={() => createAndOpen(true)}
+            onClick={() => createAndOpen({ example: true })}
           >
             <Sparkles className="size-3.5" /> Workspace Pulse (Example)
           </Button>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button variant="outline" size="sm" disabled={create.isPending} data-decks-from-template>
+                <LayoutTemplate className="size-3.5" /> From template <ChevronDown className="size-3" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-60">
+              <DropdownMenuItem
+                data-deck-template="front-page"
+                onSelect={() => createAndOpen({ template: 'front-page' })}
+              >
+                <Newspaper className="size-4 shrink-0" />
+                <div className="min-w-0">
+                  <div className="truncate text-xs font-medium">Front page</div>
+                  <div className="truncate text-[11px] text-fg-tertiary">
+                    Personal front page from your RSS feeds
+                  </div>
+                </div>
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
           <Button
             variant="default"
             size="sm"
             disabled={create.isPending}
-            onClick={() => createAndOpen(false)}
+            onClick={() => createAndOpen({})}
           >
             <Plus className="size-3.5" /> New deck
           </Button>
@@ -347,10 +375,19 @@ export function DecksList() {
                 <p className="text-xs leading-relaxed text-fg-tertiary">{DECKS_BLURB}</p>
               </div>
               <div className="flex flex-wrap justify-center gap-2">
-                <Button size="sm" onClick={() => createAndOpen(true)} disabled={create.isPending}>
+                <Button size="sm" onClick={() => createAndOpen({ example: true })} disabled={create.isPending}>
                   <Sparkles className="size-3.5" /> Create Workspace Pulse (Example)
                 </Button>
-                <Button size="sm" variant="outline" onClick={() => createAndOpen(false)} disabled={create.isPending}>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  data-deck-template="front-page"
+                  onClick={() => createAndOpen({ template: 'front-page' })}
+                  disabled={create.isPending}
+                >
+                  <Newspaper className="size-3.5" /> Front page (Template)
+                </Button>
+                <Button size="sm" variant="outline" onClick={() => createAndOpen({})} disabled={create.isPending}>
                   <Plus className="size-3.5" /> New blank deck
                 </Button>
               </div>
