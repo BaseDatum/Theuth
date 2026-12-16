@@ -278,7 +278,8 @@ struct RailView: View {
 
     var body: some View {
         if collapsed {
-            Capsule().fill(Color.tertiary.opacity(0.35)).frame(width: RailController.sliver, height: 120)
+            Capsule().fill(RailPillsView.color(for: RailGeometry.collapsedFill(shape: .sliver)))
+                .frame(width: RailController.sliver, height: 120)
                 .accessibilityLabel("Theuth rail, quiet")
         } else {
             VStack(spacing: 6) {
