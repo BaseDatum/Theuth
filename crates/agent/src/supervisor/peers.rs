@@ -423,7 +423,7 @@ impl Message<PeersRead> for Agents {
         PeersRead { m, read }: PeersRead,
         _: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
-        let rows = self.directory_from(m.session, read)?;
+        let rows = self.directory_from(m.session, read, m.include_archived)?;
         // 183 F1: contacts' offers older than the TTL are refetched (the next listing shows
         // them); this one answers from what is cached.
         if self.network.offers_due() {

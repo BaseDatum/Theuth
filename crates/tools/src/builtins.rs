@@ -312,8 +312,13 @@ pub const CATEGORIES: &[CategoryDef] = &[
     CategoryDef {
         id: "subagents",
         label: "Subagents",
-        description: "Spawn and stop subagents and list available models",
-        exact: &["spawn_subagent", "stop_subagent", "list_models"],
+        description: "Spawn, stop and archive subagents and list available models",
+        exact: &[
+            "spawn_subagent",
+            "stop_subagent",
+            "archive_finished_subagents",
+            "list_models",
+        ],
         prefixes: &[],
     },
     CategoryDef {
@@ -783,7 +788,12 @@ mod tests {
             ),
             (
                 "subagents",
-                &["spawn_subagent", "stop_subagent", "list_models"],
+                &[
+                    "spawn_subagent",
+                    "stop_subagent",
+                    "archive_finished_subagents",
+                    "list_models",
+                ],
             ),
             (
                 "peers",

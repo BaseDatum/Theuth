@@ -1519,6 +1519,7 @@ mod tests {
             "discover_peers",
             "spawn_subagent",
             "stop_subagent",
+            "archive_finished_subagents",
             "wait_peer",
             // Tasks
             "task_draft",

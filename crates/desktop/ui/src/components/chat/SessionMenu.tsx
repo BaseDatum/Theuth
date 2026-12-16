@@ -39,6 +39,7 @@ import { useAgents, useMesh } from '@/components/tasks/queries'
 import { openMeeting, useMeetingForSession } from '@/lib/meeting-link'
 import { useDrafts } from '@/lib/drafts'
 import { isHarnessSession, sessionCaps } from '@/lib/sessionCaps'
+import { finishedSubagentCount } from '@/lib/session-tree'
 import { alwaysAskEntries, alwaysAskSummary, useAlwaysAsk } from '@/lib/always-ask'
 import { usePanes } from '@/lib/panes'
 import { tileable } from '@/lib/tiles'
@@ -249,6 +250,7 @@ export function SessionMenu({ session }: { session: string }) {
   const api = useApi()
   const navigate = useNavigate()
   const parent = useSessionField(session, 'parent')
+  const children = useSessionField(session, 'children')
   const undone = useSessionField(session, 'undone') ?? 0
   const sliceAgent = useSessionField(session, 'agent')
   const draftHarness = useDrafts((s) => s.settings.create?.harness ?? null)
@@ -371,6 +373,37 @@ export function SessionMenu({ session }: { session: string }) {
       if (!parkIfOffline(session, e, () => run(line, ctx))) toast.error(e instanceof Error ? e.message : String(e))
     })
 
+  const finishedSubagents = session ? finishedSubagentCount(session, children, sessions.data) : 0
+  const archiveFinished = async () => {
+    try {
+      const res = await routed(session, () => api.archive_finished_subagents(session))
+      if (!res) return
+      if (res.archived.length > 0) {
+        const archivedSet = new Set(res.archived)
+        const st = useSessions.getState()
+        const cur = st.sessions[session]?.children
+        if (cur) st.setChildren(session, Object.values(cur).filter((c) => !archivedSet.has(c.id)))
+      }
+      void queryClient.invalidateQueries({ queryKey: queryKeys.sessions })
+      toast(
+        res.count === 0
+          ? 'No finished subagents to archive'
+          : `Archived ${res.count} finished subagent${res.count === 1 ? '' : 's'}`,
+      )
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : String(e))
+    }
+  }
+  const unarchiveSession = async () => {
+    try {
+      await routed(session, () => api.archive_session(session, false))
+      void queryClient.invalidateQueries({ queryKey: queryKeys.sessions })
+      toast('Unarchived')
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : String(e))
+    }
+  }
+
   return (
     <>
       <DropdownMenu
@@ -485,6 +518,18 @@ export function SessionMenu({ session }: { session: string }) {
           <DropdownMenuItem onSelect={() => void navigator.clipboard.writeText(session)}>
             Copy id
           </DropdownMenuItem>
+          {row?.archived && (
+            <DropdownMenuItem data-trace="unarchive-session" onSelect={() => void unarchiveSession()}>
+              Unarchive
+            </DropdownMenuItem>
+          )}
+          {finishedSubagents > 0 && (
+            <Capability required={{ methods: ['archive_finished_subagents'] }} hide>
+              <DropdownMenuItem data-trace="archive-finished-subagents" onSelect={() => void archiveFinished()}>
+                Archive finished subagents ({finishedSubagents})
+              </DropdownMenuItem>
+            </Capability>
+          )}
           {parent && (
             <DropdownMenuItem
               data-trace="open-parent"

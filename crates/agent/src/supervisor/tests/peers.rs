@@ -254,6 +254,7 @@ use super::*;
                 limit: Some(limit),
                 active_only: false,
                 kind: Some(DirectoryKind::Contact),
+                include_archived: false,
             },
             rows: std::iter::once(contact_row("peer:maya".into(), None))
                 .chain((0..exports).map(|i| contact_row(format!("peer:maya/e{i}"), None)))
@@ -1381,6 +1382,7 @@ use super::*;
                 limit: None,
                 active_only: false,
                 kind: None,
+                include_archived: false,
             },
             rows: rows.clone(),
             granting: Vec::new(),
@@ -1408,6 +1410,7 @@ use super::*;
                 limit: None,
                 active_only: true,
                 kind: None,
+                include_archived: false,
             },
             rows,
             granting: Vec::new(),

@@ -157,3 +157,29 @@ test('238: kind="stream" rows render a mineral fork glyph, stream micro-tag, che
   expect(s2.querySelector('[data-stream-tag]')?.textContent).toBe('stream')
   expect(s2.className).toContain('opacity-65')
 })
+
+test('archived subagents leave AgentTree immediately and are dropped by mergeChildren on refetch', async () => {
+  const { queryKeys } = await import('@/lib/rpc')
+  const finished = { ...row, id: 'done-child', name: 'done-child', state: { state: 'idle' } as AgentInfo['state'] }
+  const live = { ...row, id: 'live-child', name: 'live-child', state: { state: 'running' } as AgentInfo['state'] }
+  rows = [finished, live]
+  await mount()
+  expect(document.querySelector('a[href="/c/done-child"]')).not.toBeNull()
+  expect(document.querySelector('a[href="/c/live-child"]')).not.toBeNull()
+
+  // Engine archives `done-child`: `list_agents` now returns only `live-child` and `list_sessions` flags `done-child` archived.
+  rows = [live]
+  const summary = (id: string, parent: string | null, archived = false, running = false) =>
+    ({ id, parent, archived, running, kind: 'chat', observed: null, finished_at: null }) as never
+  await act(async () => {
+    client.setQueryData(queryKeys.sessions, [
+      summary('root', null, false, false),
+      summary('done-child', 'root', true, false),
+      summary('live-child', 'root', false, true),
+    ])
+    await new Promise((r) => setTimeout(r, 400))
+  })
+  expect(document.querySelector('a[href="/c/done-child"]')).toBeNull()
+  expect(document.querySelector('a[href="/c/live-child"]')).not.toBeNull()
+  expect(Object.keys(useSessions.getState().sessions.root!.children)).toEqual(['live-child'])
+})

@@ -77,8 +77,8 @@ use crate::loop_::{
     UserInput, WithdrawInput, prompt_blocks, text_of, user_text_of,
 };
 use crate::peers::{
-    DiscoverPeersTool, ListModelsTool, Nodes, PeerMessageTool, SendMessageTool, SpawnSubagentTool,
-    StopSubagentTool, WaitPeerTool, node_lines,
+    ArchiveFinishedSubagentsTool, DiscoverPeersTool, ListModelsTool, Nodes, PeerMessageTool,
+    SendMessageTool, SpawnSubagentTool, StopSubagentTool, WaitPeerTool, node_lines,
 };
 use crate::private::Scratch;
 use crate::skills::{self, AddSkillTool, LoadSkillTool, RemoveSkillTool};

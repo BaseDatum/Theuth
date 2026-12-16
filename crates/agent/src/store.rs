@@ -554,9 +554,9 @@ macro_rules! session_cols {
         concat!(
             "sessions.id, sessions.created_at, sessions.updated_at, sessions.title, sessions.tags, sessions.model, \
              sessions.parent, sessions.name, sessions.effort, sessions.agent, sessions.cwd, sessions.harness_model, \
-             sessions.context_size, sessions.desk, sessions.pinned, CASE WHEN sessions.kind = 'stream' THEN sessions.archived ELSE COALESCE(",
+             sessions.context_size, sessions.desk, sessions.pinned, CASE WHEN sessions.kind = 'stream' THEN sessions.archived ELSE (COALESCE(",
             root_col!("archived"),
-            ", sessions.archived) END AS archived, ",
+            ", 0) != 0 OR sessions.archived != 0) END AS archived, ",
             root_col!("project"),
             " AS project, ",
             root_col!("notebook"),
@@ -580,7 +580,7 @@ macro_rules! session_cols_with_root {
         "sessions.id, sessions.created_at, sessions.updated_at, sessions.title, sessions.tags, sessions.model, \
          sessions.parent, sessions.name, sessions.effort, sessions.agent, sessions.cwd, sessions.harness_model, \
          sessions.context_size, sessions.desk, sessions.pinned, \
-         CASE WHEN sessions.kind = 'stream' THEN sessions.archived ELSE COALESCE(r.archived, sessions.archived) END AS archived, \
+         CASE WHEN sessions.kind = 'stream' THEN sessions.archived ELSE (COALESCE(r.archived, 0) != 0 OR sessions.archived != 0) END AS archived, \
          r.project AS project, \
          r.notebook AS notebook, sessions.owner, sessions.epoch, sessions.kind, sessions.memory, \
          sessions.acp_session, sessions.observed_source, sessions.observed_state, sessions.observed_stop, \
@@ -1918,8 +1918,9 @@ impl Store {
     }
 
     /// Archive (or unarchive) a session: archived roots and their trees leave
-    /// the sidebar but stay searchable (51 §3). Stored on the row; readers
-    /// resolve the root's value, so call this on the root.
+    /// the sidebar but stay searchable (51 §3); archived child sessions also
+    /// leave the sidebar, `list_agents`, and default `discover_peers` while
+    /// remaining searchable and restorable.
     pub async fn set_archived(&self, id: SessionId, archived: bool) -> anyhow::Result<()> {
         let mut tx = self.begin_write().await?;
         sqlx::query("UPDATE sessions SET archived = ? WHERE id = ?")
@@ -1927,6 +1928,23 @@ impl Store {
             .bind(id.to_string())
             .execute(&mut *tx)
             .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Record `last_stop = 'cancelled'` and `finished_at = now` on `id` when it
+    /// has no `finished_at` yet (e.g., a queued or never-finished subagent that
+    /// was explicitly stopped via `stop_subagent` / `subagent_stop`).
+    pub async fn mark_stopped_if_unset(&self, id: SessionId) -> anyhow::Result<()> {
+        let mut tx = self.begin_write().await?;
+        sqlx::query(
+            "UPDATE sessions SET last_stop = COALESCE(last_stop, 'cancelled'), finished_at = ? \
+             WHERE id = ? AND finished_at IS NULL",
+        )
+        .bind(chrono::Utc::now().to_rfc3339())
+        .bind(id.to_string())
+        .execute(&mut *tx)
+        .await?;
         tx.commit().await?;
         Ok(())
     }
@@ -3361,7 +3379,7 @@ impl Store {
                  UNION ALL \
                  SELECT s.id, roots.root_id FROM sessions s JOIN roots ON s.parent = roots.id) \
              SELECT sessions.id, sessions.title, sessions.created_at, sessions.updated_at, \
-                    COALESCE(r.archived, sessions.archived), \
+                    CASE WHEN sessions.kind = 'stream' THEN sessions.archived ELSE (COALESCE(r.archived, 0) != 0 OR sessions.archived != 0) END, \
                     sessions.parent, \
                     roots.root_id \
              FROM sessions \

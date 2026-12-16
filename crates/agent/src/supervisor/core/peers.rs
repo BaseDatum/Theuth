@@ -158,6 +158,12 @@ impl Agents {
         if isolated && row.agent.is_some() {
             return Err("an external harness cannot own an A2A task scope".into());
         }
+        // Messaging an archived subagent child unarchives it automatically so it
+        // returns to the sidebar, children list, and default peer directory.
+        if row.parent.is_some() && row.kind != SessionKind::Stream && row.archived {
+            self.unarchive_child_on_message(to, row.project.clone())
+                .await;
+        }
         // The chain bound follows the initiating request across sessions
         // (50 §8): a local sender's chain is inherited; a sender on another
         // engine sends its count with the envelope (183 §6.5).
@@ -564,7 +570,7 @@ impl Agents {
     #[cfg(test)]
     async fn directory(&mut self, session: SessionId) -> Result<Vec<PeerInfo>, String> {
         let read = PeerRead::fetch(&self.store, &self.communication, session).await?;
-        self.directory_from(session, read)
+        self.directory_from(session, read, false)
     }
 
     /// The full permitted directory for `session` (50 §5.1) in stable order:
@@ -573,10 +579,12 @@ impl Agents {
     /// root is `owner`, then configured remotes. Each local candidate passes
     /// [`Policy::route`]; nothing dormant is woken and no network is probed.
     /// Every row is mirrored first, so `route` never fails on a dangling link.
+    /// Archived sessions are excluded unless `include_archived` is `true`.
     fn directory_from(
         &mut self,
         session: SessionId,
         read: PeerRead,
+        include_archived: bool,
     ) -> Result<Vec<PeerInfo>, String> {
         let PeerRead {
             rows,
@@ -607,7 +615,10 @@ impl Agents {
         {
             let mut p = self.communication.0.write();
             for r in &rows {
-                if r.id == session || p.route(session, r.id).is_err() {
+                if (!include_archived && r.archived)
+                    || r.id == session
+                    || p.route(session, r.id).is_err()
+                {
                     continue;
                 }
                 let Ok(their_root) = p.root_of(r.id) else {

@@ -1881,7 +1881,7 @@ fn mcp_remote<'a>(name: &'a str, server: &str) -> &'a str {
 /// changes), not because they touch anything the cap protects. A `read_only`
 /// capped parent must still be able to stop its own children. The policy still
 /// runs for these.
-const CAP_EXEMPT: &[&str] = &["send_message", "stop_subagent"];
+const CAP_EXEMPT: &[&str] = &["send_message", "stop_subagent", "archive_finished_subagents"];
 
 /// `tell` (183 §7.6, Z3-R2): contact sessions are default-deny — no tool exists for `session`
 /// (and its subagents) but the reply; everything else is hidden. `turn` scopes it to

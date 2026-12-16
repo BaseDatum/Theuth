@@ -1,3 +1,4 @@
+import { Capability } from '@/rpc/capabilities'
 import { useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
 import { Archive, Brain, Check, Cog, Eye, type LucideIcon, MoreHorizontal, Network, PencilLine, Pin, Shrink, Timer, Trash2, Wrench } from 'lucide-react'
@@ -41,6 +42,7 @@ import { chatLeaves, openTabInActivePane, usePanes } from '@/lib/panes'
 import { canPopout, openPopout } from '@/lib/popout'
 import { useApi, queryKeys } from '@/lib/rpc'
 import { isHarnessSession } from '@/lib/sessionCaps'
+import { finishedSubagentCount } from '@/lib/session-tree'
 import { HarnessGlyph } from './harnessGlyph'
 import type { SelectMode } from '@/lib/selection'
 import { useRowSwipe } from '@/lib/use-row-swipe'
@@ -361,6 +363,22 @@ export function useSessionActions(id: string, { shown, project, pinned, archived
     },
     pin: () => run(() => routed(id, () => api.pin_session(id, !pinned))),
     archive: () => run(() => routed(id, () => api.archive_session(id, !archived))),
+    archiveFinishedSubagents: () =>
+      run(async () => {
+        const res = await routed(id, () => api.archive_finished_subagents(id))
+        if (!res) return
+        if (res.archived.length > 0) {
+          const archivedSet = new Set(res.archived)
+          const st = useSessions.getState()
+          const cur = st.sessions[id]?.children
+          if (cur) st.setChildren(id, Object.values(cur).filter((c) => !archivedSet.has(c.id)))
+        }
+        toast(
+          res.count === 0
+            ? 'No finished subagents to archive'
+            : `Archived ${res.count} finished subagent${res.count === 1 ? '' : 's'}`,
+        )
+      }),
     take: () => run(() => api.session_take(id, 'user')),
   }
 }
@@ -436,6 +454,10 @@ export function SessionMenu({
   const [attaching, setAttaching] = useState(false)
   const meeting = useMeetingForSession(id)
   const hasSpaces = customSpaces(useSpaces().spaces).length > 0
+  const children = useSessionField(id, 'children')
+  const finishedSubagents = open
+    ? finishedSubagentCount(id, children, qc.getQueryData<SessionSummary[]>(queryKeys.sessions))
+    : 0
   /** 66 §7.8: this chat as a reference — the list row's record when the sessions query has it. */
   const asRef = (): AttachRef => {
     const row = qc.getQueryData<SessionSummary[]>(queryKeys.sessions)?.find((x) => x.id === id)
@@ -458,6 +480,13 @@ export function SessionMenu({
           )}
           <DropdownMenuItem onSelect={() => void actions.pin()}>{pinned ? 'Unpin' : 'Pin'}</DropdownMenuItem>
           <DropdownMenuItem onSelect={() => void actions.archive()}>{archived ? 'Unarchive' : 'Archive'}</DropdownMenuItem>
+          {finishedSubagents > 0 && (
+            <Capability required={{ methods: ['archive_finished_subagents'] }} hide>
+              <DropdownMenuItem onSelect={() => void actions.archiveFinishedSubagents()}>
+                Archive finished subagents ({finishedSubagents})
+              </DropdownMenuItem>
+            </Capability>
+          )}
           <DropdownMenuItem
             disabled={here}
             title={here ? 'This session already runs on this node' : undefined}

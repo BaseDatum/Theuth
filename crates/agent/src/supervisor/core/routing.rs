@@ -19,6 +19,14 @@ impl Agents {
     ) -> Result<(), String> {
         // 233 §6.2: refuse turn writes on a session whose (root) project is archived.
         self.check_session_project_active(sid).await?;
+        // Messaging an archived subagent child unarchives it automatically.
+        if let Ok(Some(row)) = self.store_for(sid).session(sid).await
+            && row.parent.is_some()
+            && row.kind != SessionKind::Stream
+            && row.archived
+        {
+            self.unarchive_child_on_message(sid, row.project).await;
+        }
         // Master kill switch (`pause_all`): holds automation (board/desk wakes,
         // schedules, channels, Automatic wakes, non-owner External inputs), NOT
         // structured owner-origin inputs (`InputOrigin::Owner`). An owner-origin

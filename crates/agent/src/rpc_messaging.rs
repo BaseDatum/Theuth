@@ -217,6 +217,7 @@ impl AgentMessagingApiServer for Server {
                 limit,
                 active_only: false,
                 kind: None,
+                include_archived: false,
             },
         )
         .await

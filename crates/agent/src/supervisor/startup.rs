@@ -730,6 +730,9 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
             .ask(RegisterTool(Arc::new(crate::invoke::InvokeTool::new())))
             .await;
         let _ = reg.ask(RegisterTool(Arc::new(StopSubagentTool))).await;
+        let _ = reg
+            .ask(RegisterTool(Arc::new(ArchiveFinishedSubagentsTool)))
+            .await;
         let _ = reg.ask(RegisterTool(Arc::new(MessageUserTool))).await;
         let _ = reg.ask(RegisterTool(Arc::new(ListModelsTool))).await;
         let _ = reg

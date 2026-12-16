@@ -3003,6 +3003,25 @@ impl agent::projects::ProjectKeyListener for TaskProjectKeyListener {
     }
 }
 
+/// Bridges active task checkouts from `tasks.sqlite` into `agent::auto_archive`
+/// so a subagent holding a checked-out task is never archived.
+struct TaskCheckedOutSessionsProvider(store::Store);
+
+#[async_trait::async_trait]
+impl agent::auto_archive::CheckedOutSessionsProvider for TaskCheckedOutSessionsProvider {
+    async fn checked_out_sessions(
+        &self,
+    ) -> Option<std::collections::HashSet<runtime::SessionId>> {
+        match self.0.active_checkout_sessions().await {
+            Ok(ids) => Some(ids),
+            Err(e) => {
+                tracing::warn!("tasks: active_checkout_sessions failed: {e:#}");
+                None
+            }
+        }
+    }
+}
+
 /// The plugin: reads `tasks`, opens the store, spawns [`Tasks`] as
 /// [`TASKS_ACTOR`], starts the dispatch and sweep ticks, registers
 /// [`ScheduleTasks`] with the schedule actor and the seven tools with the
@@ -3151,6 +3170,9 @@ impl runtime::Plugin for TasksPlugin {
         agent::projects::register_project_key_listener(Arc::new(TaskProjectKeyListener(
             actor.clone(),
         )));
+        agent::auto_archive::register_checked_out_sessions_provider(Arc::new(
+            TaskCheckedOutSessionsProvider(actor_store.clone()),
+        ));
         let _ = actor.tell(RecoverActions).await;
         if need_cost_provider {
             let me = actor.clone();

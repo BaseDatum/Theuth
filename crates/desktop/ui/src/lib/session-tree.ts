@@ -230,13 +230,13 @@ export function rootOf(sessions: readonly SessionSummary[], id: string | undefin
 }
 
 /**
- * Every subagent under its top-level ancestor (all depths), keyed by the root's id — a chat row or a desk. Feeds the
- * collapsed row's running-subagent glyph and tells the Desks group which desk owns the active subagent.
+ * Every non-archived subagent under its top-level ancestor (all depths), keyed by the root's id — a chat row or a desk.
+ * Feeds the collapsed row's running-subagent glyph and tells the Desks group which desk owns the active subagent.
  */
 export function subtrees(sessions: readonly SessionSummary[]): Map<string, SessionSummary[]> {
   const out = new Map<string, SessionSummary[]>()
   for (const s of sessions) {
-    if (s.parent === null || !notAdvisor(s)) continue
+    if (s.parent === null || !notAdvisor(s) || (s.archived && !isStream(s))) continue
     const root = rootOf(sessions, s.id)
     if (root === undefined) continue
     const list = out.get(root)
@@ -244,6 +244,95 @@ export function subtrees(sessions: readonly SessionSummary[]): Map<string, Sessi
     else out.set(root, [s])
   }
   return out
+}
+
+/** Whether a subagent `AgentInfo` row is finished and eligible for bulk archiving (not running, waiting, job/PTY-holding, or active observed). */
+export function isFinishedSubagent(r: Pick<AgentInfo, 'state' | 'activity' | 'kind' | 'observed'>): boolean {
+  if (!notAdvisor(r) || isStream(r)) return false
+  if (live(r.state.state) || isWaiting(r)) return false
+  if (r.activity && (r.activity.jobs > 0 || r.activity.ptys > 0 || r.activity.working_children > 0)) return false
+  if (r.observed && r.observed.state !== 'completed' && r.observed.state !== 'failed' && r.observed.state !== 'cancelled') return false
+  return true
+}
+
+/**
+ * Count non-archived, finished, idle subagent descendants of `parentId` eligible for bulk archiving.
+ * Uses `children` (the live `list_agents` map when loaded) and falls back to `sessions` (`list_sessions`)
+ * for collapsed rows whose subtree hasn't been fetched yet. A parent subagent with a live or unfinished
+ * descendant is excluded just like the engine's `archive_finished_subagents`.
+ */
+export function finishedSubagentCount(
+  parentId: string,
+  children: Readonly<Record<string, AgentInfo>> | undefined,
+  sessions: readonly SessionSummary[] | undefined,
+): number {
+  const bySummary = new Map<string, SessionSummary>()
+  for (const s of sessions ?? []) bySummary.set(s.id, s)
+
+  const childRows = Object.values(children ?? {}).filter(
+    (r) => notAdvisor(r) && !isStream(r) && !bySummary.get(r.id)?.archived && !bySummary.get(r.id)?.pinned,
+  )
+  if (childRows.length > 0) {
+    const kidsOf = new Map<string, AgentInfo[]>()
+    for (const r of childRows) {
+      const list = kidsOf.get(r.parent)
+      if (list) list.push(r)
+      else kidsOf.set(r.parent, [r])
+    }
+    const eligibleMemo = new Map<string, boolean>()
+    const visiting = new Set<string>()
+    const eligible = (r: AgentInfo): boolean => {
+      const cached = eligibleMemo.get(r.id)
+      if (cached !== undefined) return cached
+      if (visiting.has(r.id)) return false
+      visiting.add(r.id)
+      const ok = isFinishedSubagent(r) && (kidsOf.get(r.id) ?? []).every(eligible)
+      visiting.delete(r.id)
+      eligibleMemo.set(r.id, ok)
+      return ok
+    }
+    return childRows.filter(eligible).length
+  }
+
+  if (!sessions?.length) return 0
+  const byParent = new Map<string, SessionSummary[]>()
+  for (const s of sessions) {
+    if (s.parent === null || !notAdvisor(s) || isStream(s) || s.archived) continue
+    const list = byParent.get(s.parent)
+    if (list) list.push(s)
+    else byParent.set(s.parent, [s])
+  }
+  const descendants: SessionSummary[] = []
+  const seen = new Set<string>([parentId])
+  const queue = [parentId]
+  while (queue.length > 0) {
+    const cur = queue.pop()!
+    for (const kid of byParent.get(cur) ?? []) {
+      if (seen.has(kid.id)) continue
+      seen.add(kid.id)
+      descendants.push(kid)
+      queue.push(kid.id)
+    }
+  }
+  if (descendants.length === 0) return 0
+  const ownFinished = (s: SessionSummary): boolean => {
+    if (s.pinned || s.running) return false
+    if (s.observed) return s.observed.state === 'completed' || s.observed.state === 'failed' || s.observed.state === 'cancelled'
+    return true
+  }
+  const eligibleMemo = new Map<string, boolean>()
+  const visiting = new Set<string>()
+  const eligible = (s: SessionSummary): boolean => {
+    const cached = eligibleMemo.get(s.id)
+    if (cached !== undefined) return cached
+    if (visiting.has(s.id)) return false
+    visiting.add(s.id)
+    const ok = ownFinished(s) && (byParent.get(s.id) ?? []).every(eligible)
+    visiting.delete(s.id)
+    eligibleMemo.set(s.id, ok)
+    return ok
+  }
+  return descendants.filter(eligible).length
 }
 
 /**
