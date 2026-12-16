@@ -59,6 +59,9 @@ export const VALID_PARAM_PATTERNS: readonly RegExp[] = [
   /^\/autoresearch\/[^/]+$/,
   /^\/whiteboards\/[^/]+$/,
   /^\/decks\/[^/]+$/,
+  /^\/decks\/[^/]+\/editions\/\d+$/,
+  /^\/decks\/[^/]+\/stories\/st-[A-Za-z0-9_-]+(?:@\d+)?$/,
+  /^\/decks\/[^/]+\/items\/it-[A-Za-z0-9_-]+$/,
   /^\/terminals\/[^/]+$/,
   /^\/terminal\/[^/]+\/[^/]+$/,
   /^\/knowledge\/.+$/,
@@ -138,6 +141,12 @@ export function validateViewPath(raw: string): { ok: true; normalized: string } 
   return { ok: true, normalized: `${pathname}${suffix}` }
 }
 
+/** 249 §9.3: front-page sub-path anchor under `/decks/<deck>/(editions|stories|items)/…`. */
+export type DeckAnchor =
+  | { type: 'edition'; id: string; edition: number }
+  | { type: 'story'; id: string; edition: number | null }
+  | { type: 'item'; id: string; edition: null }
+
 export type ParsedDeepLink = {
   /** Canonical app route path starting with `/`, e.g. `/tasks/t-1`, `/c/s-1`, `/decks/d-1#sec-1`. */
   path: string
@@ -145,6 +154,46 @@ export type ParsedDeepLink = {
   theuthUrl: string
   /** Project-scoped target for cross-Space routing (`openAcrossLenses`), or `null` for harness-wide views. */
   crossSpace: { kind: CrossSpaceTargetKind; id: string } | null
+  /** Present for 249 §9.3 front-page sub-path links (`/decks/<deck>/(editions|stories|items)/…`). */
+  anchor?: DeckAnchor
+}
+
+const FRONTPAGE_EDITION_RE = /^\d+$/
+const FRONTPAGE_STORY_RE = /^(st-[A-Za-z0-9_-]+)(?:@(\d+))?$/
+const FRONTPAGE_ITEM_RE = /^(it-[A-Za-z0-9_-]+)$/
+
+/** Parse the front-page sub-path segments `['editions'|'stories'|'items', target]` into a `DeckAnchor`, or `null`. */
+export function parseDeckSubpathAnchor(subKind: string, rawTarget: string): DeckAnchor | null {
+  const target = safeDecode(rawTarget)
+  if (subKind === 'editions') {
+    if (!FRONTPAGE_EDITION_RE.test(target)) return null
+    const edition = Number(target)
+    if (!Number.isSafeInteger(edition) || edition < 1) return null
+    return { type: 'edition', id: target, edition }
+  }
+  if (subKind === 'stories') {
+    const m = FRONTPAGE_STORY_RE.exec(target)
+    if (!m?.[1]) return null
+    const edition = m[2] ? Number(m[2]) : null
+    if (edition !== null && (!Number.isSafeInteger(edition) || edition < 1)) return null
+    return { type: 'story', id: m[1], edition }
+  }
+  if (subKind === 'items') {
+    const m = FRONTPAGE_ITEM_RE.exec(target)
+    if (!m?.[1]) return null
+    return { type: 'item', id: m[1], edition: null }
+  }
+  return null
+}
+
+/** Extract a 249 §9.3 `DeckAnchor` from a canonical app path like `/decks/<deck>/stories/st-…@41`, or `undefined`. */
+export function deckAnchorForPath(path: string): DeckAnchor | undefined {
+  const qIdx = path.search(/[?#]/)
+  const rawPathname = qIdx >= 0 ? path.slice(0, qIdx) : path
+  const pathname = rawPathname.length > 1 && rawPathname.endsWith('/') ? rawPathname.slice(0, -1) : rawPathname
+  const parts = pathname.split('/').filter(Boolean)
+  if (parts.length !== 4 || parts[0] !== 'decks' || !parts[1] || !parts[2] || !parts[3]) return undefined
+  return parseDeckSubpathAnchor(parts[2], parts[3]) ?? undefined
 }
 
 /** Map a canonical app pathname to its cross-Space target entity, or `null` for harness-wide/list views. */
@@ -163,6 +212,9 @@ export function crossSpaceTargetForPath(path: string): { kind: CrossSpaceTargetK
 
   if (head === 'knowledge') {
     return { kind: 'knowledge', id: parts.slice(1).map(safeDecode).join('/') }
+  }
+  if (head === 'decks' && parts.length === 4 && parts[2] && parts[3] && parseDeckSubpathAnchor(parts[2], parts[3])) {
+    return { kind: 'deck', id: safeDecode(second) }
   }
   if (parts.length !== 2) return null
 
@@ -269,20 +321,24 @@ export function parseDeepLink(raw: unknown): ParsedDeepLink | null {
     const candidate = `/${pathname}${query}${hash}`
     const checked = validateViewPath(candidate)
     if (!checked.ok) return null
+    const anchor = deckAnchorForPath(checked.normalized)
     return {
       path: checked.normalized,
       theuthUrl: `theuth://${checked.normalized.slice(1)}`,
       crossSpace: crossSpaceTargetForPath(checked.normalized),
+      ...(anchor ? { anchor } : {}),
     }
   }
 
   if (!trimmed.startsWith('/') || trimmed.startsWith('//')) return null
   const checked = validateViewPath(trimmed)
   if (!checked.ok) return null
+  const anchor = deckAnchorForPath(checked.normalized)
   return {
     path: checked.normalized,
     theuthUrl: `theuth://${checked.normalized.slice(1)}`,
     crossSpace: crossSpaceTargetForPath(checked.normalized),
+    ...(anchor ? { anchor } : {}),
   }
 }
 
@@ -323,6 +379,55 @@ export function deckDeepLink(deckId: string, sectionId?: string | null): string 
   const base = `theuth://decks/${encodePathSegment(deckId)}`
   const s = sectionId?.trim()
   return s ? `${base}#${encodePathSegment(s)}` : base
+}
+
+/** 249 §9.3: parsed front-page link (`theuth://decks/<deck>/(editions|stories|items)/…` or `/decks/…`). */
+export type ParsedFrontpageLink = {
+  kind: 'deck'
+  id: string
+  /** The attachment id (`<deck>/(editions|stories|items)/…`, 249 §9.5). */
+  attachId: string
+  path: string
+  theuthUrl: string
+  anchor: DeckAnchor
+}
+
+/** Parse a single front-page link (`theuth://decks/…` or `/decks/…`) into its deck id, anchor, and attachment id. */
+export function parseFrontpageLink(raw: unknown): ParsedFrontpageLink | null {
+  const parsed = parseDeepLink(raw)
+  if (!parsed?.anchor || parsed.crossSpace?.kind !== 'deck') return null
+  const deckId = parsed.crossSpace.id
+  const { anchor } = parsed
+  const subPath =
+    anchor.type === 'edition'
+      ? `editions/${anchor.edition}`
+      : anchor.type === 'story'
+        ? `stories/${anchor.id}${anchor.edition != null ? `@${anchor.edition}` : ''}`
+        : `items/${anchor.id}`
+  return {
+    kind: 'deck',
+    id: deckId,
+    attachId: `${deckId}/${subPath}`,
+    path: parsed.path,
+    theuthUrl: parsed.theuthUrl,
+    anchor,
+  }
+}
+
+/** Canonical `theuth://decks/<deck>/editions/<n>` deep link. */
+export function frontpageEditionDeepLink(deckId: string, edition: number): string {
+  return `theuth://decks/${encodePathSegment(deckId)}/editions/${Math.trunc(edition)}`
+}
+
+/** Canonical `theuth://decks/<deck>/stories/<st-id>[@<n>]` deep link. */
+export function frontpageStoryDeepLink(deckId: string, storyId: string, edition?: number | null): string {
+  const pin = edition != null && Number.isFinite(edition) ? `@${Math.trunc(edition)}` : ''
+  return `theuth://decks/${encodePathSegment(deckId)}/stories/${encodePathSegment(storyId)}${pin}`
+}
+
+/** Canonical `theuth://decks/<deck>/items/<it-id>` deep link. */
+export function frontpageItemDeepLink(deckId: string, itemId: string): string {
+  return `theuth://decks/${encodePathSegment(deckId)}/items/${encodePathSegment(itemId)}`
 }
 
 /** Canonical `theuth://attention/<id>` deep link for an attention item. */

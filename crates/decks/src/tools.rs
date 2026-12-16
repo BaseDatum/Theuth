@@ -91,14 +91,16 @@ fn structured<T: Serialize>(text: String, data: &T) -> ToolOutput {
 }
 
 fn clean_deck_id(raw: &str) -> String {
-    raw.trim()
+    let trimmed = raw.trim();
+    let stripped = trimmed
         .strip_prefix("theuth://decks/")
-        .or_else(|| raw.trim().strip_prefix("/decks/"))
-        .or_else(|| raw.trim().strip_prefix("deck:"))
-        .unwrap_or(raw.trim())
-        .split('#')
+        .or_else(|| trimmed.strip_prefix("/decks/"))
+        .or_else(|| trimmed.strip_prefix("deck:"))
+        .unwrap_or(trimmed);
+    stripped
+        .split(['#', '/'])
         .next()
-        .unwrap_or(raw.trim())
+        .unwrap_or(trimmed)
         .to_owned()
 }
 
@@ -1389,5 +1391,34 @@ impl Tool for ShowDeckTool {
                 "show_deck: timed out waiting for the desktop app to answer",
             )),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clean_deck_id;
+
+    #[test]
+    fn clean_deck_id_strips_prefix_fragment_and_frontpage_subpaths() {
+        assert_eq!(clean_deck_id("fp7cq2mz9x4kd1rw8tbn3e6hya"), "fp7cq2mz9x4kd1rw8tbn3e6hya");
+        assert_eq!(clean_deck_id("theuth://decks/d-1#sec-overview"), "d-1");
+        assert_eq!(clean_deck_id("/decks/d-1#sec-1"), "d-1");
+        assert_eq!(clean_deck_id("deck:d-1"), "d-1");
+        assert_eq!(
+            clean_deck_id("theuth://decks/fp7cq2mz9x4kd1rw8tbn3e6hya/editions/41"),
+            "fp7cq2mz9x4kd1rw8tbn3e6hya"
+        );
+        assert_eq!(
+            clean_deck_id("theuth://decks/fp7cq2mz9x4kd1rw8tbn3e6hya/stories/st-8e41c0a2d7@41"),
+            "fp7cq2mz9x4kd1rw8tbn3e6hya"
+        );
+        assert_eq!(
+            clean_deck_id("/decks/fp7cq2mz9x4kd1rw8tbn3e6hya/items/it-5f0b9e13c2a47d68"),
+            "fp7cq2mz9x4kd1rw8tbn3e6hya"
+        );
+        assert_eq!(
+            clean_deck_id("fp7cq2mz9x4kd1rw8tbn3e6hya/stories/st-8e41c0a2d7"),
+            "fp7cq2mz9x4kd1rw8tbn3e6hya"
+        );
     }
 }

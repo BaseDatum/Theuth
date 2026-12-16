@@ -260,12 +260,39 @@ pub(crate) fn deep_link_route(url: &tauri::Url) -> Option<String> {
                 format!("/{host}/{id}")
             }
         }
-        (
-            "projects" | "tasks" | "notebooks" | "notes" | "graphs" | "autoresearch"
+        ("projects" | "tasks" | "notebooks" | "notes" | "graphs" | "autoresearch"
             | "whiteboards" | "decks" | "terminals" | "artifacts" | "attention" | "skills"
-            | "settings",
-            [id],
-        ) => format!("/{host}/{id}"),
+            | "settings", [id]) => format!("/{host}/{id}"),
+        ("decks", [id, "editions", n])
+            if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            format!("/decks/{id}/editions/{n}")
+        }
+        ("decks", [id, "stories", story_ref])
+            if {
+                let (sid, ed) = match story_ref.split_once('@') {
+                    Some((s, e)) => (s, Some(e)),
+                    None => (*story_ref, None),
+                };
+                sid.starts_with("st-")
+                    && sid.len() > 3
+                    && sid[3..]
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                    && ed.is_none_or(|e| !e.is_empty() && e.bytes().all(|b| b.is_ascii_digit()))
+            } =>
+        {
+            format!("/decks/{id}/stories/{story_ref}")
+        }
+        ("decks", [id, "items", item_id])
+            if item_id.starts_with("it-")
+                && item_id.len() > 3
+                && item_id[3..]
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') =>
+        {
+            format!("/decks/{id}/items/{item_id}")
+        }
         ("agents" | "routines", [name]) => format!("/{host}/{name}"),
         ("agents" | "routines", [name, sub]) => format!("/{host}/{name}/{sub}"),
         ("terminal", [engine, shell]) => format!("/terminal/{engine}/{shell}"),
@@ -1257,6 +1284,28 @@ mod desktop {
                 route("theuth://decks/d-1#sec-overview").as_deref(),
                 Some("/decks/d-1#sec-overview")
             );
+            assert_eq!(
+                route("theuth://decks/fp7cq2mz9x4kd1rw8tbn3e6hya/editions/41").as_deref(),
+                Some("/decks/fp7cq2mz9x4kd1rw8tbn3e6hya/editions/41")
+            );
+            assert_eq!(
+                route("theuth://decks/fp7cq2mz9x4kd1rw8tbn3e6hya/stories/st-8e41c0a2d7@41")
+                    .as_deref(),
+                Some("/decks/fp7cq2mz9x4kd1rw8tbn3e6hya/stories/st-8e41c0a2d7@41")
+            );
+            assert_eq!(
+                route("theuth://decks/fp7cq2mz9x4kd1rw8tbn3e6hya/stories/st-8e41c0a2d7")
+                    .as_deref(),
+                Some("/decks/fp7cq2mz9x4kd1rw8tbn3e6hya/stories/st-8e41c0a2d7")
+            );
+            assert_eq!(
+                route("theuth://decks/fp7cq2mz9x4kd1rw8tbn3e6hya/items/it-5f0b9e13c2a47d68")
+                    .as_deref(),
+                Some("/decks/fp7cq2mz9x4kd1rw8tbn3e6hya/items/it-5f0b9e13c2a47d68")
+            );
+            assert_eq!(route("theuth://decks/d-1/editions/abc"), None);
+            assert_eq!(route("theuth://decks/d-1/stories/bad-id"), None);
+            assert_eq!(route("theuth://decks/d-1/items/bad-id"), None);
             assert_eq!(
                 route("theuth://notes/n-1#blk-9").as_deref(),
                 Some("/notes/n-1#blk-9")
