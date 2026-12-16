@@ -16,7 +16,7 @@ import type { PeerSync } from '@/rpc/bindings/method.sessionsync.receiver'
 import { peerSyncById } from '@/lib/peer-sync'
 import { keys as taskKeys } from '@/components/tasks/queries'
 import { PLAIN_DRAFT, createOptions } from './Composer'
-import { CreateOptions, HarnessBar, MachineBar, MeshBar, harnessRows, machineRows, meshChoiceRequired, pairedMeshesOf, pickHarness, pickMachine, syncingTargetNote, vanishedTarget } from './NewChatPane'
+import { CreateOptions, HarnessBar, MachineBar, MeshBar, harnessRows, machineRows, meshChoiceRequired, pairedMeshesOf, pickHarness, pickMachine, profileChipLabel, syncingTargetNote, toggleProfileSelection, vanishedTarget } from './NewChatPane'
 import { type Engine, LOCAL, useEngines } from '@/link/engines'
 
 vi.mock('@/lib/rpc', async (original) => ({
@@ -459,21 +459,45 @@ test('CreateOptions centers its wrapping control row horizontally under the comp
   expect(html).toContain('class="flex min-h-7 flex-wrap items-center justify-center gap-1 text-fg-secondary"')
 })
 
-test('CreateOptions shows the tool profile picker for owner chats and hides it for external harnesses', () => {
-  const defaultHtml = render({})
-  expect(defaultHtml).toMatch(/data-variant="ghost"[^>]*aria-label="Profile: Everything"[^>]*>.*lucide-sliders-horizontal.*lucide-chevron-down/s)
-  expect(defaultHtml).not.toContain('data-active-dot=""')
+test('CreateOptions shows the visible tool profile chip after target for theuth-harness chats and hides it for external harnesses', () => {
+  const defaultHtml = render({ target: createElement('span', { 'data-test-target': '' }, 'target-chip') })
+  expect(defaultHtml).toMatch(/data-test-target=""[^>]*>target-chip<\/span>.*aria-label="Profile: Everything"[^>]*>.*lucide-sliders-horizontal.*>Everything<.*lucide-chevron-down/s)
+  expect(defaultHtml).not.toContain('data-profile-active=""')
 
   const pickedHtml = render({ profiles: ['coding'], onProfiles() {} })
   expect(pickedHtml).toContain('aria-label="Profile: Coding"')
-  expect(pickedHtml).toContain('data-active-dot=""')
+  expect(pickedHtml).toContain('>Coding<')
+  expect(pickedHtml).toContain('data-profile-active=""')
 
   const stackedHtml = render({ profiles: ['coding', 'research'], onProfiles() {} })
   expect(stackedHtml).toContain('aria-label="Profile: Coding + Research"')
-  expect(stackedHtml).toContain('data-active-dot=""')
+  expect(stackedHtml).toContain('>Coding + Research<')
+  expect(stackedHtml).toContain('data-profile-active=""')
+
+  const threeHtml = render({ profiles: ['coding', 'research', 'writing'], onProfiles() {} })
+  expect(threeHtml).toContain('aria-label="Profile: 3 profiles"')
+  expect(threeHtml).toContain('>3 profiles<')
+  expect(threeHtml).toContain('data-profile-active=""')
 
   const harnessHtml = render({ harness: 'omp', profiles: ['coding'], onProfiles() {} })
   expect(harnessHtml).not.toContain('aria-label="Profile:')
+})
+
+test('profileChipLabel and toggleProfileSelection enforce the stacking rules', () => {
+  expect(profileChipLabel([])).toBe('Everything')
+  expect(profileChipLabel(['coding'])).toBe('Coding')
+  expect(profileChipLabel(['coding', 'research'])).toBe('Coding + Research')
+  expect(profileChipLabel(['coding', 'research', 'writing'])).toBe('3 profiles')
+  expect(profileChipLabel(['coding', 'research', 'writing', 'minimal'])).toBe('4 profiles')
+
+  // Ticking any profile unticks Everything; ticking another stacks.
+  expect(toggleProfileSelection([], 'coding')).toEqual(['coding'])
+  expect(toggleProfileSelection(['coding'], 'research')).toEqual(['coding', 'research'])
+  // Unticking one keeps the other; clearing all returns to Everything (undefined).
+  expect(toggleProfileSelection(['coding', 'research'], 'coding')).toEqual(['research'])
+  expect(toggleProfileSelection(['research'], 'research')).toBeUndefined()
+  // Ticking Everything clears all stacked profiles.
+  expect(toggleProfileSelection(['coding', 'research'], 'everything')).toBeUndefined()
 })
 
 test('createOptions and openDraftSession forward chosen profiles into create_session, omit them for Everything, and drop them for external harnesses', async () => {
