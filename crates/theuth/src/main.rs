@@ -1179,6 +1179,7 @@ agent:
   # approval_effort: low       # reasoning effort when approval_model answers (default: low; ~ clears to the model's default); turn explanations off via tools.approval_ux.explain_mode: off
   # stream_idle_secs: 120     # seconds without a stream event before a model call is abandoned (36 §2.3); Settings → Agent loop
   # max_salvages: 2           # interrupted-reply recoveries per turn (stalled stream or output cap) before the turn errors (36 §2.4); 0 = off
+  # fallback_revert_secs: 3600 # seconds before a session that fell back on a provider server error tries its primary model again on the next turn
   # status_every: 8           # tool calls between harness nudges asking the model to call set_status (212 §10); the first comes after 2; 0 = off; Settings → Agent loop
   # status_tool: true         # false: new sessions get no set_status tool, status prompt line or reminders (212 §15); Settings → Agent loop
   # auto_title: true          # false: the title model never names or renames new sessions (212 §15); Settings → Agent loop

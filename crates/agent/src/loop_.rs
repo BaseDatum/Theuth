@@ -607,26 +607,47 @@ pub(crate) struct ContinueFallback {
     pub(crate) allow_paused: bool,
 }
 
-/// Per-session usage-limit model fallback. The list applies only while the
-/// session runs on `primary` (or on the entry it advanced to itself) and no
-/// person picked a model: `explicit` is set by a user [`SwitchModel`]. Entries
-/// are consumed in order; an exhausted or empty list changes nothing and the
-/// usage-limit park stands.
+/// Why a session stepped onto a fallback model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FallbackReason {
+    UsageLimit,
+    ServerError,
+}
+
+impl FallbackReason {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::UsageLimit => "usage limit",
+            Self::ServerError => "server error",
+        }
+    }
+}
+
+/// Per-session model fallback (usage limits and exhausted server-side errors).
+/// The list applies only while the session runs on `primary` (or on the entry
+/// it advanced to itself) and no person picked a model: `explicit` is set by a
+/// user [`SwitchModel`]. Entries are consumed in order; an exhausted or empty
+/// list changes nothing and the caller's fallback behaviour (park or error)
+/// stands.
 #[derive(Default)]
 pub(crate) struct FallbackState {
     list: Vec<Resolved>,
     primary: Option<String>,
     /// 01a25fc9-e3ef #2: resolved primary model snapshot captured when advancing
-    /// off the primary, so the session can revert on the next turn after reset.
+    /// off the primary, so the session can revert on the next turn after reset
+    /// or the server-error cooldown window.
     primary_resolved: Option<Resolved>,
     next: usize,
     explicit: bool,
     /// The model id this state last advanced the session to.
     last: Option<String>,
-    /// Earliest instant (epoch ms, matching `Shared::clock`) when the primary's
-    /// usage limit resets; on the next fresh turn at or after this instant,
-    /// revert back to `primary_resolved` and reset `next = 0`.
+    /// Earliest instant (epoch ms, matching `Shared::clock`) when the primary
+    /// may be retried (usage-limit reset or server-error cooldown expiry); on
+    /// the next fresh turn at or after this instant, revert back to
+    /// `primary_resolved` and reset `next = 0`.
     revert_after_ms: Option<u64>,
+    /// Why the session stepped off the primary, for the revert log/notice.
+    revert_reason: Option<FallbackReason>,
 }
 
 /// `tell` (177 E6): the catalog was reloaded (a provider listing, model
@@ -4740,6 +4761,7 @@ impl Message<SwitchModel> for Session {
             fb.explicit = explicit;
             fb.primary_resolved = None;
             fb.revert_after_ms = None;
+            fb.revert_reason = None;
             if !explicit {
                 fb.next = 0;
                 fb.last = None;
@@ -4768,6 +4790,7 @@ impl Message<SetFallback> for Session {
         fb.primary = primary;
         fb.primary_resolved = None;
         fb.revert_after_ms = None;
+        fb.revert_reason = None;
         fb.next = 0;
         fb.last = None;
     }
@@ -7622,16 +7645,18 @@ impl Turn {
         .await;
     }
 
-    /// A provider usage limit hit `from`: continue on the next entry of the
-    /// session's `fallback:` list, returning `true` (the round is retried on it).
-    /// `false` — the caller parks — when the list is empty or spent, a person
-    /// picked the model (`/model`), or the session is no longer on the model the
-    /// list was set against. Only the usage-limit classifier reaches this.
+    /// A provider usage limit or exhausted server error hit `from`: continue on
+    /// the next entry of the session's `fallback:` list, returning `true` (the
+    /// round is retried on it). `false` — the caller falls through (park on
+    /// usage limit, error on server error) — when the list is empty or spent, a
+    /// person picked the model (`/model`), or the session is no longer on the
+    /// model the list was set against.
     async fn advance_fallback(
         &mut self,
         from: &Current,
         err: &str,
-        resume_at: chrono::DateTime<chrono::Utc>,
+        reason: FallbackReason,
+        revert_at: chrono::DateTime<chrono::Utc>,
     ) -> bool {
         let picked = {
             let mut fb = self.shared.fallback.lock();
@@ -7651,11 +7676,13 @@ impl Turn {
                 return false;
             }
             // 01a25fc9-e3ef #2: when first stepping off the primary, record the
-            // primary model snapshot and its bounded reset timestamp so a later
-            // turn reverts back once the primary's usage limit clears.
+            // primary model snapshot and its revert timestamp so a later turn
+            // reverts back once the usage limit clears or the server-error
+            // cooldown window passes.
             if fb.last.is_none() {
                 fb.primary_resolved = Some(from.model.clone());
-                fb.revert_after_ms = Some(u64::try_from(resume_at.timestamp_millis()).unwrap_or(0));
+                fb.revert_after_ms = Some(u64::try_from(revert_at.timestamp_millis()).unwrap_or(0));
+                fb.revert_reason = Some(reason);
             }
             let r = fb.list[fb.next].clone();
             fb.next += 1;
@@ -7695,13 +7722,14 @@ impl Turn {
         if let Err(e) = self.shared.store.set_model(self.shared.id, &next.id).await {
             tracing::warn!(session = %self.shared.id, "model fallback: set_model: {e:#}");
         }
+        let why = reason.label();
         tracing::info!(
             session = %self.shared.id,
             from = %from.model.id,
             to = %next.id,
             step = n,
             of = total,
-            "model fallback: usage limit on {}; continuing on {}: {err}",
+            "model fallback: {why} on {}; continuing on {}: {err}",
             from.model.id,
             next.id
         );
@@ -7711,7 +7739,7 @@ impl Turn {
         })
         .await;
         self.error(format!(
-            "model fallback: {} hit a usage limit; continuing on {} (fallback {n} of {total})",
+            "model fallback: {} hit a {why}; continuing on {} (fallback {n} of {total})",
             from.model.id, next.id
         ))
         .await;
@@ -7719,8 +7747,9 @@ impl Turn {
     }
 
     /// 01a25fc9-e3ef #2: at the start of a fresh turn, if this session stepped
-    /// onto a fallback model and the primary's usage-limit reset instant has
-    /// passed, revert back to the primary and reset the fallback cursor.
+    /// onto a fallback model and the primary's revert instant (usage-limit
+    /// reset or server-error cooldown) has passed, revert back to the primary
+    /// and reset the fallback cursor.
     async fn maybe_revert_fallback(&mut self) {
         let now_ms = self.shared.clock.now_ms();
         let revert = {
@@ -7751,13 +7780,14 @@ impl Turn {
             }
             let primary = primary.clone();
             let from_id = cur_id;
+            let revert_reason = fb.revert_reason.take().unwrap_or(FallbackReason::UsageLimit);
             fb.next = 0;
             fb.last = None;
             fb.primary_resolved = None;
             fb.revert_after_ms = None;
-            (from_id, primary)
+            (from_id, primary, revert_reason)
         };
-        let (from_id, primary) = revert;
+        let (from_id, primary, revert_reason) = revert;
         let stored_effort = self
             .shared
             .store
@@ -7801,24 +7831,40 @@ impl Turn {
         {
             tracing::warn!(session = %self.shared.id, "model fallback revert: set_model: {e:#}");
         }
+        let (log_msg, notice) = match revert_reason {
+            FallbackReason::UsageLimit => (
+                format!(
+                    "model fallback: usage limit on {} reset; reverting from {}",
+                    primary.id, from_id
+                ),
+                format!(
+                    "model fallback: {} usage limit reset; reverting from {}",
+                    primary.id, from_id
+                ),
+            ),
+            FallbackReason::ServerError => (
+                format!(
+                    "model fallback: server error cooldown on {} elapsed; reverting from {}",
+                    primary.id, from_id
+                ),
+                format!(
+                    "model fallback: {} server error cooldown elapsed; reverting from {}",
+                    primary.id, from_id
+                ),
+            ),
+        };
         tracing::info!(
             session = %self.shared.id,
             from = %from_id,
             to = %primary.id,
-            "model fallback: usage limit on {} reset; reverting from {}",
-            primary.id,
-            from_id
+            "{log_msg}"
         );
         self.publish(AgentEvent::ModelChanged {
             session: self.shared.id,
             model: primary.id.clone(),
         })
         .await;
-        self.error(format!(
-            "model fallback: {} usage limit reset; reverting from {}",
-            primary.id, from_id
-        ))
-        .await;
+        self.error(notice).await;
     }
 
     fn model(&self) -> Current {
@@ -12936,6 +12982,24 @@ impl Turn {
                         }
                     }
                 }
+                if !self.cancel.is_cancelled()
+                    && !self.shared.rt.is_paused_all()
+                    && compact::is_server_error(&e)
+                {
+                    let revert_ms = self.shared.clock.now_ms().saturating_add(
+                        self.shared.cfg.fallback_revert_secs.saturating_mul(1000),
+                    );
+                    let revert_at = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(
+                        i64::try_from(revert_ms).unwrap_or(i64::MAX),
+                    )
+                    .unwrap_or_else(|| self.shared.clock.now_utc());
+                    if self
+                        .advance_fallback(&current, &e, FallbackReason::ServerError, revert_at)
+                        .await
+                    {
+                        return Round::Retry;
+                    }
+                }
                 self.error(format!("model: {e}")).await;
                 return Round::Stop("error".into());
             }
@@ -12963,7 +13027,10 @@ impl Turn {
             Err(Abort::UsageLimit { resume_at, err }) => {
                 // Item 2 (01a25c67): the agent's `fallback:` list gets the first
                 // go; an exhausted or empty list falls through to the park.
-                if self.advance_fallback(&current, &err, resume_at).await {
+                if self
+                    .advance_fallback(&current, &err, FallbackReason::UsageLimit, resume_at)
+                    .await
+                {
                     return Round::Retry;
                 }
                 return Round::Park { resume_at, err };

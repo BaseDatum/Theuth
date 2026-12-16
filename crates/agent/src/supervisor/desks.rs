@@ -236,6 +236,7 @@ pub(crate) struct CompleteAcpFallbackSwitch {
     pub(crate) to_label: String,
     pub(crate) step: usize,
     pub(crate) total: usize,
+    pub(crate) reason: crate::loop_::FallbackReason,
     pub(crate) error: String,
     pub(crate) original_input: Option<String>,
     pub(crate) queued_texts: Vec<String>,
@@ -395,19 +396,20 @@ impl Message<CompleteAcpFallbackSwitch> for Agents {
         if let Err(e) = self.store.acp_turn_close(m.session, "fallback").await {
             tracing::warn!(session = %m.session, "model fallback: acp_turn_close: {e:#}");
         }
+        let why = m.reason.label();
         tracing::info!(
             session = %m.session,
             from = %m.from_label,
             to = %m.to_label,
             step = m.step,
             of = m.total,
-            "model fallback: usage limit on {}; continuing on {}: {}",
+            "model fallback: {why} on {}; continuing on {}: {}",
             m.from_label,
             m.to_label,
             m.error
         );
         let notice = format!(
-            "model fallback: {} hit a usage limit; continuing on {} (fallback {} of {})",
+            "model fallback: {} hit a {why}; continuing on {} (fallback {} of {})",
             m.from_label, m.to_label, m.step, m.total
         );
         if let Err(e) = self.store.record_error(m.session, &notice).await {

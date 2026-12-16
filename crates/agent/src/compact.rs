@@ -110,6 +110,38 @@ const DETERMINISTIC_NEEDLES: [&str; 8] = [
     "resolver error",
 ];
 
+/// Substrings (lowercase) of a server-side or transport failure that may
+/// advance a session's `fallback:` list once same-model retries are exhausted.
+const SERVER_ERROR_NEEDLES: [&str; 27] = [
+    "overloaded_error",
+    "overloaded",
+    "internal server error",
+    "bad gateway",
+    "service unavailable",
+    "gateway timeout",
+    "server_error",
+    "internal_error",
+    "api_error",
+    "upstream",
+    "timeout",
+    "timed out",
+    "stream idle for",
+    "connection reset",
+    "connection refused",
+    "connection closed",
+    "connection aborted",
+    "connect error",
+    "broken pipe",
+    "incomplete message",
+    "channel closed",
+    "error sending request",
+    "error trying to connect",
+    "error reading a body",
+    "dns error",
+    "failed to lookup address",
+    "stream ended without end event",
+];
+
 /// Substrings (lowercase, backticks removed) of a provider error that means a
 /// replayed reasoning block was refused (90 §1.5). Matched by
 /// [`is_reasoning_rejected`] after the same normalisation.
@@ -611,6 +643,37 @@ pub fn classify(err: &str) -> Failure {
     } else {
         Failure::Transient
     }
+}
+
+/// Whether a provider error is a server-side or transport failure eligible for
+/// model fallback once same-model transient retries are exhausted: HTTP 5xx
+/// (including 529 overloaded / `overloaded_error`), HTTP 408, request timeouts,
+/// or connection reset/refused/EOF before a response.
+///
+/// Plain client errors (4xx other than 408/429), usage limits, plain 429 rate
+/// limits, context overflows, image refusals, and engine-paused errors return
+/// `false`.
+pub fn is_server_error(err: &str) -> bool {
+    if classify(err) != Failure::Transient {
+        return false;
+    }
+    let e = err.to_lowercase();
+    let is_rate = e.split(|c: char| !c.is_ascii_digit()).any(|t| t == "429")
+        || RATE_LIMIT_NEEDLES.iter().any(|n| e.contains(n));
+    if is_rate {
+        return false;
+    }
+    let has_server_code = e
+        .split(|c: char| !c.is_ascii_digit())
+        .any(|t| t.len() == 3 && (t.starts_with('5') || t == "408"));
+    if has_server_code {
+        return true;
+    }
+    if SERVER_ERROR_NEEDLES.iter().any(|n| e.contains(n)) {
+        return true;
+    }
+    e.split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|w| w == "eof")
 }
 
 /// Summary body with a U+200B after `<` in every `<context_summary` /
@@ -1128,6 +1191,50 @@ mod tests {
             ("429 Too Many Requests (retry-after: 30)", Transient),
         ] {
             assert_eq!(classify(err), want, "{err}");
+        }
+    }
+
+    #[test]
+    fn is_server_error_table() {
+        for (err, want) in [
+            ("status: 500 internal server error", true),
+            ("status: 502 bad gateway", true),
+            ("status: 503 service unavailable", true),
+            ("status: 504 gateway timeout", true),
+            ("529 Overloaded: overloaded_error, try again later", true),
+            (
+                r#"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#,
+                true,
+            ),
+            ("status: 408 request timeout", true),
+            ("operation timed out", true),
+            ("stream idle for 120s", true),
+            ("connection reset by peer", true),
+            (
+                "error sending request for url (https://api.example.com): connection refused",
+                true,
+            ),
+            ("unexpected EOF while reading response", true),
+            ("stream ended without End event", true),
+            // Plain client errors, overflows, usage limits, plain 429s, image refusals, paused: false.
+            ("status: 400 invalid_request_error", false),
+            ("400 Bad Request: bad field", false),
+            ("status: 401 unauthorized", false),
+            ("status: 403 forbidden", false),
+            ("status: 404 not found", false),
+            ("http 422 schema validation failed", false),
+            ("413 Payload Too Large", false),
+            ("prompt is too long", false),
+            ("429 too many requests", false),
+            ("429 Too Many Requests (retry-after: 500)", false),
+            (
+                "429 OpenCode Go usage limit reached (5-hour, resets in 3h 12m)",
+                false,
+            ),
+            ("500 this model does not support images", false),
+            (runtime::PAUSED_ERROR, false),
+        ] {
+            assert_eq!(is_server_error(err), want, "{err}");
         }
     }
 

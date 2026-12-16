@@ -53,6 +53,7 @@ agent:
   max_tool_rounds: 32                  # tool-call rounds per turn before the loop asks for a text reply; also Settings → Agent loop
   stream_idle_secs: 120                # seconds without a stream event before a model call is abandoned as a dead socket (36 §2.3)
   max_salvages: 2                      # interrupted-reply recoveries per turn (stalled stream or output cap) before the turn errors; 0 = off
+  fallback_revert_secs: 3600           # seconds before a session that fell back on a provider server error tries its primary model again on the next turn
   status_every: 8                      # tool calls between "status check" nudges asking for set_status (its line above the composer; 212); 0 = off
   status_tool: true                    # false: new sessions get no set_status, status prompt line or reminders (212 §15)
   auto_title: true                     # false: the title model never names new sessions (212 §15)

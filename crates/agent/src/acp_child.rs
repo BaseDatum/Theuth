@@ -515,14 +515,16 @@ struct FallbackSwitchHandoff {
     to_label: String,
     step: usize,
     total: usize,
+    reason: crate::loop_::FallbackReason,
     error: String,
     from_update_text: bool,
 }
 
 /// Reply delivered back to [`AcpChild`] after asking [`Agents`] for the next
-/// usage-limit fallback entry (01a25e20-27c3).
+/// fallback entry (01a25e20-27c3).
 struct UsageLimitFallbackDecision {
     turn: TurnId,
+    reason: crate::loop_::FallbackReason,
     error: String,
     from_update_text: bool,
     decision: crate::supervisor::AcpFallbackDecision,
@@ -1721,13 +1723,15 @@ impl AcpChild {
         true
     }
 
-    /// 01a25e20-27c3: before parking on a usage limit, ask the owning supervisor
-    /// whether this ACP session has a next fallback entry to advance to. Runs
-    /// the ask off-mailbox so `Agents` and `AcpChild` never deadlock; returns
-    /// `true` when the async lookup has been dispatched.
-    fn try_usage_limit_fallback(
+    /// 01a25e20-27c3: before parking on a usage limit or failing on a server
+    /// error, ask the owning supervisor whether this ACP session has a next
+    /// fallback entry to advance to. Runs the ask off-mailbox so `Agents` and
+    /// `AcpChild` never deadlock; returns `true` when the async lookup has been
+    /// dispatched.
+    fn try_fallback(
         &self,
         error: String,
+        reason: crate::loop_::FallbackReason,
         from_update_text: bool,
         me: &ActorRef<Self>,
     ) -> bool {
@@ -1767,6 +1771,7 @@ impl AcpChild {
             let _ = me_clone
                 .tell(UsageLimitFallbackDecision {
                     turn: turn_id,
+                    reason,
                     error,
                     from_update_text,
                     decision,
@@ -1837,6 +1842,7 @@ impl AcpChild {
                         to_label: handoff.to_label,
                         step: handoff.step,
                         total: handoff.total,
+                        reason: handoff.reason,
                         error: handoff.error,
                         original_input,
                         queued_texts,
@@ -3369,7 +3375,12 @@ impl Message<PromptDone> for AcpChild {
                         self.turn.as_ref().map(|t| t.text[t.flushed..].to_owned())
                     && let Some(err_text) = usage_limit_from_update_text(&trailing)
                 {
-                    if self.try_usage_limit_fallback(err_text.clone(), true, &me) {
+                    if self.try_fallback(
+                        err_text.clone(),
+                        crate::loop_::FallbackReason::UsageLimit,
+                        true,
+                        &me,
+                    ) {
                         return;
                     }
                     match self.park_usage_limit(&err_text, &me).await {
@@ -3397,7 +3408,12 @@ impl Message<PromptDone> for AcpChild {
                     return;
                 }
                 if crate::compact::classify(&e) == crate::compact::Failure::UsageLimit {
-                    if self.try_usage_limit_fallback(e.clone(), false, &me) {
+                    if self.try_fallback(
+                        e.clone(),
+                        crate::loop_::FallbackReason::UsageLimit,
+                        false,
+                        &me,
+                    ) {
                         return;
                     }
                     match self.park_usage_limit(&e, &me).await {
@@ -3409,6 +3425,16 @@ impl Message<PromptDone> for AcpChild {
                         }
                         Park::Declined => {}
                     }
+                } else if !self.remote
+                    && crate::compact::is_server_error(&e)
+                    && self.try_fallback(
+                        e.clone(),
+                        crate::loop_::FallbackReason::ServerError,
+                        false,
+                        &me,
+                    )
+                {
+                    return;
                 }
                 // A remote prompt that failed is an unknown outcome (the
                 // transport may be gone with work still running): the blocker
@@ -3627,28 +3653,39 @@ impl Message<UsageLimitFallbackDecision> for AcpChild {
             return;
         }
         match m.decision {
-            crate::supervisor::AcpFallbackDecision::Park => {
-                match self.park_usage_limit(&m.error, &me).await {
-                    Park::Parked => {}
-                    Park::Exhausted(why) => {
-                        self.finish("error", Some(why)).await;
-                        self.next(&me).await;
-                    }
-                    Park::Declined => {
-                        if m.from_update_text {
-                            self.finish("end_turn", None).await;
-                        } else {
-                            let why = if self.remote {
-                                self.unknown(m.error).await
-                            } else {
-                                m.error
-                            };
+            crate::supervisor::AcpFallbackDecision::Park => match m.reason {
+                crate::loop_::FallbackReason::UsageLimit => {
+                    match self.park_usage_limit(&m.error, &me).await {
+                        Park::Parked => {}
+                        Park::Exhausted(why) => {
                             self.finish("error", Some(why)).await;
+                            self.next(&me).await;
                         }
-                        self.next(&me).await;
+                        Park::Declined => {
+                            if m.from_update_text {
+                                self.finish("end_turn", None).await;
+                            } else {
+                                let why = if self.remote {
+                                    self.unknown(m.error).await
+                                } else {
+                                    m.error
+                                };
+                                self.finish("error", Some(why)).await;
+                            }
+                            self.next(&me).await;
+                        }
                     }
                 }
-            }
+                crate::loop_::FallbackReason::ServerError => {
+                    let why = if self.remote {
+                        self.unknown(m.error).await
+                    } else {
+                        m.error
+                    };
+                    self.finish("error", Some(why)).await;
+                    self.next(&me).await;
+                }
+            },
             crate::supervisor::AcpFallbackDecision::SameHarness {
                 model,
                 from_label,
@@ -3665,17 +3702,18 @@ impl Message<UsageLimitFallbackDecision> for AcpChild {
                 }
                 match self.apply_option("model", &model).await {
                     Ok(_) => {
+                        let why = m.reason.label();
                         tracing::info!(
                             session = %self.id,
                             from = %from_label,
                             to = %to_label,
                             step,
                             of = total,
-                            "model fallback: usage limit on {from_label}; continuing on {to_label}: {}",
+                            "model fallback: {why} on {from_label}; continuing on {to_label}: {}",
                             m.error
                         );
                         let notice = format!(
-                            "model fallback: {from_label} hit a usage limit; continuing on {to_label} (fallback {step} of {total})"
+                            "model fallback: {from_label} hit a {why}; continuing on {to_label} (fallback {step} of {total})"
                         );
                         if let Err(e) = self.store.record_error(self.id, &notice).await {
                             tracing::warn!(session = %self.id, "model fallback: record_error: {e:#}");
@@ -3723,6 +3761,7 @@ impl Message<UsageLimitFallbackDecision> for AcpChild {
                                 to_label,
                                 step,
                                 total,
+                                reason: m.reason,
                                 error: m.error,
                                 from_update_text: m.from_update_text,
                             },
@@ -3747,6 +3786,7 @@ impl Message<UsageLimitFallbackDecision> for AcpChild {
                         to_label,
                         step,
                         total,
+                        reason: m.reason,
                         error: m.error,
                         from_update_text: m.from_update_text,
                     },

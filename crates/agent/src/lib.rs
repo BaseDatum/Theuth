@@ -5393,6 +5393,10 @@ pub struct AgentConfig {
     /// Interrupted-reply recoveries per turn — a stalled stream or the output
     /// token cap — before the turn stops with an error (36 §2.4, §2.6).
     pub max_salvages: u32,
+    /// Seconds before a session that stepped onto a fallback model after a
+    /// provider server error tries its primary model again on the next fresh
+    /// turn. Default: 3600 (1 hour).
+    pub fallback_revert_secs: u64,
     /// Tool calls between harness "status check" nudges asking the model to call
     /// `set_status` (212 §10); the first nudge comes after 2 calls. `0` = off.
     pub status_every: u32,
@@ -5515,6 +5519,7 @@ impl Default for AgentConfig {
             max_tool_rounds: 32,
             stream_idle_secs: 120,
             max_salvages: 2,
+            fallback_revert_secs: 3600,
             status_every: 8,
             status_tool: true,
             auto_title: true,
