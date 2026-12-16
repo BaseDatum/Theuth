@@ -74,6 +74,7 @@ import { Route as WhiteboardsIdRouteImport } from './routes/whiteboards_.$id'
 import { Route as AgentsNameIndexRouteImport } from './routes/agents.$name.index'
 import { Route as AgentsNameTabRouteImport } from './routes/agents.$name.$tab'
 import { Route as CodemapSessionRootRouteImport } from './routes/codemap.$session.$root'
+import { Route as DecksIdSplatRouteImport } from './routes/decks_.$id.$'
 import { Route as PtySessionJobRouteImport } from './routes/pty.$session.$job'
 import { Route as RoutinesNameIndexRouteImport } from './routes/routines.$name.index'
 import { Route as RoutinesNameSectionRouteImport } from './routes/routines.$name.$section'
@@ -408,6 +409,11 @@ const CodemapSessionRootRoute = CodemapSessionRootRouteImport.update({
   path: '/codemap/$session/$root',
   getParentRoute: () => rootRouteImport,
 } as any)
+const DecksIdSplatRoute = DecksIdSplatRouteImport.update({
+  id: '/$',
+  path: '/$',
+  getParentRoute: () => DecksIdRoute,
+} as any)
 const PtySessionJobRoute = PtySessionJobRouteImport.update({
   id: '/pty/$session/$job',
   path: '/pty/$session/$job',
@@ -480,7 +486,7 @@ export interface FileRoutesByFullPath {
   '/autoresearch/new': typeof AutoresearchNewRoute
   '/c/$session': typeof CSessionRoute
   '/cloud/new': typeof CloudNewRoute
-  '/decks/$id': typeof DecksIdRoute
+  '/decks/$id': typeof DecksIdRouteWithChildren
   '/diff/$session': typeof DiffSessionRoute
   '/file/$session': typeof FileSessionRoute
   '/graphs/$name': typeof GraphsNameRoute
@@ -515,6 +521,7 @@ export interface FileRoutesByFullPath {
   '/tasks/': typeof TasksIndexRoute
   '/agents/$name/$tab': typeof AgentsNameTabRoute
   '/codemap/$session/$root': typeof CodemapSessionRootRoute
+  '/decks/$id/$': typeof DecksIdSplatRoute
   '/pty/$session/$job': typeof PtySessionJobRoute
   '/routines/$name/$section': typeof RoutinesNameSectionRoute
   '/routines/$name/graph': typeof RoutinesNameGraphRoute
@@ -554,7 +561,7 @@ export interface FileRoutesByTo {
   '/autoresearch/new': typeof AutoresearchNewRoute
   '/c/$session': typeof CSessionRoute
   '/cloud/new': typeof CloudNewRoute
-  '/decks/$id': typeof DecksIdRoute
+  '/decks/$id': typeof DecksIdRouteWithChildren
   '/diff/$session': typeof DiffSessionRoute
   '/file/$session': typeof FileSessionRoute
   '/graphs/$name': typeof GraphsNameRoute
@@ -589,6 +596,7 @@ export interface FileRoutesByTo {
   '/tasks': typeof TasksIndexRoute
   '/agents/$name/$tab': typeof AgentsNameTabRoute
   '/codemap/$session/$root': typeof CodemapSessionRootRoute
+  '/decks/$id/$': typeof DecksIdSplatRoute
   '/pty/$session/$job': typeof PtySessionJobRoute
   '/routines/$name/$section': typeof RoutinesNameSectionRoute
   '/routines/$name/graph': typeof RoutinesNameGraphRoute
@@ -630,7 +638,7 @@ export interface FileRoutesById {
   '/autoresearch/new': typeof AutoresearchNewRoute
   '/c/$session': typeof CSessionRoute
   '/cloud/new': typeof CloudNewRoute
-  '/decks_/$id': typeof DecksIdRoute
+  '/decks_/$id': typeof DecksIdRouteWithChildren
   '/diff/$session': typeof DiffSessionRoute
   '/file/$session': typeof FileSessionRoute
   '/graphs/$name': typeof GraphsNameRoute
@@ -665,6 +673,7 @@ export interface FileRoutesById {
   '/tasks/': typeof TasksIndexRoute
   '/agents/$name/$tab': typeof AgentsNameTabRoute
   '/codemap/$session/$root': typeof CodemapSessionRootRoute
+  '/decks_/$id/$': typeof DecksIdSplatRoute
   '/pty/$session/$job': typeof PtySessionJobRoute
   '/routines/$name/$section': typeof RoutinesNameSectionRoute
   '/routines/$name/graph': typeof RoutinesNameGraphRoute
@@ -742,6 +751,7 @@ export interface FileRouteTypes {
     | '/tasks/'
     | '/agents/$name/$tab'
     | '/codemap/$session/$root'
+    | '/decks/$id/$'
     | '/pty/$session/$job'
     | '/routines/$name/$section'
     | '/routines/$name/graph'
@@ -816,6 +826,7 @@ export interface FileRouteTypes {
     | '/tasks'
     | '/agents/$name/$tab'
     | '/codemap/$session/$root'
+    | '/decks/$id/$'
     | '/pty/$session/$job'
     | '/routines/$name/$section'
     | '/routines/$name/graph'
@@ -891,6 +902,7 @@ export interface FileRouteTypes {
     | '/tasks/'
     | '/agents/$name/$tab'
     | '/codemap/$session/$root'
+    | '/decks_/$id/$'
     | '/pty/$session/$job'
     | '/routines/$name/$section'
     | '/routines/$name/graph'
@@ -929,7 +941,7 @@ export interface RootRouteChildren {
   AskSessionRoute: typeof AskSessionRoute
   CSessionRoute: typeof CSessionRoute
   CloudNewRoute: typeof CloudNewRoute
-  DecksIdRoute: typeof DecksIdRoute
+  DecksIdRoute: typeof DecksIdRouteWithChildren
   DiffSessionRoute: typeof DiffSessionRoute
   FileSessionRoute: typeof FileSessionRoute
   GraphsNameRoute: typeof GraphsNameRoute
@@ -1430,6 +1442,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof CodemapSessionRootRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/decks_/$id/$': {
+      id: '/decks_/$id/$'
+      path: '/$'
+      fullPath: '/decks/$id/$'
+      preLoaderRoute: typeof DecksIdSplatRouteImport
+      parentRoute: typeof DecksIdRoute
+    }
     '/pty/$session/$job': {
       id: '/pty/$session/$job'
       path: '/pty/$session/$job'
@@ -1529,6 +1548,17 @@ const KnowledgeRouteWithChildren = KnowledgeRoute._addFileChildren(
   KnowledgeRouteChildren,
 )
 
+interface DecksIdRouteChildren {
+  DecksIdSplatRoute: typeof DecksIdSplatRoute
+}
+
+const DecksIdRouteChildren: DecksIdRouteChildren = {
+  DecksIdSplatRoute: DecksIdSplatRoute,
+}
+
+const DecksIdRouteWithChildren =
+  DecksIdRoute._addFileChildren(DecksIdRouteChildren)
+
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   AgentGraphRoute: AgentGraphRoute,
@@ -1556,7 +1586,7 @@ const rootRouteChildren: RootRouteChildren = {
   AskSessionRoute: AskSessionRoute,
   CSessionRoute: CSessionRoute,
   CloudNewRoute: CloudNewRoute,
-  DecksIdRoute: DecksIdRoute,
+  DecksIdRoute: DecksIdRouteWithChildren,
   DiffSessionRoute: DiffSessionRoute,
   FileSessionRoute: FileSessionRoute,
   GraphsNameRoute: GraphsNameRoute,
