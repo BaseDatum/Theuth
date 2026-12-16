@@ -3,6 +3,7 @@ import { useQuerySupport } from '@/rpc/capabilities'
 // last said there, and the fixed action bar at the bottom.
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
+import { Check, Link2 } from 'lucide-react'
 import { type ReactNode, useState } from 'react'
 import { title } from '@/components/chat/broadcast'
 import { snoozeUntil } from '@/components/hud/model'
@@ -10,6 +11,8 @@ import { age } from '@/components/tasks/helpers'
 import { itemHome } from '@/components/tasks/home'
 import { useMesh, useTask, useTasks } from '@/components/tasks/queries'
 import { Button } from '@/components/ui/button'
+import { attentionDeepLink } from '@/lib/deep-links'
+import { copyDeepLink } from '@/lib/open-deep-link'
 import { queryKeys, useApi } from '@/lib/rpc'
 import type { AttentionItem } from "@/rpc/bindings/method.roster.output"
 import { clampText, lastAssistantBefore, pathText } from './model'
@@ -32,6 +35,14 @@ export function Source({ item }: { item: AttentionItem }) {
   const task = useTask(item.task ?? '', item.task !== null)
   const on = itemHome(item.task, useTasks().data, useMesh().data)
   const from = pathText(item) || (item.session ? title(item.session, sessions.data, item.session.slice(0, 8)) : '')
+  const [copied, setCopied] = useState(false)
+  const copyLink = () => {
+    void copyDeepLink(attentionDeepLink(item.id), 'attention link').then((ok) => {
+      if (!ok) return
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 1500)
+    })
+  }
   return (
     <div className="flex flex-col gap-1.5">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-fg-tertiary">
@@ -52,6 +63,17 @@ export function Source({ item }: { item: AttentionItem }) {
             </Link>
           </Button>
         )}
+        <Button
+          type="button"
+          size="icon-xs"
+          variant="ghost"
+          aria-label="Copy link"
+          title="Copy link"
+          className={item.task ? 'text-fg-tertiary hover:text-foreground' : 'ml-auto text-fg-tertiary hover:text-foreground'}
+          onClick={copyLink}
+        >
+          {copied ? <Check className="size-3.5 text-success" /> : <Link2 className="size-3.5" />}
+        </Button>
         {item.task && (
           <Link to="/tasks/$id" params={{ id: item.task_key ?? item.task }} className="ml-auto inline-flex min-w-0 items-center gap-1.5 truncate text-fg-secondary hover:underline">
             {(item.task_key ?? task.data?.key) && (

@@ -5,6 +5,7 @@ import type { InvokeActionOptions } from '@/components/chat/surface/deck-context
 import { encode as encodeBase64 } from '@/lib/base64'
 import { rasterize } from '@/lib/diagram-export'
 import { fitPng } from '@/lib/fence-snapshot'
+import { openDeepLink } from '@/lib/open-deep-link'
 import { type Appearance, pageDefaults, pageThemeFor, useHtmlPageTheme } from '@/lib/page-theme'
 import { pageDrop, pagePut } from '@/lib/pages'
 import { isTauri } from '@/lib/tauri'
@@ -85,6 +86,8 @@ type Props = {
     args: Record<string, unknown>,
     opts?: InvokeActionOptions,
   ) => Promise<InteractResponse | null> | void
+  /** Optional override for `window.theuthDeck.open(route)` (defaults to `openDeepLink`). */
+  onOpen?: (path: string) => void
 }
 
 type FrameSource =
@@ -115,6 +118,7 @@ export const DeckHtmlSection = forwardRef<DeckHtmlSectionHandle, Props>(function
     pinned = false,
     interactive = true,
     onAction,
+    onOpen,
   },
   ref,
 ) {
@@ -183,6 +187,8 @@ export const DeckHtmlSection = forwardRef<DeckHtmlSectionHandle, Props>(function
   maxHeightRef.current = maxHeight
   const onActionRef = useRef(onAction)
   onActionRef.current = onAction
+  const onOpenRef = useRef(onOpen)
+  onOpenRef.current = onOpen
   const pinnedRef = useRef(pinned)
   pinnedRef.current = pinned
   const interactiveRef = useRef(interactive)
@@ -414,6 +420,11 @@ export const DeckHtmlSection = forwardRef<DeckHtmlSectionHandle, Props>(function
             return
           }
           entry.reject(new Error('invalid snapshot response'))
+        },
+        onOpen: (path) => {
+          const handler = onOpenRef.current
+          if (handler) handler(path)
+          else openDeepLink(path)
         },
         onActionDenied: (requestId, reason) => {
           if (mounted) postActionResult(requestId, false, null, reason)

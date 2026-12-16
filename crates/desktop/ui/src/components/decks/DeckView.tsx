@@ -16,6 +16,7 @@ import {
   Focus,
   History,
   Layers,
+  Link2,
   MoreHorizontal,
   Palette,
   Pause,
@@ -37,6 +38,7 @@ import {
 import { type KeyboardEvent, useContext, useEffect, useMemo, useState } from 'react'
 import type { DeckInteractContextValue } from '@/components/chat/surface/deck-context'
 import { keepLibraryOrigin, useLibraryOrigin } from '@/components/library/origin'
+import { deckDeepLink } from '@/lib/deep-links'
 import { SidebarLead } from '@/components/nav/SectionBand'
 import { useInsideTile, useSetTileTitle } from '@/components/tiles/tile-context'
 import { Button } from '@/components/ui/button'
@@ -536,6 +538,9 @@ function SectionItem({
                     <ArrowDown /> Move later
                   </DropdownMenuItem>
                 )}
+                <DropdownMenuItem onSelect={() => void copyIdToClipboard('section link', deckDeepLink(deckId, section.id))}>
+                  <Link2 /> Copy link
+                </DropdownMenuItem>
                 <DropdownMenuItem onSelect={() => void copyIdToClipboard('section ID', section.id)}>
                   <Copy /> Copy ID
                 </DropdownMenuItem>
@@ -695,6 +700,8 @@ export type DeckViewProps = {
   deckId: string
   /** Optional focused section id/alias (used by whiteboard cards). */
   section?: string
+  /** Optional `#<section>` deep-link fragment: scrolls the matching section into view and highlights it. */
+  hashSection?: string
   /** Optional pinned durable snapshot id (used by whiteboard cards). */
   snapshotId?: string
   /** Compact embedded mode (e.g., whiteboard card). */
@@ -726,6 +733,7 @@ function DeckViewLive(props: DeckViewProps) {
 function DeckViewInner({
   deckId,
   section,
+  hashSection,
   snapshotId,
   embedded = false,
   interactive,
@@ -819,6 +827,24 @@ function DeckViewInner({
     if (!insideTile || embedded || !detail?.doc.title) return
     setTileTitle?.(detail.doc.title)
   }, [insideTile, embedded, detail?.doc.title, setTileTitle])
+
+  const hashMatchedSectionId = useMemo(() => {
+    if (!hashSection || !detail) return null
+    const hit = detail.doc.sections.find((s) => s.id === hashSection || s.alias === hashSection)
+    return hit?.id ?? null
+  }, [hashSection, detail])
+
+  useEffect(() => {
+    if (!hashMatchedSectionId || typeof document === 'undefined') return
+    const escaped =
+      typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+        ? CSS.escape(hashMatchedSectionId)
+        : hashMatchedSectionId.replace(/["\\]/g, '\\$&')
+    const target = document.querySelector(`[data-deck-section="${escaped}"]`)
+    if (target && typeof target.scrollIntoView === 'function') {
+      target.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+    }
+  }, [hashMatchedSectionId])
 
   const pinned = Boolean(snapshotId)
 
@@ -1864,7 +1890,7 @@ function DeckViewInner({
                   section={sec}
                   index={i}
                   total={visibleSections.length}
-                  focused={detail.doc.focus?.section === sec.id}
+                  focused={detail.doc.focus?.section === sec.id || hashMatchedSectionId === sec.id}
                   embedded={embedded}
                   pinned={pinned}
                   interactive={effectiveInteractive}
@@ -2017,6 +2043,9 @@ function DeckOverflowMenu({
             <Pencil /> Rename Deck
           </DropdownMenuItem>
         )}
+        <DropdownMenuItem onSelect={() => void copyIdToClipboard('Deck link', deckDeepLink(deckId))}>
+          <Link2 /> Copy link
+        </DropdownMenuItem>
         <DropdownMenuItem onSelect={() => void copyIdToClipboard('Deck ID', deckId)}>
           <Copy /> Copy ID
         </DropdownMenuItem>
@@ -2079,6 +2108,9 @@ function DeckOverflowMenuWithPin({
               <Pencil /> Rename Deck
             </DropdownMenuItem>
           )}
+          <DropdownMenuItem onSelect={() => void copyIdToClipboard('Deck link', deckDeepLink(deckId))}>
+            <Link2 /> Copy link
+          </DropdownMenuItem>
           <DropdownMenuItem onSelect={() => void copyIdToClipboard('Deck ID', deckId)}>
             <Copy /> Copy ID
           </DropdownMenuItem>

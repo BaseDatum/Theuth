@@ -5,6 +5,7 @@ import {
   AppWindow,
   FolderInput,
   LayoutPanelTop,
+  Link2,
   MoreHorizontal,
   Pencil,
   Pin,
@@ -38,6 +39,8 @@ import {
 import { Skeleton } from '@/components/ui/skeleton'
 import { toRef } from '@/lib/attach'
 import { resolveDefaultProject } from '@/lib/cross-space'
+import { noteDeepLink } from '@/lib/deep-links'
+import { copyDeepLink } from '@/lib/open-deep-link'
 import { inLens, lastProject, useActiveLens } from '@/lib/lens'
 import { canPopout, openPopout } from '@/lib/popout'
 import { queryKeys, useApi } from '@/lib/rpc'
@@ -414,6 +417,9 @@ function Row({
           </DropdownMenuItem>
           <DropdownMenuItem onSelect={() => setMoving(true)}>
             <FolderInput /> Move to project…
+          </DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => void copyDeepLink(noteDeepLink(note.id), 'note link')}>
+            <Link2 /> Copy link
           </DropdownMenuItem>
           {canPopout() && (
             <DropdownMenuItem onSelect={() => void openPopout({ kind: 'note', doc: note.id })}>

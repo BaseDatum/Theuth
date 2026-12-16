@@ -224,6 +224,38 @@ describe("check: strict final rules", () => {
     ]);
   });
 
+  test("OpenUrl accepts http(s), theuth:// deep links, and app routes while rejecting unsafe or unknown targets", () => {
+    const ok = check(
+      [
+        "root = Stack([a, b, c, d, e, f, g])",
+        'a = Button("Task", @OpenUrl("/tasks/01a27c87-9437-7405-b967-a26adacec86e"))',
+        'b = Button("Task URI", @OpenUrl("theuth://tasks/01a27c87-9437-7405-b967-a26adacec86e"))',
+        'c = Button("Session", @OpenUrl("/c/sess-1?cell=2"))',
+        'd = Button("Deck section", @OpenUrl("theuth://decks/d-1#sec-overview"))',
+        'e = Button("Note block", @OpenUrl("/notes/n-1#blk-9"))',
+        'f = Button("Attention", @OpenUrl("theuth://attention/ask:abc:1"))',
+        'g = Button("Settings", @OpenUrl("/settings/appearance"))',
+      ].join("\n"),
+      [],
+    );
+    expect(ok.diagnostics).toEqual([]);
+
+    const bad = check(
+      [
+        "root = Stack([a, b, c, d, e])",
+        'a = Button("Quit", @OpenUrl("theuth://quit"))',
+        'b = Button("Unknown", @OpenUrl("/not-a-real-route"))',
+        'c = Button("ProtoRel", @OpenUrl("//evil.example/tasks/1"))',
+        'd = Button("Traversal", @OpenUrl("/tasks/../secrets"))',
+        'e = Button("Data", @OpenUrl("data:text/html,hi"))',
+      ].join("\n"),
+      [],
+    );
+    expect(
+      bad.diagnostics.filter((d) => d.code === "invalid-action").map((d) => d.at),
+    ).toEqual(["a", "b", "c", "d", "e"]);
+  });
+
   test("library actions are steps with their declared arity", () => {
     const ok = check(
       'root = Card([a, b])\na = Button("copy", @CopyToClipboard("text"))\nb = Button("both", Action([@CopyToClipboard("t"), @OpenUrl("https://example.com")]))',

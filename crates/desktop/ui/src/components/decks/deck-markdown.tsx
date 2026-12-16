@@ -6,6 +6,8 @@ import { MermaidFence } from '@/components/chat/Mermaid'
 import { rehypePlugins } from '@/components/chat/MessageAssistant'
 import { JsonRenderFence } from '@/components/chat/surface/JsonRenderFence'
 import { MarkdownTd } from '@/components/chat/surface/registry'
+import { parseDeepLink } from '@/lib/deep-links'
+import { openDeepLink } from '@/lib/open-deep-link'
 import { lookupPath } from './DeckSurfaceSection'
 
 const PLACEHOLDER_RE = /\{\{([^}|]+?)(?:\|([^}]*))?\}\}/g
@@ -87,6 +89,23 @@ function DeckMarkdownLink({
   href,
   children,
 }: ComponentProps<'a'> & { node?: unknown }) {
+  const deep = parseDeepLink(href)
+  if (deep) {
+    return (
+      <a
+        href={deep.theuthUrl}
+        data-deck-deep-link={deep.path}
+        className="underline underline-offset-2"
+        onClick={(e) => {
+          e.preventDefault()
+          e.stopPropagation()
+          openDeepLink(deep.path)
+        }}
+      >
+        {children}
+      </a>
+    )
+  }
   if (!isSafeDeckExternalUrl(href)) {
     return (
       <span data-deck-blocked-link className="text-fg-tertiary">
@@ -132,7 +151,7 @@ const buildDeckMarkdownRehype = (): PluggableList => rehypePlugins
           ...cfg,
           protocols: {
             ...cfg.protocols,
-            href: ['http', 'https'],
+            href: ['http', 'https', 'theuth'],
             src: ['data'],
           },
         },
@@ -146,8 +165,8 @@ const buildDeckMarkdownRehype = (): PluggableList => rehypePlugins
           ...cfg,
           defaultOrigin: 'https://deck.invalid',
           allowedImagePrefixes: ['data:image/'],
-          allowedLinkPrefixes: ['http://', 'https://'],
-          allowedProtocols: ['http:', 'https:'],
+          allowedLinkPrefixes: ['http://', 'https://', 'theuth://'],
+          allowedProtocols: ['http:', 'https:', 'theuth:'],
           allowDataImages: true,
         },
       ]

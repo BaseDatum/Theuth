@@ -2774,8 +2774,8 @@ export function applyLayoutOp(
 
       if (!ws) {
         if (!navigate) return { kind: 'failed', reason: 'workspace is not mounted' }
-        pendingDrop = { payload: { kind: 'view', path, title }, edge }
-        navigate(session ? `/c/${encodeURIComponent(session)}` : '/new')
+        pendingDrop = { payload: { kind: 'view', path, title }, edge, select: Boolean(layoutOp.focus) }
+        navigate(session ? `/c/${encodeURIComponent(session)}` : '/workspace')
         return { kind: 'done', result: { pane: leaf, path, title, reused: false } }
       }
 

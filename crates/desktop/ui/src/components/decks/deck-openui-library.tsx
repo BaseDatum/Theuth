@@ -3,6 +3,8 @@ import { library } from '@theuth/apps'
 import type { AppRendererProps } from '@theuth/apps/renderer'
 import { createElement } from 'react'
 import { copyToClipboard } from '@/components/apps/openui-actions'
+import { parseDeepLink } from '@/lib/deep-links'
+import { openDeepLink } from '@/lib/open-deep-link'
 import { openLink } from '@/lib/open-link'
 import { notify as toast } from '@/lib/notify'
 import {
@@ -240,7 +242,9 @@ export const deckOpenUILibrary: Library = restrictForDecks(library)
 
 /**
  * Restricted OpenUI action handler for Decks:
- * - `open_url`: allows ONLY `http://` or `https://` URLs, opened through `openLink` (the system browser or theuth's tile)
+ * - `open_url`: allows `http://` / `https://` URLs (through `openLink`) and valid `theuth://` or app-relative
+ *   deep links (`/tasks/<id>`, `/c/<session>`, `/decks/<id>#<section>`, `/notes/<id>#<block>`, `/attention/<item>`,
+ *   `/settings/...`) opened in a pane beside the current one via `openDeepLink`
  * - `CopyToClipboard`: copies string text locally
  * - `continue_conversation` (`@ToAssistant`): strictly inert in Decks (no chat draft, no navigation, no RPC)
  */
@@ -249,6 +253,7 @@ export function handleDeckOpenUIAction(
   open: (url: string) => void = (u) => {
     void openLink(u)
   },
+  openDeep: (path: string) => boolean = (p) => openDeepLink(p),
 ): boolean {
   if (ev.type === 'open_url') {
     const url = ev.params?.url
@@ -256,7 +261,11 @@ export function handleDeckOpenUIAction(
       open(url.trim())
       return true
     }
-    toast.error('Only http(s) links can open from a Deck')
+    const parsed = parseDeepLink(url)
+    if (parsed) {
+      return openDeep(parsed.path)
+    }
+    toast.error('Only http(s) or theuth deep links can open from a Deck')
     return false
   }
   if (ev.type === 'CopyToClipboard') {

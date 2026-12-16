@@ -1,4 +1,4 @@
-import { ChevronRight, MoreHorizontal } from 'lucide-react'
+import { ChevronRight, Link2, MoreHorizontal } from 'lucide-react'
 import { useRef } from 'react'
 import { Button } from '@/components/ui/button'
 import {
@@ -11,6 +11,8 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
+import { taskDeepLink } from '@/lib/deep-links'
+import { copyDeepLink } from '@/lib/open-deep-link'
 import { cn } from '@/lib/utils'
 import type { Task } from "@/rpc/bindings/method.roster.output"
 import { homeTargets } from './home'
@@ -79,6 +81,9 @@ export function TaskMenu({ task, onCancel }: { task: Task; onCancel: (() => void
             </DropdownMenuSubContent>
           </DropdownMenuSub>
         )}
+        <DropdownMenuItem onSelect={() => void copyDeepLink(taskDeepLink(task.id), 'task link')}>
+          <Link2 /> Copy link
+        </DropdownMenuItem>
         <DropdownMenuItem onSelect={() => void navigator.clipboard.writeText(task.id)}>Copy task id</DropdownMenuItem>
         {onCancel && (
           <>
@@ -110,26 +115,35 @@ export function MoveButton({ task }: { task: Task }) {
   )
 }
 
-/** A board card's ⋯: only Move to ▸ (the card has no other actions). Hidden when there is nowhere to move it. */
+/** A board card's ⋯: Copy link (always) and Move to ▸ (when other homes exist). */
 export function CardMenu({ task }: { task: Task }) {
   const { targets, refresh } = useTargets(task)
-  if (targets.length === 0) return null
   return (
     // The menu portals out of the card's link in the DOM but not in React: keep its pointer events off the card (drag, open).
     <span className="absolute top-1.5 right-1.5" onPointerDown={(e) => e.stopPropagation()} onClick={(e) => e.stopPropagation()}>
       <DropdownMenu onOpenChange={refresh}>
         <DropdownMenuTrigger asChild>
-          <Button variant="ghost" size="icon-xs" aria-label="Move task menu">
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            aria-label="Task actions"
+            className="opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100 pointer-coarse:opacity-100"
+          >
             <MoreHorizontal />
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="w-64">
-          <DropdownMenuSub>
-            <DropdownMenuSubTrigger>Move to</DropdownMenuSubTrigger>
-            <DropdownMenuSubContent className="w-64">
-              <MoveItems task={task} />
-            </DropdownMenuSubContent>
-          </DropdownMenuSub>
+          <DropdownMenuItem onSelect={() => void copyDeepLink(taskDeepLink(task.id), 'task link')}>
+            <Link2 /> Copy link
+          </DropdownMenuItem>
+          {targets.length > 0 && (
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger>Move to</DropdownMenuSubTrigger>
+              <DropdownMenuSubContent className="w-64">
+                <MoveItems task={task} />
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+          )}
         </DropdownMenuContent>
       </DropdownMenu>
     </span>

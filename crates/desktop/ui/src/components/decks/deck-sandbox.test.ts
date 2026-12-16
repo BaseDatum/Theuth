@@ -785,3 +785,104 @@ describe('Deck interactive json-render components isolation & L1 control/args ha
     }
   })
 })
+
+describe('Deck HTML section deep-link bridge (window.theuthDeck.open & strict CSP)', () => {
+  it('parseDeckGuestIntent validates kind=open against canonical deep links and rejects external/unsafe URLs', () => {
+    expect(
+      parseDeckGuestIntent(
+        { channel: DECK_BRIDGE_CHANNEL, nonce: 'n1', kind: 'open', url: '/tasks/t-1' },
+        'n1',
+      ),
+    ).toEqual({ kind: 'open', url: '/tasks/t-1' })
+
+    expect(
+      parseDeckGuestIntent(
+        { channel: DECK_BRIDGE_CHANNEL, nonce: 'n1', kind: 'open', url: 'theuth://c/s-9?cell=2' },
+        'n1',
+      ),
+    ).toEqual({ kind: 'open', url: '/c/s-9?cell=2' })
+
+    expect(
+      parseDeckGuestIntent(
+        { channel: DECK_BRIDGE_CHANNEL, nonce: 'n1', kind: 'open', url: 'theuth://decks/dk-1#sec-ops' },
+        'n1',
+      ),
+    ).toEqual({ kind: 'open', url: '/decks/dk-1#sec-ops' })
+
+    for (const bad of [
+      'https://evil.example/leak',
+      'javascript:alert(1)',
+      'theuth://quit',
+      '/tasks/../secrets',
+      '/does-not-exist',
+      '//evil.example/tasks/1',
+    ]) {
+      expect(
+        parseDeckGuestIntent({ channel: DECK_BRIDGE_CHANNEL, nonce: 'n1', kind: 'open', url: bad }, 'n1'),
+      ).toBeNull()
+    }
+  })
+
+  it('handleDeckHtmlMessage enforces origin, source, nonce, focus, userActivation, interactivity, and rate limit on kind=open', () => {
+    const frameWin = { id: 'frame' }
+    const onReady = vi.fn()
+    const onOpen = vi.fn()
+    const limiter = createGuestActionRateLimiter(2, 2_000)
+    const openMsg = { channel: DECK_BRIDGE_CHANNEL, nonce: 'n1', kind: 'open', url: 'theuth://tasks/t-42' }
+
+    // Unfocused or inactive userActivation rejected
+    expect(
+      handleDeckHtmlMessage(
+        { source: frameWin, origin: 'null', data: openMsg },
+        { expectedSource: frameWin, expectedNonce: 'n1', focused: false, userActivationActive: true, onReady, onOpen },
+      ),
+    ).toBe(false)
+    expect(
+      handleDeckHtmlMessage(
+        { source: frameWin, origin: 'null', data: openMsg },
+        { expectedSource: frameWin, expectedNonce: 'n1', focused: true, userActivationActive: false, onReady, onOpen },
+      ),
+    ).toBe(false)
+    // Non-interactive preview rejected
+    expect(
+      handleDeckHtmlMessage(
+        { source: frameWin, origin: 'null', data: openMsg },
+        {
+          expectedSource: frameWin,
+          expectedNonce: 'n1',
+          focused: true,
+          userActivationActive: true,
+          interactive: false,
+          onReady,
+          onOpen,
+        },
+      ),
+    ).toBe(false)
+
+    // Trusted click succeeds up to rate limit (even on pinned read-only snapshots)
+    const now = 10_000
+    const ctx = {
+      expectedSource: frameWin,
+      expectedNonce: 'n1',
+      focused: true,
+      userActivationActive: true,
+      pinned: true,
+      allowAction: () => limiter.allow(now),
+      onReady,
+      onOpen,
+    }
+    expect(handleDeckHtmlMessage({ source: frameWin, origin: 'null', data: openMsg }, ctx)).toBe(true)
+    expect(handleDeckHtmlMessage({ source: frameWin, origin: 'null', data: openMsg }, ctx)).toBe(true)
+    expect(handleDeckHtmlMessage({ source: frameWin, origin: 'null', data: openMsg }, ctx)).toBe(false)
+    expect(onOpen).toHaveBeenCalledTimes(2)
+    expect(onOpen).toHaveBeenCalledWith('/tasks/t-42')
+  })
+
+  it('injected bridge script exposes window.theuthDeck.open(route) without loosening CSP', () => {
+    const doc = buildDeckHtmlDocument('<button id="b">Open</button>', 'nonce-abc')
+    expect(doc).toContain(`content="${DECK_HTML_CSP}"`)
+    expect(doc).toContain("connect-src 'none'")
+    expect(doc).toContain('open: function(route)')
+    expect(doc).toContain('kind: "open"')
+  })
+})

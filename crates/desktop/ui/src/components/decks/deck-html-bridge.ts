@@ -1,3 +1,4 @@
+import { MAX_DEEP_LINK_CHARS, parseDeepLink } from '@/lib/deep-links'
 import {
   captureFrameSnapshotInDom,
   MAX_SNAPSHOT_PNG_BASE64,
@@ -156,6 +157,7 @@ export type DeckGuestIntent =
   | { kind: 'resize'; height: number }
   | { kind: 'error'; message: string; line?: number; source?: string }
   | { kind: 'action'; action: string; args: Record<string, unknown>; requestId?: string }
+  | { kind: 'open'; url: string }
   | DeckHtmlSnapshotIntent
 
 /** Generate a cryptographically random 128-bit hex nonce (never falls back to `Math.random`). */
@@ -414,6 +416,15 @@ export function parseDeckGuestIntent(raw: unknown, expectedNonce: string): DeckG
     return null
   }
 
+  if (msg.kind === 'open') {
+    if (typeof msg.url !== 'string') return null
+    const rawUrl = msg.url.trim()
+    if (!rawUrl || rawUrl.length > MAX_DEEP_LINK_CHARS) return null
+    const parsed = parseDeepLink(rawUrl)
+    if (!parsed) return null
+    return { kind: 'open', url: parsed.path }
+  }
+
   // `control` and any other intent kinds are strictly rejected from guest HTML.
   return null
 }
@@ -463,6 +474,8 @@ export type DeckHtmlMessageContext = {
   onAction?: (action: string, args: Record<string, unknown>, requestId?: string) => void
   /** Notified when an otherwise authenticated action intent with `requestId` is denied by host guards. */
   onActionDenied?: (requestId: string, reason: string) => void
+  /** Notified when the guest invokes `window.theuthDeck.open(route)` or clicks an in-app deep link. */
+  onOpen?: (path: string) => void
   /** Notified when the iframe replies to a host-initiated `kind: "snapshot"` request. */
   onSnapshot?: (res: DeckHtmlSnapshotIntent) => void
 }
@@ -509,6 +522,15 @@ export function handleDeckHtmlMessage(
 
   if (intent.kind === 'snapshot') {
     ctx.onSnapshot?.(intent)
+    return true
+  }
+
+  if (intent.kind === 'open') {
+    if (ctx.interactive === false) return false
+    if (!ctx.onOpen) return false
+    if (!ctx.focused || !ctx.userActivationActive) return false
+    if (ctx.allowAction && !ctx.allowAction()) return false
+    ctx.onOpen(intent.url)
     return true
   }
 
@@ -665,6 +687,17 @@ export function buildBridgeScriptSource(nonce: string): string {
       };
     }
   } catch (_) {}
+  function postOpen(url) {
+    if (typeof url !== "string") return false;
+    var trimmed = url.trim();
+    if (!trimmed || !window.parent) return false;
+    try {
+      window.parent.postMessage({ channel: CH, nonce: NONCE, kind: "open", url: trimmed }, "*");
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
   document.addEventListener("click", function(ev) {
     var target = ev.target;
     var el = target && target.closest ? target.closest("a, area") : null;
@@ -678,6 +711,9 @@ export function buildBridgeScriptSource(nonce: string): string {
     if (href && href.charAt(0) !== "#") {
       ev.preventDefault();
       ev.stopImmediatePropagation();
+      if (/^theuth:\\/\\//i.test(href) || (href.charAt(0) === "/" && href.charAt(1) !== "/")) {
+        postOpen(href);
+      }
     }
   }, true);
   document.addEventListener("submit", function(ev) {
@@ -821,6 +857,9 @@ export function buildBridgeScriptSource(nonce: string): string {
     },
     getTheme: function() {
       return currentTheme;
+    },
+    open: function(route) {
+      return postOpen(route);
     },
     action: function(name, args) {
       if (typeof name !== "string" || !name) {

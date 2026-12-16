@@ -37,6 +37,112 @@ export const generatedLibrary = generated as GeneratedLibrary;
 export const libraryHash: string = generatedLibrary.hash;
 
 const ROOT_ID = "root";
+const MAX_DEEP_LINK_CHARS = 512;
+const DEEP_LINK_CONTROL_OR_WS = /[\s\u0000-\u001f\u007f]/;
+const DEEP_LINK_EXACT_PATHS = new Set<string>([
+  "/new",
+  "/attention",
+  "/agents",
+  "/agents/new",
+  "/projects",
+  "/tasks",
+  "/tasks/graph",
+  "/routines",
+  "/routines/new",
+  "/graphs",
+  "/autoresearch",
+  "/autoresearch/new",
+  "/artifacts",
+  "/knowledge",
+  "/skills",
+  "/notes",
+  "/whiteboards",
+  "/decks",
+  "/terminals",
+  "/notebooks",
+  "/meetings",
+  "/meetings/new",
+  "/meetings/briefs",
+  "/secrets",
+  "/vault",
+  "/vault/environments",
+  "/costs",
+  "/search",
+  "/settings",
+  "/library",
+  "/tools",
+]);
+const DEEP_LINK_PARAM_PATTERNS: readonly RegExp[] = [
+  /^\/(?:c|sessions|session)\/[^/]+$/,
+  /^\/projects\/[^/]+$/,
+  /^\/tasks\/[^/]+$/,
+  /^\/items\/[^/]+$/,
+  /^\/notebooks\/[^/]+$/,
+  /^\/notes\/[^/]+$/,
+  /^\/agents\/[^/]+(?:\/[^/]+)?$/,
+  /^\/routines\/[^/]+(?:\/[^/]+)?$/,
+  /^\/graphs\/[^/]+$/,
+  /^\/meetings\/[^/]+$/,
+  /^\/autoresearch\/[^/]+$/,
+  /^\/whiteboards\/[^/]+$/,
+  /^\/decks\/[^/]+$/,
+  /^\/terminals\/[^/]+$/,
+  /^\/terminal\/[^/]+\/[^/]+$/,
+  /^\/knowledge\/.+$/,
+  /^\/artifacts\/[^/]+$/,
+  /^\/attention\/[^/]+$/,
+  /^\/skills\/[^/]+$/,
+  /^\/sources\/[^/]+$/,
+  /^\/vault\/environments\/[^/]+$/,
+  /^\/settings\/environments\/[^/]+$/,
+  /^\/settings\/[^/]+$/,
+  /^\/tile\/plugin\/[^/]+$/,
+];
+
+/**
+ * `@OpenUrl` allow-list shared by app publish and Deck OpenUI static validation:
+ * accepts `http(s)://` URLs as well as canonical `theuth://...` deep links and
+ * app-relative `/...` routes (matching `lib/deep-links.ts`).
+ */
+export function isAllowedOpenUrl(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed || DEEP_LINK_CONTROL_OR_WS.test(trimmed)) return false;
+  if (/^https?:\/\//i.test(trimmed)) return true;
+  if (trimmed.length > MAX_DEEP_LINK_CHARS || trimmed.includes("..")) return false;
+
+  let candidate: string;
+  if (/^theuth:\/\//i.test(trimmed)) {
+    const body = trimmed.slice("theuth://".length);
+    if (!body || body.startsWith("/")) return false;
+    const rawPath = body.split(/[?#]/, 1)[0] ?? "";
+    const stripped =
+      rawPath.endsWith("/") && rawPath.length > 1
+        ? rawPath.slice(0, -1)
+        : rawPath;
+    if (stripped === "quit" || stripped.startsWith("quit/")) return false;
+    // Strip optional `@mm:ss` / `@h:mm:ss` time locator on meetings/sources citations.
+    const withoutTime =
+      stripped.startsWith("meetings/") || stripped.startsWith("sources/")
+        ? stripped.replace(/@(?:\d+:)?\d{1,2}:\d{2}$/, "")
+        : stripped;
+    candidate = `/${withoutTime}`;
+  } else if (trimmed.startsWith("/") && !trimmed.startsWith("//")) {
+    const rawPath = trimmed.split(/[?#]/, 1)[0] ?? "";
+    candidate =
+      rawPath.endsWith("/") && rawPath.length > 1
+        ? rawPath.slice(0, -1)
+        : rawPath;
+    // `/items/<id>` is only a `theuth://items/<id>` citation alias, not a direct router path.
+    if (candidate.startsWith("/items/")) return false;
+  } else {
+    return false;
+  }
+
+  return (
+    DEEP_LINK_EXACT_PATHS.has(candidate) ||
+    DEEP_LINK_PARAM_PATTERNS.some((re) => re.test(candidate))
+  );
+}
 /**
  * Positional index of `onSelect` per diagram component (123 §6): the wire props in catalog order, then
  * `highlight`, then `onSelect`; `Graph` keeps 65's order (`nodes, edges, groups, direction, highlight, onSelect, …`).
@@ -357,10 +463,10 @@ function analyze(source: string, tools: ToolSnapshot[]): CheckResult {
           const url = n.args[0];
           if (n.args.length !== 1 || !url)
             push("invalid-action", "@OpenUrl takes exactly one url", s.id);
-          else if (url.k === "Str" && !/^https?:\/\//i.test(url.v))
+          else if (url.k === "Str" && !isAllowedOpenUrl(url.v))
             push(
               "invalid-action",
-              `@OpenUrl requires an http(s) url, got "${url.v}"`,
+              `@OpenUrl requires an http(s) url or valid theuth deep link, got "${url.v}"`,
               s.id,
             );
           break;

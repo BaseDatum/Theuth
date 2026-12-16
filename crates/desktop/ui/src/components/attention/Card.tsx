@@ -2,7 +2,7 @@
 // itself (Allow / Deny, a question's options, Enter secret, a reply to a stopped session) without opening the item.
 import { useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { Check, ChevronDown, Clock, EyeOff, Minus, Network } from 'lucide-react'
+import { Check, ChevronDown, Clock, EyeOff, Link2, Minus, Network } from 'lucide-react'
 import { type ComponentProps, type MouseEvent, type ReactNode, memo, useState } from 'react'
 import { DoubleChip } from '@/components/chat/DoubleChip'
 import { SecretRequestCard, eventFields } from '@/components/chat/SecretRequestCard'
@@ -11,7 +11,9 @@ import { ATTENTION_KEY, SECRET_REQUESTS_KEY, useSecretRequestRows } from '@/comp
 import { useSandboxes } from '@/components/settings/sandbox-queries'
 import { age } from '@/components/tasks/helpers'
 import { Button } from '@/components/ui/button'
+import { attentionDeepLink } from '@/lib/deep-links'
 import { useSpaces } from '@/lib/lens'
+import { copyDeepLink } from '@/lib/open-deep-link'
 import { cn } from '@/lib/utils'
 import type { AttentionItem } from '@/rpc/bindings/method.roster.output'
 import { useSecretRequests } from '@/store/approvals'
@@ -79,8 +81,21 @@ function Frame({ item, now, entryKey = item.id, errorIds, stack, active, focused
   const itemSpaces = spacesForItem(item, spaces)
   const session = typeof item.session === 'string' && item.session !== '' ? item.session : null
   const graph = onShowInGraph && session !== null && (
-    <Button size="icon-xs" variant="ghost" aria-label="Show in graph" title="Show in graph" className="ml-auto text-fg-tertiary" onClick={() => onShowInGraph(session)}>
+    <Button size="icon-xs" variant="ghost" aria-label="Show in graph" title="Show in graph" className="text-fg-tertiary" onClick={() => onShowInGraph(session)}>
       <Network />
+    </Button>
+  )
+  const copyLink = (
+    <Button
+      type="button"
+      size="icon-xs"
+      variant="ghost"
+      aria-label="Copy link"
+      title="Copy link"
+      className="text-fg-tertiary opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
+      onClick={() => void copyDeepLink(attentionDeepLink(item.id), 'attention link')}
+    >
+      <Link2 />
     </Button>
   )
   const path = pathText(item)
@@ -174,10 +189,13 @@ function Frame({ item, now, entryKey = item.id, errorIds, stack, active, focused
           {detail}
           {from && <p className="truncate text-xs text-fg-tertiary">{from}</p>}
           {reason && <p className="text-xs text-fg-secondary tabular-nums">{reason}</p>}
-          {(children || graph) && (
+          {(children || graph || copyLink) && (
             <div className="flex min-w-0 flex-wrap items-center gap-1 pt-0.5">
               {children}
-              {graph}
+              <span className="ml-auto flex items-center gap-0.5">
+                {copyLink}
+                {graph}
+              </span>
             </div>
           )}
           <ItemError ids={errorIds ?? [item.id]} />
