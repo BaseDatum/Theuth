@@ -172,6 +172,25 @@ pub struct RawResponse {
     pub took_ms: u64,
 }
 
+/// Raw reply of [`Fetcher::request_feed`] (design doc 249 §4.1).
+#[derive(Clone, Debug)]
+pub struct RawFeedResponse {
+    /// Final URL after redirects.
+    pub url: String,
+    /// Set when the entire non-empty redirect chain used `301`/`308` permanent redirects.
+    pub permanent_redirect: Option<String>,
+    /// HTTP status code.
+    pub status: u16,
+    /// Response headers as `(lowercase name, value)`; non-UTF-8 values skipped.
+    pub headers: Vec<(String, String)>,
+    /// Raw body bytes, empty on `304` or when `too_large` via `Content-Length`.
+    pub body: Vec<u8>,
+    /// Whether the body exceeded the fetcher's byte cap (`too_large`).
+    pub too_large: bool,
+    /// Wall time of the request in milliseconds.
+    pub took_ms: u64,
+}
+
 /// Why a fetch produced nothing.
 #[derive(Clone, Debug, thiserror::Error)]
 pub enum FetchError {
@@ -942,6 +961,147 @@ impl Fetcher {
                 headers,
                 body,
                 truncated,
+                took_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            });
+        }
+    }
+
+    /// Conditional GET for RSS/Atom/JSON feeds (design doc 249 §4.1).
+    ///
+    /// Shares the SSRF guard, per-hop redirect check, body cap and timeout with
+    /// [`Fetcher::request`], allows cross-origin redirects (dropping the
+    /// conditional validators when the origin changes), tracks `301`/`308`
+    /// permanent redirect chains, and surfaces oversize bodies via `too_large`.
+    pub async fn request_feed(
+        &self,
+        url: &str,
+        etag: Option<&str>,
+        last_modified: Option<&str>,
+    ) -> Result<RawFeedResponse, FetchError> {
+        self.lane()
+            .request_feed_on_lane(url, etag, last_modified)
+            .await
+    }
+
+    async fn request_feed_on_lane(
+        &self,
+        url: &str,
+        etag: Option<&str>,
+        last_modified: Option<&str>,
+    ) -> Result<RawFeedResponse, FetchError> {
+        let started = Instant::now();
+        let mut current = ssrf::parse_absolute(url)?;
+        let session = current_session();
+        let guarded_client = match session {
+            Some(sid) => client::guarded_reqwest_client_for_session(&self.cfg, sid)
+                .map_err(FetchError::from)?,
+            None => None,
+        };
+        let http_client = guarded_client.as_ref().unwrap_or(&self.client);
+        let origin = current.origin();
+        let mut redirects = 0usize;
+        let mut all_permanent = true;
+        loop {
+            if let Some(sid) = session {
+                tools::guard_gate::check_http_redirect_hop(sid, current.as_str())
+                    .map_err(FetchError::Rejected)?;
+            }
+            ssrf::check_static(&current, &self.allow, self.private)?;
+            tracing::debug!(url = %current, redirects, "feed request hop");
+            let mut req = http_client.get(current.as_str()).header(
+                reqwest::header::ACCEPT,
+                "application/atom+xml, application/rss+xml, application/feed+json, application/json, application/xml, text/xml, text/html;q=0.5, */*;q=0.1",
+            );
+            if current.origin() == origin {
+                if let Some(v) = etag.map(str::trim).filter(|s| !s.is_empty())
+                    && let Ok(hv) = HeaderValue::from_str(v)
+                {
+                    req = req.header(reqwest::header::IF_NONE_MATCH, hv);
+                }
+                if let Some(v) = last_modified.map(str::trim).filter(|s| !s.is_empty())
+                    && let Ok(hv) = HeaderValue::from_str(v)
+                {
+                    req = req.header(reqwest::header::IF_MODIFIED_SINCE, hv);
+                }
+            }
+            let response = req.send().await.map_err(|e| FetchError::from_reqwest(&e))?;
+            let status = response.status();
+            if Self::is_redirect(status) {
+                if redirects >= self.max_redirects {
+                    return Err(FetchError::Rejected(format!(
+                        "{TOO_MANY_REDIRECTS} (max {})",
+                        self.max_redirects
+                    )));
+                }
+                let is_perm = matches!(
+                    status,
+                    reqwest::StatusCode::MOVED_PERMANENTLY | reqwest::StatusCode::PERMANENT_REDIRECT
+                );
+                all_permanent &= is_perm;
+                let location = response
+                    .headers()
+                    .get(reqwest::header::LOCATION)
+                    .and_then(|v| v.to_str().ok())
+                    .ok_or_else(|| FetchError::Failed("redirect missing Location header".into()))?;
+                current = current
+                    .join(location)
+                    .map_err(|e| FetchError::Failed(format!("invalid redirect Location: {e}")))?;
+                if let Some(sid) = session {
+                    tools::guard_gate::check_http_redirect_hop(sid, current.as_str())
+                        .map_err(FetchError::Rejected)?;
+                }
+                redirects += 1;
+                continue;
+            }
+            let headers = response
+                .headers()
+                .iter()
+                .filter_map(|(k, v)| Some((k.as_str().to_owned(), v.to_str().ok()?.to_owned())))
+                .collect();
+            let permanent_redirect = (redirects > 0 && all_permanent).then(|| current.to_string());
+            let took_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+            if status == reqwest::StatusCode::NOT_MODIFIED {
+                return Ok(RawFeedResponse {
+                    url: current.to_string(),
+                    permanent_redirect,
+                    status: status.as_u16(),
+                    headers,
+                    body: Vec::new(),
+                    too_large: false,
+                    took_ms,
+                });
+            }
+            let len = response.content_length();
+            if let Some(cl) = len
+                && usize::try_from(cl).is_ok_and(|n| n > self.max_bytes)
+            {
+                return Ok(RawFeedResponse {
+                    url: current.to_string(),
+                    permanent_redirect,
+                    status: status.as_u16(),
+                    headers,
+                    body: Vec::new(),
+                    too_large: true,
+                    took_ms,
+                });
+            }
+            let mut body_stream = response
+                .bytes_stream()
+                .map_err(|e| ClientError::from_reqwest(&e))
+                .boxed();
+            let (raw_body, mut truncated) = self.read_capped(None, &mut body_stream).await?;
+            let body = if truncated {
+                Vec::new()
+            } else {
+                self.inflate(raw_body, &mut truncated)
+            };
+            return Ok(RawFeedResponse {
+                url: current.to_string(),
+                permanent_redirect,
+                status: status.as_u16(),
+                headers,
+                body,
+                too_large: truncated,
                 took_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
             });
         }

@@ -24,6 +24,7 @@ pub mod date;
 pub mod download;
 pub mod engines;
 pub mod excerpt;
+pub mod feed;
 pub mod fetch;
 pub mod health;
 pub mod http;
@@ -199,6 +200,16 @@ impl runtime::Plugin for WebPlugin {
             )?
             .with_private_network(cfg.allow_private_network)?,
         );
+        let feed_fetcher = Arc::new(
+            fetch::Fetcher::new_with_timeouts(
+                &feed::feed_user_agent(),
+                feed::MAX_BYTES,
+                cfg.max_redirects,
+                feed::TIMEOUT,
+                fetch::CONNECT_TIMEOUT,
+            )?
+            .with_private_network(cfg.allow_private_network)?,
+        );
         let rt = rt.clone();
         tokio::spawn(async move {
             let mut vault_rx = secrets::watch(&rt).await;
@@ -292,6 +303,12 @@ impl runtime::Plugin for WebPlugin {
                     .ask(RegisterTool(Arc::new(http::HttpRequestTool {
                         fetcher: api_fetcher,
                         deadline: http::TIMEOUT,
+                    })))
+                    .await;
+                let _ = reg
+                    .ask(RegisterTool(Arc::new(feed::FeedFetchTool {
+                        fetcher: feed_fetcher,
+                        deadline: feed::TIMEOUT,
                     })))
                     .await;
                 let _ = reg
