@@ -195,6 +195,7 @@ mod skill_ops;
 mod roster;
 mod settings;
 mod startup;
+mod streams;
 
 // Every moved item stays reachable at `supervisor::<Name>` (glue only).
 pub(crate) use turns::*;
@@ -319,6 +320,9 @@ pub struct Agents {
     /// 238 D2: opening `messages.seq` of each session's active in-flight turn
     /// (from `TurnStarted.turn_seq`), cleared when the turn finishes or exits.
     running_turn_seq: HashMap<SessionId, i64>,
+    /// 238: session-level parallel stream registry (notice, sibling notes, auto-end)
+    /// shared across log-mode chats and user-forked streams.
+    pub(crate) streams: crate::streams::StreamRegistry,
     /// 146: the boot pass's ACP respawn queue and counts, until settled.
     #[cfg(not(target_os = "ios"))]
     boot: Option<acp_resume::Boot>,

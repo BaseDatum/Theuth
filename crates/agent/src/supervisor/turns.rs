@@ -549,47 +549,14 @@ impl Message<ForkStream> for Agents {
         m: ForkStream,
         _ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
-        if self.private_member.contains_key(&m.desk) {
-            return Err("cannot fork stream from private session".into());
+        let (id, desk_agent) = self.fork_stream_core(m.desk, &m.label).await?;
+        // Non-desk log-mode sessions have no Roster desk table; register them in the shared
+        // session-level stream registry so they get notice, sibling-note, and auto-end handling.
+        if desk_agent.is_none() {
+            let start_cost_usd = self.session_cost_usd_direct(id).await;
+            self.streams
+                .register_stream(id, m.desk, &m.label, None, start_cost_usd, true);
         }
-        let before_seq = self.running_turn_seq.get(&m.desk).copied();
-        let (id, last_seq) = self
-            .store
-            .fork_stream_before(m.desk, &m.label, before_seq)
-            .await
-            .map_err(|e| e.to_string())?;
-        self.stream_owners.insert(id, m.desk);
-        self.sync_child_defaults();
-        if let Some(max_seq) = last_seq
-            && let Err(e) = self.log_index.copy_for_fork(m.desk, id, max_seq).await
-        {
-            tracing::warn!(
-                desk = %m.desk,
-                stream = %id,
-                "fork_stream log_index copy_for_fork: {e:#}"
-            );
-        }
-        // 238 D2/D6: register the stream as a communication child of `desk`
-        // (NOT `record_fork`) so stream 0 and all streams share one communication
-        // root and discover/message each other via `discover_peers` / `send_message`.
-        self.mirror(m.desk).await;
-        if let Err(e) = self.communication.0.write().record_child(id, m.desk) {
-            tracing::error!(session = %id, desk = %m.desk, "fork_stream record_child: {e}");
-        }
-        self.search.invalidate();
-        let model = match self.store.session(m.desk).await {
-            Ok(Some(row)) => view::effective_model(&row, self.requested_models.get(&m.desk)),
-            _ => String::new(),
-        };
-        self.rt
-            .publish(AgentEvent::StreamForked {
-                desk: m.desk,
-                stream: id,
-                label: m.label,
-                fork_seq: last_seq,
-                model,
-            })
-            .await;
         Ok(id)
     }
 }
@@ -612,26 +579,7 @@ impl Message<AppendDeskLedger> for Agents {
         m: AppendDeskLedger,
         _: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
-        let gen_ = self
-            .store
-            .endless_generation(m.desk)
-            .await
-            .ok()
-            .flatten()
-            .map_or(1, |g| g.n);
-        let entry = self
-            .store
-            .ledger_add(
-                m.desk,
-                m.section,
-                &m.text,
-                gen_,
-                m.stream.as_deref(),
-                m.closed,
-            )
-            .await
-            .map_err(|e| e.to_string())?;
-        Ok(entry.id)
+        self.append_desk_ledger_inner(m).await
     }
 }
 

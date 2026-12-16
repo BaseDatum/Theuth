@@ -2,7 +2,8 @@ import { useQuery } from '@tanstack/react-query'
 import { useMemo } from 'react'
 import { EMPTY_FILTER, keys as taskKeys } from '@/components/tasks/queries'
 import { queryKeys, useApi } from '@/lib/rpc'
-import type { AgentState, SessionKind, SessionSummary } from '@/rpc/bindings/method.agent.output'
+import { isHarnessSession } from '@/lib/sessionCaps'
+import type { AgentState, MemoryMode, SessionKind, SessionSummary } from '@/rpc/bindings/method.agent.output'
 import type { Task } from '@/rpc/bindings/method.roster.output'
 import { useQuerySupport } from '@/rpc/capabilities'
 import { useScope } from '@/store/engine-scope'
@@ -90,10 +91,31 @@ export type DeskStream = {
 }
 
 /**
- * Resolve the current task for `streamId` (contract §2):
+ * Refusal reason when a session cannot fork a parallel stream, mirroring `ForkStream` and
+ * `Store::fork_stream_before` verbatim. Returns `null` when eligible (non-private native Log-mode
+ * session that is not itself a stream).
+ */
+export function parallelStreamRefusal(o: {
+  priv: boolean
+  retention?: string | null
+  harness?: string | null
+  kind?: SessionKind | null
+  streamOf?: string | null
+  memory?: MemoryMode | null
+}): string | null {
+  if (o.priv || o.retention === 'private') return 'cannot fork stream from private session'
+  if (isHarnessSession(o.harness)) return 'cannot fork an external harness session'
+  if (o.kind === 'stream' || o.streamOf != null) return 'streams cannot fork'
+  if (o.memory !== 'log') return 'desk streams require log memory mode'
+  return null
+}
+
+/**
+ * Resolve the current task or prompt label for `streamId` (contract §2):
  * 1. Checked-out task (`t.checkout?.session === streamId`)
  * 2. First `wake` entry in `slice?.entries`
- * 3. `summary.title` or `child.last` fallback
+ * 3. First `stream_start` entry's user `message` (for chat streams)
+ * 4. `summary.title` or `child.last` fallback
  */
 export function streamTaskOf(
   streamId: string,
@@ -113,6 +135,11 @@ export function streamTaskOf(
       title: wake.title ?? wake.task ?? null,
       state: wake.state ?? null,
     }
+  }
+  const start = slice?.entries.find((e): e is Extract<Entry, { kind: 'stream_start' }> => e.kind === 'stream_start')
+  const startMessage = start?.message?.trim()
+  if (startMessage) {
+    return { id: null, title: startMessage, state: null }
   }
   const title = summary?.title?.trim()
   if (title && title !== summary?.name) {
@@ -146,8 +173,7 @@ function compareStreams(a: DeskStream, b: DeskStream): number {
 }
 
 /**
- * All streams (live and archived) belonging to `deskId`.
- * Returns `[]` when `deskId` is present in `sessions` and is not a desk (`desk === null`).
+ * All streams (live and archived) belonging to `deskId` (any log-mode desk or chat session).
  */
 export function allStreamsOf(
   deskId: string,
@@ -156,9 +182,6 @@ export function allStreamsOf(
   tasks?: readonly Task[],
   slices?: Readonly<Record<string, SessionSlice>>,
 ): DeskStream[] {
-  const deskRow = sessions?.find((s) => s.id === deskId)
-  if (deskRow && deskRow.desk == null) return []
-
   const byId = new Map<string, { summary?: SessionSummary; child?: AgentInfo }>()
 
   if (sessions) {
@@ -424,10 +447,10 @@ export function useDeskStreams(deskId: string) {
   const entries = useEntries(deskId)
   const { sessions: store } = useScope()
 
-  // Subscribe only to coarse stream-slice metadata (running/title/model/wake) so streaming text deltas do not re-render.
+  // Subscribe only to coarse stream-slice metadata (running/title/model/wake/start) when this session has streams
+  // (desk or ordinary log-mode chat), so streaming text deltas do not re-render.
   const streamIds = useMemo(() => {
-    if (!isDesk) return [] as string[]
-    const ids = new Set<string>([deskId])
+    const ids = new Set<string>()
     if (sessions) {
       for (const s of sessions) {
         if (s.stream_of === deskId || (s.kind === 'stream' && s.parent === deskId)) ids.add(s.id)
@@ -438,6 +461,8 @@ export function useDeskStreams(deskId: string) {
         if (c.kind === 'stream' && c.parent === deskId) ids.add(c.id)
       }
     }
+    if (ids.size === 0 && !isDesk) return [] as string[]
+    ids.add(deskId)
     return [...ids]
   }, [isDesk, deskId, sessions, children])
 
@@ -448,16 +473,16 @@ export function useDeskStreams(deskId: string) {
       const sl = st.sessions[id]
       if (!sl) continue
       const wake = sl.entries.find((e): e is Extract<Entry, { kind: 'wake' }> => e.kind === 'wake')
-      sig += `${id}|${sl.running ? 1 : 0}|${sl.title ?? ''}|${sl.model ?? ''}|${wake?.task ?? ''}|${wake?.title ?? ''};`
+      const start = sl.entries.find((e): e is Extract<Entry, { kind: 'stream_start' }> => e.kind === 'stream_start')
+      sig += `${id}|${sl.running ? 1 : 0}|${sl.title ?? ''}|${sl.model ?? ''}|${wake?.task ?? ''}|${wake?.title ?? ''}|${start?.message ?? ''};`
     }
     return sig
   })
 
   const allStreams = useMemo(() => {
-    if (!isDesk) return []
     void sliceSig
     return allStreamsOf(deskId, sessions, children, tasks, store.getState().sessions)
-  }, [isDesk, deskId, sessions, children, tasks, sliceSig, store])
+  }, [deskId, sessions, children, tasks, sliceSig, store])
 
   const liveStreams = useMemo(() => allStreams.filter((s) => s.live), [allStreams])
 

@@ -496,7 +496,7 @@ export function StreamStartCard({ label, agent, siblings, message }: Extract<Ent
         <Radio className="size-3.5 shrink-0" aria-hidden="true" />
         <span className="font-medium">Parallel stream</span>
         <span className="rounded-full border border-border-subtle px-2 font-mono leading-5 text-foreground">{label}</span>
-        <span className="text-fg-tertiary">of {agent}'s desk</span>
+        <span className="text-fg-tertiary">{agent ? `of ${agent}'s desk` : 'of this chat'}</span>
       </div>
       <dl className="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1">
         <dt className="text-fg-tertiary">Stream 0</dt>
@@ -514,7 +514,11 @@ export function StreamStartCard({ label, agent, siblings, message }: Extract<Ent
               ))}
         </dd>
         <dt className="text-fg-tertiary">Rules</dt>
-        <dd className="text-fg-secondary">Shares the desk log, ledger and knowledge. Never writes the journal; finishes its request and stops.</dd>
+        <dd className="text-fg-secondary">
+          {agent
+            ? 'Shares the desk log, ledger and knowledge. Never writes the journal; finishes its request and stops.'
+            : 'Shares this session’s log, ledger and knowledge. Finishes its request and stops.'}
+        </dd>
       </dl>
       {message && <p className="mt-2 border-t border-border-subtle pt-2 whitespace-pre-wrap wrap-anywhere">{message}</p>}
     </section>

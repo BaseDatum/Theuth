@@ -381,28 +381,13 @@ pub fn stream_notice(
     desk_session: SessionId,
     live_siblings: &[(String, SessionId)],
 ) -> String {
-    let siblings = if live_siblings.is_empty() {
-        format!("s0 (session:{desk_session})")
-    } else {
-        live_siblings
-            .iter()
-            .map(|(lbl, id)| format!("{lbl} (session:{id})"))
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-    format!(
-        "<stream>\nYou are parallel stream `{label}` of agent `{agent_name}`'s desk (stream 0 is `s0`, \
-         `session:{desk_session}`). Live sibling streams: {siblings}. You share this desk's log \
-         (`log_search(scope=\"desk\")`), desk-level ledger, and knowledge bundle; reach siblings directly \
-         with `send_message` / `discover_peers` when coordinating. Never write the desk journal (only `s0` \
-         writes the journal) — finish your assigned request and stop.\n</stream>"
-    )
+    agent::streams::stream_notice(Some(agent_name), label, desk_session, live_siblings)
 }
 
 /// 238 D11: `<stream sN done> …` summary note delivered to stream 0 when a parallel
 /// stream closes.
 pub fn stream_done_notice(label: &str, summary: &str, turns: u32, cost_usd: f64) -> String {
-    format!("<stream {label} done> {summary}, {turns} turns, ${cost_usd:.2}")
+    agent::streams::stream_done_notice(label, summary, turns, cost_usd)
 }
 
 /// 238 D9: helper combining the desk identity with [`stream_notice`]. Live streams
@@ -756,13 +741,7 @@ fn journal_path(data_dir: &Path, name: &str) -> PathBuf {
 }
 
 /// 238 D5: one qualifying event buffered during a stream's turn for sibling-note fan-out.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum NoteClause {
-    /// Sent to every other live stream of the desk.
-    Broadcast(String),
-    /// Sent only to live streams that have also touched this normalized path.
-    FileTouch(PathBuf),
-}
+pub use agent::streams::NoteClause;
 
 /// 238 D11: one parallel stream running alongside a desk (stream 0).
 #[derive(Clone, Debug)]

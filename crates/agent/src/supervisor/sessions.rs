@@ -673,6 +673,7 @@ impl Message<DeleteSession> for Agents {
         for id in &ids {
             self.drop_queued(*id).await;
             self.ledger.forget(*id);
+            self.streams.forget_session(*id);
             self.display_activity.forget_session(*id);
             self.bound.retain(|(s, _), _| s != id);
             self.delivered.retain(|(s, _), _| s != id);

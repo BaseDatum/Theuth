@@ -4329,6 +4329,24 @@ impl Store {
         Ok(out)
     }
 
+    /// Highest numeric stream suffix (`sN` → `N`) ever forked from `root` (live or archived),
+    /// or `0` if none exist. Used by `ForkStreamSend` so auto-assigned labels never collide.
+    pub async fn max_stream_num(&self, root: SessionId) -> anyhow::Result<u32> {
+        let names: Vec<Option<String>> = sqlx::query_scalar(
+            "SELECT name FROM sessions WHERE stream_of = ?1 AND kind = 'stream'",
+        )
+        .bind(root.to_string())
+        .fetch_all(&self.read)
+        .await?;
+        let max_n = names
+            .into_iter()
+            .flatten()
+            .filter_map(|n| crate::streams::parse_stream_num(&n))
+            .max()
+            .unwrap_or(0);
+        Ok(max_n)
+    }
+
     /// Highest visible `messages.seq` of `id`, or `None` when it has no visible messages.
     pub(crate) async fn last_message_seq(&self, id: SessionId) -> anyhow::Result<Option<i64>> {
         let mut conn = self.read.acquire().await?;

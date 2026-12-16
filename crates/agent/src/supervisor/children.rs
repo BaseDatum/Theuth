@@ -122,14 +122,19 @@ impl Message<AgentEvent> for Agents {
                 name,
                 args,
                 ..
-            } if store::inner_call_id(&call_id).is_some() => {
-                if !self.closing.contains(&session)
-                    && let Err(e) = self
-                        .store_for(session)
-                        .inner_call_started(session, &call_id, &name, &args)
-                        .await
-                {
-                    tracing::warn!(session = %session, "inner_call_started: {e:#}");
+            } => {
+                if store::inner_call_id(&call_id).is_some() {
+                    if !self.closing.contains(&session)
+                        && let Err(e) = self
+                            .store_for(session)
+                            .inner_call_started(session, &call_id, &name, &args)
+                            .await
+                    {
+                        tracing::warn!(session = %session, "inner_call_started: {e:#}");
+                    }
+                } else {
+                    self.streams
+                        .on_tool_call_started(session, call_id, name, args);
                 }
             }
             AgentEvent::ToolCallFinished {
@@ -139,14 +144,19 @@ impl Message<AgentEvent> for Agents {
                 is_error,
                 files,
                 ..
-            } if store::inner_call_id(&call_id).is_some() => {
-                if !self.closing.contains(&session)
-                    && let Err(e) = self
-                        .store_for(session)
-                        .inner_call_finished(session, &call_id, &output, is_error, &files)
-                        .await
-                {
-                    tracing::warn!(session = %session, "inner_call_finished: {e:#}");
+            } => {
+                if store::inner_call_id(&call_id).is_some() {
+                    if !self.closing.contains(&session)
+                        && let Err(e) = self
+                            .store_for(session)
+                            .inner_call_finished(session, &call_id, &output, is_error, &files)
+                            .await
+                    {
+                        tracing::warn!(session = %session, "inner_call_finished: {e:#}");
+                    }
+                } else {
+                    self.streams
+                        .on_tool_call_finished(session, &call_id, is_error);
                 }
             }
             // 178 W6: what a failed child turn hands its parent says why.

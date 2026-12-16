@@ -647,3 +647,18 @@ test('`<stream sN done>` still classifies as stream_done beside the stream_start
     { kind: 'stream_done', stream: 's2', text: 'T-398 → review, 9 turns, $0.06', summary: 'T-398 → review', turns: 9, cost: '$0.06' },
   ])
 })
+
+test('a non-desk chat stream notice classifies as stream_start with empty agent and message', () => {
+  const chatNotice = `<stream>\nYou are parallel stream \`s1\` of this session (stream 0 is \`s0\`, \`session:${SID(0)}\`). Live sibling streams: s0 (session:${SID(0)}). You share this session's log (\`log_search(scope="desk")\`), shared ledger, and knowledge bundle; reach siblings directly with \`send_message\` / \`discover_peers\` when coordinating — finish your assigned request and stop.\n</stream>`
+  const out = classify(`${chatNotice}\n\ncheck why staging build failed`)
+  expect(out).toEqual([
+    {
+      kind: 'stream_start',
+      label: 's1',
+      agent: '',
+      siblings: ['s0'],
+      text: chatNotice,
+      message: 'check why staging build failed',
+    },
+  ])
+})

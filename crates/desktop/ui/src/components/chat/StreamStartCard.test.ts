@@ -40,3 +40,13 @@ test('human words after the notice show under the stream card', () => {
   expect(out).toContain('please look at the undo freeze')
   expect(out).not.toContain('You are parallel stream')
 })
+
+test('a non-desk chat stream renders "of this chat" and shows the user prompt', () => {
+  const chatNotice = `<stream>\nYou are parallel stream \`s1\` of this session (stream 0 is \`s0\`, \`session:${U(0)}\`). Live sibling streams: s0 (session:${U(0)}). You share this session's log (\`log_search(scope="desk")\`), shared ledger, and knowledge bundle; reach siblings directly with \`send_message\` / \`discover_peers\` when coordinating — finish your assigned request and stop.\n</stream>`
+  const out = html(`${chatNotice}\n\ncheck staging deploy`)
+  expect(out).toContain('aria-label="Parallel stream s1"')
+  expect(out).toContain('of this chat')
+  expect(out).toContain('check staging deploy')
+  expect(out).not.toContain('Never writes the journal')
+  expect(out).not.toContain('You are parallel stream')
+})

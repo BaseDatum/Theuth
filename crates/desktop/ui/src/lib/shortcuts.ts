@@ -22,6 +22,7 @@ export type ShortcutId =
   | 'voice-key'
   | 'send'
   | 'interject'
+  | 'fork-stream'
   | 'newline'
   | 'withdraw'
   | 'stop'
@@ -66,6 +67,7 @@ export const DEFS: Record<ShortcutId, Def> = {
   'new-workspace': { label: 'New Space', chord: 'Mod+Shift+N', scope: 'window', inEditable: true },
   send: { label: 'Send', chord: 'Enter', scope: 'composer' },
   interject: { label: 'Send and interrupt the running turn', chord: 'Mod+Enter', scope: 'composer' },
+  'fork-stream': { label: 'Send as parallel stream', chord: 'Alt+Enter', scope: 'composer' },
   newline: { label: 'New line', chord: 'Shift+Enter', scope: 'composer' },
   withdraw: { label: 'Withdraw last queued message', chord: 'Alt+ArrowUp', scope: 'composer' },
   stop: { label: 'Stop the running turn', chord: 'Escape', scope: 'composer' },

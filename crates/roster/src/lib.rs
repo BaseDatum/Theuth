@@ -1447,7 +1447,7 @@ impl Roster {
     }
 
     fn parse_stream_num(label: &str) -> Option<u32> {
-        label.strip_prefix('s').and_then(|s| s.parse::<u32>().ok())
+        agent::streams::parse_stream_num(label)
     }
 
     /// 238: synthetic `Serving` for a boot-rehydrated stream/desk whose wake row
@@ -3602,37 +3602,12 @@ impl Roster {
                     targets.push(sid);
                 }
             }
-            let mut out = Vec::new();
-            for target in targets {
-                let mut seen: HashSet<String> = HashSet::new();
-                let mut parts: Vec<String> = Vec::new();
-                for clause in &clauses {
-                    if parts.len() >= 4 {
-                        break;
-                    }
-                    let raw = match clause {
-                        desk::NoteClause::Broadcast(s) => s.clone(),
-                        desk::NoteClause::FileTouch(path) => {
-                            if d.file_touches
-                                .get(path)
-                                .is_some_and(|set| set.contains(&target))
-                            {
-                                format!("touched {}", path.display())
-                            } else {
-                                continue;
-                            }
-                        }
-                    };
-                    let sanitized = sanitize_note_clause(&raw);
-                    if !sanitized.is_empty() && seen.insert(sanitized.clone()) {
-                        parts.push(sanitized);
-                    }
-                }
-                if !parts.is_empty() {
-                    let body = cap_chars(&parts.join("; "), 240);
-                    out.push((target, format!("<sibling {src_label}> {body}")));
-                }
-            }
+            let out = agent::streams::build_sibling_notes(
+                &src_label,
+                &clauses,
+                &targets,
+                &d.file_touches,
+            );
             (src_label, out)
         };
         if notes_to_send.is_empty() {
@@ -4057,43 +4032,29 @@ impl Roster {
         let Ok(Some(agents)) = ActorRef::<agent::Agents>::lookup(agent::AGENT_ACTOR) else {
             return;
         };
-        let cost_usd =
-            (Self::session_cost_usd(&agents, session).await - stream.start_cost_usd).max(0.0);
-        let _ = agents
-            .ask(agent::ArchiveSession {
-                session,
-                archived: true,
-            })
-            .await;
-        let summary_clean = sanitize_note_clause(summary);
-        let ledger_text = format!(
-            "[{}] {summary_clean}, {} turns, ${cost_usd:.2}",
-            stream.label, stream.turns
-        );
-        let ledger_msg = agent::AppendDeskLedger {
-            desk: desk_session,
-            section: agent::endless::ledger::Section::Goals,
-            text: ledger_text,
-            stream: Some(stream.label.clone()),
-            closed: true,
-        };
-        #[cfg(test)]
-        self.test_ledger_appends.push(ledger_msg.clone());
-        if let Err(e) = agents.ask(ledger_msg).await {
-            tracing::debug!(agent = %name, stream = %stream.label, "238: desk ledger summary not appended: {e}");
-        }
-        let done_note =
-            desk::stream_done_notice(&stream.label, &summary_clean, stream.turns, cost_usd);
-        #[cfg(test)]
-        self.test_notes.push((desk_session, done_note.clone()));
-        if let Err(e) = agents
-            .tell(agent::DeliverNote {
-                session: desk_session,
-                text: done_note,
+        match agents
+            .ask(agent::EndStream {
+                stream: session,
+                root: desk_session,
+                label: stream.label.clone(),
+                summary: summary.to_owned(),
+                turns: stream.turns,
+                start_cost_usd: stream.start_cost_usd,
             })
             .await
         {
-            tracing::debug!(agent = %name, stream = %stream.label, "238: stream done note dropped: {e}");
+            Ok(report) => {
+                #[cfg(test)]
+                {
+                    self.test_ledger_appends.push(report.ledger_entry);
+                    self.test_notes.push((desk_session, report.done_note));
+                }
+                #[cfg(not(test))]
+                let _ = report;
+            }
+            Err(e) => {
+                tracing::debug!(agent = %name, stream = %stream.label, "238: end_stream failed: {e}");
+            }
         }
     }
 
@@ -5411,7 +5372,7 @@ impl Message<agent::AgentEvent> for Roster {
                     {
                         st.last_outcome = Some(outcome.to_owned());
                     }
-                    if let Some(clause) = classify_note_clause(&tool_name, &args) {
+                    if let Some(clause) = agent::streams::classify_note_clause(&tool_name, &args) {
                         if let desk::NoteClause::FileTouch(ref path) = clause {
                             d.file_touches
                                 .entry(path.clone())
@@ -7284,193 +7245,15 @@ impl agent::IdentitySource for Identities {
     }
 }
 
-/// 238 D5: classify a finished (non-error) tool call into at most one sibling-note clause.
-fn classify_note_clause(name: &str, args: &serde_json::Value) -> Option<desk::NoteClause> {
-    let str_arg = |keys: &[&str]| -> Option<&str> {
-        keys.iter()
-            .find_map(|k| args.get(*k).and_then(|v| v.as_str()))
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-    };
-    match name {
-        "task_checkout" => {
-            let id = str_arg(&["task", "id"])?;
-            Some(desk::NoteClause::Broadcast(format!("checked out {id}")))
-        }
-        "task_move" => {
-            let id = str_arg(&["task", "id"])?;
-            let state = str_arg(&["state"])?;
-            if matches!(state, "done" | "review" | "blocked" | "cancelled") {
-                Some(desk::NoteClause::Broadcast(format!("{id} → {state}")))
-            } else {
-                None
-            }
-        }
-        "ledger" => {
-            let op = str_arg(&["op"])?;
-            if !matches!(op, "add" | "close" | "replace" | "accept") {
-                return None;
-            }
-            let section = str_arg(&["section"]);
-            let text = str_arg(&["text", "id"]).unwrap_or(op);
-            let short = cap_chars(text, 80);
-            if section == Some("decisions") {
-                Some(desk::NoteClause::Broadcast(format!("decision: {short}")))
-            } else {
-                let sec = section.unwrap_or(op);
-                Some(desk::NoteClause::Broadcast(format!(
-                    "ledger {sec}: {short}"
-                )))
-            }
-        }
-        "ask_user" => {
-            let q = str_arg(&["question", "text"]).or_else(|| {
-                args.get("questions")
-                    .and_then(|v| v.as_array())
-                    .and_then(|a| a.first())
-                    .and_then(|q| q.get("question"))
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-            })?;
-            Some(desk::NoteClause::Broadcast(format!(
-                "decision: {}",
-                cap_chars(q, 80)
-            )))
-        }
-        "task_note" => {
-            let text = str_arg(&["text", "note"])?;
-            let lower = text.to_ascii_lowercase();
-            let is_decision = lower.contains("decision:")
-                || lower.contains("decided")
-                || lower.contains("choice:")
-                || lower.contains("chose ");
-            if is_decision {
-                Some(desk::NoteClause::Broadcast(format!(
-                    "decision: {}",
-                    cap_chars(text, 80)
-                )))
-            } else {
-                None
-            }
-        }
-        "knowledge_put" => {
-            let target = str_arg(&["id", "slug", "title"])?;
-            Some(desk::NoteClause::Broadcast(format!(
-                "knowledge {}",
-                cap_chars(target, 80)
-            )))
-        }
-        "slack_send" | "signal_send" | "telegram_send" | "whatsapp_send" | "email_send"
-        | "message_user" => {
-            let target = str_arg(&["to", "channel", "recipient"]).unwrap_or(name);
-            Some(desk::NoteClause::Broadcast(format!(
-                "sent to {}",
-                cap_chars(target, 60)
-            )))
-        }
-        "send_message" => {
-            let to = str_arg(&["to"])?;
-            if to.starts_with("peer:") || to.starts_with("contact:") {
-                Some(desk::NoteClause::Broadcast(format!(
-                    "sent to {}",
-                    cap_chars(to, 60)
-                )))
-            } else {
-                None
-            }
-        }
-        "edit" | "write_file" | "move_text" | "copy_text" | "indent" | "apply_patch" => {
-            extract_file_touch_path(args).map(desk::NoteClause::FileTouch)
-        }
-        _ => None,
-    }
-}
-
-/// 238 D5: extract and normalize a file path from file-editing tool arguments.
-fn extract_file_touch_path(args: &serde_json::Value) -> Option<PathBuf> {
-    if let Some(p) = args
-        .get("path")
-        .or_else(|| args.get("file_path"))
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        return Some(normalize_path(p));
-    }
-    if let Some(patch) = args
-        .get("patch")
-        .or_else(|| args.get("input"))
-        .and_then(|v| v.as_str())
-    {
-        for line in patch.lines() {
-            let trimmed = line.trim();
-            for prefix in [
-                "*** Update File:",
-                "*** Add File:",
-                "*** Delete File:",
-                "+++ b/",
-                "+++ ",
-            ] {
-                if let Some(rest) = trimmed.strip_prefix(prefix) {
-                    let p = rest.trim();
-                    if !p.is_empty() && p != "/dev/null" {
-                        return Some(normalize_path(p));
-                    }
-                }
-            }
-        }
-        if let Some((p, _)) = agent::endless::ledger::artefact_of(patch) {
-            return Some(normalize_path(&p));
-        }
-    }
-    None
-}
-
-/// Normalize a file path for overlap matching (strips `.` segments and redundant slashes).
-fn normalize_path(raw: &str) -> PathBuf {
-    use std::path::Component;
-    let mut out = PathBuf::new();
-    for c in std::path::Path::new(raw.trim()).components() {
-        match c {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if !out.pop() {
-                    out.push(c.as_os_str());
-                }
-            }
-            other => out.push(other.as_os_str()),
-        }
-    }
-    out
-}
-
 /// 238 Round-3 fix B: format a stream close summary as
 /// `<task title> → <final state>` plus a one-line outcome when available.
 fn format_stream_close_summary(title_or_id: &str, state: &str, outcome: Option<&str>) -> String {
     let single = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
-    let title = cap_chars(&single(title_or_id), 100);
+    let title = agent::streams::cap_chars(&single(title_or_id), 100);
     let base = format!("{title} → {state}");
     match outcome.map(single).filter(|o| !o.is_empty()) {
-        Some(o) => format!("{base}: {}", cap_chars(&o, 160)),
+        Some(o) => format!("{base}: {}", agent::streams::cap_chars(&o, 160)),
         None => base,
-    }
-}
-
-/// Single-line sanitization with `<`/`>` escaped via `agent::endless_ext::quoted`.
-fn sanitize_note_clause(raw: &str) -> String {
-    let single_line = raw.split_whitespace().collect::<Vec<_>>().join(" ");
-    agent::endless_ext::quoted(&single_line)
-}
-
-/// Truncate `s` to at most `max_chars` Unicode scalar values.
-fn cap_chars(s: &str, max_chars: usize) -> String {
-    let mut chars = s.chars();
-    let head: String = chars.by_ref().take(max_chars).collect();
-    if chars.next().is_some() {
-        format!("{}…", head.trim_end())
-    } else {
-        head
     }
 }
 

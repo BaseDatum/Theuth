@@ -277,6 +277,7 @@ pub const SETTINGS_FORWARDABLE: &[&str] = &[
 pub const NEVER_FORWARDABLE: &[&str] = &[
     "send_input",
     "steer",
+    "fork_stream_send",
     "terminal",
     "audio",
     "meeting_get",

@@ -9,6 +9,7 @@ import {
   ChevronRight,
   CircleAlert,
   FileUp,
+  GitFork,
   Keyboard,
   Loader2,
   MessageSquarePlus,
@@ -68,6 +69,7 @@ import type { CreateSessionOptions, MemoryMode } from '@/rpc/bindings/method.ses
 import { EMPTY, PLAIN_OPTIONS, sendFirst, useDraftTarget, useDrafts, useSkillDraft } from '@/lib/drafts'
 import { sanitizeHarnessPick } from '@/lib/harness-options-cache'
 import { isHarnessSession, sessionCaps } from '@/lib/sessionCaps'
+import { parallelStreamRefusal } from '@/lib/streams'
 import { sendParked } from '@/lib/send-parked'
 import { type Suffix, activeFor, activeSuffix, useSuffixes, withSuffix } from '@/lib/suffixes'
 import { YOUNG_MS, useRemoteStart } from '@/lib/remote-start'
@@ -574,6 +576,7 @@ export function Composer({
   // 183 §12.1: a chat that runs elsewhere (owned there, or a helper spawned on a node) says where; `list_sessions` is the sidebar's warm cache.
   const { data: rows } = useQuery({ queryKey: queryKeys.sessions, queryFn: () => api.list_sessions(), enabled: canQuery1_4 && (!!session) })
   const row = session ? rows?.find((r) => r.id === session) : undefined
+  const sliceKind = useSessionField(session ?? '', 'kind')
   const sliceAgent = useSessionField(session ?? '', 'agent')
   const where = sessionLocation(row, sliceAgent ?? row?.agent, mesh)
   const runsOn = where.engine ? engineLabel(where.engine, mesh?.peers) : undefined
@@ -1596,6 +1599,51 @@ export function Composer({
     }
   }
 
+  /** Parallel stream refusal from `fork_stream_before` / `ForkStream` when the current chat cannot fork a stream. */
+  const streamRefusal = session
+    ? parallelStreamRefusal({
+        priv,
+        retention: row?.retention,
+        harness: activeHarness,
+        kind: row?.kind ?? sliceKind,
+        streamOf: row?.stream_of,
+        memory: row?.memory,
+      })
+    : null
+
+  /** Fork a parallel stream (`SessionKind::Stream`) from this busy Log-mode session and send the box there without
+   * interrupting or steering the running turn. */
+  const sendAsParallelStream = async () => {
+    if (!session || !running || broadcast || deliver || busy || starting || uploading) return
+    if (streamRefusal !== null) {
+      toast.warning(streamRefusal)
+      return
+    }
+    const line = text.trim()
+    if (!line && !held) return
+    const timed = <T,>(p: Promise<T>) => deadline(connection, p, SEND_TIMEOUT_MS, () => new SendTimeout())
+    const expanded = expand(line, pastes)
+    const body = withSuffix(pinned ? compose([pinned], expanded.text) : expanded.text, suffix?.text)
+    const { files } = expanded
+    setBusy(true)
+    try {
+      const sentRefs = [...pastes.values()].flatMap((p) => (p.kind === 'ref' ? [p.ref] : []))
+      if (sentRefs.length > 0) saveRecents(active, pushRecents(loadRecents(active), sentRefs))
+      const streamId = await timed(api.fork_stream_send(session, body, files.length ? files : null))
+      reset()
+      if (suffix?.scope === 'once') useSuffixes.getState().clear(suffixChat)
+      void qc.invalidateQueries({ queryKey: queryKeys.sessions })
+      onSent?.(streamId)
+    } catch (e) {
+      if (!parkIfOffline(session, e, sendAsParallelStream)) {
+        toast.error(e instanceof Error ? e.message : String(e))
+      }
+    } finally {
+      setBusy(false)
+      refocus()
+    }
+  }
+
   // The composer's phase and its two gestures (`lib/composer-state`): Enter / the button, and ⌘↩ / a long press.
   // While dictating, the heard words are in `text` already (`lib/dictation-buffer`).
   const filled = Boolean(text.trim() || skills.length || held || carries)
@@ -1815,6 +1863,12 @@ export function Composer({
     }
     // Fingers: Enter breaks a line and only the send button sends (31 §8.1).
     if (touch()) return
+    if (session && running && !broadcast && !deliver && chord(keys['fork-stream'], k)) {
+      e.preventDefault()
+      if (streamRefusal !== null) toast.warning(streamRefusal)
+      else if (filled) void sendAsParallelStream()
+      return
+    }
     if (chord(keys.interject, k)) {
       e.preventDefault()
       gesture('interrupt')
@@ -2294,6 +2348,53 @@ export function Composer({
           {!talkColumn && stage === 'idle' &&
             (stopping ? (
               <>
+                {/* Parallel stream fork: explicit alternative to Steer while a turn runs. Enabled on non-private
+                    Log-mode chats; disabled with the `fork_stream_before` refusal reason tooltip otherwise. */}
+                {session && !broadcast && !deliver && (() => {
+                  const streamDisabled = streamRefusal !== null || !filled || busy || readOnly || !!uploading
+                  const streamTip =
+                    streamRefusal !== null
+                      ? streamRefusal
+                      : uploading ??
+                        (touch()
+                          ? filled
+                            ? 'Send as parallel stream'
+                            : 'Send as parallel stream — type a message first'
+                          : filled
+                            ? `Send as parallel stream (${chordLabel(keys['fork-stream'])})`
+                            : `Send as parallel stream (${chordLabel(keys['fork-stream'])}) — type a message first`)
+                  return (
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <span
+                          data-parallel-stream-wrap=""
+                          data-refusal={streamRefusal ?? undefined}
+                          tabIndex={streamDisabled ? 0 : undefined}
+                          aria-label={streamDisabled ? streamTip : undefined}
+                          className="inline-flex shrink-0 rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                        >
+                          <Button
+                            variant="ghost"
+                            data-parallel-stream-send=""
+                            data-refusal={streamRefusal ?? undefined}
+                            className={cn(
+                              'size-9 shrink-0 rounded-full',
+                              streamRefusal === null && !streamDisabled
+                                ? 'text-fg-accent hover:bg-fg-accent/12 hover:text-fg-accent'
+                                : 'text-fg-secondary',
+                            )}
+                            aria-label="Send as parallel stream"
+                            disabled={streamDisabled}
+                            onClick={() => void sendAsParallelStream()}
+                          >
+                            <GitFork className={COMPOSER_ICON} strokeWidth={COMPOSER_ICON_STROKE} aria-hidden="true" />
+                          </Button>
+                        </span>
+                      </TooltipTrigger>
+                      <TooltipContent>{streamTip}</TooltipContent>
+                    </Tooltip>
+                  )
+                })()}
                 {/* Item 7: a finger's steer. Tap queues the box into the running turn; hold interrupts (with the box,
                     or the queued steers when it is empty). Not `disabled`: an empty box still takes the hold. */}
                 {(filled || at === 'queued') && (

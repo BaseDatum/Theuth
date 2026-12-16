@@ -304,6 +304,20 @@ pub trait TurnsApi {
         through: Option<i64>,
         reply: Option<u32>,
     ) -> RpcResult<SessionId>;
+    /// Fork a `SessionKind::Stream` parallel child from a log-mode session,
+    /// assign the next stream label (`s1`, `s2`, …), prepend the `<stream>`
+    /// notice, and send `text` (+ optional `files`) in one call without
+    /// interrupting the parent's running turn. Refuses with the exact same
+    /// errors as `fork_stream_before` (missing session, external harness,
+    /// private session, nested stream, or non-log memory mode). Returns the
+    /// new stream session id.
+    #[method(name = "fork_stream_send", with_extensions)]
+    async fn fork_stream_send(
+        &self,
+        session: SessionId,
+        text: String,
+        files: Option<Vec<PathBuf>>,
+    ) -> RpcResult<SessionId>;
     /// The session's current plan (47 §5.1): the latest committed snapshot,
     /// readable while a turn runs; `TodoChanged` carries later versions.
     /// An unknown session or a failed read is an error, never an empty list.
@@ -974,6 +988,38 @@ impl TurnsApiServer for Server {
             self.private.write().insert(forked, (forked, owner));
         }
         Ok(forked)
+    }
+
+    async fn fork_stream_send(
+        &self,
+        ext: &Extensions,
+        session: SessionId,
+        text: String,
+        files: Option<Vec<PathBuf>>,
+    ) -> RpcResult<SessionId> {
+        self.authorize_fwd(ext, session).await?;
+        let files = files.unwrap_or_default();
+        if let Some(r) = forward::route(
+            ext,
+            session,
+            "fork_stream_send",
+            (session, &text, Some(forward::ByName(&files))),
+        )
+        .await?
+        {
+            return Ok(r);
+        }
+        let files = forward::resolve_files(ext, &self.rt.data_dir, files).await?;
+        ask::<Agents, _>(
+            agent::AGENT_ACTOR,
+            agent::OwnerForkStreamSend(agent::ForkStreamSend {
+                session,
+                text,
+                files,
+            }),
+        )
+        .await
+        .map_err(|e| session_draining(session, e))
     }
 
     async fn get_todos(&self, ext: &Extensions, session: SessionId) -> RpcResult<TodoSnapshot> {
