@@ -51,15 +51,13 @@ export function neverEntries(l: Pick<SessionLoadout, 'never_groups' | 'never_too
 }
 
 /**
- * The chats the engine's `session_restart_with_profiles` refuses because they always run on Everything: the root
- * `theuth` desk, and an owner chat (top-level, no desk, no stream or subagent parent, interactive kind). Whether a chat
- * is the owner's is a `scope` column the wire does not carry, so this mirrors the structural conditions of
- * `Store::is_owner_chat` (crates/agent/src/store.rs); a chat the engine still refuses shows its message inline.
+ * The chats the engine's `session_restart_with_profiles` refuses because they always run on Everything:
+ * only the root `theuth` desk (`parent === null && desk === 'theuth'`). Owner chats default to Everything
+ * when created without a profile choice, and accept chosen profiles at creation or via Restart.
  */
 export function lockedToEverything(row: Pick<SessionSummary, 'parent' | 'desk' | 'kind' | 'stream_of'> | undefined): boolean {
   if (!row || row.parent) return false
-  if (row.desk === 'theuth') return true
-  return row.desk === null && !row.stream_of && (row.kind === 'chat' || row.kind === 'ask')
+  return row.desk === 'theuth'
 }
 
 export type RestartVars = { profiles: string[]; tools_extra: string[] | null; never: string[] | null }
