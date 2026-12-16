@@ -15,6 +15,7 @@ const SESSION_TURN_HASH_RE = /^#\d+$/
 export const VALID_EXACT_PATHS: ReadonlySet<string> = new Set<string>([
   '/new',
   '/attention',
+  '/activity',
   '/agents',
   '/agents/new',
   '/projects',

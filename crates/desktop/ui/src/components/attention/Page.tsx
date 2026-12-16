@@ -1,135 +1,126 @@
-import { Outlet, useNavigate, useParams, useSearch } from '@tanstack/react-router'
-import { useVirtualizer } from '@tanstack/react-virtual'
+// Design 248: three-lane, effort-grouped Attention Inbox (desktop + phone) with printed order rule,
+// right peek pane, digest lane with Mark seen, and NO GraphRegion (graph moved to `/activity`).
+// Theme tokens only — zero hex literals.
+import { Link, Outlet, useNavigate, useParams, useSearch } from '@tanstack/react-router'
 import { createContext, type FocusEvent, type KeyboardEvent, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { ChevronLeft, Plus, Search, X } from 'lucide-react'
+import { LiveSession } from '@/components/chat/LiveSession'
+import { NewChat } from '@/components/chat/NewChatPane'
 import { snoozeUntil } from '@/components/hud/model'
 import { SEEN_ON_SCREEN, useAttention } from '@/components/hud/queries'
 import { SidebarLead } from '@/components/nav/SectionBand'
+import { useProfileOffers } from '@/components/profiles/queries'
 import { useInsideTile } from '@/components/tiles/tile-context'
-import { Bell, ChevronLeft, CircleCheck, type LucideIcon, MessageCircleQuestion, Plus, ShieldCheck } from 'lucide-react'
-import { NewChat } from '@/components/chat/NewChatPane'
-import { LiveSession } from '@/components/chat/LiveSession'
 import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { SafeChrome } from '@/components/ui/safe-chrome'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { useSidebar } from '@/components/ui/sidebar'
-import { cornerPad } from '@/lib/sidebar-corner'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { isMacDesktop } from '@/lib/hotkeys'
 import { useSpaces } from '@/lib/lens'
-import { cn } from '@/lib/utils'
 import { useOnboarding } from '@/lib/onboarding/state'
-import type { AttentionItem } from '@/rpc/bindings/method.roster.output'
+import { cornerPad } from '@/lib/sidebar-corner'
+import { cn } from '@/lib/utils'
+import type { AttentionItem, AttentionLane } from '@/rpc/bindings/method.roster.output'
 import { BulkBar } from './BulkBar'
-import { useProfileOffers } from '@/components/profiles/queries'
-import { Card, StackCard } from './Card'
-import { ATTENTION_EMPTY } from './labels'
+import { DigestCard, EffortCard, RequestRow, WhenYouCanCard } from './EffortCard'
+import { effortBgClass, effortColorVar, effortGlyph } from './effort-style'
 import { Offers } from './Offers'
+import { PhonePeekSheet } from './PeekPane'
 import {
   EMPTY_FILTER,
+  GROUPINGS,
+  ORDER_RULE,
   type Entry,
+  type GroupingMode,
   type ListFilter,
-  type SubtreeFilter,
   type ProjectFilter,
   type SpaceFilter,
-  SORTS,
-  type SortKey,
   allApprovals,
+  digestSummary,
   entryHead,
   entryIds,
   entryItems,
-  entrySelection,
   focusAfter,
-  kindCounts,
+  formatWaitSpan,
+  groupByAsker,
+  groupByEffort,
+  lane1Stats,
   moveFocus,
   nextTick,
   opensFirst,
+  orderOldestFirst,
   paneAfter,
+  partitionLanes,
   projectsOf,
   pruneFilter,
   selectEntries,
   selectedIds,
   spaceCounts,
-  visibleEntries,
 } from './model'
-import { useAttentionBulk } from './queries'
-import { Toolbar } from './Toolbar'
-import { useGraphPoppedOut } from './graph/popout'
-import { GraphRegion } from './graph/Region'
+import { useAttentionBulk, useInboxActions } from './queries'
 
-/** 207 §8.5: sort, kind chips and project, kept across launches (the search is not). */
-const VIEW_KEY = 'attention.view'
+/** Design 248 §8: grouping mode persisted under `attention.view.grouping`. */
+const GROUPING_KEY = 'attention.view.grouping'
+const FILTER_KEY = 'attention.view.filter'
 
-type View = { filter: ListFilter; sort: SortKey }
-
-function readView(): View {
+function readGrouping(): GroupingMode {
   try {
-    const v: unknown = JSON.parse(localStorage.getItem(VIEW_KEY) ?? 'null')
-    if (typeof v !== 'object' || v === null) return { filter: EMPTY_FILTER, sort: 'priority' }
-    const o = v as { sort?: unknown; kinds?: unknown; project?: unknown; space?: unknown }
-    const sort = SORTS.find((s) => s.key === o.sort)?.key ?? 'priority'
-    const kinds = new Set(Array.isArray(o.kinds) ? o.kinds.filter((k): k is string => typeof k === 'string') : [])
+    const raw = localStorage.getItem(GROUPING_KEY)
+    if (raw === 'effort' || raw === 'asker' || raw === 'flat') return raw
+  } catch {
+    // Storage unavailable.
+  }
+  return 'effort'
+}
+
+function saveGrouping(g: GroupingMode) {
+  try {
+    localStorage.setItem(GROUPING_KEY, g)
+  } catch {
+    // Ignore quota / private mode.
+  }
+}
+
+function readFilter(): ListFilter {
+  try {
+    const v: unknown = JSON.parse(localStorage.getItem(FILTER_KEY) ?? 'null')
+    if (typeof v !== 'object' || v === null) return EMPTY_FILTER
+    const o = v as { project?: unknown; space?: unknown }
     const p = o.project as { type?: unknown; name?: unknown } | undefined
-    const project: ProjectFilter = p?.type === 'none' ? { type: 'none' } : p?.type === 'project' && typeof p.name === 'string' ? { type: 'project', name: p.name } : { type: 'all' }
+    const project: ProjectFilter =
+      p?.type === 'none' ? { type: 'none' } : p?.type === 'project' && typeof p.name === 'string' ? { type: 'project', name: p.name } : { type: 'all' }
     const sp = o.space as { type?: unknown; id?: unknown } | undefined
     const space: SpaceFilter = sp?.type === 'space' && typeof sp.id === 'string' ? { type: 'space', id: sp.id } : { type: 'all' }
-    return { filter: { kinds, project, space, query: '', subtree: null }, sort }
+    return { project, space, query: '' }
   } catch {
-    return { filter: EMPTY_FILTER, sort: 'priority' }
+    return EMPTY_FILTER
   }
 }
 
-function saveView({ filter, sort }: View) {
+function saveFilter(f: ListFilter) {
   try {
-    localStorage.setItem(VIEW_KEY, JSON.stringify({ sort, kinds: [...filter.kinds], project: filter.project, space: filter.space ?? { type: 'all' } }))
+    localStorage.setItem(FILTER_KEY, JSON.stringify({ project: f.project, space: f.space ?? { type: 'all' } }))
   } catch {
-    // Storage full or blocked: the view lasts this session.
+    // Ignore quota / private mode.
   }
 }
 
-/** The list as the rail shows it — `/attention`'s index pane opens its first entry, a screen moves on along it. */
-const ViewContext = createContext<{ entries: readonly Entry[] } | null>(null)
+/** Shared context so `/attention` index & detail routes read the visible entry order and live clock. */
+const ViewContext = createContext<{ entries: readonly Entry[]; now: number } | null>(null)
 export const useAttentionView = () => useContext(ViewContext)
 
-/**
- * The key map stays out of the way of controls: a key pressed on a button, link, field, menu, dialog or popup list is
- * theirs (Enter on a focused Allow clicks Allow; Enter in the Snooze menu picks the preset).
- */
-export const CONTROL = 'button,a,input,textarea,select,[contenteditable="true"],[role="menu"],[role="menuitem"],[role="dialog"],[role="combobox"],[role="listbox"],[role="option"],[role="checkbox"]'
+/** Keys stay out of the way of interactive controls. */
+export const CONTROL =
+  'button,a,input,textarea,select,[contenteditable="true"],[role="menu"],[role="menuitem"],[role="dialog"],[role="combobox"],[role="listbox"],[role="option"],[role="checkbox"]'
 
-/** Cards without a countdown get this coarse clock, so a per-second tick re-renders only the cards that count down. */
-const COARSE_MS = 15_000
+const projectValue = (p: ProjectFilter): string => (p.type === 'project' ? `p:${p.name}` : p.type)
+const projectFrom = (v: string): ProjectFilter => (v === 'all' ? { type: 'all' } : v === 'none' ? { type: 'none' } : { type: 'project', name: v.slice(2) })
+const spaceValue = (s: SpaceFilter | undefined): string => (s?.type === 'space' ? `s:${s.id}` : 'all')
+const spaceFrom = (v: string): SpaceFilter => (v === 'all' ? { type: 'all' } : { type: 'space', id: v.slice(2) })
 
-/** 215: the empty Inbox explains itself: what lands here and why it is empty most of the time. */
-const EMPTY_ICON: Record<(typeof ATTENTION_EMPTY.kinds)[number]['id'], LucideIcon> = { approval: ShieldCheck, ask: MessageCircleQuestion, finished: CircleCheck, alert: Bell }
-function Empty() {
-  return (
-    <div className="m-3 rounded-xl border border-border-subtle bg-elevated/60 px-4 py-4">
-      <p className="text-sm font-medium">{ATTENTION_EMPTY.title}</p>
-      <p className="mt-1 text-[13px] leading-relaxed text-fg-secondary">{ATTENTION_EMPTY.intro}</p>
-      <ul className="mt-3 flex flex-col gap-2">
-        {ATTENTION_EMPTY.kinds.map(({ id, label, text }) => {
-          const Icon = EMPTY_ICON[id]
-          return (
-            <li key={id} className="flex items-start gap-2.5 text-[13px] leading-snug">
-              <Icon aria-hidden className="mt-px size-4 shrink-0 text-[var(--fg-accent)]" />
-              <span className="text-fg-tertiary">
-                <span className="font-medium text-fg-secondary">{label}</span> · {text}
-              </span>
-            </li>
-          )
-        })}
-      </ul>
-    </div>
-  )
-}
-
-/**
- * `/attention` (101 D6, 207 §6): the 52 px header, then a 440 px rail with the toolbar and ONE flat, virtualised list of
- * cards in the engine's order (or the chosen sort) beside the selected item's screen (`<Outlet/>`). Under `md` one pane
- * at a time: the list at `/attention`, the screen at `/attention/$id` (which carries its own header with the back chevron).
- * Keys on the list (not on a control or while typing): J/K move · Enter opens · A/D allow/deny (a collapsed stack opens
- * first) · S snooze · E dismiss · X select · Shift+X range · / search · Esc clears the search, then the selection.
- */
-/** A slim bar over a pinned chat or draft: back to the item the pane was opened from. */
 function PaneBar({ onBack }: { onBack: () => void }) {
   return (
     <div className="flex h-9 shrink-0 items-center border-b border-border-subtle px-2">
@@ -141,69 +132,151 @@ function PaneBar({ onBack }: { onBack: () => void }) {
   )
 }
 
+function LaneHeading({
+  tone,
+  title,
+  count,
+  subtitle,
+}: {
+  tone: 'danger' | 'warning' | 'muted'
+  title: string
+  count: number
+  subtitle?: string
+}) {
+  return (
+    <div className="mt-5 mb-2.5 flex items-baseline gap-2 first:mt-3">
+      <span
+        aria-hidden
+        className={cn(
+          'size-2 shrink-0 self-center rounded-full',
+          tone === 'danger' ? 'bg-danger' : tone === 'warning' ? 'bg-warning' : 'bg-fg-tertiary',
+        )}
+      />
+      <h2 className="text-[13px] font-semibold tracking-[0.01em] text-foreground">{title}</h2>
+      <span className="text-[13px] font-semibold tabular-nums text-fg-tertiary">{count}</span>
+      {subtitle && <span className="text-[11.5px] text-fg-tertiary">— {subtitle}</span>}
+    </div>
+  )
+}
+
+/** Design 248 §4.6: First-run empty state (zero items across all lanes). */
+function FirstRunEmpty() {
+  return (
+    <div className="mt-4 rounded-[10px] border border-border-subtle bg-layer-1 px-5 py-5">
+      <p className="text-sm font-semibold text-foreground">Nothing is stopped on you.</p>
+      <p className="mt-1.5 text-[13px] leading-relaxed text-fg-secondary">
+        Agents keep working on their own and appear here only when they need your answer — approvals, questions, decisions,
+        or secrets that require your screen. Finished work and notices collect quietly in the digest below.
+      </p>
+      <p className="mt-2.5 text-xs text-fg-tertiary">
+        Want theuth to answer routine requests for you?{' '}
+        <Link to="/settings/$tab" params={{ tab: 'double' }} className="font-medium text-foreground underline underline-offset-2">
+          Teach theuth in Settings › Double
+        </Link>
+        .
+      </p>
+    </div>
+  )
+}
+
+/** Design 248 §4.6: Zero items in lane 1 while lane 2 or digest still has items. */
+function Lane1Clear() {
+  return (
+    <div
+      data-testid="lane1-empty"
+      className="mb-3 rounded-[10px] border border-border-subtle bg-layer-1 px-4 py-3 text-[13px] text-fg-secondary"
+    >
+      Nothing is stopped on you.
+    </div>
+  )
+}
+
 export function Page() {
   useEffect(() => useOnboarding.getState().markVisited('inbox'), [])
   const sidebar = useSidebar()
   const mac = isMacDesktop()
   const insideTile = useInsideTile()
+  const mobile = useIsMobile()
   const attention = useAttention()
   const offerCount = useProfileOffers().data?.length ?? 0
   const bulk = useAttentionBulk()
+  const act = useInboxActions()
   const navigate = useNavigate()
   const { id: active } = useParams({ strict: false })
   const search = useSearch({ strict: false }) as { chat?: string; new?: true }
   const items = attention.data
-  const graphPopped = useGraphPoppedOut()
-  const [view, setViewState] = useState(readView)
-  const { filter, sort } = view
-  const setView = useCallback((next: View) => {
-    setViewState(next)
-    saveView(next)
-  }, [])
-  /** Item ids, snapshotted when selected (review 12). */
+
+  const [grouping, setGroupingState] = useState<GroupingMode>(readGrouping)
+  const [filter, setFilterState] = useState<ListFilter>(readFilter)
+  const [mobileLane, setMobileLane] = useState<AttentionLane>('stopped')
+  const [phonePeekId, setPhonePeekId] = useState<string | null>(null)
   const [selection, setSelection] = useState<ReadonlySet<string>>(() => new Set())
   const [anchor, setAnchor] = useState<string | null>(null)
   const [focus, setFocus] = useState<string | null>(null)
-  /** Stacks whose members are shown (a keyboard A / D opens a stack before it acts on it). */
-  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set())
+  const [expandedStacks, setExpandedStacks] = useState<ReadonlySet<string>>(() => new Set())
+  const [replyKey, setReplyKey] = useState<string | null>(null)
   const [now, setNow] = useState(Date.now)
+
+  const setGrouping = useCallback((next: GroupingMode) => {
+    setGroupingState(next)
+    saveGrouping(next)
+  }, [])
+  const setFilter = useCallback((next: ListFilter) => {
+    setFilterState(next)
+    saveFilter(next)
+  }, [])
+
   const { spaces } = useSpaces()
-  const entries = useMemo(() => visibleEntries(items ?? [], filter, sort, now, spaces), [items, filter, sort, now, spaces])
-  const entriesRef = useRef(entries)
-  entriesRef.current = entries
+  const live = useMemo(() => (items ?? []).filter((i) => typeof i.expires_ms !== 'number' || i.expires_ms > now), [items, now])
+  const lanes = useMemo(() => partitionLanes(items ?? [], filter, now, spaces), [items, filter, now, spaces])
+
+  // Same input → same order on desktop & phone.
+  const stoppedEfforts = useMemo(() => groupByEffort(lanes.stopped, now), [lanes.stopped, now])
+  const stoppedAskers = useMemo(() => groupByAsker(lanes.stopped, now), [lanes.stopped, now])
+  const stoppedFlat = useMemo(() => orderOldestFirst(lanes.stopped), [lanes.stopped])
+  const digest = useMemo(() => digestSummary(lanes.digest), [lanes.digest])
+
+  // Flat ordered entries across lanes (for keyboard J/K, selection, and peek pane advancement).
+  const entries: Entry[] = useMemo(() => {
+    const lane1Entries: Entry[] =
+      grouping === 'effort'
+        ? stoppedEfforts.flatMap((g) => g.entries)
+        : grouping === 'asker'
+          ? stoppedAskers.flatMap((g) => g.entries)
+          : stoppedFlat.map((item) => ({ type: 'item', key: item.id, item }))
+    const lane2Entries: Entry[] = lanes.whenYouCan.map((item) => ({ type: 'item', key: item.id, item }))
+    const lane3Entries: Entry[] = digest.items.map((item) => ({ type: 'item', key: item.id, item }))
+    return [...lane1Entries, ...lane2Entries, ...lane3Entries]
+  }, [grouping, stoppedEfforts, stoppedAskers, stoppedFlat, lanes.whenYouCan, digest.items])
+
   const keys = useMemo(() => entries.map((e) => e.key), [entries])
   const shownIds = useMemo(() => entries.flatMap(entryIds), [entries])
-  const live = useMemo(() => (items ?? []).filter((i) => typeof i.expires_ms !== 'number' || i.expires_ms > now), [items, now])
-  const kinds = useMemo(() => kindCounts(live), [live])
+  const stats = useMemo(() => lane1Stats(live, now), [live, now])
   const projects = useMemo(() => projectsOf(live), [live])
   const spaceOpts = useMemo(() => spaceCounts(live, spaces), [live, spaces])
   const validSpaceIds = useMemo(() => spaces.map((s) => s.id), [spaces])
-  const activeSpaceFilter = (() => {
-    if (filter.space?.type !== 'space') return null
-    const targetId = filter.space.id
-    return spaces.find((s) => s.id === targetId) ?? null
-  })()
-  const filtered =
-    filter.kinds.size > 0 ||
-    filter.project.type !== 'all' ||
-    filter.space?.type === 'space' ||
-    filter.query !== '' ||
-    filter.subtree !== null
+  const activeSpaceId = filter.space?.type === 'space' ? filter.space.id : null
+  const activeSpaceFilter = activeSpaceId ? (spaces.find((s) => s.id === activeSpaceId) ?? null) : null
+  const filtered = filter.project.type !== 'all' || filter.space?.type === 'space' || filter.query !== ''
+
   const searchRef = useRef<HTMLInputElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
 
-  // Review 14: one timer — every second while a visible card counts down, else at the next expiry (at most 30 s).
   useEffect(() => {
     const t = setTimeout(() => setNow(Date.now()), nextTick(entries.flatMap(entryItems), now))
     return () => clearTimeout(t)
   }, [entries, now])
-  // Review 11 / 233: drop vanished kinds/projects, while keeping a user-selected Space filter sticky when empty.
+
   useEffect(() => {
     if (!items) return
-    const pruned = pruneFilter(filter, kinds.map((k) => k.kind), projects.map((p) => p.name), validSpaceIds)
-    if (pruned !== filter) setView({ filter: pruned, sort })
-  }, [items, filter, kinds, projects, validSpaceIds, sort, setView])
-  // Items that leave the list leave the selection.
+    const pruned = pruneFilter(
+      filter,
+      projects.map((p) => p.name),
+      validSpaceIds,
+    )
+    if (pruned !== filter) setFilter(pruned)
+  }, [items, filter, projects, validSpaceIds, setFilter])
+
   useEffect(() => {
     const present = new Set(shownIds)
     setSelection((prev) => {
@@ -211,11 +284,7 @@ export function Page() {
       return kept.length === prev.size ? prev : new Set(kept)
     })
   }, [shownIds])
-  // The open item left the list — dismissed, snoozed or resolved from its card, the bulk bar or the keyboard, answered
-  // elsewhere, expired: the pane moves on as the screen's own footer would (the next item, else the one before, else
-  // the index). Phones show one pane at a time and keep the screen up. A show marked seen by being on screen stays up
-  // until the user moves (104 A2), and an item merely filtered out of view stays open.
-  const mobile = useIsMobile()
+
   const prevEntries = useRef(entries)
   useEffect(() => {
     const prev = prevEntries.current
@@ -226,86 +295,55 @@ export function Page() {
     void (next ? navigate({ to: '/attention/$id', params: { id: next }, search: true }) : navigate({ to: '/attention', search: true }))
   }, [entries, items, active, mobile, navigate])
 
-  const getScrollElement = useCallback(() => scrollRef.current, [])
-  const estimateSize = useCallback(() => 112, [])
-  const getItemKey = useCallback((i: number) => entriesRef.current[i]?.key ?? i, [])
-  const v = useVirtualizer({
-    count: entries.length,
-    getScrollElement,
-    estimateSize,
-    overscan: 8,
-    getItemKey,
-  })
-
-  // Review 2: the focused card left (resolved, filtered out) — focus the one now in its place and give the scroller DOM
-  // focus back when it fell to the body, so the key map keeps working.
   const prevKeys = useRef(keys)
   useEffect(() => {
     const prev = prevKeys.current
     prevKeys.current = keys
     if (focus === null || keys.includes(focus)) return
-    const next = focusAfter(prev, keys, focus)
-    setFocus(next)
-    const i = next === null ? -1 : keys.indexOf(next)
-    if (i >= 0) v.scrollToIndex(i, { align: 'auto' })
-    const el = document.activeElement
-    if (!el || el === document.body || !el.isConnected) scrollRef.current?.focus({ preventScroll: true })
-  }, [keys, focus, v])
+    setFocus(focusAfter(prev, keys, focus))
+  }, [keys, focus])
 
   const select = (key: string, mode: 'toggle' | 'range') => {
     setSelection((prev) => selectEntries(prev, entries, anchor, key, mode))
     setAnchor(key)
     setFocus(key)
   }
-  /** After a bulk call: the selection keeps only what failed, so it can be retried. */
+  const onSelectRow = (mode: 'toggle' | 'range', key: string) => select(key, mode)
   const keepFailed = (failed: readonly string[]) => {
     setSelection(new Set(failed))
     if (failed.length === 0) setAnchor(null)
   }
   const clearSelection = () => keepFailed([])
+
   const open = (key: string) => {
     const e = entries.find((x) => x.key === key)
     if (!e) return
+    const headId = entryHead(e).id
     setFocus(key)
-    // Tapping an item returns the pane to that item (a pinned chat or draft is left behind deliberately).
-    void navigate({ to: '/attention/$id', params: { id: entryHead(e).id }, search: {} })
+    if (mobile) {
+      setPhonePeekId(headId)
+      return
+    }
+    void navigate({ to: '/attention/$id', params: { id: headId }, search: {} })
   }
-  const expand = (key: string, on: boolean) =>
-    setExpanded((prev) => {
+
+  const expandStack = (key: string, on: boolean) =>
+    setExpandedStacks((prev) => {
       const next = new Set(prev)
       if (on) next.add(key)
       else next.delete(key)
       return next
     })
-  /** 208: "Show in graph" — the region expands and centres on the nonce. */
-  const [graphFocus, setGraphFocus] = useState<{ session: string; nonce: number } | null>(null)
-  const showInGraph = (session: string) => setGraphFocus((f) => ({ session, nonce: (f?.nonce ?? 0) + 1 }))
-  const setSubtree = (subtree: SubtreeFilter | null) => setView({ filter: { ...filter, subtree }, sort })
-  // The detail pane's three modes: the selected item, a live session (graph tap), a new-session draft.
+
   const pane = search.new ? 'new' : search.chat ? 'chat' : 'attention'
-  const paneSearch = (s: { chat: string } | { new: true } | Record<string, never>) => void navigate({ to: active ? '/attention/$id' : '/attention', params: active ? { id: active } : undefined, search: s })
+  const paneSearch = (s: { chat: string } | { new: true } | Record<string, never>) =>
+    void navigate({ to: active ? '/attention/$id' : '/attention', params: active ? { id: active } : undefined, search: s })
   const openChat = (session: string) => paneSearch({ chat: session })
   const openNew = () => paneSearch({ new: true })
   const closePane = () => paneSearch({})
-  // Stable callbacks for the memoised cards (review 14): they read the latest closures through a ref.
-  const latest = useRef({ select, open, expand, showInGraph, setSubtree })
-  latest.current = { select, open, expand, showInGraph, setSubtree }
-  const onSelect = useCallback((mode: 'toggle' | 'range', key: string) => latest.current.select(key, mode), [])
-  const onOpen = useCallback((key: string) => latest.current.open(key), [])
-  const onExpand = useCallback((key: string, on: boolean) => latest.current.expand(key, on), [])
-  const onShowInGraph = useCallback((session: string) => latest.current.showInGraph(session), [])
-  const onSubtree = useCallback((f: SubtreeFilter | null) => latest.current.setSubtree(f), [])
 
-  const focusTo = (key: string | null) => {
-    setFocus(key)
-    const i = key === null ? -1 : keys.indexOf(key)
-    // Instant, not smooth: J/K repeat fast, measured rows make smooth scrolling drift, and it honours reduced motion.
-    if (i >= 0) v.scrollToIndex(i, { align: 'auto' })
-  }
-  const focused = entries.find((e) => e.key === focus)
-  // 208: the graph highlights the focused entry's session, else the open item's.
-  const openItem = active ? items?.find((i) => i.id === active) : undefined
-  const graphHighlight = (focused ? entryHead(focused).session : openItem?.session) ?? null
+  const activeItemId = active ?? (entries[0] ? entryHead(entries[0]).id : null)
+  const focused = entries.find((e) => e.key === focus) ?? entries[0]
   const approvalsOf = (xs: readonly AttentionItem[]) => xs.flatMap((i) => (i.kind === 'approval' && i.approval ? [i.approval] : []))
   const selected = selectedIds(entries, selection)
   const selectedItems = entries.flatMap(entryItems).filter((i) => selection.has(i.id))
@@ -314,7 +352,6 @@ export function Page() {
     if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return
     const target = e.target as Element
     if (target !== e.currentTarget && target.closest(CONTROL)) return
-    // Review 7: one bulk call at a time — keys wait while one runs.
     if (bulk.pending) return
     const key = e.key.length === 1 ? e.key.toLowerCase() : e.key
     const handled = () => e.preventDefault()
@@ -322,9 +359,10 @@ export function Page() {
       case 'j':
       case 'k':
         handled()
-        focusTo(moveFocus(keys, focus, key === 'j' ? 1 : -1))
+        setFocus(moveFocus(keys, focus, key === 'j' ? 1 : -1))
         return
       case 'Enter':
+      case ' ':
         if (focused) {
           handled()
           open(focused.key)
@@ -334,24 +372,53 @@ export function Page() {
       case 'd': {
         if (!focused) return
         const approvals = approvalsOf(entryItems(focused))
-        if (approvals.length === 0) return
-        handled()
-        // Review 3: a collapsed stack opens first, so N commands are never decided unseen.
-        if (opensFirst(focused, expanded, false)) expand(focused.key, true)
-        else void bulk.resolve(approvals, key === 'a' ? 'allow' : 'deny')
+        if (approvals.length > 0) {
+          handled()
+          if (opensFirst(focused, expandedStacks, false)) expandStack(focused.key, true)
+          else void bulk.resolve(approvals, key === 'a' ? 'allow' : 'deny')
+          return
+        }
+        if (key === 'a' && focused.type === 'item' && focused.item.kind === 'ask' && focused.item.ask?.questions.length === 1) {
+          const q = focused.item.ask.questions[0]
+          if (q && q.options.length > 0) {
+            handled()
+            void act.ask.mutateAsync({ id: focused.item.ask.id, answers: [{ kind: 'choice', index: q.recommended ?? 0 }] }).catch(() => undefined)
+          }
+        }
         return
       }
+      case '1':
+      case '2':
+      case '3':
+      case '4': {
+        if (!focused || focused.type !== 'item') return
+        const idx = Number(key) - 1
+        if (focused.item.kind === 'ask' && focused.item.ask?.questions.length === 1) {
+          const q = focused.item.ask.questions[0]
+          if (q && idx < q.options.length) {
+            handled()
+            void act.ask.mutateAsync({ id: focused.item.ask.id, answers: [{ kind: 'choice', index: idx }] }).catch(() => undefined)
+          }
+        }
+        return
+      }
+      case 'r':
+        if (focused && focused.type === 'item' && focused.item.session) {
+          handled()
+          setReplyKey(focused.key)
+        }
+        return
+      case 'l':
       case 's':
       case 'e': {
         const ids = selection.size > 0 ? selected : focused ? entryIds(focused) : []
         if (ids.length === 0) return
         handled()
-        // The same guard for snooze and dismiss on a focused stack (a selection was chosen on purpose).
-        if (focused && opensFirst(focused, expanded, selection.size > 0)) {
-          expand(focused.key, true)
+        if (focused && opensFirst(focused, expandedStacks, selection.size > 0)) {
+          expandStack(focused.key, true)
           return
         }
-        const call = key === 's' ? bulk.snooze(ids, snoozeUntil('tomorrow')) : bulk.dismiss(ids)
+        const call = key === 'e' ? bulk.dismiss(ids) : bulk.snooze(ids, snoozeUntil('tomorrow'))
         if (selection.size > 0) void call.then((outs) => keepFailed(outs.filter((o) => o.resolution === 'failed').map((o) => o.id)))
         return
       }
@@ -366,11 +433,13 @@ export function Page() {
         searchRef.current?.focus()
         return
       case 'Escape':
-        // Review 4: Shift+Escape is the app's "focus the composer".
         if (e.shiftKey) return
-        if (filter.query) {
+        if (replyKey !== null) {
           handled()
-          setView({ filter: { ...filter, query: '' }, sort })
+          setReplyKey(null)
+        } else if (filter.query) {
+          handled()
+          setFilter({ ...filter, query: '' })
         } else if (selection.size > 0) {
           handled()
           clearSelection()
@@ -378,161 +447,471 @@ export function Page() {
         return
     }
   }
-  // Review 1: focusing anything inside a card (Tab to its Allow) makes that card the focused entry.
+
   const onFocus = (e: FocusEvent<HTMLDivElement>) => {
     const k = (e.target as Element).closest('[data-entry-key]')?.getAttribute('data-entry-key')
     if (k) setFocus(k)
     else if (focus === null) setFocus(keys[0] ?? null)
   }
-  const viewContextValue = useMemo(() => ({ entries }), [entries])
 
-  return (
-    <ViewContext.Provider value={viewContextValue}>
-      <article className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <header
-          data-tauri-drag-region={(!insideTile && mac) || undefined}
-          className={cn(
-            'shrink-0 items-center gap-1 border-b border-border-subtle px-3',
-            insideTile ? 'h-10' : 'h-[52px]',
-            !insideTile && mac && cornerPad(sidebar),
-            active ? 'hidden md:flex' : 'flex',
+  const markDigestSeen = () => {
+    if (digest.ids.length > 0) void bulk.dismiss(digest.ids)
+  }
+
+  const viewContextValue = useMemo(() => ({ entries, now }), [entries, now])
+  const showProjects = projects.length > 1 || (projects.length === 1 && projects[0]?.name !== null)
+  const showSpaces = spaceOpts.length > 0 || filter.space?.type === 'space'
+
+  const renderStoppedLane = (isMobileLayout: boolean) => {
+    if (lanes.stopped.length === 0) return <Lane1Clear />
+    if (grouping === 'effort') {
+      return stoppedEfforts.map((group) => (
+        <EffortCard
+          key={group.key}
+          group={group}
+          now={now}
+          activeId={activeItemId}
+          focusedKey={focus}
+          selection={selection}
+          expandedStacks={expandedStacks}
+          replyKey={replyKey}
+          mobile={isMobileLayout}
+          onSelect={isMobileLayout ? undefined : onSelectRow}
+          onOpen={open}
+          onExpandStack={expandStack}
+          onReplyOpenChange={setReplyKey}
+        />
+      ))
+    }
+    if (grouping === 'asker') {
+      return stoppedAskers.map((g) => (
+        <section key={g.key} className="relative mb-3 overflow-hidden rounded-[10px] border border-border-subtle bg-card">
+          <span
+            aria-hidden
+            className="pointer-events-none absolute inset-y-0 left-0 w-[3px]"
+            style={{ backgroundColor: effortColorVar(g.effort.hue) }}
+          />
+          <header className="flex items-center gap-2 border-b border-border-subtle bg-layer-1 py-2 pr-3.5 pl-4">
+            <span
+              aria-hidden
+              className={cn(
+                'inline-flex size-5 shrink-0 items-center justify-center rounded-[5px] text-[10px] font-bold text-primary-foreground',
+                effortBgClass(g.effort.hue),
+              )}
+            >
+              {effortGlyph(g.effort.hue)}
+            </span>
+            <span className="truncate text-[13.5px] font-semibold text-foreground">{g.asker.role}</span>
+            <span className="truncate text-xs text-fg-tertiary">{g.effort.name}</span>
+            <span className="ml-auto shrink-0 text-[11.5px] font-semibold tabular-nums text-danger">
+              {isMobileLayout ? g.whyCompact : g.why}
+            </span>
+          </header>
+          {g.entries.map((entry) =>
+            entry.type === 'item' ? (
+              <RequestRow
+                key={entry.key}
+                item={entry.item}
+                now={now}
+                entryKey={entry.key}
+                active={entry.item.id === activeItemId}
+                focused={entry.key === focus}
+                selected={selection.has(entry.item.id)}
+                selecting={selection.size > 0}
+                mobile={isMobileLayout}
+                replyOpen={replyKey === entry.key}
+                onReplyOpenChange={(o) => setReplyKey(o ? entry.key : null)}
+                onSelect={isMobileLayout ? undefined : onSelectRow}
+                onOpen={open}
+              />
+            ) : null,
           )}
+        </section>
+      ))
+    }
+    return (
+      <section className="mb-3 overflow-hidden rounded-[10px] border border-border-subtle bg-card">
+        {stoppedFlat.map((item) => (
+          <RequestRow
+            key={item.id}
+            item={item}
+            now={now}
+            entryKey={item.id}
+            active={item.id === activeItemId}
+            focused={item.id === focus}
+            selected={selection.has(item.id)}
+            selecting={selection.size > 0}
+            mobile={isMobileLayout}
+            replyOpen={replyKey === item.id}
+            onReplyOpenChange={(o) => setReplyKey(o ? item.id : null)}
+            onSelect={isMobileLayout ? undefined : onSelectRow}
+            onOpen={open}
+          />
+        ))}
+      </section>
+    )
+  }
+
+  const phonePeekItem = phonePeekId ? (items ?? []).find((i) => i.id === phonePeekId) ?? null : null
+
+  // Design 248 §4.4: Phone layout — SafeChrome, three-segment lane control, full-width effort cards, peek sheet.
+  if (mobile) {
+    return (
+      <ViewContext.Provider value={viewContextValue}>
+        <SafeChrome
+          as="article"
+          edges={['top', 'bottom', 'left', 'right']}
+          className="flex min-h-0 w-full max-w-full min-w-0 flex-1 flex-col overflow-x-hidden bg-background"
         >
-          {!insideTile && <SidebarLead />}
-          <h2 className="min-w-0 flex-1 truncate text-sm font-semibold">
-            Inbox {items && <span className="font-normal text-fg-tertiary tabular-nums">{live.length + offerCount}</span>}
-          </h2>
-          <Button size="xs" variant="outline" onClick={openNew} title="Start a new session in the detail pane">
-            <Plus />
-            New session
-          </Button>
-        </header>
-        <div className={cn(active ? 'hidden md:contents' : 'contents')}>
-          {!graphPopped && <GraphRegion items={items} live={live.length} highlight={graphHighlight} focus={graphFocus} subtree={filter.subtree?.session ?? null} onSubtree={onSubtree} onOpenSession={openChat} />}
-        </div>
-        <div className="flex min-h-0 flex-1 overflow-hidden">
-          <aside data-tour="inbox-list" className={cn('w-full shrink-0 flex-col border-r border-border-subtle md:flex md:w-[440px]', active || pane !== 'attention' ? 'hidden' : 'flex')}>
+          <header className="flex min-w-0 shrink-0 items-center gap-2 px-3.5 pt-2 pb-2">
+            {!insideTile && <SidebarLead />}
+            <h1 className="min-w-0 truncate text-[24px] leading-tight font-bold tracking-[-0.02em] text-foreground">Needs you</h1>
+            <span className="ml-auto shrink-0 text-xs font-medium whitespace-nowrap tabular-nums text-fg-tertiary">
+              {stats.agentsWaiting > 0
+                ? `${stats.agentsWaiting} ${stats.agentsWaiting === 1 ? 'agent' : 'agents'} waiting`
+                : offerCount > 0
+                  ? `${offerCount} suggested`
+                  : 'All clear'}
+            </span>
+          </header>
+
+          <div className="min-w-0 shrink-0 px-3.5 pb-2">
+            <div
+              role="tablist"
+              aria-label="Inbox lanes"
+              className="grid w-full grid-cols-3 rounded-[10px] border border-border-subtle bg-layer-2 p-0.5"
+            >
+              {(
+                [
+                  ['stopped', `Stopped · ${lanes.stopped.length}`],
+                  ['when_you_can', `When you can · ${lanes.whenYouCan.length}`],
+                  ['digest', `Digest · ${digest.items.length}`],
+                ] as const
+              ).map(([laneKey, label]) => {
+                const on = mobileLane === laneKey
+                return (
+                  <button
+                    key={laneKey}
+                    type="button"
+                    role="tab"
+                    aria-selected={on}
+                    onClick={() => setMobileLane(laneKey)}
+                    className={cn(
+                      'min-h-8 min-w-0 truncate rounded-[8px] px-1 py-1.5 text-center text-[11.5px] font-semibold transition-colors pointer-coarse:min-h-10',
+                      on ? 'bg-card text-foreground shadow-xs' : 'text-fg-tertiary',
+                    )}
+                  >
+                    {label}
+                  </button>
+                )
+              })}
+            </div>
+            <p className="mt-1.5 text-[11px] leading-snug text-fg-tertiary">{ORDER_RULE[grouping]}</p>
+          </div>
+
+          <div className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto px-3.5 pb-6">
             <Offers />
             {attention.isPending ? (
-              <div className="flex flex-col gap-3 p-3">
-                <Skeleton className="h-24 w-full" />
-                <Skeleton className="h-24 w-full" />
-                <Skeleton className="h-24 w-full" />
+              <div className="flex flex-col gap-3">
+                <Skeleton className="h-32 w-full rounded-[10px]" />
+                <Skeleton className="h-28 w-full rounded-[10px]" />
               </div>
             ) : attention.isError ? (
-              <p className="p-3 text-sm text-danger">{attention.error.message}</p>
+              <p className="py-3 text-sm text-danger">{attention.error.message}</p>
+            ) : live.length === 0 ? (
+              <FirstRunEmpty />
+            ) : mobileLane === 'stopped' ? (
+              renderStoppedLane(true)
+            ) : mobileLane === 'when_you_can' ? (
+              lanes.whenYouCan.length > 0 ? (
+                <WhenYouCanCard
+                  items={lanes.whenYouCan}
+                  now={now}
+                  activeId={phonePeekId}
+                  focusedKey={focus}
+                  mobile
+                  onOpen={open}
+                />
+              ) : (
+                <div className="rounded-[10px] border border-border-subtle bg-layer-1 px-4 py-3 text-[13px] text-fg-secondary">
+                  Nothing waiting in When you can.
+                </div>
+              )
+            ) : digest.items.length > 0 ? (
+              <DigestCard digest={digest} now={now} onOpen={open} onMarkSeen={markDigestSeen} pending={bulk.pending} />
+            ) : (
+              <div className="rounded-[10px] border border-border-subtle bg-layer-1 px-4 py-3 text-[13px] text-fg-secondary">
+                Digest is clear.
+              </div>
+            )}
+          </div>
+
+          {phonePeekItem && <PhonePeekSheet item={phonePeekItem} now={now} onClose={() => setPhonePeekId(null)} />}
+        </SafeChrome>
+      </ViewContext.Provider>
+    )
+  }
+
+  // Design 248 §4.1: Desktop layout — header + grouping control + printed order rule + 3 lanes + 372 px right peek pane.
+  return (
+    <ViewContext.Provider value={viewContextValue}>
+      <article className="flex min-h-0 min-w-0 flex-1 overflow-hidden bg-background">
+        <div
+          ref={scrollRef}
+          tabIndex={0}
+          role="region"
+          aria-label="Inbox items"
+          aria-keyshortcuts="J K Enter Space A D R L E X Shift+X / Escape"
+          onKeyDown={onKeyDown}
+          onFocus={onFocus}
+          className="flex min-h-0 min-w-0 flex-1 flex-col outline-none"
+        >
+          {/* Top header bar */}
+          <header
+            data-tauri-drag-region={(!insideTile && mac) || undefined}
+            className={cn(
+              'shrink-0 border-b border-border-subtle px-5 pt-3.5 pb-2.5 md:px-7',
+              !insideTile && mac && cornerPad(sidebar),
+            )}
+          >
+            <div className="flex items-center gap-3">
+              {!insideTile && <SidebarLead />}
+              <h1 className="shrink-0 text-[19px] font-bold tracking-[-0.01em] text-foreground">Needs you</h1>
+              <span data-testid="inbox-summary" className="min-w-0 truncate text-[12.5px] text-fg-tertiary tabular-nums">
+                <strong className="font-semibold text-foreground">
+                  {stats.stopped + offerCount} stopped on you
+                </strong>
+                {stats.agentsWaiting > 0 && (
+                  <>
+                    {' '}
+                    · {stats.agentsWaiting} {stats.agentsWaiting === 1 ? 'agent' : 'agents'} waiting
+                  </>
+                )}
+                {stats.longestWaitMs !== null && <> · longest {formatWaitSpan(stats.longestWaitMs)}</>}
+              </span>
+              <span className="flex-1" />
+              <div className="relative w-40 shrink-0">
+                <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-fg-tertiary" aria-hidden />
+                <Input
+                  ref={searchRef}
+                  dictate={false}
+                  value={filter.query}
+                  placeholder="Search"
+                  aria-label="Search inbox"
+                  title="Search asker, effort, ask, or kind:approval ( / )"
+                  className="h-7 rounded-[7px] bg-layer-1 pr-7 pl-7.5 text-xs"
+                  onChange={(e) => setFilter({ ...filter, query: e.target.value })}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape' && filter.query) {
+                      e.stopPropagation()
+                      setFilter({ ...filter, query: '' })
+                    }
+                  }}
+                />
+                {filter.query ? (
+                  <button
+                    type="button"
+                    aria-label="Clear search"
+                    onClick={() => setFilter({ ...filter, query: '' })}
+                    className="absolute top-1/2 right-1.5 -translate-y-1/2 rounded p-0.5 text-fg-tertiary hover:text-foreground"
+                  >
+                    <X className="size-3" />
+                  </button>
+                ) : (
+                  <kbd
+                    aria-hidden
+                    className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 rounded border border-b-2 border-border-subtle px-1 font-mono text-[10px] text-fg-tertiary"
+                  >
+                    /
+                  </kbd>
+                )}
+              </div>
+              {showSpaces && (
+                <Select value={spaceValue(filter.space)} onValueChange={(v) => setFilter({ ...filter, space: spaceFrom(v) })}>
+                  <SelectTrigger size="sm" aria-label="Space" className="h-7 w-auto shrink-0 gap-1 rounded-[7px] px-2 text-xs">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent align="end">
+                    <SelectItem value="all">All spaces</SelectItem>
+                    {spaceOpts.map((s) => (
+                      <SelectItem key={s.id} value={`s:${s.id}`}>
+                        {s.name} <span className="tabular-nums text-fg-tertiary">{s.n}</span>
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              )}
+              {showProjects && (
+                <Select value={projectValue(filter.project)} onValueChange={(v) => setFilter({ ...filter, project: projectFrom(v) })}>
+                  <SelectTrigger size="sm" aria-label="Project" className="h-7 w-auto shrink-0 gap-1 rounded-[7px] px-2 text-xs">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent align="end">
+                    <SelectItem value="all">All projects</SelectItem>
+                    {projects.map((p) =>
+                      p.name === null ? (
+                        <SelectItem key="none" value="none">
+                          No project <span className="tabular-nums text-fg-tertiary">{p.n}</span>
+                        </SelectItem>
+                      ) : (
+                        <SelectItem key={p.name} value={`p:${p.name}`}>
+                          {p.name} <span className="tabular-nums text-fg-tertiary">{p.n}</span>
+                        </SelectItem>
+                      ),
+                    )}
+                  </SelectContent>
+                </Select>
+              )}
+              <Button size="xs" variant="outline" className="shrink-0 rounded-[7px]" onClick={openNew} title="Start a new session in the detail pane">
+                <Plus />
+                New
+              </Button>
+            </div>
+
+            {/* Grouping segmented control + printed order rule (Design 248 §3.3–§3.4) */}
+            <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1">
+              <div
+                role="radiogroup"
+                aria-label="Group requests"
+                className="inline-flex shrink-0 rounded-[8px] border border-border-subtle bg-layer-2 p-0.5"
+              >
+                {GROUPINGS.map((g) => {
+                  const on = grouping === g.key
+                  return (
+                    <button
+                      key={g.key}
+                      type="button"
+                      role="radio"
+                      aria-checked={on}
+                      onClick={() => setGrouping(g.key)}
+                      className={cn(
+                        'rounded-[6px] px-2.5 py-0.5 text-xs font-medium transition-colors',
+                        on ? 'bg-card text-foreground shadow-xs' : 'text-fg-tertiary hover:text-foreground',
+                      )}
+                    >
+                      {g.label}
+                    </button>
+                  )
+                })}
+              </div>
+              <p data-testid="order-rule" className="text-[11.5px] text-fg-tertiary">
+                {ORDER_RULE[grouping]}
+              </p>
+              {filtered && (
+                <Button size="xs" variant="ghost" className="ml-auto" onClick={() => setFilter(EMPTY_FILTER)}>
+                  Clear filters
+                </Button>
+              )}
+            </div>
+          </header>
+
+          {/* Main scrollable three-lane list */}
+          <div className="min-h-0 flex-1 overflow-y-auto px-5 pb-8 md:px-7">
+            <Offers />
+            {attention.isPending ? (
+              <div className="mt-4 flex flex-col gap-3">
+                <Skeleton className="h-32 w-full rounded-[10px]" />
+                <Skeleton className="h-28 w-full rounded-[10px]" />
+                <Skeleton className="h-20 w-full rounded-[10px]" />
+              </div>
+            ) : attention.isError ? (
+              <p className="mt-4 text-sm text-danger">{attention.error.message}</p>
             ) : live.length === 0 && !activeSpaceFilter ? (
-              <Empty />
+              <FirstRunEmpty />
+            ) : entries.length === 0 && filtered ? (
+              <div
+                data-testid={activeSpaceFilter ? 'attention-all-clear-space' : undefined}
+                className="mt-4 flex flex-col items-start gap-2 rounded-[10px] border border-dashed border-border-subtle px-4 py-4 text-sm text-fg-tertiary"
+              >
+                <p>{activeSpaceFilter ? `All clear in ${activeSpaceFilter.name}` : 'Nothing matches.'}</p>
+                <Button size="xs" variant="outline" onClick={() => setFilter(EMPTY_FILTER)}>
+                  {activeSpaceFilter ? 'Show all' : 'Clear filters'}
+                </Button>
+              </div>
             ) : (
               <>
-                <Toolbar
-                  filter={filter}
-                  sort={sort}
-                  kinds={kinds}
-                  projects={projects}
-                  spaces={spaceOpts}
-                  searchRef={searchRef}
-                  onFilter={(f) => setView({ filter: f, sort })}
-                  onSort={(s) => setView({ filter, sort: s })}
+                {/* Lane 1: Stopped on you */}
+                <LaneHeading
+                  tone="danger"
+                  title="Stopped on you"
+                  count={lanes.stopped.length}
+                  subtitle="an agent is idle until you answer"
                 />
-                <div className="flex h-8 shrink-0 items-center gap-2 border-b border-border-subtle px-3 text-xs text-fg-tertiary tabular-nums">
-                  <span className="mr-auto">
-                    {live.length} {live.length === 1 ? 'item' : 'items'}
-                    {shownIds.length !== live.length && ` · ${shownIds.length} shown`}
-                  </span>
-                  {filtered && (
-                    <Button size="xs" variant="ghost" onClick={() => setView({ filter: EMPTY_FILTER, sort })}>
-                      Clear filters
-                    </Button>
-                  )}
-                  {entries.length > 0 && (
-                    <Button size="xs" variant="ghost" onClick={() => setSelection(new Set(shownIds))}>
-                      Select all {shownIds.length}
-                    </Button>
-                  )}
-                </div>
-                {entries.length === 0 ? (
-                  <div
-                    data-testid={activeSpaceFilter ? 'attention-all-clear-space' : undefined}
-                    className="m-3 flex flex-col items-start gap-2 rounded-lg border border-dashed border-border-subtle px-3 py-3 text-sm text-fg-tertiary"
-                  >
-                    <p>{activeSpaceFilter ? `All clear in ${activeSpaceFilter.name}` : 'Nothing matches.'}</p>
-                    <Button size="xs" variant="outline" onClick={() => setView({ filter: EMPTY_FILTER, sort })}>
-                      {activeSpaceFilter ? 'Show all' : 'Clear filters'}
-                    </Button>
-                  </div>
-                ) : (
-                  // The key map lives on the scroller, so J/K work wherever inside the list focus is.
-                  <div
-                    ref={scrollRef}
-                    tabIndex={0}
-                    role="region"
-                    aria-label="Inbox items"
-                    aria-keyshortcuts="J K Enter A D S E X Shift+X / Escape"
-                    onKeyDown={onKeyDown}
-                    onFocus={onFocus}
-                    className="min-h-0 flex-1 overflow-y-auto outline-none focus-visible:ring-1 focus-visible:ring-border-strong focus-visible:ring-inset"
-                  >
-                    <ul className="relative w-full" style={{ height: v.getTotalSize() }}>
-                      {v.getVirtualItems().map((row) => {
-                        const entry = entries[row.index]
-                        if (!entry) return null
-                        const counts = entryItems(entry).some((i) => typeof i.deadline_ms === 'number')
-                        const sel = entrySelection(entry, selection)
-                        const common = {
-                          'data-index': row.index,
-                          ref: v.measureElement,
-                          className: 'absolute top-0 left-0 w-full',
-                          style: { transform: `translateY(${row.start}px)` },
-                          entryKey: entry.key,
-                          now: counts ? now : Math.floor(now / COARSE_MS) * COARSE_MS,
-                          focused: entry.key === focus,
-                          selected: sel === 'all' ? true : sel === 'some' ? ('some' as const) : false,
-                          selecting: selection.size > 0,
-                          active: entryItems(entry).some((i) => i.id === active),
-                          onSelect,
-                          onOpen,
-                          onShowInGraph,
-                        }
-                        return entry.type === 'item' ? (
-                          <Card key={entry.key} item={entry.item} {...common} />
-                        ) : (
-                          <StackCard key={entry.key} items={entry.items} expanded={expanded.has(entry.key)} onExpand={onExpand} {...common} />
-                        )
-                      })}
-                    </ul>
-                  </div>
+                {renderStoppedLane(false)}
+
+                {/* Lane 2: When you can */}
+                {lanes.whenYouCan.length > 0 && (
+                  <>
+                    <LaneHeading
+                      tone="warning"
+                      title="When you can"
+                      count={lanes.whenYouCan.length}
+                      subtitle="yours, nobody idle behind it"
+                    />
+                    <WhenYouCanCard
+                      items={lanes.whenYouCan}
+                      now={now}
+                      activeId={activeItemId}
+                      focusedKey={focus}
+                      onOpen={open}
+                    />
+                  </>
                 )}
-                {selected.length > 0 && (
-                  <BulkBar
-                    count={selected.length}
-                    approvals={allApprovals(entries, selection)}
-                    pending={bulk.pending}
-                    onDismiss={() => void bulk.dismiss(selected).then((outs) => keepFailed(outs.filter((o) => o.resolution === 'failed').map((o) => o.id)))}
-                    onSnooze={(until) => void bulk.snooze(selected, until).then((outs) => keepFailed(outs.filter((o) => o.resolution === 'failed').map((o) => o.id)))}
-                    onResolve={(decision) => void bulk.resolve(approvalsOf(selectedItems), decision).then((outs) => keepFailed(outs.filter((o) => o.result === 'failed').map((o) => o.id)))}
-                    onClear={clearSelection}
-                  />
+
+                {/* Lane 3: Since you looked */}
+                {digest.items.length > 0 && (
+                  <>
+                    <LaneHeading tone="muted" title="Since you looked" count={digest.items.length} />
+                    <DigestCard
+                      digest={digest}
+                      now={now}
+                      onOpen={open}
+                      onMarkSeen={markDigestSeen}
+                      pending={bulk.pending}
+                    />
+                  </>
                 )}
               </>
             )}
-          </aside>
-          <main className={cn('min-h-0 min-w-0 flex-1 flex-col md:flex', active || pane !== 'attention' ? 'flex' : 'hidden')}>
-            {pane === 'chat' && search.chat ? (
-              <div className="flex min-h-0 flex-1 flex-col">
-                <PaneBar onBack={closePane} />
-                <LiveSession key={search.chat} session={search.chat} first={false} />
-              </div>
-            ) : pane === 'new' ? (
-              <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
-                <PaneBar onBack={closePane} />
-                <NewChat first={false} onCreated={openChat} />
-              </div>
-            ) : (
-              <Outlet />
-            )}
-          </main>
+          </div>
+
+          {selected.length > 0 && (
+            <BulkBar
+              count={selected.length}
+              approvals={allApprovals(entries, selection)}
+              pending={bulk.pending}
+              onDismiss={() =>
+                void bulk.dismiss(selected).then((outs) => keepFailed(outs.filter((o) => o.resolution === 'failed').map((o) => o.id)))
+              }
+              onSnooze={(until) =>
+                void bulk.snooze(selected, until).then((outs) => keepFailed(outs.filter((o) => o.resolution === 'failed').map((o) => o.id)))
+              }
+              onResolve={(decision) =>
+                void bulk
+                  .resolve(approvalsOf(selectedItems), decision)
+                  .then((outs) => keepFailed(outs.filter((o) => o.result === 'failed').map((o) => o.id)))
+              }
+              onClear={clearSelection}
+            />
+          )}
         </div>
+
+        {/* Right Peek Pane (372 px on lg+, reused with Outlet / live chat / new session) */}
+        <aside className="hidden min-h-0 w-[372px] shrink-0 flex-col border-l border-border-subtle bg-layer-1 lg:flex">
+          {pane === 'chat' && search.chat ? (
+            <div className="flex min-h-0 flex-1 flex-col">
+              <PaneBar onBack={closePane} />
+              <LiveSession key={search.chat} session={search.chat} first={false} />
+            </div>
+          ) : pane === 'new' ? (
+            <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+              <PaneBar onBack={closePane} />
+              <NewChat first={false} onCreated={openChat} />
+            </div>
+          ) : (
+            <Outlet />
+          )}
+        </aside>
       </article>
     </ViewContext.Provider>
   )

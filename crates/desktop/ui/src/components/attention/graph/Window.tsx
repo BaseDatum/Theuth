@@ -1,7 +1,7 @@
 // `/agent-graph`: the Inbox's agent graph alone in its own window (opened from the graph's "Open in new window").
 // While this window is open the Inbox hides its graph; closing the window brings it back (`./popout`).
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import type { SubtreeFilter } from '@/components/attention/model'
+import { lane1Count, type SubtreeFilter } from '@/components/attention/model'
 import { useAttention } from '@/components/hud/queries'
 import { openPopout } from '@/lib/popout'
 import { useGraphWindowMark } from './popout'
@@ -15,7 +15,8 @@ export default function GraphWindow() {
   const items = useAttention().data
   const live = useMemo(() => {
     const now = Date.now()
-    return (items ?? []).filter((i) => typeof i.expires_ms !== 'number' || i.expires_ms > now).length
+    const active = (items ?? []).filter((i) => typeof i.expires_ms !== 'number' || i.expires_ms > now)
+    return lane1Count(active)
   }, [items])
   // The window has no list to filter: the selection only scopes the graph's own highlight.
   const [subtree, setSubtree] = useState<string | null>(null)

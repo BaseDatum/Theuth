@@ -48,6 +48,13 @@ const BUILTIN_VIEWS: readonly BuiltinViewSpec[] = [
     get required() { return attentionRequirements },
   },
   {
+    path: '/activity',
+    title: 'Activity',
+    group: 'activity',
+    description: 'Live agent activity graph showing running and waiting sessions',
+    get required() { return attentionRequirements },
+  },
+  {
     path: '/agents',
     title: 'Agents',
     group: 'agents',

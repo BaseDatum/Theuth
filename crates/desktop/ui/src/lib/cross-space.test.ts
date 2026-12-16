@@ -369,9 +369,9 @@ describe('233 W4b: Archived projects, Inbox Space filter & Meeting inferred chip
     expect(matchesFilter(itemShared, betaFilter, SPACES)).toBe(true)
 
     // Sticky when empty (0 items match Beta), as long as Beta still exists in validSpaceIds
-    expect(pruneFilter(betaFilter, [], [], [MAIN_ID, ALPHA.id, BETA.id])).toBe(betaFilter)
+    expect(pruneFilter(betaFilter, [], [MAIN_ID, ALPHA.id, BETA.id])).toBe(betaFilter)
     // Only reset if the Space itself was deleted
-    expect(pruneFilter(betaFilter, [], [], [MAIN_ID, ALPHA.id]).space).toEqual({ type: 'all' })
+    expect(pruneFilter(betaFilter, [], [MAIN_ID, ALPHA.id]).space).toEqual({ type: 'all' })
   })
 
   it('isInferredMeetingProject identifies inferred transcript filings only', () => {

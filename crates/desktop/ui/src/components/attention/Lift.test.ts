@@ -9,7 +9,7 @@ import { ATTENTION_FIXTURE, ATTENTION_FIXTURE_NOW as NOW } from '@/components/se
 import type * as Router from '@tanstack/react-router'
 import type * as Rpc from '@/lib/rpc'
 import type { AttentionAction, AttentionItem } from '@/rpc/bindings/method.roster.output'
-import { Card } from './Card'
+import { RequestRow } from './EffortCard'
 import { chipLabel } from './labels'
 
 const api = vi.hoisted(() => ({
@@ -33,6 +33,7 @@ const limitItem = (over: Partial<AttentionItem>): AttentionItem => ({
   id: 'limit:ops:max_spawns_per_hour',
   agent: 'ops',
   title: 'ops hit max_spawns_per_hour (30/30 in 60m)',
+  ask_line: null,
   detail: SPAWN_DETAIL,
   actions: [lift('ops', 'max_spawns_per_hour')],
   ...over,
@@ -49,7 +50,7 @@ async function mount(item: AttentionItem) {
   const qc = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } })
   const host = document.body.appendChild(document.createElement('div'))
   root = createRoot(host)
-  await act(async () => root!.render(createElement(QueryClientProvider, { client: qc }, createElement(Card, { item, now: NOW, onSelect: () => undefined }))))
+  await act(async () => root!.render(createElement(QueryClientProvider, { client: qc }, createElement(RequestRow, { item, now: NOW, onSelect: () => undefined }))))
   return host
 }
 const buttons = (host: HTMLElement) => [...host.querySelectorAll('button')].map((b) => b.textContent)

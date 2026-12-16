@@ -76,7 +76,7 @@ export const projectsLandingTab = (supported: (tab: { required: Requirements }) 
 export const groupOf = (pathname: string): Group | null =>
   (['agents', 'projects', 'library'] as const).find((g) => tabOf(g, pathname)) ?? null
 
-export type Section = 'talk' | 'workspace' | 'agents' | 'projects' | 'attention' | 'library' | 'vault' | 'meeting' | 'whiteboards' | 'decks' | 'costs' | 'settings' | null
+export type Section = 'talk' | 'workspace' | 'agents' | 'projects' | 'attention' | 'activity' | 'library' | 'vault' | 'meeting' | 'whiteboards' | 'decks' | 'costs' | 'settings' | null
 
 /** Which sidebar row `pathname` lights up; null for chats and the rest. */
 export const sectionOf = (pathname: string): Section => {
@@ -85,6 +85,7 @@ export const sectionOf = (pathname: string): Section => {
   if (tabOf('agents', pathname)) return 'agents'
   if (tabOf('projects', pathname)) return 'projects'
   if (pathname === '/attention' || pathname.startsWith('/attention/')) return 'attention'
+  if (pathname === '/activity' || pathname.startsWith('/activity/')) return 'activity'
   // The start form is the Meeting button's page, not a Library tab.
   if (pathname === '/meetings/new') return 'meeting'
   if (pathname === '/library' || pathname.startsWith('/library/')) return 'library'
@@ -103,5 +104,5 @@ export const pageTitle = (pathname: string): string | undefined => {
   const group = groupOf(pathname)
   if (group) return GROUPS[group].find((t) => t.to === pathname)?.label
   const section = sectionOf(pathname)
-  return section === 'attention' ? 'Inbox' : section === 'workspace' ? 'Space' : section === 'vault' ? 'Vault' : section === 'costs' ? 'Costs' : section === 'settings' ? 'Settings' : section === 'meeting' ? 'Start meeting' : undefined
+  return section === 'attention' ? 'Inbox' : section === 'activity' ? 'Activity' : section === 'workspace' ? 'Space' : section === 'vault' ? 'Vault' : section === 'costs' ? 'Costs' : section === 'settings' ? 'Settings' : section === 'meeting' ? 'Start meeting' : undefined
 }

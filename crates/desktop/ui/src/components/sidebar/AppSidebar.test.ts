@@ -103,6 +103,7 @@ test('expanded sidebar and collapsed rail follow the exact 9-row order (includin
     'Spaces',
     'Chat',
     'Task',
+    'Activity',
     'Agents',
     'Projects',
     'Library',
@@ -184,6 +185,7 @@ test('expanded sidebar and collapsed rail follow the exact 9-row order (includin
     'Spaces',
     'New chat',
     'New task',
+    'Activity',
     'Agents',
     'Projects',
     'Library',
@@ -272,7 +274,7 @@ test('Vault highlights active on /secrets and /vault (not Library) and hides whe
 
 test('every sidebar row except Spaces renders both pane and window actions; Library targets /library and keeps popover on row click', async () => {
   await mount()
-  const actionRows = ['Inbox', 'Chat', 'Task', 'Agents', 'Projects', 'Library', 'Vault', 'Costs', 'Settings']
+  const actionRows = ['Inbox', 'Chat', 'Task', 'Activity', 'Agents', 'Projects', 'Library', 'Vault', 'Costs', 'Settings']
   for (const name of actionRows) {
     const r = row(name)
     expect(r.paneButton, `${name} pane button`).not.toBeNull()
@@ -298,6 +300,7 @@ test('every sidebar row except Spaces renders both pane and window actions; Libr
   const pages: [string, string][] = [
     ['Inbox', '/attention'],
     ['Chat', '/new'],
+    ['Activity', '/activity'],
     ['Agents', '/agents'],
     ['Projects', '/tasks'],
     ['Library', '/library'],
@@ -334,6 +337,7 @@ test('every sidebar row except Spaces opens its target in a new pane beside the 
 
   const viewRows: [string, string][] = [
     ['Inbox', '/attention'],
+    ['Activity', '/activity'],
     ['Agents', '/agents'],
     ['Projects', '/tasks'],
     ['Library', '/library'],
@@ -385,7 +389,7 @@ test('collapsed on a desktop: the icon rail, its toggle expanding it again; expa
   expect(document.querySelector('[data-sidebar="menu-item"]')).toBeNull()
   expect(document.querySelector('[data-rail-sections]')).not.toBeNull()
   const labels = [...document.querySelectorAll<HTMLElement>('[data-slot="sidebar"] [aria-label]')].map((el) => el.getAttribute('aria-label'))
-  for (const name of ['Expand sidebar', 'Broadcast…', 'Inbox', 'Spaces', 'New chat', 'New task', 'Agents', 'Projects', 'Library', 'Vault', 'Costs', 'Settings'])
+  for (const name of ['Expand sidebar', 'Broadcast…', 'Inbox', 'Spaces', 'New chat', 'New task', 'Activity', 'Agents', 'Projects', 'Library', 'Vault', 'Costs', 'Settings'])
     expect(labels).toContain(name)
   for (const absent of ['Talk', 'Talk (running)', 'Meeting', 'Secrets', 'Whiteboards', 'Terminals', 'New note', 'Boards', 'Decks'])
     expect(labels).not.toContain(absent)

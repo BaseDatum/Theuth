@@ -12,7 +12,7 @@ import type { AttentionItem } from "@/rpc/bindings/method.roster.output"
 import { TONE_DANGER } from './actions'
 import { useInboxActions } from './queries'
 import { Body, useResolved } from './shared'
-import { ActionBar, ContextLine, SnoozeButton, Source } from './source'
+import { ActionBar, SnoozeButton, Source } from './source'
 
 /** Being on the screen this long is seeing it (104 A2). */
 const SEEN_AFTER_MS = 2_000
@@ -36,7 +36,6 @@ export function ShowScreen({ item }: { item: AttentionItem }) {
     <>
       <Body>
         <Source item={item} />
-        <ContextLine session={item.session} beforeMs={item.at_ms} />
         <div className="flex flex-col gap-1">
           <h1 className="text-xl font-semibold leading-snug md:text-2xl">{a?.title ?? item.title}</h1>
           {a && (

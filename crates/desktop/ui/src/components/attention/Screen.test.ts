@@ -10,7 +10,7 @@ import type * as Router from '@tanstack/react-router'
 import type * as Rpc from '@/lib/rpc'
 import type { AttentionItem } from '@/rpc/bindings/method.roster.output'
 import { useConnection } from '@/store/connection'
-import { allApprovals, stackEntries, stackKey } from './model'
+import { allApprovals, foldEffortEntries, stackKey } from './model'
 import { Screen } from './Screen'
 
 vi.mock('@/lib/rpc', async (original) => ({
@@ -141,11 +141,11 @@ test('env_access: items render AccessRequestInboxItem view with enabled working 
   }
 })
 
-test('env_access: items never stack into generic approval StackCards or bulk approval selection', () => {
+test('env_access: items never fold into generic approval stacks or bulk approval selection', () => {
   const a1: AttentionItem = { ...base, id: 'env_access:ar-1', kind: 'approval', approval: null, tool: 'env_request_access' }
   const a2: AttentionItem = { ...base, id: 'env_access:ar-2', kind: 'approval', approval: null, tool: 'env_request_access' }
   expect(stackKey(a1)).toBeNull()
-  const entries = stackEntries([a1, a2])
+  const entries = foldEffortEntries([a1, a2])
   expect(entries).toHaveLength(2)
   expect(entries.every((e) => e.type === 'item')).toBe(true)
   expect(allApprovals(entries, new Set([a1.id]))).toBe(false)

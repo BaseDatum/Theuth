@@ -15,7 +15,7 @@ import { ShowScreen } from './ShowScreen'
 import { ItemError } from './ItemError'
 import { PluginInstallScreen } from './PluginInstallScreen'
 import { Body, useResolved } from './shared'
-import { ContextLine, Source } from './source'
+import { Source } from './source'
 import { Why } from './Why'
 import { WebViewScreen } from './WebViewScreen'
 
@@ -25,7 +25,6 @@ function AccessRequestScreen({ item }: { item: AttentionItem }) {
   return (
     <Body>
       <Source item={item} />
-      <ContextLine session={item.session} beforeMs={item.at_ms} />
       <div className="flex flex-col gap-1">
         <h1 className="text-xl font-semibold leading-snug md:text-2xl">{item.title}</h1>
         {item.detail && <p className="text-sm text-fg-secondary">{item.detail}</p>}
