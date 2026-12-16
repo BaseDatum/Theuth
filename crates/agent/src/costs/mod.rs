@@ -97,6 +97,29 @@ impl Prices {
             0
         }
     }
+
+    /// 01a25c7c-8688: estimated keep-warm savings on the next real turn after a
+    /// successful ping: `cache_read × (1h cache-write rate − cache-read rate)` in
+    /// nanos (falling back to 5m cache-write rate, then input rate when 1h rate is absent).
+    pub(crate) fn keep_warm_saved(r: Option<&models::Cost>, cr: u64) -> u64 {
+        let Some(r) = r else {
+            return 0;
+        };
+        let Some(read) = r.cache_read else {
+            return 0;
+        };
+        let write = r.cache_write_1h.or(r.cache_write).unwrap_or(r.input);
+        let diff = write - read;
+        if diff <= 0.0 {
+            return 0;
+        }
+        let nanos = (cr as f64 * diff / 1e6 * crate::cost::NANOS_PER_UNIT as f64).round();
+        if nanos.is_finite() && nanos > 0.0 {
+            nanos as u64
+        } else {
+            0
+        }
+    }
 }
 
 /// A raw model id as the cube keys it: any `:effort` suffix dropped.

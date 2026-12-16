@@ -153,7 +153,7 @@ impl Agents {
 impl Agents {
     /// `id` runs a turn, waits on an approval or a reply, or has a queued or
     /// running child spawn.
-    fn busy(&self, id: SessionId) -> bool {
+    pub(super) fn busy(&self, id: SessionId) -> bool {
         self.running.contains(&id)
             || self.approvals.contains_key(&id)
             || self.child_turns.contains_key(&id)

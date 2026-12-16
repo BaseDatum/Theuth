@@ -724,6 +724,106 @@ impl Backend {
         }
     }
 
+    /// 01a25c7c-8688: whether `resolved` goes out on an Anthropic subscription
+    /// (Claude Code OAuth login) rather than an API-key / gateway route. Reuses
+    /// the exact routing rule of [`genai_request`].
+    #[cfg(test)]
+    pub(crate) fn is_anthropic_subscription(&self, resolved: &Resolved) -> bool {
+        let Backend::Genai { auth, .. } = self else {
+            return false;
+        };
+        is_anthropic_subscription_route(resolved, auth)
+    }
+
+    /// Non-streaming one-shot call (`exec_chat`, `stream: false`) through the
+    /// same auth, `claude_code::wire`, `pause_all`, and preflight choke point as
+    /// [`Self::stream_with_context`]. Used by Anthropic prompt-cache keep-warm
+    /// pings (where Anthropic requires `stream: false` for `max_tokens: 0`).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn chat_once_with_context(
+        &self,
+        resolved: &Resolved,
+        req: ChatRequest,
+        opts: &ChatOptions,
+        session: SessionId,
+        owner_turn_session: Option<SessionId>,
+    ) -> Result<genai::chat::ChatResponse, String> {
+        let gate = match self {
+            Backend::Genai { auth, .. } => auth.pause_all.as_ref(),
+            Backend::Cursor { pause_all, .. } => pause_all.as_ref(),
+        };
+        if let Some(gate) = gate
+            && gate.is_paused()
+            && !owner_turn_session.is_some_and(|s| gate.is_owner_driven(s))
+        {
+            return Err(runtime::PAUSED_ERROR.to_owned());
+        }
+        let reply = opts
+            .max_tokens
+            .or_else(|| resolved.model.as_ref().map(|m| m.limit.output))
+            .map_or(0, u64::from);
+        crate::tokens::preflight(resolved, &req, reply)?;
+        let (bytes, flat) = crate::tokens::request_size(&req);
+        let id = resolved.id.clone();
+        match self {
+            Backend::Cursor { .. } => Err("keep-warm is not supported on Cursor backend".into()),
+            Backend::Genai { client, auth } => {
+                let GenaiCall {
+                    client,
+                    spec,
+                    kind,
+                    label,
+                    limit_auth: _,
+                    subscription,
+                } = genai_request(client, resolved, auth).await?;
+                let mut req = req;
+                crate::frame::sanitize_for_wire(&mut req, kind, Some(&label));
+                if crate::wire_images::needs_fit(&mut req, kind) {
+                    req = tokio::task::spawn_blocking(move || {
+                        crate::wire_images::fit_request(&mut req, kind);
+                        req
+                    })
+                    .await
+                    .map_err(|e| format!("image downscale failed: {e}"))?;
+                }
+                let (req, _names) = if subscription {
+                    let (req, names) = crate::claude_code::global().current().wire.outgoing(req);
+                    (req, Some(names))
+                } else {
+                    (req, None)
+                };
+                let go_key = (resolved.provider.as_deref() == Some("opencode-go"))
+                    .then(|| auth.opencode_go_key())
+                    .flatten();
+                let opts = if opts.capture_usage.is_none() {
+                    opts.clone().with_capture_usage(true)
+                } else {
+                    opts.clone()
+                };
+                let opts = thought_connection(reply_cap(opts, resolved), &label);
+                let opts = openrouter_options(resolved, &auth.openrouter, opts);
+                let opts = match &go_key {
+                    Some(k) => go_headers(session, k, opts),
+                    None => opts,
+                };
+                let resp = client
+                    .exec_chat(spec, req, Some(&opts))
+                    .await
+                    .map_err(|e| {
+                        let e = provider_error(e);
+                        if let Some(n) = crate::compact::overflow_numbers(&e) {
+                            crate::tokens::learn(&resolved.id, bytes, flat, u64::from(n.prompt));
+                        }
+                        e
+                    })?;
+                if let Some(p) = resp.usage.prompt_tokens {
+                    crate::tokens::learn(&id, bytes, flat, u64::try_from(p).unwrap_or(0));
+                }
+                Ok(resp)
+            }
+        }
+    }
+
     /// Open the stream for one model call (default: ALWAYS refused while `pause_all` is ON;
     /// used by background side calls, titles, suggestions, consolidation, etc.).
     /// 137G G1: the one choke point — a request over the model's ceiling is
@@ -950,6 +1050,51 @@ struct GenaiCall<'a> {
     label: String,
     limit_auth: &'static str,
     subscription: bool,
+}
+
+/// 01a25c7c-8688: whether `resolved` goes out on an Anthropic subscription
+/// (Claude Code OAuth login) rather than an API-key / gateway route. Shares
+/// the exact routing rule of [`genai_request`].
+pub(crate) fn is_anthropic_subscription_route(resolved: &Resolved, auth: &Auth) -> bool {
+    match target_for(resolved, auth) {
+        Some(t) => {
+            let account = resolved
+                .provider
+                .as_deref()
+                .filter(|p| auth.instance(p).is_some());
+            account.is_some() && t.kind == AdapterKind::Anthropic && t.login.is_some()
+        }
+        None => ns(&resolved.genai) == "anthropic" && auth.login("anthropic"),
+    }
+}
+
+/// 01a25c7c-8688: effective keep-warm ping enablement for `resolved` given the
+/// `agent.endless.keep_warm_pings` setting (`None` = on for API-key routes,
+/// off for subscription routes).
+pub(crate) fn keep_warm_enabled_for_model(
+    setting: Option<bool>,
+    resolved: &Resolved,
+    auth: &Auth,
+) -> bool {
+    setting.unwrap_or_else(|| !is_anthropic_subscription_route(resolved, auth))
+}
+
+/// 01a25c7c-8688: machine-level default keep-warm ping enablement for
+/// Settings › Memory, reusing [`is_anthropic_subscription_route`].
+pub(crate) fn default_keep_warm_for_auth(
+    catalog: &models::Catalog,
+    configured: &(dyn Fn(&str) -> bool + Send + Sync),
+    default_model: Option<&str>,
+    auth: &Auth,
+) -> bool {
+    if let Some(id) = default_model
+        && let Ok(resolved) = catalog.resolve(id, configured)
+        && (ns(&resolved.genai) == "anthropic"
+            || target_for(&resolved, auth).is_some_and(|t| t.kind == AdapterKind::Anthropic))
+    {
+        return !is_anthropic_subscription_route(&resolved, auth);
+    }
+    !auth.login("anthropic")
 }
 
 /// The client and spec `stream` sends, with the existing limits attribution,
@@ -2456,5 +2601,291 @@ mod tests {
                 Some(240_000),
             )
         );
+    }
+
+    /// 01a25c7c-8688 live probe on `anthropic/claude-opus-5-5` using this Mac's
+    /// real theuth Anthropic route and real thinking settings.
+    /// Run manually with:
+    /// `cargo test -p agent --lib backend::tests::live_probe_keep_warm_opus_5_5 -- --ignored --nocapture`
+    #[tokio::test]
+    #[ignore = "live Anthropic API probe (bills real tokens; run explicitly)"]
+    async fn live_probe_keep_warm_opus_5_5() {
+        use genai::chat::{ChatMessage, ReasoningEffort, Tool};
+
+        let data_dir = std::env::var_os("THEUTH_DATA_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| {
+                std::env::var_os("HOME")
+                    .map(std::path::PathBuf::from)
+                    .expect("HOME")
+                    .join(".theuth")
+            });
+
+        // Open vault without hanging an unsigned binary on macOS Keychain unless opted in.
+        let key_store = if std::env::var_os("THEUTH_PROBE_KEYCHAIN").is_some() {
+            secrets::KeyStore::Auto
+        } else {
+            secrets::KeyStore::File
+        };
+        let vault = match secrets::Vault::open(&data_dir, key_store).await {
+            Ok(v) => Some(std::sync::Arc::new(v)),
+            Err(e) => {
+                eprintln!("[probe] vault not opened ({e}); falling back to oauth/env");
+                None
+            }
+        };
+        let gateways = crate::providers::load(&data_dir, vault.as_deref());
+        let mut auth = Auth::stub(&data_dir);
+        auth.oauth = oauth::Store::new(&data_dir)
+            .with_grants(vault.clone().map(|v| v as std::sync::Arc<dyn oauth::Grants>));
+        auth.set_vault(vault);
+        *auth.gateways.write().unwrap() = gateways;
+        *auth.instances.write().unwrap() = crate::providers::accounts(&data_dir);
+        let shutdown = tokio_util::sync::CancellationToken::new();
+        crate::claude_code::start(&data_dir, auth.clone(), shutdown.clone());
+
+        let catalog = models::Catalog::load(&data_dir);
+        let configured = crate::supervisor::configured(auth.clone());
+        let resolved = catalog
+            .resolve("anthropic/claude-opus-5-5", &*configured)
+            .expect("resolve anthropic/claude-opus-5-5");
+        let client = crate::supervisor::client(auth.clone()).expect("build genai client");
+        let backend = Backend::for_model(&resolved, &client, &auth);
+        let subscription = backend.is_anthropic_subscription(&resolved);
+        let transport = backend.transport(&resolved).await.expect("transport");
+        eprintln!(
+            "[probe] model={} genai={} transport={:?} subscription={}",
+            resolved.id, resolved.genai, transport, subscription
+        );
+
+        // Read effort from ~/.theuth/config.yaml if set, else default_effort.
+        let cfg_effort = std::fs::read_to_string(data_dir.join("config.yaml"))
+            .ok()
+            .and_then(|s| serde_yaml::from_str::<serde_yaml::Value>(&s).ok())
+            .and_then(|v| v.get("agent")?.get("effort")?.as_str().map(str::to_owned));
+        let effort = cfg_effort
+            .as_deref()
+            .and_then(|e| match e {
+                "off" | "none" | "zero" => Some(ReasoningEffort::Zero),
+                "minimal" => Some(ReasoningEffort::Minimal),
+                "low" => Some(ReasoningEffort::Low),
+                "medium" => Some(ReasoningEffort::Medium),
+                "high" => Some(ReasoningEffort::High),
+                "xhigh" => Some(ReasoningEffort::XHigh),
+                "max" => Some(ReasoningEffort::Max),
+                _ => None,
+            })
+            .or_else(|| crate::frame::default_effort(&resolved))
+            .unwrap_or(ReasoningEffort::Medium);
+        eprintln!("[probe] configured_effort={:?} effective_effort={:?}", cfg_effort, effort);
+
+        let session = SessionId::new();
+        let nonce = uuid::Uuid::now_v7().to_string();
+        let system = format!(
+            "{}\n\nProbe session nonce: {nonce}\nReply concisely when asked.",
+            crate::frame::THEUTH_HEADER
+        );
+        let tools = vec![
+            Tool::new("echo_probe")
+                .with_description("Echoes a probe payload.")
+                .with_schema(serde_json::json!({
+                    "type": "object",
+                    "properties": { "text": { "type": "string" } },
+                    "required": ["text"]
+                })),
+        ];
+
+        // ~6,000 tokens (~24 KB) of deterministic non-trivial prose so Anthropic caches it (>4096 token Opus min).
+        let mut corpus = String::with_capacity(26_000);
+        corpus.push_str(&format!("Keep-warm cache probe corpus ({nonce}).\n\n"));
+        for i in 0..220 {
+            corpus.push_str(&format!(
+                "Paragraph {i:03}: In distributed systems engineering, cache coherence protocols \
+                 coordinate invalidation and refresh across memory hierarchies, avoiding redundant \
+                 prefix recomputation during idle periods between scheduled agent wakes (ref {nonce}-{i:03}).\n"
+            ));
+        }
+        corpus.push_str("\nReply with the single word: READY");
+
+        let user1 = ChatMessage::user(corpus);
+        let history1 = vec![user1.clone()];
+
+        // ---- Request 1: Priming call (1h tail tier, stream: true, matching real theuth turn) ----
+        let frame1 = crate::frame::Frame {
+            tools: &tools,
+            system: &system,
+            head: None,
+            history: &history1,
+            trailer: None,
+            vision: true,
+            strip_reasoning: false,
+            max_tokens: Some(4096),
+        };
+        let (req1, opts1) = frame1.request_with_tier(
+            Transport::Anthropic,
+            session,
+            Some(effort.clone()),
+            crate::frame::TailCacheTier::OneHour,
+        );
+        // Capture raw SSE frames for verbatim usage reporting.
+        let sse_usage1 = std::sync::Arc::new(parking_lot::Mutex::new(Vec::<String>::new()));
+        struct UsageCapture(std::sync::Arc<parking_lot::Mutex<Vec<String>>>);
+        impl ChatFrameSink for UsageCapture {
+            fn on_frame(&self, _ctx: &FrameCtx, frame: RawFrameRef<'_>) {
+                if frame.data.contains("\"usage\"") {
+                    self.0.lock().push(frame.data.to_owned());
+                }
+            }
+            fn on_end(&self, _ctx: &FrameCtx, _end: &StreamEnd) {}
+            fn on_error(&self, _ctx: &FrameCtx, _err: &genai::Error) {}
+            fn on_response(
+                &self,
+                _ctx: &FrameCtx,
+                _status: reqwest::StatusCode,
+                _headers: &reqwest::header::HeaderMap,
+            ) {
+            }
+        }
+        let opts1 = opts1.with_raw_frame_sink_arc(std::sync::Arc::new(UsageCapture(
+            sse_usage1.clone(),
+        )));
+        let mut s1 = backend
+            .stream(&resolved, req1, &opts1, session)
+            .await
+            .expect("priming stream open");
+        let mut end1 = None;
+        while let Some(ev) = s1.next().await {
+            if let ChatStreamEvent::End(e) = ev.expect("priming stream event") {
+                end1 = Some(e);
+            }
+        }
+        let end1 = end1.expect("priming StreamEnd");
+        let reply1_text = end1
+            .captured_texts()
+            .map(|t| t.concat())
+            .unwrap_or_default();
+        eprintln!("[probe] CALL 1 (priming) reply={:?}", reply1_text);
+        eprintln!("[probe] CALL 1 normalized usage={:?}", end1.captured_usage);
+        for raw in sse_usage1.lock().iter() {
+            eprintln!("[probe] CALL 1 raw sse usage frame: {raw}");
+        }
+
+        // ---- Request 2: Keep-warm ping (max_tokens: 0, stream: false, exact same frame/thinking/effort) ----
+        let frame2 = crate::frame::Frame {
+            tools: &tools,
+            system: &system,
+            head: None,
+            history: &history1,
+            trailer: None,
+            vision: true,
+            strip_reasoning: false,
+            max_tokens: Some(0),
+        };
+        let (req2, opts2) = frame2.request_with_tier(
+            Transport::Anthropic,
+            session,
+            Some(effort.clone()),
+            crate::frame::TailCacheTier::OneHour,
+        );
+        let opts2 = opts2.with_capture_raw_body(true);
+        let ping_res = backend
+            .chat_once_with_context(&resolved, req2, &opts2, session, None)
+            .await;
+        match ping_res {
+            Ok(resp) => {
+                eprintln!("[probe] CALL 2 (max_tokens=0 ping) ACCEPTED!");
+                eprintln!("[probe] CALL 2 stop_reason={:?}", resp.stop_reason);
+                eprintln!("[probe] CALL 2 normalized usage={:?}", resp.usage);
+                if let Some(raw) = &resp.captured_raw_body {
+                    eprintln!("[probe] CALL 2 raw usage={}", raw["usage"]);
+                }
+            }
+            Err(err0) => {
+                eprintln!("[probe] CALL 2 (max_tokens=0 ping) REFUSED VERBATIM: {err0}");
+                // Fallback probe with max_tokens: 1
+                let frame2b = crate::frame::Frame {
+                    tools: &tools,
+                    system: &system,
+                    head: None,
+                    history: &history1,
+                    trailer: None,
+                    vision: true,
+                    strip_reasoning: false,
+                    max_tokens: Some(1),
+                };
+                let (req2b, opts2b) = frame2b.request_with_tier(
+                    Transport::Anthropic,
+                    session,
+                    Some(effort.clone()),
+                    crate::frame::TailCacheTier::OneHour,
+                );
+                let opts2b = opts2b.with_capture_raw_body(true);
+                match backend
+                    .chat_once_with_context(&resolved, req2b, &opts2b, session, None)
+                    .await
+                {
+                    Ok(resp) => {
+                        eprintln!("[probe] CALL 2b (max_tokens=1 fallback) ACCEPTED!");
+                        eprintln!("[probe] CALL 2b stop_reason={:?}", resp.stop_reason);
+                        eprintln!("[probe] CALL 2b normalized usage={:?}", resp.usage);
+                        if let Some(raw) = &resp.captured_raw_body {
+                            eprintln!("[probe] CALL 2b raw usage={}", raw["usage"]);
+                        }
+                    }
+                    Err(err1) => {
+                        eprintln!("[probe] CALL 2b (max_tokens=1 fallback) ALSO FAILED: {err1}");
+                    }
+                }
+            }
+        }
+
+        // ---- Request 3: Following real turn (U1, A1, U2) ----
+        let assistant1 = ChatMessage::assistant(if reply1_text.trim().is_empty() {
+            "READY".to_owned()
+        } else {
+            reply1_text
+        });
+        let history3 = vec![user1, assistant1, ChatMessage::user("Reply with the single word: OK")];
+        let frame3 = crate::frame::Frame {
+            tools: &tools,
+            system: &system,
+            head: None,
+            history: &history3,
+            trailer: None,
+            vision: true,
+            strip_reasoning: false,
+            max_tokens: Some(4096),
+        };
+        let (req3, opts3) = frame3.request_with_tier(
+            Transport::Anthropic,
+            session,
+            Some(effort.clone()),
+            crate::frame::TailCacheTier::OneHour,
+        );
+        let sse_usage3 = std::sync::Arc::new(parking_lot::Mutex::new(Vec::<String>::new()));
+        let opts3 = opts3.with_raw_frame_sink_arc(std::sync::Arc::new(UsageCapture(
+            sse_usage3.clone(),
+        )));
+        let mut s3 = backend
+            .stream(&resolved, req3, &opts3, session)
+            .await
+            .expect("call 3 stream open");
+        let mut end3 = None;
+        while let Some(ev) = s3.next().await {
+            if let ChatStreamEvent::End(e) = ev.expect("call 3 stream event") {
+                end3 = Some(e);
+            }
+        }
+        let end3 = end3.expect("call 3 StreamEnd");
+        eprintln!(
+            "[probe] CALL 3 (next real turn) reply={:?}",
+            end3.captured_texts().map(|t| t.concat())
+        );
+        eprintln!("[probe] CALL 3 normalized usage={:?}", end3.captured_usage);
+        for raw in sse_usage3.lock().iter() {
+            eprintln!("[probe] CALL 3 raw sse usage frame: {raw}");
+        }
+
+        shutdown.cancel();
     }
 }

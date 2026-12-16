@@ -715,6 +715,59 @@ pub struct SetMemoryNow {
 /// to snapshot the frame; the reply lands when the detached harvest does.
 pub struct HarvestNow;
 
+/// 01a25c7c-8688: outcome of one idle Anthropic 1-hour keep-warm ping attempt.
+#[derive(Clone, Debug, PartialEq, Eq, kameo::Reply)]
+pub enum KeepWarmOutcome {
+    /// Ping succeeded and read the cached prefix warm.
+    Hit {
+        /// Prompt tokens read from cache on the ping.
+        cache_read: u32,
+        /// Prompt tokens written to cache on the ping (expected 0 on a warm prefix).
+        cache_write: u32,
+        /// `max_tokens` accepted by the provider (`0`, or `1` on fallback).
+        max_tokens_used: u32,
+    },
+    /// Ping succeeded but missed the cache (`cache_read` near 0).
+    Miss {
+        /// Prompt tokens read from cache on the ping.
+        cache_read: u32,
+        /// Consecutive ping misses on this session including this attempt.
+        consecutive_misses: u8,
+        /// Whether pinging has now been disabled for this session (Hermes stop rule).
+        disabled: bool,
+    },
+    /// Skipped without calling the provider (busy, not 1h tier, disabled, not due, wrong route).
+    Skipped(String),
+    /// Provider or transport failure while sending the ping.
+    Failed(String),
+}
+
+/// `ask` → [`KeepWarmOutcome`]: idle-only Anthropic 1-hour prompt-cache
+/// keep-warm ping, shaped like [`CompactNow`] (`Turn`-less state-owning task,
+/// never writes to the transcript).
+pub struct KeepWarmNow {
+    /// Bypass the 50/100-minute elapsed window (for unit tests); `false` in
+    /// production sweeps so the actor re-verifies timing under its state lock.
+    pub force_due: bool,
+}
+
+/// 01a25c7c-8688: exact inputs of the last real Anthropic main-round call,
+/// replayed verbatim by [`KeepWarmNow`] so `tools`, `system`, `messages`,
+/// thinking configuration, and `output_config.effort` match real traffic
+/// without writing a mismatched cache entry.
+#[derive(Clone, Debug)]
+pub(crate) struct LastAnthropicFrame {
+    pub model_id: String,
+    pub tools: Vec<Tool>,
+    pub system: String,
+    pub head: Option<ChatMessage>,
+    pub messages: Vec<ChatMessage>,
+    pub vision: bool,
+    pub strip_reasoning: bool,
+    pub effort: Option<ReasoningEffort>,
+    pub tail_tier: frame::TailCacheTier,
+}
+
 /// `ask` → `Result<ContextSnapshot, String>`: the active-context inventory
 /// (48 §3.2). Not refused while busy: `editable`/`reason` say so instead.
 pub struct ContextItemsNow;
@@ -873,9 +926,21 @@ const TAIL_CACHE_MISS_FLOOR: u32 = 1_024;
 /// 01a25c7c-51e0: 5-minute Anthropic tail cache lifetime (seconds).
 const TAIL_CACHE_5M_SECS: i64 = 300;
 
-/// 01a25c7c-51e0: per-session Anthropic conversation-tail cache state,
-/// persisted in `session_tail_cache` so the promoted 1h tier and previous
-/// request baseline survive engine restarts.
+/// 01a25c7c-8688: 50-minute keep-warm ping cadence on the 1-hour Anthropic tier.
+pub const KEEP_WARM_PING_INTERVAL_SECS: i64 = 50 * 60;
+
+/// 01a25c7c-8688: 1-hour Anthropic cache lifetime (seconds); never ping once expired.
+pub const KEEP_WARM_TTL_SECS: i64 = 60 * 60;
+
+/// 01a25c7c-8688: maximum keep-warm pings per idle stretch (50 min, then 100 min).
+pub const KEEP_WARM_MAX_IDLE_PINGS: u8 = 2;
+
+/// 01a25c7c-8688: Hermes's stop rule — 2 consecutive ping misses disable pinging for the session.
+pub const KEEP_WARM_MAX_CONSECUTIVE_MISSES: u8 = 2;
+
+/// 01a25c7c-51e0 + 01a25c7c-8688: per-session Anthropic conversation-tail cache
+/// and keep-warm ping state, persisted in `session_tail_cache` so the promoted
+/// 1h tier, request baseline, and Hermes stop rule survive engine restarts.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TailCacheState {
     /// Whether this session has promoted from 5m to 1h under `tail_cache_ttl: auto`.
@@ -884,6 +949,92 @@ pub struct TailCacheState {
     pub last_started_at: Option<chrono::DateTime<chrono::Utc>>,
     /// Provider-reported `prompt_tokens` of the previous successful Anthropic main-round call.
     pub last_prompt_tokens: Option<u32>,
+    /// Keep-warm pings sent in the current idle stretch (reset to 0 on any real turn).
+    pub idle_pings: u8,
+    /// When the most recent keep-warm ping in the current idle stretch STARTED.
+    pub last_ping_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// Consecutive keep-warm pings that missed (`cache_read` near 0); reset on a hit.
+    pub consecutive_ping_misses: u8,
+    /// Set once `consecutive_ping_misses >= 2`: disables further keep-warm pings for this session.
+    pub keep_warm_disabled: bool,
+}
+
+/// 01a25c7c-8688: whether an Anthropic keep-warm ping is due at `now` based on
+/// the session's active tier and persisted tail-cache state (before checking
+/// route policy or pending wakes).
+///
+/// Fires at 50 min after the last real request START (while still under the 60 min
+/// TTL), then again 50 min after the first ping (at 100 min, while still under its
+/// refreshed 60 min TTL). At most 2 pings per idle stretch; never fires once
+/// disabled by 2 consecutive misses.
+pub fn keep_warm_ping_due(
+    tier: frame::TailCacheTier,
+    state: TailCacheState,
+    now: chrono::DateTime<chrono::Utc>,
+) -> bool {
+    if tier != frame::TailCacheTier::OneHour
+        || state.keep_warm_disabled
+        || state.idle_pings >= KEEP_WARM_MAX_IDLE_PINGS
+    {
+        return false;
+    }
+    let Some(last_real) = state.last_started_at else {
+        return false;
+    };
+    let anchor = if state.idle_pings == 0 {
+        last_real
+    } else {
+        state
+            .last_ping_at
+            .unwrap_or_else(|| last_real + chrono::Duration::seconds(KEEP_WARM_PING_INTERVAL_SECS))
+    };
+    let elapsed = now.signed_duration_since(anchor).num_seconds();
+    (KEEP_WARM_PING_INTERVAL_SECS..KEEP_WARM_TTL_SECS).contains(&elapsed)
+}
+
+/// 01a25c7c-8688: whether a keep-warm ping missed the prompt cache (`cache_read` near 0).
+pub fn is_keep_warm_ping_miss(expected_prefix: u32, cache_read_tokens: u32) -> bool {
+    if cache_read_tokens == 0 {
+        return true;
+    }
+    expected_prefix >= TAIL_CACHE_MISS_FLOOR
+        && u64::from(cache_read_tokens) * 10 < u64::from(expected_prefix)
+}
+
+/// 01a25c7c-8688: apply one completed keep-warm ping's usage to `state`,
+/// advancing `idle_pings` and applying Hermes's 2-miss stop rule.
+/// Returns `true` when the ping read warm, `false` when it missed.
+pub fn record_keep_warm_ping_outcome(
+    state: &mut TailCacheState,
+    ping_started_at: chrono::DateTime<chrono::Utc>,
+    prompt_tokens: u32,
+    cache_read_tokens: u32,
+) -> bool {
+    state.idle_pings = state.idle_pings.saturating_add(1);
+    state.last_ping_at = Some(ping_started_at);
+    let expected = state
+        .last_prompt_tokens
+        .map_or(prompt_tokens, |prev| prev.min(prompt_tokens));
+    if is_keep_warm_ping_miss(expected, cache_read_tokens) {
+        state.consecutive_ping_misses = state.consecutive_ping_misses.saturating_add(1);
+        if state.consecutive_ping_misses >= KEEP_WARM_MAX_CONSECUTIVE_MISSES {
+            state.keep_warm_disabled = true;
+        }
+        false
+    } else {
+        state.consecutive_ping_misses = 0;
+        true
+    }
+}
+
+/// 01a25c7c-8688: detect an Anthropic 400 rejecting `max_tokens: 0` (e.g.
+/// when paired with thinking or on a route that enforces `max_tokens >= 1`),
+/// so `keep_warm_now` can fall back cleanly to `max_tokens: 1`.
+fn is_max_tokens_zero_refusal(err: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    lower.contains("max_tokens")
+        || (lower.contains("thinking")
+            && (lower.contains("400") || lower.contains("invalid_request")))
 }
 
 /// 01a25c7c-51e0: whether this session may use the 1-hour Anthropic tail cache tier.
@@ -1057,6 +1208,9 @@ pub struct SessionState {
     /// 01a25c7c-51e0: per-session Anthropic conversation-tail cache tier state
     /// (loaded from `session_tail_cache` in [`Session::on_start`]).
     pub tail_cache: TailCacheState,
+    /// 01a25c7c-8688: exact frame inputs of the last real Anthropic main-round
+    /// call for idle keep-warm pings; cleared on install/undo/compaction/model switch.
+    pub(crate) last_anthropic_frame: Option<LastAnthropicFrame>,
     /// The committed plan (07 §9, 47 §5.1): the store's latest visible
     /// snapshot, mutated only through an atomic append with a tool batch.
     pub todos: Vec<todo::Todo>,
@@ -1185,6 +1339,7 @@ impl SessionState {
             prev_call: None,
             last_request: None,
             tail_cache: TailCacheState::default(),
+            last_anthropic_frame: None,
             todos: Vec::new(),
             todo_version: 0,
             todo_touched_round: 0,
@@ -1252,6 +1407,7 @@ impl SessionState {
         self.used = used;
         self.prev_call = None;
         self.tail_cache.last_prompt_tokens = None;
+        self.last_anthropic_frame = None;
         // R1-3: the installed frame is the store's (every row since the last
         // epoch): the next endless turn re-derives the generation's tail.
         self.tail_gen = None;
@@ -1393,6 +1549,9 @@ pub struct Session {
     /// Set by [`MarkStopping`] right before `stop_gracefully()` so recovery
     /// during unload never drains queued inputs into a fresh turn.
     stopping: bool,
+    /// 01a25c7c-8688: `true` while an idle [`KeepWarmNow`] ping owns `state`.
+    /// Any arriving real input cancels its token immediately so real turns never wait on a ping.
+    keep_warm_inflight: bool,
 }
 
 impl Actor for Session {
@@ -2078,6 +2237,7 @@ impl Session {
             turn_task: None,
             turn_gen: 0,
             stopping: false,
+            keep_warm_inflight: false,
         }
     }
 
@@ -2676,10 +2836,13 @@ impl Session {
         if self.state.as_ref().is_some_and(|s| s.todo_version == 0) {
             self.load_todos(false).await;
         }
-        let Some(state) = self.claim().await else {
+        let Some(mut state) = self.claim().await else {
             // Only reachable if a turn is already running; the caller checked `inflight`.
             return true;
         };
+        // 01a25c7c-8688: any real turn resets the idle keep-warm stretch.
+        state.tail_cache.idle_pings = 0;
+        state.tail_cache.last_ping_at = None;
         let inputs = self.join_quiet(inputs);
         let Some((_, opener)) = inputs.first() else {
             self.state = Some(state);
@@ -3096,6 +3259,13 @@ impl Session {
             let me = ctx.actor_ref().clone();
             self.start_turn(vec![(id, input)], &me).await;
             return;
+        }
+        // 01a25c7c-8688: cancel any in-flight keep-warm ping immediately so the
+        // real turn runs without waiting on the ping round-trip.
+        if self.keep_warm_inflight
+            && let Some(cancel) = &self.inflight
+        {
+            cancel.cancel();
         }
         let event = id.map(|id| AgentEvent::InputQueued {
             session: self.shared.id,
@@ -4959,6 +5129,66 @@ impl Message<CompactNow> for Session {
     }
 }
 
+impl Message<KeepWarmNow> for Session {
+    type Reply = kameo::reply::DelegatedReply<Result<KeepWarmOutcome, String>>;
+
+    /// 01a25c7c-8688: idle-only Anthropic 1-hour cache keep-warm ping, shaped
+    /// like [`CompactNow`]: refuses while a turn or queued input is pending,
+    /// owns `state` only for the non-streaming ping call, never writes to the
+    /// transcript, and is cancelled immediately if a real input arrives.
+    async fn handle(
+        &mut self,
+        m: KeepWarmNow,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let (reply, tx) = ctx.reply_sender();
+        let Some(tx) = tx else { return reply };
+        if self.shared.rt.is_paused_all() {
+            tx.send(Ok(KeepWarmOutcome::Skipped("paused".into())));
+            return reply;
+        }
+        let has_queued = !self.held.is_empty()
+            || !self
+                .shared
+                .steer
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .is_empty();
+        if has_queued {
+            tx.send(Ok(KeepWarmOutcome::Skipped("queued input pending".into())));
+            return reply;
+        }
+        let Some(state) = self.claim().await.filter(|_| self.inflight.is_none()) else {
+            tx.send(Ok(KeepWarmOutcome::Skipped("turn in flight".into())));
+            return reply;
+        };
+        let cancel = self.shared.rt.shutdown.child_token();
+        self.keep_warm_inflight = true;
+        self.enter(cancel.clone(), None).await;
+        let mut turn = Turn::new(self.shared.clone(), None, cancel, state);
+        let shared = turn.shared.clone();
+        let me = ctx.actor_ref().clone();
+        let reply_slot = ReplySlot::new(tx);
+        let reply_ok = Arc::clone(&reply_slot);
+        self.spawn_turn(
+            GuardedTurn {
+                shared,
+                turn: None,
+                scope: None,
+                clear_limits: false,
+            },
+            me,
+            async move {
+                let result = turn.keep_warm_now(m.force_due).await;
+                reply_ok.send(Ok(result));
+                turn.state
+            },
+            move |msg| reply_slot.fail(msg),
+        );
+        reply
+    }
+}
+
 impl Message<SetMemoryNow> for Session {
     type Reply = kameo::reply::DelegatedReply<Result<SetMode, String>>;
 
@@ -5121,6 +5351,7 @@ impl Session {
         let parked_event = state.parked_event.take();
         self.state = Some(state);
         self.inflight = None;
+        self.keep_warm_inflight = false;
         self.turn_task = None;
         self.resumed = None;
         self.scope = TurnScope::default();
@@ -8388,6 +8619,8 @@ impl Turn {
         }
         self.state.tail_cache.last_started_at = Some(started_at);
         self.state.tail_cache.last_prompt_tokens = Some(prompt);
+        self.state.tail_cache.idle_pings = 0;
+        self.state.tail_cache.last_ping_at = None;
         if let Err(e) = self
             .shared
             .store
@@ -12851,7 +13084,25 @@ impl Turn {
             )
             .await
         {
-            Ok(end) => end,
+            Ok(end) => {
+                if transport == Transport::Anthropic {
+                    let sent_tier = *self.last_round_tail_tier.lock();
+                    self.state.last_anthropic_frame = Some(LastAnthropicFrame {
+                        model_id: current.model.id.clone(),
+                        tools: self.tools.clone(),
+                        system: self.state.baseline.clone(),
+                        head: head.clone(),
+                        messages: msgs.clone(),
+                        vision: current.vision(),
+                        strip_reasoning: false,
+                        effort: current.effort(),
+                        tail_tier: sent_tier,
+                    });
+                } else {
+                    self.state.last_anthropic_frame = None;
+                }
+                end
+            }
             Err(Abort::Cancelled) => return Round::Stop("cancelled".into()),
             // 76 §7: the user heard `text`; it is the round's reply. No recovery
             // note, no salvage — the turn stops here.
@@ -14250,6 +14501,269 @@ impl Turn {
             compact::CompactReason::Manual,
         )
         .await
+    }
+
+    /// 01a25c7c-8688: send one idle Anthropic 1-hour prompt-cache keep-warm ping
+    /// without mutating the transcript. Rebuilds the exact last request frame
+    /// (`tools`, `system`, `messages`, thinking configuration, `output_config.effort`,
+    /// 1h cache marks) with `max_tokens: 0` (falling back to `max_tokens: 1` only if
+    /// the provider rejects `max_tokens: 0`), accounts it as [`CallKind::KeepWarm`],
+    /// and applies Hermes's 2-consecutive-miss stop rule.
+    async fn keep_warm_now(&mut self, force_due: bool) -> KeepWarmOutcome {
+        if self.shared.rt.is_paused_all() {
+            return KeepWarmOutcome::Skipped("paused".into());
+        }
+        let (current, transport) = match self.resolve().await {
+            Ok(v) => v,
+            Err(e) => return KeepWarmOutcome::Skipped(e),
+        };
+        if transport != Transport::Anthropic {
+            return KeepWarmOutcome::Skipped("not anthropic transport".into());
+        }
+        let cfg = self.endless_cfg();
+        if !crate::backend::keep_warm_enabled_for_model(
+            cfg.keep_warm_pings,
+            &current.model,
+            &self.shared.auth,
+        ) {
+            return KeepWarmOutcome::Skipped("disabled by setting or subscription route".into());
+        }
+        let tier = self.tail_cache_tier();
+        if tier != frame::TailCacheTier::OneHour {
+            return KeepWarmOutcome::Skipped("not on 1h tail tier".into());
+        }
+        if self.state.tail_cache.keep_warm_disabled {
+            return KeepWarmOutcome::Skipped("disabled after consecutive misses".into());
+        }
+        if self.state.tail_cache.idle_pings >= KEEP_WARM_MAX_IDLE_PINGS {
+            return KeepWarmOutcome::Skipped("max idle pings reached".into());
+        }
+        let now = self.shared.clock.now_utc();
+        if !force_due && !keep_warm_ping_due(tier, self.state.tail_cache, now) {
+            return KeepWarmOutcome::Skipped("not due".into());
+        }
+
+        // Rebuild the exact last request frame without touching the transcript.
+        let (tools, system, head, messages, vision, strip_reasoning, effort) =
+            if let Some(snap) = self
+                .state
+                .last_anthropic_frame
+                .clone()
+                .filter(|s| s.model_id == current.model.id)
+            {
+                if snap.tail_tier != frame::TailCacheTier::OneHour {
+                    return KeepWarmOutcome::Skipped("last call was not on 1h tier".into());
+                }
+                (
+                    snap.tools,
+                    snap.system,
+                    snap.head,
+                    snap.messages,
+                    snap.vision,
+                    snap.strip_reasoning,
+                    snap.effort,
+                )
+            } else {
+                // Post-restart fallback: rebuild system + tools via `between_turns`
+                // and strip trailing assistant messages so the frame ends on the
+                // last real request's user/tool message.
+                if self.state.history.is_empty() && self.state.head.is_none() {
+                    return KeepWarmOutcome::Skipped("empty history".into());
+                }
+                if let Err(e) = self.between_turns().await {
+                    return KeepWarmOutcome::Skipped(e);
+                }
+                let mut msgs: Vec<ChatMessage> = self
+                    .state
+                    .history
+                    .iter()
+                    .map(|(_, m)| m.clone())
+                    .collect();
+                while msgs.last().is_some_and(|m| m.role == ChatRole::Assistant) {
+                    msgs.pop();
+                }
+                if msgs.is_empty() && self.state.head.is_none() {
+                    // Fallback if only assistant rows existed: keep them and rely on
+                    // the unmarked placeholder user trailer below.
+                    msgs = self
+                        .state
+                        .history
+                        .iter()
+                        .map(|(_, m)| m.clone())
+                        .collect();
+                }
+                (
+                    self.tools.clone(),
+                    self.state.baseline.clone(),
+                    self.state.head.clone(),
+                    msgs,
+                    current.vision(),
+                    false,
+                    current.effort(),
+                )
+            };
+
+        if messages.is_empty() && head.is_none() {
+            return KeepWarmOutcome::Skipped("empty frame".into());
+        }
+        // Any placeholder user content goes strictly AFTER the last cache mark (`Frame::trailer`),
+        // never inside the cached prefix.
+        let placeholder = messages
+            .last()
+            .is_some_and(|m| m.role == ChatRole::Assistant)
+            .then(|| ChatMessage::user("."));
+
+        let budget = self.shared.budget.read().clone();
+        let request_id = Uuid::now_v7().to_string();
+        let mut max_tokens_used = 0u32;
+        let mut attempt = 0u32;
+
+        loop {
+            let ping_started_at = self.shared.clock.now_utc();
+            let frame = Frame {
+                tools: &tools,
+                system: &system,
+                head: head.as_ref(),
+                history: &messages,
+                trailer: placeholder.as_ref(),
+                vision,
+                strip_reasoning,
+                max_tokens: Some(max_tokens_used),
+            };
+            let (req, opts) = frame.request_with_tier(
+                Transport::Anthropic,
+                self.shared.id,
+                effort.clone(),
+                frame::TailCacheTier::OneHour,
+            );
+            let reserved = match Reserved::open(
+                &self.shared.store,
+                &self.shared.rt,
+                self.shared.id,
+                &request_id,
+                attempt,
+                None,
+                CallKind::KeepWarm,
+                &current.model,
+                budget.as_ref(),
+            )
+            .await
+            {
+                Ok(r) => r,
+                Err(Refused::Budget { .. } | Refused::TreeBudget { .. }) => {
+                    return KeepWarmOutcome::Skipped("budget cap reached".into());
+                }
+                Err(Refused::Accounting(e)) => {
+                    return KeepWarmOutcome::Failed(e);
+                }
+            };
+            let call = current.backend.chat_once_with_context(
+                &current.model,
+                req,
+                &opts,
+                self.shared.id,
+                None,
+            );
+            let res = tokio::select! {
+                _ = self.cancel.cancelled() => {
+                    reserved.settle(CallStatus::Cancelled, None, &current.model).await;
+                    return KeepWarmOutcome::Skipped("cancelled by real turn".into());
+                }
+                r = call => r,
+            };
+            match res {
+                Ok(resp) => {
+                    reserved
+                        .settle(CallStatus::Settled, Some(&resp.usage), &current.model)
+                        .await;
+                    let prompt = resp
+                        .usage
+                        .prompt_tokens
+                        .and_then(|n| u32::try_from(n).ok())
+                        .unwrap_or(0);
+                    let cache_read = resp
+                        .usage
+                        .prompt_tokens_details
+                        .as_ref()
+                        .and_then(|d| d.cached_tokens)
+                        .and_then(|n| u32::try_from(n).ok())
+                        .unwrap_or(0);
+                    let cache_write = resp
+                        .usage
+                        .prompt_tokens_details
+                        .as_ref()
+                        .and_then(|d| d.cache_creation_tokens)
+                        .and_then(|n| u32::try_from(n).ok())
+                        .unwrap_or(0);
+                    let hit = record_keep_warm_ping_outcome(
+                        &mut self.state.tail_cache,
+                        ping_started_at,
+                        prompt,
+                        cache_read,
+                    );
+                    if hit {
+                        self.state.last_request = Some(LastRequest {
+                            at: Instant::now(),
+                            at_utc: Some(ping_started_at),
+                            transport: Transport::Anthropic,
+                            local: self.model_local(&current),
+                            tier: frame::TailCacheTier::OneHour,
+                        });
+                    }
+                    if let Err(e) = self
+                        .shared
+                        .store
+                        .save_tail_cache(self.shared.id, self.state.tail_cache)
+                        .await
+                    {
+                        tracing::warn!(session = %self.shared.id, "save_tail_cache after ping: {e:#}");
+                    }
+                    return if hit {
+                        tracing::info!(
+                            session = %self.shared.id,
+                            idle_pings = self.state.tail_cache.idle_pings,
+                            cache_read,
+                            cache_write,
+                            max_tokens_used,
+                            "anthropic keep-warm ping hit"
+                        );
+                        KeepWarmOutcome::Hit {
+                            cache_read,
+                            cache_write,
+                            max_tokens_used,
+                        }
+                    } else {
+                        tracing::warn!(
+                            session = %self.shared.id,
+                            idle_pings = self.state.tail_cache.idle_pings,
+                            cache_read,
+                            consecutive_misses = self.state.tail_cache.consecutive_ping_misses,
+                            disabled = self.state.tail_cache.keep_warm_disabled,
+                            "anthropic keep-warm ping missed"
+                        );
+                        KeepWarmOutcome::Miss {
+                            cache_read,
+                            consecutive_misses: self.state.tail_cache.consecutive_ping_misses,
+                            disabled: self.state.tail_cache.keep_warm_disabled,
+                        }
+                    };
+                }
+                Err(e) => {
+                    reserved.settle(CallStatus::Failed, None, &current.model).await;
+                    if max_tokens_used == 0 && is_max_tokens_zero_refusal(&e) {
+                        tracing::warn!(
+                            session = %self.shared.id,
+                            "keep-warm max_tokens=0 refused; retrying with max_tokens=1: {e}"
+                        );
+                        max_tokens_used = 1;
+                        attempt += 1;
+                        continue;
+                    }
+                    tracing::warn!(session = %self.shared.id, "keep-warm ping failed: {e}");
+                    return KeepWarmOutcome::Failed(e);
+                }
+            }
+        }
     }
 
     /// `/endless on|off` and `/log on|off` between turns (137 §8.6, 235 §10).
@@ -16933,6 +17447,8 @@ mod fallback_tests;
 pub(crate) mod advisor_tests;
 #[cfg(test)]
 mod tail_cache_tests;
+#[cfg(test)]
+mod keep_warm_tests;
 
 #[cfg(test)]
 mod tests {

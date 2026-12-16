@@ -26,7 +26,7 @@ function rng(seed: number): () => number {
 }
 
 const PROVIDERS = ['anthropic', 'openai', 'amazon-bedrock']
-const KINDS = ['round', 'endless', 'harvest', 'title', 'dream', 'escalate', 'harness']
+const KINDS = ['round', 'endless', 'harvest', 'title', 'dream', 'escalate', 'harness', 'keep_warm']
 const VIAS = ['theuth', 'omp', 'opencode']
 /** [id, name, provider ix, $/M input, $/M output, $/M cache read] */
 const MODELS: [string, string, number, number, number, number][] = [
@@ -74,8 +74,8 @@ export function costsFixture(now: number): CostCube {
   const r = rng(160)
   const end = Math.floor(now / HOUR)
   const start = end - 56 * 24 + 1
-  const cells: CostCells = { hour: [], root: [], model: [], provider: [], kind: [], via: [], basis: [], nanos: [], calls: [], failed: [], repriced: [], input: [], output: [], cache_read: [], cache_write: [], cache_saved_nanos: [], approx_nanos: [] }
-  const push = (h: number, root: number, model: number, kind: number, via: number, basis: number, calls: number, failed: number, input: number, output: number, read: number, write: number, approx = 0, repriced = 0) => {
+  const cells: CostCells = { hour: [], root: [], model: [], provider: [], kind: [], via: [], basis: [], nanos: [], calls: [], failed: [], repriced: [], input: [], output: [], cache_read: [], cache_write: [], cache_saved_nanos: [], keep_warm_saved_nanos: [], approx_nanos: [] }
+  const push = (h: number, root: number, model: number, kind: number, via: number, basis: number, calls: number, failed: number, input: number, output: number, read: number, write: number, approx = 0, repriced = 0, kwSavedNanos = 0) => {
     const m = MODELS[model]!
     const uncached = Math.max(0, input - read - write)
     const money = basis === 3 ? 0 : Math.round(((uncached * m[3] + read * m[5] + write * m[3] * 1.25 + output * m[4]) / 1e6) * 1e9)
@@ -95,6 +95,7 @@ export function costsFixture(now: number): CostCube {
     cells.cache_read.push(read)
     cells.cache_write.push(write)
     cells.cache_saved_nanos.push(Math.round(((read * (m[3] - m[5])) / 1e6) * 1e9))
+    cells.keep_warm_saved_nanos.push(kwSavedNanos)
     cells.approx_nanos.push(approx === 1 ? money : 0)
   }
   const weights = ROOTS.map((x) => x.weight)
@@ -135,6 +136,12 @@ export function costsFixture(now: number): CostCube {
       push(h, root, model, kind, 0, basis, calls, r() < 0.1 ? 1 : 0, basis === 3 ? 0 : input, basis === 3 ? 0 : output, basis === 3 ? 0 : read, basis === 3 ? 0 : write)
       // The endless compactor's failure loop: attempts with no usage, no money.
       if (kind === 1 && day > 14 && day < 22) push(h, root, 2, 1, 0, 3, 5 + Math.floor(r() * 20), 5, 0, 0, 0, 0)
+      // 01a25c7c-8688: Anthropic 1h keep-warm pings on the desk with estimated cache-read savings.
+      if (R.owner === 'theuth' && kind === 0 && model === 0 && r() < 0.35) {
+        const pingRead = 75_000
+        const kwSaved = Math.round(((pingRead * (MODELS[0]![3] * 2 - MODELS[0]![5])) / 1e6) * 1e9)
+        push(h, root, 0, 7, 0, 2, 1, 0, pingRead, 0, pingRead, 0, 0, 0, kwSaved)
+      }
     }
   }
   const roots: CostRootEntry[] = ROOTS.map((x, ix) => ({

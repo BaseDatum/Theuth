@@ -144,6 +144,17 @@ export function TailSection({ s, busy, savePending, saveError, patch, models, in
           </SelectContent>
         </Select>
       </Row>
+      <Row
+        label="Anthropic keep-warm pings"
+        description="Send silent keep-warm pings at 50 and 100 min while idle with a pending wake on the 1-hour tail (at most 2 per idle stretch; turns off after 2 misses in a row). Default: off on Claude subscription, on for API-key routes."
+      >
+        <Switch
+          aria-label="Anthropic keep-warm pings"
+          checked={s?.keep_warm_pings ?? s?.keep_warm_pings_default ?? true}
+          disabled={busy}
+          onCheckedChange={(v) => patch({ keep_warm_pings: v })}
+        />
+      </Row>
     </Section>
   )
 }

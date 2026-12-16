@@ -556,6 +556,7 @@ fn tail_cache_auto_measures_elapsed_from_previous_request_start() {
         promoted: false,
         last_started_at: Some(t0),
         last_prompt_tokens: Some(20_000),
+        ..Default::default()
     };
     // Exactly 300 s since previous request START: still within 5m lifetime.
     assert!(!should_promote_tail_cache(

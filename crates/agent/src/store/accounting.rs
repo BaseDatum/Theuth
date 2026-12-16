@@ -1773,6 +1773,131 @@ impl Store {
         }
     }
 
+    /// 01a25c7c-8688: cache-read tokens on the first settled `round` call that
+    /// followed a successful `keep_warm` ping on the same session within the
+    /// refreshed 1-hour cache window (<= 65 min to allow slight request latency),
+    /// attributed to that `round` call's UTC hour so incremental cube refreshes
+    /// reflect savings immediately across hour boundaries.
+    pub(crate) async fn cost_keep_warm_saved(
+        &self,
+        roots: Option<&[String]>,
+        since: Option<&str>,
+    ) -> anyhow::Result<Vec<KeepWarmSavedRow>> {
+        #[derive(FromRow)]
+        struct RawCall {
+            owner_id: String,
+            root_id: String,
+            provider: String,
+            model: String,
+            kind: String,
+            created_at: String,
+            cls: i64,
+            cache_read: i64,
+        }
+        // Fast exit: only scan sessions that actually have at least one settled keep_warm call.
+        let rows: Vec<RawCall> = match roots {
+            Some([]) => return Ok(Vec::new()),
+            Some(roots) => {
+                let roots_json = serde_json::to_string(roots).unwrap_or_default();
+                sqlx::query_as(
+                    "SELECT m.owner_id, c.root_id, \
+                            COALESCE(m.provider, '') AS provider, \
+                            COALESCE(m.requested_model, '') AS model, \
+                            m.kind, m.created_at, \
+                            CASE WHEN m.returned_nanos IS NOT NULL THEN 0 \
+                                 WHEN m.estimated_nanos IS NOT NULL THEN 2 ELSE 3 END AS cls, \
+                            COALESCE(m.cache_read_tokens, 0) AS cache_read \
+                     FROM cost_owners c \
+                     JOIN model_calls m ON m.owner_id = c.id \
+                     WHERE c.root_id IN (SELECT value FROM json_each(?1)) \
+                       AND m.status = 'settled' \
+                       AND m.kind IN ('round', 'keep_warm') \
+                       AND EXISTS ( \
+                           SELECT 1 FROM model_calls k \
+                           WHERE k.owner_id = m.owner_id \
+                             AND k.kind = 'keep_warm' \
+                             AND k.status = 'settled' \
+                             AND COALESCE(k.cache_read_tokens, 0) > 0 \
+                       ) \
+                     ORDER BY m.owner_id, m.created_at, m.call_id",
+                )
+                .bind(roots_json)
+                .fetch_all(&self.read)
+                .await?
+            }
+            None => {
+                sqlx::query_as(
+                    "SELECT m.owner_id, c.root_id, \
+                            COALESCE(m.provider, '') AS provider, \
+                            COALESCE(m.requested_model, '') AS model, \
+                            m.kind, m.created_at, \
+                            CASE WHEN m.returned_nanos IS NOT NULL THEN 0 \
+                                 WHEN m.estimated_nanos IS NOT NULL THEN 2 ELSE 3 END AS cls, \
+                            COALESCE(m.cache_read_tokens, 0) AS cache_read \
+                     FROM cost_owners c \
+                     JOIN model_calls m ON m.owner_id = c.id \
+                     WHERE m.status = 'settled' \
+                       AND m.kind IN ('round', 'keep_warm') \
+                       AND EXISTS ( \
+                           SELECT 1 FROM model_calls k \
+                           WHERE k.owner_id = m.owner_id \
+                             AND k.kind = 'keep_warm' \
+                             AND k.status = 'settled' \
+                             AND COALESCE(k.cache_read_tokens, 0) > 0 \
+                       ) \
+                     ORDER BY m.owner_id, m.created_at, m.call_id",
+                )
+                .fetch_all(&self.read)
+                .await?
+            }
+        };
+
+        // 1-hour cache window + 5 min request/clock latency allowance.
+        const MAX_WARM_WINDOW_SECS: i64 = 65 * 60;
+        let mut out: BTreeMap<(String, String, String, String, i64), i64> = BTreeMap::new();
+        let mut prev_owner: Option<String> = None;
+        let mut last_warm_ping_at: Option<chrono::DateTime<chrono::Utc>> = None;
+
+        for row in rows {
+            if prev_owner.as_deref() != Some(row.owner_id.as_str()) {
+                prev_owner = Some(row.owner_id.clone());
+                last_warm_ping_at = None;
+            }
+            let ts = chrono::DateTime::parse_from_rfc3339(&row.created_at)
+                .ok()
+                .map(|dt| dt.with_timezone(&chrono::Utc));
+            if row.kind == "keep_warm" {
+                last_warm_ping_at = if row.cache_read > 0 { ts } else { None };
+                continue;
+            }
+            // `round` call: consume any pending successful ping on this session.
+            if let (Some(ping_at), Some(round_at)) = (last_warm_ping_at.take(), ts) {
+                let delta = round_at.signed_duration_since(ping_at).num_seconds();
+                if (0..=MAX_WARM_WINDOW_SECS).contains(&delta) && row.cache_read > 0 {
+                    let hour: String = row.created_at.chars().take(13).collect();
+                    if since.is_none_or(|s| hour.as_str() >= s) {
+                        *out.entry((hour, row.root_id, row.provider, row.model, row.cls))
+                            .or_default() += row.cache_read;
+                    }
+                }
+            }
+        }
+
+        Ok(out
+            .into_iter()
+            .map(
+                |((hour, root_id, provider, model, cls), saved_read_tokens)| KeepWarmSavedRow {
+                    hour,
+                    root_id,
+                    provider,
+                    model,
+                    cls,
+                    saved_read_tokens,
+                },
+            )
+            .collect())
+    }
+
     /// 160 cube, reported leg: every remote meter with its owner's root and
     /// harness model (the live session's, else the one its tombstone kept).
     pub(crate) async fn cost_meters(&self) -> anyhow::Result<Vec<MeterInput>> {
@@ -2261,6 +2386,19 @@ pub(crate) struct NativeGroup {
     pub(crate) cache_write: i64,
     pub(crate) cache_write_5m: Option<i64>,
     pub(crate) cache_write_1h: Option<i64>,
+}
+
+/// 01a25c7c-8688: one group of [`Store::cost_keep_warm_saved`].
+pub(crate) struct KeepWarmSavedRow {
+    /// `YYYY-MM-DDTHH` (UTC) of the warm real turn.
+    pub(crate) hour: String,
+    pub(crate) root_id: String,
+    pub(crate) provider: String,
+    pub(crate) model: String,
+    /// 0 known · 2 estimated · 3 unpriced (same basis code as `NativeGroup::cls`).
+    pub(crate) cls: i64,
+    /// Summed `cache_read_tokens` on the next real turn after each successful ping.
+    pub(crate) saved_read_tokens: i64,
 }
 
 /// One meter of [`Store::cost_meters`].
