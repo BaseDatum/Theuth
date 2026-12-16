@@ -2361,6 +2361,8 @@ async fn run() -> anyhow::Result<()> {
             Box::new(artifact::ArtifactPlugin),
             Box::new(svg_toolkit::SvgToolkitPlugin),
             Box::new(theuth_3d::ThreeDPlugin),
+            #[cfg(feature = "cad")]
+            Box::new(cad::CadPlugin),
             Box::new(app::AppPlugin),
             Box::new(search_providers::SearchProvidersPlugin),
             Box::new(agent::AgentPlugin),
@@ -2737,6 +2739,8 @@ fn engine_plugins(headless: bool, serve: bool) -> Vec<Box<dyn Plugin>> {
         Box::new(artifact::ArtifactPlugin),
         Box::new(svg_toolkit::SvgToolkitPlugin),
         Box::new(theuth_3d::ThreeDPlugin),
+        #[cfg(feature = "cad")]
+        Box::new(cad::CadPlugin),
         Box::new(app::AppPlugin),
         Box::new(search_providers::SearchProvidersPlugin),
         Box::new(agent::AgentPlugin),

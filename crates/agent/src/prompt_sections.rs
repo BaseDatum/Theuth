@@ -191,6 +191,7 @@ pub const PLUGIN_PROMPT_GROUPS: &[(&str, &[&str])] = &[
         ],
     ),
     ("autoresearch", &["autoresearch"]),
+    ("cad", &["cad"]),
     ("cells", &["shell"]),
     ("codeindex", &["code"]),
     ("computer", &["computer"]),
@@ -278,6 +279,10 @@ pub fn plugin_meta(plugin: &str) -> (String, String) {
         "autoresearch" => (
             "Autoresearch",
             "Setting up, monitoring, and controlling unattended measured experiment studies.",
+        ),
+        "cad" => (
+            "CAD drawings",
+            "Inspecting, querying, measuring, rendering, auditing, diffing, and annotating DWG/DXF drawings.",
         ),
         "cells" => (
             "User cells",

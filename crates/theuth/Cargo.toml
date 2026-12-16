@@ -52,6 +52,7 @@ update = { workspace = true }
 artifact = { workspace = true }
 svg-toolkit = { workspace = true }
 theuth-3d = { workspace = true }
+cad = { workspace = true, optional = true }
 app = { workspace = true }
 js-runtime = { workspace = true }  # V8 platform init on the main thread for the in-process JS bundles
 voice = { workspace = true }
@@ -100,10 +101,12 @@ serde = { workspace = true }
 tempfile = "3"
 
 # 221 D22: release binaries ship with Bitwarden (and are AGPL-3.0 works, with the Bitwarden SDK under its GPL-3.0 option), so it is a default;
-# `--no-default-features` builds without the SDK.
+# T-824: native DWG/DXF CAD tools (`crates/cad` on `maiyulao-cad`) are default ON for desktop/CLI;
+# `--no-default-features` builds without Bitwarden or CAD code/deps.
 [features]
-default = ["bitwarden"]
+default = ["bitwarden", "cad"]
 bitwarden = ["dep:secrets-bitwarden", "dep:zeroize"]
+cad = ["dep:cad"]
 
 [lints]
 workspace = true

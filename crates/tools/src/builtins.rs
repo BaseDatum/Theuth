@@ -311,6 +311,21 @@ pub const CATEGORIES: &[CategoryDef] = &[
         prefixes: &[],
     },
     CategoryDef {
+        id: "cad",
+        label: "CAD drawings",
+        description: "Inspect, query, measure, render, audit, diff and annotate DWG/DXF drawings",
+        exact: &[
+            "cad_inspect",
+            "cad_query",
+            "cad_measure",
+            "cad_render",
+            "cad_audit",
+            "cad_diff",
+            "cad_annotate",
+        ],
+        prefixes: &["cad_"],
+    },
+    CategoryDef {
         id: "subagents",
         label: "Subagents",
         description: "Spawn, stop and archive subagents and list available models",
@@ -532,6 +547,7 @@ pub const CATEGORY_ALIASES: &[CategoryAlias] = &[
             "decks",
             "whiteboards",
             "3d",
+            "cad",
             "plugins",
             "environments",
             "webhooks",
@@ -785,6 +801,18 @@ mod tests {
                     "model_render",
                     "model_export",
                     "scene3d_build",
+                ],
+            ),
+            (
+                "cad",
+                &[
+                    "cad_inspect",
+                    "cad_query",
+                    "cad_measure",
+                    "cad_render",
+                    "cad_audit",
+                    "cad_diff",
+                    "cad_annotate",
                 ],
             ),
             (
