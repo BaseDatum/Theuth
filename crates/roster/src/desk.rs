@@ -924,6 +924,7 @@ continuation\"` and your manager is woken.";
                 WakeReason::Manual,
                 WakeReason::Schedule,
                 WakeReason::Resume,
+                WakeReason::Resumed,
                 WakeReason::BlockersResolved,
                 WakeReason::ChildrenCompleted,
             ],
@@ -977,9 +978,10 @@ the comment changes its disposition). {THEN}",
         // (b) time-based rows, enforced in crates/tasks.
         Nudge::Time {
             name: "no-progress back-off",
-            rule: "tasks::ledger::complete_wake — a wake the owner's next write leaves unchanged counts; from the \
-second in a row the task's wakes are held 2 min, doubling to 30 min (tasks.backoff_min_secs / backoff_max_secs); a \
-user comment clears it.",
+            rule: "tasks::ledger::complete_wake / release_wake — a failing wake (turn error/timeout/cancel or \
+unmoved task) increments no_progress_count with exponential back-off (tasks.backoff_min_secs / backoff_max_secs); \
+after tasks.max_wake_retries consecutive failures the task is parked blocked with failure history and raises one \
+attention item; a successful wake, task move or user comment resets it.",
         },
         Nudge::Time {
             name: "stale checkout",

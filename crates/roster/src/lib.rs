@@ -3471,6 +3471,7 @@ impl Roster {
                         .tell(tasks::ReleaseWake {
                             wake: s.wake,
                             min_backoff_ms,
+                            reason: Some(format!("turn {stop_reason}")),
                         })
                         .await;
                 }
@@ -3811,6 +3812,7 @@ impl Roster {
                         .tell(tasks::ReleaseWake {
                             wake: s.wake,
                             min_backoff_ms,
+                            reason: Some(format!("turn {stop_reason}")),
                         })
                         .await;
                 }
@@ -4938,6 +4940,9 @@ impl Message<DeliverWake> for Roster {
                     | tasks::WakeReason::Answer
                     | tasks::WakeReason::Manual
             )
+            && !(m.wake.reason == tasks::WakeReason::Review
+                && t.blockers.iter().any(|b| b == tasks::ledger::NO_CONTINUATION)
+                && !tasks::ledger::Ledger::is_retry_capped(t))
         {
             Some(format!("task is blocked on {}", t.blockers.join(", ")))
         } else {
@@ -9888,6 +9893,106 @@ pub(crate) mod tests {
             let rows = actor.ask(ListAgents).await.unwrap();
             let ops = rows.iter().find(|a| a.file.name.as_str() == "ops").unwrap();
             assert_eq!(ops.status, AgentStatus::Paused);
+            actor.kill();
+            let _ = std::fs::remove_dir_all(&data);
+        });
+    }
+
+    /// A `blocked: no continuation` task's manager `Review` wake is NOT blocked
+    /// by the blocked-task gate (fixing the infinite `held:` loop), whereas a
+    /// task parked with `WAKE_RETRY_CAP` IS held/blocked from `Review`.
+    #[test]
+    fn deliver_wake_allows_review_on_no_continuation_but_holds_retry_capped() {
+        with_engine_lock(async {
+            let (data, r, _, _) = desk_rig("blocked-review-gate", None, 0).await;
+            let actor = Roster::spawn(r);
+            let now = now_ms();
+
+            let mut no_cont_task = tasks::Task {
+                id: tasks::TaskId::new(),
+                key: None,
+                title: "Stalled task".into(),
+                brief: "b".into(),
+                owner: tasks::Owner::Agent("ops".into()),
+                state: tasks::TaskState::Blocked,
+                reviewer: None,
+                blockers: vec![tasks::ledger::NO_CONTINUATION.to_owned()],
+                blocks: vec![],
+                resolved_blockers: vec![],
+                parent: None,
+                project: None,
+                where_: None,
+                harness: None,
+                external: vec![],
+                thread: None,
+                checkout: None,
+                schedule: None,
+                created_by: "user".into(),
+                created_ms: now,
+                updated_ms: now,
+                no_progress_count: 1,
+                next_wake_after_ms: None,
+                done_when: None,
+                attachments: vec![],
+                priority: tasks::Priority::Medium,
+                home: None,
+                cost: None,
+                cost_flag: None,
+                item: None,
+                accent: None,
+                graph: None,
+                stage: None,
+                params: Default::default(),
+                assign: Default::default(),
+                rounds: Default::default(),
+                tree: None,
+            };
+            let review_wake = tasks::Wake {
+                id: "w-rev".into(),
+                agent: "ops".into(),
+                task: Some(no_cont_task.id.clone()),
+                reason: tasks::WakeReason::Review,
+                key: tasks::Wake::key_of("ops", Some(&no_cont_task.id), tasks::WakeReason::Review),
+                count: 1,
+                created_ms: now,
+                claimed_by: None,
+                body: None,
+            };
+
+            // For `no continuation` (below retry cap), `DeliverWake` passes the blocked gate
+            // (failing only because no agent actor runs in this minimal rig).
+            let err_nc = actor
+                .ask(DeliverWake {
+                    agent: "ops".into(),
+                    wake: review_wake.clone(),
+                    task: Some(no_cont_task.clone()),
+                    comments: vec![],
+                })
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(
+                !err_nc.contains("held: task is blocked"),
+                "no_continuation Review wake must not be held by blocked gate: {err_nc}"
+            );
+
+            // For `WAKE_RETRY_CAP`, `DeliverWake` MUST hold/refuse `Review`.
+            no_cont_task.blockers = vec![tasks::ledger::WAKE_RETRY_CAP.to_owned()];
+            let err_cap = actor
+                .ask(DeliverWake {
+                    agent: "ops".into(),
+                    wake: review_wake,
+                    task: Some(no_cont_task),
+                    comments: vec![],
+                })
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(
+                err_cap.contains("held: task is blocked"),
+                "retry-capped Review wake must be held by blocked gate: {err_cap}"
+            );
+
             actor.kill();
             let _ = std::fs::remove_dir_all(&data);
         });

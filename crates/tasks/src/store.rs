@@ -975,6 +975,16 @@ impl Store {
         Ok(())
     }
 
+    /// Delete every wake (claimed or unclaimed) referencing `task` (e.g. when
+    /// the task is parked after exhausting its wake retry cap).
+    pub async fn finish_all_wakes_for_task(&self, task: &TaskId) -> anyhow::Result<u64> {
+        Ok(sqlx::query("DELETE FROM wakes WHERE task = ?")
+            .bind(&task.0)
+            .execute(&self.pool)
+            .await?
+            .rows_affected())
+    }
+
     /// STALE-WAKE-DESKS: delete every wake on `task` whose reason has no
     /// purpose in `state` ([`WakeReason::applies_to`]); a closed task loses
     /// them all. Returns how many went.

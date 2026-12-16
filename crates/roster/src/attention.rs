@@ -1260,6 +1260,30 @@ pub fn derive(inputs: &Inputs, states: &HashMap<String, State>, now_ms: u64) -> 
                     .iter()
                     .any(|b| !b.starts_with("decision:") && !b.starts_with(tasks::LEFT_PREFIX))
                 {
+                    let detail = if t.blockers.iter().any(|b| b == tasks::ledger::WAKE_RETRY_CAP) {
+                        let others: Vec<&str> = t
+                            .blockers
+                            .iter()
+                            .filter(|b| b.as_str() != tasks::ledger::WAKE_RETRY_CAP)
+                            .map(String::as_str)
+                            .collect();
+                        let tries = t.no_progress_count;
+                        let cap_msg = if tries > 0 {
+                            format!(
+                                "stopped retrying after {tries} consecutive failed wake{}",
+                                if tries == 1 { "" } else { "s" }
+                            )
+                        } else {
+                            "stopped retrying after hitting wake retry cap".to_owned()
+                        };
+                        if others.is_empty() {
+                            cap_msg
+                        } else {
+                            format!("{cap_msg} (also blocked on {})", others.join(", "))
+                        }
+                    } else {
+                        format!("on {}", t.blockers.join(", "))
+                    };
                     out.push(AttentionItem {
                         task: Some(t.id.clone()),
                         agent: owner_agent.clone(),
@@ -1270,7 +1294,7 @@ pub fn derive(inputs: &Inputs, states: &HashMap<String, State>, now_ms: u64) -> 
                             format!("blocked:{}", t.id),
                             AttentionKind::Blocked,
                             format!("\u{201c}{}\u{201d} is blocked", t.title),
-                            Some(format!("on {}", t.blockers.join(", "))),
+                            Some(detail),
                             t.updated_ms,
                         )
                     });
@@ -7345,5 +7369,188 @@ mod tests {
         // Clearing an absent routine is a no-op.
         sink.clear_unpinned("weekly").await;
         assert!(sink.items().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn capped_wake_retries_raises_exactly_one_attention_item() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        struct MemThread(std::sync::Mutex<HashMap<String, Vec<String>>>);
+        #[async_trait::async_trait]
+        impl tasks::thread::Thread for MemThread {
+            async fn create(
+                &self,
+                task: &str,
+                _title: &str,
+                body: &str,
+                _home: Option<&str>,
+            ) -> Option<String> {
+                let id = format!("doc-{task}");
+                self.0
+                    .lock()
+                    .unwrap()
+                    .entry(id.clone())
+                    .or_default()
+                    .push(body.to_owned());
+                Some(id)
+            }
+            async fn set_home(&self, _doc: &str, _home: &str) {}
+            async fn append(&self, doc: &str, block: &str) {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .entry(doc.to_owned())
+                    .or_default()
+                    .push(block.to_owned());
+            }
+            async fn read(&self, doc: &str) -> Option<String> {
+                self.0.lock().unwrap().get(doc).map(|v| v.join("\n"))
+            }
+            async fn headings(
+                &self,
+                _doc: &str,
+            ) -> Result<Option<document::DocHeadings>, String> {
+                Ok(None)
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!(
+            "theuth-capped-retries-att-{}",
+            uuid::Uuid::now_v7()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = tasks::store::Store::open(&dir.join("tasks.sqlite"))
+            .await
+            .unwrap();
+        let clock = Arc::new(AtomicU64::new(1_760_000_000_000));
+        let clk = clock.clone();
+        let thread = Arc::new(MemThread(std::sync::Mutex::new(HashMap::new())));
+        let mut cfg = tasks::TasksConfig::default();
+        cfg.max_wake_retries = 5;
+        let mut ledger = tasks::ledger::Ledger::new(
+            store,
+            cfg,
+            thread.clone(),
+            Arc::new(move || clk.load(Ordering::SeqCst)),
+            "local".into(),
+        );
+
+        let created = ledger
+            .create(
+                tasks::TaskCreate {
+                    title: "Sync billing feed".into(),
+                    brief: "Run the sync".into(),
+                    owner: tasks::Owner::Agent("ops".into()),
+                    reviewer: None,
+                    parent: None,
+                    project: None,
+                    where_: None,
+                    harness: None,
+                    external: vec![],
+                    state: tasks::TaskState::Todo,
+                    done_when: None,
+                    attachments: vec![],
+                    priority: None,
+                    blockers: vec![],
+                    accent: None,
+                    why: None,
+                    item: None,
+                    graph: None,
+                    params: Default::default(),
+                    assign: Default::default(),
+                },
+                "user",
+                None,
+                tasks::WakeReason::Assigned,
+            )
+            .await
+            .unwrap();
+
+        let derive_for_task = |task: tasks::Task, now: u64| {
+            let items = derive(
+                &Inputs {
+                    tasks: vec![task],
+                    ..Default::default()
+                },
+                &HashMap::new(),
+                now,
+            );
+            items
+        };
+
+        // Failures 1..4: backoff applies, 0 attention items raised (never one per failure).
+        let mut wake = ledger.dispatch().await.unwrap().remove(0).wake;
+        let delays = [5_000u64, 10_000, 20_000, 40_000];
+        for (i, delay) in delays.iter().enumerate() {
+            ledger.delivered(&wake, None).await.unwrap();
+            let parked = ledger
+                .release_wake_with_reason(&wake, 0, Some(&format!("turn error #{}", i + 1)))
+                .await
+                .unwrap();
+            assert!(!parked);
+            let cur = ledger.get(&created.id).await.unwrap();
+            assert!(
+                derive_for_task(cur, clock.load(Ordering::SeqCst)).is_empty(),
+                "failure {} below cap must raise 0 attention items",
+                i + 1
+            );
+            clock.fetch_add(delay + 1_000, Ordering::SeqCst);
+            wake = ledger.dispatch().await.unwrap().remove(0).wake;
+        }
+
+        // Failure 5: hits cap -> parked blocked with history, no more wakes, EXACTLY 1 attention item.
+        ledger.delivered(&wake, None).await.unwrap();
+        let parked = ledger
+            .release_wake_with_reason(&wake, 0, Some("turn timed_out #5"))
+            .await
+            .unwrap();
+        assert!(parked);
+        assert!(ledger.wakes().await.unwrap().is_empty());
+        clock.fetch_add(600_000, Ordering::SeqCst);
+        assert!(ledger.dispatch().await.unwrap().is_empty());
+
+        let cur = ledger.get(&created.id).await.unwrap();
+        assert_eq!(cur.state, tasks::TaskState::Blocked);
+        assert_eq!(cur.blockers, vec![tasks::ledger::WAKE_RETRY_CAP.to_owned()]);
+        let history = thread
+            .0
+            .lock()
+            .unwrap()
+            .get(cur.thread.as_ref().unwrap())
+            .unwrap()
+            .join("\n");
+        assert!(history.contains("turn error #1"), "{history}");
+        assert!(history.contains("turn timed_out #5"), "{history}");
+
+        let items = derive_for_task(cur.clone(), clock.load(Ordering::SeqCst));
+        assert_eq!(items.len(), 1, "expected exactly one attention item: {items:?}");
+        assert_eq!(items[0].id, format!("blocked:{}", created.id));
+        assert_eq!(items[0].kind, AttentionKind::Blocked);
+        assert!(
+            items[0]
+                .detail
+                .as_deref()
+                .is_some_and(|d| d.contains("5 consecutive failed wakes")),
+            "unexpected detail: {:?}",
+            items[0].detail
+        );
+
+        // User unblock clears the attention item and resets the failure counter.
+        let unblocked = ledger
+            .move_to(
+                &created.id,
+                tasks::TaskState::Todo,
+                None,
+                None,
+                None,
+                "user",
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(derive_for_task(unblocked, clock.load(Ordering::SeqCst)).is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

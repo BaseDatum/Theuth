@@ -35,6 +35,9 @@ pub struct TasksConfig {
     pub backoff_min_secs: u64,
     /// No-progress back-off ceiling (67 §7.3).
     pub backoff_max_secs: u64,
+    /// Consecutive failing wakes or turn restarts per task before parking it `blocked` with
+    /// the failure history and raising one attention item (`0` = uncapped; default 5).
+    pub max_wake_retries: u32,
     /// Engine names to prefer, in order, when placement policy leaves several candidates (67 §8).
     pub place_prefer: Vec<String>,
     /// Projects whose tasks come first, in order (132 D4); one `rank()` orders the inbox and wake dispatch by it.
@@ -56,6 +59,7 @@ impl Default for TasksConfig {
             cross_task_write_window_secs: 86_400,
             backoff_min_secs: 120,
             backoff_max_secs: 1800,
+            max_wake_retries: 5,
             place_prefer: Vec::new(),
             project_order: Vec::new(),
             home_offline_ask_secs: 300,

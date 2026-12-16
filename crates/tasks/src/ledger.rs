@@ -29,9 +29,18 @@ pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
 /// Blocker text of a task that its episode closed without a disposition (67 §7.3).
 pub const NO_CONTINUATION: &str = "no continuation";
 
+/// Blocker text of a task parked after hitting `tasks.max_wake_retries`
+/// consecutive failing wakes or turn restarts. Cleared by a user's unblock
+/// ([`system_blocker`]).
+pub const WAKE_RETRY_CAP: &str = "wake_retries:exhausted";
+
+/// `task_events.field` recording one consecutive wake/turn failure attempt
+/// (`before` = attempt number, `after` = failure reason).
+pub const WAKE_FAILED_FIELD: &str = "wake_failed";
+
 /// A blocker the system (or an agent's disposition) wrote, which a user's
-/// unblock clears: `no continuation`, `engine:*`, `person:*`. A `decision:*`
-/// needs its answer and a task id (no colon) its task; those stay.
+/// unblock clears: `no continuation`, `wake_retries:exhausted`, `engine:*`, `person:*`.
+/// A `decision:*` needs its answer and a task id (no colon) its task; those stay.
 pub fn system_blocker(b: &str) -> bool {
     b == NO_CONTINUATION || (b.contains(':') && !b.starts_with("decision:"))
 }
@@ -640,6 +649,13 @@ fn stamp(ms: u64) -> String {
         .unwrap_or_default()
 }
 
+/// UTC timestamp with seconds precision for per-attempt wake failure history notes.
+fn stamp_utc_secs(ms: u64) -> String {
+    chrono::DateTime::from_timestamp_millis(ms as i64)
+        .map(|t| t.format("%Y-%m-%d %H:%M:%SZ").to_string())
+        .unwrap_or_else(|| format!("{ms}ms"))
+}
+
 /// Parse a `YYYY-MM-DD HH:MM` local stamp in a legacy thread entry header into
 /// the end of that minute (ms since epoch) so minute-granular entries are never
 /// falsely dropped when `since_ms` falls within the same minute.
@@ -1022,6 +1038,20 @@ impl Ledger {
     /// a `comment` on a done task) raises nothing.
     pub async fn wake(&self, t: &Task, who: &Owner, reason: WakeReason, actor: &str) {
         let Some(agent) = agent_name(who) else { return };
+        if Self::is_retry_capped(t)
+            && !matches!(
+                reason,
+                WakeReason::Comment | WakeReason::Mention | WakeReason::Answer
+            )
+        {
+            tracing::debug!(
+                agent,
+                task = %t.id,
+                reason = reason.as_str(),
+                "wake not raised: task parked on retry cap"
+            );
+            return;
+        }
         if !reason.applies_to(t.state) {
             tracing::debug!(agent, task = %t.id, reason = reason.as_str(), state = t.state.as_str(), "wake not raised: stale");
             return;
@@ -2165,6 +2195,8 @@ impl Ledger {
         };
         let before = t.state;
         t.state = to;
+        t.no_progress_count = 0;
+        t.next_wake_after_ms = None;
         t.updated_ms = self.now();
         self.save(t).await?;
         self.event(
@@ -2764,27 +2796,31 @@ impl Ledger {
         // `review → done` used to leave its wake claimed for ever). Only the
         // owner's unmoved write counts as no progress.
         let mut completed = false;
+        let mut parked_on_cap = false;
         if let Some(agent) = actor.strip_prefix("agent:")
             && let Some(dw) = self.take_delivered(agent, id, session)
         {
             let owner = actor == before.owner.to_string();
-            self.complete_wake(
-                &mut t,
-                agent,
-                owner && dw.updated_ms == before.updated_ms && changes.is_empty(),
-            )
-            .await;
+            parked_on_cap = self
+                .complete_wake(
+                    &mut t,
+                    agent,
+                    owner && dw.updated_ms == before.updated_ms && changes.is_empty(),
+                )
+                .await?;
             completed = true;
         }
 
         if changes.is_empty() {
-            if completed {
+            if completed && !parked_on_cap {
                 self.save(&t).await?;
             }
             return self.with_blocks(t).await;
         }
-        if is_user(actor) {
-            // A human touched the task: the back-off is over, like a human comment.
+        if is_user(actor)
+            || (actor != "system" && (t.state != before.state || t.owner != before.owner))
+        {
+            // A human touched the task or an agent moved it: reset retry count and back-off.
             t.no_progress_count = 0;
             t.next_wake_after_ms = None;
         }
@@ -3137,10 +3173,12 @@ impl Ledger {
             });
         }
         t.updated_ms = self.now();
+        t.no_progress_count = 0;
+        t.next_wake_after_ms = None;
         if let Some(agent) = actor.strip_prefix("agent:")
             && self.take_delivered(agent, id, session).is_some()
         {
-            self.complete_wake(&mut t, agent, false).await;
+            self.complete_wake(&mut t, agent, false).await?;
         }
         self.save(&t).await?;
         if before.state == TaskState::Done || t.state == TaskState::Done {
@@ -3486,6 +3524,11 @@ impl Ledger {
         let before = t.state;
         t.checkout = Some(c.clone());
         t.state = TaskState::Doing;
+        if before != TaskState::Doing {
+            // Moving into `doing` (initial checkout, not an orphaned-checkout restart) resets retries.
+            t.no_progress_count = 0;
+            t.next_wake_after_ms = None;
+        }
         t.updated_ms = now;
         self.save(&t).await?;
         self.event(
@@ -4224,6 +4267,14 @@ impl Ledger {
             }
             if let Some(id) = &w.task {
                 let stale = match &task {
+                    Some(t) if Self::is_retry_capped(t)
+                        && !matches!(
+                            w.reason,
+                            WakeReason::Comment | WakeReason::Mention | WakeReason::Answer
+                        ) =>
+                    {
+                        Some("task parked on wake retry cap".to_owned())
+                    }
                     Some(t) => (!w.reason.applies_to(t.state))
                         .then(|| format!("task is {}", t.state.as_str())),
                     None => Some("task is gone".to_owned()),
@@ -4540,16 +4591,136 @@ impl Ledger {
         Ok(())
     }
 
-    /// Delivery failed: unclaim; retry after 5 s doubling to 5 min.
-    pub async fn delivery_failed(&mut self, wake: &Wake) -> R<()> {
-        self.release_wake(wake, 0).await
+    /// Whether `count` consecutive wake/turn failures have hit the configured cap.
+    pub fn retry_cap_reached(&self, count: u32) -> bool {
+        self.cfg.max_wake_retries > 0 && count >= self.cfg.max_wake_retries
     }
 
-    /// The desk turn that took `wake` did not yield (WAKE-LIVE-CHILD D2: a
-    /// cancel, timeout or provider error): unclaim it so dispatch delivers it
-    /// again, not before the delivery back-off (5 s doubling to 5 min) or
-    /// `min_backoff_ms`, whichever is later.
-    pub async fn release_wake(&mut self, wake: &Wake, min_backoff_ms: u64) -> R<()> {
+    /// Whether `t` is currently parked `blocked` because it exhausted its wake retry cap.
+    pub fn is_retry_capped(t: &Task) -> bool {
+        t.state == TaskState::Blocked && t.blockers.iter().any(|b| b == WAKE_RETRY_CAP)
+    }
+
+    /// Record one persisted `wake_failed` event (attempt number + reason + timestamp).
+    async fn record_wake_failed_event(&self, t: &Task, attempt: u32, reason: &str, now: u64) {
+        let ev = TaskEvent {
+            at_ms: now,
+            actor: "system".to_owned(),
+            session: None,
+            field: WAKE_FAILED_FIELD.to_owned(),
+            before: Some(attempt.to_string()),
+            after: Some(reason.to_owned()),
+        };
+        if let Err(e) = self.store.add_event(&t.id, &ev).await {
+            tracing::error!(task = %t.id, "wake_failed event not recorded: {e:#}");
+        }
+    }
+
+    /// Park `t` as `blocked` after hitting `tasks.max_wake_retries` consecutive
+    /// failing wakes or turn restarts: clear checkout and backoff, add
+    /// `WAKE_RETRY_CAP`, purge every queued/claimed wake for `t`, and write one
+    /// failure-history note (timestamp and reason per attempt) to the thread.
+    /// Does not raise any new wake — `Attention` derives one `blocked:<task>` item.
+    async fn park_retry_exhausted(&mut self, t: &mut Task) -> R<()> {
+        if matches!(t.state, TaskState::Done | TaskState::Cancelled) {
+            return Ok(());
+        }
+        let now = self.now();
+        let before_task = t.clone();
+        let before_state = t.state;
+        let before_blockers = t.blockers.join(", ");
+        let count = t.no_progress_count;
+        let cap = self.cfg.max_wake_retries;
+
+        if !t.blockers.iter().any(|b| b == WAKE_RETRY_CAP) {
+            t.blockers.push(WAKE_RETRY_CAP.to_owned());
+        }
+        t.state = TaskState::Blocked;
+        t.checkout = None;
+        t.next_wake_after_ms = None;
+        t.updated_ms = now;
+        self.save(t).await?;
+
+        if before_state != TaskState::Blocked {
+            self.event(
+                t,
+                "system",
+                None,
+                "state",
+                Some(before_state.as_str().into()),
+                Some("blocked".into()),
+            )
+            .await;
+            if before_state == TaskState::Doing {
+                self.note_left_doing(&before_task).await;
+            }
+        }
+        let after_blockers = t.blockers.join(", ");
+        if after_blockers != before_blockers {
+            self.event(
+                t,
+                "system",
+                None,
+                "blockers",
+                Some(before_blockers),
+                Some(after_blockers),
+            )
+            .await;
+        }
+        if t.state != before_state
+            && let Some(ref iid) = t.item
+        {
+            let _ = self.reconcile_item_state(iid, "system").await;
+        }
+
+        let wakes = self.store.wakes().await.map_err(db)?;
+        for w in &wakes {
+            if w.task.as_ref() == Some(&t.id) {
+                self.retry.remove(&w.id);
+                self.delivered.remove(&w.id);
+                self.misplaced.remove(&w.id);
+            }
+        }
+        self.delivered.retain(|_, d| d.task != t.id);
+        if let Err(e) = self.store.finish_all_wakes_for_task(&t.id).await {
+            tracing::error!(task = %t.id, "wakes not cleared on retry cap: {e:#}");
+        }
+
+        let events = self.store.events(&t.id).await.unwrap_or_default();
+        let mut attempts: Vec<&TaskEvent> = events
+            .iter()
+            .rev()
+            .filter(|e| e.field == WAKE_FAILED_FIELD)
+            .take(count.max(1) as usize)
+            .collect();
+        attempts.reverse();
+
+        let mut note = format!(
+            "Stopped re-waking after {count} consecutive failed wakes (cap: {cap}); task parked as blocked:"
+        );
+        for (idx, ev) in attempts.iter().enumerate() {
+            let reason = ev.after.as_deref().unwrap_or("wake failed");
+            note.push_str(&format!(
+                "\n- attempt {} ({}): {}",
+                idx + 1,
+                stamp_utc_secs(ev.at_ms),
+                reason
+            ));
+        }
+        self.say(t, "system", &note).await;
+        tracing::warn!(
+            task = %t.id,
+            attempts = count,
+            cap,
+            "task parked blocked after hitting max_wake_retries"
+        );
+        Ok(())
+    }
+
+    /// Unclaim `wake` with exponential in-memory retry back-off (5 s doubling to
+    /// 5 min, floored at `min_backoff_ms`) without counting against the task's
+    /// retry cap — used for transient holds (pause, busy desk, budget, usage limit).
+    async fn release_wake_held(&mut self, wake: &Wake, min_backoff_ms: u64) -> R<()> {
         let now = self.now();
         let e = self.retry.entry(wake.id.clone()).or_insert((0, 0));
         e.0 += 1;
@@ -4558,6 +4729,81 @@ impl Ledger {
                 .min(300_000)
                 .max(min_backoff_ms);
         self.store.claim(&wake.id, None, now).await.map_err(db)
+    }
+
+    /// Delivery failed: unclaim; retry after 5 s doubling to 5 min (capped at
+    /// `tasks.max_wake_retries`).
+    pub async fn delivery_failed(&mut self, wake: &Wake) -> R<()> {
+        self.delivery_failed_with_reason(wake, Some("delivery failed"), false)
+            .await
+    }
+
+    /// Delivery failed with context: `held` gates (paused agent, busy desk,
+    /// budget cap) unclaim without counting against the task's failure cap;
+    /// actual delivery errors count as failing wakes.
+    pub async fn delivery_failed_with_reason(
+        &mut self,
+        wake: &Wake,
+        reason: Option<&str>,
+        held: bool,
+    ) -> R<()> {
+        if held {
+            self.release_wake_held(wake, 0).await
+        } else {
+            let why = reason.unwrap_or("delivery failed");
+            self.release_wake_with_reason(wake, 0, Some(why)).await?;
+            Ok(())
+        }
+    }
+
+    /// The desk turn that took `wake` did not yield (WAKE-LIVE-CHILD D2: a
+    /// cancel, timeout or provider error): unclaim it so dispatch delivers it
+    /// again, not before the delivery back-off (5 s doubling to 5 min) or
+    /// `min_backoff_ms`, whichever is later, up to `tasks.max_wake_retries`.
+    pub async fn release_wake(&mut self, wake: &Wake, min_backoff_ms: u64) -> R<()> {
+        self.release_wake_with_reason(wake, min_backoff_ms, None)
+            .await?;
+        Ok(())
+    }
+
+    /// Like [`Self::release_wake`], recording `reason` in the task's failure
+    /// history and parking the task `blocked` once `tasks.max_wake_retries`
+    /// consecutive failing wakes are reached. Returns `true` if parked.
+    pub async fn release_wake_with_reason(
+        &mut self,
+        wake: &Wake,
+        min_backoff_ms: u64,
+        reason: Option<&str>,
+    ) -> R<bool> {
+        let now = self.now();
+        if let Some(tid) = &wake.task
+            && let Some(mut t) = self.store.get(tid).await.map_err(db)?
+            && !matches!(t.state, TaskState::Done | TaskState::Cancelled)
+        {
+            t.no_progress_count = t.no_progress_count.saturating_add(1);
+            let why = reason
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("wake failed");
+            self.record_wake_failed_event(&t, t.no_progress_count, why, now)
+                .await;
+            if self.retry_cap_reached(t.no_progress_count) {
+                self.park_retry_exhausted(&mut t).await?;
+                return Ok(true);
+            }
+            let attempt = t.no_progress_count;
+            let delay_ms = (5_000u64 << attempt.saturating_sub(1).min(6))
+                .min(300_000)
+                .max(min_backoff_ms);
+            let until = now.saturating_add(delay_ms);
+            t.next_wake_after_ms = Some(t.next_wake_after_ms.map_or(until, |prev| prev.max(until)));
+            self.save(&t).await?;
+            self.retry.insert(wake.id.clone(), (attempt, until));
+            self.store.claim(&wake.id, None, now).await.map_err(db)?;
+            return Ok(false);
+        }
+        self.release_wake_held(wake, min_backoff_ms).await?;
+        Ok(false)
     }
 
     /// Hold every wake for `agent` until `resume_at_ms` (a desk turn parked on
@@ -4582,32 +4828,48 @@ impl Ledger {
             .is_some_and(|&until| until > now)
     }
 
-    /// Release `wake` and hold both `wake` and `wake.agent` until `resume_at_ms`.
+    /// Release `wake` and hold both `wake` and `wake.agent` until `resume_at_ms`
+    /// (quota wait, never counts against `tasks.max_wake_retries`).
     pub async fn release_wake_until(&mut self, wake: &Wake, resume_at_ms: u64) -> R<()> {
         let now = self.now();
         self.hold_agent_until(&wake.agent, resume_at_ms);
         let floor = resume_at_ms.saturating_sub(now);
-        self.release_wake(wake, floor).await
+        self.release_wake_held(wake, floor).await
     }
 
     /// The wake on `t` completed (67 §7.3): no field change since delivery —
     /// including none in the completing write itself — counts against it; two
-    /// in a row start the back-off.
-    async fn complete_wake(&self, t: &mut Task, agent: &str, no_progress: bool) {
+    /// in a row start the back-off; hitting `tasks.max_wake_retries` parks the
+    /// task `blocked` with failure history and clears its wakes. Returns `true`
+    /// if the task was parked on the retry cap.
+    async fn complete_wake(&mut self, t: &mut Task, agent: &str, no_progress: bool) -> R<bool> {
         if no_progress {
-            t.no_progress_count += 1;
+            let now = self.now();
+            t.no_progress_count = t.no_progress_count.saturating_add(1);
+            self.record_wake_failed_event(
+                t,
+                t.no_progress_count,
+                "wake ended without moving task",
+                now,
+            )
+            .await;
+            if self.retry_cap_reached(t.no_progress_count) {
+                self.park_retry_exhausted(t).await?;
+                return Ok(true);
+            }
+            if t.no_progress_count >= 2 {
+                let n = t.no_progress_count - 2;
+                let secs = (self.cfg.backoff_min_secs << n.min(20)).min(self.cfg.backoff_max_secs);
+                t.next_wake_after_ms = Some(now + secs * 1000);
+            }
         } else {
             t.no_progress_count = 0;
             t.next_wake_after_ms = None;
         }
-        if t.no_progress_count >= 2 {
-            let n = t.no_progress_count - 2;
-            let secs = (self.cfg.backoff_min_secs << n.min(20)).min(self.cfg.backoff_max_secs);
-            t.next_wake_after_ms = Some(self.now() + secs * 1000);
-        }
         if let Err(e) = self.store.finish_wakes(agent, &t.id).await {
             tracing::error!(task = %t.id, "wakes not finished: {e:#}");
         }
+        Ok(false)
     }
 
     /// Wakes that are not claimed by a desk, for tests and the board.
@@ -4617,10 +4879,22 @@ impl Ledger {
 
     /// The desk turn that took `wake` is over (the roster judged it handled or
     /// blocked it): the row goes, whether or not the agent wrote the task.
+    /// When the wake completed successfully (not already consumed as no-progress
+    /// or `no_continuation`), resets the task's consecutive failure counter.
     pub async fn finish_wake(&mut self, wake: &Wake) -> R<()> {
-        self.delivered.remove(&wake.id);
+        let dw = self.delivered.remove(&wake.id);
         self.retry.remove(&wake.id);
-        self.store.finish_wake(&wake.id).await.map_err(db)
+        self.store.finish_wake(&wake.id).await.map_err(db)?;
+        if let Some(dw) = dw
+            && let Some(mut t) = self.store.get(&dw.task).await.map_err(db)?
+            && !Self::is_retry_capped(&t)
+            && (t.no_progress_count > 0 || t.next_wake_after_ms.is_some())
+        {
+            t.no_progress_count = 0;
+            t.next_wake_after_ms = None;
+            self.save(&t).await?;
+        }
+        Ok(())
     }
 
     /// A desk (re)opened on `session`: any wake still claimed by it belongs
@@ -4656,7 +4930,10 @@ impl Ledger {
 
     /// Fence a `Doing` task checkout (`orphaned = true`, `epoch + 1`), record
     /// the checkout event and system thread note, and ensure an unclaimed
-    /// `Resume` wake exists if no applicable unclaimed wake is already queued.
+    /// `Resume` wake exists if no applicable unclaimed wake is already queued —
+    /// unless consecutive turn restarts hit `tasks.max_wake_retries`, in which
+    /// case the task is parked `blocked` with failure history instead of
+    /// re-waking.
     async fn fence_task(
         &mut self,
         t: &mut Task,
@@ -4664,6 +4941,19 @@ impl Ledger {
         wakes: &[Wake],
         note: &str,
     ) -> R<()> {
+        let now = self.now();
+        t.no_progress_count = t.no_progress_count.saturating_add(1);
+        self.record_wake_failed_event(t, t.no_progress_count, note, now)
+            .await;
+        if self.retry_cap_reached(t.no_progress_count) {
+            self.park_retry_exhausted(t).await?;
+            return Ok(());
+        }
+        if t.no_progress_count >= 2 {
+            let delay_ms = (5_000u64 << (t.no_progress_count - 2).min(6)).min(300_000);
+            let until = now.saturating_add(delay_ms);
+            t.next_wake_after_ms = Some(t.next_wake_after_ms.map_or(until, |prev| prev.max(until)));
+        }
         self.fence_checkout(t, c).await?;
         self.say(t, "system", note).await;
         let has_wake = wakes.iter().any(|w| {
@@ -4929,6 +5219,18 @@ impl Ledger {
         let wakes = self.store.wakes().await.map_err(db)?;
         self.retry
             .retain(|id, _| !wakes.iter().any(|w| w.id == *id && w.agent == agent));
+        let mut seen = HashSet::new();
+        for w in wakes.iter().filter(|w| w.agent == agent) {
+            if let Some(tid) = &w.task
+                && seen.insert(tid.clone())
+                && let Some(mut t) = self.store.get(tid).await.map_err(db)?
+                && !Self::is_retry_capped(&t)
+                && t.next_wake_after_ms.is_some()
+            {
+                t.next_wake_after_ms = None;
+                self.save(&t).await?;
+            }
+        }
         Ok(())
     }
 
@@ -5062,6 +5364,28 @@ impl Ledger {
             if !lost {
                 continue;
             }
+            let since = match last_active_ms {
+                Some(ms) => format!(
+                    "; last activity {} min ago",
+                    now.saturating_sub(ms) / 60_000
+                ),
+                None => String::new(),
+            };
+            let failure_reason = format!("session {} on {} presumed lost{since}", c.session, c.engine);
+            t.no_progress_count = t.no_progress_count.saturating_add(1);
+            self.record_wake_failed_event(&t, t.no_progress_count, &failure_reason, now)
+                .await;
+            if self.retry_cap_reached(t.no_progress_count) {
+                self.park_retry_exhausted(&mut t).await?;
+                orphaned.push(t.id);
+                continue;
+            }
+            if t.no_progress_count >= 2 {
+                let delay_ms = (5_000u64 << (t.no_progress_count - 2).min(6)).min(300_000);
+                let until = now.saturating_add(delay_ms);
+                t.next_wake_after_ms =
+                    Some(t.next_wake_after_ms.map_or(until, |prev| prev.max(until)));
+            }
             let mut n = c.clone();
             n.orphaned = true;
             n.epoch += 1;
@@ -5091,13 +5415,6 @@ impl Ledger {
                 Some(checkout_text(&n)),
             )
             .await;
-            let since = match last_active_ms {
-                Some(ms) => format!(
-                    "; last activity {} min ago",
-                    now.saturating_sub(ms) / 60_000
-                ),
-                None => String::new(),
-            };
             let note = if taken.is_ok() {
                 format!(
                     "session {} on {} is presumed lost{since}; taken here ({}), resume it",
@@ -5234,6 +5551,14 @@ impl Ledger {
                 child = %child,
                 "no_continuation skipped: continuing child session is still alive"
             );
+            return Ok(());
+        }
+        let now = self.now();
+        t.no_progress_count = t.no_progress_count.saturating_add(1);
+        self.record_wake_failed_event(t, t.no_progress_count, why, now)
+            .await;
+        if self.retry_cap_reached(t.no_progress_count) {
+            self.park_retry_exhausted(t).await?;
             return Ok(());
         }
         // 243 D9: on a graph task, an episode closing without a disposition is treated as
@@ -8255,6 +8580,8 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn no_progress_backoff_and_human_reset() {
         let mut r = rig().await;
+        // Disable the retry cap so this test exercises the full backoff_max_secs doubling curve.
+        r.ledger.cfg.max_wake_retries = 0;
         let t = r.task("agent:ops").await;
         let id = t.id.clone();
         let cycle = async |r: &mut Rig| {
@@ -14699,5 +15026,279 @@ pub(crate) mod tests {
             .unwrap_err();
         assert!(cap_err.starts_with("tasks.cross_task_write_cap"), "{cap_err}");
         assert!(cap_err.contains("as non-owner caller `deck:dk1`"), "{cap_err}");
+    }
+
+    #[tokio::test]
+    async fn capped_wake_retries_parks_blocked_with_history_and_stops_rewaking() {
+        let mut r = rig().await;
+        // Default cap is 5.
+        assert_eq!(r.ledger.cfg.max_wake_retries, 5);
+        let t = r.task("agent:ops").await;
+        let id = t.id.clone();
+
+        let reasons = [
+            "turn error",
+            "turn timed_out",
+            "turn error",
+            "turn cancelled",
+            "turn error",
+        ];
+        let backoffs = [5_000u64, 10_000, 20_000, 40_000];
+
+        let mut wake = r.ledger.dispatch().await.unwrap().remove(0).wake;
+        for (i, reason) in reasons.iter().enumerate() {
+            r.ledger.delivered(&wake, None).await.unwrap();
+            let parked = r
+                .ledger
+                .release_wake_with_reason(&wake, 0, Some(reason))
+                .await
+                .unwrap();
+            if i < 4 {
+                assert!(!parked, "attempt {} is below cap 5", i + 1);
+                let cur = r.ledger.get(&id).await.unwrap();
+                assert_eq!(cur.state, TaskState::Todo);
+                assert_eq!(cur.no_progress_count, (i + 1) as u32);
+                assert!(cur.next_wake_after_ms.is_some());
+                // Exponential backoff holds the wake until the delay elapses.
+                r.tick(backoffs[i] - 1_000);
+                assert!(
+                    r.ledger.dispatch().await.unwrap().is_empty(),
+                    "attempt {} held for {} ms",
+                    i + 1,
+                    backoffs[i]
+                );
+                r.tick(2_000);
+                wake = r.ledger.dispatch().await.unwrap().remove(0).wake;
+            } else {
+                assert!(parked, "attempt 5 hits cap 5 and parks blocked");
+            }
+        }
+
+        // Parked blocked with WAKE_RETRY_CAP, no remaining wakes, no more dispatches.
+        let parked = r.ledger.get(&id).await.unwrap();
+        assert_eq!(parked.state, TaskState::Blocked);
+        assert_eq!(parked.blockers, vec![WAKE_RETRY_CAP.to_owned()]);
+        assert_eq!(parked.no_progress_count, 5);
+        assert_eq!(parked.next_wake_after_ms, None);
+        assert!(parked.checkout.is_none());
+        assert!(
+            r.ledger.wakes().await.unwrap().is_empty(),
+            "all wakes cleared on retry cap"
+        );
+        r.tick(600_000);
+        assert!(
+            r.ledger.dispatch().await.unwrap().is_empty(),
+            "no further wakes dispatched after cap"
+        );
+        // Automatic wakes are ignored while parked on WAKE_RETRY_CAP.
+        r.ledger
+            .wake(&parked, &Owner::Agent("ops".into()), WakeReason::Resume, "system")
+            .await;
+        r.ledger
+            .wake(&parked, &Owner::Agent("lead".into()), WakeReason::Review, "system")
+            .await;
+        assert!(
+            r.ledger.wakes().await.unwrap().is_empty(),
+            "automatic wakes must not re-wake a retry-capped task"
+        );
+
+        // Thread holds the structured failure-history note with timestamp + reason per attempt.
+        let doc = parked.thread.clone().expect("thread doc");
+        let thread = r.thread.0.lock().unwrap()[&doc].join("\n");
+        assert!(
+            thread.contains("Stopped re-waking after 5 consecutive failed wakes (cap: 5)"),
+            "missing cap headline in thread:\n{thread}"
+        );
+        for n in 1..=5 {
+            assert!(
+                thread.contains(&format!("- attempt {n} (")),
+                "missing attempt {n} in failure history:\n{thread}"
+            );
+        }
+        assert!(thread.contains("turn error"), "{thread}");
+        assert!(thread.contains("turn timed_out"), "{thread}");
+        assert!(thread.contains("turn cancelled"), "{thread}");
+
+        // User unblock clears WAKE_RETRY_CAP, resets counter, and resumes waking.
+        let unblocked = r
+            .ledger
+            .move_to(&id, TaskState::Todo, Some("try again"), None, None, "user", None)
+            .await
+            .unwrap();
+        assert_eq!(unblocked.state, TaskState::Todo);
+        assert!(unblocked.blockers.is_empty());
+        assert_eq!(unblocked.no_progress_count, 0);
+        assert_eq!(unblocked.next_wake_after_ms, None);
+        assert!(!r.ledger.dispatch().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn capped_retries_on_no_progress_and_no_continuation() {
+        let mut r = rig().await;
+        r.ledger.cfg.max_wake_retries = 3;
+        let t = r.task("agent:ops").await;
+        let id = t.id.clone();
+
+        // Attempt 1: wake completed with no field change (`no_progress`).
+        let d = r.ledger.dispatch().await.unwrap();
+        assert_eq!(d.len(), 1);
+        r.ledger
+            .update(&id, TaskPatch::default(), "agent:ops", Some("s-desk-ops"))
+            .await
+            .unwrap();
+        assert_eq!(r.ledger.get(&id).await.unwrap().no_progress_count, 1);
+
+        // Attempt 2: turn errored (`release_wake_with_reason`).
+        r.ledger
+            .store
+            .raise("ops", Some(&id), WakeReason::Manual, r.ledger.now())
+            .await
+            .unwrap();
+        let w2 = r.ledger.dispatch().await.unwrap().remove(0).wake;
+        r.ledger.delivered(&w2, None).await.unwrap();
+        assert!(
+            !r.ledger
+                .release_wake_with_reason(&w2, 0, Some("turn error"))
+                .await
+                .unwrap()
+        );
+        assert_eq!(r.ledger.get(&id).await.unwrap().no_progress_count, 2);
+        r.tick(11_000);
+        let _w3 = r.ledger.dispatch().await.unwrap().remove(0).wake;
+
+        // Attempt 3: turn ended without disposition (`no_continuation`) -> hits cap 3!
+        let parked = r
+            .ledger
+            .no_continuation_by_id(&id, "ops", "nudged once and still todo")
+            .await
+            .unwrap();
+        assert_eq!(parked.state, TaskState::Blocked);
+        assert!(
+            parked.blockers.iter().any(|b| b == WAKE_RETRY_CAP),
+            "expected WAKE_RETRY_CAP blocker: {:?}",
+            parked.blockers
+        );
+        assert_eq!(parked.no_progress_count, 3);
+        assert!(
+            r.ledger.wakes().await.unwrap().is_empty(),
+            "must stop waking (no manager Review wake) once cap is reached"
+        );
+
+        let doc = parked.thread.clone().unwrap();
+        let thread = r.thread.0.lock().unwrap()[&doc].join("\n");
+        assert!(thread.contains("wake ended without moving task"), "{thread}");
+        assert!(thread.contains("turn error"), "{thread}");
+        assert!(thread.contains("nudged once and still todo"), "{thread}");
+    }
+
+    #[tokio::test]
+    async fn capped_retries_on_repeated_turn_restarts() {
+        let mut r = rig().await;
+        r.ledger.cfg.max_wake_retries = 3;
+        let t = r.task("agent:ops").await;
+        let id = t.id.clone();
+
+        // Dispatch & finish the initial Assigned wake, then check out (`Todo -> Doing`).
+        let init_wake = r.ledger.dispatch().await.unwrap().remove(0).wake;
+        r.ledger.checkout(&id, "s-1", "agent:ops").await.unwrap();
+        r.ledger.finish_wake(&init_wake).await.unwrap();
+
+        // Restart 1: stream closed -> fenced, immediate Resume wake (count 1).
+        r.ledger.release_stream("s-1").await.unwrap();
+        let cur = r.ledger.get(&id).await.unwrap();
+        assert_eq!(cur.state, TaskState::Doing);
+        assert_eq!(cur.no_progress_count, 1);
+        assert_eq!(cur.next_wake_after_ms, None);
+        let d = r.ledger.dispatch().await.unwrap();
+        assert_eq!(d.len(), 1);
+        assert_eq!(d[0].wake.reason, WakeReason::Resume);
+        r.ledger.delivered(&d[0].wake, Some("s-2")).await.unwrap();
+
+        // Re-checkout of an orphaned Doing task must NOT reset no_progress_count.
+        r.ledger.checkout(&id, "s-2", "agent:ops").await.unwrap();
+        assert_eq!(r.ledger.get(&id).await.unwrap().no_progress_count, 1);
+
+        // Restart 2: stream closed again -> count 2 with 5s backoff.
+        r.ledger.release_stream("s-2").await.unwrap();
+        let cur = r.ledger.get(&id).await.unwrap();
+        assert_eq!(cur.state, TaskState::Doing);
+        assert_eq!(cur.no_progress_count, 2);
+        assert!(cur.next_wake_after_ms.is_some());
+        r.tick(4_000);
+        assert!(r.ledger.dispatch().await.unwrap().is_empty(), "backed off 5s");
+        r.tick(2_000);
+        let d2 = r.ledger.dispatch().await.unwrap();
+        assert_eq!(d2.len(), 1);
+        assert_eq!(d2[0].wake.reason, WakeReason::Resume);
+        r.ledger.delivered(&d2[0].wake, Some("s-3")).await.unwrap();
+
+        r.ledger.checkout(&id, "s-3", "agent:ops").await.unwrap();
+        assert_eq!(r.ledger.get(&id).await.unwrap().no_progress_count, 2);
+
+        // Restart 3: hits cap 3 -> parked blocked with history, no Resume wake.
+        r.ledger.release_stream("s-3").await.unwrap();
+        let parked = r.ledger.get(&id).await.unwrap();
+        assert_eq!(parked.state, TaskState::Blocked);
+        assert_eq!(parked.blockers, vec![WAKE_RETRY_CAP.to_owned()]);
+        assert_eq!(parked.no_progress_count, 3);
+        assert!(parked.checkout.is_none());
+        assert!(r.ledger.wakes().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn successful_wake_or_task_move_resets_retry_counter_and_holds_do_not_count() {
+        let mut r = rig().await;
+        r.ledger.cfg.max_wake_retries = 3;
+        let t = r.task("agent:ops").await;
+        let id = t.id.clone();
+
+        // 2 failing wakes, then a successful wake (`finish_wake`) resets the counter.
+        let mut w = r.ledger.dispatch().await.unwrap().remove(0).wake;
+        for delay in [5_000u64, 10_000] {
+            r.ledger.delivered(&w, None).await.unwrap();
+            r.ledger
+                .release_wake_with_reason(&w, 0, Some("turn error"))
+                .await
+                .unwrap();
+            r.tick(delay + 1_000);
+            w = r.ledger.dispatch().await.unwrap().remove(0).wake;
+        }
+        assert_eq!(r.ledger.get(&id).await.unwrap().no_progress_count, 2);
+        r.ledger.delivered(&w, None).await.unwrap();
+        r.ledger.finish_wake(&w).await.unwrap();
+        let after_ok = r.ledger.get(&id).await.unwrap();
+        assert_eq!((after_ok.no_progress_count, after_ok.next_wake_after_ms), (0, None));
+
+        // Transient holds (`held = true` and `release_wake_until`) never count against the cap.
+        r.ledger
+            .store
+            .raise("ops", Some(&id), WakeReason::Manual, r.ledger.now())
+            .await
+            .unwrap();
+        let mut w = r.ledger.dispatch().await.unwrap().remove(0).wake;
+        for _ in 0..5 {
+            r.ledger
+                .delivery_failed_with_reason(&w, Some("held: desk busy"), true)
+                .await
+                .unwrap();
+            r.tick(301_000);
+            w = r.ledger.dispatch().await.unwrap().remove(0).wake;
+        }
+        let after_holds = r.ledger.get(&id).await.unwrap();
+        assert_eq!(after_holds.state, TaskState::Todo);
+        assert_eq!(after_holds.no_progress_count, 0);
+
+        // 2 real failures, then a task move (`Todo -> Doing` via checkout) resets the counter.
+        for delay in [5_000u64, 10_000] {
+            r.ledger
+                .release_wake_with_reason(&w, 0, Some("turn error"))
+                .await
+                .unwrap();
+            r.tick(delay + 1_000);
+            w = r.ledger.dispatch().await.unwrap().remove(0).wake;
+        }
+        assert_eq!(r.ledger.get(&id).await.unwrap().no_progress_count, 2);
+        let moved = r.ledger.checkout(&id, "s-ops", "agent:ops").await.unwrap();
+        assert_eq!((moved.no_progress_count, moved.next_wake_after_ms), (0, None));
     }
 }
