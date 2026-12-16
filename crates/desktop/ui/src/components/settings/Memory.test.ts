@@ -491,6 +491,7 @@ test('201 §12.1: every Fractal/Tail/Ledger/Recall key has a control on the Frac
     ['tail_low_bytes', () => c('Kept after a trim in KB').onCommit?.(32), 32_000],
     ['tail_high_bytes', () => c('Trim at in KB').onCommit?.(96), 96_000],
     ['cold_after_secs', () => c('Trim early when idle in seconds').action?.mutate(600), 600],
+    ['tail_cache_ttl', () => c('select:tail_cache_ttl').onValueChange?.('1h'), '1h'],
     ['merge_at', () => c('Start merging at in percent').onCommit?.(80), 0.8],
     ['profile', () => c('select:profile').onValueChange?.('small'), 'small'],
     ['describe_images', () => c('Describe images').onCheckedChange?.(false), 'off'],
@@ -509,7 +510,20 @@ test('201 §12.1: every Fractal/Tail/Ledger/Recall key has a control on the Frac
   ]
   for (const [key, fire, value] of scaled) expect((await written(fire))[key], key).toBe(value)
   const covered = new Set([...fixed, ...scaled].map(([k]) => k))
-  for (const key of ['tail_mode', 'tail_low_bytes', 'tail_high_bytes', 'tail_low_share', 'tail_high_share', 'cold_after_secs', 'profile', 'merge_at', 'ledger', 'ledger_bytes', 'ledger_suggestions', 'prefetch_bytes', 'age_by_use', 'describe_images'] as const) expect(covered.has(key), key).toBe(true)
+  for (const key of ['tail_mode', 'tail_low_bytes', 'tail_high_bytes', 'tail_low_share', 'tail_high_share', 'cold_after_secs', 'tail_cache_ttl', 'profile', 'merge_at', 'ledger', 'ledger_bytes', 'ledger_suggestions', 'prefetch_bytes', 'age_by_use', 'describe_images'] as const) expect(covered.has(key), key).toBe(true)
+})
+
+test('01a25c7c-51e0: Anthropic tail cache control sits beside cold_after_secs with auto default and auto | 5m | 1h values', async () => {
+  const html = await render({ initialTab: 'endless' })
+  expect(html).toContain('Anthropic tail cache')
+  expect(html.indexOf('Trim early when idle')).toBeLessThan(html.indexOf('Anthropic tail cache'))
+  const sel = controls['select:tail_cache_ttl'] as { value?: string; onValueChange?: (v: string) => void } | undefined
+  expect(sel?.value).toBe('auto')
+  expect((await written(() => sel?.onValueChange?.('5m'))).tail_cache_ttl).toBe('5m')
+  expect((await written(() => sel?.onValueChange?.('1h'))).tail_cache_ttl).toBe('1h')
+  expect((await written(() => sel?.onValueChange?.('auto'))).tail_cache_ttl).toBe('auto')
+  const logHtml = await render({ initialTab: 'log' })
+  expect(logHtml).toContain('Anthropic tail cache')
 })
 
 test('201: the tail pair is checked in place — a high mark at or below the low one, or out of range, is named and never written', async () => {

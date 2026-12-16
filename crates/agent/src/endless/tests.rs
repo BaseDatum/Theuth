@@ -2490,12 +2490,13 @@ fn an_endless_section_without_effort_loads() {
 /// 201 §12.1: the defaults are the table's.
 #[test]
 fn the_201_defaults_are_the_table() {
-    use super::{DescribeImages, Profile, TailMode};
+    use super::{DescribeImages, Profile, TailCacheTtl, TailMode};
     let c = EndlessConfig::default();
     assert_eq!(c.tail_mode, TailMode::Fixed);
     assert_eq!((c.tail_low_bytes, c.tail_high_bytes), (24_000, 64_000));
     assert_eq!((c.tail_low_share, c.tail_high_share), (0.10, 0.25));
     assert_eq!(c.cold_after_secs, 0);
+    assert_eq!(c.tail_cache_ttl, TailCacheTtl::Auto);
     assert_eq!(c.profile, Profile::Auto);
     assert_eq!(c.merge_at, 0.75);
     assert_eq!(
@@ -2509,9 +2510,15 @@ fn the_201_defaults_are_the_table() {
     // Lowercase on the wire.
     let v = serde_json::to_value(&c).unwrap();
     assert_eq!(
-        (&v["tail_mode"], &v["profile"], &v["describe_images"]),
+        (
+            &v["tail_mode"],
+            &v["tail_cache_ttl"],
+            &v["profile"],
+            &v["describe_images"]
+        ),
         (
             &serde_json::json!("fixed"),
+            &serde_json::json!("auto"),
             &serde_json::json!("auto"),
             &serde_json::json!("auto")
         )
@@ -2539,16 +2546,21 @@ fn a_pre_201_section_loads_with_the_new_defaults() {
         },
         d
     );
-    let c: EndlessConfig =
-        serde_yaml::from_str("tail_mode: scaled\nprofile: small\ndescribe_images: off\n").unwrap();
+    let c: EndlessConfig = serde_yaml::from_str(
+        "tail_mode: scaled\ntail_cache_ttl: 1h\nprofile: small\ndescribe_images: off\n",
+    )
+    .unwrap();
     assert_eq!(
-        (c.tail_mode, c.profile, c.describe_images),
+        (c.tail_mode, c.tail_cache_ttl, c.profile, c.describe_images),
         (
             super::TailMode::Scaled,
+            super::TailCacheTtl::OneHour,
             super::Profile::Small,
             super::DescribeImages::Off
         )
     );
+    let c5: EndlessConfig = serde_yaml::from_str("tail_cache_ttl: 5m\n").unwrap();
+    assert_eq!(c5.tail_cache_ttl, super::TailCacheTtl::FiveMin);
 }
 
 /// 201 §12.1: out-of-range values clamp at use.

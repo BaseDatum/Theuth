@@ -160,7 +160,7 @@ pub fn root_only(text: &str, attended: bool) -> String {
 /// How cache marks are placed for a provider family (design doc 07 §3 table).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Transport {
-    /// Explicit breakpoints: system block (1 h) + last message (5 min).
+    /// Explicit breakpoints: system block (1 h) + last message (5 min or 1 h).
     Anthropic,
     /// Implicit prefix caching routed by `prompt_cache_key`, 24 h retention where supported.
     OpenAiLike,
@@ -169,6 +169,42 @@ pub enum Transport {
     OpenAiResp,
     /// Nothing to place; a stable prefix is all these providers need.
     Plain,
+}
+
+/// 01a25c7c-51e0: active Anthropic conversation-tail cache tier for one request.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum TailCacheTier {
+    /// 5-minute ephemeral cache mark (`CacheControl::Ephemeral`).
+    #[default]
+    FiveMin,
+    /// 1-hour ephemeral cache mark (`CacheControl::Ephemeral1h`).
+    OneHour,
+}
+
+impl TailCacheTier {
+    /// The `genai::chat::CacheControl` mark placed on the Anthropic conversation tail.
+    pub fn cache_control(self) -> CacheControl {
+        match self {
+            Self::FiveMin => CacheControl::Ephemeral,
+            Self::OneHour => CacheControl::Ephemeral1h,
+        }
+    }
+
+    /// Server-side cache lifetime for this Anthropic tail tier.
+    pub fn ttl(self) -> std::time::Duration {
+        match self {
+            Self::FiveMin => std::time::Duration::from_secs(300),
+            Self::OneHour => std::time::Duration::from_secs(3_600),
+        }
+    }
+
+    /// Short string label (`"5m"` | `"1h"`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::FiveMin => "5m",
+            Self::OneHour => "1h",
+        }
+    }
 }
 
 impl Transport {
@@ -264,11 +300,26 @@ pub struct Frame<'a> {
 
 impl Frame<'_> {
     /// The request and options for `t`, cache marks placed (design doc 07 §3).
+    /// Uses the default 5-minute Anthropic conversation-tail tier; main rounds
+    /// use [`Self::request_with_tier`].
     pub fn request(
         &self,
         t: Transport,
         session: SessionId,
         effort: Option<ReasoningEffort>,
+    ) -> (ChatRequest, ChatOptions) {
+        self.request_with_tier(t, session, effort, TailCacheTier::FiveMin)
+    }
+
+    /// The request and options for `t` with an explicit Anthropic tail cache
+    /// tier (`FiveMin` or `OneHour`, task 01a25c7c-51e0). Non-Anthropic
+    /// transports ignore `tail`.
+    pub fn request_with_tier(
+        &self,
+        t: Transport,
+        session: SessionId,
+        effort: Option<ReasoningEffort>,
+        tail: TailCacheTier,
     ) -> (ChatRequest, ChatOptions) {
         let mut messages = Vec::with_capacity(
             usize::from(matches!(t, Transport::Anthropic | Transport::OpenAiResp))
@@ -302,11 +353,25 @@ impl Frame<'_> {
             messages.retain(|m| m.role != ChatRole::Assistant || !m.content.is_empty());
         }
         sanitize_messages(&mut messages);
-        if t == Transport::Anthropic
-            && let Some(last) = messages.last_mut()
-            && last.role != ChatRole::System
-        {
-            last.options = Some(CacheControl::Ephemeral.into());
+        if t == Transport::Anthropic {
+            if tail == TailCacheTier::OneHour {
+                // Anthropic's "Mixing different TTLs" rule requires longer TTL
+                // breakpoints to precede shorter ones: when the conversation tail
+                // carries a 1h mark, any earlier 5m marks (e.g. from `view_messages`)
+                // are promoted to 1h as well.
+                for m in &mut messages {
+                    if let Some(opts) = &mut m.options
+                        && opts.cache_control == Some(CacheControl::Ephemeral)
+                    {
+                        opts.cache_control = Some(CacheControl::Ephemeral1h);
+                    }
+                }
+            }
+            if let Some(last) = messages.last_mut()
+                && last.role != ChatRole::System
+            {
+                last.options = Some(tail.cache_control().into());
+            }
         }
         if let Some(trailer) = self.trailer {
             let mut m = trailer.clone();
@@ -1735,11 +1800,10 @@ mod tests {
             ChatMessage::assistant("first answer"),
             ChatMessage::user("follow up"),
         ];
-        let trailer = ChatMessage::user(
-            "<session_context>\nproject: alpha | env: prod\n</session_context>",
-        )
-        // Even if the caller passed options on the trailer, Frame strips them.
-        .with_options(CacheControl::Ephemeral);
+        let trailer =
+            ChatMessage::user("<session_context>\nproject: alpha | env: prod\n</session_context>")
+                // Even if the caller passed options on the trailer, Frame strips them.
+                .with_options(CacheControl::Ephemeral);
         let session = SessionId::new();
 
         // Anthropic: [system(1h), history[0], history[1], history[2](Ephemeral), trailer(None)]
@@ -1756,7 +1820,10 @@ mod tests {
         .request(Transport::Anthropic, session, None);
         assert_eq!(req.messages.len(), 1 + history.len() + 1);
         assert_eq!(
-            req.messages[0].options.as_ref().and_then(|o| o.cache_control.clone()),
+            req.messages[0]
+                .options
+                .as_ref()
+                .and_then(|o| o.cache_control.clone()),
             Some(CacheControl::Ephemeral1h)
         );
         let last = req.messages.last().unwrap();
@@ -1778,7 +1845,11 @@ mod tests {
         );
 
         // Other transports: trailer is always the final message with no options.
-        for t in [Transport::OpenAiResp, Transport::OpenAiLike, Transport::Plain] {
+        for t in [
+            Transport::OpenAiResp,
+            Transport::OpenAiLike,
+            Transport::Plain,
+        ] {
             let (req, _) = Frame {
                 tools: &[],
                 system: "sys",
@@ -1796,7 +1867,10 @@ mod tests {
                 Some("<session_context>\nproject: alpha | env: prod\n</session_context>"),
                 "{t:?}: trailer must be final message"
             );
-            assert!(last.options.is_none(), "{t:?}: trailer must have no options");
+            assert!(
+                last.options.is_none(),
+                "{t:?}: trailer must have no options"
+            );
         }
 
         // Empty history + trailer on Anthropic: system keeps 1h mark, trailer stays unmarked.
@@ -1813,7 +1887,10 @@ mod tests {
         .request(Transport::Anthropic, session, None);
         assert_eq!(req.messages.len(), 2);
         assert_eq!(
-            req.messages[0].options.as_ref().and_then(|o| o.cache_control.clone()),
+            req.messages[0]
+                .options
+                .as_ref()
+                .and_then(|o| o.cache_control.clone()),
             Some(CacheControl::Ephemeral1h)
         );
         assert!(req.messages[1].options.is_none());
@@ -1901,8 +1978,8 @@ mod tests {
                 max_tokens: None,
             }
             .request(t, session, None);
-            let expected_len =
-                history.len() + usize::from(matches!(t, Transport::Anthropic | Transport::OpenAiResp));
+            let expected_len = history.len()
+                + usize::from(matches!(t, Transport::Anthropic | Transport::OpenAiResp));
             assert_eq!(req.messages.len(), expected_len, "{t:?}");
             let last = req.messages.last().unwrap();
             assert_eq!(
@@ -1918,6 +1995,88 @@ mod tests {
             } else {
                 assert!(last.options.is_none(), "{t:?}");
             }
+        }
+    }
+
+    #[test]
+    fn anthropic_tail_cache_tier_marks_tail_and_upgrades_view_blocks() {
+        let block = |text: &str, mark| ViewBlock {
+            text: text.to_owned(),
+            mark,
+        };
+        let blocks = [
+            block("<chat>\na\n", true),
+            block("b\n", true),
+            block("c\n</chat>", true),
+        ];
+        let mut history = view_messages(&blocks, Transport::Anthropic);
+        history.push(ChatMessage::user("question"));
+        let trailer = ChatMessage::user("<session_context>\nproject: p\n</session_context>");
+        let session = SessionId::new();
+        let make = |t, tier| {
+            Frame {
+                tools: &[],
+                system: "sys",
+                head: None,
+                history: &history,
+                trailer: Some(&trailer),
+                vision: true,
+                strip_reasoning: false,
+                max_tokens: None,
+            }
+            .request_with_tier(t, session, None, tier)
+            .0
+        };
+        let marks = |req: &ChatRequest| -> Vec<Option<CacheControl>> {
+            req.messages
+                .iter()
+                .map(|m| m.options.as_ref().and_then(|o| o.cache_control.clone()))
+                .collect()
+        };
+        // 5m tier: system (1h), marked view blocks (5m), tail (5m), trailer (None).
+        assert_eq!(
+            marks(&make(Transport::Anthropic, TailCacheTier::FiveMin)),
+            [
+                Some(CacheControl::Ephemeral1h),
+                None,
+                Some(CacheControl::Ephemeral),
+                Some(CacheControl::Ephemeral),
+                Some(CacheControl::Ephemeral),
+                None,
+            ]
+        );
+        // 1h tier: system (1h), view blocks upgraded to 1h (1h-before-5m invariant),
+        // tail (1h), trailer (None).
+        assert_eq!(
+            marks(&make(Transport::Anthropic, TailCacheTier::OneHour)),
+            [
+                Some(CacheControl::Ephemeral1h),
+                None,
+                Some(CacheControl::Ephemeral1h),
+                Some(CacheControl::Ephemeral1h),
+                Some(CacheControl::Ephemeral1h),
+                None,
+            ]
+        );
+        // Non-Anthropic transports ignore the tail tier.
+        for t in [
+            Transport::OpenAiLike,
+            Transport::OpenAiResp,
+            Transport::Plain,
+        ] {
+            let req = make(t, TailCacheTier::OneHour);
+            assert!(
+                req.messages.last().unwrap().options.is_none(),
+                "{t:?} trailer must remain unmarked"
+            );
+            assert_eq!(
+                req.messages[req.messages.len() - 2]
+                    .options
+                    .as_ref()
+                    .and_then(|o| o.cache_control.clone()),
+                None,
+                "{t:?} tail must remain unmarked"
+            );
         }
     }
 }

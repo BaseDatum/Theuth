@@ -51281,6 +51281,15 @@
             "format": "float",
             "type": "number"
           },
+          "tail_cache_ttl": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.input.TailCacheTtl"
+              }
+            ],
+            "default": "auto",
+            "description": "01a25c7c-51e0: Anthropic conversation-tail prompt cache TTL policy\n(`auto` | `5m` | `1h`). Default `auto`."
+          },
           "tail_high_bytes": {
             "default": 64000,
             "description": "201 §4.2 fixed mode: where a trim is due (16_000..=512_000); above the low mark.",
@@ -52721,6 +52730,26 @@
           {
             "const": "5",
             "description": "Wait for up to five.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.agent.input.TailCacheTtl": {
+        "description": "01a25c7c-51e0: Anthropic conversation-tail prompt cache TTL policy (`agent.endless.tail_cache_ttl`).",
+        "oneOf": [
+          {
+            "const": "auto",
+            "description": "Start on 5m and promote to 1h on the first real expiry (> 300 s since the\nprevious request start with a tail read miss); subagents always stay on 5m.",
+            "type": "string"
+          },
+          {
+            "const": "5m",
+            "description": "Stay on the 5-minute Anthropic tail cache mark (never promote).",
+            "type": "string"
+          },
+          {
+            "const": "1h",
+            "description": "Start on the 1-hour Anthropic tail cache mark (subagents always stay on 5m).",
             "type": "string"
           }
         ]
@@ -57510,6 +57539,15 @@
             "format": "float",
             "type": "number"
           },
+          "tail_cache_ttl": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.output.TailCacheTtl"
+              }
+            ],
+            "default": "auto",
+            "description": "01a25c7c-51e0: Anthropic conversation-tail prompt cache TTL policy\n(`auto` | `5m` | `1h`). Default `auto`."
+          },
           "tail_high_bytes": {
             "default": 64000,
             "description": "201 §4.2 fixed mode: where a trim is due (16_000..=512_000); above the low mark.",
@@ -57592,6 +57630,7 @@
           "tail_low_share",
           "tail_high_share",
           "cold_after_secs",
+          "tail_cache_ttl",
           "profile",
           "merge_at",
           "ledger",
@@ -65926,6 +65965,26 @@
         ],
         "type": "object"
       },
+      "method.agent.output.TailCacheTtl": {
+        "description": "01a25c7c-51e0: Anthropic conversation-tail prompt cache TTL policy (`agent.endless.tail_cache_ttl`).",
+        "oneOf": [
+          {
+            "const": "auto",
+            "description": "Start on 5m and promote to 1h on the first real expiry (> 300 s since the\nprevious request start with a tail read miss); subagents always stay on 5m.",
+            "type": "string"
+          },
+          {
+            "const": "5m",
+            "description": "Stay on the 5-minute Anthropic tail cache mark (never promote).",
+            "type": "string"
+          },
+          {
+            "const": "1h",
+            "description": "Start on the 1-hour Anthropic tail cache mark (subagents always stay on 5m).",
+            "type": "string"
+          }
+        ]
+      },
       "method.agent.output.TailMode": {
         "description": "201 §4.2: how the verbatim tail is sized.",
         "oneOf": [
@@ -71874,6 +71933,15 @@
             "description": "Slack band of the fold (0.0..=0.5), D5.",
             "format": "float",
             "type": "number"
+          },
+          "tail_cache_ttl": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.receiver.TailCacheTtl"
+              }
+            ],
+            "default": "auto",
+            "description": "01a25c7c-51e0: Anthropic conversation-tail prompt cache TTL policy\n(`auto` | `5m` | `1h`). Default `auto`."
           },
           "tail_high_bytes": {
             "default": 64000,
@@ -79981,6 +80049,26 @@
           "status"
         ],
         "type": "object"
+      },
+      "method.agent.receiver.TailCacheTtl": {
+        "description": "01a25c7c-51e0: Anthropic conversation-tail prompt cache TTL policy (`agent.endless.tail_cache_ttl`).",
+        "oneOf": [
+          {
+            "const": "auto",
+            "description": "Start on 5m and promote to 1h on the first real expiry (> 300 s since the\nprevious request start with a tail read miss); subagents always stay on 5m.",
+            "type": "string"
+          },
+          {
+            "const": "5m",
+            "description": "Stay on the 5-minute Anthropic tail cache mark (never promote).",
+            "type": "string"
+          },
+          {
+            "const": "1h",
+            "description": "Start on the 1-hour Anthropic tail cache mark (subagents always stay on 5m).",
+            "type": "string"
+          }
+        ]
       },
       "method.agent.receiver.TailMode": {
         "description": "201 §4.2: how the verbatim tail is sized.",

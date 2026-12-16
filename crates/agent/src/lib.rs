@@ -37,6 +37,8 @@ pub mod profiles;
 /// Artifacts RPC methods and typed clients.
 pub mod rpc_artifacts;
 pub mod rpc_attachments;
+/// Owner-wide browser-handling settings RPC (`browser_settings_get` / `browser_settings_set`).
+pub mod rpc_browser_settings;
 /// Concepts RPC methods and typed clients.
 pub mod rpc_concepts;
 pub mod rpc_document;
@@ -77,8 +79,6 @@ pub mod rpc_suffixes;
 pub mod rpc_support;
 /// 232: Terminal history owner RPCs, remote fetch seam, and retention GC task.
 pub mod rpc_terminals;
-/// Owner-wide browser-handling settings RPC (`browser_settings_get` / `browser_settings_set`).
-pub mod rpc_browser_settings;
 /// Owner-wide preferred time zones RPC (`timezones_get` / `timezones_set`).
 pub mod rpc_timezones;
 /// Tooling RPC methods and typed clients.
@@ -300,10 +300,8 @@ pub(crate) fn install_test_vault() {
                     serde_json::Value::String(s) => {
                         let count = s.matches(TEST_INVOKE_SECRET_PLACEHOLDER).count();
                         if count > 0 {
-                            *s = s.replace(
-                                TEST_INVOKE_SECRET_PLACEHOLDER,
-                                TEST_INVOKE_SECRET_VALUE,
-                            );
+                            *s =
+                                s.replace(TEST_INVOKE_SECRET_PLACEHOLDER, TEST_INVOKE_SECRET_VALUE);
                         }
                         count
                     }
@@ -380,8 +378,8 @@ pub use dreaming_ledger::{
 pub use endless::{
     AgentTail, Backfill, Backlog, DESK_LOG_LONG_TAIL, DescribeImages, Endless, EndlessConfig,
     EndlessProgress, EndlessStats, GuardTrips, MemoryDefaultConfig, MemoryDefaults, MemoryMode,
-    Profile, SessionMemory, SetMode, Stalled, TailMode, TailOverride, UnitFilter, ViewLine,
-    resolved_compactor_model,
+    Profile, SessionMemory, SetMode, Stalled, TailCacheTtl, TailMode, TailOverride, UnitFilter,
+    ViewLine, resolved_compactor_model,
 };
 pub use graph::{
     AgentGraph, AgentGraphChanged, GRAPH_ACTOR, Graph, GraphCursor, GraphEdge, GraphNode,
@@ -397,13 +395,6 @@ pub use lifecycle::{
 pub use log_index::{LogConfig, LogIndex, LogIndexState, LogIndexStatus, LogNotice, LogSink};
 pub use loop_::{SUBAGENT_COMPACT_AT, hash_json_value};
 pub use models::LimitSource;
-pub use supervisor::{
-    ActivityOf, AgentLimitGate, Agents, Broadcast, DeliverParkedChildResult, Identity,
-    IdentitySource, InboxPersona, InstallIdentitySource, InstallLimitGate, IsDirectOwnerTurn,
-    LimitDecision, ListActivity, ListLiveChildren, LiveChildInfo, OwnerStopSubagent, ReparentChild,
-    SessionLineage, StopChild, StopChildReceipt, StopChildStatus, SuspendForBackground,
-    ThawFromBackground, WatchdogRecovered, WatchdogSweep, suspend_engine, suspended, thaw_engine,
-};
 #[cfg(not(target_os = "ios"))]
 pub use profiles::{
     LOAD_GROUP_NAME, LoadGroupArgs, MeasuredProfile, ProfileMeasureResult, ProfileSummary,
@@ -411,9 +402,15 @@ pub use profiles::{
     measure_profile_vs_everything,
 };
 pub use supervisor::{
+    ActivityOf, AgentLimitGate, Agents, Broadcast, DeliverParkedChildResult, Identity,
+    IdentitySource, InboxPersona, InstallIdentitySource, InstallLimitGate, IsDirectOwnerTurn,
+    LimitDecision, ListActivity, ListLiveChildren, LiveChildInfo, OwnerStopSubagent, ReparentChild,
+    SessionLineage, StopChild, StopChildReceipt, StopChildStatus, SuspendForBackground,
+    ThawFromBackground, WatchdogRecovered, WatchdogSweep, suspend_engine, suspended, thaw_engine,
+};
+pub use supervisor::{
     GetProfileMeasureConfig, GetSessionLoadout, InstallSessionLoadout, ProfileMeasureConfig,
-    RecordSessionError,
-    RestartWithProfiles,
+    RecordSessionError, RestartWithProfiles,
 };
 #[cfg(not(target_os = "ios"))]
 pub use supervisor::{RegisterNode, UnregisterNode};

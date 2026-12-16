@@ -866,51 +866,169 @@ impl Message<Draining> for Session {
     }
 }
 
+/// 01a25c7c-51e0: minimum expected prefix tokens before a low `cache_read`
+/// counts as a real tail cache expiry (Anthropic's minimum cacheable prefix is 1,024).
+const TAIL_CACHE_MISS_FLOOR: u32 = 1_024;
+
+/// 01a25c7c-51e0: 5-minute Anthropic tail cache lifetime (seconds).
+const TAIL_CACHE_5M_SECS: i64 = 300;
+
+/// 01a25c7c-51e0: per-session Anthropic conversation-tail cache state,
+/// persisted in `session_tail_cache` so the promoted 1h tier and previous
+/// request baseline survive engine restarts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TailCacheState {
+    /// Whether this session has promoted from 5m to 1h under `tail_cache_ttl: auto`.
+    pub promoted: bool,
+    /// When the previous successful Anthropic main-round request STARTED.
+    pub last_started_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// Provider-reported `prompt_tokens` of the previous successful Anthropic main-round call.
+    pub last_prompt_tokens: Option<u32>,
+}
+
+/// 01a25c7c-51e0: whether this session may use the 1-hour Anthropic tail cache tier.
+/// Desks, desk streams (`SessionKind::Stream`, `effective_depth == 0`) and root
+/// sessions (`depth == 0`) are eligible; subagents and hidden advisor/observed/system
+/// sessions stay on 5 minutes.
+pub fn tail_cache_1h_eligible(depth: u8, kind: SessionKind) -> bool {
+    crate::supervisor::effective_depth(depth, kind) == 0
+        && matches!(
+            kind,
+            SessionKind::Chat | SessionKind::Stream | SessionKind::Ask
+        )
+}
+
+/// 01a25c7c-51e0: resolve the active Anthropic tail cache tier from the configured
+/// `tail_cache_ttl` policy, session eligibility, and persisted `promoted` flag.
+pub fn effective_tail_cache_tier(
+    policy: crate::endless::TailCacheTtl,
+    eligible: bool,
+    promoted: bool,
+) -> frame::TailCacheTier {
+    if !eligible {
+        return frame::TailCacheTier::FiveMin;
+    }
+    match policy {
+        crate::endless::TailCacheTtl::FiveMin => frame::TailCacheTier::FiveMin,
+        crate::endless::TailCacheTtl::OneHour => frame::TailCacheTier::OneHour,
+        crate::endless::TailCacheTtl::Auto => {
+            if promoted {
+                frame::TailCacheTier::OneHour
+            } else {
+                frame::TailCacheTier::FiveMin
+            }
+        }
+    }
+}
+
+/// 01a25c7c-51e0: Hermes Agent's `cache_ttl: auto` rule.
+///
+/// Switching a warm 5-minute cache to 1 hour re-writes the entire history at the
+/// 1-hour rate (Anthropic docs, "Mixing different TTLs"). Promote only on a turn
+/// that was cold anyway:
+/// - `policy == Auto`, session is 1h-eligible, and not already promoted;
+/// - strictly more than 300 s passed since the previous request START;
+/// - the tail read missed (`cache_read < 80%` of expected prefix `prev_prompt.min(current_prompt)`
+///   with expected prefix ≥ 1,024 tokens).
+pub fn should_promote_tail_cache(
+    policy: crate::endless::TailCacheTtl,
+    eligible: bool,
+    state: TailCacheState,
+    this_started_at: chrono::DateTime<chrono::Utc>,
+    current_prompt_tokens: u32,
+    cache_read_tokens: u32,
+) -> bool {
+    if policy != crate::endless::TailCacheTtl::Auto || !eligible || state.promoted {
+        return false;
+    }
+    let (Some(prev_started_at), Some(prev_prompt)) =
+        (state.last_started_at, state.last_prompt_tokens)
+    else {
+        return false;
+    };
+    let elapsed = this_started_at.signed_duration_since(prev_started_at);
+    if elapsed <= chrono::Duration::seconds(TAIL_CACHE_5M_SECS) {
+        return false;
+    }
+    let expected = prev_prompt.min(current_prompt_tokens);
+    if expected < TAIL_CACHE_MISS_FLOOR {
+        return false;
+    }
+    u64::from(cache_read_tokens) * 5 < u64::from(expected) * 4
+}
+
 /// 201 R1-2: the last successful main model call of the session — when it
-/// returned, on which transport, and whether its endpoint is local —
-/// recorded whether or not the provider reported usage.
+/// returned, on which transport, whether its endpoint is local, and which
+/// Anthropic tail cache tier it sent — recorded whether or not the provider
+/// reported usage.
 #[derive(Clone, Copy, Debug)]
 pub struct LastRequest {
-    /// When the call returned.
+    /// When the call returned (monotonic; fallback when `at_utc` is `None`).
     pub at: Instant,
+    /// When the call returned on the session's clock (allows virtual-clock tests).
+    pub at_utc: Option<chrono::DateTime<chrono::Utc>>,
     /// Its transport (the cache lifetime follows it).
     pub transport: Transport,
     /// Served from a local endpoint ([`crate::endless::compactor::is_local`]).
     pub local: bool,
+    /// Active Anthropic tail cache tier sent on this call (`FiveMin` or `OneHour`).
+    pub tier: frame::TailCacheTier,
 }
 
-/// 201 R1-2: how long a prompt cache stays warm after a call — the setting
-/// when non-zero; else 300 s on Anthropic, 3,600 s on other transports, and
-/// never cold on time alone on a local endpoint (`None`).
-pub fn cache_lifetime(cold_after_secs: u32, transport: Transport, local: bool) -> Option<Duration> {
+/// 201 R1-2 + 01a25c7c-51e0: how long a prompt cache stays warm after a call —
+/// the setting when non-zero; else on Anthropic the active tail cache tier
+/// (300 s on 5m, 3,600 s on 1h), 3,600 s on other transports, and never cold on
+/// time alone on a local endpoint (`None`).
+pub fn cache_lifetime(
+    cold_after_secs: u32,
+    transport: Transport,
+    local: bool,
+    tier: frame::TailCacheTier,
+) -> Option<Duration> {
     match cold_after_secs {
         0 if local => None,
-        0 if transport == Transport::Anthropic => Some(Duration::from_secs(300)),
+        0 if transport == Transport::Anthropic => Some(tier.ttl()),
         0 => Some(Duration::from_secs(3_600)),
         s => Some(Duration::from_secs(u64::from(s))),
     }
 }
 
-/// 201 R1-2: the cache counts as cold — the last call is older than its
-/// lifetime. With no known call (a new session, the first turn after a
-/// restart) it is warm unless the generation in force started (`gen_at`)
-/// longer ago than the lifetime on `here` (the session model's transport
-/// and locality).
+/// 201 R1-2 + 01a25c7c-51e0: the cache counts as cold — the last call is older
+/// than its lifetime (tier-aware on Anthropic). With no known call (a new
+/// session, the first turn after a restart) it is warm unless the generation in
+/// force started (`gen_at`) longer ago than the lifetime on `here` (the session
+/// model's transport, locality, and active tail cache tier).
 pub fn cache_cold(
     cold_after_secs: u32,
     last: Option<LastRequest>,
     gen_at: Option<chrono::DateTime<chrono::Utc>>,
-    here: (Transport, bool),
+    here: (Transport, bool, frame::TailCacheTier),
+) -> bool {
+    cache_cold_at(cold_after_secs, last, gen_at, here, chrono::Utc::now())
+}
+
+/// [`cache_cold`] evaluated at an explicit wall-clock `now` (used with the
+/// session's injectable [`crate::clock::ParkClock`]).
+pub fn cache_cold_at(
+    cold_after_secs: u32,
+    last: Option<LastRequest>,
+    gen_at: Option<chrono::DateTime<chrono::Utc>>,
+    here: (Transport, bool, frame::TailCacheTier),
+    now: chrono::DateTime<chrono::Utc>,
 ) -> bool {
     match last {
-        Some(l) => cache_lifetime(cold_after_secs, l.transport, l.local)
-            .is_some_and(|life| l.at.elapsed() > life),
-        None => gen_at.is_some_and(|at| {
-            cache_lifetime(cold_after_secs, here.0, here.1).is_some_and(|life| {
-                (chrono::Utc::now() - at)
-                    .to_std()
-                    .is_ok_and(|age| age > life)
+        Some(l) => {
+            cache_lifetime(cold_after_secs, l.transport, l.local, l.tier).is_some_and(|life| {
+                let age = match l.at_utc {
+                    Some(ts) => (now - ts).to_std().unwrap_or(Duration::ZERO),
+                    None => l.at.elapsed(),
+                };
+                age > life
             })
+        }
+        None => gen_at.is_some_and(|at| {
+            cache_lifetime(cold_after_secs, here.0, here.1, here.2)
+                .is_some_and(|life| (now - at).to_std().is_ok_and(|age| age > life))
         }),
     }
 }
@@ -936,6 +1054,9 @@ pub struct SessionState {
     /// 201 R1-2: the last successful main call (the cold-cache rule); kept
     /// across [`SessionState::install`], `None` on a fresh actor.
     pub last_request: Option<LastRequest>,
+    /// 01a25c7c-51e0: per-session Anthropic conversation-tail cache tier state
+    /// (loaded from `session_tail_cache` in [`Session::on_start`]).
+    pub tail_cache: TailCacheState,
     /// The committed plan (07 §9, 47 §5.1): the store's latest visible
     /// snapshot, mutated only through an atomic append with a tool batch.
     pub todos: Vec<todo::Todo>,
@@ -1063,6 +1184,7 @@ impl SessionState {
             pressure_sent: false,
             prev_call: None,
             last_request: None,
+            tail_cache: TailCacheState::default(),
             todos: Vec::new(),
             todo_version: 0,
             todo_touched_round: 0,
@@ -1129,6 +1251,7 @@ impl SessionState {
         self.skills = skills;
         self.used = used;
         self.prev_call = None;
+        self.tail_cache.last_prompt_tokens = None;
         // R1-3: the installed frame is the store's (every row since the last
         // epoch): the next endless turn re-derives the generation's tail.
         self.tail_gen = None;
@@ -1276,7 +1399,7 @@ impl Actor for Session {
     type Args = Self;
     type Error = Infallible;
 
-    async fn on_start(session: Self, _: ActorRef<Self>) -> Result<Self, Infallible> {
+    async fn on_start(mut session: Self, _: ActorRef<Self>) -> Result<Self, Infallible> {
         // 212 §11: the title guards persist across engine restarts.
         match session.shared.store.title_guard(session.shared.id).await {
             Ok(g) => {
@@ -1285,6 +1408,15 @@ impl Actor for Session {
                 session.shared.user_titled.store(g.user_titled, relaxed);
             }
             Err(e) => tracing::warn!(session = %session.shared.id, "title_guard: {e:#}"),
+        }
+        // 01a25c7c-51e0: restore the persisted Anthropic tail cache tier across restarts.
+        match session.shared.store.tail_cache(session.shared.id).await {
+            Ok(tc) => {
+                if let Some(state) = session.state.as_mut() {
+                    state.tail_cache = tc;
+                }
+            }
+            Err(e) => tracing::warn!(session = %session.shared.id, "tail_cache: {e:#}"),
         }
         Ok(session)
     }
@@ -5355,6 +5487,10 @@ struct Turn {
     resume_call: parking_lot::Mutex<Option<(String, u32)>>,
     /// Call id of the most recent settled `CallKind::Round` model call (for trim instrumentation).
     last_round_call_id: parking_lot::Mutex<Option<String>>,
+    /// 01a25c7c-51e0: wall-clock start of the most recent settled `CallKind::Round` model call.
+    last_round_started_at: parking_lot::Mutex<Option<chrono::DateTime<chrono::Utc>>>,
+    /// 01a25c7c-51e0: Anthropic tail cache tier sent on the most recent settled `CallKind::Round`.
+    last_round_tail_tier: parking_lot::Mutex<frame::TailCacheTier>,
     /// The `turn_finished` step rode the final assistant row (109 §3.3 step
     /// 4); `drive` writes it on its own otherwise.
     finished_written: bool,
@@ -6768,6 +6904,8 @@ impl Turn {
             risks: HashMap::new(),
             resume_call: parking_lot::Mutex::new(None),
             last_round_call_id: parking_lot::Mutex::new(None),
+            last_round_started_at: parking_lot::Mutex::new(None),
+            last_round_tail_tier: parking_lot::Mutex::new(frame::TailCacheTier::FiveMin),
             finished_written: false,
             turn_tools: Vec::new(),
             batch_triggers: HashMap::new(),
@@ -8207,13 +8345,72 @@ impl Turn {
         }
     }
 
+    /// 01a25c7c-51e0: active Anthropic conversation-tail cache tier for this session
+    /// (`5m` or `1h`), honoring `agent.endless.tail_cache_ttl` (`auto | 5m | 1h`),
+    /// session eligibility (desks, desk streams, and roots only; subagents stay 5m),
+    /// and the persisted per-session `promoted` state.
+    fn tail_cache_tier(&self) -> frame::TailCacheTier {
+        let policy = self.endless_cfg().tail_cache_ttl;
+        let eligible = tail_cache_1h_eligible(self.shared.depth, self.shared.kind);
+        effective_tail_cache_tier(policy, eligible, self.state.tail_cache.promoted)
+    }
+
+    /// 01a25c7c-51e0: update and persist the per-session Anthropic tail cache state
+    /// after a main round reports usage; promotes from 5m to 1h under `auto` only on
+    /// a real expiry (tail read miss AND > 300 s since previous request START).
+    async fn observe_anthropic_tail_cache(
+        &mut self,
+        transport: Transport,
+        started_at: chrono::DateTime<chrono::Utc>,
+        prompt: u32,
+        cached: u32,
+    ) {
+        if transport != Transport::Anthropic {
+            return;
+        }
+        let policy = self.endless_cfg().tail_cache_ttl;
+        let eligible = tail_cache_1h_eligible(self.shared.depth, self.shared.kind);
+        let prev = self.state.tail_cache;
+        if should_promote_tail_cache(policy, eligible, prev, started_at, prompt, cached) {
+            self.state.tail_cache.promoted = true;
+            let elapsed_secs = prev
+                .last_started_at
+                .map(|t| started_at.signed_duration_since(t).num_seconds())
+                .unwrap_or(0);
+            tracing::info!(
+                session = %self.shared.id,
+                elapsed_secs,
+                cached,
+                prev_prompt = prev.last_prompt_tokens.unwrap_or(0),
+                prompt,
+                "anthropic tail cache promoted from 5m to 1h"
+            );
+        }
+        self.state.tail_cache.last_started_at = Some(started_at);
+        self.state.tail_cache.last_prompt_tokens = Some(prompt);
+        if let Err(e) = self
+            .shared
+            .store
+            .save_tail_cache(self.shared.id, self.state.tail_cache)
+            .await
+        {
+            tracing::warn!(session = %self.shared.id, "save_tail_cache: {e:#}");
+        }
+    }
+
     /// 201 §11 (P6b): the cache counts as cold — the same rule as the
     /// turn-boundary trim ([`cache_cold`]); no generation age here, so with
     /// no known call it is warm.
     fn cache_cold(&self) -> bool {
         let secs = self.endless_cfg().cold_after_secs;
-        let anywhere = (Transport::Plain, false);
-        cache_cold(secs, self.state.last_request, None, anywhere)
+        let anywhere = (Transport::Plain, false, self.tail_cache_tier());
+        cache_cold_at(
+            secs,
+            self.state.last_request,
+            None,
+            anywhere,
+            self.shared.clock.now_utc(),
+        )
     }
 
     /// 201 R1-2: `current` is served from a local endpoint — the
@@ -8224,16 +8421,20 @@ impl Turn {
         crate::endless::compactor::is_local(&current.model, base.as_deref())
     }
 
-    /// 201 R1-2: the session model's transport and locality, for the cold
-    /// rule when no call is known yet (an unresolvable transport counts as
-    /// Anthropic's, the shortest lifetime).
-    async fn cache_here(&mut self) -> (Transport, bool) {
+    /// 201 R1-2 + 01a25c7c-51e0: the session model's transport, locality, and
+    /// active Anthropic tail cache tier, for the cold rule when no call is known
+    /// yet (an unresolvable transport counts as Anthropic's, the shortest lifetime).
+    async fn cache_here(&mut self) -> (Transport, bool, frame::TailCacheTier) {
         let current = self.model();
         let transport = self
             .transport(&current)
             .await
             .unwrap_or(Transport::Anthropic);
-        (transport, self.model_local(&current))
+        (
+            transport,
+            self.model_local(&current),
+            self.tail_cache_tier(),
+        )
     }
 
     /// 201 §11 (P6b): this turn keeps `pin`'s tool part — the endless frame
@@ -9286,14 +9487,15 @@ impl Turn {
         let created_at = self.state.log_state.as_ref().unwrap().created_at;
         let cold = if allow_cold {
             let here = match self.state.last_request {
-                Some(_) => (Transport::Plain, false),
+                Some(_) => (Transport::Plain, false, frame::TailCacheTier::FiveMin),
                 None => self.cache_here().await,
             };
-            cache_cold(
+            cache_cold_at(
                 endless_cfg.cold_after_secs,
                 self.state.last_request,
                 Some(created_at),
                 here,
+                self.shared.clock.now_utc(),
             )
         } else {
             false
@@ -9510,14 +9712,15 @@ impl Turn {
         }
         let cfg = endless.config();
         let here = match self.state.last_request {
-            Some(_) => (Transport::Plain, false),
+            Some(_) => (Transport::Plain, false, frame::TailCacheTier::FiveMin),
             None => self.cache_here().await,
         };
-        let cold = cache_cold(
+        let cold = cache_cold_at(
             cfg.cold_after_secs,
             self.state.last_request,
             Some(g.created_at),
             here,
+            self.shared.clock.now_utc(),
         );
         // 201 (P5): `endless_fold` / `/compact` asked for a trim now (or
         // while a turn ran): down to the low mark even under the high mark.
@@ -10595,6 +10798,13 @@ impl Turn {
                 }
                 _ => None,
             };
+            let attempt_started_at = self.shared.clock.now_utc();
+            let attempt_tail_tier = if kind == CallKind::Round && transport == Transport::Anthropic
+            {
+                self.tail_cache_tier()
+            } else {
+                frame::TailCacheTier::FiveMin
+            };
             let r = self
                 .stream_once(
                     current,
@@ -10616,6 +10826,8 @@ impl Turn {
             };
             if kind == CallKind::Round && status == CallStatus::Settled {
                 *self.last_round_call_id.lock() = reserved.id().map(str::to_owned);
+                *self.last_round_started_at.lock() = Some(attempt_started_at);
+                *self.last_round_tail_tier.lock() = attempt_tail_tier;
             }
             reserved.settle(status, usage, &current.model).await;
             if let (Some(gate), Some(lineage), Some(u)) = (&limit_gate, &limit_lineage, usage) {
@@ -10818,7 +11030,12 @@ impl Turn {
         let quiet =
             kind == CallKind::Vision && !picked && current.backend.local_openai(&current.model);
         let effort = if quiet { None } else { current.effort() };
-        let (req, opts) = frame.request(transport, conversation, effort);
+        let tail_tier = if kind == CallKind::Round && transport == Transport::Anthropic {
+            self.tail_cache_tier()
+        } else {
+            frame::TailCacheTier::FiveMin
+        };
+        let (req, opts) = frame.request_with_tier(transport, conversation, effort, tail_tier);
         let opts = if quiet {
             crate::backend::thinking_off(opts)
         } else {
@@ -12760,11 +12977,19 @@ impl Turn {
             .as_ref()
             .filter(|u| u.prompt_tokens.is_some_and(|p| p > 0));
         self.state.system_tokens = self.system_tokens();
-        // R1-2: the cold-cache clock runs on every successful main call.
+        let sent_tier = *self.last_round_tail_tier.lock();
+        let started_at = self
+            .last_round_started_at
+            .lock()
+            .unwrap_or_else(|| self.shared.clock.now_utc());
+        // R1-2 + 01a25c7c-51e0: the cold-cache clock runs on every successful main call
+        // and remembers the Anthropic tail cache tier that was actually sent.
         self.state.last_request = Some(LastRequest {
             at: Instant::now(),
+            at_utc: Some(self.shared.clock.now_utc()),
             transport,
             local: self.model_local(&current),
+            tier: sent_tier,
         });
         if reported.is_none() {
             self.state.used = self.est_frame().saturating_add(est_reply(&end));
@@ -12800,9 +13025,14 @@ impl Turn {
             self.log_prompt = self.log_prompt.saturating_add(prompt);
             self.log_view_rebase(cached, written, prompt);
             // 07 §7 miss detection: the design checking itself in production.
+            let warn_ttl = if transport == Transport::Anthropic {
+                sent_tier.ttl()
+            } else {
+                CACHE_TTL
+            };
             if transport != Transport::Plain
                 && let Some((at, prev_prompt)) = self.state.prev_call
-                && at.elapsed() < CACHE_TTL
+                && at.elapsed() < warn_ttl
                 && !self.reset_this_round
                 && prev_prompt >= CACHE_FLOOR
                 && cached < prev_prompt * 9 / 10
@@ -12816,6 +13046,8 @@ impl Turn {
                 );
             }
             self.state.prev_call = Some((Instant::now(), prompt));
+            self.observe_anthropic_tail_cache(transport, started_at, prompt, cached)
+                .await;
         }
         self.reset_this_round = false;
         self.since = self.state.history.len();
@@ -16699,6 +16931,8 @@ mod fallback_tests;
 
 #[cfg(test)]
 pub(crate) mod advisor_tests;
+#[cfg(test)]
+mod tail_cache_tests;
 
 #[cfg(test)]
 mod tests {
@@ -17647,36 +17881,55 @@ mod tests {
         assert!(!msg.contains("\"ok\""), "{msg}");
     }
 
-    /// 201 R1-2: the cache lifetime follows the transport of the last call
-    /// (300 s Anthropic, 3,600 s elsewhere, never on time alone when local);
-    /// a set value holds everywhere; with no known call the cache is warm
-    /// unless the generation in force is older than the lifetime.
+    /// 201 R1-2 + 01a25c7c-51e0: the cache lifetime follows the transport and
+    /// active Anthropic tail tier of the last call (300 s Anthropic 5m, 3,600 s
+    /// Anthropic 1h or elsewhere, never on time alone when local); a set value
+    /// holds everywhere; with no known call the cache is warm unless the
+    /// generation in force is older than the lifetime.
     #[test]
     fn the_cold_rule_follows_transport_locality_and_known_calls() {
         let ago = |secs: u64| Instant::now() - Duration::from_secs(secs);
-        let call = |secs, transport, local| {
+        let call = |secs, transport, local, tier| {
             Some(LastRequest {
                 at: ago(secs),
+                at_utc: None,
                 transport,
                 local,
+                tier,
             })
         };
         let (a, o) = (Transport::Anthropic, Transport::OpenAiLike);
-        let here = (a, false);
-        assert!(!cache_cold(0, call(299, a, false), None, here));
-        assert!(cache_cold(0, call(301, a, false), None, here));
-        assert!(!cache_cold(0, call(600, o, false), None, here));
-        assert!(cache_cold(0, call(3_601, o, false), None, here));
-        assert!(!cache_cold(0, call(7_200, o, true), None, here));
-        assert!(cache_cold(60, call(61, o, true), None, here));
+        let (t5, t1h) = (frame::TailCacheTier::FiveMin, frame::TailCacheTier::OneHour);
+        let here = (a, false, t5);
+        assert!(!cache_cold(0, call(299, a, false, t5), None, here));
+        assert!(cache_cold(0, call(301, a, false, t5), None, here));
+        // 01a25c7c-51e0: on the 1-hour tier, a 20-minute idle gap is warm.
+        assert!(!cache_cold(
+            0,
+            call(20 * 60, a, false, t1h),
+            None,
+            (a, false, t1h)
+        ));
+        assert!(cache_cold(
+            0,
+            call(3_601, a, false, t1h),
+            None,
+            (a, false, t1h)
+        ));
+        assert!(!cache_cold(0, call(600, o, false, t5), None, here));
+        assert!(cache_cold(0, call(3_601, o, false, t5), None, here));
+        assert!(!cache_cold(0, call(7_200, o, true, t5), None, here));
+        assert!(cache_cold(60, call(61, o, true, t5), None, here));
         // No call known: a brand-new session or the first turn after a restart.
         let old = chrono::Utc::now() - chrono::Duration::seconds(600);
+        let twenty_min = chrono::Utc::now() - chrono::Duration::seconds(20 * 60);
         let new = chrono::Utc::now() - chrono::Duration::seconds(10);
         assert!(!cache_cold(0, None, None, here));
         assert!(!cache_cold(0, None, Some(new), here));
         assert!(cache_cold(0, None, Some(old), here));
-        assert!(!cache_cold(0, None, Some(old), (o, false)));
-        assert!(!cache_cold(0, None, Some(old), (a, true)));
+        assert!(!cache_cold(0, None, Some(twenty_min), (a, false, t1h)));
+        assert!(!cache_cold(0, None, Some(old), (o, false, t5)));
+        assert!(!cache_cold(0, None, Some(old), (a, true, t5)));
     }
 
     /// 201 R1-3: an installed frame (TrimTurn, remove_context) is the
@@ -17689,8 +17942,10 @@ mod tests {
         state.tail_gen = Some(4);
         let last = LastRequest {
             at: Instant::now(),
+            at_utc: None,
             transport: Transport::Anthropic,
             local: false,
+            tier: frame::TailCacheTier::FiveMin,
         };
         state.last_request = Some(last);
         state.install(0, None, vec![(1, ChatMessage::user("a"))]);

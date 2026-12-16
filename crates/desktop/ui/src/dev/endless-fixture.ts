@@ -186,6 +186,7 @@ let settings: EndlessConfig = receiveComponent("method.agent.output.EndlessConfi
   tail_low_share: 0.1,
   tail_high_share: 0.25,
   cold_after_secs: 0,
+  tail_cache_ttl: 'auto',
   profile: 'auto',
   merge_at: 0.75,
   ledger: true,

@@ -5,7 +5,6 @@
 
 use super::*;
 
-
 impl Message<Compact> for Agents {
     type Reply = kameo::reply::DelegatedReply<Result<u32, String>>;
 
@@ -713,7 +712,7 @@ impl Message<SetEndlessSettings> for Agents {
                 c.max_usd_per_session_day
             ));
         }
-        let keys: [(&str, String); 38] = [
+        let keys: [(&str, String); 39] = [
             ("default_chat", c.default_chat.to_string()),
             ("default_desk", c.default_desk.to_string()),
             ("default_meeting", c.default_meeting.to_string()),
@@ -746,6 +745,7 @@ impl Message<SetEndlessSettings> for Agents {
             ("tail_low_share", c.tail_low_share.to_string()),
             ("tail_high_share", c.tail_high_share.to_string()),
             ("cold_after_secs", c.cold_after_secs.to_string()),
+            ("tail_cache_ttl", c.tail_cache_ttl.as_str().to_owned()),
             ("profile", c.profile.as_str().to_owned()),
             ("merge_at", c.merge_at.to_string()),
             ("ledger", c.ledger.to_string()),
