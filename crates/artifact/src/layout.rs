@@ -287,10 +287,11 @@ async fn call_with_timeout(
     out
 }
 
-/// Validate a route path for `show_view`.
+/// Validate a route path (or `theuth://` deep link) for `show_view`.
 ///
-/// Must be non-empty, at most [`MAX_PATH_CHARS`] chars, start with `/` (and not `//`),
-/// contain no `..`, and contain no whitespace or control characters.
+/// Must be non-empty, at most [`MAX_PATH_CHARS`] chars, start with `/` (not `//`) or `theuth://`,
+/// contain no `..`, and contain no whitespace or control characters. A `theuth://...` deep link
+/// is normalised to its canonical `/...` app route (`theuth://quit` is rejected).
 pub fn validate_view_path(raw: &str) -> Result<String, String> {
     if raw.is_empty() {
         return Err("path must not be empty".into());
@@ -301,14 +302,35 @@ pub fn validate_view_path(raw: &str) -> Result<String, String> {
     if raw.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return Err("path must not contain whitespace or control characters".into());
     }
+    if raw.contains("..") {
+        return Err("path must not contain '..'".into());
+    }
+    if let Some(body) = raw
+        .get(..9)
+        .filter(|p| p.eq_ignore_ascii_case("theuth://"))
+        .map(|_| &raw[9..])
+    {
+        if body.is_empty() || body.starts_with('/') {
+            return Err("invalid theuth:// deep link".into());
+        }
+        let path_part = body.split(['?', '#']).next().unwrap_or("");
+        let stripped = path_part.trim_end_matches('/');
+        if stripped.is_empty() || stripped == "quit" || stripped.starts_with("quit/") {
+            return Err("invalid theuth:// deep link".into());
+        }
+        if let Some(item_id) = stripped
+            .strip_prefix("items/")
+            .filter(|id| !id.is_empty() && !id.contains('/'))
+        {
+            return Ok(format!("/tasks?view=items&q={item_id}"));
+        }
+        return Ok(format!("/{body}"));
+    }
     if !raw.starts_with('/') {
-        return Err("path must start with '/' (no URL scheme)".into());
+        return Err("path must start with '/' or 'theuth://'".into());
     }
     if raw.starts_with("//") {
         return Err("path must not start with '//'".into());
-    }
-    if raw.contains("..") {
-        return Err("path must not contain '..'".into());
     }
     Ok(raw.to_owned())
 }
@@ -747,6 +769,18 @@ mod tests {
             validate_view_path("/notes/abc-123?tab=outline#top").unwrap(),
             "/notes/abc-123?tab=outline#top"
         );
+        assert_eq!(
+            validate_view_path("theuth://tasks/t-1").unwrap(),
+            "/tasks/t-1"
+        );
+        assert_eq!(
+            validate_view_path("THEUTH://decks/d-1#sec-1").unwrap(),
+            "/decks/d-1#sec-1"
+        );
+        assert_eq!(
+            validate_view_path("theuth://items/T-42").unwrap(),
+            "/tasks?view=items&q=T-42"
+        );
         let max_len = format!("/{}", "a".repeat(MAX_PATH_CHARS - 1));
         assert_eq!(validate_view_path(&max_len).unwrap(), max_len);
     }
@@ -755,6 +789,10 @@ mod tests {
     fn path_validation_rejects_invalid_routes() {
         assert!(validate_view_path("").is_err());
         assert!(validate_view_path("tasks").is_err());
+        assert!(validate_view_path("theuth://").is_err());
+        assert!(validate_view_path("theuth:///tasks").is_err());
+        assert!(validate_view_path("theuth://quit").is_err());
+        assert!(validate_view_path("theuth://tasks/../secrets").is_err());
         assert!(validate_view_path("https://example.com/tasks").is_err());
         assert!(validate_view_path("javascript:alert(1)").is_err());
         assert!(validate_view_path("//example.com/tasks").is_err());

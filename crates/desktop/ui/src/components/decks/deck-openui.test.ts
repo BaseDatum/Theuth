@@ -444,6 +444,60 @@ describe('Restricted Deck OpenUI library & action handler', () => {
     ).toBe(true)
     expect(opened).toEqual(['https://example.com/docs'])
 
+    const deepOpened: string[] = []
+    expect(
+      handleDeckOpenUIAction(
+        { type: 'open_url', params: { url: '/tasks/t-123' }, humanFriendlyMessage: '' },
+        (u) => opened.push(u),
+        (p) => {
+          deepOpened.push(p)
+          return true
+        },
+      ),
+    ).toBe(true)
+    expect(
+      handleDeckOpenUIAction(
+        { type: 'open_url', params: { url: 'theuth://c/sess-7' }, humanFriendlyMessage: '' },
+        (u) => opened.push(u),
+        (p) => {
+          deepOpened.push(p)
+          return true
+        },
+      ),
+    ).toBe(true)
+    expect(
+      handleDeckOpenUIAction(
+        { type: 'open_url', params: { url: 'theuth://decks/dk-1#sec-ops' }, humanFriendlyMessage: '' },
+        (u) => opened.push(u),
+        (p) => {
+          deepOpened.push(p)
+          return true
+        },
+      ),
+    ).toBe(true)
+    expect(deepOpened).toEqual(['/tasks/t-123', '/c/sess-7', '/decks/dk-1#sec-ops'])
+
+    expect(
+      handleDeckOpenUIAction(
+        { type: 'open_url', params: { url: 'theuth://quit' }, humanFriendlyMessage: '' },
+        (u) => opened.push(u),
+        (p) => {
+          deepOpened.push(p)
+          return true
+        },
+      ),
+    ).toBe(false)
+    expect(
+      handleDeckOpenUIAction(
+        { type: 'open_url', params: { url: '/unknown-route' }, humanFriendlyMessage: '' },
+        (u) => opened.push(u),
+        (p) => {
+          deepOpened.push(p)
+          return true
+        },
+      ),
+    ).toBe(false)
+
     expect(
       handleDeckOpenUIAction(
         { type: 'open_url', params: { url: 'javascript:alert(1)' }, humanFriendlyMessage: '' },

@@ -24,14 +24,18 @@
 // attach), so no engine call is needed to open it; the frame then reports its address to the engine with the existing
 // `web_view_state` (a tile the engine never listed: it is left out of `open_tiles`, as every client-only tile is).
 
+import { parseDeepLink } from '@/lib/deep-links'
 import { useLinkSettings } from '@/lib/link-settings'
 import { installLongPress, useLinkMenu } from '@/lib/link-longpress'
 import { openSystem, openSystemStrict } from '@/lib/platform'
 
 /** The tile half: open `href` in a web tile when the shell and the screen allow it; whether it did. */
 export type TileOpener = (href: string) => boolean
+/** The in-app deep-link half: open a parsed theuth route in a pane beside the current one (switching/peeking across Spaces). */
+export type DeepLinkOpener = (path: string) => boolean
 
 let tiler: TileOpener | null = null
+let deepOpener: DeepLinkOpener | null = null
 
 /** The parts of a click that pick the system browser. */
 export type LinkClick = { metaKey?: boolean; ctrlKey?: boolean; button?: number }
@@ -62,8 +66,9 @@ const openTile = (href: string): boolean => useLinkSettings.getState().inTile &&
  * system browser** (`lib/link-longpress.ts`, drawn by `LinkMenuHost`), wherever the link is drawn. With the setting off
  * a tap already opens the system browser, so there is no menu. Installed once, by `App`, with the tile half.
  */
-export function installLinks(tile: TileOpener): () => void {
+export function installLinks(tile: TileOpener, deepLink?: DeepLinkOpener): () => void {
   tiler = tile
+  if (deepLink) deepOpener = deepLink
   const onClick = (e: MouseEvent) => {
     if (e.defaultPrevented || e.button !== 0 || !(e.target instanceof Element)) return
     const a = e.target.closest('a[href]')
@@ -85,6 +90,7 @@ export function installLinks(tile: TileOpener): () => void {
   )
   return () => {
     if (tiler === tile) tiler = null
+    if (deepLink && deepOpener === deepLink) deepOpener = null
     document.removeEventListener('click', onClick)
     offPress()
   }
@@ -99,11 +105,21 @@ export function openLink(href: string, opts: LinkOpts = {}): Promise<void> {
 }
 
 /** An OpenUI `@OpenUrl` (an `open_url` action) from an app, a chat fence or a plugin surface: an http(s) address opens
- * through `openLink` (the owner's click on the card is the user gesture); `false` for anything else, which the caller
- * reports. */
-export function openUrlAction(url: unknown): boolean {
-  if (typeof url !== 'string' || !/^https?:\/\//i.test(url)) return false
-  void openLink(url)
+ * through `openLink` (the owner's click on the card is the user gesture); a valid `theuth://` deep link or app route
+ * (`/tasks/<id>`, `/c/<session>`, `/decks/<id>#<section>`, `/notes/<id>#<block>`, `/attention/<item>`, `/settings/…`)
+ * opens in a pane beside the current one (switching/peeking across Spaces as needed); `false` for anything else. */
+export function openUrlAction(url: unknown, openDeep?: DeepLinkOpener): boolean {
+  if (typeof url !== 'string') return false
+  const trimmed = url.trim()
+  if (/^https?:\/\//i.test(trimmed)) {
+    void openLink(trimmed)
+    return true
+  }
+  const parsed = parseDeepLink(trimmed)
+  if (!parsed) return false
+  if (openDeep) return openDeep(parsed.path)
+  if (deepOpener) return deepOpener(parsed.path)
+  void import('@/lib/open-deep-link').then((m) => m.openDeepLink(parsed.path))
   return true
 }
 

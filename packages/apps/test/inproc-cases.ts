@@ -129,6 +129,21 @@ export const CASES: Case[] = [
       [],
     ),
   },
+  {
+    name: "deep links in OpenUrl",
+    line: req(
+      "c11b",
+      "check",
+      [
+        "root = Stack([a, b, c, d])",
+        'a = Button("Task", @OpenUrl("/tasks/t-1"))',
+        'b = Button("Session", @OpenUrl("theuth://c/s-1"))',
+        'c = Button("Deck", @OpenUrl("theuth://decks/d-1#sec-1"))',
+        'd = Button("Quit", @OpenUrl("theuth://quit"))',
+      ].join("\n"),
+      [],
+    ),
+  },
   { name: "undeclared state", line: req("c12", "check", 'root = Stack([a])\na = TextContent("v: " + $missing)', []) },
   {
     name: "dynamic tool",

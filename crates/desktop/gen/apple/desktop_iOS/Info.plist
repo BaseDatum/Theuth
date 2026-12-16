@@ -68,6 +68,17 @@
 	</dict>
 	<key>NSScreenCaptureUsageDescription</key>
 	<string>theuth takes screenshots of your displays when you ask it to look at or drive your screen.</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>io.theuth.ios</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>theuth</string>
+			</array>
+		</dict>
+	</array>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsArbitraryLoadsInWebContent</key>

@@ -24,6 +24,18 @@
     <key>UISceneConfigurations</key>
     <dict/>
   </dict>
+  <!-- Custom URL scheme (`theuth://tasks/<id>`, `/c/<session>`, `/decks/<id>#<section>`, …). -->
+  <key>CFBundleURLTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleURLName</key>
+      <string>io.theuth.ios</string>
+      <key>CFBundleURLSchemes</key>
+      <array>
+        <string>theuth</string>
+      </array>
+    </dict>
+  </array>
   <!-- 209 P2: the web view tile loads plain-HTTP pages at named hosts (a dev server at
        http://mac.lan:3000); without this WebKit refuses them with -1022. Web content only: the app's
        own networking stays under App Transport Security. -->

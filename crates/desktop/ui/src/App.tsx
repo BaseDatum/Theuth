@@ -6,6 +6,8 @@ import { register, unregister } from '@tauri-apps/plugin-global-shortcut'
 import { bindLinkSettings } from '@/lib/link-settings'
 import { bindOauthTileSettings } from '@/lib/oauth-tile-settings'
 import { bindOauthTileConnection, handleOauthTileEvent, isOauthWebView, resetOauthTiles } from '@/lib/oauth-tile'
+import { parseDeepLink } from '@/lib/deep-links'
+import { openDeepLink, registerDeepLinkNavigator } from '@/lib/open-deep-link'
 import { installLinks } from '@/lib/open-link'
 import { openTile } from '@/lib/open-link-tile'
 import { useShortcuts } from '@/lib/shortcuts'
@@ -21,7 +23,7 @@ import { installDictationListeners, refreshStatus, setModel } from '@/lib/dictat
 import { companionAlive, onCompanionAlive, useCompanionAlive } from '@/lib/companion'
 import { usePowerLock } from '@/lib/power-lock'
 import { UnlockHost } from '@/components/library/secrets/UnlockHost'
-import { notifyBackgroundLiveBrowser } from '@/lib/cross-space'
+import { notifyBackgroundLiveBrowser, openAcrossLenses } from '@/lib/cross-space'
 import { EngineSwitch } from '@/lib/engine-switch'
 import { FocusTracker, Throttle, deriveFocus } from '@/lib/event-focus'
 import { useMeetingHotkeys } from '@/lib/meeting-hotkeys'
@@ -456,7 +458,24 @@ function useTauri(): void {
     if (AUX) return
     // The shell reports every chunk; the slot needs about four updates a second.
     let progressAt = 0
-    const unlistens: Promise<() => void>[] = [onNavigate((path) => router.history.push(path))]
+    const unlistens: Promise<() => void>[] = [
+      onNavigate((path) => {
+        const parsed = parseDeepLink(path)
+        if (parsed?.crossSpace) {
+          openAcrossLenses(
+            {
+              kind: parsed.crossSpace.kind,
+              id: parsed.crossSpace.id,
+              href: parsed.path,
+              open: () => router.history.push(parsed.path),
+            },
+            { navigate: (href) => router.navigate({ href }) },
+          )
+          return
+        }
+        router.history.push(parsed?.path ?? path)
+      }),
+    ]
     let onQuit: (() => void) | undefined
     let offSlices: (() => void) | undefined
     if (isDesktop()) {
@@ -687,8 +706,9 @@ function useEventSideEffects(st: Stores): void {
         if (to) router.history.push(`/c/${to}`)
       }),
       installWebViewEvents(),
-      // "Open links in theuth's browser": plain `_blank` anchors open the tile too (`lib/open-link.ts`).
-      installLinks(openTile),
+      // "Open links in theuth's browser" + in-app `theuth://` / `/...` deep links (`lib/open-link.ts`, `lib/open-deep-link.ts`).
+      registerDeepLinkNavigator((href) => router.navigate({ href })),
+      installLinks(openTile, openDeepLink),
       // `enabled: false`: observe the cached list, never fetch it here (the sidebar's `useAttention` owns the fetch).
       new QueryObserver<AttentionItem[]>(qc, { queryKey: ATTENTION_KEY, enabled: false }).subscribe((r) => {
         if (companion || !r.data) return

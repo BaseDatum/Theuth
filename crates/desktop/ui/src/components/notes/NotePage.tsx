@@ -11,6 +11,7 @@ import {
   CloudOff,
   FileText,
   History as HistoryIcon,
+  Link2,
   Loader2,
   MessageSquare,
   MessageSquarePlus,
@@ -73,6 +74,8 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { type AttachRef, subtitle } from '@/lib/attach'
 import { isApple, label as chordLabel, matches as matchesChord } from '@/lib/chord'
 import { parseTheuthHref } from '@/lib/citations'
+import { noteDeepLink } from '@/lib/deep-links'
+import { copyDeepLink } from '@/lib/open-deep-link'
 import { linkifyTaskKeysMarkdown, useResolvedTaskKeys } from '@/lib/task-keys'
 import type { DocStatus, EngineProvider, SaveState } from '@/lib/doc/provider'
 import { fmtBytes, pin, resolveFile, unpin } from '@/lib/files'
@@ -304,6 +307,7 @@ export function NoteView({
           )}
           {canShowOutline && <WideLayoutAction wide={widePref} onToggle={toggleWide} />}
           <Action label="Rename" icon={Pencil} onClick={() => titleInput.current?.select()} disabled={deleted} />
+          <Action label="Copy link" icon={Link2} onClick={() => void copyDeepLink(noteDeepLink(id), 'note link')} disabled={deleted} />
           {live.provider && !deleted && <MoveNote provider={live.provider} />}
           <Action label="Attach to chat…" icon={MessageSquarePlus} onClick={() => setAttaching(true)} disabled={deleted} />
           <Action label="Version history…" icon={HistoryIcon} onClick={() => setSnapshots(true)} disabled={deleted} />

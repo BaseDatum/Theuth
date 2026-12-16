@@ -133,7 +133,7 @@ function OpenUI({ plugin, placement, session, source, content }: { plugin: strin
   const onAction: NonNullable<AppRendererProps['onAction']> = (ev) => {
     if (ev.type === 'open_url') {
       const url = ev.params.url
-      if (!openUrlAction(url)) toast.error('Only http(s) links open from a plugin')
+      if (!openUrlAction(url)) toast.error('Only http(s) or theuth deep links open from a plugin')
     } else if (ev.type === 'CopyToClipboard') copyToClipboard(ev.params)
     else if (ev.type === 'continue_conversation' && api) {
       // 216 §9.4: `@ToAssistant` drafts a new chat with the text; sending stays the owner's press.

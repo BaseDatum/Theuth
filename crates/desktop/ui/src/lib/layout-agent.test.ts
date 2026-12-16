@@ -2,17 +2,31 @@ import { afterEach, expect, test, vi } from 'vitest'
 import type { SplitNode } from '@danfessler/trellis'
 import { openViewFromCard } from '@/components/tiles/open'
 import { viewCardPath } from '@/components/whiteboard/view-card'
+import { usePeek } from './cross-space'
 import { installLayoutAgent, LAYOUT_REQUESTED_TOPIC, LAYOUT_RESOLVED_TOPIC } from './layout-agent'
-import { applyLayoutOp, hasPendingDrop, serializeLayout, tileLeaf, usePanes } from './panes'
+import {
+  applyLayoutOp,
+  DEFAULT_WORKSPACE_ID,
+  DEFAULT_WORKSPACE_NAME,
+  hasPendingDrop,
+  serializeLayout,
+  tileLeaf,
+  usePanes,
+  type WorkspaceRecord,
+} from './panes'
 import { tiling, untile } from './panes.testing'
+import { queryKeys } from './rpc'
 import { tileId } from './tiles'
 import { availableViews, validateViewPath, viewTitle } from './view-title'
 import { useConnection } from '@/store/connection'
+import { active as activeScope } from '@/store/engine-scope'
 import { dispatch } from '@/store/sessions'
 
 afterEach(() => {
   untile()
   useConnection.setState({ api: null })
+  usePeek.setState({ peek: null, previousSpaceId: null, previousSpaceName: null })
+  activeScope().qc.clear()
 })
 
 test('viewTitle derives clean human titles from route paths and respects explicit overrides', () => {
@@ -459,4 +473,121 @@ test('applyLayoutOp: open_view for a chat session when unmounted opens beside ca
   expect(usePanes.getState().leaves).toEqual(['a', sid])
   expect(usePanes.getState().focused).toBe('a')
   expect(usePanes.getState().selected).toBe(sid)
+})
+
+test('installLayoutAgent: cross-Space open_view switches to sole matching Space or opens Peek instead of failing with not_in_active_space', () => {
+  const spaces: WorkspaceRecord[] = [
+    { id: DEFAULT_WORKSPACE_ID, name: DEFAULT_WORKSPACE_NAME, status: 'active', projects: null, layout: null },
+    { id: 'sp-alpha', name: 'Alpha', status: 'active', projects: ['alpha'], layout: null },
+    { id: 'sp-beta', name: 'Beta', status: 'active', projects: ['beta'], layout: null },
+  ]
+  tiling(['s-alpha'])
+  usePanes.setState({ workspaces: spaces, activeWorkspaceId: 'sp-alpha', focused: 's-alpha' })
+  activeScope().qc.setQueryData(queryKeys.sessions, [
+    { id: 's-alpha', parent: null, project: 'alpha' },
+    { id: 's-beta', parent: null, project: 'beta' },
+    { id: 's-unfiled', parent: null, project: null },
+  ])
+  activeScope().qc.setQueryData(['tasks'], [
+    { id: 't-beta', project: 'beta' },
+    { id: 't-unfiled', project: null },
+  ])
+
+  const answer = vi.fn(async () => true)
+  useConnection.setState({
+    api: { answer_layout_command: answer } as unknown as ReturnType<typeof useConnection.getState>['api'],
+  })
+  const navigate = vi.fn()
+  const off = installLayoutAgent(navigate, () => '/c/s-alpha')
+  try {
+    // 1. Opening a session belonging to Unfiled from non-Main Space opens Peek instead of failing with not_in_active_space.
+    dispatch([
+      {
+        key: LAYOUT_REQUESTED_TOPIC,
+        event: {
+          type: 'LayoutCommandRequested',
+          id: 'call-peek-sess',
+          session: 's-alpha',
+          op: { op: 'open_view', path: '/c/s-unfiled' },
+        },
+      } as never,
+    ])
+    expect(answer).toHaveBeenLastCalledWith(
+      'call-peek-sess',
+      expect.objectContaining({
+        kind: 'done',
+        result: expect.objectContaining({ pane: 'peek', path: '/c/s-unfiled', peeked: true }),
+      }),
+      's-alpha',
+    )
+    expect(usePeek.getState().peek?.href).toBe('/c/s-unfiled')
+    expect(usePanes.getState().activeWorkspaceId).toBe('sp-alpha')
+
+    // 2. Opening a task uniquely owned by Beta switches to Beta and opens it in a pane there.
+    dispatch([
+      {
+        key: LAYOUT_REQUESTED_TOPIC,
+        event: {
+          type: 'LayoutCommandRequested',
+          id: 'call-switch-task',
+          session: 's-beta',
+          op: { op: 'open_view', path: '/tasks/t-beta' },
+        },
+      } as never,
+    ])
+    expect(answer).toHaveBeenLastCalledWith(
+      'call-switch-task',
+      expect.objectContaining({
+        kind: 'done',
+        result: expect.objectContaining({
+          pane: tileLeaf(tileId('view', '', '/tasks/t-beta')),
+          path: '/tasks/t-beta',
+          switched_space: 'sp-beta',
+        }),
+      }),
+      's-beta',
+    )
+    expect(usePanes.getState().activeWorkspaceId).toBe('sp-beta')
+
+    // 3. Harness-wide routes (e.g. /attention/<id>) from an out-of-Space session open directly in the active Space.
+    dispatch([
+      {
+        key: LAYOUT_REQUESTED_TOPIC,
+        event: {
+          type: 'LayoutCommandRequested',
+          id: 'call-harness-wide',
+          session: 's-alpha',
+          op: { op: 'open_view', path: '/attention/ask:1' },
+        },
+      } as never,
+    ])
+    expect(answer).toHaveBeenLastCalledWith(
+      'call-harness-wide',
+      expect.objectContaining({
+        kind: 'done',
+        result: expect.objectContaining({ path: '/attention/ask:1' }),
+      }),
+      's-alpha',
+    )
+
+    // 4. Non-open_view layout mutations (e.g. close) from an out-of-Space session still fail with not_in_active_space.
+    dispatch([
+      {
+        key: LAYOUT_REQUESTED_TOPIC,
+        event: {
+          type: 'LayoutCommandRequested',
+          id: 'call-close-other',
+          session: 's-alpha',
+          op: { op: 'close', pane: 's-alpha' },
+        },
+      } as never,
+    ])
+    expect(answer).toHaveBeenLastCalledWith(
+      'call-close-other',
+      { kind: 'failed', reason: 'not_in_active_space' },
+      's-alpha',
+    )
+  } finally {
+    off()
+  }
 })

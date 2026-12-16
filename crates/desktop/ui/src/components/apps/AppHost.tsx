@@ -428,8 +428,8 @@ export default function AppHost({ session, artifact, draft }: AppViewProps) {
     if (ev.type === "open_url") {
       const url = ev.params.url;
       // Ordinary links open at once (46 §8.2), through `openLink`: theuth's browser tile when the user chose that, else
-      // the system browser; other schemes are not executable here.
-      if (!openUrlAction(url)) toast.error("Only http(s) links open from an app");
+      // the system browser; `theuth://` and app-relative deep links open in a pane beside the current one.
+      if (!openUrlAction(url)) toast.error("Only http(s) or theuth deep links open from an app");
       return;
     }
     if (ev.type === "CopyToClipboard") {

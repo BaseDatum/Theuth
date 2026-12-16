@@ -1,6 +1,6 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate, useRouterState } from '@tanstack/react-router'
-import { Check, ChevronDown, ChevronsUpDown, Copy, CornerLeftUp, ExternalLink, Plus, X } from 'lucide-react'
+import { Check, ChevronDown, ChevronsUpDown, Copy, CornerLeftUp, ExternalLink, Link2, Plus, X } from 'lucide-react'
 import { type JSX, type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from 'react'
 import { PauseAllBanner } from '@/components/chat/PauseAllBanner'
 import { useArchivedProjectNames } from '@/components/chat/ProjectPicker'
@@ -21,6 +21,8 @@ import { TouchRowsProvider } from '@/components/ui/touch-rows'
 import type { AttachRef } from '@/lib/attach'
 import { activeSpaceDefaultProject, resolveDefaultProject } from '@/lib/cross-space'
 import { lastProject, MAIN_ID, rememberProject, setSpaceProjects, useActiveLens } from '@/lib/lens'
+import { taskDeepLink } from '@/lib/deep-links'
+import { copyDeepLink } from '@/lib/open-deep-link'
 import { notify as toast } from '@/lib/notify'
 import { isPopout, openPopout } from '@/lib/popout'
 import { useApi } from '@/lib/rpc'
@@ -1408,6 +1410,17 @@ function EditTaskBody({
         </div>
         <div className="ml-auto flex flex-wrap items-center gap-2">
           {!phone && <AccentField task={t} />}
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            aria-label="Copy link"
+            title="Copy link"
+            className="text-fg-secondary"
+            onClick={() => void copyDeepLink(taskDeepLink(t.id), 'task link')}
+          >
+            <Link2 className="size-3.5" />
+          </Button>
           {isPopout() ? (
             <Button
               type="button"

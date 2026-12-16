@@ -3,9 +3,11 @@ import { createHash } from 'node:crypto'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { useLinkSettings } from '@/lib/link-settings'
 import { installLinks, openLink, openUrlAction, wantsSystem } from '@/lib/open-link'
+import { openDeepLink } from '@/lib/open-deep-link'
 import { openTile, tileId } from '@/lib/open-link-tile'
-import { usePanes } from '@/lib/panes'
+import { tileLeaf, usePanes } from '@/lib/panes'
 import { tiling, untile } from '@/lib/panes.testing'
+import { tileId as genericTileId } from '@/lib/tiles'
 import { registerPhoneHost } from '@/lib/web-arrival'
 import { useWebViews, webLeaf } from '@/lib/web-views'
 
@@ -36,7 +38,7 @@ beforeEach(() => {
   useLinkSettings.getState().setInTile(false)
   tiling(['s1'])
   usePanes.setState({ focused: 's1' })
-  uninstall = installLinks(openTile)
+  uninstall = installLinks(openTile, openDeepLink)
 })
 afterEach(() => {
   uninstall()
@@ -142,8 +144,10 @@ test('on, on a phone: the link opens full screen through the phone web view, nev
   off()
 })
 
-test('openUrlAction (an app, fence or plugin @OpenUrl): http(s) opens through the router, any other scheme is refused', () => {
+test('openUrlAction (an app, fence or plugin @OpenUrl): http(s) opens through the router, deep links open in a pane beside the current one, any other scheme is refused', () => {
   expect(openUrlAction('javascript:alert(1)')).toBe(false)
+  expect(openUrlAction('theuth://quit')).toBe(false)
+  expect(openUrlAction('/does-not-exist')).toBe(false)
   expect(openUrlAction(undefined)).toBe(false)
   expect(env.system).toEqual([])
   useLinkSettings.getState().setInTile(true)
@@ -153,6 +157,16 @@ test('openUrlAction (an app, fence or plugin @OpenUrl): http(s) opens through th
   useLinkSettings.getState().setInTile(false)
   expect(openUrlAction(URL_A)).toBe(true)
   expect(env.system).toEqual([URL_A])
+
+  // Deep links (both `theuth://...` and `/...`) open in a pane beside the current chat without hitting the system browser.
+  env.system = []
+  expect(openUrlAction('/tasks/t-42')).toBe(true)
+  expect(openUrlAction('theuth://c/s2')).toBe(true)
+  expect(openUrlAction('theuth://decks/dk-1#sec-1')).toBe(true)
+  expect(env.system).toEqual([])
+  expect(usePanes.getState().leaves).toContain(tileLeaf(genericTileId('view', '', '/tasks/t-42')))
+  expect(usePanes.getState().leaves).toContain('s2')
+  expect(usePanes.getState().leaves).toContain(tileLeaf(genericTileId('view', '', '/decks/dk-1#sec-1')))
 })
 
 test('a strict system open reports the OS refusal', async () => {

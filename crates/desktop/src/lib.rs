@@ -141,14 +141,190 @@ fn page_background(dark: bool) -> tauri::window::Color {
     }
 }
 
+/// App route for a `theuth://` deep link (shared by macOS, Windows, and iOS), or `None` for
+/// unknown/unsafe shapes (`theuth://quit` is handled separately on desktop).
+///
+/// Mirrors the canonical route table in `crates/desktop/ui/src/lib/deep-links.ts`:
+/// `theuth://tasks/<id>`, `theuth://c/<session>[?cell=...]`, `theuth://decks/<id>[#<section>]`,
+/// `theuth://notes/<id>[#<block>]`, `theuth://attention/<id>`, `theuth://settings/<tab>`, etc.
+pub(crate) fn deep_link_route(url: &tauri::Url) -> Option<String> {
+    if url.scheme() != "theuth" {
+        return None;
+    }
+    let host = url.host_str()?;
+    let rest = url.path().trim_matches('/');
+    let lower_rest = rest.to_ascii_lowercase();
+    if rest.contains("..")
+        || lower_rest.contains("%2e%2e")
+        || rest.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return None;
+    }
+    let segs: Vec<&str> = if rest.is_empty() {
+        Vec::new()
+    } else {
+        rest.split('/').collect()
+    };
+    if segs.iter().any(|s| s.is_empty()) {
+        return None;
+    }
+
+    let safe_fragment = |raw: &str| -> Option<String> {
+        // Citation hrefs place `?s=<sha8>` after `#block`; strip that suffix when present.
+        let frag = match raw.split_once("?s=") {
+            Some((before, sha))
+                if sha.len() == 8 && sha.bytes().all(|b| b.is_ascii_hexdigit()) =>
+            {
+                before
+            }
+            _ => raw,
+        };
+        if frag.is_empty()
+            || frag.contains("..")
+            || frag.chars().any(|c| c.is_whitespace() || c.is_control())
+        {
+            return None;
+        }
+        Some(frag.to_owned())
+    };
+    let mut frag = url.fragment().and_then(safe_fragment);
+
+    let parse_time_ms = |s: &str| -> Option<u64> {
+        let mut parts = s.split(':');
+        let a: u64 = parts.next()?.parse().ok()?;
+        let b: u64 = parts.next()?.parse().ok()?;
+        let secs = match parts.next() {
+            Some(c) => {
+                if parts.next().is_some() {
+                    return None;
+                }
+                let c: u64 = c.parse().ok()?;
+                a.checked_mul(3600)?.checked_add(b.checked_mul(60)?)?.checked_add(c)?
+            }
+            None => a.checked_mul(60)?.checked_add(b)?,
+        };
+        secs.checked_mul(1000)
+    };
+
+    let base: String = match (host, segs.as_slice()) {
+        // Chat sessions (+ aliases): preserve validated `?cell=<slug|ordinal>` query, drop turn `#<digits>`.
+        ("c" | "sessions" | "session", [id]) => {
+            if frag
+                .as_deref()
+                .is_some_and(|f| !f.is_empty() && f.bytes().all(|b| b.is_ascii_digit()))
+            {
+                frag = None;
+            }
+            let route = match url.query_pairs().find(|(k, _)| k == "cell") {
+                Some((_, cell))
+                    if (1..=48).contains(&cell.len())
+                        && cell
+                            .bytes()
+                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') =>
+                {
+                    format!("/c/{id}?cell={cell}")
+                }
+                _ => format!("/c/{id}"),
+            };
+            return Some(match frag {
+                Some(f) => format!("{route}#{f}"),
+                None => route,
+            });
+        }
+        // Citation item key alias.
+        ("items", [id]) => return Some(format!("/tasks?view=items&q={id}")),
+        // Exact bare routes (including `new` which rejects extra path segments).
+        (
+            "new" | "attention" | "agents" | "projects" | "tasks" | "routines" | "graphs"
+            | "autoresearch" | "artifacts" | "knowledge" | "skills" | "notes" | "whiteboards"
+            | "decks" | "terminals" | "notebooks" | "meetings" | "secrets" | "vault" | "costs"
+            | "search" | "settings" | "library" | "tools",
+            [],
+        ) => format!("/{host}"),
+        // Single-segment detail routes (and `@mm:ss` time locators on meetings/sources).
+        ("meetings" | "sources", [id]) => {
+            if let Some((base_id, time_str)) = id.split_once('@') {
+                if base_id.is_empty() {
+                    return None;
+                }
+                let ms = parse_time_ms(time_str)?;
+                if frag.is_none() {
+                    frag = Some(format!("t{ms}"));
+                }
+                format!("/{host}/{base_id}")
+            } else {
+                format!("/{host}/{id}")
+            }
+        }
+        (
+            "projects" | "tasks" | "notebooks" | "notes" | "graphs" | "autoresearch"
+            | "whiteboards" | "decks" | "terminals" | "artifacts" | "attention" | "skills"
+            | "settings",
+            [id],
+        ) => format!("/{host}/{id}"),
+        ("agents" | "routines", [name]) => format!("/{host}/{name}"),
+        ("agents" | "routines", [name, sub]) => format!("/{host}/{name}/{sub}"),
+        ("terminal", [engine, shell]) => format!("/terminal/{engine}/{shell}"),
+        ("vault", ["environments"]) => "/vault/environments".into(),
+        ("vault", ["environments", name]) => format!("/vault/environments/{name}"),
+        ("settings", ["environments", name]) => format!("/settings/environments/{name}"),
+        ("knowledge", many) if !many.is_empty() => format!("/knowledge/{}", many.join("/")),
+        _ => return None,
+    };
+
+    // Preserve safe, known query keys on non-session routes (`?project=`, `?section=`, `?snapshot=`, `?nb=`, `?view=`, `?q=`, `?tab=`, `?range=`, `?type=`).
+    const ALLOWED_QUERY_KEYS: &[&str] = &[
+        "project", "section", "snapshot", "nb", "view", "q", "tab", "range", "type",
+    ];
+    let mut query_parts = Vec::new();
+    for (k, v) in url.query_pairs() {
+        if ALLOWED_QUERY_KEYS.contains(&k.as_ref())
+            && !v.is_empty()
+            && v.len() <= 128
+            && !v.chars().any(|c| c.is_whitespace() || c.is_control())
+        {
+            query_parts.push(format!("{k}={v}"));
+        }
+    }
+
+    let mut out = base;
+    if !query_parts.is_empty() {
+        out.push('?');
+        out.push_str(&query_parts.join("&"));
+    }
+    if let Some(f) = frag {
+        out.push('#');
+        out.push_str(&f);
+    }
+    Some(out)
+}
+
 /// The phone (31 §8): plugins, the one window, and the background grace period.
 #[cfg(mobile)]
 mod mobile {
     #[cfg(target_os = "ios")]
     use tauri::WindowEvent;
-    use tauri::{AppHandle, Builder, RunEvent, WebviewUrl, WebviewWindowBuilder, Wry};
+    use tauri::{AppHandle, Builder, Emitter, RunEvent, WebviewUrl, WebviewWindowBuilder, Wry};
 
     use crate::commands;
+
+    fn mobile_deep_links(app: &AppHandle) {
+        use tauri_plugin_deep_link::DeepLinkExt;
+        let handle = app.clone();
+        let open = move |urls: Vec<tauri::Url>| {
+            for url in urls {
+                if let Some(route) = crate::deep_link_route(&url) {
+                    if let Err(e) = handle.emit("navigate", route) {
+                        tracing::warn!(error = %e, "mobile deep link navigate emit failed");
+                    }
+                }
+            }
+        };
+        if let Ok(Some(urls)) = app.deep_link().get_current() {
+            open(urls);
+        }
+        app.deep_link().on_open_url(move |event| open(event.urls()));
+    }
 
     pub(super) fn configure(builder: Builder<Wry>) -> Builder<Wry> {
         let builder = builder
@@ -239,6 +415,7 @@ mod mobile {
                 })?;
                 #[cfg(target_os = "ios")]
                 crate::ios_keyboard::watch_hardware_keyboard(app.handle());
+                mobile_deep_links(app.handle());
                 #[cfg(not(target_os = "ios"))]
                 let _ = window;
                 Ok(())
@@ -948,7 +1125,7 @@ mod desktop {
                     quit::request(&handle);
                     continue;
                 }
-                match deep_link_route(&url) {
+                match crate::deep_link_route(&url) {
                     Some(route) => navigate(&handle, &route),
                     None => tracing::info!("deep link ignored: {url}"),
                 }
@@ -970,35 +1147,6 @@ mod desktop {
             && url.path().trim_matches('/').is_empty()
     }
 
-    /// The app route for a `theuth://` URL, or `None` for anything the companion does not send.
-    /// 171 §14.3: `theuth://c/<session>?cell=<name|ordinal>` keeps the `cell` query (a slug or an
-    /// ordinal, `[a-z0-9-]{1,48}`); every other query, and a `cell` value outside that set, is dropped.
-    #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
-    fn deep_link_route(url: &tauri::Url) -> Option<String> {
-        if url.scheme() != "theuth" {
-            return None;
-        }
-        let rest = url.path().trim_matches('/');
-        match (url.host_str()?, rest.is_empty()) {
-            ("attention", false) => Some(format!("/attention/{rest}")),
-            ("c", false) => Some(match url.query_pairs().find(|(k, _)| k == "cell") {
-                Some((_, cell))
-                    if (1..=48).contains(&cell.len())
-                        && cell
-                            .bytes()
-                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') =>
-                {
-                    format!("/c/{rest}?cell={cell}")
-                }
-                _ => format!("/c/{rest}"),
-            }),
-            ("new", true) => Some("/new".into()),
-            // 149 §5.2: the companion's idle island pill opens the meetings list.
-            ("meetings", true) => Some("/meetings".into()),
-            _ => None,
-        }
-    }
-
     fn log_err<T, E: std::fmt::Display>(r: Result<T, E>, what: &str) {
         if let Err(e) = r {
             tracing::warn!(error = %e, "{what}");
@@ -1007,7 +1155,8 @@ mod desktop {
 
     #[cfg(test)]
     mod tests {
-        use super::{deep_link_route, is_quit_link};
+        use super::is_quit_link;
+        use crate::deep_link_route;
 
         #[cfg(target_os = "macos")]
         #[test]
@@ -1031,14 +1180,49 @@ mod desktop {
                 route("theuth://attention/ask:abc:1").as_deref(),
                 Some("/attention/ask:abc:1")
             );
+            assert_eq!(route("theuth://attention").as_deref(), Some("/attention"));
             assert_eq!(route("theuth://c/s-42/").as_deref(), Some("/c/s-42"));
+            assert_eq!(route("theuth://sessions/s-42#7").as_deref(), Some("/c/s-42"));
             assert_eq!(route("theuth://new").as_deref(), Some("/new"));
             assert_eq!(route("theuth://new/extra"), None);
             assert_eq!(route("theuth://meetings").as_deref(), Some("/meetings"));
             assert_eq!(route("theuth://meetings/").as_deref(), Some("/meetings"));
-            assert_eq!(route("theuth://meetings/abc"), None);
-            assert_eq!(route("theuth://attention"), None);
-            assert_eq!(route("theuth://settings/general"), None);
+            assert_eq!(route("theuth://meetings/abc").as_deref(), Some("/meetings/abc"));
+            assert_eq!(
+                route("theuth://meetings/m1@41:12").as_deref(),
+                Some("/meetings/m1#t2472000")
+            );
+            assert_eq!(
+                route("theuth://tasks/01a27c87-9437-7405-b967-a26adacec86e").as_deref(),
+                Some("/tasks/01a27c87-9437-7405-b967-a26adacec86e")
+            );
+            assert_eq!(
+                route("theuth://decks/d-1#sec-overview").as_deref(),
+                Some("/decks/d-1#sec-overview")
+            );
+            assert_eq!(
+                route("theuth://notes/n-1#blk-9").as_deref(),
+                Some("/notes/n-1#blk-9")
+            );
+            assert_eq!(
+                route("theuth://notes/n-1#blk-9?s=0a1b2c3d").as_deref(),
+                Some("/notes/n-1#blk-9")
+            );
+            assert_eq!(
+                route("theuth://settings/general").as_deref(),
+                Some("/settings/general")
+            );
+            assert_eq!(
+                route("theuth://settings/environments/prod").as_deref(),
+                Some("/settings/environments/prod")
+            );
+            assert_eq!(
+                route("theuth://knowledge/ops/dr").as_deref(),
+                Some("/knowledge/ops/dr")
+            );
+            assert_eq!(route("theuth://unknown/x"), None);
+            assert_eq!(route("theuth://tasks/a/b/c"), None);
+            assert_eq!(route("theuth://tasks/foo..bar"), None);
             assert_eq!(route("https://attention/x"), None);
         }
 
