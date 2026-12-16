@@ -898,3 +898,191 @@ fn representative_claim_stored_rendered_and_restored() {
     assert!(!plain_json.contains("representative_claim"));
     let _: UsageLimits = serde_json::from_str(&plain_json).unwrap();
 }
+
+#[test]
+fn agy_schedule_rate_limit_and_error_backoff() {
+    let mut s = Schedule::new(Source::Agy, NOW, None);
+    // Background cadence with worst-case -20% jitter stays >= 5 minutes.
+    s.ran(NOW, Outcome::Done, -0.2);
+    assert!(
+        s.next_due - NOW >= AGY_MIN_INTERVAL_MS,
+        "even -20% jitter must be >= 5 min, got {}ms",
+        s.next_due - NOW
+    );
+    // Kicks never fire sooner than 5 minutes after the last run.
+    s.kick(NOW + 10_000);
+    assert_eq!(s.next_due, NOW + AGY_MIN_INTERVAL_MS);
+    s.kick(NOW + 4 * MIN);
+    assert_eq!(s.next_due, NOW + AGY_MIN_INTERVAL_MS);
+
+    // Error backoff: 5 -> 10 -> 20 -> 30 -> 30 min; kicks wait out backoff.
+    let mut t = NOW + 10 * MIN;
+    let mut cool = Vec::new();
+    for _ in 0..5 {
+        s.ran(t, Outcome::Throttled, 0.0);
+        s.kick(t + 1_000);
+        cool.push(s.next_due - t);
+        t = s.next_due;
+    }
+    assert_eq!(cool, [5 * MIN, 10 * MIN, 20 * MIN, 30 * MIN, 30 * MIN]);
+
+    // Restart 2 min after last observation preserves >= 5 min spacing on kick.
+    let start = NOW + 2 * MIN;
+    let mut restarted = Schedule::new(Source::Agy, start + 20_000, Some(NOW));
+    restarted.kick(start);
+    assert_eq!(restarted.next_due, NOW + AGY_MIN_INTERVAL_MS);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn agy_poll_gating_rate_limit_and_stub_subprocess() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = crate::test_dir("limits-agy-poll");
+    let bin_dir = dir.path().join("bin");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    let count_file = dir.path().join("count");
+    let stub = bin_dir.join("agy");
+    let script = format!(
+        "#!/bin/sh\necho x >> '{}'\nprintf 'Gemini Models\\tWeekly Limit Remaining\\t77%%\\t2026-12-21T10:34:23Z\\nGemini Models\\tFive Hour Limit Remaining\\t94%%\\t2026-12-16T14:36:13Z\\nClaude and GPT models\\tWeekly Limit Remaining\\t100%%\\t1970-01-01T00:00:00Z\\nClaude and GPT models\\tFive Hour Limit Remaining\\t100%%\\t1970-01-01T00:00:00Z\\n'\n",
+        count_file.display()
+    );
+    std::fs::write(&stub, script).unwrap();
+    let mut perms = std::fs::metadata(&stub).unwrap().permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&stub, perms).unwrap();
+
+    let invocations = || {
+        std::fs::read_to_string(&count_file)
+            .map(|s| s.lines().count())
+            .unwrap_or(0)
+    };
+
+    let hub = LimitsHub::default();
+    let path_env = Some(bin_dir.as_os_str());
+
+    // 1. Neither active agy session nor recent Costs/agy kick -> does not spawn.
+    assert_eq!(hub.poll_agy_once(dir.path(), path_env, NOW).await, Outcome::Done);
+    assert_eq!(invocations(), 0);
+    assert!(hub.snapshot().providers.is_empty());
+
+    // 2. Registering an active agy session gates it on -> spawns once and populates `agy:cli`.
+    hub.set_agy_plan("Google AI Ultra");
+    let guard = hub.register_agy_session();
+    assert_eq!(hub.poll_agy_once(dir.path(), path_env, NOW).await, Outcome::Done);
+    assert_eq!(invocations(), 1);
+
+    let snap = hub.inner.state.lock().render(NOW + 1_000);
+    let r = row(&snap, "agy:cli");
+    assert_eq!(r.provider, "agy");
+    assert_eq!(r.label, "Antigravity");
+    assert_eq!(r.auth, "cli");
+    assert_eq!(r.source, "agy cli");
+    assert_eq!(r.plan.as_deref(), Some("Google AI Ultra"));
+    assert_eq!(r.status, LimitStatus::Ok);
+    assert_eq!(r.observed_at_ms, Some(NOW));
+    assert_eq!(r.windows.len(), 4);
+    assert!((r.windows[0].used_fraction - 0.23).abs() < 1e-9);
+    assert_eq!(r.windows[2].resets_at_ms, None, "epoch reset -> None");
+
+    // 3. `apply_presence` (Source::Local tick) never unconfigures `agy:cli`.
+    hub.inner.state.lock().apply_presence(Vec::new());
+    let snap2 = hub.inner.state.lock().render(NOW + 2_000);
+    assert_eq!(row(&snap2, "agy:cli").status, LimitStatus::Ok);
+
+    // 4. Rate limit: polling again within 5 min skips spawning.
+    assert_eq!(
+        hub.poll_agy_once(dir.path(), path_env, NOW + 4 * MIN + 59_000)
+            .await,
+        Outcome::Done
+    );
+    assert_eq!(invocations(), 1, "must not re-poll before 5 minutes");
+
+    // 5. After 5 minutes, polling runs again.
+    assert_eq!(
+        hub.poll_agy_once(dir.path(), path_env, NOW + 5 * MIN).await,
+        Outcome::Done
+    );
+    assert_eq!(invocations(), 2);
+
+    // 6. Snapshot restore preserves `agy:cli` source and windows as stale until refreshed.
+    let json = serde_json::to_string(&snap).unwrap();
+    let restored = State::restore(serde_json::from_str(&json).unwrap()).render(NOW + 5_000);
+    let rr = row(&restored, "agy:cli");
+    assert_eq!(rr.source, "agy cli");
+    assert_eq!(rr.status, LimitStatus::Stale);
+    assert_eq!(rr.windows.len(), 4);
+
+    // 7. Dropping the session guard and letting activity expire stops polling.
+    drop(guard);
+    assert_eq!(
+        hub.poll_agy_once(dir.path(), path_env, NOW + 20 * MIN)
+            .await,
+        Outcome::Done
+    );
+    assert_eq!(invocations(), 2, "inactive hub must not spawn agy");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn agy_absent_and_unparseable_are_silent_and_keep_cache() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let empty_dir = crate::test_dir("limits-agy-absent");
+    let hub = LimitsHub::default();
+    let _guard = hub.register_agy_session();
+
+    // Absent binary: backs off, sets warned flag once, shows nothing (no error banner).
+    assert!(!hub.inner.agy_warned.load(Ordering::Relaxed));
+    assert_eq!(
+        hub.poll_agy_once(empty_dir.path(), Some(OsStr::new("")), NOW)
+            .await,
+        Outcome::Throttled
+    );
+    assert!(hub.inner.agy_warned.load(Ordering::Relaxed));
+    assert!(
+        hub.snapshot().providers.is_empty(),
+        "absent agy must produce no row and no error banner"
+    );
+
+    // Unparseable output when cold: also silent (no row, no error banner).
+    let bad_dir = crate::test_dir("limits-agy-garbage");
+    let bin_dir = bad_dir.path().join("bin");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    let stub = bin_dir.join("agy");
+    std::fs::write(&stub, "#!/bin/sh\necho 'completely unrelated text'\n").unwrap();
+    let mut perms = std::fs::metadata(&stub).unwrap().permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&stub, perms).unwrap();
+
+    let hub2 = LimitsHub::default();
+    let _g2 = hub2.register_agy_session();
+    assert_eq!(
+        hub2.poll_agy_once(bad_dir.path(), Some(bin_dir.as_os_str()), NOW)
+            .await,
+        Outcome::Throttled
+    );
+    assert!(
+        hub2.snapshot().providers.is_empty(),
+        "unparseable agy output when cold must show nothing"
+    );
+
+    // Unparseable output when warm: keeps last cached values + timestamp with NO error banner.
+    let cached = agy::parse_usage_output(
+        "Gemini Models\tWeekly Limit Remaining\t77%\t2026-12-21T10:34:23Z\n",
+    )
+    .unwrap();
+    hub2.observe_agy(cached, "agy cli", NOW);
+    assert!(!hub2.inner.agy_warned.load(Ordering::Relaxed));
+    assert_eq!(
+        hub2.poll_agy_once(bad_dir.path(), Some(bin_dir.as_os_str()), NOW + 6 * MIN)
+            .await,
+        Outcome::Throttled
+    );
+    let snap = hub2.inner.state.lock().render(NOW + 6 * MIN);
+    let r = row(&snap, "agy:cli");
+    assert_ne!(r.status, LimitStatus::Error, "never show an error banner");
+    assert_eq!(r.observed_at_ms, Some(NOW), "keeps original cached timestamp");
+    assert_eq!(r.windows.len(), 1);
+    assert!((r.windows[0].used_fraction - 0.23).abs() < 1e-9);
+}

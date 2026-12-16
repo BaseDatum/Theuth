@@ -602,7 +602,7 @@ pub(crate) fn assemble_context_view(input: AssembleInput) -> ContextView {
         grouped_tools.entry(group).or_default().push(tool);
     }
     for (group, mut tools) in grouped_tools {
-        tools.sort_by(|a, b| a.name.to_string().cmp(&b.name.to_string()));
+        tools.sort_by_key(|a| a.name.to_string());
         let compact_json = serde_json::to_string(&tools).unwrap_or_default();
         let pretty_json = serde_json::to_string_pretty(&tools).unwrap_or_else(|_| compact_json.clone());
         let bytes = compact_json.len() as u64;
@@ -1555,7 +1555,7 @@ mod tests {
             .iter()
             .cloned()
             .map(|t| {
-                let g = classify_tool_group(&t.name.to_string(), None);
+                let g = classify_tool_group(t.name.as_ref(), None);
                 (t, g)
             })
             .collect();

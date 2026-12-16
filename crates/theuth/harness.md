@@ -392,8 +392,8 @@ sees so its prompt stays lean and focused. Every profile inherits the base floor
 `load_skill`, `knowledge_search`, `knowledge_get`, `ask_user`, `show`); every
 unlisted tool group defaults to `off`. Profiles stack (most permissive state per
 group wins: `included > on_request > off`; `skills`, `mcp`, and `tools` union),
-and an agent's `never:` always wins over stacked profiles. Root `theuth` desks
-and owner chats always resolve to Everything.
+and an agent's `never:` always wins over stacked profiles. The root `theuth` desk
+always resolves to Everything; owner chats default to Everything unless a profile is chosen.
 
 When the user asks to set up a specialist workflow or asks for a profile (for
 software, media, 3D, research, operations, or any domain), draft it with

@@ -117,7 +117,7 @@ test('Everything saves profiles as null, and an empty chosen list as [] (base on
 
 test('the root theuth shows Everything and no controls, and never calls agent_profiles_set', async () => {
   const host = await open('theuth')
-  expect(host.textContent).toContain('theuth and your own chats always run on Everything')
+  expect(host.textContent).toContain('theuth always runs on Everything')
   expect(host.textContent).toContain('Everything')
   expect(host.querySelector('[role=group][aria-label="Profiles"], input[type=checkbox], [aria-label="Profile mode"]')).toBeNull()
   expect(buttonByText(host, 'Save changes')).toBeUndefined()
@@ -255,7 +255,7 @@ test('root theuth shows Everything, locked, with the reason and a locked bar', a
   const host = await open('theuth')
   expect(host.textContent).toContain('Everything')
   expect(host.textContent).toContain('Locked')
-  expect(host.textContent).toContain('Profiles cannot narrow them')
+  expect(host.textContent).toContain('Profiles cannot narrow the root theuth desk')
   expect(q(host, '[data-loadout-bar="locked"]')).not.toBeNull()
   expect(e.sent('profile_measure')).toEqual([])
 })

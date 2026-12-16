@@ -51,6 +51,8 @@ export type IosCallEvent =
   | { kind: 'playing'; speech: string | null; cut: boolean }
   | { kind: 'mute_changed'; muted: boolean }
   | { kind: 'hold_changed'; held: boolean }
+  | { kind: 'audio_activated' }
+  | { kind: 'audio_deactivated' }
   | { kind: 'ended'; reason: string }
 
 function isRecord(v: unknown): v is Record<string, unknown> {
@@ -216,6 +218,10 @@ export function parseIosCallEvent(raw: unknown): IosCallEvent | null {
       return { kind: 'mute_changed', muted: raw.muted === true }
     case 'hold_changed':
       return { kind: 'hold_changed', held: raw.held === true }
+    case 'audio_activated':
+      return { kind: 'audio_activated' }
+    case 'audio_deactivated':
+      return { kind: 'audio_deactivated' }
     case 'ended':
       return { kind: 'ended', reason: typeof raw.reason === 'string' ? raw.reason : 'stopped' }
     default:

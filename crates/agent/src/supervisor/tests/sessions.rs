@@ -1367,13 +1367,12 @@ use super::*;
         {
             if let Ok(Some(AgentEvent::StreamNote { session, text, .. })) =
                 tokio::time::timeout(std::time::Duration::from_millis(200), rx.recv()).await
+                && session == chat
             {
-                if session == chat {
-                    if text.starts_with("<sibling s1>") {
-                        sibling_note = Some(text);
-                    } else if text.starts_with("<stream s1 done>") {
-                        done_note = Some(text);
-                    }
+                if text.starts_with("<sibling s1>") {
+                    sibling_note = Some(text);
+                } else if text.starts_with("<stream s1 done>") {
+                    done_note = Some(text);
                 }
             }
         }

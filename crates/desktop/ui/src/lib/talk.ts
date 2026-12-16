@@ -188,6 +188,14 @@ export function onLevels(cb: (levels: number[]) => void): () => void {
 let committed = false
 /** True while an iOS native CallKit call owns the live audio and Noise link. */
 let nativeCall = false
+/** Monotonic token incremented on every start/stop so a cancelled `start()` aborts cleanly across awaits. */
+let startEpoch = 0
+
+function setNativeCall(active: boolean): void {
+  if (nativeCall === active) return
+  nativeCall = active
+  speech.setNativeCallActive(active)
+}
 
 function set(next: Talk): void {
   if (next === talk) return
@@ -255,13 +263,15 @@ export function handle(e: SubEvent): void {
       committed = true
       set({ ...talk, subs: applySubtitles(talk.subs, e) })
       return
-    case 'TalkFinished':
+    case 'TalkFinished': {
+      const wasNative = nativeCall
       committed = false
-      nativeCall = false
-      endAudio()
+      setNativeCall(false)
+      if (!wasNative) endAudio()
       set(OFF)
       if (e.reason.reason === 'error') toast.error(e.reason.message)
       return
+    }
     default:
       set({ ...talk, subs: applySubtitles(talk.subs, e) })
   }
@@ -271,7 +281,7 @@ export function handle(e: SubEvent): void {
 export function handleNativeCallEvent(ev: IosCallEvent): void {
   switch (ev.kind) {
     case 'connected':
-      nativeCall = true
+      setNativeCall(true)
       committed = false
       set({
         ...talk,
@@ -284,7 +294,7 @@ export function handleNativeCallEvent(ev: IosCallEvent): void {
       })
       return
     case 'reattached':
-      nativeCall = true
+      setNativeCall(true)
       set({ ...talk, phase: 'on', id: ev.talkId, state: ev.state, mine: true })
       return
     case 'talk_event':
@@ -302,15 +312,22 @@ export function handleNativeCallEvent(ev: IosCallEvent): void {
     case 'playing':
       handle({ type: 'Playing', speech: ev.speech, cut: ev.cut })
       return
+    case 'audio_activated':
+    case 'audio_deactivated':
+    case 'mute_changed':
+    case 'hold_changed':
+    case 'reconnecting':
+    case 'speech_started':
+      // Lifecycle / audio-session notifications MUST NEVER end the call; only `ended` / `TalkFinished` does.
+      return
     case 'ended':
-      nativeCall = false
+      startEpoch++
+      setNativeCall(false)
       committed = false
       set(OFF)
       if (ev.reason !== 'stopped' && ev.reason !== 'user_ended') {
         toast.error(ev.reason)
       }
-      return
-    default:
       return
   }
 }
@@ -319,21 +336,25 @@ export function handleNativeCallEvent(ev: IosCallEvent): void {
 export async function syncNativeCallStatus(): Promise<void> {
   const snap = await getNativeCallStatus()
   if (!snap.active) {
+    // A call start is still in flight (e.g. exporting secrets or awaiting `call_start` when a CallKit
+    // overlay / permission dialog triggers `visibilitychange`): do NOT clobber the starting call to OFF.
+    if (talk.phase === 'starting') return
     if (nativeCall || talk.mine) {
-      nativeCall = false
+      setNativeCall(false)
       committed = false
       set(OFF)
     }
     return
   }
-  nativeCall = true
+  setNativeCall(true)
   const sameTalk = snap.talkId !== null && talk.id === snap.talkId
   const baseSubs = sameTalk ? talk.subs : NO_SUBTITLES
+  const connecting = snap.talkId === null && snap.state === 'idle'
   set({
     ...talk,
-    phase: 'on',
+    phase: connecting ? 'starting' : 'on',
     id: snap.talkId,
-    session: snap.sessionId,
+    session: snap.sessionId ?? talk.session,
     state: snap.state,
     mine: true,
     subs: {
@@ -407,6 +428,7 @@ export async function refreshStatus(api: Api): Promise<void> {
  */
 export async function start(api: Api, session: string): Promise<void> {
   if (talk.phase !== 'off') return
+  const epoch = ++startEpoch
   set({ ...OFF, phase: 'starting', session, mine: true })
   if (isIos()) {
     try {
@@ -416,8 +438,10 @@ export async function start(api: Api, session: string): Promise<void> {
         throw new Error('Select a paired remote engine to use Talk on iPhone.')
       }
       const secrets = await exportIdentitySecrets(engine.kind === 'mesh' ? engine.id : undefined)
+      // If the user explicitly cancelled while reading IndexedDB secrets, abort before dialing CallKit.
+      if (epoch !== startEpoch || snapshot().phase !== 'starting') return
       const relayUrl = `${engine.secure ? 'wss' : 'ws'}://${engine.relayHost}`
-      nativeCall = true
+      setNativeCall(true)
       const snap = await startNativeCall({
         relayUrl,
         engineId: engine.id,
@@ -430,10 +454,15 @@ export async function start(api: Api, session: string): Promise<void> {
         ...(engine.mlkemPub !== undefined ? { engineMlkemPubB64: engine.mlkemPub } : {}),
         ...(engine.mldsaPub !== undefined ? { engineMldsaPubB64: engine.mldsaPub } : {}),
       })
+      if (epoch !== startEpoch) return
+      // `call_start` returns immediately with `{ talkId: null, state: 'idle' }` while the Noise WS connects.
+      // Keep `phase: 'starting'` until `connected` (or a non-idle snapshot) arrives so the Talk orb never
+      // shows "Tap the orb to speak" while its click handler stops the call.
       if (snapshot().phase === 'starting') {
+        const connected = snap.talkId !== null || snap.state !== 'idle'
         set({
           ...snapshot(),
-          phase: 'on',
+          phase: connected ? 'on' : 'starting',
           id: snap.talkId,
           session: snap.sessionId ?? session,
           state: snap.state,
@@ -441,7 +470,8 @@ export async function start(api: Api, session: string): Promise<void> {
         })
       }
     } catch (e) {
-      nativeCall = false
+      if (epoch !== startEpoch) return
+      setNativeCall(false)
       set(OFF)
       toast.error(e instanceof Error ? e.message : String(e))
     }
@@ -492,13 +522,14 @@ export async function open(api: Api, session: string | null): Promise<string> {
 export async function stop(api: Api): Promise<void> {
   if (isIos() && (nativeCall || talk.mine)) {
     if (talk.phase === 'off' || talk.phase === 'stopping') return
+    startEpoch++
     set({ ...talk, phase: 'stopping' })
     try {
       await stopNativeCall()
     } catch (e: unknown) {
       toast.error(e instanceof Error ? e.message : String(e))
     } finally {
-      nativeCall = false
+      setNativeCall(false)
       committed = false
       set(OFF)
     }

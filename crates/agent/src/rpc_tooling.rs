@@ -13,9 +13,11 @@ use rpc_core::{Server, ask};
 use runtime::{SessionId, TurnId};
 use tools::{
     AlwaysAskError, AlwaysAskState, ApprovalsState, BuiltinCategory, BuiltinsSwitchError,
-    DeleteToolCategory, GetAlwaysAsk, ListBuiltins, ListToolCategories, SetAlwaysAsk, SetApprovals,
-    SetBuiltinsDisabled, SetDefaultToolCategories, SetHidden, SetMcpCategory, SetToolCategory,
-    ToolCategoryInfo, ToolRegistry, UpsertToolCategory,
+    ComputeEffectiveTools, DeleteToolCategory, DraftToolsInput, GetAlwaysAsk, GroupState,
+    ListBuiltins, ListPrompts, ListServers, ListToolCategories, Mcp, ResetSessionToolOverrides,
+    SessionEffectiveTools, SetAlwaysAsk, SetApprovals, SetBuiltinsDisabled,
+    SetDefaultToolCategories, SetHidden, SetMcpCategory, SetSessionToolOverride, SetToolCategory,
+    ToolCategoryInfo, ToolOverrideKind, ToolRegistry, UpsertToolCategory,
 };
 use uuid::Uuid;
 
@@ -322,6 +324,32 @@ pub trait AgentToolingApi {
         &self,
         session: Option<SessionId>,
     ) -> RpcResult<Vec<ToolCategoryInfo>>;
+    /// Effective tool state and provenance reason for every category, builtin group, and MCP
+    /// server for a live `session` (or a new-chat `draft` when `session` is `None`), resolved by
+    /// the engine's exact precedence (profile stack → session overrides → harness-wide off /
+    /// `never:`) and measured for request token size.
+    #[method(name = "session_effective_tools", with_extensions)]
+    async fn session_effective_tools(
+        &self,
+        session: Option<SessionId>,
+        draft: Option<DraftToolsInput>,
+    ) -> RpcResult<SessionEffectiveTools>;
+    /// Atomically set a per-session effective state override for one builtin group
+    /// (`target_kind = "group"`), MCP server (`"mcp"`), or high-level category (`"category"`).
+    /// Harness-wide disabled / `never:` entries and base-floor `always_on` groups cannot be
+    /// overridden here.
+    #[method(name = "set_session_tool_override", with_extensions)]
+    async fn set_session_tool_override(
+        &self,
+        session: SessionId,
+        target_kind: ToolOverrideKind,
+        target_id: String,
+        state: GroupState,
+    ) -> RpcResult<()>;
+    /// Clear all per-session tool overrides on `session`, returning every group and MCP server
+    /// to its profile baseline and harness-wide settings.
+    #[method(name = "reset_session_tool_overrides", with_extensions)]
+    async fn reset_session_tool_overrides(&self, session: SessionId) -> RpcResult<()>;
     /// Create or update a custom tool category in this engine's `config.yaml`.
     #[method(name = "upsert_tool_category", with_extensions)]
     async fn upsert_tool_category(
@@ -516,6 +544,176 @@ impl AgentToolingApiServer for Server {
             return Ok(r);
         }
         ask::<ToolRegistry, _>(tools::REGISTRY_ACTOR, ListToolCategories(session)).await
+    }
+
+    async fn session_effective_tools(
+        &self,
+        ext: &Extensions,
+        session: Option<SessionId>,
+        draft: Option<DraftToolsInput>,
+    ) -> RpcResult<SessionEffectiveTools> {
+        self.authorize_opt_fwd(ext, session).await?;
+        if let Some(s) = session
+            && let Some(r) =
+                forward::route(ext, s, "session_effective_tools", (session, &draft)).await?
+        {
+            return Ok(r);
+        }
+        let mcp_servers = match rpc_core::lookup::<Mcp>(tools::MCP_ACTOR) {
+            Ok(mcp) => mcp
+                .ask(ListServers { session })
+                .await
+                .unwrap_or_default(),
+            Err(_) => Vec::new(),
+        };
+        let plugin_prompts = ask::<ToolRegistry, _>(tools::REGISTRY_ACTOR, ListPrompts).await?;
+        if let Some(sid) = session {
+            let ctx = ask::<Agents, _>(
+                agent::AGENT_ACTOR,
+                agent::GetSessionEffectiveContext { session: sid },
+            )
+            .await?;
+            let computed = ask::<ToolRegistry, _>(
+                tools::REGISTRY_ACTOR,
+                ComputeEffectiveTools {
+                    session: Some(sid),
+                    loadout: Some(ctx.loadout),
+                    fallback_overrides: Some(ctx.persisted_hidden),
+                    draft_unhidden: Vec::new(),
+                    apply_default_disabled: false,
+                    mcp_servers,
+                },
+            )
+            .await?;
+            return Ok(agent::profiles::finalize_effective_tools(
+                &self.rt.data_dir,
+                computed,
+                plugin_prompts,
+                ctx.has_messages,
+                ctx.measure_cfg.runtime_only,
+                ctx.measure_cfg.status_tool,
+                ctx.measure_cfg.has_pool,
+                &ctx.measure_cfg.model,
+            ));
+        }
+
+        // New-chat draft preview (`session == None`).
+        let draft = draft.unwrap_or_default();
+        let has_narrowing = draft.profiles.is_some()
+            || !draft.tools_extra.is_empty()
+            || !draft.never.is_empty();
+        let loadout = if has_narrowing {
+            tools::profiles::resolve_for_subject(
+                &self.rt.data_dir,
+                tools::SessionSubject::Scoped,
+                draft.profiles.as_deref(),
+                &draft.tools_extra,
+                &draft.never,
+                0,
+            )
+            .map_err(|e| {
+                ErrorObjectOwned::owned(
+                    jsonrpsee::types::error::INVALID_PARAMS_CODE,
+                    e,
+                    None::<()>,
+                )
+            })?
+        } else {
+            tools::SessionLoadout::everything(0)
+        };
+        let cfg =
+            ask::<Agents, _>(agent::AGENT_ACTOR, agent::GetProfileMeasureConfig).await?;
+        let computed = ask::<ToolRegistry, _>(
+            tools::REGISTRY_ACTOR,
+            ComputeEffectiveTools {
+                session: None,
+                loadout: Some(loadout),
+                fallback_overrides: Some(draft.overrides),
+                draft_unhidden: draft.unhidden,
+                apply_default_disabled: draft.profiles.is_none(),
+                mcp_servers,
+            },
+        )
+        .await?;
+        Ok(agent::profiles::finalize_effective_tools(
+            &self.rt.data_dir,
+            computed,
+            plugin_prompts,
+            false,
+            cfg.runtime_only,
+            cfg.status_tool,
+            cfg.has_pool,
+            &cfg.model,
+        ))
+    }
+
+    async fn set_session_tool_override(
+        &self,
+        ext: &Extensions,
+        session: SessionId,
+        target_kind: ToolOverrideKind,
+        target_id: String,
+        state: GroupState,
+    ) -> RpcResult<()> {
+        self.authorize_fwd(ext, session).await?;
+        if let Some(r) = forward::route(
+            ext,
+            session,
+            "set_session_tool_override",
+            (session, target_kind, &target_id, state),
+        )
+        .await?
+        {
+            return Ok(r);
+        }
+        let ctx = ask::<Agents, _>(
+            agent::AGENT_ACTOR,
+            agent::GetSessionEffectiveContext { session },
+        )
+        .await
+        .ok();
+        let registry = rpc_core::lookup::<ToolRegistry>(tools::REGISTRY_ACTOR)?;
+        match registry
+            .ask(SetSessionToolOverride {
+                session,
+                target_kind,
+                target_id,
+                state,
+                fallback_loadout: ctx.as_ref().map(|c| c.loadout.clone()),
+                fallback_overrides: ctx.map(|c| c.persisted_hidden),
+            })
+            .await
+        {
+            Ok(()) => Ok(()),
+            Err(kameo::error::SendError::HandlerError(msg)) => Err(ErrorObjectOwned::owned(
+                jsonrpsee::types::error::INVALID_PARAMS_CODE,
+                msg,
+                None::<()>,
+            )),
+            Err(e) => Err(ErrorObjectOwned::owned(
+                rpc_core::ASK_FAILED,
+                e.to_string(),
+                None::<()>,
+            )),
+        }
+    }
+
+    async fn reset_session_tool_overrides(
+        &self,
+        ext: &Extensions,
+        session: SessionId,
+    ) -> RpcResult<()> {
+        self.authorize_fwd(ext, session).await?;
+        if let Some(r) =
+            forward::route(ext, session, "reset_session_tool_overrides", (session,)).await?
+        {
+            return Ok(r);
+        }
+        ask::<ToolRegistry, _>(
+            tools::REGISTRY_ACTOR,
+            ResetSessionToolOverrides { session },
+        )
+        .await
     }
 
     async fn upsert_tool_category(

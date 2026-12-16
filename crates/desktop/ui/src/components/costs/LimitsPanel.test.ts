@@ -116,3 +116,36 @@ test('pace tiles: verdict by projection at reset; no chart without a reset or wi
   expect(noReset).not.toContain('of time gone')
   expect(noReset).not.toContain('by reset')
 })
+
+test('Antigravity (agy) renders its own provider card with remaining % buckets, unused epoch slots, and cli age', () => {
+  const H = 3_600_000
+  const html = render({
+    generated_at_ms: NOW,
+    budgets: [],
+    providers: [
+      provider('agy:cli', 'Antigravity', {
+        provider: 'agy',
+        auth: 'cli',
+        plan: 'Google AI Ultra',
+        source: 'agy cli',
+        observed_at_ms: NOW - 180_000,
+        windows: [
+          { id: 'gemini:weekly', label: 'Gemini · Weekly', used_fraction: 0.23, resets_at_ms: NOW + 4 * 24 * H, window_secs: 604_800, history: [] },
+          { id: 'gemini:five_hour', label: 'Gemini · 5-hour', used_fraction: 0.06, resets_at_ms: NOW + 2 * H, window_secs: 18_000, history: [] },
+          { id: 'claude_gpt:weekly', label: 'Claude & GPT · Weekly', used_fraction: 0, resets_at_ms: null, window_secs: 604_800, history: [] },
+          { id: 'claude_gpt:five_hour', label: 'Claude & GPT · 5-hour', used_fraction: 0, resets_at_ms: null, window_secs: 18_000, history: [] },
+        ],
+      }),
+    ],
+  })
+  expect(html).toContain('Antigravity')
+  expect(html).toContain('cli · Google AI Ultra')
+  expect(html).toContain('Gemini · Weekly')
+  expect(html).toContain('77%')
+  expect(html).toContain('Gemini · 5-hour')
+  expect(html).toContain('94%')
+  expect(html).toContain('Claude &amp; GPT · Weekly')
+  expect(html).toContain('100%')
+  expect(html).toContain('unused')
+  expect(html).toContain('agy cli · observed 3 min ago')
+})

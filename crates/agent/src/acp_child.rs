@@ -191,6 +191,20 @@ pub struct AcpChild {
     /// Handle to the owning supervisor actor for usage-limit model fallback
     /// (01a25e20-27c3); avoids depending on global `AGENT_ACTOR` registration in tests.
     supervisor: Option<ActorRef<Agents>>,
+    /// Engine-wide limits hub (`LimitsHub::global()` in prod; injectable in tests).
+    limits: crate::limits::LimitsHub,
+    /// Active registration guard while this local child runs `agy acp`.
+    agy_guard: Option<crate::limits::AgySessionGuard>,
+    /// Silent ACP `/usage` probe in flight when `available_commands_update`
+    /// advertised `"usage"` on a live local `agy` child.
+    agy_usage_probe: Option<AgyUsageProbe>,
+}
+
+/// In-flight silent `/usage` command sent over a live `agy` ACP session that
+/// explicitly advertised `"usage"` in `available_commands_update`.
+struct AgyUsageProbe {
+    prompt_id: u64,
+    text: String,
 }
 
 /// Why theuth itself cancelled the prompt in flight (06 §8.6): not a stop —
@@ -737,7 +751,17 @@ impl AcpChild {
             pause_all_waiter: None,
             clock: crate::clock::system_clock(),
             supervisor: None,
+            limits: crate::limits::LimitsHub::global().clone(),
+            agy_guard: None,
+            agy_usage_probe: None,
         }
+    }
+
+    /// Inject the limits hub fed by `agy` ACP `/usage` observations (defaults to `LimitsHub::global()`).
+    #[must_use]
+    pub fn with_limits(mut self, limits: crate::limits::LimitsHub) -> Self {
+        self.limits = limits;
+        self
     }
 
     /// Inject the clock used for usage-limit parking timers.
@@ -2199,10 +2223,81 @@ impl AcpChild {
         }
     }
 
+    /// True when this local `agy` child advertised a `/usage` slash command in
+    /// `available_commands_update`.
+    fn has_agy_acp_usage_command(&self) -> bool {
+        self.agy_guard.is_some()
+            && self
+                .harness_commands
+                .iter()
+                .any(|c| c.name.eq_ignore_ascii_case("usage"))
+    }
+
+    /// Parse any tab-separated `agy` quota rows from `text` and record them on
+    /// [`Self::limits`] under `"agy acp"`. Returns `true` when valid quota rows
+    /// were observed.
+    fn observe_agy_quota_text(&self, text: &str) -> bool {
+        if self.agy_guard.is_none() {
+            return false;
+        }
+        let Some(mut data) = crate::limits::agy::parse_usage_output(text) else {
+            return false;
+        };
+        if data.plan.is_none() {
+            data.plan = self
+                .harness
+                .as_ref()
+                .and_then(|h| h.antigravity_tier().map(str::to_owned));
+        }
+        self.limits
+            .observe_agy(data, "agy acp", self.clock.now_ms());
+        true
+    }
+
+    /// When this live local `agy` child explicitly advertised `/usage` in
+    /// `available_commands_update`, is idle, and the cache is due, send a
+    /// silent `/usage` command over the existing ACP session (no model call,
+    /// no transcript persistence).
+    fn maybe_probe_agy_usage(&mut self, me: &ActorRef<Self>) {
+        if !self.has_agy_acp_usage_command()
+            || self.turn.is_some()
+            || !self.queue.is_empty()
+            || self.agy_usage_probe.is_some()
+            || self.paused_for_turn()
+        {
+            return;
+        }
+        if !self.limits.agy_needs_refresh(self.clock.now_ms()) {
+            return;
+        }
+        let Some(harness) = self.harness.clone() else {
+            return;
+        };
+        self.prompts += 1;
+        let id = self.prompts;
+        self.agy_usage_probe = Some(AgyUsageProbe {
+            prompt_id: id,
+            text: String::new(),
+        });
+        let me = me.clone();
+        tokio::spawn(async move {
+            let r = match tokio::time::timeout(
+                crate::limits::agy::CLI_TIMEOUT,
+                harness.prompt("/usage".to_owned()),
+            )
+            .await
+            {
+                Ok(res) => res,
+                Err(_) => Err("acp /usage timed out".into()),
+            };
+            let _ = me.tell(PromptDone { id, r }).await;
+        });
+    }
+
     /// Start the next queued input, if idle — after any option change queued
     /// during the turn just ended (75 §8), so it precedes the prompt on the wire.
     async fn next(&mut self, me: &ActorRef<Self>) {
-        if self.turn.is_none() && self.harness.is_some() {
+        if self.turn.is_none() && self.agy_usage_probe.is_none() && self.harness.is_some() {
             // Change B (`pause_all` safety net): while paused, do not dequeue
             // or send `session/prompt` unless this child is owner-driven and the
             // front item is authorized.
@@ -2276,6 +2371,8 @@ impl AcpChild {
     /// ask waiting outside a live turn and take the materialised skills
     /// back out of the cwd (75 §4).
     fn close_harness(&mut self) {
+        self.agy_guard = None;
+        self.agy_usage_probe = None;
         if let Some(h) = self.harness.take() {
             h.close();
         }
@@ -2840,6 +2937,16 @@ impl Message<Connected> for AcpChild {
                     self.apply_meter(zero).await;
                 }
                 self.harness = Some(h);
+                if !self.remote
+                    && let Some(h) = &self.harness
+                    && h.antigravity_variant() == Some(acp::antigravity::Variant::Cli)
+                {
+                    if let Some(tier) = h.antigravity_tier() {
+                        self.limits.set_agy_plan(tier);
+                    }
+                    self.agy_guard = Some(self.limits.register_agy_session());
+                    self.limits.kick(Some("agy"));
+                }
                 // Apply any option choices recorded while parked or connecting
                 // BEFORE publishing the active model or starting the next prompt.
                 self.apply_connect_pending_options().await;
@@ -2945,7 +3052,11 @@ impl AcpChild {
         if !paused_hold && !can_steer {
             self.end_continuation().await;
         }
-        if self.harness.is_none() || self.turn.is_some() || paused_hold {
+        if self.harness.is_none()
+            || self.turn.is_some()
+            || self.agy_usage_probe.is_some()
+            || paused_hold
+        {
             // Only inputs waiting behind an active turn, a pause hold, or an
             // already-queued input are queued steers (`InputQueued`). The first
             // input on a freshly connecting idle harness (`self.harness.is_none()`
@@ -3151,7 +3262,11 @@ impl AcpChild {
         if !paused_hold && self.steer.mode == acp::SteerMode::Queue {
             self.end_continuation().await;
         }
-        if self.harness.is_none() || self.turn.is_some() || paused_hold {
+        if self.harness.is_none()
+            || self.turn.is_some()
+            || self.agy_usage_probe.is_some()
+            || paused_hold
+        {
             self.queue.push_back(q);
             if paused_hold {
                 self.arm_pause_all_waiter(&me);
@@ -3265,6 +3380,7 @@ impl Message<Update> for AcpChild {
                 ..
             } => {
                 self.set_harness_commands(u.available_commands).await;
+                self.maybe_probe_agy_usage(&me);
             }
             Update::Session {
                 update: SessionUpdate::UsageUpdate(u),
@@ -3283,6 +3399,16 @@ impl Message<Update> for AcpChild {
                 }
             }
             Update::Session { update, .. } => {
+                // Silent `/usage` probe in flight on a live `agy` child: collect
+                // only its text chunks without opening a turn or persisting anything.
+                if self.turn.is_none()
+                    && let Some(probe) = &mut self.agy_usage_probe
+                {
+                    if let SessionUpdate::AgentMessageChunk(chunk) = update {
+                        probe.text.push_str(&acp::content_block_text(&chunk.content));
+                    }
+                    return;
+                }
                 // 141 §7.2 item 3: omp task rows ride the parent's tool frames;
                 // announce them, then let the frame reach the parent's card.
                 self.observed_task_frame(&update, &me).await;
@@ -3342,6 +3468,19 @@ impl Message<PromptDone> for AcpChild {
         ctx: &mut Context<Self, Self::Reply>,
     ) {
         let me = ctx.actor_ref().clone();
+        if self
+            .agy_usage_probe
+            .as_ref()
+            .is_some_and(|p| p.prompt_id == id)
+        {
+            if let Some(probe) = self.agy_usage_probe.take()
+                && r.is_ok()
+            {
+                let _ = self.observe_agy_quota_text(&probe.text);
+            }
+            self.next(&me).await;
+            return;
+        }
         // 06 §8.6: a prompt a queue-mode nudge superseded, or one of an
         // earlier turn: its usage counts for this turn when it was this
         // turn's; only the newest prompt's response ends the turn.
@@ -3393,7 +3532,24 @@ impl Message<PromptDone> for AcpChild {
                         Park::Declined => {}
                     }
                 }
+                let turn_text = if self.agy_guard.is_some() {
+                    self.turn.as_ref().map(|t| t.text.clone())
+                } else {
+                    None
+                };
                 self.finish(&stop, None).await;
+                if self.agy_guard.is_some() {
+                    let observed = turn_text
+                        .as_deref()
+                        .is_some_and(|t| self.observe_agy_quota_text(t));
+                    if !observed {
+                        if self.has_agy_acp_usage_command() {
+                            self.maybe_probe_agy_usage(&me);
+                        } else {
+                            self.limits.kick(Some("agy"));
+                        }
+                    }
+                }
             }
             Err(e) => {
                 // 06 §8.6: a harness that answers our own cancel with an
@@ -3571,6 +3727,7 @@ impl Message<ParkIfIdle> for AcpChild {
             process: !self.remote,
             connected: self.harness.is_some(),
             busy: self.turn.is_some()
+                || self.agy_usage_probe.is_some()
                 || !self.queue.is_empty()
                 || self.respawn.is_some()
                 || !self.pending_options.is_empty(),
@@ -9750,6 +9907,116 @@ reports:
         assert!(
             rig.fake.from_client.try_recv().is_err(),
             "a stopped park must never re-prompt"
+        );
+    }
+
+    #[tokio::test]
+    async fn agy_acp_reuses_live_session_for_usage_only_when_advertised() {
+        use agent_client_protocol::v1::schema::{
+            AvailableCommand, AvailableCommandsUpdate, Implementation,
+        };
+
+        // Case 1: `agy acp` advertises `usage` -> probes `/usage` silently over ACP
+        // and populates `LimitsHub` without persisting any turn or messages.
+        let hub = crate::limits::LimitsHub::default();
+        let hub_clone = hub.clone();
+        let mut rig = Rig::tuned(
+            Duration::from_secs(60),
+            move |c| {
+                c.remote = false;
+                c.limits = hub_clone;
+            },
+            false,
+        )
+        .await;
+        // Handshake as Antigravity ACP Server 1.5.20 with tier metadata.
+        let m = rig.fake.next().await;
+        assert_eq!(m["method"], "initialize");
+        let mut init = InitializeResponse::new(ProtocolVersion::V1);
+        init.agent_info = Some(Implementation::new("Antigravity ACP Server", "1.5.20"));
+        rig.fake.respond(&m["id"], init);
+        let m = rig.fake.next().await;
+        assert_eq!(m["method"], "session/new");
+        let mut r =
+            NewSessionResponse::new(agent_client_protocol::v1::schema::SessionId::new("s1"));
+        r.meta = Some(
+            serde_json::from_value(json!({
+                "antigravity": { "tier": { "name": "Google AI Ultra", "id": "g1-ultra-tier" } }
+            }))
+            .unwrap(),
+        );
+        rig.fake.respond(&m["id"], r);
+
+        // Advertise `/usage` in `available_commands_update`.
+        rig.fake
+            .update(SessionUpdate::AvailableCommandsUpdate(
+                AvailableCommandsUpdate::new(vec![AvailableCommand::new(
+                    "usage",
+                    "Show context and quota usage",
+                )]),
+            ));
+
+        let (id, text) = tokio::time::timeout(Duration::from_secs(5), rig.fake.prompt())
+            .await
+            .expect("expected silent ACP /usage prompt");
+        assert_eq!(text, "/usage");
+        rig.fake.update(chunk(
+            "Gemini Models\tWeekly Limit Remaining\t77%\t2026-12-21T10:34:23Z\n\
+             Gemini Models\tFive Hour Limit Remaining\t94%\t2026-12-16T14:36:13Z\n\
+             Claude and GPT models\tWeekly Limit Remaining\t100%\t1970-01-01T00:00:00Z\n\
+             Claude and GPT models\tFive Hour Limit Remaining\t100%\t1970-01-01T00:00:00Z\n",
+        ));
+        rig.fake.end_turn(&id);
+
+        // Wait until `LimitsHub` receives the observation.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let snap = hub.snapshot();
+            if let Some(row) = snap.providers.iter().find(|p| p.id == "agy:cli") {
+                assert_eq!(row.source, "agy acp");
+                assert_eq!(row.plan.as_deref(), Some("Google AI Ultra"));
+                assert_eq!(row.windows.len(), 4);
+                assert!((row.windows[0].used_fraction - 0.23).abs() < 1e-9);
+                assert_eq!(row.windows[2].resets_at_ms, None);
+                break;
+            }
+            assert!(tokio::time::Instant::now() < deadline, "agy:cli not populated");
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        assert!(
+            rig.rows().await.is_empty(),
+            "silent ACP /usage probe must not pollute the chat transcript"
+        );
+
+        // Case 2: `agy acp` does NOT advertise `usage` -> must never send `/usage`.
+        let hub2 = crate::limits::LimitsHub::default();
+        let hub2_clone = hub2.clone();
+        let mut rig2 = Rig::tuned(
+            Duration::from_secs(60),
+            move |c| {
+                c.remote = false;
+                c.limits = hub2_clone;
+            },
+            false,
+        )
+        .await;
+        rig2.fake
+            .handshake(
+                vec![],
+                Some(Implementation::new("Antigravity ACP Server", "1.5.20")),
+            )
+            .await;
+        rig2.fake
+            .update(SessionUpdate::AvailableCommandsUpdate(
+                AvailableCommandsUpdate::new(vec![AvailableCommand::new(
+                    "compact",
+                    "Compact conversation",
+                )]),
+            ));
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert!(
+            rig2.fake.from_client.try_recv().is_err(),
+            "must NOT send session/prompt(/usage) when usage is not advertised"
         );
     }
 }
