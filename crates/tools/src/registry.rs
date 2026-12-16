@@ -2319,12 +2319,170 @@ impl ToolRegistry {
 
     /// `name` is hidden for the session or an ancestor (by name, or its MCP server by
     /// [`mcp_server_key`]), is an MCP tool the session's agent may not see (67 §6.3), is
-    /// outside a contact session's allowlist (183 Z3-R2), or is a builtin switched off by
-    /// a builtin switch (206: [`Self::builtin_switched`]).
+    /// outside a contact session's allowlist (183 Z3-R2), is blocked by a profile loadout or
+    /// per-session override, or is a builtin switched off by a builtin switch (206).
+    ///
+    /// Precedence: harness-wide / `never:` / allowlist / env guard ALWAYS win; then per-session
+    /// overrides (`on:tool:`, `<tool>`, `on:cat:`/`ask:cat:`/`cat:`, `on:mcp:`/`ask:mcp:`/`mcp:`,
+    /// `tcat:`); then the frozen profile loadout baseline.
     fn is_hidden(&self, id: SessionId, name: &str) -> bool {
-        self.builtin_switched(id, name)
-            || self.hidden_apart_from_switch(id, name)
-            || self.loadout_blocks_tool(id, name).is_some()
+        if !self.allowlist_admits(id, name) {
+            return true;
+        }
+        if let Some(hidden) = self.env_mcp_visibility(id, name) {
+            return hidden;
+        }
+        if self.mcp_hidden(id, name) {
+            return true;
+        }
+        let Some(tool) = self.tools.get(name) else {
+            return self.hidden_apart_from_switch(id, name);
+        };
+        let loadout = self.effective_loadout(id);
+        let chain = self.hidden_chain(id);
+        match tool.source() {
+            ToolSource::Native { .. } => {
+                let group = builtins::category_of(name);
+                // 1. Harness-wide off (`tools.builtins.disabled`) ALWAYS wins.
+                if !self.builtins_disabled.is_empty()
+                    && builtins::set_hides_tool(&self.builtins_disabled, name, group)
+                {
+                    return true;
+                }
+                // 2. Profile `never:` ALWAYS wins (except BASE_TOOLS floor).
+                if !crate::profiles::is_base_tool(name)
+                    && loadout.is_some_and(|l| {
+                        !l.is_everything
+                            && (l.never_tools.contains(name) || l.never_groups.contains(group))
+                    })
+                {
+                    return true;
+                }
+                // 3. Per-session single-tool override.
+                if let Some(on) = crate::effective_tools::single_tool_override_in_chain(&chain, name)
+                {
+                    return !on;
+                }
+                // 4. Per-session group override (`on:cat:`, `ask:cat:`, `cat:` / alias),
+                //    which takes precedence over a covering `tcat:<category>` hide.
+                let on_key = crate::effective_tools::on_group_key(group);
+                let ask_key = crate::effective_tools::ask_group_key(group);
+                for set in &chain {
+                    if set.contains(&on_key) {
+                        return false;
+                    }
+                    if set.contains(&ask_key) || builtins::set_hides_tool_by_category(set, name, group) {
+                        return true;
+                    }
+                }
+                // 5. High-level category hide `tcat:<effective_category>`.
+                if let Some(cat_id) = self.effective_category_of(name) {
+                    let tcat = categories::tool_category_key(&cat_id);
+                    if chain.iter().any(|set| set.contains(&tcat)) {
+                        return true;
+                    }
+                }
+                // 6. Profile loadout baseline.
+                loadout.is_some_and(|l| !l.is_everything && l.native_tool_refusal(name).is_some())
+            }
+            ToolSource::Mcp { server, .. } => {
+                // 1. Profile `never:` ALWAYS wins.
+                if loadout.is_some_and(|l| {
+                    !l.is_everything
+                        && (l.never_tools.contains(name)
+                            || l.never_all_mcp
+                            || l.never_mcp.contains(&server))
+                }) {
+                    return true;
+                }
+                // 2. Per-session single-tool override.
+                if let Some(on) = crate::effective_tools::single_tool_override_in_chain(&chain, name)
+                {
+                    return !on;
+                }
+                // 3. Per-session MCP server / category override.
+                let assigned_cat = self.categories.mcp_assignments.get(&server).map(String::as_str);
+                match crate::effective_tools::mcp_override_in_chain(&chain, &server, assigned_cat) {
+                    crate::effective_tools::McpOverride::On => return false,
+                    crate::effective_tools::McpOverride::Ask
+                    | crate::effective_tools::McpOverride::OffByServer
+                    | crate::effective_tools::McpOverride::OffByCategory => return true,
+                    crate::effective_tools::McpOverride::None => {}
+                }
+                // 4. Profile loadout baseline.
+                loadout.is_some_and(|l| {
+                    !l.is_everything && l.mcp_tool_refusal(&server, name).is_some()
+                })
+            }
+            ToolSource::Plugin { name: plugin, .. } => {
+                let key = crate::mcp::plugin_server_key(&plugin);
+                if loadout.is_some_and(|l| {
+                    !l.is_everything
+                        && (l.never_tools.contains(name)
+                            || l.never_all_mcp
+                            || l.never_mcp.contains(&key))
+                }) {
+                    return true;
+                }
+                if let Some(on) = crate::effective_tools::single_tool_override_in_chain(&chain, name)
+                {
+                    return !on;
+                }
+                match crate::effective_tools::mcp_override_in_chain(&chain, &key, None) {
+                    crate::effective_tools::McpOverride::On => return false,
+                    crate::effective_tools::McpOverride::Ask
+                    | crate::effective_tools::McpOverride::OffByServer
+                    | crate::effective_tools::McpOverride::OffByCategory => return true,
+                    crate::effective_tools::McpOverride::None => {}
+                }
+                loadout.is_some_and(|l| !l.is_everything && l.mcp_tool_refusal(&key, name).is_some())
+            }
+        }
+    }
+
+    /// Refusal reason when a tool is hidden specifically due to a session `ask:` override.
+    fn session_ask_refusal(&self, session: SessionId, name: &str) -> Option<String> {
+        let tool = self.tools.get(name)?;
+        let chain = self.hidden_chain(session);
+        match tool.source() {
+            ToolSource::Native { .. } => {
+                let group = builtins::category_of(name);
+                let cat_id = categories::default_category_for_group(group);
+                if matches!(
+                    crate::effective_tools::group_override_in_chain(&chain, group, cat_id),
+                    crate::effective_tools::GroupOverride::Ask
+                ) {
+                    return Some(format!(
+                        "{name} belongs to on-request group `{group}`; call load_group(\"{group}\") first"
+                    ));
+                }
+                None
+            }
+            ToolSource::Mcp { server, .. } => {
+                let assigned = self.categories.mcp_assignments.get(&server).map(String::as_str);
+                if matches!(
+                    crate::effective_tools::mcp_override_in_chain(&chain, &server, assigned),
+                    crate::effective_tools::McpOverride::Ask
+                ) {
+                    return Some(format!(
+                        "{name} belongs to on-request MCP server `mcp:{server}`"
+                    ));
+                }
+                None
+            }
+            ToolSource::Plugin { name: plugin, .. } => {
+                let key = crate::mcp::plugin_server_key(&plugin);
+                if matches!(
+                    crate::effective_tools::mcp_override_in_chain(&chain, &key, None),
+                    crate::effective_tools::McpOverride::Ask
+                ) {
+                    return Some(format!(
+                        "{name} belongs to on-request plugin `mcp:{key}`"
+                    ));
+                }
+                None
+            }
+        }
     }
 
     /// 245: effective frozen loadout for `id`, walking `parents` if the child has none of its own.
@@ -2441,7 +2599,7 @@ impl ToolRegistry {
 
     /// 206: builtin `name` is off by a builtin switch: its name or category key (or legacy
     /// alias) is in the harness-wide set, or its category key (or legacy alias) is in the hidden
-    /// set of `id` or an ancestor. A hide by plain name is [`Self::is_hidden`]'s own business.
+    /// set of `id` or an ancestor (unless explicitly turned back on by `on:cat:<g>` or `on:tool:`).
     /// MCP tools: never.
     fn builtin_switched(&self, mut id: SessionId, name: &str) -> bool {
         let mut group: Option<Option<&'static str>> = None;
@@ -2467,8 +2625,20 @@ impl ToolRegistry {
         {
             return true;
         }
+        let on_tool = crate::effective_tools::on_tool_key(name);
+        let on_group = group().map(crate::effective_tools::on_group_key);
+        let ask_group = group().map(crate::effective_tools::ask_group_key);
         loop {
             if let Some(h) = self.hidden.get(&id) {
+                if h.contains(&on_tool) {
+                    return false;
+                }
+                if on_group.as_ref().is_some_and(|k| h.contains(k)) {
+                    return false;
+                }
+                if ask_group.as_ref().is_some_and(|k| h.contains(k)) {
+                    return true;
+                }
                 if h.iter().any(|k| k.starts_with(BUILTIN_CATEGORY_PREFIX))
                     && let Some(g) = group()
                     && builtins::set_hides_tool_by_category(h, name, g)
@@ -2491,8 +2661,8 @@ impl ToolRegistry {
     }
 
     /// 244: whether builtin group `group_id` is hidden for `session` (harness-wide
-    /// `builtins_disabled`, session/ancestor `cat:<group>` or legacy alias, or session/ancestor
-    /// `tcat:<category>` covering the group).
+    /// `builtins_disabled`, agent `never_groups`, per-session overrides `on:cat:`/`ask:cat:`/
+    /// `cat:`/`tcat:`, or profile loadout where the group is `off` or unloaded `on_request`).
     pub(crate) fn is_group_hidden(&self, session: Option<SessionId>, group_id: &str) -> bool {
         if builtins::set_hides_group(&self.builtins_disabled, group_id) {
             return true;
@@ -2500,28 +2670,26 @@ impl ToolRegistry {
         let Some(sid) = session else {
             return false;
         };
-        if let Some(loadout) = self.effective_loadout(sid)
+        let loadout = self.effective_loadout(sid);
+        if loadout.is_some_and(|l| !l.is_everything && l.never_groups.contains(group_id)) {
+            return true;
+        }
+        let chain = self.hidden_chain(sid);
+        let cat_id = categories::default_category_for_group(group_id);
+        match crate::effective_tools::group_override_in_chain(&chain, group_id, cat_id) {
+            crate::effective_tools::GroupOverride::On => return false,
+            crate::effective_tools::GroupOverride::Ask
+            | crate::effective_tools::GroupOverride::OffByGroup
+            | crate::effective_tools::GroupOverride::OffByCategory => return true,
+            crate::effective_tools::GroupOverride::None => {}
+        }
+        if let Some(loadout) = loadout
             && !loadout.is_everything
             && loadout.effective_group_state(group_id) != crate::profiles::GroupState::Included
         {
             return true;
         }
-        let chain = self.hidden_chain(sid);
-        if chain
-            .iter()
-            .any(|set| builtins::set_hides_group(set, group_id))
-        {
-            return true;
-        }
-        if group_id == "interaction" {
-            // `interaction` splits across `comms` (`message_user`) and `harness` (`ask_user`).
-            let comms = categories::tool_category_key("comms");
-            let harness = categories::tool_category_key("harness");
-            return chain.iter().any(|s| s.contains(&comms))
-                && chain.iter().any(|s| s.contains(&harness));
-        }
-        let tcat = categories::tool_category_key(categories::default_category_for_group(group_id));
-        chain.iter().any(|set| set.contains(&tcat))
+        false
     }
 
     /// 206: the hidden sets of `id` and its ancestors, nearest first.
@@ -4728,6 +4896,57 @@ impl Message<LoadGroup> for ToolRegistry {
     type Reply = Result<crate::profiles::LoadGroupResult, String>;
 
     async fn handle(&mut self, m: LoadGroup, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        let trimmed = m.group.trim();
+        let norm = trimmed
+            .strip_prefix(BUILTIN_CATEGORY_PREFIX)
+            .unwrap_or(trimmed);
+        // If a per-session `ask:cat:<group>` override made this group on-request, promote it to
+        // on via the session override set (keeping the frozen loadout intact).
+        let ask_key = crate::effective_tools::ask_group_key(norm);
+        if builtins::category(norm).is_some()
+            && self
+                .hidden
+                .get(&m.session)
+                .is_some_and(|set| set.contains(&ask_key))
+        {
+            let cat_id = categories::default_category_for_group(norm);
+            let cat_hidden = {
+                let chain = self.hidden_chain(m.session);
+                let tcat = categories::tool_category_key(cat_id);
+                chain.iter().any(|s| s.contains(&tcat))
+            };
+            let base_included = self
+                .effective_loadout(m.session)
+                .is_none_or(|l| {
+                    l.is_everything
+                        || l.effective_group_state(norm) == crate::profiles::GroupState::Included
+                });
+            let set = self.hidden.entry(m.session).or_default();
+            set.remove(&ask_key);
+            if cat_hidden || !base_included {
+                set.insert(crate::effective_tools::on_group_key(norm));
+            }
+            let mut names: Vec<String> = set.iter().cloned().collect();
+            names.sort();
+            if names.is_empty() {
+                self.hidden.remove(&m.session);
+            }
+            self.hidden_epoch += 1;
+            self.journal.hidden(m.session, names).await;
+            let loadout = self
+                .effective_loadout(m.session)
+                .cloned()
+                .unwrap_or_else(|| crate::profiles::SessionLoadout::everything(m.loaded_at_ms));
+            return Ok(crate::profiles::LoadGroupResult {
+                outcome: crate::profiles::LoadGroupOutcome::Loaded(
+                    crate::profiles::LoadedGroupEvent {
+                        group: norm.to_owned(),
+                        loaded_at_ms: m.loaded_at_ms,
+                    },
+                ),
+                loadout,
+            });
+        }
         let mut loadout = self
             .effective_loadout(m.session)
             .cloned()
@@ -4738,6 +4957,525 @@ impl Message<LoadGroup> for ToolRegistry {
             self.hidden_epoch += 1;
         }
         Ok(crate::profiles::LoadGroupResult { outcome, loadout })
+    }
+}
+
+/// `ask` → `Option<SessionLoadout>`: effective loadout for `session` with per-session
+/// overrides (`on:cat:`, `ask:cat:`, `cat:`, `tcat:`) and `builtins_disabled` folded in,
+/// used by the turn loop to build `## On-request tool groups` and decide whether to offer
+/// `load_group`. Returns `None` when the session is effectively unrestricted with no
+/// on-request groups.
+#[derive(Clone, Copy, Debug)]
+pub struct GetEffectiveLoadout(pub SessionId);
+
+impl Message<GetEffectiveLoadout> for ToolRegistry {
+    type Reply = Option<crate::profiles::SessionLoadout>;
+
+    async fn handle(
+        &mut self,
+        GetEffectiveLoadout(session): GetEffectiveLoadout,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let base = self.effective_loadout(session);
+        let chain = self.hidden_chain(session);
+        if base.is_none() && chain.is_empty() && self.builtins_disabled.is_empty() {
+            return None;
+        }
+        // Build native tools by group for accurate `always_on`/`harness_off` checks.
+        let mut by_group: HashMap<&'static str, Vec<String>> = HashMap::new();
+        for (name, tool) in &self.tools {
+            if matches!(tool.source(), ToolSource::Native { .. }) {
+                by_group
+                    .entry(builtins::category_of(name))
+                    .or_default()
+                    .push(name.clone());
+            }
+        }
+        let mut eff_groups: BTreeMap<String, crate::profiles::GroupState> = BTreeMap::new();
+        let mut any_non_included = false;
+        for cat_def in CATEGORIES {
+            let cat_id = categories::default_category_for_group(cat_def.id);
+            let tools_in_group = by_group.remove(cat_def.id).unwrap_or_default();
+            let resolved = crate::effective_tools::resolve_group_state(
+                cat_def.id,
+                cat_id,
+                &tools_in_group,
+                &self.builtins_disabled,
+                base,
+                &chain,
+            );
+            if resolved.effective_state != crate::profiles::GroupState::Included {
+                any_non_included = true;
+            }
+            eff_groups.insert(cat_def.id.to_owned(), resolved.effective_state);
+        }
+        if base.is_none() && !any_non_included {
+            return None;
+        }
+        let mut out = base
+            .cloned()
+            .unwrap_or_else(|| crate::profiles::SessionLoadout::everything(0));
+        out.groups = eff_groups;
+        if any_non_included {
+            out.is_everything = false;
+        }
+        // Preserve already-loaded history while letting `groups` reflect overrides directly.
+        out.loaded_on_request.retain(|ev| {
+            out.groups
+                .get(&ev.group)
+                .copied()
+                .is_some_and(|s| s == crate::profiles::GroupState::Included)
+        });
+        Some(out)
+    }
+}
+
+/// `ask` → `ComputedEffectiveTools`: resolve every category, builtin group, and MCP server
+/// using the registry's exact precedence (profile stack → session overrides → harness-wide
+/// off / `never:`) for a live `session` or a draft preview (`session == None`).
+#[derive(Clone, Debug)]
+pub struct ComputeEffectiveTools {
+    /// Target live session, or `None` for a new-chat draft preview.
+    pub session: Option<SessionId>,
+    /// Baseline profile loadout (`None` = use live session's loadout from registry, else Everything).
+    pub loadout: Option<crate::profiles::SessionLoadout>,
+    /// Fallback/draft override keys when `session` is `None` or a cold session not yet in `self.hidden`.
+    pub fallback_overrides: Option<Vec<String>>,
+    /// Draft `unhidden` keys (default-disabled `tcat:` keys explicitly cleared in draft).
+    pub draft_unhidden: Vec<String>,
+    /// Whether to seed `tools.categories.default_disabled` into a draft (`session == None` with no narrowing profile).
+    pub apply_default_disabled: bool,
+    /// Configured MCP servers from the `Mcp` actor (empty if `MCP_ACTOR` is absent).
+    pub mcp_servers: Vec<crate::mcp::McpServer>,
+}
+
+impl Message<ComputeEffectiveTools> for ToolRegistry {
+    type Reply = crate::effective_tools::ComputedEffectiveTools;
+
+    async fn handle(
+        &mut self,
+        m: ComputeEffectiveTools,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let catalog: Vec<(ToolSpec, ToolSource)> = self
+            .tools
+            .values()
+            .filter(|t| t.model_visible())
+            .map(|t| (t.spec(), t.source()))
+            .collect();
+
+        if let Some(sid) = m.session {
+            let loadout_ref = m.loadout.as_ref().or_else(|| self.effective_loadout(sid));
+            let live_chain = self.hidden_chain(sid);
+            if !live_chain.is_empty() || m.fallback_overrides.is_none() {
+                return crate::effective_tools::compute_effective_tools(
+                    Some(sid),
+                    loadout_ref,
+                    &live_chain,
+                    &self.builtins_disabled,
+                    &self.categories,
+                    &catalog,
+                    &m.mcp_servers,
+                );
+            }
+            let fallback: HashSet<String> = m
+                .fallback_overrides
+                .unwrap_or_default()
+                .into_iter()
+                .collect();
+            let chain: Vec<&HashSet<String>> = if fallback.is_empty() {
+                Vec::new()
+            } else {
+                vec![&fallback]
+            };
+            return crate::effective_tools::compute_effective_tools(
+                Some(sid),
+                loadout_ref,
+                &chain,
+                &self.builtins_disabled,
+                &self.categories,
+                &catalog,
+                &m.mcp_servers,
+            );
+        }
+
+        // Draft preview (`session == None`).
+        let mut draft_set: HashSet<String> = HashSet::new();
+        if m.apply_default_disabled {
+            let unhidden: HashSet<&str> = m.draft_unhidden.iter().map(String::as_str).collect();
+            for cat_id in &self.categories.default_disabled {
+                let key = categories::tool_category_key(cat_id);
+                if !unhidden.contains(key.as_str()) {
+                    draft_set.insert(key);
+                }
+            }
+        }
+        if let Some(overrides) = m.fallback_overrides {
+            draft_set.extend(overrides);
+        }
+        let chain: Vec<&HashSet<String>> = if draft_set.is_empty() {
+            Vec::new()
+        } else {
+            vec![&draft_set]
+        };
+        crate::effective_tools::compute_effective_tools(
+            None,
+            m.loadout.as_ref(),
+            &chain,
+            &self.builtins_disabled,
+            &self.categories,
+            &catalog,
+            &m.mcp_servers,
+        )
+    }
+}
+
+/// `ask` → `Result<(), String>`: apply one atomic per-session override for a builtin group,
+/// MCP server, or high-level category.
+#[derive(Clone, Debug)]
+pub struct SetSessionToolOverride {
+    /// Target session.
+    pub session: SessionId,
+    /// Kind of target (`group`, `mcp`, or `category`).
+    pub target_kind: crate::effective_tools::ToolOverrideKind,
+    /// Group id, bare MCP server name, or high-level category id.
+    pub target_id: String,
+    /// Desired effective state (`included`, `on_request`, or `off`).
+    pub state: crate::profiles::GroupState,
+    /// Optional fallback loadout for a cold session not yet installed on `ToolRegistry`.
+    pub fallback_loadout: Option<crate::profiles::SessionLoadout>,
+    /// Optional persisted `hidden_tools` for a cold session not yet in `self.hidden`.
+    pub fallback_overrides: Option<Vec<String>>,
+}
+
+impl Message<SetSessionToolOverride> for ToolRegistry {
+    type Reply = Result<(), String>;
+
+    async fn handle(
+        &mut self,
+        m: SetSessionToolOverride,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        // Hydrate cold session overrides if registry does not hold them yet.
+        if !self.hidden.contains_key(&m.session)
+            && let Some(persisted) = m.fallback_overrides
+            && !persisted.is_empty()
+        {
+            self.hidden
+                .insert(m.session, persisted.into_iter().collect());
+        }
+        let loadout = self
+            .effective_loadout(m.session)
+            .cloned()
+            .or(m.fallback_loadout);
+
+        // Precompute registered native tools by builtin group.
+        let mut native_by_group: HashMap<&'static str, Vec<String>> = HashMap::new();
+        let mut mcp_tools_by_server: HashMap<String, Vec<String>> = HashMap::new();
+        for (name, tool) in &self.tools {
+            match tool.source() {
+                ToolSource::Native { .. } => {
+                    native_by_group
+                        .entry(builtins::category_of(name))
+                        .or_default()
+                        .push(name.clone());
+                }
+                ToolSource::Mcp { server, .. } => {
+                    mcp_tools_by_server
+                        .entry(server)
+                        .or_default()
+                        .push(name.clone());
+                }
+                ToolSource::Plugin { .. } => {}
+            }
+        }
+
+        let clean_id = m.target_id.trim();
+        match m.target_kind {
+            crate::effective_tools::ToolOverrideKind::Group => {
+                let group_id = clean_id
+                    .strip_prefix(BUILTIN_CATEGORY_PREFIX)
+                    .unwrap_or(clean_id);
+                if builtins::category(group_id).is_none() {
+                    return Err(format!("unknown builtin tool group `{clean_id}`"));
+                }
+                let group_tools = native_by_group.get(group_id).cloned().unwrap_or_default();
+                let all_base = !group_tools.is_empty()
+                    && group_tools
+                        .iter()
+                        .all(|t| crate::profiles::is_base_tool(t));
+                let harness_off = builtins::set_hides_group(&self.builtins_disabled, group_id)
+                    || (!group_tools.is_empty()
+                        && group_tools
+                            .iter()
+                            .all(|t| builtins::set_hides_tool(&self.builtins_disabled, t, group_id)));
+                let never_off = !all_base
+                    && loadout
+                        .as_ref()
+                        .is_some_and(|l| !l.is_everything && l.never_groups.contains(group_id));
+                if harness_off || never_off || (all_base && m.state != crate::profiles::GroupState::Included) {
+                    // Locked row cannot be flipped here.
+                    return Ok(());
+                }
+                let cat_id = categories::default_category_for_group(group_id);
+                let tcat = categories::tool_category_key(cat_id);
+                let cat_hidden = self.hidden_chain(m.session).iter().any(|s| s.contains(&tcat));
+                let profile_state = match loadout.as_ref() {
+                    None => crate::profiles::GroupState::Included,
+                    Some(l) if l.is_everything => crate::profiles::GroupState::Included,
+                    Some(_) if all_base => crate::profiles::GroupState::Included,
+                    Some(l) => l.effective_group_state(group_id),
+                };
+
+                let set = self.hidden.entry(m.session).or_default();
+                // Expand any legacy alias covering `group_id` so toggling this group does not
+                // disturb sibling groups.
+                let matching_aliases: Vec<&'static builtins::CategoryAlias> = builtins::CATEGORY_ALIASES
+                    .iter()
+                    .filter(|a| a.groups.contains(&group_id) && set.contains(a.key))
+                    .collect();
+                for alias in matching_aliases {
+                    set.remove(alias.key);
+                    for &g in alias.groups {
+                        if g != group_id {
+                            set.insert(builtins::category_key(g));
+                        }
+                    }
+                }
+                set.remove(&builtins::category_key(group_id));
+                set.remove(&crate::effective_tools::on_group_key(group_id));
+                set.remove(&crate::effective_tools::ask_group_key(group_id));
+                for tool_name in &group_tools {
+                    set.remove(tool_name);
+                    set.remove(&crate::effective_tools::on_tool_key(tool_name));
+                }
+
+                match m.state {
+                    crate::profiles::GroupState::Included => {
+                        if cat_hidden || profile_state != crate::profiles::GroupState::Included {
+                            set.insert(crate::effective_tools::on_group_key(group_id));
+                        }
+                    }
+                    crate::profiles::GroupState::OnRequest => {
+                        if cat_hidden || profile_state != crate::profiles::GroupState::OnRequest {
+                            set.insert(crate::effective_tools::ask_group_key(group_id));
+                        }
+                    }
+                    crate::profiles::GroupState::Off => {
+                        if !cat_hidden && profile_state != crate::profiles::GroupState::Off {
+                            set.insert(builtins::category_key(group_id));
+                        }
+                    }
+                }
+            }
+            crate::effective_tools::ToolOverrideKind::Mcp => {
+                let bare = clean_id
+                    .strip_prefix(MCP_SERVER_HIDE_PREFIX)
+                    .unwrap_or(clean_id);
+                if bare.is_empty() {
+                    return Err("MCP server name cannot be empty".to_owned());
+                }
+                let never_off = loadout.as_ref().is_some_and(|l| {
+                    !l.is_everything && (l.never_all_mcp || l.never_mcp.contains(bare))
+                });
+                if never_off {
+                    return Ok(());
+                }
+                let assigned_cat = self.categories.mcp_assignments.get(bare).cloned();
+                let cat_hidden = assigned_cat.as_deref().is_some_and(|c| {
+                    let tcat = categories::tool_category_key(c);
+                    self.hidden_chain(m.session).iter().any(|s| s.contains(&tcat))
+                });
+                let profile_state = match loadout.as_ref() {
+                    None => crate::profiles::GroupState::Included,
+                    Some(l) if l.is_everything => crate::profiles::GroupState::Included,
+                    Some(l) if l.is_mcp_server_callable(bare) => {
+                        crate::profiles::GroupState::Included
+                    }
+                    Some(_) => crate::profiles::GroupState::Off,
+                };
+                let server_tools = mcp_tools_by_server.get(bare).cloned().unwrap_or_default();
+                let set = self.hidden.entry(m.session).or_default();
+                set.remove(&mcp_server_key(bare));
+                set.remove(&crate::effective_tools::on_mcp_key(bare));
+                set.remove(&crate::effective_tools::ask_mcp_key(bare));
+                for tool_name in &server_tools {
+                    set.remove(tool_name);
+                    set.remove(&crate::effective_tools::on_tool_key(tool_name));
+                }
+                match m.state {
+                    crate::profiles::GroupState::Included => {
+                        if cat_hidden || profile_state != crate::profiles::GroupState::Included {
+                            set.insert(crate::effective_tools::on_mcp_key(bare));
+                        }
+                    }
+                    crate::profiles::GroupState::OnRequest => {
+                        if cat_hidden || profile_state != crate::profiles::GroupState::OnRequest {
+                            set.insert(crate::effective_tools::ask_mcp_key(bare));
+                        }
+                    }
+                    crate::profiles::GroupState::Off => {
+                        if !cat_hidden && profile_state != crate::profiles::GroupState::Off {
+                            set.insert(mcp_server_key(bare));
+                        }
+                    }
+                }
+            }
+            crate::effective_tools::ToolOverrideKind::Category => {
+                let cat_id = clean_id
+                    .strip_prefix(TOOL_CATEGORY_PREFIX)
+                    .unwrap_or(clean_id);
+                if !self.category_exists(cat_id) {
+                    return Err(format!("unknown tool category `{clean_id}`"));
+                }
+                let groups_in_cat: Vec<&'static str> = CATEGORIES
+                    .iter()
+                    .filter(|c| categories::default_category_for_group(c.id) == cat_id)
+                    .map(|c| c.id)
+                    .collect();
+                let has_always_on = groups_in_cat.iter().any(|&g| {
+                    let ts = native_by_group.get(g);
+                    ts.is_some_and(|list| {
+                        !list.is_empty()
+                            && list.iter().all(|t| crate::profiles::is_base_tool(t))
+                            && !builtins::set_hides_group(&self.builtins_disabled, g)
+                    })
+                });
+                let tcat = categories::tool_category_key(cat_id);
+                let set = self.hidden.entry(m.session).or_default();
+                // Clear any per-group overrides inside this category first.
+                for &g in &groups_in_cat {
+                    set.remove(&builtins::category_key(g));
+                    set.remove(&crate::effective_tools::on_group_key(g));
+                    set.remove(&crate::effective_tools::ask_group_key(g));
+                    if let Some(ts) = native_by_group.get(g) {
+                        for t in ts {
+                            set.remove(t);
+                            set.remove(&crate::effective_tools::on_tool_key(t));
+                        }
+                    }
+                }
+                match m.state {
+                    crate::profiles::GroupState::Off => {
+                        if has_always_on {
+                            set.remove(&tcat);
+                            for &g in &groups_in_cat {
+                                let ts = native_by_group.get(g).cloned().unwrap_or_default();
+                                let all_base = !ts.is_empty()
+                                    && ts.iter().all(|t| crate::profiles::is_base_tool(t));
+                                let harness_off =
+                                    builtins::set_hides_group(&self.builtins_disabled, g);
+                                let never_off = !all_base
+                                    && loadout.as_ref().is_some_and(|l| {
+                                        !l.is_everything && l.never_groups.contains(g)
+                                    });
+                                if all_base || harness_off || never_off {
+                                    continue;
+                                }
+                                let p_state = match loadout.as_ref() {
+                                    None => crate::profiles::GroupState::Included,
+                                    Some(l) if l.is_everything => {
+                                        crate::profiles::GroupState::Included
+                                    }
+                                    Some(l) => l.effective_group_state(g),
+                                };
+                                if p_state != crate::profiles::GroupState::Off {
+                                    set.insert(builtins::category_key(g));
+                                }
+                            }
+                        } else {
+                            set.insert(tcat);
+                        }
+                    }
+                    crate::profiles::GroupState::Included => {
+                        set.remove(&tcat);
+                        for &g in &groups_in_cat {
+                            let ts = native_by_group.get(g).cloned().unwrap_or_default();
+                            if ts.is_empty() {
+                                continue;
+                            }
+                            let all_base = ts.iter().all(|t| crate::profiles::is_base_tool(t));
+                            let harness_off = builtins::set_hides_group(&self.builtins_disabled, g);
+                            let never_off = !all_base
+                                && loadout.as_ref().is_some_and(|l| {
+                                    !l.is_everything && l.never_groups.contains(g)
+                                });
+                            if all_base || harness_off || never_off {
+                                continue;
+                            }
+                            let p_state = match loadout.as_ref() {
+                                None => crate::profiles::GroupState::Included,
+                                Some(l) if l.is_everything => crate::profiles::GroupState::Included,
+                                Some(l) => l.effective_group_state(g),
+                            };
+                            if p_state != crate::profiles::GroupState::Included {
+                                set.insert(crate::effective_tools::on_group_key(g));
+                            }
+                        }
+                    }
+                    crate::profiles::GroupState::OnRequest => {
+                        set.remove(&tcat);
+                        for &g in &groups_in_cat {
+                            let ts = native_by_group.get(g).cloned().unwrap_or_default();
+                            if ts.is_empty() {
+                                continue;
+                            }
+                            let all_base = ts.iter().all(|t| crate::profiles::is_base_tool(t));
+                            let harness_off = builtins::set_hides_group(&self.builtins_disabled, g);
+                            let never_off = !all_base
+                                && loadout.as_ref().is_some_and(|l| {
+                                    !l.is_everything && l.never_groups.contains(g)
+                                });
+                            if all_base || harness_off || never_off {
+                                continue;
+                            }
+                            let p_state = match loadout.as_ref() {
+                                None => crate::profiles::GroupState::Included,
+                                Some(l) if l.is_everything => crate::profiles::GroupState::Included,
+                                Some(l) => l.effective_group_state(g),
+                            };
+                            if p_state != crate::profiles::GroupState::OnRequest {
+                                set.insert(crate::effective_tools::ask_group_key(g));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut names: Vec<String> = self
+            .hidden
+            .get(&m.session)
+            .map(|s| s.iter().cloned().collect())
+            .unwrap_or_default();
+        names.sort();
+        if names.is_empty() {
+            self.hidden.remove(&m.session);
+        }
+        self.hidden_epoch += 1;
+        self.journal.hidden(m.session, names).await;
+        Ok(())
+    }
+}
+
+/// `ask` → `()`: clear all per-session tool overrides on `session` (Reset to profile).
+#[derive(Clone, Copy, Debug)]
+pub struct ResetSessionToolOverrides {
+    /// Target session.
+    pub session: SessionId,
+}
+
+impl Message<ResetSessionToolOverrides> for ToolRegistry {
+    type Reply = ();
+
+    async fn handle(
+        &mut self,
+        m: ResetSessionToolOverrides,
+        _: &mut Context<Self, Self::Reply>,
+    ) {
+        self.hidden.remove(&m.session);
+        self.hidden_epoch += 1;
+        self.journal.hidden(m.session, Vec::new()).await;
     }
 }
 
@@ -5464,9 +6202,14 @@ impl ToolRegistry {
         let (reply, tx) = ctx.reply_sender();
         let Some(tx) = tx else { return reply };
         let Some(tool) = self.visible(call.session, &call.name, harness) else {
-            // 245: a tool blocked by the session's profile loadout is refused at dispatch with
-            // an explicit reason (off vs on-request). 206: a builtin the user switched off says so.
+            // 245: a tool blocked by a session `ask:` override or profile loadout is refused at
+            // dispatch with an explicit reason (off vs on-request). 206: a builtin the user
+            // switched off says so.
             let text = if !harness
+                && let Some(reason) = self.session_ask_refusal(call.session, &call.name)
+            {
+                reason
+            } else if !harness
                 && let Some(reason) = self.loadout_blocks_tool(call.session, &call.name)
             {
                 reason

@@ -559,6 +559,36 @@ pub fn measure_profile_vs_everything(
     })
 }
 
+/// Complete a [`tools::ComputedEffectiveTools`] snapshot with the real assembled-request
+/// `token_size` and `token_model` (via [`assemble_profile_request`]) and `has_messages`.
+#[allow(clippy::too_many_arguments)]
+#[must_use]
+pub fn finalize_effective_tools(
+    data_dir: &Path,
+    mut computed: tools::ComputedEffectiveTools,
+    plugin_prompts: Vec<(&'static str, String)>,
+    has_messages: bool,
+    runtime_only: bool,
+    status_tool: bool,
+    has_pool: bool,
+    model: &str,
+) -> tools::SessionEffectiveTools {
+    let assembled = assemble_profile_request(
+        data_dir,
+        &computed.effective_loadout,
+        &computed.callable_catalog,
+        plugin_prompts,
+        runtime_only,
+        status_tool,
+        has_pool,
+        model,
+    );
+    computed.view.has_messages = has_messages;
+    computed.view.token_size = assembled.token_size;
+    computed.view.token_model = model.to_owned();
+    computed.view
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2385,6 +2415,202 @@ mod tests {
             .unwrap();
             assert_eq!(outcome, tools::OfferRecordOutcome::AlreadyDismissed);
             assert!(server.profile_offers_list(&ext).await.unwrap().is_empty());
+        });
+    }
+
+    #[test]
+    fn session_effective_tools_rpc_matches_live_session_and_draft() {
+        crate::rpc_forward::install_forward_hooks(crate::rpc_forward::ForwardHooks {
+            sessions_running: || false,
+            expected: |_| None,
+            attachment_name: |_| None,
+            attachments_dir: |d| d.join("attachments"),
+            fetch_attachment: |_, _, _, _| Box::pin(async { Err(anyhow::anyhow!("unused")) }),
+            fetch_contact_file: |_, _, _, _, _| Box::pin(async { Ok(None) }),
+        });
+        crate::with_test_registry(async {
+            use crate::rpc_tooling::AgentToolingApiServer as _;
+            use tools::{
+                CategorySwitchState, DraftToolsInput, SetBuiltinsDisabled, ToolEffectiveReason,
+                ToolOverrideKind,
+            };
+
+            let dir = crate::test_dir("effective-tools-rpc");
+            let rt = Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+            let reg = tools::registry::start(&rt).await.unwrap();
+            for t in [
+                stub("code_find", Risk::ReadOnly, false),
+                stub("sandbox_list", Risk::ReadOnly, false),
+                stub("plugin_list", Risk::ReadOnly, false),
+                stub("add_skill", Risk::Mutating, false),
+                stub("load_skill", Risk::ReadOnly, false),
+            ] {
+                reg.ask(RegisterTool(t)).await.unwrap();
+            }
+
+            let agents =
+                crate::Agents::spawn(crate::supervisor::bare_agents(rt.clone(), None, false).await);
+            agents
+                .register(crate::AGENT_ACTOR)
+                .expect("register agent actor");
+
+            let server = rpc_core::Server::new(rt.clone());
+            let (owner_peer, _owner_guard) = rpc_core::RpcPeer::open();
+            let mut ext = jsonrpsee::Extensions::new();
+            ext.insert(owner_peer);
+
+            // Create a session and install `coding` profile loadout on it.
+            let open = agents
+                .ask(crate::CreateSession {
+                    options: crate::CreateSessionOptions::default(),
+                    peer: None,
+                })
+                .await
+                .unwrap();
+            let session = open.session;
+            let coding = resolve_profiles(
+                &[tools::builtin_profile("coding").unwrap()],
+                &[],
+                &[],
+                1_000,
+            )
+            .unwrap();
+            reg.ask(SetLoadout {
+                session,
+                loadout: Some(coding),
+            })
+            .await
+            .unwrap();
+
+            // Harness-wide off on `plugins`.
+            reg.ask(SetBuiltinsDisabled {
+                names: vec!["cat:plugins".into()],
+                disabled: true,
+            })
+            .await
+            .unwrap();
+
+            // 1. Category off (`engineering`) + one group on (`shell`).
+            server
+                .set_session_tool_override(
+                    &ext,
+                    session,
+                    ToolOverrideKind::Category,
+                    "engineering".into(),
+                    GroupState::Off,
+                )
+                .await
+                .unwrap();
+            server
+                .set_session_tool_override(
+                    &ext,
+                    session,
+                    ToolOverrideKind::Group,
+                    "shell".into(),
+                    GroupState::Included,
+                )
+                .await
+                .unwrap();
+
+            let eff = server
+                .session_effective_tools(&ext, Some(session), None)
+                .await
+                .unwrap();
+            assert_eq!(eff.session, Some(session));
+            assert_eq!(eff.profiles, vec!["coding".to_owned()]);
+            assert!(!eff.has_messages);
+            assert!(eff.token_size > 0);
+            assert!(!eff.token_model.is_empty());
+
+            let eng = eff.categories.iter().find(|c| c.id == "engineering").unwrap();
+            assert_eq!(eng.on_count, 1);
+            assert_eq!(eng.switch_state, CategorySwitchState::Mixed);
+            let shell = eng.groups.iter().find(|g| g.id == "shell").unwrap();
+            assert_eq!(shell.effective_state, GroupState::Included);
+            assert_eq!(shell.reason, ToolEffectiveReason::YouOn);
+            let files = eng.groups.iter().find(|g| g.id == "files").unwrap();
+            assert_eq!(files.effective_state, GroupState::Off);
+            assert_eq!(files.reason, ToolEffectiveReason::YouOff);
+
+            let sandbox = eff
+                .categories
+                .iter()
+                .flat_map(|c| c.groups.iter())
+                .find(|g| g.id == "sandbox")
+                .unwrap();
+            assert_eq!(sandbox.effective_state, GroupState::OnRequest);
+            assert_eq!(sandbox.reason, ToolEffectiveReason::Profile);
+            assert!(eff.tools_on_request >= 1);
+
+            let plugins = eff
+                .categories
+                .iter()
+                .flat_map(|c| c.groups.iter())
+                .find(|g| g.id == "plugins")
+                .unwrap();
+            assert_eq!(plugins.effective_state, GroupState::Off);
+            assert_eq!(plugins.reason, ToolEffectiveReason::OffEverywhere);
+            assert!(plugins.locked);
+
+            // Prove exact match with what the live session actually gets from `ListTools`.
+            let listed = reg.ask(ListTools(Some(session))).await.unwrap();
+            assert_eq!(eff.tools_on as usize, listed.len());
+            assert!(listed.iter().any(|s| s.name == "shell"));
+            assert!(!listed.iter().any(|s| s.name == "read_file"));
+            assert!(!listed.iter().any(|s| s.name == "sandbox_list"));
+            assert!(!listed.iter().any(|s| s.name == "plugin_list"));
+
+            // 2. Draft preview (`session = None`) resolves the exact same profile + overrides +
+            //    harness-wide off via the engine (no client-side stacking).
+            let draft_eff = server
+                .session_effective_tools(
+                    &ext,
+                    None,
+                    Some(DraftToolsInput {
+                        profiles: Some(vec!["coding".into()]),
+                        tools_extra: Vec::new(),
+                        never: vec!["cat:setup".into()],
+                        overrides: vec!["tcat:engineering".into(), "on:cat:shell".into()],
+                        unhidden: Vec::new(),
+                    }),
+                )
+                .await
+                .unwrap();
+            assert_eq!(draft_eff.session, None);
+            assert_eq!(draft_eff.profiles, vec!["coding".to_owned()]);
+            let draft_shell = draft_eff
+                .categories
+                .iter()
+                .flat_map(|c| c.groups.iter())
+                .find(|g| g.id == "shell")
+                .unwrap();
+            assert_eq!(draft_shell.effective_state, GroupState::Included);
+            assert_eq!(draft_shell.reason, ToolEffectiveReason::YouOn);
+            let draft_setup = draft_eff
+                .categories
+                .iter()
+                .flat_map(|c| c.groups.iter())
+                .find(|g| g.id == "setup")
+                .unwrap();
+            assert_eq!(draft_setup.effective_state, GroupState::Off);
+            assert_eq!(draft_setup.reason, ToolEffectiveReason::OffEverywhere);
+            assert!(draft_setup.locked);
+
+            // 3. Reset clears all session overrides.
+            server
+                .reset_session_tool_overrides(&ext, session)
+                .await
+                .unwrap();
+            let after_reset = server
+                .session_effective_tools(&ext, Some(session), None)
+                .await
+                .unwrap();
+            assert_eq!(after_reset.changes_count, 0);
+            let listed_after = reg.ask(ListTools(Some(session))).await.unwrap();
+            assert_eq!(after_reset.tools_on as usize, listed_after.len());
+            assert!(listed_after.iter().any(|s| s.name == "read_file"));
+            assert!(listed_after.iter().any(|s| s.name == "shell"));
+            assert!(!listed_after.iter().any(|s| s.name == "plugin_list"));
         });
     }
 }

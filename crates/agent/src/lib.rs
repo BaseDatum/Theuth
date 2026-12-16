@@ -415,7 +415,8 @@ pub use supervisor::{
     WatchdogRecovered, WatchdogSweep, suspend_engine, suspended, thaw_engine,
 };
 pub use supervisor::{
-    GetProfileMeasureConfig, GetSessionLoadout, InstallSessionLoadout, ProfileMeasureConfig,
+    GetProfileMeasureConfig, GetSessionEffectiveContext, GetSessionLoadout, InstallSessionLoadout,
+    ProfileMeasureConfig, SessionEffectiveContext,
     RecordSessionError, RestartWithProfiles,
 };
 #[cfg(not(target_os = "ios"))]

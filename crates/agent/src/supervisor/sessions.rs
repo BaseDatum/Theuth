@@ -1538,6 +1538,27 @@ pub struct ProfileMeasureConfig {
 #[derive(Clone, Copy, Debug)]
 pub struct GetProfileMeasureConfig;
 
+/// Session metadata needed by `session_effective_tools` and `set_session_tool_override`.
+#[derive(Clone, Debug, kameo::Reply)]
+pub struct SessionEffectiveContext {
+    /// Frozen profile loadout for the session (resolved from registry or SQLite).
+    pub loadout: tools::SessionLoadout,
+    /// Persisted `sessions.hidden_tools` entries (used if the session is cold in `ToolRegistry`).
+    pub persisted_hidden: Vec<String>,
+    /// True when the session already has at least one persisted message.
+    pub has_messages: bool,
+    /// Model and prompt flags for exact token measurement.
+    pub measure_cfg: ProfileMeasureConfig,
+}
+
+/// `ask` → `Result<SessionEffectiveContext, String>`: load session loadout, persisted hides,
+/// message presence, and measure config for `session`.
+#[derive(Clone, Copy, Debug)]
+pub struct GetSessionEffectiveContext {
+    /// Target session id.
+    pub session: SessionId,
+}
+
 /// 245: Record a session-scoped error in the session's transcript (`errors` table /
 /// `HistoryEntry::Error`) and publish [`AgentEvent::Error`] on the runtime bus so the
 /// owner sees it in chat and Attention.
@@ -1572,6 +1593,38 @@ impl Message<GetProfileMeasureConfig> for Agents {
             status_tool: self.cfg.status_tool,
             has_pool: self.pool.is_some(),
         }
+    }
+}
+
+impl Message<GetSessionEffectiveContext> for Agents {
+    type Reply = Result<SessionEffectiveContext, String>;
+
+    async fn handle(
+        &mut self,
+        m: GetSessionEffectiveContext,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let store = self.store_for(m.session);
+        let row = store
+            .session(m.session)
+            .await
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("unknown session {}", m.session))?;
+        let loadout = self.effective_loadout_of(m.session).await;
+        let persisted_hidden = store.session_hidden(m.session).await.unwrap_or_default();
+        let has_messages = store.has_messages(m.session).await.unwrap_or(false);
+        let model = self.resolve_model(&row.model).0.id;
+        Ok(SessionEffectiveContext {
+            loadout,
+            persisted_hidden,
+            has_messages,
+            measure_cfg: ProfileMeasureConfig {
+                model,
+                runtime_only: self.cfg.runtime_only,
+                status_tool: self.cfg.status_tool,
+                has_pool: self.pool.is_some(),
+            },
+        })
     }
 }
 

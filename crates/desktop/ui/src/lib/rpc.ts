@@ -59,6 +59,9 @@ export const queryKeys = {
   /** 206: `list_builtins(session)`; every builtins switch invalidates it for the session and for `null`. */
   builtins: (s: string | null) => ['builtins', s] as const,
   toolCategories: (session: string | null) => ['tool-categories', session] as const,
+  /** `session_effective_tools(session, draft)`: unified effective state + reasons per group and MCP server. */
+  effectiveTools: (session: string | null, draftKey?: string) =>
+    draftKey !== undefined ? (['effective-tools', session, draftKey] as const) : (['effective-tools', session] as const),
   /** 219: `get_always_ask(session)`; prefix `['always-ask']` covers every chat (children inherit, the global list is everyone's). */
   alwaysAsk: (s: string | null) => ['always-ask', s] as const,
   skills: ['skills'] as const,
@@ -366,6 +369,7 @@ export function useInvalidateOn(): void {
       // A server that just connected may carry a `suggested_profile`: the engine records the offer on connect.
       on("tools.mcp-progress@1", 'McpProgress', () => {
         void qc.invalidateQueries({ queryKey: ['mcp'] })
+        void qc.invalidateQueries({ queryKey: ['effective-tools'] })
         void qc.invalidateQueries({ queryKey: queryKeys.profileOffers })
       }),
       on("agent.login@1", 'LoginFinished', () => {

@@ -2298,6 +2298,17 @@ impl Store {
         Ok(())
     }
 
+    /// Whether `id` has at least one persisted message row (used to detect mid-chat tool changes
+    /// that invalidate prompt caching on the next request).
+    pub async fn has_messages(&self, id: SessionId) -> anyhow::Result<bool> {
+        let row: Option<(i64,)> =
+            sqlx::query_as("SELECT 1 FROM messages WHERE session_id = ? LIMIT 1")
+                .bind(id.to_string())
+                .fetch_optional(&self.read)
+                .await?;
+        Ok(row.is_some())
+    }
+
     /// The names [`Store::set_session_hidden`] wrote; empty when none or the
     /// session does not exist. `Err` on a list that does not parse. Read by
     /// the supervisor when it spawns the actor (start, resume, take).

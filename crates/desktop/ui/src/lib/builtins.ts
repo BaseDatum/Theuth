@@ -138,7 +138,10 @@ export function useBuiltinsApply(session: string | null): (ops: BuiltinOps) => P
         else await hide([op])
       }
     } finally {
-      await qc.invalidateQueries({ queryKey: ['builtins'] })
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ['builtins'] }),
+        qc.invalidateQueries({ queryKey: ['effective-tools'] }),
+      ])
     }
     return null
   }
