@@ -118,4 +118,85 @@ public sealed class NativeLookTests
         foreach (var s in new[] { "Finished just now · theuth", "sent — waiting", "Listening…", "Ctrl+Shift+Space", "", "1920×1080".Replace("×", "x") })
             Assert.False(NativeLook.HasIconCharacter(s), s);
     }
+
+    [Fact]
+    public void ProjectColorPaletteMatchesMacTenMineralsAndLegacyAliases()
+    {
+        Assert.Equal(10, NativeLook.ProjectColorPalette.Minerals.Count);
+        var expected = new (string Key, uint Light, uint Dark)[]
+        {
+            ("ochre", 0x1D5F82, 0x52A2CC),
+            ("carnelian", 0x8F2F1F, 0xD95038),
+            ("malachite", 0x265C47, 0x4F9C7C),
+            ("faience", 0x3D6B66, 0x5B8F8A),
+            ("lapis", 0x3C5A86, 0x6F8FC0),
+            ("nile", 0x6B7A24, 0x98A145),
+            ("umber", 0x7A4A2A, 0xB07A55),
+            ("slate", 0x566472, 0x8A9AAA),
+            ("sand", 0x8A6F42, 0xB89A63),
+            ("plum", 0x7D3F5C, 0xB0708F),
+        };
+        foreach (var (key, light, dark) in expected)
+        {
+            Assert.Equal(key, NativeLook.ProjectColorPalette.ResolveKey(key));
+            Assert.Equal(key, NativeLook.ProjectColorPalette.ResolveKey($"  {key.ToUpperInvariant()} \n"));
+            var l = NativeLook.ProjectColorPalette.Color(key, isDark: false);
+            var d = NativeLook.ProjectColorPalette.Color(key, isDark: true);
+            Assert.NotNull(l);
+            Assert.NotNull(d);
+            Assert.Equal(0xFF, l.Value.A);
+            Assert.Equal(0xFF, d.Value.A);
+            Assert.Equal(light, l.Value.RgbHex);
+            Assert.Equal(dark, d.Value.RgbHex);
+        }
+
+        var legacy = new (string Alias, string Canonical)[]
+        {
+            ("red", "carnelian"), ("orange", "ochre"), ("amber", "sand"), ("green", "malachite"),
+            ("teal", "faience"), ("blue", "lapis"), ("indigo", "slate"), ("violet", "plum"),
+            ("pink", "plum"), ("gray", "umber"),
+        };
+        foreach (var (alias, canonical) in legacy)
+        {
+            Assert.Equal(canonical, NativeLook.ProjectColorPalette.ResolveKey(alias));
+            Assert.Equal(NativeLook.ProjectColorPalette.Color(canonical, isDark: false), NativeLook.ProjectColorPalette.Color(alias, isDark: false));
+            Assert.Equal(NativeLook.ProjectColorPalette.Color(canonical, isDark: true), NativeLook.ProjectColorPalette.Color(alias, isDark: true));
+        }
+
+        Assert.Null(NativeLook.ProjectColorPalette.ResolveKey(null));
+        Assert.Null(NativeLook.ProjectColorPalette.ResolveKey(""));
+        Assert.Null(NativeLook.ProjectColorPalette.ResolveKey("   "));
+        Assert.Null(NativeLook.ProjectColorPalette.ResolveKey("chartreuse"));
+        Assert.Null(NativeLook.ProjectColorPalette.Color("chartreuse", isDark: false));
+        Assert.Null(NativeLook.ProjectColorPalette.Color(null, isDark: true));
+    }
+
+    [Fact]
+    public void PillPaletteMatchesMacBoneSootAndEgyptianBlueTokens()
+    {
+        Assert.Equal(0xF3EADFu, NativeLook.PillPalette.Fill(isDark: false).RgbHex);
+        Assert.Equal(0xFF, NativeLook.PillPalette.Fill(isDark: false).A);
+        Assert.Equal(0x1C1915u, NativeLook.PillPalette.Fill(isDark: true).RgbHex);
+        Assert.Equal(0xFF, NativeLook.PillPalette.Fill(isDark: true).A);
+
+        Assert.Equal(0x1A1612u, NativeLook.PillPalette.Line(isDark: false).RgbHex);
+        Assert.Equal(0xE8DCC8u, NativeLook.PillPalette.Line(isDark: true).RgbHex);
+
+        var glowLight = NativeLook.PillPalette.Glow(isDark: false);
+        Assert.Equal(0x1D5F82u, glowLight.RgbHex);
+        Assert.Equal((byte)Math.Round(0.35 * 255), glowLight.A);
+
+        var glowDark = NativeLook.PillPalette.Glow(isDark: true);
+        Assert.Equal(0x52A2CCu, glowDark.RgbHex);
+        Assert.Equal((byte)Math.Round(0.45 * 255), glowDark.A);
+
+        Assert.Equal(0xD8CCB8u, NativeLook.PillPalette.Border(isDark: false).RgbHex);
+        Assert.Equal(0x3A342Cu, NativeLook.PillPalette.Border(isDark: true).RgbHex);
+        Assert.Equal(0xE8DCC8u, NativeLook.PillPalette.Capsule(isDark: false).RgbHex);
+        Assert.Equal(0x2A2620u, NativeLook.PillPalette.Capsule(isDark: true).RgbHex);
+        Assert.Equal(0xE08A2Cu, NativeLook.PillPalette.ErrorFill.RgbHex);
+        Assert.Equal(0x24, NativeLook.PillPalette.ErrorFill.A);
+        Assert.Equal(0xE08A2Cu, NativeLook.PillPalette.ErrorBorder.RgbHex);
+        Assert.Equal(0x60, NativeLook.PillPalette.ErrorBorder.A);
+    }
 }

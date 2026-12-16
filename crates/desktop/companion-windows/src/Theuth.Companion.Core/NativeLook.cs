@@ -208,4 +208,100 @@ public static class NativeLook
         }
         return false;
     }
+
+    /// <summary>An sRGB colour token with explicit alpha, portable across Core and WinUI.</summary>
+    public readonly record struct ArgbColor(byte A, byte R, byte G, byte B)
+    {
+        public static ArgbColor FromRgb(uint hex, byte a = 0xFF) =>
+            new(a, (byte)((hex >> 16) & 0xFF), (byte)((hex >> 8) & 0xFF), (byte)(hex & 0xFF));
+
+        public uint RgbHex => ((uint)R << 16) | ((uint)G << 8) | B;
+        public (byte R, byte G, byte B) Rgb => (R, G, B);
+    }
+
+    /// <summary>
+    /// Mineral project colour palette (parity with <c>mac:Companion/LucideIcons.swift:377-431</c> and
+    /// <c>crates/desktop/ui/src/styles.css</c> <c>--project-*</c>). Ten adaptive light/dark mineral pairs plus legacy aliases;
+    /// unknown or null keys return null so callers fall back to <see cref="TextTertiary"/>.
+    /// </summary>
+    public static class ProjectColorPalette
+    {
+        public readonly record struct Pair(ArgbColor Light, ArgbColor Dark)
+        {
+            public ArgbColor Resolve(bool isDark) => isDark ? Dark : Light;
+        }
+
+        public static IReadOnlyDictionary<string, string> LegacyColors { get; } = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["red"] = "carnelian",
+            ["orange"] = "ochre",
+            ["amber"] = "sand",
+            ["green"] = "malachite",
+            ["teal"] = "faience",
+            ["blue"] = "lapis",
+            ["indigo"] = "slate",
+            ["violet"] = "plum",
+            ["pink"] = "plum",
+            ["gray"] = "umber",
+        };
+
+        public static IReadOnlyDictionary<string, Pair> Minerals { get; } = new Dictionary<string, Pair>(StringComparer.Ordinal)
+        {
+            ["ochre"] = new(ArgbColor.FromRgb(0x1D5F82), ArgbColor.FromRgb(0x52A2CC)),
+            ["carnelian"] = new(ArgbColor.FromRgb(0x8F2F1F), ArgbColor.FromRgb(0xD95038)),
+            ["malachite"] = new(ArgbColor.FromRgb(0x265C47), ArgbColor.FromRgb(0x4F9C7C)),
+            ["faience"] = new(ArgbColor.FromRgb(0x3D6B66), ArgbColor.FromRgb(0x5B8F8A)),
+            ["lapis"] = new(ArgbColor.FromRgb(0x3C5A86), ArgbColor.FromRgb(0x6F8FC0)),
+            ["nile"] = new(ArgbColor.FromRgb(0x6B7A24), ArgbColor.FromRgb(0x98A145)),
+            ["umber"] = new(ArgbColor.FromRgb(0x7A4A2A), ArgbColor.FromRgb(0xB07A55)),
+            ["slate"] = new(ArgbColor.FromRgb(0x566472), ArgbColor.FromRgb(0x8A9AAA)),
+            ["sand"] = new(ArgbColor.FromRgb(0x8A6F42), ArgbColor.FromRgb(0xB89A63)),
+            ["plum"] = new(ArgbColor.FromRgb(0x7D3F5C), ArgbColor.FromRgb(0xB0708F)),
+        };
+
+        /// <summary>Normalises a mineral or legacy project colour key to its canonical mineral name, or null if unknown.</summary>
+        public static string? ResolveKey(string? key)
+        {
+            if (string.IsNullOrWhiteSpace(key)) return null;
+            var raw = key.Trim().ToLowerInvariant();
+            var mapped = LegacyColors.TryGetValue(raw, out var alias) ? alias : raw;
+            return Minerals.ContainsKey(mapped) ? mapped : null;
+        }
+
+        /// <summary>Adaptive light/dark mineral colour for <paramref name="key"/>, or null when unknown/empty (caller falls back to <see cref="TextTertiary"/>).</summary>
+        public static ArgbColor? Color(string? key, bool isDark)
+        {
+            var resolved = ResolveKey(key);
+            return resolved is not null && Minerals.TryGetValue(resolved, out var pair) ? pair.Resolve(isDark) : null;
+        }
+    }
+
+    /// <summary>
+    /// Waveform pill colour tokens — theuth bone / soot / Egyptian blue (parity with <c>mac:Companion/Palette.swift:19-30</c>).
+    /// </summary>
+    public static class PillPalette
+    {
+        public static readonly ArgbColor FillLight = ArgbColor.FromRgb(0xF3EADF);
+        public static readonly ArgbColor FillDark = ArgbColor.FromRgb(0x1C1915);
+        public static readonly ArgbColor LineLight = ArgbColor.FromRgb(0x1A1612);
+        public static readonly ArgbColor LineDark = ArgbColor.FromRgb(0xE8DCC8);
+        /// <summary>#1D5F82 at 0.35 opacity (alpha 0x59).</summary>
+        public static readonly ArgbColor GlowLight = ArgbColor.FromRgb(0x1D5F82, (byte)Math.Round(0.35 * 255));
+        /// <summary>#52A2CC at 0.45 opacity (alpha 0x73).</summary>
+        public static readonly ArgbColor GlowDark = ArgbColor.FromRgb(0x52A2CC, (byte)Math.Round(0.45 * 255));
+
+        // Additional Windows pill chrome tokens (border, inner capsule, warning banner).
+        public static readonly ArgbColor BorderLight = ArgbColor.FromRgb(0xD8CCB8);
+        public static readonly ArgbColor BorderDark = ArgbColor.FromRgb(0x3A342C);
+        public static readonly ArgbColor CapsuleLight = ArgbColor.FromRgb(0xE8DCC8);
+        public static readonly ArgbColor CapsuleDark = ArgbColor.FromRgb(0x2A2620);
+        public static readonly ArgbColor ErrorFill = ArgbColor.FromRgb(0xE08A2C, 0x24);
+        public static readonly ArgbColor ErrorBorder = ArgbColor.FromRgb(0xE08A2C, 0x60);
+
+        public static ArgbColor Fill(bool isDark) => isDark ? FillDark : FillLight;
+        public static ArgbColor Line(bool isDark) => isDark ? LineDark : LineLight;
+        public static ArgbColor Glow(bool isDark) => isDark ? GlowDark : GlowLight;
+        public static ArgbColor Border(bool isDark) => isDark ? BorderDark : BorderLight;
+        public static ArgbColor Capsule(bool isDark) => isDark ? CapsuleDark : CapsuleLight;
+    }
 }
