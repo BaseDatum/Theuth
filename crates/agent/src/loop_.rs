@@ -10073,8 +10073,9 @@ impl Turn {
                 Err(e) => tracing::warn!(session = %self.shared.id, "knowledge sync: {e:#}"),
             }
         }
+        let prompt_subject = self.shared.stream_of.unwrap_or(self.shared.id);
         let agents = ActorRef::<Agents>::lookup(AGENT_ACTOR).ok().flatten();
-        let (peer_line, identity) = match &agents {
+        let (peer_line, identity, resolved_child_defaults) = match &agents {
             Some(agents) => (
                 agents
                     .ask(PeerContext {
@@ -10089,8 +10090,14 @@ impl Turn {
                     .await
                     .ok()
                     .flatten(),
+                agents
+                    .ask(crate::supervisor::ResolveChildDefaults {
+                        session: Some(prompt_subject),
+                    })
+                    .await
+                    .ok(),
             ),
-            None => (String::new(), None),
+            None => (String::new(), None, None),
         };
         // Read before `ListTools`: a hide landing in between moves it again.
         self.hidden_epoch = registry.ask(HiddenEpoch).await.ok();
@@ -10116,7 +10123,6 @@ impl Turn {
         // 109 §3.3 step 5: `tool_calls.risk` comes from the registry's spec.
         self.risks = specs.iter().map(|s| (s.name.clone(), s.risk)).collect();
         let toolset = self.shared.toolset.read().clone();
-        let prompt_subject = self.shared.stream_of.unwrap_or(self.shared.id);
         // Nobody reads a subagent (depth > 0) or a scheduler-opened root directly.
         let attended = effective_depth == 0
             && !self
@@ -10160,19 +10166,32 @@ impl Turn {
             bound,
             notebooks_override,
         );
-        let subagent_model = self
-            .shared
-            .subagent_model
-            .read()
-            .unwrap_or_else(|p| p.into_inner())
-            .as_ref()
-            .map(|r| r.id.clone());
-        let subagent_effort = self
-            .shared
-            .subagent_effort
-            .read()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone();
+        let child_defaults = resolved_child_defaults.or_else(|| {
+            let subagent_model = self
+                .shared
+                .subagent_model
+                .read()
+                .unwrap_or_else(|p| p.into_inner())
+                .as_ref()
+                .map(|r| r.id.clone());
+            let subagent_effort = self
+                .shared
+                .subagent_effort
+                .read()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone();
+            frame::ChildDefaults::from_subagent_pair(
+                subagent_model.as_deref(),
+                subagent_effort.as_deref(),
+            )
+        });
+        if let Some(ref defaults) = child_defaults
+            && let Some(spec) = specs
+                .iter_mut()
+                .find(|s| s.name == <SpawnSubagentTool as tools::Tool>::NAME)
+        {
+            crate::peers::apply_child_defaults_to_spec(spec, defaults);
+        }
         let advisor = self.shared.kind == SessionKind::Advisor;
         // 125 R1.3: `consult` is a Chat session's tool while a link serves it
         // — its own (the flag) or an ancestor's (asked once per rebase, so a
@@ -10261,8 +10280,7 @@ impl Turn {
                 identity.as_deref(),
                 &peer_line,
                 &blocks,
-                subagent_model.as_deref(),
-                subagent_effort.as_deref(),
+                child_defaults.as_ref(),
                 attended,
                 self.shared.advisor.load(Ordering::Relaxed),
                 self.consult.is_some(),

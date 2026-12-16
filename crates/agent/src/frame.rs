@@ -107,10 +107,263 @@ dashboard - write it as a markdown link `[name](url)`, every time, without being
 have to ask for the link to something you named. When you do not know the URL, write the name without a link \
 and say nothing about it; never invent a URL.";
 
+/// Where a native child's default model or effort comes from when `spawn_subagent`
+/// omits `model` or `effort` (design 148 E2, 194).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChildDefaultSource {
+    /// From the parent desk agent's file (`agents/<name>.md`, via `SetDeskModel`).
+    Desk,
+    /// From the user's subagent default setting (`agent.subagents.model` / `.effort`).
+    Subagent,
+    /// Fallback to the default for new sessions (`agent.model` / `.effort`).
+    SessionDefault,
+}
+
+/// Resolved model and effort a native child gets when `spawn_subagent` omits
+/// `model` and `effort`.
+///
+/// Built from the same resolver `Agents::session` uses to launch a child, so
+/// the system prompt, the `spawn_subagent` tool description, and runtime
+/// spawning cannot drift.
+#[derive(Clone, Debug, PartialEq, Eq, kameo::Reply)]
+pub struct ChildDefaults {
+    /// Whether the parent session is a desk (or a parallel stream of a desk).
+    pub is_desk: bool,
+    /// Canonical model id a native child starts on when `model` is omitted.
+    pub model: String,
+    /// Provenance of `model`.
+    pub model_source: ChildDefaultSource,
+    /// Validated effort a native child starts on when `effort` is omitted (already
+    /// filtered against `model` by 148 R1 F6).
+    pub effort: Option<String>,
+    /// Provenance of `effort` (`None` when `effort` is `None`).
+    pub effort_source: Option<ChildDefaultSource>,
+}
+
+fn source_noun(src: ChildDefaultSource, noun: &str) -> String {
+    match src {
+        ChildDefaultSource::Desk => format!("this desk's {noun}"),
+        ChildDefaultSource::Subagent => format!("the user's subagent {noun}"),
+        ChildDefaultSource::SessionDefault => format!("the default {noun} for new sessions"),
+    }
+}
+
+impl ChildDefaults {
+    /// Non-desk defaults built directly from the user's `agent.subagents.model` /
+    /// `agent.subagents.effort` pair (used when no supervisor is present).
+    pub fn from_subagent_pair(model: Option<&str>, effort: Option<&str>) -> Option<Self> {
+        match (model, effort) {
+            (Some(m), Some(e)) => Some(Self {
+                is_desk: false,
+                model: m.to_owned(),
+                model_source: ChildDefaultSource::Subagent,
+                effort: Some(e.to_owned()),
+                effort_source: Some(ChildDefaultSource::Subagent),
+            }),
+            (Some(m), None) => Some(Self {
+                is_desk: false,
+                model: m.to_owned(),
+                model_source: ChildDefaultSource::Subagent,
+                effort: None,
+                effort_source: None,
+            }),
+            (None, Some(e)) => Some(Self {
+                is_desk: false,
+                model: String::new(),
+                model_source: ChildDefaultSource::SessionDefault,
+                effort: Some(e.to_owned()),
+                effort_source: Some(ChildDefaultSource::Subagent),
+            }),
+            (None, None) => None,
+        }
+    }
+
+    /// Concise description of the effective child model/effort and its provenance.
+    pub fn describe_summary(&self) -> String {
+        match &self.effort {
+            Some(e) => {
+                let e_src = self.effort_source.unwrap_or(self.model_source);
+                if self.model_source == e_src {
+                    let tag = match self.model_source {
+                        ChildDefaultSource::Desk => "this desk's setting",
+                        ChildDefaultSource::Subagent => "the user's subagent defaults",
+                        ChildDefaultSource::SessionDefault => "the defaults for new sessions",
+                    };
+                    format!("{} at effort {e} ({tag})", self.model)
+                } else {
+                    format!(
+                        "{} ({}) at effort {e} ({})",
+                        self.model,
+                        source_noun(self.model_source, "model"),
+                        source_noun(e_src, "effort")
+                    )
+                }
+            }
+            None => format!("{} ({})", self.model, source_noun(self.model_source, "model")),
+        }
+    }
+
+    /// The `Subagent default ...` header line (without leading `\n`) for the system prompt.
+    pub fn prompt_line(&self) -> Option<String> {
+        if !self.is_desk {
+            let model = (self.model_source == ChildDefaultSource::Subagent)
+                .then_some(self.model.as_str());
+            let effort = (self.effort_source == Some(ChildDefaultSource::Subagent))
+                .then_some(self.effort.as_deref())
+                .flatten();
+            return match (model, effort) {
+                (Some(m), None) => Some(format!(
+                    "Subagent default model: {m} (the user's setting; spawn_subagent uses it when you omit `model` - pass \
+                     `model` only when the user asks for a specific model)"
+                )),
+                (Some(m), Some(e)) => Some(format!(
+                    "Subagent default model: {m}, effort {e} (the user's setting; spawn_subagent uses them when you omit \
+                     `model`/`effort` - pass them only when the user asks for a specific one)"
+                )),
+                (None, Some(e)) => Some(format!(
+                    "Subagent default effort: {e} (the user's setting; spawn_subagent uses it when you omit `effort` - pass \
+                     `effort` only when the user asks for a specific one)"
+                )),
+                (None, None) => None,
+            };
+        }
+        Some(match &self.effort {
+            Some(e) => {
+                let e_src = self.effort_source.unwrap_or(self.model_source);
+                if self.model_source == e_src {
+                    let tag = match self.model_source {
+                        ChildDefaultSource::Desk => "this desk's setting",
+                        ChildDefaultSource::Subagent => "the user's subagent defaults",
+                        ChildDefaultSource::SessionDefault => "the defaults for new sessions",
+                    };
+                    format!(
+                        "Subagent default model: {}, effort {e} ({tag}; spawn_subagent uses them when you omit \
+                         `model`/`effort` - pass `model`/`effort` explicitly when a child should use a different one)",
+                        self.model
+                    )
+                } else {
+                    format!(
+                        "Subagent default model: {} ({}), effort {e} ({}; spawn_subagent uses them when you omit \
+                         `model`/`effort` - pass `model`/`effort` explicitly when a child should use a different one)",
+                        self.model,
+                        source_noun(self.model_source, "model"),
+                        source_noun(e_src, "effort")
+                    )
+                }
+            }
+            None => format!(
+                "Subagent default model: {} ({}; spawn_subagent uses it when you omit `model` - pass \
+                 `model` explicitly when a child should use a different one)",
+                self.model,
+                source_noun(self.model_source, "model")
+            ),
+        })
+    }
+
+    /// Replacement for the `GUIDANCE_HEAD` subagent-default sentence in desk sessions;
+    /// `None` for non-desk sessions (leaving `GUIDANCE_HEAD` byte-identical).
+    pub(crate) fn guidance_sentence(&self) -> Option<String> {
+        if !self.is_desk {
+            return None;
+        }
+        Some(format!(
+            "Omitting `model` and `effort` starts it on {}. Pass `model` or `effort` explicitly when a child should use a different one; `list_models()` shows the ids.",
+            self.describe_summary()
+        ))
+    }
+
+    /// Sentence in `spawn_subagent`'s tool description explaining what omitting `model` and `effort` does.
+    pub fn spawn_tool_sentence(defaults: Option<&Self>) -> String {
+        const GENERIC: &str = "For a theuth subagent, omit `model` and `effort`: the user's subagent defaults apply. Set them only when the user asks for a specific model or effort.";
+        let Some(d) = defaults else {
+            return GENERIC.to_owned();
+        };
+        if d.is_desk {
+            return format!(
+                "For a theuth subagent, omitting `model` and `effort` starts it on {}. Pass `model` or `effort` explicitly when a child should use a different one.",
+                d.describe_summary()
+            );
+        }
+        let model = (d.model_source == ChildDefaultSource::Subagent).then_some(d.model.as_str());
+        let effort = (d.effort_source == Some(ChildDefaultSource::Subagent))
+            .then_some(d.effort.as_deref())
+            .flatten();
+        match (model, effort) {
+            (Some(m), Some(e)) => format!(
+                "For a theuth subagent, omit `model` and `effort`: the user's subagent defaults apply ({m}, effort {e}). Set them only when the user asks for a specific model or effort."
+            ),
+            (Some(m), None) => format!(
+                "For a theuth subagent, omit `model` and `effort`: the user's subagent defaults apply ({m}). Set them only when the user asks for a specific model or effort."
+            ),
+            (None, Some(e)) => format!(
+                "For a theuth subagent, omit `model` and `effort`: the user's subagent defaults apply (effort {e}). Set them only when the user asks for a specific model or effort."
+            ),
+            (None, None) => GENERIC.to_owned(),
+        }
+    }
+
+    /// Session-specific description for `spawn_subagent`'s `model` schema property.
+    pub fn spawn_model_arg_description(&self) -> Option<String> {
+        if self.is_desk {
+            Some(format!(
+                "Model as `provider/model` (see list_models); default: {} ({}); pass one explicitly when a child should use a different model. On a node it is resolved there; an external harness switches to it when it offers a model option.",
+                self.model,
+                source_noun(self.model_source, "model")
+            ))
+        } else if self.model_source == ChildDefaultSource::Subagent {
+            Some(format!(
+                "Model as `provider/model` (see list_models); default: {} (the user's subagent default); pass one only when the user asks for it. On a node it is resolved there; an external harness switches to it when it offers a model option.",
+                self.model
+            ))
+        } else {
+            None
+        }
+    }
+
+    /// Session-specific description for `spawn_subagent`'s `effort` schema property.
+    pub fn spawn_effort_arg_description(&self) -> Option<String> {
+        if self.is_desk {
+            match &self.effort {
+                Some(e) => Some(format!(
+                    "Reasoning effort: low|medium|high|off|default or a token budget; default: {e} ({}). On an external harness it is applied when the harness offers that effort value (e.g. omp: low|medium|high|xhigh|max; opencode: the model's variants), else the harness keeps its default.",
+                    source_noun(self.effort_source.unwrap_or(self.model_source), "effort")
+                )),
+                None => Some(format!(
+                    "Reasoning effort: low|medium|high|off|default or a token budget; default: none for {}. On an external harness it is applied when the harness offers that effort value (e.g. omp: low|medium|high|xhigh|max; opencode: the model's variants), else the harness keeps its default.",
+                    self.model
+                )),
+            }
+        } else if self.effort_source == Some(ChildDefaultSource::Subagent) {
+            self.effort.as_deref().map(|e| {
+                format!(
+                    "Reasoning effort: low|medium|high|off|default or a token budget; default: {e} (the user's subagent effort). On an external harness it is applied when the harness offers that effort value (e.g. omp: low|medium|high|xhigh|max; opencode: the model's variants), else the harness keeps its default."
+                )
+            })
+        } else {
+            None
+        }
+    }
+}
+
 /// Default `## Guidance` section assembled for attended or unattended sessions.
 pub(crate) fn default_guidance(attended: bool) -> String {
+    default_guidance_for(attended, None)
+}
+
+/// Sentence inside [`GUIDANCE_HEAD`] replaced in desk sessions so the guidance never
+/// contradicts the desk's actual child model default.
+const GUIDANCE_SUBAGENT_DEFAULT_SENTENCE: &str = "Leave its \
+`model` and `effort` unset: the user's subagent defaults apply. Name a `model` or `effort` only when the user \
+asks for one, or when a file the user wrote names one (an agent's `model:`, a routine's `model:`); \
+`list_models()` shows the ids.";
+
+fn default_guidance_for(attended: bool, child_defaults: Option<&ChildDefaults>) -> String {
+    let head = match child_defaults.and_then(ChildDefaults::guidance_sentence) {
+        Some(sentence) => GUIDANCE_HEAD.replace(GUIDANCE_SUBAGENT_DEFAULT_SENTENCE, &sentence),
+        None => GUIDANCE_HEAD.to_owned(),
+    };
     [
-        GUIDANCE_HEAD,
+        head.as_str(),
         if attended { REPORT_VISUALLY } else { "" },
         GUIDANCE_TAIL,
     ]
@@ -693,13 +946,13 @@ pub fn baseline_dated(
     dated: bool,
     cwd: &Path,
 ) -> String {
+    let child_defaults = ChildDefaults::from_subagent_pair(subagent_model, subagent_effort);
     baseline_dated_with_skills(
         data_dir,
         identity,
         peer_line,
         plugin_blocks,
-        subagent_model,
-        subagent_effort,
+        child_defaults.as_ref(),
         attended,
         advised,
         consult,
@@ -710,15 +963,15 @@ pub fn baseline_dated(
 }
 
 /// Like [`baseline_dated`], optionally narrowing the skills index and `always` skill bodies
-/// through a frozen [`tools::SessionLoadout`] (design 245).
+/// through a frozen [`tools::SessionLoadout`] (design 245) and using resolved [`ChildDefaults`]
+/// from the same resolver `spawn_subagent` uses.
 #[allow(clippy::too_many_arguments)]
 pub fn baseline_dated_with_skills(
     data_dir: &Path,
     identity: Option<&str>,
     peer_line: &str,
     plugin_blocks: &str,
-    subagent_model: Option<&str>,
-    subagent_effort: Option<&str>,
+    child_defaults: Option<&ChildDefaults>,
     attended: bool,
     advised: bool,
     consult: bool,
@@ -753,21 +1006,10 @@ pub fn baseline_dated_with_skills(
             chrono::Local::now().format("%Y-%m-%d")
         ));
     }
-    // 194 D4h: the effort joins the model's line; with no effort the line is unchanged.
-    match (subagent_model, subagent_effort) {
-        (Some(m), None) => header.push_str(&format!(
-            "\nSubagent default model: {m} (the user's setting; spawn_subagent uses it when you omit `model` - pass \
-             `model` only when the user asks for a specific model)"
-        )),
-        (Some(m), Some(e)) => header.push_str(&format!(
-            "\nSubagent default model: {m}, effort {e} (the user's setting; spawn_subagent uses them when you omit \
-             `model`/`effort` - pass them only when the user asks for a specific one)"
-        )),
-        (None, Some(e)) => header.push_str(&format!(
-            "\nSubagent default effort: {e} (the user's setting; spawn_subagent uses it when you omit `effort` - pass \
-             `effort` only when the user asks for a specific one)"
-        )),
-        (None, None) => {}
+    // 194 D4h / 148 E2: name the resolved model/effort a native child actually gets.
+    if let Some(line) = child_defaults.and_then(ChildDefaults::prompt_line) {
+        header.push('\n');
+        header.push_str(&line);
     }
     let skills_dir = skills::dir(data_dir);
     let mut skills = skills::index(&skills_dir);
@@ -783,7 +1025,7 @@ pub fn baseline_dated_with_skills(
             .overrides
             .get("core.guidance")
             .cloned()
-            .unwrap_or_else(|| default_guidance(attended))
+            .unwrap_or_else(|| default_guidance_for(attended, child_defaults))
     };
     [
         header.as_str(),
@@ -991,6 +1233,134 @@ mod tests {
             )
         );
         assert_eq!(line(None, None), None);
+    }
+
+    /// 148 E2: a desk session's prompt header and guidance name the actual resolved
+    /// child default model and effort (the desk agent's setting, or the user's subagent
+    /// default / default for new sessions when the desk agent names none) instead of
+    /// claiming the user's subagent defaults apply.
+    #[test]
+    fn desk_prompt_names_actual_child_default_model_and_effort() {
+        let dir = crate::test_dir("frame-desk-child-defaults");
+        let render = |defaults: &ChildDefaults| {
+            baseline_dated_with_skills(
+                dir.path(),
+                Some("You are the desk of agent `research`."),
+                "",
+                "",
+                Some(defaults),
+                true,
+                false,
+                false,
+                false,
+                Path::new("/w"),
+                None,
+            )
+        };
+
+        // Desk with its own model and effort.
+        let desk_both = ChildDefaults {
+            is_desk: true,
+            model: "anthropic/claude-opus-5-5".into(),
+            model_source: ChildDefaultSource::Desk,
+            effort: Some("high".into()),
+            effort_source: Some(ChildDefaultSource::Desk),
+        };
+        let prompt = render(&desk_both);
+        assert!(
+            prompt.contains(
+                "\nSubagent default model: anthropic/claude-opus-5-5, effort high (this desk's setting; \
+                 spawn_subagent uses them when you omit `model`/`effort` - pass `model`/`effort` explicitly \
+                 when a child should use a different one)"
+            ),
+            "{prompt}"
+        );
+        assert!(
+            prompt.contains(
+                "Omitting `model` and `effort` starts it on anthropic/claude-opus-5-5 at effort high (this desk's setting)."
+            ),
+            "{prompt}"
+        );
+        assert!(
+            !prompt.contains("the user's subagent defaults apply"),
+            "{prompt}"
+        );
+
+        // Desk with its own model, effort inherited from user's subagent effort.
+        let desk_mixed = ChildDefaults {
+            is_desk: true,
+            model: "anthropic/claude-opus-5-5".into(),
+            model_source: ChildDefaultSource::Desk,
+            effort: Some("high".into()),
+            effort_source: Some(ChildDefaultSource::Subagent),
+        };
+        let prompt = render(&desk_mixed);
+        assert!(
+            prompt.contains(
+                "\nSubagent default model: anthropic/claude-opus-5-5 (this desk's model), effort high \
+                 (the user's subagent effort; spawn_subagent uses them when you omit `model`/`effort`"
+            ),
+            "{prompt}"
+        );
+        assert!(
+            !prompt.contains("the user's subagent defaults apply"),
+            "{prompt}"
+        );
+
+        // Desk without its own model: falls through to user's subagent default.
+        let bare_desk = ChildDefaults {
+            is_desk: true,
+            model: "provider/fast".into(),
+            model_source: ChildDefaultSource::Subagent,
+            effort: Some("low".into()),
+            effort_source: Some(ChildDefaultSource::Subagent),
+        };
+        let prompt = render(&bare_desk);
+        assert!(
+            prompt.contains(
+                "\nSubagent default model: provider/fast, effort low (the user's subagent defaults;"
+            ),
+            "{prompt}"
+        );
+        assert!(
+            prompt.contains(
+                "Omitting `model` and `effort` starts it on provider/fast at effort low (the user's subagent defaults)."
+            ),
+            "{prompt}"
+        );
+
+        // Non-desk session keeps naming the user's subagent default and leaves guidance untouched.
+        let non_desk = ChildDefaults {
+            is_desk: false,
+            model: "provider/fast".into(),
+            model_source: ChildDefaultSource::Subagent,
+            effort: Some("high".into()),
+            effort_source: Some(ChildDefaultSource::Subagent),
+        };
+        let prompt = baseline_dated_with_skills(
+            dir.path(),
+            None,
+            "",
+            "",
+            Some(&non_desk),
+            true,
+            false,
+            false,
+            false,
+            Path::new("/w"),
+            None,
+        );
+        assert!(
+            prompt.contains(
+                "\nSubagent default model: provider/fast, effort high (the user's setting; \
+                 spawn_subagent uses them when you omit `model`/`effort` - pass them only when the user asks for a specific one)"
+            ),
+            "{prompt}"
+        );
+        assert!(
+            prompt.contains("Leave its `model` and `effort` unset: the user's subagent defaults apply."),
+            "{prompt}"
+        );
     }
 
     const ALL: [Transport; 4] = [

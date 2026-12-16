@@ -67,6 +67,10 @@ impl Agents {
         let budget = store.budget(id).await?;
         let desk = row.as_ref().and_then(|r| r.desk.clone());
         let stream_of = row.as_ref().and_then(|r| r.stream_of);
+        if let Some(desk_id) = stream_of {
+            self.stream_owners.insert(id, desk_id);
+            self.sync_child_defaults();
+        }
         let stream_label = if stream_of.is_some() {
             row.as_ref().and_then(|r| r.name.clone())
         } else if desk.is_some() {
@@ -100,63 +104,38 @@ impl Agents {
                 )
             }
             None => {
-                let sub_effort = self
-                    .subagent_effort
-                    .read()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .clone();
-                let preferred = self
-                    .subagent_model
-                    .read()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .as_ref()
-                    .map(|r| r.id.clone());
-                let desk_model = parent
-                    .and_then(|(p, _)| self.desk_models.get(&p))
-                    .and_then(|m| m.as_deref());
-                let desk_effort = parent.and_then(|(p, _)| self.desk_efforts.get(&p));
-                let (model, effort) = match parent {
-                    // 148 E2: an explicit pick, then the desk agent's model
-                    // when the parent is a desk, then the subagent default.
-                    // 194: the effort follows the same chain.
-                    Some(_) => (
-                        pick.0
-                            .or(desk_model)
-                            .or(preferred.as_deref())
-                            .unwrap_or(&self.default_model),
-                        pick.1
-                            .map(str::to_owned)
-                            .or_else(|| desk_effort.cloned())
-                            .or(sub_effort)
-                            .or_else(|| self.default_effort.clone()),
-                    ),
-                    None => (
-                        pick.0.unwrap_or(self.default_model.as_str()),
-                        pick.1
-                            .map(str::to_owned)
-                            .or_else(|| self.default_effort.clone()),
-                    ),
-                };
                 // 01a25c67: a native child of a desk that names no `model` runs on the
                 // desk's model, so it carries the desk's usage-limit `fallback:` list.
                 if pick.0.is_none()
                     && let Some((p, _)) = parent
-                    && let Some(l) = self.desk_fallbacks.get(&p)
+                    && let Some(l) = self.desk_fallbacks.get(&self.desk_subject(p))
                 {
                     inherited_fallback = l.clone();
                 }
-                let model = self.resolve_model(model);
-                // 148 R1 F6: an inherited default effort (not a pick) that the
-                // chosen model does not take would 400 the first call: drop it,
-                // as `set_model` does for an in-session switch.
-                let effort = effort.filter(|e| {
-                    pick.1.is_some()
-                        || model
-                            .0
-                            .model
-                            .as_ref()
-                            .is_none_or(|m| m.validate_effort(e).is_ok())
-                });
+                let (model, effort) = match parent {
+                    // 148 E2 / 194 / F6: single shared resolver used by both
+                    // child creation and the prompt/tool description text.
+                    Some((p, _)) => {
+                        let (model, effort, _) = self.resolve_child_launch(Some(p), pick);
+                        (model, effort)
+                    }
+                    None => {
+                        let model = self.resolve_model(pick.0.unwrap_or(self.default_model.as_str()));
+                        let effort = pick
+                            .1
+                            .map(str::to_owned)
+                            .or_else(|| self.default_effort.clone())
+                            .filter(|e| {
+                                pick.1.is_some()
+                                    || model
+                                        .0
+                                        .model
+                                        .as_ref()
+                                        .is_none_or(|m| m.validate_effort(e).is_ok())
+                            });
+                        (model, effort)
+                    }
+                };
                 store
                     .create_session(
                         id,

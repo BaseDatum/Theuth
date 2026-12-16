@@ -278,6 +278,27 @@ impl Message<Identity> for Agents {
     }
 }
 
+/// `ask` → [`crate::frame::ChildDefaults`]: the model and effort a native child
+/// of `session` starts on when `spawn_subagent` omits `model` and `effort`,
+/// resolved through the same path as child creation (design 148 E2, 194).
+#[derive(Clone, Copy, Debug)]
+pub struct ResolveChildDefaults {
+    /// Parent session (`None` = non-desk global defaults).
+    pub session: Option<SessionId>,
+}
+
+impl Message<ResolveChildDefaults> for Agents {
+    type Reply = crate::frame::ChildDefaults;
+
+    async fn handle(
+        &mut self,
+        m: ResolveChildDefaults,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> crate::frame::ChildDefaults {
+        self.resolve_child_defaults_for(m.session).await
+    }
+}
+
 #[cfg(all(test, not(target_os = "ios")))]
 #[test]
 fn mcp_shim_only_passes_allow_flags_when_non_empty() {

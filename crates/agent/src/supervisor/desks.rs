@@ -37,6 +37,7 @@ impl Message<MarkDesk> for Agents {
             self.desk_fallbacks.remove(&m.session);
             #[cfg(not(target_os = "ios"))]
             self.acp_fallbacks.remove(&m.session);
+            self.sync_child_defaults();
         }
         if let Some(name) = &m.agent {
             #[derive(serde::Deserialize, Default)]
@@ -127,6 +128,7 @@ impl Message<SetDeskModel> for Agents {
             Some(e) => self.desk_efforts.insert(m.session, e.clone()),
             None => self.desk_efforts.remove(&m.session),
         };
+        self.sync_child_defaults();
         // A desk whose agent never configured an effort keeps its own (`/effort`);
         // a cleared one goes back to the default for new sessions.
         if effort.is_none() && had.is_none() {

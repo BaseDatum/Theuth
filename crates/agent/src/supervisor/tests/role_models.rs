@@ -1342,6 +1342,290 @@ use super::*;
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// 148 E2 (01a25742): in a desk session, both the system prompt (`ShowPrompt`)
+    /// and the `spawn_subagent` tool description (via `ToolRegistry::ListTools`)
+    /// name the exact model and effort a child actually gets when `model`/`effort`
+    /// are omitted, generated from the same resolver `Agents::session` uses; non-desk
+    /// sessions keep naming the user's subagent default.
+    #[tokio::test]
+    async fn desk_prompt_and_spawn_tool_match_actual_child_model_and_non_desk_keeps_subagent_default()
+    {
+        let (_scratch, mut a) = agents().await;
+        let dir = a.rt.data_dir.clone();
+        a.catalog = Arc::new(effort_catalog(&dir));
+        a.configured = Arc::new(|ns: &str| ns == "testvis");
+        a.default_model = "testvis/think".into();
+        let store = a.store.clone();
+        let rt = a.rt.clone();
+        let defaults_view = a.child_defaults_view();
+        let agents = Agents::spawn(a);
+
+        // Register a live ToolRegistry with SpawnSubagentTool wired to the same ChildDefaultsView.
+        struct AllowAll;
+        impl tools::CommunicationAccess for AllowAll {
+            fn enabled(&self, _: SessionId) -> bool {
+                true
+            }
+            fn generation(&self, _: SessionId) -> Option<tools::CancellationToken> {
+                Some(tools::CancellationToken::new())
+            }
+        }
+        let registry = tools::registry::start(&rt).await.unwrap();
+        let _ = registry
+            .ask(tools::InstallCommunicationAccess(Arc::new(AllowAll)))
+            .await;
+        let _ = registry
+            .ask(RegisterTool(Arc::new(SpawnSubagentTool {
+                data_dir: dir.clone(),
+                nodes: Nodes::default(),
+                child_defaults: Some(defaults_view),
+            })))
+            .await;
+
+        let spawn_spec = |session: SessionId| {
+            let registry = registry.clone();
+            async move {
+                registry
+                    .ask(ListTools(Some(session)))
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .find(|s| s.name == "spawn_subagent")
+                    .expect("spawn_subagent listed")
+            }
+        };
+        let spawn_child_model_and_effort = |parent: SessionId| {
+            let agents = agents.clone();
+            let store = store.clone();
+            async move {
+                let (_, child, _) = agents
+                    .ask(SpawnChild {
+                        parent,
+                        name: None,
+                        task: "extract".into(),
+                        agent: None,
+                        cwd: None,
+                        model: None,
+                        effort: None,
+                        cap: None,
+                        skills: Vec::new(),
+                        call_id: String::new(),
+                        progress: false,
+                    })
+                    .await
+                    .unwrap();
+                let row = store.session(child).await.unwrap().unwrap();
+                (row.model, row.effort)
+            }
+        };
+
+        // Configure user's subagent defaults: `testvis/think` at effort `high`.
+        agents
+            .ask(SetSubagentModel {
+                model: Some("testvis/think".into()),
+            })
+            .await
+            .unwrap();
+        agents
+            .ask(SetSubagentEffort {
+                effort: Some("high".into()),
+            })
+            .await
+            .unwrap();
+
+        // 1. Desk with agent model `testvis/blind` (no reasoning effort support -> F6 drops effort).
+        let desk_blind = new_root(&agents).await;
+        agents
+            .ask(SetDeskModel {
+                session: desk_blind,
+                model: Some("testvis/blind".into()),
+                effort: None,
+            })
+            .await
+            .unwrap();
+        let (actual_model, actual_effort) = spawn_child_model_and_effort(desk_blind).await;
+        assert_eq!(actual_model, "testvis/blind");
+        assert_eq!(actual_effort, None);
+
+        let prompt = agents
+            .ask(ShowPrompt {
+                session: Some(desk_blind),
+            })
+            .await
+            .unwrap();
+        assert!(
+            prompt.contains("\nSubagent default model: testvis/blind (this desk's model;"),
+            "{prompt}"
+        );
+        assert!(
+            !prompt.contains("testvis/think"),
+            "desk prompt must not claim the user's subagent model applies: {prompt}"
+        );
+        assert!(
+            !prompt.contains("the user's subagent defaults apply"),
+            "desk guidance must not claim the user's subagent defaults apply: {prompt}"
+        );
+
+        let spec = spawn_spec(desk_blind).await;
+        assert!(
+            spec.description
+                .contains("omitting `model` and `effort` starts it on testvis/blind (this desk's model)"),
+            "{}",
+            spec.description
+        );
+        assert!(
+            !spec.description.contains("testvis/think"),
+            "{}",
+            spec.description
+        );
+        assert!(
+            spec.schema["properties"]["model"]["description"]
+                .as_str()
+                .unwrap()
+                .contains("default: testvis/blind (this desk's model)"),
+            "{}",
+            spec.schema
+        );
+
+        // 2. Desk with agent model `testvis/think` and agent effort `low` (overrides user subagent `high`).
+        let desk_low = new_root(&agents).await;
+        agents
+            .ask(SetDeskModel {
+                session: desk_low,
+                model: Some("testvis/think".into()),
+                effort: Some("low".into()),
+            })
+            .await
+            .unwrap();
+        let (actual_model, actual_effort) = spawn_child_model_and_effort(desk_low).await;
+        assert_eq!(actual_model, "testvis/think");
+        assert_eq!(actual_effort.as_deref(), Some("low"));
+
+        let prompt_low = agents
+            .ask(ShowPrompt {
+                session: Some(desk_low),
+            })
+            .await
+            .unwrap();
+        assert!(
+            prompt_low.contains(
+                "\nSubagent default model: testvis/think, effort low (this desk's setting;"
+            ),
+            "{prompt_low}"
+        );
+        let spec_low = spawn_spec(desk_low).await;
+        assert!(
+            spec_low.description.contains(
+                "omitting `model` and `effort` starts it on testvis/think at effort low (this desk's setting)"
+            ),
+            "{}",
+            spec_low.description
+        );
+
+        // 2b. Parallel stream forked from `desk_low` matches its desk in spawn, prompt, and tool spec.
+        store.set_desk(desk_low, Some("research")).await.unwrap();
+        store
+            .set_session_memory(desk_low, MemoryMode::Log)
+            .await
+            .unwrap();
+        let stream = agents
+            .ask(ForkStream {
+                desk: desk_low,
+                label: "s1".into(),
+            })
+            .await
+            .unwrap();
+        let (stream_child_model, stream_child_effort) = spawn_child_model_and_effort(stream).await;
+        assert_eq!(stream_child_model, "testvis/think");
+        assert_eq!(stream_child_effort.as_deref(), Some("low"));
+        let prompt_stream = agents
+            .ask(ShowPrompt {
+                session: Some(stream),
+            })
+            .await
+            .unwrap();
+        assert!(
+            prompt_stream.contains(
+                "\nSubagent default model: testvis/think, effort low (this desk's setting;"
+            ),
+            "{prompt_stream}"
+        );
+        let spec_stream = spawn_spec(stream).await;
+        assert_eq!(spec_stream.description, spec_low.description);
+        assert_eq!(spec_stream.schema, spec_low.schema);
+
+        // 3. Bare desk (agent file names no model/effort): falls through to user's subagent defaults.
+        let bare_desk = new_root(&agents).await;
+        agents
+            .ask(SetDeskModel {
+                session: bare_desk,
+                model: None,
+                effort: None,
+            })
+            .await
+            .unwrap();
+        let (bare_model, bare_effort) = spawn_child_model_and_effort(bare_desk).await;
+        assert_eq!(bare_model, "testvis/think");
+        assert_eq!(bare_effort.as_deref(), Some("high"));
+        let prompt_bare = agents
+            .ask(ShowPrompt {
+                session: Some(bare_desk),
+            })
+            .await
+            .unwrap();
+        assert!(
+            prompt_bare.contains(
+                "\nSubagent default model: testvis/think, effort high (the user's subagent defaults;"
+            ),
+            "{prompt_bare}"
+        );
+        let spec_bare = spawn_spec(bare_desk).await;
+        assert!(
+            spec_bare.description.contains(
+                "omitting `model` and `effort` starts it on testvis/think at effort high (the user's subagent defaults)"
+            ),
+            "{}",
+            spec_bare.description
+        );
+
+        // 4. Non-desk session keeps naming the user's subagent default.
+        let plain = new_root(&agents).await;
+        let (plain_model, plain_effort) = spawn_child_model_and_effort(plain).await;
+        assert_eq!(plain_model, "testvis/think");
+        assert_eq!(plain_effort.as_deref(), Some("high"));
+        let prompt_plain = agents
+            .ask(ShowPrompt {
+                session: Some(plain),
+            })
+            .await
+            .unwrap();
+        assert!(
+            prompt_plain.contains(
+                "\nSubagent default model: testvis/think, effort high (the user's setting;"
+            ),
+            "{prompt_plain}"
+        );
+        assert!(
+            prompt_plain.contains("the user's subagent defaults apply"),
+            "{prompt_plain}"
+        );
+        let spec_plain = spawn_spec(plain).await;
+        assert!(
+            spec_plain.description.contains(
+                "the user's subagent defaults apply (testvis/think, effort high)"
+            ),
+            "{}",
+            spec_plain.description
+        );
+        assert!(
+            !spec_plain.description.contains("testvis/blind"),
+            "{}",
+            spec_plain.description
+        );
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
 
     /// 194 row 3: `SetSubagentEffort` is checked against the effective subagent model
     /// (D4b), persisted to `agent.subagents.effort` (D4g), and live for the next spawn

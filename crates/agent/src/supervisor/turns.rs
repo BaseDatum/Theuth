@@ -558,6 +558,8 @@ impl Message<ForkStream> for Agents {
             .fork_stream_before(m.desk, &m.label, before_seq)
             .await
             .map_err(|e| e.to_string())?;
+        self.stream_owners.insert(id, m.desk);
+        self.sync_child_defaults();
         if let Some(max_seq) = last_seq
             && let Err(e) = self.log_index.copy_for_fork(m.desk, id, max_seq).await
         {

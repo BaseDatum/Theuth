@@ -58,8 +58,7 @@ impl Message<ShowPrompt> for Agents {
             crate::prompt_sections::apply_plugin_state(&mut b, &prompt_state);
             blocks = prompt_blocks(b, toolset.as_ref(), attended, &hidden_groups);
         }
-        let subagent_model = self.subagent_model_id();
-        let subagent_effort = self.subagent_effort();
+        let child_defaults = self.resolve_child_defaults_for(m.session).await;
         let identity = match m.session {
             Some(s) => self.identity_of(s).await,
             None => None,
@@ -84,8 +83,7 @@ impl Message<ShowPrompt> for Agents {
             identity.as_deref(),
             &peers,
             &blocks,
-            subagent_model.as_deref(),
-            subagent_effort.as_deref(),
+            Some(&child_defaults),
             attended,
             advised,
             // 125 R1.6: the root's `consult` paragraph while the cap allows the tool.

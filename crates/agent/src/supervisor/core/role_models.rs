@@ -355,6 +355,7 @@ impl Agents {
         }
         if m.session.is_none() && m.manual {
             self.default_effort = m.effort.clone();
+            self.sync_child_defaults();
             // Quoted so a bare budget (`"8000"`) stays a YAML string; `~` clears.
             let value = m
                 .effort

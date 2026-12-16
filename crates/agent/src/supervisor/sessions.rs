@@ -685,10 +685,13 @@ impl Message<DeleteSession> for Agents {
             self.remote_parent.remove(id);
             self.desk_models.remove(id);
             self.desk_efforts.remove(id);
+            self.stream_owners.remove(id);
+            self.stream_owners.retain(|_, desk| desk != id);
             self.desk_suggestions.remove(id);
             self.desk_fallbacks.remove(id);
             #[cfg(not(target_os = "ios"))]
             self.acp_fallbacks.remove(id);
+            self.sync_child_defaults();
             self.parked.remove(id);
             self.parking.remove(id);
             self.attached_terminals.remove(id);

@@ -329,7 +329,6 @@ pub fn assemble_profile_request(
         "",
         &blocks,
         None,
-        None,
         true,
         false,
         false,

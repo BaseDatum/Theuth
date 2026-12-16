@@ -354,6 +354,16 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
         .collect();
     register_session_project_resolver(store.clone());
     let watcher_auth = auth.clone();
+    let subagent_model = Arc::new(RwLock::new(subagent_model));
+    let subagent_effort = Arc::new(RwLock::new(cfg.subagents.effort.clone()));
+    let child_defaults = Arc::new(crate::peers::ChildDefaultsView::new(
+        subagent_model.clone(),
+        subagent_effort.clone(),
+        cfg.model.clone(),
+        cfg.effort.clone(),
+        catalog.clone(),
+        configured.clone(),
+    ));
     let agents = Agents::spawn_with_mailbox(
         Agents {
             rt: rt.clone(),
@@ -369,10 +379,12 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
             polish_model: Arc::new(RwLock::new(polish_model)),
             // 204: `voice.polish_enabled`, default on; unreadable section → on.
             polish_enabled: voice_polish_enabled,
-            subagent_model: Arc::new(RwLock::new(subagent_model)),
-            subagent_effort: Arc::new(RwLock::new(cfg.subagents.effort.clone())),
+            subagent_model,
+            subagent_effort,
             desk_models: HashMap::new(),
             desk_efforts: HashMap::new(),
+            stream_owners: HashMap::new(),
+            child_defaults: child_defaults.clone(),
             desk_suggestions: HashMap::new(),
             desk_fallbacks: HashMap::new(),
             #[cfg(not(target_os = "ios"))]
@@ -716,6 +728,7 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
             .ask(RegisterTool(Arc::new(SpawnSubagentTool {
                 data_dir,
                 nodes,
+                child_defaults: Some(child_defaults),
             })))
             .await;
         let _ = reg
@@ -823,6 +836,17 @@ pub(crate) async fn bare_agents(rt: Runtime, engine: Option<&str>, communication
         .map(|(id, session, engine)| (id, RemoteParent { session, engine }))
         .collect();
     let pause_all_applied = rt.pause_all_state();
+    let subagent_model: Arc<RwLock<Option<Resolved>>> = Arc::default();
+    let subagent_effort: Arc<RwLock<Option<String>>> = Arc::default();
+    let configured: Arc<dyn Fn(&str) -> bool + Send + Sync> = Arc::new(|_: &str| false);
+    let child_defaults = Arc::new(crate::peers::ChildDefaultsView::new(
+        subagent_model.clone(),
+        subagent_effort.clone(),
+        cfg.model.clone(),
+        None,
+        catalog.clone(),
+        configured.clone(),
+    ));
     Agents {
         rt,
         logins: oauth::Logins::default(),
@@ -836,8 +860,8 @@ pub(crate) async fn bare_agents(rt: Runtime, engine: Option<&str>, communication
         title_model: Arc::default(),
         polish_model: Arc::default(),
         polish_enabled: true,
-        subagent_model: Arc::default(),
-        subagent_effort: Arc::default(),
+        subagent_model,
+        subagent_effort,
         vision_model: Arc::default(),
         escalate_model: Arc::default(),
         approval_model: Arc::default(),
@@ -846,7 +870,7 @@ pub(crate) async fn bare_agents(rt: Runtime, engine: Option<&str>, communication
         vision_error: None,
         catalog: catalog.clone(),
         pool: None,
-        configured: Arc::new(|_: &str| false),
+        configured,
         costs: CostService::new(store.clone(), catalog.clone(), "test".to_owned()),
         store,
         client,
@@ -857,6 +881,8 @@ pub(crate) async fn bare_agents(rt: Runtime, engine: Option<&str>, communication
         attached_terminals: HashMap::new(),
         desk_models: HashMap::new(),
         desk_efforts: HashMap::new(),
+        stream_owners: HashMap::new(),
+        child_defaults,
         desk_suggestions: HashMap::new(),
         desk_fallbacks: HashMap::new(),
         #[cfg(not(target_os = "ios"))]

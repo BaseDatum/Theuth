@@ -242,6 +242,7 @@
             let desc = SpawnSubagentTool {
                 data_dir: scratch_desc.path().to_path_buf(),
                 nodes: Nodes::default(),
+                child_defaults: None,
             }
             .description();
             assert!(desc.contains("progress: true"), "{desc}");
