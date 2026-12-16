@@ -38,6 +38,7 @@ const NOT_A_ROW: Record<string, string> = {
   var: "an invoke side-call prompt input block (invoke.rs), sent only via Side::call_cancellable, never a session row",
   details: "HTML `<details>` fold written to a task thread document for graph action output (tasks/ledger_graph.rs), not a session row",
   stage: "inside the `Wake:` envelope (roster/desk.rs `wake_text_with_comments`): D10 graph stage brief (tasks/graph/engine.rs), never a row of its own",
+  thinking: 'reasoning display wrapper inside ContextView blocks (agent/context_view.rs), never a session row',
 }
 
 function rustFiles(dir: string): string[] {
