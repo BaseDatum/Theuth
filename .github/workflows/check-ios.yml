@@ -78,3 +78,19 @@ jobs:
 
       - name: Check iOS compile
         run: just check-ios
+
+      - name: Test & compile-check iOS Share Extension
+        run: |
+          set -euo pipefail
+          swiftc \
+            crates/desktop/gen/apple/ShareExtension/ShareQueueStore.swift \
+            crates/desktop/gen/apple/ShareExtensionTests/ShareQueueStoreTests.swift \
+            -o "$RUNNER_TEMP/share-queue-tests"
+          "$RUNNER_TEMP/share-queue-tests"
+          xcodebuild \
+            -project crates/desktop/gen/apple/desktop.xcodeproj \
+            -target ShareExtension \
+            -sdk iphonesimulator \
+            -configuration debug \
+            CODE_SIGNING_ALLOWED=NO \
+            build

@@ -109,6 +109,9 @@ fi
 IPA="$(find "$APPLE_DIR/build" -name '*.ipa' -type f | head -1 || true)"
 [[ -n "$IPA" && -f "$IPA" ]] || fail "no .ipa produced under $APPLE_DIR/build
     (signing / provisioning failed? check Xcode account + App ID + App Store Connect app)"
+if ! unzip -l "$IPA" | grep -q 'PlugIns/ShareExtension.appex/'; then
+  fail "built IPA is missing embedded PlugIns/ShareExtension.appex ($IPA)"
+fi
 
 echo
 echo "done:"
