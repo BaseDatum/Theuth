@@ -109,6 +109,32 @@ struct RailGeometryTests {
         #expect(region.components(separatedBy: ".fill(fill)").count - 1 == 2, "sliver and dot both use `fill`")
     }
 
+    /// Twin source guard for the one-strip mode's collapsed sliver in `RailPanel.swift` (Separate pills off):
+    /// it must route through the same `RailPillsView.color(for: RailGeometry.collapsedFill(shape: .sliver))` path.
+    @Test func railPanelSliverHasNoSecondFillPath() throws {
+        let url = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent() // CompanionCoreTests
+            .deletingLastPathComponent() // Tests
+            .deletingLastPathComponent() // companion
+            .appendingPathComponent("Sources/Companion/RailPanel.swift")
+        let source = try String(contentsOf: url, encoding: .utf8)
+
+        // No 0.35 literal anywhere in the file: the opacity comes from `RailGeometry.collapsedNeutral`.
+        #expect(!source.contains("0.35"), "an opacity literal for the collapsed fill must live in CompanionCore only")
+        #expect(!source.contains(".opacity(0.35)"))
+
+        let viewStart = try #require(source.range(of: "struct RailView: View"))
+        let collapsedStart = try #require(source.range(of: "if collapsed {", range: viewStart.upperBound..<source.endIndex))
+        let collapsedEnd = try #require(source.range(of: "} else {", range: collapsedStart.upperBound..<source.endIndex))
+        let region = String(source[collapsedStart.lowerBound..<collapsedEnd.lowerBound])
+
+        #expect(!region.contains("accentColor"), "the collapsed sliver is one neutral colour; no accent")
+        #expect(!region.contains("Color."), "RailView's collapsed sliver must not construct its own Color")
+        #expect(region.components(separatedBy: ".fill(").count - 1 == 1, "exactly one fill in RailView's collapsed sliver")
+        #expect(region.contains(".fill(RailPillsView.color(for: RailGeometry.collapsedFill(shape: .sliver)))"),
+                "one-strip sliver must route its fill through RailPillsView.color(for: RailGeometry.collapsedFill(shape: .sliver))")
+    }
+
     // MARK: left / right / sliver — unchanged
 
     @Test func defaultFramesAreUnchanged() {
