@@ -147071,6 +147071,11 @@
             "const": "terminal",
             "description": "An open terminal (`<engine>:<id>` or `<id>`), owner- or agent-opened.",
             "type": "string"
+          },
+          {
+            "const": "frontpage",
+            "description": "A front-page story, item, or edition (`<deck>/(stories|items|editions)/…`, 249 §9.5).",
+            "type": "string"
           }
         ]
       },
@@ -149829,6 +149834,11 @@
           {
             "const": "terminal",
             "description": "An open terminal (`<engine>:<id>` or `<id>`), owner- or agent-opened.",
+            "type": "string"
+          },
+          {
+            "const": "frontpage",
+            "description": "A front-page story, item, or edition (`<deck>/(stories|items|editions)/…`, 249 §9.5).",
             "type": "string"
           }
         ]
@@ -153197,6 +153207,11 @@
           {
             "const": "terminal",
             "description": "An open terminal (`<engine>:<id>` or `<id>`), owner- or agent-opened.",
+            "type": "string"
+          },
+          {
+            "const": "frontpage",
+            "description": "A front-page story, item, or edition (`<deck>/(stories|items|editions)/…`, 249 §9.5).",
             "type": "string"
           }
         ]
@@ -178605,6 +178620,11 @@
             "const": "terminal",
             "description": "An open terminal (`<engine>:<id>` or `<id>`), owner- or agent-opened.",
             "type": "string"
+          },
+          {
+            "const": "frontpage",
+            "description": "A front-page story, item, or edition (`<deck>/(stories|items|editions)/…`, 249 §9.5).",
+            "type": "string"
           }
         ]
       },
@@ -180695,6 +180715,11 @@
           {
             "const": "terminal",
             "description": "An open terminal (`<engine>:<id>` or `<id>`), owner- or agent-opened.",
+            "type": "string"
+          },
+          {
+            "const": "frontpage",
+            "description": "A front-page story, item, or edition (`<deck>/(stories|items|editions)/…`, 249 §9.5).",
             "type": "string"
           }
         ]

@@ -162,12 +162,6 @@ function mount(node: ReactNode): HTMLDivElement {
   return host
 }
 
-function rerender(node: ReactNode): void {
-  act(() => {
-    root!.render(node)
-  })
-}
-
 async function flush(): Promise<void> {
   await act(async () => {
     await Promise.resolve()
@@ -560,13 +554,14 @@ describe('249 P3-7 deep link focus and aged-out notice in DeckView', () => {
       },
       runtime: {
         deck_id: DECK_ID,
+        session_id: 'sess-fp-1',
         state: 'scheduled_idle',
         active_rev: 3,
         run_epoch: 1,
         step_count: 10,
         stale: false,
         consecutive_failures: 0,
-        interval_secs: 1800,
+        checkout_alive: true,
       },
       active_script: {
         deck_id: DECK_ID,

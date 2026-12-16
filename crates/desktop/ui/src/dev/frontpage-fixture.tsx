@@ -292,7 +292,7 @@ function ConfigScreen() {
             } else if (action === 'set_brief') {
               setCfg((prev) => ({ ...prev, brief: String(args.brief ?? '') }))
             }
-            return { ok: true, action }
+            return { ok: true, action, request_id: 'fixture', private: false, cached: false, run_epoch: 1, script_rev: 3 }
           }}
           onChangeSchedule={async () => {}}
           onClose={() => {}}
