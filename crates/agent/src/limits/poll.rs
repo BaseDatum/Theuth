@@ -1211,6 +1211,7 @@ mod tests {
             refresh_token: Some("r1".into()),
             expires_at: 0,
             account_id: None,
+            plan_type: None,
         };
         auth.oauth.save("openai", &old).await.unwrap();
         let mut p = oauth::OPENAI;

@@ -120,19 +120,177 @@ impl Agents {
             }
         }
         if m.session.is_none() && m.manual {
-            self.default_model = resolved.id.clone();
-            // ponytail: writes <data_dir>/config.yaml; a `--config <other>` file is not written back.
-            let path = self.rt.data_dir.join("config.yaml");
-            if let Err(e) = runtime::write_config_value(&path, "agent", "model", &resolved.id) {
-                tracing::warn!("config.yaml: {e}");
-            }
-            self.rt
-                .publish(AgentEvent::DefaultModelChanged {
-                    model: resolved.id.clone(),
-                })
-                .await;
+            self.apply_default_model(resolved.id.clone()).await;
         }
         Ok(ModelInfo::from(&resolved))
+    }
+
+    /// Update the live session default (`agent.model`), persist it to `<data_dir>/config.yaml`,
+    /// and announce [`AgentEvent::DefaultModelChanged`].
+    async fn apply_default_model(&mut self, model: String) {
+        self.default_model = model.clone();
+        // ponytail: writes <data_dir>/config.yaml; a `--config <other>` file is not written back.
+        let path = self.rt.data_dir.join("config.yaml");
+        if let Err(e) = runtime::write_config_value(&path, "agent", "model", &model) {
+            tracing::warn!("config.yaml: {e}");
+        }
+        self.rt
+            .publish(AgentEvent::DefaultModelChanged { model })
+            .await;
+    }
+
+    /// Whether calls for `name` (`openai` or an `openai-*` account instance) route through
+    /// the ChatGPT Codex backend (`https://chatgpt.com/backend-api/codex/`), matching
+    /// `supervisor::client` (primary login beats key) and `backend::account_target`
+    /// (account instance key beats login).
+    pub(crate) fn uses_codex_backend(&self, name: &str) -> bool {
+        if name == "openai" {
+            self.auth.gateway(name).is_none() && self.auth.login(name)
+        } else {
+            self.auth.instance(name).is_some_and(|k| k.ns == "openai")
+                && self.auth.key(name).filter(|k| !k.is_empty()).is_none()
+                && self.auth.login(name)
+        }
+    }
+
+    /// Subscription plan tier recorded on `name`'s OAuth grant (`chatgpt_plan_type`).
+    pub(crate) fn codex_plan_type(&self, name: &str) -> Option<String> {
+        self.auth.oauth.load(name).and_then(|t| t.plan_type())
+    }
+
+    /// Every configured ChatGPT Codex provider name (`openai` and any `openai-*` account
+    /// instance routing through the Codex backend).
+    fn codex_providers(&self) -> Vec<String> {
+        std::iter::once("openai".to_owned())
+            .chain(self.auth.instances_of("openai"))
+            .filter(|n| self.uses_codex_backend(n))
+            .collect()
+    }
+
+    /// Whether `name` is the only configured model provider (across bundled/custom providers
+    /// and signed-in Cursor accounts).
+    fn is_only_configured_provider(&self, name: &str) -> bool {
+        let mut saw_target = false;
+        for p in self.listed_providers() {
+            if p.id == name {
+                saw_target = true;
+            } else {
+                return false;
+            }
+        }
+        let cursor_configured = std::iter::once("cursor".to_owned())
+            .chain(self.auth.instances_of("cursor"))
+            .any(|n| self.auth.login(&n));
+        if cursor_configured {
+            return false;
+        }
+        saw_target
+    }
+
+    /// Whether `self.default_model`'s provider currently has credentials.
+    fn default_model_provider_configured(&self) -> bool {
+        let Some((provider, _)) = self.default_model.split_once('/') else {
+            return false;
+        };
+        if self.listed_providers().iter().any(|p| p.id == provider) {
+            return true;
+        }
+        (provider == "cursor"
+            || self
+                .auth
+                .instance(provider)
+                .is_some_and(|k| k.ns == "cursor"))
+            && self.auth.login(provider)
+    }
+
+    /// Ensure a ChatGPT Codex provider's first-time setup or stale/unusable session default
+    /// lands on a model that account/plan can actually run.
+    ///
+    /// - First-provider setup: when `name` is the only configured provider and the current
+    ///   `default_model`'s provider has no credentials (e.g. stock `anthropic/claude-sonnet-4-5`),
+    ///   pick a plan-safe model (from the live Codex model list if available, else the token's
+    ///   `chatgpt_plan_type` fallback).
+    /// - Stale unusable default: when `default_model` already belongs to `name` (`openai/*`)
+    ///   and cannot be run by this account/plan (proven absent from the live Codex listing or
+    ///   disallowed for the plan, e.g. `openai/gpt-5.4` on Plus/Free), migrate it.
+    /// - Never changes the default when another provider was configured first.
+    pub(crate) async fn reconcile_codex_default(&mut self, name: &str) -> Option<String> {
+        if !self.uses_codex_backend(name) {
+            return None;
+        }
+        let live = self.codex_models.get(name).map(Vec::as_slice);
+        let plan = self.codex_plan_type(name);
+        let first_provider =
+            self.is_only_configured_provider(name) && !self.default_model_provider_configured();
+        let stale_default = crate::codex_models::is_unusable_default(
+            &self.default_model,
+            name,
+            live,
+            plan.as_deref(),
+        );
+        if !first_provider && !stale_default {
+            return None;
+        }
+        let picked = crate::codex_models::pick_default(name, live, plan.as_deref(), &self.catalog);
+        if picked == self.default_model {
+            return None;
+        }
+        tracing::info!(
+            provider = %name,
+            plan = plan.as_deref().unwrap_or("unknown"),
+            from = %self.default_model,
+            to = %picked,
+            reason = if first_provider { "first-provider" } else { "unusable-default" },
+            "updated default model for ChatGPT subscription"
+        );
+        self.apply_default_model(picked.clone()).await;
+        Some(picked)
+    }
+
+    /// Reconcile every active ChatGPT Codex provider offline (using token plan claims /
+    /// any already-cached live listing) and, when a Codex models endpoint is configured,
+    /// spawn a non-blocking live refresh that caches the account's models and reconciles
+    /// again once it answers.
+    pub(crate) async fn check_codex_providers(&mut self, me: Option<ActorRef<Agents>>) {
+        let providers = self.codex_providers();
+        for name in &providers {
+            self.reconcile_codex_default(name).await;
+        }
+        let (Some(base_url), Some(me)) = (self.codex_models_url.clone(), me) else {
+            return;
+        };
+        for name in providers {
+            let Ok(p) = self.auth.login_provider(&name) else {
+                continue;
+            };
+            let oauth = self.auth.oauth.clone();
+            let base_url = base_url.clone();
+            let me = me.clone();
+            tokio::spawn(async move {
+                let Ok(t) = oauth.access(&p).await else {
+                    return;
+                };
+                let http = reqwest::Client::new();
+                match crate::codex_models::fetch_models(
+                    &http,
+                    &base_url,
+                    &t.access_token,
+                    t.account_id.as_deref(),
+                )
+                .await
+                {
+                    Ok(models) => {
+                        let _ = me
+                            .tell(ApplyCodexModels {
+                                provider: name,
+                                models,
+                            })
+                            .await;
+                    }
+                    Err(e) => tracing::debug!(provider = %name, "codex models refresh: {e}"),
+                }
+            });
+        }
     }
 }
 
@@ -189,15 +347,23 @@ impl Agents {
     /// a login kind, or an account instance; `None` for a name that is none of them.
     fn provider_info(&self, name: &str) -> Option<ProviderInfo> {
         // Cursor is not in models.dev: its count is the account's last live listing.
+        // A ChatGPT Codex login with a live listing counts its visible models too.
         let models = match self.cursor_models.get(name) {
             Some(listed) => listed.len() as u32,
-            None => self
-                .catalog
-                .providers()
-                .find(|p| p.id == name)
-                .map_or(0, |p| {
-                    p.models.keys().filter(|id| !go_free(name, id)).count() as u32
-                }),
+            None => match self
+                .codex_models
+                .get(name)
+                .filter(|_| self.uses_codex_backend(name))
+            {
+                Some(listed) => listed.iter().filter(|m| m.visible()).count() as u32,
+                None => self
+                    .catalog
+                    .providers()
+                    .find(|p| p.id == name)
+                    .map_or(0, |p| {
+                        p.models.keys().filter(|id| !go_free(name, id)).count() as u32
+                    }),
+            },
         };
         let login_kind = self.login_kind(name);
         let (base_url, builtin, configured, has_key, gw) = match name {
@@ -368,6 +534,11 @@ impl Agents {
                     self.reload_catalog().await;
                     return self.refreshed(name, added, removed);
                 }
+                ("openai", _) if self.uses_codex_backend(name) => {
+                    let (added, removed) = self.list_codex(name).await?;
+                    self.reconcile_codex_default(name).await;
+                    return self.refreshed(name, added, removed);
+                }
                 (_, None) => {
                     let mut reset = self.reset_provider_models(Some(name)).await?;
                     return reset.pop().ok_or_else(|| format!("no provider {name}"));
@@ -493,6 +664,30 @@ impl Agents {
             .await
             .map_err(|e| format!("{name} models: {e}"))?;
         Ok(keep_cursor_listing(&mut self.cursor_models, name, models))
+    }
+
+    /// List ChatGPT Codex account `name` (`openai` or an instance of it) live from
+    /// `/backend-api/codex/models` and keep the listing as its last; the visible ids
+    /// it added and removed.
+    pub(crate) async fn list_codex(
+        &mut self,
+        name: &str,
+    ) -> Result<(Vec<String>, Vec<String>), String> {
+        let Some(base_url) = self.codex_models_url.clone() else {
+            return Err("codex models endpoint unavailable".into());
+        };
+        let p = self.auth.login_provider(name)?;
+        let t = self.auth.oauth.access(&p).await?;
+        let http = reqwest::Client::new();
+        let models = crate::codex_models::fetch_models(
+            &http,
+            &base_url,
+            &t.access_token,
+            t.account_id.as_deref(),
+        )
+        .await
+        .map_err(|e| format!("{name} models: {e}"))?;
+        Ok(keep_codex_listing(&mut self.codex_models, name, models))
     }
 
     /// Drop the user `models.json` block of `name` — `None`: of every built-in and
@@ -636,6 +831,15 @@ impl Agents {
                 .map(|m| cursor_provider_model(&self.catalog, m))
                 .collect());
         }
+        if self.uses_codex_backend(provider)
+            && let Some(listed) = self.codex_models.get(provider)
+        {
+            return Ok(listed
+                .iter()
+                .filter(|m| m.visible())
+                .map(|m| codex_provider_model(&self.catalog, provider, m))
+                .collect());
+        }
         let local = self.provider_on_host(provider);
         let custom = self.auth.gateway(provider).is_some();
         let models: Vec<models::Model> = if custom {
@@ -694,6 +898,65 @@ fn cursor_provider_model(catalog: &Catalog, m: &cursor::Model) -> ProviderModel 
             assumed_context: None,
         },
     }
+}
+
+/// A live Codex listing row for Settings' model list, enriched from the catalog when present.
+fn codex_provider_model(
+    catalog: &Catalog,
+    provider: &str,
+    m: &crate::codex_models::CodexModel,
+) -> ProviderModel {
+    let full = format!("{provider}/{}", m.slug);
+    if let Some((_, known)) = catalog.get(&full) {
+        return provider_model(known, false, false);
+    }
+    let name = if m.display_name.is_empty() {
+        m.slug.clone()
+    } else {
+        m.display_name.clone()
+    };
+    match catalog.closest(&full) {
+        Some(near) => ProviderModel {
+            id: m.slug.clone(),
+            name,
+            context: m.context_window.unwrap_or(near.limit.context),
+            ..provider_model(near, false, false)
+        },
+        None => ProviderModel {
+            id: m.slug.clone(),
+            name,
+            context: m.context_window.unwrap_or(0),
+            output: 0,
+            source: if m.context_window.unwrap_or(0) > 0 {
+                models::LimitSource::Server
+            } else {
+                models::LimitSource::Unknown
+            },
+            assumed_context: None,
+        },
+    }
+}
+
+/// Replace `name`'s cached live Codex listing and return `(added, removed)` visible slugs.
+pub(crate) fn keep_codex_listing(
+    cache: &mut HashMap<String, Vec<crate::codex_models::CodexModel>>,
+    name: &str,
+    models: Vec<crate::codex_models::CodexModel>,
+) -> (Vec<String>, Vec<String>) {
+    let ids = |ms: &[crate::codex_models::CodexModel]| {
+        ms.iter()
+            .filter(|m| m.visible())
+            .map(|m| m.slug.clone())
+            .collect::<BTreeSet<_>>()
+    };
+    let after = ids(&models);
+    let before = cache
+        .insert(name.to_owned(), models)
+        .map_or_else(BTreeSet::new, |b| ids(&b));
+    (
+        after.difference(&before).cloned().collect(),
+        before.difference(&after).cloned().collect(),
+    )
 }
 
 /// genai's OpenRouter base URL, shown on its Connections row and listed by Refresh.

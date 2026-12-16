@@ -134,6 +134,7 @@ mod backend;
 pub mod cell_nudge;
 mod claude_code;
 pub mod clock;
+mod codex_models;
 pub mod communication;
 pub mod compact;
 pub mod context;

@@ -875,3 +875,238 @@ use super::*;
         r.removed.clear();
         assert_eq!(r.line(), "rwx: 14 models, no change");
     }
+
+    async fn save_chatgpt_grant(a: &Agents, provider: &str, plan: Option<&str>) {
+        a.auth
+            .oauth
+            .save(
+                provider,
+                &oauth::Tokens {
+                    access_token: format!("{provider}-tok"),
+                    refresh_token: Some("refresh".into()),
+                    expires_at: 4_102_444_800,
+                    account_id: Some("acct-test".into()),
+                    plan_type: plan.map(str::to_owned),
+                },
+            )
+            .await
+            .unwrap();
+    }
+
+    /// First provider = ChatGPT on a Plus plan: sets the session default to the
+    /// Plus-usable model (both with a live `/codex/models` response and via offline
+    /// plan-claim fallback), persists `agent.model` in `config.yaml`, publishes
+    /// `DefaultModelChanged`, and never lands on `openai/gpt-5.4`.
+    #[tokio::test]
+    async fn first_provider_chatgpt_plus_picks_plan_safe_model() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/models"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "models": [
+                    { "slug": "gpt-6.2-sol", "display_name": "GPT-6.2 Sol", "visibility": "list", "priority": 2, "context_window": 500000 },
+                    { "slug": "gpt-6-luna", "display_name": "GPT-6 Luna", "visibility": "list", "priority": 8, "context_window": 272000 }
+                ]
+            })))
+            .mount(&server)
+            .await;
+
+        let (_scratch, mut a) = agents().await;
+        let dir = a.rt.data_dir.clone();
+        std::fs::write(
+            dir.join("config.yaml"),
+            "agent:\n  model: anthropic/claude-sonnet-4-5\n",
+        )
+        .unwrap();
+        let seen = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let sink = Sink::spawn_with_mailbox(Sink(Arc::clone(&seen)), runtime::subscriber_mailbox());
+        a.rt.subscribe::<Sink, AgentEvent>(&sink).await;
+
+        // Only `openai` is configured (no anthropic / google / etc.).
+        a.configured = Arc::new(|ns: &str| ns == "openai");
+        a.codex_models_url = Some(server.uri());
+        save_chatgpt_grant(&a, "openai", Some("plus")).await;
+
+        a.list_codex("openai").await.unwrap();
+        let picked = a.reconcile_codex_default("openai").await;
+        assert_eq!(picked.as_deref(), Some("openai/gpt-6.2-sol"));
+        assert_eq!(a.default_model, "openai/gpt-6.2-sol");
+        let yaml = std::fs::read_to_string(dir.join("config.yaml")).unwrap();
+        assert!(yaml.contains("model: openai/gpt-6.2-sol"), "{yaml}");
+        tokio::task::yield_now().await;
+        assert!(
+            seen.lock()
+                .iter()
+                .any(|e| matches!(e, AgentEvent::DefaultModelChanged { model } if model == "openai/gpt-6.2-sol")),
+            "DefaultModelChanged published"
+        );
+
+        // Offline fallback (no live `/codex/models`): Plus still picks a plan-safe model, never 5.4.
+        let (_scratch2, mut offline) = agents().await;
+        offline.configured = Arc::new(|ns: &str| ns == "openai");
+        save_chatgpt_grant(&offline, "openai", Some("plus")).await;
+        let picked = offline.reconcile_codex_default("openai").await;
+        assert_eq!(picked.as_deref(), Some("openai/gpt-6.2-sol"));
+        assert_ne!(offline.default_model, "openai/gpt-5.4");
+    }
+
+    /// First provider = ChatGPT on a Free plan: picks a free-usable model (`gpt-6-luna`),
+    /// both from the live list and via offline plan-claim fallback, and never picks `gpt-5.4`
+    /// or Pro-only Astra models.
+    #[tokio::test]
+    async fn first_provider_chatgpt_free_picks_free_usable_model() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/models"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "models": [
+                    { "slug": "gpt-6-luna", "display_name": "GPT-6 Luna", "visibility": "list", "priority": 8, "context_window": 272000 }
+                ]
+            })))
+            .mount(&server)
+            .await;
+
+        let (_scratch, mut a) = agents().await;
+        a.configured = Arc::new(|ns: &str| ns == "openai");
+        a.codex_models_url = Some(server.uri());
+        save_chatgpt_grant(&a, "openai", Some("free")).await;
+        a.list_codex("openai").await.unwrap();
+        let picked = a.reconcile_codex_default("openai").await;
+        assert_eq!(picked.as_deref(), Some("openai/gpt-6-luna"));
+        assert_eq!(a.default_model, "openai/gpt-6-luna");
+
+        // Offline fallback for Free plan also picks the free-usable model.
+        let (_scratch2, mut offline) = agents().await;
+        offline.configured = Arc::new(|ns: &str| ns == "openai");
+        save_chatgpt_grant(&offline, "openai", Some("free")).await;
+        let picked = offline.reconcile_codex_default("openai").await;
+        assert_eq!(picked.as_deref(), Some("openai/gpt-6-luna"));
+        assert_ne!(offline.default_model, "openai/gpt-5.4");
+    }
+
+    /// First provider = ChatGPT on a Pro plan: may pick the best available frontier model
+    /// (`gpt-6.3-astra` from live `/codex/models`, or `gpt-6.2-astra` offline).
+    #[tokio::test]
+    async fn first_provider_chatgpt_pro_picks_best_available_model() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/models"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "models": [
+                    { "slug": "gpt-6.3-astra", "display_name": "GPT-6.3 Astra", "visibility": "list", "priority": 1, "context_window": 272000 },
+                    { "slug": "gpt-6.2-sol", "display_name": "GPT-6.2 Sol", "visibility": "list", "priority": 2, "context_window": 500000 },
+                    { "slug": "gpt-6-luna", "display_name": "GPT-6 Luna", "visibility": "list", "priority": 8, "context_window": 272000 }
+                ]
+            })))
+            .mount(&server)
+            .await;
+
+        let (_scratch, mut a) = agents().await;
+        a.configured = Arc::new(|ns: &str| ns == "openai");
+        a.codex_models_url = Some(server.uri());
+        save_chatgpt_grant(&a, "openai", Some("pro")).await;
+        a.list_codex("openai").await.unwrap();
+        let picked = a.reconcile_codex_default("openai").await;
+        assert_eq!(picked.as_deref(), Some("openai/gpt-6.3-astra"));
+        assert_eq!(a.default_model, "openai/gpt-6.3-astra");
+
+        // Offline fallback for Pro picks the best available in the bundled catalog.
+        let (_scratch2, mut offline) = agents().await;
+        offline.configured = Arc::new(|ns: &str| ns == "openai");
+        save_chatgpt_grant(&offline, "openai", Some("pro")).await;
+        let picked = offline.reconcile_codex_default("openai").await;
+        assert_eq!(picked.as_deref(), Some("openai/gpt-6.2-astra"));
+    }
+
+    /// No `gpt-5.4` default unless the plan allows it: Plus and Free reject `gpt-5.4`
+    /// even if present in a backend payload or already stuck in `config.yaml`, whereas
+    /// another configured first provider (e.g. Anthropic) is never overwritten, and an
+    /// OpenAI API-key default is left untouched.
+    #[tokio::test]
+    async fn chatgpt_never_defaults_to_5_4_unless_plan_allows_and_preserves_other_first_providers() {
+        // 1. Existing stale `openai/gpt-5.4` default on Plus is repaired.
+        let (_s1, mut plus) = agents().await;
+        plus.configured = Arc::new(|ns: &str| ns == "openai");
+        plus.default_model = "openai/gpt-5.4".into();
+        save_chatgpt_grant(&plus, "openai", Some("plus")).await;
+        let repaired = plus.reconcile_codex_default("openai").await;
+        assert_eq!(repaired.as_deref(), Some("openai/gpt-6.2-sol"));
+        assert_eq!(plus.default_model, "openai/gpt-6.2-sol");
+
+        // 2. Existing stale `openai/gpt-5.4` default on Free is repaired to free-usable.
+        let (_s2, mut free) = agents().await;
+        free.configured = Arc::new(|ns: &str| ns == "openai");
+        free.default_model = "openai/gpt-5.4".into();
+        save_chatgpt_grant(&free, "openai", Some("free")).await;
+        let repaired = free.reconcile_codex_default("openai").await;
+        assert_eq!(repaired.as_deref(), Some("openai/gpt-6-luna"));
+        assert_eq!(free.default_model, "openai/gpt-6-luna");
+
+        // 3. Pro plan with live list explicitly allowing `gpt-5.4` keeps/picks it.
+        let (_s3, mut pro) = agents().await;
+        pro.configured = Arc::new(|ns: &str| ns == "openai");
+        save_chatgpt_grant(&pro, "openai", Some("pro")).await;
+        pro.codex_models.insert(
+            "openai".into(),
+            vec![crate::codex_models::CodexModel {
+                slug: "gpt-5.4".into(),
+                display_name: "GPT-5.4".into(),
+                visibility: "list".into(),
+                priority: 1,
+                context_window: Some(1_050_000),
+                supported_reasoning_levels: vec![],
+                input_modalities: vec![],
+            }],
+        );
+        let picked = pro.reconcile_codex_default("openai").await;
+        assert_eq!(picked.as_deref(), Some("openai/gpt-5.4"));
+
+        // 4. First provider is Anthropic (configured): adding ChatGPT does NOT change default.
+        let (_s4, mut ant) = agents().await;
+        ant.configured = Arc::new(|ns: &str| ns == "anthropic" || ns == "openai");
+        ant.default_model = "anthropic/claude-sonnet-4-5".into();
+        save_chatgpt_grant(&ant, "openai", Some("plus")).await;
+        assert_eq!(ant.reconcile_codex_default("openai").await, None);
+        assert_eq!(ant.default_model, "anthropic/claude-sonnet-4-5");
+
+        // 5. OpenAI API key (no ChatGPT OAuth login): `openai/gpt-5.4` is untouched.
+        let (_s5, mut api_key) = agents().await;
+        api_key.configured = Arc::new(|ns: &str| ns == "openai");
+        api_key.default_model = "openai/gpt-5.4".into();
+        assert_eq!(api_key.reconcile_codex_default("openai").await, None);
+        assert_eq!(api_key.default_model, "openai/gpt-5.4");
+    }
+
+    /// `ListModels` for a ChatGPT subscription filters out retired/unusable `gpt-5.4`
+    /// and serves the live Codex models (or plan-filtered fallback) without affecting
+    /// API-key OpenAI users.
+    #[tokio::test]
+    async fn list_models_filters_chatgpt_subscription_by_plan_and_live_catalog() {
+        let (_scratch, mut a) = agents().await;
+        a.configured = Arc::new(|ns: &str| ns == "openai");
+        save_chatgpt_grant(&a, "openai", Some("free")).await;
+        let actor = Agents::spawn(a);
+        let models = actor.ask(ListModels).await.unwrap();
+        assert!(
+            models.iter().any(|m| m.id == "openai/gpt-6-luna"),
+            "free plan lists gpt-6-luna: {models:?}"
+        );
+        assert!(
+            !models.iter().any(|m| m.id == "openai/gpt-5.4"),
+            "free plan must not list gpt-5.4"
+        );
+        assert!(
+            !models.iter().any(|m| m.id == "openai/gpt-6.2-astra"),
+            "free plan must not list Pro-only astra"
+        );
+        actor.kill();
+    }

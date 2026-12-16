@@ -359,6 +359,8 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
             rt: rt.clone(),
             logins: oauth::Logins::default(),
             cursor_models: HashMap::new(),
+            codex_models: HashMap::new(),
+            codex_models_url: Some(crate::backend::CODEX_ENDPOINT.to_owned()),
             cfg: cfg.clone(),
             default_model: cfg.model.clone(),
             default_effort: cfg.effort.clone(),
@@ -572,6 +574,9 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
     rt.subscribe::<Agents, ApprovalResolved>(&agents).await;
     // Reminder rows mirror the jobs actor (14 as-built): set → insert, cancel → delete.
     rt.subscribe::<Agents, ReminderEvent>(&agents).await;
+    // Reconcile any existing ChatGPT Codex login (repair stale unusable defaults like
+    // `openai/gpt-5.4` and warm the live Codex model catalog off the boot critical path).
+    let _ = agents.tell(BootCodexCheck).await;
 
     // First use of the registry (00 §4, 12 §2).
     let data_dir = rt.data_dir.clone();
@@ -827,6 +832,8 @@ pub(crate) async fn bare_agents(rt: Runtime, engine: Option<&str>, communication
         rt,
         logins: oauth::Logins::default(),
         cursor_models: HashMap::new(),
+        codex_models: HashMap::new(),
+        codex_models_url: None,
         default_model: cfg.model.clone(),
         default_effort: None,
         favorite_models: Vec::new(),

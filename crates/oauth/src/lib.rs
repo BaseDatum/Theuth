@@ -569,6 +569,10 @@ pub struct Tokens {
     /// Account the token belongs to (OpenAI: `chatgpt_account_id` claim;
     /// Anthropic: `account.uuid`; Cursor: JWT `sub` after `auth0|`).
     pub account_id: Option<String>,
+    /// Subscription plan tier when the token carries one (OpenAI: `chatgpt_plan_type`
+    /// under `https://api.openai.com/auth` or top level, e.g. `"free"`, `"plus"`, `"pro"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_type: Option<String>,
 }
 
 impl fmt::Debug for Tokens {
@@ -576,6 +580,7 @@ impl fmt::Debug for Tokens {
         f.debug_struct("Tokens")
             .field("expires_at", &self.expires_at)
             .field("account_id", &self.account_id)
+            .field("plan_type", &self.plan_type)
             .finish_non_exhaustive()
     }
 }
@@ -642,7 +647,32 @@ fn account_id(jwt: &str) -> Option<String> {
         })
 }
 
+/// Normalize a raw subscription plan string (lowercase, trimmed, ignoring empty / `"unknown"`).
+fn normalize_plan(raw: &str) -> Option<String> {
+    let s = raw.trim().to_ascii_lowercase();
+    (!s.is_empty() && s != "unknown").then_some(s)
+}
+
+/// OpenAI `chatgpt_plan_type` (under `https://api.openai.com/auth` or top level).
+fn plan_type_claim(jwt: &str) -> Option<String> {
+    let c = claims(jwt)?;
+    c.get("https://api.openai.com/auth")
+        .and_then(|a| a.get("chatgpt_plan_type"))
+        .or_else(|| c.get("chatgpt_plan_type"))
+        .and_then(|v| v.as_str())
+        .and_then(normalize_plan)
+}
+
 impl Tokens {
+    /// Subscription plan tier: stored `plan_type`, else decoded from `access_token`
+    /// (covers grants persisted before `plan_type` was recorded).
+    pub fn plan_type(&self) -> Option<String> {
+        self.plan_type
+            .as_deref()
+            .and_then(normalize_plan)
+            .or_else(|| plan_type_claim(&self.access_token))
+    }
+
     /// From a token response; `prev` supplies what a refresh may omit.
     fn from_response(r: TokenResponse, prev: Option<&Tokens>) -> Tokens {
         let exp = claims(&r.access_token)
@@ -655,6 +685,12 @@ impl Tokens {
                 .or_else(|| r.id_token.as_deref().and_then(account_id))
                 .or_else(|| account_id(&r.access_token))
                 .or_else(|| prev.and_then(|p| p.account_id.clone())),
+            plan_type: r
+                .id_token
+                .as_deref()
+                .and_then(plan_type_claim)
+                .or_else(|| plan_type_claim(&r.access_token))
+                .or_else(|| prev.and_then(|p| p.plan_type.clone())),
             refresh_token: r
                 .refresh_token
                 .or_else(|| prev.and_then(|p| p.refresh_token.clone())),
@@ -1853,6 +1889,7 @@ mod tests {
             refresh_token: Some(refresh.into()),
             expires_at: now() + 10,
             account_id: None,
+            plan_type: None,
         }
     }
 
@@ -1895,6 +1932,7 @@ mod tests {
             refresh_token: Some("r2".into()),
             expires_at: now() + 7000,
             account_id: None,
+            plan_type: None,
         };
         *grants.race.lock() = Some(("test".into(), 2, theirs.clone()));
         let got = store.access(&p).await.unwrap();
@@ -1959,6 +1997,7 @@ mod tests {
             refresh_token: refresh.map(str::to_owned),
             expires_at: now() + secs,
             account_id: None,
+            plan_type: None,
         }
     }
 
@@ -2183,6 +2222,7 @@ mod tests {
             refresh_token: Some("r2".into()),
             expires_at: now() + 7000,
             account_id: None,
+            plan_type: None,
         };
         *grants.race.lock() = Some(("test".into(), 2, theirs.clone()));
 
@@ -2331,6 +2371,7 @@ mod tests {
             refresh_token: Some("r2".into()),
             expires_at: now() + 7200,
             account_id: None,
+            plan_type: None,
         };
         let grants_bg = grants.clone();
         let fresh_bg = fresh.clone();
@@ -2388,5 +2429,71 @@ mod tests {
                 .await
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn tokens_extract_chatgpt_plan_type_from_id_or_access_token() {
+        let id_tok = jwt(serde_json::json!({
+            "https://api.openai.com/auth": {
+                "chatgpt_account_id": "acct_plus",
+                "chatgpt_plan_type": "Plus"
+            }
+        }));
+        let parsed = Tokens::from_response(
+            TokenResponse {
+                access_token: "opaque".into(),
+                refresh_token: Some("r1".into()),
+                id_token: Some(id_tok),
+                expires_in: Some(3600),
+                account: None,
+            },
+            None,
+        );
+        assert_eq!(parsed.account_id.as_deref(), Some("acct_plus"));
+        assert_eq!(parsed.plan_type.as_deref(), Some("plus"));
+        assert_eq!(parsed.plan_type().as_deref(), Some("plus"));
+
+        // Refresh omitting id_token preserves the previous plan_type.
+        let refreshed = Tokens::from_response(
+            TokenResponse {
+                access_token: "opaque2".into(),
+                refresh_token: None,
+                id_token: None,
+                expires_in: Some(3600),
+                account: None,
+            },
+            Some(&parsed),
+        );
+        assert_eq!(refreshed.plan_type().as_deref(), Some("plus"));
+
+        // Legacy grant JSON without `plan_type` deserializes and falls back to access_token claims.
+        let legacy_access = jwt(serde_json::json!({
+            "exp": now() + 3600,
+            "https://api.openai.com/auth": { "chatgpt_plan_type": "free" }
+        }));
+        let legacy_json = serde_json::json!({
+            "access_token": legacy_access,
+            "refresh_token": null,
+            "expires_at": now() + 3600,
+            "account_id": "acct_free"
+        });
+        let legacy: Tokens = serde_json::from_value(legacy_json).unwrap();
+        assert_eq!(legacy.plan_type, None);
+        assert_eq!(legacy.plan_type().as_deref(), Some("free"));
+
+        // "unknown" is treated as absent.
+        let unknown = Tokens::from_response(
+            TokenResponse {
+                access_token: jwt(serde_json::json!({
+                    "https://api.openai.com/auth": { "chatgpt_plan_type": "unknown" }
+                })),
+                refresh_token: None,
+                id_token: None,
+                expires_in: Some(3600),
+                account: None,
+            },
+            None,
+        );
+        assert_eq!(unknown.plan_type(), None);
     }
 }

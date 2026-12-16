@@ -57,13 +57,41 @@ impl Message<ListModels> for Agents {
             .into_iter()
             .flat_map(|p| {
                 let local = self.provider_local(&p.id);
+                if self.uses_codex_backend(&p.id) {
+                    if let Some(listed) = self.codex_models.get(&p.id) {
+                        let visible: Vec<ModelInfo> = listed
+                            .iter()
+                            .filter(|m| m.visible())
+                            .map(|m| m.to_model_info(&self.catalog, &p.id))
+                            .collect();
+                        if !visible.is_empty() {
+                            return visible;
+                        }
+                    }
+                    let tier = crate::codex_models::CodexPlanTier::from_raw(
+                        self.codex_plan_type(&p.id).as_deref(),
+                    );
+                    let filtered: Vec<ModelInfo> = p
+                        .models
+                        .values()
+                        .filter(|m| crate::codex_models::fallback_codex_visible(tier, &m.id))
+                        .map(|m| ModelInfo {
+                            local,
+                            ..ModelInfo::new(&p.id, m)
+                        })
+                        .collect();
+                    if !filtered.is_empty() {
+                        return filtered;
+                    }
+                }
                 p.models
                     .values()
                     .filter(|m| !go_free(&p.id, &m.id))
-                    .map(move |m| ModelInfo {
+                    .map(|m| ModelInfo {
                         local,
                         ..ModelInfo::new(&p.id, m)
                     })
+                    .collect()
             })
             .collect();
         // Cursor is not in models.dev: ask the backend what each account may use
@@ -101,6 +129,54 @@ impl Message<ListCursor> for Agents {
         if let Err(e) = self.list_cursor(&name).await {
             tracing::warn!("{e}");
         }
+    }
+}
+
+/// `ask` (internal): ChatGPT OAuth account `provider` signed in; cache any fetched
+/// live Codex models and reconcile the session default (`agent.model`) if this is
+/// the first configured provider or the existing default cannot run on this account.
+pub(crate) struct CodexLoginFinished {
+    pub(crate) provider: String,
+    pub(crate) models: Option<Vec<crate::codex_models::CodexModel>>,
+}
+
+impl Message<CodexLoginFinished> for Agents {
+    type Reply = ();
+
+    async fn handle(&mut self, m: CodexLoginFinished, _: &mut Context<Self, ()>) {
+        if let Some(models) = m.models {
+            keep_codex_listing(&mut self.codex_models, &m.provider, models);
+        }
+        self.reconcile_codex_default(&m.provider).await;
+    }
+}
+
+/// `tell` (internal): background Codex `/models` refresh returned for `provider`;
+/// cache the listing and migrate a stale unusable default if needed.
+pub(crate) struct ApplyCodexModels {
+    pub(crate) provider: String,
+    pub(crate) models: Vec<crate::codex_models::CodexModel>,
+}
+
+impl Message<ApplyCodexModels> for Agents {
+    type Reply = ();
+
+    async fn handle(&mut self, m: ApplyCodexModels, _: &mut Context<Self, ()>) {
+        keep_codex_listing(&mut self.codex_models, &m.provider, m.models);
+        self.reconcile_codex_default(&m.provider).await;
+    }
+}
+
+/// `tell` (internal): once at engine boot, reconcile any existing ChatGPT login
+/// offline and kick off a non-blocking live `/codex/models` refresh.
+pub(crate) struct BootCodexCheck;
+
+impl Message<BootCodexCheck> for Agents {
+    type Reply = ();
+
+    async fn handle(&mut self, _: BootCodexCheck, ctx: &mut Context<Self, ()>) {
+        self.check_codex_providers(Some(ctx.actor_ref().clone()))
+            .await;
     }
 }
 
@@ -403,6 +479,9 @@ impl Message<Login> for Agents {
             .map_or(m.provider.as_str(), |k| &k.ns);
         let open = self.auth.instances_of(kind).is_empty();
         let cursor = kind == "cursor";
+        let openai = kind == "openai";
+        let oauth_store = self.auth.oauth.clone();
+        let codex_url = self.codex_models_url.clone();
         // The one place the URL opens: the system browser, or the browser tile.
         let finish = oauth::begin(
             oauth::Start {
@@ -427,6 +506,43 @@ impl Message<Login> for Agents {
                 if cursor && error.is_none() {
                     let _ = me.tell(ListCursor(provider.clone())).await;
                 }
+                // ChatGPT login: fetch the account's live Codex models off the mailbox
+                // and reconcile `agent.model` BEFORE publishing `LoginFinished`, so
+                // onboarding and pickers immediately see the working default and catalog.
+                if openai && error.is_none() {
+                    let models = match codex_url {
+                        Some(base_url) => match oauth_store.access(&p).await {
+                            Ok(t) => {
+                                let http = reqwest::Client::new();
+                                match crate::codex_models::fetch_models(
+                                    &http,
+                                    &base_url,
+                                    &t.access_token,
+                                    t.account_id.as_deref(),
+                                )
+                                .await
+                                {
+                                    Ok(m) => Some(m),
+                                    Err(e) => {
+                                        tracing::warn!(provider = %provider, "codex models: {e}");
+                                        None
+                                    }
+                                }
+                            }
+                            Err(e) => {
+                                tracing::warn!(provider = %provider, "codex models token: {e}");
+                                None
+                            }
+                        },
+                        None => None,
+                    };
+                    let _ = me
+                        .ask(CodexLoginFinished {
+                            provider: provider.clone(),
+                            models,
+                        })
+                        .await;
+                }
                 rt.publish(LoginFinished { provider, error }).await;
             });
         Ok(url)
@@ -450,6 +566,7 @@ impl Message<Logout> for Agents {
         let p = self.auth.login_provider(&m.provider)?;
         self.auth.oauth.remove(&p.ns).await?;
         self.cursor_models.remove(&*p.ns);
+        self.codex_models.remove(&*p.ns);
         Ok(())
     }
 }
@@ -750,6 +867,7 @@ impl Message<RemoveProvider> for Agents {
             tracing::warn!(provider = %m.name, "removing its login: {e}");
         }
         self.cursor_models.remove(&m.name);
+        self.codex_models.remove(&m.name);
         self.reload_catalog().await;
         Ok(())
     }
@@ -1019,9 +1137,11 @@ struct VaultUnsealed;
 impl Message<VaultUnsealed> for Agents {
     type Reply = ();
 
-    async fn handle(&mut self, _: VaultUnsealed, _: &mut Context<Self, ()>) {
+    async fn handle(&mut self, _: VaultUnsealed, ctx: &mut Context<Self, ()>) {
         self.reload_catalog().await;
         self.backfill_role_models();
+        self.check_codex_providers(Some(ctx.actor_ref().clone()))
+            .await;
     }
 }
 
