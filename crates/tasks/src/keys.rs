@@ -261,8 +261,8 @@ impl Store {
         let mut tx = self.pool().begin_with("BEGIN IMMEDIATE").await?;
 
         let mut project_first_ms: HashMap<String, i64> = HashMap::new();
-        let mut combined: Vec<(i64, String, EntityKind, Option<String>, Option<String>)> =
-            Vec::new();
+        type BackfillRow = (i64, String, EntityKind, Option<String>, Option<String>);
+        let mut combined: Vec<BackfillRow> = Vec::new();
 
         let task_rows: Vec<(String, Option<String>, i64, Option<String>)> = sqlx::query_as(
             "SELECT id, project, created_ms, hlc FROM tasks WHERE key IS NULL ORDER BY created_ms ASC, id ASC",
@@ -388,6 +388,45 @@ impl Store {
                 .fetch_optional(self.pool())
                 .await?;
         Ok(k.filter(|s| !s.is_empty()))
+    }
+
+    /// Resolve a project reference by name or short project key (`"Theuth"` or `"T"`).
+    /// `""` or `"none"` (case-insensitive) unfiles (`Ok(Ok(None))`).
+    /// Exact project-name matches in `project_keys` take precedence over key matches;
+    /// `"UNF"` (when no project is named `"UNF"`) unfiles (`Ok(Ok(None))`).
+    /// An unknown valid name is returned as-is so implicit projects derive a key via
+    /// `derive_project_key` on mint.
+    pub async fn resolve_project_ref(
+        &self,
+        raw: &str,
+    ) -> anyhow::Result<Result<Option<String>, String>> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") {
+            return Ok(Ok(None));
+        }
+        let norm = match agent::project::normalize_project(Some(trimmed)) {
+            Ok(Some(n)) => n,
+            Ok(None) => return Ok(Ok(None)),
+            Err(e) => return Ok(Err(e)),
+        };
+        let mut conn = self.pool().acquire().await?;
+        let existing = load_project_keys(&mut conn).await?;
+        if existing.contains_key(&norm) && norm != UNFILED_SENTINEL {
+            return Ok(Ok(Some(norm)));
+        }
+        let upper = norm.to_ascii_uppercase();
+        if validate_project_key(&upper).is_ok() {
+            if let Some((proj, _)) = existing.iter().find(|(_, (k, _))| k == &upper) {
+                if proj == UNFILED_SENTINEL {
+                    return Ok(Ok(None));
+                }
+                return Ok(Ok(Some(proj.clone())));
+            }
+            if upper == UNFILED_PROJECT_KEY {
+                return Ok(Ok(None));
+            }
+        }
+        Ok(Ok(Some(norm)))
     }
 
     /// Atomically mint the next shared `<KEY>-<n>` in `project` inside an open write transaction
@@ -828,8 +867,9 @@ impl Store {
         .fetch_all(&mut *tx)
         .await?;
 
+        type DupKeyRow = (String, String, Option<String>, i64, Option<String>);
         for dup_key in dup_keys {
-            let rows: Vec<(String, String, Option<String>, i64, Option<String>)> = sqlx::query_as(
+            let rows: Vec<DupKeyRow> = sqlx::query_as(
                 "SELECT 'item' AS kind, id, project, created_ms, hlc FROM items WHERE key = ? \
                  UNION ALL \
                  SELECT 'task' AS kind, id, project, created_ms, hlc FROM tasks WHERE key = ? \

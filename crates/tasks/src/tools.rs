@@ -391,6 +391,7 @@ fn hierarchy_text(
 
 /// Arguments for [`TaskCreateTool`].
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct TaskCreateArgs {
     /// One line, imperative: what done looks like.
     pub title: String,
@@ -516,7 +517,7 @@ impl Tool for TaskCreateTool {
             },
         };
         let project = match a.project {
-            Some(p) if p.trim().is_empty() => None,
+            Some(p) if p.trim().is_empty() || p.trim().eq_ignore_ascii_case("none") => None,
             Some(p) => Some(p),
             None => session_project(&cx).await,
         };
@@ -596,6 +597,7 @@ impl Tool for TaskCreateTool {
 
 /// Arguments for [`TaskInboxTool`].
 #[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct TaskInboxArgs {
     /// States to show; default `todo`, `doing`, `blocked`.
     #[serde(default)]
@@ -730,6 +732,7 @@ impl Tool for TaskInboxTool {
 
 /// Arguments for [`TaskWaitingOnUserTool`].
 #[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct TaskWaitingOnUserArgs {
     /// Only tasks in this project (a name from `project_list`); default: every project.
     #[serde(default)]
@@ -832,6 +835,7 @@ async fn render_task(
 
 /// Arguments for [`TaskGetTool`].
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct TaskGetArgs {
     /// Task id.
     pub id: TaskId,
@@ -1053,6 +1057,7 @@ fn resolve_task_list_fields(fields: Option<Vec<String>>) -> Result<Vec<String>, 
 
 /// Arguments for [`TaskListTool`].
 #[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct TaskListArgs {
     /// Only tasks in this project (exact match).
     #[serde(default)]
@@ -1207,6 +1212,7 @@ impl Tool for TaskListTool {
 
 /// Arguments for [`TaskEventsTool`].
 #[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct TaskEventsArgs {
     /// Full task id (mutually exclusive with `project`).
     #[serde(default)]
@@ -1333,6 +1339,7 @@ impl Tool for TaskEventsTool {
 
 /// Arguments for [`TaskCheckoutTool`].
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct TaskCheckoutArgs {
     /// Task id.
     pub id: TaskId,
@@ -1383,9 +1390,16 @@ impl Tool for TaskCheckoutTool {
 
 /// Arguments for [`TaskUpdateTool`].
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct TaskUpdateArgs {
     /// Task id.
     pub id: TaskId,
+    /// Project label or short project key (from `project_list`, e.g. `"Theuth"` or `"T"`); `""` or
+    /// `"none"` unfiles the task. Moving projects mints the next key in the target project's
+    /// sequence, keeps the old key resolvable as an alias, logs `project_moved` in the thread, and
+    /// detaches an existing item that belongs to a different project.
+    #[serde(default)]
+    pub project: Option<String>,
     /// How you leave a task you worked on: `done` (reviewers only), `review {reviewer}`, `blocked {on}`, `delegated {to}` (a child task exists; the task waits on it), `continuing {by}` (a schedule, reminder or live descendant `session:<id>` will wake it; when naming `session:<id>`, you must hold the task's checkout and `<id>` must be a descendant of your session — the child's next yielded turn ending with a non-empty reply is treated as its final report). State changes other than `cancelled` and send-back go through this.
     #[serde(default)]
     pub disposition: Option<Disposition>,
@@ -1540,9 +1554,13 @@ impl Tool for TaskUpdateTool {
          not hold the checkout is refused once the checkout moved on (`superseded`). One session may write to \
          at most 20 tasks it does not own. Every change is logged to the thread with your session and \
          before/after. `parent` moves the task in the untyped hierarchy (set or clear; levels live in \
-         titles; a cycle is refused), `accent` sets its card colour from the palette (ochre, carnelian, \
-         malachite, faience, lapis, nile, umber, slate, sand, plum, or none), `blockers` replaces the whole \
-         list (pass the current list plus or minus the change)."
+         titles; a cycle is refused), `project` moves the task to another project by name or short key \
+         (`\"\"` or `\"none\"` unfiles; mints the next key in the target project, keeps the old key as an \
+         alias, records `project_moved` in the thread, and detaches any item from a different project; \
+         moving into an `item` of another project moves the task's project and key to match), `accent` \
+         sets its card colour from the palette (ochre, carnelian, malachite, faience, lapis, nile, \
+         umber, slate, sand, plum, or none), `blockers` replaces the whole list (pass the current list \
+         plus or minus the change). Unknown fields are refused."
             .into()
     }
 
@@ -1561,6 +1579,7 @@ impl Tool for TaskUpdateTool {
             reviewer: parse_owner(a.reviewer.as_deref())?,
             state: None,
             blockers: a.blockers,
+            project: a.project,
             external: a.external,
             done_when: a.done_when,
             attachments: a.attachments,
@@ -1765,6 +1784,7 @@ impl Tool for TaskUpdateTool {
 
 /// Arguments for [`TaskRouteTool`] (243 D9, D15).
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct TaskRouteArgs {
     /// Task id.
     pub id: TaskId,
@@ -1815,12 +1835,14 @@ impl Tool for TaskRouteTool {
 
 /// Arguments for [`TaskMoveTool`].
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct TaskMoveArgs {
     /// Task id.
     pub task: TaskId,
     /// Target state: `todo` (start a backlog task; resume a blocked one; send a reviewed one back),
-    /// `backlog` (pull a queued task back), `review` (owner hands over), `done` (reviewer approves),
-    /// `cancelled` (drop).
+    /// `backlog` (pull a queued task back), `review` (owner hands over), `done` (reviewer approves;
+    /// or from `doing`/`todo`/`blocked`/`review` when called by the owner or the root `theuth` desk
+    /// on the owner's explicit request, releasing any live checkout), `cancelled` (drop).
     pub state: TaskState,
     /// Why, for the thread (optional).
     #[serde(default)]
@@ -1868,9 +1890,14 @@ impl Tool for TaskMoveTool {
 
     fn description(&self) -> String {
         "Move a task between states when the user asks (\"start that\", \"put it back\", \"drop it\", \
-         \"approve it\"): backlog ↔ todo, anything → cancelled, review → done | todo (reviewer), blocked → todo \
-         (the user's move clears system blockers such as `no continuation`; a decision needs its answer, a task \
-         blocker its task), doing → review (owner). `todo` from backlog wakes the owner. Illegal moves are refused \
+         \"approve it\", \"mark it done\"): backlog ↔ todo, anything → cancelled, review → done | todo \
+         (reviewer), blocked → todo (the user's move clears system blockers such as `no continuation`; a \
+         decision needs its answer, a task blocker its task), doing → review (owner). From `doing`, \
+         `todo`, `blocked`, or `review`, moving directly to `done` (with `done_because`) succeeds for the \
+         owner and for the root `theuth` desk acting on the owner's explicit request — recorded in the \
+         thread as closed on the owner's word and releasing any live checkout; other agent desks keep the \
+         normal path (`doing → review → done` by the reviewer). `todo` from backlog wakes the owner. \
+         Illegal moves are refused \
          with the list of states allowed from where the task is. Approving a review that offered next moves: \
          `done` with `next` (the index of the move the user picked) writes `**next** (n) <label>` to the thread \
          and wakes the owner with reason `answer`. A move to `review` whose reviewer is the user \
@@ -2034,6 +2061,7 @@ async fn review_gate(
 
 /// Arguments for [`TaskReassignTool`].
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct TaskReassignArgs {
     /// Task id.
     pub task: TaskId,
@@ -2092,6 +2120,7 @@ impl Tool for TaskReassignTool {
 
 /// Arguments for [`TaskMoveHomeTool`].
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct TaskMoveHomeArgs {
     /// Task id.
     pub task: TaskId,
@@ -2158,6 +2187,7 @@ impl Tool for TaskMoveHomeTool {
 
 /// Arguments for [`TaskNoteTool`].
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct TaskNoteArgs {
     /// Task id.
     pub id: TaskId,
@@ -2216,6 +2246,7 @@ impl Tool for TaskNoteTool {
 
 /// Arguments for [`TaskPlaceTool`].
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct TaskPlaceArgs {
     /// Task id.
     pub id: TaskId,
@@ -2533,6 +2564,7 @@ impl From<OptionArg> for PacketOption {
 
 /// Arguments for [`EscalateTool`].
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct EscalateArgs {
     /// Task id the decision is about.
     pub task: TaskId,
@@ -2669,6 +2701,7 @@ impl Tool for EscalateTool {
 
 /// Arguments for [`DecideTool`].
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct DecideArgs {
     /// The task the decision is about (from the wake).
     pub task: TaskId,
@@ -2722,6 +2755,7 @@ impl Tool for DecideTool {
 
 /// Arguments for [`ItemCreateTool`].
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ItemCreateArgs {
     /// Short name of the item (passing `"Upkeep"` returns or auto-creates the project's built-in Upkeep item).
     pub name: String,
@@ -2763,7 +2797,7 @@ impl Tool for ItemCreateTool {
             Err(e) => return Ok(ToolOutput::err(e)),
         };
         let project = match a.project {
-            Some(p) if p.trim().is_empty() => None,
+            Some(p) if p.trim().is_empty() || p.trim().eq_ignore_ascii_case("none") => None,
             Some(p) => Some(p),
             None => session_project(&cx).await,
         };
@@ -2795,6 +2829,7 @@ impl Tool for ItemCreateTool {
 
 /// Arguments for [`ItemUpdateTool`].
 #[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ItemUpdateArgs {
     /// Item id.
     pub id: ItemId,
@@ -2892,6 +2927,7 @@ impl ItemStatusFilterArg {
 
 /// Arguments for [`ItemListTool`].
 #[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ItemListArgs {
     /// Filter by project label.
     #[serde(default)]
@@ -2996,6 +3032,7 @@ impl Tool for ItemListTool {
 
 /// Arguments for [`ItemGetTool`].
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ItemGetArgs {
     /// Item id.
     pub id: ItemId,
@@ -5724,6 +5761,678 @@ mod task_list_events_tests {
         );
 
         ::tools::seat::forget(child_session);
+        tasks_actor.kill();
+        reg.kill();
+    }
+
+    #[tokio::test]
+    async fn task_update_project_moves_rekeys_aliases_logs_and_keeps_item_consistent() {
+        let _lock = crate::tests::GLOBAL_ACTOR_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = figment::Figment::new()
+            .merge(("tools.approvals", false))
+            .merge(("tools.login_path", false));
+        let rt = runtime::Runtime::new(cfg, dir.path().to_path_buf());
+        let r = rig().await;
+
+        let owner_session = runtime::SessionId::new();
+        r.router
+            .owner_sessions
+            .lock()
+            .unwrap()
+            .insert(owner_session.to_string());
+
+        // Create an unfiled task (UNF-1) and a Theuth item (T-1) + Ops project.
+        let unfiled = r
+            .ledger
+            .create(
+                TaskCreate {
+                    state: TaskState::Todo,
+                    title: "Unfiled work".into(),
+                    brief: "needs a project".into(),
+                    owner: Owner::Agent("ops".into()),
+                    reviewer: None,
+                    parent: None,
+                    project: None,
+                    where_: None,
+                    harness: None,
+                    external: vec![],
+                    done_when: None,
+                    attachments: vec![],
+                    priority: None,
+                    blockers: vec![],
+                    accent: None,
+                    why: None,
+                    item: None,
+                    graph: None,
+                    params: Default::default(),
+                    assign: Default::default(),
+                },
+                "user",
+                None,
+                crate::WakeReason::Assigned,
+            )
+            .await
+            .unwrap();
+        assert_eq!(unfiled.key.as_deref(), Some("UNF-1"));
+        assert_eq!(unfiled.project, None);
+
+        let theuth_item = r
+            .ledger
+            .create_item(
+                ItemCreate {
+                    name: "Core Engine".into(),
+                    outcome: "Ship engine improvements".into(),
+                    project: Some("Theuth".into()),
+                    owner: Owner::User,
+                },
+                "user",
+            )
+            .await
+            .unwrap();
+        assert_eq!(theuth_item.key.as_deref(), Some("T-1"));
+
+        let unfiled2 = r
+            .ledger
+            .create(
+                TaskCreate {
+                    state: TaskState::Todo,
+                    title: "Second unfiled".into(),
+                    brief: "move by key".into(),
+                    owner: Owner::Agent("ops".into()),
+                    reviewer: None,
+                    parent: None,
+                    project: None,
+                    where_: None,
+                    harness: None,
+                    external: vec![],
+                    done_when: None,
+                    attachments: vec![],
+                    priority: None,
+                    blockers: vec![],
+                    accent: None,
+                    why: None,
+                    item: None,
+                    graph: None,
+                    params: Default::default(),
+                    assign: Default::default(),
+                },
+                "user",
+                None,
+                crate::WakeReason::Assigned,
+            )
+            .await
+            .unwrap();
+        assert_eq!(unfiled2.key.as_deref(), Some("UNF-2"));
+
+        let unfiled3 = r
+            .ledger
+            .create(
+                TaskCreate {
+                    state: TaskState::Todo,
+                    title: "Third unfiled".into(),
+                    brief: "move via item".into(),
+                    owner: Owner::Agent("ops".into()),
+                    reviewer: None,
+                    parent: None,
+                    project: None,
+                    where_: None,
+                    harness: None,
+                    external: vec![],
+                    done_when: None,
+                    attachments: vec![],
+                    priority: None,
+                    blockers: vec![],
+                    accent: None,
+                    why: None,
+                    item: None,
+                    graph: None,
+                    params: Default::default(),
+                    assign: Default::default(),
+                },
+                "user",
+                None,
+                crate::WakeReason::Assigned,
+            )
+            .await
+            .unwrap();
+        assert_eq!(unfiled3.key.as_deref(), Some("UNF-3"));
+
+        let _guard = UnregisterGuard;
+        let tasks_actor = Tasks::spawn(Tasks {
+            ledger: r.ledger,
+            escalations: Default::default(),
+            action_runner: Default::default(),
+        });
+        tasks_actor.register(crate::TASKS_ACTOR).unwrap();
+        let reg = ::tools::registry::start(&rt).await.unwrap();
+        crate::tools::register(&reg).await;
+
+        // 1. task_update(project="Theuth") moves UNF-1 -> T-2, aliases UNF-1, logs project_moved.
+        let upd = invoke(
+            &reg,
+            "pm_1",
+            "task_update",
+            serde_json::json!({ "id": "UNF-1", "project": "Theuth" }),
+            owner_session,
+        )
+        .await;
+        assert!(!upd.is_error, "task_update(project) failed: {}", upd.content);
+        let moved: Task = serde_json::from_str(&upd.content).unwrap();
+        assert_eq!(moved.project.as_deref(), Some("Theuth"));
+        assert_eq!(moved.key.as_deref(), Some("T-2"));
+
+        // Old key "UNF-1" still resolves in task_get, task_update, and task_move.
+        let got_alias = invoke(
+            &reg,
+            "pm_get_alias",
+            "task_get",
+            serde_json::json!({ "id": "UNF-1" }),
+            owner_session,
+        )
+        .await;
+        assert!(
+            !got_alias.is_error && got_alias.content.contains("\"T-2\""),
+            "old key UNF-1 must resolve in task_get: {}",
+            got_alias.content
+        );
+        assert!(
+            got_alias.content.contains("project_moved")
+                && got_alias.content.contains("UNF-1")
+                && got_alias.content.contains("T-2"),
+            "thread must record project_moved: {}",
+            got_alias.content
+        );
+        let events = flat(tasks_actor.ask(crate::TaskEvents(unfiled.id.clone())).await).unwrap();
+        let pm_ev = events
+            .iter()
+            .find(|e| e.field == "project_moved")
+            .expect("project_moved event must be recorded");
+        let pm_json: serde_json::Value =
+            serde_json::from_str(pm_ev.after.as_deref().unwrap()).unwrap();
+        assert_eq!(pm_json["from"], serde_json::Value::Null);
+        assert_eq!(pm_json["to"], "Theuth");
+        assert_eq!(pm_json["old_key"], "UNF-1");
+        assert_eq!(pm_json["new_key"], "T-2");
+
+        let upd_alias = invoke(
+            &reg,
+            "pm_upd_alias",
+            "task_update",
+            serde_json::json!({ "id": "UNF-1", "title": "Renamed via alias" }),
+            owner_session,
+        )
+        .await;
+        assert!(
+            !upd_alias.is_error,
+            "old key UNF-1 must resolve in task_update: {}",
+            upd_alias.content
+        );
+
+        let move_alias = invoke(
+            &reg,
+            "pm_move_alias",
+            "task_move",
+            serde_json::json!({ "task": "UNF-1", "state": "backlog" }),
+            owner_session,
+        )
+        .await;
+        assert!(
+            !move_alias.is_error,
+            "old key UNF-1 must resolve in task_move: {}",
+            move_alias.content
+        );
+
+        // 2. Moving by project key ("T") resolves to "Theuth" and mints T-3.
+        let upd_by_key = invoke(
+            &reg,
+            "pm_by_key",
+            "task_update",
+            serde_json::json!({ "id": "UNF-2", "project": "T" }),
+            owner_session,
+        )
+        .await;
+        assert!(
+            !upd_by_key.is_error,
+            "task_update(project by key) failed: {}",
+            upd_by_key.content
+        );
+        let moved2: Task = serde_json::from_str(&upd_by_key.content).unwrap();
+        assert_eq!(moved2.project.as_deref(), Some("Theuth"));
+        assert_eq!(moved2.key.as_deref(), Some("T-3"));
+
+        // 3. Moving an unfiled task into an item of "Theuth" moves its project + key too.
+        let via_item = invoke(
+            &reg,
+            "pm_via_item",
+            "task_update",
+            serde_json::json!({ "id": "UNF-3", "item": theuth_item.id }),
+            owner_session,
+        )
+        .await;
+        assert!(
+            !via_item.is_error,
+            "task_update(item in another project) failed: {}",
+            via_item.content
+        );
+        let moved3: Task = serde_json::from_str(&via_item.content).unwrap();
+        assert_eq!(moved3.item.as_ref(), Some(&theuth_item.id));
+        assert_eq!(moved3.project.as_deref(), Some("Theuth"));
+        assert_eq!(moved3.key.as_deref(), Some("T-4"));
+        // Old UNF-3 alias still resolves.
+        assert_eq!(
+            flat(tasks_actor.ask(GetTask(TaskId("UNF-3".into()))).await)
+                .unwrap()
+                .id,
+            unfiled3.id
+        );
+
+        // 4. Moving a task out of "Theuth" to "Ops" detaches its Theuth item.
+        let to_ops = invoke(
+            &reg,
+            "pm_to_ops",
+            "task_update",
+            serde_json::json!({ "id": "T-4", "project": "Ops" }),
+            owner_session,
+        )
+        .await;
+        assert!(
+            !to_ops.is_error,
+            "task_update(project=Ops) failed: {}",
+            to_ops.content
+        );
+        let moved4: Task = serde_json::from_str(&to_ops.content).unwrap();
+        assert_eq!(moved4.project.as_deref(), Some("Ops"));
+        assert_eq!(moved4.key.as_deref(), Some("O-1"));
+        assert_eq!(
+            moved4.item, None,
+            "item from previous project must be detached on project move"
+        );
+
+        // 5. Passing project="none" unfiles the task and mints next UNF-n key.
+        let unfile = invoke(
+            &reg,
+            "pm_unfile",
+            "task_update",
+            serde_json::json!({ "id": "O-1", "project": "none" }),
+            owner_session,
+        )
+        .await;
+        assert!(
+            !unfile.is_error,
+            "task_update(project='none') failed: {}",
+            unfile.content
+        );
+        let unfiled_again: Task = serde_json::from_str(&unfile.content).unwrap();
+        assert_eq!(unfiled_again.project, None);
+        assert_eq!(unfiled_again.key.as_deref(), Some("UNF-4"));
+
+        // 6. Contradictory project + item from different projects is refused.
+        let bad_combo = invoke(
+            &reg,
+            "pm_bad_combo",
+            "task_update",
+            serde_json::json!({ "id": "UNF-4", "project": "Ops", "item": theuth_item.id }),
+            owner_session,
+        )
+        .await;
+        assert!(
+            bad_combo.is_error,
+            "contradictory project and item must be refused: {}",
+            bad_combo.content
+        );
+
+        tasks_actor.kill();
+        reg.kill();
+    }
+
+    #[tokio::test]
+    async fn task_tools_refuse_unknown_fields() {
+        let _lock = crate::tests::GLOBAL_ACTOR_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = figment::Figment::new()
+            .merge(("tools.approvals", false))
+            .merge(("tools.login_path", false));
+        let rt = runtime::Runtime::new(cfg, dir.path().to_path_buf());
+        let r = rig().await;
+        let owner_session = runtime::SessionId::new();
+        r.router
+            .owner_sessions
+            .lock()
+            .unwrap()
+            .insert(owner_session.to_string());
+
+        let _guard = UnregisterGuard;
+        let tasks_actor = Tasks::spawn(Tasks {
+            ledger: r.ledger,
+            escalations: Default::default(),
+            action_runner: Default::default(),
+        });
+        tasks_actor.register(crate::TASKS_ACTOR).unwrap();
+        let reg = ::tools::registry::start(&rt).await.unwrap();
+        crate::tools::register(&reg).await;
+
+        let cases: &[(&str, serde_json::Value)] = &[
+            (
+                "task_update",
+                serde_json::json!({ "id": "T-1", "bogus_field": "x" }),
+            ),
+            (
+                "task_move",
+                serde_json::json!({ "task": "T-1", "state": "done", "bogus_field": 1 }),
+            ),
+            (
+                "task_create",
+                serde_json::json!({ "title": "t", "brief": "b", "bogus_field": true }),
+            ),
+            (
+                "task_get",
+                serde_json::json!({ "id": "T-1", "bogus_field": true }),
+            ),
+            (
+                "task_list",
+                serde_json::json!({ "limit": 10, "bogus_field": true }),
+            ),
+            (
+                "task_inbox",
+                serde_json::json!({ "bogus_field": true }),
+            ),
+            (
+                "task_events",
+                serde_json::json!({ "task": "T-1", "bogus_field": true }),
+            ),
+            (
+                "task_checkout",
+                serde_json::json!({ "id": "T-1", "bogus_field": true }),
+            ),
+            (
+                "task_note",
+                serde_json::json!({ "id": "T-1", "text": "hi", "bogus_field": true }),
+            ),
+            (
+                "task_reassign",
+                serde_json::json!({ "task": "T-1", "to": "user", "why": "fit", "bogus_field": true }),
+            ),
+            (
+                "task_route",
+                serde_json::json!({ "id": "T-1", "stage": "end", "why": "done", "bogus_field": true }),
+            ),
+            (
+                "task_move_home",
+                serde_json::json!({ "task": "T-1", "to": "node-b", "bogus_field": true }),
+            ),
+            (
+                "task_place",
+                serde_json::json!({ "id": "T-1", "bogus_field": true }),
+            ),
+            (
+                "task_waiting_on_user",
+                serde_json::json!({ "bogus_field": true }),
+            ),
+        ];
+
+        for (i, (tool_name, args)) in cases.iter().enumerate() {
+            let out = invoke(&reg, &format!("unk_{i}"), tool_name, args.clone(), owner_session).await;
+            assert!(
+                out.is_error && out.content.contains("unknown field"),
+                "{tool_name} must refuse unknown field with a clear error, got: is_error={} content={}",
+                out.is_error,
+                out.content
+            );
+        }
+
+        tasks_actor.kill();
+        reg.kill();
+    }
+
+    #[tokio::test]
+    async fn task_move_doing_to_done_authority_and_checkout_release() {
+        let _lock = crate::tests::GLOBAL_ACTOR_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = figment::Figment::new()
+            .merge(("tools.approvals", false))
+            .merge(("tools.login_path", false));
+        let rt = runtime::Runtime::new(cfg, dir.path().to_path_buf());
+        let mut r = rig().await;
+
+        let owner_session = runtime::SessionId::new();
+        let theuth_desk = runtime::SessionId::new();
+        let theuth_subagent = runtime::SessionId::new();
+        let ops_desk = runtime::SessionId::new();
+        let lead_desk = runtime::SessionId::new();
+
+        let mut router = crate::ledger::tests::MemRouter::default();
+        router
+            .owner_sessions
+            .lock()
+            .unwrap()
+            .insert(owner_session.to_string());
+        router.managers.insert("ops".into(), "lead".into());
+        router
+            .desks
+            .lock()
+            .unwrap()
+            .insert("theuth".into(), theuth_desk.to_string());
+        router
+            .desks
+            .lock()
+            .unwrap()
+            .insert("ops".into(), ops_desk.to_string());
+        router
+            .desks
+            .lock()
+            .unwrap()
+            .insert("lead".into(), lead_desk.to_string());
+        router
+            .sessions
+            .insert(theuth_desk.to_string(), "theuth".into());
+        router
+            .sessions
+            .insert(theuth_subagent.to_string(), "theuth".into());
+        router
+            .sessions
+            .insert(ops_desk.to_string(), "ops".into());
+        router
+            .sessions
+            .insert(lead_desk.to_string(), "lead".into());
+        r.ledger.router = Some(Arc::new(router));
+
+        // Helper tasks:
+        // t_owner_doing: doing with live checkout (closed by owner)
+        // t_root_doing: doing with live checkout (closed by root theuth desk)
+        // t_root_todo: todo (closed by root theuth desk)
+        // t_root_blocked: blocked (closed by root theuth desk)
+        // t_root_review: review with reviewer=user (closed by root theuth desk)
+        // t_ops_doing: doing with live checkout (attempted by ops, lead, and theuth subagent -> refused)
+        let t_owner_doing = r.task("agent:ops").await;
+        r.ledger
+            .checkout(&t_owner_doing.id, &ops_desk.to_string(), "agent:ops")
+            .await
+            .unwrap();
+
+        let t_root_doing = r.task("agent:ops").await;
+        r.ledger
+            .checkout(&t_root_doing.id, &ops_desk.to_string(), "agent:ops")
+            .await
+            .unwrap();
+
+        let t_root_todo = r.task("agent:ops").await;
+        let t_root_blocked = r.task("agent:ops").await;
+        r.blocked(&t_root_blocked.id, "person:alice", "agent:ops")
+            .await
+            .unwrap();
+
+        let t_root_review = r.task("agent:ops").await;
+        r.ledger
+            .checkout(&t_root_review.id, &ops_desk.to_string(), "agent:ops")
+            .await
+            .unwrap();
+        r.ledger
+            .update(
+                &t_root_review.id,
+                TaskPatch {
+                    state: Some(TaskState::Review),
+                    reviewer: Some(Owner::User),
+                    ..Default::default()
+                },
+                "agent:ops",
+                Some(&ops_desk.to_string()),
+            )
+            .await
+            .unwrap();
+
+        let t_ops_doing = r.task("agent:ops").await;
+        r.ledger
+            .checkout(&t_ops_doing.id, &ops_desk.to_string(), "agent:ops")
+            .await
+            .unwrap();
+
+        let _guard = UnregisterGuard;
+        let tasks_actor = Tasks::spawn(Tasks {
+            ledger: r.ledger,
+            escalations: Default::default(),
+            action_runner: Default::default(),
+        });
+        tasks_actor.register(crate::TASKS_ACTOR).unwrap();
+        let reg = ::tools::registry::start(&rt).await.unwrap();
+        crate::tools::register(&reg).await;
+
+        // 1. Owner chat: doing -> done succeeds, releases checkout, records thread.
+        let owner_res = invoke(
+            &reg,
+            "m_owner_doing",
+            "task_move",
+            serde_json::json!({
+                "task": t_owner_doing.id,
+                "state": "done",
+                "done_because": { "type": "intent_met" }
+            }),
+            owner_session,
+        )
+        .await;
+        assert!(
+            !owner_res.is_error,
+            "owner doing->done must succeed: {}",
+            owner_res.content
+        );
+        let owner_after = flat(tasks_actor.ask(GetTask(t_owner_doing.id.clone())).await).unwrap();
+        assert_eq!(owner_after.state, TaskState::Done);
+        assert!(
+            owner_after.checkout.is_none(),
+            "closing a doing task must release live checkout"
+        );
+        let owner_thread = flat(
+            tasks_actor
+                .ask(ReadTaskThread {
+                    id: t_owner_doing.id.clone(),
+                    since_ms: None,
+                })
+                .await,
+        )
+        .unwrap()
+        .unwrap_or_default();
+        assert!(
+            owner_thread.contains("owner's word") && owner_thread.contains("intent met"),
+            "owner doing->done thread must record closed on owner's word with done_because: {owner_thread}"
+        );
+
+        // 2. Root theuth desk: doing -> done succeeds, releases checkout, records thread.
+        let root_doing_res = invoke(
+            &reg,
+            "m_root_doing",
+            "task_move",
+            serde_json::json!({
+                "task": t_root_doing.id,
+                "state": "done",
+                "done_because": { "type": "intent_met" }
+            }),
+            theuth_desk,
+        )
+        .await;
+        assert!(
+            !root_doing_res.is_error,
+            "root theuth desk doing->done must succeed: {}",
+            root_doing_res.content
+        );
+        let root_after = flat(tasks_actor.ask(GetTask(t_root_doing.id.clone())).await).unwrap();
+        assert_eq!(root_after.state, TaskState::Done);
+        assert!(
+            root_after.checkout.is_none(),
+            "root theuth desk closing a doing task must release live checkout"
+        );
+        let root_thread = flat(
+            tasks_actor
+                .ask(ReadTaskThread {
+                    id: t_root_doing.id.clone(),
+                    since_ms: None,
+                })
+                .await,
+        )
+        .unwrap()
+        .unwrap_or_default();
+        assert!(
+            root_thread.contains("owner's word") && root_thread.contains("intent met"),
+            "root theuth desk doing->done thread must record closed on owner's word with done_because: {root_thread}"
+        );
+
+        // 3. Root theuth desk: todo / blocked / review -> done all succeed.
+        for (call_id, tid) in [
+            ("m_root_todo", &t_root_todo.id),
+            ("m_root_blocked", &t_root_blocked.id),
+            ("m_root_review", &t_root_review.id),
+        ] {
+            let res = invoke(
+                &reg,
+                call_id,
+                "task_move",
+                serde_json::json!({
+                    "task": tid,
+                    "state": "done",
+                    "done_because": { "type": "intent_met" }
+                }),
+                theuth_desk,
+            )
+            .await;
+            assert!(
+                !res.is_error,
+                "root theuth desk {call_id} must succeed: {}",
+                res.content
+            );
+            let after = flat(tasks_actor.ask(GetTask(tid.clone())).await).unwrap();
+            assert_eq!(after.state, TaskState::Done);
+        }
+
+        // 4. Non-root agent desks (ops, lead) and a theuth subagent are STILL refused doing -> done.
+        for (label, sess) in [
+            ("ops desk", ops_desk),
+            ("lead desk", lead_desk),
+            ("theuth subagent", theuth_subagent),
+        ] {
+            let res = invoke(
+                &reg,
+                &format!("m_refused_{label}"),
+                "task_move",
+                serde_json::json!({
+                    "task": t_ops_doing.id,
+                    "state": "done",
+                    "done_because": { "type": "intent_met" }
+                }),
+                sess,
+            )
+            .await;
+            assert!(
+                res.is_error,
+                "{label} must be refused doing->done, got: {}",
+                res.content
+            );
+        }
+        let still_doing = flat(tasks_actor.ask(GetTask(t_ops_doing.id.clone())).await).unwrap();
+        assert_eq!(still_doing.state, TaskState::Doing);
+        assert!(
+            still_doing.checkout.is_some(),
+            "refused close must keep checkout intact"
+        );
+
         tasks_actor.kill();
         reg.kill();
     }

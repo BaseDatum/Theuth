@@ -23,6 +23,7 @@ const APP_NAME: &str = "task-drafts";
 
 /// One proposed task.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct Draft {
     /// One line, imperative: what done looks like.
     pub title: String,
@@ -81,6 +82,7 @@ pub struct Draft {
 
 /// Arguments of `task_draft`.
 #[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct TaskDraftArgs {
     /// One or more proposed tasks, in the order they should be read.
     pub tasks: Vec<Draft>,
@@ -1411,5 +1413,23 @@ mod tests {
             t_start.assign.get("reviewer"),
             Some(&tasks::Owner::Agent("rev-1".into()))
         );
+    }
+
+    #[test]
+    fn task_draft_refuses_unknown_fields() {
+        let err = serde_json::from_value::<TaskDraftArgs>(serde_json::json!({
+            "tasks": [{ "title": "t", "brief": "b" }],
+            "bogus": true
+        }))
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("unknown field"), "{err}");
+
+        let err = serde_json::from_value::<TaskDraftArgs>(serde_json::json!({
+            "tasks": [{ "title": "t", "brief": "b", "bogus_draft_field": 1 }]
+        }))
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("unknown field"), "{err}");
     }
 }

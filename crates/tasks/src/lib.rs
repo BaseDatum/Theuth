@@ -100,6 +100,11 @@ pub const LEFT_ANSWER: &str = "left to you — the user chose not to decide. Pic
 pub trait DeskRouter: Send + Sync {
     /// The desk session of `agent` (name without `agent:`), if it has one open.
     fn desk_for(&self, agent: &str) -> Option<String>;
+    /// Whether `session` is the root `theuth` desk itself (not a subagent, forked stream,
+    /// or another agent's desk). Defaults to matching `desk_for("theuth")`.
+    fn is_root_theuth_desk(&self, session: &str) -> bool {
+        self.desk_for("theuth").as_deref() == Some(session)
+    }
     /// Deliver `wake` (with its task, when it names one) to `agent`'s desk as
     /// one input; opens the desk when needed. The desk reads the thread
     /// (`task.thread`) for what is new.
