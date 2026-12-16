@@ -135,21 +135,99 @@ internal sealed partial class AnswerCardWindow : ToolWindow
     private readonly UserControl host;
     private readonly Border shell;
     private readonly StackPanel content;
+    private readonly Border headerSlot = new();
+    private readonly Border listSlot = new() { Visibility = Visibility.Collapsed };
+    private readonly TextBlock requestBlock = new() { FontSize = 13, FontStyle = global::Windows.UI.Text.FontStyle.Italic, TextWrapping = TextWrapping.Wrap, MaxLines = 3, Visibility = Visibility.Collapsed };
+    private readonly Border stepsSlot = new() { Visibility = Visibility.Collapsed };
+    private readonly Border approvalSlot = new() { Visibility = Visibility.Collapsed };
+    private readonly ThinkingSection thinkingSection;
+    private readonly MarkdownView markdownView;
+    private readonly ScrollViewer bodyScroll;
+    private readonly TextBlock collapsedBody = new() { FontSize = 13.5, TextWrapping = TextWrapping.Wrap, MaxLines = 2, TextTrimming = TextTrimming.CharacterEllipsis, Visibility = Visibility.Collapsed };
+    private readonly TextBlock stepSummaryBlock = new() { FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis, Visibility = Visibility.Collapsed };
+    private readonly Border chipsSlot = new() { Visibility = Visibility.Collapsed };
+    private readonly Border statusSlot = new() { Visibility = Visibility.Collapsed };
+    private readonly TextBox followUpBox = new() { AcceptsReturn = false, FontSize = 13, Visibility = Visibility.Collapsed };
+    private readonly Border actionsSlot = new() { Visibility = Visibility.Collapsed };
+    private readonly TextBlock footerBlock = new() { FontSize = 11.5, TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
+
     private AnswerCardContent model = new();
+    private AnswerCardContent? rendered;
+    private ElementTheme? renderedTheme;
+    private bool? renderedExpanded;
     private ScreenMonitor? anchor;
-    private bool thinkingExpanded;
-    private TextBox? followUp;
-    private string followUpDraft = "";
+    private HWND previousForeground;
+    private bool followTail = true;
+    private double lastScrollable;
     private string? material;
     private bool shownOnce;
 
     private AnswerCardWindow()
         : base("theuth answer", WINDOW_EX_STYLE.WS_EX_NOACTIVATE, excludeFromCapture: !Flags.Shareable)
     {
-        // Top-aligned so its height is the content's own, and re-placed whenever that changes after a layout pass: a glyph that loads a
-        // fallback font late (✓, “ ”) can grow a line after Place() measured, which clipped the footer (R1 desk round).
+        // Persistent visual tree: stream ticks update only the changed slots (MarkdownView diffs in place, followUpBox keeps focus).
         content = new StackPanel { Spacing = 6, VerticalAlignment = VerticalAlignment.Top };
         content.SizeChanged += (_, e) => { if (Math.Abs(e.NewSize.Height - e.PreviousSize.Height) >= 1) Place(); };
+
+        thinkingSection = new ThinkingSection(() => host!.ActualTheme);
+        thinkingSection.Visibility = Visibility.Collapsed;
+        thinkingSection.Toggled += _ => Place();
+
+        markdownView = new MarkdownView(() => host!.ActualTheme, 13.5)
+        {
+            PictureWidth = () => CardWidth - 28 - 14,
+            RasterScale = () => host?.XamlRoot?.RasterizationScale ?? 1,
+        };
+        markdownView.OpenRequested += () => { if (model.OpenUrl is { } url) _ = Links.Open(new Uri(url)); };
+        markdownView.PictureChanged += () => Place();
+        AutomationProperties.SetAutomationId(markdownView, "answer-card-body");
+
+        bodyScroll = new ScrollViewer
+        {
+            Content = markdownView,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            Visibility = Visibility.Collapsed,
+        };
+        bodyScroll.ViewChanged += (_, e) =>
+        {
+            if (e.IsIntermediate) return;
+            if (Math.Abs(bodyScroll.ScrollableHeight - lastScrollable) > 0.5)
+            {
+                lastScrollable = bodyScroll.ScrollableHeight;
+                return;
+            }
+            followTail = bodyScroll.VerticalOffset >= bodyScroll.ScrollableHeight - 24;
+        };
+        markdownView.SizeChanged += (_, _) =>
+        {
+            Place();
+            if (followTail && model.Streaming && bodyScroll.Visibility == Visibility.Visible)
+            {
+                bodyScroll.UpdateLayout();
+                lastScrollable = bodyScroll.ScrollableHeight;
+                bodyScroll.ChangeView(null, bodyScroll.ScrollableHeight, null, disableAnimation: true);
+            }
+        };
+
+        AutomationProperties.SetAutomationId(followUpBox, "answer-card-followup");
+        AutomationProperties.SetName(followUpBox, "Follow up");
+
+        content.Children.Add(headerSlot);
+        content.Children.Add(listSlot);
+        content.Children.Add(requestBlock);
+        content.Children.Add(stepsSlot);
+        content.Children.Add(approvalSlot);
+        content.Children.Add(thinkingSection);
+        content.Children.Add(bodyScroll);
+        content.Children.Add(collapsedBody);
+        content.Children.Add(stepSummaryBlock);
+        content.Children.Add(chipsSlot);
+        content.Children.Add(statusSlot);
+        content.Children.Add(followUpBox);
+        content.Children.Add(actionsSlot);
+        content.Children.Add(footerBlock);
+
         shell = new Border { Padding = new Thickness(14, 10, 14, 12), Child = content };
         host = new UserControl { Content = shell, IsTabStop = true, UseSystemFocusVisuals = false };
         AutomationProperties.SetAutomationId(host, "answer-card");
@@ -168,7 +246,14 @@ internal sealed partial class AnswerCardWindow : ToolWindow
         Content = host;
         if (!Shape.RoundCorners(Hwnd)) Log.Write("answer-card: DWM rounded corners unavailable (rectangular)");
         material = FrameworkBackdrop.Apply(this, "answer-card");
-        Theme.Follow(host, () => { FrameworkBackdrop.ImmersiveDark(Hwnd, host.ActualTheme); if (IsShown) Render(); });
+        Theme.Follow(host, () =>
+        {
+            FrameworkBackdrop.ImmersiveDark(Hwnd, host.ActualTheme);
+            markdownView.Retheme();
+            thinkingSection.Retheme();
+            renderedTheme = null;
+            if (IsShown) Render();
+        });
         FrameworkBackdrop.ImmersiveDark(Hwnd, host.ActualTheme);
     }
 
@@ -217,7 +302,17 @@ internal sealed partial class AnswerCardWindow : ToolWindow
     {
         Generation++;
         Owner = owner;
-        thinkingExpanded = false; // 192w: a new request starts with the thinking folded
+        rendered = null;
+        followTail = true;
+        markdownView.Pictures = Pictures;
+        markdownView.Reset();
+        thinkingSection.Reset();
+        followUpBox.Text = "";
+        if (!IsShown)
+        {
+            var fg = PInvoke.GetForegroundWindow();
+            if (!fg.IsNull && fg != Hwnd && !Win32.IsOurs(fg)) previousForeground = fg;
+        }
         if (!keepPlace || anchor is null)
         {
             var all = ScreenMonitor.All();
@@ -241,22 +336,32 @@ internal sealed partial class AnswerCardWindow : ToolWindow
         return true;
     }
 
-    /// <summary>Generation-checked hide (§12.4): false when <paramref name="generation"/> is older than the latest <see cref="Begin"/>.</summary>
-    public bool Hide(int generation, string why = "hide")
+    /// <summary>Generation-checked hide (§12.4): false when <paramref name="generation"/> is older than the latest <see cref="Begin"/>. Restores prior foreground on Esc / explicit <paramref name="returnFocus"/>.</summary>
+    public bool Hide(int generation, string why = "hide", bool returnFocus = false)
     {
         if (generation != Generation)
         {
             Log.Write($"answer-card: hide({generation}, {why}) ignored — generation {Generation} is newer");
             return false;
         }
+        var prev = previousForeground;
+        previousForeground = default;
         if (IsShown)
         {
             bool wasForeground = IsForeground;
             HideWindow();
-            if (wasForeground) Log.Write($"answer-card: hidden while key ({why})");
+            bool restore = returnFocus || why.Contains("esc", StringComparison.OrdinalIgnoreCase);
+            if (wasForeground)
+            {
+                Log.Write($"answer-card: hidden while key ({why})");
+                if (restore && !prev.IsNull) Win32.Foreground(prev);
+            }
         }
         Expanded = false;
-        followUpDraft = "";
+        rendered = null;
+        markdownView.Reset();
+        thinkingSection.Reset();
+        followUpBox.Text = "";
         return true;
     }
 
@@ -274,6 +379,11 @@ internal sealed partial class AnswerCardWindow : ToolWindow
     public bool TakeKey()
     {
         if (!IsShown) return false;
+        if (previousForeground.IsNull)
+        {
+            var fg = PInvoke.GetForegroundWindow();
+            if (!fg.IsNull && fg != Hwnd && !Win32.IsOurs(fg)) previousForeground = fg;
+        }
         bool ok = ShowActive();
         host.Focus(FocusState.Programmatic);
         if (!ok) Log.Write("answer-card: Windows refused the foreground — the card answers clicks (and voice) until clicked");
@@ -313,7 +423,7 @@ internal sealed partial class AnswerCardWindow : ToolWindow
     private int ncW, ncH; // learned: window px beyond the client (outer − ClientSize)
 
     /// <summary>Whether the follow-up field has focus (letters are text there).</summary>
-    public bool FollowUpFocused => followUp is { } f && f.FocusState != FocusState.Unfocused;
+    public bool FollowUpFocused => followUpBox.Visibility == Visibility.Visible && followUpBox.FocusState != FocusState.Unfocused;
 
     protected override void OnCloseRequested() => Dismissed?.Invoke(Generation);
 
@@ -325,11 +435,10 @@ internal sealed partial class AnswerCardWindow : ToolWindow
         if (intent == CardKeyIntent.None) return;
         if (intent == CardKeyIntent.SendFollowUp)
         {
-            var text = (followUp?.Text ?? "").Trim();
+            var text = (followUpBox.Text ?? "").Trim();
             if (text.Length == 0) return;
             e.Handled = true;
-            followUpDraft = "";
-            if (followUp is not null) followUp.Text = "";
+            followUpBox.Text = "";
             FollowUpSubmitted?.Invoke(Generation, text);
             return;
         }
@@ -339,83 +448,173 @@ internal sealed partial class AnswerCardWindow : ToolWindow
         KeyIntent?.Invoke(Generation, intent);
     }
 
-    // MARK: render
+    // MARK: incremental render (updates only the slots that changed; MarkdownView diffs in place)
 
     private void Render()
     {
         var theme = host.ActualTheme;
+        bool themeChanged = renderedTheme != theme;
+        bool expandedChanged = renderedExpanded != Expanded;
+        var prev = rendered;
+        var c = model;
+
         host.Background = SystemBackdrop is null ? Theme.Brush(NativeLook.SolidBackgroundBase, theme) : Theme.Transparent;
         host.Foreground = Theme.Brush(NativeLook.TextPrimary, theme);
-        if (followUp is not null) followUpDraft = followUp.Text;
-        content.Children.Clear();
-        followUp = null;
-        var c = model;
-        content.Children.Add(Header(c, theme));
+
+        bool headerChanged = themeChanged || prev is null
+            || prev.Title != c.Title || prev.Subtitle != c.Subtitle || prev.ThreadIndex != c.ThreadIndex
+            || prev.ThreadCount != c.ThreadCount || prev.Speaking != c.Speaking;
+        if (headerChanged) headerSlot.Child = Header(c, theme);
+
         if (c.ListRows is { } rows)
         {
-            // R1: the Mac's `historyList` — "Last answers", one line per answer, Ctrl+L back · Esc collapse.
-            content.Children.Add(ListView(rows, c.ListSelected, theme));
-            if (c.Footer is { Length: > 0 } lf) content.Children.Add(Text(lf, 11.5, NativeLook.TextTertiary));
+            bool listChanged = themeChanged || prev?.ListRows is null || prev.ListSelected != c.ListSelected || !ReferenceEquals(prev.ListRows, rows);
+            if (listChanged) listSlot.Child = ListView(rows, c.ListSelected, theme);
+            listSlot.Visibility = Visibility.Visible;
+            requestBlock.Visibility = Visibility.Collapsed;
+            stepsSlot.Visibility = Visibility.Collapsed;
+            approvalSlot.Visibility = Visibility.Collapsed;
+            thinkingSection.Visibility = Visibility.Collapsed;
+            bodyScroll.Visibility = Visibility.Collapsed;
+            collapsedBody.Visibility = Visibility.Collapsed;
+            stepSummaryBlock.Visibility = Visibility.Collapsed;
+            chipsSlot.Visibility = Visibility.Collapsed;
+            statusSlot.Visibility = Visibility.Collapsed;
+            followUpBox.Visibility = Visibility.Collapsed;
+            actionsSlot.Visibility = Visibility.Collapsed;
+            UpdateFooter(c.Footer, theme);
+            rendered = c;
+            renderedTheme = theme;
+            renderedExpanded = Expanded;
             Place();
-            int gen = Generation; // and once more after the real layout pass (late font fallback can grow a line)
+            int gen = Generation;
             DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => { if (gen == Generation && model.ListRows is not null) Place(); });
             return;
         }
+
+        listSlot.Visibility = Visibility.Collapsed;
+
         if (Expanded && c.Request is { Length: > 0 } req)
         {
-            var q = Text($"“{req}”", 13, NativeLook.TextSecondary);
-            q.FontStyle = global::Windows.UI.Text.FontStyle.Italic;
-            q.TextWrapping = TextWrapping.Wrap;
-            q.MaxLines = 3;
-            content.Children.Add(q);
+            requestBlock.Text = $"“{req}”";
+            requestBlock.Foreground = Theme.Brush(NativeLook.TextSecondary, theme);
+            requestBlock.Visibility = Visibility.Visible;
         }
-        if (c.Steps.Count > 0) content.Children.Add(Steps(c, theme));
-        if (c.Approval is { } box) content.Children.Add(Approval(box, theme));
+        else requestBlock.Visibility = Visibility.Collapsed;
+
+        if (c.Steps.Count > 0)
+        {
+            if (themeChanged || prev is null || !SeqEqual(prev.Steps, c.Steps)) stepsSlot.Child = Steps(c, theme);
+            stepsSlot.Visibility = Visibility.Visible;
+        }
+        else stepsSlot.Visibility = Visibility.Collapsed;
+
+        if (c.Approval is { } box)
+        {
+            if (themeChanged || prev?.Approval != box) approvalSlot.Child = Approval(box, theme);
+            approvalSlot.Visibility = Visibility.Visible;
+        }
+        else approvalSlot.Visibility = Visibility.Collapsed;
+
         if (c.Thinking is { } thought)
         {
-            // 192w P3: live → "Thinking" with ≈ 6 lines of the newest reasoning; folded → "Thought for N s ›" holding all of it.
-            var section = new ThinkingSection(() => theme, thinkingExpanded);
-            section.Toggled += open =>
-            {
-                thinkingExpanded = open;
-                Place();
-            };
-            section.Set(thought);
-            content.Children.Add(section);
+            thinkingSection.Set(thought);
+            thinkingSection.Visibility = Visibility.Visible;
         }
+        else thinkingSection.Visibility = Visibility.Collapsed;
+
         var bodyText = Expanded ? c.Body : (c.Collapsed.Length > 0 ? c.Collapsed : c.Body);
         if (bodyText.Length > 0)
         {
             if (Expanded)
             {
-                var md = Markdown(bodyText, theme);
-                AutomationProperties.SetAutomationId(md, "answer-card-body");
-                var scroll = new ScrollViewer { Content = md, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
-                scroll.MaxHeight = Math.Max(120, MaxBodyHeight());
-                content.Children.Add(scroll);
+                collapsedBody.Visibility = Visibility.Collapsed;
+                AutomationProperties.SetAutomationId(collapsedBody, "");
+                AutomationProperties.SetAutomationId(markdownView, "answer-card-body");
+                markdownView.Pictures = Pictures;
+                bodyScroll.MaxHeight = Math.Max(120, MaxBodyHeight());
+                bodyScroll.Visibility = Visibility.Visible;
+                if (themeChanged || expandedChanged || prev is null || prev.Body != c.Body || prev.Streaming != c.Streaming)
+                    markdownView.Set(bodyText, c.Streaming);
             }
             else
             {
-                var t = Text(bodyText, 13.5, NativeLook.TextPrimary);
-                t.TextWrapping = TextWrapping.Wrap;
-                t.MaxLines = 2;
-                t.TextTrimming = TextTrimming.CharacterEllipsis;
-                AutomationProperties.SetAutomationId(t, "answer-card-body");
-                content.Children.Add(t);
+                bodyScroll.Visibility = Visibility.Collapsed;
+                AutomationProperties.SetAutomationId(markdownView, "");
+                AutomationProperties.SetAutomationId(collapsedBody, "answer-card-body");
+                collapsedBody.Text = bodyText;
+                collapsedBody.Foreground = Theme.Brush(NativeLook.TextPrimary, theme);
+                collapsedBody.Visibility = Visibility.Visible;
             }
         }
-        if (c.StepSummary is { Length: > 0 } sum) content.Children.Add(Text(sum, 12, NativeLook.TextTertiary));
-        if (c.Chips.Count > 0 && (Expanded || c.Busy)) content.Children.Add(Chips(c, theme));
-        if (c.Status.Length > 0) content.Children.Add(Status(c, theme));
-        if (Expanded && c.FollowUp) content.Children.Add(FollowUpRow(c, theme));
-        if (c.Actions.Count > 0) content.Children.Add(ActionsRow(c, theme));
-        if (c.Footer is { Length: > 0 } foot)
+        else
         {
-            var f = Text(foot, 11.5, NativeLook.TextTertiary);
-            f.TextWrapping = TextWrapping.Wrap;
-            content.Children.Add(f);
+            bodyScroll.Visibility = Visibility.Collapsed;
+            collapsedBody.Visibility = Visibility.Collapsed;
         }
+
+        if (c.StepSummary is { Length: > 0 } sum)
+        {
+            stepSummaryBlock.Text = sum;
+            stepSummaryBlock.Foreground = Theme.Brush(NativeLook.TextTertiary, theme);
+            stepSummaryBlock.Visibility = Visibility.Visible;
+        }
+        else stepSummaryBlock.Visibility = Visibility.Collapsed;
+
+        if (c.Chips.Count > 0 && (Expanded || c.Busy))
+        {
+            if (themeChanged || prev is null || !SeqEqual(prev.Chips, c.Chips) || prev.OpenUrl != c.OpenUrl) chipsSlot.Child = Chips(c, theme);
+            chipsSlot.Visibility = Visibility.Visible;
+        }
+        else chipsSlot.Visibility = Visibility.Collapsed;
+
+        if (c.Status.Length > 0)
+        {
+            if (themeChanged || prev is null || prev.Status != c.Status || prev.Tone != c.Tone || prev.Busy != c.Busy || (prev.Thinking?.Active ?? false) != (c.Thinking?.Active ?? false))
+                statusSlot.Child = Status(c, theme);
+            statusSlot.Visibility = Visibility.Visible;
+        }
+        else statusSlot.Visibility = Visibility.Collapsed;
+
+        if (Expanded && c.FollowUp)
+        {
+            followUpBox.PlaceholderText = c.FollowUpHint;
+            followUpBox.Visibility = Visibility.Visible;
+        }
+        else followUpBox.Visibility = Visibility.Collapsed;
+
+        if (c.Actions.Count > 0)
+        {
+            if (themeChanged || prev is null || !SeqEqual(prev.Actions, c.Actions)) actionsSlot.Child = ActionsRow(c, theme);
+            actionsSlot.Visibility = Visibility.Visible;
+        }
+        else actionsSlot.Visibility = Visibility.Collapsed;
+
+        UpdateFooter(c.Footer, theme);
+        rendered = c;
+        renderedTheme = theme;
+        renderedExpanded = Expanded;
         Place();
+    }
+
+    private void UpdateFooter(string? footer, ElementTheme theme)
+    {
+        if (footer is { Length: > 0 })
+        {
+            footerBlock.Text = footer;
+            footerBlock.Foreground = Theme.Brush(NativeLook.TextTertiary, theme);
+            footerBlock.Visibility = Visibility.Visible;
+        }
+        else footerBlock.Visibility = Visibility.Collapsed;
+    }
+
+    private static bool SeqEqual<T>(IReadOnlyList<T> a, IReadOnlyList<T> b)
+    {
+        if (ReferenceEquals(a, b)) return true;
+        if (a.Count != b.Count) return false;
+        var eq = EqualityComparer<T>.Default;
+        for (int i = 0; i < a.Count; i++) if (!eq.Equals(a[i], b[i])) return false;
+        return true;
     }
 
     private FrameworkElement ListView(IReadOnlyList<CardListRow> rows, int selected, ElementTheme theme)
@@ -600,15 +799,6 @@ internal sealed partial class AnswerCardWindow : ToolWindow
         return row;
     }
 
-    private FrameworkElement FollowUpRow(AnswerCardContent c, ElementTheme theme)
-    {
-        var box = new TextBox { PlaceholderText = c.FollowUpHint, Text = followUpDraft, AcceptsReturn = false, FontSize = 13 };
-        AutomationProperties.SetAutomationId(box, "answer-card-followup");
-        AutomationProperties.SetName(box, "Follow up");
-        followUp = box;
-        return box;
-    }
-
     private FrameworkElement ActionsRow(AnswerCardContent c, ElementTheme theme)
     {
         var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
@@ -626,28 +816,6 @@ internal sealed partial class AnswerCardWindow : ToolWindow
             row.Children.Add(b);
         }
         return row;
-    }
-
-    /// <summary>
-    /// 189w D4: the markdown body through the shared <see cref="MarkdownView"/> (headings, nested bullets, fenced code, table rows, paragraphs
-    /// with inline marks) — the same renderer and parser as the Ask bar's reply. This window redraws its whole content on every
-    /// <see cref="Present"/>, so each chunk builds the view afresh; <see cref="AnswerCardContent.Streaming"/> closes the marks of the
-    /// last block that has not closed yet.
-    /// </summary>
-    private FrameworkElement Markdown(string markdown, ElementTheme theme)
-    {
-        var view = new MarkdownView(() => theme, 13.5)
-        {
-            Pictures = Pictures,
-            PictureWidth = () => CardWidth - 28 - 14, // the card's 14 + 14 padding and the body scroll viewer's bar
-            RasterScale = () => host.XamlRoot?.RasterizationScale ?? 1,
-        };
-        view.OpenRequested += () =>
-        {
-            if (model.OpenUrl is { } url) _ = Links.Open(new Uri(url)); // a picture opens the reply in theuth, as the tool chips do
-        };
-        view.Set(markdown, model.Streaming);
-        return view;
     }
 
     private static TextBlock Text(string s, double size, string key, global::Windows.UI.Text.FontWeight? weight = null)

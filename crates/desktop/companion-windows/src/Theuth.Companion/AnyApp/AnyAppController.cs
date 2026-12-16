@@ -51,6 +51,7 @@ internal sealed class AnyAppController
         window.SessionChange += OnSessionChange;
         recorder = new VoiceRecorder(dispatcher);
         recorder.OnChunk = OnChunk;
+        recorder.OnPcm = (samples, sr) => PillInstall.Current?.FeedPcm(samples, sr);
         recorder.OnFailed = why => dispatcher.TryEnqueue(() =>
         {
             Log.Write($"anyapp: mic failed: {why}");
@@ -58,7 +59,7 @@ internal sealed class AnyAppController
         });
         pillTimer = dispatcher.CreateTimer();
         pillTimer.IsRepeating = false;
-        pillTimer.Tick += (_, _) => { pillTimer.Stop(); if (live is null) Pill(null); };
+        pillTimer.Tick += (_, _) => { pillTimer.Stop(); if (live is null) HidePill(); };
         store.DictationWire += OnDictationWire;
         _ = reader.WarmAsync();
         Log.Write($"anyapp: installed — {settings.Describe()} · session {(lockedNow is null ? "lock state unknown" : lockedNow == true ? "LOCKED" : "unlocked")} · chord {Chord}");
@@ -238,7 +239,7 @@ internal sealed class AnyAppController
     {
         if (live is not { Ended: false } g) return;
         g.Ended = true;
-        Pill(new VoiceView("sending", g.Live, $"{AnyAppCopy.Pill(g.Assessment)} · finishing…", null, null, g.LockedHold, true));
+        ShowPill(new DictationPillSnapshot(DictationPillPhase.Finishing, PillLabel(g), g.Live, g.Partial, PillMetrics.Finishing, Locked: g.LockedHold));
         Log.Write($"anyapp: end ({reason}) — {g.Pending.Count} queued, {g.Lines} delivered");
         if (g.Source == GestureSource.Key) await StopDictationAsync(g);
         if (g.RewriteMode)
@@ -286,7 +287,7 @@ internal sealed class AnyAppController
         g.Drained.TrySetResult();
         MediaBack(g);
         if (hint is not null) Hint(hint);
-        else Pill(null);
+        else HidePill();
     }
 
     private static async Task MediaAtPressAsync(Gesture g)
@@ -344,12 +345,13 @@ internal sealed class AnyAppController
         if (g.Failures.Count > 0)
         {
             ShowCard(g);
-            Pill(null);
+            HidePill();
             return;
         }
-        if (g.RewriteMode) { Pill(null); return; }
+        if (g.RewriteMode) { HidePill(); return; }
         string done = g.Lines > 0 ? AnyAppCopy.Done(g.Lines, g.Assessment.App) : "Nothing recognized";
-        Pill(new VoiceView("done", "", caption is null ? done : $"{done} · {caption}", null, null, false, false));
+        ShowPill(new DictationPillSnapshot(DictationPillPhase.Done, PillLabel(g), Status: caption is null ? done : $"{done} · {caption}"),
+            autoDismiss: TimeSpan.FromMilliseconds(DeliveryAssessment.DoneMs));
         After(DeliveryAssessment.DoneMs);
         Log.Write($"anyapp: done — {done}{(caption is null ? "" : $" · {caption}")} ({g.DeliveredChars} chars, {(DateTimeOffset.Now - g.Pressed).TotalMilliseconds:0} ms)");
     }
@@ -571,7 +573,7 @@ internal sealed class AnyAppController
         g.Paused = true;
         Log.Write($"anyapp: paused — focus left {g.Assessment.App}");
         var since = DateTimeOffset.Now;
-        Pill(new VoiceView("listening", g.Live, AnyAppCopy.Paused(g.Assessment.App), null, null, g.LockedHold, false));
+        ShowPill(new DictationPillSnapshot(DictationPillPhase.Paused, PillLabel(g), g.Live, g.Partial, AnyAppCopy.Paused(g.Assessment.App), Locked: g.LockedHold));
         while (!g.Cancelled)
         {
             await Task.Delay(300);
@@ -589,6 +591,7 @@ internal sealed class AnyAppController
 
     private async Task<string> PolishAsync(Gesture g, string text)
     {
+        ShowPill(new DictationPillSnapshot(DictationPillPhase.Polishing, PillLabel(g), g.Live, g.Partial, PillMetrics.Polishing, Locked: g.LockedHold));
         try
         {
             var call = store.Client.PolishAsync(text, Destination.AnyApp(g.Capture.Facts.Exe), null);
@@ -599,6 +602,14 @@ internal sealed class AnyAppController
             Log.Write($"anyapp: polish refused ({reply.Refused ?? "no reason"}) — the shaped text goes");
         }
         catch (Exception e) { Log.Write($"anyapp: polish failed ({Why(e)}) — the shaped text goes"); }
+        finally
+        {
+            if (live == g && !g.Cancelled)
+            {
+                if (g.Ended) ShowPill(new DictationPillSnapshot(DictationPillPhase.Finishing, PillLabel(g), g.Live, g.Partial, PillMetrics.Finishing, Locked: g.LockedHold));
+                else RenderListening(g);
+            }
+        }
         return text;
     }
 
@@ -1149,22 +1160,29 @@ internal sealed class AnyAppController
         }
     }
 
-    // MARK: the pill (the island's voice view, top-centre of the pointer's display — 149 §P)
+    // MARK: the unified bottom-centre voice pill (never hijacks IslandWindow)
+
+    private static string PillLabel(Gesture g) =>
+        g.RewriteMode ? AnyAppCopy.RewritePill(g.Selection.Length) : AnyAppCopy.Pill(g.Assessment);
 
     private void RenderListening(Gesture g)
     {
         if (g.Paused) return;
-        string head = g.RewriteMode ? AnyAppCopy.RewritePill(g.Selection.Length) : AnyAppCopy.Pill(g.Assessment);
         string chord = g.Source == GestureSource.Fixture ? "probe" : Chord;
-        string status = $"{AnyAppCopy.Chord(chord, g.LockedHold)} · {head}"; // H3-D2: "Ctrl+Alt+D held · Dictating into ‹App›"
-        string words = (g.Live + (g.Partial.Length > 0 ? " " + g.Partial : "")).Trim();
-        Pill(new VoiceView("listening", words, status, null, words.Length == 0 ? AnyAppCopy.Hints : null, g.LockedHold, false));
+        string status = g.LockedHold ? $"locked · tap {chord} to send" : PillMetrics.Listening;
+        ShowPill(new DictationPillSnapshot(DictationPillPhase.Listening, PillLabel(g), g.Live, g.Partial, status, Locked: g.LockedHold));
     }
 
     private void Hint(string text)
     {
         Log.Write($"anyapp: hint \"{text}\"");
-        Pill(new VoiceView("hint", "", text, null, text, false, false));
+        bool isError = PillText.IsError(text) || text.StartsWith("Nothing to type", StringComparison.OrdinalIgnoreCase)
+            || text.StartsWith("Screen locked", StringComparison.OrdinalIgnoreCase)
+            || text.StartsWith("Dictate anywhere is off", StringComparison.OrdinalIgnoreCase)
+            || text.StartsWith("Already dictating", StringComparison.OrdinalIgnoreCase);
+        var phase = isError ? DictationPillPhase.Error : DictationPillPhase.Done;
+        ShowPill(new DictationPillSnapshot(phase, "Dictate anywhere", Status: isError ? null : text, Error: isError ? text : null),
+            autoDismiss: TimeSpan.FromMilliseconds(DeliveryAssessment.HintMs));
         After(DeliveryAssessment.HintMs);
     }
 
@@ -1175,11 +1193,10 @@ internal sealed class AnyAppController
         pillTimer.Start();
     }
 
-    private static void Pill(VoiceView? v)
-    {
-        if (WW3Install.Current?.Island is not { } island) return;
-        island.SetVoice(v);
-    }
+    private static void ShowPill(DictationPillSnapshot snapshot, TimeSpan? autoDismiss = null) =>
+        PillInstall.Current?.Present(PillPresenter.Decide(snapshot), autoDismiss);
+
+    private static void HidePill() => PillInstall.Current?.HideMode(PillMode.Dictation);
 
     /// <summary>Ctrl+Alt+D double-tapped: the hold is locked (hands-free) — the pill says so (after PIN-C, from the key events).</summary>
     public void ShowLock()

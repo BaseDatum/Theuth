@@ -276,6 +276,7 @@ internal sealed partial class AskBarWindow : ToolWindow, IAskBarSurface
         Capsule(Physical(96));
 
         recorder.OnChunk = c => model?.Feed(c);
+        recorder.OnPcm = (samples, sr) => PillInstall.Current?.FeedPcm(samples, sr);
         recorder.OnFailed = why => model?.MicrophoneFailed(why);
         store.PropertyChanged += OnStoreChanged;
     }
@@ -456,6 +457,7 @@ internal sealed partial class AskBarWindow : ToolWindow, IAskBarSurface
     /// <summary>149 NATIVE: re-paint the elements built in the constructor with the live theme's brushes (the system switched light/dark).</summary>
     private void Retheme()
     {
+        FrameworkBackdrop.ImmersiveDark(Hwnd, root.ActualTheme);
         root.Background = SystemBackdrop is null ? Theme.Brush(NativeLook.SolidBackgroundBase, root.ActualTheme) : Theme.Transparent;
         receiptRow.BorderBrush = rule;
         receiptText.Foreground = ink;
@@ -629,8 +631,9 @@ internal sealed partial class AskBarWindow : ToolWindow, IAskBarSurface
         int h = Math.Max(AppWindow.Size.Height, Physical(72));
         int x = wa.X + (wa.Width - w) / 2;
         int y = wa.Y + (int)(wa.Height * 0.2);
-        x = Math.Min(Math.Max(wa.X + 8, x), wa.X + wa.Width - w - 8);
-        y = Math.Min(Math.Max(wa.Y + 8, y), wa.Y + wa.Height - h - 8);
+        int margin = Physical(8);
+        x = Math.Min(Math.Max(wa.X + margin, x), wa.X + wa.Width - w - margin);
+        y = Math.Min(Math.Max(wa.Y + margin, y), wa.Y + wa.Height - h - margin);
         Place(new RectInt32(x, y, w, h));
         Capsule(h);
     }

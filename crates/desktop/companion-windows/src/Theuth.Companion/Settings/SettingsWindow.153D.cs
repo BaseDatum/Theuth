@@ -31,8 +31,8 @@ internal sealed partial class SettingsWindow
         Toggle(page, "Leave the dictated text on the clipboard", "settings-anyapp-leave-text", prefs.LeaveTextOnClipboard, on => Write(AnyAppPrefs.LeaveTextOnClipboardKey, on));
         Toggle(page, "Check that the text landed", "settings-anyapp-check-landed", prefs.CheckPasteLanded, on => Write(AnyAppPrefs.CheckPasteLandedKey, on));
         Caption(page, "On (leave): your clipboard keeps the dictated text instead of getting its contents back. The check reads the field at 150, 350 and 1000 ms; a paste that never landed opens a card with the words.");
-        Toggle(page, "Pause media while dictating (may un-pause)", "settings-anyapp-pause-media", prefs.PauseMedia, on => Write(AnyAppPrefs.PauseMediaKey, on));
-        Caption(page, "One Play/Pause key at the press and again at the end — Windows does not say whether something is playing.");
+        Toggle(page, "Pause media while dictating", "settings-anyapp-pause-media", prefs.PauseMedia, on => Write(AnyAppPrefs.PauseMediaKey, on));
+        Caption(page, "Pauses playing media through Windows media controls and resumes it when dictation ends (falls back to Play/Pause if unavailable).");
         Toggle(page, "Type short text directly", "settings-anyapp-direct", prefs.DirectInsertion, on => Write(AnyAppPrefs.DirectInsertionKey, on));
         Caption(page, "Off: every sentence is pasted — typed keystrokes can drop characters in some apps (Notepad). On: up to 60 characters are typed without touching the clipboard.");
 

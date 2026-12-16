@@ -12,6 +12,32 @@ public sealed record PillContent(PillMode Mode, string Label, string Finals = ""
 /// <summary>What the Ask bar's model says right now (<c>AskBarModel</c>), as the pill needs it.</summary>
 public sealed record PillSnapshot(bool IsOpen, bool Live, AskVoiceMachine.StateKind Voice, bool Recording, string Text, string Partial, string? Status);
 
+/// <summary>Phase of a Dictation (<c>AnyAppController</c>) gesture for <see cref="PillPresenter.Decide(DictationPillSnapshot)"/>.</summary>
+public enum DictationPillPhase { Hidden, Listening, Paused, Polishing, Finishing, Done, Error }
+
+/// <summary>What <c>AnyAppController</c> says right now, as the unified pill needs it.</summary>
+public sealed record DictationPillSnapshot(
+    DictationPillPhase Phase,
+    string Label,
+    string Finals = "",
+    string Partial = "",
+    string? Status = null,
+    string? Error = null,
+    bool Locked = false);
+
+/// <summary>Phase of a Point/Command (<c>PointController</c>) gesture for <see cref="PillPresenter.Decide(PointPillSnapshot)"/>.</summary>
+public enum PointPillPhase { Hidden, Listening, Sending, Done, Error }
+
+/// <summary>What <c>PointController</c> says right now, as the unified pill needs it.</summary>
+public sealed record PointPillSnapshot(
+    PointPillPhase Phase,
+    string Label,
+    string Finals = "",
+    string Partial = "",
+    string? Status = null,
+    string? Error = null,
+    bool Locked = false);
+
 public sealed record PillPresentation(PillView View, PillContent Content);
 
 public static class PillMetrics
@@ -22,9 +48,12 @@ public static class PillMetrics
     public const int BottomMargin = 60, Padding = 24, SideMargin = 8;
     public const int TypingWidth = 280, MaxTranscriptWidth = 300;
     public const string Sending = "sending\u2026";
+    public const string Polishing = "polishing\u2026";
+    public const string Finishing = "finishing\u2026";
+    public const string Listening = "listening\u2026";
     public const string Label = "theuth";
+    public const string PointLabel = "Point & ask";
     public const string DefaultPlaceholder = "Ask theuth\u2026";
-    /// <summary>How long a finished or failed pill stays (Windows choice; the Mac callers pick their own).</summary>
     /// <summary>How long "sending…" stays after Return before the pill goes (the Ask bar's 3 s hold plus a beat).</summary>
     public static readonly TimeSpan SendingStays = TimeSpan.FromSeconds(4);
     public static readonly TimeSpan DoneDismiss = TimeSpan.FromMilliseconds(1200), ErrorDismiss = TimeSpan.FromSeconds(3);
@@ -32,12 +61,15 @@ public static class PillMetrics
 
 public static class PillText
 {
-    /// <summary>The Mac transcript bubble: finals then the open partial, one space between unless either side already has whitespace.</summary>
-    public static string Join(string finals, string partial)
+    /// <summary>Separator between committed <paramref name="finals"/> and open <paramref name="partial"/> (for two-tone rendering).</summary>
+    public static string Separator(string finals, string partial)
     {
-        if (finals.Length == 0 || partial.Length == 0) return finals + partial;
-        return char.IsWhiteSpace(finals[^1]) || char.IsWhiteSpace(partial[0]) ? finals + partial : finals + " " + partial;
+        if (finals.Length == 0 || partial.Length == 0) return "";
+        return char.IsWhiteSpace(finals[^1]) || char.IsWhiteSpace(partial[0]) ? "" : " ";
     }
+
+    /// <summary>The Mac transcript bubble: finals then the open partial, one space between unless either side already has whitespace.</summary>
+    public static string Join(string finals, string partial) => finals + Separator(finals, partial) + partial;
 
     private static readonly string[] ErrorWords = { "lost", "fail", "couldn", "could not", "blocked", "denied", "no microphone", "refused", "error", "unavailable" };
 
@@ -53,8 +85,8 @@ public static class PillText
 public static class PillPresenter
 {
     /// <summary>
-    /// The pill's view for a model state. Closed Ask bar: hidden. A voice press, a live dictation or a stopping one: the passive HUD with the transcript
-    /// and the recording waveform. Open and idle (a tap, or the dictation landed): the typed-input view. A fault status shows the warning row.
+    /// Agent mode (<c>AskBarModel</c>): closed Ask bar → hidden; voice press, live dictation or stopping → passive HUD with transcript
+    /// and recording waveform; open and idle → typed-input view; fault status → warning row.
     /// </summary>
     public static PillPresentation Decide(PillSnapshot s)
     {
@@ -64,6 +96,76 @@ public static class PillPresenter
         var content = new PillContent(PillMode.Agent, PillMetrics.Label, s.Text, s.Partial, error is null ? s.Status : null, error,
             Recording: s.Recording && s.Voice == AskVoiceMachine.StateKind.Recording);
         return new PillPresentation(voiceBusy ? PillView.Passive : PillView.Typing, content with { Recording = voiceBusy && content.Recording });
+    }
+
+    /// <summary>
+    /// Dictation mode (<c>AnyAppController</c>): listening (recording waveform + two-tone transcript), paused, <c>polishing…</c>,
+    /// <c>finishing…</c>, done, or error/refusal warning row. Always passive (never steals focus from the target app).
+    /// </summary>
+    public static PillPresentation Decide(DictationPillSnapshot s)
+    {
+        var label = string.IsNullOrWhiteSpace(s.Label) ? "Dictating" : s.Label;
+        return s.Phase switch
+        {
+            DictationPillPhase.Hidden => new PillPresentation(PillView.Hidden, new PillContent(PillMode.Dictation, label, Recording: false)),
+            DictationPillPhase.Listening => new PillPresentation(PillView.Passive, new PillContent(
+                PillMode.Dictation, label, s.Finals, s.Partial,
+                string.IsNullOrWhiteSpace(s.Status) ? PillMetrics.Listening : s.Status,
+                Error: null, Recording: true)),
+            DictationPillPhase.Paused => new PillPresentation(PillView.Passive, new PillContent(
+                PillMode.Dictation, label, s.Finals, s.Partial,
+                string.IsNullOrWhiteSpace(s.Status) ? "paused" : s.Status,
+                Error: null, Recording: false)),
+            DictationPillPhase.Polishing => new PillPresentation(PillView.Passive, new PillContent(
+                PillMode.Dictation, label, s.Finals, s.Partial,
+                string.IsNullOrWhiteSpace(s.Status) ? PillMetrics.Polishing : s.Status,
+                Error: null, Recording: false)),
+            DictationPillPhase.Finishing => new PillPresentation(PillView.Passive, new PillContent(
+                PillMode.Dictation, label, s.Finals, s.Partial,
+                string.IsNullOrWhiteSpace(s.Status) ? PillMetrics.Finishing : s.Status,
+                Error: null, Recording: false)),
+            DictationPillPhase.Done => new PillPresentation(PillView.Passive, new PillContent(
+                PillMode.Dictation, label, "", "",
+                string.IsNullOrWhiteSpace(s.Status) ? "done" : s.Status,
+                Error: null, Recording: false)),
+            DictationPillPhase.Error => new PillPresentation(PillView.Passive, new PillContent(
+                PillMode.Dictation, label, "", "",
+                Status: null,
+                Error: !string.IsNullOrWhiteSpace(s.Error) ? s.Error : s.Status ?? "dictation failed",
+                Recording: false)),
+            _ => new PillPresentation(PillView.Hidden, new PillContent(PillMode.Dictation, label, Recording: false)),
+        };
+    }
+
+    /// <summary>
+    /// Point / Command mode (<c>PointController</c>): listening (recording waveform + two-tone transcript), <c>sending…</c>,
+    /// done/hint, or error/refusal warning row. Always passive.
+    /// </summary>
+    public static PillPresentation Decide(PointPillSnapshot s)
+    {
+        var label = string.IsNullOrWhiteSpace(s.Label) ? PillMetrics.PointLabel : s.Label;
+        return s.Phase switch
+        {
+            PointPillPhase.Hidden => new PillPresentation(PillView.Hidden, new PillContent(PillMode.Point, label, Recording: false)),
+            PointPillPhase.Listening => new PillPresentation(PillView.Passive, new PillContent(
+                PillMode.Point, label, s.Finals, s.Partial,
+                string.IsNullOrWhiteSpace(s.Status) ? PillMetrics.Listening : s.Status,
+                Error: null, Recording: true)),
+            PointPillPhase.Sending => new PillPresentation(PillView.Passive, new PillContent(
+                PillMode.Point, label, s.Finals, s.Partial,
+                string.IsNullOrWhiteSpace(s.Status) ? PillMetrics.Sending : s.Status,
+                Error: null, Recording: false)),
+            PointPillPhase.Done => new PillPresentation(PillView.Passive, new PillContent(
+                PillMode.Point, label, "", "",
+                s.Status,
+                Error: null, Recording: false)),
+            PointPillPhase.Error => new PillPresentation(PillView.Passive, new PillContent(
+                PillMode.Point, label, "", "",
+                Status: null,
+                Error: !string.IsNullOrWhiteSpace(s.Error) ? s.Error : s.Status ?? "point failed",
+                Recording: false)),
+            _ => new PillPresentation(PillView.Hidden, new PillContent(PillMode.Point, label, Recording: false)),
+        };
     }
 }
 
@@ -157,6 +259,14 @@ public sealed class PillStateMachine
     }
 
     public bool HandleEscape() => CancelTyping();
+
+    /// <summary>Esc while passive (voice hold / error / hint): dismisses immediately; false when hidden or typing.</summary>
+    public bool CancelPassive()
+    {
+        if (View != PillView.Passive) return false;
+        Hide();
+        return true;
+    }
 
     public bool Hide()
     {

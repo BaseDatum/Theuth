@@ -62,18 +62,10 @@ internal sealed class AnyAppPrefs
     public AppProfile? Find(string exe) => Profiles.FirstOrDefault(p => AppMatch.Same(p.Id, exe));
 
     /// <summary>
-    /// The row sent with <c>dictation_start</c> / <c>rewrite</c> (H3-D1): the app's own row; else the any_app default row re-labelled with
-    /// the app's id and name; else (no rows) a synthesized row with polish and learn off. <c>terminal ||= heuristics</c> in every case.
+    /// The row sent with <c>dictation_start</c> / <c>rewrite</c>: an explicit per-app row respects its own <c>Terminal</c> flag
+    /// (so a user can uncheck <c>terminal</c> on a built-in terminal); the <c>any_app</c> fallback and synthesized rows OR the heuristic.
     /// </summary>
-    public AppProfile ProfileFor(string exe, string app)
-    {
-        bool heuristic = AppMatch.IsTerminal(exe, null);
-        var rows = Profiles;
-        if (rows.FirstOrDefault(p => AppMatch.Same(p.Id, exe)) is { } own) return own with { Terminal = own.Terminal || heuristic };
-        if (rows.FirstOrDefault(p => string.Equals(p.Id, AppMatch.DefaultRowId, StringComparison.OrdinalIgnoreCase)) is { } d)
-            return d with { Id = exe, Name = app, Terminal = d.Terminal || heuristic };
-        return new AppProfile { Id = exe, Name = app, Terminal = heuristic, Polish = false, Learn = false };
-    }
+    public AppProfile ProfileFor(string exe, string app) => AppProfileList.Resolve(exe, app, Profiles);
 
     public string Describe() =>
         $"enabled={(Enabled ? "on" : "off")} leaveTextOnClipboard={(LeaveTextOnClipboard ? "on" : "off")} checkPasteLanded={(CheckPasteLanded ? "on" : "off")} pauseMedia={(PauseMedia ? "on" : "off")} directInsertion={(DirectInsertion ? "on" : "off")} profiles={Profiles.Count}";

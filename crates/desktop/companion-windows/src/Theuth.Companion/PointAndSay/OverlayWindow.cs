@@ -24,6 +24,7 @@ internal sealed unsafe class OverlayWindow : IDisposable
     private readonly nint bits;
     private readonly nint oldBitmap;
     private bool shown;
+    private bool catchMouse;
     private bool disposed;
 
     public OverlayWindow(ScreenMonitor monitor, uint rgb, bool excludeFromCapture)
@@ -96,7 +97,9 @@ internal sealed unsafe class OverlayWindow : IDisposable
         if (classRegistered) return;
         proc = (h, msg, w, l) =>
         {
-            // WM_NCHITTEST never reaches a WS_EX_TRANSPARENT layered window; nothing to handle.
+            // When annotate=mouse clears WS_EX_TRANSPARENT so drags don't click through to apps below, never activate on click.
+            if (msg == 0x0021 /* WM_MOUSEACTIVATE */) return (LRESULT)3; // MA_NOACTIVATE
+            if (msg is 0x0201 /* WM_LBUTTONDOWN */ or 0x0202 /* WM_LBUTTONUP */ or 0x0200 /* WM_MOUSEMOVE */) return default;
             return PInvoke.DefWindowProc(h, msg, w, l);
         };
         HINSTANCE instance = PInvoke.GetModuleHandle(default(PCWSTR));
@@ -114,10 +117,25 @@ internal sealed unsafe class OverlayWindow : IDisposable
         classRegistered = true;
     }
 
-    /// <summary>Clears the surface and shows the window above everything, without activation.</summary>
-    public void Reveal()
+    /// <summary>Toggle <c>WS_EX_TRANSPARENT</c>: off during <c>annotate=mouse</c> drags so strokes don't click through to apps below.</summary>
+    public void SetClickThrough(bool clickThrough)
     {
         if (Hwnd.IsNull || disposed) return;
+        var ex = Win32.ExStyle(Hwnd);
+        var next = clickThrough ? ex | WINDOW_EX_STYLE.WS_EX_TRANSPARENT : ex & ~WINDOW_EX_STYLE.WS_EX_TRANSPARENT;
+        if (next != ex)
+        {
+            Win32.SetExStyle(Hwnd, next);
+            Win32.FrameChanged(Hwnd);
+        }
+    }
+
+    /// <summary>Clears the surface and shows the window above everything, without activation. <paramref name="catchMouse"/> suppresses clicks during <c>annotate=mouse</c>.</summary>
+    public void Reveal(bool catchMouse = false)
+    {
+        if (Hwnd.IsNull || disposed) return;
+        this.catchMouse = catchMouse;
+        SetClickThrough(!catchMouse);
         Raster.Clear();
         Present();
         PInvoke.SetWindowPos(Hwnd, Win32.Topmost, Monitor.Bounds.X, Monitor.Bounds.Y, Monitor.Bounds.Width, Monitor.Bounds.Height,
@@ -128,6 +146,8 @@ internal sealed unsafe class OverlayWindow : IDisposable
     public void Hide()
     {
         if (Hwnd.IsNull || disposed) return;
+        catchMouse = false;
+        SetClickThrough(true);
         Gdi.ShowWindow((nint)Hwnd.Value, Gdi.SwHide);
         shown = false;
     }
@@ -137,7 +157,26 @@ internal sealed unsafe class OverlayWindow : IDisposable
     {
         if (Hwnd.IsNull || bits == 0 || disposed) return;
         if (Raster.Dirty) Raster.Compose();
-        Marshal.Copy(Raster.Frame, 0, bits, Raster.Frame.Length);
+        if (catchMouse)
+        {
+            // Layered hit-testing passes through alpha == 0 pixels even without WS_EX_TRANSPARENT; write 1/255 alpha on empty
+            // pixels (visually invisible) into the DIB so clicks are caught across the monitor while TrailRaster.Frame stays pure.
+            var srcFrame = Raster.Frame;
+            int len = srcFrame.Length;
+            byte* dstPtr = (byte*)bits;
+            fixed (byte* srcPtr = srcFrame)
+            {
+                Buffer.MemoryCopy(srcPtr, dstPtr, len, len);
+                for (int i = 3; i < len; i += 4)
+                {
+                    if (dstPtr[i] == 0) dstPtr[i] = 1;
+                }
+            }
+        }
+        else
+        {
+            Marshal.Copy(Raster.Frame, 0, bits, Raster.Frame.Length);
+        }
         nint screen = Gdi.GetDC(0);
         var dst = new Gdi.Point { X = Monitor.Bounds.X, Y = Monitor.Bounds.Y };
         var src = new Gdi.Point { X = 0, Y = 0 };
@@ -203,7 +242,7 @@ internal sealed class OverlayWindows : IDisposable
 
     public IReadOnlyList<ScreenMonitor> Monitors { get; private set; } = Array.Empty<ScreenMonitor>();
 
-    public void Reveal()
+    public void Reveal(bool catchMouse = false)
     {
         var monitors = ScreenMonitor.All();
         bool same = monitors.Count == windows.Count && monitors.Zip(windows).All(p => p.First == p.Second.Monitor);
@@ -216,7 +255,7 @@ internal sealed class OverlayWindows : IDisposable
             Log.Write($"overlays: {windows.Count} window(s) — {string.Join("; ", monitors.Select(m => m.Describe()))}");
         }
         presentsThisGesture = 0;
-        foreach (var w in windows) w.Reveal();
+        foreach (var w in windows) w.Reveal(catchMouse);
     }
 
     /// <summary>One pointer sample in virtual-screen physical pixels.</summary>

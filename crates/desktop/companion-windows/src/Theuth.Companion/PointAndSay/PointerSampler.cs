@@ -13,6 +13,9 @@ internal readonly record struct PointSample(uint TMs, int X, int Y, bool Pen);
 /// </summary>
 internal sealed class PointerSampler : IDisposable
 {
+    /// <summary>120 s at 60 Hz, matching macOS <c>PointerSampler.maxSamples</c>.</summary>
+    public const int MaxSamples = (int)Core.PointMachine.SampleHz * 120;
+
     private readonly DispatcherQueueTimer timer;
     private readonly List<PointSample> samples = new();
     private DateTimeOffset started;
@@ -50,7 +53,7 @@ internal sealed class PointerSampler : IDisposable
         if (!PInvoke.GetCursorPos(out var p)) return;
         bool pen = !penMode || (PInvoke.GetAsyncKeyState(Gdi.VkLButton) & 0x8000) != 0;
         var s = new PointSample((uint)Math.Max(0, (DateTimeOffset.Now - started).TotalMilliseconds), p.X, p.Y, pen);
-        samples.Add(s);
+        if (samples.Count < MaxSamples) samples.Add(s);
         Sampled?.Invoke(s);
     }
 

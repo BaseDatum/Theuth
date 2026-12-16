@@ -208,6 +208,26 @@ internal sealed class FocusReader
         return capture with { Facts = facts, ReadMs = ms };
     }
 
+    /// <summary>Capture a compact UIA <c>[context …]</c> line for Ask / Point / Command turns (redacts selection on secure fields; null on our own windows).</summary>
+    public async Task<string?> CaptureContextLineAsync()
+    {
+        try
+        {
+            var capture = await CaptureAsync().ConfigureAwait(false);
+            if (capture.Facts.Ours) return null;
+            string title = AnyAppNative.TitleOf(capture.TopHwnd);
+            string? selection = null;
+            if (!capture.Facts.IsPassword && capture.Facts.SelectionLength is > 0)
+                selection = await SelectionAsync(capture).ConfigureAwait(false);
+            return AnswerCardState.ContextLine(capture.Facts, title, selection);
+        }
+        catch (Exception e)
+        {
+            Log.Write($"uia: CaptureContextLineAsync failed: {e.GetType().Name}: {e.Message}");
+            return null;
+        }
+    }
+
     private FocusCapture Read(nint top, int topPid, string exe, string path, bool elevated, bool ours)
     {
         string app = AppName(path, exe);

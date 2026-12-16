@@ -223,6 +223,12 @@ internal static class PointProbe
         {
             p.ProbeStep(c => { c.Released(Ms); c.FinalText("what's on my calendar", Ms); c.TurnStarted(Ms); c.Failed("model unavailable: no provider credential on this engine", Ms); }, null, new PointState.Replying(), "what's on my calendar", isWorking: false);
         }
+        else if (which == "table")
+        {
+            p.ProbeStep(c => { c.Released(Ms); c.FinalText("compare the voice HUD surfaces", Ms); c.TurnStarted(Ms); c.ToolStarted("t1", "code_refs"); c.ToolFinished("t1", false);
+                c.TextDelta("Here is the unified voice HUD breakdown:\n\n| Mode | Shortcut | Samples | Surface |\n| :--- | :---: | ---: | :--- |\n| **Dictation** | `Ctrl+Alt+D` | 16 kHz | Bottom pill |\n| **Agent / Ask** | `Ctrl+Alt+Space` | 16 kHz | Pill → Card |\n| **Point-and-Say** | `Ctrl+Alt+P` | 60 Hz | Trail + Pill |\n\nPress `Esc` to dismiss and restore focus.", Ms); c.TurnFinished("end_turn", Ms); },
+                null, new PointState.Replying(), "compare the voice HUD surfaces", isWorking: false);
+        }
         else
         {
             p.ProbeStep(c => { c.Released(Ms); c.FinalText("why does the onset test fail", Ms); c.TurnStarted(Ms); c.ToolStarted("t1", "code_refs"); c.ToolFinished("t1", false); c.ToolStarted("t2", "cargo test -p voice"); c.ToolFinished("t2", false);

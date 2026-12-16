@@ -143,6 +143,8 @@ internal sealed partial class MarkdownView : StackPanel
             }
             case MdBlock.Code c:
                 return CodeBox(c.Text);
+            case MdBlock.Table tbl:
+                return BuildTable(tbl);
             case MdBlock.Picture g:
                 return BuildPicture(g);
             default:
@@ -152,6 +154,105 @@ internal sealed partial class MarkdownView : StackPanel
                 return t;
             }
         }
+    }
+
+    /// <summary>A real Fluent <see cref="Grid"/> table with styled header row, column alignments, inline marks, and horizontal scroll.</summary>
+    private Border BuildTable(MdBlock.Table tbl)
+    {
+        var border = new Border
+        {
+            CornerRadius = CardChrome.ControlRadius,
+            BorderBrush = Theme.Brush(NativeLook.Divider, theme()),
+            BorderThickness = new Thickness(1),
+            Child = new ScrollViewer
+            {
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                HorizontalScrollMode = ScrollMode.Enabled,
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                Content = BuildTableGrid(tbl),
+            },
+        };
+        return border;
+    }
+
+    private Grid BuildTableGrid(MdBlock.Table tbl)
+    {
+        var t = theme();
+        var grid = new Grid { HorizontalAlignment = HorizontalAlignment.Stretch };
+        int cols = Math.Max(1, tbl.Headers.Count);
+        for (int c = 0; c < cols; c++)
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = (cols <= 3 || c == cols - 1) ? new GridLength(1, GridUnitType.Star) : GridLength.Auto, MinWidth = 48 });
+
+        int totalRows = 1 + tbl.Rows.Count;
+        for (int r = 0; r < totalRows; r++)
+            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+        var headerBg = Theme.Brush(NativeLook.ControlFill, t);
+        var divider = Theme.Brush(NativeLook.Divider, t);
+        var headerRowBg = new Border
+        {
+            Background = headerBg,
+            BorderBrush = divider,
+            BorderThickness = new Thickness(0, 0, 0, 1),
+        };
+        Grid.SetRow(headerRowBg, 0);
+        Grid.SetColumnSpan(headerRowBg, cols);
+        grid.Children.Add(headerRowBg);
+
+        for (int c = 0; c < cols; c++)
+        {
+            var align = c < tbl.Alignments.Count ? tbl.Alignments[c] : TableAlign.Left;
+            var tb = TableCellText(tbl.Headers[c], FontWeights.SemiBold, align);
+            var cell = new Border { Padding = new Thickness(8, 5, 8, 5), Child = tb };
+            Grid.SetRow(cell, 0);
+            Grid.SetColumn(cell, c);
+            grid.Children.Add(cell);
+        }
+
+        for (int r = 0; r < tbl.Rows.Count; r++)
+        {
+            var row = tbl.Rows[r];
+            bool last = r == tbl.Rows.Count - 1;
+            if (!last)
+            {
+                var rule = new Border { BorderBrush = divider, BorderThickness = new Thickness(0, 0, 0, 0.5) };
+                Grid.SetRow(rule, r + 1);
+                Grid.SetColumnSpan(rule, cols);
+                grid.Children.Add(rule);
+            }
+            for (int c = 0; c < cols; c++)
+            {
+                var align = c < tbl.Alignments.Count ? tbl.Alignments[c] : TableAlign.Left;
+                var inlines = c < row.Count ? row[c] : Array.Empty<MdInline>();
+                var tb = TableCellText(inlines, FontWeights.Normal, align);
+                var cell = new Border { Padding = new Thickness(8, 5, 8, 5), Child = tb };
+                Grid.SetRow(cell, r + 1);
+                Grid.SetColumn(cell, c);
+                grid.Children.Add(cell);
+            }
+        }
+        return grid;
+    }
+
+    private TextBlock TableCellText(IReadOnlyList<MdInline> inlines, global::Windows.UI.Text.FontWeight weight, TableAlign align)
+    {
+        var tb = Text(Math.Max(11, size - 0.5), weight);
+        tb.MaxWidth = 220;
+        tb.TextAlignment = align switch
+        {
+            TableAlign.Center => TextAlignment.Center,
+            TableAlign.Right => TextAlignment.Right,
+            _ => TextAlignment.Left,
+        };
+        tb.HorizontalAlignment = align switch
+        {
+            TableAlign.Center => HorizontalAlignment.Center,
+            TableAlign.Right => HorizontalAlignment.Right,
+            _ => HorizontalAlignment.Left,
+        };
+        Fill(tb, inlines);
+        return tb;
     }
 
     /// <summary>A code block: monospace text on a control fill, scrolling sideways instead of wrapping.</summary>
@@ -186,6 +287,9 @@ internal sealed partial class MarkdownView : StackPanel
             }
             case MdBlock.Code c:
                 ((TextBlock)((ScrollViewer)((Border)element).Child).Content).Text = c.Text;
+                break;
+            case MdBlock.Table tbl:
+                ((ScrollViewer)((Border)element).Child).Content = BuildTableGrid(tbl);
                 break;
             case MdBlock.Picture g:
                 ShowPicture((PictureHost)element, g);

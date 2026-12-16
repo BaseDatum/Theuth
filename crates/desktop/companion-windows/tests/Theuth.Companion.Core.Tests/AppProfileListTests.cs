@@ -62,4 +62,38 @@ public sealed class AppProfileListTests
         Assert.Empty(AppProfileList.Parse("not json"));
         Assert.Empty(AppProfileList.Parse(null));
     }
+
+    [Fact]
+    public void ResolveRespectsExplicitTerminalFalseOnBuiltInTerminal()
+    {
+        // Explicit per-app row with terminal=false must override built-in terminal heuristic (WindowsTerminal, Code).
+        var rows = new List<AppProfile>
+        {
+            new() { Id = "WindowsTerminal.exe", Name = "Windows Terminal", Terminal = false, Polish = true, Learn = true },
+            new() { Id = "Code.exe", Name = "VS Code", Terminal = false, Polish = false, Learn = false },
+            new() { Id = AppMatch.DefaultRowId, Name = AppProfileList.DefaultRowName, Terminal = false, Polish = true, Learn = false },
+        };
+
+        var wt = AppProfileList.Resolve("WindowsTerminal.exe", "Windows Terminal", rows);
+        Assert.False(wt.Terminal);
+        Assert.True(wt.Polish);
+
+        var code = AppProfileList.Resolve("code.exe", "VS Code", rows);
+        Assert.False(code.Terminal);
+
+        // any_app fallback STILL ORs the terminal heuristic for built-in terminals without an explicit row.
+        var pwsh = AppProfileList.Resolve("pwsh.exe", "PowerShell", rows);
+        Assert.True(pwsh.Terminal);
+        Assert.True(pwsh.Polish); // inherited from any_app
+
+        // Non-terminal app uses any_app fallback with terminal=false.
+        var notepad = AppProfileList.Resolve("notepad.exe", "Notepad", rows);
+        Assert.False(notepad.Terminal);
+        Assert.True(notepad.Polish);
+
+        // No rows at all: synthesized row uses heuristic.
+        var synth = AppProfileList.Resolve("WindowsTerminal.exe", "Windows Terminal", Array.Empty<AppProfile>());
+        Assert.True(synth.Terminal);
+        Assert.False(synth.Polish);
+    }
 }
