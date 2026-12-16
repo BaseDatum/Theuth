@@ -860,3 +860,41 @@ async fn pause_all_gates_limits_poller_and_probe() {
     let _ = tokio::time::timeout(Duration::from_secs(2), t_or).await;
     let _ = tokio::time::timeout(Duration::from_secs(2), t_probe).await;
 }
+
+#[test]
+fn representative_claim_stored_rendered_and_restored() {
+    let mut st = State::default();
+    let hs = h(&[
+        ("anthropic-ratelimit-unified-5h-utilization", "0.42"),
+        ("anthropic-ratelimit-unified-5h-reset", "1793640000"),
+        ("anthropic-ratelimit-unified-7d-utilization", "0.71"),
+        ("anthropic-ratelimit-unified-7d-reset", "1794000000"),
+        (
+            "anthropic-ratelimit-unified-representative-claim",
+            "five_hour",
+        ),
+    ]);
+    assert!(st.observe("anthropic", "oauth", "claude-opus-5-5", 200, &hs, NOW));
+    let snap = st.render(NOW);
+    let r = row(&snap, "anthropic:oauth");
+    assert_eq!(r.representative_claim.as_deref(), Some("five_hour"));
+
+    // Persisted snapshot round-trips `representative_claim`.
+    let json = serde_json::to_string(&snap).unwrap();
+    assert!(json.contains("\"representative_claim\":\"five_hour\""));
+    let restored = State::restore(serde_json::from_str(&json).unwrap()).render(NOW);
+    assert_eq!(
+        row(&restored, "anthropic:oauth")
+            .representative_claim
+            .as_deref(),
+        Some("five_hour")
+    );
+
+    // Rows without a representative claim omit the field on the wire.
+    let mut plain = State::default();
+    plain.observe("anthropic", "api_key", "claude-opus-5-5", 200, &anthropic(D1, 500, RESET), NOW);
+    let plain_snap = plain.render(NOW);
+    let plain_json = serde_json::to_string(&plain_snap).unwrap();
+    assert!(!plain_json.contains("representative_claim"));
+    let _: UsageLimits = serde_json::from_str(&plain_json).unwrap();
+}

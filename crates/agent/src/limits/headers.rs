@@ -10,6 +10,8 @@ pub(crate) struct Parsed {
     pub rates: Vec<RateLimit>,
     pub windows: Vec<UsageWindow>,
     pub balance: Option<Balance>,
+    /// Provider-nominated binding window id (Anthropic `representative-claim`).
+    pub representative_claim: Option<String>,
     /// The server's `date` header, ms (orders concurrent observations).
     pub date_ms: Option<u64>,
     /// A 429 (or a rejected subscription window): limited until this instant, ms.
@@ -24,6 +26,7 @@ impl Parsed {
         self.rates.is_empty()
             && self.windows.is_empty()
             && self.balance.is_none()
+            && self.representative_claim.is_none()
             && self.limited_until_ms.is_none()
             && self.explicit_until_ms.is_none()
     }
@@ -206,12 +209,39 @@ fn unified(h: &[(String, String)], out: &mut Parsed) {
             history: Vec::new(),
         });
     }
+    if let Some(claim) = get(h, "anthropic-ratelimit-unified-representative-claim")
+        .and_then(normalize_unified_claim)
+    {
+        out.representative_claim = Some(claim);
+    }
     if get(h, "anthropic-ratelimit-unified-status")
         .is_some_and(|s| s.eq_ignore_ascii_case("rejected"))
     {
         let reset = get(h, "anthropic-ratelimit-unified-reset").and_then(epoch_ms);
         out.limited_until_ms = out.limited_until_ms.max(reset);
         out.explicit_until_ms = out.explicit_until_ms.max(reset);
+    }
+}
+
+/// Map an `anthropic-ratelimit-unified-representative-claim` header value to
+/// the existing `UsageWindow::id` (`five_hour`, `seven_day`, `seven_day_*`).
+fn normalize_unified_claim(raw: &str) -> Option<String> {
+    let v = raw.trim().to_ascii_lowercase();
+    if v.is_empty() {
+        return None;
+    }
+    match v.as_str() {
+        "5h" | "five_hour" => Some("five_hour".to_owned()),
+        "7d" | "seven_day" => Some("seven_day".to_owned()),
+        other => {
+            if let Some(s) = other.strip_prefix("7d_") {
+                (!s.is_empty()).then(|| format!("seven_day_{s}"))
+            } else if let Some(s) = other.strip_prefix("seven_day_") {
+                (!s.is_empty()).then(|| format!("seven_day_{s}"))
+            } else {
+                Some(other.to_owned())
+            }
+        }
     }
 }
 
@@ -814,6 +844,26 @@ mod tests {
             Some(1_764_615_700_000),
             "a rejected window limits until its reset"
         );
+        assert_eq!(p.representative_claim.as_deref(), Some("five_hour"));
+    }
+
+    #[test]
+    fn anthropic_representative_claim_maps_window_ids() {
+        for (raw, expected) in [
+            ("five_hour", Some("five_hour")),
+            ("5h", Some("five_hour")),
+            ("seven_day", Some("seven_day")),
+            ("7d", Some("seven_day")),
+            ("seven_day_sonnet", Some("seven_day_sonnet")),
+            ("7d_opus", Some("seven_day_opus")),
+            ("  SEVEN_DAY_OI  ", Some("seven_day_oi")),
+            ("", None),
+            ("   ", None),
+        ] {
+            let hs = h(&[("anthropic-ratelimit-unified-representative-claim", raw)]);
+            let p = parse("claude-opus-5-5", 200, &hs, NOW);
+            assert_eq!(p.representative_claim.as_deref(), expected, "raw={raw:?}");
+        }
     }
 
     #[test]
