@@ -20604,6 +20604,72 @@
         ],
         "type": "object"
       },
+      "event.computer_2edesktop_2dviewing.output.DesktopViewingEvent": {
+        "description": "Wire event family emitted on the host node whenever whole-desktop viewing starts or stops.\n\nTopic: `\"computer.desktop-viewing\"` (wire versioned `\"computer.desktop-viewing@1\"`).",
+        "oneOf": [
+          {
+            "description": "Active desktop viewer count or streamed displays changed on this host node.",
+            "properties": {
+              "active_viewers": {
+                "description": "Number of live whole-desktop viewer streams currently active on this node.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "displays": {
+                "description": "Sorted canonical display IDs currently being viewed (e.g. `[\"display-1\"]`).",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "type": {
+                "const": "DesktopViewingChanged",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "active_viewers",
+              "displays"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "event.computer_2edesktop_2dviewing.receiver.DesktopViewingEvent": {
+        "description": "Wire event family emitted on the host node whenever whole-desktop viewing starts or stops.\n\nTopic: `\"computer.desktop-viewing\"` (wire versioned `\"computer.desktop-viewing@1\"`).",
+        "oneOf": [
+          {
+            "description": "Active desktop viewer count or streamed displays changed on this host node.",
+            "properties": {
+              "active_viewers": {
+                "description": "Number of live whole-desktop viewer streams currently active on this node.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "displays": {
+                "description": "Sorted canonical display IDs currently being viewed (e.g. `[\"display-1\"]`).",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "type": {
+                "const": "DesktopViewingChanged",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "active_viewers",
+              "displays"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "event.computer_2ewindow_2dview_2dopened.output.ComputerWindowEvent": {
         "description": "Wire event family emitted by `show_window` (240 §3.1).\n\nTopic: `\"computer.window-view-opened\"` (wire versioned `\"computer.window-view-opened@1\"`).\nExposure: `wire::Exposure::Public` (all field names intentionally avoid sensitive words).",
         "oneOf": [
@@ -110641,6 +110707,139 @@
         ],
         "type": "object"
       },
+      "method.computer.output.DesktopStatus": {
+        "description": "Whole-desktop viewing availability, permissions, attached displays, and live viewer count\nfor a mesh node (`desktop_status` RPC).",
+        "properties": {
+          "available": {
+            "description": "True when the node has a display, capture permission is granted, and policy allows viewing.",
+            "type": "boolean"
+          },
+          "capture_permission": {
+            "description": "True when the driver process holds OS screen capture permission.",
+            "type": "boolean"
+          },
+          "displays": {
+            "description": "Attached displays on this node (primary first, 1-based `index`).",
+            "items": {
+              "$ref": "#/components/schemas/method.computer.output.DisplayDescriptor"
+            },
+            "type": "array"
+          },
+          "has_display": {
+            "description": "True when at least one display is attached on this node.",
+            "type": "boolean"
+          },
+          "input_permission": {
+            "description": "True when the driver process holds OS input injection permission (Accessibility on macOS).",
+            "type": "boolean"
+          },
+          "interactive": {
+            "description": "True when taking control (interactive input) is permitted for this caller.",
+            "type": "boolean"
+          },
+          "platform": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.computer.output.HostPlatform"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Display platform reported by the node's driver, when available."
+          },
+          "reason": {
+            "description": "Human-readable reason when `!available` (e.g. no display, missing permission, policy off).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "viewing_count": {
+            "description": "Number of active whole-desktop viewer streams currently open on this node.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "available",
+          "has_display",
+          "capture_permission",
+          "input_permission",
+          "interactive",
+          "displays",
+          "viewing_count"
+        ],
+        "type": "object"
+      },
+      "method.computer.output.DisplayDescriptor": {
+        "description": "Physical monitor descriptor returned by [`Host::list_displays`] for whole-desktop viewing.",
+        "properties": {
+          "height": {
+            "description": "Logical height in points/pixels.",
+            "format": "double",
+            "type": "number"
+          },
+          "id": {
+            "description": "Canonical desktop target ID (`\"display-1\"`, `\"display-2\"`, ...).",
+            "type": "string"
+          },
+          "index": {
+            "description": "1-based display index (primary display first, then sorted by `(x, y)`).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "main": {
+            "description": "Whether this is the primary display.",
+            "type": "boolean"
+          },
+          "name": {
+            "description": "Human-readable display name.",
+            "type": "string"
+          },
+          "native_id": {
+            "description": "Native OS display ID (`CGDirectDisplayID`, `HMONITOR` handle, RandR output XID, etc.).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "scale": {
+            "description": "Backing display scale factor (`1.0`, `2.0`, etc.).",
+            "format": "float",
+            "type": "number"
+          },
+          "width": {
+            "description": "Logical width in points/pixels.",
+            "format": "double",
+            "type": "number"
+          },
+          "x": {
+            "description": "Logical origin X in global desktop coordinates.",
+            "format": "double",
+            "type": "number"
+          },
+          "y": {
+            "description": "Logical origin Y in global desktop coordinates.",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "id",
+          "index",
+          "native_id",
+          "name",
+          "main",
+          "x",
+          "y",
+          "width",
+          "height",
+          "scale"
+        ],
+        "type": "object"
+      },
       "method.computer.output.DisplayInfo": {
         "description": "One display as shown by `/computer` and Settings › Computer.",
         "properties": {
@@ -111180,6 +111379,139 @@
           "mode",
           "degraded_inplace",
           "capabilities"
+        ],
+        "type": "object"
+      },
+      "method.computer.receiver.DesktopStatus": {
+        "description": "Whole-desktop viewing availability, permissions, attached displays, and live viewer count\nfor a mesh node (`desktop_status` RPC).",
+        "properties": {
+          "available": {
+            "description": "True when the node has a display, capture permission is granted, and policy allows viewing.",
+            "type": "boolean"
+          },
+          "capture_permission": {
+            "description": "True when the driver process holds OS screen capture permission.",
+            "type": "boolean"
+          },
+          "displays": {
+            "description": "Attached displays on this node (primary first, 1-based `index`).",
+            "items": {
+              "$ref": "#/components/schemas/method.computer.receiver.DisplayDescriptor"
+            },
+            "type": "array"
+          },
+          "has_display": {
+            "description": "True when at least one display is attached on this node.",
+            "type": "boolean"
+          },
+          "input_permission": {
+            "description": "True when the driver process holds OS input injection permission (Accessibility on macOS).",
+            "type": "boolean"
+          },
+          "interactive": {
+            "description": "True when taking control (interactive input) is permitted for this caller.",
+            "type": "boolean"
+          },
+          "platform": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.computer.receiver.HostPlatform"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Display platform reported by the node's driver, when available."
+          },
+          "reason": {
+            "description": "Human-readable reason when `!available` (e.g. no display, missing permission, policy off).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "viewing_count": {
+            "description": "Number of active whole-desktop viewer streams currently open on this node.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "available",
+          "has_display",
+          "capture_permission",
+          "input_permission",
+          "interactive",
+          "displays",
+          "viewing_count"
+        ],
+        "type": "object"
+      },
+      "method.computer.receiver.DisplayDescriptor": {
+        "description": "Physical monitor descriptor returned by [`Host::list_displays`] for whole-desktop viewing.",
+        "properties": {
+          "height": {
+            "description": "Logical height in points/pixels.",
+            "format": "double",
+            "type": "number"
+          },
+          "id": {
+            "description": "Canonical desktop target ID (`\"display-1\"`, `\"display-2\"`, ...).",
+            "type": "string"
+          },
+          "index": {
+            "description": "1-based display index (primary display first, then sorted by `(x, y)`).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "main": {
+            "description": "Whether this is the primary display.",
+            "type": "boolean"
+          },
+          "name": {
+            "description": "Human-readable display name.",
+            "type": "string"
+          },
+          "native_id": {
+            "description": "Native OS display ID (`CGDirectDisplayID`, `HMONITOR` handle, RandR output XID, etc.).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "scale": {
+            "description": "Backing display scale factor (`1.0`, `2.0`, etc.).",
+            "format": "float",
+            "type": "number"
+          },
+          "width": {
+            "description": "Logical width in points/pixels.",
+            "format": "double",
+            "type": "number"
+          },
+          "x": {
+            "description": "Logical origin X in global desktop coordinates.",
+            "format": "double",
+            "type": "number"
+          },
+          "y": {
+            "description": "Logical origin Y in global desktop coordinates.",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "id",
+          "index",
+          "native_id",
+          "name",
+          "main",
+          "x",
+          "y",
+          "width",
+          "height",
+          "scale"
         ],
         "type": "object"
       },
@@ -192359,6 +192691,69 @@
       "x-theuth-owner": "roster"
     },
     {
+      "name": "desktop_status",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "engine",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "prompt_permission",
+          "required": false,
+          "schema": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": [
+            "promptPermission"
+          ]
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.computer.output.DesktopStatus"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.computer.receiver.DesktopStatus"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "computer"
+    },
+    {
+      "name": "desktop_stop_viewing",
+      "paramStructure": "by-position",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "x-theuth-receiverSchema": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "computer"
+    },
+    {
       "name": "device_delete",
       "paramStructure": "by-position",
       "params": [
@@ -218374,6 +218769,17 @@
           "$ref": "#/components/schemas/event.codeindex_2eevents.output.CodeindexEvent"
         },
         "topic": "codeindex.events",
+        "version": 1
+      },
+      {
+        "exposure": "public",
+        "receiverSchema": {
+          "$ref": "#/components/schemas/event.computer_2edesktop_2dviewing.receiver.DesktopViewingEvent"
+        },
+        "schema": {
+          "$ref": "#/components/schemas/event.computer_2edesktop_2dviewing.output.DesktopViewingEvent"
+        },
+        "topic": "computer.desktop-viewing",
         "version": 1
       },
       {

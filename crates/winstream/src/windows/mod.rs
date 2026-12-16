@@ -17,8 +17,12 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
-use windows::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, HANDLE, HWND, LPARAM};
+use windows::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, HANDLE, HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+use windows::Win32::Graphics::Gdi::{
+    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFOEXW,
+};
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::Security::{
     GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TOKEN_MANDATORY_LABEL,
     TOKEN_QUERY, TokenIntegrityLevel,
@@ -36,15 +40,17 @@ use windows::core::{BOOL, PWSTR};
 
 use crate::frame::{Frame, MAX_QUEUED_FRAMES};
 use crate::host::{
-    ControlMode, ControlModeReply, DriverHostKind, EncoderBackend, Host, HostConfig, HostError,
-    HostPlatform, OpenedStream, QualityUpdate, StreamConfig, StreamMeta, WindowCapabilities,
-    WindowId, WindowInfo, WindowInputEvent, WindowInputReply, WindowResizeResult,
-    check_input_allowed,
+    CapturePermissionState, ControlMode, ControlModeReply, DisplayDescriptor, DriverHostKind,
+    EncoderBackend, Host, HostConfig, HostError, HostPlatform, OpenedStream, QualityUpdate,
+    StreamConfig, StreamMeta, WindowBounds, WindowCapabilities, WindowId, WindowInfo,
+    WindowInputEvent, WindowInputReply, WindowResizeResult, check_input_allowed,
 };
 use crate::restore::{RestoreJournal, SavedWindowFrame};
 use crate::windows::capture::{CaptureSharedState, WgcCaptureHandle};
 use crate::windows::encoder::D3d11Context;
-use crate::windows::input::{FocusGuard, classify_background_input, dispatch_input};
+use crate::windows::input::{
+    FocusGuard, classify_background_input, dispatch_display_input, dispatch_input,
+};
 use crate::windows::resize::{
     RectI32, ensure_per_monitor_dpi_v2, get_window_logical_bounds, get_window_save_physical_rect,
     move_window_visible_px, resize_window_dwm, restore_saved_frame, unminimize_no_activate,
@@ -325,8 +331,157 @@ fn is_shell_chrome_class(class_name: &str) -> bool {
 
 struct ActiveStream {
     raw_hwnd: u64,
+    is_display: bool,
     background_input: bool,
     capture: WgcCaptureHandle,
+}
+
+#[derive(Clone, Debug)]
+struct WinMonitorInfo {
+    hmonitor: HMONITOR,
+    rect_px: RectI32,
+    descriptor: DisplayDescriptor,
+}
+
+fn enumerate_win_monitors() -> Vec<WinMonitorInfo> {
+    unsafe extern "system" fn mon_proc(
+        hmon: HMONITOR,
+        _hdc: HDC,
+        _lprect: *mut RECT,
+        lparam: LPARAM,
+    ) -> BOOL {
+        // SAFETY: `lparam` points to stack-owned `Vec<WinMonitorInfo>`.
+        let out = unsafe { &mut *(lparam.0 as *mut Vec<WinMonitorInfo>) };
+        let mut info = MONITORINFOEXW::default();
+        info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+        // SAFETY: `info` has valid `cbSize`.
+        let ok = unsafe {
+            GetMonitorInfoW(
+                hmon,
+                (&raw mut info.monitorInfo),
+            )
+            .as_bool()
+        };
+        if !ok {
+            return BOOL(1);
+        }
+        let r = info.monitorInfo.rcMonitor;
+        let main = (info.monitorInfo.dwFlags & 1) != 0; // MONITORINFOF_PRIMARY
+        let mut dpi_x: u32 = 96;
+        let mut dpi_y: u32 = 96;
+        // SAFETY: Reading effective DPI for valid `HMONITOR`.
+        let scale = if unsafe { GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) }
+            .is_ok()
+            && dpi_x >= 48
+        {
+            (dpi_x as f32 / 96.0).max(1.0)
+        } else {
+            1.0
+        };
+        let w_px = (r.right - r.left).max(1);
+        let h_px = (r.bottom - r.top).max(1);
+        let dev_len = info
+            .szDevice
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(info.szDevice.len());
+        let dev_name = String::from_utf16_lossy(&info.szDevice[..dev_len]);
+        let name = if dev_name.is_empty() {
+            String::new()
+        } else {
+            dev_name
+        };
+        out.push(WinMonitorInfo {
+            hmonitor: hmon,
+            rect_px: RectI32 {
+                left: r.left,
+                top: r.top,
+                right: r.right,
+                bottom: r.bottom,
+            },
+            descriptor: DisplayDescriptor {
+                id: String::new(),
+                index: 0,
+                native_id: hmon.0 as usize as u64,
+                name,
+                main,
+                x: f64::from(r.left) / f64::from(scale),
+                y: f64::from(r.top) / f64::from(scale),
+                width: f64::from(w_px) / f64::from(scale),
+                height: f64::from(h_px) / f64::from(scale),
+                scale,
+            },
+        });
+        BOOL(1)
+    }
+
+    let mut monitors: Vec<WinMonitorInfo> = Vec::new();
+    // SAFETY: Invoking `EnumDisplayMonitors` with valid stack pointer `monitors`.
+    unsafe {
+        let _ = EnumDisplayMonitors(
+            None,
+            None,
+            Some(mon_proc),
+            LPARAM((&raw mut monitors) as isize),
+        );
+    }
+    monitors.sort_by(|a, b| {
+        (!a.descriptor.main)
+            .cmp(&(!b.descriptor.main))
+            .then_with(|| a.rect_px.left.cmp(&b.rect_px.left))
+            .then_with(|| a.rect_px.top.cmp(&b.rect_px.top))
+    });
+    for (idx, m) in monitors.iter_mut().enumerate() {
+        let one_based = idx as u32 + 1;
+        m.descriptor.index = one_based;
+        m.descriptor.id = format!("display-{one_based}");
+        if m.descriptor.name.is_empty() {
+            m.descriptor.name = if m.descriptor.main {
+                "Primary Display".to_owned()
+            } else {
+                format!("Display {one_based}")
+            };
+        }
+    }
+    monitors
+}
+
+fn resolve_win_monitor(key: &str) -> Result<WinMonitorInfo, HostError> {
+    let monitors = enumerate_win_monitors();
+    if monitors.is_empty() {
+        return Err(HostError::Unavailable(
+            "no active monitors attached on this Windows host".to_owned(),
+        ));
+    }
+    if key.eq_ignore_ascii_case("main")
+        || key.eq_ignore_ascii_case("primary")
+        || key.eq_ignore_ascii_case("pick")
+    {
+        return Ok(monitors
+            .iter()
+            .find(|m| m.descriptor.main)
+            .cloned()
+            .unwrap_or_else(|| monitors[0].clone()));
+    }
+    if let Ok(index) = key.parse::<u32>()
+        && let Some(m) = monitors.iter().find(|m| m.descriptor.index == index)
+    {
+        return Ok(m.clone());
+    }
+    if let Ok(native) = key.parse::<u64>()
+        && let Some(m) = monitors.iter().find(|m| m.descriptor.native_id == native)
+    {
+        return Ok(m.clone());
+    }
+    if let Some(m) = monitors.iter().find(|m| {
+        m.descriptor.id.eq_ignore_ascii_case(key) || m.descriptor.name.eq_ignore_ascii_case(key)
+    }) {
+        return Ok(m.clone());
+    }
+    Err(HostError::WindowNotFound(format!(
+        "display `display-{key}` not found ({} monitor(s) attached)",
+        monitors.len()
+    )))
 }
 
 struct HostInner {
@@ -571,11 +726,101 @@ impl Host for WindowsHost {
         Ok(ctx.out)
     }
 
+    async fn list_displays(&self) -> Result<Vec<DisplayDescriptor>, HostError> {
+        Ok(enumerate_win_monitors()
+            .into_iter()
+            .map(|m| m.descriptor)
+            .collect())
+    }
+
+    async fn capture_permission(&self, _prompt: bool) -> Result<CapturePermissionState, HostError> {
+        match current_session_id().and_then(check_session_id) {
+            Ok(()) => Ok(CapturePermissionState {
+                capture_granted: true,
+                input_granted: true,
+                reason: None,
+            }),
+            Err(e) => Ok(CapturePermissionState {
+                capture_granted: false,
+                input_granted: false,
+                reason: Some(e.to_string()),
+            }),
+        }
+    }
+
     async fn open_stream(
         &self,
         window_id: &WindowId,
         config: StreamConfig,
     ) -> Result<OpenedStream, HostError> {
+        if let WindowId::Display(key) = window_id {
+            let mon = resolve_win_monitor(key)?;
+            let d3d = {
+                let mut inner = self
+                    .inner
+                    .lock()
+                    .map_err(|_| HostError::Other("WindowsHost mutex poisoned".to_owned()))?;
+                Self::ensure_d3d_locked(&mut inner)?
+            };
+            let bounds = WindowBounds {
+                x: mon.descriptor.x,
+                y: mon.descriptor.y,
+                width: mon.descriptor.width,
+                height: mon.descriptor.height,
+            };
+            let shared = Arc::new(CaptureSharedState::new(false, false, ControlMode::Hid));
+            let (tx, rx) = mpsc::channel::<Frame>(STREAM_CHANNEL_CAPACITY);
+            let (capture, init_info) = WgcCaptureHandle::start_monitor(
+                mon.hmonitor,
+                mon.descriptor.name.clone(),
+                bounds,
+                mon.descriptor.scale,
+                d3d,
+                config,
+                Arc::clone(&shared),
+                tx,
+            )?;
+            let capabilities = WindowCapabilities {
+                background_input: false,
+                resize: false,
+                virtual_display: false,
+                take_control: true,
+                encoder: init_info.encoder,
+                platform: HostPlatform::Windows,
+            };
+            let stream_id = self.allocate_stream_id();
+            {
+                let mut inner = self
+                    .inner
+                    .lock()
+                    .map_err(|_| HostError::Other("WindowsHost mutex poisoned".to_owned()))?;
+                inner.streams.insert(
+                    stream_id.clone(),
+                    ActiveStream {
+                        raw_hwnd: mon.descriptor.native_id,
+                        is_display: true,
+                        background_input: false,
+                        capture,
+                    },
+                );
+            }
+            let meta = StreamMeta {
+                stream_id,
+                window_id: WindowId::Display(mon.descriptor.index.to_string()),
+                codec: init_info.codec,
+                width_px: init_info.width_px,
+                height_px: init_info.height_px,
+                logical_w: init_info.logical_w,
+                logical_h: init_info.logical_h,
+                scale: init_info.scale,
+                title: mon.descriptor.name,
+                app: "Desktop".to_owned(),
+                control_mode: ControlMode::Hid,
+                degraded_inplace: false,
+                capabilities,
+            };
+            return Ok(OpenedStream { meta, frames: rx });
+        }
         let hwnd = hwnd_from_window_id(window_id)?;
         // SAFETY: Validating target HWND exists before preflight and capture.
         if unsafe { !IsWindow(Some(hwnd)).as_bool() } {
@@ -741,6 +986,7 @@ impl Host for WindowsHost {
                 stream_id.clone(),
                 ActiveStream {
                     raw_hwnd,
+                    is_display: false,
                     background_input,
                     capture,
                 },
@@ -789,7 +1035,7 @@ impl Host for WindowsHost {
                 .streams
                 .values()
                 .any(|s| s.raw_hwnd == stream.raw_hwnd);
-            let saved_to_restore = if !still_has_hwnd {
+            let saved_to_restore = if !stream.is_display && !still_has_hwnd {
                 inner.saved_frames.remove(&stream.raw_hwnd)
             } else {
                 None
@@ -827,6 +1073,15 @@ impl Host for WindowsHost {
         event: WindowInputEvent,
     ) -> Result<WindowInputReply, HostError> {
         check_input_allowed(&event, HostPlatform::Windows)?;
+        if let WindowId::Display(key) = window_id {
+            let mon = resolve_win_monitor(key)?;
+            return dispatch_display_input(
+                mon.rect_px.left,
+                mon.rect_px.top,
+                mon.descriptor.scale,
+                event,
+            );
+        }
         let hwnd = hwnd_from_window_id(window_id)?;
         // SAFETY: Validating target HWND exists.
         if unsafe { !IsWindow(Some(hwnd)).as_bool() } {
@@ -888,6 +1143,16 @@ impl Host for WindowsHost {
         width: f64,
         height: f64,
     ) -> Result<WindowResizeResult, HostError> {
+        if let WindowId::Display(key) = window_id {
+            let mon = resolve_win_monitor(key)?;
+            return Ok(WindowResizeResult {
+                requested_w: width,
+                requested_h: height,
+                actual_w: mon.descriptor.width,
+                actual_h: mon.descriptor.height,
+                clamped: true,
+            });
+        }
         let hwnd = hwnd_from_window_id(window_id)?;
         let _ = check_uipi_access(hwnd)?;
         let result = resize_window_dwm(hwnd, width, height)?;
@@ -902,6 +1167,9 @@ impl Host for WindowsHost {
     }
 
     async fn focus_window(&self, window_id: &WindowId, pop_out: bool) -> Result<(), HostError> {
+        if window_id.is_display() {
+            return Ok(());
+        }
         let hwnd = hwnd_from_window_id(window_id)?;
         // SAFETY: Checking window existence before focus/pop-out.
         if unsafe { !IsWindow(Some(hwnd)).as_bool() } {
@@ -948,6 +1216,34 @@ impl Host for WindowsHost {
         window_id: &WindowId,
         mode: ControlMode,
     ) -> Result<ControlModeReply, HostError> {
+        if let WindowId::Display(key) = window_id {
+            let mon = resolve_win_monitor(key)?;
+            let encoder = self
+                .inner
+                .lock()
+                .ok()
+                .and_then(|inner| {
+                    inner
+                        .streams
+                        .values()
+                        .find(|s| s.is_display && s.raw_hwnd == mon.descriptor.native_id)
+                        .map(|s| s.capture.shared.encoder_backend())
+                })
+                .unwrap_or(EncoderBackend::Mediafoundation);
+            let caps = WindowCapabilities {
+                background_input: false,
+                resize: false,
+                virtual_display: false,
+                take_control: true,
+                encoder,
+                platform: HostPlatform::Windows,
+            };
+            return Ok(ControlModeReply {
+                mode: caps.clamp_control_mode(mode),
+                degraded_inplace: false,
+                capabilities: caps,
+            });
+        }
         let hwnd = hwnd_from_window_id(window_id)?;
         let raw_hwnd = hwnd.0 as usize as u64;
 
@@ -997,6 +1293,20 @@ impl Host for WindowsHost {
     }
 
     async fn request_idr(&self, window_id: &WindowId) -> Result<(), HostError> {
+        if let WindowId::Display(key) = window_id {
+            if let Ok(mon) = resolve_win_monitor(key)
+                && let Ok(inner) = self.inner.lock()
+            {
+                for s in inner
+                    .streams
+                    .values()
+                    .filter(|s| s.is_display && s.raw_hwnd == mon.descriptor.native_id)
+                {
+                    s.capture.shared.request_idr();
+                }
+            }
+            return Ok(());
+        }
         let hwnd = hwnd_from_window_id(window_id)?;
         let raw_hwnd = hwnd.0 as usize as u64;
         if let Ok(inner) = self.inner.lock() {
@@ -1012,6 +1322,20 @@ impl Host for WindowsHost {
         window_id: &WindowId,
         quality: QualityUpdate,
     ) -> Result<(), HostError> {
+        if let WindowId::Display(key) = window_id {
+            if let Ok(mon) = resolve_win_monitor(key)
+                && let Ok(inner) = self.inner.lock()
+            {
+                for s in inner
+                    .streams
+                    .values()
+                    .filter(|s| s.is_display && s.raw_hwnd == mon.descriptor.native_id)
+                {
+                    s.capture.shared.update_quality(quality);
+                }
+            }
+            return Ok(());
+        }
         let hwnd = hwnd_from_window_id(window_id)?;
         let raw_hwnd = hwnd.0 as usize as u64;
         if let Ok(inner) = self.inner.lock() {

@@ -105,6 +105,23 @@ pub trait ScreensApi {
         window_id: String,
         engine: Option<String>,
     ) -> RpcResult<()>;
+
+    /// Inspect whether whole-desktop viewing is available on this host or a paired mesh `engine`,
+    /// its attached displays, OS capture/input permissions, and live viewer count.
+    /// Pass `prompt_permission = Some(true)` to surface the OS capture permission prompt on the
+    /// target node if permission is missing. Owner-only.
+    #[method(name = "desktop_status", with_extensions)]
+    async fn desktop_status(
+        &self,
+        engine: Option<String>,
+        prompt_permission: Option<bool>,
+    ) -> RpcResult<computer::DesktopStatus>;
+
+    /// Immediately disconnect all active local whole-desktop viewer streams on this host node
+    /// (invoked from the node's viewing indicator pill or tray menu). Returns the number of
+    /// streams stopped. Owner-only.
+    #[method(name = "desktop_stop_viewing", with_extensions)]
+    async fn desktop_stop_viewing(&self) -> RpcResult<u32>;
 }
 
 /// Classify the authenticated RPC caller (`Local` vs `RemoteOwner`), rejecting guests and
@@ -409,6 +426,35 @@ impl ScreensApiServer for Server {
         let wid = parse_window_id(&bare_wid)?;
         hub.request_idr(&wid, caller).await.map_err(map_host_err)
     }
+
+    async fn desktop_status(
+        &self,
+        ext: &Extensions,
+        engine: Option<String>,
+        prompt_permission: Option<bool>,
+    ) -> RpcResult<computer::DesktopStatus> {
+        let caller = classify_caller(ext)?;
+        let hub = lookup_hub().await?;
+        let prompt = prompt_permission.unwrap_or(false);
+        if let Some(peer) = resolve_rpc_target(ext, engine.as_deref()).await? {
+            return rpc_forward::call_peer(
+                ext,
+                &peer,
+                "desktop_status",
+                (Option::<String>::None, Some(prompt)),
+            )
+            .await;
+        }
+        hub.desktop_status(caller, prompt)
+            .await
+            .map_err(map_host_err)
+    }
+
+    async fn desktop_stop_viewing(&self, ext: &Extensions) -> RpcResult<u32> {
+        let _caller = classify_caller(ext)?;
+        let hub = lookup_hub().await?;
+        Ok(hub.stop_all_desktop_streams().await)
+    }
 }
 
 /// Build this domain's RPC module.
@@ -469,6 +515,8 @@ mod tests {
             "window_focus",
             "window_control_mode",
             "window_request_idr",
+            "desktop_status",
+            "desktop_stop_viewing",
         ] {
             assert!(
                 names.contains(&expected),

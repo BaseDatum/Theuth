@@ -398,10 +398,11 @@ pub use loop_::{SUBAGENT_COMPACT_AT, hash_json_value};
 pub use models::LimitSource;
 pub use supervisor::{
     ActivityOf, AgentLimitGate, Agents, Broadcast, DeliverParkedChildResult, Identity,
-    IdentitySource, InboxPersona, InstallIdentitySource, InstallLimitGate, IsDirectOwnerTurn,
-    LimitDecision, ListActivity, ListLiveChildren, LiveChildInfo, OwnerStopSubagent, ReparentChild,
-    SessionLineage, StopChild, StopChildReceipt, StopChildStatus, SuspendForBackground,
-    ThawFromBackground, WatchdogRecovered, WatchdogSweep, suspend_engine, suspended, thaw_engine,
+    IdentitySource, InboxPersona, InstallIdentitySource, InstallLimitGate, IsContactSession,
+    IsDirectOwnerTurn, LimitDecision, ListActivity, ListLiveChildren, LiveChildInfo,
+    OwnerStopSubagent, ReparentChild, SessionLineage, StopChild, StopChildReceipt,
+    StopChildStatus, SuspendForBackground, ThawFromBackground, WatchdogRecovered, WatchdogSweep,
+    suspend_engine, suspended, thaw_engine,
 };
 #[cfg(not(target_os = "ios"))]
 pub use profiles::{

@@ -118,10 +118,12 @@ impl ShmBuffer {
     }
 }
 
-/// Stateful per-window X11 capturer running on its own dedicated `RustConnection`.
+/// Stateful per-window or whole-display X11 capturer running on its own dedicated `RustConnection`.
 pub struct X11Capturer {
     conn: RustConnection,
     window: Window,
+    is_root: bool,
+    crop: Option<(i16, i16, u16, u16)>,
     has_composite: bool,
     has_damage: bool,
     has_shm: bool,
@@ -180,7 +182,63 @@ impl X11Capturer {
         let mut capturer = Self {
             conn,
             window,
+            is_root: false,
+            crop: None,
             has_composite,
+            has_damage: damage.is_some(),
+            has_shm,
+            pixmap: None,
+            damage,
+            shm: None,
+            width: 0,
+            height: 0,
+            damaged: true,
+        };
+        capturer.refresh_geometry_and_pixmap()?;
+        Ok(capturer)
+    }
+
+    /// Open a dedicated X11 connection capturing the root window (optionally cropped to a single
+    /// RandR monitor `(x, y, width, height)`).
+    pub fn open_display(crop: Option<(i16, i16, u16, u16)>) -> Result<Self, HostError> {
+        let (conn, screen_num) = x11rb::connect(None)
+            .map_err(|e| HostError::Unavailable(format!("X11 connect failed: {e}")))?;
+        let root = conn.setup().roots[screen_num].root;
+
+        let has_damage = damage::query_version(&conn, 1, 1)
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .is_some();
+        let has_shm = shm::query_version(&conn)
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .is_some();
+
+        let damage = if has_damage {
+            match conn.generate_id() {
+                Ok(id) => {
+                    if damage::create(&conn, id, root, ReportLevel::NON_EMPTY)
+                        .ok()
+                        .and_then(|c| c.check().ok())
+                        .is_some()
+                    {
+                        Some(id)
+                    } else {
+                        None
+                    }
+                }
+                Err(_) => None,
+            }
+        } else {
+            None
+        };
+
+        let mut capturer = Self {
+            conn,
+            window: root,
+            is_root: true,
+            crop,
+            has_composite: false,
             has_damage: damage.is_some(),
             has_shm,
             pixmap: None,
@@ -201,21 +259,26 @@ impl X11Capturer {
     }
 
     fn refresh_geometry_and_pixmap(&mut self) -> Result<bool, HostError> {
-        let geom = self
-            .conn
-            .get_geometry(self.window)
-            .map_err(|e| HostError::Other(format!("X11 get_geometry: {e}")))?
-            .reply()
-            .map_err(|_| HostError::WindowNotFound(format!("x11-{}", self.window)))?;
+        let (target_w, target_h) = if let Some((_, _, cw, ch)) = self.crop {
+            (cw, ch)
+        } else {
+            let geom = self
+                .conn
+                .get_geometry(self.window)
+                .map_err(|e| HostError::Other(format!("X11 get_geometry: {e}")))?
+                .reply()
+                .map_err(|_| HostError::WindowNotFound(format!("x11-{}", self.window)))?;
+            (geom.width, geom.height)
+        };
 
-        if geom.width == 0 || geom.height == 0 {
+        if target_w == 0 || target_h == 0 {
             return Ok(false);
         }
 
-        let resized = geom.width != self.width || geom.height != self.height;
+        let resized = target_w != self.width || target_h != self.height;
         if resized || (self.has_composite && self.pixmap.is_none()) {
-            self.width = geom.width;
-            self.height = geom.height;
+            self.width = target_w;
+            self.height = target_h;
             self.damaged = true;
 
             if let Some(old_pm) = self.pixmap.take() {
@@ -284,18 +347,19 @@ impl X11Capturer {
         }
 
         let drawable = self.pixmap.unwrap_or(self.window);
+        let (src_x, src_y) = self.crop.map_or((0i16, 0i16), |(x, y, _, _)| (x, y));
         let w = self.width;
         let h = self.height;
 
-        // Primary fast path: MIT-SHM GetImage from the offscreen composite pixmap.
+        // Primary fast path: MIT-SHM GetImage from the offscreen composite pixmap or root window.
         if let Some(shm_buf) = &self.shm
             && shm_buf.width == w
             && shm_buf.height == h
             && let Ok(cookie) = shm::get_image(
                 &self.conn,
                 drawable,
-                0,
-                0,
+                src_x,
+                src_y,
                 w,
                 h,
                 !0u32,
@@ -321,7 +385,7 @@ impl X11Capturer {
         // Fallback path: core X11 GetImage (works over remote DISPLAY or when SHM is unavailable).
         match self
             .conn
-            .get_image(ImageFormat::Z_PIXMAP, drawable, 0, 0, w, h, !0u32)
+            .get_image(ImageFormat::Z_PIXMAP, drawable, src_x, src_y, w, h, !0u32)
         {
             Ok(cookie) => match cookie.reply() {
                 Ok(reply) => {
@@ -377,7 +441,7 @@ impl Drop for X11Capturer {
         if let Some(dmg) = self.damage.take() {
             let _ = damage::destroy(&self.conn, dmg);
         }
-        if self.has_composite {
+        if self.has_composite && !self.is_root {
             let _ = composite::unredirect_window(&self.conn, self.window, Redirect::AUTOMATIC);
         }
         let _ = self.conn.flush();

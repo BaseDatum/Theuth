@@ -22,6 +22,7 @@ use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Graphics::SizeInt32;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
+use windows::Win32::Graphics::Gdi::HMONITOR;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
 use windows::Win32::System::StationsAndDesktops::{
     CloseDesktop, DESKTOP_ACCESS_FLAGS, DESKTOP_CONTROL_FLAGS, OpenInputDesktop,
@@ -269,6 +270,16 @@ pub struct WgcCaptureHandle {
     worker: Option<JoinHandle<()>>,
 }
 
+enum WgcCaptureTarget {
+    Window(HWND),
+    Monitor {
+        hmonitor: HMONITOR,
+        title: String,
+        bounds: crate::host::WindowBounds,
+        scale: f32,
+    },
+}
+
 impl WgcCaptureHandle {
     /// Spawn a WGC capture + encode session for `hwnd` on the shared [`D3d11Context`].
     pub fn start(
@@ -286,12 +297,73 @@ impl WgcCaptureHandle {
             .name(format!("winstream-wgc-{raw_hwnd:x}"))
             .spawn(move || {
                 let target_hwnd = HWND(raw_hwnd as *mut core::ffi::c_void);
-                run_capture_thread(target_hwnd, d3d, stream_cfg, shared_worker, tx, init_tx);
+                run_capture_thread(
+                    WgcCaptureTarget::Window(target_hwnd),
+                    d3d,
+                    stream_cfg,
+                    shared_worker,
+                    tx,
+                    init_tx,
+                );
             })
             .map_err(|e| HostError::Other(format!("failed to spawn WGC capture thread: {e}")))?;
 
         let init_info = init_rx.recv().map_err(|_| {
             HostError::Other("WGC capture thread terminated before initialization".to_owned())
+        })??;
+
+        Ok((
+            Self {
+                shared,
+                worker: Some(worker),
+            },
+            init_info,
+        ))
+    }
+
+    /// Spawn a WGC capture + encode session for an entire monitor (`HMONITOR`) via
+    /// `IGraphicsCaptureItemInterop::CreateForMonitor`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_monitor(
+        hmonitor: HMONITOR,
+        title: String,
+        bounds: crate::host::WindowBounds,
+        scale: f32,
+        d3d: D3d11Context,
+        stream_cfg: StreamConfig,
+        shared: Arc<CaptureSharedState>,
+        tx: mpsc::Sender<Frame>,
+    ) -> Result<(Self, CaptureInitInfo), HostError> {
+        let raw_mon = hmonitor.0 as usize;
+        let (init_tx, init_rx) = std::sync::mpsc::sync_channel::<Result<CaptureInitInfo, HostError>>(1);
+        let shared_worker = Arc::clone(&shared);
+
+        let worker = thread::Builder::new()
+            .name(format!("winstream-wgc-mon-{raw_mon:x}"))
+            .spawn(move || {
+                let mon = HMONITOR(raw_mon as *mut core::ffi::c_void);
+                run_capture_thread(
+                    WgcCaptureTarget::Monitor {
+                        hmonitor: mon,
+                        title,
+                        bounds,
+                        scale,
+                    },
+                    d3d,
+                    stream_cfg,
+                    shared_worker,
+                    tx,
+                    init_tx,
+                );
+            })
+            .map_err(|e| {
+                HostError::Other(format!("failed to spawn WGC monitor capture thread: {e}"))
+            })?;
+
+        let init_info = init_rx.recv().map_err(|_| {
+            HostError::Other(
+                "WGC monitor capture thread terminated before initialization".to_owned(),
+            )
         })??;
 
         Ok((
@@ -399,14 +471,15 @@ fn request_borderless_access_best_effort() {
 }
 
 /// Probe and apply optional Windows 10/11 WGC session properties via `ApiInformation::IsPropertyPresent`.
-fn configure_wgc_session(session: &GraphicsCaptureSession, fps: u32) {
+fn configure_wgc_session(session: &GraphicsCaptureSession, fps: u32, is_monitor: bool) {
     let type_name = h!("Windows.Graphics.Capture.GraphicsCaptureSession");
 
-    // Disable OS hardware cursor baked into captured frames (client renders its own cursor).
+    // For single windows, hide OS cursor (client renders its own); for whole-desktop monitors,
+    // keep the live host cursor visible.
     if ApiInformation::IsPropertyPresent(type_name, h!("IsCursorCaptureEnabled")).unwrap_or(false)
-        && let Err(err) = session.SetIsCursorCaptureEnabled(false)
+        && let Err(err) = session.SetIsCursorCaptureEnabled(is_monitor)
     {
-        debug!(%err, "WGC SetIsCursorCaptureEnabled(false) declined");
+        debug!(%err, "WGC SetIsCursorCaptureEnabled declined");
     }
 
     // Best-effort borderless capture (non-fatal if Windows/policy requires yellow local border).
@@ -418,7 +491,8 @@ fn configure_wgc_session(session: &GraphicsCaptureSession, fps: u32) {
     }
 
     // Win11 24H2+: include popups/menus/secondary windows belonging to the captured window.
-    if ApiInformation::IsPropertyPresent(type_name, h!("IncludeSecondaryWindows")).unwrap_or(false)
+    if !is_monitor
+        && ApiInformation::IsPropertyPresent(type_name, h!("IncludeSecondaryWindows")).unwrap_or(false)
         && let Err(err) = session.SetIncludeSecondaryWindows(true)
     {
         debug!(%err, "WGC SetIncludeSecondaryWindows(true) declined");
@@ -691,7 +765,7 @@ fn read_window_title(hwnd: HWND) -> String {
 }
 
 fn run_capture_thread(
-    hwnd: HWND,
+    target: WgcCaptureTarget,
     d3d: D3d11Context,
     stream_cfg: StreamConfig,
     shared: Arc<CaptureSharedState>,
@@ -699,8 +773,13 @@ fn run_capture_thread(
     init_tx: std::sync::mpsc::SyncSender<Result<CaptureInitInfo, HostError>>,
 ) {
     let _com_guard = ComWinRtGuard::init_mta();
+    let is_monitor = matches!(target, WgcCaptureTarget::Monitor { .. });
+    let target_label = match &target {
+        WgcCaptureTarget::Window(hwnd) => format!("hwnd-{:x}", hwnd.0 as usize),
+        WgcCaptureTarget::Monitor { hmonitor, .. } => format!("hmon-{:x}", hmonitor.0 as usize),
+    };
 
-    // Create GraphicsCaptureItem for target HWND.
+    // Create GraphicsCaptureItem for target HWND or HMONITOR.
     let item: GraphicsCaptureItem = match (|| -> Result<GraphicsCaptureItem, HostError> {
         let interop = windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()
             .map_err(|e| {
@@ -708,13 +787,28 @@ fn run_capture_thread(
                     "Windows.Graphics.Capture interop unavailable (requires Windows 10 1903+): {e}"
                 ))
             })?;
-        // SAFETY: `CreateForWindow` binds a valid `HWND` to a WGC `GraphicsCaptureItem`.
-        unsafe { interop.CreateForWindow::<GraphicsCaptureItem>(hwnd) }.map_err(|e| {
-            HostError::PermissionDenied(format!(
-                "WGC CreateForWindow(hwnd-{:x}) failed: {e}",
-                hwnd.0 as usize
-            ))
-        })
+        match &target {
+            WgcCaptureTarget::Window(hwnd) => {
+                // SAFETY: `CreateForWindow` binds a valid `HWND` to a WGC `GraphicsCaptureItem`.
+                unsafe { interop.CreateForWindow::<GraphicsCaptureItem>(*hwnd) }.map_err(|e| {
+                    HostError::PermissionDenied(format!(
+                        "WGC CreateForWindow(hwnd-{:x}) failed: {e}",
+                        hwnd.0 as usize
+                    ))
+                })
+            }
+            WgcCaptureTarget::Monitor { hmonitor, .. } => {
+                // SAFETY: `CreateForMonitor` binds a valid `HMONITOR` to a WGC `GraphicsCaptureItem`.
+                unsafe { interop.CreateForMonitor::<GraphicsCaptureItem>(*hmonitor) }.map_err(
+                    |e| {
+                        HostError::PermissionDenied(format!(
+                            "WGC CreateForMonitor(hmon-{:x}) failed: {e}",
+                            hmonitor.0 as usize
+                        ))
+                    },
+                )
+            }
+        }
     })() {
         Ok(i) => i,
         Err(err) => {
@@ -756,7 +850,7 @@ fn run_capture_thread(
         }
     };
 
-    configure_wgc_session(&session, stream_cfg.fps);
+    configure_wgc_session(&session, stream_cfg.fps, is_monitor);
 
     // Initialize tiered Windows encoder (MF HW MFT -> optional openh264 -> JPEG).
     let mut encoder = match WindowsEncoder::new(
@@ -807,15 +901,18 @@ fn run_capture_thread(
         return;
     }
 
-    let (init_bounds, init_scale) = get_window_logical_bounds(hwnd).unwrap_or((
-        crate::host::WindowBounds {
-            x: 0.0,
-            y: 0.0,
-            width: f64::from(pool_size.Width),
-            height: f64::from(pool_size.Height),
-        },
-        window_dpi_scale(hwnd),
-    ));
+    let (init_bounds, init_scale) = match &target {
+        WgcCaptureTarget::Window(hwnd) => get_window_logical_bounds(*hwnd).unwrap_or((
+            crate::host::WindowBounds {
+                x: 0.0,
+                y: 0.0,
+                width: f64::from(pool_size.Width),
+                height: f64::from(pool_size.Height),
+            },
+            window_dpi_scale(*hwnd),
+        )),
+        WgcCaptureTarget::Monitor { bounds, scale, .. } => (*bounds, *scale),
+    };
     let (enc_w, enc_h) = encoder.encoded_size();
 
     let init_info = CaptureInitInfo {
@@ -839,8 +936,14 @@ fn run_capture_thread(
     let mut gop_id: u32 = 0;
     let mut seq: u32 = 0;
     let mut lock_error_emitted = false;
-    let mut last_title = read_window_title(hwnd);
-    let mut last_focused = unsafe { GetForegroundWindow() == hwnd };
+    let mut last_title = match &target {
+        WgcCaptureTarget::Window(hwnd) => read_window_title(*hwnd),
+        WgcCaptureTarget::Monitor { title, .. } => title.clone(),
+    };
+    let mut last_focused = match &target {
+        WgcCaptureTarget::Window(hwnd) => unsafe { GetForegroundWindow() == *hwnd },
+        WgcCaptureTarget::Monitor { .. } => true,
+    };
     let mut last_backend = encoder.backend();
     let mut last_codec = encoder.codec();
     let mut last_desktop_probe = Instant::now();
@@ -852,13 +955,28 @@ fn run_capture_thread(
                                 title: &str,
                                 focused: bool|
      -> Option<Frame> {
-        let (bounds, scale) = get_window_logical_bounds(hwnd).ok()?;
-        let degraded = shared.degraded_inplace();
-        let mode = shared.control_mode();
+        let (bounds, scale) = match &target {
+            WgcCaptureTarget::Window(hwnd) => get_window_logical_bounds(*hwnd).ok()?,
+            WgcCaptureTarget::Monitor { bounds, scale, .. } => (*bounds, *scale),
+        };
+        let degraded = if is_monitor {
+            false
+        } else {
+            shared.degraded_inplace()
+        };
+        let mode = if is_monitor {
+            ControlMode::Hid
+        } else {
+            shared.control_mode()
+        };
         let caps = WindowCapabilities {
-            background_input: shared.background_input.load(Ordering::Acquire),
-            resize: true,
-            virtual_display: !degraded,
+            background_input: if is_monitor {
+                false
+            } else {
+                shared.background_input.load(Ordering::Acquire)
+            },
+            resize: !is_monitor,
+            virtual_display: !is_monitor && !degraded,
             take_control: true,
             encoder: backend,
             platform: HostPlatform::Windows,
@@ -880,7 +998,7 @@ fn run_capture_thread(
     };
 
     info!(
-        hwnd = format_args!("hwnd-{:x}", hwnd.0 as usize),
+        target = %target_label,
         codec = ?encoder.codec(),
         backend = ?encoder.backend(),
         width_px = enc_w,
@@ -889,7 +1007,12 @@ fn run_capture_thread(
     );
 
     while !shared.stop.load(Ordering::Acquire) {
-        if closed_flag.load(Ordering::Acquire) || unsafe { !IsWindow(Some(hwnd)).as_bool() } {
+        let target_gone = closed_flag.load(Ordering::Acquire)
+            || match &target {
+                WgcCaptureTarget::Window(hwnd) => unsafe { !IsWindow(Some(*hwnd)).as_bool() },
+                WgcCaptureTarget::Monitor { .. } => false,
+            };
+        if target_gone {
             if let Ok(closed_frame) = Frame::closed(REASON_WINDOW_CLOSED) {
                 let _ = send_non_droppable(&tx, closed_frame);
             }
@@ -902,7 +1025,7 @@ fn run_capture_thread(
         {
             encoder.update_quality(q.max_edge, q.fps, q.bitrate_factor);
             if let Some(new_fps) = q.fps {
-                configure_wgc_session(&session, new_fps);
+                configure_wgc_session(&session, new_fps, is_monitor);
             }
         }
 
@@ -936,12 +1059,14 @@ fn run_capture_thread(
         }
 
         // Detect title or focus changes periodically and emit `Geometry (0x05)`.
-        let cur_title = read_window_title(hwnd);
-        let cur_focused = unsafe { GetForegroundWindow() == hwnd };
-        if cur_title != last_title || cur_focused != last_focused {
-            last_title = cur_title;
-            last_focused = cur_focused;
-            shared.emit_geometry.store(true, Ordering::Release);
+        if let WgcCaptureTarget::Window(hwnd) = &target {
+            let cur_title = read_window_title(*hwnd);
+            let cur_focused = unsafe { GetForegroundWindow() == *hwnd };
+            if cur_title != last_title || cur_focused != last_focused {
+                last_title = cur_title;
+                last_focused = cur_focused;
+                shared.emit_geometry.store(true, Ordering::Release);
+            }
         }
 
         if shared.emit_geometry.swap(false, Ordering::AcqRel)
@@ -1046,7 +1171,7 @@ fn run_capture_thread(
             last_codec = cur_codec;
             shared.set_encoder_backend(cur_backend);
             info!(
-                hwnd = format_args!("hwnd-{:x}", hwnd.0 as usize),
+                target = %target_label,
                 codec = ?cur_codec,
                 backend = ?cur_backend,
                 "Windows encoder transitioned backend/codec; emitting updated Geometry"
@@ -1068,15 +1193,18 @@ fn run_capture_thread(
             }
         };
 
-        let (bounds, scale) = get_window_logical_bounds(hwnd).unwrap_or((
-            crate::host::WindowBounds {
-                x: 0.0,
-                y: 0.0,
-                width: f64::from(encoded.width_px),
-                height: f64::from(encoded.height_px),
-            },
-            1.0,
-        ));
+        let (bounds, scale) = match &target {
+            WgcCaptureTarget::Window(hwnd) => get_window_logical_bounds(*hwnd).unwrap_or((
+                crate::host::WindowBounds {
+                    x: 0.0,
+                    y: 0.0,
+                    width: f64::from(encoded.width_px),
+                    height: f64::from(encoded.height_px),
+                },
+                1.0,
+            )),
+            WgcCaptureTarget::Monitor { bounds, scale, .. } => (*bounds, *scale),
+        };
 
         let mut flags = FrameFlags::NONE;
         if encoder.codec() == CodecKind::Hvc1 {
@@ -1159,7 +1287,7 @@ fn run_capture_thread(
     }
     let _ = session.Close();
     let _ = frame_pool.Close();
-    debug!(hwnd = format_args!("hwnd-{:x}", hwnd.0 as usize), "stopped Windows WGC capture loop");
+    debug!(target = %target_label, "stopped Windows WGC capture loop");
 }
 
 #[cfg(test)]

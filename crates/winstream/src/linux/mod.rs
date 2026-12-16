@@ -127,6 +127,23 @@ impl Host for LinuxHost {
         }
     }
 
+    async fn list_displays(&self) -> Result<Vec<crate::host::DisplayDescriptor>, HostError> {
+        match &self.inner {
+            LinuxBackend::Wayland(h) => h.list_displays().await,
+            LinuxBackend::X11(h) => h.list_displays().await,
+        }
+    }
+
+    async fn capture_permission(
+        &self,
+        prompt: bool,
+    ) -> Result<crate::host::CapturePermissionState, HostError> {
+        match &self.inner {
+            LinuxBackend::Wayland(h) => h.capture_permission(prompt).await,
+            LinuxBackend::X11(h) => h.capture_permission(prompt).await,
+        }
+    }
+
     async fn open_stream(
         &self,
         window_id: &WindowId,

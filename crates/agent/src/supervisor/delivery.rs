@@ -251,6 +251,35 @@ impl Message<IsDirectOwnerTurn> for Agents {
     }
 }
 
+/// `ask` → `bool`: whether `session` (or any ancestor in its lineage) is a contact or A2A
+/// inbox session, including full-share contact inboxes whose tool allowlist was cleared.
+#[derive(Clone, Copy, Debug)]
+pub struct IsContactSession(pub SessionId);
+
+impl Message<IsContactSession> for Agents {
+    type Reply = bool;
+
+    async fn handle(
+        &mut self,
+        m: IsContactSession,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let lineage = self.lineage_of(m.0).await;
+        for sid in lineage {
+            if self.network.inboxes.contains(&sid) {
+                return true;
+            }
+            if self.store.a2a_inbox_identity(sid).await.ok().flatten().is_some() {
+                return true;
+            }
+            if self.store.contact_inbox(sid).await.ok().flatten().is_some() {
+                return true;
+            }
+        }
+        false
+    }
+}
+
 /// `ask` → `()`: install the [`AgentLimitGate`]; installing again replaces it.
 pub struct InstallLimitGate(pub Arc<dyn AgentLimitGate>);
 

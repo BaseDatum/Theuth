@@ -233,6 +233,8 @@
   "delete_suffix",
   "delete_tool_category",
   "desk_open",
+  "desktop_status",
+  "desktop_stop_viewing",
   "device_delete",
   "device_pair_claim",
   "device_pair_start",

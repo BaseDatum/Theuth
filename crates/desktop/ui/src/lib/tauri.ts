@@ -108,6 +108,11 @@ export const onPopoutClosed = (cb: (label: string) => void) => on<string>('popou
 /** 210 §7.4 item 2: the tray's "Stop public sharing (N)" item, shown while `live > 0` (`commands::share_tray`). */
 export const shareTray = (live: number): Promise<void> =>
   isTauri() ? invoke<void>('share_tray', { live }) : Promise.resolve()
+/** Tray menu indicator item "Stop desktop viewing (N)", shown while this host's screen is being viewed. */
+export const desktopViewingTray = (active: number): Promise<void> =>
+  isDesktop() ? invoke<void>('desktop_viewing_tray', { active }) : Promise.resolve()
+/** Tray click on "Stop desktop viewing": asks the webview to invoke `desktop_stop_viewing`. */
+export const onDesktopViewingStop = (cb: () => void) => on<null>('desktop-viewing-stop', () => cb())
 /** The tray's "Stop public sharing" ran in the shell (`crates/desktop/src/share.rs`): its `share_stop("all")` result. */
 export const onShareStoppedAll = (cb: (stopped: { stopped: number; edge_pending: string | null }) => void) =>
   on<{ stopped: number; edge_pending: string | null }>('share-stopped-all', cb)

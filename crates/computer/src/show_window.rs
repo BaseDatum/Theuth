@@ -114,6 +114,28 @@ impl wire::WireEvent for ComputerWindowEvent {
     const EXPOSURE: wire::Exposure = wire::Exposure::Public;
 }
 
+/// Wire event family emitted on the host node whenever whole-desktop viewing starts or stops.
+///
+/// Topic: `"computer.desktop-viewing"` (wire versioned `"computer.desktop-viewing@1"`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(tag = "type")]
+pub enum DesktopViewingEvent {
+    /// Active desktop viewer count or streamed displays changed on this host node.
+    DesktopViewingChanged {
+        /// Number of live whole-desktop viewer streams currently active on this node.
+        active_viewers: u32,
+        /// Sorted canonical display IDs currently being viewed (e.g. `["display-1"]`).
+        displays: Vec<String>,
+    },
+}
+
+impl wire::WireEvent for DesktopViewingEvent {
+    const TOPIC: &'static str = "computer.desktop-viewing";
+    const VERSION: u32 = 1;
+    const EXPOSURE: wire::Exposure = wire::Exposure::Public;
+}
+
 /// Parsed target extracted from [`ShowWindowArgs`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ParsedTarget {

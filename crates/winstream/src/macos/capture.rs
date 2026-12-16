@@ -237,6 +237,77 @@ impl WindowCapture {
         })
     }
 
+    /// Start capturing an entire macOS display (`CGDirectDisplayID`) via `SCContentFilter::with_display`
+    /// and feeding encoded frames into `encoder`.
+    pub fn start_display(
+        display_id: u32,
+        params: CaptureParams,
+        encoder: Arc<Mutex<MacEncoder>>,
+        sink: FrameSink,
+    ) -> Result<Self, HostError> {
+        let content = SCShareableContent::get().map_err(|e| {
+            let msg = e.to_string();
+            if msg.to_ascii_lowercase().contains("permission")
+                || msg.to_ascii_lowercase().contains("declined")
+                || msg.to_ascii_lowercase().contains("authorized")
+            {
+                HostError::PermissionDenied(format!(
+                    "Screen Recording permission required for ScreenCaptureKit (grant in System Settings → Privacy & Security → Screen & System Audio Recording): {msg}"
+                ))
+            } else {
+                HostError::Other(format!("SCShareableContent::get failed: {msg}"))
+            }
+        })?;
+
+        let sc_disp = content
+            .displays()
+            .into_iter()
+            .find(|d| d.display_id() == display_id)
+            .ok_or_else(|| {
+                HostError::WindowNotFound(format!("SCDisplay not found for display {display_id}"))
+            })?;
+
+        let filter = SCContentFilter::create()
+            .with_display(&sc_disp)
+            .with_excluding_windows(&[])
+            .with_include_menu_bar(true)
+            .build()
+            .map_err(|e| {
+                HostError::Other(format!("SCContentFilter(display) build failed: {e}"))
+            })?;
+
+        let sc_cfg = params.build_sc_config(false);
+        let delegate = CaptureDelegate {
+            wid: display_id,
+            sink: Arc::clone(&sink),
+        };
+        let mut stream = SCStream::new_with_delegate(&filter, &sc_cfg, delegate)
+            .map_err(|e| HostError::Other(format!("SCStream::new_with_delegate failed: {e}")))?;
+
+        let shared_params = Arc::new(Mutex::new(params));
+        let handler = CaptureOutputHandler {
+            encoder: Arc::clone(&encoder),
+            params: Arc::clone(&shared_params),
+            started_at: Instant::now(),
+        };
+        stream
+            .add_output_handler(handler, SCStreamOutputType::Screen)
+            .map_err(|e| HostError::Other(format!("SCStream::add_output_handler failed: {e}")))?;
+
+        stream
+            .start_capture()
+            .map_err(|e| HostError::Other(format!("SCStream::start_capture failed: {e}")))?;
+
+        Ok(Self {
+            wid: display_id,
+            stream,
+            encoder,
+            params: shared_params,
+            using_display_filter: AtomicBool::new(false),
+            stopped: AtomicBool::new(false),
+        })
+    }
+
     /// Update capture dimensions, `source_rect`, FPS, scale, or cursor visibility live
     /// without tearing down the `SCStream` (§2.1).
     ///

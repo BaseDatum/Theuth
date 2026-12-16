@@ -533,7 +533,8 @@ pub fn all(ctx: Arc<Ctx>) -> Vec<DynTool> {
         Arc::new(a11y::tools::WindowTool(Arc::clone(&ctx))),
         Arc::new(clipboard::ClipboardReadTool(Arc::clone(&ctx))),
         Arc::new(clipboard::ClipboardWriteTool(Arc::clone(&ctx))),
-        Arc::new(crate::show_window::ShowWindowTool(ctx)),
+        Arc::new(crate::show_window::ShowWindowTool(Arc::clone(&ctx))),
+        Arc::new(crate::show_desktop::ShowDesktopTool(ctx)),
     ];
     tools.extend(native::all());
     tools
@@ -587,6 +588,7 @@ pub(crate) mod tests {
             "computer_clipboard_read",
             "computer_clipboard_write",
             "show_window",
+            "show_desktop",
         ];
         let native: Vec<String> = native::all().iter().map(|t| t.spec().name).collect();
         want.extend(native.iter().map(String::as_str));

@@ -968,6 +968,9 @@ pub(crate) fn window_location_point(x: f64, y: f64) -> CGPoint {
 /// Ensure the target app/window is frontmost before posting HID keyboard events, since
 /// WindowServer always delivers HID keystrokes to the frontmost application.
 fn ensure_hid_target_active(pid: u32, wid: CGWindowID) {
+    if pid == 0 {
+        return;
+    }
     let front_pid = NSWorkspace::sharedWorkspace()
         .frontmostApplication()
         .map(|app| app.processIdentifier() as u32);

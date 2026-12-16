@@ -111,6 +111,7 @@ codeindex.events#CodeMapChanged public
 codeindex.events#CodeMapProgress public
 codeindex.events#CodeReconciled public
 codeindex.events#CodeToolRan public
+computer.desktop-viewing#DesktopViewingChanged public
 computer.window-view-opened#WindowViewOpened public
 decks.changed#DeckChanged public
 decks.render-requested internal

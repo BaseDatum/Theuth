@@ -1,11 +1,12 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { AlertTriangle, Copy, Cpu, Crown, Loader2, MoreHorizontal, Terminal } from 'lucide-react'
+import { AlertTriangle, Copy, Cpu, Crown, Loader2, Monitor, MoreHorizontal, Terminal } from 'lucide-react'
 import { QRCodeSVG } from 'qrcode.react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { CLASS } from '@/components/chat/NewChatPane'
 import { Terminal as ShellView } from '@/components/chat/TerminalViewer'
 import { dispatchTerminalOpen } from '@/components/cloud/CloudNodesSettings'
-import type { TerminalOpen } from '@/components/cloud/types'
+import { NodeDesktopPanel } from '@/components/cloud/NodeDesktop'
+import type { CloudNode, NodeDesktop, TerminalOpen } from '@/components/cloud/types'
 import { ConfigFlagRow } from '@/components/settings/ConfigFlagRow'
 import { Editable } from '@/components/settings/Link'
 import { MeshTopology, TOPOLOGY_REFETCH_MS } from '@/components/settings/MeshTopology'
@@ -34,14 +35,20 @@ import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { Switch } from '@/components/ui/switch'
+import { VmDesktop } from '@/components/vm/VmDesktop'
+import { WindowViewer } from '@/components/window/WindowViewer'
+import type { DesktopStatus } from '@/components/window/wire'
+import { useIsMobile } from '@/hooks/use-mobile'
 import { notify as toast } from '@/lib/notify'
 import { BOOTSTRAPPING_HINT, bootstrappingLabel, isPeerBootstrapping, peerSyncBadge, snapshotLine, snapshotPercent, upgradeRequired, usePeerSync } from '@/lib/peer-sync'
+import { canPopout, openPopout } from '@/lib/popout'
 import { queryKeys, useApi } from '@/lib/rpc'
 import { cn } from '@/lib/utils'
 import { LOCAL } from '@/link/engines'
 import { NODES_KEY, useHasNodes, useNodes } from '@/link/nodes'
 import type { NodeEvent } from '@/rpc/bindings/event.nodes_2eevents.output'
 import type { EngineClass, EngineStats, HubPref, MeshStatus, NearbyEngine, Node, Peer, RelayState, RotationState } from '@/rpc/bindings/method.nodes.output'
+import type { SandboxInfo } from '@/rpc/bindings/method.sandbox.output'
 import type { PeerSync } from '@/rpc/bindings/method.sessionsync.receiver'
 import { useQuerySupport, useSupported } from '@/rpc/capabilities'
 import { useConnection } from '@/store/connection'
@@ -501,9 +508,94 @@ function Machines({
   const [terminalPending, setTerminalPending] = useState<ReadonlySet<string>>(() => new Set())
   const [terminalErrors, setTerminalErrors] = useState<Record<string, string>>({})
   const [terminalSheet, setTerminalSheet] = useState<(TerminalOpen & { name: string }) | null>(null)
+  const [desktopPending, setDesktopPending] = useState<ReadonlySet<string>>(() => new Set())
+  const [desktopErrors, setDesktopErrors] = useState<Record<string, string>>({})
+  const [desktopStatusById, setDesktopStatusById] = useState<Record<string, DesktopStatus>>({})
+  const [nativeDesktopSheet, setNativeDesktopSheet] = useState<{
+    windowId: string
+    name: string
+    engine?: string
+    interactive: boolean
+  } | null>(null)
+  const [cloudDesktopPanel, setCloudDesktopPanel] = useState<{ name: string; access: NodeDesktop } | null>(null)
+  const [vmDesktopSheet, setVmDesktopSheet] = useState<string | null>(null)
+
+  const isMobile = useIsMobile()
+  const canDesktopStatus = useSupported({ methods: ['desktop_status'] })
+  const canCloudList = useQuerySupport(['cloud_list'])
+  const canSandboxList = useQuerySupport(['sandboxes_list'])
+
+  const apiAny = api as unknown as {
+    desktop_status?: (engine: string | null, promptPermission: boolean) => Promise<DesktopStatus>
+    cloud_list?: () => Promise<{ nodes: CloudNode[] }>
+    cloud_desktop?: (name: string) => Promise<NodeDesktop>
+    sandboxes_list?: () => Promise<SandboxInfo[]>
+  }
+
+  const cloudNodes = useQuery({
+    queryKey: ['mesh', 'cloud-nodes-desktop'],
+    queryFn: () => apiAny.cloud_list!(),
+    enabled: canCloudList && typeof apiAny.cloud_list === 'function',
+    staleTime: 30_000,
+  })
+  const sandboxes = useQuery({
+    queryKey: ['mesh', 'sandboxes-desktop'],
+    queryFn: () => apiAny.sandboxes_list!(),
+    enabled: canSandboxList && typeof apiAny.sandboxes_list === 'function',
+    staleTime: 30_000,
+  })
+
+  const cloudByPeer = useMemo(() => {
+    const map = new Map<string, CloudNode>()
+    for (const node of cloudNodes.data?.nodes ?? []) {
+      if (node.peer_id && node.desktop) map.set(node.peer_id, node)
+    }
+    return map
+  }, [cloudNodes.data])
+
+  const vmByPeer = useMemo(() => {
+    const map = new Map<string, SandboxInfo>()
+    for (const vm of sandboxes.data ?? []) {
+      if (vm.engine && vm.backend === 'vm' && vm.vm?.desktop?.enabled) map.set(vm.engine, vm)
+    }
+    return map
+  }, [sandboxes.data])
 
   const statsById = useMemo(() => new Map(s.stats.map((st) => [st.id, st])), [s.stats])
   const selfStats = statsById.get(s.self_id)
+
+  // Probe `desktop_status(engine, false)` for reachable native mesh nodes reporting `display=true`
+  // so missing OS capture permissions show the reason instead of the View desktop button.
+  const desktopProbeKey = useMemo(() => {
+    const ids: string[] = []
+    if (selfStats?.display) ids.push(s.self_id)
+    for (const p of s.peers) {
+      if (!p.reachable) continue
+      if (cloudByPeer.has(p.id) || vmByPeer.has(p.id)) continue
+      if (statsById.get(p.id)?.display) ids.push(p.id)
+    }
+    return ids.join(',')
+  }, [s.self_id, s.peers, selfStats?.display, statsById, cloudByPeer, vmByPeer])
+
+  useEffect(() => {
+    if (!canDesktopStatus || typeof apiAny.desktop_status !== 'function' || !desktopProbeKey) return
+    let cancelled = false
+    const ids = desktopProbeKey.split(',').filter(Boolean)
+    for (const id of ids) {
+      const target = id === s.self_id ? null : id
+      void apiAny
+        .desktop_status(target, false)
+        .then((st) => {
+          if (!cancelled && st) {
+            setDesktopStatusById((prev) => ({ ...prev, [id]: st }))
+          }
+        })
+        .catch(() => undefined)
+    }
+    return () => {
+      cancelled = true
+    }
+  }, [canDesktopStatus, apiAny, desktopProbeKey, s.self_id])
   const selfHubPref: HubPref = pendingHub[s.self_id] ?? s.self_hub_pref ?? selfStats?.hub_pref ?? 'eligible'
   const selfClassChoice: ClassChoice =
     pendingClass[s.self_id] ?? s.self_class_override ?? (selfStats?.class_pinned ? selfStats.class : 'auto')
@@ -564,6 +656,176 @@ function Machines({
     },
     [api],
   )
+
+  type DesktopEntryState =
+    | { kind: 'rfb-cloud'; cloud: CloudNode }
+    | { kind: 'rfb-vm'; vm: SandboxInfo }
+    | { kind: 'native'; status: DesktopStatus | null }
+    | { kind: 'unavailable'; reason: string; canPromptPermission: boolean }
+
+  const desktopEntryOf = useCallback(
+    (id: string, isSelf: boolean, reachable: boolean, st: EngineStats | undefined): DesktopEntryState => {
+      const cloud = cloudByPeer.get(id)
+      if (cloud) {
+        if (!reachable && !isSelf) return { kind: 'unavailable', reason: OFFLINE_TIP, canPromptPermission: false }
+        return { kind: 'rfb-cloud', cloud }
+      }
+      const vm = vmByPeer.get(id)
+      if (vm) {
+        if (vm.state.state !== 'running') {
+          return { kind: 'unavailable', reason: `VM is ${vm.state.state}`, canPromptPermission: false }
+        }
+        return { kind: 'rfb-vm', vm }
+      }
+      if (!st?.display) {
+        return { kind: 'unavailable', reason: 'No display', canPromptPermission: false }
+      }
+      if (!isSelf && !reachable) {
+        return { kind: 'unavailable', reason: OFFLINE_TIP, canPromptPermission: false }
+      }
+      const probe = desktopStatusById[id] ?? null
+      if (probe && !probe.available) {
+        return {
+          kind: 'unavailable',
+          reason: probe.reason || (!probe.has_display ? 'No display' : 'Capture permission required'),
+          canPromptPermission: probe.has_display && !probe.capture_permission,
+        }
+      }
+      return { kind: 'native', status: probe }
+    },
+    [cloudByPeer, vmByPeer, desktopStatusById],
+  )
+
+  const promptDesktopPermission = useCallback(
+    (id: string, isSelf: boolean) => {
+      if (typeof apiAny.desktop_status !== 'function') return
+      setDesktopPending((prev) => new Set(prev).add(id))
+      void apiAny
+        .desktop_status(isSelf ? null : id, true)
+        .then((st) => {
+          setDesktopStatusById((prev) => ({ ...prev, [id]: st }))
+          if (st.available) toast.success('Screen capture permission granted')
+          else toast.message(st.reason ?? 'Grant Screen Recording permission on that node, then retry')
+        })
+        .catch((e: unknown) => {
+          setDesktopErrors((prev) => ({ ...prev, [id]: errorText(e) }))
+        })
+        .finally(() => {
+          setDesktopPending((prev) => {
+            if (!prev.has(id)) return prev
+            const next = new Set(prev)
+            next.delete(id)
+            return next
+          })
+        })
+    },
+    [apiAny],
+  )
+
+  const openDesktop = useCallback(
+    (id: string, name: string, isSelf: boolean, entry: DesktopEntryState) => {
+      if (entry.kind === 'unavailable') return
+      setDesktopErrors((prev) => {
+        if (!(id in prev)) return prev
+        const next = { ...prev }
+        delete next[id]
+        return next
+      })
+      if (entry.kind === 'rfb-cloud') {
+        if (typeof apiAny.cloud_desktop !== 'function') return
+        setDesktopPending((prev) => new Set(prev).add(id))
+        void apiAny
+          .cloud_desktop(entry.cloud.name)
+          .then(
+            (access) => setCloudDesktopPanel({ name: entry.cloud.name, access }),
+            (e: unknown) => setDesktopErrors((prev) => ({ ...prev, [id]: errorText(e) })),
+          )
+          .finally(() => {
+            setDesktopPending((prev) => {
+              if (!prev.has(id)) return prev
+              const next = new Set(prev)
+              next.delete(id)
+              return next
+            })
+          })
+        return
+      }
+      if (entry.kind === 'rfb-vm') {
+        if (canPopout()) {
+          void openPopout({ kind: 'vm', name: entry.vm.name }).catch((e: unknown) =>
+            setDesktopErrors((prev) => ({ ...prev, [id]: errorText(e) })),
+          )
+        } else {
+          setVmDesktopSheet(entry.vm.name)
+        }
+        return
+      }
+
+      // Native whole-desktop stream (macOS SCK, Windows WGC, Linux PipeWire/X11)
+      const launchNative = (status: DesktopStatus | null) => {
+        if (status && !status.available) {
+          setDesktopStatusById((prev) => ({ ...prev, [id]: status }))
+          setDesktopErrors((prev) => ({
+            ...prev,
+            [id]: status.reason ?? 'Desktop viewing is unavailable on this node',
+          }))
+          return
+        }
+        const primary =
+          status?.displays.find((d) => d.main)?.id ??
+          status?.displays[0]?.id ??
+          'display-1'
+        const interactive = status ? status.interactive : true
+        const props = {
+          windowId: primary,
+          title: `${name} Desktop`,
+          app: 'Desktop',
+          ...(isSelf ? {} : { engine: id }),
+          interactive,
+        }
+        if (canPopout()) {
+          void openPopout({ kind: 'tile', tile: 'window', session: 'desktop', props }).catch((e: unknown) =>
+            setDesktopErrors((prev) => ({ ...prev, [id]: errorText(e) })),
+          )
+        } else {
+          setNativeDesktopSheet({
+            windowId: primary,
+            name: `${name} Desktop`,
+            ...(isSelf ? {} : { engine: id }),
+            interactive,
+          })
+        }
+      }
+
+      if (entry.status?.available || typeof apiAny.desktop_status !== 'function') {
+        launchNative(entry.status)
+        return
+      }
+      setDesktopPending((prev) => new Set(prev).add(id))
+      void apiAny
+        .desktop_status(isSelf ? null : id, true)
+        .then(
+          (st) => {
+            setDesktopStatusById((prev) => ({ ...prev, [id]: st }))
+            launchNative(st)
+          },
+          (e: unknown) => setDesktopErrors((prev) => ({ ...prev, [id]: errorText(e) })),
+        )
+        .finally(() => {
+          setDesktopPending((prev) => {
+            if (!prev.has(id)) return prev
+            const next = new Set(prev)
+            next.delete(id)
+            return next
+          })
+        })
+    },
+    [apiAny],
+  )
+
+  const selfDesktop = desktopEntryOf(s.self_id, true, true, selfStats)
+  const selfDesktopOpening = desktopPending.has(s.self_id)
+  const selfDesktopError = desktopErrors[s.self_id] ?? null
 
   return (
     <Section title="Machines in this mesh">
@@ -661,6 +923,38 @@ function Machines({
                 Make hub now
               </Button>
             )}
+            {selfDesktop.kind !== 'unavailable' ? (
+              <Button
+                size="xs"
+                variant="outline"
+                data-desktop-peer={s.self_id}
+                aria-label={`View desktop on ${s.self_name}`}
+                disabled={selfDesktopOpening}
+                onClick={() => openDesktop(s.self_id, s.self_name, true, selfDesktop)}
+              >
+                {selfDesktopOpening ? <Loader2 className="animate-spin" /> : <Monitor aria-hidden="true" />}
+                View desktop
+              </Button>
+            ) : (
+              <span
+                data-desktop-reason={s.self_id}
+                className="inline-flex items-center gap-1.5 text-xs text-fg-tertiary"
+                title={selfDesktop.reason}
+              >
+                <span>{selfDesktop.reason}</span>
+                {selfDesktop.canPromptPermission && (
+                  <button
+                    type="button"
+                    data-desktop-prompt={s.self_id}
+                    disabled={selfDesktopOpening}
+                    onClick={() => promptDesktopPermission(s.self_id, true)}
+                    className="underline underline-offset-2 hover:text-foreground disabled:opacity-50"
+                  >
+                    Grant…
+                  </button>
+                )}
+              </span>
+            )}
             <Button
               size="xs"
               variant="outline"
@@ -674,13 +968,14 @@ function Machines({
             </Button>
           </div>
         </div>
-        {selfTerminalError && (
+        {(selfTerminalError || selfDesktopError) && (
           <p
-            data-terminal-error={s.self_id}
+            data-terminal-error={selfTerminalError ? s.self_id : undefined}
+            data-desktop-error={selfDesktopError ? s.self_id : undefined}
             role="alert"
             className="w-full min-w-0 font-mono text-xs whitespace-pre-wrap break-words text-danger"
           >
-            {selfTerminalError}
+            {selfTerminalError ?? selfDesktopError}
           </p>
         )}
       </div>
@@ -700,6 +995,10 @@ function Machines({
         const classTip = !p.reachable ? OFFLINE_TIP : !canForwardClass ? UPGRADE_TIP : 'Machine class'
         const terminalOpening = terminalPending.has(p.id)
         const terminalError = terminalErrors[p.id] ?? null
+        const desktopEntry = desktopEntryOf(p.id, false, p.reachable, st)
+        const desktopOpening = desktopPending.has(p.id)
+        const desktopError = desktopErrors[p.id] ?? null
+        const hasDesktopMenu = desktopEntry.kind !== 'unavailable'
         return (
           <div
             key={p.id}
@@ -800,17 +1099,65 @@ function Machines({
                     Make hub now
                   </Button>
                 )}
+                {desktopEntry.kind !== 'unavailable' ? (
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    data-desktop-peer={p.id}
+                    aria-label={`View desktop on ${p.name}`}
+                    disabled={desktopOpening}
+                    onClick={() => openDesktop(p.id, p.name, false, desktopEntry)}
+                  >
+                    {desktopOpening ? <Loader2 className="animate-spin" /> : <Monitor aria-hidden="true" />}
+                    View desktop
+                  </Button>
+                ) : (
+                  <span
+                    data-desktop-reason={p.id}
+                    className="inline-flex items-center gap-1.5 text-xs text-fg-tertiary"
+                    title={desktopEntry.reason}
+                  >
+                    <span>{desktopEntry.reason}</span>
+                    {desktopEntry.canPromptPermission && (
+                      <button
+                        type="button"
+                        data-desktop-prompt={p.id}
+                        disabled={desktopOpening}
+                        onClick={() => promptDesktopPermission(p.id, false)}
+                        className="underline underline-offset-2 hover:text-foreground disabled:opacity-50"
+                      >
+                        Grant…
+                      </button>
+                    )}
+                  </span>
+                )}
                 <span className="ml-1 text-[13px] text-fg-secondary" title={`Applies locally on ${s.self_name}`}>
                   Agents can message <span className="text-xs text-fg-tertiary">(on {s.self_name})</span>
                 </span>
                 <Switch aria-label={`Agents can message ${p.name}`} checked={on} disabled={messaging.isPending} onCheckedChange={(v) => messaging.mutate({ id: p.id, on: v })} />
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
-                    <Button variant="ghost" size="icon-sm" aria-label={`${p.name}: Open terminal · Rename · Unpair`}>
-                      {terminalOpening ? <Loader2 className="animate-spin" /> : <MoreHorizontal />}
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      aria-label={
+                        hasDesktopMenu
+                          ? `${p.name}: View desktop · Open terminal · Rename · Unpair`
+                          : `${p.name}: Open terminal · Rename · Unpair`
+                      }
+                    >
+                      {terminalOpening || desktopOpening ? <Loader2 className="animate-spin" /> : <MoreHorizontal />}
                     </Button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end">
+                    {hasDesktopMenu && (
+                      <DropdownMenuItem
+                        disabled={desktopOpening}
+                        onSelect={() => openDesktop(p.id, p.name, false, desktopEntry)}
+                      >
+                        View desktop
+                      </DropdownMenuItem>
+                    )}
                     <DropdownMenuItem
                       disabled={!p.reachable || terminalOpening}
                       onSelect={() => {
@@ -829,13 +1176,14 @@ function Machines({
               </div>
             </div>
             <PeerSnapshot peer={p} sync={byPeer.get(p.id)} />
-            {terminalError && (
+            {(terminalError || desktopError) && (
               <p
-                data-terminal-error={p.id}
+                data-terminal-error={terminalError ? p.id : undefined}
+                data-desktop-error={desktopError ? p.id : undefined}
                 role="alert"
                 className="w-full min-w-0 font-mono text-xs whitespace-pre-wrap break-words text-danger"
               >
-                {terminalError}
+                {terminalError ?? desktopError}
               </p>
             )}
           </div>
@@ -885,6 +1233,54 @@ function Machines({
           t={terminalSheet}
           onClose={() => setTerminalSheet(null)}
         />
+      )}
+      {nativeDesktopSheet && (
+        <Sheet open onOpenChange={(o) => !o && setNativeDesktopSheet(null)}>
+          <SheetContent
+            side="bottom"
+            showCloseButton={false}
+            className="top-0 bottom-auto flex h-[var(--visible-band,100dvh)] flex-col gap-0 overflow-hidden p-0"
+          >
+            <div className="flex h-12 shrink-0 items-center border-b border-border-subtle px-4">
+              <SheetTitle className="truncate text-base">{nativeDesktopSheet.name}</SheetTitle>
+              <SheetDescription className="sr-only">Live desktop view for {nativeDesktopSheet.name}.</SheetDescription>
+              <button
+                type="button"
+                onClick={() => setNativeDesktopSheet(null)}
+                className="ml-auto flex size-10 items-center justify-center rounded-full text-fg-secondary hover:bg-layer-2"
+                aria-label="Close"
+              >
+                ✕
+              </button>
+            </div>
+            <div className="flex min-h-0 flex-1 flex-col">
+              <WindowViewer
+                windowId={nativeDesktopSheet.windowId}
+                title={nativeDesktopSheet.name}
+                app="Desktop"
+                engine={nativeDesktopSheet.engine}
+                interactive={nativeDesktopSheet.interactive}
+              />
+            </div>
+          </SheetContent>
+        </Sheet>
+      )}
+      {cloudDesktopPanel && (
+        <NodeDesktopPanel
+          name={cloudDesktopPanel.name}
+          access={cloudDesktopPanel.access}
+          mobile={isMobile}
+          onClose={() => setCloudDesktopPanel(null)}
+        />
+      )}
+      {vmDesktopSheet && (
+        <Sheet open onOpenChange={(o) => !o && setVmDesktopSheet(null)}>
+          <SheetContent side="bottom" className="h-[100dvh] gap-2 p-2 pt-10">
+            <SheetTitle className="sr-only">{vmDesktopSheet} · desktop</SheetTitle>
+            <SheetDescription className="sr-only">Sandbox VM desktop.</SheetDescription>
+            <VmDesktop name={vmDesktopSheet} />
+          </SheetContent>
+        </Sheet>
       )}
     </Section>
   )

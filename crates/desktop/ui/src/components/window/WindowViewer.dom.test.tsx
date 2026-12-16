@@ -913,3 +913,173 @@ describe('move gate: moves are sent only while theuth has focus and the pointer 
     expect(remove.mock.calls.filter(([t]) => t === 'blur' || t === 'focus')).toHaveLength(added)
   })
 })
+
+describe('WindowViewer whole-desktop mode (viewing default, take-control toggle, display picker, pinch-zoom)', () => {
+  const twoDisplays = [
+    {
+      id: 'display-1',
+      index: 1,
+      native_id: 1,
+      name: 'Built-in Retina Display',
+      main: true,
+      x: 0,
+      y: 0,
+      width: 1512,
+      height: 982,
+      scale: 2,
+    },
+    {
+      id: 'display-2',
+      index: 2,
+      native_id: 2,
+      name: 'Studio Display',
+      main: false,
+      x: 1512,
+      y: 0,
+      width: 2560,
+      height: 1440,
+      scale: 2,
+    },
+  ]
+
+  test('starts in view-only mode sending zero input until Take control is toggled, and stops sending input on Hand back', async () => {
+    const reply = makeOpenReply({
+      window_id: 'display-1',
+      title: 'Built-in Retina Display',
+      app: 'Desktop',
+      logical_w: 1000,
+      logical_h: 500,
+      interactive: true,
+      control_mode: 'hid',
+      capabilities: {
+        background_input: false,
+        resize: false,
+        virtual_display: false,
+        take_control: true,
+        encoder: 'videotoolbox',
+        platform: 'macos',
+      },
+    })
+    const calls: Array<{ method: string; params: unknown[] }> = []
+    const client = {
+      loopback: true,
+      call: vi.fn(async (method: string, params: unknown[] = []) => {
+        calls.push({ method, params })
+        if (method === 'window_open') return reply
+        if (method === 'desktop_status') {
+          return {
+            available: true,
+            has_display: true,
+            capture_permission: true,
+            input_permission: true,
+            interactive: true,
+            reason: null,
+            platform: 'macos',
+            displays: twoDisplays,
+            viewing_count: 1,
+          }
+        }
+        return null
+      }),
+    }
+    useConnection.setState({ client: client as never, state: 'open' })
+
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    root = createRoot(container)
+    await act(async () => {
+      root!.render(createElement(WindowViewer, { windowId: 'display-1', title: 'Mac Desktop', app: 'Desktop' }))
+    })
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    const ws = FakeWebSocket.instances.at(-1)!
+    await act(async () => {
+      ws.open()
+    })
+    await act(async () => {
+      await Promise.resolve()
+    })
+
+    const canvas = container.querySelector('canvas')!
+    const viewport = container.querySelector<HTMLDivElement>('[aria-label^="Live desktop"]')!
+    vi.spyOn(canvas, 'getBoundingClientRect').mockReturnValue({
+      left: 0,
+      top: 0,
+      right: 1000,
+      bottom: 500,
+      width: 1000,
+      height: 500,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    })
+
+    // Default state: viewing only, no amber controlling ring, zero input sent on click/key.
+    expect(container.querySelector('[data-desktop-control-state]')?.getAttribute('data-desktop-control-state')).toBe('viewing')
+    expect(container.querySelector('[data-desktop-controlling]')).toBeNull()
+    expect(container.querySelector('[data-desktop-display-picker]')).not.toBeNull()
+
+    await act(async () => {
+      dispatchPointer(viewport, 'pointerdown', { clientX: 500, clientY: 250 })
+      dispatchPointer(viewport, 'pointerup', { clientX: 500, clientY: 250 })
+      viewport.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyA', key: 'a', bubbles: true }))
+    })
+    expect(ws.decodedControlMsgs()).toEqual([])
+
+    // Click "Take control" -> switches to controlling, enables input.
+    const toggleBtn = container.querySelector<HTMLButtonElement>('[data-desktop-take-control]')!
+    expect(toggleBtn.textContent).toContain('Take control')
+    await act(async () => {
+      toggleBtn.click()
+    })
+    expect(container.querySelector('[data-desktop-control-state]')?.getAttribute('data-desktop-control-state')).toBe('controlling')
+    expect(container.querySelector('[data-desktop-controlling="true"]')).not.toBeNull()
+    expect(toggleBtn.textContent).toContain('Hand back')
+
+    await act(async () => {
+      dispatchPointer(viewport, 'pointerdown', { clientX: 500, clientY: 250 })
+      dispatchPointer(viewport, 'pointerup', { clientX: 500, clientY: 250 })
+    })
+    expect(ws.decodedControlMsgs()).toHaveLength(2)
+    expect(ws.decodedControlMsgs()[0]).toMatchObject({
+      op: 'input',
+      event: { kind: 'mouse_down', x: 500, y: 250 },
+    })
+
+    // Click "Hand back" -> returns to viewing mode, stops sending input.
+    await act(async () => {
+      toggleBtn.click()
+    })
+    const before = ws.decodedControlMsgs().length
+    await act(async () => {
+      dispatchPointer(viewport, 'pointerdown', { clientX: 200, clientY: 100 })
+      dispatchPointer(viewport, 'pointerup', { clientX: 200, clientY: 100 })
+    })
+    expect(ws.decodedControlMsgs()).toHaveLength(before)
+
+    // 2-finger pinch zoom scales the canvas while sending zero host input.
+    const makeTouch = (id: number, x: number, y: number) => ({ identifier: id, clientX: x, clientY: y })
+    const startEv = new Event('touchstart', { bubbles: true, cancelable: true })
+    Object.defineProperty(startEv, 'touches', { value: [makeTouch(1, 400, 250), makeTouch(2, 600, 250)] })
+    Object.defineProperty(startEv, 'changedTouches', { value: [makeTouch(1, 400, 250), makeTouch(2, 600, 250)] })
+    const moveEv = new Event('touchmove', { bubbles: true, cancelable: true })
+    Object.defineProperty(moveEv, 'touches', { value: [makeTouch(1, 300, 250), makeTouch(2, 700, 250)] })
+    Object.defineProperty(moveEv, 'changedTouches', { value: [makeTouch(1, 300, 250), makeTouch(2, 700, 250)] })
+    await act(async () => {
+      viewport.dispatchEvent(startEv)
+      viewport.dispatchEvent(moveEv)
+    })
+    const resetZoomBtn = container.querySelector<HTMLButtonElement>('[data-desktop-zoom-reset]')
+    expect(resetZoomBtn).not.toBeNull()
+    expect(resetZoomBtn?.textContent).toContain('2.0×')
+    expect(ws.decodedControlMsgs()).toHaveLength(before)
+
+    await act(async () => {
+      resetZoomBtn!.click()
+    })
+    expect(container.querySelector('[data-desktop-zoom-reset]')).toBeNull()
+  })
+})

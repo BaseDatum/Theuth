@@ -23,9 +23,9 @@ use tokio::sync::{Mutex, mpsc, watch};
 
 use crate::frame::{Frame, FrameHeader, HEADER_LEN, PointerTarget};
 use crate::host::{
-    ControlMode, ControlModeReply, DriverHostKind, HeldModifiers, Host, HostError, HostPlatform,
-    OpenedStream, QualityUpdate, StreamConfig, StreamMeta, WindowId, WindowInfo, WindowInputEvent,
-    WindowInputReply, WindowResizeResult,
+    CapturePermissionState, ControlMode, ControlModeReply, DisplayDescriptor, DriverHostKind,
+    HeldModifiers, Host, HostError, HostPlatform, OpenedStream, QualityUpdate, StreamConfig,
+    StreamMeta, WindowId, WindowInfo, WindowInputEvent, WindowInputReply, WindowResizeResult,
 };
 use crate::restore::SavedWindowFrame;
 
@@ -151,6 +151,10 @@ enum UdsRequest {
     ListWindows {
         app_filter: Option<String>,
     },
+    ListDisplays,
+    CapturePermission {
+        prompt: bool,
+    },
     OpenStream {
         window_id: WindowId,
         config: StreamConfig,
@@ -197,6 +201,8 @@ enum UdsRequest {
 enum UdsResponse {
     Ok,
     Windows { windows: Vec<WindowInfo> },
+    Displays { displays: Vec<DisplayDescriptor> },
+    CapturePermission { state: CapturePermissionState },
     StreamOpened { meta: StreamMeta },
     Input { reply: WindowInputReply },
     Resize { result: WindowResizeResult },
@@ -701,6 +707,14 @@ async fn dispatch_unary(
             Ok(windows) => UdsResponse::Windows { windows },
             Err(e) => UdsResponse::from_host_error(e),
         },
+        UdsRequest::ListDisplays => match host.list_displays().await {
+            Ok(displays) => UdsResponse::Displays { displays },
+            Err(e) => UdsResponse::from_host_error(e),
+        },
+        UdsRequest::CapturePermission { prompt } => match host.capture_permission(prompt).await {
+            Ok(state) => UdsResponse::CapturePermission { state },
+            Err(e) => UdsResponse::from_host_error(e),
+        },
         UdsRequest::CloseStream { stream_id } => {
             let to_release = tracker
                 .lock()
@@ -916,6 +930,24 @@ impl Host for RemoteHost {
             UdsResponse::Windows { windows } => Ok(windows),
             UdsResponse::Error { code, message } => Err(UdsResponse::into_host_error(code, message)),
             _ => Err(HostError::Protocol("unexpected response to list_windows".to_owned())),
+        }
+    }
+
+    async fn list_displays(&self) -> Result<Vec<DisplayDescriptor>, HostError> {
+        match self.rpc(&UdsRequest::ListDisplays).await? {
+            UdsResponse::Displays { displays } => Ok(displays),
+            UdsResponse::Error { code, message } => Err(UdsResponse::into_host_error(code, message)),
+            _ => Err(HostError::Protocol("unexpected response to list_displays".to_owned())),
+        }
+    }
+
+    async fn capture_permission(&self, prompt: bool) -> Result<CapturePermissionState, HostError> {
+        match self.rpc(&UdsRequest::CapturePermission { prompt }).await? {
+            UdsResponse::CapturePermission { state } => Ok(state),
+            UdsResponse::Error { code, message } => Err(UdsResponse::into_host_error(code, message)),
+            _ => Err(HostError::Protocol(
+                "unexpected response to capture_permission".to_owned(),
+            )),
         }
     }
 

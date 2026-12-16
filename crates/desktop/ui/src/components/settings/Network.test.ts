@@ -1297,4 +1297,134 @@ test('MeshTab does not render the Cloud nodes section (moved to Settings › Com
   expect(document.body.textContent).not.toContain('Add cloud node')
 })
 
+test('MeshTab shows View desktop on row and menu for display=true nodes, reason for display=false or missing permission, and keeps RFB for cloud/VM nodes', async () => {
+  const meshWithDisplays: MeshStatus = {
+    ...MESH,
+    stats: [
+      stat('mac7f3a9c21aaaa', 'macos', 'macOS', 'laptop', { display: true, arch: 'aarch64' }),
+      stat('xeus', 'linux', 'Arch Linux', 'desktop', { display: true, hub_pref: 'prefer', arch: 'x86_64' }),
+      stat('cloud', 'linux', 'Ubuntu', 'server', { display: false, arch: 'x86_64' }),
+    ],
+  }
+  const desktopStatusMock = vi.fn(async (engine: string | null, prompt: boolean) => {
+    if (engine === null) {
+      return {
+        available: true,
+        has_display: true,
+        capture_permission: true,
+        input_permission: true,
+        interactive: true,
+        reason: null,
+        platform: 'macos',
+        displays: [
+          {
+            id: 'display-1',
+            index: 1,
+            native_id: 1,
+            name: 'Built-in Retina Display',
+            main: true,
+            x: 0,
+            y: 0,
+            width: 1512,
+            height: 982,
+            scale: 2,
+          },
+        ],
+        viewing_count: 0,
+      }
+    }
+    return {
+      available: prompt,
+      has_display: true,
+      capture_permission: prompt,
+      input_permission: true,
+      interactive: prompt,
+      reason: prompt ? null : 'Screen capture permission required',
+      platform: 'linux-x11',
+      displays: [
+        {
+          id: 'display-1',
+          index: 1,
+          native_id: 1,
+          name: 'DP-1',
+          main: true,
+          x: 0,
+          y: 0,
+          width: 1920,
+          height: 1080,
+          scale: 1,
+        },
+      ],
+      viewing_count: 0,
+    }
+  })
+  const cloudDesktopMock = vi.fn(async () => ({
+    url: 'ws://127.0.0.1:5900',
+    password: 'secret',
+    geometry: '1280x800',
+  }))
+  const cloudListMock = vi.fn(async () => ({
+    nodes: [
+      {
+        name: 'cloud-1',
+        provider: 'hetzner',
+        state: 'ready',
+        peer_id: 'cloud',
+        desktop: true,
+        auto_update: true,
+      },
+    ],
+  }))
+  api.mesh_status.mockImplementation(async () => meshWithDisplays)
+  Object.assign(api, {
+    desktop_status: desktopStatusMock,
+    cloud_list: cloudListMock,
+    cloud_desktop: cloudDesktopMock,
+  })
+  try {
+    useConnection.setState({ state: 'open' })
+    await mount(createElement(MeshTab))
+    await settle()
+
+    // Self Mac (display=true, capture_permission=true) -> View desktop button opens native window tile popout.
+    const selfBtn = document.querySelector<HTMLButtonElement>(`[data-desktop-peer="${MESH.self_id}"]`)
+    expect(selfBtn).not.toBeNull()
+    await run(async () => selfBtn!.click())
+    await vi.waitFor(() =>
+      expect(mockOpenPopout).toHaveBeenCalledWith(
+        expect.objectContaining({
+          kind: 'tile',
+          tile: 'window',
+          props: expect.objectContaining({ windowId: 'display-1', app: 'Desktop' }),
+        }),
+      ),
+    )
+
+    // Peer `xeus` (display=true, missing capture permission) -> shows reason + Grant… trigger instead of button.
+    await vi.waitFor(() =>
+      expect(document.querySelector('[data-desktop-reason="xeus"]')?.textContent).toContain(
+        'Screen capture permission required',
+      ),
+    )
+    expect(document.querySelector('[data-desktop-peer="xeus"]')).toBeNull()
+    const grantBtn = document.querySelector<HTMLButtonElement>('[data-desktop-prompt="xeus"]')!
+    expect(grantBtn).not.toBeNull()
+    await run(async () => grantBtn.click())
+    await vi.waitFor(() => expect(desktopStatusMock).toHaveBeenCalledWith('xeus', true))
+
+    // Offline peer `studio` (display=false) -> shows No display reason.
+    expect(document.querySelector('[data-desktop-reason="studio"]')?.textContent).toContain('No display')
+
+    // Cloud node `cloud-1` (desktop=true) -> keeps RFB path behind the same View desktop entry.
+    await vi.waitFor(() => expect(document.querySelector('[data-desktop-peer="cloud"]')).not.toBeNull())
+    await run(async () => document.querySelector<HTMLButtonElement>('[data-desktop-peer="cloud"]')!.click())
+    await vi.waitFor(() => expect(cloudDesktopMock).toHaveBeenCalledWith('cloud-1'))
+  } finally {
+    delete (api as Record<string, unknown>).desktop_status
+    delete (api as Record<string, unknown>).cloud_list
+    delete (api as Record<string, unknown>).cloud_desktop
+  }
+})
+
+
 

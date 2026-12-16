@@ -5,6 +5,7 @@ import { popOutTile, type WindowProps } from '@/components/tiles/open'
 import { TileFrame } from '@/components/tiles/TileFrame'
 import type { TileKind, TileRender } from '@/components/tiles/types'
 import { WindowViewer } from '@/components/window/WindowViewer'
+import { isDesktopWindowId } from '@/components/window/wire'
 import { activePaneOf } from '@/lib/composer-focus'
 import { usePanes } from '@/lib/panes'
 import { Capability } from '@/rpc/capabilities'
@@ -16,12 +17,14 @@ import { Capability } from '@/rpc/capabilities'
  */
 function WindowTile({ tile, first, close }: TileRender) {
   const props = tile.props as WindowProps
+  const desktop = isDesktopWindowId(props.windowId)
   const [liveTitle, setLiveTitle] = useState(props.title)
-  const title = liveTitle || props.title || props.app || 'Window'
+  const title = liveTitle || props.title || (desktop ? 'Desktop' : props.app || 'Window')
   // Pressing the pane selects it (`ViewBody`); the viewer asks the host to focus the window and park its pointer there.
   const host = useTileHost()
   const active = usePanes((s) => host === null || activePaneOf(s) === host)
-  const meta = props.engine ? `${props.app || 'Window'} · ${props.engine}` : props.app || undefined
+  const kindLabel = desktop ? 'Desktop' : props.app || 'Window'
+  const meta = props.engine ? `${kindLabel} · ${props.engine}` : desktop ? 'Desktop' : props.app || undefined
 
   return (
     <TileFrame title={title} meta={meta} first={first} onClose={close} popOut={popOutTile(tile)}>

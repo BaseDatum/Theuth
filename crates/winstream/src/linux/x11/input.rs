@@ -466,6 +466,131 @@ pub fn dispatch_x11_input<C: Connection>(
     })
 }
 
+/// Dispatch a whole-desktop [`WindowInputEvent`] onto the X11 root screen offset by `origin`
+/// via `XTest` (without EWMH window focus/activation).
+pub fn dispatch_x11_display_input<C: Connection>(
+    conn: &C,
+    screen_num: usize,
+    xkb_map: &XkbReverseMap,
+    origin: (i32, i32),
+    event: WindowInputEvent,
+) -> Result<WindowInputReply, HostError> {
+    check_input_allowed(&event, HostPlatform::LinuxX11)?;
+    let root = conn.setup().roots[screen_num].root;
+    let to_root_xy = |x: f64, y: f64| -> (i16, i16) {
+        let rx = (f64::from(origin.0) + x)
+            .round()
+            .clamp(f64::from(i16::MIN), f64::from(i16::MAX)) as i16;
+        let ry = (f64::from(origin.1) + y)
+            .round()
+            .clamp(f64::from(i16::MIN), f64::from(i16::MAX)) as i16;
+        (rx, ry)
+    };
+
+    match event {
+        WindowInputEvent::Move { x, y } => {
+            let (rx, ry) = to_root_xy(x, y);
+            fake_motion(conn, root, rx, ry)?;
+        }
+        WindowInputEvent::MouseDown {
+            x,
+            y,
+            button,
+            modifiers,
+            ..
+        } => {
+            let (rx, ry) = to_root_xy(x, y);
+            fake_motion(conn, root, rx, ry)?;
+            with_modifiers(conn, root, modifiers, |c, r| {
+                fake_button(c, r, mouse_button_to_x11(button), true)
+            })?;
+        }
+        WindowInputEvent::MouseUp { x, y, button, .. } => {
+            let (rx, ry) = to_root_xy(x, y);
+            fake_motion(conn, root, rx, ry)?;
+            fake_button(conn, root, mouse_button_to_x11(button), false)?;
+        }
+        WindowInputEvent::Scroll {
+            x,
+            y,
+            dx,
+            dy,
+            pixel_delta,
+            modifiers,
+        } => {
+            let (rx, ry) = to_root_xy(x, y);
+            fake_motion(conn, root, rx, ry)?;
+            let scale = if pixel_delta { 40.0 } else { 1.0 };
+            let steps_y = (dy / scale).round().clamp(-12.0, 12.0) as i32;
+            let steps_x = (dx / scale).round().clamp(-12.0, 12.0) as i32;
+            with_modifiers(conn, root, modifiers, |c, r| {
+                if steps_y != 0 {
+                    let btn = if steps_y < 0 { 4u8 } else { 5u8 };
+                    for _ in 0..steps_y.unsigned_abs() {
+                        fake_button(c, r, btn, true)?;
+                        fake_button(c, r, btn, false)?;
+                    }
+                }
+                if steps_x != 0 {
+                    let btn = if steps_x < 0 { 6u8 } else { 7u8 };
+                    for _ in 0..steps_x.unsigned_abs() {
+                        fake_button(c, r, btn, true)?;
+                        fake_button(c, r, btn, false)?;
+                    }
+                }
+                Ok(())
+            })?;
+        }
+        WindowInputEvent::KeyDown {
+            dom_code,
+            text,
+            modifiers: _,
+            repeat: _,
+        } => {
+            if let Some(evdev) = dom_code_to_evdev(&dom_code) {
+                let xkc = (evdev + X11_KEYCODE_OFFSET) as u8;
+                fake_key(conn, root, xkc, true)?;
+            } else if let Some(txt) = text {
+                type_text_xtest(conn, root, xkb_map, &txt)?;
+            }
+        }
+        WindowInputEvent::KeyUp {
+            dom_code,
+            modifiers: _,
+        } => {
+            if let Some(evdev) = dom_code_to_evdev(&dom_code) {
+                let xkc = (evdev + X11_KEYCODE_OFFSET) as u8;
+                fake_key(conn, root, xkc, false)?;
+            }
+        }
+        WindowInputEvent::TypeText { text } => {
+            type_text_xtest(conn, root, xkb_map, &text)?;
+        }
+        WindowInputEvent::Chord { chord } => {
+            if let Some((mods, key_tok)) = parse_chord(&chord)
+                && let Some((evdev, needs_shift)) = xkb_map.lookup_chord_key(&key_tok)
+            {
+                let mut effective_mods = mods;
+                if needs_shift {
+                    effective_mods.shift = true;
+                }
+                let xkc = (evdev + X11_KEYCODE_OFFSET) as u8;
+                with_modifiers(conn, root, effective_mods, |c, r| {
+                    fake_key(c, r, xkc, true)?;
+                    fake_key(c, r, xkc, false)
+                })?;
+            }
+        }
+    }
+
+    conn.flush()
+        .map_err(|e| HostError::Other(format!("X11 display input flush: {e}")))?;
+    Ok(WindowInputReply {
+        ok: true,
+        occluded_by_self: None,
+    })
+}
+
 fn fake_motion<C: Connection>(conn: &C, root: Window, x: i16, y: i16) -> Result<(), HostError> {
     xtest::fake_input(conn, MOTION_NOTIFY_EVENT, 0, CURRENT_TIME, root, x, y, 0)
         .map_err(|e| HostError::Other(format!("XTest motion: {e}")))?;

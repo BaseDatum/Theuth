@@ -419,16 +419,32 @@ mod desktop {
         position_on_show: AtomicBool,
         /// 210 §7.4 item 2: live public shares of the mesh, as the webview's `store/public-shares` counts them.
         sharing: AtomicU32,
+        /// Active whole-desktop viewers streaming this host's screen.
+        desktop_viewing: AtomicU32,
     }
 
     /// Tray menu id of "Stop public sharing (N)"; the shell calls the engine itself ([`crate::share::stop_all`]),
     /// so it works with the main window hidden.
     const SHARE_STOP_ALL: &str = "share_stop_all";
 
+    /// Tray menu id of "Stop desktop viewing (N)"; notifies the webview to invoke `desktop_stop_viewing`.
+    const DESKTOP_VIEWING_STOP: &str = "desktop_viewing_stop";
+
     /// 210 §7.4 item 2 (G4): the webview reports how many shares are live; the tray menu gains or loses
     /// "Stop public sharing (N)". The tray title is the webview's (`App.tsx` badge), so it stays one writer.
     pub(crate) fn set_sharing(app: &AppHandle, live: u32) -> tauri::Result<()> {
         if app.state::<Flags>().sharing.swap(live, SeqCst) == live {
+            return Ok(());
+        }
+        match app.tray_by_id("main") {
+            Some(tray) => tray.set_menu(Some(tray_menu(app)?)),
+            None => Ok(()),
+        }
+    }
+
+    /// Update the tray menu's "Stop desktop viewing (N)" indicator item.
+    pub(crate) fn set_desktop_viewing(app: &AppHandle, active: u32) -> tauri::Result<()> {
+        if app.state::<Flags>().desktop_viewing.swap(active, SeqCst) == active {
             return Ok(());
         }
         match app.tray_by_id("main") {
@@ -516,6 +532,7 @@ mod desktop {
             commands::quit_ack,
             commands::share_tray,
             commands::share_stop_all,
+            commands::desktop_viewing_tray,
             commands::open_window,
             crate::desktop_zoom::desktop_zoom,
             crate::window_glass::set_window_glass,
@@ -710,6 +727,22 @@ mod desktop {
                 None::<&str>,
             )?)?;
         }
+        let viewers = app.state::<Flags>().desktop_viewing.load(SeqCst);
+        if viewers > 0 {
+            menu.prepend(&PredefinedMenuItem::separator(app)?)?;
+            let label = if viewers == 1 {
+                "Stop desktop viewing".to_owned()
+            } else {
+                format!("Stop desktop viewing ({viewers})")
+            };
+            menu.prepend(&MenuItem::with_id(
+                app,
+                DESKTOP_VIEWING_STOP,
+                label,
+                true,
+                None::<&str>,
+            )?)?;
+        }
         Ok(menu)
     }
 
@@ -871,6 +904,12 @@ mod desktop {
             "settings" => navigate(app, "/settings/general"),
             "quit" => quit::request(app),
             SHARE_STOP_ALL => crate::share::stop_all(app),
+            DESKTOP_VIEWING_STOP => {
+                log_err(
+                    app.emit("desktop-viewing-stop", ()),
+                    "emit desktop-viewing-stop",
+                );
+            }
             #[cfg(target_os = "macos")]
             crate::menu_tile::ID_CLOSE_TILE => crate::menu_tile::dispatch(app),
             #[cfg(target_os = "macos")]

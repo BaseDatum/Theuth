@@ -262,6 +262,14 @@ pub fn share_tray(app: AppHandle, live: u32) -> Result<(), String> {
     crate::desktop::set_sharing(&app, live).map_err(|e| e.to_string())
 }
 
+/// Active local whole-desktop viewer count: the tray menu shows "Stop desktop viewing (N)" while
+/// this host's screen is being viewed from another pane or mesh node.
+#[cfg(desktop)]
+#[tauri::command]
+pub fn desktop_viewing_tray(app: AppHandle, active: u32) -> Result<(), String> {
+    crate::desktop::set_desktop_viewing(&app, active).map_err(|e| e.to_string())
+}
+
 /// 210 §7.4 item 6: the island's `● LIVE N · Stop` — the tray's native Stop all ([`crate::share::stop_all`]), so the
 /// outcome (`share-stopped-all`) is the same and no webview's connection is involved.
 #[cfg(desktop)]

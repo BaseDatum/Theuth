@@ -5,6 +5,7 @@
 import type { RpcClient } from '@/rpc/client'
 
 export const WINDOW_VIEW_OPENED_TOPIC = 'computer.window-view-opened@1' as const
+export const DESKTOP_VIEWING_TOPIC = 'computer.desktop-viewing@1' as const
 
 export interface WindowViewOpenedEvent {
   type: 'WindowViewOpened'
@@ -15,6 +16,43 @@ export interface WindowViewOpenedEvent {
   app: string
   engine?: string | null
   interactive: boolean
+}
+
+export interface DesktopViewingChangedEvent {
+  type: 'DesktopViewingChanged'
+  active_viewers: number
+  displays: string[]
+}
+
+export interface DisplayDescriptor {
+  id: string
+  index: number
+  native_id: number
+  name: string
+  main: boolean
+  x: number
+  y: number
+  width: number
+  height: number
+  scale: number
+}
+
+export interface DesktopStatus {
+  available: boolean
+  has_display: boolean
+  capture_permission: boolean
+  input_permission: boolean
+  interactive: boolean
+  reason?: string | null
+  platform?: HostPlatform | null
+  displays: DisplayDescriptor[]
+  viewing_count: number
+}
+
+/** Whether a canonical window ID targets a whole physical desktop display (`display-<id>`). */
+export function isDesktopWindowId(windowId: string): boolean {
+  const bare = windowId.includes(':') ? windowId.slice(windowId.indexOf(':') + 1) : windowId
+  return bare.startsWith('display-')
 }
 
 export type CodecKind = 'avc1' | 'hvc1' | 'jpeg'
@@ -387,6 +425,8 @@ export const WINDOW_RPC_METHODS = [
   'window_focus',
   'window_control_mode',
   'window_request_idr',
+  'desktop_status',
+  'desktop_stop_viewing',
 ] as const
 
 export type WindowRpcClient = Pick<RpcClient, 'call'>
@@ -409,5 +449,9 @@ export function windowRpc(client: WindowRpcClient) {
       client.call<ControlModeReply>('window_control_mode', [windowId, mode, engine ?? null]),
     windowRequestIdr: (windowId: string, engine?: string | null) =>
       client.call<void>('window_request_idr', [windowId, engine ?? null]),
+    desktopStatus: (engine?: string | null, promptPermission = false) =>
+      client.call<DesktopStatus>('desktop_status', [engine ?? null, promptPermission]),
+    desktopStopViewing: () =>
+      client.call<number>('desktop_stop_viewing', []),
   }
 }

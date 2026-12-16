@@ -129,6 +129,14 @@ async fn publish(rt: &Runtime, v: &serde_json::Value) {
             }
             return;
         }
+        Some("DesktopViewingChanged") => {
+            if let Ok(ev) =
+                <computer::show_window::DesktopViewingEvent as serde::Deserialize>::deserialize(v)
+            {
+                rt.publish(ev).await;
+            }
+            return;
+        }
         _ => {}
     }
     macro_rules! republish {
@@ -172,6 +180,7 @@ async fn publish(rt: &Runtime, v: &serde_json::Value) {
         artifact::FileViewOpened,
         artifact::DiffViewOpened,
         computer::show_window::ComputerWindowEvent,
+        computer::show_window::DesktopViewingEvent,
         artifact::WebViewCallRequested,
         artifact::WebViewCallResolved,
         artifact::LayoutCommandRequested,
@@ -262,6 +271,50 @@ mod tests {
                 app: "TextEdit".to_owned(),
                 engine: Some("p50".to_owned()),
                 interactive: true,
+            }
+        );
+    }
+
+    #[derive(Actor)]
+    struct ViewingSink(mpsc::UnboundedSender<computer::show_window::DesktopViewingEvent>);
+
+    impl Message<computer::show_window::DesktopViewingEvent> for ViewingSink {
+        type Reply = ();
+
+        async fn handle(
+            &mut self,
+            ev: computer::show_window::DesktopViewingEvent,
+            _: &mut Context<Self, ()>,
+        ) {
+            let _ = self.0.send(ev);
+        }
+    }
+
+    #[tokio::test]
+    async fn republishes_desktop_viewing_changed_event_onto_local_bus() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = Runtime::new(Default::default(), dir.path().to_path_buf());
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let actor = ViewingSink::spawn_with_mailbox(ViewingSink(tx), runtime::subscriber_mailbox());
+        rt.subscribe::<ViewingSink, computer::show_window::DesktopViewingEvent>(&actor)
+            .await;
+
+        let raw = serde_json::json!({
+            "type": "DesktopViewingChanged",
+            "active_viewers": 2,
+            "displays": ["display-1", "display-2"],
+        });
+        publish(&rt, &raw).await;
+
+        let got = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+            .await
+            .expect("timed out waiting for DesktopViewingChanged on bus")
+            .expect("channel closed");
+        assert_eq!(
+            got,
+            computer::show_window::DesktopViewingEvent::DesktopViewingChanged {
+                active_viewers: 2,
+                displays: vec!["display-1".to_owned(), "display-2".to_owned()],
             }
         );
     }
