@@ -125,12 +125,31 @@ export type Use = 'speak' | 'dictate' | 'record' | 'talk'
 const uses = new Set<Use>()
 
 /**
+ * True while a native iOS CallKit call owns the process-wide `AVAudioSession` and `CallAudioEngine`.
+ * While active, WKWebView MUST NOT mutate `navigator.audioSession.type`, start Web Audio playback,
+ * or enqueue voice-mode read-aloud blocks (which would fight CallKit for audio focus or play silently).
+ */
+let nativeCallActive = false
+
+/** Inform `speech.ts` whether a native iOS CallKit call currently owns the audio session. */
+export function setNativeCallActive(active: boolean): void {
+  nativeCallActive = active
+  if (active && playing.length > 0) {
+    cut()
+    clearTail()
+    uses.delete('speak')
+  }
+}
+
+/**
  * iOS WKWebView files bare Web Audio under `AmbientSound`, which the ringer switch mutes (WebKit#251532);
  * `playback` plays like media, `play-and-record` keeps the mic open. The type is a hard override, so it
  * follows the holders: a mic use wins while speaking, and none → `auto` (WebKit's default), which lets iOS
- * deactivate the session and drop the Now Playing island. No-op where the API is absent.
+ * deactivate the session and drop the Now Playing island. No-op where the API is absent or while CallKit
+ * owns the native iOS audio session.
  */
 function session(): void {
+  if (nativeCallActive) return
   const nav = navigator as Navigator & { audioSession?: { type: string } }
   if (!nav.audioSession) return
   nav.audioSession.type =
@@ -519,7 +538,8 @@ export function setVoiceMode(session: string, on: boolean): void {
  */
 function speakBlock(session: string): void {
   // `Speak` (queue: false) flushes the talk: the talk's own sentences are this session's reading aloud.
-  if (session === talkSession) return
+  // On iOS CallKit calls, `CallAudioEngine` owns all speech playback natively.
+  if (nativeCallActive || session === talkSession) return
   if (!voiceMode.has(session)) return
   const entries = useSessions.getState().sessions[session]?.entries ?? []
   for (let i = entries.length - 1; i >= 0; i--) {
@@ -574,6 +594,7 @@ export function installSpeechListeners(): () => void {
   const offs = [
     on("voice.events@1", 'VoiceModel', (e) => onModel(e.state)),
     on("voice.events@1", 'SpeechStarted', (e) => {
+      if (nativeCallActive) return
       if (mine.has(e.id)) start(e.id, e.sample_rate)
       else if (talkSession !== null && e.session === talkSession && e.sink === 'client') {
         mine.add(e.id)
@@ -581,10 +602,12 @@ export function installSpeechListeners(): () => void {
       } else if (inflight > 0) held = { id: e.id, sampleRate: e.sample_rate, packets: [] }
     }),
     on("voice.events@1", 'SpeechAudio', (e) => {
+      if (nativeCallActive) return
       if (mine.has(e.id)) push(e.id, e.opus, e.seq)
       else if (held?.id === e.id) held.packets.push(e.opus)
     }),
     on("voice.events@1", 'SpeechFinished', (e) => {
+      if (nativeCallActive) return
       if (held?.id === e.id) held = null
       if (mine.has(e.id) || speaking?.id === e.id) onFinished(e.id, e.reason)
     }),
@@ -592,9 +615,9 @@ export function installSpeechListeners(): () => void {
     on("agent.events@1", 'TurnFinished', (e) => speakBlock(e.session)),
   ]
   // Belt and braces: backgrounded with nothing held, make sure the session is idle (a missed release would
-  // otherwise keep the island up until the next tap).
+  // otherwise keep the island up until the next tap). Never touch `AVAudioSession` while CallKit owns it.
   const hidden = () => {
-    if (document.visibilityState === 'hidden' && uses.size === 0) void release('speak')
+    if (!nativeCallActive && document.visibilityState === 'hidden' && uses.size === 0) void release('speak')
   }
   document.addEventListener('visibilitychange', hidden)
   return () => {
