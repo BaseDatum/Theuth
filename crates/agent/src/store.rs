@@ -2049,7 +2049,7 @@ impl Store {
     /// 01a25c7c-51e0 + 01a25c7c-8688: load `id`'s persisted Anthropic tail cache
     /// and keep-warm ping state (default if absent).
     pub async fn tail_cache(&self, id: SessionId) -> anyhow::Result<crate::loop_::TailCacheState> {
-        let row: Option<(
+        type TailCacheRow = (
             i64,
             Option<String>,
             Option<i64>,
@@ -2057,7 +2057,8 @@ impl Store {
             Option<String>,
             i64,
             i64,
-        )> = sqlx::query_as(
+        );
+        let row: Option<TailCacheRow> = sqlx::query_as(
             "SELECT promoted, last_started_at, last_prompt_tokens, \
                     idle_pings, last_ping_at, consecutive_ping_misses, keep_warm_disabled \
              FROM session_tail_cache WHERE session_id = ?",
