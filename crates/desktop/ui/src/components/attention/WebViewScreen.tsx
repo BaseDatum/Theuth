@@ -14,10 +14,11 @@ import { cn } from '@/lib/utils'
 import * as native from '@/lib/web-view-native'
 import { openInBrowser, useWebViews } from '@/lib/web-views'
 import type { AttentionItem } from '@/rpc/bindings/method.roster.output'
+import { age } from '@/components/tasks/helpers'
 import { TONE_ACCENT, TONE_NEUTRAL } from './actions'
-import { Footer, useResolved } from './shared'
-import { ActionBar, Source } from './source'
-import { webViewOf } from './model'
+import { AskHeader, Footer, READING_CONTAINER, useResolved } from './shared'
+import { ActionBar } from './source'
+import { askerOf, webViewOf } from './model'
 import { setItemError } from './queries'
 
 /**
@@ -70,12 +71,22 @@ export function WebViewScreen({ item }: { item: AttentionItem }) {
       () => setItemError([item.id], 'Copy failed'),
     )
 
+  const asker = askerOf(item)
+
   return (
     <>
-      <div className="shrink-0 border-b border-border-subtle px-4 py-3 md:px-6">
-        <div className="mx-auto flex w-full max-w-[720px] flex-col gap-2">
-          <Source item={item} />
-          <h1 className="truncate text-lg font-semibold leading-snug">{title}</h1>
+      <div className="shrink-0 border-b border-border-subtle py-3">
+        <div className={cn(READING_CONTAINER, 'flex flex-col gap-2')}>
+          <AskHeader
+            item={item}
+            meta={
+              <>
+                <span className="font-semibold text-foreground">{asker.role}</span>
+                <span className="tabular-nums">· {age(item.at_ms)} ago</span>
+              </>
+            }
+            title={title}
+          />
           {/* The tile's own address bar (205 §4.4): Back · Forward · Reload · the address field · Open in browser. */}
           <div className="flex items-center gap-1">
             <Button variant="ghost" size="icon" className="size-8 shrink-0 rounded-lg text-fg-secondary" aria-label="Back" disabled={!shows} onClick={() => void native.history(page.id, -1).catch(warn('web_view_history'))}>

@@ -28,7 +28,6 @@ import { BulkBar } from './BulkBar'
 import { DigestCard, EffortCard, RequestRow, WhenYouCanCard } from './EffortCard'
 import { effortBgClass, effortColorVar, effortGlyph } from './effort-style'
 import { Offers } from './Offers'
-import { PhonePeekSheet } from './PeekPane'
 import {
   EMPTY_FILTER,
   GROUPINGS,
@@ -209,7 +208,6 @@ export function Page() {
   const [grouping, setGroupingState] = useState<GroupingMode>(readGrouping)
   const [filter, setFilterState] = useState<ListFilter>(readFilter)
   const [mobileLane, setMobileLane] = useState<AttentionLane>('stopped')
-  const [phonePeekId, setPhonePeekId] = useState<string | null>(null)
   const [selection, setSelection] = useState<ReadonlySet<string>>(() => new Set())
   const [anchor, setAnchor] = useState<string | null>(null)
   const [focus, setFocus] = useState<string | null>(null)
@@ -289,9 +287,9 @@ export function Page() {
   useEffect(() => {
     const prev = prevEntries.current
     prevEntries.current = entries
-    if (!active || !items || mobile || SEEN_ON_SCREEN.has(active)) return
+    if (!active || !items || SEEN_ON_SCREEN.has(active)) return
     if (items.some((i) => i.id === active) || !prev.some((e) => entryIds(e).includes(active))) return
-    const next = paneAfter(prev, entries, active)
+    const next = mobile ? null : paneAfter(prev, entries, active)
     void (next ? navigate({ to: '/attention/$id', params: { id: next }, search: true }) : navigate({ to: '/attention', search: true }))
   }, [entries, items, active, mobile, navigate])
 
@@ -320,10 +318,6 @@ export function Page() {
     if (!e) return
     const headId = entryHead(e).id
     setFocus(key)
-    if (mobile) {
-      setPhonePeekId(headId)
-      return
-    }
     void navigate({ to: '/attention/$id', params: { id: headId }, search: {} })
   }
 
@@ -342,7 +336,7 @@ export function Page() {
   const openNew = () => paneSearch({ new: true })
   const closePane = () => paneSearch({})
 
-  const activeItemId = active ?? (entries[0] ? entryHead(entries[0]).id : null)
+  const activeItemId = active ?? null
   const focused = entries.find((e) => e.key === focus) ?? entries[0]
   const approvalsOf = (xs: readonly AttentionItem[]) => xs.flatMap((i) => (i.kind === 'approval' && i.approval ? [i.approval] : []))
   const selected = selectedIds(entries, selection)
@@ -552,9 +546,48 @@ export function Page() {
     )
   }
 
-  const phonePeekItem = phonePeekId ? (items ?? []).find((i) => i.id === phonePeekId) ?? null : null
+  const detailOpen = Boolean(active) || pane !== 'attention'
 
-  // Design 248 §4.4: Phone layout — SafeChrome, three-segment lane control, full-width effort cards, peek sheet.
+  // T-815 Variant B: Unified full-width reading view on desktop, iPad, and phone — zero dead zone at 768–1023 px
+  // and full-page SafeChrome layout on phone (eliminating the auto-height bottom-sheet body collapse).
+  if (detailOpen) {
+    const stage =
+      pane === 'chat' && search.chat ? (
+        <div className="flex min-h-0 flex-1 flex-col">
+          <PaneBar onBack={closePane} />
+          <LiveSession key={search.chat} session={search.chat} first={false} />
+        </div>
+      ) : pane === 'new' ? (
+        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+          <PaneBar onBack={closePane} />
+          <NewChat first={false} onCreated={openChat} />
+        </div>
+      ) : (
+        <Outlet />
+      )
+
+    if (mobile) {
+      return (
+        <ViewContext.Provider value={viewContextValue}>
+          <SafeChrome
+            as="article"
+            edges={['top', 'bottom', 'left', 'right']}
+            className="flex min-h-0 w-full max-w-full min-w-0 flex-1 flex-col overflow-hidden bg-background"
+          >
+            {stage}
+          </SafeChrome>
+        </ViewContext.Provider>
+      )
+    }
+
+    return (
+      <ViewContext.Provider value={viewContextValue}>
+        <article className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background">{stage}</article>
+      </ViewContext.Provider>
+    )
+  }
+
+  // Design 248 §4.4: Phone queue layout — SafeChrome, three-segment lane control, full-width effort cards.
   if (mobile) {
     return (
       <ViewContext.Provider value={viewContextValue}>
@@ -627,7 +660,7 @@ export function Page() {
                 <WhenYouCanCard
                   items={lanes.whenYouCan}
                   now={now}
-                  activeId={phonePeekId}
+                  activeId={activeItemId}
                   focusedKey={focus}
                   mobile
                   onOpen={open}
@@ -645,14 +678,12 @@ export function Page() {
               </div>
             )}
           </div>
-
-          {phonePeekItem && <PhonePeekSheet item={phonePeekItem} now={now} onClose={() => setPhonePeekId(null)} />}
         </SafeChrome>
       </ViewContext.Provider>
     )
   }
 
-  // Design 248 §4.1: Desktop layout — header + grouping control + printed order rule + 3 lanes + 372 px right peek pane.
+  // Design 248 §4.1: Desktop & iPad queue layout — full-width three-lane list (no 372 px aside).
   return (
     <ViewContext.Provider value={viewContextValue}>
       <article className="flex min-h-0 min-w-0 flex-1 overflow-hidden bg-background">
@@ -666,7 +697,7 @@ export function Page() {
           onFocus={onFocus}
           className="flex min-h-0 min-w-0 flex-1 flex-col outline-none"
         >
-          {/* Top header bar */}
+          {/* Top header bar — wraps cleanly at 820–1024 px so inbox-summary never truncates */}
           <header
             data-tauri-drag-region={(!insideTile && mac) || undefined}
             className={cn(
@@ -674,98 +705,101 @@ export function Page() {
               !insideTile && mac && cornerPad(sidebar),
             )}
           >
-            <div className="flex items-center gap-3">
-              {!insideTile && <SidebarLead />}
-              <h1 className="shrink-0 text-[19px] font-bold tracking-[-0.01em] text-foreground">Needs you</h1>
-              <span data-testid="inbox-summary" className="min-w-0 truncate text-[12.5px] text-fg-tertiary tabular-nums">
-                <strong className="font-semibold text-foreground">
-                  {stats.stopped + offerCount} stopped on you
-                </strong>
-                {stats.agentsWaiting > 0 && (
-                  <>
-                    {' '}
-                    · {stats.agentsWaiting} {stats.agentsWaiting === 1 ? 'agent' : 'agents'} waiting
-                  </>
-                )}
-                {stats.longestWaitMs !== null && <> · longest {formatWaitSpan(stats.longestWaitMs)}</>}
-              </span>
-              <span className="flex-1" />
-              <div className="relative w-40 shrink-0">
-                <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-fg-tertiary" aria-hidden />
-                <Input
-                  ref={searchRef}
-                  dictate={false}
-                  value={filter.query}
-                  placeholder="Search"
-                  aria-label="Search inbox"
-                  title="Search asker, effort, ask, or kind:approval ( / )"
-                  className="h-7 rounded-[7px] bg-layer-1 pr-7 pl-7.5 text-xs"
-                  onChange={(e) => setFilter({ ...filter, query: e.target.value })}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Escape' && filter.query) {
-                      e.stopPropagation()
-                      setFilter({ ...filter, query: '' })
-                    }
-                  }}
-                />
-                {filter.query ? (
-                  <button
-                    type="button"
-                    aria-label="Clear search"
-                    onClick={() => setFilter({ ...filter, query: '' })}
-                    className="absolute top-1/2 right-1.5 -translate-y-1/2 rounded p-0.5 text-fg-tertiary hover:text-foreground"
-                  >
-                    <X className="size-3" />
-                  </button>
-                ) : (
-                  <kbd
-                    aria-hidden
-                    className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 rounded border border-b-2 border-border-subtle px-1 font-mono text-[10px] text-fg-tertiary"
-                  >
-                    /
-                  </kbd>
-                )}
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+              <div className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-0.5">
+                {!insideTile && <SidebarLead />}
+                <h1 className="shrink-0 text-[19px] font-bold tracking-[-0.01em] text-foreground">Needs you</h1>
+                <span data-testid="inbox-summary" className="text-[12.5px] whitespace-nowrap text-fg-tertiary tabular-nums">
+                  <strong className="font-semibold text-foreground">
+                    {stats.stopped + offerCount} stopped on you
+                  </strong>
+                  {stats.agentsWaiting > 0 && (
+                    <>
+                      {' '}
+                      · {stats.agentsWaiting} {stats.agentsWaiting === 1 ? 'agent' : 'agents'} waiting
+                    </>
+                  )}
+                  {stats.longestWaitMs !== null && <> · longest {formatWaitSpan(stats.longestWaitMs)}</>}
+                </span>
               </div>
-              {showSpaces && (
-                <Select value={spaceValue(filter.space)} onValueChange={(v) => setFilter({ ...filter, space: spaceFrom(v) })}>
-                  <SelectTrigger size="sm" aria-label="Space" className="h-7 w-auto shrink-0 gap-1 rounded-[7px] px-2 text-xs">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent align="end">
-                    <SelectItem value="all">All spaces</SelectItem>
-                    {spaceOpts.map((s) => (
-                      <SelectItem key={s.id} value={`s:${s.id}`}>
-                        {s.name} <span className="tabular-nums text-fg-tertiary">{s.n}</span>
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              )}
-              {showProjects && (
-                <Select value={projectValue(filter.project)} onValueChange={(v) => setFilter({ ...filter, project: projectFrom(v) })}>
-                  <SelectTrigger size="sm" aria-label="Project" className="h-7 w-auto shrink-0 gap-1 rounded-[7px] px-2 text-xs">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent align="end">
-                    <SelectItem value="all">All projects</SelectItem>
-                    {projects.map((p) =>
-                      p.name === null ? (
-                        <SelectItem key="none" value="none">
-                          No project <span className="tabular-nums text-fg-tertiary">{p.n}</span>
+              <div className="ml-auto flex shrink-0 flex-wrap items-center gap-2">
+                <div className="relative w-40 shrink-0">
+                  <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-fg-tertiary" aria-hidden />
+                  <Input
+                    ref={searchRef}
+                    dictate={false}
+                    value={filter.query}
+                    placeholder="Search"
+                    aria-label="Search inbox"
+                    title="Search asker, effort, ask, or kind:approval ( / )"
+                    className="h-7 rounded-[7px] bg-layer-1 pr-7 pl-7.5 text-xs"
+                    onChange={(e) => setFilter({ ...filter, query: e.target.value })}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape' && filter.query) {
+                        e.stopPropagation()
+                        setFilter({ ...filter, query: '' })
+                      }
+                    }}
+                  />
+                  {filter.query ? (
+                    <button
+                      type="button"
+                      aria-label="Clear search"
+                      onClick={() => setFilter({ ...filter, query: '' })}
+                      className="absolute top-1/2 right-1.5 -translate-y-1/2 rounded p-0.5 text-fg-tertiary hover:text-foreground"
+                    >
+                      <X className="size-3" />
+                    </button>
+                  ) : (
+                    <kbd
+                      aria-hidden
+                      className="pointer-events-none absolute top-1/2 right-2 -translate-y-1/2 rounded border border-b-2 border-border-subtle px-1 font-mono text-[10px] text-fg-tertiary"
+                    >
+                      /
+                    </kbd>
+                  )}
+                </div>
+                {showSpaces && (
+                  <Select value={spaceValue(filter.space)} onValueChange={(v) => setFilter({ ...filter, space: spaceFrom(v) })}>
+                    <SelectTrigger size="sm" aria-label="Space" className="h-7 w-auto shrink-0 gap-1 rounded-[7px] px-2 text-xs">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent align="end">
+                      <SelectItem value="all">All spaces</SelectItem>
+                      {spaceOpts.map((s) => (
+                        <SelectItem key={s.id} value={`s:${s.id}`}>
+                          {s.name} <span className="tabular-nums text-fg-tertiary">{s.n}</span>
                         </SelectItem>
-                      ) : (
-                        <SelectItem key={p.name} value={`p:${p.name}`}>
-                          {p.name} <span className="tabular-nums text-fg-tertiary">{p.n}</span>
-                        </SelectItem>
-                      ),
-                    )}
-                  </SelectContent>
-                </Select>
-              )}
-              <Button size="xs" variant="outline" className="shrink-0 rounded-[7px]" onClick={openNew} title="Start a new session in the detail pane">
-                <Plus />
-                New
-              </Button>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                )}
+                {showProjects && (
+                  <Select value={projectValue(filter.project)} onValueChange={(v) => setFilter({ ...filter, project: projectFrom(v) })}>
+                    <SelectTrigger size="sm" aria-label="Project" className="h-7 w-auto shrink-0 gap-1 rounded-[7px] px-2 text-xs">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent align="end">
+                      <SelectItem value="all">All projects</SelectItem>
+                      {projects.map((p) =>
+                        p.name === null ? (
+                          <SelectItem key="none" value="none">
+                            No project <span className="tabular-nums text-fg-tertiary">{p.n}</span>
+                          </SelectItem>
+                        ) : (
+                          <SelectItem key={p.name} value={`p:${p.name}`}>
+                            {p.name} <span className="tabular-nums text-fg-tertiary">{p.n}</span>
+                          </SelectItem>
+                        ),
+                      )}
+                    </SelectContent>
+                  </Select>
+                )}
+                <Button size="xs" variant="outline" className="shrink-0 rounded-[7px]" onClick={openNew} title="Start a new session">
+                  <Plus />
+                  New
+                </Button>
+              </div>
             </div>
 
             {/* Grouping segmented control + printed order rule (Design 248 §3.3–§3.4) */}
@@ -895,23 +929,6 @@ export function Page() {
             />
           )}
         </div>
-
-        {/* Right Peek Pane (372 px on lg+, reused with Outlet / live chat / new session) */}
-        <aside className="hidden min-h-0 w-[372px] shrink-0 flex-col border-l border-border-subtle bg-layer-1 lg:flex">
-          {pane === 'chat' && search.chat ? (
-            <div className="flex min-h-0 flex-1 flex-col">
-              <PaneBar onBack={closePane} />
-              <LiveSession key={search.chat} session={search.chat} first={false} />
-            </div>
-          ) : pane === 'new' ? (
-            <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
-              <PaneBar onBack={closePane} />
-              <NewChat first={false} onCreated={openChat} />
-            </div>
-          ) : (
-            <Outlet />
-          )}
-        </aside>
       </article>
     </ViewContext.Provider>
   )

@@ -10,11 +10,12 @@ import { Bird, Hourglass, MessageCircle, Orbit, StickyNote } from 'lucide-react'
 import { StrictMode, useRef } from 'react'
 import { createRoot } from 'react-dom/client'
 import { effortBgClass, effortGlyph } from '@/components/attention/effort-style'
-import { entryHead, groupByEffort, lane1Count, laneOf } from '@/components/attention/model'
+import { groupByEffort, lane1Count, laneOf } from '@/components/attention/model'
 import { Page, useAttentionView } from '@/components/attention/Page'
 import { PeekPane } from '@/components/attention/PeekPane'
 import { ATTENTION_KEY, dropFromList, useAttention } from '@/components/hud/queries'
 import { design248Fixture } from '@/components/settings/attention-fixtures'
+import { ATTENTION_SIM, simFlag } from '@/components/settings/sandbox-queries'
 import { SidebarProvider } from '@/components/ui/sidebar'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { useIsMobile } from '@/hooks/use-mobile'
@@ -26,13 +27,15 @@ import { active } from '@/store/engine-scope'
 
 const query = new URLSearchParams(location.search)
 document.documentElement.classList.toggle('dark', query.get('theme') === 'dark')
-if (!query.get('mock')) {
+if (!query.get('mock') && !query.get('sim')) {
   query.set('mock', '248')
   history.replaceState(null, '', `${location.pathname}?${query}`)
 }
 
 const qc = active().qc
-if (query.get('mock') === '248') {
+if (simFlag()) {
+  qc.setQueryData(ATTENTION_KEY, ATTENTION_SIM)
+} else if (query.get('mock') === '248') {
   qc.setQueryData(ATTENTION_KEY, design248Fixture(Date.now()))
 }
 
@@ -63,6 +66,8 @@ const api = new Proxy({} as Api, {
     if (name === 'secret_requests_list') return async () => []
     if (name === 'list_sessions') return async () => []
     if (name === 'tasks_list') return async () => []
+    if (name === 'task_get') return async () => null
+    if (name === 'get_artifact') return async () => { throw new Error('artifact preview unavailable in fixture') }
     if (name === 'mesh_status') return async () => null
     return async (...args: unknown[]) => {
       const answer = ANSWERS[name]
@@ -74,7 +79,24 @@ const api = new Proxy({} as Api, {
     }
   },
 })
-active().connection.setState({ api, client: {} as RpcClient, info: null, state: 'open', discovery: { ...active().connection.getState().discovery, phase: 'legacy' } })
+const discoveryState = { ...active().connection.getState().discovery, phase: 'legacy' as const }
+const mockClient = {
+  discovery: discoveryState,
+  onState: (cb: (s: string) => void) => {
+    cb('open')
+    return () => {}
+  },
+  onDiscovery: (cb: (d: typeof discoveryState) => void) => {
+    cb(discoveryState)
+    return () => {}
+  },
+  onEvent: () => () => {},
+  call: async () => {
+    throw new Error('fixture: rpc call not mocked')
+  },
+  stream: async () => async () => {},
+} as unknown as RpcClient
+active().connection.setState({ api, client: mockClient, info: null, state: 'open', discovery: discoveryState })
 
 function FixtureSidebar() {
   const mobile = useIsMobile()
@@ -125,9 +147,7 @@ function FixtureSidebar() {
 }
 
 function Index() {
-  const view = useAttentionView()
-  const first = view?.entries[0]
-  return first ? <PeekPane item={entryHead(first)} now={view.now} /> : null
+  return null
 }
 
 function Selected() {

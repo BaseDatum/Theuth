@@ -1,5 +1,5 @@
 import { Link } from '@tanstack/react-router'
-import { Route } from 'lucide-react'
+import { ExternalLink, Route } from 'lucide-react'
 import { useMemo } from 'react'
 import { BoardReader } from '@/components/board/BoardReader'
 import { useTourBoard } from '@/components/board/Tour'
@@ -9,14 +9,15 @@ import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import type { EngineProvider } from '@/lib/doc/provider'
 import { PacketMarkdown } from './PacketMarkdown'
+import { SectionTitle } from './shared'
 import './PacketBoard.css'
 
 /**
  * 101b R4: the packet's board — the same `BoardReader` `/notes/$id` mounts, read-only, flowing inside the screen's
- * scroller (`PacketBoard.css`). A skeleton while the document connects; when it is gone or not a board, one line with
- * the note link and the packet's `summary` under it.
+ * scroller (`PacketBoard.css`). A skeleton while the document connects; when it is gone or not a board, renders the
+ * agent's summary cleanly with a direct "Open full board" link.
  */
-export function PacketBoard({ board, summary }: { board: string; summary: string }) {
+export function PacketBoard({ board, summary, label = 'Summary · Packet board' }: { board: string; summary: string; label?: string }) {
   const target = useMemo(() => ({ doc: board }), [board])
   const live = useDocument(target)
   const meta = live.provider?.meta ?? null
@@ -40,17 +41,21 @@ export function PacketBoard({ board, summary }: { board: string; summary: string
     )
   }
   return (
-    <div className="flex flex-col gap-4">
-      <p className="text-sm text-fg-tertiary">
-        {meta && meta.kind !== 'board' ? 'The board for this packet is not a board document' : status === 'closed' ? 'The board for this packet is gone' : 'The board for this packet could not be opened'}
-        {' — '}
-        <Link to="/notes/$id" params={{ id: board }} className="underline underline-offset-2">
-          open the note
-        </Link>
-        . The agent's summary:
-      </p>
+    <section className="flex flex-col gap-2.5">
+      <SectionTitle
+        right={
+          <Button asChild variant="ghost" size="xs" className="h-6 gap-1 px-1.5 text-xs font-medium text-fg-secondary hover:text-foreground">
+            <Link to="/notes/$id" params={{ id: board }}>
+              Open full board
+              <ExternalLink className="size-3" />
+            </Link>
+          </Button>
+        }
+      >
+        {label}
+      </SectionTitle>
       <PacketMarkdown text={summary} />
-    </div>
+    </section>
   )
 }
 

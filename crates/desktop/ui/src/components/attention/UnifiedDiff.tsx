@@ -70,28 +70,39 @@ export function UnifiedDiff({ text }: { text: string }) {
 
 function File({ file }: { file: DiffFile }) {
   return (
-    <details open className="group overflow-hidden rounded-md border text-xs">
-      <summary className="flex cursor-pointer list-none items-center gap-2 border-b bg-layer-2 px-3 py-1.5 font-mono [&::-webkit-details-marker]:hidden">
+    <details open className="group overflow-hidden rounded-[9px] border border-border-default bg-layer-1 text-xs">
+      <summary className="flex cursor-pointer list-none items-center gap-2 border-b border-border-default bg-layer-2 px-3.5 py-2 font-mono [&::-webkit-details-marker]:hidden">
         <ChevronRight className="size-3.5 shrink-0 text-fg-tertiary transition-transform group-open:rotate-90" />
-        <span className="min-w-0 flex-1 truncate text-foreground">{file.path || '(unnamed)'}</span>
-        <span className="shrink-0 tabular-nums">
-          <span className="text-success">+{file.added}</span> <span className="text-danger">−{file.removed}</span>
+        <span className="min-w-0 flex-1 truncate font-semibold text-foreground">{file.path || '(unnamed)'}</span>
+        <span className="shrink-0 font-semibold tabular-nums">
+          <span className="text-success">+{file.added}</span> <span className="ml-1 text-danger">−{file.removed}</span>
         </span>
       </summary>
-      <div className="overflow-x-auto font-mono leading-5">
-        <div className="min-w-max py-0.5">
+      <div className="overflow-x-auto font-mono text-[12.5px] leading-[1.65]">
+        <div className="min-w-max py-1">
           {file.hunks.map((h, i) => (
             <div key={i}>
-              <div className="px-3 text-fg-tertiary select-none">{h.header}</div>
+              <div className="px-3.5 py-0.5 text-[11px] text-fg-tertiary select-none">{h.header}</div>
               {h.rows.map((r, j) => (
-                <div key={j} className={cn('grid grid-cols-[42px_42px_14px_1fr] pr-3', r.op === '+' && 'bg-success-bg', r.op === '-' && 'bg-danger-bg')}>
-                  <span className="text-right text-fg-tertiary tabular-nums select-none" aria-hidden>
-                    {r.old ?? ''}
+                <div
+                  key={j}
+                  className={cn(
+                    'grid grid-cols-[40px_18px_1fr] pr-4',
+                    r.op === '+' && 'bg-success-bg',
+                    r.op === '-' && 'bg-danger-bg',
+                  )}
+                >
+                  <span className="pr-2.5 text-right text-fg-tertiary tabular-nums select-none" aria-hidden>
+                    {r.new ?? r.old ?? ''}
                   </span>
-                  <span className="text-right text-fg-tertiary tabular-nums select-none" aria-hidden>
-                    {r.new ?? ''}
+                  <span
+                    className={cn(
+                      'text-center font-semibold select-none',
+                      r.op === '+' ? 'text-success' : r.op === '-' ? 'text-danger' : 'text-fg-tertiary',
+                    )}
+                  >
+                    {r.op === '-' ? '−' : r.op.trim()}
                   </span>
-                  <span className={cn('text-center select-none', r.op === '+' ? 'text-success' : r.op === '-' ? 'text-danger' : 'text-fg-tertiary')}>{r.op.trim()}</span>
                   <span className="break-normal wrap-normal whitespace-pre">{r.text}</span>
                 </div>
               ))}

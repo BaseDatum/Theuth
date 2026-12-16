@@ -81,7 +81,7 @@ export function SnoozeDismiss({ item, ids = [item.id], size, onResolved }: { ite
   const label = dismissLabel(item, leaves)
   const pane = size !== 'xs'
   return (
-    <span className={cn('flex items-center gap-1.5', pane && 'ml-auto')}>
+    <span className={cn('flex flex-wrap items-center gap-1.5', pane && 'ml-auto')}>
       <SnoozeMenu size={size} disabled={bulk.pending} onPick={(until) => done(bulk.snooze(ids, until))} />
       <Button size={size} variant={pane ? 'outline' : 'ghost'} className={pane ? 'border-danger-border bg-danger-bg text-danger hover:bg-danger-bg/80 hover:text-danger' : 'text-fg-secondary hover:text-foreground'} disabled={bulk.pending} title={dismissHint(item, leaves)} onClick={() => done(bulk.dismiss(ids))}>
         {label === 'Dismiss' ? <EyeOff /> : <Forward />}

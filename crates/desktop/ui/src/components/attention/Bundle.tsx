@@ -1,34 +1,44 @@
-import { Badge } from '@/components/ui/badge'
+import { useState } from 'react'
 import { Input } from '@/components/ui/input'
 import { cn } from '@/lib/utils'
 import type { Item } from "@/rpc/bindings/method.roster.output"
 
 /**
- * 103 F3: the N sub-decisions of one escalation as a numbered list — title (a button that scrolls the embedded board to
- * the `###` heading whose slug is the item id, when `anchored`), description, option chips with the recommended one
- * pre-picked, "Type your own…" per item (typing clears the chip; picking clears the text). The Approve all / Answer
- * row is the screen's (`DecisionScreen`), so the top-level options and the bundle share one submit.
+ * 103 F3 + T-815: the N sub-decisions of one escalation as a numbered list — title (a button that scrolls the embedded
+ * board to the `###` heading whose slug is the item id, when `anchored`), description, option chips with the
+ * recommended one pre-picked, and a collapsed "+ Custom…" toggle per item that opens the "Type your own…" input only
+ * when chosen (or immediately when an item has no predefined options).
  */
 export function Bundle({ items, picks, onPick, anchored }: { items: Item[]; picks: Pick[]; onPick: (i: number, pick: Pick) => void; anchored: boolean }) {
+  const [openOwn, setOpenOwn] = useState<ReadonlySet<number>>(() => new Set())
+  const setOwnVisible = (i: number, on: boolean) =>
+    setOpenOwn((prev) => {
+      if (prev.has(i) === on) return prev
+      const next = new Set(prev)
+      if (on) next.add(i)
+      else next.delete(i)
+      return next
+    })
   return (
-    <ol className="flex flex-col gap-4">
+    <ol className="divide-y divide-border-subtle rounded-[10px] border border-border-default bg-layer-1 px-4">
       {items.map((it, i) => {
         const pick = picks[i] ?? null
         const text = typeof pick === 'string' ? pick : ''
+        const showInput = it.options.length === 0 || openOwn.has(i) || text !== ''
         return (
-          <li key={it.id} className="flex gap-2 text-sm">
-            <span className="w-5 shrink-0 pt-px text-right tabular-nums text-fg-tertiary">{i + 1}.</span>
+          <li key={it.id} className="flex gap-2.5 py-3 text-sm">
+            <span className="w-5 shrink-0 pt-0.5 text-right text-xs font-medium tabular-nums text-fg-tertiary">{i + 1}.</span>
             <div className="flex min-w-0 flex-1 flex-col gap-1.5">
               {anchored ? (
-                <button type="button" className="w-fit text-left font-medium hover:underline" title="Show in the board" onClick={() => jumpTo(it)}>
+                <button type="button" className="w-fit text-left font-semibold text-foreground hover:underline" title="Show in the board" onClick={() => jumpTo(it)}>
                   {it.title}
                 </button>
               ) : (
-                <span className="font-medium">{it.title}</span>
+                <span className="font-semibold text-foreground">{it.title}</span>
               )}
-              {it.description && <span className="text-xs text-fg-secondary">{it.description}</span>}
+              {it.description && <span className="text-xs leading-relaxed text-fg-secondary">{it.description}</span>}
               {it.options.length > 0 && (
-                <div className="flex flex-wrap gap-1.5" role="group" aria-label={`Options for ${it.title}`}>
+                <div className="flex flex-wrap items-center gap-1.5 pt-0.5" role="group" aria-label={`Options for ${it.title}`}>
                   {it.options.map((o, j) => {
                     const on = pick === j
                     return (
@@ -37,27 +47,47 @@ export function Bundle({ items, picks, onPick, anchored }: { items: Item[]; pick
                         type="button"
                         aria-pressed={on}
                         title={o.description ?? undefined}
-                        onClick={() => onPick(i, j)}
-                        className={cn('flex min-h-7 items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs transition-colors', on ? 'border-fg-accent bg-accent' : 'border-border-subtle text-fg-secondary hover:bg-accent/60')}
+                        onClick={() => {
+                          setOwnVisible(i, false)
+                          onPick(i, j)
+                        }}
+                        className={cn(
+                          'inline-flex min-h-7 items-center gap-1.5 rounded-full border px-3 py-0.5 text-xs font-medium transition-colors',
+                          on
+                            ? 'border-fg-accent bg-fg-accent/12 text-foreground shadow-[inset_0_0_0_1px_var(--fg-accent)]'
+                            : 'border-border-default bg-background text-fg-secondary hover:bg-layer-2',
+                        )}
                       >
                         {o.label}
                         {it.recommended === j && (
-                          <Badge variant="secondary" className="px-1 py-0 text-[10px]">
-                            recommended
-                          </Badge>
+                          <span className="inline-flex h-4 items-center rounded bg-info-bg px-1 text-[9.5px] font-semibold tracking-[0.03em] text-info uppercase">
+                            rec
+                          </span>
                         )}
                       </button>
                     )
                   })}
+                  {!showInput && (
+                    <button
+                      type="button"
+                      onClick={() => setOwnVisible(i, true)}
+                      className="inline-flex min-h-7 items-center rounded-full px-2 py-0.5 text-xs font-medium text-fg-accent hover:underline"
+                    >
+                      + Custom…
+                    </button>
+                  )}
                 </div>
               )}
-              <Input
-                value={text}
-                onChange={(e) => onPick(i, e.target.value === '' ? null : e.target.value)}
-                placeholder="Type your own…"
-                aria-label={`Your own answer for ${it.title}`}
-                className={cn('h-8 text-base md:text-sm', text.trim() && 'border-fg-accent')}
-              />
+              {showInput && (
+                <Input
+                  autoFocus={it.options.length > 0 && text === ''}
+                  value={text}
+                  onChange={(e) => onPick(i, e.target.value === '' ? null : e.target.value)}
+                  placeholder="Type your own…"
+                  aria-label={`Your own answer for ${it.title}`}
+                  className={cn('h-8 bg-background text-base md:text-sm', text.trim() && 'border-fg-accent')}
+                />
+              )}
             </div>
           </li>
         )

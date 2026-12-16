@@ -9,10 +9,12 @@ import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { queryKeys, useApi } from '@/lib/rpc'
 import type { AttentionItem } from "@/rpc/bindings/method.roster.output"
+import { age } from '@/components/tasks/helpers'
 import { TONE_DANGER } from './actions'
+import { askerOf } from './model'
 import { useInboxActions } from './queries'
-import { Body, useResolved } from './shared'
-import { ActionBar, SnoozeButton, Source } from './source'
+import { AskHeader, Body, useResolved } from './shared'
+import { ActionBar, SnoozeButton } from './source'
 
 /** Being on the screen this long is seeing it (104 A2). */
 const SEEN_AFTER_MS = 2_000
@@ -32,18 +34,21 @@ export function ShowScreen({ item }: { item: AttentionItem }) {
   const onResolved = useResolved(item)
   useMarkShown(callId, SEEN_AFTER_MS)
   const a = record.data
+  const asker = askerOf(item)
   return (
     <>
       <Body>
-        <Source item={item} />
-        <div className="flex flex-col gap-1">
-          <h1 className="text-xl font-semibold leading-snug md:text-2xl">{a?.title ?? item.title}</h1>
-          {a && (
-            <p className="text-xs text-fg-tertiary">
-              {metaLine(a)} · v{a.version}
-            </p>
-          )}
-        </div>
+        <AskHeader
+          item={item}
+          meta={
+            <>
+              <span className="font-semibold text-foreground">{asker.role}</span>
+              <span className="tabular-nums">· {age(item.at_ms)} ago</span>
+            </>
+          }
+          title={a?.title ?? item.title}
+          lead={a ? <span className="text-xs text-fg-tertiary">{metaLine(a)} · v{a.version}</span> : undefined}
+        />
         {record.isPending ? (
           <Skeleton className="h-64 w-full rounded-md" />
         ) : record.isError ? (

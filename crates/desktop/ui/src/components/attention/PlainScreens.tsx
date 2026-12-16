@@ -20,21 +20,32 @@ import type { AttentionItem } from "@/rpc/bindings/method.roster.output"
 import { FIRST_ANSWERS, contactFirstOf } from '@/lib/contacts'
 import { useSecretRequests } from '@/store/approvals'
 import { useAnswered } from '@/store/double'
-import { Body, SectionTitle, useResolved } from './shared'
-import { ActionBar, Source } from './source'
+import { AskHeader, Body, SectionTitle, useResolved } from './shared'
+import { ActionBar } from './source'
+import { askerOf } from './model'
 
-/** The shared frame: Source · title · the kind's facts · `KindActions` large in the fixed bar (Snooze / Dismiss are its last two buttons). */
+/** The shared frame: AskHeader · the kind's facts · `KindActions` in the sticky ActionBar (Snooze / Dismiss are its last two buttons). */
 function Plain({ item, title = item.title, children }: { item: AttentionItem; title?: ReactNode; children?: ReactNode }) {
   const onResolved = useResolved(item)
+  const asker = askerOf(item)
   return (
     <>
       <Body>
-        <Source item={item} />
-        <h1 className="text-xl font-semibold leading-snug md:text-2xl">{title}</h1>
+        <AskHeader
+          item={item}
+          taskKey={item.task_key}
+          meta={
+            <>
+              <span className="font-semibold text-foreground">{asker.role}</span>
+              <span className="tabular-nums">· {age(item.at_ms)} ago</span>
+            </>
+          }
+          title={title}
+        />
         {children}
       </Body>
       <ActionBar>
-        <KindActions item={item} size="default" onResolved={onResolved} />
+        <KindActions item={item} size="sm" onResolved={onResolved} />
       </ActionBar>
     </>
   )

@@ -10,10 +10,11 @@ import { errorText } from '@/components/settings/shared'
 import { queryKeys, useApi } from '@/lib/rpc'
 import type { CardKind } from '@/rpc/bindings/method.plugins.output'
 import type { AttentionItem } from '@/rpc/bindings/method.roster.output'
+import { age } from '@/components/tasks/helpers'
 import { KindActions } from './actions'
 import { pluginRef } from './labels'
-import { Body, SectionTitle, useResolved } from './shared'
-import { ActionBar, Source } from './source'
+import { AskHeader, Body, SectionTitle, useResolved } from './shared'
+import { ActionBar } from './source'
 
 /** What the card asks, under its title. */
 export const CARD_LEAD: Record<CardKind, string> = {
@@ -47,11 +48,10 @@ export function PluginInstallScreen({ item }: { item: AttentionItem }) {
   return (
     <>
       <Body>
-        <Source item={item} />
         {ref && ref.notify ? <Notice item={item} name={ref.name} /> : <Card item={item} name={ref?.name ?? null} />}
       </Body>
       <ActionBar>
-        <KindActions item={item} size="default" onResolved={onResolved} />
+        <KindActions item={item} size="sm" onResolved={onResolved} />
       </ActionBar>
     </>
   )
@@ -60,10 +60,16 @@ export function PluginInstallScreen({ item }: { item: AttentionItem }) {
 function Notice({ item, name }: { item: AttentionItem; name: string }) {
   return (
     <>
-      <div className="flex flex-col gap-1.5">
-        <Attribution name={name} icon="puzzle" />
-        <h1 className="text-xl font-semibold leading-snug md:text-2xl">{shown(item.title)}</h1>
-      </div>
+      <AskHeader
+        item={item}
+        meta={
+          <>
+            <Attribution name={name} icon="puzzle" />
+            <span className="tabular-nums">· {age(item.at_ms)} ago</span>
+          </>
+        }
+        title={shown(item.title)}
+      />
       {item.detail && <p className="text-sm whitespace-pre-wrap text-fg-secondary">{shown(item.detail)}</p>}
     </>
   )
@@ -78,11 +84,17 @@ function Card({ item, name }: { item: AttentionItem; name: string | null }) {
   const icon = detail.data?.info.placements[0]?.icon ?? 'puzzle'
   return (
     <>
-      <div className="flex flex-col gap-1.5">
-        {name && <Attribution name={name} icon={icon} />}
-        <h1 className="text-xl font-semibold leading-snug md:text-2xl">{shown(item.title)}</h1>
-        {card && !stale && <p className="text-sm text-fg-secondary">{CARD_LEAD[card.kind]}</p>}
-      </div>
+      <AskHeader
+        item={item}
+        meta={
+          <>
+            {name && <Attribution name={name} icon={icon} />}
+            <span className="tabular-nums">· {age(item.at_ms)} ago</span>
+          </>
+        }
+        title={shown(item.title)}
+        lead={card && !stale ? CARD_LEAD[card.kind] : undefined}
+      />
       {detail.error && <p className="text-sm break-words text-danger">{errorText(detail.error)}</p>}
       {detail.isPending && name !== null && <p className="text-sm text-fg-tertiary">Loading the card…</p>}
       {stale && <p className="text-sm text-fg-secondary">{card ? 'This card was replaced by a newer one; review the plugin in Settings.' : 'Nothing waits for approval any more.'}</p>}

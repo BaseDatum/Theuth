@@ -18,7 +18,7 @@ import type { AttentionItem } from '@/rpc/bindings/method.roster.output'
 import { effortBgClass, effortGlyph } from './effort-style'
 import { askerOf, effortOf } from './model'
 import { useInboxActions } from './queries'
-import { Chip } from './shared'
+import { Chip, READING_CONTAINER } from './shared'
 
 /** `list_sessions` — shared with the sidebar. */
 export function useSessionList() {
@@ -111,9 +111,17 @@ export function Source({ item }: { item: AttentionItem }) {
 /** The bar fixed under the scroll area (the review screen's pattern): phones get Send / Allow where the thumb is. */
 export function ActionBar({ children }: { children: ReactNode }) {
   return (
-    <div className="shrink-0 border-t border-border-subtle bg-background px-4 pt-3 pb-[calc(0.75rem+var(--safe-bottom))] md:px-6">
-      <div className="mx-auto flex w-full max-w-[720px] flex-wrap items-center gap-1.5">{children}</div>
-    </div>
+    <footer data-testid="attention-action-dock" className="shrink-0 border-t border-border-default bg-layer-1">
+      <div
+        data-testid="attention-action-bar"
+        className={cn(
+          READING_CONTAINER,
+          'flex flex-wrap items-center gap-2 py-2.5 pb-[calc(0.625rem+var(--safe-bottom))] sm:py-3 sm:pb-[calc(0.75rem+var(--safe-bottom))]',
+        )}
+      >
+        {children}
+      </div>
+    </footer>
   )
 }
 

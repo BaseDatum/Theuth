@@ -1,35 +1,57 @@
-// Design 248 §4.1 & §4.4: Right PeekPane (desktop 372 px) and phone bottom sheet (SafeChrome).
-// Opens with the asker (effort glyph, role, effort · harness · age), Mission, The request
-// (command/detail + outcomes + full detail screen link/content), Progress, Where it sits
-// (owner-rooted tree), and Open session footer. Theme tokens only — zero hex literals.
-import { Link } from '@tanstack/react-router'
-import { ExternalLink, Link2, X } from 'lucide-react'
-import { useState } from 'react'
+// T-815 Variant B: Full-Width Reading Focus view for an open Attention Inbox item.
+// - Top Queue & Breadcrumb Bar: `< Inbox` · `↑ N of M · Lane ↓` stepper · `Open session ↗` · `Hide/Show context` · `Copy link`
+// - Keyboard navigation: J/↓ next item, K/↑ previous item, Esc back to Inbox.
+// - Main 740 px editorial reading stage (`<Screen />`, unified — no Overview/Full-details split).
+// - Collapsible 276 px right Context Rail on wide desktop (≥ 1180 px) carrying Asker, Mission, Progress,
+//   "Where it sits" tree, and Details; folds into an inline `<details>` disclosure on iPad & phone (< 1180 px).
+import { Link, useNavigate } from '@tanstack/react-router'
+import { Check, ChevronDown, ChevronLeft, ChevronUp, ExternalLink, Link2 } from 'lucide-react'
+import { useEffect, useMemo, useState } from 'react'
+import { SidebarLead } from '@/components/nav/SectionBand'
+import { itemHome } from '@/components/tasks/home'
+import { useMesh, useTask, useTasks } from '@/components/tasks/queries'
+import { useInsideTile } from '@/components/tiles/tile-context'
 import { Button } from '@/components/ui/button'
-import { SafeChrome } from '@/components/ui/safe-chrome'
+import { useOptionalSidebar } from '@/components/ui/sidebar'
 import { attentionDeepLink } from '@/lib/deep-links'
+import { isMacDesktop } from '@/lib/hotkeys'
 import { copyDeepLink } from '@/lib/open-deep-link'
+import { cornerPad } from '@/lib/sidebar-corner'
 import { cn } from '@/lib/utils'
-import type { AttentionItem } from '@/rpc/bindings/method.roster.output'
+import type { AttentionItem, AttentionLane } from '@/rpc/bindings/method.roster.output'
 import { effortBgClass, effortGlyph } from './effort-style'
 import {
-  askLineOf,
   askerOf,
   effortChain,
   effortOf,
+  entryItems,
   formatWaitSpan,
   laneOf,
-  outcomesOf,
   waitSinceMs,
   waitingBehindOf,
 } from './model'
+import { useAttentionView } from './Page'
 import { Screen } from './Screen'
+import { ReadingContextSlot } from './shared'
 
-function SectionLabel({ children }: { children: string }) {
+const LANE_LABEL: Record<AttentionLane, string> = {
+  stopped: 'Stopped on you',
+  when_you_can: 'When you can',
+  digest: 'Since you looked',
+}
+
+/** Interactive elements that own J/K/Arrow keys. */
+const STEP_BLOCKED =
+  'button,a,input,textarea,select,[contenteditable="true"],[role="menu"],[role="menuitem"],[role="dialog"],[role="combobox"],[role="listbox"],[role="option"],[role="checkbox"]'
+
+/** Only text inputs and overlays own Escape; focused buttons still let Esc go back to Inbox. */
+const ESC_BLOCKED = 'input,textarea,select,[contenteditable="true"],[role="menu"],[role="dialog"],[role="listbox"],[role="combobox"]'
+
+function RailLabel({ children }: { children: string }) {
   return <h4 className="mb-1.5 text-[10.5px] font-semibold tracking-[0.06em] text-fg-tertiary uppercase">{children}</h4>
 }
 
-/** Owner-rooted hierarchy tree (`you → effort chain → asker [ASKS YOU] + waiting_behind`). */
+/** Owner-rooted hierarchy tree (`you → effort chain → asker [asks you] + waiting_behind`). */
 function WhereItSits({ item }: { item: AttentionItem }) {
   const effort = effortOf(item)
   const asker = askerOf(item)
@@ -42,222 +64,437 @@ function WhereItSits({ item }: { item: AttentionItem }) {
     chain.length > 1 && chain.at(-1)?.toLowerCase() === asker.role.toLowerCase() ? chain.slice(0, -1) : chain
 
   return (
-    <div className="font-sans text-xs leading-[1.85]">
+    <div className="font-sans text-[12.5px] leading-[1.85]">
       {ancestors.map((seg, depth) => (
         <div key={`${seg}-${depth}`} className="flex items-center">
           {depth > 0 && (
-            <span aria-hidden className="inline-block text-border-strong" style={{ paddingLeft: `${(depth - 1) * 14}px`, width: `${depth * 14}px` }}>
+            <span
+              aria-hidden
+              className="inline-block text-border-strong"
+              style={{ paddingLeft: `${(depth - 1) * 11}px`, width: `${depth * 11 + 8}px` }}
+            >
               └
             </span>
           )}
-          <span className="text-foreground">{seg}</span>
-          {depth === 1 && effort.kind === 'desk' && <span className="ml-1.5 text-fg-tertiary">desk</span>}
+          <span className="truncate text-foreground">{seg}</span>
+          {depth === 1 && effort.kind === 'desk' && <span className="ml-1.5 shrink-0 text-[11px] text-fg-tertiary">desk</span>}
           {depth > 0 && depth === ancestors.length - 1 && effort.kind !== 'desk' && (
-            <span className="ml-1.5 text-fg-tertiary">effort</span>
+            <span className="ml-1.5 shrink-0 text-[11px] text-fg-tertiary">effort</span>
           )}
         </div>
       ))}
-      <div className="flex items-center gap-1.5">
+      <div className="flex items-center gap-1">
         <span
           aria-hidden
           className="inline-block text-border-strong"
-          style={{ paddingLeft: `${Math.max(0, ancestors.length - 1) * 14}px`, width: `${ancestors.length * 14}px` }}
+          style={{ paddingLeft: `${Math.max(0, ancestors.length - 1) * 11}px`, width: `${ancestors.length * 11 + 8}px` }}
         >
           {waiting.length > 0 ? '├' : '└'}
         </span>
-        <strong className="font-semibold text-foreground">{asker.role}</strong>
+        <strong className="truncate font-semibold text-foreground">{asker.role}</strong>
         {isStopped && (
-          <span className="inline-flex h-[17px] items-center rounded-[5px] bg-danger-bg px-1.5 text-[9.5px] font-semibold tracking-wide text-danger uppercase">
+          <span className="inline-flex h-4 shrink-0 items-center rounded-[4px] bg-danger-bg px-1.5 text-[9px] font-semibold tracking-wide text-danger uppercase">
             asks you
           </span>
         )}
       </div>
       {waiting.map((w, idx) => (
-        <div key={w.session} className="flex items-center gap-1.5">
+        <div key={w.session} className="flex items-center gap-1">
           <span
             aria-hidden
             className="inline-block text-border-strong"
-            style={{ paddingLeft: `${Math.max(0, ancestors.length - 1) * 14}px`, width: `${ancestors.length * 14}px` }}
+            style={{ paddingLeft: `${Math.max(0, ancestors.length - 1) * 11}px`, width: `${ancestors.length * 11 + 8}px` }}
           >
             {idx === waiting.length - 1 ? '└' : '├'}
           </span>
-          <span className="text-foreground">{w.role}</span>
-          <span className="text-fg-tertiary">waiting on {asker.role}</span>
+          <span className="truncate text-foreground">{w.role}</span>
+          <span className="shrink-0 text-[11px] text-fg-tertiary">(waiting)</span>
         </div>
       ))}
     </div>
   )
 }
 
-/**
- * Design 248 §4.1: Desktop peek pane (372 px right sidebar) for the selected request.
- * Shows asker identity, Mission, The request (with optional toggle to the full legacy Screen for
- * complex kinds like decisions/reviews/artifacts/multi-question asks), Progress, Where it sits,
- * and Open session footer.
- */
-export function PeekPane({ item, now }: { item: AttentionItem; now: number }) {
+/** Inline collapsible context disclosure shown on iPad & phone (< 1180 px) where the right rail folds away. */
+function InlineContextDisclosure({ item, now }: { item: AttentionItem; now: number }) {
   const effort = effortOf(item)
   const asker = askerOf(item)
-  const askLine = askLineOf(item)
-  const outcomes = outcomesOf(item)
   const wait = formatWaitSpan(Math.max(0, now - waitSinceMs(item)))
-  const [fullScreen, setFullScreen] = useState(
-    item.kind === 'decision' || item.kind === 'review' || item.kind === 'show' || item.kind === 'web_view' || item.kind === 'plugin' || (item.kind === 'ask' && (item.ask?.questions.length ?? 0) > 1),
-  )
-
-  if (fullScreen) {
-    return (
-      <div className="flex min-h-0 flex-1 flex-col bg-layer-1">
-        <div className="flex h-9 shrink-0 items-center justify-between border-b border-border-subtle px-3 text-xs">
-          <span className="font-semibold text-foreground">{asker.role}</span>
-          <Button size="xs" variant="ghost" onClick={() => setFullScreen(false)}>
-            Overview
-          </Button>
-        </div>
-        <div className="flex min-h-0 flex-1 flex-col">
-          <Screen item={item} />
-        </div>
-      </div>
-    )
-  }
+  const project = effort.project ?? item.project
 
   return (
-    <div data-testid="attention-peek" className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-layer-1 px-4.5 py-4.5">
-      {/* Asker identity header */}
-      <div className="flex items-center gap-2.5">
+    <details
+      data-testid="inline-context"
+      className="group overflow-hidden rounded-[9px] border border-border-default bg-layer-1 min-[1180px]:hidden"
+    >
+      <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2 text-[12.5px] font-medium text-fg-secondary [&::-webkit-details-marker]:hidden">
         <span
           aria-hidden
           className={cn(
-            'inline-flex size-[22px] shrink-0 items-center justify-center rounded-[6px] text-[11px] font-bold text-primary-foreground',
+            'inline-flex size-4 shrink-0 items-center justify-center rounded-[4px] text-[9px] font-bold text-primary-foreground',
             effortBgClass(effort.hue),
           )}
         >
           {effortGlyph(effort.hue)}
         </span>
-        <div className="flex min-w-0 flex-col">
-          <h3 className="truncate text-[15px] font-semibold text-foreground">{asker.role}</h3>
-          <span className="truncate text-xs text-fg-tertiary">
-            {[effort.name, asker.harness, `waiting ${wait}`].filter(Boolean).join(' · ')}
+        <strong className="truncate font-semibold text-foreground">{asker.role}</strong>
+        <span className="min-w-0 truncate text-fg-secondary">
+          · {effort.name}
+          {asker.todo && asker.todo.length >= 2 ? ` · ${asker.todo[0]}/${asker.todo[1]}` : ''}
+        </span>
+        <span className="ml-auto inline-flex shrink-0 items-center gap-0.5 text-xs text-fg-tertiary">
+          Context
+          <ChevronDown className="size-3.5 transition-transform group-open:rotate-180" />
+        </span>
+      </summary>
+      <div className="flex flex-col gap-3 border-t border-border-subtle px-3 py-3 text-[12.5px] text-fg-secondary">
+        {asker.mission && (
+          <div>
+            <strong className="font-semibold text-foreground">Mission: </strong>
+            {asker.mission}
+          </div>
+        )}
+        {asker.todo && asker.todo.length >= 2 && (
+          <div>
+            <div className="mb-1 flex items-center justify-between text-[11px] font-semibold tracking-[0.04em] text-fg-tertiary uppercase">
+              <span>
+                Progress · {asker.todo[0]} of {asker.todo[1]}
+              </span>
+            </div>
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-layer-2">
+              <div
+                className="h-full rounded-full bg-success"
+                style={{ width: `${Math.min(100, Math.round((asker.todo[0] / Math.max(1, asker.todo[1])) * 100))}%` }}
+              />
+            </div>
+            {asker.status && <p className="mt-1 text-xs text-fg-tertiary">{asker.status}</p>}
+          </div>
+        )}
+        <div>
+          <RailLabel>Where it sits</RailLabel>
+          <WhereItSits item={item} />
+        </div>
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-border-subtle pt-2 text-xs text-fg-tertiary">
+          {asker.harness && (
+            <span>
+              Harness: <span className="font-mono text-foreground">{asker.harness}</span>
+            </span>
+          )}
+          {project && (
+            <span>
+              Project: <span className="font-medium text-foreground">{project}</span>
+            </span>
+          )}
+          <span className="tabular-nums">
+            Waiting: <span className="font-medium text-foreground">{wait}</span>
           </span>
+          {item.priority && (
+            <span className="capitalize">
+              Priority: <span className="font-medium text-foreground">{item.priority}</span>
+            </span>
+          )}
+          {item.session && (
+            <Link to="/c/$session" params={{ session: item.session }} className="ml-auto font-medium text-fg-accent hover:underline">
+              Open session ↗
+            </Link>
+          )}
+        </div>
+      </div>
+    </details>
+  )
+}
+
+/** Right collapsible Context Rail shown on wide desktop (≥ 1180 px). */
+function ContextRail({ item, now }: { item: AttentionItem; now: number }) {
+  const effort = effortOf(item)
+  const asker = askerOf(item)
+  const wait = formatWaitSpan(Math.max(0, now - waitSinceMs(item)))
+  const project = effort.project ?? item.project
+  const task = useTask(item.task ?? '', item.task !== null)
+  const on = itemHome(item.task, useTasks().data, useMesh().data)
+  const pct =
+    asker.todo && asker.todo.length >= 2
+      ? Math.min(100, Math.round((asker.todo[0] / Math.max(1, asker.todo[1])) * 100))
+      : null
+
+  return (
+    <aside
+      data-testid="context-rail"
+      aria-label="Agent context"
+      className="hidden w-[276px] shrink-0 flex-col gap-5 overflow-y-auto border-l border-border-subtle bg-layer-1 px-5 py-5.5 min-[1180px]:flex"
+    >
+      <div className="flex items-center gap-2.5">
+        <span
+          aria-hidden
+          className={cn(
+            'inline-flex size-7 shrink-0 items-center justify-center rounded-[7px] text-xs font-bold text-primary-foreground',
+            effortBgClass(effort.hue),
+          )}
+        >
+          {effortGlyph(effort.hue)}
+        </span>
+        <div className="min-w-0 flex-1">
+          <div className="truncate text-sm font-semibold text-foreground">{asker.role}</div>
+          <div className="truncate text-xs text-fg-tertiary">{effort.name}</div>
         </div>
       </div>
 
-      {/* Mission */}
       {asker.mission && (
-        <section className="mt-4">
-          <SectionLabel>Mission</SectionLabel>
-          <p className="text-[13px] leading-relaxed text-foreground">{asker.mission}</p>
+        <section>
+          <RailLabel>Mission</RailLabel>
+          <p className="text-[12.5px] leading-[1.55] text-fg-secondary">{asker.mission}</p>
         </section>
       )}
 
-      {/* The request */}
-      <section className="mt-4">
-        <SectionLabel>The request</SectionLabel>
-        {item.detail ? (
-          <div className="rounded-lg border border-border-subtle bg-card px-2.5 py-2 font-mono text-xs leading-relaxed break-words text-foreground">
-            {item.kind === 'approval' ? `$ ${item.detail}` : item.detail}
+      {asker.todo && asker.todo.length >= 2 && pct !== null && (
+        <section>
+          <RailLabel>{`Progress · ${asker.todo[0]} of ${asker.todo[1]}`}</RailLabel>
+          <div className="my-1.5 h-1.5 w-full overflow-hidden rounded-full bg-layer-2">
+            <div className="h-full rounded-full bg-success transition-all" style={{ width: `${pct}%` }} />
           </div>
-        ) : null}
-        <p className="mt-1.5 text-xs leading-relaxed text-fg-secondary">{askLine}</p>
-        {outcomes.length > 0 && (
-          <div className="mt-2 grid grid-cols-[auto_1fr] gap-x-2 gap-y-0.5 text-xs text-fg-tertiary">
-            {outcomes.map((o) => (
-              <div key={o.action} className="contents">
-                <span className="font-semibold text-foreground">{o.label} →</span>
-                <span>{o.consequence}</span>
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
-
-      {/* Progress */}
-      {asker.todo && asker.todo.length >= 2 && (
-        <section className="mt-4">
-          <SectionLabel>{`Progress · ${asker.todo[0]} of ${asker.todo[1]}`}</SectionLabel>
-          <div className="h-1.5 w-full overflow-hidden rounded-full bg-layer-2">
-            <div
-              className="h-full rounded-full bg-success transition-all"
-              style={{ width: `${Math.min(100, Math.round((asker.todo[0] / Math.max(1, asker.todo[1])) * 100))}%` }}
-            />
-          </div>
-          {asker.status && <p className="mt-1.5 text-xs text-fg-secondary">Current: {asker.status}</p>}
+          {asker.status && <p className="text-xs leading-relaxed text-fg-tertiary">{asker.status}</p>}
         </section>
       )}
 
-      {/* Where it sits */}
-      <section className="mt-4">
-        <SectionLabel>Where it sits</SectionLabel>
+      {!asker.todo && asker.status && (
+        <section>
+          <RailLabel>Status</RailLabel>
+          <p className="text-[12.5px] leading-[1.55] text-fg-secondary">{asker.status}</p>
+        </section>
+      )}
+
+      <section>
+        <RailLabel>Where it sits</RailLabel>
         <WhereItSits item={item} />
       </section>
 
-      {/* Footer actions */}
-      <div className="mt-5 flex flex-wrap items-center gap-2 pt-2">
-        {item.session && (
-          <Button asChild size="xs" variant="outline">
-            <Link to="/c/$session" params={{ session: item.session }}>
-              <ExternalLink className="size-3.5" />
-              Open session
-            </Link>
-          </Button>
-        )}
-        <Button size="xs" variant="ghost" onClick={() => setFullScreen(true)}>
-          Full details
-        </Button>
-        <Button
-          size="xs"
-          variant="ghost"
-          aria-label="Copy link"
-          onClick={() => void copyDeepLink(attentionDeepLink(item.id), 'attention link')}
-        >
-          <Link2 className="size-3.5" />
-        </Button>
-      </div>
-    </div>
+      <section className="border-t border-border-subtle pt-3">
+        <RailLabel>Details</RailLabel>
+        <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 text-xs">
+          {asker.harness && (
+            <>
+              <dt className="text-fg-tertiary">Harness</dt>
+              <dd className="truncate text-right font-mono text-[11.5px] font-medium text-foreground">{asker.harness}</dd>
+            </>
+          )}
+          {project && (
+            <>
+              <dt className="text-fg-tertiary">Project</dt>
+              <dd className="truncate text-right font-medium text-foreground">{project}</dd>
+            </>
+          )}
+          <dt className="text-fg-tertiary">Waiting</dt>
+          <dd className="text-right font-medium tabular-nums text-foreground">{wait}</dd>
+          {item.priority && (
+            <>
+              <dt className="text-fg-tertiary">Priority</dt>
+              <dd className="text-right font-medium capitalize text-foreground">{item.priority}</dd>
+            </>
+          )}
+          {on && (
+            <>
+              <dt className="text-fg-tertiary">Home</dt>
+              <dd className="truncate text-right font-medium text-foreground">{on}</dd>
+            </>
+          )}
+          {item.task && (
+            <>
+              <dt className="text-fg-tertiary">Task</dt>
+              <dd className="truncate text-right font-medium text-foreground">
+                <Link to="/tasks/$id" params={{ id: item.task }} className="hover:underline">
+                  {item.task_key ?? task.data?.key ?? 'Open task'}
+                </Link>
+              </dd>
+            </>
+          )}
+        </dl>
+      </section>
+    </aside>
   )
 }
 
 /**
- * Design 248 §4.4: Phone peek sheet wrapped in `SafeChrome` (grab bar, asker header, Mission, Wants,
- * Waiting behind it, full screen detail, Open session).
+ * Variant B Full-Width Reading Focus view (exported as both `ReadingView` and `PeekPane` for compatibility
+ * with existing route/test imports).
  */
-export function PhonePeekSheet({ item, now, onClose }: { item: AttentionItem; now: number; onClose: () => void }) {
-  const effort = effortOf(item)
-  const asker = askerOf(item)
+export function ReadingView({ item, now }: { item: AttentionItem; now: number }) {
+  const navigate = useNavigate()
+  const view = useAttentionView()
+  const sidebar = useOptionalSidebar()
+  const mac = isMacDesktop()
+  const insideTile = useInsideTile()
+  const [railHidden, setRailHidden] = useState(false)
+  const [copied, setCopied] = useState(false)
+
+  // Flat ordered list of items across all visible inbox entries for stepper & J/K navigation.
+  const queue = useMemo(() => {
+    const flat = (view?.entries ?? []).flatMap(entryItems)
+    const index = flat.findIndex((x) => x.id === item.id)
+    const prevId = index > 0 ? (flat[index - 1]?.id ?? null) : null
+    const nextId = index >= 0 && index < flat.length - 1 ? (flat[index + 1]?.id ?? null) : null
+    const lane = laneOf(item)
+    const laneItems = flat.filter((x) => laneOf(x) === lane)
+    const laneIdx = laneItems.findIndex((x) => x.id === item.id)
+    return {
+      total: flat.length,
+      index,
+      prevId,
+      nextId,
+      laneLabel: LANE_LABEL[lane],
+      lanePos: laneIdx >= 0 ? laneIdx + 1 : index >= 0 ? index + 1 : 0,
+      laneTotal: laneIdx >= 0 ? laneItems.length : flat.length,
+    }
+  }, [view?.entries, item])
+
+  const goBack = () => void navigate({ to: '/attention', search: {} })
+  const goTo = (id: string | null) => {
+    if (!id) return
+    void navigate({ to: '/attention/$id', params: { id }, search: {} })
+  }
+
+  // Global keyboard shortcuts for reading focus: J/ArrowDown next, K/ArrowUp previous, Escape back to queue.
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return
+      const target = e.target instanceof Element ? e.target : null
+      if (e.key === 'Escape') {
+        if (e.shiftKey) return
+        if (target?.closest(ESC_BLOCKED)) return
+        e.preventDefault()
+        goBack()
+        return
+      }
+      if (target?.closest(STEP_BLOCKED)) return
+      const k = e.key.length === 1 ? e.key.toLowerCase() : e.key
+      if (k === 'j' || k === 'ArrowDown') {
+        if (queue.nextId) {
+          e.preventDefault()
+          goTo(queue.nextId)
+        }
+      } else if (k === 'k' || k === 'ArrowUp') {
+        if (queue.prevId) {
+          e.preventDefault()
+          goTo(queue.prevId)
+        }
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [queue.prevId, queue.nextId])
+
+  const copyLink = () => {
+    void copyDeepLink(attentionDeepLink(item.id), 'attention link').then((ok) => {
+      if (!ok) return
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 1500)
+    })
+  }
+
+  const inlineContext = useMemo(() => <InlineContextDisclosure item={item} now={now} />, [item, now])
+
   return (
-    <div className="fixed inset-0 z-50 flex flex-col justify-end bg-foreground/35" role="dialog" aria-modal="true" aria-label={asker.role}>
-      <button type="button" aria-label="Close details" className="min-h-14 flex-1 cursor-default" onClick={onClose} />
-      <SafeChrome
-        edges={['bottom', 'left', 'right']}
-        className="flex max-h-[85dvh] flex-col overflow-hidden rounded-t-[18px] border-t border-border-subtle bg-card shadow-xl"
+    <div data-testid="attention-reading-view" className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background">
+      {/* Top Queue & Breadcrumb Bar */}
+      <header
+        data-tauri-drag-region={(!insideTile && mac) || undefined}
+        className={cn(
+          'flex h-[52px] shrink-0 items-center gap-2 border-b border-border-subtle bg-layer-1 px-3 sm:h-12 sm:gap-2.5 sm:px-5',
+          !insideTile && mac && sidebar && cornerPad(sidebar),
+        )}
       >
-        <div className="flex shrink-0 flex-col items-center border-b border-border-subtle px-4 pt-2 pb-3">
-          <div aria-hidden className="mb-2.5 h-1.5 w-9 rounded-full bg-border-strong" />
-          <div className="flex w-full items-center gap-2.5">
-            <span
-              aria-hidden
-              className={cn(
-                'inline-flex size-6 shrink-0 items-center justify-center rounded-[6px] text-xs font-bold text-primary-foreground',
-                effortBgClass(effort.hue),
-              )}
+        {!insideTile && sidebar && !sidebar.isMobile && <SidebarLead />}
+        <button
+          type="button"
+          data-testid="reading-back"
+          onClick={goBack}
+          className="inline-flex h-[30px] shrink-0 items-center gap-1 rounded-[7px] border border-border-default bg-background pr-2.5 pl-1.5 text-[12.5px] font-medium text-foreground transition-colors hover:bg-layer-2"
+        >
+          <ChevronLeft className="size-3.5" />
+          Inbox
+        </button>
+
+        {queue.laneTotal > 0 && queue.lanePos > 0 && (
+          <div
+            role="group"
+            aria-label="Queue navigation"
+            data-testid="queue-stepper"
+            className="inline-flex shrink-0 items-center gap-0.5 rounded-[8px] border border-border-subtle bg-background p-0.5"
+          >
+            <button
+              type="button"
+              aria-label="Previous item"
+              title="Previous item (K / ↑)"
+              disabled={!queue.prevId}
+              onClick={() => goTo(queue.prevId)}
+              className="inline-flex size-6 items-center justify-center rounded-[6px] text-fg-secondary transition-colors hover:bg-layer-2 hover:text-foreground disabled:pointer-events-none disabled:opacity-35"
             >
-              {effortGlyph(effort.hue)}
+              <ChevronUp className="size-3.5" />
+            </button>
+            <span data-testid="queue-position" className="px-2 text-xs whitespace-nowrap text-fg-secondary tabular-nums">
+              <strong className="font-semibold text-foreground">
+                {queue.lanePos} of {queue.laneTotal}
+              </strong>
+              <span className="hidden sm:inline"> · {queue.laneLabel}</span>
             </span>
-            <div className="min-w-0 flex-1">
-              <div className="truncate text-base font-semibold text-foreground">{asker.role}</div>
-              <div className="truncate text-xs text-fg-tertiary">
-                {[effort.name, asker.harness, asker.todo ? `${asker.todo[0]} of ${asker.todo[1]}` : null].filter(Boolean).join(' · ')}
-              </div>
-            </div>
-            <Button type="button" size="icon-sm" variant="ghost" aria-label="Close" className="pointer-coarse:size-11" onClick={onClose}>
-              <X className="size-4" />
-            </Button>
+            <button
+              type="button"
+              aria-label="Next item"
+              title="Next item (J / ↓)"
+              disabled={!queue.nextId}
+              onClick={() => goTo(queue.nextId)}
+              className="inline-flex size-6 items-center justify-center rounded-[6px] text-fg-secondary transition-colors hover:bg-layer-2 hover:text-foreground disabled:pointer-events-none disabled:opacity-35"
+            >
+              <ChevronDown className="size-3.5" />
+            </button>
           </div>
+        )}
+
+        <span className="flex-1" />
+
+        <div className="flex shrink-0 items-center gap-1">
+          {item.session && (
+            <Button asChild size="xs" variant="ghost" className="hidden text-xs text-fg-secondary hover:text-foreground sm:inline-flex">
+              <Link to="/c/$session" params={{ session: item.session }}>
+                Open session
+                <ExternalLink className="size-3" />
+              </Link>
+            </Button>
+          )}
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            aria-pressed={!railHidden}
+            onClick={() => setRailHidden((x) => !x)}
+            className="hidden text-xs text-fg-secondary hover:text-foreground min-[1180px]:inline-flex"
+          >
+            {railHidden ? 'Show context' : 'Hide context'}
+          </Button>
+          <Button
+            type="button"
+            size="icon-sm"
+            variant="ghost"
+            aria-label="Copy link"
+            title="Copy link"
+            className="size-8 text-fg-secondary hover:bg-layer-2 hover:text-foreground"
+            onClick={copyLink}
+          >
+            {copied ? <Check className="size-3.5 text-success" /> : <Link2 className="size-3.5" />}
+          </Button>
         </div>
-        <div className="min-h-0 flex-1 overflow-y-auto">
-          <PeekPane item={item} now={now} />
+      </header>
+
+      {/* Main Reading Stage + Optional Collapsible Context Rail */}
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+          <ReadingContextSlot.Provider value={inlineContext}>
+            <Screen item={item} />
+          </ReadingContextSlot.Provider>
         </div>
-      </SafeChrome>
+        {!railHidden && <ContextRail item={item} now={now} />}
+      </div>
     </div>
   )
 }
+
+export const PeekPane = ReadingView
