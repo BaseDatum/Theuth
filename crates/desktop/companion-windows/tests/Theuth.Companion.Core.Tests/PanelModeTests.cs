@@ -89,4 +89,47 @@ public sealed class PanelModeTests
         var row = model.Item("active")!.Popover!.Rows.Single();
         Assert.Equal("2h", row.Age);
     }
+
+    [Fact]
+    public void PanelModel_OrderSortsUrgentHigherRankFirstWithinGroup()
+    {
+        var now = new DateTimeOffset(2026, 12, 7, 12, 0, 0, TimeSpan.Zero);
+        ulong Ms(int minsAgo) => (ulong)now.AddMinutes(-minsAgo).ToUnixTimeMilliseconds();
+        var items = new[]
+        {
+            new AttentionItem { Id = "normal-old", Kind = AttentionKind.FromRaw("ask"), Session = "s1", Rank = 2, WaitingSinceMs = Ms(10), AtMs = Ms(10), Title = "Normal old" },
+            new AttentionItem { Id = "urgent-new", Kind = AttentionKind.FromRaw("ask"), Session = "s2", Rank = 4, WaitingSinceMs = Ms(1), AtMs = Ms(1), Title = "Urgent new" },
+            new AttentionItem { Id = "urgent-old", Kind = AttentionKind.FromRaw("approval"), Session = "s3", Rank = 4, WaitingSinceMs = Ms(5), AtMs = Ms(5), Title = "Urgent old" },
+            new AttentionItem { Id = "done-high", Kind = AttentionKind.FromRaw("finished"), Session = "s4", Rank = 4, WaitingSinceMs = Ms(20), AtMs = Ms(20), Title = "Finished high" },
+            new AttentionItem { Id = "done-low", Kind = AttentionKind.FromRaw("finished"), Session = "s5", Rank = 1, WaitingSinceMs = Ms(30), AtMs = Ms(30), Title = "Finished low" },
+        };
+        var ordered = PanelModel.Order(items);
+        Assert.Equal(new[] { "urgent-old", "urgent-new", "normal-old", "done-high", "done-low" }, ordered.Select(i => i.Id).ToArray());
+    }
+
+    [Fact]
+    public void CardAnatomy_PropagatesIfWrongFromPacket()
+    {
+        var item = new AttentionItem
+        {
+            Id = "a1",
+            Kind = AttentionKind.FromRaw("decision"),
+            Session = "s1",
+            Title = "Run migration",
+            Decision = "d1",
+            AtMs = 1_700_000_000_000UL,
+        };
+        var packet = new Packet
+        {
+            Key = "p1",
+            Task = "t1",
+            Summary = "Apply schema v4",
+            IfWrong = "Will require manual rollback of table users.",
+        };
+        var card = Card.Make(item, packet: packet);
+        Assert.Equal("Will require manual rollback of table users.", card.IfWrong);
+        var anatomy = CardAnatomyModel.Make(card, position: 1, count: 1, agent: null, session: null, context: null, now: DateTimeOffset.UtcNow);
+        Assert.Equal("Will require manual rollback of table users.", anatomy.IfWrong);
+    }
 }
+

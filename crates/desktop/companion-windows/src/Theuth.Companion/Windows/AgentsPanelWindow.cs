@@ -550,7 +550,17 @@ internal sealed partial class AgentsPanelWindow : ToolWindow
                 index++;
             }
         }
-        content.Children.Add(new Border { Height = 10 });
+        content.Children.Add(new Border { Height = 1, Background = Theme.Brush(NativeLook.Divider, theme), Margin = new Thickness(0, 6, 0, 0) });
+        var hints = new TextBlock
+        {
+            Text = "J K move · Enter open · V talk · X stop · Esc close",
+            FontSize = CardChrome.Meta,
+            Foreground = Theme.Brush(NativeLook.TextTertiary, theme),
+            Margin = new Thickness(20, 6, 20, 8),
+            TextTrimming = TextTrimming.CharacterEllipsis,
+        };
+        AutomationProperties.SetAutomationId(hints, "agents-key-hints");
+        content.Children.Add(hints);
         content.Opacity = store.Connection == RpcClient.State.Open ? 1 : 0.7;
         Relayout();
         if (talkFocused || talkEditing) talkBox.Focus(FocusState.Programmatic);
@@ -755,9 +765,11 @@ internal sealed partial class AgentsPanelWindow : ToolWindow
             }
             return;
         }
+        bool criticalHold = store.Receipt is StoreModel.ReceiptRow.Holding h && h.Held.Action is CardAction.StopTree or CardAction.PauseDesk;
         receiptText.Text = l.Text;
         receiptText.Foreground = store.Receipt switch
         {
+            StoreModel.ReceiptRow.Holding when criticalHold => Theme.Brush(NativeLook.Critical, theme),
             StoreModel.ReceiptRow.Sent => Theme.Brush(NativeLook.Success, theme),
             StoreModel.ReceiptRow.Failed => Theme.Brush(NativeLook.Critical, theme),
             StoreModel.ReceiptRow.Stale => Theme.Brush(NativeLook.TextTertiary, theme),
@@ -768,7 +780,7 @@ internal sealed partial class AgentsPanelWindow : ToolWindow
         if (store.Receipt is StoreModel.ReceiptRow.Holding && store.UndoDelay > 0)
         {
             receiptBar.Width = Math.Max(0, PanelWidth * store.HoldRemaining / store.UndoDelay);
-            receiptBar.Background = Theme.Brush(NativeLook.Accent, theme); // the undo countdown: a progress fill, accent like ProgressBar
+            receiptBar.Background = Theme.Brush(criticalHold ? NativeLook.Critical : NativeLook.Accent, theme); // red for stop/pause hold, accent otherwise
             receiptBar.Visibility = Visibility.Visible;
         }
         else receiptBar.Visibility = Visibility.Collapsed;
@@ -817,6 +829,8 @@ internal sealed partial class AgentsPanelWindow : ToolWindow
         var r = ScreenRect;
         if (r.left != x || r.top != y || r.right - r.left != w || r.bottom - r.top != h) Place(new RectInt32(x, y, w, h));
     }
+
+    protected override void OnDpiChanged() => Relayout();
 
     public void Stop()
     {

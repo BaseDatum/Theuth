@@ -154,7 +154,7 @@ public static class CardAnatomyModel
             Bubbles = bubbles,
             Question = card.Question,
             Why = card.Why is { Length: > 0 } w ? w : null,
-            IfWrong = null,
+            IfWrong = card.IfWrong is { Length: > 0 } iw ? iw : null,
             Options = card.Options.Select(o => new OptionLine(o)).ToValueList(),
             MoreOptions = card.MoreOptions,
             Reply = reply_,

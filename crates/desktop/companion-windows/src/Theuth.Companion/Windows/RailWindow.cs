@@ -84,7 +84,7 @@ internal sealed partial class RailWindow : ToolWindow
 
     public bool Suspended => suspended;
 
-    public RailWindow(Store store, RailPresence presence, string side, bool visible)
+    public RailWindow(Store store, RailPresence presence, string side, bool visible, string display = "")
         : base("theuth rail strip", WINDOW_EX_STYLE.WS_EX_NOACTIVATE | WINDOW_EX_STYLE.WS_EX_LAYERED | WINDOW_EX_STYLE.WS_EX_TRANSPARENT,
                excludeFromCapture: !Flags.Shareable)
     {
@@ -93,6 +93,7 @@ internal sealed partial class RailWindow : ToolWindow
         suspended = !visible;
         Presence = presence;
         Side = CompanionSettings.EffectiveRailSide(side, separatePills: false); // the one strip is vertical only: Top degrades to right
+        Display = display ?? "";
         animate = SystemEffects.AnimationsOn;
         // W6 item 2 (A7): Thin acrylic on the layered rail window was TESTED on build-B (as-built W6 §2) and does not work —
         // the controller paints no material (the fallback colour, black over a white canvas) and attaching it drops the window
@@ -169,6 +170,8 @@ internal sealed partial class RailWindow : ToolWindow
 
     public string Side { get; private set; }
 
+    public string Display { get; private set; }
+
     public bool Collapsed => collapsed;
 
     /// <summary>The last foreground window that is not the companion's (the hand-back target, the panel's "previous").</summary>
@@ -186,10 +189,11 @@ internal sealed partial class RailWindow : ToolWindow
     public int MarkCount => views.Count;
 
     /// <summary>Settings › Rail changed (W3): apply live.</summary>
-    public void Apply(RailPresence presence, string side)
+    public void Apply(RailPresence presence, string side, string display = "")
     {
         Presence = presence;
         Side = CompanionSettings.EffectiveRailSide(side, separatePills: false); // the one strip is vertical only: Top degrades to right
+        Display = display ?? "";
         quietTimer?.Stop();
         quietTimer = null;
         if (collapsed && (presence == RailPresence.Expanded || (presence == RailPresence.SliverWhenQuiet && !store.Rail.Quiet))) SetCollapsed(false);
@@ -231,10 +235,9 @@ internal sealed partial class RailWindow : ToolWindow
         // 149 NATIVE: nothing painted over the Thin acrylic (134 W6's 82 % tint is gone); SolidBackgroundFillColorBase when there is none.
         root.Background = backdrop is null ? Theme.Brush(NativeLook.SolidBackgroundBase, theme) : Theme.Transparent;
         var rail = store.Rail;
-        var stack = new StackPanel { Spacing = 6, Padding = new Thickness(0, 10, 0, 10), HorizontalAlignment = HorizontalAlignment.Stretch };
+        var stack = new StackPanel { Spacing = 6, Padding = new Thickness(0, 10, 0, 10), HorizontalAlignment = HorizontalAlignment.Stretch, Opacity = RailStatus.RailOpacity(store.Connection) };
         var word = MarkGlyph.Wordmark(theme);
         word.HorizontalAlignment = HorizontalAlignment.Center;
-        if (store.Connection != RpcClient.State.Open) word.Opacity = 0.45; // the dim wordmark while the engine is away (§5.5)
         stack.Children.Add(word);
         if (rail.NeedsYouCount > 0)
         {
@@ -264,11 +267,11 @@ internal sealed partial class RailWindow : ToolWindow
                 Foreground = Theme.Brush(NativeLook.TextSecondary, theme), HorizontalAlignment = HorizontalAlignment.Center,
             });
         }
-        if (store.Connection != RpcClient.State.Open)
+        if (RailStatus.SettingsDotVisible(store.Connection))
         {
             var dot = new Microsoft.UI.Xaml.Shapes.Ellipse
             {
-                Width = 4, Height = 4, Fill = Theme.Brush(NativeLook.Critical, theme), HorizontalAlignment = HorizontalAlignment.Center,
+                Width = RailStatus.DisconnectedDotSize, Height = RailStatus.DisconnectedDotSize, Fill = Theme.Brush(NativeLook.Critical, theme), HorizontalAlignment = HorizontalAlignment.Center,
             };
             var state = store.Connection.ToString().ToLowerInvariant();
             ToolTipService.SetToolTip(dot, $"engine: {state}");
@@ -313,7 +316,7 @@ internal sealed partial class RailWindow : ToolWindow
             root.Measure(new global::Windows.Foundation.Size(wEpx, double.PositiveInfinity));
             hEpx = Math.Max(60, root.DesiredSize.Height);
         }
-        var wa = DisplayArea.Primary.WorkArea;
+        var wa = RailDisplays.WorkAreaFor(Display);
         int w = Math.Max(1, (int)Math.Round(wEpx * scale));
         int h = Math.Min(wa.Height, Math.Max(1, (int)Math.Round(hEpx * scale)));
         int x = Side == "left" ? wa.X : wa.X + wa.Width - w;

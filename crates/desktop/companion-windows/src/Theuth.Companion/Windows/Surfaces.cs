@@ -28,9 +28,9 @@ internal sealed class Surfaces : IDisposable
     private readonly bool probe;
     private readonly HostWindow host;
     private readonly Tray tray;
-    private readonly RailPillsWindow rail; // 149 WW2: the rail as separate pills
-    private readonly RailCapsuleWindow? capsule; // a2b8: the flag-gated single-capsule rail (null unless --rail-capsule)
-    private readonly RailWindow strip; // 149 §3.8 escape hatch (recheck N4): the pre-149 single strip, shown while Settings › Rail › Separate pills is off
+    private readonly RailPillsWindow rail; // non-default option: the rail as 4 separate pills
+    private readonly RailCapsuleWindow capsule; // default rail: single 46 epx capsule (Mac parity)
+    private readonly RailWindow strip; // non-default option: the pre-149 single 26 epx strip
     private readonly AttentionPanelWindow panel;
     private readonly AgentsPanelWindow agents; // 149 WW2 §3.2
     private PanelModeWindow? modePanel; // fix 2: created lazily by ModePanel when a panel mode opens (capsule flag or probe hook); disposed in Dispose(); // a2b8 stage 2: the chat / new chat / broadcast panel
@@ -53,7 +53,12 @@ internal sealed class Surfaces : IDisposable
         host.CloseRequested += () => quit(0);
         host.SystemChanged += msg =>
         {
-            if (msg == PInvoke.WM_DISPLAYCHANGE || msg == PInvoke.WM_SETTINGCHANGE) { rail?.Layout(); strip?.Layout(); }
+            if (msg == PInvoke.WM_DISPLAYCHANGE || msg == PInvoke.WM_SETTINGCHANGE)
+            {
+                if (capsule is { Suspended: false }) capsule.Layout();
+                if (rail is { Suspended: false }) rail.Layout();
+                if (strip is { Suspended: false }) strip.Layout();
+            }
         };
         // W6 item 3 (C13): the transparency / animation switches, live — the rail and the panel subscribe in their constructors.
         var effects = SystemEffects.Start(dispatcher, host);
@@ -70,10 +75,11 @@ internal sealed class Surfaces : IDisposable
         Hotkeys.Pressed += OnHotkey;
         store.InstallHotkeys(Hotkeys); // 149 WW1: raw global keys → Store.GlobalKeyPressed/Released (Store.WW1.cs)
 
-        // 149 WW2 (§3.1–3.3, D23): the pills rail replaces W2's strip and the peek card (an agent dot opens the agents panel).
+        // 149 WW2 (§3.1–3.3, D23) + Lane 1 capsule cutover: single capsule is default; pills and strip remain non-default options.
         store.InstallWw2();
-        rail = new RailPillsWindow(store, settings.RailPresence, settings.RailSide, visible: settings.RailPills, shape: settings.CollapsedShape);
-        strip = new RailWindow(store, settings.RailPresence, settings.RailSide, visible: !settings.RailPills);
+        var initialVis = RailVisibility.Decide(settings.EffectiveRailStyle, RailCapsuleInstall.CliOverride);
+        rail = new RailPillsWindow(store, settings.RailPresence, settings.RailSide, visible: initialVis.Pills, shape: settings.CollapsedShape, display: settings.RailDisplay);
+        strip = new RailWindow(store, settings.RailPresence, settings.RailSide, visible: initialVis.Strip, display: settings.RailDisplay);
         strip.MarkClicked += OnStripMark;
         panel = new AttentionPanelWindow(store) { ProbeMode = probe };
         agents = new AgentsPanelWindow(store, dispatcher) { ProbeMode = probe };
@@ -89,13 +95,29 @@ internal sealed class Surfaces : IDisposable
         legend = new LegendWindow(store);
         menu = new TrayMenu(host);
         rail.MoreClicked += at => { if (!probe) menu.Show(BuildMenu(), at); };
-        capsule = RailCapsuleInstall.TryCreate(store, settings.RailSide, rail, strip, new RailCapsuleInstall.Actions(
-            a => OpenInbox(a), a => OpenAgents(a, null), () => { if (!probe) store.Perform(Intent.AskBar); }, () => store.Perform(Intent.Settings), () => OpenPanelMode(PanelMode.Broadcast), () => OpenPanelMode(PanelMode.NewChat(null))));
-        if (capsule is not null)
-        {
-            capsule.SessionOpenRequested += id => OpenPanelMode(PanelMode.Chat(id));
-            capsule.ProjectChatRequested += project => OpenPanelMode(PanelMode.NewChat(project));
-        }
+        capsule = RailCapsuleInstall.Create(
+            store,
+            settings.RailPresence,
+            settings.RailSide,
+            settings.CollapsedShape,
+            settings.RailDisplay,
+            visible: initialVis.Capsule,
+            new RailCapsuleInstall.Actions(
+                a => OpenInbox(a),
+                a => OpenAgents(a, null),
+                () => { if (!probe) store.Perform(Intent.AskBar); },
+                () => store.Perform(Intent.Settings),
+                () => OpenPanelMode(PanelMode.Broadcast),
+                () => OpenPanelMode(PanelMode.NewChat(null))));
+        capsule.SessionOpenRequested += id => OpenPanelMode(PanelMode.Chat(id));
+        capsule.ProjectChatRequested += project => OpenPanelMode(PanelMode.NewChat(project));
+        capsule.SettingsMenuRequested += at => { if (!probe) menu.Show(BuildMenu(), at); };
+        capsule.Polled += () => capsule.SetActiveItem(
+            panel.OpenFromRail ? "inbox"
+            : agents.OpenFromRail ? "agents"
+            : modePanel is { IsOpen: true, CurrentModeKind: PanelModeKind.Broadcast } ? "broadcast"
+            : modePanel is { IsOpen: true, CurrentModeKind: PanelModeKind.NewChat } ? "newChat"
+            : null);
         SystemEffects.ApplyTransitions(legend.Hwnd, effects.AnimationsEnabled);
         effects.Changed += () => SystemEffects.ApplyTransitions(legend.Hwnd, effects.AnimationsEnabled);
 
@@ -175,9 +197,12 @@ internal sealed class Surfaces : IDisposable
     }
 
     /// <summary>a2b8 stage 2 (Mac <c>openChat</c> / <c>openNewChat</c> / <c>openBroadcast</c>): the panel in chat, new chat or broadcast mode; the same mode again closes it.</summary>
-    private PanelModeWindow ModePanel => modePanel ??= new PanelModeWindow(store, () => capsule?.Styles ?? Array.Empty<Theuth.Companion.Rpc.ProjectStyle>(),
+    private PanelModeWindow ModePanel => modePanel ??= new PanelModeWindow(
+        store,
+        () => RailCapsuleFixture.Enabled ? RailCapsuleFixture.Styles : capsule.Styles,
         () => RailCapsuleFixture.Enabled ? RailCapsuleFixture.Sessions(DateTimeOffset.Now) : store.Sessions,
-        () => RailCapsuleFixture.Enabled ? RailCapsuleFixture.Activity(DateTimeOffset.Now) : store.Activity);
+        () => RailCapsuleFixture.Enabled ? RailCapsuleFixture.Activity(DateTimeOffset.Now) : store.Activity,
+        card => { Log.Write("panel mode: point pressed"); PointRequested?.Invoke(card); });
 
     public void OpenPanelMode(PanelMode mode)
     {
@@ -243,18 +268,18 @@ internal sealed class Surfaces : IDisposable
         }
     }
 
-    /// <summary>W3: Settings changed — keys (hotkeys + grammar), undo delay, rail presence and side, applied live.</summary>
+    /// <summary>W3: Settings changed — keys (hotkeys + grammar), undo delay, rail style/presence/side/display, applied live.</summary>
     public void ApplySettings(CompanionSettings s)
     {
         store.Keys = s.Keys;
         store.UndoDelay = s.UndoDelay;
-        rail.Apply(s.RailPresence, s.RailSide, s.CollapsedShape);
-        strip.Apply(s.RailPresence, s.RailSide);
-        // 149 §3.8 escape hatch (recheck N4), live: one of the two rail windows is shown, the other suspended; with the a2b8 capsule on neither is (fix 1).
-        var vis = RailVisibility.Decide(capsule is not null, s.RailPills);
+        capsule.Apply(s.RailPresence, s.RailSide, s.CollapsedShape, s.RailDisplay);
+        rail.Apply(s.RailPresence, s.RailSide, s.CollapsedShape, s.RailDisplay);
+        strip.Apply(s.RailPresence, s.RailSide, s.RailDisplay);
+        var vis = RailVisibility.Decide(s.EffectiveRailStyle, RailCapsuleInstall.CliOverride);
+        if (vis.Capsule) capsule.Resume(); else capsule.Suspend();
         if (vis.Pills) rail.Resume(); else rail.Suspend();
         if (vis.Strip) strip.Resume(); else strip.Suspend();
-        capsule?.ApplySide(s.RailSide); // fix 1: the capsule follows the side setting
     }
 
     /// <summary>A mark on the strip rail (escape hatch): needs-you / finished marks open the Attention panel on their item; agent marks open the agents panel on their session.</summary>
@@ -316,9 +341,9 @@ internal sealed class Surfaces : IDisposable
     /// <summary>The window to give the foreground back to: <paramref name="fg"/> unless it is one of ours or the taskbar.</summary>
     private HWND PreviousFor(HWND fg) => fg.IsNull || Win32.IsOurs(fg) || Win32.IsShellChrome(fg) ? LiveRail.LastUserApp : fg;
 
-    /// <summary>The rail window that is shown now (pills, or the strip while the escape hatch is off): its foreground bookkeeping is the live one.</summary>
-    private (HWND LastUserApp, HWND LastForeign) LiveRail => (RailForegroundPick.Choose(capsule is not null, strip.Suspended, capsule?.LastForeign ?? default, rail.LastUserApp, strip.LastUserApp),
-        RailForegroundPick.Choose(capsule is not null, strip.Suspended, capsule?.LastForeign ?? default, rail.LastForeign, strip.LastForeign)); // fix 1: the live capsule's own LastForeign
+    /// <summary>The rail window that is shown now (capsule by default, or pills/strip when selected): its foreground bookkeeping is the live one.</summary>
+    private (HWND LastUserApp, HWND LastForeign) LiveRail => (RailForegroundPick.Choose(!capsule.Suspended, strip.Suspended, capsule.LastUserApp, rail.LastUserApp, strip.LastUserApp),
+        RailForegroundPick.Choose(!capsule.Suspended, strip.Suspended, capsule.LastForeign, rail.LastForeign, strip.LastForeign)); // fix 1: the live capsule's own LastForeign
 
     private void OnHotkey(KeyAction action)
     {
@@ -527,9 +552,9 @@ internal sealed class Surfaces : IDisposable
         Hotkeys.Dispose();
         tray.Dispose();
         SystemEffects.Current?.Dispose();
-        foreach (var w in new ToolWindow[] { legend, agents, panel, rail, strip })
+        foreach (var w in new ToolWindow?[] { legend, agents, panel, capsule, rail, strip })
         {
-            try { w.CloseForGood(); }
+            try { w?.CloseForGood(); }
             catch (Exception) { }
         }
         try { modePanel?.CloseForGood(); }

@@ -80,6 +80,9 @@ public sealed record Card
     /// <summary>The item can be cleared with E.</summary>
     public bool Clearable { get; set; }
 
+    /// <summary>149 W1: <c>Packet.if_wrong</c> (132 D2) — one italic line above the options.</summary>
+    public string? IfWrong { get; set; }
+
     public CardOption? Recommended => Options.FirstOrDefault(o => o.Recommended);
 
     public Uri? SessionUrl => Item.Session is { } s ? DeepLink.Session(s) : null;
@@ -96,6 +99,7 @@ public sealed record Card
             Model = agentModel,
             Question = item.Title,
             Why = item.Detail,
+            IfWrong = packet?.IfWrong is { Length: > 0 } iw ? iw : null,
         };
         switch (item.Kind.Tag)
         {

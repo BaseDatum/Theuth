@@ -270,9 +270,17 @@ internal sealed partial class SettingsWindow : Window
         AutomationProperties.SetAutomationId(shapeNeedsPills, "settings-rail-shape-caption");
         var presenceCaption = Caption(page, RailCaptions.Presence(v0.RailPresence, RailGeometry.EffectiveShape(v0.CollapsedShape, v0.RailPills)));
         AutomationProperties.SetAutomationId(presenceCaption, "settings-rail-presence-caption");
-        // 149 §3.8 (recheck N4): the escape hatch — off = the pre-149 single strip, applied live.
-        Toggle(page, "Separate pills", "settings-rail-pills", model.Value.RailPills, on => model.Update(s => s.RailPills = on));
-        Caption(page, "On: four pills — inbox, agents, actions, more. Off: the one 26 px strip from before (marks only; the Ask bar and point-and-say stay on their keys).");
+        // Rail style (capsule default, matching macOS; four separate pills and the 26 px strip stay as non-default options).
+        var style = Combo(page, "Rail style", "settings-rail-style",
+            new[] { ("capsule", "Single capsule"), ("pills", "Separate pills"), ("strip", "Single strip (26 px)") },
+            v0.EffectiveRailStyle.Raw(),
+            v =>
+            {
+                if (syncing) return;
+                var chosen = RailStyleText.FromRaw(v) ?? RailStyle.Capsule;
+                model.Update(s => { s.RailStyle = chosen.Raw(); s.RailPills = chosen.SupportsTopAndDot(); });
+            });
+        Caption(page, "Single capsule (default): Broadcast · Inbox · New chat · Agents | Active · Pinned · Projects | Settings. Separate pills: four pills. Single strip: the 26 px marks-only strip.");
         Caption(page, "Side and display apply on the next layout; the rail never takes focus.");
 
         void Pick(ComboBox box, string value)
@@ -287,16 +295,19 @@ internal sealed partial class SettingsWindow : Window
         railSync = () =>
         {
             var v = model.Value;
-            var dock = RailDockText.FromRaw(CompanionSettings.EffectiveRailSide(v.RailSide, v.RailPills));
-            var effective = RailGeometry.EffectiveShape(v.CollapsedShape, v.RailPills);
+            var railStyle = v.EffectiveRailStyle;
+            bool supportsTopAndDot = railStyle.SupportsTopAndDot();
+            var dock = RailDockText.FromRaw(CompanionSettings.EffectiveRailSide(v.RailSide, supportsTopAndDot));
+            var effective = RailGeometry.EffectiveShape(v.CollapsedShape, supportsTopAndDot);
             syncing = true;
-            Enable(side, "top", v.RailPills);
-            Enable(shape, "dot", v.RailPills);
+            Enable(side, "top", supportsTopAndDot);
+            Enable(shape, "dot", supportsTopAndDot);
             Pick(side, dock.Raw());
             Pick(shape, effective.Raw());
+            Pick(style, railStyle.Raw());
             syncing = false;
-            sideNeedsPills.Visibility = v.RailPills ? Visibility.Collapsed : Visibility.Visible;
-            shapeNeedsPills.Visibility = v.RailPills ? Visibility.Collapsed : Visibility.Visible;
+            sideNeedsPills.Visibility = supportsTopAndDot ? Visibility.Collapsed : Visibility.Visible;
+            shapeNeedsPills.Visibility = supportsTopAndDot ? Visibility.Collapsed : Visibility.Visible;
             topCaption.Visibility = dock == RailDock.Top ? Visibility.Visible : Visibility.Collapsed;
             presenceCaption.Text = RailCaptions.Presence(v.RailPresence, effective);
         };
