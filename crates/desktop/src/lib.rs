@@ -33,6 +33,8 @@ mod ios_engine;
 mod ios_keyboard;
 #[cfg(any(target_os = "ios", test))]
 mod ios_share_queue;
+#[cfg(any(target_os = "ios", test))]
+mod ios_widgets;
 #[cfg(target_os = "ios")]
 mod ios_voice;
 #[cfg(target_os = "ios")]
@@ -442,6 +444,18 @@ mod mobile {
                 crate::ios_share_queue::share_queue_ack,
                 #[cfg(target_os = "ios")]
                 crate::ios_share_queue::share_targets_sync,
+                #[cfg(target_os = "ios")]
+                crate::ios_widgets::widget_specs_sync,
+                #[cfg(target_os = "ios")]
+                crate::ios_widgets::widget_credentials_sync,
+                #[cfg(target_os = "ios")]
+                crate::ios_widgets::widget_push_token_read,
+                #[cfg(target_os = "ios")]
+                crate::ios_widgets::widget_actions_list,
+                #[cfg(target_os = "ios")]
+                crate::ios_widgets::widget_actions_ack,
+                #[cfg(target_os = "ios")]
+                crate::ios_widgets::widget_reload,
                 #[cfg(not(target_os = "ios"))]
                 crate::wb_capture
             ])
@@ -452,6 +466,8 @@ mod mobile {
                 crate::ios_call::init(app.handle());
                 #[cfg(target_os = "ios")]
                 crate::ios_share_queue::init(app.handle());
+                #[cfg(target_os = "ios")]
+                crate::ios_widgets::init(app.handle());
                 let builder =
                     WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                         .background_color(crate::page_background(system_dark()));
@@ -520,8 +536,10 @@ mod mobile {
             } => {
                 background::release();
                 crate::ios_share_queue::notify_changed(app);
+                crate::ios_widgets::notify_resumed(app);
             }
             RunEvent::Exit => {
+                crate::ios_widgets::shutdown();
                 crate::ios_share_queue::shutdown();
                 crate::ios_call::shutdown();
                 crate::ios_keyboard::unwatch_hardware_keyboard();

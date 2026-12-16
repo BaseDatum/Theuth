@@ -907,6 +907,7 @@ function Main({ initialConnection }: { initialConnection?: Promise<Connection> }
           }),
         ),
       )
+      mount(import('@/lib/ios-widgets').then((m) => m.installIosWidgets()))
     }
     return () => {
       disposed = true

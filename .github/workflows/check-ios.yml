@@ -94,3 +94,21 @@ jobs:
             -configuration debug \
             CODE_SIGNING_ALLOWED=NO \
             build
+
+      - name: Test & compile-check iOS Widget Extension
+        run: |
+          set -euo pipefail
+          swiftc \
+            crates/desktop/gen/apple/WidgetExtension/WidgetContract.swift \
+            crates/desktop/gen/apple/WidgetExtension/WidgetStore.swift \
+            crates/desktop/gen/apple/WidgetExtension/WidgetMailboxCrypto.swift \
+            crates/desktop/gen/apple/WidgetExtensionTests/WidgetExtensionTests.swift \
+            -o "$RUNNER_TEMP/widget-extension-tests"
+          "$RUNNER_TEMP/widget-extension-tests"
+          xcodebuild \
+            -project crates/desktop/gen/apple/desktop.xcodeproj \
+            -target WidgetExtension \
+            -sdk iphonesimulator \
+            -configuration debug \
+            CODE_SIGNING_ALLOWED=NO \
+            build

@@ -318,6 +318,83 @@ export const shareQueueAck = (itemId: string): Promise<boolean> =>
 /** Persist the target-picker snapshot (`targets.json`) into the App Group container; no-op off iOS. */
 export const shareTargetsSync = (snapshot: ShareTargetsSnapshot): Promise<void> =>
   isIos() ? invoke<void>('share_targets_sync', { snapshot }) : Promise.resolve()
+
+// iOS/iPadOS Agent Widgets App Group & Keychain bridge (`crates/desktop/src/ios_widgets.rs`). No-ops outside iOS.
+export type IosWidgetSpec = {
+  id: string
+  name: string
+  rev: number
+  families: string[]
+  layout: unknown
+  data?: unknown
+  refresh?: { min_interval_secs: number } | null
+  tap?: { open: string | null } | null
+  created_by?: string | null
+  updated_ms?: number | null
+}
+export type IosWidgetSnapshot = {
+  widget_id: string
+  rev: number
+  generated_ms: number
+  layout: unknown
+  data: unknown
+  stale_after_ms?: number | null
+  tap?: { open: string | null } | null
+}
+export type IosWidgetPushTokenRecord = {
+  token: string
+  app: string
+  topic: string
+  sandbox: boolean
+  widget_ids: string[]
+  updated_at_ms: number
+}
+export type IosQueuedWidgetAction = {
+  id: string
+  request_id: string
+  widget_id: string
+  deck: string
+  action: string
+  args?: Record<string, unknown> | null
+  created_at_ms: number
+}
+export type IosWidgetMailboxCredentials = {
+  engine_id: string
+  device_id: string
+  device_pub_b64: string
+  device_priv_b64: string
+  mailbox_key_b64?: string | null
+  mailbox_token_b64?: string | null
+  relay_url: string
+}
+
+/** Sync `WidgetSpec` list and optional `WidgetSnapshot`s into the App Group and reload WidgetKit timelines. */
+export const widgetSpecsSync = (specs: IosWidgetSpec[], snapshots?: IosWidgetSnapshot[]): Promise<void> =>
+  isIos() ? invoke<void>('widget_specs_sync', { specs, snapshots: snapshots ?? null }) : Promise.resolve()
+/** Persist paired engine credentials into the shared App Group Keychain for WidgetKit mailbox decryption. */
+export const widgetCredentialsSync = (credentials: IosWidgetMailboxCredentials | null): Promise<void> =>
+  isIos() ? invoke<void>('widget_credentials_sync', { credentials }) : Promise.resolve()
+/** Read the latest WidgetKit push token written by `TheuthWidgetPushHandler` / `WidgetCenter.currentPushInfo`. */
+export const widgetPushTokenRead = (): Promise<IosWidgetPushTokenRecord | null> =>
+  isIos() ? invoke<IosWidgetPushTokenRecord | null>('widget_push_token_read') : Promise.resolve(null)
+/** Pending `deck_action` widget button taps queued when the relay action uplink was unavailable. */
+export const widgetActionsList = (): Promise<IosQueuedWidgetAction[]> =>
+  isIos() ? invoke<IosQueuedWidgetAction[]>('widget_actions_list') : Promise.resolve([])
+/** Acknowledge a drained `deck_action` item, deleting its queued file from the App Group. */
+export const widgetActionsAck = (actionId: string): Promise<boolean> =>
+  isIos() ? invoke<boolean>('widget_actions_ack', { actionId }) : Promise.resolve(false)
+/** Trigger WidgetKit timeline reload (`kind` optional; omitted reloads all timelines). */
+export const widgetReload = (kind?: string): Promise<void> =>
+  isIos() ? invoke<void>('widget_reload', { kind: kind ?? null }) : Promise.resolve()
+/** Emitted when `WidgetExtension` updates the WidgetKit push token or the app resumes. */
+export const onIosWidgetPushToken = (cb: () => void): Promise<UnlistenFn> =>
+  isIos() ? on<null>('ios-widget-push-token', () => cb()) : Promise.resolve(() => {})
+/** Emitted when a widget `deck_action` button tap is queued for RPC drain. */
+export const onIosWidgetActionQueued = (cb: () => void): Promise<UnlistenFn> =>
+  isIos() ? on<null>('ios-widget-action-queued', () => cb()) : Promise.resolve(() => {})
+/** Emitted when an `open_url` widget button carries a non-`theuth://` external URL. */
+export const onIosWidgetOpenUrl = (cb: (url: string) => void): Promise<UnlistenFn> =>
+  isIos() ? on<string>('ios-widget-open-url', cb) : Promise.resolve(() => {})
 /** Fired on iOS when the Share Extension posts a Darwin notification or the app returns to foreground. */
 export const onIosShareQueueUpdated = (cb: () => void): Promise<UnlistenFn> =>
   isIos() ? on<null>('ios-share-queue-updated', () => cb()) : Promise.resolve(() => {})

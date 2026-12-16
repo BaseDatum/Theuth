@@ -112,6 +112,9 @@ IPA="$(find "$APPLE_DIR/build" -name '*.ipa' -type f | head -1 || true)"
 if ! unzip -l "$IPA" | grep -q 'PlugIns/ShareExtension.appex/'; then
   fail "built IPA is missing embedded PlugIns/ShareExtension.appex ($IPA)"
 fi
+if ! unzip -l "$IPA" | grep -q 'PlugIns/WidgetExtension.appex/'; then
+  fail "built IPA is missing embedded PlugIns/WidgetExtension.appex ($IPA)"
+fi
 
 echo
 echo "done:"
