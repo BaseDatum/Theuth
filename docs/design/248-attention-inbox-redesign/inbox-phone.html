@@ -1,0 +1,131 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>248 · Needs you — phone</title><link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet"><script>if(location.hash.indexOf('dark')>=0){document.documentElement.classList.add('dark')}</script><style>
+:root{
+ --background:#ffffff;--foreground:#17171c;--muted:#f4f4f6;--muted-foreground:#6b6b76;--card:#ffffff;--border:#e6e6ea;
+ --primary:#1f1f27;--primary-foreground:#ffffff;--accent:#f1f0f5;--radius:10px;--font-sans:"Inter",ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;
+ --danger:#c2410c;--danger-bg:#fff1ea;--warn:#a16207;--warn-bg:#fef7e0;--ok:#15803d;--ok-bg:#eaf8ee;--layer:#fafafb;
+ --e-violet:#7c3aed;--e-amber:#d97706;--e-teal:#0d9488;--e-blue:#2563eb;--e-pink:#db2777;--e-slate:#64748b;
+}
+.dark{
+ --background:#111114;--foreground:#ececf1;--muted:#1b1b20;--muted-foreground:#9a9aa6;--card:#17171b;--border:#2a2a31;
+ --primary:#ececf1;--primary-foreground:#111114;--accent:#202027;--layer:#141418;
+ --danger:#fb923c;--danger-bg:#2a1a12;--warn:#facc15;--warn-bg:#262011;--ok:#4ade80;--ok-bg:#112418;
+ --e-violet:#a78bfa;--e-amber:#fbbf24;--e-teal:#2dd4bf;--e-blue:#60a5fa;--e-pink:#f472b6;--e-slate:#94a3b8;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--background);color:var(--foreground);font-family:var(--font-sans);font-size:13px;line-height:1.45;-webkit-font-smoothing:antialiased}
+.muted{color:var(--muted-foreground)} .mono{font-family:ui-monospace,"SF Mono",Menlo,monospace;font-size:12px}
+.row{display:flex;align-items:center;gap:8px}.col{display:flex;flex-direction:column}.grow{flex:1;min-width:0}
+.btn{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 11px;border-radius:calc(var(--radius) - 3px);border:1px solid var(--border);background:var(--card);color:var(--foreground);font:500 12.5px var(--font-sans);white-space:nowrap}
+.btn.primary{background:var(--primary);color:var(--primary-foreground);border-color:var(--primary)}
+.btn.ghost{border-color:transparent;background:transparent;color:var(--muted-foreground)}
+.btn.danger{color:var(--danger)}
+.kbd{font:500 10.5px ui-monospace,Menlo,monospace;color:var(--muted-foreground);border:1px solid var(--border);border-bottom-width:2px;border-radius:4px;padding:0 4px;margin-left:2px}
+.tag{display:inline-flex;align-items:center;height:18px;padding:0 6px;border-radius:5px;font:600 10px var(--font-sans);letter-spacing:.04em;text-transform:uppercase}
+.tag.danger{background:var(--danger-bg);color:var(--danger)} .tag.warn{background:var(--warn-bg);color:var(--warn)} .tag.ok{background:var(--ok-bg);color:var(--ok)}
+.tag.soft{background:var(--muted);color:var(--muted-foreground)}
+.chip{display:inline-flex;align-items:center;gap:5px;height:22px;padding:0 8px;border-radius:999px;background:var(--muted);color:var(--muted-foreground);font-size:11.5px;font-weight:500}
+.dot{width:8px;height:8px;border-radius:50%;display:inline-block;flex:none}
+.glyph{width:22px;height:22px;border-radius:6px;display:inline-flex;align-items:center;justify-content:center;color:#fff;font-size:11px;font-weight:700;flex:none}
+.harness{font:500 10.5px ui-monospace,Menlo,monospace;color:var(--muted-foreground);border:1px solid var(--border);border-radius:4px;padding:0 4px}
+.card{background:var(--card);border:1px solid var(--border);border-radius:var(--radius)}
+.lane-h{display:flex;align-items:baseline;gap:8px;margin:22px 0 10px}
+.lane-h h2{font-size:13px;margin:0;font-weight:650;letter-spacing:.01em}
+.lane-h .n{font-weight:600;color:var(--muted-foreground)}
+.effort{overflow:hidden;margin-bottom:12px;position:relative}
+.effort:before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;background:var(--ec)}
+.eh{display:flex;align-items:center;gap:10px;padding:10px 14px 10px 16px;border-bottom:1px solid var(--border);background:var(--layer)}
+.eh .name{font-weight:650;font-size:13.5px}
+.chain{font-size:11.5px;color:var(--muted-foreground)} .chain b{color:var(--foreground);font-weight:600}
+.why{margin-left:auto;font-size:11.5px;font-weight:600;color:var(--danger);white-space:nowrap}
+.why.calm{color:var(--muted-foreground);font-weight:500}
+.req{padding:12px 14px 12px 16px;border-bottom:1px solid var(--border)} .req:last-child{border-bottom:0}
+.req.sel{background:var(--accent);box-shadow:inset 2px 0 0 var(--primary)}
+.asker{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.asker .role{font-weight:650;font-size:13px}
+.status{color:var(--muted-foreground);font-size:12px;font-style:italic}
+.prog{font:600 11px var(--font-sans);color:var(--muted-foreground);background:var(--muted);border-radius:4px;padding:0 5px}
+.ask{font-size:14px;margin:6px 0 4px;font-weight:500;line-height:1.4}
+.ask code,.mono-in{font-family:ui-monospace,Menlo,monospace;font-size:12.5px;background:var(--muted);padding:1px 5px;border-radius:4px}
+.out{display:grid;grid-template-columns:auto 1fr;gap:2px 8px;font-size:12px;color:var(--muted-foreground);margin:4px 0 8px}
+.out b{color:var(--foreground);font-weight:600}
+.assist{display:flex;align-items:center;gap:8px;margin-bottom:8px;font-size:11.5px}
+.double{display:inline-flex;gap:5px;align-items:center;color:var(--muted-foreground)}
+.double i{font-style:normal;font-weight:600;color:var(--foreground)}
+.acts{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.behind{margin-top:8px;font-size:11.5px;color:var(--muted-foreground);display:flex;gap:6px;align-items:center}
+.behind:before{content:"";width:10px;height:10px;border-left:1.5px solid var(--border);border-bottom:1.5px solid var(--border);border-bottom-left-radius:4px;margin:-6px 2px 0 4px}
+.line{display:flex;align-items:center;gap:8px;padding:9px 14px 9px 16px;border-bottom:1px solid var(--border);font-size:12.5px}
+.line:last-child{border-bottom:0}
+
+body{background:var(--muted);padding:28px;display:flex;gap:36px;justify-content:center;align-items:flex-start}
+.phone{width:390px;height:844px;border-radius:48px;border:10px solid #0b0b0e;background:var(--background);overflow:hidden;position:relative;box-shadow:0 20px 50px rgba(0,0,0,.18);flex:none}
+.sb{height:46px;display:flex;align-items:center;justify-content:space-between;padding:0 28px;font-weight:600;font-size:14px}
+.notch{position:absolute;top:10px;left:50%;transform:translateX(-50%);width:110px;height:30px;border-radius:20px;background:#0b0b0e}
+.scr{padding:0 14px}
+.ph{display:flex;align-items:center;gap:8px;margin:6px 2px 10px}
+.ph h1{font-size:26px;margin:0;font-weight:750;letter-spacing:-.02em}
+.seg3{display:grid;grid-template-columns:repeat(3,1fr);border:1px solid var(--border);border-radius:10px;padding:2px;background:var(--muted);margin-bottom:10px}
+.seg3 span{text-align:center;padding:6px 0;border-radius:8px;font-size:12.5px;font-weight:600;color:var(--muted-foreground)}
+.seg3 span.on{background:var(--card);color:var(--foreground);box-shadow:0 1px 2px rgba(0,0,0,.1)}
+.bigbrief{display:flex;align-items:center;gap:10px;background:var(--primary);color:var(--primary-foreground);border-radius:14px;padding:12px 14px;margin-bottom:12px}
+.bigbrief .ic{width:34px;height:34px;border-radius:50%;background:rgba(127,127,127,.25);display:flex;align-items:center;justify-content:center;font-size:16px}
+.bigbrief b{font-size:15px} .bigbrief small{display:block;opacity:.7;font-size:12px}
+.effort .eh{padding:9px 12px 9px 14px}
+.req{padding:11px 12px 12px 14px}
+.ask{font-size:14.5px}
+.pacts{display:grid;grid-template-columns:1fr 1fr auto;gap:8px;margin-top:8px}
+.pacts .btn{height:38px;justify-content:center;font-size:14px;border-radius:10px}
+.tabbar{position:absolute;bottom:0;left:0;right:0;height:78px;border-top:1px solid var(--border);background:var(--background);display:flex;justify-content:space-around;padding-top:10px;font-size:10.5px;color:var(--muted-foreground)}
+.tabbar div{display:flex;flex-direction:column;align-items:center;gap:3px}
+.tabbar .on{color:var(--foreground);font-weight:600}
+.sheet{position:absolute;left:0;right:0;bottom:0;top:120px;background:var(--card);border-radius:18px 18px 0 0;border-top:1px solid var(--border);box-shadow:0 -10px 40px rgba(0,0,0,.25);padding:8px 16px}
+.grab{width:38px;height:5px;border-radius:3px;background:var(--border);margin:0 auto 12px}
+.dim{position:absolute;inset:0;background:rgba(0,0,0,.35)}
+.t{font-size:10.5px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted-foreground);font-weight:600;margin:14px 0 6px}
+.cap{font-size:12px;text-align:center;color:var(--muted-foreground);margin-top:10px}
+</style></head><body><div class="phone"><div class="notch"></div><div class="sb"><span>9:41</span><span>●●● ▮</span></div><div class="scr">
+ <div class="ph"><h1>Needs you</h1><span class="grow"></span><span class="muted" style="font-size:12px">5 agents waiting</span></div>
+ <div class="bigbrief"><div class="ic">🎧</div><div><b>Brief me</b><small>4 stopped on you · about 2 min</small></div></div>
+ <div class="seg3"><span class="on">Stopped · 4</span><span>When you can · 3</span><span>Digest · 12</span></div>
+ <section class="card effort" style="--ec:var(--e-violet)">
+  <div class="eh"><span class="glyph" style="background:var(--e-violet)">◆</span><div class="col grow"><span class="name">Vault redesign</span><span class="chain">you ← theuth ← Vault lead</span></div><span class="why">2 agents · 11m</span></div>
+  <div class="req">
+   <div class="asker"><span class="dot" style="background:var(--e-violet)"></span><span class="role">Build fixer</span><span class="harness">claude-acp</span><span class="prog">3/7</span></div>
+   <div class="status" style="margin-top:2px">“Running cargo build after the schema split”</div>
+   <div class="ask">Wants to delete <code>target/</code> for a clean rebuild. <span class="tag danger">Destructive</span></div>
+   <div class="assist"><span class="double">double says <i>Allow</i></span><span class="tag warn">4 min left</span></div>
+   <div class="pacts"><button class="btn primary">Allow</button><button class="btn">Deny</button><button class="btn" style="width:44px">⋯</button></div>
+   <div class="behind">waiting: <b style="color:var(--foreground)">Test runner</b></div>
+  </div>
+  <div class="req">
+   <div class="asker"><span class="dot" style="background:var(--e-violet)"></span><span class="role">Migration writer</span><span class="prog">5/9</span></div>
+   <div class="ask" style="font-size:14px">Keep the v1 export endpoint one more release, or remove it now?</div>
+   <div class="pacts"><button class="btn primary" style="font-size:13px">Keep one release</button><button class="btn" style="font-size:13px">Remove now</button><button class="btn" style="width:44px">⋯</button></div>
+  </div>
+ </section>
+ <section class="card effort" style="--ec:var(--e-amber)">
+  <div class="eh"><span class="glyph" style="background:var(--e-amber)">▲</span><div class="col grow"><span class="name">Release v2.44</span><span class="chain">you ← Release captain</span></div><span class="why">2 agents · 3m</span></div>
+  <div class="req"><div class="asker"><span class="dot" style="background:var(--e-amber)"></span><span class="role">Release captain</span></div><div class="ask" style="font-size:14px">Push the tag and main to bd <span class="tag warn">Public</span></div></div>
+ </section>
+</div>
+<div class="tabbar"><div>💬<span>Chats</span></div><div class="on">●<span>Needs you</span></div><div>☰<span>Tasks</span></div><div>✎<span>Notes</span></div></div></div><div class="phone"><div class="notch"></div><div class="sb"><span>9:41</span><span>●●● ▮</span></div><div class="scr" style="opacity:.5">
+ <div class="ph"><h1>Needs you</h1></div>
+ <div class="bigbrief"><div class="ic">🎧</div><div><b>Brief me</b><small>4 stopped on you</small></div></div>
+</div>
+<div class="dim"></div>
+<div class="sheet">
+ <div class="grab"></div>
+ <div class="row"><span class="glyph" style="background:var(--e-amber)">▲</span><div class="col"><b style="font-size:16px">Release captain</b><span class="muted" style="font-size:12px">Release v2.44 · theuth · 6 of 8</span></div></div>
+ <div class="t">Mission</div><div style="font-size:14px">Cut v2.44.0: bump, tag, push and watch CI publish every platform and TestFlight.</div>
+ <div class="t">Wants</div>
+ <div class="ask" style="font-size:15px">Push the tag and main to <span class="mono-in">bd</span>. <span class="tag warn">Public</span></div>
+ <div class="diff" style="border:1px solid var(--border);border-radius:8px;padding:8px 10px;font:12px ui-monospace,Menlo,monospace">$ git push bd main --tags</div>
+ <div class="out" style="margin-top:10px"><b>Allow →</b><span>CI publishes all platforms and TestFlight (~25 min).</span><b>Deny →</b><span>the release stays local; iOS build waits.</span></div>
+ <div class="t">Waiting behind it</div>
+ <div class="row" style="font-size:13px"><span class="dot" style="background:var(--e-amber)"></span><b>CI watcher</b><span class="status">“Waiting for the tag”</span></div>
+ <div class="t">Last actions</div>
+ <div class="act muted" style="font-size:12.5px">commit “v2.44.0” · 1 min<br>edit CHANGELOG.md · 2 min</div>
+ <div class="pacts" style="margin-top:16px"><button class="btn primary">Allow</button><button class="btn">Deny</button><button class="btn" style="width:44px">⋯</button></div>
+ <div class="pacts" style="grid-template-columns:1fr 1fr;margin-top:8px"><button class="btn">Send back…</button><button class="btn">Later ▾</button></div>
+ <div class="cap">Allow on a public push asks once more by voice; on screen one press is enough.</div>
+</div></div></body></html>

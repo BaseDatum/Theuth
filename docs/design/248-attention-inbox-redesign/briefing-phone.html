@@ -1,0 +1,139 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>248 · Brief me — phone</title><link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet"><script>if(location.hash.indexOf('dark')>=0){document.documentElement.classList.add('dark')}</script><style>
+:root{
+ --background:#ffffff;--foreground:#17171c;--muted:#f4f4f6;--muted-foreground:#6b6b76;--card:#ffffff;--border:#e6e6ea;
+ --primary:#1f1f27;--primary-foreground:#ffffff;--accent:#f1f0f5;--radius:10px;--font-sans:"Inter",ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;
+ --danger:#c2410c;--danger-bg:#fff1ea;--warn:#a16207;--warn-bg:#fef7e0;--ok:#15803d;--ok-bg:#eaf8ee;--layer:#fafafb;
+ --e-violet:#7c3aed;--e-amber:#d97706;--e-teal:#0d9488;--e-blue:#2563eb;--e-pink:#db2777;--e-slate:#64748b;
+}
+.dark{
+ --background:#111114;--foreground:#ececf1;--muted:#1b1b20;--muted-foreground:#9a9aa6;--card:#17171b;--border:#2a2a31;
+ --primary:#ececf1;--primary-foreground:#111114;--accent:#202027;--layer:#141418;
+ --danger:#fb923c;--danger-bg:#2a1a12;--warn:#facc15;--warn-bg:#262011;--ok:#4ade80;--ok-bg:#112418;
+ --e-violet:#a78bfa;--e-amber:#fbbf24;--e-teal:#2dd4bf;--e-blue:#60a5fa;--e-pink:#f472b6;--e-slate:#94a3b8;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--background);color:var(--foreground);font-family:var(--font-sans);font-size:13px;line-height:1.45;-webkit-font-smoothing:antialiased}
+.muted{color:var(--muted-foreground)} .mono{font-family:ui-monospace,"SF Mono",Menlo,monospace;font-size:12px}
+.row{display:flex;align-items:center;gap:8px}.col{display:flex;flex-direction:column}.grow{flex:1;min-width:0}
+.btn{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 11px;border-radius:calc(var(--radius) - 3px);border:1px solid var(--border);background:var(--card);color:var(--foreground);font:500 12.5px var(--font-sans);white-space:nowrap}
+.btn.primary{background:var(--primary);color:var(--primary-foreground);border-color:var(--primary)}
+.btn.ghost{border-color:transparent;background:transparent;color:var(--muted-foreground)}
+.btn.danger{color:var(--danger)}
+.kbd{font:500 10.5px ui-monospace,Menlo,monospace;color:var(--muted-foreground);border:1px solid var(--border);border-bottom-width:2px;border-radius:4px;padding:0 4px;margin-left:2px}
+.tag{display:inline-flex;align-items:center;height:18px;padding:0 6px;border-radius:5px;font:600 10px var(--font-sans);letter-spacing:.04em;text-transform:uppercase}
+.tag.danger{background:var(--danger-bg);color:var(--danger)} .tag.warn{background:var(--warn-bg);color:var(--warn)} .tag.ok{background:var(--ok-bg);color:var(--ok)}
+.tag.soft{background:var(--muted);color:var(--muted-foreground)}
+.chip{display:inline-flex;align-items:center;gap:5px;height:22px;padding:0 8px;border-radius:999px;background:var(--muted);color:var(--muted-foreground);font-size:11.5px;font-weight:500}
+.dot{width:8px;height:8px;border-radius:50%;display:inline-block;flex:none}
+.glyph{width:22px;height:22px;border-radius:6px;display:inline-flex;align-items:center;justify-content:center;color:#fff;font-size:11px;font-weight:700;flex:none}
+.harness{font:500 10.5px ui-monospace,Menlo,monospace;color:var(--muted-foreground);border:1px solid var(--border);border-radius:4px;padding:0 4px}
+.card{background:var(--card);border:1px solid var(--border);border-radius:var(--radius)}
+.lane-h{display:flex;align-items:baseline;gap:8px;margin:22px 0 10px}
+.lane-h h2{font-size:13px;margin:0;font-weight:650;letter-spacing:.01em}
+.lane-h .n{font-weight:600;color:var(--muted-foreground)}
+.effort{overflow:hidden;margin-bottom:12px;position:relative}
+.effort:before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;background:var(--ec)}
+.eh{display:flex;align-items:center;gap:10px;padding:10px 14px 10px 16px;border-bottom:1px solid var(--border);background:var(--layer)}
+.eh .name{font-weight:650;font-size:13.5px}
+.chain{font-size:11.5px;color:var(--muted-foreground)} .chain b{color:var(--foreground);font-weight:600}
+.why{margin-left:auto;font-size:11.5px;font-weight:600;color:var(--danger);white-space:nowrap}
+.why.calm{color:var(--muted-foreground);font-weight:500}
+.req{padding:12px 14px 12px 16px;border-bottom:1px solid var(--border)} .req:last-child{border-bottom:0}
+.req.sel{background:var(--accent);box-shadow:inset 2px 0 0 var(--primary)}
+.asker{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.asker .role{font-weight:650;font-size:13px}
+.status{color:var(--muted-foreground);font-size:12px;font-style:italic}
+.prog{font:600 11px var(--font-sans);color:var(--muted-foreground);background:var(--muted);border-radius:4px;padding:0 5px}
+.ask{font-size:14px;margin:6px 0 4px;font-weight:500;line-height:1.4}
+.ask code,.mono-in{font-family:ui-monospace,Menlo,monospace;font-size:12.5px;background:var(--muted);padding:1px 5px;border-radius:4px}
+.out{display:grid;grid-template-columns:auto 1fr;gap:2px 8px;font-size:12px;color:var(--muted-foreground);margin:4px 0 8px}
+.out b{color:var(--foreground);font-weight:600}
+.assist{display:flex;align-items:center;gap:8px;margin-bottom:8px;font-size:11.5px}
+.double{display:inline-flex;gap:5px;align-items:center;color:var(--muted-foreground)}
+.double i{font-style:normal;font-weight:600;color:var(--foreground)}
+.acts{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.behind{margin-top:8px;font-size:11.5px;color:var(--muted-foreground);display:flex;gap:6px;align-items:center}
+.behind:before{content:"";width:10px;height:10px;border-left:1.5px solid var(--border);border-bottom:1.5px solid var(--border);border-bottom-left-radius:4px;margin:-6px 2px 0 4px}
+.line{display:flex;align-items:center;gap:8px;padding:9px 14px 9px 16px;border-bottom:1px solid var(--border);font-size:12.5px}
+.line:last-child{border-bottom:0}
+
+body{background:var(--muted);padding:28px;display:flex;gap:36px;justify-content:center;align-items:flex-start}
+.phone{width:390px;height:844px;border-radius:48px;border:10px solid #0b0b0e;background:var(--background);overflow:hidden;position:relative;box-shadow:0 20px 50px rgba(0,0,0,.18);flex:none}
+.sb{height:46px;display:flex;align-items:center;justify-content:space-between;padding:0 28px;font-weight:600;font-size:14px}
+.notch{position:absolute;top:10px;left:50%;transform:translateX(-50%);width:110px;height:30px;border-radius:20px;background:#0b0b0e}
+.scr{padding:0 14px}
+.ph{display:flex;align-items:center;gap:8px;margin:6px 2px 10px}
+.ph h1{font-size:26px;margin:0;font-weight:750;letter-spacing:-.02em}
+.seg3{display:grid;grid-template-columns:repeat(3,1fr);border:1px solid var(--border);border-radius:10px;padding:2px;background:var(--muted);margin-bottom:10px}
+.seg3 span{text-align:center;padding:6px 0;border-radius:8px;font-size:12.5px;font-weight:600;color:var(--muted-foreground)}
+.seg3 span.on{background:var(--card);color:var(--foreground);box-shadow:0 1px 2px rgba(0,0,0,.1)}
+.bigbrief{display:flex;align-items:center;gap:10px;background:var(--primary);color:var(--primary-foreground);border-radius:14px;padding:12px 14px;margin-bottom:12px}
+.bigbrief .ic{width:34px;height:34px;border-radius:50%;background:rgba(127,127,127,.25);display:flex;align-items:center;justify-content:center;font-size:16px}
+.bigbrief b{font-size:15px} .bigbrief small{display:block;opacity:.7;font-size:12px}
+.effort .eh{padding:9px 12px 9px 14px}
+.req{padding:11px 12px 12px 14px}
+.ask{font-size:14.5px}
+.pacts{display:grid;grid-template-columns:1fr 1fr auto;gap:8px;margin-top:8px}
+.pacts .btn{height:38px;justify-content:center;font-size:14px;border-radius:10px}
+.tabbar{position:absolute;bottom:0;left:0;right:0;height:78px;border-top:1px solid var(--border);background:var(--background);display:flex;justify-content:space-around;padding-top:10px;font-size:10.5px;color:var(--muted-foreground)}
+.tabbar div{display:flex;flex-direction:column;align-items:center;gap:3px}
+.tabbar .on{color:var(--foreground);font-weight:600}
+.sheet{position:absolute;left:0;right:0;bottom:0;top:120px;background:var(--card);border-radius:18px 18px 0 0;border-top:1px solid var(--border);box-shadow:0 -10px 40px rgba(0,0,0,.25);padding:8px 16px}
+.grab{width:38px;height:5px;border-radius:3px;background:var(--border);margin:0 auto 12px}
+.dim{position:absolute;inset:0;background:rgba(0,0,0,.35)}
+.t{font-size:10.5px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted-foreground);font-weight:600;margin:14px 0 6px}
+.cap{font-size:12px;text-align:center;color:var(--muted-foreground);margin-top:10px}
+
+.call{position:absolute;inset:0;background:linear-gradient(180deg,#1b1530,#0d0b14);color:#f2f0f7;padding:56px 22px 28px;display:flex;flex-direction:column}
+.dark .call{background:linear-gradient(180deg,#1b1530,#08070c)}
+.call .who{text-align:center} .call .who b{font-size:24px;font-weight:650} .call .who div{opacity:.65;font-size:14px;margin-top:2px}
+.cur{margin-top:20px;background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.12);border-radius:16px;padding:14px}
+.cur .k{font-size:11px;text-transform:uppercase;letter-spacing:.06em;opacity:.6;font-weight:600}
+.cur .say{font-size:16px;line-height:1.45;margin-top:6px}
+.cur .me{margin-top:10px;font-size:14px;opacity:.75}
+.rb{margin-top:12px;border-radius:12px;padding:10px 12px;background:rgba(251,146,60,.15);border:1px solid rgba(251,146,60,.6);font-size:14px}
+.callwave{display:flex;gap:3px;justify-content:center;align-items:center;height:30px;margin-top:14px}
+.callwave i{display:block;width:3px;border-radius:2px;background:#a78bfa}
+.keys{margin-top:auto;display:grid;grid-template-columns:repeat(3,1fr);gap:16px 0;justify-items:center}
+.key{display:flex;flex-direction:column;align-items:center;gap:6px;font-size:12px;opacity:.9}
+.key span{width:64px;height:64px;border-radius:50%;background:rgba(255,255,255,.14);display:flex;align-items:center;justify-content:center;font-size:22px}
+.key.end span{background:#ef4444}
+.tg{background:var(--muted);height:100%;display:flex;flex-direction:column}
+.tgh{display:flex;align-items:center;gap:10px;padding:8px 14px 10px;border-bottom:1px solid var(--border);background:var(--card)}
+.tgh .av2{width:36px;height:36px;border-radius:50%;background:var(--e-violet);color:#fff;display:flex;align-items:center;justify-content:center;font-weight:700}
+.msgs{padding:12px;display:flex;flex-direction:column;gap:8px;font-size:14px}
+.m{max-width:84%;border-radius:14px;padding:8px 11px;background:var(--card);border:1px solid var(--border)}
+.m.me{align-self:flex-end;background:#3b82f6;color:#fff;border-color:#3b82f6}
+.vn{display:flex;align-items:center;gap:8px}
+.vn .pl{width:30px;height:30px;border-radius:50%;background:var(--e-violet);color:#fff;display:flex;align-items:center;justify-content:center;font-size:12px;flex:none}
+.m.me .vn .pl{background:#fff;color:#3b82f6}
+.vn .w{display:flex;gap:2px;align-items:center;height:20px}
+.vn .w i{display:block;width:2px;border-radius:1px;background:currentColor;opacity:.6}
+.tb{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:6px}
+.tb span{text-align:center;border-radius:10px;background:var(--card);border:1px solid var(--border);padding:7px 0;font-size:13px;font-weight:600;color:#3b82f6}
+</style></head><body><div class="phone"><div class="notch"></div><div class="sb"><span>9:41</span><span>●●● ▮</span></div><div class="call">
+ <div class="who"><b>theuth</b><div>Briefing · 01:48 · item 3 of 4</div></div>
+ <div class="callwave"><i style="height:8px"></i><i style="height:14px"></i><i style="height:22px"></i><i style="height:12px"></i><i style="height:28px"></i><i style="height:18px"></i><i style="height:10px"></i><i style="height:24px"></i><i style="height:16px"></i><i style="height:8px"></i><i style="height:20px"></i><i style="height:12px"></i><i style="height:6px"></i><i style="height:14px"></i><i style="height:22px"></i><i style="height:10px"></i><i style="height:4px"></i></div>
+ <div class="cur">
+  <div class="k">▲ Release v2.44 · Release captain</div>
+  <div class="say">“Release captain wants to push the tag and main to bd — that's public. Allow, and CI publishes every platform and TestFlight. Deny, and the release stays local. Allow or deny?”</div>
+  <div class="me">You: “yeah go ahead”</div>
+  <div class="rb">Public push — <b>allow, right?</b><div style="opacity:.75;font-size:12.5px;margin-top:2px">Say “yes” or “no” · double-tap AirPods = yes</div></div>
+ </div>
+ <div style="text-align:center;font-size:12.5px;opacity:.6;margin-top:14px">Done: 2 · Needs screen: 1 · Left: 1</div>
+ <div class="keys">
+  <div class="key"><span>🎙</span>mute</div><div class="key"><span>↶</span>undo</div><div class="key"><span>⏭</span>skip</div>
+  <div class="key"><span>⏸</span>pause</div><div class="key"><span>☰</span>queue</div><div class="key end"><span>✕</span>end</div>
+ </div>
+</div></div><div class="phone"><div class="notch"></div><div class="sb"><span>9:41</span><span>●●● ▮</span></div><div class="tg">
+ <div class="tgh"><span class="muted" style="font-size:20px">‹</span><div class="av2">t</div><div class="col"><b>theuth</b><span class="muted" style="font-size:12px">bot</span></div></div>
+ <div class="msgs">
+  <div class="m me" style="font-size:14px">brief me</div>
+  <div class="m"><div class="vn"><span class="pl">▶</span><div class="w"><i style="height:5px"></i><i style="height:9px"></i><i style="height:14px"></i><i style="height:8px"></i><i style="height:17px"></i><i style="height:12px"></i><i style="height:6px"></i><i style="height:15px"></i><i style="height:10px"></i><i style="height:7px"></i><i style="height:13px"></i><i style="height:9px"></i><i style="height:5px"></i><i style="height:11px"></i><i style="height:16px"></i><i style="height:8px"></i><i style="height:4px"></i><i style="height:10px"></i><i style="height:13px"></i><i style="height:6px"></i></div><span class="muted" style="font-size:12px">0:27</span></div>
+   <div style="margin-top:6px;font-size:13.5px;line-height:1.5"><b>4 stopped on you</b> · 3 can wait<br>1 ◆ Build fixer — delete target/ <span class="tag danger">destr.</span><br>2 ◆ Migration writer — keep v1 export?<br>3 ▲ Release captain — push to bd <span class="tag warn">public</span><br>4 ● Channel setup — secret (screen only)</div></div>
+  <div class="m me"><div class="vn"><span class="pl">▶</span><div class="w" style="color:#fff"><i style="height:5px"></i><i style="height:9px"></i><i style="height:14px"></i><i style="height:8px"></i><i style="height:17px"></i><i style="height:12px"></i><i style="height:6px"></i><i style="height:15px"></i><i style="height:10px"></i><i style="height:7px"></i><i style="height:13px"></i><i style="height:9px"></i><i style="height:5px"></i><i style="height:11px"></i><i style="height:16px"></i><i style="height:8px"></i><i style="height:4px"></i><i style="height:10px"></i><i style="height:13px"></i><i style="height:6px"></i></div><span style="font-size:12px;opacity:.8">0:06</span></div><div style="font-size:12.5px;opacity:.85;margin-top:4px">“one allow, two keep it, three tomorrow”</div></div>
+  <div class="m"><div style="font-size:13.5px;line-height:1.5">2 ✓ kept one release<br>3 ⏰ tomorrow 9:00<br>1 deletes target/ — <b>allow?</b></div>
+   <div class="tb"><span>Yes, allow</span><span>No</span></div>
+   <div class="muted" style="font-size:11.5px;margin-top:6px">4 needs your screen · Undo for 2 and 3 in the app</div></div>
+ </div>
+</div></div></body></html>
