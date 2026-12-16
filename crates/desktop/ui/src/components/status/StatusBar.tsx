@@ -11,6 +11,7 @@ import { CloudCreatingChip } from '@/components/cloud/CloudStatusChip'
 import { StatusStrip } from '@/components/plugins/StatusStrip'
 import { EventsChip } from '@/components/public-share/EventsChip'
 import { PublicSharePill } from '@/components/public-share/PublicSharePill'
+import { DesktopViewingPill } from '@/components/window/DesktopViewingPill'
 import { BUCKETS, formatRate } from '@/store/event-rate'
 import { useNotices } from '@/store/notices'
 import { SPARK_COMPACT_W, SPARK_FULL_W, SPARK_H, isDown, secondsUntil, sparkPath } from './model'
@@ -52,6 +53,7 @@ function EngineBar({ defaultOpen }: { defaultOpen: boolean }) {
       slot={(open) => <NoticeSlot onOpen={open} after={down ? <Reconnect s={s} /> : null} />}
       right={
         <>
+          <DesktopViewingPill />
           <PublicSharePill />
           <EventsChip />
           <CloudCreatingChip />

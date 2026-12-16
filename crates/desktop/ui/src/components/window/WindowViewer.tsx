@@ -8,13 +8,17 @@
 import {
   AlertTriangle,
   AppWindow,
+  ChevronDown,
   ExternalLink,
+  Hand,
   Keyboard,
   Maximize2,
   Minimize2,
+  Monitor,
   MousePointer2,
   MousePointerClick,
   RotateCcw,
+  ZoomIn,
 } from 'lucide-react'
 import {
   type CSSProperties,
@@ -42,6 +46,7 @@ import {
   type ClientControlMsg,
   type CodecKind,
   type ControlMode,
+  type DisplayDescriptor,
   FrameType,
   type GeometryPayload,
   type HostPlatform,
@@ -56,6 +61,7 @@ import {
   decodeGeometryPayload,
   decodeWindowFrame,
   encodeClientControlFrame,
+  isDesktopWindowId,
   windowRpc,
 } from './wire'
 import {
@@ -373,6 +379,21 @@ export interface WindowToolbarProps {
   keyboardOpen: boolean
   showTouchModeToggle: boolean
   touchMode: TouchMode
+  /** Whole-desktop mode (`windowId` starts with `display-`): viewing is default, take control is explicit toggle. */
+  isDesktop?: boolean
+  /** Whether the user has explicitly toggled Take control in whole-desktop mode. */
+  desktopTakingControl?: boolean
+  /** Whether the host permits taking control in whole-desktop mode (policy + OS input permission). */
+  desktopCanControl?: boolean
+  /** Displays reported by `desktop_status` for multi-monitor switching. */
+  displays?: DisplayDescriptor[]
+  /** Active canonical display id (`display-1`, `display-2`, ...). */
+  activeDisplayId?: string
+  /** Current viewport pinch-zoom scale (1..4). */
+  zoom?: number
+  onSelectDisplay?: (displayId: string) => void
+  onToggleDesktopControl?: () => void
+  onResetZoom?: () => void
   onToggleTouchMode: () => void
   onToggleControlMode: () => void
   onToggleSyncSize: () => void
@@ -391,10 +412,19 @@ export function WindowToolbar(p: WindowToolbarProps) {
   const caps = p.capabilities
   const platform: HostPlatform = caps?.platform ?? 'macos'
   const keys = sendKeysForPlatform(platform)
+  const isDesktop = Boolean(p.isDesktop)
+  const desktopControlling = Boolean(isDesktop && p.desktopTakingControl && p.desktopCanControl)
   const canTakeControl = Boolean(p.interactive && caps?.take_control)
   const canBackground = caps?.background_input ?? true
   const canResize = caps?.resize ?? true
-  const inPlace = Boolean(p.degradedInplace || (caps && !caps.virtual_display))
+  const inPlace = !isDesktop && Boolean(p.degradedInplace || (caps && !caps.virtual_display))
+  const displays = p.displays ?? []
+  const activeDisplay =
+    displays.find((d) => d.id === p.activeDisplayId) ??
+    displays.find((d) => d.main) ??
+    displays[0] ??
+    null
+  const zoom = p.zoom ?? 1
 
   const dotColor =
     p.conn === 'connected'
@@ -406,6 +436,7 @@ export function WindowToolbar(p: WindowToolbarProps) {
   return (
     <div
       data-window-toolbar=""
+      data-desktop-mode={isDesktop || undefined}
       className={cn(
         'flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-border-subtle bg-elevated px-2 text-xs text-fg-secondary',
         p.showTouchModeToggle ? 'min-h-11' : 'h-9',
@@ -427,6 +458,21 @@ export function WindowToolbar(p: WindowToolbarProps) {
         </span>
       </span>
 
+      {/* Whole-desktop viewing/controlling state badge */}
+      {isDesktop && (
+        <span
+          data-desktop-control-state={desktopControlling ? 'controlling' : 'viewing'}
+          className={cn(
+            'shrink-0 rounded px-1.5 py-0.5 text-[11px] font-medium',
+            desktopControlling
+              ? 'bg-amber-500/20 text-amber-600 dark:text-amber-300'
+              : 'bg-layer-2 text-fg-tertiary',
+          )}
+        >
+          {desktopControlling ? 'controlling' : 'viewing'}
+        </span>
+      )}
+
       {inPlace && (
         <span
           data-window-inplace=""
@@ -437,7 +483,7 @@ export function WindowToolbar(p: WindowToolbarProps) {
         </span>
       )}
 
-      {p.clamped && p.logicalW > 0 && p.logicalH > 0 && (
+      {!isDesktop && p.clamped && p.logicalW > 0 && p.logicalH > 0 && (
         <span
           data-window-clamped=""
           className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 font-mono text-[11px] text-amber-600 tabular-nums dark:text-amber-400"
@@ -448,8 +494,64 @@ export function WindowToolbar(p: WindowToolbarProps) {
       )}
 
       <div className="ml-auto flex shrink-0 items-center gap-1">
+        {/* Multi-monitor Display Picker (whole-desktop mode) */}
+        {isDesktop && displays.length > 1 && p.onSelectDisplay && (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                size="xs"
+                variant="outline"
+                data-desktop-display-picker=""
+                title="Switch monitor"
+              >
+                <Monitor className="size-3" />
+                <span className="max-w-32 truncate">
+                  {activeDisplay ? activeDisplay.name : 'Display'}
+                </span>
+                <ChevronDown className="size-3 opacity-60" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              {displays.map((d) => {
+                const selected = d.id === activeDisplay?.id
+                return (
+                  <DropdownMenuItem
+                    key={d.id}
+                    data-desktop-display-option={d.id}
+                    onSelect={() => p.onSelectDisplay?.(d.id)}
+                  >
+                    <Monitor className="mr-1.5 size-3.5 shrink-0 text-fg-secondary" />
+                    <span className="min-w-0 flex-1 truncate">
+                      {d.name}
+                      {d.main ? ' (Primary)' : ''}
+                    </span>
+                    <span className="ml-2 font-mono text-[11px] text-fg-tertiary">
+                      {Math.round(d.width)}×{Math.round(d.height)}
+                    </span>
+                    {selected && <span className="ml-1.5 text-xs text-primary">●</span>}
+                  </DropdownMenuItem>
+                )
+              })}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
+
+        {/* Zoom reset pill when pinched zoomed */}
+        {isDesktop && zoom > 1.01 && p.onResetZoom && (
+          <Button
+            size="xs"
+            variant="secondary"
+            data-desktop-zoom-reset=""
+            onClick={p.onResetZoom}
+            title="Reset zoom to fit"
+          >
+            <ZoomIn className="size-3" />
+            {zoom.toFixed(1)}×
+          </Button>
+        )}
+
         {/* Wayland "Pick a window…" action */}
-        {p.showPickWindow && (
+        {!isDesktop && p.showPickWindow && (
           <Button
             size="xs"
             variant="outline"
@@ -462,8 +564,31 @@ export function WindowToolbar(p: WindowToolbarProps) {
           </Button>
         )}
 
-        {/* Capability-driven Take control toggle vs read-only HID indicator */}
-        {caps && !canBackground ? (
+        {/* Whole-desktop explicit Take control / Hand back toggle vs single-window control mode */}
+        {isDesktop ? (
+          <Button
+            size="xs"
+            data-desktop-take-control={desktopControlling ? 'on' : 'off'}
+            variant={desktopControlling ? 'default' : 'outline'}
+            className={cn(
+              desktopControlling &&
+                'border-amber-500/50 bg-amber-500 text-neutral-950 hover:bg-amber-400',
+            )}
+            disabled={!p.desktopCanControl || p.conn !== 'connected'}
+            aria-pressed={desktopControlling}
+            title={
+              p.desktopCanControl
+                ? desktopControlling
+                  ? 'Hand back control (return to view-only)'
+                  : 'Take control of pointer and keyboard on this desktop'
+                : 'Control is unavailable (view-only policy or missing input permission)'
+            }
+            onClick={p.onToggleDesktopControl}
+          >
+            {desktopControlling ? <Hand className="size-3" /> : <MousePointerClick className="size-3" />}
+            {desktopControlling ? 'Hand back' : 'Take control'}
+          </Button>
+        ) : caps && !canBackground ? (
           <span
             data-window-hid-readonly=""
             title={HID_REQUIRED_TOOLTIP}
@@ -497,24 +622,26 @@ export function WindowToolbar(p: WindowToolbarProps) {
           </span>
         )}
 
-        {/* Sync size toggle (disabled with tooltip when capabilities.resize === false) */}
-        <span
-          data-window-sync-wrap=""
-          title={canResize ? (p.syncSize ? 'Sync pane size to window (on)' : 'Scale to fit (Sync size off)') : RESIZE_DISABLED_TOOLTIP}
-        >
-          <Button
-            size="xs"
-            variant={p.syncSize && canResize ? 'secondary' : 'ghost'}
-            data-window-sync-size={canResize ? (p.syncSize ? 'on' : 'off') : 'disabled'}
-            disabled={!canResize}
-            aria-pressed={canResize && p.syncSize}
-            aria-label="Sync size"
-            onClick={p.onToggleSyncSize}
+        {/* Sync size toggle (single-window only) */}
+        {!isDesktop && (
+          <span
+            data-window-sync-wrap=""
+            title={canResize ? (p.syncSize ? 'Sync pane size to window (on)' : 'Scale to fit (Sync size off)') : RESIZE_DISABLED_TOOLTIP}
           >
-            {p.syncSize && canResize ? <Maximize2 className="size-3" /> : <Minimize2 className="size-3" />}
-            Sync size
-          </Button>
-        </span>
+            <Button
+              size="xs"
+              variant={p.syncSize && canResize ? 'secondary' : 'ghost'}
+              data-window-sync-size={canResize ? (p.syncSize ? 'on' : 'off') : 'disabled'}
+              disabled={!canResize}
+              aria-pressed={canResize && p.syncSize}
+              aria-label="Sync size"
+              onClick={p.onToggleSyncSize}
+            >
+              {p.syncSize && canResize ? <Maximize2 className="size-3" /> : <Minimize2 className="size-3" />}
+              Sync size
+            </Button>
+          </span>
+        )}
 
         {/* OS-appropriate Send Keys menu */}
         <DropdownMenu>
@@ -569,24 +696,27 @@ export function WindowToolbar(p: WindowToolbarProps) {
             aria-label="Trackpad mode"
             aria-pressed={p.touchMode === 'trackpad'}
             title="Trackpad: drag moves a cursor, tap clicks at the cursor"
+            disabled={isDesktop && !p.interactive}
             onClick={p.onToggleTouchMode}
           >
             <MousePointer2 className="size-5" />
           </Button>
         )}
 
-        {/* Pop out / Focus native window on host */}
-        <Button
-          size="icon-xs"
-          variant="ghost"
-          data-window-popout-focus=""
-          aria-label="Pop out and focus window"
-          title="Pop out / Focus native window"
-          disabled={!p.interactive || p.conn !== 'connected'}
-          onClick={p.onPopOutFocus}
-        >
-          <ExternalLink />
-        </Button>
+        {/* Pop out / Focus native window on host (single-window only) */}
+        {!isDesktop && (
+          <Button
+            size="icon-xs"
+            variant="ghost"
+            data-window-popout-focus=""
+            aria-label="Pop out and focus window"
+            title="Pop out / Focus native window"
+            disabled={!p.interactive || p.conn !== 'connected'}
+            onClick={p.onPopOutFocus}
+          >
+            <ExternalLink />
+          </Button>
+        )}
 
         {/* Reconnect */}
         <Button
@@ -691,12 +821,25 @@ export function WindowViewer({
   const [activeWindowId, setActiveWindowId] = useState(initialWindowId)
   const resolvedWindowIdRef = useRef(initialWindowId)
   const clickTrackerRef = useRef<ClickTracker>(createClickTracker())
+  const isDesktopView = isDesktopWindowId(activeWindowId)
+  const [desktopTakingControl, setDesktopTakingControl] = useState(false)
+  const [displays, setDisplays] = useState<DisplayDescriptor[]>([])
+  const [zoomState, setZoomState] = useState<{ zoom: number; panX: number; panY: number }>({
+    zoom: 1,
+    panX: 0,
+    panY: 0,
+  })
+  const zoomStateRef = useRef(zoomState)
+  zoomStateRef.current = zoomState
+
   useEffect(() => {
     setActiveWindowId(initialWindowId)
     resolvedWindowIdRef.current = initialWindowId
     clickTrackerRef.current.reset()
     firstFrameRef.current = false
     setFirstFrame(false)
+    setDesktopTakingControl(false)
+    setZoomState({ zoom: 1, panX: 0, panY: 0 })
   }, [initialWindowId])
 
   const [conn, setConn] = useState<WindowConnState>('connecting')
@@ -738,11 +881,33 @@ export function WindowViewer({
   const logicalSizeRef = useRef({ w: 0, h: 0 })
   logicalSizeRef.current = { w: logicalW, h: logicalH }
   const decodedSizeRef = useRef({ w: 0, h: 0 })
+  // Whole-desktop mode starts in view-only mode; zero input is sent until Take control is toggled.
+  const effectiveInteractive = isDesktopView ? interactive && desktopTakingControl : interactive
   const resizeCapRef = useRef(false)
-  resizeCapRef.current = Boolean(capabilities?.resize && syncSize && conn === 'connected' && interactive)
+  resizeCapRef.current = Boolean(
+    !isDesktopView && capabilities?.resize && syncSize && conn === 'connected' && effectiveInteractive,
+  )
 
   const rpc = useMemo(() => (client ? windowRpc(client) : null), [client])
   const sameMachine = Boolean(client?.loopback && !engine)
+
+  // Fetch attached displays for the multi-monitor Display Picker in whole-desktop mode.
+  useEffect(() => {
+    if (!isDesktopView || !rpc) {
+      setDisplays([])
+      return
+    }
+    let cancelled = false
+    void rpc
+      .desktopStatus(engine ?? null, false)
+      .then((status) => {
+        if (!cancelled) setDisplays(status.displays ?? [])
+      })
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [isDesktopView, rpc, engine, attempt])
 
   const sendControl = useCallback((msg: ClientControlMsg): boolean => {
     const sock = socketRef.current
@@ -757,12 +922,12 @@ export function WindowViewer({
 
   const sendInput = useCallback(
     (event: WindowInputEvent) => {
-      if (!interactive) return
+      if (!effectiveInteractive) return
       if (!sendControl({ op: 'input', event }) && rpc) {
         void rpc.windowInput(resolvedWindowIdRef.current, event, engine ?? null).catch(() => undefined)
       }
     },
-    [interactive, sendControl, rpc, engine],
+    [effectiveInteractive, sendControl, rpc, engine],
   )
 
   const applyOpenReply = useCallback(
@@ -947,6 +1112,7 @@ export function WindowViewer({
               } catch {
                 setClosedReason('window_closed')
               }
+              setDesktopTakingControl(false)
               setConn('closed')
               dead = true
               ch.close(1000)
@@ -1176,7 +1342,7 @@ export function WindowViewer({
   // for direct touch). Once the first frame has arrived and the pane is the active one; at most once per activation.
   const lastFocusAtRef = useRef(-Infinity)
   const requestFocus = useCallback(() => {
-    if (!interactive) return
+    if (!effectiveInteractive || isDesktopView) return
     const now = Date.now()
     if (now - lastFocusAtRef.current < FOCUS_GUARD_MS) return
     lastFocusAtRef.current = now
@@ -1185,7 +1351,7 @@ export function WindowViewer({
     if (sendControl({ op: 'focus', pop_out: false, warp_to })) return
     // The unary `window_focus` RPC has no pointer position: the fallback focuses without warp_to.
     if (rpc) void rpc.windowFocus(resolvedWindowIdRef.current, false, engine ?? null).catch(() => undefined)
-  }, [interactive, touchMode, sendControl, rpc, engine])
+  }, [effectiveInteractive, isDesktopView, touchMode, sendControl, rpc, engine])
   const requestFocusRef = useRef(requestFocus)
   requestFocusRef.current = requestFocus
   useEffect(() => {
@@ -1194,7 +1360,7 @@ export function WindowViewer({
 
   const handlePointerMove = useCallback(
     (e: ReactPointerEvent<HTMLDivElement>) => {
-      if (!interactive || e.pointerType === 'touch') return
+      if (!effectiveInteractive || e.pointerType === 'touch') return
       if (!moveGate.allowMove(e.target)) return
       const pt = projectPointer(e.clientX, e.clientY)
       if (!pt) return
@@ -1208,12 +1374,12 @@ export function WindowViewer({
         })
       }
     },
-    [interactive, projectPointer, sendInput, moveGate],
+    [effectiveInteractive, projectPointer, sendInput, moveGate],
   )
 
   const handlePointerDown = useCallback(
     (e: ReactPointerEvent<HTMLDivElement>) => {
-      if (!interactive || e.pointerType === 'touch') return
+      if (!effectiveInteractive || e.pointerType === 'touch') return
       const pt = projectPointer(e.clientX, e.clientY)
       if (!pt) return
       containerRef.current?.focus({ preventScroll: true })
@@ -1235,12 +1401,12 @@ export function WindowViewer({
         modifiers: modifiersOf(e),
       })
     },
-    [interactive, projectPointer, sendInput],
+    [effectiveInteractive, projectPointer, sendInput],
   )
 
   const handlePointerUp = useCallback(
     (e: ReactPointerEvent<HTMLDivElement>) => {
-      if (!interactive || e.pointerType === 'touch') return
+      if (!effectiveInteractive || e.pointerType === 'touch') return
       moveGate.endDrag()
       const button = mouseButtonOf(e.button)
       const clickCount = clickTrackerRef.current.onPointerUp(button, e.detail)
@@ -1255,7 +1421,7 @@ export function WindowViewer({
         modifiers: modifiersOf(e),
       })
     },
-    [interactive, projectPointer, sendInput, moveGate],
+    [effectiveInteractive, projectPointer, sendInput, moveGate],
   )
 
   // Non-passive native wheel listener so `preventDefault()` suppresses host/page scrolling (§4.2).
@@ -1263,7 +1429,7 @@ export function WindowViewer({
     const el = containerRef.current
     if (!el) return
     const onWheel = (e: WheelEvent) => {
-      if (!interactive) return
+      if (!effectiveInteractive) return
       const pt = projectPointer(e.clientX, e.clientY)
       if (!pt) return
       e.preventDefault()
@@ -1307,12 +1473,12 @@ export function WindowViewer({
     return () => {
       el.removeEventListener('wheel', onWheel)
     }
-  }, [interactive, projectPointer, sendInput])
+  }, [effectiveInteractive, projectPointer, sendInput])
 
   // Desktop keyboard input
   const handleKeyDown = useCallback(
     (e: ReactKeyboardEvent<HTMLDivElement>) => {
-      if (!interactive) return
+      if (!effectiveInteractive) return
       if (e.target === softInputRef.current) return
       e.preventDefault()
       sendInput({
@@ -1323,12 +1489,12 @@ export function WindowViewer({
         repeat: e.repeat,
       })
     },
-    [interactive, sendInput],
+    [effectiveInteractive, sendInput],
   )
 
   const handleKeyUp = useCallback(
     (e: ReactKeyboardEvent<HTMLDivElement>) => {
-      if (!interactive) return
+      if (!effectiveInteractive) return
       if (e.target === softInputRef.current) return
       e.preventDefault()
       sendInput({
@@ -1337,7 +1503,7 @@ export function WindowViewer({
         modifiers: modifiersOf(e),
       })
     },
-    [interactive, sendInput],
+    [effectiveInteractive, sendInput],
   )
 
   // iOS / touch gestures (§4.2). Direct mode: single tap, double tap, 450 ms long-press right click, 2-finger scroll.
@@ -1396,9 +1562,66 @@ export function WindowViewer({
     [runTrackpad],
   )
 
+  // Pinch-zoom & pan state for whole-desktop viewing on phone/touch screens (1×..4×).
+  const pinchStateRef = useRef<{
+    pinching: boolean
+    startDist: number
+    startZoom: number
+    lastMidX: number
+    lastMidY: number
+    panning: boolean
+    lastPanX: number
+    lastPanY: number
+  }>({
+    pinching: false,
+    startDist: 0,
+    startZoom: 1,
+    lastMidX: 0,
+    lastMidY: 0,
+    panning: false,
+    lastPanX: 0,
+    lastPanY: 0,
+  })
+
+  const clampPan = useCallback((panX: number, panY: number, zoom: number) => {
+    if (zoom <= 1) return { panX: 0, panY: 0 }
+    const el = containerRef.current
+    const maxX = el ? ((zoom - 1) * el.clientWidth) / 2 : 0
+    const maxY = el ? ((zoom - 1) * el.clientHeight) / 2 : 0
+    return {
+      panX: Math.max(-maxX, Math.min(maxX, panX)),
+      panY: Math.max(-maxY, Math.min(maxY, panY)),
+    }
+  }, [])
+
   const handleTouchStart = useCallback(
     (e: ReactTouchEvent<HTMLDivElement>) => {
-      if (!interactive) return
+      // Whole-desktop pinch-zoom & pan (always active while viewing, and 2-finger pinch in desktop mode).
+      if (isDesktopView) {
+        const ps = pinchStateRef.current
+        if (e.touches.length === 2) {
+          clearLongPress()
+          const t0 = e.touches[0]!
+          const t1 = e.touches[1]!
+          ps.pinching = true
+          ps.panning = false
+          ps.startDist = Math.max(1, Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY))
+          ps.startZoom = zoomStateRef.current.zoom
+          ps.lastMidX = (t0.clientX + t1.clientX) / 2
+          ps.lastMidY = (t0.clientY + t1.clientY) / 2
+          return
+        }
+        if (!effectiveInteractive) {
+          if (e.touches.length === 1 && zoomStateRef.current.zoom > 1.01) {
+            const t = e.touches[0]!
+            ps.panning = true
+            ps.lastPanX = t.clientX
+            ps.lastPanY = t.clientY
+          }
+          return
+        }
+      }
+      if (!effectiveInteractive) return
       if (touchMode === 'trackpad') return feedTrackpad(e.changedTouches, 'down')
       const st = touchStateRef.current
       clearLongPress()
@@ -1431,12 +1654,48 @@ export function WindowViewer({
         }
       }
     },
-    [interactive, touchMode, feedTrackpad, projectPointer, sendInput],
+    [isDesktopView, effectiveInteractive, touchMode, feedTrackpad, projectPointer, sendInput],
   )
 
   const handleTouchMove = useCallback(
     (e: ReactTouchEvent<HTMLDivElement>) => {
-      if (!interactive) return
+      if (isDesktopView) {
+        const ps = pinchStateRef.current
+        if (ps.pinching && e.touches.length === 2) {
+          e.preventDefault()
+          const t0 = e.touches[0]!
+          const t1 = e.touches[1]!
+          const dist = Math.max(1, Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY))
+          const midX = (t0.clientX + t1.clientX) / 2
+          const midY = (t0.clientY + t1.clientY) / 2
+          const nextZoom = Math.max(1, Math.min(4, ps.startZoom * (dist / ps.startDist)))
+          const dx = midX - ps.lastMidX
+          const dy = midY - ps.lastMidY
+          ps.lastMidX = midX
+          ps.lastMidY = midY
+          const clampedPan = clampPan(zoomStateRef.current.panX + dx, zoomStateRef.current.panY + dy, nextZoom)
+          setZoomState({ zoom: nextZoom, panX: clampedPan.panX, panY: clampedPan.panY })
+          return
+        }
+        if (!effectiveInteractive) {
+          if (ps.panning && e.touches.length === 1 && zoomStateRef.current.zoom > 1.01) {
+            e.preventDefault()
+            const t = e.touches[0]!
+            const dx = t.clientX - ps.lastPanX
+            const dy = t.clientY - ps.lastPanY
+            ps.lastPanX = t.clientX
+            ps.lastPanY = t.clientY
+            const clampedPan = clampPan(
+              zoomStateRef.current.panX + dx,
+              zoomStateRef.current.panY + dy,
+              zoomStateRef.current.zoom,
+            )
+            setZoomState({ zoom: zoomStateRef.current.zoom, panX: clampedPan.panX, panY: clampedPan.panY })
+          }
+          return
+        }
+      }
+      if (!effectiveInteractive) return
       if (touchMode === 'trackpad') return feedTrackpad(e.changedTouches, 'move')
       const st = touchStateRef.current
       if (e.touches.length === 2 && st.twoFinger) {
@@ -1471,12 +1730,22 @@ export function WindowViewer({
         }
       }
     },
-    [interactive, touchMode, feedTrackpad, projectPointer, sendInput],
+    [isDesktopView, effectiveInteractive, clampPan, touchMode, feedTrackpad, projectPointer, sendInput],
   )
 
   const handleTouchEnd = useCallback(
     (e: ReactTouchEvent<HTMLDivElement>) => {
-      if (!interactive) return
+      if (isDesktopView) {
+        const ps = pinchStateRef.current
+        if (ps.pinching || ps.panning) {
+          if (e.touches.length < 2) ps.pinching = false
+          if (e.touches.length === 0) ps.panning = false
+          touchStateRef.current.suppressUntil = Date.now() + SCROLL_SUPPRESS_MS
+          return
+        }
+        if (!effectiveInteractive) return
+      }
+      if (!effectiveInteractive) return
       if (touchMode === 'trackpad') return feedTrackpad(e.changedTouches, 'up')
       const st = touchStateRef.current
       clearLongPress()
@@ -1504,12 +1773,14 @@ export function WindowViewer({
       sendInput({ kind: 'mouse_down', x: pt.x, y: pt.y, button: 'left', click_count: clickCount, modifiers: mods })
       sendInput({ kind: 'mouse_up', x: pt.x, y: pt.y, button: 'left', click_count: clickCount, modifiers: mods })
     },
-    [interactive, touchMode, feedTrackpad, projectPointer, sendInput],
+    [isDesktopView, effectiveInteractive, touchMode, feedTrackpad, projectPointer, sendInput],
   )
 
   // The OS took the touches (system gesture, alert): nothing may click, and a held drag is released.
   const handleTouchCancel = useCallback(
     (e: ReactTouchEvent<HTMLDivElement>) => {
+      pinchStateRef.current.pinching = false
+      pinchStateRef.current.panning = false
       if (touchMode === 'trackpad') return feedTrackpad(e.changedTouches, 'cancel')
       const st = touchStateRef.current
       clearLongPress()
@@ -1588,6 +1859,35 @@ export function WindowViewer({
     })
   }, [])
 
+  const handleToggleDesktopControl = useCallback(() => {
+    if (!isDesktopView || !interactive) return
+    setDesktopTakingControl((prev) => {
+      const next = !prev
+      if (next) {
+        queueMicrotask(() => containerRef.current?.focus({ preventScroll: true }))
+      }
+      return next
+    })
+  }, [isDesktopView, interactive])
+
+  const handleSelectDisplay = useCallback((displayId: string) => {
+    if (displayId === activeWindowId) return
+    setActiveWindowId(displayId)
+    resolvedWindowIdRef.current = displayId
+    clickTrackerRef.current.reset()
+    firstFrameRef.current = false
+    setFirstFrame(false)
+    consecutiveFailuresRef.current = 0
+    setDesktopTakingControl(false)
+    setZoomState({ zoom: 1, panX: 0, panY: 0 })
+    setClosedReason(null)
+    setBannerError(null)
+  }, [activeWindowId])
+
+  const handleResetZoom = useCallback(() => {
+    setZoomState({ zoom: 1, panX: 0, panY: 0 })
+  }, [])
+
   const handleReconnect = useCallback(() => {
     consecutiveFailuresRef.current = 0
     setForceJpeg(false)
@@ -1630,7 +1930,11 @@ export function WindowViewer({
       : { left: `${cursor.x * 100}%`, top: `${cursor.y * 100}%` }
 
   return (
-    <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-neutral-950/90" data-window-viewer={activeWindowId}>
+    <div
+      className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-neutral-950/90"
+      data-window-viewer={activeWindowId}
+      data-desktop-controlling={isDesktopView && effectiveInteractive ? 'true' : undefined}
+    >
       <WindowToolbar
         conn={conn}
         codec={codec}
@@ -1638,7 +1942,7 @@ export function WindowViewer({
         logicalW={logicalW}
         logicalH={logicalH}
         clamped={clamped}
-        interactive={interactive}
+        interactive={effectiveInteractive}
         controlMode={controlMode}
         degradedInplace={degradedInplace}
         capabilities={capabilities}
@@ -1649,6 +1953,15 @@ export function WindowViewer({
         keyboardOpen={keyboardOpen}
         showTouchModeToggle={touchPrimary}
         touchMode={touchMode}
+        isDesktop={isDesktopView}
+        desktopTakingControl={desktopTakingControl}
+        desktopCanControl={interactive}
+        displays={displays}
+        activeDisplayId={activeWindowId}
+        zoom={zoomState.zoom}
+        onSelectDisplay={handleSelectDisplay}
+        onToggleDesktopControl={handleToggleDesktopControl}
+        onResetZoom={handleResetZoom}
         onToggleTouchMode={handleToggleTouchMode}
         onToggleControlMode={handleToggleControlMode}
         onToggleSyncSize={() => setSyncSize((s) => !s)}
@@ -1674,9 +1987,20 @@ export function WindowViewer({
       {/* Matte letterbox canvas viewport */}
       <div
         ref={containerRef}
-        tabIndex={interactive ? 0 : -1}
-        aria-label={initialTitle ? `Live window: ${initialTitle}` : 'Live native window'}
-        className="relative flex min-h-0 min-w-0 flex-1 items-center justify-center overflow-hidden bg-neutral-950/90 outline-none select-none touch-none"
+        tabIndex={effectiveInteractive ? 0 : -1}
+        aria-label={
+          initialTitle
+            ? isDesktopView
+              ? `Live desktop: ${initialTitle}`
+              : `Live window: ${initialTitle}`
+            : isDesktopView
+              ? 'Live remote desktop'
+              : 'Live native window'
+        }
+        className={cn(
+          'relative flex min-h-0 min-w-0 flex-1 items-center justify-center overflow-hidden bg-neutral-950/90 outline-none select-none touch-none',
+          isDesktopView && effectiveInteractive && 'ring-2 ring-inset ring-amber-500/70',
+        )}
         onContextMenu={(e) => e.preventDefault()}
         onPointerMove={handlePointerMove}
         onPointerDown={handlePointerDown}
@@ -1691,10 +2015,18 @@ export function WindowViewer({
         <canvas
           ref={canvasRef}
           className="h-full w-full object-contain"
+          style={
+            isDesktopView && (zoomState.zoom > 1.001 || zoomState.panX !== 0 || zoomState.panY !== 0)
+              ? {
+                  transform: `translate(${zoomState.panX}px, ${zoomState.panY}px) scale(${zoomState.zoom})`,
+                  transformOrigin: 'center center',
+                }
+              : undefined
+          }
         />
 
         {/* Trackpad mode: the virtual cursor. Positioned (never animated) over the painted content, kept while the stream reconnects. */}
-        {touchMode === 'trackpad' && (
+        {touchMode === 'trackpad' && effectiveInteractive && (
           <svg
             data-window-trackpad-cursor=""
             aria-hidden
@@ -1753,14 +2085,18 @@ export function WindowViewer({
           >
             <p className="max-w-md wrap-anywhere">
               {conn === 'closed'
-                ? closedReasonLabel(closedReason ?? 'window_closed')
+                ? isDesktopView && closedReason === 'revoked'
+                  ? 'Desktop viewing was stopped on the host'
+                  : closedReasonLabel(closedReason ?? 'window_closed')
                 : conn === 'failed'
-                  ? bannerError?.message ?? 'Could not connect to window'
+                  ? bannerError?.message ?? (isDesktopView ? 'Could not connect to desktop' : 'Could not connect to window')
                   : conn === 'reconnecting'
                     ? bannerError?.message
                       ? `Reconnecting… (${bannerError.message})`
                       : 'Reconnecting…'
-                    : 'Connecting to window…'}
+                    : isDesktopView
+                      ? 'Connecting to desktop…'
+                      : 'Connecting to window…'}
             </p>
             {(conn === 'failed' || conn === 'closed') && (
               <div className="flex items-center gap-2">
@@ -1768,7 +2104,7 @@ export function WindowViewer({
                   <RotateCcw className="size-3.5" />
                   Reconnect
                 </Button>
-                {capabilities?.platform === 'linux-wayland' && (
+                {!isDesktopView && capabilities?.platform === 'linux-wayland' && (
                   <Button size="sm" variant="secondary" onClick={handlePickWindow}>
                     <AppWindow className="size-3.5" />
                     Pick a window…
@@ -1781,7 +2117,7 @@ export function WindowViewer({
       </div>
 
       {/* Compact mobile/touch special keybar (§4.2) */}
-      {(needsTouchKeys || keyboardOpen) && interactive && (
+      {(needsTouchKeys || keyboardOpen) && effectiveInteractive && (
         <div
           data-window-touch-keybar=""
           className="flex shrink-0 items-center gap-1 overflow-x-auto border-t border-border-subtle bg-elevated px-2 py-1.5"

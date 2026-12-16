@@ -1,10 +1,11 @@
-import { AppWindow, PanelRight } from 'lucide-react'
+import { AppWindow, Monitor, PanelRight } from 'lucide-react'
 import { openWindowTile, type WindowProps } from '@/components/tiles/open'
 import { useTileHost } from '@/components/tiles/host'
 import { Button } from '@/components/ui/button'
 import { Sheet, SheetClose, SheetContent, SheetTitle } from '@/components/ui/sheet'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { WindowViewer } from '@/components/window/WindowViewer'
+import { isDesktopWindowId } from '@/components/window/wire'
 import { notify as toast } from '@/lib/notify'
 import { canPopout, openPopout } from '@/lib/popout'
 import { disclosureKey, useDisclosure } from '@/lib/tool-runs'
@@ -28,12 +29,12 @@ export type WindowCall = {
 }
 
 /**
- * 240 §3.1 receipt line:
- * `window view opened · <title> · tile window:<window_id>[?engine=<urlencoded_engine>&app=<urlencoded_app>&interactive=<true|false>]`
+ * 240 §3.1 receipt line (`show_window` or `show_desktop`):
+ * `(window|desktop) view opened · <title> · tile window:<window_id>[?engine=<urlencoded_engine>&app=<urlencoded_app>&interactive=<true|false>]`
  */
-const WINDOW_RECEIPT = /^window view opened · (.*) · tile window:([^\s?]+)(?:\?(\S+))?$/m
+const WINDOW_RECEIPT = /^(?:window|desktop) view opened · (.*) · tile window:([^\s?]+)(?:\?(\S+))?$/m
 
-const WINDOW_ID_PREFIXES = ['w-', 'hwnd-', 'x11-', 'wl-'] as const
+const WINDOW_ID_PREFIXES = ['w-', 'hwnd-', 'x11-', 'wl-', 'display-'] as const
 
 /**
  * Match Rust `winstream::split_engine_prefix` (240 §3.1):
@@ -124,6 +125,9 @@ export function WindowViewCard({ tool, session }: { tool: Tool; session: string 
   const shown = useHostTileOpen(host, 'window', tileKey)
   const failed = tool.result?.isError === true
   const running = !tool.interrupted && (tool.pending || !tool.result)
+  const isDesktop = Boolean(
+    tool.name === 'show_desktop' || (windowId && isDesktopWindowId(windowId)),
+  )
 
   const propsOf = (wid: string): WindowProps => ({
     windowId: wid,
@@ -155,10 +159,16 @@ export function WindowViewCard({ tool, session }: { tool: Tool; session: string 
       data-window-card={tileKey || undefined}
     >
       <div className="flex min-w-0 items-center gap-3">
-        <AppWindow className="size-5 shrink-0 text-fg-secondary" />
+        {isDesktop ? (
+          <Monitor className="size-5 shrink-0 text-fg-secondary" />
+        ) : (
+          <AppWindow className="size-5 shrink-0 text-fg-secondary" />
+        )}
         <div className="flex min-w-0 flex-1 flex-col">
           <div className="flex min-w-0 items-center gap-1.5">
-            <span className="truncate font-medium">{call.title || call.app || 'Window'}</span>
+            <span className="truncate font-medium">
+              {call.title || call.app || (isDesktop ? 'Desktop' : 'Window')}
+            </span>
             {call.engine && (
               <span
                 data-window-engine={call.engine}

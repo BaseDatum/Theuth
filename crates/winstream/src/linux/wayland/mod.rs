@@ -27,10 +27,10 @@ use tokio::sync::mpsc;
 
 use crate::frame::{Frame, GeometryPayload, REASON_WINDOW_CLOSED};
 use crate::host::{
-    ControlMode, ControlModeReply, DriverHostKind, EncoderBackend, Host, HostConfig, HostError,
-    HostPlatform, OpenedStream, QualityUpdate, StreamConfig, StreamMeta, WindowCapabilities,
-    WindowId, WindowInfo, WindowInputEvent, WindowInputReply, WindowResizeResult,
-    check_input_allowed,
+    CapturePermissionState, ControlMode, ControlModeReply, DisplayDescriptor, DriverHostKind,
+    EncoderBackend, Host, HostConfig, HostError, HostPlatform, OpenedStream, QualityUpdate,
+    StreamConfig, StreamMeta, WindowCapabilities, WindowId, WindowInfo, WindowInputEvent,
+    WindowInputReply, WindowResizeResult, check_input_allowed,
 };
 use crate::linux::encoder::{
     FrameEmitter, LinuxEncoder, StreamControlState, compute_logical_and_scale,
@@ -39,7 +39,8 @@ use crate::linux::encoder::{
 use crate::linux::wayland::eis::EisInputClient;
 use crate::linux::wayland::pipewire::PipeWireCapture;
 use crate::linux::wayland::portal::{
-    PortalSession, PortalStreamInfo, PortalTokenStore, SOURCE_TYPE_VIRTUAL, SOURCE_TYPE_WINDOW,
+    PortalSession, PortalStreamInfo, PortalTokenStore, SOURCE_TYPE_MONITOR, SOURCE_TYPE_VIRTUAL,
+    SOURCE_TYPE_WINDOW,
 };
 use crate::linux::wayland::wlr::{WlrCapture, WlrSupport, WlrVirtualInput};
 use crate::linux::wayland::wm::CompositorKind;
@@ -441,7 +442,9 @@ impl WaylandHost {
         config: StreamConfig,
     ) -> Result<OpenedStream, HostError> {
         let token_key = requested.to_string();
-        let source_types = if self.compositor == CompositorKind::KdeKwin {
+        let source_types = if requested.is_display() {
+            SOURCE_TYPE_MONITOR
+        } else if self.compositor == CompositorKind::KdeKwin {
             SOURCE_TYPE_WINDOW | SOURCE_TYPE_VIRTUAL
         } else {
             SOURCE_TYPE_WINDOW
@@ -537,16 +540,22 @@ impl WaylandHost {
                 }
             })
             .collect();
+        let is_display = requested.is_display();
         let resolved_wid = match requested {
             WindowId::Wayland(existing) => WindowId::Wayland(existing.clone()),
+            WindowId::Display(key) => WindowId::Display(key.clone()),
             _ => WindowId::Wayland(safe_suffix),
         };
 
         // On KWin portal streams, only advertise `resize = true` when a real KWin window ID is known.
-        let can_resize_window = match (&self.compositor, &resolved_wid) {
-            (CompositorKind::KdeKwin, WindowId::Wayland(id)) => wm::is_real_kwin_window_id(id),
-            (CompositorKind::KdeKwin, _) => false,
-            _ => true,
+        let can_resize_window = if is_display {
+            false
+        } else {
+            match (&self.compositor, &resolved_wid) {
+                (CompositorKind::KdeKwin, WindowId::Wayland(id)) => wm::is_real_kwin_window_id(id),
+                (CompositorKind::KdeKwin, _) => false,
+                _ => true,
+            }
         };
 
         let portal_logical_size = stream_info
@@ -570,9 +579,17 @@ impl WaylandHost {
             hex::encode(rand::random::<[u8; 6]>())
         );
 
-        let degraded_inplace = !is_virtual;
-        let title = format!("Wayland Window ({})", stream_info.node_id);
-        let app = "Wayland".to_owned();
+        let degraded_inplace = if is_display { false } else { !is_virtual };
+        let title = if is_display {
+            "Desktop".to_owned()
+        } else {
+            format!("Wayland Window ({})", stream_info.node_id)
+        };
+        let app = if is_display {
+            "Desktop".to_owned()
+        } else {
+            "Wayland".to_owned()
+        };
 
         // Fast zero-copy DMA-BUF path when `linux-gst` feature + `pipewiresrc` + VA-API/NVENC are available.
         // Wait for the pipeline to actually reach `Playing` before returning; on any startup error,
@@ -872,6 +889,29 @@ impl Host for WaylandHost {
         }
     }
 
+    async fn list_displays(&self) -> Result<Vec<DisplayDescriptor>, HostError> {
+        Ok(vec![DisplayDescriptor {
+            id: "display-1".to_owned(),
+            index: 1,
+            native_id: 1,
+            name: "Desktop (Wayland)".to_owned(),
+            main: true,
+            x: 0.0,
+            y: 0.0,
+            width: 1920.0,
+            height: 1080.0,
+            scale: 1.0,
+        }])
+    }
+
+    async fn capture_permission(&self, _prompt: bool) -> Result<CapturePermissionState, HostError> {
+        Ok(CapturePermissionState {
+            capture_granted: true,
+            input_granted: true,
+            reason: None,
+        })
+    }
+
     async fn open_stream(
         &self,
         window_id: &WindowId,
@@ -890,11 +930,11 @@ impl Host for WaylandHost {
                     }
                 }
             }
-            WindowId::Wayland(_) | WindowId::WaylandPick => {
+            WindowId::Wayland(_) | WindowId::WaylandPick | WindowId::Display(_) => {
                 self.open_portal_stream(window_id, config).await
             }
             other => Err(HostError::WindowNotFound(format!(
-                "Wayland host expects wl-<id> or wl-pick, got {other}"
+                "Wayland host expects wl-<id>, wl-pick, or display-<id>, got {other}"
             ))),
         }
     }
@@ -1014,7 +1054,7 @@ impl Host for WaylandHost {
 
         let wl_id = match window_id {
             WindowId::Wayland(id) => id.as_str(),
-            WindowId::WaylandPick => {
+            WindowId::WaylandPick | WindowId::Display(_) => {
                 let (actual_w, actual_h) = stream_snapshot
                     .map(|(w, h, _)| (w, h))
                     .unwrap_or((width, height));

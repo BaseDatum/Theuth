@@ -22,6 +22,7 @@ pub mod native;
 mod png;
 pub mod pointer;
 pub mod screen;
+pub mod show_desktop;
 pub mod show_window;
 pub mod tools;
 pub mod window_hub;
@@ -29,8 +30,9 @@ mod worker;
 /// Screens RPC server and client traits.
 pub mod rpc;
 pub use rpc::rpc_module;
-pub use show_window::{ComputerWindowEvent, ShowWindowArgs};
-pub use window_hub::{CallerKind, WindowHub};
+pub use show_desktop::{DisplayArg, ShowDesktopArgs};
+pub use show_window::{ComputerWindowEvent, DesktopViewingEvent, ShowWindowArgs};
+pub use window_hub::{CallerKind, DesktopStatus, WindowHub};
 #[cfg(not(target_os = "ios"))]
 pub use window_hub::{
     WindowAlpnHandler, WindowDialerSlot, WindowMeshDialer, handle_window_alpn, window_alpn_handler,
@@ -337,6 +339,8 @@ impl Message<CloseTree> for Computer {
 pub async fn declare_wire(rt: &Runtime) -> anyhow::Result<()> {
     use wire::RuntimeWire as _;
     rt.register_wire_event::<show_window::ComputerWindowEvent>()
+        .await?;
+    rt.register_wire_event::<show_window::DesktopViewingEvent>()
         .await?;
     Ok(())
 }

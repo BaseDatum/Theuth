@@ -22,16 +22,17 @@ use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, 
 use tokio_tungstenite::tungstenite::http::StatusCode;
 use tokio_util::sync::CancellationToken;
 use winstream::{
-    BridgedWindowStream, ClientControlMsg, ClosedPayload, ControlMode, ControlModeReply,
-    ErrorPayload, Frame, FrameHeader, FrameType, GeometryPayload, HEADER_LEN, HeldModifiers, Host,
-    HostConfig, HostError, HostPlatform, KeyModifiers, LocalHost, MAX_QUEUED_FRAMES, PointerTarget,
-    QualityUpdate,
-    REASON_APP_QUIT, RestoreJournal, StreamConfig, WindowBridge, WindowId,
-    WindowInfo, WindowInputEvent, WindowInputReply, WindowOpenReply, WindowOpenReq,
-    WindowResizeResult, WindowSummary, split_engine_prefix,
+    BridgedWindowStream, CapturePermissionState, ClientControlMsg, ClosedPayload, ControlMode,
+    ControlModeReply, DisplayDescriptor, ErrorPayload, Frame, FrameHeader, FrameType,
+    GeometryPayload, HEADER_LEN, HeldModifiers, Host, HostConfig, HostError, HostPlatform,
+    KeyModifiers, LocalHost, MAX_QUEUED_FRAMES, PointerTarget, QualityUpdate, REASON_APP_QUIT,
+    REASON_REVOKED, RestoreJournal, StreamConfig, WindowBridge, WindowId, WindowInfo,
+    WindowInputEvent, WindowInputReply, WindowOpenReply, WindowOpenReq, WindowResizeResult,
+    WindowSummary, split_engine_prefix,
 };
 
 use crate::ax::{self, AxFront};
+use crate::show_window::DesktopViewingEvent;
 use crate::tools::refuse_while_human_only;
 use crate::{ComputerConfig, RemoteWindowPolicy, WindowsVddMode};
 
@@ -66,6 +67,35 @@ const ALPN_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Maximum time a mesh client waits for `WindowOpenAck` after sending `WindowOpenReq`.
 #[cfg(not(target_os = "ios"))]
 const ALPN_OPEN_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Whole-desktop viewing availability, permissions, attached displays, and live viewer count
+/// for a mesh node (`desktop_status` RPC).
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct DesktopStatus {
+    /// True when the node has a display, capture permission is granted, and policy allows viewing.
+    pub available: bool,
+    /// True when at least one display is attached on this node.
+    pub has_display: bool,
+    /// True when the driver process holds OS screen capture permission.
+    pub capture_permission: bool,
+    /// True when the driver process holds OS input injection permission (Accessibility on macOS).
+    pub input_permission: bool,
+    /// True when taking control (interactive input) is permitted for this caller.
+    pub interactive: bool,
+    /// Human-readable reason when `!available` (e.g. no display, missing permission, policy off).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub reason: Option<String>,
+    /// Display platform reported by the node's driver, when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub platform: Option<HostPlatform>,
+    /// Attached displays on this node (primary first, 1-based `index`).
+    pub displays: Vec<DisplayDescriptor>,
+    /// Number of active whole-desktop viewer streams currently open on this node.
+    pub viewing_count: u32,
+}
 
 /// Authenticated caller classification for `computer.remote_windows` policy enforcement (240 §3.3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1088,12 +1118,16 @@ impl WindowHub {
         }
 
         let closed_frame = Frame::closed(REASON_APP_QUIT).ok();
+        let mut had_desktop_viewers = false;
         let (host_to_close, stream_ids, pending_releases, is_local) = {
             let mut state = self.state.lock().await;
             let mut ids = Vec::new();
             let mut releases: Vec<(WindowId, Vec<WindowInputEvent>)> = Vec::new();
             for (id, mut entry) in state.active_streams.drain() {
                 if !entry.remote_mesh {
+                    if entry.window_id.is_display() {
+                        had_desktop_viewers = true;
+                    }
                     ids.push(id);
                     let evs = entry.held_modifiers.drain_release_events();
                     if !evs.is_empty() {
@@ -1127,6 +1161,15 @@ impl WindowHub {
             }
         };
 
+        if had_desktop_viewers {
+            self.rt
+                .publish(DesktopViewingEvent::DesktopViewingChanged {
+                    active_viewers: 0,
+                    displays: Vec::new(),
+                })
+                .await;
+        }
+
         if let Some(host) = host_to_close {
             for (wid, evs) in pending_releases {
                 for ev in evs {
@@ -1147,6 +1190,151 @@ impl WindowHub {
     // -----------------------------------------------------------------------
     // High-level operations used by ScreensApi RPC, ShowWindowTool, WS, ALPN
     // -----------------------------------------------------------------------
+
+    /// Snapshot active local whole-desktop viewers `(count, sorted_display_ids)`.
+    async fn active_desktop_viewers(&self) -> (u32, Vec<String>) {
+        let state = self.state.lock().await;
+        let mut count = 0u32;
+        let mut displays = std::collections::BTreeSet::new();
+        for entry in state.active_streams.values() {
+            if !entry.remote_mesh && entry.window_id.is_display() {
+                count = count.saturating_add(1);
+                displays.insert(entry.window_id.to_string());
+            }
+        }
+        (count, displays.into_iter().collect())
+    }
+
+    async fn publish_desktop_viewing_changed(&self) {
+        let (active_viewers, displays) = self.active_desktop_viewers().await;
+        self.rt
+            .publish(DesktopViewingEvent::DesktopViewingChanged {
+                active_viewers,
+                displays,
+            })
+            .await;
+    }
+
+    /// Inspect whether whole-desktop viewing is available on this host, its attached displays,
+    /// OS capture/input permissions, and live viewer count (`desktop_status` RPC).
+    ///
+    /// When `prompt_permission` is `true` and capture permission is missing, asks the host
+    /// driver to surface the OS permission prompt on this node.
+    pub async fn desktop_status(
+        self: &Arc<Self>,
+        caller: CallerKind,
+        prompt_permission: bool,
+    ) -> Result<DesktopStatus, HostError> {
+        let (viewing_count, _) = self.active_desktop_viewers().await;
+        let policy_interactive = match check_read_policy(caller, self.cfg.remote_windows) {
+            Ok(i) => i,
+            Err(HostError::PermissionDenied(msg)) if caller == CallerKind::RemoteOwner => {
+                return Ok(DesktopStatus {
+                    available: false,
+                    has_display: true,
+                    capture_permission: false,
+                    input_permission: false,
+                    interactive: false,
+                    reason: Some(msg),
+                    platform: None,
+                    displays: Vec::new(),
+                    viewing_count,
+                });
+            }
+            Err(e) => return Err(e),
+        };
+
+        let (_gen_id, host, _dpid) = match self.acquire_host().await {
+            Ok(h) => h,
+            Err(e) => {
+                return Ok(DesktopStatus {
+                    available: false,
+                    has_display: false,
+                    capture_permission: false,
+                    input_permission: false,
+                    interactive: false,
+                    reason: Some(e.to_string()),
+                    platform: None,
+                    displays: Vec::new(),
+                    viewing_count,
+                });
+            }
+        };
+
+        let platform = Some(host.platform());
+        let perm = host
+            .capture_permission(prompt_permission)
+            .await
+            .unwrap_or(CapturePermissionState {
+                capture_granted: false,
+                input_granted: false,
+                reason: Some("Could not check screen capture permission".to_owned()),
+            });
+        let displays = host.list_displays().await.unwrap_or_default();
+        let has_display = !displays.is_empty();
+        let available = has_display && perm.capture_granted;
+        let reason = if !has_display {
+            Some(
+                perm.reason
+                    .unwrap_or_else(|| "No display attached on this node".to_owned()),
+            )
+        } else if !perm.capture_granted {
+            Some(
+                perm.reason
+                    .unwrap_or_else(|| "Screen capture permission is not granted on this node".to_owned()),
+            )
+        } else {
+            None
+        };
+
+        Ok(DesktopStatus {
+            available,
+            has_display,
+            capture_permission: perm.capture_granted,
+            input_permission: perm.input_granted,
+            interactive: available && policy_interactive && perm.input_granted,
+            reason,
+            platform,
+            displays,
+            viewing_count,
+        })
+    }
+
+    /// Immediately disconnect all active whole-desktop viewer streams on this node (invoked from
+    /// the local viewing indicator pill or tray menu). Returns how many streams were closed.
+    pub async fn stop_all_desktop_streams(self: &Arc<Self>) -> u32 {
+        let target_ids: Vec<String> = {
+            let state = self.state.lock().await;
+            state
+                .active_streams
+                .iter()
+                .filter_map(|(sid, entry)| {
+                    (!entry.remote_mesh && entry.window_id.is_display()).then(|| sid.clone())
+                })
+                .collect()
+        };
+        if target_ids.is_empty() {
+            return 0;
+        }
+        let revoked_frame = Frame::closed(REASON_REVOKED).ok();
+        {
+            let state = self.state.lock().await;
+            for sid in &target_ids {
+                if let Some(entry) = state.active_streams.get(sid)
+                    && let (Some(tx), Some(frame)) = (&entry.close_tx, &revoked_frame)
+                {
+                    let _ = tx.push(frame.clone());
+                }
+            }
+        }
+        let mut stopped = 0u32;
+        for sid in target_ids {
+            if self.teardown_active_stream(&sid).await {
+                stopped = stopped.saturating_add(1);
+            }
+        }
+        stopped
+    }
 
     /// Raw local window list including self flags (used by `show_window` to distinguish
     /// "refused: cannot open theuth's own window" from "window not found").
@@ -1324,6 +1512,9 @@ impl WindowHub {
                 let _ = host.send_input(&entry.window_id, ev).await;
             }
             let _ = host.close_stream(stream_id).await;
+        }
+        if !entry.remote_mesh && entry.window_id.is_display() {
+            self.publish_desktop_viewing_changed().await;
         }
         true
     }
@@ -1588,7 +1779,7 @@ impl WindowHub {
         driver_pid: Option<u32>,
         window_id: &WindowId,
     ) -> Result<(), HostError> {
-        if window_id.is_wayland_pick() {
+        if window_id.is_wayland_pick() || window_id.is_display() {
             return Ok(());
         }
         // Fast path: if this window is already an active verified NON-BROWSER stream, skip
@@ -1634,7 +1825,8 @@ impl WindowHub {
 
         let (gen_id, host, driver_pid) = self.acquire_host().await?;
         let mut is_browser = false;
-        if !window_id.is_wayland_pick() {
+        let is_display = window_id.is_display();
+        if !window_id.is_wayland_pick() && !is_display {
             // Fail closed when `list_windows` cannot enumerate or verify a non-`wl-pick` target.
             let windows = host.list_windows(None).await?;
             let Some(info) = windows.iter().find(|w| w.window_id == window_id) else {
@@ -1653,13 +1845,14 @@ impl WindowHub {
         let opened = host.open_stream(&window_id, stream_cfg).await?;
 
         // Re-verify after open (essential for Wayland `"wl-pick"` where target is picked interactively).
-        if is_theuth_app_or_id(&opened.meta.app, None)
-            || title_references_own_origin(&opened.meta.title, &self.origins)
+        if !is_display
+            && (is_theuth_app_or_id(&opened.meta.app, None)
+                || title_references_own_origin(&opened.meta.title, &self.origins))
         {
             let _ = host.close_stream(&opened.meta.stream_id).await;
             return Err(HostError::PermissionDenied(SELF_WINDOW_REFUSED.to_owned()));
         }
-        if is_browser_app(&opened.meta.app, None) {
+        if !is_display && is_browser_app(&opened.meta.app, None) {
             is_browser = true;
         }
         if window_id.is_wayland_pick()
@@ -1699,6 +1892,9 @@ impl WindowHub {
                     close_tx: Some(tx.clone()),
                 },
             );
+        }
+        if resolved_wid.is_display() {
+            self.publish_desktop_viewing_changed().await;
         }
 
         // Spawn bounded backpressure pump with bitrate step-down/recovery + IDR trigger (240 §3.6).
@@ -3214,6 +3410,9 @@ pub(crate) mod test_support {
         pub driver_host: DriverHostKind,
         pub capabilities: WindowCapabilities,
         pub windows: Mutex<Vec<WindowInfo>>,
+        pub displays: Mutex<Vec<DisplayDescriptor>>,
+        pub permission: Mutex<CapturePermissionState>,
+        pub prompt_calls: AtomicUsize,
         pub idr_requests: AtomicUsize,
         pub quality_updates: Mutex<Vec<QualityUpdate>>,
         pub inputs: Mutex<Vec<(WindowId, WindowInputEvent)>>,
@@ -3235,6 +3434,24 @@ pub(crate) mod test_support {
                 driver_host: DriverHostKind::Engine,
                 capabilities,
                 windows: Mutex::new(Vec::new()),
+                displays: Mutex::new(vec![DisplayDescriptor {
+                    id: "display-1".to_owned(),
+                    index: 1,
+                    native_id: 1,
+                    name: "Main Display".to_owned(),
+                    main: true,
+                    x: 0.0,
+                    y: 0.0,
+                    width: 1920.0,
+                    height: 1080.0,
+                    scale: 2.0,
+                }]),
+                permission: Mutex::new(CapturePermissionState {
+                    capture_granted: true,
+                    input_granted: true,
+                    reason: None,
+                }),
+                prompt_calls: AtomicUsize::new(0),
                 idr_requests: AtomicUsize::new(0),
                 quality_updates: Mutex::new(Vec::new()),
                 inputs: Mutex::new(Vec::new()),
@@ -3319,6 +3536,17 @@ pub(crate) mod test_support {
                 .cloned()
                 .collect();
             Ok(out)
+        }
+
+        async fn list_displays(&self) -> Result<Vec<DisplayDescriptor>, HostError> {
+            Ok(self.displays.lock().await.clone())
+        }
+
+        async fn capture_permission(&self, prompt: bool) -> Result<CapturePermissionState, HostError> {
+            if prompt {
+                self.prompt_calls.fetch_add(1, Ordering::Relaxed);
+            }
+            Ok(self.permission.lock().await.clone())
         }
 
         async fn open_stream(
@@ -4622,6 +4850,185 @@ mod tests {
         assert_eq!(
             classify_engine_target("unknown-box", Some("self-id"), Some("MacBook"), &peers),
             EngineTarget::NotFound
+        );
+    }
+
+    #[derive(kameo::Actor)]
+    struct ViewingSink(tokio::sync::mpsc::UnboundedSender<DesktopViewingEvent>);
+
+    impl kameo::message::Message<DesktopViewingEvent> for ViewingSink {
+        type Reply = ();
+
+        async fn handle(
+            &mut self,
+            ev: DesktopViewingEvent,
+            _: &mut kameo::message::Context<Self, ()>,
+        ) {
+            let _ = self.0.send(ev);
+        }
+    }
+
+    #[tokio::test]
+    async fn desktop_status_reports_displays_permissions_and_triggers_prompt() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = MockHost::macos_default();
+        let hub = WindowHub::with_host(
+            test_runtime(dir.path()),
+            &ComputerConfig::default(),
+            OwnOrigins::new("127.0.0.1:7777", None),
+            Arc::clone(&host) as Arc<dyn Host>,
+        );
+
+        let st = hub
+            .desktop_status(CallerKind::Local, false)
+            .await
+            .unwrap();
+        assert!(st.available);
+        assert!(st.has_display);
+        assert!(st.capture_permission);
+        assert!(st.input_permission);
+        assert!(st.interactive);
+        assert_eq!(st.displays.len(), 1);
+        assert_eq!(st.displays[0].id, "display-1");
+        assert_eq!(st.viewing_count, 0);
+        assert_eq!(host.prompt_calls.load(Ordering::Relaxed), 0);
+
+        // Missing capture permission -> unavailable with reason, and prompt_permission=true invokes prompt.
+        *host.permission.lock().await = CapturePermissionState {
+            capture_granted: false,
+            input_granted: true,
+            reason: Some("Screen Recording permission required".to_owned()),
+        };
+        let denied = hub
+            .desktop_status(CallerKind::Local, true)
+            .await
+            .unwrap();
+        assert!(!denied.available);
+        assert!(denied.has_display);
+        assert!(!denied.capture_permission);
+        assert_eq!(
+            denied.reason.as_deref(),
+            Some("Screen Recording permission required")
+        );
+        assert_eq!(host.prompt_calls.load(Ordering::Relaxed), 1);
+
+        // No displays attached -> unavailable with display-less reason.
+        *host.permission.lock().await = CapturePermissionState {
+            capture_granted: true,
+            input_granted: true,
+            reason: None,
+        };
+        host.displays.lock().await.clear();
+        let headless = hub
+            .desktop_status(CallerKind::Local, false)
+            .await
+            .unwrap();
+        assert!(!headless.available);
+        assert!(!headless.has_display);
+        assert!(
+            headless
+                .reason
+                .as_deref()
+                .unwrap_or_default()
+                .contains("No display")
+        );
+
+        // Remote policy `off` reports unavailable reason to remote owner.
+        let mut off_cfg = ComputerConfig::default();
+        off_cfg.remote_windows = RemoteWindowPolicy::Off;
+        let off_hub = WindowHub::with_host(
+            test_runtime(dir.path()),
+            &off_cfg,
+            OwnOrigins::new("127.0.0.1:7777", None),
+            Arc::clone(&host) as Arc<dyn Host>,
+        );
+        let remote_off = off_hub
+            .desktop_status(CallerKind::RemoteOwner, false)
+            .await
+            .unwrap();
+        assert!(!remote_off.available);
+        assert!(remote_off.reason.is_some());
+    }
+
+    #[tokio::test]
+    async fn desktop_stream_emits_viewing_indicator_events_and_stop_all_revokes_viewers() {
+        use kameo::actor::Spawn as _;
+        let _approval_guard = crate::tools::tests::APPROVAL_TEST_LOCK.read().await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let rt = test_runtime(dir.path());
+        crate::declare_wire(&rt).await.unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let sink = ViewingSink::spawn_with_mailbox(ViewingSink(tx), runtime::subscriber_mailbox());
+        rt.subscribe::<ViewingSink, DesktopViewingEvent>(&sink).await;
+
+        let host = MockHost::macos_default();
+        let hub = WindowHub::with_host(
+            rt,
+            &ComputerConfig::default(),
+            OwnOrigins::new("127.0.0.1:7777", None),
+            Arc::clone(&host) as Arc<dyn Host>,
+        );
+
+        let reply = hub
+            .open_window_rpc(
+                WindowOpenReq {
+                    window_id: "display-1".to_owned(),
+                    engine: None,
+                    codecs: vec![winstream::CodecKind::Jpeg],
+                    prefer_hevc: false,
+                    max_edge: None,
+                    fps: Some(30),
+                    scale: None,
+                },
+                CallerKind::Local,
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(!reply.stream_id.is_empty());
+        assert_eq!(reply.codec, winstream::CodecKind::Jpeg);
+
+        // Opening a whole-desktop stream emits DesktopViewingChanged with active_viewers=1.
+        let ev1 = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .expect("expected DesktopViewingChanged on open")
+            .unwrap();
+        assert_eq!(
+            ev1,
+            DesktopViewingEvent::DesktopViewingChanged {
+                active_viewers: 1,
+                displays: vec!["display-1".to_owned()],
+            }
+        );
+
+        // Input to display-1 passes through (never refused as self-window).
+        hub.send_input(
+            &WindowId::Display("1".to_owned()),
+            WindowInputEvent::Move { x: 100.0, y: 200.0 },
+            CallerKind::Local,
+        )
+        .await
+        .unwrap();
+        assert_eq!(host.inputs.lock().await.len(), 1);
+
+        // `desktop_status` reflects the live viewer count.
+        let st = hub.desktop_status(CallerKind::Local, false).await.unwrap();
+        assert_eq!(st.viewing_count, 1);
+
+        // `stop_all_desktop_streams` revokes active desktop streams and emits active_viewers=0.
+        let stopped = hub.stop_all_desktop_streams().await;
+        assert_eq!(stopped, 1);
+        let ev2 = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .expect("expected DesktopViewingChanged on stop")
+            .unwrap();
+        assert_eq!(
+            ev2,
+            DesktopViewingEvent::DesktopViewingChanged {
+                active_viewers: 0,
+                displays: Vec::new(),
+            }
         );
     }
 }

@@ -149,14 +149,16 @@ pub struct WindowIdError {
     pub reason: &'static str,
 }
 
-/// Canonical cross-platform native window identifier (§3.1).
+/// Canonical cross-platform native window or desktop-display identifier (§3.1).
 ///
 /// Grammar:
-/// - macOS: `"w-<CGWindowID>"` (decimal `u32`, e.g. `"w-42"`)
-/// - Windows: `"hwnd-<hex>"` (lowercase hex `HWND`, e.g. `"hwnd-1a04f2"`)
-/// - Linux X11: `"x11-<xid>"` (decimal `u32`, e.g. `"x11-2400007"`)
-/// - Linux Wayland: `"wl-<id>"` (compositor/portal id, e.g. `"wl-12"`)
+/// - macOS window: `"w-<CGWindowID>"` (decimal `u32`, e.g. `"w-42"`)
+/// - Windows window: `"hwnd-<hex>"` (lowercase hex `HWND`, e.g. `"hwnd-1a04f2"`)
+/// - Linux X11 window: `"x11-<xid>"` (decimal `u32`, e.g. `"x11-2400007"`)
+/// - Linux Wayland window: `"wl-<id>"` (compositor/portal id, e.g. `"wl-12"`)
 /// - Linux Wayland interactive portal picker sentinel: `"wl-pick"`
+/// - Whole desktop display: `"display-<id>"` (`"display-main"`, 1-based `"display-1"`,
+///   `"display-2"`, or Wayland monitor portal picker `"display-pick"`)
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum WindowId {
     /// macOS `CGWindowID` (`"w-<u32>"`).
@@ -169,6 +171,8 @@ pub enum WindowId {
     Wayland(String),
     /// Linux Wayland interactive `xdg-desktop-portal` window picker sentinel (`"wl-pick"`).
     WaylandPick,
+    /// Whole desktop display target (`"display-<id>"`, e.g. `"display-main"`, `"display-1"`).
+    Display(String),
 }
 
 impl WindowId {
@@ -179,7 +183,7 @@ impl WindowId {
             Self::MacOs(id) => Some(u64::from(*id)),
             Self::Windows(hwnd) => Some(*hwnd),
             Self::X11(xid) => Some(u64::from(*xid)),
-            Self::Wayland(_) | Self::WaylandPick => None,
+            Self::Wayland(_) | Self::WaylandPick | Self::Display(_) => None,
         }
     }
 
@@ -187,6 +191,29 @@ impl WindowId {
     #[must_use]
     pub const fn is_wayland_pick(&self) -> bool {
         matches!(self, Self::WaylandPick)
+    }
+
+    /// Returns `true` if this targets a whole desktop display (`"display-<id>"`).
+    #[must_use]
+    pub const fn is_display(&self) -> bool {
+        matches!(self, Self::Display(_))
+    }
+
+    /// Returns the display selector key after `"display-"` when this is a desktop target.
+    #[must_use]
+    pub fn display_key(&self) -> Option<&str> {
+        match self {
+            Self::Display(k) => Some(k.as_str()),
+            _ => None,
+        }
+    }
+
+    /// Returns the 1-based display index when this is `"display-<N>"` (`N >= 1`).
+    #[must_use]
+    pub fn display_index(&self) -> Option<u32> {
+        self.display_key()
+            .and_then(|k| k.parse::<u32>().ok())
+            .filter(|&n| n >= 1)
     }
 
     /// Expected [`HostPlatform`] family for this identifier.
@@ -197,6 +224,20 @@ impl WindowId {
             Self::Windows(_) => HostPlatform::Windows,
             Self::X11(_) => HostPlatform::LinuxX11,
             Self::Wayland(_) | Self::WaylandPick => HostPlatform::LinuxWayland,
+            Self::Display(_) => {
+                #[cfg(target_os = "macos")]
+                {
+                    HostPlatform::Macos
+                }
+                #[cfg(target_os = "windows")]
+                {
+                    HostPlatform::Windows
+                }
+                #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+                {
+                    HostPlatform::LinuxX11
+                }
+            }
         }
     }
 }
@@ -209,6 +250,7 @@ impl fmt::Display for WindowId {
             Self::X11(xid) => write!(f, "x11-{xid}"),
             Self::Wayland(id) => write!(f, "wl-{id}"),
             Self::WaylandPick => f.write_str("wl-pick"),
+            Self::Display(id) => write!(f, "display-{id}"),
         }
     }
 }
@@ -226,6 +268,18 @@ impl FromStr for WindowId {
         }
         if s == "wl-pick" {
             return Ok(Self::WaylandPick);
+        }
+        if let Some(rest) = s.strip_prefix("display-") {
+            if rest.is_empty() {
+                return Err(err("display id missing after 'display-'"));
+            }
+            if !rest
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+            {
+                return Err(err("display id contains invalid characters"));
+            }
+            return Ok(Self::Display(rest.to_owned()));
         }
         if let Some(rest) = s.strip_prefix("w-") {
             if rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_digit()) {
@@ -279,7 +333,7 @@ impl FromStr for WindowId {
             return Ok(Self::Wayland(rest.to_owned()));
         }
         Err(err(
-            "expected prefix 'w-', 'hwnd-', 'x11-', 'wl-', or 'wl-pick'",
+            "expected prefix 'w-', 'hwnd-', 'x11-', 'wl-', 'wl-pick', or 'display-'",
         ))
     }
 }
@@ -305,8 +359,8 @@ impl<'de> Deserialize<'de> for WindowId {
 
 /// Split an optional `"<engine>:<window_id>"` prefix (§3.1).
 ///
-/// Only splits when the part after `:` starts with a recognized window-ID prefix
-/// (`w-`, `hwnd-`, `x11-`, `wl-`), so raw IDs without an engine prefix pass
+/// Only splits when the part after `:` starts with a recognized window/display-ID prefix
+/// (`w-`, `hwnd-`, `x11-`, `wl-`, `display-`), so raw IDs without an engine prefix pass
 /// through unchanged.
 #[must_use]
 pub fn split_engine_prefix(raw: &str) -> (Option<&str>, &str) {
@@ -315,11 +369,53 @@ pub fn split_engine_prefix(raw: &str) -> (Option<&str>, &str) {
         && (rest.starts_with("w-")
             || rest.starts_with("hwnd-")
             || rest.starts_with("x11-")
-            || rest.starts_with("wl-"))
+            || rest.starts_with("wl-")
+            || rest.starts_with("display-"))
     {
         return (Some(engine), rest);
     }
     (None, raw)
+}
+
+/// Physical monitor descriptor returned by [`Host::list_displays`] for whole-desktop viewing.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct DisplayDescriptor {
+    /// Canonical desktop target ID (`"display-1"`, `"display-2"`, ...).
+    pub id: String,
+    /// 1-based display index (primary display first, then sorted by `(x, y)`).
+    pub index: u32,
+    /// Native OS display ID (`CGDirectDisplayID`, `HMONITOR` handle, RandR output XID, etc.).
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
+    pub native_id: u64,
+    /// Human-readable display name.
+    pub name: String,
+    /// Whether this is the primary display.
+    pub main: bool,
+    /// Logical origin X in global desktop coordinates.
+    pub x: f64,
+    /// Logical origin Y in global desktop coordinates.
+    pub y: f64,
+    /// Logical width in points/pixels.
+    pub width: f64,
+    /// Logical height in points/pixels.
+    pub height: f64,
+    /// Backing display scale factor (`1.0`, `2.0`, etc.).
+    pub scale: f32,
+}
+
+/// Screen capture and input injection permission state reported by [`Host::capture_permission`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct CapturePermissionState {
+    /// True when the driver process has OS permission to capture the screen.
+    pub capture_granted: bool,
+    /// True when the driver process has OS permission to inject input (Accessibility on macOS).
+    pub input_granted: bool,
+    /// Human-readable reason when capture is unavailable or missing permission.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub reason: Option<String>,
 }
 
 /// Logical screen rectangle of a native window.
@@ -1033,6 +1129,24 @@ pub trait Host: Send + Sync {
     /// List visible/restorable native windows, optionally filtering by case-insensitive app substring.
     async fn list_windows(&self, app_filter: Option<&str>) -> Result<Vec<WindowInfo>, HostError>;
 
+    /// List attached desktop displays (main first, then by `(x, y)`), 1-based `index`.
+    async fn list_displays(&self) -> Result<Vec<DisplayDescriptor>, HostError> {
+        Ok(Vec::new())
+    }
+
+    /// Probe screen-capture and input-injection permissions on the driver process.
+    ///
+    /// When `prompt` is `true` and capture permission is missing, surfaces the OS permission
+    /// prompt on the host if supported (e.g. macOS `CGRequestScreenCaptureAccess`).
+    async fn capture_permission(&self, prompt: bool) -> Result<CapturePermissionState, HostError> {
+        let _ = prompt;
+        Ok(CapturePermissionState {
+            capture_granted: true,
+            input_granted: true,
+            reason: None,
+        })
+    }
+
     /// Start capturing and encoding `window_id`, returning initial metadata and a live frame stream.
     async fn open_stream(
         &self,
@@ -1335,6 +1449,9 @@ mod tests {
                 "wl-kwin_abc-1.2",
             ),
             ("wl-pick", WindowId::WaylandPick, "wl-pick"),
+            ("display-main", WindowId::Display("main".to_owned()), "display-main"),
+            ("display-1", WindowId::Display("1".to_owned()), "display-1"),
+            ("display-pick", WindowId::Display("pick".to_owned()), "display-pick"),
         ];
 
         for (raw, expected, canonical) in cases {
@@ -1364,6 +1481,8 @@ mod tests {
             "x11-0x",
             "wl-",
             "wl-bad id",
+            "display-",
+            "display-bad id",
             "foo-123",
         ] {
             assert!(bad.parse::<WindowId>().is_err(), "should reject {bad:?}");
@@ -1381,6 +1500,9 @@ mod tests {
             (Some("lab"), "x11-2400007")
         );
         assert_eq!(split_engine_prefix("mac:wl-pick"), (Some("mac"), "wl-pick"));
+        assert_eq!(split_engine_prefix("333:display-1"), (Some("333"), "display-1"));
+        assert_eq!(split_engine_prefix("p50:display-main"), (Some("p50"), "display-main"));
+        assert_eq!(split_engine_prefix("display-1"), (None, "display-1"));
         assert_eq!(split_engine_prefix("w-42"), (None, "w-42"));
         assert_eq!(split_engine_prefix("wl-a:b"), (None, "wl-a:b"));
     }

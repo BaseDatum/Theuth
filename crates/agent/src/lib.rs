@@ -407,11 +407,11 @@ pub use profiles::{
 };
 pub use supervisor::{
     ActivityOf, AgentLimitGate, Agents, Broadcast, DeliverParkedChildResult, Identity,
-    IdentitySource, InboxPersona, InstallIdentitySource, InstallLimitGate, IsDirectOwnerTurn,
-    KeepWarmSweep, LimitDecision, ListActivity, ListLiveChildren, LiveChildInfo, OwnerStopSubagent,
-    RegisterTaskWakeProbe, ReparentChild, SessionLineage, StopChild, StopChildReceipt,
-    StopChildStatus, SuspendForBackground, TaskWakeProbe, ThawFromBackground, WatchdogRecovered,
-    WatchdogSweep, suspend_engine, suspended, thaw_engine,
+    IdentitySource, InboxPersona, InstallIdentitySource, InstallLimitGate, IsContactSession,
+    IsDirectOwnerTurn, KeepWarmSweep, LimitDecision, ListActivity, ListLiveChildren, LiveChildInfo,
+    OwnerStopSubagent, RegisterTaskWakeProbe, ReparentChild, SessionLineage, StopChild,
+    StopChildReceipt, StopChildStatus, SuspendForBackground, TaskWakeProbe, ThawFromBackground,
+    WatchdogRecovered, WatchdogSweep, suspend_engine, suspended, thaw_engine,
 };
 pub use supervisor::{
     GetProfileMeasureConfig, GetSessionLoadout, InstallSessionLoadout, ProfileMeasureConfig,

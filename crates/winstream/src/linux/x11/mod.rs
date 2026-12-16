@@ -18,13 +18,16 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use tokio::sync::mpsc;
+use x11rb::connection::Connection as _;
+use x11rb::protocol::randr;
 use x11rb::rust_connection::RustConnection;
 
 use crate::frame::{Frame, GeometryPayload, REASON_WINDOW_CLOSED};
 use crate::host::{
-    ControlMode, ControlModeReply, DriverHostKind, EncoderBackend, Host, HostConfig, HostError,
-    HostPlatform, OpenedStream, QualityUpdate, StreamConfig, StreamMeta, WindowCapabilities,
-    WindowId, WindowInfo, WindowInputEvent, WindowInputReply, WindowResizeResult,
+    CapturePermissionState, ControlMode, ControlModeReply, DisplayDescriptor, DriverHostKind,
+    EncoderBackend, Host, HostConfig, HostError, HostPlatform, OpenedStream, QualityUpdate,
+    StreamConfig, StreamMeta, WindowCapabilities, WindowId, WindowInfo, WindowInputEvent,
+    WindowInputReply, WindowResizeResult,
 };
 use crate::linux::encoder::{
     FrameEmitter, LinuxEncoder, StreamControlState, negotiate_linux_encoder,
@@ -37,11 +40,144 @@ use crate::restore::{RestoreJournal, SavedWindowFrame};
 
 struct ActiveX11Stream {
     xid: u32,
+    is_display: bool,
+    display_native_id: u64,
     pid: u32,
     control: Arc<StreamControlState>,
     tx: mpsc::Sender<Frame>,
     encoder_backend: EncoderBackend,
     worker: Option<JoinHandle<()>>,
+}
+
+fn enumerate_x11_displays(conn: &RustConnection, screen_num: usize) -> Vec<DisplayDescriptor> {
+    let screen = &conn.setup().roots[screen_num];
+    let root = screen.root;
+    let mut out = Vec::new();
+
+    if let Ok(res_cookie) = randr::get_screen_resources_current(conn, root)
+        && let Ok(res) = res_cookie.reply()
+    {
+        let primary = randr::get_output_primary(conn, root)
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .map(|r| r.output)
+            .unwrap_or(0);
+        for output in res.outputs {
+            let Ok(oinfo) = randr::get_output_info(conn, output, res.config_timestamp)
+                .ok()
+                .and_then(|c| c.reply().ok())
+                .ok_or(())
+            else {
+                continue;
+            };
+            if oinfo.crtc == 0 || oinfo.connection != randr::Connection::CONNECTED {
+                continue;
+            }
+            let Ok(cinfo) = randr::get_crtc_info(conn, oinfo.crtc, res.config_timestamp)
+                .ok()
+                .and_then(|c| c.reply().ok())
+                .ok_or(())
+            else {
+                continue;
+            };
+            if cinfo.width == 0 || cinfo.height == 0 {
+                continue;
+            }
+            let name = String::from_utf8_lossy(&oinfo.name).into_owned();
+            out.push(DisplayDescriptor {
+                id: String::new(),
+                index: 0,
+                native_id: u64::from(output),
+                name,
+                main: output == primary,
+                x: f64::from(cinfo.x),
+                y: f64::from(cinfo.y),
+                width: f64::from(cinfo.width),
+                height: f64::from(cinfo.height),
+                scale: 1.0,
+            });
+        }
+    }
+
+    if out.is_empty() && screen.width_in_pixels > 0 && screen.height_in_pixels > 0 {
+        out.push(DisplayDescriptor {
+            id: "display-1".to_owned(),
+            index: 1,
+            native_id: u64::from(root),
+            name: "Display 1".to_owned(),
+            main: true,
+            x: 0.0,
+            y: 0.0,
+            width: f64::from(screen.width_in_pixels),
+            height: f64::from(screen.height_in_pixels),
+            scale: 1.0,
+        });
+        return out;
+    }
+
+    if !out.iter().any(|d| d.main)
+        && let Some(first) = out.first_mut()
+    {
+        first.main = true;
+    }
+    out.sort_by(|a, b| {
+        (!a.main)
+            .cmp(&(!b.main))
+            .then_with(|| a.x.total_cmp(&b.x))
+            .then_with(|| a.y.total_cmp(&b.y))
+    });
+    for (idx, d) in out.iter_mut().enumerate() {
+        let one_based = idx as u32 + 1;
+        d.index = one_based;
+        d.id = format!("display-{one_based}");
+        if d.name.is_empty() {
+            d.name = format!("Display {one_based}");
+        }
+    }
+    out
+}
+
+fn resolve_x11_display(
+    conn: &RustConnection,
+    screen_num: usize,
+    key: &str,
+) -> Result<DisplayDescriptor, HostError> {
+    let displays = enumerate_x11_displays(conn, screen_num);
+    if displays.is_empty() {
+        return Err(HostError::Unavailable(
+            "no active X11 displays found".to_owned(),
+        ));
+    }
+    if key.eq_ignore_ascii_case("main")
+        || key.eq_ignore_ascii_case("primary")
+        || key.eq_ignore_ascii_case("pick")
+    {
+        return Ok(displays
+            .iter()
+            .find(|d| d.main)
+            .cloned()
+            .unwrap_or_else(|| displays[0].clone()));
+    }
+    if let Ok(index) = key.parse::<u32>()
+        && let Some(d) = displays.iter().find(|d| d.index == index)
+    {
+        return Ok(d.clone());
+    }
+    if let Ok(native) = key.parse::<u64>()
+        && let Some(d) = displays.iter().find(|d| d.native_id == native)
+    {
+        return Ok(d.clone());
+    }
+    if let Some(d) = displays
+        .iter()
+        .find(|d| d.id.eq_ignore_ascii_case(key) || d.name.eq_ignore_ascii_case(key))
+    {
+        return Ok(d.clone());
+    }
+    Err(HostError::WindowNotFound(format!(
+        "display `display-{key}` not found ({} display(s) attached)",
+        displays.len()
+    )))
 }
 
 /// Linux X11 native window streaming [`Host`].
@@ -245,11 +381,219 @@ impl Host for X11Host {
         .map_err(|e| HostError::Other(format!("X11 list_windows join: {e}")))?
     }
 
+    async fn list_displays(&self) -> Result<Vec<DisplayDescriptor>, HostError> {
+        let conn = Arc::clone(&self.conn);
+        let screen_num = self.screen_num;
+        tokio::task::spawn_blocking(move || enumerate_x11_displays(&*conn, screen_num))
+            .await
+            .map_err(|e| HostError::Other(format!("X11 list_displays join: {e}")))
+    }
+
+    async fn capture_permission(&self, _prompt: bool) -> Result<CapturePermissionState, HostError> {
+        Ok(CapturePermissionState {
+            capture_granted: true,
+            input_granted: true,
+            reason: None,
+        })
+    }
+
     async fn open_stream(
         &self,
         window_id: &WindowId,
         config: StreamConfig,
     ) -> Result<OpenedStream, HostError> {
+        if let WindowId::Display(key) = window_id {
+            let conn = Arc::clone(&self.conn);
+            let screen_num = self.screen_num;
+            let key_owned = key.clone();
+            let desc = tokio::task::spawn_blocking(move || {
+                resolve_x11_display(&*conn, screen_num, &key_owned)
+            })
+            .await
+            .map_err(|e| HostError::Other(format!("X11 resolve_display join: {e}")))??;
+
+            let crop = Some((
+                desc.x.round().clamp(f64::from(i16::MIN), f64::from(i16::MAX)) as i16,
+                desc.y.round().clamp(f64::from(i16::MIN), f64::from(i16::MAX)) as i16,
+                desc.width.round().clamp(1.0, f64::from(u16::MAX)) as u16,
+                desc.height.round().clamp(1.0, f64::from(u16::MAX)) as u16,
+            ));
+
+            let control = StreamControlState::new(&config);
+            let initial_bitrate = control
+                .bitrate_bps
+                .load(std::sync::atomic::Ordering::Relaxed);
+            let mut encoder = LinuxEncoder::new(&config, initial_bitrate)?;
+            let encoder_backend = encoder.backend();
+            let codec = encoder.codec();
+            let capabilities = WindowCapabilities {
+                background_input: false,
+                resize: false,
+                virtual_display: false,
+                take_control: true,
+                encoder: encoder_backend,
+                platform: HostPlatform::LinuxX11,
+            };
+
+            let capturer =
+                tokio::task::spawn_blocking(move || X11Capturer::open_display(crop))
+                    .await
+                    .map_err(|e| HostError::Other(format!("X11 display capturer join: {e}")))??;
+
+            let (cap_w, cap_h) = capturer.dimensions();
+            let (width_px, height_px) = scaled_even_dimensions(
+                cap_w.max(desc.width.round() as u32),
+                cap_h.max(desc.height.round() as u32),
+                config.max_edge,
+            );
+
+            let stream_id = format!(
+                "x11-disp-{}-{}",
+                desc.index,
+                hex::encode(rand::random::<[u8; 6]>())
+            );
+            let (tx, rx) = mpsc::channel(stream_channel_capacity());
+
+            let worker_tx = tx.clone();
+            let worker_ctrl = Arc::clone(&control);
+            let mut worker_caps = capabilities;
+            let worker_streams = Arc::clone(&self.streams);
+            let worker_sid = stream_id.clone();
+            let worker_desc = desc.clone();
+
+            let worker = thread::Builder::new()
+                .name(format!("winstream-x11-disp-{}", desc.index))
+                .spawn(move || {
+                    let mut capturer = capturer;
+                    let mut emitter = FrameEmitter::new(
+                        worker_tx,
+                        Arc::clone(&worker_ctrl),
+                        worker_desc.scale,
+                        false,
+                        ControlMode::Hid,
+                    );
+                    let start = Instant::now();
+                    let mut last_frame_at = Instant::now() - Duration::from_secs(1);
+                    let mut last_dims = (0u32, 0u32);
+                    let mut first_frame = true;
+
+                    while !worker_ctrl.is_stopped() {
+                        let fps = worker_ctrl
+                            .fps
+                            .load(std::sync::atomic::Ordering::Relaxed)
+                            .clamp(1, 120);
+                        let frame_interval = Duration::from_nanos(1_000_000_000 / u64::from(fps));
+                        let tick_start = Instant::now();
+
+                        let force_capture = first_frame
+                            || worker_ctrl
+                                .force_idr
+                                .load(std::sync::atomic::Ordering::Acquire)
+                            || last_frame_at.elapsed() >= Duration::from_secs(1);
+                        let pts_us = start.elapsed().as_micros() as u64;
+
+                        match capturer.capture(pts_us, force_capture) {
+                            CaptureTick::WindowClosed => {
+                                if let Ok(closed) = Frame::closed(REASON_WINDOW_CLOSED) {
+                                    let _ = emitter.emit_control_frame(closed);
+                                }
+                                break;
+                            }
+                            CaptureTick::Unchanged => {}
+                            CaptureTick::Frame(raw) => {
+                                let dims = (raw.width, raw.height);
+                                let dims_changed = dims != last_dims;
+                                if dims_changed {
+                                    last_dims = dims;
+                                    worker_ctrl.request_idr();
+                                }
+                                let prev_backend = encoder.backend();
+                                match encoder.encode(&raw, &worker_ctrl) {
+                                    Ok(Some(pkt)) => {
+                                        last_frame_at = Instant::now();
+                                        let backend_changed = encoder.backend() != prev_backend;
+                                        if backend_changed {
+                                            worker_caps.encoder = encoder.backend();
+                                            if let Ok(mut map) = worker_streams.lock()
+                                                && let Some(s) = map.get_mut(&worker_sid)
+                                            {
+                                                s.encoder_backend = encoder.backend();
+                                            }
+                                        }
+                                        if !emitter.emit_packet(pkt, raw.logical_w, raw.logical_h) {
+                                            break;
+                                        }
+                                        if first_frame || dims_changed || backend_changed {
+                                            first_frame = false;
+                                            let geom = GeometryPayload {
+                                                logical_w: worker_desc.width,
+                                                logical_h: worker_desc.height,
+                                                window_x: worker_desc.x,
+                                                window_y: worker_desc.y,
+                                                scale: worker_desc.scale,
+                                                clamped: false,
+                                                title: worker_desc.name.clone(),
+                                                focused: true,
+                                                control_mode: ControlMode::Hid,
+                                                degraded_inplace: false,
+                                                capabilities: worker_caps,
+                                            };
+                                            if let Ok(gf) = Frame::geometry(&geom)
+                                                && !emitter.emit_control_frame(gf)
+                                            {
+                                                break;
+                                            }
+                                        }
+                                    }
+                                    Ok(None) => {}
+                                    Err(e) => {
+                                        tracing::warn!(error = %e, "X11 display frame encode failed");
+                                    }
+                                }
+                            }
+                        }
+
+                        let elapsed = tick_start.elapsed();
+                        if elapsed < frame_interval {
+                            thread::sleep(frame_interval - elapsed);
+                        }
+                    }
+                })
+                .map_err(|e| HostError::Other(format!("spawn X11 display capture thread: {e}")))?;
+
+            if let Ok(mut streams) = self.streams.lock() {
+                streams.insert(
+                    stream_id.clone(),
+                    ActiveX11Stream {
+                        xid: 0,
+                        is_display: true,
+                        display_native_id: desc.native_id,
+                        pid: 0,
+                        control,
+                        tx,
+                        encoder_backend,
+                        worker: Some(worker),
+                    },
+                );
+            }
+
+            let meta = StreamMeta {
+                stream_id,
+                window_id: WindowId::Display(desc.index.to_string()),
+                codec,
+                width_px,
+                height_px,
+                logical_w: desc.width,
+                logical_h: desc.height,
+                scale: desc.scale,
+                title: desc.name,
+                app: "Desktop".to_owned(),
+                control_mode: ControlMode::Hid,
+                degraded_inplace: false,
+                capabilities,
+            };
+            return Ok(OpenedStream { meta, frames: rx });
+        }
         let xid = Self::extract_xid(window_id)?;
         let conn = Arc::clone(&self.conn);
         let screen_num = self.screen_num;
@@ -473,6 +817,8 @@ impl Host for X11Host {
                 stream_id.clone(),
                 ActiveX11Stream {
                     xid,
+                    is_display: false,
+                    display_native_id: 0,
                     pid: info.pid,
                     control,
                     tx,
@@ -519,7 +865,9 @@ impl Host for X11Host {
             })
             .await;
         }
-        self.restore_window_if_unused(xid);
+        if !active.is_display {
+            self.restore_window_if_unused(xid);
+        }
         Ok(())
     }
 
@@ -528,6 +876,24 @@ impl Host for X11Host {
         window_id: &WindowId,
         event: WindowInputEvent,
     ) -> Result<WindowInputReply, HostError> {
+        if let WindowId::Display(key) = window_id {
+            let conn = Arc::clone(&self.conn);
+            let screen_num = self.screen_num;
+            let xkb_map = Arc::clone(&self.xkb_map);
+            let key_owned = key.clone();
+            return tokio::task::spawn_blocking(move || {
+                let desc = resolve_x11_display(&*conn, screen_num, &key_owned)?;
+                input::dispatch_x11_display_input(
+                    &*conn,
+                    screen_num,
+                    &xkb_map,
+                    (desc.x.round() as i32, desc.y.round() as i32),
+                    event,
+                )
+            })
+            .await
+            .map_err(|e| HostError::Other(format!("X11 display send_input join: {e}")))?;
+        }
         let xid = Self::extract_xid(window_id)?;
         let conn = Arc::clone(&self.conn);
         let screen_num = self.screen_num;
@@ -546,6 +912,23 @@ impl Host for X11Host {
         width: f64,
         height: f64,
     ) -> Result<WindowResizeResult, HostError> {
+        if let WindowId::Display(key) = window_id {
+            let conn = Arc::clone(&self.conn);
+            let screen_num = self.screen_num;
+            let key_owned = key.clone();
+            let desc = tokio::task::spawn_blocking(move || {
+                resolve_x11_display(&*conn, screen_num, &key_owned)
+            })
+            .await
+            .map_err(|e| HostError::Other(format!("X11 display resize join: {e}")))??;
+            return Ok(WindowResizeResult {
+                requested_w: width,
+                requested_h: height,
+                actual_w: desc.width,
+                actual_h: desc.height,
+                clamped: true,
+            });
+        }
         let xid = Self::extract_xid(window_id)?;
         let conn = Arc::clone(&self.conn);
         let screen_num = self.screen_num;
@@ -562,6 +945,9 @@ impl Host for X11Host {
     }
 
     async fn focus_window(&self, window_id: &WindowId, _pop_out: bool) -> Result<(), HostError> {
+        if window_id.is_display() {
+            return Ok(());
+        }
         let xid = Self::extract_xid(window_id)?;
         let conn = Arc::clone(&self.conn);
         let screen_num = self.screen_num;
@@ -576,6 +962,39 @@ impl Host for X11Host {
         window_id: &WindowId,
         mode: ControlMode,
     ) -> Result<ControlModeReply, HostError> {
+        if let WindowId::Display(key) = window_id {
+            let conn = Arc::clone(&self.conn);
+            let screen_num = self.screen_num;
+            let key_owned = key.clone();
+            let desc = tokio::task::spawn_blocking(move || {
+                resolve_x11_display(&*conn, screen_num, &key_owned)
+            })
+            .await
+            .map_err(|e| HostError::Other(format!("X11 display control_mode join: {e}")))??;
+            let backend = self
+                .streams
+                .lock()
+                .ok()
+                .and_then(|m| {
+                    m.values()
+                        .find(|s| s.is_display && s.display_native_id == desc.native_id)
+                        .map(|s| s.encoder_backend)
+                })
+                .unwrap_or(EncoderBackend::Openh264);
+            let caps = WindowCapabilities {
+                background_input: false,
+                resize: false,
+                virtual_display: false,
+                take_control: true,
+                encoder: backend,
+                platform: HostPlatform::LinuxX11,
+            };
+            return Ok(ControlModeReply {
+                mode: caps.clamp_control_mode(mode),
+                degraded_inplace: false,
+                capabilities: caps,
+            });
+        }
         let xid = Self::extract_xid(window_id)?;
         let backend = self
             .streams
@@ -604,6 +1023,14 @@ impl Host for X11Host {
     }
 
     async fn request_idr(&self, window_id: &WindowId) -> Result<(), HostError> {
+        if window_id.is_display() {
+            if let Ok(streams) = self.streams.lock() {
+                for s in streams.values().filter(|s| s.is_display) {
+                    s.control.request_idr();
+                }
+            }
+            return Ok(());
+        }
         let xid = Self::extract_xid(window_id)?;
         if let Ok(streams) = self.streams.lock() {
             for s in streams.values().filter(|s| s.xid == xid) {
@@ -618,6 +1045,27 @@ impl Host for X11Host {
         window_id: &WindowId,
         quality: QualityUpdate,
     ) -> Result<(), HostError> {
+        if window_id.is_display() {
+            if let Ok(streams) = self.streams.lock() {
+                for s in streams.values().filter(|s| s.is_display) {
+                    if let Some(edge) = quality.max_edge {
+                        s.control
+                            .max_edge
+                            .store(edge.max(160), std::sync::atomic::Ordering::Relaxed);
+                        s.control.request_idr();
+                    }
+                    if let Some(fps) = quality.fps {
+                        s.control
+                            .fps
+                            .store(fps.clamp(1, 120), std::sync::atomic::Ordering::Relaxed);
+                    }
+                    if let Some(factor) = quality.bitrate_factor {
+                        s.control.apply_bitrate_factor(factor);
+                    }
+                }
+            }
+            return Ok(());
+        }
         let xid = Self::extract_xid(window_id)?;
         if let Ok(streams) = self.streams.lock() {
             for s in streams.values().filter(|s| s.xid == xid) {

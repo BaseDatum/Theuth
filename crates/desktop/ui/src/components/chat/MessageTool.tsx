@@ -124,7 +124,7 @@ export const MessageTool = memo(function MessageTool({ tool, session, readOnly }
       <ShowTimeCard tool={tool} />
     ) : tool.name === 'show_pty' ? (
       <PtyViewCard tool={tool} session={session} />
-    ) : tool.name === 'show_window' ? (
+    ) : tool.name === 'show_window' || tool.name === 'show_desktop' ? (
       <WindowViewCard tool={tool} session={session} />
     ) : tool.name === 'show_note' ? (
       <NoteViewCard tool={tool} />

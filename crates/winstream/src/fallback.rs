@@ -6,8 +6,9 @@
 use async_trait::async_trait;
 
 use crate::host::{
-    ControlMode, ControlModeReply, DriverHostKind, Host, HostError, HostPlatform, OpenedStream,
-    StreamConfig, WindowId, WindowInfo, WindowInputEvent, WindowInputReply, WindowResizeResult,
+    CapturePermissionState, ControlMode, ControlModeReply, DisplayDescriptor, DriverHostKind, Host,
+    HostError, HostPlatform, OpenedStream, StreamConfig, WindowId, WindowInfo, WindowInputEvent,
+    WindowInputReply, WindowResizeResult,
 };
 
 /// Stub [`Host`] that returns [`HostError::UnsupportedPlatform`] for all live operations.
@@ -44,6 +45,18 @@ impl Host for UnsupportedHost {
 
     async fn list_windows(&self, _app_filter: Option<&str>) -> Result<Vec<WindowInfo>, HostError> {
         Err(self.err())
+    }
+
+    async fn list_displays(&self) -> Result<Vec<DisplayDescriptor>, HostError> {
+        Ok(Vec::new())
+    }
+
+    async fn capture_permission(&self, _prompt: bool) -> Result<CapturePermissionState, HostError> {
+        Ok(CapturePermissionState {
+            capture_granted: false,
+            input_granted: false,
+            reason: Some(self.reason.clone()),
+        })
     }
 
     async fn open_stream(

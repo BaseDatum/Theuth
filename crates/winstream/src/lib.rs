@@ -37,14 +37,15 @@ pub use frame::{
     VideoConfigPayload, WIRE_VERSION, WindowOpenAck,
 };
 pub use host::{
-    ControlMode, ControlModeReply, DEFAULT_LOCAL_FPS, DEFAULT_LOCAL_MAX_EDGE, DEFAULT_LOCAL_SCALE,
-    DEFAULT_REMOTE_FPS, DEFAULT_REMOTE_MAX_EDGE, DEFAULT_REMOTE_SCALE, DriverHostKind,
-    EncoderBackend, HeldModifiers, Host, HostConfig, HostError, HostPlatform, KeyModifiers,
-    ModifierKey, MouseButton, OpenedStream, QualityUpdate, StreamConfig, StreamMeta, WindowBounds,
-    WindowCapabilities, WindowId, WindowIdError, WindowInfo, WindowInputEvent, WindowInputReply,
-    WindowOpenReply, WindowOpenReq, WindowResizeReply, WindowResizeResult, WindowSummary,
-    check_input_allowed, is_refused_chord, is_refused_chord_with_modifiers, is_refused_key_event,
-    modifier_key_for_dom_code, pointer_target_point, split_engine_prefix,
+    CapturePermissionState, ControlMode, ControlModeReply, DEFAULT_LOCAL_FPS,
+    DEFAULT_LOCAL_MAX_EDGE, DEFAULT_LOCAL_SCALE, DEFAULT_REMOTE_FPS, DEFAULT_REMOTE_MAX_EDGE,
+    DEFAULT_REMOTE_SCALE, DisplayDescriptor, DriverHostKind, EncoderBackend, HeldModifiers, Host,
+    HostConfig, HostError, HostPlatform, KeyModifiers, ModifierKey, MouseButton, OpenedStream,
+    QualityUpdate, StreamConfig, StreamMeta, WindowBounds, WindowCapabilities, WindowId,
+    WindowIdError, WindowInfo, WindowInputEvent, WindowInputReply, WindowOpenReply, WindowOpenReq,
+    WindowResizeReply, WindowResizeResult, WindowSummary, check_input_allowed, is_refused_chord,
+    is_refused_chord_with_modifiers, is_refused_key_event, modifier_key_for_dom_code,
+    pointer_target_point, split_engine_prefix,
 };
 pub use restore::{
     RESTORE_JOURNAL_FILE, RESTORE_JOURNAL_VERSION, RestoreJournal, RestoreJournalData,
@@ -120,6 +121,14 @@ impl Host for LocalHost {
 
     async fn list_windows(&self, app_filter: Option<&str>) -> Result<Vec<WindowInfo>, HostError> {
         self.inner.list_windows(app_filter).await
+    }
+
+    async fn list_displays(&self) -> Result<Vec<DisplayDescriptor>, HostError> {
+        self.inner.list_displays().await
+    }
+
+    async fn capture_permission(&self, prompt: bool) -> Result<CapturePermissionState, HostError> {
+        self.inner.capture_permission(prompt).await
     }
 
     async fn open_stream(

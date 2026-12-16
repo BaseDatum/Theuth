@@ -12,6 +12,7 @@ import { DragOverlay } from '@/components/chat/Panes'
 import { MeetingBar } from '@/components/meeting/MeetingBar'
 import { settings } from '@/components/chat/slash'
 import { PublicShareHost } from '@/components/public-share/PublicShareHost'
+import { DesktopViewingHost } from '@/components/window/DesktopViewingHost'
 import { OauthTileHost } from '@/components/oauth/OauthTileHost'
 import { UnsealHost } from '@/components/vault/UnsealHost'
 import { LibraryOriginBand } from '@/components/nav/SectionBand'
@@ -81,6 +82,7 @@ export function MainShell() {
         <PendingSettingsRetry />
         <DragOverlay />
         <PublicShareHost />
+        <DesktopViewingHost />
         {/* Harness-started OAuth sign-in tiles (outside chat workspaces and on iPhone) plus fallback notices. */}
         <OauthTileHost />
         {/* 225: sealed machines asking this device to unlock their vault (approval cards, top right). */}

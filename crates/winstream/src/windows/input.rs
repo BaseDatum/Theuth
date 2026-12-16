@@ -966,6 +966,156 @@ fn dispatch_send_input(hwnd: HWND, event: &WindowInputEvent) -> Result<(), HostE
     Ok(())
 }
 
+/// Inject a whole-desktop HID event onto a monitor starting at physical pixel origin
+/// `(origin_x_px, origin_y_px)` with `dpi_scale` (mapping logical monitor points to physical pixels).
+pub fn dispatch_display_input(
+    origin_x_px: i32,
+    origin_y_px: i32,
+    dpi_scale: f32,
+    event: WindowInputEvent,
+) -> Result<WindowInputReply, HostError> {
+    check_input_allowed(&event, HostPlatform::Windows)?;
+    let scale = f64::from(dpi_scale.max(0.25));
+    let to_screen_px = |x: f64, y: f64| -> (i32, i32) {
+        (
+            origin_x_px + (x * scale).round() as i32,
+            origin_y_px + (y * scale).round() as i32,
+        )
+    };
+    match &event {
+        WindowInputEvent::Move { x, y } => {
+            let (sx, sy) = to_screen_px(*x, *y);
+            let (nx, ny) = screen_to_virtual_desk(sx, sy);
+            send_inputs(&[make_mouse_input(
+                nx,
+                ny,
+                0,
+                MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+            )])?;
+        }
+        WindowInputEvent::MouseDown { x, y, button, .. } => {
+            let (sx, sy) = to_screen_px(*x, *y);
+            let (nx, ny) = screen_to_virtual_desk(sx, sy);
+            let btn_flag = match button {
+                MouseButton::Left => MOUSEEVENTF_LEFTDOWN,
+                MouseButton::Right => MOUSEEVENTF_RIGHTDOWN,
+                MouseButton::Middle => MOUSEEVENTF_MIDDLEDOWN,
+            };
+            send_inputs(&[
+                make_mouse_input(
+                    nx,
+                    ny,
+                    0,
+                    MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+                ),
+                make_mouse_input(nx, ny, 0, btn_flag),
+            ])?;
+        }
+        WindowInputEvent::MouseUp { x, y, button, .. } => {
+            let (sx, sy) = to_screen_px(*x, *y);
+            let (nx, ny) = screen_to_virtual_desk(sx, sy);
+            let btn_flag = match button {
+                MouseButton::Left => MOUSEEVENTF_LEFTUP,
+                MouseButton::Right => MOUSEEVENTF_RIGHTUP,
+                MouseButton::Middle => MOUSEEVENTF_MIDDLEUP,
+            };
+            send_inputs(&[
+                make_mouse_input(
+                    nx,
+                    ny,
+                    0,
+                    MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+                ),
+                make_mouse_input(nx, ny, 0, btn_flag),
+            ])?;
+        }
+        WindowInputEvent::Scroll {
+            x,
+            y,
+            dx,
+            dy,
+            pixel_delta,
+            ..
+        } => {
+            let (sx, sy) = to_screen_px(*x, *y);
+            let (nx, ny) = screen_to_virtual_desk(sx, sy);
+            let mut inputs = Vec::with_capacity(3);
+            inputs.push(make_mouse_input(
+                nx,
+                ny,
+                0,
+                MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+            ));
+            if dy.abs() > 0.0 {
+                let delta = wheel_delta_from_input(*dy, *pixel_delta, true);
+                inputs.push(make_mouse_input(
+                    0,
+                    0,
+                    i32::from(delta) as u32,
+                    MOUSEEVENTF_WHEEL,
+                ));
+            }
+            if dx.abs() > 0.0 {
+                let delta = wheel_delta_from_input(*dx, *pixel_delta, false);
+                inputs.push(make_mouse_input(
+                    0,
+                    0,
+                    i32::from(delta) as u32,
+                    MOUSEEVENTF_HWHEEL,
+                ));
+            }
+            send_inputs(&inputs)?;
+        }
+        WindowInputEvent::KeyDown { dom_code, .. } => {
+            if let Some((sc, ext)) = dom_code_to_scancode(dom_code) {
+                send_inputs(&[make_scancode_input(sc, ext, false)])?;
+            }
+        }
+        WindowInputEvent::KeyUp { dom_code, .. } => {
+            if let Some((sc, ext)) = dom_code_to_scancode(dom_code) {
+                send_inputs(&[make_scancode_input(sc, ext, true)])?;
+            }
+        }
+        WindowInputEvent::TypeText { text } => {
+            let mut inputs = Vec::with_capacity(text.len() * 2);
+            for unit in text.encode_utf16() {
+                inputs.push(make_unicode_input(unit, false));
+                inputs.push(make_unicode_input(unit, true));
+            }
+            send_inputs(&inputs)?;
+        }
+        WindowInputEvent::Chord { chord } => {
+            let Some((mods, dom_code)) = parse_chord_to_dom(chord) else {
+                return Err(HostError::Other(format!("unrecognized chord: {chord}")));
+            };
+            let Some((sc, ext)) = dom_code_to_scancode(&dom_code) else {
+                return Err(HostError::Other(format!(
+                    "unmapped key {dom_code:?} in chord {chord:?}"
+                )));
+            };
+            let mod_keys = modifier_dom_codes(mods);
+            let mut inputs = Vec::with_capacity(mod_keys.len() * 2 + 2);
+            for m in &mod_keys {
+                if let Some((msc, mext)) = dom_code_to_scancode(m) {
+                    inputs.push(make_scancode_input(msc, mext, false));
+                }
+            }
+            inputs.push(make_scancode_input(sc, ext, false));
+            inputs.push(make_scancode_input(sc, ext, true));
+            for m in mod_keys.iter().rev() {
+                if let Some((msc, mext)) = dom_code_to_scancode(m) {
+                    inputs.push(make_scancode_input(msc, mext, true));
+                }
+            }
+            send_inputs(&inputs)?;
+        }
+    }
+    Ok(WindowInputReply {
+        ok: true,
+        occluded_by_self: None,
+    })
+}
+
 // ---------------------------------------------------------------------------
 // FocusGuard (`SetWinEventHook(EVENT_SYSTEM_FOREGROUND)`)
 // ---------------------------------------------------------------------------

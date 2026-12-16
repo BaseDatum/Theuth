@@ -748,7 +748,7 @@ pub struct NetworkState {
     enqueued: HashSet<Uuid>,
     outbound: HashMap<Uuid, Outbound>,
     /// 183 §7.6: inbox sessions resolved this run.
-    inboxes: HashSet<SessionId>,
+    pub(crate) inboxes: HashSet<SessionId>,
     /// 183 §7.6: request scope → the contact behind it (its first-contact hold); gone with the
     /// scope.
     contact_scopes: HashMap<Uuid, super::ContactOrigin>,

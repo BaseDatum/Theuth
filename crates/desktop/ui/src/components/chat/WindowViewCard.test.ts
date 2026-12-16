@@ -203,4 +203,38 @@ describe('MessageTool dispatch for show_pty and show_window', () => {
     expect(html).toContain('Prod DB')
     expect(html).toContain('data-tool-env-chip="acme-prod"')
   })
+
+  test('parses and renders WindowViewCard for show_desktop tool calls', () => {
+    expect(splitEnginePrefix('studio:display-2')).toEqual({ engine: 'studio', windowId: 'display-2' })
+    const parsed = windowCall(
+      tool({
+        name: 'show_desktop',
+        args: { engine: 'studio', display: 2 },
+        result: result(
+          'desktop view opened · studio · Studio Display · tile window:display-2?engine=studio&app=Desktop&interactive=true',
+        ),
+      }),
+    )
+    expect(parsed).toEqual({
+      title: 'studio · Studio Display',
+      windowId: 'display-2',
+      app: 'Desktop',
+      engine: 'studio',
+      interactive: true,
+    })
+
+    const html = renderCard(
+      tool({
+        name: 'show_desktop',
+        args: { engine: 'studio' },
+        result: result(
+          'desktop view opened · studio Desktop · tile window:display-1?engine=studio&app=Desktop&interactive=true',
+        ),
+      }),
+      'sess-1',
+    )
+    expect(html).toContain('data-window-card="studio:display-1"')
+    expect(html).toContain('data-window-engine="studio"')
+    expect(html).toContain('studio Desktop')
+  })
 })

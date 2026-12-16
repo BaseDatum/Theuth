@@ -232,6 +232,7 @@ pub const CATEGORIES: &[CategoryDef] = &[
             "show_web",
             "show_pty",
             "show_window",
+            "show_desktop",
             "show_note",
             "show_whiteboard",
             "show_file",
