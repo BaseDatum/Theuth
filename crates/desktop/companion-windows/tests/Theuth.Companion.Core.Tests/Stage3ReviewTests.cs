@@ -31,7 +31,7 @@ public sealed class Stage3ReviewTests
     public void Fix1_GuardSurfacesUsesTheCapsulesLastForeignAndNewChatKeepsTheActivation()
     {
         var surfaces = Src("Theuth.Companion/Windows/Surfaces.cs");
-        Assert.Contains("RailForegroundPick.Choose(capsule is not null, strip.Suspended, capsule?.LastForeign ?? default", surfaces);
+        Assert.Contains("RailForegroundPick.Choose(!capsule.Suspended, strip.Suspended, capsule.LastForeign", surfaces);
         Assert.Contains("\"newChat\" or \"settings\"", Src("Theuth.Companion/Windows/RailCapsuleWindow.cs"));
     }
 

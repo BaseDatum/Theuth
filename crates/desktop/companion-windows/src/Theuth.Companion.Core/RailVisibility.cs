@@ -2,14 +2,57 @@ using Theuth.Companion.Rpc;
 
 namespace Theuth.Companion.Core;
 
-/// <summary>01a24f13-a2b8 stage 2 (fix 1): which old rail windows are on when the capsule flag is on (never the four pills or the strip) and when the capsule must move.</summary>
+/// <summary>Rail layout variant (Settings › Rail): single capsule is the default (matching macOS); four separate pills and the 26 px strip stay as non-default options.</summary>
+public enum RailStyle { Capsule, Pills, Strip }
+
+public static class RailStyleText
+{
+    public static RailStyle? FromRaw(string? raw) => raw switch
+    {
+        "capsule" => RailStyle.Capsule,
+        "pills" => RailStyle.Pills,
+        "strip" => RailStyle.Strip,
+        _ => null,
+    };
+
+    public static string Raw(this RailStyle style) => style switch
+    {
+        RailStyle.Pills => "pills",
+        RailStyle.Strip => "strip",
+        _ => "capsule",
+    };
+
+    public static string Title(this RailStyle style) => style switch
+    {
+        RailStyle.Pills => "Separate pills",
+        RailStyle.Strip => "Single strip (26 px)",
+        _ => "Single capsule",
+    };
+
+    /// <summary>Resolves the active rail style from persisted settings: an explicit <c>railStyle</c> wins; otherwise existing users with <c>railPills == false</c> keep the 26 px strip and everyone else gets the default capsule.</summary>
+    public static RailStyle Resolve(string? storedStyle, bool railPills) =>
+        FromRaw(storedStyle) ?? (railPills ? RailStyle.Capsule : RailStyle.Strip);
+
+    /// <summary>Whether Top dock and Dot collapsed shape are available for this style (both capsule and separate pills support them; the 26 px strip does not).</summary>
+    public static bool SupportsTopAndDot(this RailStyle style) => style != RailStyle.Strip;
+}
+
+/// <summary>Which rail window is shown and when the capsule must move.</summary>
 public static class RailVisibility
 {
     public readonly record struct Decision(bool Pills, bool Strip, bool Capsule);
 
-    /// <summary>After any Settings save: flag on = capsule only; flag off = the pre-stage-1 rule (pills when Settings › Separate pills is on, else the strip).</summary>
+    /// <summary>Stage-2 compatibility overload: flag on = capsule only; flag off = pills when <paramref name="railPills"/> else strip.</summary>
     public static Decision Decide(bool capsuleFlag, bool railPills) =>
         capsuleFlag ? new(false, false, true) : new(railPills, !railPills, false);
+
+    /// <summary>Live rail cutover: picks exactly one rail window from <paramref name="style"/> (or an explicit CLI override).</summary>
+    public static Decision Decide(RailStyle style, RailStyle? cliOverride = null) => (cliOverride ?? style) switch
+    {
+        RailStyle.Pills => new(Pills: true, Strip: false, Capsule: false),
+        RailStyle.Strip => new(Pills: false, Strip: true, Capsule: false),
+        _ => new(Pills: false, Strip: false, Capsule: true),
+    };
 
     /// <summary>The capsule follows the side setting: true when the effective side differs from where it is.</summary>
     public static bool CapsuleMustMove(string currentSide, string settingsSide) =>
@@ -35,3 +78,4 @@ public static class PanelProjects
         return names;
     }
 }
+

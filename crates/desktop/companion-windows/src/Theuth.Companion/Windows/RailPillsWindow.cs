@@ -62,7 +62,7 @@ internal sealed partial class RailPillsWindow : ToolWindow
     private bool lastRecording;
     private RailDotWindow? dotWindow; // 0578: the collapsed dot's per-pixel-alpha window (the regioned circle is the fallback)
 
-    public RailPillsWindow(Store store, RailPresence presence, string side, bool visible = true, RailCollapsedShape shape = RailCollapsedShape.Sliver)
+    public RailPillsWindow(Store store, RailPresence presence, string side, bool visible = true, RailCollapsedShape shape = RailCollapsedShape.Sliver, string display = "")
         : base("theuth rail", WINDOW_EX_STYLE.WS_EX_NOACTIVATE | WINDOW_EX_STYLE.WS_EX_LAYERED | WINDOW_EX_STYLE.WS_EX_TRANSPARENT,
                excludeFromCapture: !Flags.Shareable)
     {
@@ -72,6 +72,7 @@ internal sealed partial class RailPillsWindow : ToolWindow
         Presence = presence;
         Side = CompanionSettings.EffectiveRailSide(side); // pills are on whenever this window shows, so Top is available
         CollapsedShape = RailGeometry.EffectiveShape(shape, separatePills: true);
+        Display = display ?? "";
         animate = SystemEffects.AnimationsOn;
         root = new Grid { HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Top, Background = Theme.Transparent };
         AutomationProperties.SetAutomationId(root, "rail");
@@ -115,6 +116,8 @@ internal sealed partial class RailPillsWindow : ToolWindow
 
     /// <summary>Settings › Rail › Collapsed shape (sliver | dot), used by both collapsing presences.</summary>
     public RailCollapsedShape CollapsedShape { get; private set; }
+
+    public string Display { get; private set; }
 
     private RailDock Dock => RailDockText.FromRaw(Side);
 
@@ -196,11 +199,12 @@ internal sealed partial class RailPillsWindow : ToolWindow
     public int DotCount => dotViews.Count;
 
     /// <summary>Settings › Rail changed (W3): apply live.</summary>
-    public void Apply(RailPresence presence, string side, RailCollapsedShape shape = RailCollapsedShape.Sliver)
+    public void Apply(RailPresence presence, string side, RailCollapsedShape shape = RailCollapsedShape.Sliver, string display = "")
     {
         Presence = presence;
         Side = CompanionSettings.EffectiveRailSide(side);
         CollapsedShape = RailGeometry.EffectiveShape(shape, separatePills: true);
+        Display = display ?? "";
         quietTimer?.Stop();
         quietTimer = null;
         if (collapsed && (presence == RailPresence.Expanded || (presence == RailPresence.SliverWhenQuiet && !store.Rail.Quiet))) SetCollapsed(false);
@@ -277,7 +281,7 @@ internal sealed partial class RailPillsWindow : ToolWindow
             return;
         }
         root.Margin = new Thickness(0);
-        var stack = new StackPanel { Orientation = Dock.IsHorizontal() ? Orientation.Horizontal : Orientation.Vertical, Spacing = RailPillsModel.Gap, Margin = new Thickness(Margin), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top };
+        var stack = new StackPanel { Orientation = Dock.IsHorizontal() ? Orientation.Horizontal : Orientation.Vertical, Spacing = RailPillsModel.Gap, Margin = new Thickness(Margin), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top, Opacity = RailStatus.RailOpacity(store.Connection) };
         stack.Children.Add(InboxPill(theme));
         stack.Children.Add(AgentsPill(theme));
         stack.Children.Add(ActionsPill(theme));
@@ -327,7 +331,6 @@ internal sealed partial class RailPillsWindow : ToolWindow
         word.Width = 16;
         word.Height = 16;
         word.HorizontalAlignment = HorizontalAlignment.Center;
-        if (!pills.Connected) word.Opacity = 0.45;
         column.Children.Add(word);
         if (RailItems.State(RailPillKind.Inbox, pills, null, null).BadgeText is { } badgeText) // the item badge: the count, "99+" above 99
         {
@@ -343,13 +346,7 @@ internal sealed partial class RailPillsWindow : ToolWindow
             badge = count;
         }
         grid.Children.Add(column);
-        if (!pills.Connected)
-        {
-            var dot = new Microsoft.UI.Xaml.Shapes.Ellipse { Width = 4, Height = 4, Fill = Theme.Brush(NativeLook.Critical, theme), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 0, 5) };
-            var state = store.Connection.ToString().ToLowerInvariant();
-            AutomationProperties.SetName(dot, $"engine: {state}");
-            grid.Children.Add(dot);
-        }
+        // Single disconnected dot lives under More (Mac RailPills.swift:66,137-143); rail opacity dims to 0.62 via RailStatus.RailOpacity.
         var button = Flat(grid, "pill-inbox-button", RailPillsModel.Describe(RailPillKind.Inbox, pills), RailPillsModel.PillWidth, RailPillsModel.PillWidth);
         button.Click += (_, _) =>
         {
@@ -572,7 +569,7 @@ internal sealed partial class RailPillsWindow : ToolWindow
             wEpx = stack.Width + 2 * Margin;
             hEpx = stack.Height + 2 * Margin;
         }
-        var wa = DisplayArea.Primary.WorkArea;
+        var wa = RailDisplays.WorkAreaFor(Display);
         int w = Math.Min(wa.Width, Math.Max(1, (int)Math.Round(wEpx * scale)));
         int h = Math.Min(wa.Height, Math.Max(1, (int)Math.Round(hEpx * scale)));
         if (collapsed && CollapsedShape == RailCollapsedShape.Dot) w = h = RailSurface.DotPx(scale).Window; // the circle centred to the device pixel

@@ -19,11 +19,12 @@ public sealed class PanelModel
         WorkingCount = workingCount;
     }
 
-    /// <summary>Needs-you oldest first, then finished oldest first; receipts (<c>show</c>, unknown kinds) last.</summary>
+    /// <summary>Needs-you first, then finished; receipts (<c>show</c>, unknown kinds) last. Within a group (149 §3.3, Mac <c>PanelModel.order</c>):
+    /// <c>-Rank</c> (Urgent first) → <c>WaitingSince</c> asc → <c>Id</c>.</summary>
     public static IReadOnlyList<AttentionItem> Order(IEnumerable<AttentionItem> items)
     {
         static int Group(AttentionItem i) => i.Kind.NeedsYou ? 0 : (i.Kind == AttentionKind.Finished ? 1 : 2);
-        return items.OrderBy(Group).ThenBy(i => i.WaitingSince).ThenBy(i => i.Id, StringComparer.Ordinal).ToList();
+        return items.OrderBy(Group).ThenByDescending(i => i.Rank).ThenBy(i => i.WaitingSince).ThenBy(i => i.Id, StringComparer.Ordinal).ToList();
     }
 
     public AttentionItem? Focused => Focus >= 0 && Focus < Items.Count ? Items[Focus] : null;

@@ -245,6 +245,35 @@ internal sealed partial class AttentionPanelWindow : ToolWindow
             if (IsOpen && store.NoteFor is null && store.Ask.ReplyFor is null && host.FocusState == FocusState.Unfocused) host.Focus(FocusState.Programmatic);
         });
         Log.Write($"panel open ({at.Kind}) prev={Win32.Describe(prev)} active={(active ? "true" : "false")} foreground={Win32.Describe(PInvoke.GetForegroundWindow())}");
+        SyncFocus();
+    }
+
+    private string? claimedSession;
+
+    private void SyncFocus()
+    {
+        if (!IsOpen || ProbeMode)
+        {
+            if (claimedSession is not null)
+            {
+                claimedSession = null;
+                store.Focus.Release("attention-panel");
+            }
+            return;
+        }
+        var sid = store.FocusedCard?.Item.Session;
+        if (string.IsNullOrEmpty(sid))
+        {
+            if (claimedSession is not null)
+            {
+                claimedSession = null;
+                store.Focus.Release("attention-panel");
+            }
+            return;
+        }
+        if (sid == claimedSession) return;
+        claimedSession = sid;
+        _ = store.Focus.ClaimAsync("attention-panel", new[] { sid }, "attention-panel");
     }
 
     /// <summary>Hide; with <paramref name="returnFocus"/> hand the foreground back to <see cref="Previous"/> (Esc, the hotkey).</summary>
@@ -252,6 +281,7 @@ internal sealed partial class AttentionPanelWindow : ToolWindow
     {
         if (!IsOpen) return;
         IsOpen = false;
+        SyncFocus();
         agoTimer.Stop();
         store.NoteFor = null;
         store.Ask.ReplyFor = null;
@@ -433,7 +463,7 @@ internal sealed partial class AttentionPanelWindow : ToolWindow
         sb.Append(store.NoteFor).Append('|').Append(store.Ask.ReplyFor).Append('|').Append(store.HeldNow is null).Append('|').Append(store.UndoDelay).Append('|').Append(talkBusy).Append(talkError).Append('|').Append(store.Activity.Count).Append('|');
         if (store.FocusedCard is { } c)
         {
-            sb.Append(c.Item.Id).Append('|').Append(c.Question).Append('|').Append(c.Why).Append('|').Append(c.Model).Append('|').Append(c.MoreOptions).Append(c.Clearable);
+            sb.Append(c.Item.Id).Append('|').Append(c.Question).Append('|').Append(c.Why).Append('|').Append(c.IfWrong).Append('|').Append(c.Model).Append('|').Append(c.MoreOptions).Append(c.Clearable);
             sb.Append('|').Append(store.ReplyAttachmentsFor(c.Item.Session).Count); // 149 WW3 R2: the parked P screenshots
             foreach (var o in c.Options) sb.Append('|').Append(o.Key).Append(o.Label).Append(o.Detail).Append(o.Recommended);
             foreach (var ch in c.Chips) sb.Append('|').Append(ch.Text).Append(ch.Ok);
@@ -454,6 +484,7 @@ internal sealed partial class AttentionPanelWindow : ToolWindow
             return;
         }
         renderKey = key;
+        SyncFocus();
         bool noteFocused = noteBox.FocusState != FocusState.Unfocused;
         bool replyFocused = replyBox.FocusState != FocusState.Unfocused;
         Detach(noteBox);
@@ -619,6 +650,21 @@ internal sealed partial class AttentionPanelWindow : ToolWindow
             var w = new TextBlock { Text = why, FontSize = 14, Foreground = Theme.Brush(NativeLook.TextSecondary, theme), TextWrapping = TextWrapping.Wrap, MaxLines = 4, TextTrimming = TextTrimming.CharacterEllipsis };
             AutomationProperties.SetAutomationId(w, "card-why");
             stack.Children.Add(w);
+        }
+        if (anatomy.IfWrong is { Length: > 0 } ifWrong)
+        {
+            var iw = new TextBlock
+            {
+                Text = ifWrong,
+                FontSize = 13,
+                FontStyle = global::Windows.UI.Text.FontStyle.Italic,
+                Foreground = Theme.Brush(NativeLook.TextSecondary, theme),
+                TextWrapping = TextWrapping.Wrap,
+                MaxLines = 3,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+            };
+            AutomationProperties.SetAutomationId(iw, "card-if-wrong");
+            stack.Children.Add(iw);
         }
         if (card.Chips.Count > 0)
         {
@@ -967,11 +1013,13 @@ internal sealed partial class AttentionPanelWindow : ToolWindow
         receiptRow.Background = Theme.Brush(NativeLook.CardBackgroundSecondary, theme);
         string right = "";
         double fraction = 0;
+        bool criticalHold = false;
         switch (r)
         {
             case StoreModel.ReceiptRow.Holding h:
+                criticalHold = h.Held.Action is CardAction.StopTree or CardAction.PauseDesk;
                 receiptText.Text = $"{h.Held.Who} · {h.Held.Label} — sending";
-                receiptText.Foreground = Theme.Brush(NativeLook.TextPrimary, theme);
+                receiptText.Foreground = Theme.Brush(criticalHold ? NativeLook.Critical : NativeLook.TextPrimary, theme);
                 right = $"Esc undo · {(int)Math.Ceiling(store.HoldRemaining)}";
                 fraction = store.UndoDelay > 0 ? store.HoldRemaining / store.UndoDelay : 0;
                 break;
@@ -999,7 +1047,7 @@ internal sealed partial class AttentionPanelWindow : ToolWindow
         }
         receiptRight.Text = right;
         receiptRight.Foreground = Theme.Brush(NativeLook.TextSecondary, theme);
-        receiptBar.Background = Theme.Brush(NativeLook.Accent, theme); // the undo countdown: a progress fill, accent like ProgressBar
+        receiptBar.Background = Theme.Brush(criticalHold ? NativeLook.Critical : NativeLook.Accent, theme); // red for stop/pause hold, accent otherwise
         receiptBar.Width = Math.Max(0, PanelWidth * Math.Clamp(fraction, 0, 1));
         AutomationProperties.SetName(receiptRow, right.Length == 0 ? receiptText.Text : $"{receiptText.Text} · {right}");
         if (wasHidden && IsOpen) Relayout();
@@ -1048,9 +1096,16 @@ internal sealed partial class AttentionPanelWindow : ToolWindow
         if (r.left != x || r.top != y || r.right - r.left != w || r.bottom - r.top != h) Place(new RectInt32(x, y, w, h));
     }
 
+    protected override void OnDpiChanged() => Relayout();
+
     public void Stop()
     {
         agoTimer.Stop();
         store.PropertyChanged -= OnStoreChanged;
+        if (claimedSession is not null)
+        {
+            claimedSession = null;
+            store.Focus.Release("attention-panel");
+        }
     }
 }

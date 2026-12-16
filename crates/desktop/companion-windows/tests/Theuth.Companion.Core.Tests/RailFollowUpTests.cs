@@ -130,6 +130,7 @@ public sealed class RailFollowUpTests
     // ---- 4. the one-strip rail -------------------------------------------------------------------------------------------------------------------
 
     [Theory]
+    [InlineData("RailCapsuleWindow.cs")]
     [InlineData("RailPillsWindow.cs")]
     [InlineData("RailWindow.cs")]
     public void EveryRailWindowOptsInToTheChromelessFrame(string file)
@@ -168,8 +169,30 @@ public sealed class RailFollowUpTests
     public void RailWindow_LaysOutAgainOnADpiChange()
     {
         Assert.Contains("protected override void OnDpiChanged() => Layout();", Source("RailWindow.cs"));
-        // RailPillsWindow also renders again (its XAML bakes in the bleed): see RailHardeningTests
+        // RailPillsWindow and RailCapsuleWindow also render again (their XAML bakes in the bleed): see RailHardeningTests
         Assert.Contains("RailDpi.Relayout(Render, Layout)", Source("RailPillsWindow.cs"));
+        Assert.Contains("RailDpi.Relayout(Render, Layout)", Source("RailCapsuleWindow.cs"));
+    }
+
+    [Fact]
+    public void RailCapsuleWindow_SupportsCollapseDotBleedAndSingleDisconnectedDot()
+    {
+        var cap = Source("RailCapsuleWindow.cs");
+        Assert.Contains("new RailDotWindow(", cap);
+        Assert.Contains("RailSurface.BleedAt(", cap);
+        Assert.Contains("BackgroundSizing = BackgroundSizing.OuterBorderEdge", cap);
+        Assert.Contains("RailStatus.RailOpacity(", cap);
+        Assert.Contains("RailStatus.DisconnectedDotSize", cap);
+        Assert.Contains("SettingsMenuRequested", cap);
+    }
+
+    [Fact]
+    public void RailPillsWindow_HasNoDuplicateDisconnectedDotInInbox()
+    {
+        var pills = Source("RailPillsWindow.cs");
+        Assert.Contains("RailStatus.RailOpacity(", pills);
+        Assert.DoesNotContain("4×4 dot under the icon", pills);
+        Assert.DoesNotContain("new Ellipse { Width = 4, Height = 4", pills);
     }
 
     [Fact]
