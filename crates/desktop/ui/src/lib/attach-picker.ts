@@ -17,6 +17,7 @@ export const TAB_LABEL: Record<Tab, string> = {
   whiteboard: 'Whiteboards',
   file: 'Files',
   terminal: 'Terminal',
+  frontpage: 'Front page',
 }
 
 /** Which `search` categories a tab requests, in the picker's group order (notes first, as the browse view). */
@@ -43,7 +44,8 @@ export function categoriesFor(tab: Tab): SearchCategory[] {
       // No `search` category covers whiteboards or uploaded local files.
       return []
     case 'terminal':
-      // User terminals live in the client session store, not the engine search index.
+    case 'frontpage':
+      // User terminals and front-page items live outside the engine search index.
       return []
   }
 }

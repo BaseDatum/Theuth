@@ -20889,6 +20889,29 @@
         ],
         "type": "string"
       },
+      "event.decks_2erender_2drequested.output.DeckInvokeLimits": {
+        "description": "Host-enforced daily `invoke` spend limits for a Deck session (design doc 249 §6.2, D6).",
+        "properties": {
+          "invoke_calls_per_day": {
+            "default": 60,
+            "description": "Maximum `invoke` calls per local day for this deck session.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "invoke_usd_per_day": {
+            "default": 0.5,
+            "description": "Maximum USD spent per local day across `CallKind::Invoke` calls for this deck session.",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "invoke_usd_per_day",
+          "invoke_calls_per_day"
+        ],
+        "type": "object"
+      },
       "event.decks_2erender_2drequested.output.DeckMeshStatus": {
         "description": "Observable mesh ownership and per-source health model for a Deck.",
         "properties": {
@@ -21478,6 +21501,17 @@
               "null"
             ]
           },
+          "limits": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/event.decks_2erender_2drequested.output.DeckInvokeLimits"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Host-enforced daily `invoke` spend limits approved with this revision (249 §6.2, D6)."
+          },
           "mode": {
             "$ref": "#/components/schemas/event.decks_2erender_2drequested.output.ScriptMode"
           },
@@ -21751,6 +21785,25 @@
           "static"
         ],
         "type": "string"
+      },
+      "event.decks_2erender_2drequested.receiver.DeckInvokeLimits": {
+        "description": "Host-enforced daily `invoke` spend limits for a Deck session (design doc 249 §6.2, D6).",
+        "properties": {
+          "invoke_calls_per_day": {
+            "default": 60,
+            "description": "Maximum `invoke` calls per local day for this deck session.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "invoke_usd_per_day": {
+            "default": 0.5,
+            "description": "Maximum USD spent per local day across `CallKind::Invoke` calls for this deck session.",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "type": "object"
       },
       "event.decks_2erender_2drequested.receiver.DeckMeshStatus": {
         "description": "Observable mesh ownership and per-source health model for a Deck.",
@@ -22333,6 +22386,17 @@
               "integer",
               "null"
             ]
+          },
+          "limits": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/event.decks_2erender_2drequested.receiver.DeckInvokeLimits"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Host-enforced daily `invoke` spend limits approved with this revision (249 §6.2, D6)."
           },
           "mode": {
             "$ref": "#/components/schemas/event.decks_2erender_2drequested.receiver.ScriptMode"
@@ -114354,6 +114418,88 @@
         "format": "uuid",
         "type": "string"
       },
+      "method.decks.output.ArticleStatus": {
+        "description": "Status of an `article_read` result (249 §9.6).",
+        "oneOf": [
+          {
+            "const": "ok",
+            "description": "Main article content extracted cleanly.",
+            "type": "string"
+          },
+          {
+            "const": "partial",
+            "description": "Extracted text is shorter than 600 chars while the feed summary is longer, with no paywall signal.",
+            "type": "string"
+          },
+          {
+            "const": "paywalled",
+            "description": "Paywall detected (JSON-LD `isAccessibleForFree: false` or known paywall container).",
+            "type": "string"
+          },
+          {
+            "const": "login",
+            "description": "Login wall detected.",
+            "type": "string"
+          },
+          {
+            "const": "blocked",
+            "description": "Bot challenge, WAF block, or SSRF/egress policy block.",
+            "type": "string"
+          },
+          {
+            "const": "not_found",
+            "description": "HTTP 404.",
+            "type": "string"
+          },
+          {
+            "const": "gone",
+            "description": "HTTP 410.",
+            "type": "string"
+          },
+          {
+            "const": "timeout",
+            "description": "Request timed out.",
+            "type": "string"
+          },
+          {
+            "const": "not_article",
+            "description": "Listing or home page with no main article content.",
+            "type": "string"
+          },
+          {
+            "const": "too_large",
+            "description": "Response exceeded size cap.",
+            "type": "string"
+          },
+          {
+            "const": "error",
+            "description": "Other fetch or extraction failure.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.decks.output.ArticleStatusBadge": {
+        "description": "Compact article status summary embedded in `frontpage_get` / `frontpage_search` rows.",
+        "properties": {
+          "fetched_at": {
+            "description": "RFC 3339 timestamp when the article was fetched.",
+            "type": "string"
+          },
+          "status": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.decks.output.ArticleStatus"
+              }
+            ],
+            "description": "Cached `ArticleStatus` string (`ok`, `paywalled`, `not_found`, …)."
+          }
+        },
+        "required": [
+          "status",
+          "fetched_at"
+        ],
+        "type": "object"
+      },
       "method.decks.output.BindStatus": {
         "description": "Binding health status for a Deck section or `json_render` element.",
         "enum": [
@@ -114542,6 +114688,29 @@
           "section",
           "by",
           "at"
+        ],
+        "type": "object"
+      },
+      "method.decks.output.DeckInvokeLimits": {
+        "description": "Host-enforced daily `invoke` spend limits for a Deck session (design doc 249 §6.2, D6).",
+        "properties": {
+          "invoke_calls_per_day": {
+            "default": 60,
+            "description": "Maximum `invoke` calls per local day for this deck session.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "invoke_usd_per_day": {
+            "default": 0.5,
+            "description": "Maximum USD spent per local day across `CallKind::Invoke` calls for this deck session.",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "invoke_usd_per_day",
+          "invoke_calls_per_day"
         ],
         "type": "object"
       },
@@ -115484,6 +115653,546 @@
         ],
         "type": "object"
       },
+      "method.decks.output.FpDeckHeader": {
+        "description": "Resolved deck metadata in `frontpage_get`.",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title"
+        ],
+        "type": "object"
+      },
+      "method.decks.output.FpEditionHeader": {
+        "description": "Resolved edition header in `frontpage_get` for a story.",
+        "properties": {
+          "at": {
+            "type": "string"
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "n": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "n",
+          "at",
+          "model"
+        ],
+        "type": "object"
+      },
+      "method.decks.output.FpFeedInfo": {
+        "description": "Minimal feed info in item `frontpage_get`.",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "url"
+        ],
+        "type": "object"
+      },
+      "method.decks.output.FpItemCitation": {
+        "description": "Citation back-reference on an item in `frontpage_get`.",
+        "properties": {
+          "at": {
+            "type": "string"
+          },
+          "edition": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "section": {
+            "type": "string"
+          },
+          "sentence": {
+            "type": "string"
+          },
+          "story": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "edition",
+          "at",
+          "section",
+          "story",
+          "sentence"
+        ],
+        "type": "object"
+      },
+      "method.decks.output.FpItemSource": {
+        "description": "Source provenance entry on a recorded item (249 §9.6).",
+        "properties": {
+          "feed": {
+            "type": "string"
+          },
+          "guid": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "link": {
+            "type": "string"
+          },
+          "published": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "updated": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "feed",
+          "link",
+          "guid",
+          "published",
+          "updated"
+        ],
+        "type": "object"
+      },
+      "method.decks.output.FpStoryHistoryEntry": {
+        "description": "History entry for a story across editions.",
+        "properties": {
+          "edition": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "headline": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "edition",
+          "headline"
+        ],
+        "type": "object"
+      },
+      "method.decks.output.FpStoryItem": {
+        "description": "Item summary embedded in a story `frontpage_get` response.",
+        "properties": {
+          "article": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.decks.output.ArticleStatusBadge"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "feed": {
+            "type": "string"
+          },
+          "link": {
+            "type": "string"
+          },
+          "published": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ref": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "summary_only": {
+            "type": "boolean"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "ref",
+          "title",
+          "link",
+          "feed",
+          "published",
+          "summary",
+          "summary_only",
+          "article"
+        ],
+        "type": "object"
+      },
+      "method.decks.output.FrontpageGetResult": {
+        "anyOf": [
+          {
+            "properties": {
+              "deck": {
+                "$ref": "#/components/schemas/method.decks.output.FpDeckHeader"
+              },
+              "dek": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "edition": {
+                "$ref": "#/components/schemas/method.decks.output.FpEditionHeader"
+              },
+              "headline": {
+                "type": "string"
+              },
+              "history": {
+                "items": {
+                  "$ref": "#/components/schemas/method.decks.output.FpStoryHistoryEntry"
+                },
+                "type": "array"
+              },
+              "items": {
+                "items": {
+                  "$ref": "#/components/schemas/method.decks.output.FpStoryItem"
+                },
+                "type": "array"
+              },
+              "kind": {
+                "type": "string"
+              },
+              "ref": {
+                "type": "string"
+              },
+              "sentences": {
+                "items": {
+                  "$ref": "#/components/schemas/method.decks.output.RecordSentenceInput"
+                },
+                "type": "array"
+              },
+              "status": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "status",
+              "kind",
+              "ref",
+              "deck",
+              "edition",
+              "headline",
+              "dek",
+              "sentences",
+              "items",
+              "history"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "alias_of": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "article": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/method.decks.output.ArticleStatusBadge"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "cited_in": {
+                "items": {
+                  "$ref": "#/components/schemas/method.decks.output.FpItemCitation"
+                },
+                "type": "array"
+              },
+              "feeds": {
+                "items": {
+                  "$ref": "#/components/schemas/method.decks.output.FpFeedInfo"
+                },
+                "type": "array"
+              },
+              "first_seen": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string"
+              },
+              "link": {
+                "type": "string"
+              },
+              "published": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "ref": {
+                "type": "string"
+              },
+              "sources": {
+                "items": {
+                  "$ref": "#/components/schemas/method.decks.output.FpItemSource"
+                },
+                "type": "array"
+              },
+              "status": {
+                "type": "string"
+              },
+              "summary": {
+                "type": "string"
+              },
+              "summary_only": {
+                "type": "boolean"
+              },
+              "title": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "status",
+              "kind",
+              "ref",
+              "title",
+              "link",
+              "alias_of",
+              "feeds",
+              "sources",
+              "published",
+              "first_seen",
+              "summary",
+              "summary_only",
+              "cited_in",
+              "article"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "at": {
+                "type": "string"
+              },
+              "briefs": {
+                "items": {
+                  "$ref": "#/components/schemas/method.decks.output.RecordBriefInput"
+                },
+                "type": "array"
+              },
+              "cost_usd": {
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "kind": {
+                "type": "string"
+              },
+              "lead": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/method.decks.output.RecordStoryInput"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "model": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "n": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "status": {
+                "type": "string"
+              },
+              "stories": {
+                "items": {
+                  "$ref": "#/components/schemas/method.decks.output.RecordStoryInput"
+                },
+                "type": "array"
+              },
+              "withheld": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "status",
+              "kind",
+              "n",
+              "at",
+              "model",
+              "cost_usd",
+              "lead",
+              "stories",
+              "briefs",
+              "withheld"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "ref": {
+                "type": "string"
+              },
+              "status": {
+                "description": "`\"not_found\"` | `\"forbidden\"` | `\"invalid_ref\"`",
+                "type": "string"
+              },
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "status",
+              "ref",
+              "why"
+            ],
+            "type": "object"
+          }
+        ],
+        "description": "Structured response of `frontpage_get(ref)` (249 §9.6).\nNever raises for not-found, forbidden, or invalid refs."
+      },
+      "method.decks.output.FrontpageSearchResult": {
+        "description": "Response of `frontpage_search` (249 §9.6).",
+        "properties": {
+          "kept_days": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/method.decks.output.FrontpageSearchRow"
+            },
+            "type": "array"
+          },
+          "searched": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "total": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "rows",
+          "total",
+          "searched",
+          "kept_days"
+        ],
+        "type": "object"
+      },
+      "method.decks.output.FrontpageSearchRow": {
+        "description": "One row returned by `frontpage_search` (249 §9.6).",
+        "properties": {
+          "article": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.decks.output.ArticleStatusBadge"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "deck": {
+            "type": "string"
+          },
+          "editions": {
+            "items": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "feeds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "link": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "published": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ref": {
+            "type": "string"
+          },
+          "snippet": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "ref",
+          "kind",
+          "deck",
+          "title",
+          "feeds",
+          "published",
+          "editions",
+          "link",
+          "snippet",
+          "article"
+        ],
+        "type": "object"
+      },
       "method.decks.output.IngestSourceAck": {
         "description": "Persisted acknowledgment returned by home `deck_source_ingest`.\n\nDuplicate retries for an already-accepted `(deck_id, source_id, source_epoch, seq)` return the\npersisted acknowledgment with `duplicate = true` without re-emitting frames/snapshots or\nre-dispatching triggers (persistent deduplicated dispatch, not distributed exactly-once).",
         "properties": {
@@ -115766,6 +116475,88 @@
         ],
         "type": "object"
       },
+      "method.decks.output.RecordBriefInput": {
+        "description": "One brief line inside `frontpage_record(edition=...)` (249 §9.4).",
+        "properties": {
+          "items": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "text",
+          "items"
+        ],
+        "type": "object"
+      },
+      "method.decks.output.RecordSentenceInput": {
+        "description": "One sentence in an edition's lead or story (249 §9.4).",
+        "properties": {
+          "items": {
+            "default": [],
+            "description": "Item ids cited by this sentence (accepts `\"items\"` or `\"refs\"`).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "text",
+          "items"
+        ],
+        "type": "object"
+      },
+      "method.decks.output.RecordStoryInput": {
+        "description": "Lead or story block inside `frontpage_record(edition=...)` (249 §9.4).",
+        "properties": {
+          "dek": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "headline": {
+            "type": "string"
+          },
+          "id": {
+            "description": "Stable story id `st-<10 hex>` (accepts `\"id\"` or `\"cluster\"`).",
+            "type": "string"
+          },
+          "items": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "sentences": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/method.decks.output.RecordSentenceInput"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "headline",
+          "dek",
+          "sentences",
+          "items"
+        ],
+        "type": "object"
+      },
       "method.decks.output.Risk": {
         "description": "How much damage a tool can do; the only input to the approval policy.",
         "oneOf": [
@@ -115969,6 +116760,17 @@
               "integer",
               "null"
             ]
+          },
+          "limits": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.decks.output.DeckInvokeLimits"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Host-enforced daily `invoke` spend limits approved with this revision (249 §6.2, D6)."
           },
           "mode": {
             "$ref": "#/components/schemas/method.decks.output.ScriptMode"
@@ -116351,6 +117153,88 @@
         "format": "uuid",
         "type": "string"
       },
+      "method.decks.receiver.ArticleStatus": {
+        "description": "Status of an `article_read` result (249 §9.6).",
+        "oneOf": [
+          {
+            "const": "ok",
+            "description": "Main article content extracted cleanly.",
+            "type": "string"
+          },
+          {
+            "const": "partial",
+            "description": "Extracted text is shorter than 600 chars while the feed summary is longer, with no paywall signal.",
+            "type": "string"
+          },
+          {
+            "const": "paywalled",
+            "description": "Paywall detected (JSON-LD `isAccessibleForFree: false` or known paywall container).",
+            "type": "string"
+          },
+          {
+            "const": "login",
+            "description": "Login wall detected.",
+            "type": "string"
+          },
+          {
+            "const": "blocked",
+            "description": "Bot challenge, WAF block, or SSRF/egress policy block.",
+            "type": "string"
+          },
+          {
+            "const": "not_found",
+            "description": "HTTP 404.",
+            "type": "string"
+          },
+          {
+            "const": "gone",
+            "description": "HTTP 410.",
+            "type": "string"
+          },
+          {
+            "const": "timeout",
+            "description": "Request timed out.",
+            "type": "string"
+          },
+          {
+            "const": "not_article",
+            "description": "Listing or home page with no main article content.",
+            "type": "string"
+          },
+          {
+            "const": "too_large",
+            "description": "Response exceeded size cap.",
+            "type": "string"
+          },
+          {
+            "const": "error",
+            "description": "Other fetch or extraction failure.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.decks.receiver.ArticleStatusBadge": {
+        "description": "Compact article status summary embedded in `frontpage_get` / `frontpage_search` rows.",
+        "properties": {
+          "fetched_at": {
+            "description": "RFC 3339 timestamp when the article was fetched.",
+            "type": "string"
+          },
+          "status": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.decks.receiver.ArticleStatus"
+              }
+            ],
+            "description": "Cached `ArticleStatus` string (`ok`, `paywalled`, `not_found`, …)."
+          }
+        },
+        "required": [
+          "status",
+          "fetched_at"
+        ],
+        "type": "object"
+      },
       "method.decks.receiver.BindStatus": {
         "description": "Binding health status for a Deck section or `json_render` element.",
         "enum": [
@@ -116536,6 +117420,25 @@
           "by",
           "at"
         ],
+        "type": "object"
+      },
+      "method.decks.receiver.DeckInvokeLimits": {
+        "description": "Host-enforced daily `invoke` spend limits for a Deck session (design doc 249 §6.2, D6).",
+        "properties": {
+          "invoke_calls_per_day": {
+            "default": 60,
+            "description": "Maximum `invoke` calls per local day for this deck session.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "invoke_usd_per_day": {
+            "default": 0.5,
+            "description": "Maximum USD spent per local day across `CallKind::Invoke` calls for this deck session.",
+            "format": "double",
+            "type": "number"
+          }
+        },
         "type": "object"
       },
       "method.decks.receiver.DeckMeshStatus": {
@@ -117466,6 +118369,529 @@
         ],
         "type": "object"
       },
+      "method.decks.receiver.FpDeckHeader": {
+        "description": "Resolved deck metadata in `frontpage_get`.",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title"
+        ],
+        "type": "object"
+      },
+      "method.decks.receiver.FpEditionHeader": {
+        "description": "Resolved edition header in `frontpage_get` for a story.",
+        "properties": {
+          "at": {
+            "type": "string"
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "n": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "n",
+          "at"
+        ],
+        "type": "object"
+      },
+      "method.decks.receiver.FpFeedInfo": {
+        "description": "Minimal feed info in item `frontpage_get`.",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "url"
+        ],
+        "type": "object"
+      },
+      "method.decks.receiver.FpItemCitation": {
+        "description": "Citation back-reference on an item in `frontpage_get`.",
+        "properties": {
+          "at": {
+            "type": "string"
+          },
+          "edition": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "section": {
+            "type": "string"
+          },
+          "sentence": {
+            "type": "string"
+          },
+          "story": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "edition",
+          "at",
+          "section",
+          "sentence"
+        ],
+        "type": "object"
+      },
+      "method.decks.receiver.FpItemSource": {
+        "description": "Source provenance entry on a recorded item (249 §9.6).",
+        "properties": {
+          "feed": {
+            "type": "string"
+          },
+          "guid": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "link": {
+            "type": "string"
+          },
+          "published": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "updated": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "feed",
+          "link"
+        ],
+        "type": "object"
+      },
+      "method.decks.receiver.FpStoryHistoryEntry": {
+        "description": "History entry for a story across editions.",
+        "properties": {
+          "edition": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "headline": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "edition",
+          "headline"
+        ],
+        "type": "object"
+      },
+      "method.decks.receiver.FpStoryItem": {
+        "description": "Item summary embedded in a story `frontpage_get` response.",
+        "properties": {
+          "article": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.decks.receiver.ArticleStatusBadge"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "feed": {
+            "type": "string"
+          },
+          "link": {
+            "type": "string"
+          },
+          "published": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ref": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "summary_only": {
+            "type": "boolean"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "ref",
+          "title",
+          "link",
+          "feed",
+          "summary",
+          "summary_only"
+        ],
+        "type": "object"
+      },
+      "method.decks.receiver.FrontpageGetResult": {
+        "anyOf": [
+          {
+            "properties": {
+              "deck": {
+                "$ref": "#/components/schemas/method.decks.receiver.FpDeckHeader"
+              },
+              "dek": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "edition": {
+                "$ref": "#/components/schemas/method.decks.receiver.FpEditionHeader"
+              },
+              "headline": {
+                "type": "string"
+              },
+              "history": {
+                "items": {
+                  "$ref": "#/components/schemas/method.decks.receiver.FpStoryHistoryEntry"
+                },
+                "type": "array"
+              },
+              "items": {
+                "items": {
+                  "$ref": "#/components/schemas/method.decks.receiver.FpStoryItem"
+                },
+                "type": "array"
+              },
+              "kind": {
+                "type": "string"
+              },
+              "ref": {
+                "type": "string"
+              },
+              "sentences": {
+                "items": {
+                  "$ref": "#/components/schemas/method.decks.receiver.RecordSentenceInput"
+                },
+                "type": "array"
+              },
+              "status": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "status",
+              "kind",
+              "ref",
+              "deck",
+              "edition",
+              "headline",
+              "sentences",
+              "items",
+              "history"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "alias_of": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "article": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/method.decks.receiver.ArticleStatusBadge"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "cited_in": {
+                "items": {
+                  "$ref": "#/components/schemas/method.decks.receiver.FpItemCitation"
+                },
+                "type": "array"
+              },
+              "feeds": {
+                "items": {
+                  "$ref": "#/components/schemas/method.decks.receiver.FpFeedInfo"
+                },
+                "type": "array"
+              },
+              "first_seen": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string"
+              },
+              "link": {
+                "type": "string"
+              },
+              "published": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "ref": {
+                "type": "string"
+              },
+              "sources": {
+                "items": {
+                  "$ref": "#/components/schemas/method.decks.receiver.FpItemSource"
+                },
+                "type": "array"
+              },
+              "status": {
+                "type": "string"
+              },
+              "summary": {
+                "type": "string"
+              },
+              "summary_only": {
+                "type": "boolean"
+              },
+              "title": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "status",
+              "kind",
+              "ref",
+              "title",
+              "link",
+              "feeds",
+              "sources",
+              "first_seen",
+              "summary",
+              "summary_only",
+              "cited_in"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "at": {
+                "type": "string"
+              },
+              "briefs": {
+                "items": {
+                  "$ref": "#/components/schemas/method.decks.receiver.RecordBriefInput"
+                },
+                "type": "array"
+              },
+              "cost_usd": {
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "kind": {
+                "type": "string"
+              },
+              "lead": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/method.decks.receiver.RecordStoryInput"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "model": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "n": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "status": {
+                "type": "string"
+              },
+              "stories": {
+                "items": {
+                  "$ref": "#/components/schemas/method.decks.receiver.RecordStoryInput"
+                },
+                "type": "array"
+              },
+              "withheld": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "status",
+              "kind",
+              "n",
+              "at",
+              "stories",
+              "briefs",
+              "withheld"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "ref": {
+                "type": "string"
+              },
+              "status": {
+                "description": "`\"not_found\"` | `\"forbidden\"` | `\"invalid_ref\"`",
+                "type": "string"
+              },
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "status",
+              "ref",
+              "why"
+            ],
+            "type": "object"
+          }
+        ],
+        "description": "Structured response of `frontpage_get(ref)` (249 §9.6).\nNever raises for not-found, forbidden, or invalid refs."
+      },
+      "method.decks.receiver.FrontpageSearchResult": {
+        "description": "Response of `frontpage_search` (249 §9.6).",
+        "properties": {
+          "kept_days": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/method.decks.receiver.FrontpageSearchRow"
+            },
+            "type": "array"
+          },
+          "searched": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "total": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "rows",
+          "total",
+          "searched",
+          "kept_days"
+        ],
+        "type": "object"
+      },
+      "method.decks.receiver.FrontpageSearchRow": {
+        "description": "One row returned by `frontpage_search` (249 §9.6).",
+        "properties": {
+          "article": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.decks.receiver.ArticleStatusBadge"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "deck": {
+            "type": "string"
+          },
+          "editions": {
+            "items": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "feeds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "link": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "published": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ref": {
+            "type": "string"
+          },
+          "snippet": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "ref",
+          "kind",
+          "deck",
+          "title",
+          "feeds",
+          "editions",
+          "snippet"
+        ],
+        "type": "object"
+      },
       "method.decks.receiver.IngestSourceAck": {
         "description": "Persisted acknowledgment returned by home `deck_source_ingest`.\n\nDuplicate retries for an already-accepted `(deck_id, source_id, source_epoch, seq)` return the\npersisted acknowledgment with `duplicate = true` without re-emitting frames/snapshots or\nre-dispatching triggers (persistent deduplicated dispatch, not distributed exactly-once).",
         "properties": {
@@ -117747,6 +119173,83 @@
         ],
         "type": "object"
       },
+      "method.decks.receiver.RecordBriefInput": {
+        "description": "One brief line inside `frontpage_record(edition=...)` (249 §9.4).",
+        "properties": {
+          "items": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "type": "object"
+      },
+      "method.decks.receiver.RecordSentenceInput": {
+        "description": "One sentence in an edition's lead or story (249 §9.4).",
+        "properties": {
+          "items": {
+            "default": [],
+            "description": "Item ids cited by this sentence (accepts `\"items\"` or `\"refs\"`).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "type": "object"
+      },
+      "method.decks.receiver.RecordStoryInput": {
+        "description": "Lead or story block inside `frontpage_record(edition=...)` (249 §9.4).",
+        "properties": {
+          "dek": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "headline": {
+            "type": "string"
+          },
+          "id": {
+            "description": "Stable story id `st-<10 hex>` (accepts `\"id\"` or `\"cluster\"`).",
+            "type": "string"
+          },
+          "items": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "sentences": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/method.decks.receiver.RecordSentenceInput"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "headline"
+        ],
+        "type": "object"
+      },
       "method.decks.receiver.Risk": {
         "description": "How much damage a tool can do; the only input to the approval policy.",
         "oneOf": [
@@ -117941,6 +119444,17 @@
               "integer",
               "null"
             ]
+          },
+          "limits": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.decks.receiver.DeckInvokeLimits"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Host-enforced daily `invoke` spend limits approved with this revision (249 §6.2, D6)."
           },
           "mode": {
             "$ref": "#/components/schemas/method.decks.receiver.ScriptMode"
@@ -147071,6 +148585,11 @@
             "const": "terminal",
             "description": "An open terminal (`<engine>:<id>` or `<id>`), owner- or agent-opened.",
             "type": "string"
+          },
+          {
+            "const": "frontpage",
+            "description": "A front-page deck edition, story or item (`<deck>/(editions/<n>|stories/<st-id>[@<n>]|items/<it-id>)`, 249 §9.5).",
+            "type": "string"
           }
         ]
       },
@@ -149829,6 +151348,11 @@
           {
             "const": "terminal",
             "description": "An open terminal (`<engine>:<id>` or `<id>`), owner- or agent-opened.",
+            "type": "string"
+          },
+          {
+            "const": "frontpage",
+            "description": "A front-page deck edition, story or item (`<deck>/(editions/<n>|stories/<st-id>[@<n>]|items/<it-id>)`, 249 §9.5).",
             "type": "string"
           }
         ]
@@ -153197,6 +154721,11 @@
           {
             "const": "terminal",
             "description": "An open terminal (`<engine>:<id>` or `<id>`), owner- or agent-opened.",
+            "type": "string"
+          },
+          {
+            "const": "frontpage",
+            "description": "A front-page deck edition, story or item (`<deck>/(editions/<n>|stories/<st-id>[@<n>]|items/<it-id>)`, 249 §9.5).",
             "type": "string"
           }
         ]
@@ -178605,6 +180134,11 @@
             "const": "terminal",
             "description": "An open terminal (`<engine>:<id>` or `<id>`), owner- or agent-opened.",
             "type": "string"
+          },
+          {
+            "const": "frontpage",
+            "description": "A front-page deck edition, story or item (`<deck>/(editions/<n>|stories/<st-id>[@<n>]|items/<it-id>)`, 249 §9.5).",
+            "type": "string"
           }
         ]
       },
@@ -180695,6 +182229,11 @@
           {
             "const": "terminal",
             "description": "An open terminal (`<engine>:<id>` or `<id>`), owner- or agent-opened.",
+            "type": "string"
+          },
+          {
+            "const": "frontpage",
+            "description": "A front-page deck edition, story or item (`<deck>/(editions/<n>|stories/<st-id>[@<n>]|items/<it-id>)`, 249 §9.5).",
             "type": "string"
           }
         ]
@@ -193053,6 +194592,63 @@
       "x-theuth-owner": "decks"
     },
     {
+      "name": "deck_limits_set",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "deck_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": [
+            "deckId"
+          ]
+        },
+        {
+          "name": "invoke_usd_per_day",
+          "required": false,
+          "schema": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": [
+            "invokeUsdPerDay"
+          ]
+        },
+        {
+          "name": "invoke_calls_per_day",
+          "required": false,
+          "schema": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": [
+            "invokeCallsPerDay"
+          ]
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.decks.output.DeckInvokeLimits"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.decks.receiver.DeckInvokeLimits"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "decks"
+    },
+    {
       "name": "deck_list",
       "paramStructure": "by-position",
       "params": [
@@ -198710,6 +200306,142 @@
       "x-theuth-audience": "owner",
       "x-theuth-namedParams": true,
       "x-theuth-owner": "agent"
+    },
+    {
+      "name": "frontpage.get",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "ref_link",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": [
+            "refLink"
+          ]
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.decks.output.FrontpageGetResult"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.decks.receiver.FrontpageGetResult"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "decks"
+    },
+    {
+      "name": "frontpage.search",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "query",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "deck",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "kind",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "feed",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "since",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "until",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "cited",
+          "required": false,
+          "schema": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "limit",
+          "required": false,
+          "schema": {
+            "format": "uint",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.decks.output.FrontpageSearchResult"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.decks.receiver.FrontpageSearchResult"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "decks"
     },
     {
       "name": "get_always_ask",

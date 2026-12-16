@@ -476,11 +476,9 @@ impl Tool for ArticleReadTool {
                 Ok((Some(story_ref), bindings)) => {
                     let total_budget = max_chars.saturating_mul(3);
                     let count = bindings.len().min(MAX_STORY_ARTICLES);
-                    let per_article_cap = if count > 0 {
-                        (total_budget / count).min(max_chars).max(500)
-                    } else {
-                        max_chars
-                    };
+                    let per_article_cap = total_budget
+                        .checked_div(count)
+                        .map_or(max_chars, |per| per.min(max_chars).max(500));
                     let mut articles = Vec::with_capacity(count);
                     for b in bindings.into_iter().take(MAX_STORY_ARTICLES) {
                         let art = web::fetch::scope_session(

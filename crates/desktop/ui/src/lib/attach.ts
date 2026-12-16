@@ -13,9 +13,9 @@ import type { SearchHit } from "@/rpc/bindings/method.rpc_2dcompose.output"
 import type { SessionSummary } from "@/rpc/bindings/method.agent.output"
 import type { Artifact } from "@/rpc/bindings/method.artifact.output"
 
-export type Kind = 'note' | 'knowledge' | 'artifact' | 'session' | 'meeting' | 'notebook' | 'source' | 'whiteboard' | 'file' | 'terminal'
+export type Kind = 'note' | 'knowledge' | 'artifact' | 'session' | 'meeting' | 'notebook' | 'source' | 'whiteboard' | 'file' | 'terminal' | 'frontpage'
 
-export const KINDS: readonly Kind[] = ['note', 'knowledge', 'artifact', 'session', 'meeting', 'notebook', 'source', 'whiteboard', 'file', 'terminal']
+export const KINDS: readonly Kind[] = ['note', 'knowledge', 'artifact', 'session', 'meeting', 'notebook', 'source', 'whiteboard', 'file', 'terminal', 'frontpage']
 
 export type AttachRef = {
   kind: Kind
@@ -39,6 +39,7 @@ export const KIND_LABEL: Record<Kind, string> = {
   whiteboard: 'Whiteboard',
   file: 'File',
   terminal: 'Terminal',
+  frontpage: 'Front page',
 }
 
 /** Identity for dedupe: the same thing attached twice is one chip. */
@@ -55,7 +56,7 @@ export function marker(ref: AttachRef): string {
   return `[attached ${ref.kind} ${ref.id} "${title}"${ref.meta ? ` · ${ref.meta}` : ''}]`
 }
 
-const ATTACHED = /^\[attached (note|knowledge|artifact|session|meeting|notebook|source|whiteboard|file|terminal) (\S+) "((?:[^"\\]|\\.)*)"(?: · ([^\]]*))?\]$/
+const ATTACHED = /^\[attached (note|knowledge|artifact|session|meeting|notebook|source|whiteboard|file|terminal|frontpage) (\S+) "((?:[^"\\]|\\.)*)"(?: · ([^\]]*))?\]$/
 /** 59 §5.4's spelling: `[doc <DocId> "<title>"]` is a note, `[doc knowledge:<id> "<title>"]` a knowledge concept. */
 const LEGACY = /^\[doc (\S+) "((?:[^"\\]|\\.)*)"\]$/
 

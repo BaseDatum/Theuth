@@ -1,5 +1,5 @@
 import { useNavigate } from '@tanstack/react-router'
-import { AppWindow, BookOpen, Copy, Download, ExternalLink, File as FileIcon, FileSearch, FileText, type LucideIcon, MessageSquare, Mic, NotebookText, Paperclip, Presentation, StickyNote, Terminal, X } from 'lucide-react'
+import { AppWindow, BookOpen, Copy, Download, ExternalLink, File as FileIcon, FileSearch, FileText, type LucideIcon, MessageSquare, Mic, Newspaper, NotebookText, Paperclip, Presentation, StickyNote, Terminal, X } from 'lucide-react'
 import { type DragEvent, useEffect, useState } from 'react'
 import { notify as toast } from '@/lib/notify'
 import { openTerminalPane } from '@/components/sidebar/CreateTerminal'
@@ -30,6 +30,7 @@ export const KIND_ICON: Record<Kind, LucideIcon> = {
   whiteboard: Presentation,
   file: FileIcon,
   terminal: Terminal,
+  frontpage: Newspaper,
 }
 
 const IMAGE_EXT = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp'])
@@ -167,6 +168,7 @@ export function popoutOf(ref: AttachRef): PopoutTarget | null {
     case 'notebook':
     case 'source':
     case 'file':
+    case 'frontpage':
       return null
   }
 }
