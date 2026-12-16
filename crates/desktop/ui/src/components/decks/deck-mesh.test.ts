@@ -34,12 +34,18 @@ const rpcMock = vi.hoisted(() => ({
     stream: ReturnType<typeof vi.fn>
   } | null,
   api: null as Record<string, unknown> | null,
+  discovery: { phase: 'connecting' as const } as { phase: string; methods?: Set<string> },
   notify: Object.assign(vi.fn(), { error: vi.fn() }),
 }))
 
 vi.mock('@/store/connection', () => ({
-  useConnection: <T,>(sel: (s: { client: typeof rpcMock.client; api: typeof rpcMock.api }) => T) =>
-    sel({ client: rpcMock.client, api: rpcMock.api }),
+  useConnection: <T,>(
+    sel: (s: {
+      client: typeof rpcMock.client
+      api: typeof rpcMock.api
+      discovery: typeof rpcMock.discovery
+    }) => T,
+  ) => sel({ client: rpcMock.client, api: rpcMock.api, discovery: rpcMock.discovery }),
 }))
 
 vi.mock('@/store/sessions', async (importOriginal) => ({
@@ -186,6 +192,7 @@ describe('Deck Mesh status model and UI', () => {
     root = createRoot(host)
     rpcMock.client = null
     rpcMock.api = null
+    rpcMock.discovery = { phase: 'connecting' }
   })
 
   afterEach(async () => {
@@ -249,7 +256,7 @@ describe('Deck Mesh status model and UI', () => {
     expect(formatLagMs(75000)).toBe('75s')
   })
 
-  it('DeckMeshBar renders home engine and all 4 source health states with seq, lag, spool, and error', async () => {
+  it('DeckMeshBar hides Home row when local while still rendering all 4 source health states with seq, lag, spool, and error', async () => {
     const mesh: DeckMeshStatus = {
       deck_id: 'deck-mesh-1',
       home_engine_id: 'engine-home',
@@ -292,9 +299,9 @@ describe('Deck Mesh status model and UI', () => {
     const bar = host.querySelector('[data-deck-mesh-status]')
     expect(bar).not.toBeNull()
     expect(bar?.getAttribute('data-deck-home-engine')).toBe('engine-home')
-    expect(bar?.textContent).toContain('engine-home')
-    expect(bar?.textContent).toContain('home e3')
-    expect(bar?.textContent).toContain('authoritative home')
+    expect(host.querySelector('[data-deck-home-row]')).toBeNull()
+    expect(bar?.textContent).not.toContain('Home:')
+    expect(bar?.textContent).not.toContain('authoritative home')
 
     expect(host.querySelector('[data-deck-source="src-live"]')?.getAttribute('data-deck-source-health')).toBe('live')
     expect(host.querySelector('[data-deck-source="src-stale"]')?.getAttribute('data-deck-source-health')).toBe('stale')
@@ -374,5 +381,124 @@ describe('Deck Mesh status model and UI', () => {
     expect(srcEl?.getAttribute('data-deck-source-health')).toBe('replaying')
     expect(srcEl?.textContent).toContain('e3 #7')
     expect(srcEl?.textContent).toContain('spool 3')
+  })
+
+  it('hides the Home row when the deck home is the local engine (mesh.is_home = true)', async () => {
+    const localId = '49354b27451cacd89f0123456789abcdef0123456789abcdef0123456789abcd'
+    const mesh: DeckMeshStatus = {
+      deck_id: 'deck-mesh-local',
+      home_engine_id: localId,
+      local_engine_id: localId,
+      is_home: true,
+      home_online: true,
+      home_epoch: 1,
+      execution_paused_reason: null,
+      sources: [],
+    }
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    await act(async () => {
+      root.render(h(QueryClientProvider, { client: qc }, h(DeckMeshBar, { mesh, hasLastSnapshot: true })))
+    })
+
+    expect(host.querySelector('[data-deck-home-row]')).toBeNull()
+    expect(host.querySelector('[data-deck-mesh-status]')).toBeNull()
+    expect(host.textContent).not.toContain('Home:')
+    expect(host.textContent).not.toContain(localId)
+  })
+
+  it('resolves remote home engine id to machine name via useMesh, hides full id text, and exposes it in tooltip + copy popover', async () => {
+    const remoteId = '49354b27451cacd89f0123456789abcdef0123456789abcdef0123456789abcd'
+    const localId = 'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90'
+    const writeText = vi.fn(async () => {})
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    })
+
+    rpcMock.api = {
+      mesh_status: vi.fn(async () => ({
+        self_id: localId,
+        self_name: 'iPhone.lan',
+        peers: [{ id: remoteId, name: 'Mac.lan', reachable: true, path: 'lan' }],
+      })),
+    }
+    rpcMock.discovery = { phase: 'legacy' }
+
+    const mesh: DeckMeshStatus = {
+      deck_id: 'deck-mesh-remote',
+      home_engine_id: remoteId,
+      local_engine_id: localId,
+      is_home: false,
+      home_online: true,
+      home_epoch: 2,
+      execution_paused_reason: null,
+      sources: [],
+    }
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    await act(async () => {
+      root.render(h(QueryClientProvider, { client: qc }, h(DeckMeshBar, { mesh, hasLastSnapshot: true })))
+    })
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 15))
+    })
+
+    const homeRow = host.querySelector('[data-deck-home-row]')
+    expect(homeRow).not.toBeNull()
+    expect(host.textContent).toContain('Home:')
+    expect(host.textContent).toContain('Mac.lan')
+    expect(host.textContent).toContain('viewer (iPhone.lan)')
+    // Full raw engine-id hashes must never appear as inline text
+    expect(host.textContent).not.toContain(remoteId)
+    expect(host.textContent).not.toContain(localId)
+
+    // Tooltip and tap/click popover expose the full engine id and copy control
+    const trigger = host.querySelector<HTMLButtonElement>('[data-deck-home-engine-button]')
+    expect(trigger).not.toBeNull()
+    expect(trigger?.getAttribute('title')).toContain(remoteId)
+
+    await act(async () => {
+      trigger?.click()
+    })
+
+    const popover = document.querySelector('[data-deck-home-engine-popover]')
+    expect(popover).not.toBeNull()
+    expect(popover?.querySelector('[data-deck-home-engine-id]')?.textContent).toBe(remoteId)
+
+    const copyBtn = popover?.querySelector<HTMLButtonElement>('[data-deck-home-engine-copy]')
+    expect(copyBtn).not.toBeNull()
+    await act(async () => {
+      copyBtn?.click()
+    })
+    expect(writeText).toHaveBeenCalledWith(remoteId)
+  })
+
+  it('falls back to 8-character short id when remote home engine name is unknown', async () => {
+    const unknownId = '9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f5a4b3c2d1e0f9a8b'
+    const localId = '11223344556677889900aabbccddeeff11223344556677889900aabbccddeeff'
+    const mesh: DeckMeshStatus = {
+      deck_id: 'deck-mesh-unknown',
+      home_engine_id: unknownId,
+      local_engine_id: localId,
+      is_home: false,
+      home_online: true,
+      home_epoch: 1,
+      execution_paused_reason: null,
+      sources: [],
+    }
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    await act(async () => {
+      root.render(h(QueryClientProvider, { client: qc }, h(DeckMeshBar, { mesh, hasLastSnapshot: true })))
+    })
+
+    const trigger = host.querySelector<HTMLButtonElement>('[data-deck-home-engine-button]')
+    expect(trigger).not.toBeNull()
+    expect(trigger?.textContent).toBe('9a8b7c6d')
+    expect(host.textContent).not.toContain(unknownId)
+    expect(host.textContent).not.toContain(localId)
+    expect(host.textContent).toContain('viewer (11223344)')
+    expect(trigger?.getAttribute('title')).toContain(unknownId)
   })
 })
