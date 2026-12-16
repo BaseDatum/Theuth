@@ -294,6 +294,12 @@ pub struct Agents {
     /// listing: Cursor is not in models.dev, so Settings counts and lists these, and
     /// the picker falls back to them when a listing fails. Dropped on logout / removal.
     cursor_models: HashMap<String, Vec<cursor::Model>>,
+    /// Each signed-in ChatGPT account's (`openai`, `openai-<suffix>`) last live Codex
+    /// `/backend-api/codex/models` listing. Dropped on logout / removal.
+    codex_models: HashMap<String, Vec<crate::codex_models::CodexModel>>,
+    /// Base URL for Codex `/models` discovery (`Some(CODEX_ENDPOINT)` in production;
+    /// `None` in unit tests unless a test pins a mock server).
+    codex_models_url: Option<String>,
     sessions: HashMap<SessionId, Live>,
     /// Terminals attached to each session (via `terminal_watch` or prior
     /// `[attached terminal …]` user markers), in attach order. Entries with
@@ -2097,7 +2103,7 @@ use crate::{
 
 
 impl ModelInfo {
-    fn new(provider: &str, m: &models::Model) -> Self {
+    pub(crate) fn new(provider: &str, m: &models::Model) -> Self {
         let budget = m.budget();
         Self {
             id: format!("{provider}/{}", m.id),

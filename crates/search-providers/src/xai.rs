@@ -662,6 +662,7 @@ mod tests {
                     refresh_token: None,
                     expires_at: u64::MAX / 2,
                     account_id: None,
+                    plan_type: None,
                 },
             )
             .await

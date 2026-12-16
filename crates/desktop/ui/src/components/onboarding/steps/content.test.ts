@@ -70,3 +70,19 @@ test('only a phone paired after the dialog opened counts as this pairing', () =>
 test('providers read as their names, never raw ids', () => {
   expect(['anthropic', 'openai', 'ollama', 'google', 'openrouter', 'opencode'].map(providerLabel)).toEqual(['Anthropic', 'OpenAI', 'Ollama', 'Google', 'OpenRouter', 'OpenCode Zen'])
 })
+
+test('newer GPT-6 models outrank outdated gpt-5.4 and never pick gpt-5.4 as first recommendation', () => {
+  const openai = [
+    m('openai/gpt-5.4', 1_050_000),
+    m('openai/gpt-5.4-pro', 1_050_000),
+    m('openai/gpt-5.5', 1_050_000),
+    m('openai/gpt-6-luna', 1_050_000),
+    m('openai/gpt-6.1-sol', 1_050_000),
+    m('openai/gpt-6.2-sol', 1_050_000),
+    m('openai/gpt-6.2-sol-healthcare', 1_050_000),
+  ]
+  const ids = recommendModels(openai, 'openai', 'anthropic/claude-sonnet-4-5').map((x) => x.id)
+  expect(ids[0]).toBe('openai/gpt-6.2-sol')
+  expect(ids).not.toContain('openai/gpt-5.4')
+  expect(ids).not.toContain('openai/gpt-6.2-sol-healthcare')
+})

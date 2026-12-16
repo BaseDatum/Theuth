@@ -87,7 +87,7 @@ const ANTHROPIC_API: &str = "https://api.anthropic.com/v1/";
 /// The xAI API (keys and SuperGrok logins alike).
 const XAI_API: &str = "https://api.x.ai/v1/";
 /// A ChatGPT subscription's Responses backend (design doc 05 §2.3).
-const CODEX_ENDPOINT: &str = "https://chatgpt.com/backend-api/codex/";
+pub(crate) const CODEX_ENDPOINT: &str = "https://chatgpt.com/backend-api/codex/";
 
 /// The target for a Zen model (`opencode/*` with a key: kind from the catalog
 /// protocol, else the prefix guess), a Go model (`opencode-go/*` with a key,
@@ -1147,6 +1147,7 @@ mod tests {
                         refresh_token: None,
                         expires_at: 4_102_444_800,
                         account_id: Some("test-account".into()),
+                        plan_type: None,
                     },
                 )
                 .await
@@ -1499,6 +1500,7 @@ mod tests {
                         refresh_token: None,
                         expires_at: 4_102_444_800,
                         account_id: Some("work-account".into()),
+                        plan_type: None,
                     },
                 )
                 .await

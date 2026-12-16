@@ -64,16 +64,39 @@ export const keyNote = (p: KeyProvider): string => `${p.label} API key (added du
 
 type Model = { id: string; name: string; provider: string; context: number }
 
-/** Not chat models: embeddings, speech, images, moderation. */
-const NOT_CHAT = /embed|tts|whisper|transcribe|audio|realtime|image|dall-e|moderation|search-preview|computer-use/i
+/** Not general chat models: embeddings, speech, images, moderation, specialized internal variants. */
+const NOT_CHAT = /embed|tts|whisper|transcribe|audio|realtime|image|dall-e|moderation|search-preview|computer-use|healthcare|daybreak|auto-review/i
 /** The flagship lines first, the small and fast ones last: names, not prices, so it holds as catalogs change. */
-const STRONG = /opus|sonnet|gpt-5(?!.*(mini|nano))|o3(?!-mini)|gemini-[\d.]+-pro|grok-4|kimi|glm-4|qwen3|deepseek/i
-const LIGHT = /mini|nano|haiku|flash|lite|small|8b|7b|3b/i
+const STRONG = /opus|sonnet|gpt-[5-9](?!.*(mini|nano|luna|pro))|o3(?!-(mini|pro))|gemini-[\d.]+-pro|grok-[4-9]|kimi|glm-[4-9]|qwen[3-9]|deepseek/i
+const LIGHT = /mini|nano|luna|haiku|flash|lite|small|8b|7b|3b/i
+/** Retired/restricted GPT-5.4 flagship line: never outranks current models in recommendations. */
+const OUTDATED = /(?:^|\/)gpt-5\.4(?:$|-(?!mini|nano))/i
+
+/** Numeric version tokens from a model slug (`openai/gpt-6.2-sol` → `[6, 2]`, `claude-sonnet-4-5` → `[4, 5]`). */
+function versionTuple(id: string): number[] {
+  const slug = id.includes('/') ? id.slice(id.indexOf('/') + 1) : id
+  const m = slug.match(/(\d+(?:[.-]\d+)*)/)
+  if (!m) return []
+  return m[1]!.split(/[.-]/).map(Number).filter((n) => Number.isFinite(n))
+}
+
+/** Descending numeric version comparator so newer releases beat older ones on score ties. */
+function compareVersionDesc(a: string, b: string): number {
+  const va = versionTuple(a)
+  const vb = versionTuple(b)
+  const len = Math.max(va.length, vb.length)
+  for (let i = 0; i < len; i++) {
+    const diff = (vb[i] ?? 0) - (va[i] ?? 0)
+    if (diff !== 0) return diff
+  }
+  return 0
+}
 
 /** Higher is a better default: flagship over light, a bigger context window breaking ties. */
 function score(m: Model): number {
   const name = `${m.id} ${m.name}`
-  return (STRONG.test(name) ? 2 : 0) - (LIGHT.test(name) ? 1 : 0) + Math.min(m.context, 2_000_000) / 10_000_000
+  const outdated = OUTDATED.test(m.id) ? 2 : 0
+  return (STRONG.test(name) ? 2 : 0) - (LIGHT.test(name) ? 1 : 0) - outdated + Math.min(m.context, 2_000_000) / 10_000_000
 }
 
 /**
@@ -82,7 +105,13 @@ function score(m: Model): number {
  */
 export function recommendModels<M extends Model>(models: readonly M[], prefer: string | null, current: string | null | undefined, n = 4): M[] {
   const chat = models.filter((m) => !NOT_CHAT.test(m.id))
-  const ranked = [...chat].sort((a, b) => Number(b.provider === prefer) - Number(a.provider === prefer) || score(b) - score(a) || a.id.localeCompare(b.id))
+  const ranked = [...chat].sort(
+    (a, b) =>
+      Number(b.provider === prefer) - Number(a.provider === prefer) ||
+      score(b) - score(a) ||
+      compareVersionDesc(a.id, b.id) ||
+      a.id.localeCompare(b.id),
+  )
   const per = new Map<string, number>()
   const picked: M[] = []
   const now = chat.find((m) => m.id === current)

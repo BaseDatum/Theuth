@@ -172,6 +172,7 @@ use super::*;
                             refresh_token: Some(format!("{ns}-refresh")),
                             expires_at: 4_102_444_800,
                             account_id: Some("acct-1".into()),
+                            plan_type: None,
                         },
                     )
                     .await
@@ -638,6 +639,7 @@ use super::*;
                     refresh_token: None,
                     expires_at: 4_102_444_800,
                     account_id: None,
+                    plan_type: None,
                 },
             )
             .await
