@@ -40,6 +40,7 @@ import { compactWith, contextCommand } from './slash'
 import { useCost } from './CostPill'
 import {
   formatLimitGlance,
+  isAgyHarness,
   type LimitGlance,
   type LimitTone,
   pickRelevantWindow,
@@ -89,11 +90,13 @@ function useSessionContext(session: string | null | undefined): {
 }
 
 const SUB_STALE = 60_000
+const AGY_KICK_INTERVAL_MS = 5 * 60_000
+const AGY_SETTLE_MS = 4_000
 
 /**
  * The composer's top-right glance for `session`: the binding subscription usage limit when the session's active
- * model routes through a subscription with usable window data, else `~$44` from `session_cost` (`useCost`), or
- * `null` when there is nothing to show (no session: the new-chat draft; nothing priced and no limit).
+ * model routes through a subscription (or `agy` CLI harness) with usable window data, else `~$44` from `session_cost`
+ * (`useCost`), or `null` when there is nothing to show (no session: the new-chat draft; nothing priced and no limit).
  */
 export function useComposerMeta(session: string | null | undefined): MetaData | null {
   const cost = useCost(session ?? '')
@@ -101,13 +104,18 @@ export function useComposerMeta(session: string | null | undefined): MetaData | 
   const info = useConnection((s) => s.info)
   const mesh = useMesh()
   const where = usePlacement(session ?? null)
+  const canSessions = useQuerySupport(['list_sessions'])
+  const sessions = useQuery({ queryKey: queryKeys.sessions, queryFn: () => api.list_sessions(), enabled: canSessions && !!session })
   const sessionModel = useSessionField(session ?? '', 'model')
   const sliceAgent = useSessionField(session ?? '', 'agent')
   const harnessModel = useSessionField(session ?? '', 'harnessModel')
   const watching = useSessionField(session ?? '', 'kind') === 'observed'
   const active = !!session
+  const sessionRow = active ? sessions.data?.find((r) => r.id === session) : undefined
+  const effectiveAgent = sliceAgent ?? sessionRow?.agent ?? null
   const node = where.node
-  const native = active && ((!sliceAgent && !watching) || node)
+  const agySession = active && !watching && !node && isAgyHarness(effectiveAgent)
+  const native = active && ((!effectiveAgent && !watching) || node)
   const modelId =
     active && where.machine
       ? realModel(node ? harnessModel : sessionModel, where.names)
@@ -117,9 +125,14 @@ export function useComposerMeta(session: string | null | undefined): MetaData | 
   const engine = where.engine
   const selfId = mesh.data?.self_id ?? ''
   const remote = engine !== null && engine !== '' && engine !== selfId
+  const agyNodeName = effectiveAgent?.includes('@') ? effectiveAgent.slice(effectiveAgent.indexOf('@') + 1).trim().toLowerCase() : ''
+  const agyNodePeer = agyNodeName ? mesh.data?.peers.find((p) => p.name.trim().toLowerCase() === agyNodeName) : undefined
+  const limitEngine = agySession ? (sessionRow?.remote_engine || agyNodePeer?.id || where.engine) : engine
+  const limitRemote = limitEngine !== null && limitEngine !== '' && limitEngine !== selfId
   const canEngineCall = useQuerySupport(['engine_call'])
   const canLogins = useQuerySupport(['list_logins'])
   const canProviders = useQuerySupport(['list_providers'])
+  const canLimitsRefresh = useQuerySupport(['usage_limits_refresh'])
   const queriesEnabled = native && where.settled
 
   const logins = useQuery({
@@ -141,15 +154,45 @@ export function useComposerMeta(session: string | null | undefined): MetaData | 
 
   const provider = queriesEnabled ? resolveModelProvider(modelId, models) : null
   const providersReady = provider === 'opencode-go' || (remote ? providers.data !== undefined : !canProviders || providers.data !== undefined)
-  const wantRowId = queriesEnabled && providersReady ? subscriptionLimitRowId(provider, logins.data, providers.data) : null
-  const limits = useSubscriptionLimits(wantRowId !== null, remote ? engine : null, selfId)
+  const wantRowId = agySession
+    ? where.settled
+      ? 'agy:cli'
+      : null
+    : queriesEnabled && providersReady
+      ? subscriptionLimitRowId(provider, logins.data, providers.data)
+      : null
+  const limits = useSubscriptionLimits(wantRowId !== null, limitRemote ? limitEngine : null, selfId)
+  const hasAgyRow = !!limits.data?.providers.some((p) => p.id === 'agy:cli' || p.provider === 'agy')
+  const refetchLimits = limits.refetch
+
+  // Keep the owning engine's rate-limited agy quota poller aware while an agy chat is open.
+  useEffect(() => {
+    if (!agySession || !where.settled) return
+    if (limitRemote ? !canEngineCall : !canLimitsRefresh) return
+    let settle: ReturnType<typeof setTimeout> | undefined
+    const kick = () => {
+      const target = limitRemote && limitEngine ? forEngine(api, limitEngine, selfId) : api
+      void target.usage_limits_refresh('agy').catch(() => undefined)
+    }
+    kick()
+    if (!hasAgyRow) {
+      settle = setTimeout(() => void refetchLimits(), AGY_SETTLE_MS)
+    }
+    const timer = setInterval(kick, AGY_KICK_INTERVAL_MS)
+    return () => {
+      clearInterval(timer)
+      if (settle) clearTimeout(settle)
+    }
+  }, [agySession, where.settled, limitRemote, limitEngine, selfId, api, canEngineCall, canLimitsRefresh, hasAgyRow, refetchLimits])
 
   if (!session) return null
   const costInfo = cost ? costGlance(cost.total) : null
   if (wantRowId && limits.data) {
     const now = Math.max(Date.now(), limits.data.generated_at_ms)
+    const agyModel = harnessModel?.trim() || (sessionModel && sessionModel !== effectiveAgent ? sessionModel : null)
     const limit = resolveSubscriptionLimit({
-      modelId,
+      agent: agySession ? effectiveAgent : null,
+      modelId: agySession ? agyModel : modelId,
       models,
       logins: logins.data,
       providers: providers.data,
