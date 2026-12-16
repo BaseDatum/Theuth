@@ -5721,6 +5721,7 @@ dependencies = [
  "runtime",
  "schedule",
  "schemars 1.2.3",
+ "scrape",
  "serde",
  "serde_json",
  "sha2 0.11.1",
@@ -5733,9 +5734,13 @@ dependencies = [
  "tools",
  "tracing",
  "tracing-subscriber",
+ "url",
  "uuid",
+ "web",
  "wire",
+ "wiremock",
  "yrs",
+ "zstd 0.13.4",
 ]
 
 [[package]]
@@ -21813,9 +21818,11 @@ dependencies = [
  "chrono",
  "firecrawl-native",
  "futures",
+ "html-escape",
  "html-to-markdown-rs",
  "kameo",
  "platform",
+ "regex",
  "reqwest 0.13.5",
  "runtime",
  "schemars 1.2.3",
