@@ -19,7 +19,7 @@ export const KINDS: readonly Kind[] = ['note', 'knowledge', 'artifact', 'session
 
 export type AttachRef = {
   kind: Kind
-  /** DocId | concept id[@commit] | artifact call_id | SessionId | MeetingId | attachments/<name> — what the kind's read tool accepts. */
+  /** DocId | concept id[@commit] | artifact call_id | SessionId | MeetingId | attachments/<name> | <deck>/(stories|items|editions)/… — what the kind's read tool accepts. */
   id: string
   /** What the user saw (§8); never empty. */
   title: string
@@ -112,6 +112,86 @@ export function terminalRef(terminal: { engine: string; shell: string; name: str
   }
 }
 
+/** 249 §9.5: input shapes for building a canonical `[attached frontpage …]` reference. */
+export type FrontpageAttachInput =
+  | {
+      type: 'story'
+      deckId: string
+      storyId: string
+      edition?: number | null
+      title: string
+      sourceCount?: number | null
+      deckTitle?: string | null
+    }
+  | {
+      type: 'item'
+      deckId: string
+      itemId: string
+      title: string
+      feed?: string | null
+      publishedLabel?: string | null
+      deckTitle?: string | null
+    }
+  | {
+      type: 'edition'
+      deckId: string
+      edition: number
+      title?: string | null
+      timeLabel?: string | null
+      storyCount?: number | null
+      deckTitle?: string | null
+    }
+
+/** 249 §9.5: `[attached frontpage <deck>/(stories|items|editions)/… "<title>" · <meta>]`. */
+export function frontpageRef(input: FrontpageAttachInput): AttachRef {
+  const deckTitle = input.deckTitle?.trim() || ''
+  if (input.type === 'story') {
+    const pin = input.edition != null && Number.isFinite(input.edition) ? `@${Math.trunc(input.edition)}` : ''
+    const id = `${input.deckId}/stories/${input.storyId}${pin}`
+    const parts: string[] = ['story']
+    if (input.sourceCount != null && input.sourceCount > 0) {
+      parts.push(`${input.sourceCount} ${input.sourceCount === 1 ? 'source' : 'sources'}`)
+    }
+    if (input.edition != null && Number.isFinite(input.edition)) {
+      parts.push(`edition ${Math.trunc(input.edition)}`)
+    }
+    if (deckTitle) parts.push(deckTitle)
+    return {
+      kind: 'frontpage',
+      id,
+      title: input.title.trim() || input.storyId,
+      meta: parts.join(' · '),
+    }
+  }
+  if (input.type === 'item') {
+    const id = `${input.deckId}/items/${input.itemId}`
+    const parts: string[] = ['item']
+    if (input.feed?.trim()) parts.push(input.feed.trim())
+    if (input.publishedLabel?.trim()) parts.push(input.publishedLabel.trim())
+    if (deckTitle) parts.push(deckTitle)
+    return {
+      kind: 'frontpage',
+      id,
+      title: input.title.trim() || input.itemId,
+      meta: parts.join(' · '),
+    }
+  }
+  const n = Math.trunc(input.edition)
+  const id = `${input.deckId}/editions/${n}`
+  const parts: string[] = ['edition']
+  if (input.timeLabel?.trim()) parts.push(input.timeLabel.trim())
+  if (input.storyCount != null && input.storyCount >= 0) {
+    parts.push(`${input.storyCount} ${input.storyCount === 1 ? 'story' : 'stories'}`)
+  }
+  const fallbackTitle = deckTitle ? `${deckTitle}, edition ${n}` : `Edition ${n}`
+  return {
+    kind: 'frontpage',
+    id,
+    title: input.title?.trim() || fallbackTitle,
+    meta: parts.join(' · '),
+  }
+}
+
 // ---- §8 naming --------------------------------------------------------------------------------------------------
 
 /** An artifact row from either shape the UI sees: `list_artifacts` (numbers) or a search hit (the ts-rs binding, bigints). */
@@ -131,6 +211,7 @@ export type Source =
   /** `cards` when the caller knows the count (the marker's meta), else the row reads `whiteboard · updated …`. */
   | { kind: 'whiteboard'; doc: DocSummary; cards?: number }
   | { kind: 'terminal'; terminal: { engine: string; shell: string; name: string; node: string } }
+  | { kind: 'frontpage'; frontpage: FrontpageAttachInput }
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 
@@ -218,6 +299,8 @@ export function title(src: Source, now: Date = new Date()): string {
       return src.doc.title || 'Untitled whiteboard'
     case 'terminal':
       return src.terminal.name || `${src.terminal.node || src.terminal.engine} terminal`
+    case 'frontpage':
+      return frontpageRef(src.frontpage).title
   }
 }
 
@@ -259,6 +342,8 @@ export function subtitle(src: Source, now: Date = new Date()): string {
         : `whiteboard · updated ${date(Number(src.doc.updated_ms), now)}`
     case 'terminal':
       return src.terminal.node
+    case 'frontpage':
+      return frontpageRef(src.frontpage).meta
   }
 }
 
@@ -284,6 +369,8 @@ export function idOf(src: Source): string {
       return src.terminal.engine && src.terminal.engine !== 'local'
         ? `${src.terminal.engine}:${src.terminal.shell}`
         : src.terminal.shell
+    case 'frontpage':
+      return frontpageRef(src.frontpage).id
   }
 }
 

@@ -43,7 +43,9 @@ import * as dictation from '@/lib/dictation'
 import * as dictationBuffer from '@/lib/dictation-buffer'
 import { extFor, putAttachment, seedFile } from '@/lib/files'
 import { usePanes } from '@/lib/panes'
-import { type AttachRef, DRAG_TYPE, atTrigger, compose, terminalRef, toRef } from '@/lib/attach'
+import { type AttachRef, DRAG_TYPE, atTrigger, compose, droppedRef, terminalRef, toRef } from '@/lib/attach'
+import { parseFrontpageLink } from '@/lib/deep-links'
+import { resolveFrontpagePasteLink } from '@/components/decks/frontpage-rpc'
 import { loadRecents, pushRecents, saveRecents, stripAt } from '@/lib/attach-picker'
 import { replaceAtWithText } from '@/lib/task-keys'
 import {
@@ -1240,18 +1242,28 @@ export function Composer({
     uploader.start(blobs)
   }
 
-  // 66 §7.8: a dragged row (`application/x-theuth-attach`) attaches; anything else is files. OS drops arrive here as
-  // `File`s and upload like the browser's (BLOCKNOTE-DRAG turned off Tauri's path-reporting drop hook, which also
-  // swallowed every in-page HTML5 drop in WKWebView); host paths still come from the Attach dialog.
+  // 66 §7.8 & 249 §9.5: a dragged row (`application/x-theuth-attach`) attaches; a bare dropped front-page link resolves
+  // and attaches; anything else is files. OS drops arrive here as `File`s and upload like the browser's (BLOCKNOTE-DRAG
+  // turned off Tauri's path-reporting drop hook, which also swallowed every in-page HTML5 drop in WKWebView); host paths
+  // still come from the Attach dialog.
   const onDrop = (e: DragEvent) => {
     e.preventDefault()
-    const ref = e.dataTransfer.getData(DRAG_TYPE)
-    if (ref) {
-      try {
-        addRef(JSON.parse(ref) as AttachRef)
-      } catch {
+    const rawRef = e.dataTransfer.getData(DRAG_TYPE)
+    if (rawRef) {
+      const parsedRef = droppedRef(e.dataTransfer)
+      if (parsedRef) {
+        addRef(parsedRef)
+      } else {
         toast.error('Could not read the dropped item')
       }
+      return
+    }
+    const plainDrop = (e.dataTransfer.getData('text/uri-list') || e.dataTransfer.getData('text/plain') || '').trim()
+    if (plainDrop && !/\s/.test(plainDrop) && parseFrontpageLink(plainDrop)) {
+      const rpcClient = useConnection.getState().client
+      void resolveFrontpagePasteLink(plainDrop, rpcClient).then((resolved) => {
+        if (resolved) addRefRef.current(resolved)
+      })
       return
     }
     addBlobs([...e.dataTransfer.files])
@@ -1264,8 +1276,30 @@ export function Composer({
       addBlobs(files)
       return
     }
+    const plain = e.clipboardData.getData('text/plain')
+    const trimmedPlain = plain.trim()
+    // 249 §9.5: when a plain-text paste is strictly one front-page link (`theuth://decks/…` or `/decks/…`),
+    // resolve its title via `frontpage_get` and attach it as a chip; if it does not resolve, keep it as text.
+    if (trimmedPlain && !/\s/.test(trimmedPlain) && parseFrontpageLink(trimmedPlain)) {
+      e.preventDefault()
+      const { selectionStart: a, selectionEnd: b } = e.currentTarget
+      const snapshot = text
+      const rpcClient = useConnection.getState().client
+      const resolved = await resolveFrontpagePasteLink(trimmedPlain, rpcClient)
+      if (resolved) {
+        addRefRef.current(resolved)
+        return
+      }
+      const currentText = (useDrafts.getState().by[draftKey] ?? EMPTY).text
+      if (currentText === snapshot) {
+        edit(snapshot.slice(0, a) + plain + snapshot.slice(b), a + plain.length)
+      } else {
+        edit(currentText + plain, currentText.length + plain.length)
+      }
+      return
+    }
     // 165: a rich paste with links becomes markdown; anything else is the plain text, as before.
-    const pasted = pasteText({ html: e.clipboardData.getData('text/html'), plain: e.clipboardData.getData('text/plain') })
+    const pasted = pasteText({ html: e.clipboardData.getData('text/html'), plain })
     if (!pasted) return
     e.preventDefault()
     // The block is held before the edit: the edit's `onChange` reconciles against the store, which must already have it.

@@ -2,23 +2,25 @@ import { withCapability } from '@/rpc/capabilities'
 import { panelRequirements as requirements } from '@/components/attention/requirements'
 import { Link, createFileRoute } from '@tanstack/react-router'
 import { useRef } from 'react'
-import { Screen } from '@/components/attention/Screen'
+import { useAttentionView } from '@/components/attention/Page'
+import { PeekPane } from '@/components/attention/PeekPane'
 import { useAttention } from '@/components/hud/queries'
 import { Skeleton } from '@/components/ui/skeleton'
-import type { AttentionItem } from "@/rpc/bindings/method.roster.output"
+import type { AttentionItem } from '@/rpc/bindings/method.roster.output'
 
 /**
- * `/attention/$id` (101 D6): the selected item's screen; the router decodes the `:`-bearing id. 104 A2: an item that
- * leaves the list while its screen is open (a show marked seen by being looked at) stays on screen until the user moves.
+ * `/attention/$id`: renders the selected item in the Design 248 PeekPane (with full detail screen toggle).
+ * An item that leaves the list while open stays visible until the user navigates away.
  */
 function Selected() {
   const { id } = Route.useParams()
+  const view = useAttentionView()
   const attention = useAttention()
   const held = useRef<AttentionItem | null>(null)
   const live = attention.data?.find((i) => i.id === id)
   if (live) held.current = live
   const item = live ?? (held.current?.id === id ? held.current : undefined)
-  if (item) return <Screen item={item} />
+  if (item) return <PeekPane key={item.id} item={item} now={view?.now ?? Date.now()} />
   if (attention.isPending) {
     return (
       <div className="mx-auto w-full max-w-[720px] space-y-3 p-6">

@@ -12,7 +12,7 @@ import { TONE_ACCENT, TONE_DANGER } from './actions'
 import { DISMISS_HINT, dismissLabel } from './labels'
 import { useAttentionBulk, useInboxActions } from './queries'
 import { Body, useResolved } from './shared'
-import { ActionBar, ContextLine, SnoozeButton, Source } from './source'
+import { ActionBar, SnoozeButton, Source } from './source'
 
 /**
  * 104 A6: an `ask_user` from any session — Source · the context line · `AskCard`'s question blocks with the recommended
@@ -52,7 +52,6 @@ export function AskScreen({ item }: { item: AttentionItem }) {
     <>
       <Body>
         <Source item={item} />
-        <ContextLine session={item.session} beforeMs={item.at_ms} />
         {ask ? (
           <>
             <h1 className="text-xl font-semibold leading-snug md:text-2xl">{ask.questions.length === 1 ? 'The agent has a question' : `The agent has ${ask.questions.length} questions`}</h1>

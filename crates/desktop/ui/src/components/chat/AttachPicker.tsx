@@ -371,7 +371,11 @@ export function AttachPicker({
       const recent = recents
         .filter((r) => {
           if (!scope.scoped) return true
-          if (r.kind === 'knowledge' || r.kind === 'terminal' || r.kind === 'file' || r.kind === 'frontpage') return true
+          if (r.kind === 'knowledge' || r.kind === 'terminal' || r.kind === 'file') return true
+          if (r.kind === 'frontpage') {
+            const deckId = r.id.split('/')[0] ?? r.id
+            return inLens(activeLens, resolveTargetProject('deck', deckId))
+          }
           const p = resolveTargetProject(r.kind, r.id)
           return inLens(activeLens, p)
         })

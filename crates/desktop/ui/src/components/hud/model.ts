@@ -1,3 +1,4 @@
+import { lane1Count } from '@/components/attention/model'
 import type { ActivityEntry } from "@/rpc/bindings/method.roster.output"
 import type { AgentSummary } from "@/rpc/bindings/method.roster.output"
 import type { AttentionItem } from "@/rpc/bindings/method.roster.output"
@@ -19,11 +20,11 @@ export function headline(agents: readonly AgentSummary[], tasks: readonly Task[]
 }
 
 /**
- * The sidebar badge: undismissed, unsnoozed items — the engine already filtered both, so it is the length — plus the
- * pending profile offers the Inbox lists on top (`offers`; the engine counts none of them); `null` hides the badge.
+ * Design 248 D3: the sidebar badge counts lane 1 (`stopped`) items only — undismissed, unsnoozed items where an agent
+ * is waiting on the owner — plus pending profile offers (`offers`); `null` hides the badge.
  */
 export function badgeCount(items: readonly AttentionItem[] | undefined, offers = 0): number | null {
-  const n = (items?.length ?? 0) + offers
+  const n = lane1Count(items) + offers
   return n === 0 ? null : n
 }
 

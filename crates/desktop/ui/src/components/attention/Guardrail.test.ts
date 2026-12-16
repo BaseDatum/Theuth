@@ -9,7 +9,7 @@ import { ATTENTION_FIXTURE, ATTENTION_FIXTURE_NOW as NOW } from '@/components/se
 import type * as Router from '@tanstack/react-router'
 import type * as Rpc from '@/lib/rpc'
 import type { AttentionItem } from '@/rpc/bindings/method.roster.output'
-import { Card } from './Card'
+import { RequestRow } from './EffortCard'
 import { chipLabel, itemLabel } from './labels'
 import { BudgetScreen } from './PlainScreens'
 
@@ -33,7 +33,7 @@ vi.mock('@/lib/notify', () => ({ notify: Object.assign(vi.fn(), { error: vi.fn()
 
 const wrap = (child: ReactNode) => renderToStaticMarkup(createElement(QueryClientProvider, { client: new QueryClient(), children: child }))
 const screen = (item: AttentionItem) => wrap(createElement(BudgetScreen, { item }))
-const card = (item: AttentionItem) => wrap(createElement(Card, { item, now: NOW, onSelect: () => undefined }))
+const card = (item: AttentionItem) => wrap(createElement(RequestRow, { item, now: NOW, onSelect: () => undefined }))
 
 const base = ATTENTION_FIXTURE.find((i) => i.id === 'budget:research') as AttentionItem
 const guardrail = (id: string, detail: string): AttentionItem => ({ ...base, id, agent: 'backend-b', title: 'backend-b tripped a guardrail', detail, actions: undefined })

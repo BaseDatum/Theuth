@@ -1185,6 +1185,7 @@ fn subagent_of_desk_is_refused_agent_put() {
             .ask(agent::supervisor::SpawnChild {
                 parent: ops_desk,
                 name: Some("worker".into()),
+                role: None,
                 task: "help".into(),
                 agent: None,
                 cwd: None,
@@ -1201,6 +1202,7 @@ fn subagent_of_desk_is_refused_agent_put() {
             .ask(agent::supervisor::SpawnChild {
                 parent: theuth_desk,
                 name: Some("helper".into()),
+                role: None,
                 task: "help".into(),
                 agent: None,
                 cwd: None,

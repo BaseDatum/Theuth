@@ -8,6 +8,7 @@ import { Dialog, DialogClose, DialogContent, DialogTitle } from '@/components/ui
 import { PinchZoom } from '@/components/ui/pinch-zoom'
 import { ResponsivePopover } from '@/components/ui/responsive-popover'
 import { type AttachRef, DRAG_TYPE, KIND_LABEL, type Kind, attachTo } from '@/lib/attach'
+import { openDeepLink } from '@/lib/open-deep-link'
 import { extOf, peekBlob, readBytes, resolveDocument, resolveFile, saveBlob, saveLabel, saveOrOfferShare, sharesFiles } from '@/lib/files'
 import { openLink } from '@/lib/open-link'
 import { container, isMobile, touch } from '@/lib/platform'
@@ -142,6 +143,13 @@ export function useOpenRef(): (ref: AttachRef) => void {
         const parsed = parseTerminalId(ref.id)
         if (!parsed) return
         openTerminalPane({ engine: parsed.engine, shell: parsed.shell, name: ref.title, node: ref.meta ?? '' }, navigate)
+        return
+      }
+      case 'frontpage': {
+        openDeepLink(`theuth://decks/${ref.id}`, {
+          navigate: (href) => navigate({ href }),
+          title: ref.title,
+        })
         return
       }
     }

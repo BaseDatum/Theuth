@@ -1148,6 +1148,7 @@ use super::*;
             .ask(SpawnChild {
                 parent: ordinary_child,
                 name: Some("grandchild".into()),
+                role: None,
                 task: "work".into(),
                 agent: None,
                 model: None,
@@ -1168,6 +1169,7 @@ use super::*;
             .ask(SpawnChild {
                 parent: s1,
                 name: Some("s1-helper".into()),
+                role: None,
                 task: "work".into(),
                 agent: None,
                 model: None,
@@ -2342,4 +2344,52 @@ use super::*;
             .unwrap();
         assert_eq!(crate::env_hooks::session_created_lens(opened.session), None);
         assert_eq!(tools::registry::session_env_paused(opened.session), None);
+    }
+
+    /// Design 248 §6.2: `SpawnChild` stores explicit `role` (capped to 3 words) or a
+    /// deterministic generated fallback, plus the first sentence of the brief as `mission`.
+    #[tokio::test]
+    async fn spawn_child_persists_explicit_role_and_generated_fallback() {
+        let (_scratch, a) = agents().await;
+        let store = a.store.clone();
+        let agents = Agents::spawn(a);
+        let parent = agents.ask(NewSession::default()).await.unwrap();
+
+        // Explicit role: normalized to ≤ 3 words, mission captured from first sentence.
+        let (_, explicit_id, _) = agents
+            .ask(SpawnChild {
+                role: Some("  Build fixer extra words  ".into()),
+                ..spawn(
+                    parent,
+                    "w-explicit",
+                    "Get the vault workspace building after the schema split. Do not change public APIs.",
+                )
+            })
+            .await
+            .unwrap();
+        let explicit = store.session_identity(explicit_id).await.unwrap().unwrap();
+        assert_eq!(explicit.role.as_deref(), Some("Build fixer extra"));
+        assert_eq!(
+            explicit.mission.as_deref(),
+            Some("Get the vault workspace building after the schema split.")
+        );
+
+        // Omitted role: deterministic fallback derived from the brief, never empty.
+        let (_, fallback_id, _) = agents
+            .ask(SpawnChild {
+                role: None,
+                ..spawn(
+                    parent,
+                    "w-fallback",
+                    "Please write the v2 export migration. Keep v1 backwards compatible.",
+                )
+            })
+            .await
+            .unwrap();
+        let fallback = store.session_identity(fallback_id).await.unwrap().unwrap();
+        assert_eq!(fallback.role.as_deref(), Some("Write the v2"));
+        assert_eq!(
+            fallback.mission.as_deref(),
+            Some("Please write the v2 export migration.")
+        );
     }

@@ -281,12 +281,16 @@ mod tests {
                     question: "Which database?".into(),
                     options,
                     recommended: Some(0),
+                    if_yes: None,
+                    if_no: None,
                 },
                 Question {
                     id: "free".into(),
                     question: "Anything else?".into(),
                     options: vec![],
                     recommended: None,
+                    if_yes: None,
+                    if_no: None,
                 },
             ],
         }

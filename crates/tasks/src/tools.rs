@@ -2032,6 +2032,8 @@ async fn review_gate(
         if_wrong: if_wrong
             .map(|w| w.trim().to_owned())
             .filter(|w| !w.is_empty()),
+        if_yes: None,
+        if_no: None,
         left_to_agent_ms: None,
     };
     if who == Owner::User {
@@ -2608,6 +2610,12 @@ pub struct EscalateArgs {
     /// get this email". Required when your manager is the user; inherited on a forward.
     #[serde(default)]
     pub if_wrong: Option<String>,
+    /// 248 §6.2: plain-language consequence of picking the affirmative / first option.
+    #[serde(default)]
+    pub if_yes: Option<String>,
+    /// 248 §6.2: plain-language consequence of declining / picking the alternative.
+    #[serde(default)]
+    pub if_no: Option<String>,
 }
 
 /// `escalate`: a decision request up the reporting line (67 §11, decision 8).
@@ -2673,6 +2681,8 @@ impl Tool for EscalateTool {
                     recommendation: a.recommendation,
                     items: a.items,
                     if_wrong: a.if_wrong,
+                    if_yes: a.if_yes,
+                    if_no: a.if_no,
                     actor: me,
                     session: Some(cx.session.to_string()),
                 })

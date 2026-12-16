@@ -44,7 +44,7 @@ const task = (id: string, state: Task['state'], extra: Partial<Task> = {}): Task
   ...extra,
 }))
 
-const item = (id: string): AttentionItem => (receiveComponent("method.roster.output.AttentionItem", { id, kind: 'blocked', title: id, detail: null, at_ms: 1, task: null, agent: null, session: null, approval: null, decision: null, packet: null, ask: null, turn: null, rank: 5 }))
+const item = (id: string, extra: Partial<AttentionItem> = {}): AttentionItem => (receiveComponent("method.roster.output.AttentionItem", { id, kind: 'blocked', title: id, detail: null, at_ms: 1, task: null, agent: null, session: null, approval: null, decision: null, packet: null, ask: null, turn: null, rank: 5, ...extra }))
 
 const row = (id: number): ActivityEntry => ({ id, ts_ms: id, kind: 'task_moved', actor: 'user', subject: 't', summary: `${id}`, cost: null })
 
@@ -59,15 +59,24 @@ test('headline counts active agents, doing tasks, month spend and pending attent
   expect(headline(agents, tasks, [item('x'), item('y')])).toEqual({ agentsActive: 2, tasksInProgress: 2, monthSpend: 22.5, pending: 2 })
 })
 
-test('badge is the inbox length and hides at zero', () => {
+test('badge counts lane 1 (stopped) items only and hides at zero', () => {
   expect(badgeCount(undefined)).toBeNull()
   expect(badgeCount([])).toBeNull()
-  expect(badgeCount([item('a'), item('b'), item('c')])).toBe(3)
+  const stopped1 = item('approval:a', { kind: 'approval', lane: 'stopped' })
+  const stopped2 = item('ask:b', { kind: 'ask', lane: 'stopped' })
+  const later = item('review:c', { kind: 'review', lane: 'when_you_can' })
+  const digest = item('finished:d', { kind: 'finished', lane: 'digest' })
+  expect(badgeCount([stopped1, stopped2, later, digest])).toBe(2)
+  expect(badgeCount([later, digest])).toBeNull()
+  // Pre-P2 items without explicit `lane` fall back to kind-based lane rules.
+  expect(badgeCount([item('approval:legacy', { kind: 'approval' }), item('finished:legacy', { kind: 'finished' })])).toBe(1)
 })
 
-test('pending profile offers count in the badge, alone or with items', () => {
+test('pending profile offers count in the badge, alone or with lane-1 items', () => {
+  const stopped = item('approval:a', { kind: 'approval', lane: 'stopped' })
+  const digest = item('finished:b', { kind: 'finished', lane: 'digest' })
   expect(badgeCount(undefined, 2)).toBe(2)
-  expect(badgeCount([item('a')], 2)).toBe(3)
+  expect(badgeCount([stopped, digest], 2)).toBe(3)
   expect(badgeCount([], 0)).toBeNull()
 })
 

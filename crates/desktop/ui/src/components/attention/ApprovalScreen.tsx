@@ -7,7 +7,7 @@ import { useApprovals } from '@/store/approvals'
 import { useInboxActions } from './queries'
 import { Body, Footer, SectionTitle, useResolved } from './shared'
 import { TONE_DANGER, TONE_SUCCESS } from './actions'
-import { ActionBar, ContextLine, Source } from './source'
+import { ActionBar, Source } from './source'
 
 const RISK: Record<Risk, string> = { read_only: 'read-only', mutating: 'mutating', destructive: 'destructive' }
 
@@ -37,7 +37,6 @@ export function ApprovalScreen({ item }: { item: AttentionItem }) {
     <>
       <Body>
         <Source item={item} />
-        <ContextLine session={item.session} beforeMs={item.at_ms} />
         <div className="flex flex-col gap-1">
           <h1 className="text-xl font-semibold leading-snug md:text-2xl">{item.title}</h1>
           {(request?.risk ?? item.risk) && <p className="text-sm text-fg-secondary">{RISK[(request?.risk ?? item.risk) as Risk]}</p>}

@@ -8,7 +8,7 @@ import { requirements as deckRequirements } from '@/components/decks/requirement
 import { secretsRequirements } from '@/components/library/requirements'
 import { broadcastRequirements } from '@/components/chat/requirements'
 import { Link, useNavigate, useRouterState } from '@tanstack/react-router'
-import { Bird, Feather, Hourglass, MessageCircle, Pyramid, Rss, Scale, Settings2, Vault } from 'lucide-react'
+import { Bird, Feather, Hourglass, MessageCircle, Orbit, Pyramid, Rss, Scale, Settings2, Vault } from 'lucide-react'
 import { type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode, useEffect, useRef, useState } from 'react'
 import { SidebarToggleIcon } from '@/components/icons/SidebarToggleIcon'
 import { EngineSwitcher } from '@/components/link/EngineSwitcher'
@@ -221,6 +221,7 @@ export function AppSidebar({ session }: { session: string | undefined }) {
   // focused pane when the view is split, else goes to `/new`.
   const dragNew = useSessionDrag(null, 'New chat')
   const dragInbox = useViewDrag('/attention', 'Inbox')
+  const dragActivity = useViewDrag('/activity', 'Activity')
   const dragAgents = useViewDrag(agentsTab?.to ?? '/agents', 'Agents')
   const dragProjects = useViewDrag(projectsTab?.to ?? '/projects', 'Projects')
   const dragVault = useViewDrag('/secrets', 'Vault')
@@ -397,6 +398,20 @@ export function AppSidebar({ session }: { session: string | undefined }) {
                 >
                   <Hourglass />
                 </button>
+              </RailTip>
+            </Capability>
+            <Capability required={attentionRequirements} hide>
+              <RailTip
+                label="Activity"
+                actions={{
+                  name: 'Activity',
+                  onOpenPane: () => openViewInPane('/activity', 'Activity'),
+                  onOpenWindow: () => void openPopout({ kind: 'page', path: '/activity' }),
+                }}
+              >
+                <Link to="/activity" aria-label="Activity" className={RAIL_ITEM} data-active={section === 'activity' || undefined} data-tour="nav-activity" {...dragActivity} onClick={(e) => openViewInTab(e, '/activity', 'Activity')}>
+                  <Orbit />
+                </Link>
               </RailTip>
             </Capability>
             {agentsTab && (
@@ -591,6 +606,19 @@ export function AppSidebar({ session }: { session: string | undefined }) {
               name="Task"
               onOpenPane={openNewTaskBeside}
               onOpenWindow={openNewTaskWindow}
+              className="absolute top-1.5 right-1.5 z-10"
+            />
+          </SidebarMenuItem></Capability>
+          <Capability required={attentionRequirements} hide><SidebarMenuItem className="group/popout-row" data-tour="nav-activity">
+            <SidebarMenuButton asChild isActive={section === 'activity'} className={cn('h-9 rounded-[10px] px-2.5', pad)}>
+              <Link to="/activity" {...dragActivity} onClick={(e) => openViewInTab(e, '/activity', 'Activity')}>
+                <Orbit /> Activity
+              </Link>
+            </SidebarMenuButton>
+            <SidebarRowActions
+              name="Activity"
+              onOpenPane={() => openViewInPane('/activity', 'Activity')}
+              onOpenWindow={() => void openPopout({ kind: 'page', path: '/activity' })}
               className="absolute top-1.5 right-1.5 z-10"
             />
           </SidebarMenuItem></Capability>

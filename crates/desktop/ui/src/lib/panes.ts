@@ -257,6 +257,7 @@ export const IGNORED_WORKSPACE_ROUTE_PREFIXES = [
   '/tile',
   '/web',
   '/attention',
+  '/activity',
   '/costs',
   '/settings',
   '/projects',

@@ -210,6 +210,37 @@ describe('parseDeepLink (single canonical parser)', () => {
     expect(formatDeepLink('/decks/dk-1#sec-1')).toBe('theuth://decks/dk-1#sec-1')
     expect(formatDeepLink('/unknown')).toBeNull()
   })
+
+  test('249 §9.3: parses front-page deck sub-paths (editions, stories[@n], items) in both schemes', () => {
+    const deckId = 'fp7cq2mz9x4kd1rw8tbn3e6hya'
+    expect(parseDeepLink(`theuth://decks/${deckId}/editions/41`)).toEqual({
+      path: `/decks/${deckId}/editions/41`,
+      theuthUrl: `theuth://decks/${deckId}/editions/41`,
+      crossSpace: { kind: 'deck', id: deckId },
+      anchor: { type: 'edition', id: '41', edition: 41 },
+    })
+    expect(parseDeepLink(`theuth://decks/${deckId}/stories/st-8e41c0a2d7@41`)).toEqual({
+      path: `/decks/${deckId}/stories/st-8e41c0a2d7@41`,
+      theuthUrl: `theuth://decks/${deckId}/stories/st-8e41c0a2d7@41`,
+      crossSpace: { kind: 'deck', id: deckId },
+      anchor: { type: 'story', id: 'st-8e41c0a2d7', edition: 41 },
+    })
+    expect(parseDeepLink(`/decks/${deckId}/stories/st-8e41c0a2d7`)).toEqual({
+      path: `/decks/${deckId}/stories/st-8e41c0a2d7`,
+      theuthUrl: `theuth://decks/${deckId}/stories/st-8e41c0a2d7`,
+      crossSpace: { kind: 'deck', id: deckId },
+      anchor: { type: 'story', id: 'st-8e41c0a2d7', edition: null },
+    })
+    expect(parseDeepLink(`theuth://decks/${deckId}/items/it-5f0b9e13c2a47d68`)).toEqual({
+      path: `/decks/${deckId}/items/it-5f0b9e13c2a47d68`,
+      theuthUrl: `theuth://decks/${deckId}/items/it-5f0b9e13c2a47d68`,
+      crossSpace: { kind: 'deck', id: deckId },
+      anchor: { type: 'item', id: 'it-5f0b9e13c2a47d68', edition: null },
+    })
+    expect(parseDeepLink(`theuth://decks/${deckId}/editions/notanumber`)).toBeNull()
+    expect(parseDeepLink(`theuth://decks/${deckId}/stories/bad-prefix`)).toBeNull()
+    expect(parseDeepLink(`theuth://decks/${deckId}/items/bad-prefix`)).toBeNull()
+  })
 })
 
 describe('openDeepLink (pane placement, cross-Space switch/peek, mobile)', () => {

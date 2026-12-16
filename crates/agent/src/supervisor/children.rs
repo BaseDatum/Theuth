@@ -686,6 +686,64 @@ impl Message<SpawnChild> for Agents {
         )
         .await
         .map_err(|e| format!("{e:#}"))?;
+        // Design 248 §6.2: persist role (explicit ≤ 3 words, else generated fallback) and fixed
+        // spawn mission immediately so both native and external harness children carry identity.
+        let explicit_role = m.role.as_deref().and_then(crate::identity::normalize_role);
+        let initial_role = explicit_role
+            .clone()
+            .unwrap_or_else(|| crate::identity::fallback_role(&m.task, Some(&name)));
+        let mission = crate::identity::extract_mission(&m.task);
+        if let Err(e) = self
+            .store_for(m.parent)
+            .set_session_identity(id, Some(&initial_role), mission.as_deref())
+            .await
+        {
+            tracing::warn!(child = %id, "save session identity: {e:#}");
+        }
+        // When the caller omitted `role` and auto-titling is enabled, ask the title model to
+        // refine the fallback role from the spawn brief in the background (never blocking spawn).
+        if explicit_role.is_none() && self.cfg.auto_title && !m.task.trim().is_empty() {
+            let role_store = self.store_for(m.parent).clone();
+            let brief_for_role: String = m.task.chars().take(600).collect();
+            let fallback_for_role = initial_role.clone();
+            let target = self
+                .sessions
+                .get(&m.parent)
+                .and_then(|l| match &l.actor {
+                    LiveActor::Native(a) => Some(a.clone()),
+                    #[cfg(not(target_os = "ios"))]
+                    LiveActor::Acp(_) => None,
+                })
+                .or_else(|| {
+                    self.sessions.get(&id).and_then(|l| match &l.actor {
+                        LiveActor::Native(a) => Some(a.clone()),
+                        #[cfg(not(target_os = "ios"))]
+                        LiveActor::Acp(_) => None,
+                    })
+                });
+            if let Some(session_actor) = target {
+                tokio::spawn(async move {
+                    let cancel = tokio_util::sync::CancellationToken::new();
+                    let res = session_actor
+                        .ask(crate::approval_explain::ExplainSideCall {
+                            system: crate::identity::ROLE_SYSTEM.to_owned(),
+                            user: brief_for_role,
+                            budget: crate::identity::ROLE_TIMEOUT,
+                            max_tokens: crate::identity::ROLE_MAX_TOKENS,
+                            cancel,
+                        })
+                        .await;
+                    if let Ok(reply) = res
+                        && let Some(refined) = crate::identity::parse_role_response(&reply.text)
+                        && refined != fallback_for_role
+                    {
+                        let _ = role_store
+                            .refine_session_role(id, &fallback_for_role, &refined)
+                            .await;
+                    }
+                });
+            }
+        }
         // Round 5: spawned children (native and external ACP) inherit the parent's
         // owner-driven mark so the whole owner-driven subtree runs while paused.
         self.rt.pause_all_gate().inherit_owner_driven(m.parent, id);

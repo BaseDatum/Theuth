@@ -161,7 +161,8 @@ pub struct AttentionConfig {
     pub stopped_ttl_mins: u64,
     /// The coarse re-score / expiry tick.
     pub rescore_secs: u64,
-    /// Score weights.
+    /// Deprecated (design 248 §7): kept one release so existing configs parse cleanly;
+    /// ordering now follows the deterministic lane + effort rule (§3.4).
     pub weights: ScoreWeights,
 }
 

@@ -54,6 +54,9 @@ pub struct SpawnSubagentArgs {
     /// Stable peer name (used to address it with send_message); generated when omitted.
     #[serde(default)]
     pub name: Option<String>,
+    /// Short human-readable role name (≤ 3 words, e.g. "Build fixer", "Migration writer") shown in the inbox; generated from the brief when omitted.
+    #[serde(default)]
+    pub role: Option<String>,
     /// An external harness from ~/.theuth/acp/agents.yaml, a node (another machine running theuth), or `<harness>@<node>` (that node's own external harness); default: a theuth subagent.
     #[serde(default)]
     pub agent: Option<String>,
@@ -536,6 +539,7 @@ impl Tool for SpawnSubagentTool {
                 .ask(SpawnChild {
                     parent: cx.session,
                     name: args.name,
+                    role: args.role,
                     task: args.task,
                     agent,
                     cwd: args.cwd,
@@ -2095,6 +2099,7 @@ mod tests {
         let args = |tools: Option<&str>, agent: Option<&str>| SpawnSubagentArgs {
             task: "t".into(),
             name: None,
+            role: None,
             agent: agent.map(str::to_owned),
             cwd: None,
             model: None,

@@ -28,6 +28,7 @@ import {
   Radio,
   RefreshCw,
   Server,
+  Settings2,
   ShieldAlert,
   ShieldCheck,
   ShieldOff,
@@ -38,7 +39,8 @@ import {
 import { type KeyboardEvent, useContext, useEffect, useMemo, useState } from 'react'
 import type { DeckInteractContextValue } from '@/components/chat/surface/deck-context'
 import { keepLibraryOrigin, useLibraryOrigin } from '@/components/library/origin'
-import { deckDeepLink } from '@/lib/deep-links'
+import { type DeckAnchor, deckDeepLink } from '@/lib/deep-links'
+import { useConnection } from '@/store/connection'
 import { SidebarLead } from '@/components/nav/SectionBand'
 import { useInsideTile, useSetTileTitle } from '@/components/tiles/tile-context'
 import { Button } from '@/components/ui/button'
@@ -73,6 +75,14 @@ import { DeckPinDialog } from './DeckPinDialog'
 import { DeckNoteSection } from './deck-markdown'
 import { DeckOpenUISection } from './DeckOpenUISection'
 import { DeckModel3dSection, DeckSurfaceSection, lookupPath } from './DeckSurfaceSection'
+import { FrontPageSettingsPanel } from './FrontPageSettingsPanel'
+import {
+  deckLimitsSet,
+  type FrontPageConfigData,
+  type FrontPageFeedRow,
+  type FrontPageModelPricing,
+  frontpageGet,
+} from './frontpage-rpc'
 import {
   deckControlAvailability,
   type DeckMeshStatus,
@@ -300,8 +310,86 @@ function formatHistoryTime(at: number): string {
   return formatRelativeAge(at) ?? '—'
 }
 
+const DEFAULT_FRONTPAGE_MODELS: readonly FrontPageModelPricing[] = [
+  {
+    id: 'default',
+    label: 'Default',
+    note: '· my subagent model',
+    isDefault: true,
+    inputPerMillionUsd: 1.0,
+    outputPerMillionUsd: 5.0,
+  },
+]
+
+function extractFrontPageConfig(
+  activeData: unknown,
+  activeScript: ScriptRevision | null | undefined,
+): FrontPageConfigData | null {
+  const hasFrontpageActions = Boolean(
+    activeScript?.declared_actions?.some((a) => a.name === 'add_feed' || a.name === 'set_brief'),
+  )
+  const root = activeData && typeof activeData === 'object' ? (activeData as Record<string, unknown>) : null
+  const cfg = root?.config && typeof root.config === 'object' ? (root.config as Record<string, unknown>) : null
+  if (!hasFrontpageActions && !Array.isArray(cfg?.feeds)) return null
+
+  const rawFeeds = Array.isArray(cfg?.feeds) ? (cfg.feeds as Array<Record<string, unknown>>) : []
+  const feeds: FrontPageFeedRow[] = rawFeeds.map((f, idx) => ({
+    id: typeof f.id === 'string' && f.id ? f.id : `feed-${idx + 1}`,
+    url: typeof f.url === 'string' ? f.url : '',
+    title: typeof f.title === 'string' && f.title ? f.title : typeof f.url === 'string' ? f.url : 'Feed',
+    weight: f.weight === 'less' || f.weight === 'more' ? f.weight : 'normal',
+    muted: Boolean(f.muted),
+    outcome: typeof f.outcome === 'string' ? f.outcome : 'ok',
+    summary_only: Boolean(f.summary_only),
+    items_24h: typeof f.items_24h === 'number' ? f.items_24h : 0,
+    fail_count: typeof f.fail_count === 'number' ? f.fail_count : 0,
+    next_try_at: typeof f.next_try_at === 'string' ? f.next_try_at : null,
+    dead_since: typeof f.dead_since === 'string' ? f.dead_since : null,
+    moved_to: typeof f.moved_to === 'string' ? f.moved_to : null,
+  }))
+  const rawLimits =
+    cfg?.limits && typeof cfg.limits === 'object' ? (cfg.limits as Record<string, unknown>) : {}
+  const rawWindow =
+    cfg?.window && typeof cfg.window === 'object' ? (cfg.window as Record<string, unknown>) : {}
+  const rawSpend =
+    root?.spend && typeof root.spend === 'object' ? (root.spend as Record<string, unknown>) : {}
+
+  return {
+    feeds,
+    model: typeof cfg?.model === 'string' && cfg.model ? cfg.model : null,
+    brief: typeof cfg?.brief === 'string' ? cfg.brief : '',
+    limits: {
+      input_tokens: typeof rawLimits.input_tokens === 'number' ? rawLimits.input_tokens : 30_000,
+      output_tokens: typeof rawLimits.output_tokens === 'number' ? rawLimits.output_tokens : 2_500,
+      usd_per_edition: typeof rawLimits.usd_per_edition === 'number' ? rawLimits.usd_per_edition : 0.05,
+      usd_per_day: typeof rawLimits.usd_per_day === 'number' ? rawLimits.usd_per_day : 0.5,
+      editions_per_day: typeof rawLimits.editions_per_day === 'number' ? rawLimits.editions_per_day : 24,
+      min_gap_min: typeof cfg?.min_gap_min === 'number' ? cfg.min_gap_min : 60,
+      window_hours: typeof rawWindow.hours === 'number' ? rawWindow.hours : 48,
+      max_items: typeof rawWindow.max_items === 'number' ? rawWindow.max_items : 150,
+    },
+    spend: {
+      day: typeof rawSpend.day === 'string' ? rawSpend.day : '',
+      usd: typeof rawSpend.usd === 'number' ? rawSpend.usd : 0,
+      editions: typeof rawSpend.editions === 'number' ? rawSpend.editions : 0,
+      cap_usd:
+        typeof rawSpend.cap_usd === 'number'
+          ? rawSpend.cap_usd
+          : typeof rawLimits.usd_per_day === 'number'
+            ? rawLimits.usd_per_day
+            : 0.5,
+    },
+    window_item_count: typeof cfg?.window_item_count === 'number' ? cfg.window_item_count : undefined,
+    last_import:
+      cfg?.last_import && typeof cfg.last_import === 'object'
+        ? (cfg.last_import as FrontPageConfigData['last_import'])
+        : null,
+  }
+}
+
 function SectionItem({
   deckId,
+  deckTitle,
   section,
   index,
   total,
@@ -316,9 +404,11 @@ function SectionItem({
   htmlStatus,
   activeScript,
   interactCtx,
+  highlightedAnchor,
   state,
 }: {
   deckId: string
+  deckTitle?: string
   section: DeckSection
   index: number
   total: number
@@ -333,6 +423,7 @@ function SectionItem({
   htmlStatus: { state: string; last_frame_at: string | null; error: string | null }
   activeScript: ScriptRevision | null
   interactCtx: DeckInteractContextValue
+  highlightedAnchor?: DeckAnchor | null
   state: DeckLiveState
 }) {
   const [editing, setEditing] = useState(false)
@@ -665,7 +756,13 @@ function SectionItem({
           }
         />
       ) : (
-        <DeckNoteSection content={section.content} data={slicedData} />
+        <DeckNoteSection
+          content={section.content}
+          data={slicedData}
+          deckId={deckId}
+          deckTitle={deckTitle}
+          highlightedAnchor={highlightedAnchor}
+        />
       )}
 
       {historyOpen && history && (
@@ -702,6 +799,8 @@ export type DeckViewProps = {
   section?: string
   /** Optional `#<section>` deep-link fragment: scrolls the matching section into view and highlights it. */
   hashSection?: string
+  /** 249 §9.3: optional front-page sub-path anchor (`/decks/<deck>/(editions|stories|items)/…`). */
+  frontpageAnchor?: DeckAnchor | null
   /** Optional pinned durable snapshot id (used by whiteboard cards). */
   snapshotId?: string
   /** Compact embedded mode (e.g., whiteboard card). */
@@ -734,6 +833,7 @@ function DeckViewInner({
   deckId,
   section,
   hashSection,
+  frontpageAnchor = null,
   snapshotId,
   embedded = false,
   interactive,
@@ -748,6 +848,9 @@ function DeckViewInner({
   const mac = isMacDesktop()
 
   const [showScript, setShowScript] = useState(false)
+  const [showFrontpageSettings, setShowFrontpageSettings] = useState(false)
+  const [highlightedAnchor, setHighlightedAnchor] = useState<DeckAnchor | null>(null)
+  const [agedOutNotice, setAgedOutNotice] = useState<string | null>(null)
   const [showAdd, setShowAdd] = useState(false)
   const [showArchived, setShowArchived] = useState(false)
   const [inspectMode, setInspectMode] = useState(false)
@@ -845,6 +948,79 @@ function DeckViewInner({
       target.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
     }
   }, [hashMatchedSectionId])
+
+  // 249 §9.3 & P3-7: deep-link anchor focuses the matching story/item/edition, highlights it for 2 s,
+  // or shows the aged-out notice when no longer kept in the store.
+  useEffect(() => {
+    if (!frontpageAnchor || !detail || typeof document === 'undefined') {
+      setHighlightedAnchor(null)
+      setAgedOutNotice(null)
+      return
+    }
+    let cancelled = false
+    let clearHighlight: ReturnType<typeof setTimeout> | null = null
+    const attrName =
+      frontpageAnchor.type === 'story'
+        ? 'data-frontpage-story'
+        : frontpageAnchor.type === 'item'
+          ? 'data-frontpage-item'
+          : 'data-frontpage-edition'
+    const attrVal =
+      frontpageAnchor.type === 'edition' ? String(frontpageAnchor.edition) : frontpageAnchor.id
+    const escaped =
+      typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+        ? CSS.escape(attrVal)
+        : attrVal.replace(/["\\]/g, '\\$&')
+
+    const findAndFocus = () => {
+      const target = document.querySelector(`[${attrName}="${escaped}"]`)
+      if (target) {
+        const block = target.closest('[data-deck-section]') ?? target
+        if (typeof block.scrollIntoView === 'function') {
+          block.scrollIntoView({ behavior: 'smooth', block: 'center' })
+        }
+        setAgedOutNotice(null)
+        setHighlightedAnchor(frontpageAnchor)
+        clearHighlight = setTimeout(() => {
+          if (!cancelled) setHighlightedAnchor(null)
+        }, 2000)
+        return true
+      }
+      return false
+    }
+
+    if (!findAndFocus()) {
+      const subPath =
+        frontpageAnchor.type === 'edition'
+          ? `editions/${frontpageAnchor.edition}`
+          : frontpageAnchor.type === 'story'
+            ? `stories/${frontpageAnchor.id}${frontpageAnchor.edition != null ? `@${frontpageAnchor.edition}` : ''}`
+            : `items/${frontpageAnchor.id}`
+      const refUrl = `theuth://decks/${deckId}/${subPath}`
+      const noun = frontpageAnchor.type
+      const deckLabel = detail.doc.title || 'this deck'
+      const client = useConnection.getState().client
+      void frontpageGet(client, refUrl)
+        .then((res) => {
+          if (cancelled) return
+          if (res.supported && res.data.status === 'not_found') {
+            setAgedOutNotice(`This ${noun} is no longer kept in ${deckLabel} (90 days).`)
+          } else if (!findAndFocus()) {
+            setAgedOutNotice(`This ${noun} is no longer kept in ${deckLabel} (90 days).`)
+          }
+        })
+        .catch(() => {
+          if (!cancelled && !findAndFocus()) {
+            setAgedOutNotice(`This ${noun} is no longer kept in ${deckLabel} (90 days).`)
+          }
+        })
+    }
+
+    return () => {
+      cancelled = true
+      if (clearHighlight) clearTimeout(clearHighlight)
+    }
+  }, [frontpageAnchor, deckId, detail])
 
   const pinned = Boolean(snapshotId)
 
@@ -1056,6 +1232,10 @@ function DeckViewInner({
   }
 
   const isNonHome = Boolean(rt?.mesh && !rt.mesh.is_home)
+  const frontpageConfig = useMemo(
+    () => extractFrontPageConfig(state.activeData, detail.active_script ?? null),
+    [state.activeData, detail.active_script],
+  )
   const nonHomeTitle =
     rt?.mesh && !rt.mesh.is_home
       ? `Execution is owned by home engine ${rt.mesh.home_engine_id}`
@@ -1228,6 +1408,18 @@ function DeckViewInner({
           <ShieldCheck className="size-3.5" /> Trust this Deck
         </Button>
       )}
+      {frontpageConfig && (
+        <Button
+          size="sm"
+          variant={showFrontpageSettings ? 'secondary' : 'outline'}
+          aria-pressed={showFrontpageSettings}
+          data-deck-frontpage-settings-toggle
+          onClick={() => setShowFrontpageSettings((v) => !v)}
+          className="pointer-coarse:min-h-11"
+        >
+          <Settings2 className="size-3.5" /> Settings
+        </Button>
+      )}
       <Button
         size="sm"
         variant={inspectMode ? 'secondary' : 'ghost'}
@@ -1356,6 +1548,53 @@ function DeckViewInner({
 
       {/* Main scrollable content */}
       <div className={cn('min-h-0 flex-1 space-y-3', embedded ? '' : 'overflow-y-auto p-4')}>
+        {/* 249 §9.3: aged-out deep-link notice */}
+        {agedOutNotice && (
+          <div
+            role="status"
+            data-frontpage-aged-out
+            className="flex items-center justify-between gap-2 rounded-xl border border-border bg-layer-1 px-3.5 py-2.5 text-xs text-fg-secondary"
+          >
+            <span>{agedOutNotice}</span>
+            <button
+              type="button"
+              aria-label="Dismiss notice"
+              onClick={() => setAgedOutNotice(null)}
+              className="rounded p-1 hover:bg-layer-2 hover:text-foreground pointer-coarse:min-h-10 pointer-coarse:min-w-10"
+            >
+              <X className="size-3.5" />
+            </button>
+          </div>
+        )}
+
+        {/* 249 §3.2 / P4: collapsible Front page settings panel (collapsed by default) */}
+        {!embedded && frontpageConfig && showFrontpageSettings && (
+          <FrontPageSettingsPanel
+            deckId={deckId}
+            deckTitle={detail.doc.title || 'My front page'}
+            config={frontpageConfig}
+            models={DEFAULT_FRONTPAGE_MODELS}
+            runtimeSummary={runtimeSummary}
+            activeScript={detail.active_script ?? null}
+            readOnly={pinned || isNonHome || interactive === false}
+            invokeAction={state.invokeAction}
+            onChangeSchedule={
+              canSetSchedule && state.setSchedule
+                ? async (intervalSecs, cron) => {
+                    await state.setSchedule?.(intervalSecs, cron)
+                  }
+                : undefined
+            }
+            onChangeDailyLimits={async (usdPerDay) => {
+              await deckLimitsSet(useConnection.getState().client, {
+                deck_id: deckId,
+                invoke_usd_per_day: usdPerDay,
+              })
+            }}
+            onClose={() => setShowFrontpageSettings(false)}
+          />
+        )}
+
         {/* Live stream closed / connection notice (Medium #12) */}
         {state.subscriptionClosed && (
           <div
@@ -1887,6 +2126,7 @@ function DeckViewInner({
                 <SectionItem
                   key={sec.id}
                   deckId={deckId}
+                  deckTitle={detail.doc.title || 'My front page'}
                   section={sec}
                   index={i}
                   total={visibleSections.length}
@@ -1901,6 +2141,7 @@ function DeckViewInner({
                   htmlStatus={htmlStatus}
                   activeScript={detail.active_script ?? null}
                   interactCtx={interactCtx}
+                  highlightedAnchor={highlightedAnchor}
                   state={state}
                 />
               )

@@ -214,6 +214,7 @@ fn pause_all_stops_native_and_acp_subagents() {
             .ask(SpawnChild {
                 parent,
                 name: Some("native-worker".into()),
+                role: None,
                 task: "do work".into(),
                 agent: None,
                 cwd: None,
@@ -2127,6 +2128,7 @@ fn pause_all_resume_tree_during_global_pause_holds_work_until_global_resume() {
             .ask(SpawnChild {
                 parent: desk,
                 name: Some("acp-tree-worker".into()),
+                role: None,
                 task: "acp brief held while desk paused".into(),
                 agent: Some("pyfake".into()),
                 cwd: None,
@@ -3486,6 +3488,7 @@ fn pause_all_gate_start_child_turn_8080() {
             .ask(SpawnChild {
                 parent: root,
                 name: Some("paused-spawn".into()),
+                role: None,
                 task: "brief during global pause".into(),
                 agent: None,
                 cwd: None,
@@ -4353,6 +4356,7 @@ fn round5_owner_tree_spawns_native_and_acp_subagents_and_results_return_while_pa
             .ask(SpawnChild {
                 parent,
                 name: Some("native-helper".into()),
+                role: None,
                 task: "run native helper task".into(),
                 model: None,
                 effort: None,
@@ -4376,6 +4380,7 @@ fn round5_owner_tree_spawns_native_and_acp_subagents_and_results_return_while_pa
             .ask(SpawnChild {
                 parent,
                 name: Some("acp-helper".into()),
+                role: None,
                 task: "run acp helper task".into(),
                 model: None,
                 effort: None,
@@ -4661,6 +4666,7 @@ fn round5_cross_tree_peer_held_while_within_tree_peer_flows() {
             .ask(SpawnChild {
                 parent: owner_root,
                 name: Some("in-tree-child".into()),
+                role: None,
                 task: "say hi".into(),
                 model: None,
                 effort: None,
@@ -4825,6 +4831,7 @@ fn round5_non_owner_child_initial_assignment_external_does_not_run_while_paused(
             .ask(SpawnChild {
                 parent: non_owner_parent,
                 name: Some("held-child".into()),
+                role: None,
                 task: "initial assignment with External origin".into(),
                 model: None,
                 effort: None,
@@ -6509,6 +6516,7 @@ fn pause_all_holds_parked_child_result_and_delivers_once_after_resume() {
             .ask(SpawnChild {
                 parent: s1,
                 name: Some("worker".into()),
+                role: None,
                 task: "run".into(),
                 agent: None,
                 cwd: None,

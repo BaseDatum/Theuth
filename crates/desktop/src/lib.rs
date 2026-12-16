@@ -260,8 +260,7 @@ pub(crate) fn deep_link_route(url: &tauri::Url) -> Option<String> {
                 format!("/{host}/{id}")
             }
         }
-        (
-            "projects" | "tasks" | "notebooks" | "notes" | "graphs" | "autoresearch"
+        ("projects" | "tasks" | "notebooks" | "notes" | "graphs" | "autoresearch"
             | "whiteboards" | "decks" | "terminals" | "artifacts" | "attention" | "skills"
             | "settings",
             [id],
@@ -1300,22 +1299,26 @@ mod desktop {
                 Some("/decks/d-1#sec-overview")
             );
             assert_eq!(
-                route("theuth://decks/d-1/editions/41").as_deref(),
-                Some("/decks/d-1/editions/41")
+                route("theuth://decks/fp7cq2mz9x4kd1rw8tbn3e6hya/editions/41").as_deref(),
+                Some("/decks/fp7cq2mz9x4kd1rw8tbn3e6hya/editions/41")
             );
             assert_eq!(
-                route("theuth://decks/d-1/stories/st-8e41c0a2d7@41").as_deref(),
-                Some("/decks/d-1/stories/st-8e41c0a2d7@41")
+                route("theuth://decks/fp7cq2mz9x4kd1rw8tbn3e6hya/stories/st-8e41c0a2d7@41")
+                    .as_deref(),
+                Some("/decks/fp7cq2mz9x4kd1rw8tbn3e6hya/stories/st-8e41c0a2d7@41")
             );
             assert_eq!(
-                route("theuth://decks/d-1/stories/st-8e41c0a2d7").as_deref(),
-                Some("/decks/d-1/stories/st-8e41c0a2d7")
+                route("theuth://decks/fp7cq2mz9x4kd1rw8tbn3e6hya/stories/st-8e41c0a2d7")
+                    .as_deref(),
+                Some("/decks/fp7cq2mz9x4kd1rw8tbn3e6hya/stories/st-8e41c0a2d7")
             );
             assert_eq!(
-                route("theuth://decks/d-1/items/it-5f0b9e13c2a47d68").as_deref(),
-                Some("/decks/d-1/items/it-5f0b9e13c2a47d68")
+                route("theuth://decks/fp7cq2mz9x4kd1rw8tbn3e6hya/items/it-5f0b9e13c2a47d68")
+                    .as_deref(),
+                Some("/decks/fp7cq2mz9x4kd1rw8tbn3e6hya/items/it-5f0b9e13c2a47d68")
             );
             assert_eq!(route("theuth://decks/d-1/editions/0"), None);
+            assert_eq!(route("theuth://decks/d-1/editions/abc"), None);
             assert_eq!(route("theuth://decks/d-1/stories/not-a-story"), None);
             assert_eq!(route("theuth://decks/d-1/items/it-short"), None);
             assert_eq!(
