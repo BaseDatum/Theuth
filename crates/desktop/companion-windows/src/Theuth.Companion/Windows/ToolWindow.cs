@@ -224,11 +224,8 @@ internal abstract partial class ToolWindow : Window
     /// default handling: a window whose geometry is computed in epx × scale lays itself out again (the island does the same in <c>DisplayChanged</c>).</summary>
     protected virtual void OnDpiChanged() { }
 
-    /// <summary>Runs just before every show (<see cref="ShowPassive"/> and <see cref="ShowActive"/>). Applies any pending capture-affinity EXCLUDE; the island overrides with its own gate.</summary>
-    protected virtual void OnBeforeShow()
-    {
-        if (captureGate.BeforeShow() is { } before) ApplyCaptureAffinity(before);
-    }
+    /// <summary>Runs just before every show (<see cref="ShowPassive"/> and <see cref="ShowActive"/>).</summary>
+    protected virtual void OnBeforeShow() { }
 
     /// <summary>Runs just after every show. Applies any pending capture-affinity change and marks the window shown; the island overrides with its own gate.</summary>
     protected virtual void OnAfterShow()

@@ -48,7 +48,6 @@ internal sealed class SettingsController
             window.Closed += (_, _) => window = null;
         }
         if (!string.IsNullOrEmpty(page)) window.SelectPage(page);
-        window.BeforeShow();
         if (activate) window.Activate();
         else window.AppWindow.Show(false);
         window.AfterShow();
@@ -148,11 +147,6 @@ internal sealed partial class SettingsWindow : Window
             notifier.Changed -= OnNotifierChanged;
             store.PropertyChanged -= OnStoreChanged;
         };
-    }
-
-    public void BeforeShow()
-    {
-        if (captureGate.BeforeShow() is { } before) ApplyCaptureAffinity(before);
     }
 
     public void AfterShow()
