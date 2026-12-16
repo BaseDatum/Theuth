@@ -1540,3 +1540,148 @@ async fn cache_write_split_repricing_and_old_rows_preserved() {
     .unwrap();
     assert_eq!(stored, (Some(1_230_000_000), None, None));
 }
+
+#[tokio::test]
+async fn keep_warm_spent_and_saved_estimated_on_next_warm_round() {
+    let r = rig().await;
+    const OPUS: &str = "anthropic/claude-opus-5-5";
+    let rate = r.prices.rate(OPUS).expect("opus-5-5 priced in catalog");
+    let expected_saved_100k = Prices::keep_warm_saved(Some(rate), 100_000);
+    assert!(expected_saved_100k > 0, "expected positive savings for opus");
+
+    let s = SessionId::new();
+    r.store.create_session(s, OPUS, None, None, None).await.unwrap();
+
+    async fn call_at(
+        store: &Store,
+        owner: SessionId,
+        kind: CallKind,
+        at: &str,
+        obs: CostObservation,
+    ) {
+        let c = store
+            .reserve_call(owner, "r", 0, None, kind, Some("anthropic"), Some(OPUS))
+            .await
+            .unwrap();
+        store.mark_dispatched(&c).await.unwrap();
+        store.settle_call(&c, CallStatus::Settled, obs).await.unwrap();
+        sqlx::query("UPDATE model_calls SET created_at = ?1 WHERE call_id = ?2")
+            .bind(at)
+            .bind(&c.0)
+            .execute(store.pool())
+            .await
+            .unwrap();
+    }
+
+    // 1. Two consecutive warm pings (10:50 and 11:40) followed by one warm round at 12:05:
+    //    must credit savings ONCE (for the 100k read at 12:05, NOT double-counted across 2 pings).
+    call_at(
+        &r.store,
+        s,
+        CallKind::KeepWarm,
+        "2026-10-04T10:50:00+00:00",
+        CostObservation {
+            estimated: Some(usd(0.05)),
+            ..tokens(100_000, 0, 100_000, 0)
+        },
+    )
+    .await;
+    call_at(
+        &r.store,
+        s,
+        CallKind::KeepWarm,
+        "2026-10-04T11:40:00+00:00",
+        CostObservation {
+            estimated: Some(usd(0.05)),
+            ..tokens(100_000, 0, 100_000, 0)
+        },
+    )
+    .await;
+    call_at(
+        &r.store,
+        s,
+        CallKind::Round,
+        "2026-10-04T12:05:00+00:00",
+        CostObservation {
+            estimated: Some(usd(0.10)),
+            ..tokens(102_000, 200, 100_000, 2_000)
+        },
+    )
+    .await;
+    // 2. A second round right after (12:06) must NOT be credited to the ping.
+    call_at(
+        &r.store,
+        s,
+        CallKind::Round,
+        "2026-10-04T12:06:00+00:00",
+        CostObservation {
+            estimated: Some(usd(0.10)),
+            ..tokens(103_000, 200, 100_000, 3_000)
+        },
+    )
+    .await;
+    // 3. A missed ping (cache_read = 0) followed by a round must credit 0 saved.
+    call_at(
+        &r.store,
+        s,
+        CallKind::KeepWarm,
+        "2026-10-04T13:00:00+00:00",
+        CostObservation {
+            estimated: Some(usd(0.02)),
+            ..tokens(100_000, 0, 0, 0)
+        },
+    )
+    .await;
+    call_at(
+        &r.store,
+        s,
+        CallKind::Round,
+        "2026-10-04T13:10:00+00:00",
+        CostObservation {
+            estimated: Some(usd(0.10)),
+            ..tokens(100_000, 200, 90_000, 0)
+        },
+    )
+    .await;
+    // 4. A warm ping followed >65 min later (15:30 vs 14:00) must credit 0 saved.
+    call_at(
+        &r.store,
+        s,
+        CallKind::KeepWarm,
+        "2026-10-04T14:00:00+00:00",
+        CostObservation {
+            estimated: Some(usd(0.05)),
+            ..tokens(100_000, 0, 100_000, 0)
+        },
+    )
+    .await;
+    call_at(
+        &r.store,
+        s,
+        CallKind::Round,
+        "2026-10-04T15:30:00+00:00",
+        CostObservation {
+            estimated: Some(usd(0.10)),
+            ..tokens(100_000, 200, 100_000, 0)
+        },
+    )
+    .await;
+
+    let cube = Cube::build(&r.store, &r.catalog, &r.prices, "e")
+        .await
+        .unwrap()
+        .answer(None);
+    let mut kw_spent = 0u64;
+    let mut kw_saved = 0u64;
+    for i in 0..cube.cells.hour.len() {
+        let kind = &cube.kinds[cube.cells.kind[i] as usize];
+        if kind == "keep_warm" {
+            kw_spent += cube.cells.nanos[i];
+        }
+        kw_saved += cube.cells.keep_warm_saved_nanos[i];
+    }
+    // Spent = 0.05 + 0.05 + 0.02 + 0.05 = $0.17 = 170_000_000 nanos.
+    assert_eq!(kw_spent, 170_000_000);
+    // Saved = exactly one 100k warm turn discount (from 12:05).
+    assert_eq!(kw_saved, expected_saved_100k);
+}

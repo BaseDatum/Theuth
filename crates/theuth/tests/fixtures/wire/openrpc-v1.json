@@ -51159,6 +51159,21 @@
             "minimum": 0,
             "type": "integer"
           },
+          "keep_warm_pings": {
+            "default": null,
+            "description": "01a25c7c-8688: Anthropic 1-hour prompt-cache keep-warm pings at 50 and 100 min\nwhile idle with a pending wake (`None` = route default: on for API-key routes,\noff for Claude subscription routes; `Some(true)` = on; `Some(false)` = off).",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "keep_warm_pings_default": {
+            "description": "01a25c7c-8688: read-only effective default for `keep_warm_pings` on this\nmachine's current Anthropic route (`true` for API key, `false` for Claude\nsubscription). Populated by `endless_settings_get`; ignored on write and\nnever persisted to `config.yaml`.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "ledger": {
             "default": true,
             "description": "201 §9: the state ledger and its tool.",
@@ -56744,6 +56759,16 @@
             },
             "type": "array"
           },
+          "keep_warm_saved_nanos": {
+            "default": [],
+            "description": "01a25c7c-8688: estimated keep-warm savings on the next real turn after each\nsuccessful `keep_warm` ping (`cache_read × (write rate − cache-read rate)`).",
+            "items": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          },
           "kind": {
             "description": "Index into `kinds`.",
             "items": {
@@ -56834,6 +56859,7 @@
           "cache_read",
           "cache_write",
           "cache_saved_nanos",
+          "keep_warm_saved_nanos",
           "approx_nanos"
         ],
         "type": "object"
@@ -57417,6 +57443,21 @@
             "minimum": 0,
             "type": "integer"
           },
+          "keep_warm_pings": {
+            "default": null,
+            "description": "01a25c7c-8688: Anthropic 1-hour prompt-cache keep-warm pings at 50 and 100 min\nwhile idle with a pending wake (`None` = route default: on for API-key routes,\noff for Claude subscription routes; `Some(true)` = on; `Some(false)` = off).",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "keep_warm_pings_default": {
+            "description": "01a25c7c-8688: read-only effective default for `keep_warm_pings` on this\nmachine's current Anthropic route (`true` for API key, `false` for Claude\nsubscription). Populated by `endless_settings_get`; ignored on write and\nnever persisted to `config.yaml`.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "ledger": {
             "default": true,
             "description": "201 §9: the state ledger and its tool.",
@@ -57631,6 +57672,7 @@
           "tail_high_share",
           "cold_after_secs",
           "tail_cache_ttl",
+          "keep_warm_pings",
           "profile",
           "merge_at",
           "ledger",
@@ -71142,6 +71184,16 @@
             },
             "type": "array"
           },
+          "keep_warm_saved_nanos": {
+            "default": [],
+            "description": "01a25c7c-8688: estimated keep-warm savings on the next real turn after each\nsuccessful `keep_warm` ping (`cache_read × (write rate − cache-read rate)`).",
+            "items": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": "array"
+          },
           "kind": {
             "description": "Index into `kinds`.",
             "items": {
@@ -71811,6 +71863,21 @@
             "maximum": 255,
             "minimum": 0,
             "type": "integer"
+          },
+          "keep_warm_pings": {
+            "default": null,
+            "description": "01a25c7c-8688: Anthropic 1-hour prompt-cache keep-warm pings at 50 and 100 min\nwhile idle with a pending wake (`None` = route default: on for API-key routes,\noff for Claude subscription routes; `Some(true)` = on; `Some(false)` = off).",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "keep_warm_pings_default": {
+            "description": "01a25c7c-8688: read-only effective default for `keep_warm_pings` on this\nmachine's current Anthropic route (`true` for API key, `false` for Claude\nsubscription). Populated by `endless_settings_get`; ignored on write and\nnever persisted to `config.yaml`.",
+            "type": [
+              "boolean",
+              "null"
+            ]
           },
           "ledger": {
             "default": true,

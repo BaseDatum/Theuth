@@ -945,6 +945,79 @@ impl Store {
         self.wakes_where("? = '1'", "1").await
     }
 
+    /// 01a25c7c-8688: whether `session` (or its `desk` agent) has a pending wake
+    /// in `wakes` or a blocked task waiting on a live blocker task (`todo`,
+    /// `doing`, or `review`).
+    pub async fn has_pending_wake_for(
+        &self,
+        session: &str,
+        desk: Option<&str>,
+    ) -> anyhow::Result<bool> {
+        // 1. Queued wake row in `wakes` for this desk agent or claimed by this session.
+        let wake_row: Option<(i64,)> = if let Some(agent) = desk {
+            sqlx::query_as(
+                "SELECT 1 FROM wakes WHERE agent = ?1 OR claimed_by = ?2 LIMIT 1",
+            )
+            .bind(agent)
+            .bind(session)
+            .fetch_optional(&self.pool)
+            .await?
+        } else {
+            sqlx::query_as("SELECT 1 FROM wakes WHERE claimed_by = ?1 LIMIT 1")
+                .bind(session)
+                .fetch_optional(&self.pool)
+                .await?
+        };
+        if wake_row.is_some() {
+            return Ok(true);
+        }
+
+        // 2. Blocked tasks owned by `agent:<desk>` or checked out by `session` whose
+        //    `blockers_json` names a live blocker task (`todo` | `doing` | `review`).
+        let checkout_needle = format!("\"session\":\"{session}\"");
+        let blocked_rows: Vec<(String,)> = if let Some(agent) = desk {
+            let owner = format!("agent:{agent}");
+            sqlx::query_as(
+                "SELECT blockers_json FROM tasks \
+                 WHERE state = 'blocked' \
+                   AND (owner = ?1 OR checkout_json LIKE ?2)",
+            )
+            .bind(owner)
+            .bind(format!("%{checkout_needle}%"))
+            .fetch_all(&self.pool)
+            .await?
+        } else {
+            sqlx::query_as(
+                "SELECT blockers_json FROM tasks \
+                 WHERE state = 'blocked' AND checkout_json LIKE ?1",
+            )
+            .bind(format!("%{checkout_needle}%"))
+            .fetch_all(&self.pool)
+            .await?
+        };
+
+        for (blockers_json,) in blocked_rows {
+            let blockers: Vec<String> =
+                serde_json::from_str(&blockers_json).unwrap_or_default();
+            for blocker in blockers {
+                if blocker.contains(':') || blocker == crate::ledger::NO_CONTINUATION {
+                    continue;
+                }
+                let live: Option<(i64,)> = sqlx::query_as(
+                    "SELECT 1 FROM tasks \
+                     WHERE id = ?1 AND state IN ('todo', 'doing', 'review') LIMIT 1",
+                )
+                .bind(&blocker)
+                .fetch_optional(&self.pool)
+                .await?;
+                if live.is_some() {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
     /// Set (or clear) `claimed_by` of one wake.
     pub async fn claim(&self, id: &str, by: Option<&str>, now_ms: u64) -> anyhow::Result<()> {
         sqlx::query("UPDATE wakes SET claimed_by = ?, hlc = ? WHERE id = ?")
@@ -3028,5 +3101,56 @@ mod tests {
             self_insert.is_err(),
             "CHECK (old_id <> new_id) must reject self-redirect"
         );
+    }
+
+    #[tokio::test]
+    async fn has_pending_wake_for_checks_wakes_and_live_task_blockers() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = super::Store::open(&dir.path().join("tasks.sqlite")).await.unwrap();
+        let sid = "01900000-0000-7000-8000-000000000001";
+
+        // 1. Nothing pending -> false.
+        assert!(!store.has_pending_wake_for(sid, Some("dev")).await.unwrap());
+
+        // 2. A blocked task owned by agent:dev waiting on a live (`doing`) blocker -> true.
+        sqlx::query(
+            "INSERT INTO tasks (id, title, brief, owner, state, blockers_json, created_by, created_ms, updated_ms) \
+             VALUES ('blocker-live', 'Blocker', '', 'agent:ops', 'doing', '[]', 'user', 1, 1)",
+        )
+        .execute(store.pool())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO tasks (id, title, brief, owner, state, blockers_json, created_by, created_ms, updated_ms) \
+             VALUES ('waiter', 'Waiter', '', 'agent:dev', 'blocked', '[\"blocker-live\"]', 'user', 2, 2)",
+        )
+        .execute(store.pool())
+        .await
+        .unwrap();
+        assert!(store.has_pending_wake_for(sid, Some("dev")).await.unwrap());
+
+        // 3. Once the blocker is `done` (not live), returns false.
+        sqlx::query("UPDATE tasks SET state = 'done' WHERE id = 'blocker-live'")
+            .execute(store.pool())
+            .await
+            .unwrap();
+        assert!(!store.has_pending_wake_for(sid, Some("dev")).await.unwrap());
+
+        // 4. A human `decision:*` blocker does not count as a live automated blocker.
+        sqlx::query("UPDATE tasks SET blockers_json = '[\"decision:d1\"]' WHERE id = 'waiter'")
+            .execute(store.pool())
+            .await
+            .unwrap();
+        assert!(!store.has_pending_wake_for(sid, Some("dev")).await.unwrap());
+
+        // 5. A row in `wakes` for the desk agent -> true.
+        sqlx::query(
+            "INSERT INTO wakes (id, agent, task, reason, key, created_ms) \
+             VALUES ('w1', 'dev', 'waiter', 'assigned', 'dev|waiter|assigned', 3)",
+        )
+        .execute(store.pool())
+        .await
+        .unwrap();
+        assert!(store.has_pending_wake_for(sid, Some("dev")).await.unwrap());
     }
 }

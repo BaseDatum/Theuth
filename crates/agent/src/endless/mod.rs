@@ -124,6 +124,18 @@ pub struct EndlessConfig {
     /// (`auto` | `5m` | `1h`). Default `auto`.
     #[cfg_attr(feature = "ts", ts(as = "Option<TailCacheTtl>", optional))]
     pub tail_cache_ttl: TailCacheTtl,
+    /// 01a25c7c-8688: Anthropic 1-hour prompt-cache keep-warm pings at 50 and 100 min
+    /// while idle with a pending wake (`None` = route default: on for API-key routes,
+    /// off for Claude subscription routes; `Some(true)` = on; `Some(false)` = off).
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub keep_warm_pings: Option<bool>,
+    /// 01a25c7c-8688: read-only effective default for `keep_warm_pings` on this
+    /// machine's current Anthropic route (`true` for API key, `false` for Claude
+    /// subscription). Populated by `endless_settings_get`; ignored on write and
+    /// never persisted to `config.yaml`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional = nullable))]
+    pub keep_warm_pings_default: Option<bool>,
     /// 201 §7.1: compactor profile (`auto` | `standard` | `small`).
     #[cfg_attr(feature = "ts", ts(as = "Option<Profile>", optional))]
     pub profile: Profile,
@@ -184,6 +196,8 @@ impl Default for EndlessConfig {
             tail_high_share: 0.25,
             cold_after_secs: 0,
             tail_cache_ttl: TailCacheTtl::Auto,
+            keep_warm_pings: None,
+            keep_warm_pings_default: None,
             profile: Profile::Auto,
             merge_at: 0.75,
             ledger: true,

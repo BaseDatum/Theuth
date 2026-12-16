@@ -9,7 +9,7 @@ import { breakdown, emptyCube, heat, HOUR_MS, index, KIND_LABEL, merge, options,
 import { resetIn } from './format'
 import { effectiveGran, granBlock, resolveRange, validateCostsSearch } from './search'
 
-type Cell = { hour: number; root?: number; model?: number; provider?: number; kind?: number; via?: number; basis?: number; usd?: number; calls?: number; failed?: number; input?: number; output?: number; read?: number; write?: number }
+type Cell = { hour: number; root?: number; model?: number; provider?: number; kind?: number; via?: number; basis?: number; usd?: number; calls?: number; failed?: number; input?: number; output?: number; read?: number; write?: number; kwSaved?: number }
 
 const h = (iso: string) => Date.parse(iso) / HOUR_MS
 const ROOTS: CostRootEntry[] = [
@@ -19,7 +19,7 @@ const ROOTS: CostRootEntry[] = [
 ]
 
 function cube(cells: Cell[], over: Partial<CostCube> = {}): CostCube {
-  const c: CostCells = { hour: [], root: [], model: [], provider: [], kind: [], via: [], basis: [], nanos: [], calls: [], failed: [], repriced: [], input: [], output: [], cache_read: [], cache_write: [], cache_saved_nanos: [], approx_nanos: [] }
+  const c: CostCells = { hour: [], root: [], model: [], provider: [], kind: [], via: [], basis: [], nanos: [], calls: [], failed: [], repriced: [], input: [], output: [], cache_read: [], cache_write: [], cache_saved_nanos: [], keep_warm_saved_nanos: [], approx_nanos: [] }
   for (const x of cells) {
     c.hour.push(x.hour)
     c.root.push(x.root ?? 0)
@@ -37,6 +37,7 @@ function cube(cells: Cell[], over: Partial<CostCube> = {}): CostCube {
     c.cache_read.push(x.read ?? 0)
     c.cache_write.push(x.write ?? 0)
     c.cache_saved_nanos.push(0)
+    c.keep_warm_saved_nanos.push(Math.round((x.kwSaved ?? 0) * 1e9))
     c.approx_nanos.push(0)
   }
   return receiveComponent("method.agent.output.CostCube", {
@@ -208,11 +209,14 @@ test('the ledger kind `invoke` shows as Invoke under its session; an unknown kin
 })
 
 test('the ledger kind `keep_warm` shows as Keep warm as its own row; ids, filters and the CSV keep `keep_warm`', () => {
-  const ix = index(cube([{ hour: h('2026-10-04T05:00:00Z'), kind: 0, usd: 2 }, { hour: h('2026-10-04T06:00:00Z'), kind: 1, usd: 0.5 }], { kinds: ['round', 'keep_warm'] }), 'UTC')
+  const ix = index(cube([{ hour: h('2026-10-04T05:00:00Z'), kind: 0, usd: 2 }, { hour: h('2026-10-04T06:00:00Z'), kind: 1, usd: 0.5, kwSaved: 4.25 }], { kinds: ['round', 'keep_warm'] }), 'UTC')
   const r = range('2026-10-04T00:00:00Z', '2026-10-05T00:00:00Z')
   expect(KIND_LABEL.keep_warm).toBe('Keep warm')
   expect(breakdown(ix, r, {}, 'kind').map((x) => [x.id, x.label, x.usd])).toEqual([['round', 'round', 2], ['keep_warm', 'Keep warm', 0.5]])
   expect(options(ix, r, {}).kind.map((x) => [x.id, x.label])).toContainEqual(['keep_warm', 'Keep warm'])
+  const t = totals(ix, r, {})
+  expect(t.keepWarmSpentUsd).toBeCloseTo(0.5)
+  expect(t.keepWarmSavedUsd).toBeCloseTo(4.25)
   const s = series(ix, { ...r, gran: 'day', groupBy: 'kind', metric: 'usd', filters: { kind: ['keep_warm'] } })
   expect(s.series.map((x) => [x.id, x.label])).toEqual([['keep_warm', 'Keep warm']])
   expect(s.total).toBe(0.5)

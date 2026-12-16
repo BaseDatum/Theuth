@@ -655,3 +655,24 @@ test('235 #16: Context tab stays available on older engines without new RPCs and
   expect(partial).not.toContain('>Index</h3>')
   expect(partial).not.toMatch(/role="tab"[^>]*>Log<\/button>/)
 })
+
+test('01a25c7c-8688: Anthropic keep-warm pings switch reflects route default and saves explicit on/off', async () => {
+  conn.discovery = discoveryWith(ALL_METHODS)
+  // Subscription route default: unset keep_warm_pings with keep_warm_pings_default = false renders unchecked.
+  served = { ...config, keep_warm_pings: null, keep_warm_pings_default: false }
+  const subHtml = await render({ initialTab: 'endless' })
+  expect(subHtml).toContain('Anthropic keep-warm pings')
+  expect(subHtml).toMatch(/aria-label="Anthropic keep-warm pings"[^>]*data-state="unchecked"|data-state="unchecked"[^>]*aria-label="Anthropic keep-warm pings"/)
+
+  // Toggling on writes keep_warm_pings: true.
+  saved.mockClear()
+  controls['Anthropic keep-warm pings']?.onCheckedChange?.(true)
+  await new Promise((r) => setTimeout(r, 0))
+  expect(saved).toHaveBeenCalledTimes(1)
+  expect(saved.mock.calls[0]![0].keep_warm_pings).toBe(true)
+
+  // API-key route default: unset keep_warm_pings with keep_warm_pings_default = true renders checked.
+  served = { ...config, keep_warm_pings: null, keep_warm_pings_default: true }
+  const keyHtml = await render({ initialTab: 'endless' })
+  expect(keyHtml).toMatch(/aria-label="Anthropic keep-warm pings"[^>]*data-state="checked"|data-state="checked"[^>]*aria-label="Anthropic keep-warm pings"/)
+})

@@ -134,6 +134,11 @@ export const Kpis = memo(function Kpis({ ix, r, filters, now, rangeLabel }: Prop
             cache saved ≈ <M>{usdShort(t.cacheSavedUsd)}</M>
           </span>
         )}
+        {(t.keepWarmSpentUsd > 0 || t.keepWarmSavedUsd > 0) && (
+          <span title="Spent is the summed keep-warm ping cost. Saved is estimated as the cache-read discount on the next real turn after each successful ping versus a full 1-hour cache write.">
+            keep-warm: spent <M>{usdShort(t.keepWarmSpentUsd)}</M> / saved <M>{usdShort(t.keepWarmSavedUsd)}</M>
+          </span>
+        )}
       </Card>
       <Card
         title="Basis"

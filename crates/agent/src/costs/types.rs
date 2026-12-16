@@ -141,6 +141,11 @@ pub struct CostCells {
     /// cache_read × (input rate − cache-read rate) from the catalog; 0 when a rate is missing.
     #[cfg_attr(feature = "ts", ts(type = "Array<number>"))]
     pub cache_saved_nanos: Vec<u64>,
+    /// 01a25c7c-8688: estimated keep-warm savings on the next real turn after each
+    /// successful `keep_warm` ping (`cache_read × (write rate − cache-read rate)`).
+    #[serde(default)]
+    #[cfg_attr(feature = "ts", ts(type = "Array<number>"))]
+    pub keep_warm_saved_nanos: Vec<u64>,
     /// Reported money whose hour is approximate (turn-weighted or fallback placement).
     #[cfg_attr(feature = "ts", ts(type = "Array<number>"))]
     pub approx_nanos: Vec<u64>,

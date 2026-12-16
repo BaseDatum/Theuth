@@ -1991,9 +1991,9 @@ impl Store {
         Ok(row.is_some())
     }
 
-    /// 01a25c7c-51e0: persist `id`'s Anthropic conversation-tail cache state
-    /// (`promoted`, previous request start timestamp, and previous prompt token count)
-    /// so the 1h tier and expiry baseline survive engine restarts.
+    /// 01a25c7c-51e0 + 01a25c7c-8688: persist `id`'s Anthropic conversation-tail
+    /// cache and keep-warm ping state so the 1h tier, expiry baseline, and Hermes
+    /// stop rule survive engine restarts.
     pub async fn save_tail_cache(
         &self,
         id: SessionId,
@@ -2001,43 +2001,203 @@ impl Store {
     ) -> anyhow::Result<()> {
         let mut tx = self.begin_write().await?;
         sqlx::query(
-            "INSERT INTO session_tail_cache (session_id, promoted, last_started_at, last_prompt_tokens) \
-             VALUES (?1, ?2, ?3, ?4) \
+            "INSERT INTO session_tail_cache \
+             (session_id, promoted, last_started_at, last_prompt_tokens, \
+              idle_pings, last_ping_at, consecutive_ping_misses, keep_warm_disabled) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
              ON CONFLICT(session_id) DO UPDATE SET \
              promoted = excluded.promoted, \
              last_started_at = excluded.last_started_at, \
-             last_prompt_tokens = excluded.last_prompt_tokens",
+             last_prompt_tokens = excluded.last_prompt_tokens, \
+             idle_pings = excluded.idle_pings, \
+             last_ping_at = excluded.last_ping_at, \
+             consecutive_ping_misses = excluded.consecutive_ping_misses, \
+             keep_warm_disabled = excluded.keep_warm_disabled",
         )
         .bind(id.to_string())
         .bind(i64::from(state.promoted))
         .bind(state.last_started_at.map(|t| t.to_rfc3339()))
         .bind(state.last_prompt_tokens.map(i64::from))
+        .bind(i64::from(state.idle_pings))
+        .bind(state.last_ping_at.map(|t| t.to_rfc3339()))
+        .bind(i64::from(state.consecutive_ping_misses))
+        .bind(i64::from(state.keep_warm_disabled))
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
         Ok(())
     }
 
-    /// 01a25c7c-51e0: load `id`'s persisted Anthropic tail cache state (default if absent).
+    /// 01a25c7c-51e0 + 01a25c7c-8688: load `id`'s persisted Anthropic tail cache
+    /// and keep-warm ping state (default if absent).
     pub async fn tail_cache(&self, id: SessionId) -> anyhow::Result<crate::loop_::TailCacheState> {
-        let row: Option<(i64, Option<String>, Option<i64>)> = sqlx::query_as(
-            "SELECT promoted, last_started_at, last_prompt_tokens \
+        let row: Option<(
+            i64,
+            Option<String>,
+            Option<i64>,
+            i64,
+            Option<String>,
+            i64,
+            i64,
+        )> = sqlx::query_as(
+            "SELECT promoted, last_started_at, last_prompt_tokens, \
+                    idle_pings, last_ping_at, consecutive_ping_misses, keep_warm_disabled \
              FROM session_tail_cache WHERE session_id = ?",
         )
         .bind(id.to_string())
         .fetch_optional(&self.read)
         .await?;
         Ok(match row {
-            Some((promoted, started, prompt)) => crate::loop_::TailCacheState {
+            Some((
+                promoted,
+                started,
+                prompt,
+                idle_pings,
+                last_ping_at,
+                consecutive_ping_misses,
+                keep_warm_disabled,
+            )) => crate::loop_::TailCacheState {
                 promoted: promoted != 0,
                 last_started_at: started
                     .as_deref()
                     .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
                     .map(|dt| dt.with_timezone(&chrono::Utc)),
                 last_prompt_tokens: prompt.and_then(|n| u32::try_from(n).ok()),
+                idle_pings: u8::try_from(idle_pings).unwrap_or(0),
+                last_ping_at: last_ping_at
+                    .as_deref()
+                    .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+                    .map(|dt| dt.with_timezone(&chrono::Utc)),
+                consecutive_ping_misses: u8::try_from(consecutive_ping_misses).unwrap_or(0),
+                keep_warm_disabled: keep_warm_disabled != 0,
             },
             None => crate::loop_::TailCacheState::default(),
         })
+    }
+
+    /// 01a25c7c-8688: locally owned, non-archived sessions that have a persisted
+    /// Anthropic tail-cache row and are still eligible to send another idle ping.
+    #[allow(clippy::type_complexity)]
+    pub async fn keep_warm_candidates(
+        &self,
+    ) -> anyhow::Result<
+        Vec<(
+            SessionId,
+            String,
+            Option<String>,
+            Option<SessionId>,
+            crate::SessionKind,
+            crate::loop_::TailCacheState,
+        )>,
+    > {
+        #[allow(clippy::type_complexity)]
+        let rows: Vec<(
+            String,
+            String,
+            Option<String>,
+            Option<String>,
+            String,
+            i64,
+            Option<String>,
+            Option<i64>,
+            i64,
+            Option<String>,
+            i64,
+            i64,
+        )> = sqlx::query_as(
+            "SELECT s.id, s.model, s.desk, s.parent, s.kind, \
+                    t.promoted, t.last_started_at, t.last_prompt_tokens, \
+                    t.idle_pings, t.last_ping_at, t.consecutive_ping_misses, t.keep_warm_disabled \
+             FROM session_tail_cache t \
+             JOIN sessions s ON s.id = t.session_id \
+             WHERE s.archived = 0 \
+               AND (s.owner = '' OR s.owner = ?1) \
+               AND t.last_started_at IS NOT NULL \
+               AND t.keep_warm_disabled = 0 \
+               AND t.idle_pings < ?2",
+        )
+        .bind(&*self.me)
+        .bind(i64::from(crate::loop_::KEEP_WARM_MAX_IDLE_PINGS))
+        .fetch_all(&self.read)
+        .await?;
+        let mut out = Vec::with_capacity(rows.len());
+        for (
+            id_raw,
+            model,
+            desk,
+            parent_raw,
+            kind_raw,
+            promoted,
+            started,
+            prompt,
+            idle_pings,
+            last_ping_at,
+            consecutive_ping_misses,
+            keep_warm_disabled,
+        ) in rows
+        {
+            let Ok(id) = id_raw.parse::<SessionId>() else {
+                continue;
+            };
+            let parent = parent_raw
+                .as_deref()
+                .and_then(|p| p.parse::<SessionId>().ok());
+            let kind = advisor::kind_of(&kind_raw);
+            let state = crate::loop_::TailCacheState {
+                promoted: promoted != 0,
+                last_started_at: started
+                    .as_deref()
+                    .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+                    .map(|dt| dt.with_timezone(&chrono::Utc)),
+                last_prompt_tokens: prompt.and_then(|n| u32::try_from(n).ok()),
+                idle_pings: u8::try_from(idle_pings).unwrap_or(0),
+                last_ping_at: last_ping_at
+                    .as_deref()
+                    .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+                    .map(|dt| dt.with_timezone(&chrono::Utc)),
+                consecutive_ping_misses: u8::try_from(consecutive_ping_misses).unwrap_or(0),
+                keep_warm_disabled: keep_warm_disabled != 0,
+            };
+            out.push((id, model, desk, parent, kind, state));
+        }
+        Ok(out)
+    }
+
+    /// 01a25c7c-8688: whether `session` has a live durable wait (`child_result`,
+    /// `peer_state`, `peer_reply`, `job`, or `pty_wait`) whose deadline has not
+    /// expired, or a currently running shell job in `jobs`.
+    pub async fn has_pending_durable_wake(
+        &self,
+        session: SessionId,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> anyhow::Result<bool> {
+        let sid = session.to_string();
+        let wait_rows: Vec<(Option<String>,)> = sqlx::query_as(
+            "SELECT deadline FROM waits \
+             WHERE session_id = ?1 \
+               AND kind IN ('child_result', 'peer_state', 'peer_reply', 'job', 'pty_wait')",
+        )
+        .bind(&sid)
+        .fetch_all(&self.read)
+        .await?;
+        for (deadline,) in wait_rows {
+            let live = match deadline.as_deref() {
+                None => true,
+                Some(ts) => chrono::DateTime::parse_from_rfc3339(ts)
+                    .map(|dt| dt.with_timezone(&chrono::Utc) > now)
+                    .unwrap_or(false),
+            };
+            if live {
+                return Ok(true);
+            }
+        }
+        let job_running: Option<(i64,)> = sqlx::query_as(
+            "SELECT 1 FROM jobs WHERE session_id = ?1 AND state = 'running' AND kind = 'shell' LIMIT 1",
+        )
+        .bind(&sid)
+        .fetch_optional(&self.read)
+        .await?;
+        Ok(job_running.is_some())
     }
 
     /// Record the reasoning effort; `None` clears it (provider default).

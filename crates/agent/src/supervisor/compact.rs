@@ -618,7 +618,14 @@ impl Message<GetEndlessSettings> for Agents {
         _: GetEndlessSettings,
         _: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
-        Ok(self.endless.config())
+        let mut c = self.endless.config();
+        c.keep_warm_pings_default = Some(crate::backend::default_keep_warm_for_auth(
+            &self.catalog,
+            &*self.configured,
+            Some(self.cfg.model.as_str()),
+            &self.auth,
+        ));
+        Ok(c)
     }
 }
 
@@ -712,7 +719,9 @@ impl Message<SetEndlessSettings> for Agents {
                 c.max_usd_per_session_day
             ));
         }
-        let keys: [(&str, String); 39] = [
+        // Read-only UI hint; never stored in live config or persisted to config.yaml.
+        c.keep_warm_pings_default = None;
+        let keys: [(&str, String); 40] = [
             ("default_chat", c.default_chat.to_string()),
             ("default_desk", c.default_desk.to_string()),
             ("default_meeting", c.default_meeting.to_string()),
@@ -746,6 +755,11 @@ impl Message<SetEndlessSettings> for Agents {
             ("tail_high_share", c.tail_high_share.to_string()),
             ("cold_after_secs", c.cold_after_secs.to_string()),
             ("tail_cache_ttl", c.tail_cache_ttl.as_str().to_owned()),
+            (
+                "keep_warm_pings",
+                c.keep_warm_pings
+                    .map_or_else(|| "null".to_owned(), |b| b.to_string()),
+            ),
             ("profile", c.profile.as_str().to_owned()),
             ("merge_at", c.merge_at.to_string()),
             ("ledger", c.ledger.to_string()),
@@ -819,7 +833,14 @@ impl Message<SetEndlessSettings> for Agents {
             self.rt.publish(MemoryDefaultsChanged(resolved)).await;
         }
         tracing::info!(default_chat = c.default_chat, default_desk = c.default_desk, default_meeting = c.default_meeting, view_bytes = c.view_bytes, model = ?c.model, effort = ?c.effort, "endless settings written");
-        Ok(c)
+        let mut out = c;
+        out.keep_warm_pings_default = Some(crate::backend::default_keep_warm_for_auth(
+            &self.catalog,
+            &*self.configured,
+            Some(self.cfg.model.as_str()),
+            &self.auth,
+        ));
+        Ok(out)
     }
 }
 

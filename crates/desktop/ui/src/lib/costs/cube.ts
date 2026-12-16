@@ -31,7 +31,7 @@ export const GRANS: readonly Gran[] = ['hour', 'day', 'week', 'month']
 /** Selected ids per dimension (absent or empty = all) and a session title search. */
 export type Filters = Partial<Record<Dim, string[]>> & { q?: string }
 
-const EMPTY_CELLS: CostCells = { hour: [], root: [], model: [], provider: [], kind: [], via: [], basis: [], nanos: [], calls: [], failed: [], repriced: [], input: [], output: [], cache_read: [], cache_write: [], cache_saved_nanos: [], approx_nanos: [] }
+const EMPTY_CELLS: CostCells = { hour: [], root: [], model: [], provider: [], kind: [], via: [], basis: [], nanos: [], calls: [], failed: [], repriced: [], input: [], output: [], cache_read: [], cache_write: [], cache_saved_nanos: [], keep_warm_saved_nanos: [], approx_nanos: [] }
 const COLS = Object.keys(EMPTY_CELLS) as (keyof CostCells)[]
 
 // ---------------------------------------------------------------------------------------------------------------- merge
@@ -50,10 +50,11 @@ export function merge(held: CostCube | undefined, next: CostCube): CostCube | nu
   for (let i = 0; i < held.cells.hour.length; i++) if (!gone.has(held.cells.hour[i]!)) keep.push(i)
   const cells = {} as CostCells
   for (const c of COLS) {
-    const a = held.cells[c]
-    const out = new Array<number>(keep.length + next.cells[c].length)
-    for (let j = 0; j < keep.length; j++) out[j] = a[keep[j]!]!
-    for (let j = 0; j < next.cells[c].length; j++) out[keep.length + j] = next.cells[c][j]!
+    const a = held.cells[c] ?? []
+    const b = next.cells[c] ?? []
+    const out = new Array<number>(keep.length + b.length)
+    for (let j = 0; j < keep.length; j++) out[j] = a[keep[j]!] ?? 0
+    for (let j = 0; j < b.length; j++) out[keep.length + j] = b[j] ?? 0
     cells[c] = out
   }
   const roots = new Map(held.roots.map((r) => [r.ix, r]))
@@ -158,6 +159,7 @@ export type Index = {
   cacheRead: Float64Array
   cacheWrite: Float64Array
   cacheSaved: Float64Array
+  keepWarmSaved: Float64Array
   approx: Float64Array
   /** `input + output` per cell (the Tokens metric). */
   tokens: Float64Array
@@ -270,6 +272,7 @@ export function index(cube: CostCube, tz: string = defaultTz()): Index {
     cacheRead: f64(c.cache_read),
     cacheWrite: f64(c.cache_write),
     cacheSaved: f64(c.cache_saved_nanos),
+    keepWarmSaved: c.keep_warm_saved_nanos?.length === n ? f64(c.keep_warm_saved_nanos) : new Float64Array(n),
     approx: f64(c.approx_nanos),
     tokens,
     day,
@@ -490,6 +493,8 @@ export type Totals = {
   cacheRead: number
   cacheWrite: number
   cacheSavedUsd: number
+  keepWarmSpentUsd: number
+  keepWarmSavedUsd: number
   approxUsd: number
   /** USD and calls per basis, in `BASES` order. */
   usdBy: [number, number, number, number]
@@ -500,8 +505,9 @@ export type Totals = {
 export function totals(ix: Index, r: Range, filters: Filters): Totals {
   const [h0, h1] = hours(r)
   const checks = compile(ix, filters)
-  const t: Totals = { usd: 0, calls: 0, failed: 0, repriced: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cacheSavedUsd: 0, approxUsd: 0, usdBy: [0, 0, 0, 0], callsBy: [0, 0, 0, 0] }
+  const t: Totals = { usd: 0, calls: 0, failed: 0, repriced: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cacheSavedUsd: 0, keepWarmSpentUsd: 0, keepWarmSavedUsd: 0, approxUsd: 0, usdBy: [0, 0, 0, 0], callsBy: [0, 0, 0, 0] }
   const b = ix.col.basis
+  const kwKind = ix.dict.kind.at.get('keep_warm')
   for (let i = 0; i < ix.n; i++) {
     const h = ix.hour[i]!
     if (h < h0 || h >= h1 || !passes(checks, i)) continue
@@ -515,6 +521,8 @@ export function totals(ix: Index, r: Range, filters: Filters): Totals {
     t.cacheRead += ix.cacheRead[i]!
     t.cacheWrite += ix.cacheWrite[i]!
     t.cacheSavedUsd += ix.cacheSaved[i]! / 1e9
+    if (kwKind !== undefined && ix.col.kind[i] === kwKind) t.keepWarmSpentUsd += usd
+    t.keepWarmSavedUsd += ix.keepWarmSaved[i]! / 1e9
     t.approxUsd += ix.approx[i]! / 1e9
     t.usdBy[b[i]! as 0]! += usd
     t.callsBy[b[i]! as 0]! += ix.calls[i]!

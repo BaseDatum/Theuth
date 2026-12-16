@@ -9,7 +9,7 @@ type Cell = { at: string; provider: number; basis?: number; usd: number; calls?:
 const BASIS = { known: 0, reported: 1, estimated: 2, unpriced: 3 } as const
 
 function cube(cells: Cell[]): CostCube {
-  const c: CostCells = { hour: [], root: [], model: [], provider: [], kind: [], via: [], basis: [], nanos: [], calls: [], failed: [], repriced: [], input: [], output: [], cache_read: [], cache_write: [], cache_saved_nanos: [], approx_nanos: [] }
+  const c: CostCells = { hour: [], root: [], model: [], provider: [], kind: [], via: [], basis: [], nanos: [], calls: [], failed: [], repriced: [], input: [], output: [], cache_read: [], cache_write: [], cache_saved_nanos: [], keep_warm_saved_nanos: [], approx_nanos: [] }
   for (const x of cells) {
     c.hour.push(Math.floor(Date.parse(x.at) / HOUR_MS))
     c.root.push(0)
@@ -20,7 +20,7 @@ function cube(cells: Cell[]): CostCube {
     c.basis.push(x.basis ?? BASIS.estimated)
     c.nanos.push(Math.round(x.usd * 1e9))
     c.calls.push(x.calls ?? 1)
-    for (const k of ['failed', 'repriced', 'input', 'output', 'cache_read', 'cache_write', 'cache_saved_nanos', 'approx_nanos'] as const) c[k].push(0)
+    for (const k of ['failed', 'repriced', 'input', 'output', 'cache_read', 'cache_write', 'cache_saved_nanos', 'keep_warm_saved_nanos', 'approx_nanos'] as const) c[k].push(0)
   }
   return {
     ...emptyCube(),

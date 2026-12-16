@@ -3020,6 +3020,20 @@ impl agent::projects::ProjectKeyListener for TaskProjectKeyListener {
     }
 }
 
+/// 01a25c7c-8688: bridges `tasks.sqlite` (`wakes` and blocked tasks waiting on
+/// live blockers) into `agent::Agents`'s keep-warm ping scheduler.
+struct TasksWakeProbe(store::Store);
+
+#[async_trait::async_trait]
+impl agent::TaskWakeProbe for TasksWakeProbe {
+    async fn has_pending_wake(&self, session: runtime::SessionId, desk: Option<&str>) -> bool {
+        self.0
+            .has_pending_wake_for(&session.to_string(), desk)
+            .await
+            .unwrap_or(false)
+    }
+}
+
 /// The plugin: reads `tasks`, opens the store, spawns [`Tasks`] as
 /// [`TASKS_ACTOR`], starts the dispatch and sweep ticks, registers
 /// [`ScheduleTasks`] with the schedule actor and the seven tools with the
@@ -3133,25 +3147,32 @@ impl runtime::Plugin for TasksPlugin {
         if let Err(e) = ledger.release_claims(ledger::DISPATCHING).await {
             tracing::warn!("orphan wake claims not released: {e}");
         }
-        // Wire the read-only agent store handle for per-task cost rollups.
+        let wake_probe: Arc<dyn agent::TaskWakeProbe> =
+            Arc::new(TasksWakeProbe(actor_store.clone()));
+        // Wire the read-only agent store handle for per-task cost rollups and
+        // register the keep-warm task wake probe on `Agents`.
         // `AgentPlugin` starts before `TasksPlugin` in production; if it is not up yet,
-        // a background task attaches it once `AGENT_ACTOR` registers.
+        // a background task attaches both once `AGENT_ACTOR` registers.
         if let Some(agents) = ActorRef::<agent::Agents>::lookup(agent::AGENT_ACTOR)
             .ok()
             .flatten()
-            && let Ok(agent_store) = agents.ask(agent::DurableStore).await
         {
-            if let Ok(rows) = agent_store.project_rows().await {
-                let now = platform::time::now_ms();
-                for p in rows {
-                    if let Some(k) = p.key.as_deref()
-                        && let Err(e) = actor_store.set_project_key(&p.name, k, now).await
-                    {
-                        tracing::debug!(project = %p.name, key = k, "tasks: initial project key sync skipped: {e:#}");
+            let _ = agents
+                .tell(agent::RegisterTaskWakeProbe(Arc::clone(&wake_probe)))
+                .await;
+            if let Ok(agent_store) = agents.ask(agent::DurableStore).await {
+                if let Ok(rows) = agent_store.project_rows().await {
+                    let now = platform::time::now_ms();
+                    for p in rows {
+                        if let Some(k) = p.key.as_deref()
+                            && let Err(e) = actor_store.set_project_key(&p.name, k, now).await
+                        {
+                            tracing::debug!(project = %p.name, key = k, "tasks: initial project key sync skipped: {e:#}");
+                        }
                     }
                 }
+                ledger.cost = Some(Arc::new(cost::AgentCostProvider::new(agent_store)));
             }
-            ledger.cost = Some(Arc::new(cost::AgentCostProvider::new(agent_store)));
         }
         let need_cost_provider = ledger.cost.is_none();
         let action_runner = Arc::new(graph::runner::ActionRunner::new(
@@ -3173,23 +3194,25 @@ impl runtime::Plugin for TasksPlugin {
             let me = actor.clone();
             let rt2 = rt.clone();
             let sync_store = actor_store.clone();
+            let probe = Arc::clone(&wake_probe);
             tokio::spawn(async move {
-                if let Some(agents) = rt2.lookup_when::<agent::Agents>(agent::AGENT_ACTOR).await
-                    && let Ok(agent_store) = agents.ask(agent::DurableStore).await
-                {
-                    if let Ok(rows) = agent_store.project_rows().await {
-                        let now = platform::time::now_ms();
-                        for p in rows {
-                            if let Some(k) = p.key.as_deref() {
-                                let _ = sync_store.set_project_key(&p.name, k, now).await;
+                if let Some(agents) = rt2.lookup_when::<agent::Agents>(agent::AGENT_ACTOR).await {
+                    let _ = agents.tell(agent::RegisterTaskWakeProbe(probe)).await;
+                    if let Ok(agent_store) = agents.ask(agent::DurableStore).await {
+                        if let Ok(rows) = agent_store.project_rows().await {
+                            let now = platform::time::now_ms();
+                            for p in rows {
+                                if let Some(k) = p.key.as_deref() {
+                                    let _ = sync_store.set_project_key(&p.name, k, now).await;
+                                }
                             }
                         }
+                        let _ = me
+                            .tell(RegisterCostProvider(Arc::new(
+                                cost::AgentCostProvider::new(agent_store),
+                            )))
+                            .await;
                     }
-                    let _ = me
-                        .tell(RegisterCostProvider(Arc::new(
-                            cost::AgentCostProvider::new(agent_store),
-                        )))
-                        .await;
                 }
             });
         }

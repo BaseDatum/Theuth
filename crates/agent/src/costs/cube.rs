@@ -13,7 +13,7 @@ use super::{
 };
 use crate::cost::SpendOwnerKind;
 use crate::store::Store;
-use crate::store::accounting::{CallDriver, NativeGroup};
+use crate::store::accounting::{CallDriver, KeepWarmSavedRow, NativeGroup};
 use platform::time::now_ms;
 
 /// Revisions whose touched hours are kept for deltas.
@@ -44,6 +44,7 @@ pub(crate) struct M {
     pub(crate) cache_read: u64,
     pub(crate) cache_write: u64,
     pub(crate) cache_saved: u64,
+    pub(crate) keep_warm_saved: u64,
     pub(crate) approx: u64,
 }
 
@@ -58,6 +59,7 @@ impl M {
         self.cache_read += o.cache_read;
         self.cache_write += o.cache_write;
         self.cache_saved += o.cache_saved;
+        self.keep_warm_saved += o.keep_warm_saved;
         self.approx += o.approx;
     }
 }
@@ -153,6 +155,7 @@ impl Cube {
         let started = now_ms();
         let revisions = store.cost_revisions().await?;
         let groups = store.cost_native(None, None).await?;
+        let kw_saved = store.cost_keep_warm_saved(None, None).await?;
         let reported = fetch_reported(store, prices).await?;
         let roots = store.cost_roots().await?;
         let pre_ledger = store.cost_pre_ledger_sessions().await?;
@@ -170,6 +173,9 @@ impl Cube {
         cube.set_roots(roots);
         for g in &groups {
             cube.add_group(g, catalog, prices, None);
+        }
+        for s in &kw_saved {
+            cube.add_keep_warm_saved(s, catalog, prices, None);
         }
         cube.reported = cube.reported_cells(&reported, catalog, prices);
         cube.pieces = Arc::new(reported.pieces);
@@ -235,16 +241,24 @@ impl Cube {
         let from_text = super::ms_text(u64::from(from_hour) * 3_600_000);
         let from_text = &from_text[..13];
         let dirty: Vec<String> = dirty.into_iter().collect();
-        let fresh = if dirty.is_empty() {
-            Vec::new()
+        let (fresh, fresh_kw) = if dirty.is_empty() {
+            (Vec::new(), Vec::new())
         } else {
-            store.cost_native(Some(&dirty), Some(from_text)).await?
+            (
+                store.cost_native(Some(&dirty), Some(from_text)).await?,
+                store
+                    .cost_keep_warm_saved(Some(&dirty), Some(from_text))
+                    .await?,
+            )
         };
         let whole_v: Vec<String> = whole.into_iter().collect();
-        let fresh_whole = if whole_v.is_empty() {
-            Vec::new()
+        let (fresh_whole, fresh_whole_kw) = if whole_v.is_empty() {
+            (Vec::new(), Vec::new())
         } else {
-            store.cost_native(Some(&whole_v), None).await?
+            (
+                store.cost_native(Some(&whole_v), None).await?,
+                store.cost_keep_warm_saved(Some(&whole_v), None).await?,
+            )
         };
         let reported = fetch_reported(store, prices).await?;
         let roots = store.cost_roots().await?;
@@ -254,7 +268,11 @@ impl Cube {
         let mut touched: BTreeSet<u32> = BTreeSet::new();
         // Native: replace (root, hour ≥ from) for dirty roots, every hour for `whole`.
         let changed_roots = self.set_roots_at(roots, next);
-        let mut region = |cube: &mut Cube, roots: &[String], groups: &[NativeGroup], from: u32| {
+        let mut region = |cube: &mut Cube,
+                          roots: &[String],
+                          groups: &[NativeGroup],
+                          kw_rows: &[KeepWarmSavedRow],
+                          from: u32| {
             let ixs: Vec<u32> = roots.iter().map(|r| cube.root(r)).collect();
             let old: Vec<(u32, BTreeMap<NKey, M>)> = ixs
                 .iter()
@@ -266,6 +284,9 @@ impl Cube {
                 .collect();
             for g in groups {
                 cube.add_group(g, catalog, prices, Some(from));
+            }
+            for s in kw_rows {
+                cube.add_keep_warm_saved(s, catalog, prices, Some(from));
             }
             for (ix, old) in old {
                 let new: BTreeMap<NKey, M> = cube
@@ -280,8 +301,8 @@ impl Cube {
                 diff_hours(&old, &new, |k| k.0, &mut touched);
             }
         };
-        region(self, &dirty, &fresh, from_hour);
-        region(self, &whole_v, &fresh_whole, 0);
+        region(self, &dirty, &fresh, &fresh_kw, from_hour);
+        region(self, &whole_v, &fresh_whole, &fresh_whole_kw, 0);
         // Reported: rebuilt in full.
         let reported_new = self.reported_cells(&reported, catalog, prices);
         diff_hours(&self.reported, &reported_new, |k| k.0, &mut touched);
@@ -448,6 +469,45 @@ impl Cube {
             .entry((hour, model, provider, kind, basis, reason))
             .or_default()
             .add(&m);
+    }
+
+    /// 01a25c7c-8688: fold one estimated keep-warm savings group into the
+    /// `keep_warm` kind cell of the warm real turn's hour (zero calls/nanos,
+    /// additive `keep_warm_saved`), so both unfiltered totals and `kind=keep_warm`
+    /// filtered views report `spent` and `saved` consistently.
+    fn add_keep_warm_saved(
+        &mut self,
+        row: &KeepWarmSavedRow,
+        catalog: &models::Catalog,
+        prices: &Prices,
+        from: Option<u32>,
+    ) {
+        let Some(hour) = hour_text(&row.hour) else {
+            return;
+        };
+        if from.is_some_and(|f| hour < f) {
+            return;
+        }
+        let tokens = u64::try_from(row.saved_read_tokens).unwrap_or(0);
+        let saved = Prices::keep_warm_saved(prices.rate(&row.model), tokens);
+        if saved == 0 {
+            return;
+        }
+        let root = self.root(&row.root_id);
+        let model = self.model(catalog, &row.model);
+        let provider = self.providers.ix(&row.provider);
+        let kind = self.kinds.ix(crate::cost::CallKind::KeepWarm.as_str());
+        let basis = match row.cls {
+            0 => 0,
+            2 => 2,
+            _ => 2,
+        };
+        self.native
+            .entry(root)
+            .or_default()
+            .entry((hour, model, provider, kind, basis, 0))
+            .or_default()
+            .keep_warm_saved += saved;
     }
 
     fn reported_cells(
@@ -731,6 +791,7 @@ impl Cube {
             c.cache_read.push(m.cache_read);
             c.cache_write.push(m.cache_write);
             c.cache_saved_nanos.push(m.cache_saved);
+            c.keep_warm_saved_nanos.push(m.keep_warm_saved);
             c.approx_nanos.push(m.approx);
         }
         CostCube {

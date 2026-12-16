@@ -450,6 +450,7 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
             timed_out: HashSet::new(),
             stopped_by_parent: HashSet::new(),
             display_activity: view::DisplayActivityTracker::default(),
+            task_wake_probe: None,
             child_delivery: HashMap::new(),
             suppressed_idle_flush_after: SUPPRESSED_IDLE_FLUSH_AFTER,
             arms: 0,
@@ -526,6 +527,12 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<()> {
         agents.clone(),
         rt.shutdown.clone(),
         watchdog::WATCHDOG_EVERY,
+    );
+    // 01a25c7c-8688: wake-aware Anthropic 1-hour prompt-cache keep-warm sweeper.
+    keep_warm::spawn_keep_warm_sweeper(
+        agents.clone(),
+        rt.shutdown.clone(),
+        keep_warm::KEEP_WARM_SWEEP_EVERY,
     );
     // 176 A1: idle ACP children are parked, checked once a minute.
     #[cfg(not(target_os = "ios"))]
@@ -909,6 +916,7 @@ pub(crate) async fn bare_agents(rt: Runtime, engine: Option<&str>, communication
         acp_cut: HashSet::new(),
         pause_all_boot_pending: pause_all_applied.paused,
         clock: crate::clock::system_clock(),
+        task_wake_probe: None,
         limits: crate::limits::LimitsHub::global().clone(),
         usage_parks: HashMap::new(),
         self_ref: None,

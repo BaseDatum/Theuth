@@ -158,6 +158,8 @@ pub mod transfer; // 139 W2
 mod view; // 176 E1
 pub(crate) use view::observed_state; // 208: the graph's node state
 mod waits;
+pub mod keep_warm;
+pub use keep_warm::{KeepWarmSweep, RegisterTaskWakeProbe, TaskWakeProbe};
 pub mod watchdog;
 pub use watchdog::{WatchdogRecovered, WatchdogSweep};
 #[cfg(not(target_os = "ios"))]
@@ -539,6 +541,8 @@ pub struct Agents {
     /// Display-only activity tracker (`running` | `waiting` | `idle` and `waiting_on`).
     /// Never alters continuation, wake, or quiet-children delivery logic.
     display_activity: view::DisplayActivityTracker,
+    /// 01a25c7c-8688: optional `tasks` probe for pending wakes and live task blockers.
+    pub(crate) task_wake_probe: Option<Arc<dyn TaskWakeProbe>>,
 }
 
 /// One pending `send_message{await_reply}` (50 §5.3).
