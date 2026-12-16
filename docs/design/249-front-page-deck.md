@@ -12,6 +12,9 @@ Mocks (open in a browser; `#dark` in the URL switches the theme): [`249-front-pa
 | Front page deck, phone (model-down fallback state) | [frontpage-phone.html](249-front-page-deck/frontpage-phone.html) | [png](249-front-page-deck/png/frontpage-phone-light.png) | [png](249-front-page-deck/png/frontpage-phone-dark.png) |
 | Configuration panel | [config-panel.html](249-front-page-deck/config-panel.html) | [png](249-front-page-deck/png/config-panel-light.png) | [png](249-front-page-deck/png/config-panel-dark.png) |
 
+All sources, stories and model names in the mocks are invented sample data. Every PNG was rendered with headless Chrome
+(1440 px desktop, 390 px phone in a 520 px frame, 1280 px panel) and checked by eye before commit.
+
 ## 0. Decisions in one screen (proposed; the owner rules on §10)
 
 1. **A front page, not a title list.** Each *edition* has a lead story, stories clustered across feeds, and short
@@ -276,7 +279,7 @@ async def collect():
     changed = merge(results)              # new ids / changed hashes → state["pending"]
     emit_sources_and_raw()                # cheap section updates (§8.3), no model
     if should_generate():                 # §5.1
-        await generate_edition()          # invoke + validate + render, or fall back (§7.4)
+        await generate_edition()          # invoke + validate + render, or fall back (§7.2)
     deck_checkpoint(state)
 ```
 
@@ -356,7 +359,7 @@ The validator runs in the script, deterministically, after `invoke` returns.
 4. **Headlines** follow rules 2–3 against the union of their story's items.
 5. **Edition-level rejection:** if the lead loses every sentence, or more than 30 % of all sentences are dropped, the
    edition is rejected. The script retries **once**, appending the validator's findings ("sentence 3 named 'Vance',
-   which is in none of i12, i40"). A second failure goes to the fallback (§7.4).
+   which is in none of i12, i40"). A second failure goes to the fallback (§7.2).
 6. **Links are never taken from the model.** The renderer turns each ref into `[Source](item.link)` from the stored
    item record, and the item record came from `feed_fetch`. So every link on the page is a link some feed
    published, and the `http(s)` scheme is checked again at render time.
@@ -444,7 +447,7 @@ The script catches every fetch and model failure and handles it as data. `collec
 bug. The Deck runtime's `stale` flag and `consecutive_failures` backoff (229 §2.3) therefore mean *the script is
 broken*, which is a different message from *a feed is down*.
 
-### 7.4 The fallback page
+### 7.2 The fallback page
 
 The fallback never deletes the last edition. The lead, stories and briefs sections are simply not re-emitted, so they
 keep the last durable snapshot. Only the masthead banner, *Also in your feeds* and *Sources & spend* update. That is
