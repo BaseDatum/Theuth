@@ -67,6 +67,9 @@ export const openMemoryTile = (host: string): string | null => openTile({ kind: 
 /** The system prompt beside the chat in leaf `host`; one per chat. */
 export const openPromptTile = (host: string): string | null => openTile({ kind: 'prompt', host, props: {} })
 
+/** The model's-eye Context View beside the chat in leaf `host`; one per chat. */
+export const openContextTile = (host: string): string | null => openTile({ kind: 'context', host, props: {} })
+
 /** The background jobs beside the chat in leaf `host`; one per chat. */
 export const openJobsTile = (host: string): string | null => openTile({ kind: 'jobs', host, props: {} })
 

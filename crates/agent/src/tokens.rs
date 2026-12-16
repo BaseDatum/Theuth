@@ -170,6 +170,38 @@ pub fn estimate(model: &str, req: &ChatRequest) -> u64 {
     tokens_of(model, bytes) + flat
 }
 
+/// Zero-clone equivalent of [`request_size`] directly over a borrowed [`crate::frame::Frame`].
+pub fn frame_size(frame: &crate::frame::Frame<'_>) -> (usize, u64) {
+    let mut bytes = frame.system.len();
+    let mut flat = 0u64;
+    let mut add_msg = |m: &genai::chat::ChatMessage| {
+        for p in m.content.iter() {
+            match p {
+                ContentPart::Text(t) => bytes += t.len(),
+                ContentPart::ToolResponse(r) => {
+                    bytes += r.content.len();
+                    flat += r.images.len() as u64 * u64::from(crate::compact::IMAGE_TOKENS);
+                }
+                ContentPart::Binary(_) => flat += u64::from(crate::compact::est_part(p)),
+                other => bytes += serde_json::to_string(other).map_or(0, |s| s.len()),
+            }
+        }
+    };
+    if let Some(h) = frame.head {
+        add_msg(h);
+    }
+    for m in frame.history {
+        add_msg(m);
+    }
+    if let Some(t) = frame.trailer {
+        add_msg(t);
+    }
+    if !frame.tools.is_empty() {
+        bytes += serde_json::to_string(frame.tools).map_or(0, |s| s.len());
+    }
+    (bytes, flat)
+}
+
 /// `bytes` as tokens at the model's ratio (rounded up).
 pub fn tokens_of(model: &str, bytes: usize) -> u64 {
     (bytes as f64 / bytes_per_token(model)).ceil() as u64

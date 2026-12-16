@@ -703,6 +703,7 @@
   "send_message",
   "session_call_tool",
   "session_context_breakdown",
+  "session_context_view",
   "session_cost",
   "session_knowledge_harvester",
   "session_loadout",

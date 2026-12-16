@@ -277,6 +277,635 @@ impl Message<SessionContextBreakdown> for Agents {
     }
 }
 
+fn infer_transport(resolved: &models::Resolved) -> frame::Transport {
+    let ns = resolved
+        .genai
+        .split_once("::")
+        .map_or("", |(n, _)| n);
+    match ns {
+        "anthropic" | "minimax" => frame::Transport::Anthropic,
+        "openai_resp" => frame::Transport::OpenAiResp,
+        "openai" | "groq" | "xai" | "deepseek" | "together" | "fireworks" | "openrouter"
+        | "nebius" | "moonshot" | "kimi" | "mimo" | "zai" | "aliyun" | "baidu" | "aihubmix"
+        | "atlascloud" | "omlx" | "opencode_go" => frame::Transport::OpenAiLike,
+        _ => frame::Transport::Plain,
+    }
+}
+
+impl Message<SessionContextView> for Agents {
+    type Reply = kameo::reply::DelegatedReply<Result<crate::context_view::ContextView, String>>;
+
+    async fn handle(
+        &mut self,
+        m: SessionContextView,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let (reply, tx) = ctx.reply_sender();
+        let Some(tx) = tx else { return reply };
+
+        let store = self.store_for(m.session).clone();
+        let live_actor = self.live(m.session).and_then(|a| a.native().ok()).cloned();
+        let endless = self.endless.clone();
+        let log_index = self.log_index.clone();
+        let data_dir = self.rt.data_dir.clone();
+        let cfg = self.cfg.clone();
+        let advisor_cfg = self.advisor_cfg.clone();
+        let has_pool = self.pool.is_some();
+        let default_model = self.default_model.clone();
+        let catalog = self.catalog.clone();
+        let configured = self.configured.clone();
+        let peer_line = self.peer_context(m.session);
+        let identity = self.identity_of(m.session).await;
+        let child_defaults = self.resolve_child_defaults_for(Some(m.session)).await;
+        let can_spawn = self
+            .check_can_spawn(m.session)
+            .await
+            .map(|(ok, _, _)| ok)
+            .unwrap_or(true);
+        let registry = ActorRef::<ToolRegistry>::lookup(REGISTRY_ACTOR)
+            .ok()
+            .flatten();
+
+        tokio::spawn(async move {
+            let res: Result<crate::context_view::ContextView, String> = async move {
+                let row = store
+                    .session(m.session)
+                    .await
+                    .map_err(|e| format!("{e:#}"))?
+                    .ok_or_else(|| "unknown session".to_owned())?;
+
+                let live = match live_actor {
+                    Some(a) => a.ask(crate::loop_::ContextViewNow).await.ok().flatten(),
+                    None => None,
+                };
+                let is_live = live.is_some();
+
+                let model_id = live
+                    .as_ref()
+                    .map(|l| l.model_id.clone())
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| (!row.model.is_empty()).then(|| row.model.clone()))
+                    .unwrap_or(default_model);
+
+                let resolved = match catalog.resolve(&model_id, &*configured) {
+                    Ok(r) => r,
+                    Err(_) => models::Resolved {
+                        id: model_id.clone(),
+                        genai: model_id.clone(),
+                        provider: None,
+                        model: None,
+                    },
+                };
+
+                let window_tokens = if let Some(ext_ctx) = row.context_size.filter(|&n| n > 0) {
+                    u64::from(ext_ctx)
+                } else {
+                    crate::tokens::window(&resolved)
+                };
+
+                let transport = live
+                    .as_ref()
+                    .and_then(|l| l.last_request.map(|r| r.transport))
+                    .unwrap_or_else(|| infer_transport(&resolved));
+
+                let memory_mode = endless.mode(m.session).await.unwrap_or_default();
+                let memory_mode_str = match memory_mode {
+                    MemoryMode::Epochs => "epochs",
+                    MemoryMode::Endless => "endless",
+                    MemoryMode::Log => "log",
+                }
+                .to_owned();
+
+                let prompt_subject = live
+                    .as_ref()
+                    .and_then(|l| l.stream_of)
+                    .unwrap_or(m.session);
+                let depth = match &live {
+                    Some(l) => crate::supervisor::effective_depth(l.depth, l.kind),
+                    None => store.depth(m.session).await.unwrap_or(0),
+                };
+                let attended = depth == 0
+                    && !store.unattended(prompt_subject).await.unwrap_or(false);
+                let bound = matches!(
+                    store.effective_notebook(prompt_subject).await,
+                    Ok(Some(_))
+                );
+                let advised = live.as_ref().map(|l| l.advisor).unwrap_or(false)
+                    || store
+                        .advisor_link(m.session)
+                        .await
+                        .ok()
+                        .flatten()
+                        .is_some();
+                let consult = advised && advisor_cfg.max_consults > 0;
+                let advisor = live
+                    .as_ref()
+                    .is_some_and(|l| l.kind == SessionKind::Advisor);
+                let parent_view = live.as_ref().is_some_and(|l| l.parent_view);
+                let toolset = live.as_ref().and_then(|l| l.toolset.clone());
+                let cwd = live
+                    .as_ref()
+                    .map(|l| l.cwd.clone())
+                    .or_else(|| row.cwd.as_deref().map(PathBuf::from))
+                    .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+
+                let (contact, hidden_groups, loadout, inspected, mut raw_prompts) =
+                    if let Some(reg) = &registry {
+                        let contact = reg
+                            .ask(tools::ContactScoped(m.session))
+                            .await
+                            .unwrap_or(false);
+                        let hidden = reg
+                            .ask(HiddenGroups(Some(m.session)))
+                            .await
+                            .unwrap_or_default();
+                        let loadout = reg.ask(tools::GetLoadout(m.session)).await.ok().flatten();
+                        let inspected = reg
+                            .ask(tools::DescribeTools(Some(m.session)))
+                            .await
+                            .unwrap_or_default();
+                        let prompts = reg.ask(ListPrompts).await.unwrap_or_default();
+                        (contact, hidden, loadout, inspected, prompts)
+                    } else {
+                        (false, HashSet::new(), None, Vec::new(), Vec::new())
+                    };
+
+                let mut specs: Vec<tools::ToolSpec> =
+                    inspected.iter().map(|i| i.spec.clone()).collect();
+                let source_by_name: HashMap<String, tools::ToolSource> = inspected
+                    .into_iter()
+                    .map(|i| (i.spec.name, i.source))
+                    .collect();
+
+                if !can_spawn {
+                    repl::filter_subagent_specs(&mut specs);
+                }
+                if !cfg.knowledge_peek {
+                    crate::loop_::without_peek(&mut specs, &mut raw_prompts);
+                }
+
+                let prompt_state = crate::prompt_sections::load_state(&data_dir);
+                crate::prompt_sections::apply_plugin_state(&mut raw_prompts, &prompt_state);
+
+                let mut plugin_parts: Vec<frame::PromptPart> = raw_prompts
+                    .into_iter()
+                    .filter(|(plugin, _)| {
+                        toolset
+                            .as_ref()
+                            .is_none_or(|t| t.prompts.iter().any(|p| p == plugin))
+                    })
+                    .filter(|(plugin, _)| {
+                        crate::prompt_sections::plugin_prompt_visible(plugin, &hidden_groups)
+                    })
+                    .filter_map(|(plugin, block)| {
+                        let content = match plugin {
+                            _ if attended => Some(block),
+                            "surface" => Some(frame::UNATTENDED_LINE.to_owned()),
+                            "app" | "cells" => None,
+                            _ => Some(block),
+                        }?;
+                        let trimmed = content.trim();
+                        if trimmed.is_empty() {
+                            return None;
+                        }
+                        let (label, _) = crate::prompt_sections::plugin_meta(plugin);
+                        Some(frame::PromptPart {
+                            id: format!("plugin.{plugin}"),
+                            label,
+                            content: trimmed.to_owned(),
+                        })
+                    })
+                    .collect();
+
+                if bound {
+                    let nb_text = if prompt_state.is_disabled("core.notebooks") {
+                        ""
+                    } else {
+                        prompt_state
+                            .overrides
+                            .get("core.notebooks")
+                            .map(String::as_str)
+                            .unwrap_or(crate::notebooks::PROMPT)
+                    };
+                    if !nb_text.trim().is_empty() {
+                        plugin_parts.push(frame::PromptPart {
+                            id: "core.notebooks".to_owned(),
+                            label: "Notebooks".to_owned(),
+                            content: nb_text.trim().to_owned(),
+                        });
+                    }
+                }
+
+                let log_listed = memory_mode == MemoryMode::Log;
+                let endless_listed = memory_mode == MemoryMode::Endless;
+                if log_listed {
+                    specs.retain(|s| !crate::loop_::log_tools::is_local(&s.name));
+                }
+
+                let dated = memory_mode == MemoryMode::Epochs;
+                let mut system_parts = if advisor {
+                    let id_str = identity.unwrap_or_else(|| {
+                        crate::advisor::identity::identity(
+                            &data_dir,
+                            advisor_cfg.max_notes_per_update,
+                        )
+                    });
+                    frame::advisor_baseline_parts(&id_str)
+                } else if contact {
+                    frame::contact_baseline_parts(identity.as_deref(), dated)
+                } else {
+                    let mut parts = frame::baseline_parts(
+                        &data_dir,
+                        identity.as_deref(),
+                        &peer_line,
+                        &plugin_parts,
+                        Some(&child_defaults),
+                        attended,
+                        advised,
+                        consult,
+                        dated,
+                        &cwd,
+                        loadout.as_ref(),
+                    );
+                    if cfg.status_tool
+                        && toolset
+                            .as_ref()
+                            .is_none_or(|t| t.tools.iter().any(|n| n == crate::status::NAME))
+                    {
+                        let status_prompt =
+                            prompt_state.resolve("core.status", crate::status::PROMPT);
+                        if !status_prompt.trim().is_empty() {
+                            parts.push(frame::PromptPart {
+                                id: "core.status".to_owned(),
+                                label: "Status tool".to_owned(),
+                                content: status_prompt.trim().to_owned(),
+                            });
+                        }
+                    }
+                    if parent_view {
+                        parts.push(frame::PromptPart {
+                            id: "core.parent_view".to_owned(),
+                            label: "Parent memory view".to_owned(),
+                            content: frame::CHILD_VIEW_NOTE.to_owned(),
+                        });
+                    }
+                    parts
+                };
+
+                let runtime_on = !advisor
+                    && has_pool
+                    && toolset.as_ref().is_none_or(|t| t.runtime);
+                if runtime_on {
+                    let runtime_header = if prompt_state.is_disabled("core.runtime") {
+                        Some("")
+                    } else {
+                        prompt_state
+                            .overrides
+                            .get("core.runtime")
+                            .map(String::as_str)
+                    };
+                    let runtime_block =
+                        repl::prompt_block_with_header(&specs, cfg.runtime_only, runtime_header);
+                    if !runtime_block.trim().is_empty() {
+                        system_parts.push(frame::PromptPart {
+                            id: "core.runtime".to_owned(),
+                            label: "Runtime tools index".to_owned(),
+                            content: runtime_block.trim().to_owned(),
+                        });
+                    }
+                }
+
+                let mut load_group_on = false;
+                if !advisor
+                    && !contact
+                    && let Some(l) = &loadout
+                {
+                    let menu = tools::on_request_menu(l);
+                    if !menu.trim().is_empty() {
+                        load_group_on = true;
+                        system_parts.push(frame::PromptPart {
+                            id: "core.loadout_menu".to_owned(),
+                            label: "On-request tool groups".to_owned(),
+                            content: menu.trim().to_owned(),
+                        });
+                    }
+                }
+
+                let context_marks_on = !hidden_groups.contains("context");
+                if context_marks_on
+                    && !advisor
+                    && !contact
+                    && toolset.as_ref().is_none_or(|t| {
+                        t.tools.iter().any(|n| {
+                            n == crate::context_marks::TRIM || n == crate::context_marks::PIN
+                        })
+                    })
+                {
+                    let trim_doc =
+                        prompt_state.resolve("core.context_trim", crate::context_marks::PROMPT);
+                    if !trim_doc.trim().is_empty() {
+                        system_parts.push(frame::PromptPart {
+                            id: "core.context_trim".to_owned(),
+                            label: "Context trimming (trim / pin)".to_owned(),
+                            content: trim_doc.trim().to_owned(),
+                        });
+                    }
+                }
+
+                if log_listed {
+                    let log_doc = prompt_state.resolve("core.log", frame::LOG_DOC);
+                    if !log_doc.trim().is_empty() {
+                        system_parts.push(frame::PromptPart {
+                            id: "core.log".to_owned(),
+                            label: "Log memory".to_owned(),
+                            content: log_doc.trim().to_owned(),
+                        });
+                    }
+                } else if endless_listed {
+                    let view_doc =
+                        prompt_state.resolve("core.endless", crate::endless::Endless::view_doc());
+                    if !view_doc.trim().is_empty() {
+                        system_parts.push(frame::PromptPart {
+                            id: "core.endless".to_owned(),
+                            label: "Endless memory".to_owned(),
+                            content: view_doc.trim().to_owned(),
+                        });
+                    }
+                }
+
+                let raw_system_prompt = system_parts
+                    .iter()
+                    .map(|p| p.content.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n\n");
+
+                // Build direct tools[] matching Turn::rebase.
+                let mut d_specs = crate::loop_::direct_specs(
+                    specs,
+                    has_pool && !contact,
+                    cfg.runtime_only,
+                    can_spawn,
+                    toolset.as_ref(),
+                    cfg.status_tool,
+                    context_marks_on,
+                );
+                if advisor {
+                    d_specs.retain(|s| {
+                        s.name != crate::todo::NAME && !crate::context_marks::is_local(&s.name)
+                    });
+                    d_specs.push(crate::advisor::advise::spec());
+                } else if consult {
+                    d_specs.push(crate::advisor::consult::spec());
+                }
+                let endless_cfg = endless.config();
+                if log_listed {
+                    let listed = |name: &str| {
+                        toolset
+                            .as_ref()
+                            .is_none_or(|t| t.tools.iter().any(|n| n == name))
+                    };
+                    d_specs.extend(
+                        crate::loop_::log_tools::specs()
+                            .into_iter()
+                            .filter(|s| listed(&s.name)),
+                    );
+                    if endless_cfg.ledger && listed(crate::loop_::endless_tools::LEDGER) {
+                        d_specs.extend(
+                            crate::loop_::endless_tools::specs()
+                                .into_iter()
+                                .find(|s| s.name == crate::loop_::endless_tools::LEDGER),
+                        );
+                    }
+                } else if endless_listed {
+                    let ledger_on = endless.ledger_listed(m.session).await;
+                    let listed = |name: &str| {
+                        (name != crate::loop_::endless_tools::LEDGER || ledger_on)
+                            && toolset
+                                .as_ref()
+                                .is_none_or(|t| t.tools.iter().any(|n| n == name))
+                    };
+                    d_specs.extend(
+                        crate::loop_::endless_tools::specs()
+                            .into_iter()
+                            .filter(|s| listed(&s.name)),
+                    );
+                }
+                if load_group_on {
+                    d_specs.push(crate::profiles::load_group_spec());
+                }
+                d_specs.sort_by(|a, b| a.name.cmp(&b.name));
+                d_specs.dedup_by(|a, b| a.name == b.name);
+
+                let direct_tools = d_specs
+                    .into_iter()
+                    .map(|s| {
+                        let group = crate::context_view::classify_tool_group(
+                            &s.name,
+                            source_by_name.get(&s.name),
+                        );
+                        (crate::loop_::direct_tool(s), group)
+                    })
+                    .collect();
+
+                // Assemble head, memory prefix blocks, and tail history.
+                let (epoch, head, raw_history) = match &live {
+                    Some(l) if !l.history.is_empty() || l.head.is_some() => {
+                        (l.epoch, l.head.clone(), l.history.clone())
+                    }
+                    _ => store.frame(m.session).await.map_err(|e| format!("{e:#}"))?,
+                };
+
+                let mut prefix_blocks: Vec<crate::context_view::PrefixBlock> = Vec::new();
+                let mut first_seq: Option<i64> = None;
+
+                if memory_mode == MemoryMode::Log {
+                    let log_cfg = log_index.config();
+                    if let Some(ls) = live.as_ref().and_then(|l| l.log_state.as_ref()) {
+                        first_seq = Some(ls.first_seq);
+                        for (idx, mk) in ls.markers.iter().enumerate() {
+                            let level = ls.marker_levels.get(idx).copied().unwrap_or(0);
+                            prefix_blocks.push(crate::context_view::PrefixBlock::LogMarker {
+                                from_seq: mk.from_seq,
+                                to_seq: mk.to_seq,
+                                turns: mk.turns.max(1),
+                                level,
+                                text: crate::log_index::markers::render(mk, &log_cfg),
+                                entered_at: mk.to_at.clone().or_else(|| mk.from_at.clone()),
+                                marked: true,
+                            });
+                        }
+                        if let Some(ledger_text) = &ls.ledger
+                            && !ledger_text.trim().is_empty()
+                        {
+                            prefix_blocks.push(crate::context_view::PrefixBlock::Ledger {
+                                text: ledger_text.clone(),
+                                entered_at: Some(ls.created_at.to_rfc3339()),
+                                marked: false,
+                            });
+                        }
+                    } else {
+                        let markers = log_index.markers(m.session).await.unwrap_or_default();
+                        if let Some(last) = markers.last() {
+                            first_seq = Some(last.to_seq + 1);
+                        }
+                        for mk in &markers {
+                            let level = u8::from(mk.turns > log_cfg.marker_turns);
+                            prefix_blocks.push(crate::context_view::PrefixBlock::LogMarker {
+                                from_seq: mk.from_seq,
+                                to_seq: mk.to_seq,
+                                turns: mk.turns.max(1),
+                                level,
+                                text: crate::log_index::markers::render(mk, &log_cfg),
+                                entered_at: mk.to_at.clone().or_else(|| mk.from_at.clone()),
+                                marked: true,
+                            });
+                        }
+                        if endless_cfg.ledger
+                            && let Ok(ledger) = store.ledger_load(prompt_subject).await
+                            && !ledger.entries.is_empty()
+                        {
+                            let rendered = ledger.render(endless_cfg.ledger_bytes as usize);
+                            if !rendered.trim().is_empty() {
+                                prefix_blocks.push(crate::context_view::PrefixBlock::Ledger {
+                                    text: rendered,
+                                    entered_at: None,
+                                    marked: false,
+                                });
+                            }
+                        }
+                    }
+                } else if memory_mode == MemoryMode::Endless {
+                    if let Ok(Some(generation)) = endless.generation(m.session).await {
+                        first_seq = Some(generation.first_seq);
+                        let gen_at = Some(generation.created_at.to_rfc3339());
+                        for (i, b) in generation.render.blocks.into_iter().enumerate() {
+                            prefix_blocks.push(crate::context_view::PrefixBlock::MemoryView {
+                                index: i,
+                                text: b.text,
+                                entered_at: gen_at.clone(),
+                                marked: b.mark,
+                            });
+                        }
+                    } else if let Ok(blocks) = endless.render_snapshot(m.session).await {
+                        for (i, b) in blocks.into_iter().enumerate() {
+                            prefix_blocks.push(crate::context_view::PrefixBlock::MemoryView {
+                                index: i,
+                                text: b.text,
+                                entered_at: None,
+                                marked: b.mark,
+                            });
+                        }
+                    }
+                }
+
+                let filtered_history: Vec<(i64, ChatMessage)> = match first_seq {
+                    Some(min_s) => raw_history
+                        .into_iter()
+                        .filter(|(seq, _)| *seq >= min_s)
+                        .collect(),
+                    None => raw_history,
+                };
+                let min_seq = filtered_history.first().map_or(0, |(s, _)| *s);
+                let times = store
+                    .message_times(m.session, min_seq)
+                    .await
+                    .unwrap_or_default();
+                let history: Vec<(i64, ChatMessage, Option<String>)> = filtered_history
+                    .into_iter()
+                    .map(|(seq, msg)| {
+                        let at = times.get(&seq).cloned();
+                        (seq, msg, at)
+                    })
+                    .collect();
+
+                let context_marks = match &live {
+                    Some(l) => l.context_marks.clone(),
+                    None => store
+                        .load_context_marks(m.session)
+                        .await
+                        .unwrap_or_default(),
+                };
+
+                let trailer =
+                    crate::env_hooks::session_context_line(&store, m.session).await;
+
+                let db_usage = store.last_round_usage(m.session).await.ok().flatten();
+                let last_input_tokens = live
+                    .as_ref()
+                    .and_then(|l| l.last_input_tokens)
+                    .or_else(|| db_usage.as_ref().map(|(inp, _, _)| *inp));
+                let last_cache_read_tokens = live
+                    .as_ref()
+                    .and_then(|l| l.last_cache_read_tokens)
+                    .or_else(|| db_usage.as_ref().and_then(|(_, c, _)| *c));
+                let last_sent_seq = live
+                    .as_ref()
+                    .and_then(|l| l.last_sent_seq)
+                    .or_else(|| {
+                        last_input_tokens.and_then(|_| history.last().map(|(seq, _, _)| *seq))
+                    });
+
+                let cache_warm = match live.as_ref().and_then(|l| l.last_request) {
+                    Some(req) => !crate::loop_::cache_cold(
+                        endless_cfg.cold_after_secs,
+                        Some(req),
+                        None,
+                        (transport, req.local, req.tier),
+                    ),
+                    None => false,
+                };
+
+                let bytes_per_token = live
+                    .as_ref()
+                    .and_then(|l| l.last_request_bpt)
+                    .or_else(|| {
+                        live.as_ref()
+                            .and_then(|l| l.calibration)
+                            .map(|c| (4.0 / f64::from(c)).clamp(1.5, 5.0))
+                    })
+                    .unwrap_or_else(|| crate::tokens::bytes_per_token(&model_id));
+
+                let head_for_view = if memory_mode == MemoryMode::Epochs {
+                    head
+                } else {
+                    None
+                };
+
+                Ok(crate::context_view::assemble_context_view(
+                    crate::context_view::AssembleInput {
+                        session: m.session,
+                        model: model_id,
+                        memory_mode: memory_mode_str,
+                        transport,
+                        window_tokens,
+                        bytes_per_token,
+                        last_input_tokens,
+                        last_cache_read_tokens,
+                        cache_warm,
+                        live: is_live,
+                        external_harness: row.agent,
+                        session_created_at: Some(row.created_at.to_rfc3339()),
+                        epoch,
+                        system_parts,
+                        raw_system_prompt,
+                        direct_tools,
+                        head: head_for_view,
+                        head_at: None,
+                        prefix_blocks,
+                        history,
+                        trailer,
+                        last_sent_seq,
+                        context_marks,
+                    },
+                ))
+            }
+            .await;
+            tx.send(res);
+        });
+        reply
+    }
+}
+
 impl Message<SessionMemoryQuery> for Agents {
     type Reply = kameo::reply::DelegatedReply<Result<SessionMemory, String>>;
 

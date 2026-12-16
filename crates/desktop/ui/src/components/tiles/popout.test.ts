@@ -105,6 +105,7 @@ vi.mock('@tanstack/react-router', async (original) => ({
   useNavigate: () => async () => {},
 }))
 vi.mock('@/components/chat/SessionMenu', () => ({ PROMPT_NOTE: '', PromptBody: Stub }))
+vi.mock('@/components/context-view', () => ({ CONTEXT_VIEW_NOTE: '', ContextViewBody: Stub, PROMPT_VIEW_NOTE: '', PromptViewBody: Stub }))
 vi.mock('@/components/library/Skills', () => ({ SkillBody: Stub }))
 vi.mock('@/components/tasks/TaskModal', () => ({ CreateTaskForm: Stub }))
 vi.mock('@/components/tasks/graph/TaskGraph', () => ({ TaskGraph: Stub }))
@@ -132,6 +133,7 @@ const SAMPLES: Record<string, unknown> = {
   artifact: { callId: 'c1' },
   browser: {},
   codemap: { root: '/repo' },
+  context: {},
   diagram: { svg: `<svg>${'<path d="M0 0"/>'.repeat(400)}</svg>`, name: 'a1b2', label: 'Flow' },
   diff: { session: 's1', id: 'd1', title: 'Staged', spec: { mode: 'staged', root: '/repo' } },
   file: { session: 's1', path: '/repo/a b.ts', id: 'f1', title: 'a b.ts', line: 3 },

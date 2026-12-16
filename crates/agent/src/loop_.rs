@@ -777,6 +777,34 @@ pub struct ContextItemsNow;
 /// supervisor then answers from the store.
 pub struct ContextBreakdownNow;
 
+/// Live snapshot of an idle session actor's frame state for `session_context_view`.
+#[derive(Clone, Debug)]
+pub(crate) struct LiveContextSnapshot {
+    pub epoch: u32,
+    pub head: Option<ChatMessage>,
+    pub history: Vec<(i64, ChatMessage)>,
+    pub calibration: Option<f32>,
+    pub last_input_tokens: Option<u32>,
+    pub last_cache_read_tokens: Option<u32>,
+    pub last_request_bpt: Option<f64>,
+    pub last_sent_seq: Option<i64>,
+    pub last_request: Option<LastRequest>,
+    pub log_state: Option<LogState>,
+    pub context_marks: crate::context_marks::ContextMarks,
+    pub toolset: Option<Toolset>,
+    pub model_id: String,
+    pub cwd: PathBuf,
+    pub advisor: bool,
+    pub parent_view: bool,
+    pub stream_of: Option<SessionId>,
+    pub kind: SessionKind,
+    pub depth: u8,
+}
+
+/// `ask` → `Option<LiveContextSnapshot>`: live session state for `session_context_view`.
+/// `None` while a turn owns `SessionState`; the supervisor then reconstructs from the store.
+pub(crate) struct ContextViewNow;
+
 /// `tell`: 238 fix 4 — update a live session's stream label when `MarkDesk` marks
 /// or clears `sessions.desk` after the actor was spawned (so stream 0 writes `"s0"`
 /// instead of `None` to `desk_ledger_items`).
@@ -1272,6 +1300,14 @@ pub struct SessionState {
     /// Prompt + completion the provider last reported this process; `used`
     /// carries an estimate instead right after a compaction.
     pub last_provider: Option<u32>,
+    /// Provider's last reported prompt/input tokens for a main round this process.
+    pub last_input_tokens: Option<u32>,
+    /// Provider's last reported cache-read tokens for a main round this process.
+    pub last_cache_read_tokens: Option<u32>,
+    /// Exact bytes-per-token measured on the last billed round of this session.
+    pub last_request_bpt: Option<f64>,
+    /// Highest `messages.seq` included in the last successful round request.
+    pub last_sent_seq: Option<i64>,
     /// `est` of system prompt + tool definitions at the last model call; the
     /// idle actor's share of the breakdown (tools live on the turn).
     pub system_tokens: u32,
@@ -1363,6 +1399,10 @@ impl SessionState {
             window_hint: 0,
             calibration: None,
             last_provider: None,
+            last_input_tokens: None,
+            last_cache_read_tokens: None,
+            last_request_bpt: None,
+            last_sent_seq: None,
             system_tokens: 0,
             last_after: None,
             compaction_off: None,
@@ -5493,6 +5533,50 @@ impl Message<ContextBreakdownNow> for Session {
         );
         b.live = true;
         Some(b)
+    }
+}
+
+impl Message<ContextViewNow> for Session {
+    type Reply = Option<LiveContextSnapshot>;
+
+    async fn handle(
+        &mut self,
+        _: ContextViewNow,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        let s = self.state.as_ref()?;
+        let model_id = self
+            .shared
+            .model
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .model
+            .id
+            .clone();
+        let toolset = self.shared.toolset.read().clone();
+        let cwd = tools::seat::cwd(self.shared.id)
+            .unwrap_or_else(|_| std::env::current_dir().unwrap_or_default());
+        Some(LiveContextSnapshot {
+            epoch: s.epoch,
+            head: s.head.clone(),
+            history: s.history.clone(),
+            calibration: s.calibration,
+            last_input_tokens: s.last_input_tokens,
+            last_cache_read_tokens: s.last_cache_read_tokens,
+            last_request_bpt: s.last_request_bpt,
+            last_sent_seq: s.last_sent_seq,
+            last_request: s.last_request,
+            log_state: s.log_state.clone(),
+            context_marks: s.context_marks.clone(),
+            toolset,
+            model_id,
+            cwd,
+            advisor: self.shared.advisor.load(Ordering::Relaxed),
+            parent_view: self.shared.parent_view,
+            stream_of: self.shared.stream_of,
+            kind: self.shared.kind,
+            depth: self.shared.depth,
+        })
     }
 }
 
@@ -13089,6 +13173,7 @@ impl Turn {
             strip_reasoning: false,
             max_tokens,
         };
+        let (sent_bytes, sent_flat) = crate::tokens::frame_size(&frame);
         let mut thinking = None;
         let end = match self
             .call(
@@ -13253,6 +13338,7 @@ impl Turn {
             .unwrap_or_else(|| self.shared.clock.now_utc());
         // R1-2 + 01a25c7c-51e0: the cold-cache clock runs on every successful main call
         // and remembers the Anthropic tail cache tier that was actually sent.
+        self.state.last_sent_seq = self.state.history.last().map(|(seq, _)| *seq);
         self.state.last_request = Some(LastRequest {
             at: Instant::now(),
             at_utc: Some(self.shared.clock.now_utc()),
@@ -13276,6 +13362,13 @@ impl Turn {
             self.usage.completion += completion;
             self.usage.cached += cached;
             self.state.used = prompt + completion;
+            self.state.last_input_tokens = Some(prompt);
+            self.state.last_cache_read_tokens = Some(cached);
+            let text_tokens = u64::from(prompt).saturating_sub(sent_flat);
+            if text_tokens > 0 && sent_bytes >= 256 {
+                self.state.last_request_bpt =
+                    Some((sent_bytes as f64 / text_tokens as f64).clamp(1.5, 5.0));
+            }
             // 70 COMPACT-SIZE: the frame just sent priced by `est` against what
             // the provider billed for it; the ratio budgets the next tail.
             let estimated = self.est_frame();

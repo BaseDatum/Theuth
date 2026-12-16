@@ -17,6 +17,7 @@ const TILE_SUBJECT: Record<string, string> = {
   artifact: 'artifact',
   browser: 'browser',
   codemap: 'CodeMap',
+  context: 'context view',
   diagram: 'diagram',
   diff: 'diff',
   file: 'file',
