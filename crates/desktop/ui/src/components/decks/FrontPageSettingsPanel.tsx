@@ -418,7 +418,7 @@ export function FrontPageSettingsPanel({
       {/* Two-column body (desktop) / single-column stack (phone) */}
       <div className="grid grid-cols-1 lg:grid-cols-[1.55fr_1fr]">
         {/* Left column: Feeds */}
-        <div className="border-b border-border p-4 sm:p-5 lg:border-r lg:border-b-0">
+        <div className="min-w-0 border-b border-border p-4 sm:p-5 lg:border-r lg:border-b-0">
           <h3 className="text-[13px] font-semibold text-foreground">Feeds</h3>
           <p className="mt-1 mb-2.5 text-xs text-fg-secondary">
             Paste a feed or a site address. A site is searched for its feed. Weight changes how often a
@@ -492,8 +492,8 @@ export function FrontPageSettingsPanel({
             </p>
           )}
 
-          {/* Feeds table */}
-          <div className="mt-3 overflow-x-auto">
+          {/* Feeds list: desktop table + phone stacked cards */}
+          <div className="mt-3">
             {config.feeds.length === 0 ? (
               <div
                 data-fp-feeds-empty
@@ -502,37 +502,23 @@ export function FrontPageSettingsPanel({
                 No feeds yet. Paste a feed URL above or import an OPML file.
               </div>
             ) : (
-              <table className="w-full border-collapse text-xs">
-                <thead>
-                  <tr className="border-b border-border text-left text-[11px] font-medium text-fg-secondary">
-                    <th className="py-1.5 pr-2 font-medium">Feed</th>
-                    <th className="px-2 py-1.5 font-medium">Status</th>
-                    <th className="px-2 py-1.5 font-medium">24 h</th>
-                    <th className="px-2 py-1.5 font-medium">Weight</th>
-                    <th className="px-2 py-1.5 font-medium">On</th>
-                    <th className="py-1.5 pl-1 font-medium" aria-label="Actions" />
-                  </tr>
-                </thead>
-                <tbody>
+              <>
+                {/* Phone card list (< 640px): fits 390px cleanly with zero horizontal clipping */}
+                <div className="divide-y divide-border/80 sm:hidden">
                   {visibleFeeds.map((feed) => {
                     const { glyph, bgClass } = sourceGlyphStyle(feed.title || feed.url)
                     const badge = feedStatusBadge(feed)
                     return (
-                      <tr
-                        key={feed.id}
-                        data-fp-feed-row={feed.id}
-                        data-fp-feed-muted={feed.muted ? 'true' : undefined}
-                        className={cn(
-                          'border-b border-border/80 align-middle transition-opacity',
-                          feed.muted && 'opacity-55',
-                        )}
+                      <div
+                        key={`m-${feed.id}`}
+                        className={cn('space-y-2 py-2.5 text-xs', feed.muted && 'opacity-55')}
                       >
-                        <td className="py-2 pr-2">
-                          <div className="flex items-center gap-2">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex min-w-0 items-center gap-2">
                             <span
                               aria-hidden="true"
                               className={cn(
-                                'inline-flex size-4.5 shrink-0 items-center justify-center rounded-[5px] text-[10px] font-bold text-primary-foreground',
+                                'inline-flex size-5 shrink-0 items-center justify-center rounded-[5px] text-[10px] font-bold text-primary-foreground',
                                 bgClass,
                               )}
                             >
@@ -545,8 +531,11 @@ export function FrontPageSettingsPanel({
                               </div>
                             </div>
                           </div>
-                        </td>
-                        <td className="px-2 py-2">
+                          <span className="shrink-0 font-mono text-[11px] text-fg-secondary">
+                            {feed.items_24h ?? 0} / 24h
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
                           <span
                             className={cn(
                               'inline-flex h-4.5 items-center rounded px-1.5 text-[10px] font-semibold tracking-wider uppercase whitespace-nowrap',
@@ -555,11 +544,7 @@ export function FrontPageSettingsPanel({
                           >
                             {badge.label}
                           </span>
-                        </td>
-                        <td className="px-2 py-2 font-mono text-[11.5px] text-foreground">
-                          {feed.items_24h ?? 0}
-                        </td>
-                        <td className="px-2 py-2">
+                          <div className="min-w-0 flex-1" />
                           <div
                             role="group"
                             aria-label={`Weight for ${feed.title}`}
@@ -571,12 +556,11 @@ export function FrontPageSettingsPanel({
                                 <button
                                   key={opt.value}
                                   type="button"
-                                  data-fp-weight={opt.value}
                                   aria-pressed={active}
                                   disabled={readOnly}
                                   onClick={() => void handleWeight(feed, opt.value)}
                                   className={cn(
-                                    'px-2 py-0.5 text-[11px] transition-colors disabled:cursor-not-allowed pointer-coarse:min-h-9 pointer-coarse:px-2.5',
+                                    'px-2 py-1 text-[11px] transition-colors disabled:cursor-not-allowed pointer-coarse:min-h-9 pointer-coarse:px-2.5',
                                     active
                                       ? 'bg-primary font-medium text-primary-foreground'
                                       : 'bg-card text-fg-secondary hover:bg-layer-2 hover:text-foreground',
@@ -587,69 +571,185 @@ export function FrontPageSettingsPanel({
                               )
                             })}
                           </div>
-                        </td>
-                        <td className="px-2 py-2">
                           <button
                             type="button"
                             role="switch"
                             aria-checked={!feed.muted}
                             aria-label={`${feed.muted ? 'Unmute' : 'Mute'} ${feed.title}`}
-                            data-fp-mute-toggle={feed.id}
                             disabled={readOnly}
                             onClick={() => void handleToggleMute(feed)}
                             className={cn(
-                              'relative inline-flex h-4.5 w-7.5 shrink-0 items-center rounded-full border transition-colors disabled:cursor-not-allowed disabled:opacity-60 pointer-coarse:h-7 pointer-coarse:w-12',
-                              !feed.muted
-                                ? 'border-success bg-success'
-                                : 'border-border bg-layer-2',
+                              'relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors disabled:cursor-not-allowed disabled:opacity-60 pointer-coarse:h-7 pointer-coarse:w-12',
+                              !feed.muted ? 'border-success bg-success' : 'border-border bg-layer-2',
                             )}
                           >
                             <span
                               className={cn(
-                                'inline-block size-3 rounded-full transition-transform pointer-coarse:size-5',
+                                'inline-block size-3.5 rounded-full transition-transform pointer-coarse:size-5',
                                 !feed.muted
-                                  ? 'translate-x-3.5 bg-primary-foreground pointer-coarse:translate-x-5.5'
+                                  ? 'translate-x-4.5 bg-primary-foreground pointer-coarse:translate-x-5.5'
                                   : 'translate-x-0.5 bg-fg-tertiary',
                               )}
                             />
                           </button>
-                        </td>
-                        <td className="py-2 pl-1 text-right">
-                          <DropdownMenu>
-                            <DropdownMenuTrigger asChild>
-                              <button
-                                type="button"
-                                aria-label={`Actions for ${feed.title}`}
-                                data-fp-feed-menu={feed.id}
-                                disabled={readOnly}
-                                className="inline-flex size-6 items-center justify-center rounded-md text-fg-secondary hover:bg-layer-2 hover:text-foreground disabled:opacity-40 pointer-coarse:size-10"
-                              >
-                                <MoreHorizontal className="size-3.5" />
-                              </button>
-                            </DropdownMenuTrigger>
-                            <DropdownMenuContent align="end" className="w-40 text-xs">
-                              <DropdownMenuItem
-                                data-fp-feed-retry={feed.id}
-                                onSelect={() => void handleRetryFeed(feed)}
-                                className="pointer-coarse:min-h-11"
-                              >
-                                <RefreshCw className="mr-2 size-3.5" /> Retry now
-                              </DropdownMenuItem>
-                              <DropdownMenuItem
-                                data-fp-feed-remove={feed.id}
-                                onSelect={() => void handleRemoveFeed(feed)}
-                                className="text-danger focus:text-danger pointer-coarse:min-h-11"
-                              >
-                                <Trash2 className="mr-2 size-3.5" /> Remove
-                              </DropdownMenuItem>
-                            </DropdownMenuContent>
-                          </DropdownMenu>
-                        </td>
-                      </tr>
+                        </div>
+                      </div>
                     )
                   })}
-                </tbody>
-              </table>
+                </div>
+
+                {/* Desktop table (>= 640px) */}
+                <div className="hidden overflow-x-auto sm:block">
+                  <table className="w-full border-collapse text-xs">
+                    <thead>
+                      <tr className="border-b border-border text-left text-[11px] font-medium text-fg-secondary">
+                        <th className="py-1.5 pr-2 font-medium whitespace-nowrap">Feed</th>
+                        <th className="px-2 py-1.5 font-medium whitespace-nowrap">Status</th>
+                        <th className="px-2 py-1.5 font-medium whitespace-nowrap">24 h</th>
+                        <th className="px-2 py-1.5 font-medium whitespace-nowrap">Weight</th>
+                        <th className="px-2 py-1.5 font-medium whitespace-nowrap">On</th>
+                        <th className="py-1.5 pl-1 font-medium" aria-label="Actions" />
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {visibleFeeds.map((feed) => {
+                        const { glyph, bgClass } = sourceGlyphStyle(feed.title || feed.url)
+                        const badge = feedStatusBadge(feed)
+                        return (
+                          <tr
+                            key={feed.id}
+                            data-fp-feed-row={feed.id}
+                            data-fp-feed-muted={feed.muted ? 'true' : undefined}
+                            className={cn(
+                              'border-b border-border/80 align-middle transition-opacity',
+                              feed.muted && 'opacity-55',
+                            )}
+                          >
+                            <td className="py-2 pr-2">
+                              <div className="flex items-center gap-2">
+                                <span
+                                  aria-hidden="true"
+                                  className={cn(
+                                    'inline-flex size-4.5 shrink-0 items-center justify-center rounded-[5px] text-[10px] font-bold text-primary-foreground',
+                                    bgClass,
+                                  )}
+                                >
+                                  {glyph}
+                                </span>
+                                <div className="min-w-0">
+                                  <div className="truncate font-medium text-foreground">{feed.title}</div>
+                                  <div className="truncate text-[11px] text-fg-secondary">
+                                    {feedHostPath(feed.url)}
+                                  </div>
+                                </div>
+                              </div>
+                            </td>
+                            <td className="px-2 py-2">
+                              <span
+                                className={cn(
+                                  'inline-flex h-4.5 items-center rounded px-1.5 text-[10px] font-semibold tracking-wider uppercase whitespace-nowrap',
+                                  BADGE_TONE_CLASS[badge.tone],
+                                )}
+                              >
+                                {badge.label}
+                              </span>
+                            </td>
+                            <td className="px-2 py-2 font-mono text-[11.5px] text-foreground whitespace-nowrap">
+                              {feed.items_24h ?? 0}
+                            </td>
+                            <td className="px-2 py-2">
+                              <div
+                                role="group"
+                                aria-label={`Weight for ${feed.title}`}
+                                className="inline-flex overflow-hidden rounded-md border border-border"
+                              >
+                                {WEIGHT_OPTIONS.map((opt) => {
+                                  const active = feed.weight === opt.value
+                                  return (
+                                    <button
+                                      key={opt.value}
+                                      type="button"
+                                      data-fp-weight={opt.value}
+                                      aria-pressed={active}
+                                      disabled={readOnly}
+                                      onClick={() => void handleWeight(feed, opt.value)}
+                                      className={cn(
+                                        'px-2 py-0.5 text-[11px] transition-colors disabled:cursor-not-allowed pointer-coarse:min-h-9 pointer-coarse:px-2.5',
+                                        active
+                                          ? 'bg-primary font-medium text-primary-foreground'
+                                          : 'bg-card text-fg-secondary hover:bg-layer-2 hover:text-foreground',
+                                      )}
+                                    >
+                                      {opt.label}
+                                    </button>
+                                  )
+                                })}
+                              </div>
+                            </td>
+                            <td className="px-2 py-2">
+                              <button
+                                type="button"
+                                role="switch"
+                                aria-checked={!feed.muted}
+                                aria-label={`${feed.muted ? 'Unmute' : 'Mute'} ${feed.title}`}
+                                data-fp-mute-toggle={feed.id}
+                                disabled={readOnly}
+                                onClick={() => void handleToggleMute(feed)}
+                                className={cn(
+                                  'relative inline-flex h-4.5 w-7.5 shrink-0 items-center rounded-full border transition-colors disabled:cursor-not-allowed disabled:opacity-60 pointer-coarse:h-7 pointer-coarse:w-12',
+                                  !feed.muted
+                                    ? 'border-success bg-success'
+                                    : 'border-border bg-layer-2',
+                                )}
+                              >
+                                <span
+                                  className={cn(
+                                    'inline-block size-3 rounded-full transition-transform pointer-coarse:size-5',
+                                    !feed.muted
+                                      ? 'translate-x-3.5 bg-primary-foreground pointer-coarse:translate-x-5.5'
+                                      : 'translate-x-0.5 bg-fg-tertiary',
+                                  )}
+                                />
+                              </button>
+                            </td>
+                            <td className="py-2 pl-1 text-right">
+                              <DropdownMenu>
+                                <DropdownMenuTrigger asChild>
+                                  <button
+                                    type="button"
+                                    aria-label={`Actions for ${feed.title}`}
+                                    data-fp-feed-menu={feed.id}
+                                    disabled={readOnly}
+                                    className="inline-flex size-6 items-center justify-center rounded-md text-fg-secondary hover:bg-layer-2 hover:text-foreground disabled:opacity-40 pointer-coarse:size-10"
+                                  >
+                                    <MoreHorizontal className="size-3.5" />
+                                  </button>
+                                </DropdownMenuTrigger>
+                                <DropdownMenuContent align="end" className="w-40 text-xs">
+                                  <DropdownMenuItem
+                                    data-fp-feed-retry={feed.id}
+                                    onSelect={() => void handleRetryFeed(feed)}
+                                    className="pointer-coarse:min-h-11"
+                                  >
+                                    <RefreshCw className="mr-2 size-3.5" /> Retry now
+                                  </DropdownMenuItem>
+                                  <DropdownMenuItem
+                                    data-fp-feed-remove={feed.id}
+                                    onSelect={() => void handleRemoveFeed(feed)}
+                                    className="text-danger focus:text-danger pointer-coarse:min-h-11"
+                                  >
+                                    <Trash2 className="mr-2 size-3.5" /> Remove
+                                  </DropdownMenuItem>
+                                </DropdownMenuContent>
+                              </DropdownMenu>
+                            </td>
+                          </tr>
+                        )
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </>
             )}
           </div>
 
@@ -669,7 +769,7 @@ export function FrontPageSettingsPanel({
         </div>
 
         {/* Right column: Brief, Model, Cadence, Budget */}
-        <div className="flex flex-col gap-5 p-4 sm:p-5">
+        <div className="flex min-w-0 flex-col gap-5 p-4 sm:p-5">
           {/* Editorial brief */}
           <div>
             <h3 className="text-[13px] font-semibold text-foreground">Editorial brief</h3>
@@ -771,18 +871,15 @@ export function FrontPageSettingsPanel({
             <h3 className="text-[13px] font-semibold text-foreground">Cadence</h3>
             <div className="mt-2 grid grid-cols-[1fr_auto] items-center gap-x-2.5 gap-y-2 text-xs">
               <span className="text-foreground">Check feeds</span>
-              <div className="flex items-center gap-1.5">
-                <span
-                  data-fp-cadence-value
-                  className="inline-flex min-w-[82px] items-center justify-end rounded-md border border-border bg-background px-2 py-1 font-mono text-xs text-foreground"
-                >
+              <div className="flex items-center justify-end gap-1.5">
+                <span data-fp-cadence-value className="sr-only">
                   {scheduleLabel}
                 </span>
                 <DeckIntervalPicker
                   intervalSecs={runtimeSummary?.interval_secs ?? activeScript?.interval_secs ?? 1800}
                   cron={runtimeSummary?.cron ?? activeScript?.schedule_cron ?? null}
                   disabled={readOnly || !onChangeSchedule}
-                  title="Change feed check cadence"
+                  title={`Check feeds (${scheduleLabel}) — click to change`}
                   onSelectInterval={async (secs) => {
                     if (!onChangeSchedule) return false
                     await onChangeSchedule(secs, null)

@@ -431,10 +431,19 @@ function FrontpageSourceChip({
 }) {
   const ctx = useContext(DeckFrontpageContext)
   const [menuOpen, setMenuOpen] = useState(false)
+  const [alignRight, setAlignRight] = useState(false)
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const pressTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const longPressed = useRef(false)
   const wrapRef = useRef<HTMLSpanElement>(null)
+
+  const openMenu = useCallback(() => {
+    if (wrapRef.current && typeof window !== 'undefined') {
+      const rect = wrapRef.current.getBoundingClientRect()
+      setAlignRight(rect.left + 248 > window.innerWidth - 12 && rect.right > 248)
+    }
+    setMenuOpen(true)
+  }, [])
 
   const label = textFromChildren(children).trim() || 'Source'
   const { glyph, bgClass } = sourceGlyphStyle(label)
@@ -543,7 +552,7 @@ function FrontpageSourceChip({
       onMouseEnter={() => {
         if (touch()) return
         cancelClose()
-        setMenuOpen(true)
+        openMenu()
       }}
       onMouseLeave={() => {
         if (touch()) return
@@ -560,7 +569,7 @@ function FrontpageSourceChip({
           longPressed.current = false
           pressTimer.current = setTimeout(() => {
             longPressed.current = true
-            setMenuOpen(true)
+            openMenu()
           }, 420)
         }}
         onTouchEnd={() => {
@@ -589,10 +598,10 @@ function FrontpageSourceChip({
         onContextMenu={(e) => {
           e.preventDefault()
           e.stopPropagation()
-          setMenuOpen(true)
+          openMenu()
         }}
         className={cn(
-          'inline-flex items-center gap-1 rounded px-1 py-0.5 text-[11.5px] font-medium text-fg-accent no-underline transition-colors hover:bg-info-bg pointer-coarse:min-h-9 pointer-coarse:px-1.5',
+          'inline-flex items-center gap-1 rounded px-1 py-0.5 text-[11.5px] font-medium text-fg-accent !no-underline transition-colors hover:bg-info-bg pointer-coarse:min-h-9 pointer-coarse:px-1.5',
           (menuOpen || isHighlighted) && 'bg-info-bg ring-1 ring-fg-accent',
         )}
       >
@@ -619,7 +628,10 @@ function FrontpageSourceChip({
           data-frontpage-source-menu={itemLink.anchor.id}
           onMouseEnter={cancelClose}
           onMouseLeave={scheduleClose}
-          className="absolute top-full left-0 z-30 mt-1 block w-56 rounded-lg border border-border bg-popover p-1 text-xs text-popover-foreground shadow-lg"
+          className={cn(
+            'absolute top-full z-30 mt-1 block w-60 max-w-[calc(100vw-2rem)] rounded-lg border border-border bg-popover p-1 text-xs text-popover-foreground shadow-lg',
+            alignRight ? 'right-0' : 'left-0',
+          )}
         >
           <button
             type="button"
@@ -632,8 +644,8 @@ function FrontpageSourceChip({
             }}
             className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left hover:bg-layer-2 pointer-coarse:min-h-11"
           >
-            <span>Open original</span>
-            <ExternalLink className="ml-auto size-3 text-fg-tertiary" aria-hidden="true" />
+            <span className="whitespace-nowrap">Open original</span>
+            <ExternalLink className="ml-auto size-3 shrink-0 text-fg-tertiary" aria-hidden="true" />
           </button>
           <button
             type="button"
@@ -646,7 +658,7 @@ function FrontpageSourceChip({
             }}
             className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left font-medium hover:bg-layer-2 pointer-coarse:min-h-11"
           >
-            <span>Ask about this item</span>
+            <span className="whitespace-nowrap">Ask about this item</span>
           </button>
           <button
             type="button"
@@ -659,8 +671,8 @@ function FrontpageSourceChip({
             }}
             className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left hover:bg-layer-2 pointer-coarse:min-h-11"
           >
-            <span>Copy link</span>
-            <span className="ml-auto truncate font-mono text-[10px] text-fg-tertiary">{shortItemHint}</span>
+            <span className="shrink-0 whitespace-nowrap">Copy link</span>
+            <span className="ml-auto min-w-0 truncate font-mono text-[10px] text-fg-tertiary">{shortItemHint}</span>
             <Link2 className="size-3 shrink-0 text-fg-tertiary" aria-hidden="true" />
           </button>
         </span>

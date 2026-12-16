@@ -38,6 +38,7 @@ import { useSessions } from '@/store/sessions'
 const query = new URLSearchParams(location.search)
 const screen = query.get('screen') === 'ask' ? 'ask' : 'config'
 const isDark = query.get('theme') === 'dark' || location.hash.includes('dark')
+const isPhoneFrame = query.get('mobile') === '1'
 document.documentElement.classList.toggle('dark', isDark)
 
 const DECK_ID = 'fp7cq2mz9x4kd1rw8tbn3e6hya'
@@ -449,8 +450,8 @@ function AskScreen() {
 
         <div className="flex flex-1 flex-col gap-4 p-4 sm:px-7 sm:py-5">
           {/* Attached frontpage card + chip preview */}
-          <div className="flex flex-col items-end gap-2 self-end">
-            <div className="flex max-w-full items-center gap-2.5 rounded-xl border border-border bg-background px-3 py-2 sm:max-w-[520px]">
+          <div className="flex max-w-full min-w-0 flex-col items-end gap-2 self-end">
+            <div className="flex max-w-full min-w-0 items-center gap-2.5 rounded-xl border border-border bg-background px-3 py-2 sm:max-w-[520px]">
               <div className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-accent text-foreground">
                 <Newspaper className="size-4" />
               </div>
@@ -465,7 +466,7 @@ function AskScreen() {
               </div>
             </div>
             <AttachChip item={attachedRef} />
-            <div className="rounded-2xl rounded-br-sm bg-layer-2 px-3.5 py-2 text-xs leading-relaxed text-foreground sm:text-[13.5px]">
+            <div className="max-w-full rounded-2xl rounded-br-sm bg-layer-2 px-3.5 py-2 text-xs leading-relaxed break-words text-foreground sm:text-[13.5px]">
               {FRONTPAGE_ASK_PROMPT}
             </div>
           </div>
@@ -490,8 +491,8 @@ function AskScreen() {
           </div>
 
           {/* Real Composer with prefilled frontpage chip + editable prompt (never auto-sent) */}
-          <div className="mt-auto pt-2">
-            <Composer session={CHAT_SESSION} />
+          <div className="mt-auto min-w-0 pt-2">
+            <Composer session={CHAT_SESSION} autoFocus={false} />
           </div>
 
           <div className="rounded-lg border border-dashed border-border px-3 py-2 text-[11px] text-fg-secondary">
@@ -505,9 +506,14 @@ function AskScreen() {
 }
 
 function FixtureApp() {
+  const body = screen === 'ask' ? <AskScreen /> : <ConfigScreen />
   return (
     <TooltipProvider>
-      {screen === 'ask' ? <AskScreen /> : <ConfigScreen />}
+      {isPhoneFrame ? (
+        <div className="mx-auto w-[390px] max-w-full overflow-x-hidden border-x border-border">{body}</div>
+      ) : (
+        body
+      )}
     </TooltipProvider>
   )
 }
