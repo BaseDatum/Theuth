@@ -13,3 +13,9 @@ rustflags = ["-C", "target-feature=+fp16", "-C", "split-debuginfo=unpacked"]
 # the LLD rustc ships instead (scripts/aarch64-linux-lld-cc.sh explains; path relative to the repo root) and keep
 # DWARF out of the rlibs (split-debuginfo=unpacked): with both, two concurrent debug links fit in ~1 GB each.
 linker = "scripts/aarch64-linux-lld-cc.sh"
+
+# 247 (and 121 W2 LINK): Swift bridges (`voice-apple`, `computer`) link `@rpath/libswift_Concurrency.dylib`,
+# and Cargo never propagates `cargo:rustc-link-arg` from dependencies. Adding `/usr/lib/swift` for macOS
+# targets ensures every crate, test, example, and binary linking `voice` or `computer` launches cleanly.
+[target.'cfg(target_os = "macos")']
+rustflags = ["-C", "link-arg=-Wl,-rpath,/usr/lib/swift"]

@@ -24,6 +24,7 @@ use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 use tools::{CloseAck, CloseTree, RegisterLifecycle};
 
+pub mod apple;
 pub mod bench;
 mod clip;
 mod dictation;
@@ -687,8 +688,9 @@ pub struct VoiceConfig {
     pub stt_model_dir: Option<PathBuf>,
     /// Unload the speech-to-text model after this long unused; `0` keeps it resident (45 §0.7).
     pub stt_idle_secs: u64,
-    /// Whole-utterance engine: `onnx` (built in) or `mlx` (Apple silicon, after the explicit
-    /// download; ONNX until then). See `docs/design/202-stt-mlx-engine.md`.
+    /// Whole-utterance engine: `onnx` (built in), `mlx` (Apple silicon, after explicit download),
+    /// or `apple` (Apple on-device SpeechAnalyzer, macOS 26+ / iOS 26+, default on iOS).
+    /// See `docs/design/202-stt-mlx-engine.md` and `docs/design/247-apple-speech-stt.md`.
     pub stt_engine: mlx::SttEngine,
     /// A local Nemotron streaming ONNX checkpoint (encoder.onnx, decoder_joint.onnx,
     /// tokenizer.model); `None` → `<data_dir>/models/nemotron-streaming-en` (54 §9).
@@ -733,7 +735,7 @@ impl Default for VoiceConfig {
             model_dir: None,
             stt_model_dir: None,
             stt_idle_secs: 600,
-            stt_engine: mlx::SttEngine::Onnx,
+            stt_engine: mlx::SttEngine::default(),
             dictation_model_dir: None,
             dictation_max_secs: 300,
             player_buffer_ms: 200,

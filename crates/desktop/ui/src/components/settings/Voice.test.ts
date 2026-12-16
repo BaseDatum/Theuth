@@ -3,8 +3,8 @@ import { type ComponentType, createElement, type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, test, vi } from 'vitest'
 import type * as Rpc from '@/lib/rpc'
-import type { HistoryRow, MlxState, SttEngine } from "@/rpc/bindings/method.talk.output"
-import { Dictation, Microphone, SYSTEM_DEFAULT, VoiceHistory, inputDevicesFor, mlxStatusText, phrases, timingsLine } from './Voice'
+import type { AppleState, HistoryRow, MlxState, SttEngine } from "@/rpc/bindings/method.talk.output"
+import { Dictation, Microphone, SYSTEM_DEFAULT, VoiceHistory, appleStatusText, inputDevicesFor, mlxStatusText, phrases, timingsLine } from './Voice'
 
 const row: HistoryRow = {
   id: 'd1',
@@ -65,7 +65,12 @@ vi.mock('@/lib/rpc', async (original) => ({
       last: { surface: 'composer', press_to_first_pcm_ms: 42, press_to_first_partial_ms: 310, press_to_first_final_ms: 890, stop_to_final_ms: 420, polish_ms: null, device: 'Shure MV7' },
     }),
     set_polish_enabled: record('set_polish_enabled', null),
-    voice_mlx_status: record('voice_mlx_status', { engine: 'mlx', available: true, state: { state: 'downloading', done_bytes: 1_250, total_bytes: 2_500 } }),
+    voice_mlx_status: record('voice_mlx_status', {
+      engine: 'mlx',
+      available: true,
+      state: { state: 'downloading', done_bytes: 1_250, total_bytes: 2_500 },
+      apple: { available: true, state: { state: 'ready', locale: 'en_US' } },
+    }),
     set_input_devices: record('set_input_devices', null),
   }),
 }))
@@ -101,6 +106,7 @@ test('Dictation: the shaping switch and the speech model row come from the engin
   expect(html).toMatch(/<button(?![^>]*\sdisabled(?:=""|\s|>))[^>]*aria-checked="true"[^>]*aria-label="Shape dictated text"|<button(?![^>]*\sdisabled(?:=""|\s|>))[^>]*aria-label="Shape dictated text"[^>]*aria-checked="true"/)
   expect(html).toMatch(/<button(?![^>]*\sdisabled(?:=""|\s|>))[^>]*aria-label="Speech model"/)
   expect(html).toContain('Downloading 50%. ONNX is used until the MLX model is ready.')
+  expect(html).toContain('Ready (on-device, en_US)')
   expect(html).toContain('the live preview still comes from the streaming model')
   // 204: the polish switch reads `voice_settings.polish_enabled` (on) and is enabled once settings land.
   expect(html).toMatch(/<button(?![^>]*\sdisabled(?:=""|\s|>))[^>]*aria-checked="true"[^>]*aria-label="Polish dictated text"|<button(?![^>]*\sdisabled(?:=""|\s|>))[^>]*aria-label="Polish dictated text"[^>]*aria-checked="true"/)
@@ -108,7 +114,8 @@ test('Dictation: the shaping switch and the speech model row come from the engin
 })
 
 test('mlxStatusText: every state, and the ONNX note only while MLX is chosen and not ready', () => {
-  const s = (state: MlxState, engine: SttEngine = 'onnx') => mlxStatusText({ engine, available: state.state !== 'unavailable', state })
+  const apple = { available: true, state: { state: 'ready', locale: 'en_US' } as AppleState }
+  const s = (state: MlxState, engine: SttEngine = 'onnx') => mlxStatusText({ engine, available: state.state !== 'unavailable', state, apple })
   expect(mlxStatusText(undefined)).toBe('')
   expect(s({ state: 'absent' })).toBe('Not downloaded')
   expect(s({ state: 'downloading', done_bytes: 0, total_bytes: 0 })).toBe('Downloading…')
@@ -116,6 +123,25 @@ test('mlxStatusText: every state, and the ONNX note only while MLX is chosen and
   expect(s({ state: 'failed', reason: 'HEAD config.json: 404' })).toBe('Failed: HEAD config.json: 404')
   expect(s({ state: 'unavailable', reason: 'mlx.metallib not found' })).toBe('Unavailable: mlx.metallib not found')
   expect(s({ state: 'absent' }, 'mlx')).toBe('Not downloaded. ONNX is used until the MLX model is ready.')
+})
+
+test('appleStatusText: ready, unavailable, and visible ONNX fallback when apple is selected', () => {
+  const a = (state: AppleState, engine: SttEngine = 'onnx') =>
+    appleStatusText({
+      engine,
+      available: false,
+      state: { state: 'absent' },
+      apple: { available: state.state === 'ready', state },
+    })
+  expect(appleStatusText(undefined)).toBe('')
+  expect(a({ state: 'ready', locale: 'en_US' })).toBe('Ready (on-device, en_US)')
+  expect(a({ state: 'ready', locale: 'en_US' }, 'apple')).toBe('Ready (on-device, en_US)')
+  expect(a({ state: 'unavailable', reason: 'Apple SpeechAnalyzer requires macOS 26 / iOS 26 or later' })).toBe(
+    'Unavailable: Apple SpeechAnalyzer requires macOS 26 / iOS 26 or later',
+  )
+  expect(a({ state: 'unavailable', reason: 'locale fr_FR not installed' }, 'apple')).toBe(
+    'Unavailable: locale fr_FR not installed. ONNX is used as fallback.',
+  )
 })
 
 test('History: rows show raw → shaped (+ polished), the debug row the four numbers', async () => {

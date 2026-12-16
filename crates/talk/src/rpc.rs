@@ -466,6 +466,7 @@ impl SpeechApiServer for Server {
         let value = match engine {
             voice::mlx::SttEngine::Onnx => "onnx",
             voice::mlx::SttEngine::Mlx => "mlx",
+            voice::mlx::SttEngine::Apple => "apple",
         };
         self.write_voice_config(&["stt_engine"], value)?;
         let data_dir = self.rt.data_dir.clone();

@@ -335,6 +335,42 @@ impl Transcriber {
         let (pcm, rate) = decode(bytes, ext)?;
         let pcm = resample(pcm, rate, MODEL_RATE)?;
         let duration_ms = pcm.len() as u64 * 1000 / MODEL_RATE as u64;
+        // `voice.stt_engine: apple` (247 §6): whole clips go to Apple on-device SpeechAnalyzer
+        // when available, falling back to ONNX with a visible warning on unsupported OS/locale or error.
+        if crate::mlx::selected() == crate::mlx::SttEngine::Apple {
+            match crate::apple::current() {
+                Some(a) => match a.status().state {
+                    crate::apple::AppleState::Ready { .. } => {
+                        let parts: anyhow::Result<Vec<String>> =
+                            pcm.chunks(PIECE).map(|p| a.transcribe_clip(p)).collect();
+                        match parts {
+                            Ok(parts) => {
+                                return Ok(Transcript {
+                                    text: parts.join(" ").trim().to_owned(),
+                                    duration_ms,
+                                });
+                            }
+                            Err(e) => tracing::warn!(
+                                "voice: apple transcribe failed ({e:#}); falling back to ONNX"
+                            ),
+                        }
+                    }
+                    crate::apple::AppleState::Unavailable { reason } => {
+                        tracing::warn!(
+                            "voice: apple STT unavailable ({reason}); falling back to ONNX"
+                        );
+                    }
+                },
+                None => {
+                    let st = crate::apple::status();
+                    let reason = match st.state {
+                        crate::apple::AppleState::Unavailable { reason } => reason,
+                        crate::apple::AppleState::Ready { .. } => "not initialized".into(),
+                    };
+                    tracing::warn!("voice: apple STT unavailable ({reason}); falling back to ONNX");
+                }
+            }
+        }
         // `voice.stt_engine: mlx` (202 §5): whole clips go to MLX when its model is downloaded,
         // ONNX otherwise and on any MLX error. Read per clip, so `set_stt_engine` applies at once.
         if let Some(m) = crate::mlx::current().filter(|m| m.installed()) {

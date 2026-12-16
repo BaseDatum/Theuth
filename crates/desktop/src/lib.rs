@@ -32,6 +32,8 @@ mod ios_engine;
 #[cfg(target_os = "ios")]
 mod ios_keyboard;
 #[cfg(target_os = "ios")]
+mod ios_voice;
+#[cfg(target_os = "ios")]
 mod ios_webview;
 #[cfg(target_os = "ios")]
 mod ios_windowing;

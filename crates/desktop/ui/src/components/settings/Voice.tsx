@@ -37,10 +37,11 @@ const SURFACES: [Surface, string, string][] = [
   ['composer', 'Composer', 'The chat box and every text field of this app.'],
   ['phone', 'Phone', 'The webview on a phone.'],
 ]
-/** 202 §5: `voice.stt_engine`. */
+/** 202 §5 / 247 §6: `voice.stt_engine`. */
 const ENGINES: [SttEngine, string][] = [
   ['onnx', 'Parakeet TDT v3 — ONNX int8 (built in)'],
   ['mlx', 'Parakeet TDT v3 — MLX full precision (Apple GPU, 2.5 GB download)'],
+  ['apple', 'Apple Speech — on-device (macOS 26+, no download)'],
 ]
 /** §7.2 defaults. */
 const END_DEFAULTS: EndPhrases = { send: ['send it'], scratch: ['scratch that'], literal: 'literal' }
@@ -69,6 +70,14 @@ export function mlxStatusText(s: MlxStatus | undefined): string {
     : st.state === 'ready' ? 'Ready'
     : `Failed: ${st.reason}`
   return s.engine === 'mlx' && st.state !== 'ready' ? `${line}. ONNX is used until the MLX model is ready.` : line
+}
+
+/** 247 §6: where Apple's on-device SpeechAnalyzer stands; choosing Apple when unavailable explains the ONNX fallback. */
+export function appleStatusText(s: MlxStatus | undefined): string {
+  const a = s?.apple
+  if (!a) return ''
+  const line = a.state.state === 'ready' ? `Ready (on-device, ${a.state.locale})` : `Unavailable: ${a.state.reason}`
+  return s.engine === 'apple' && a.state.state !== 'ready' ? `${line}. ONNX is used as fallback.` : line
 }
 
 /** `ms` as the debug row prints it. */
@@ -191,14 +200,18 @@ export function Dictation() {
   return (
     <>
       <Section title="Speech model">
-        <Row stack label="Speech model" description="MLX re-transcribes each finished utterance for the final text; the live preview still comes from the streaming model.">
+        <Row stack label="Speech model" description="MLX and Apple Speech re-transcribe each finished utterance and voice note on-device; the live preview still comes from the streaming model, and unavailable backends fall back to ONNX.">
           <Select value={mlx.data?.engine ?? 'onnx'} disabled={!mlx.isSuccess || setEngine.isPending} onValueChange={(v) => setEngine.mutate(v as SttEngine)}>
             <SelectTrigger className="max-w-96 max-md:w-full max-md:max-w-none" aria-label="Speech model">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
               {ENGINES.map(([id, name]) => (
-                <SelectItem key={id} value={id} disabled={id === 'mlx' && !mlx.data?.available}>
+                <SelectItem
+                  key={id}
+                  value={id}
+                  disabled={(id === 'mlx' && !mlx.data?.available) || (id === 'apple' && mlx.data?.apple !== undefined && !mlx.data.apple.available)}
+                >
                   {name}
                 </SelectItem>
               ))}
@@ -215,6 +228,7 @@ export function Dictation() {
             Download
           </Button>
         </Row>
+        {mlx.data?.apple && <Row label="Apple speech" description={appleStatusText(mlx.data)} />}
       </Section>
       <VoiceBench />
       <Section title="Shaping">

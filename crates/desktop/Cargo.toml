@@ -144,6 +144,8 @@ png = { workspace = true }
 base64 = { workspace = true }
 # Phase 2 iOS embedded engine (`ios_engine.rs`): in-process slim engine on loopback `127.0.0.1:0`.
 # Native iOS CallKit call transport (`ios_call.rs`): Noise `theuth-link-1/2/3` WebSocket isolated from `ios_engine`.
+# 247: Apple on-device SpeechAnalyzer / SpeechTranscriber shim (`ios_voice.rs`): default iOS STT, no downloaded models.
+voice-apple = { workspace = true }
 link = { workspace = true }
 tokio-tungstenite = { workspace = true }
 snow = { workspace = true }

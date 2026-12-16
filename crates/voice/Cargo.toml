@@ -48,6 +48,9 @@ platform = { workspace = true }
 # 202: Parakeet TDT on MLX in-process. Always a dependency: voice-mlx compiles MLX only on macOS aarch64
 # and stubs itself (`available() == false`) everywhere else, so no feature flag is needed.
 voice-mlx = { workspace = true }
+# 247: Apple on-device SpeechAnalyzer/SpeechTranscriber shim (FluidAudio). Compiles Swift only on
+# macOS and iOS and stubs itself (`compiled() == false`) on Linux/Windows.
+voice-apple = { workspace = true }
 # 202 §4: the explicit MLX weights download.
 reqwest = { workspace = true }
 

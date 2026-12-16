@@ -38,7 +38,12 @@ const api = {
   set_polish_model: vi.fn(async () => null),
   set_polish_effort: vi.fn(async (e: string | null) => e),
   set_polish_enabled: vi.fn(async () => null),
-  voice_mlx_status: vi.fn(async () => ({ engine: 'onnx', available: false, state: { state: 'unavailable', reason: 'test' } })),
+  voice_mlx_status: vi.fn(async () => ({
+    engine: 'onnx',
+    available: false,
+    state: { state: 'unavailable', reason: 'test' },
+    apple: { available: false, state: { state: 'unavailable', reason: 'test' } },
+  })),
 }
 vi.mock('@/lib/rpc', async (original) => ({
   ...(await original<typeof Rpc>()),

@@ -500,6 +500,8 @@ async fn boot_engine(
         // 224 §16.12: cloud nodes from the phone (no mesh here: they form their own mesh and the
         // app pairs with them over the relay). Kubernetes is compiled out (no kubectl on iOS).
         Box::new(cloudnodes::CloudPlugin),
+        // 247: Apple on-device SpeechAnalyzer STT (default on iOS, zero downloaded speech models).
+        Box::new(crate::ios_voice::IosVoicePlugin),
         Box::new(IosSearchToolsPlugin),
         Box::new(IosRpcPlugin {
             listener: listener_slot.clone(),
@@ -660,6 +662,7 @@ fn ios_rpc_composition(
         tools::rpc_module(server.clone()),
         web::rpc_module(server.clone()),
         cloudnodes::rpc_module(server.clone()),
+        crate::ios_voice::rpc_module(server.clone()),
         secrets::rpc_module(server),
     ])?;
     let discovery = rpc_core::Discovery {
