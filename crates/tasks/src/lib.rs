@@ -773,6 +773,9 @@ pub struct ReleaseWake {
     pub wake: Wake,
     /// Floor on the re-delivery back-off (ms).
     pub min_backoff_ms: u64,
+    /// Why the turn did not yield (e.g. `"turn error"`, `"turn timed_out"`, `"turn cancelled"`).
+    #[serde(default)]
+    pub reason: Option<String>,
 }
 
 /// `tell`: a desk's turn parked on a provider usage limit; hold wakes for
@@ -930,6 +933,8 @@ struct Delivered {
     wake: Wake,
     ok: bool,
     session: Option<String>,
+    error: Option<String>,
+    held: bool,
 }
 
 /// Internal `tell`: the mesh told us who we are.
@@ -1157,23 +1162,23 @@ impl Tasks {
             let me = me.clone();
             let router = router.clone();
             tokio::spawn(async move {
-                let (ok, session) = match router
+                let (ok, session, error, held) = match router
                     .deliver_with_comments(&d.wake.agent, &d.wake, d.task.as_ref(), &d.comments)
                     .await
                 {
                     Ok(session) => {
                         tracing::info!(agent = %d.wake.agent, wake = %d.wake.id, task = ?d.wake.task, reason = d.wake.reason.as_str(), session = ?session, "wake delivered");
-                        (true, session)
+                        (true, session, None, false)
                     }
                     // 179 D3: the roster's gate (`held: …`) is the backstop
-                    // for a pause this pass did not see yet.
+                    // for a pause/busy/budget hold — never counts as a task failure.
                     Err(e) if e.to_string().starts_with("held: ") => {
                         tracing::debug!(agent = %d.wake.agent, "wake not delivered: {e:#}");
-                        (false, None)
+                        (false, None, Some(e.to_string()), true)
                     }
                     Err(e) => {
                         tracing::warn!(agent = %d.wake.agent, "wake not delivered: {e:#}");
-                        (false, None)
+                        (false, None, Some(format!("delivery failed: {e}")), false)
                     }
                 };
                 let _ = me
@@ -1181,6 +1186,8 @@ impl Tasks {
                         wake: d.wake,
                         ok,
                         session,
+                        error,
+                        held,
                     })
                     .await;
             });
@@ -2478,9 +2485,14 @@ impl Message<ReleaseWake> for Tasks {
     type Reply = ();
 
     async fn handle(&mut self, m: ReleaseWake, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
-        if let Err(e) = self.ledger.release_wake(&m.wake, m.min_backoff_ms).await {
+        if let Err(e) = self
+            .ledger
+            .release_wake_with_reason(&m.wake, m.min_backoff_ms, m.reason.as_deref())
+            .await
+        {
             tracing::error!(wake = %m.wake.id, "wake not released: {e}");
         }
+        self.flush_released_continuing_children().await;
     }
 }
 
@@ -2588,10 +2600,15 @@ impl Message<Delivered> for Tasks {
         let r = if m.ok {
             self.ledger.delivered(&m.wake, m.session.as_deref()).await
         } else {
-            self.ledger.delivery_failed(&m.wake).await
+            self.ledger
+                .delivery_failed_with_reason(&m.wake, m.error.as_deref(), m.held)
+                .await
         };
         if let Err(e) = r {
             tracing::error!("wake bookkeeping: {e}");
+        }
+        if !m.ok {
+            self.flush_released_continuing_children().await;
         }
     }
 }

@@ -331,6 +331,20 @@ impl Ledger {
         actor: &str,
     ) {
         let Some(agent) = agent_name(who) else { return };
+        if Self::is_retry_capped(t)
+            && !matches!(
+                reason,
+                WakeReason::Comment | WakeReason::Mention | WakeReason::Answer
+            )
+        {
+            tracing::debug!(
+                agent,
+                task = %t.id,
+                reason = reason.as_str(),
+                "wake not raised: task parked on retry cap"
+            );
+            return;
+        }
         if !reason.applies_to(t.state) {
             tracing::debug!(
                 agent,
@@ -1099,7 +1113,7 @@ impl Ledger {
         if let Some(agent) = actor.strip_prefix("agent:")
             && self.take_delivered(agent, id, session).is_some()
         {
-            self.complete_wake(&mut t, agent, true).await;
+            self.complete_wake(&mut t, agent, false).await?;
         }
         let entries = self.stage_entry_count(id, &stage_id).await?;
         let checks_done = self.stage_checks_done(id).await?;
@@ -1179,7 +1193,7 @@ impl Ledger {
         if let Some(agent) = actor.strip_prefix("agent:")
             && self.take_delivered(agent, id, session).is_some()
         {
-            self.complete_wake(&mut t, agent, true).await;
+            self.complete_wake(&mut t, agent, false).await?;
         }
         let clean_note = note
             .map(str::trim)
@@ -1334,7 +1348,7 @@ impl Ledger {
         if let Some(agent) = actor.strip_prefix("agent:")
             && self.take_delivered(agent, id, session).is_some()
         {
-            self.complete_wake(&mut t, agent, true).await;
+            self.complete_wake(&mut t, agent, false).await?;
         }
         let from_stage = t
             .stage
@@ -1804,7 +1818,7 @@ impl Ledger {
         if let Some(agent) = actor.strip_prefix("agent:")
             && self.take_delivered(agent, &t.id, session).is_some()
         {
-            self.complete_wake(t, agent, false).await;
+            self.complete_wake(t, agent, false).await?;
         }
         self.save(t).await?;
         if t.owner != before.owner {

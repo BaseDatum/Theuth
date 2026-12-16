@@ -1401,6 +1401,7 @@ agent:
 #   cross_task_write_window_secs: 86400 # the cap counts writes within this window; 0 = for the session's life
 #   backoff_min_secs: 120    # no-progress back-off start, doubling …
 #   backoff_max_secs: 1800   # … to this ceiling; a human comment resets it
+#   max_wake_retries: 5      # consecutive failing wakes / turn restarts before parking the task blocked (0 = uncapped)
 
 # update:                    # self-update (design doc 39): check the release manifest, verify the signature, replace this
 #                            # binary on disk; takes effect at the next start. Nothing is ever asked. `t --update` forces a check.
