@@ -112,6 +112,12 @@ fn conceal(panel: &PanelHandle<tauri::Wry>) {
     panel.set_ignores_mouse_events(true);
 }
 
+/// No-op on macOS: `NSWindow.sharingType` is safe to set before a window is ordered in.
+pub fn on_window_shown(_win: &WebviewWindow) {}
+
+/// No-op on macOS (see `mod.rs` Windows affinity tracking).
+pub fn on_window_destroyed(_label: &str) {}
+
 /// Both windows `set_content_protected(hidden)` (`NSWindow.sharingType = .none`); every webview
 /// hears `capture-hidden` so the island's eye and the Meetings tab agree.
 #[tauri::command]

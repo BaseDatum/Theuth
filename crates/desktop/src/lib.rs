@@ -849,7 +849,13 @@ mod desktop {
                         }
                     }
                 }
+                WindowEvent::Focused(true) => {
+                    if let Some(win) = window.app_handle().get_webview_window(window.label()) {
+                        island::on_window_shown(&win);
+                    }
+                }
                 WindowEvent::Destroyed => {
+                    island::on_window_destroyed(window.label());
                     crate::window_glass::forget(window.label());
                     crate::webview::on_window_destroyed(window);
                     crate::desktop_zoom::forget(window.app_handle(), window.label());
@@ -1199,6 +1205,7 @@ mod desktop {
             log_err(win.center(), "centre window");
         }
         log_err(win.show(), "show window");
+        island::on_window_shown(&win);
         log_err(win.set_focus(), "focus window");
     }
 

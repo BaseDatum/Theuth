@@ -80,6 +80,7 @@ internal sealed partial class SettingsWindow : Window
     private readonly List<Action> live = new();
     private readonly CaptureAffinityGate captureGate = new(applied: false);
     private readonly Action detachTheme;
+    private readonly Action unregisterCapture;
     private ToggleSwitch? loginToggle;
 
     public string CurrentPage { get; private set; } = Pages[0];
@@ -122,8 +123,9 @@ internal sealed partial class SettingsWindow : Window
         detachTheme = Theme.Follow(nav, () => { FrameworkBackdrop.ImmersiveDark(Hwnd, nav.ActualTheme); if (CurrentPage is { } cp) ShowPage(cp); });
         FrameworkBackdrop.ImmersiveDark(Hwnd, nav.ActualTheme);
         // Capture exclusion (Mac parity: SettingsWindow.swift:35 sharingType = Flags.shareable ? .readOnly : .none):
-        // deferred until after first show via CaptureAffinityGate (no DWM white ghost).
-        captureGate.Request(!Flags.Shareable, shown: false);
+        // follows ToolWindow.EyeHidden and defers until after first show via CaptureAffinityGate (no DWM white ghost).
+        captureGate.Request(ToolWindow.EyeHidden, shown: false);
+        unregisterCapture = ToolWindow.RegisterCaptureTarget(SetHiddenFromCapture);
         Place(720, 520);
         nav.SelectedItem = nav.MenuItems[0];
         model.Changed += OnSettingsChanged;
@@ -142,6 +144,7 @@ internal sealed partial class SettingsWindow : Window
         {
             refresh.Stop();
             detachTheme();
+            unregisterCapture();
             model.Changed -= OnSettingsChanged;
             model.NoticesChanged -= OnNoticesChanged;
             notifier.Changed -= OnNotifierChanged;

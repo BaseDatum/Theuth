@@ -17,11 +17,31 @@ internal sealed class RailDotWindow : IDisposable
     private static bool registered;
     private nint hwnd;
     private readonly bool excludeFromCapture;
-    private bool affinitySet;
+    private readonly CaptureAffinityGate captureGate = new(applied: false);
+    private readonly Action unregisterCapture;
+    private bool shown;
 
-    public RailDotWindow(bool excludeFromCapture) => this.excludeFromCapture = excludeFromCapture;
+    public RailDotWindow(bool excludeFromCapture)
+    {
+        this.excludeFromCapture = excludeFromCapture;
+        captureGate.Request(excludeFromCapture && ToolWindow.EyeHidden, shown: false);
+        unregisterCapture = ToolWindow.RegisterCaptureTarget(SetHiddenFromCapture);
+    }
 
     public bool Created => hwnd != 0;
+
+    /// <summary>Updates capture exclusion through <see cref="CaptureAffinityGate"/> (ghost-safe).</summary>
+    public void SetHiddenFromCapture(bool hidden)
+    {
+        bool effective = excludeFromCapture && hidden;
+        if (captureGate.Request(effective, shown) && hwnd != 0) ApplyAffinity(effective);
+    }
+
+    private void ApplyAffinity(bool exclude)
+    {
+        if (!SetWindowDisplayAffinity(hwnd, exclude ? 0x11u : 0u))
+            Log.Write($"rail dot: SetWindowDisplayAffinity({(exclude ? "exclude" : "none")}) failed {Marshal.GetLastWin32Error()}");
+    }
 
     /// <summary>Draws the dot (premultiplied BGRA from the pure coverage) at screen (<paramref name="x"/>, <paramref name="y"/>) and shows it on top without activating.
     /// False when the window or its bitmap could not be made (the caller keeps the regioned circle).</summary>
@@ -32,11 +52,8 @@ internal sealed class RailDotWindow : IDisposable
         var px = RailDotBitmap.Premultiplied(RailSurface.DotCoverage(dot), a, r, g, b);
         var result = RailDotPresenter.Present(new Gdi(hwnd), x, y, w, px);
         if (result != RailDotResult.Shown) return false; // a missing handle or a failed UpdateLayeredWindow (logged where it failed): the dot is not shown blank, the caller keeps the regioned circle
-        if (excludeFromCapture && !affinitySet) // only once the window has been shown: affinity on a never-shown window leaves a white ghost
-        {
-            affinitySet = true;
-            if (!SetWindowDisplayAffinity(hwnd, 0x11)) Log.Write($"rail dot: SetWindowDisplayAffinity failed {Marshal.GetLastWin32Error()}");
-        }
+        shown = true;
+        if (captureGate.Shown() is { } after) ApplyAffinity(after);
         return true;
     }
 
@@ -77,11 +94,14 @@ internal sealed class RailDotWindow : IDisposable
 
     public void Hide()
     {
+        shown = false;
         if (hwnd != 0) ShowWindow(hwnd, 0);
     }
 
     public void Dispose()
     {
+        unregisterCapture();
+        shown = false;
         if (hwnd != 0) DestroyWindow(hwnd);
         hwnd = 0;
     }

@@ -67,6 +67,8 @@ pub use generic::*;
 #[cfg(not(target_os = "macos"))]
 mod generic {
     use std::collections::HashMap;
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    use std::sync::{LazyLock, Mutex};
 
     use anyhow::Context;
     use tauri::{
@@ -75,6 +77,51 @@ mod generic {
     };
 
     use super::backend;
+
+    /// Mirror of `Theuth.Companion.Core.CaptureAffinityGate`: on Windows, never call
+    /// `SetWindowDisplayAffinity` (`set_content_protected`) on a hidden, never-shown window,
+    /// because DWM composes its never-painted redirection surface as a white unclickable ghost.
+    /// Already-shown windows switch immediately; not-yet-shown windows pick up `wanted` on first show.
+    #[derive(Debug, Default, PartialEq, Eq)]
+    struct WindowAffinity {
+        applied: bool,
+        wanted: bool,
+        ever_shown: bool,
+    }
+
+    impl WindowAffinity {
+        fn request(&mut self, hidden: bool, shown: bool) -> bool {
+            self.wanted = hidden;
+            if shown {
+                self.ever_shown = true;
+            }
+            if self.applied == hidden {
+                return false;
+            }
+            if !self.ever_shown {
+                return false;
+            }
+            if !hidden && !shown {
+                return false;
+            }
+            self.applied = hidden;
+            true
+        }
+
+        fn shown(&mut self, wanted: bool) -> Option<bool> {
+            self.wanted = wanted;
+            self.ever_shown = true;
+            if self.applied == wanted {
+                return None;
+            }
+            self.applied = wanted;
+            Some(wanted)
+        }
+    }
+
+    static DESIRED_HIDDEN: AtomicBool = AtomicBool::new(true);
+    static WINDOW_AFFINITY: LazyLock<Mutex<HashMap<String, WindowAffinity>>> =
+        LazyLock::new(|| Mutex::new(HashMap::new()));
 
     pub(super) const LABEL: &str = "island";
     const WIDTH: f64 = 440.0;
@@ -131,11 +178,14 @@ mod generic {
     }
 
     /// Both windows `set_content_protected(hidden)`; a no-op where the OS cannot (Linux). Every
-    /// webview hears `capture-hidden` so the island's eye and the Meetings tab agree.
+    /// webview hears `capture-hidden` so the island's eye and the Meetings tab agree. On Windows,
+    /// also notifies the companion so all companion surfaces follow the same setting.
     #[tauri::command]
     pub fn set_hidden_from_capture(app: AppHandle, hidden: bool) -> Result<(), String> {
         if super::island_capabilities().hide_from_share {
             set_hidden(&app, hidden).map_err(|e| format!("{e:#}"))?;
+            #[cfg(target_os = "windows")]
+            crate::companion::notify_capture_hidden(hidden);
         }
         app.emit("capture-hidden", hidden)
             .map_err(|e| e.to_string())
@@ -153,7 +203,9 @@ mod generic {
         );
         win.set_size(size).map_err(|e| e.to_string())?;
         win.set_position(top_left).map_err(|e| e.to_string())?;
-        backend::show(&win).map_err(|e| format!("{e:#}"))
+        backend::show(&win).map_err(|e| format!("{e:#}"))?;
+        on_window_shown(&win);
+        Ok(())
     }
 
     /// No key window to resign: on Windows the island never activates (`WS_EX_NOACTIVATE`); on Linux
@@ -233,11 +285,50 @@ mod generic {
             .ok_or_else(|| "window `island`".into())
     }
 
-    /// Every window, so a popout opened later is covered by the next toggle (`open_window`'s webview re-applies on boot).
+    /// Apply any pending capture affinity right after a window becomes visible (ghost-safe).
+    pub fn on_window_shown(win: &WebviewWindow) {
+        if !super::island_capabilities().hide_from_share {
+            return;
+        }
+        if !win.is_visible().unwrap_or(false) {
+            return;
+        }
+        let wanted = DESIRED_HIDDEN.load(SeqCst);
+        let apply = {
+            let mut map = WINDOW_AFFINITY.lock().unwrap_or_else(|p| p.into_inner());
+            map.entry(win.label().to_owned()).or_default().shown(wanted)
+        };
+        if let Some(hidden) = apply
+            && let Err(e) = win.set_content_protected(hidden)
+        {
+            tracing::warn!(error = %e, label = win.label(), hidden, "set_content_protected on show");
+        }
+    }
+
+    /// Forget per-window capture-affinity tracking when a popout window is destroyed.
+    pub fn on_window_destroyed(label: &str) {
+        WINDOW_AFFINITY
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(label);
+    }
+
+    /// Every window, respecting [`WindowAffinity`] so never-shown hidden windows defer until first
+    /// show (no Windows DWM white ghost).
     fn set_hidden(app: &AppHandle, hidden: bool) -> anyhow::Result<()> {
+        DESIRED_HIDDEN.store(hidden, SeqCst);
         for (label, win) in app.webview_windows() {
-            win.set_content_protected(hidden)
-                .with_context(|| format!("set_content_protected on `{label}`"))?;
+            let visible = win.is_visible().unwrap_or(false);
+            let apply = {
+                let mut map = WINDOW_AFFINITY.lock().unwrap_or_else(|p| p.into_inner());
+                map.entry(label.clone())
+                    .or_default()
+                    .request(hidden, visible)
+            };
+            if apply {
+                win.set_content_protected(hidden)
+                    .with_context(|| format!("set_content_protected on `{label}`"))?;
+            }
         }
         Ok(())
     }
@@ -288,6 +379,38 @@ mod generic {
         };
         if let Err(e) = write() {
             tracing::warn!(error = %e, path = %path.display(), "save island monitors");
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::WindowAffinity;
+
+        #[test]
+        fn never_shown_window_defers_affinity_until_first_show() {
+            let mut g = WindowAffinity::default();
+            // Startup requests hidden=true while window is still hidden: no SetWindowDisplayAffinity call.
+            assert!(!g.request(true, false));
+            // Turning hidden=false before first show also makes no call and leaves nothing pending on show.
+            assert!(!g.request(false, false));
+            assert_eq!(g.shown(false), None);
+        }
+
+        #[test]
+        fn never_shown_window_picks_up_hidden_true_on_first_show_then_toggles_live() {
+            let mut g = WindowAffinity::default();
+            assert!(!g.request(true, false));
+            assert_eq!(g.shown(true), Some(true));
+            assert_eq!(g.shown(true), None);
+            // Already shown: live toggle off and on applies immediately.
+            assert!(g.request(false, true));
+            assert!(!g.request(false, true));
+            assert!(g.request(true, true));
+            // Hidden after ever_shown: un-exclude defers until next show, re-exclude applies immediately.
+            assert!(!g.request(false, false));
+            assert_eq!(g.shown(false), Some(false));
+            assert!(g.request(true, false));
+            assert_eq!(g.shown(true), None);
         }
     }
 }

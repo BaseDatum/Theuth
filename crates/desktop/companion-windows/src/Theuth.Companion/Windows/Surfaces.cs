@@ -51,6 +51,7 @@ internal sealed class Surfaces : IDisposable
 
         host = new HostWindow();
         host.CloseRequested += () => quit(0);
+        host.CaptureHiddenRequested += hidden => CaptureHiddenRequested?.Invoke(hidden);
         host.SystemChanged += msg =>
         {
             if (msg == PInvoke.WM_DISPLAYCHANGE || msg == PInvoke.WM_SETTINGCHANGE)
@@ -179,6 +180,9 @@ internal sealed class Surfaces : IDisposable
 
     /// <summary>149 WW2 → WW3 seam: P on a card (the card, so the reply gets the <c>files</c>) or the rail's point glyph (null) — point-and-say runs <c>screen_context</c>.</summary>
     public event Action<Card?>? PointRequested;
+
+    /// <summary>Desktop Settings › Meetings › Live › "Hidden from capture" synced over <see cref="HostWindow.CaptureHiddenMessage"/>.</summary>
+    public event Action<bool>? CaptureHiddenRequested;
 
     /// <summary>149 §3.2: the agents panel, toggled by Ctrl+Shift+A, the agents pill or a dot (scrolled to <paramref name="session"/>).</summary>
     public void OpenAgents(PanelAnchor at, string? session)

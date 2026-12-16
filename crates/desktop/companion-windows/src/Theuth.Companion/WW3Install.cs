@@ -19,14 +19,19 @@ internal sealed class WW3Install : IDisposable
     /// <summary>The running install (the Settings pages edit through it); null in builds without W2's surfaces.</summary>
     public static WW3Install? Current { get; private set; }
 
+    private readonly Ui.Surfaces surfaces;
+    private readonly Action<bool> onDesktopCaptureHidden;
+
     public IslandController Island { get; }
 
     public PointController Point { get; }
 
-    private WW3Install(IslandController island, PointController point)
+    private WW3Install(Ui.Surfaces surfaces, IslandController island, PointController point, Action<bool> onDesktopCaptureHidden)
     {
+        this.surfaces = surfaces;
         Island = island;
         Point = point;
+        this.onDesktopCaptureHidden = onDesktopCaptureHidden;
     }
 
     public static WW3Install? Install(Store store, DispatcherQueue dispatcher)
@@ -40,11 +45,21 @@ internal sealed class WW3Install : IDisposable
         var settings = Settings.SettingsModel.Shared.Store;
         var island = new IslandController(store, dispatcher, settings);
         var point = new PointController(store, dispatcher, island, surfaces.Hotkeys, () => island.PointSettings, store.Speaker); // the ONE shared speaker (spoken replies)
-        island.EyeChanged += hidden => { point.SetHiddenFromCapture(hidden); Ui.ToolWindow.SetAllHiddenFromCapture(hidden, island.Window.Hwnd); };
+        Action<bool> syncCapture = hidden =>
+        {
+            point.SetHiddenFromCapture(hidden);
+            Ui.ToolWindow.SetAllHiddenFromCapture(hidden, island.Window.Hwnd);
+        };
+        island.EyeChanged += syncCapture;
+        // Sync persisted eye state at startup across already-constructed companion surfaces (e.g. the visible rail) and overlays.
+        syncCapture(island.Model.HiddenFromCapture);
+        // Follow desktop Settings › Meetings › Live › "Hidden from capture" toggles sent to HostWindow.
+        Action<bool> onDesktopCaptureHidden = hidden => island.SetHiddenFromCapture(hidden);
+        surfaces.CaptureHiddenRequested += onDesktopCaptureHidden;
         // 149 R2: WW2's seam — P on a card (attach the screen to its reply) and the rail's point glyph (a locked gesture).
         store.InstallWw3();
         surfaces.PointRequested += card => point.OnPointRequested(card?.Item.Session);
-        var install = new WW3Install(island, point);
+        var install = new WW3Install(surfaces, island, point, onDesktopCaptureHidden);
         Current = install;
         if (Environment.GetCommandLineArgs().Contains("--point-probe")) PointProbe.Run(dispatcher, point, island);
         if (Environment.GetCommandLineArgs().Contains("--point-replay")) PointProbe.Replay(dispatcher, point);
@@ -69,6 +84,7 @@ internal sealed class WW3Install : IDisposable
     public void Dispose()
     {
         if (Current == this) Current = null;
+        surfaces.CaptureHiddenRequested -= onDesktopCaptureHidden;
         Point.Dispose();
         Island.Dispose();
     }

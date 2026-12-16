@@ -3,13 +3,39 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { type ComponentType, createElement, type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { beforeEach, expect, test, vi } from 'vitest'
+import { useMeetingSettings } from '@/lib/meeting-settings'
+import type * as Platform from '@/lib/platform'
 import type * as Rpc from '@/lib/rpc'
+import type { IslandCapabilities } from '@/lib/tauri'
 import type { MeetingSettings } from "@/rpc/bindings/method.meeting.output"
 import type { ModelInfo } from "@/rpc/bindings/method.agent.output"
 import { DEFAULT_LIVE_TOOLS, MeetingDefaults, MeetingDetection, MeetingLive, added, echoSummary } from './Meetings'
 
+const { platformEnv, setHiddenFromCaptureMock, islandCapabilitiesMock } = vi.hoisted(() => ({
+  platformEnv: { container: 'web' as Platform.Container },
+  setHiddenFromCaptureMock: vi.fn(async (_hidden: boolean) => {}),
+  islandCapabilitiesMock: vi.fn(
+    async (): Promise<IslandCapabilities> => ({
+      hide_from_share: true,
+      always_on_top: true,
+      non_activating: true,
+      placement: 'notch',
+    }),
+  ),
+}))
+vi.mock('@/lib/platform', async (original) => {
+  const actual = await original<typeof Platform>()
+  return {
+    ...actual,
+    container: () => platformEnv.container,
+    isDesktop: () => platformEnv.container === 'macos' || platformEnv.container === 'windows' || platformEnv.container === 'linux',
+  }
+})
 vi.mock('@/lib/notify', () => ({ notify: Object.assign(vi.fn(), { error: vi.fn() }) }))
-vi.mock('@/lib/tauri', () => ({ setHiddenFromCapture: vi.fn() }))
+vi.mock('@/lib/tauri', () => ({
+  setHiddenFromCapture: (hidden: boolean) => setHiddenFromCaptureMock(hidden),
+  islandCapabilities: () => islandCapabilitiesMock(),
+}))
 vi.mock('@/components/sidebar/ProjectStyle', () => ({ ProjectIcon: () => null }))
 
 // Static markup drops handlers: the model comboboxes and switches register theirs by label so a test can "use" them.
@@ -25,9 +51,9 @@ vi.mock('@/components/chat/ModelCombobox', () => ({
   },
 }))
 vi.mock('@/components/ui/switch', () => ({
-  Switch: ({ checked, onCheckedChange, 'aria-label': label }: { checked: boolean; onCheckedChange(on: boolean): void; 'aria-label'?: string }) => {
+  Switch: ({ checked, disabled, onCheckedChange, 'aria-label': label }: { checked: boolean; disabled?: boolean; onCheckedChange(on: boolean): void; 'aria-label'?: string }) => {
     if (label) handlers[label] = onCheckedChange
-    return createElement('button', { role: 'switch', 'aria-checked': checked, 'aria-label': label })
+    return createElement('button', { role: 'switch', 'aria-checked': checked, disabled, 'aria-label': label })
   },
 }))
 vi.mock('@/components/ui/button', () => ({
@@ -68,7 +94,17 @@ const api = {
 }
 vi.mock('@/lib/rpc', async (original) => ({ ...(await original<typeof Rpc>()), useApi: () => api }))
 
-beforeEach(() => vi.clearAllMocks())
+beforeEach(() => {
+  vi.clearAllMocks()
+  platformEnv.container = 'web'
+  useMeetingSettings.setState({ hidden: true })
+  islandCapabilitiesMock.mockResolvedValue({
+    hide_from_share: true,
+    always_on_top: true,
+    non_activating: true,
+    placement: 'notch',
+  })
+})
 
 async function render(tab: ComponentType): Promise<string> {
   const qc = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } })
@@ -163,4 +199,57 @@ test('158 §13: the Echo row (not macOS here) sums stats over the last 10 manife
   expect(html).toContain('Echo in your microphone')
   expect(html).toContain('8 % of your microphone segments repeated the other side (4 of 50) over the last 2 meetings, 1 on speakers.')
   expect(echoSummary([])).toMatch(/^No meeting measured yet/)
+})
+
+test('Hidden from capture: Windows desktop with hide_from_share enables the switch, toggles setHiddenFromCapture, and uses Windows copy', async () => {
+  platformEnv.container = 'windows'
+  islandCapabilitiesMock.mockResolvedValueOnce({
+    hide_from_share: true,
+    always_on_top: true,
+    non_activating: true,
+    placement: 'top-centre',
+  })
+  const html = await render(MeetingLive)
+  expect(html).toMatch(/<button role="switch" aria-checked="true" aria-label="Hidden from capture"><\/button>/)
+  expect(html).toContain('excluded from screen sharing and screenshots')
+  expect(html).toContain('Win+Shift+S')
+  expect(html).not.toContain('NSWindow')
+  expect(html).not.toContain('⌘⇧3/4')
+
+  handlers['Hidden from capture']?.(false as never)
+  expect(setHiddenFromCaptureMock).toHaveBeenLastCalledWith(false)
+  handlers['Hidden from capture']?.(true as never)
+  expect(setHiddenFromCaptureMock).toHaveBeenLastCalledWith(true)
+})
+
+test('Hidden from capture: Linux / no hide_from_share capability disables the switch with a short reason', async () => {
+  platformEnv.container = 'linux'
+  islandCapabilitiesMock.mockResolvedValueOnce({
+    hide_from_share: false,
+    always_on_top: true,
+    non_activating: false,
+    placement: 'user',
+  })
+  const html = await render(MeetingLive)
+  expect(html).toMatch(/<button role="switch" aria-checked="true" disabled="" aria-label="Hidden from capture"><\/button>/)
+  expect(html).toContain('not supported')
+  expect(html).not.toContain('NSWindow')
+})
+
+test('Hidden from capture: macOS stays enabled with Mac copy and hides Echo', async () => {
+  platformEnv.container = 'macos'
+  islandCapabilitiesMock.mockResolvedValueOnce({
+    hide_from_share: true,
+    always_on_top: true,
+    non_activating: true,
+    placement: 'notch',
+  })
+  const html = await render(MeetingLive)
+  expect(html).toMatch(/<button role="switch" aria-checked="true" aria-label="Hidden from capture"><\/button>/)
+  expect(html).toContain('NSWindow sharingType none')
+  expect(html).toContain('⌘⇧3/4')
+  expect(html).not.toContain('Echo in your microphone')
+
+  handlers['Hidden from capture']?.(false as never)
+  expect(setHiddenFromCaptureMock).toHaveBeenLastCalledWith(false)
 })

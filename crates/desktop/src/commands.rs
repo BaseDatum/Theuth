@@ -119,6 +119,7 @@ pub async fn open_window(
         if let Some(win) = app.get_webview_window(&label) {
             let _ = win.unminimize();
             win.show().map_err(|e| e.to_string())?;
+            crate::island::on_window_shown(&win);
             return win.set_focus().map_err(|e| e.to_string());
         }
         // Tauri's file-drop interception swallows every in-page HTML5 drop in WKWebView (BLOCKNOTE-DRAG); the main
@@ -156,7 +157,10 @@ pub async fn open_window(
         }
         builder
             .build()
-            .map(|win| crate::desktop_zoom::apply(&app, &win))
+            .map(|win| {
+                crate::island::on_window_shown(&win);
+                crate::desktop_zoom::apply(&app, &win);
+            })
             .map_err(|e| e.to_string())
     })
     .await

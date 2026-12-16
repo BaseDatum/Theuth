@@ -101,8 +101,9 @@ internal sealed class IslandController : IDisposable
     /// <summary>Settings › Island eye default (also the Alt+Shift+E toggle's persisted value).</summary>
     public void SetHiddenFromCapture(bool hidden)
     {
+        bool changed = model.HiddenFromCapture != hidden;
         model.HiddenFromCapture = hidden;
-        SaveModel();
+        if (changed) SaveModel();
         if (Window.HiddenFromCapture != hidden) Window.SetHiddenFromCapture(hidden);
         EyeChanged?.Invoke(hidden);
     }

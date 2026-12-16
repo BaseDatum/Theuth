@@ -22,9 +22,10 @@ import { Switch } from '@/components/ui/switch'
 import { isMacDesktop } from '@/lib/hotkeys'
 import { useMeetingSettings } from '@/lib/meeting-settings'
 import { offerMeetingDefault } from '@/lib/meeting-model-offer'
+import { container, isDesktop } from '@/lib/platform'
 import { useProjectStyles } from '@/lib/project-style'
 import { queryKeys, useApi } from '@/lib/rpc'
-import { setHiddenFromCapture } from '@/lib/tauri'
+import { islandCapabilities, setHiddenFromCapture } from '@/lib/tauri'
 import type { Manifest } from "@/rpc/bindings/method.meeting.output"
 
 /** `MeetingConfig::default().live_tools` (`crates/meeting/src/lib.rs`); "Reset to default" writes this list. */
@@ -181,6 +182,17 @@ export function MeetingLive() {
   const { settings, block: s, set, busy } = useMeetingBlock()
   const hidden = useMeetingSettings((st) => st.hidden)
   const local = isMacDesktop()
+  const desktop = isDesktop()
+  const shell = container()
+  const caps = useQuery({ queryKey: ['island-capabilities'], queryFn: islandCapabilities, enabled: desktop, staleTime: Infinity })
+  const canHide = desktop && caps.data?.hide_from_share === true
+  const captureDescription = !desktop
+    ? 'Capture exclusion is only available in the desktop app.'
+    : caps.data && !caps.data.hide_from_share
+      ? 'Capture exclusion is not supported by this window system; theuth windows stay visible in screen shares and screenshots.'
+      : shell === 'macos'
+        ? 'Both windows are excluded from screen sharing and screenshots (NSWindow sharingType none). Never automatic: theuth does not detect screen sharing. Your own ⌘⇧3/4 screenshots of the windows come out black while this is on. The eye hotkey that flips it is in General › Shortcuts.'
+        : 'theuth and companion windows are excluded from screen sharing and screenshots. Never automatic: theuth does not detect screen sharing. Your own Win+Shift+S screenshots of the windows come out black while this is on. The eye hotkey that flips it is in General › Shortcuts.'
   const liveDiar = useQuery({ enabled: canQuery2, queryKey: queryKeys.meetingLiveDiarization, queryFn: () => api.meeting_live_diarization() })
   // The block carries `live_diarization` too, so the switch refreshes the block and the block refreshes the switch.
   const setLiveDiar = useAction((on: boolean) => api.set_meeting_live_diarization(on), { keys: [queryKeys.meetingLiveDiarization, SETTINGS_KEY] })
@@ -208,9 +220,9 @@ export function MeetingLive() {
       <Section title="Screen capture">
         <Row
           label="Hidden from capture"
-          description="Both windows are excluded from screen sharing and screenshots (NSWindow sharingType none). Never automatic: theuth does not detect screen sharing. Your own ⌘⇧3/4 screenshots of the windows come out black while this is on. The eye hotkey that flips it is in General › Shortcuts."
+          description={captureDescription}
         >
-          <Switch checked={hidden} disabled={!local} onCheckedChange={(on) => void setHiddenFromCapture(on)} />
+          <Switch aria-label="Hidden from capture" checked={hidden} disabled={!canHide} onCheckedChange={(on) => void setHiddenFromCapture(on)} />
         </Row>
       </Section>
       <Section title="Live transcript">

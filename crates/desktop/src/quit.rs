@@ -193,6 +193,7 @@ fn listen_hold(app: &AppHandle) {
                 && let Some(w) = handle.get_webview_window("main")
             {
                 log_err(w.show(), "show main window for the pre-quit sheet");
+                crate::island::on_window_shown(&w);
                 log_err(w.set_focus(), "focus main window for the pre-quit sheet");
             }
         });

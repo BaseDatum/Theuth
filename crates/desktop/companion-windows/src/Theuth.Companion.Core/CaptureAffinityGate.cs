@@ -57,3 +57,17 @@ public sealed class CaptureAffinityGate
         return Wanted;
     }
 }
+
+/// <summary>
+/// Win32 message contract between the Tauri desktop shell (<c>crates/desktop/src/companion/windows.rs</c>)
+/// and the companion's hidden <c>HostWindow</c> (<c>TheuthCompanionRail</c>) for Settings › Meetings › Live ›
+/// "Hidden from capture" (<c>WM_APP + 2</c>, after <c>HostWindow.TrayMessage = WM_APP + 1</c>).
+/// </summary>
+public static class CaptureHiddenWire
+{
+    public const uint MessageId = 0x8002; // WM_APP (0x8000) + 2
+
+    public static nuint Encode(bool hidden) => hidden ? (nuint)1 : 0;
+
+    public static bool Decode(nuint wParam) => wParam != 0;
+}

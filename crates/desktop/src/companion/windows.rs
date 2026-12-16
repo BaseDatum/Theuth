@@ -6,7 +6,7 @@
 
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering::SeqCst};
 use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Emitter};
@@ -15,7 +15,7 @@ use windows_sys::Win32::System::Threading::{
     OpenMutexW, OpenProcess, PROCESS_TERMINATE, SYNCHRONIZATION_SYNCHRONIZE, TerminateProcess,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, GetWindowThreadProcessId, PostMessageW, WM_CLOSE,
+    FindWindowW, GetWindowThreadProcessId, PostMessageW, WM_APP, WM_CLOSE,
 };
 use windows_sys::core::{PCWSTR, w};
 
@@ -25,6 +25,11 @@ use super::{ALIVE_EVENT, Alive};
 const MUTEX: PCWSTR = w!("Local\\io.theuth.companion");
 /// The rail's top-level window class; `WM_CLOSE` here is the companion's quit (§5.5).
 const RAIL_CLASS: PCWSTR = w!("TheuthCompanionRail");
+/// `WM_APP + 2` (matches `Theuth.Companion.Core.CaptureHiddenWire.MessageId`): desktop "Hidden from
+/// capture" sync (`wParam`: `1` = hidden, `0` = visible).
+const CAPTURE_HIDDEN_MSG: u32 = WM_APP + 2;
+/// Pending capture-hidden value waiting for `TheuthCompanionRail` (`0` = none, `1` = false, `2` = true).
+static PENDING_CAPTURE_HIDDEN: AtomicU8 = AtomicU8::new(0);
 /// Where `package-windows.ps1` puts the publish folder (a Tauri resource dir, §5.7), relative to the exe.
 const NESTED: &str = "companion";
 const EXE: &str = "Theuth.Companion.exe";
@@ -73,6 +78,95 @@ pub fn init(app: &AppHandle) -> anyhow::Result<()> {
 
 pub fn alive() -> bool {
     ALIVE.load(SeqCst)
+}
+
+/// Sync the desktop's "Hidden from capture" setting to the Windows companion.
+///
+/// Posts `CAPTURE_HIDDEN_MSG` directly to the companion's hidden `TheuthCompanionRail` host window
+/// when it is up (the companion applies it across all its surfaces via `CaptureAffinityGate` and
+/// persists `islandHiddenFromCapture` to `%LOCALAPPDATA%\theuth\companion\settings.json`). If the
+/// companion is still starting, queues the value for delivery as soon as the host window appears;
+/// if the companion is not running at all, updates `islandHiddenFromCapture` in `settings.json`
+/// directly so a later standalone launch picks it up too.
+pub fn notify_capture_hidden(hidden: bool) {
+    if post_capture_hidden(hidden) {
+        PENDING_CAPTURE_HIDDEN.store(0, SeqCst);
+        tracing::info!(hidden, "companion: posted capture-hidden");
+        return;
+    }
+    PENDING_CAPTURE_HIDDEN.store(if hidden { 2 } else { 1 }, SeqCst);
+    let launching = LAUNCHED.lock().unwrap_or_else(|p| p.into_inner()).is_some();
+    if !mutex_held() && !launching {
+        write_companion_settings_hidden(hidden);
+    }
+}
+
+fn post_capture_hidden(hidden: bool) -> bool {
+    // SAFETY: `FindWindowW` and `PostMessageW` have no thread affinity; null HWND is checked.
+    let hwnd: HWND = unsafe { FindWindowW(RAIL_CLASS, std::ptr::null()) };
+    if hwnd.is_null() {
+        return false;
+    }
+    unsafe { PostMessageW(hwnd, CAPTURE_HIDDEN_MSG, usize::from(hidden), 0) != 0 }
+}
+
+fn deliver_pending_capture_hidden() -> bool {
+    let pending = PENDING_CAPTURE_HIDDEN.load(SeqCst);
+    if pending == 0 {
+        return false;
+    }
+    let hidden = pending == 2;
+    if post_capture_hidden(hidden) {
+        let _ = PENDING_CAPTURE_HIDDEN.compare_exchange(pending, 0, SeqCst, SeqCst);
+        tracing::info!(hidden, "companion: delivered pending capture-hidden");
+        false
+    } else {
+        true
+    }
+}
+
+/// `%LOCALAPPDATA%\theuth\companion\settings.json` (`Theuth.Companion.Core.SettingsStore.DefaultPath`).
+fn companion_settings_path() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA")
+        .filter(|v| !v.is_empty())
+        .map(|base| {
+            PathBuf::from(base)
+                .join("theuth")
+                .join("companion")
+                .join("settings.json")
+        })
+}
+
+fn write_companion_settings_hidden_at(path: &std::path::Path, hidden: bool) -> anyhow::Result<()> {
+    let mut map = match std::fs::read(path) {
+        Ok(bytes) => serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(&bytes)
+            .unwrap_or_default(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::Map::new(),
+        Err(e) => return Err(e.into()),
+    };
+    map.insert(
+        "islandHiddenFromCapture".to_owned(),
+        serde_json::Value::Bool(hidden),
+    );
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut tmp = path.as_os_str().to_os_string();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    let data = serde_json::to_vec_pretty(&map)?;
+    std::fs::write(&tmp, data)?;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+fn write_companion_settings_hidden(hidden: bool) {
+    let Some(path) = companion_settings_path() else {
+        return;
+    };
+    if let Err(e) = write_companion_settings_hidden_at(&path, hidden) {
+        tracing::warn!(error = %e, path = %path.display(), "companion: write islandHiddenFromCapture");
+    }
 }
 
 /// Quit handshake, after the engine's `shutdown` and before the sidecar stops (and before the NSIS
@@ -274,7 +368,17 @@ fn watch(app: &AppHandle) {
         let mut delay = POLL;
         loop {
             tokio::time::sleep(delay).await;
-            let Ok((now_alive, launching)) = tauri::async_runtime::spawn_blocking(observe).await
+            let Ok((now_alive, launching, pending_capture)) =
+                tauri::async_runtime::spawn_blocking(|| {
+                    let (now_alive, launching) = observe();
+                    let pending_capture = if now_alive {
+                        deliver_pending_capture_hidden()
+                    } else {
+                        false
+                    };
+                    (now_alive, launching, pending_capture)
+                })
+                .await
             else {
                 return;
             };
@@ -288,7 +392,7 @@ fn watch(app: &AppHandle) {
                     return;
                 }
             }
-            delay = next_poll(delay, now_alive, launching, changed);
+            delay = next_poll(delay, now_alive, launching || pending_capture, changed);
         }
     });
 }
@@ -360,5 +464,24 @@ mod tests {
             matches!(child.try_wait(), Ok(Some(_))),
             "starting child should have exited"
         );
+    }
+
+    #[test]
+    fn write_companion_settings_hidden_preserves_other_keys() {
+        let dir = std::env::temp_dir().join(format!("theuth-cap-test-{}", std::process::id()));
+        let path = dir.join("settings.json");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            &path,
+            r#"{"railSide":"right","islandHiddenFromCapture":true}"#,
+        )
+        .unwrap();
+        write_companion_settings_hidden_at(&path, false).unwrap();
+        let v: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(v["railSide"], "right");
+        assert_eq!(v["islandHiddenFromCapture"], false);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

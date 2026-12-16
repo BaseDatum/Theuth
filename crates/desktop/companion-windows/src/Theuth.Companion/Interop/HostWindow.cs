@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using Theuth.Companion.Core;
 using Windows.Win32;
 using Windows.Win32.Foundation;
 using Windows.Win32.UI.WindowsAndMessaging;
@@ -19,6 +20,9 @@ internal sealed class HostWindow : IDisposable
     /// <summary>The tray icon's callback message (<c>uCallbackMessage</c>).</summary>
     public const uint TrayMessage = PInvoke.WM_APP + 1;
 
+    /// <summary>Desktop "Hidden from capture" toggle synced from <c>theuth-desktop</c> (<c>WM_APP + 2</c>).</summary>
+    public const uint CaptureHiddenMessage = CaptureHiddenWire.MessageId;
+
     private readonly WNDPROC proc; // referenced for the window's lifetime: the class holds a pointer to it
     private readonly uint taskbarCreated;
     private bool disposed;
@@ -27,6 +31,9 @@ internal sealed class HostWindow : IDisposable
 
     /// <summary><c>WM_CLOSE</c> (the shell's terminate, or a plain close): the companion quits, exit 0.</summary>
     public event Action? CloseRequested;
+
+    /// <summary><c>CaptureHiddenMessage</c> from <c>theuth-desktop</c>: update capture exclusion across all companion surfaces.</summary>
+    public event Action<bool>? CaptureHiddenRequested;
 
     /// <summary><c>WM_HOTKEY</c> with the registration id.</summary>
     public event Action<int>? Hotkey;
@@ -78,6 +85,13 @@ internal sealed class HostWindow : IDisposable
                     // Version 4: LOWORD(lParam) = the event, wParam = the anchor (GET_X/Y_LPARAM).
                     Tray?.Invoke((uint)(l.Value & 0xFFFF), new System.Drawing.Point(Win32.LoWord((nint)w.Value), Win32.HiWord((nint)w.Value)));
                     return default;
+                case CaptureHiddenMessage:
+                {
+                    var hidden = CaptureHiddenWire.Decode(w.Value);
+                    Log.Write($"host: CaptureHiddenMessage hidden={(hidden ? "true" : "false")}");
+                    CaptureHiddenRequested?.Invoke(hidden);
+                    return default;
+                }
                 case PInvoke.WM_CLOSE:
                     Log.Write("host: WM_CLOSE — quitting");
                     CloseRequested?.Invoke();
