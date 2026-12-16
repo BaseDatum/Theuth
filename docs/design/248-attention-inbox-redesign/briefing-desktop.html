@@ -1,0 +1,161 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>248 · Brief me — desktop</title><link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet"><script>if(location.hash.indexOf('dark')>=0){document.documentElement.classList.add('dark')}</script><style>
+:root{
+ --background:#ffffff;--foreground:#17171c;--muted:#f4f4f6;--muted-foreground:#6b6b76;--card:#ffffff;--border:#e6e6ea;
+ --primary:#1f1f27;--primary-foreground:#ffffff;--accent:#f1f0f5;--radius:10px;--font-sans:"Inter",ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;
+ --danger:#c2410c;--danger-bg:#fff1ea;--warn:#a16207;--warn-bg:#fef7e0;--ok:#15803d;--ok-bg:#eaf8ee;--layer:#fafafb;
+ --e-violet:#7c3aed;--e-amber:#d97706;--e-teal:#0d9488;--e-blue:#2563eb;--e-pink:#db2777;--e-slate:#64748b;
+}
+.dark{
+ --background:#111114;--foreground:#ececf1;--muted:#1b1b20;--muted-foreground:#9a9aa6;--card:#17171b;--border:#2a2a31;
+ --primary:#ececf1;--primary-foreground:#111114;--accent:#202027;--layer:#141418;
+ --danger:#fb923c;--danger-bg:#2a1a12;--warn:#facc15;--warn-bg:#262011;--ok:#4ade80;--ok-bg:#112418;
+ --e-violet:#a78bfa;--e-amber:#fbbf24;--e-teal:#2dd4bf;--e-blue:#60a5fa;--e-pink:#f472b6;--e-slate:#94a3b8;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--background);color:var(--foreground);font-family:var(--font-sans);font-size:13px;line-height:1.45;-webkit-font-smoothing:antialiased}
+.muted{color:var(--muted-foreground)} .mono{font-family:ui-monospace,"SF Mono",Menlo,monospace;font-size:12px}
+.row{display:flex;align-items:center;gap:8px}.col{display:flex;flex-direction:column}.grow{flex:1;min-width:0}
+.btn{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 11px;border-radius:calc(var(--radius) - 3px);border:1px solid var(--border);background:var(--card);color:var(--foreground);font:500 12.5px var(--font-sans);white-space:nowrap}
+.btn.primary{background:var(--primary);color:var(--primary-foreground);border-color:var(--primary)}
+.btn.ghost{border-color:transparent;background:transparent;color:var(--muted-foreground)}
+.btn.danger{color:var(--danger)}
+.kbd{font:500 10.5px ui-monospace,Menlo,monospace;color:var(--muted-foreground);border:1px solid var(--border);border-bottom-width:2px;border-radius:4px;padding:0 4px;margin-left:2px}
+.tag{display:inline-flex;align-items:center;height:18px;padding:0 6px;border-radius:5px;font:600 10px var(--font-sans);letter-spacing:.04em;text-transform:uppercase}
+.tag.danger{background:var(--danger-bg);color:var(--danger)} .tag.warn{background:var(--warn-bg);color:var(--warn)} .tag.ok{background:var(--ok-bg);color:var(--ok)}
+.tag.soft{background:var(--muted);color:var(--muted-foreground)}
+.chip{display:inline-flex;align-items:center;gap:5px;height:22px;padding:0 8px;border-radius:999px;background:var(--muted);color:var(--muted-foreground);font-size:11.5px;font-weight:500}
+.dot{width:8px;height:8px;border-radius:50%;display:inline-block;flex:none}
+.glyph{width:22px;height:22px;border-radius:6px;display:inline-flex;align-items:center;justify-content:center;color:#fff;font-size:11px;font-weight:700;flex:none}
+.harness{font:500 10.5px ui-monospace,Menlo,monospace;color:var(--muted-foreground);border:1px solid var(--border);border-radius:4px;padding:0 4px}
+.card{background:var(--card);border:1px solid var(--border);border-radius:var(--radius)}
+.lane-h{display:flex;align-items:baseline;gap:8px;margin:22px 0 10px}
+.lane-h h2{font-size:13px;margin:0;font-weight:650;letter-spacing:.01em}
+.lane-h .n{font-weight:600;color:var(--muted-foreground)}
+.effort{overflow:hidden;margin-bottom:12px;position:relative}
+.effort:before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;background:var(--ec)}
+.eh{display:flex;align-items:center;gap:10px;padding:10px 14px 10px 16px;border-bottom:1px solid var(--border);background:var(--layer)}
+.eh .name{font-weight:650;font-size:13.5px}
+.chain{font-size:11.5px;color:var(--muted-foreground)} .chain b{color:var(--foreground);font-weight:600}
+.why{margin-left:auto;font-size:11.5px;font-weight:600;color:var(--danger);white-space:nowrap}
+.why.calm{color:var(--muted-foreground);font-weight:500}
+.req{padding:12px 14px 12px 16px;border-bottom:1px solid var(--border)} .req:last-child{border-bottom:0}
+.req.sel{background:var(--accent);box-shadow:inset 2px 0 0 var(--primary)}
+.asker{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.asker .role{font-weight:650;font-size:13px}
+.status{color:var(--muted-foreground);font-size:12px;font-style:italic}
+.prog{font:600 11px var(--font-sans);color:var(--muted-foreground);background:var(--muted);border-radius:4px;padding:0 5px}
+.ask{font-size:14px;margin:6px 0 4px;font-weight:500;line-height:1.4}
+.ask code,.mono-in{font-family:ui-monospace,Menlo,monospace;font-size:12.5px;background:var(--muted);padding:1px 5px;border-radius:4px}
+.out{display:grid;grid-template-columns:auto 1fr;gap:2px 8px;font-size:12px;color:var(--muted-foreground);margin:4px 0 8px}
+.out b{color:var(--foreground);font-weight:600}
+.assist{display:flex;align-items:center;gap:8px;margin-bottom:8px;font-size:11.5px}
+.double{display:inline-flex;gap:5px;align-items:center;color:var(--muted-foreground)}
+.double i{font-style:normal;font-weight:600;color:var(--foreground)}
+.acts{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.behind{margin-top:8px;font-size:11.5px;color:var(--muted-foreground);display:flex;gap:6px;align-items:center}
+.behind:before{content:"";width:10px;height:10px;border-left:1.5px solid var(--border);border-bottom:1.5px solid var(--border);border-bottom-left-radius:4px;margin:-6px 2px 0 4px}
+.line{display:flex;align-items:center;gap:8px;padding:9px 14px 9px 16px;border-bottom:1px solid var(--border);font-size:12.5px}
+.line:last-child{border-bottom:0}
+
+body{min-height:100vh}
+.app{display:grid;grid-template-columns:330px 1fr 340px;min-height:100vh}
+.left{border-right:1px solid var(--border);background:var(--layer);padding:22px;display:flex;flex-direction:column;align-items:center}
+.orb{width:150px;height:150px;border-radius:50%;margin:30px 0 14px;background:radial-gradient(circle at 35% 30%,#c4b5fd,#7c3aed 55%,#3b0764);box-shadow:0 0 0 10px rgba(124,58,237,.12),0 0 0 22px rgba(124,58,237,.06)}
+.phase{font-size:12px;color:var(--muted-foreground);font-weight:500}
+.sub{margin-top:18px;text-align:center;font-size:15px;line-height:1.45;font-weight:500}
+.sub.me{color:var(--muted-foreground);font-size:13.5px;font-weight:400;margin-top:12px}
+.wave{display:flex;gap:3px;align-items:center;height:26px;margin-top:10px}
+.wave i{display:block;width:3px;border-radius:2px;background:var(--e-violet)}
+.ctl{display:flex;gap:8px;margin-top:auto}
+.mid{padding:20px 28px}
+.mid h1{font-size:18px;margin:0}
+.blk{margin-top:14px;padding:14px 16px}
+.blk .hd{display:flex;align-items:center;gap:8px;font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted-foreground);font-weight:600;margin-bottom:8px}
+.say{font-size:14.5px;line-height:1.65}
+.s{border-bottom:1.5px dotted var(--ec,var(--border));padding-bottom:1px}
+.ref{display:inline-flex;align-items:center;gap:3px;font:500 10px ui-monospace,Menlo,monospace;color:var(--muted-foreground);background:var(--muted);border-radius:4px;padding:0 4px;margin:0 2px;vertical-align:2px}
+.meter{display:flex;gap:10px;font-size:11.5px;color:var(--muted-foreground);margin-top:10px;flex-wrap:wrap}
+.meter b{color:var(--foreground)}
+.heard{display:flex;gap:10px;align-items:flex-start;margin-top:12px}
+.av{width:26px;height:26px;border-radius:50%;background:var(--primary);color:var(--primary-foreground);display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:700;flex:none}
+.bubble{background:var(--muted);border-radius:12px;padding:8px 12px;font-size:14px}
+.cls{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px;font-size:11.5px}
+.lab{border:1px solid var(--border);border-radius:999px;padding:1px 8px;color:var(--muted-foreground)}
+.lab.win{border-color:var(--primary);color:var(--foreground);font-weight:600}
+.confirm{border:1.5px solid var(--danger);background:var(--danger-bg);border-radius:var(--radius);padding:12px 14px;margin-top:12px}
+.undo{display:flex;align-items:center;gap:10px;margin-top:12px;border:1px solid var(--border);border-radius:var(--radius);padding:10px 12px;background:var(--card)}
+.bar{height:4px;border-radius:2px;background:var(--muted);flex:1;overflow:hidden}.bar i{display:block;height:100%;width:60%;background:var(--ok)}
+.right{border-left:1px solid var(--border);background:var(--layer);padding:20px 18px}
+.q{display:flex;gap:9px;align-items:flex-start;padding:9px 0;border-bottom:1px solid var(--border);font-size:12.5px}
+.q:last-child{border-bottom:0}
+.st{font-size:10.5px;font-weight:700;width:58px;flex:none;text-transform:uppercase;letter-spacing:.04em;padding-top:2px}
+.st.done{color:var(--ok)}.st.now{color:var(--e-violet)}.st.next{color:var(--muted-foreground)}.st.scr{color:var(--warn)}
+</style></head><body>
+<div class="app">
+ <aside class="left">
+  <div class="row" style="width:100%"><span class="tag ok">● Live</span><span class="phase">Briefing · desktop Talk · 1:12</span><span class="grow"></span><span class="harness">AEC on</span></div>
+  <div class="orb"></div>
+  <div class="phase">Listening — say allow, deny, more, later…</div>
+  <div class="wave"><i style="height:6px"></i><i style="height:12px"></i><i style="height:20px"></i><i style="height:14px"></i><i style="height:24px"></i><i style="height:10px"></i><i style="height:18px"></i><i style="height:8px"></i><i style="height:22px"></i><i style="height:16px"></i><i style="height:6px"></i><i style="height:12px"></i><i style="height:20px"></i><i style="height:10px"></i><i style="height:4px"></i></div>
+  <div class="sub">“…Keep, or remove?”</div>
+  <div class="sub me">You: “keep it, and tell it to put the removal on the v2.45 milestone”</div>
+  <div class="ctl"><button class="btn">⏸ Pause</button><button class="btn">⏭ Skip</button><button class="btn">↶ Undo</button><button class="btn danger">End</button></div>
+  <div class="muted" style="font-size:11.5px;margin-top:10px;text-align:center">Hold the voice key to talk when there is no echo cancellation.</div>
+ </aside>
+
+ <main class="mid">
+  <div class="row"><h1>Brief me</h1><span class="muted">· transcript</span><span class="grow"></span><span class="chip">template + polish · validator passed</span></div>
+
+  <div class="card blk">
+   <div class="hd">Overview <span class="grow"></span><span>71 words · 27 s of 30</span></div>
+   <div class="say">
+    <span class="s">Four things have agents stopped on you; three more can wait.</span><span class="ref">lane counts</span>
+    <span class="s" style="--ec:var(--e-violet)">Vault redesign: Build fixer wants to delete the target folder for a clean build, and Test runner is waiting on it;</span><span class="ref">approval:7f2 · ask_line · waiting_behind</span>
+    <span class="s" style="--ec:var(--e-violet)">Migration writer has a question.</span><span class="ref">ask:91c</span>
+    <span class="s" style="--ec:var(--e-amber)">Release 2.44: Release captain wants to push the tag to bd.</span><span class="ref">approval:7f9</span>
+    <span class="s" style="--ec:var(--e-blue)">One secret, for Channel setup, needs your screen.</span><span class="ref">secret:c04</span>
+    <span class="s">Start with Build fixer?</span>
+   </div>
+  </div>
+
+  <div class="card blk" style="--ec:var(--e-violet)">
+   <div class="hd"><span class="glyph" style="background:var(--e-violet);width:16px;height:16px;font-size:9px">◆</span> Item 1 of 4 · Build fixer <span class="grow"></span><span>38 words · 15 s</span></div>
+   <div class="say">
+    <span class="s">Build fixer, on Vault redesign,</span><span class="ref">asker.role · effort.name</span>
+    <span class="s">wants to run rm -rf target for a clean rebuild — about six minutes.</span><span class="ref">ask_line</span>
+    <span class="s">Allow, and it continues and Test runner resumes. Deny, and it stops.</span><span class="ref">outcomes</span>
+    <span class="s">Your double says allow.</span><span class="ref">double</span>
+    <span class="s">Allow or deny?</span>
+   </div>
+   <div class="heard"><span class="av">You</span><div class="grow"><div class="bubble">“allow”</div>
+    <div class="cls"><span class="muted">decision model ·</span><span class="lab win">allow 0.97</span><span class="lab">deny 0.01</span><span class="lab">answer + note 0.01</span><span class="lab">more</span><span class="lab">later</span></div></div></div>
+   <div class="confirm">
+    <div class="row"><span class="tag danger">Destructive</span><b>Read-back before acting</b></div>
+    <div class="say" style="margin-top:6px">“Delete the target folder — allow, right?”</div>
+    <div class="row" style="margin-top:8px"><button class="btn primary">Yes — allow</button><button class="btn">No</button><span class="muted" style="font-size:12px">or say “yes” / “no”</span></div><div style="margin-top:8px;font-size:13px">You: “yes” → <b style="color:var(--ok)">Allowed</b> <span class="muted">· earcon + “Allowed.” · not undoable once rm runs</span></div>
+   </div>
+  </div>
+
+  <div class="card blk" style="--ec:var(--e-violet)">
+   <div class="hd"><span class="glyph" style="background:var(--e-violet);width:16px;height:16px;font-size:9px">◆</span> Item 2 of 4 · Migration writer <span class="grow"></span><span>33 words · 13 s</span></div>
+   <div class="say muted">“Migration writer, also on Vault redesign, asks: keep the v1 export endpoint for one more release, or remove it now? Removing it drops two integration tests and the export v1 flag. Keep, or remove?”</div>
+   <div class="heard"><span class="av">You</span><div class="grow"><div class="bubble">“keep it, and tell it to put the removal on the v2.45 milestone”</div>
+    <div class="cls"><span class="muted">decision model ·</span><span class="lab win">answer + note: keep one release 0.91</span><span class="lab">keep one release 0.06</span><span class="lab">talk to the agent</span></div></div></div>
+   <div class="undo"><span style="color:var(--ok);font-weight:700">✓</span><div class="grow" style="font-size:13px"><b>Kept one release</b> · note sent to Migration writer: <span class="muted">“put the removal on the v2.45 milestone”</span></div><div class="bar" style="max-width:90px"><i></i></div><button class="btn">Undo 3 s</button></div>
+  </div>
+ </main>
+
+ <aside class="right">
+  <div style="font-weight:650;font-size:13px;margin-bottom:6px">Queue</div>
+  <div class="q"><span class="st done">Done</span><div><span class="dot" style="background:var(--e-violet)"></span> <b>Build fixer</b> — allowed after read-back</div></div>
+  <div class="q"><span class="st now">Now</span><div><span class="dot" style="background:var(--e-violet)"></span> <b>Migration writer</b> — kept one release + note<div class="muted" style="font-size:11.5px">undo window 3 s</div></div></div>
+  <div class="q"><span class="st next">Next</span><div><span class="dot" style="background:var(--e-amber)"></span> <b>Release captain</b> — push to bd <span class="tag warn">read-back</span></div></div>
+  <div class="q"><span class="st scr">Screen</span><div><span class="dot" style="background:var(--e-blue)"></span> <b>Channel setup</b> — secret<div class="muted" style="font-size:11.5px">never by voice · stays in lane 1</div></div></div>
+  <div class="q"><span class="st next">Ask</span><div class="muted">3 more can wait — “keep going?” at the end of lane 1</div></div>
+  <div style="font-weight:650;font-size:13px;margin:22px 0 6px">Say</div>
+  <div class="muted" style="font-size:12.5px;line-height:1.9">allow · deny · option name · <b style="color:var(--foreground)">more</b> · repeat · skip · later / tomorrow · talk to it · let theuth decide · undo · go back · stop</div>
+  <div style="font-weight:650;font-size:13px;margin:22px 0 6px">Recap so far</div>
+  <div class="muted" style="font-size:12.5px">1 allowed · 1 kept with a note · 0 for later · 1 needs your screen</div>
+ </aside>
+</div>
+</body></html>

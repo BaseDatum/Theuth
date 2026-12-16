@@ -226,11 +226,11 @@ describe('restart with profiles', () => {
   })
 
   test("the engine's refusal shows inline and the chat does not navigate", async () => {
-    api.session_restart_with_profiles.mockRejectedValueOnce(new Error('owner chats always resolve to Everything; narrower profiles are refused'))
+    api.session_restart_with_profiles.mockRejectedValueOnce(new Error('root theuth desk always resolves to Everything; narrower profiles are refused'))
     await openRestart()
     await click(primary())
     await flush()
-    expect(choose().querySelector('[role=alert]')?.textContent).toContain('owner chats always resolve to Everything')
+    expect(choose().querySelector('[role=alert]')?.textContent).toContain('root theuth desk always resolves to Everything')
     expect(navigate).not.toHaveBeenCalled()
     expect(primary().disabled).toBe(false)
   })
@@ -282,10 +282,12 @@ describe('on a phone', () => {
 
 describe('what the engine locks', () => {
   const row = (over: Partial<Parameters<typeof lockedToEverything>[0] & object> = {}) => ({ parent: null, desk: null, kind: 'chat' as const, stream_of: null, ...over })
-  test('the root theuth desk and an owner-shaped top-level chat are locked; subagents, desk agents and streams are not', () => {
-    expect(lockedToEverything(row())).toBe(true)
-    expect(lockedToEverything(row({ kind: 'ask' }))).toBe(true)
+  test('only the root theuth desk is locked; owner chats, subagents, desk agents and streams are not', () => {
     expect(lockedToEverything(row({ desk: 'theuth', kind: 'system' }))).toBe(true)
+    expect(lockedToEverything(row({ desk: 'theuth' }))).toBe(true)
+    expect(lockedToEverything(row())).toBe(false)
+    expect(lockedToEverything(row({ kind: 'ask' }))).toBe(false)
+    expect(lockedToEverything(row({ parent: 'p1', desk: 'theuth' }))).toBe(false)
     expect(lockedToEverything(row({ parent: 'p1' }))).toBe(false)
     expect(lockedToEverything(row({ desk: 'ops' }))).toBe(false)
     expect(lockedToEverything(row({ stream_of: 's1', kind: 'stream' }))).toBe(false)

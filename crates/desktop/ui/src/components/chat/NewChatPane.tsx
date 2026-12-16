@@ -2,12 +2,15 @@ import { Capability, Unavailable, useSupported, useQuerySupport } from '@/rpc/ca
 import { privateRequirements, endlessRequirements, logRequirements } from './requirements'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type UseNavigateResult, useNavigate } from '@tanstack/react-router'
-import { Box, Check, ChevronDown, ChevronRight, Cpu, Folder, HatGlasses, Loader2, Plus, Pyramid } from 'lucide-react'
+import { Box, Check, ChevronDown, ChevronRight, Cpu, Folder, HatGlasses, Loader2, Plus, Pyramid, SlidersHorizontal } from 'lucide-react'
 import { createContext, type ReactNode, useContext, useEffect, useId, useRef, useState } from 'react'
 import { Composer, type DraftCreate } from '@/components/chat/Composer'
 import { ModeInfo } from '@/components/chat/ModeInfo'
 import { ModePicker } from '@/components/chat/ModePicker'
 import { Header } from '@/components/chat/Header'
+import { loadoutLabel } from '@/components/chat/loadout/queries'
+import { formatTokens, profileDisplayName } from '@/components/profiles/format'
+import { useProfiles, useProfilesSupported } from '@/components/profiles/queries'
 import { EclipseMark } from '@/components/Mark'
 import { LinkBanner } from '@/components/link/LinkFailure'
 import { useArchivedProjectNames, useProjects } from '@/components/chat/ProjectPicker'
@@ -70,11 +73,13 @@ function PickerLabel({ children }: { children: ReactNode }) {
 
 function PickerItem({
   disabled,
+  keepOpen = false,
   className,
   onSelect,
   children,
 }: {
   disabled?: boolean
+  keepOpen?: boolean
   className?: string
   onSelect(): void
   children: ReactNode
@@ -90,7 +95,7 @@ function PickerItem({
           className,
         )}
         onClick={() => {
-          close()
+          if (!keepOpen) close()
           onSelect()
         }}
       >
@@ -99,7 +104,14 @@ function PickerItem({
     )
   }
   return (
-    <DropdownMenuItem disabled={disabled} onSelect={onSelect} className={cn('pointer-coarse:min-h-11', className)}>
+    <DropdownMenuItem
+      disabled={disabled}
+      onSelect={(e) => {
+        if (keepOpen) e.preventDefault()
+        onSelect()
+      }}
+      className={cn('pointer-coarse:min-h-11', className)}
+    >
       {children}
     </DropdownMenuItem>
   )
@@ -381,6 +393,94 @@ function NewChatProjectMenu({
   )
 }
 
+/**
+ * Compact borderless Tool Profile picker for the new-chat control row (same SlidersHorizontal icon as `LoadoutChip`).
+ * Owner chats default to Everything (`value` empty -> `profiles` omitted from `create_session`) and can pick or stack
+ * one or more saved profiles before sending the first message.
+ */
+export function NewChatProfileMenu({
+  id,
+  value,
+  onChange,
+  disabled = false,
+}: {
+  id?: string
+  value: readonly string[]
+  onChange(v: string[] | undefined): void
+  disabled?: boolean
+}) {
+  const supported = useProfilesSupported()
+  const profiles = useProfiles()
+  if (!supported) return null
+  const selected = value.filter((n) => n.trim() !== '')
+  const chosenText = selected.length > 0 ? loadoutLabel({ is_everything: false, profiles: selected }) : 'Everything'
+  const label = `Profile: ${chosenText}`
+  const listed = (profiles.data ?? []).filter((p) => p.name !== 'everything')
+  const listedNames = new Set(listed.map((p) => p.name))
+  const unknownSelected = selected.filter((name) => !listedNames.has(name))
+  const toggle = (name: string) => {
+    const next = selected.includes(name) ? selected.filter((n) => n !== name) : [...selected, name]
+    onChange(next.length > 0 ? next : undefined)
+  }
+  return (
+    <IconPickerMenu
+      id={id}
+      title="Tool profile"
+      ariaLabel={label}
+      tooltip={label}
+      active={selected.length > 0}
+      activeValue={selected.length > 0 ? chosenText : undefined}
+      disabled={disabled}
+      contentClassName="w-[min(22rem,calc(100vw-2rem))]"
+      trigger={<SlidersHorizontal className="size-4 shrink-0" aria-hidden="true" />}
+    >
+      <PickerLabel>Tool profile</PickerLabel>
+      <PickerItem onSelect={() => onChange(undefined)} className="items-start gap-2.5">
+        <span className="min-w-0 flex-1">
+          <span className="block font-medium">Everything</span>
+          <span className="block truncate text-xs text-fg-secondary">Default · all tool groups, skills, and MCP servers</span>
+        </span>
+        {selected.length === 0 && <Check className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />}
+      </PickerItem>
+      <PickerSeparator />
+      {profiles.isPending ? (
+        <p role="status" className="px-2 py-1.5 text-xs text-fg-tertiary">Loading profiles…</p>
+      ) : profiles.isError ? (
+        <p role="alert" className="px-2 py-1.5 text-xs text-danger">Could not load profiles: {errorText(profiles.error)}</p>
+      ) : listed.length === 0 && unknownSelected.length === 0 ? (
+        <p className="px-2 py-1.5 text-xs text-fg-tertiary">No custom profiles saved yet.</p>
+      ) : (
+        <>
+          {listed.map((p) => {
+            const on = selected.includes(p.name)
+            return (
+              <PickerItem key={p.name} keepOpen onSelect={() => toggle(p.name)} className="items-start gap-2.5">
+                <span className="min-w-0 flex-1">
+                  <span className="block font-medium">{profileDisplayName(p.name)}</span>
+                  {p.description && <span className="block truncate text-xs text-fg-secondary">{p.description}</span>}
+                </span>
+                <span className="mt-0.5 flex shrink-0 items-center gap-1.5 text-xs text-fg-tertiary tabular-nums">
+                  <span title={`measured for ${p.token_model}`}>{formatTokens(p.token_size)}</span>
+                  {on && <Check className="size-3.5 text-foreground" aria-hidden="true" />}
+                </span>
+              </PickerItem>
+            )
+          })}
+          {unknownSelected.map((name) => (
+            <PickerItem key={name} keepOpen onSelect={() => toggle(name)} className="items-start gap-2.5">
+              <span className="min-w-0 flex-1">
+                <span className="block font-medium">{profileDisplayName(name)}</span>
+                <span className="block truncate text-xs text-warning">Profile not found on this engine</span>
+              </span>
+              <Check className="mt-0.5 size-3.5 shrink-0 text-foreground" aria-hidden="true" />
+            </PickerItem>
+          ))}
+        </>
+      )}
+    </IconPickerMenu>
+  )
+}
+
 /** 183 §12.5 / mock panel 5: one machine a new chat can start on; `id` `null` is this machine (the default). */
 export type MachineRow = { id: string | null; name: string; detail: string; status: string; online: boolean; syncing?: boolean; repos: string[] }
 
@@ -451,6 +551,7 @@ export function pickMachine(engine: string | null): void {
     draft.resetPick()
     if (draft.settings.create?.advisor) draft.setCreate({ advisor: null })
     if (draft.settings.create?.harness) draft.setCreate({ harness: null })
+    if (draft.settings.create?.profiles?.length) draft.setCreate({ profiles: undefined })
   }
   target.set({ engine, cwd: null })
 }
@@ -485,7 +586,7 @@ export function pickHarness(harness: string | null): void {
   draft.resetPick()
   draft.setCreate(
     next
-      ? { harness: next, retention: 'durable', view: null, advisor: null, memory: undefined }
+      ? { harness: next, retention: 'durable', view: null, advisor: null, memory: undefined, profiles: undefined }
       : { harness: null },
   )
 }
@@ -983,12 +1084,14 @@ export function NewChat({
     : create?.memory !== undefined || mode !== defaultMode || mode !== 'epochs'
       ? mode
       : undefined
+  const profiles = caps.can('toolset') && create?.profiles?.length ? create.profiles : undefined
   const draft: DraftCreate = {
     private: priv,
     project: project?.trim() || null,
     memory: draftMemory,
     harness,
     ...(create?.environments !== undefined ? { environments: create.environments } : {}),
+    ...(profiles ? { profiles } : {}),
     ...(meshId !== undefined ? { meshId } : {}),
     ...(needsMeshChoice ? { needsMeshChoice: true } : {}),
     ...(syncingNote ? { waitingReason: syncingNote } : {}),
@@ -1014,6 +1117,8 @@ export function NewChat({
             rememberProject(activeLens.id, picked)
             setCreate({ project: picked })
           }}
+          profiles={profiles ?? []}
+          onProfiles={(next) => setCreate({ profiles: next })}
           memory={mode}
           onMemory={(memory) => setCreate({ memory })}
           harness={harness}
@@ -1127,6 +1232,8 @@ export function CreateOptions({
   onPriv,
   project,
   onProject,
+  profiles = [],
+  onProfiles,
   memory,
   onMemory,
   harness = null,
@@ -1138,6 +1245,8 @@ export function CreateOptions({
   onPriv(v: boolean): void
   project: string | null
   onProject(v: string | null): void
+  profiles?: readonly string[]
+  onProfiles?: (v: string[] | undefined) => void
   memory: MemoryMode
   onMemory(v: MemoryMode): void
   harness?: string | null
@@ -1151,8 +1260,10 @@ export function CreateOptions({
   const caps = sessionCaps(harness)
   const allowPrivate = caps.can('privateRetention')
   const allowMemory = caps.can('sessionMemory')
+  const allowProfiles = caps.can('toolset')
   // Two draft panes may be open at once; label ids must not collide.
   const pid = useId()
+  const profId = useId()
   const supported = useSupported(endlessRequirements)
   const logSupported = useSupported(logRequirements)
   const effectiveMemory: MemoryMode = priv && memory === 'log' ? 'epochs' : memory
@@ -1192,6 +1303,14 @@ export function CreateOptions({
           </Capability>
         )}
         <NewChatProjectMenu id={pid} value={project} onChange={onProject} />
+        {allowProfiles && (
+          <NewChatProfileMenu
+            id={profId}
+            value={profiles}
+            onChange={(next) => onProfiles?.(next)}
+            disabled={opening !== null}
+          />
+        )}
         {target}
       </div>
       {allowMemory && (

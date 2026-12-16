@@ -458,3 +458,35 @@ test('CreateOptions centers its wrapping control row horizontally under the comp
   expect(html).toContain('class="mx-auto mt-2 w-full max-w-[768px] px-4 text-sm"')
   expect(html).toContain('class="flex min-h-7 flex-wrap items-center justify-center gap-1 text-fg-secondary"')
 })
+
+test('CreateOptions shows the tool profile picker for owner chats and hides it for external harnesses', () => {
+  const defaultHtml = render({})
+  expect(defaultHtml).toMatch(/data-variant="ghost"[^>]*aria-label="Profile: Everything"[^>]*>.*lucide-sliders-horizontal.*lucide-chevron-down/s)
+  expect(defaultHtml).not.toContain('data-active-dot=""')
+
+  const pickedHtml = render({ profiles: ['coding'], onProfiles() {} })
+  expect(pickedHtml).toContain('aria-label="Profile: Coding"')
+  expect(pickedHtml).toContain('data-active-dot=""')
+
+  const stackedHtml = render({ profiles: ['coding', 'research'], onProfiles() {} })
+  expect(stackedHtml).toContain('aria-label="Profile: Coding + Research"')
+  expect(stackedHtml).toContain('data-active-dot=""')
+
+  const harnessHtml = render({ harness: 'omp', profiles: ['coding'], onProfiles() {} })
+  expect(harnessHtml).not.toContain('aria-label="Profile:')
+})
+
+test('createOptions and openDraftSession forward chosen profiles into create_session, omit them for Everything, and drop them for external harnesses', async () => {
+  expect('profiles' in createOptions(PLAIN_DRAFT)).toBe(false)
+  expect('profiles' in createOptions({ ...PLAIN_DRAFT, profiles: [] })).toBe(false)
+  expect(createOptions({ ...PLAIN_DRAFT, profiles: ['coding'] })).toMatchObject({ profiles: ['coding'] })
+  expect(createOptions({ ...PLAIN_DRAFT, profiles: ['coding', 'research'] })).toMatchObject({ profiles: ['coding', 'research'] })
+  expect('profiles' in createOptions({ ...PLAIN_DRAFT, harness: 'omp', profiles: ['coding'] })).toBe(false)
+
+  const calls: CreateSessionOptions[] = []
+  const api = { create_session: async (o: CreateSessionOptions) => (calls.push(o), { session: 's-prof' }), new_session: async () => 'plain' } as unknown as Api
+  useDrafts.getState().setCreate({ profiles: ['coding'] })
+  await openDraftSession(api, createOptions({ ...PLAIN_DRAFT, profiles: ['coding'] }))
+  expect(calls[0]).toMatchObject({ profiles: ['coding'] })
+  expect(useDrafts.getState().settings.create?.profiles).toBeUndefined()
+})
