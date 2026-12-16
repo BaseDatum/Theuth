@@ -4,10 +4,11 @@ use agent::rpc_session_state::RpcSessionTrackExt;
 use agent::rpc_support::RpcServerExt;
 use agent::rpc_support::{cost_service, owner_root};
 use agent::{
-    AgentInfo, Agents, CloseResult, DeleteSession, LeaveSession, ListAgents, ListProjectStyles,
-    ListSessions, LoadSession, Loaded, OwnerStopSubagent, PinSession, ProjectStyle, ResumePrivate,
-    SessionCost, SessionCostQuery, SessionOpen, SessionSummary, SetProjectStyle, SetSessionProject,
-    SpendReport, SpendReportQuery, StopChildReceipt, UnloadSession, UserRenameSession,
+    AgentInfo, Agents, ArchiveFinishedSubagents, ArchiveFinishedSubagentsResult, CloseResult,
+    DeleteSession, LeaveSession, ListAgents, ListProjectStyles, ListSessions, LoadSession, Loaded,
+    OwnerStopSubagent, PinSession, ProjectStyle, ResumePrivate, SessionCost, SessionCostQuery,
+    SessionOpen, SessionSummary, SetProjectStyle, SetSessionProject, SpendReport, SpendReportQuery,
+    StopChildReceipt, UnloadSession, UserRenameSession,
 };
 use jsonrpsee::Extensions;
 use jsonrpsee::core::{RpcResult, async_trait};
@@ -100,6 +101,18 @@ pub trait AgentSessionsApi {
         force: Option<bool>,
         kill_jobs: Option<bool>,
     ) -> RpcResult<StopChildReceipt>;
+    /// Bulk-archive every finished, idle subagent child under `session` at once,
+    /// leaving running, waiting, or otherwise live subagents (including any with
+    /// live background jobs, PTYs, pending reminders, open waits, checked-out
+    /// tasks, or live descendants) untouched. Archived subagents leave the
+    /// sidebar, `list_agents`, and default `discover_peers` results while
+    /// remaining searchable and restorable via `archive_session(child, false)`
+    /// or by messaging them.
+    #[method(name = "archive_finished_subagents", with_extensions)]
+    async fn archive_finished_subagents(
+        &self,
+        session: SessionId,
+    ) -> RpcResult<ArchiveFinishedSubagentsResult>;
     /// Rebind a private root to this connection within the reconnect window
     /// (51 §4.3): same `view`, the current `lease_secret`; rotates the secret.
     #[method(name = "resume_private", with_extensions)]
@@ -294,6 +307,32 @@ impl AgentSessionsApiServer for Server {
                 session,
                 force: force.unwrap_or(false),
                 kill_jobs: kill_jobs.unwrap_or(true),
+            },
+        )
+        .await
+    }
+
+    async fn archive_finished_subagents(
+        &self,
+        ext: &Extensions,
+        session: SessionId,
+    ) -> RpcResult<ArchiveFinishedSubagentsResult> {
+        rpc_core::owner(ext)?;
+        if forward::hooks_installed() {
+            self.authorize_fwd(ext, session).await?;
+            if let Some(r) =
+                forward::route(ext, session, "archive_finished_subagents", (session,)).await?
+            {
+                return Ok(r);
+            }
+        } else {
+            self.authorize(ext, session).await?;
+        }
+        ask::<Agents, _>(
+            agent::AGENT_ACTOR,
+            ArchiveFinishedSubagents {
+                session,
+                caller: None,
             },
         )
         .await

@@ -54248,6 +54248,36 @@
         ],
         "type": "object"
       },
+      "method.agent.output.ArchiveFinishedSubagentsResult": {
+        "description": "Result of [`crate::ArchiveFinishedSubagents`] / `archive_finished_subagents`.",
+        "properties": {
+          "archived": {
+            "description": "Session IDs of the subagent children archived by this call.",
+            "items": {
+              "$ref": "#/components/schemas/method.agent.output.SessionId"
+            },
+            "type": "array"
+          },
+          "count": {
+            "description": "Number of subagent children archived (`archived.len()`).",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "skipped_live": {
+            "description": "Number of non-archived subagent children left untouched because they\nare still running, waiting, holding live jobs/PTYs/reminders/checkouts,\nor have live descendants.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "archived",
+          "count",
+          "skipped_live"
+        ],
+        "type": "object"
+      },
       "method.agent.output.AskStarted": {
         "description": "`notebook_ask` reply.",
         "properties": {
@@ -69073,6 +69103,36 @@
         "required": [
           "global",
           "session"
+        ],
+        "type": "object"
+      },
+      "method.agent.receiver.ArchiveFinishedSubagentsResult": {
+        "description": "Result of [`crate::ArchiveFinishedSubagents`] / `archive_finished_subagents`.",
+        "properties": {
+          "archived": {
+            "description": "Session IDs of the subagent children archived by this call.",
+            "items": {
+              "$ref": "#/components/schemas/method.agent.receiver.SessionId"
+            },
+            "type": "array"
+          },
+          "count": {
+            "description": "Number of subagent children archived (`archived.len()`).",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "skipped_live": {
+            "description": "Number of non-archived subagent children left untouched because they\nare still running, waiting, holding live jobs/PTYs/reminders/checkouts,\nor have live descendants.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "archived",
+          "count",
+          "skipped_live"
         ],
         "type": "object"
       },
@@ -186551,6 +186611,32 @@
       "x-theuth-audience": "owner",
       "x-theuth-namedParams": true,
       "x-theuth-owner": "environments"
+    },
+    {
+      "name": "archive_finished_subagents",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "session",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.agent.input.SessionId"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.agent.output.ArchiveFinishedSubagentsResult"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.agent.receiver.ArchiveFinishedSubagentsResult"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "agent"
     },
     {
       "name": "archive_session",

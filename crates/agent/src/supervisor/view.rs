@@ -700,11 +700,15 @@ impl View {
             items.insert(s, list);
         }
 
+        let is_archived_child = |cur: SessionId| {
+            rows.get(&cur)
+                .is_some_and(|r| r.parent.is_some() && r.kind != SessionKind::Stream && r.archived)
+        };
         // 6. Recursive child propagation: any active non-advisor session keeps its parent active
         // (and so on up the tree, capped at 64 hops against cycles).
         let mut queue: Vec<(SessionId, u8)> = active_set.iter().copied().map(|s| (s, 0)).collect();
         while let Some((child, hops)) = queue.pop() {
-            if hops >= 64 || is_advisor(child) {
+            if hops >= 64 || is_advisor(child) || is_archived_child(child) {
                 continue;
             }
             if let Some((parent, _)) = parent_and_name(child)
@@ -716,7 +720,7 @@ impl View {
         }
         let active_snapshot: Vec<SessionId> = active_set.iter().copied().collect();
         for child in active_snapshot {
-            if is_advisor(child) {
+            if is_advisor(child) || is_archived_child(child) {
                 continue;
             }
             if let Some((parent, name)) = parent_and_name(child)
@@ -995,16 +999,45 @@ impl View {
         }
     }
 
-    /// [`AgentInfo`] for every descendant of `session`, store rows in
-    /// pre-order plus live state (design doc 19 §2.1).
+    /// [`AgentInfo`] for every non-archived descendant of `session`, store rows
+    /// in pre-order plus live state (design doc 19 §2.1). Archived subagent
+    /// children (and their subtrees) are excluded when `session` itself is active.
     pub(super) async fn agents(&self, session: SessionId) -> Vec<AgentInfo> {
         let store = self.store_for(session);
-        let rows = match store.descendants(session).await {
+        let parent_archived = store
+            .session(session)
+            .await
+            .ok()
+            .flatten()
+            .is_some_and(|r| r.archived);
+        let raw_rows = match store.descendants(session).await {
             Ok(rows) => rows,
             Err(e) => {
                 tracing::error!(session = %session, "descendants: {e:#}");
                 return Vec::new();
             }
+        };
+        let mut hidden_subtrees: HashSet<SessionId> = HashSet::new();
+        let rows: Vec<(u8, SessionSummary)> = if parent_archived {
+            raw_rows
+        } else {
+            raw_rows
+                .into_iter()
+                .filter(|(_, row)| {
+                    if row
+                        .parent
+                        .is_some_and(|p| hidden_subtrees.contains(&p))
+                    {
+                        hidden_subtrees.insert(row.id);
+                        return false;
+                    }
+                    if row.kind != SessionKind::Stream && row.archived {
+                        hidden_subtrees.insert(row.id);
+                        return false;
+                    }
+                    true
+                })
+                .collect()
         };
         let names: HashMap<SessionId, &str> = rows
             .iter()
@@ -1031,8 +1064,9 @@ impl View {
         out
     }
 
-    /// `ListActivity`'s rows (62 §3.2): every root, plus every session with
-    /// a live actor, a running job, or display-active pending wakes; `depth` from its own root.
+    /// `ListActivity`'s rows (62 §3.2): every root, plus every non-archived child
+    /// session with a live actor, a running job, or display-active pending wakes;
+    /// `depth` from its own root.
     pub(super) async fn activity_rows(&self) -> Vec<AgentInfo> {
         let rows = self.all_rows().await;
         let ids: Vec<SessionId> = rows.iter().map(|r| r.id).collect();
@@ -1060,6 +1094,9 @@ impl View {
             .collect();
         let mut out = Vec::new();
         while let Some((row, depth)) = stack.pop() {
+            if depth > 0 && row.kind != SessionKind::Stream && row.archived {
+                continue;
+            }
             if let Some(children) = kids.get(&row.id) {
                 stack.extend(children.iter().rev().map(|c| (*c, depth.saturating_add(1))));
             }

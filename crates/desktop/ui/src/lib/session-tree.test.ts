@@ -7,7 +7,7 @@ import { buildRows } from '@/components/sidebar/SessionList'
 import type { SessionSummary } from "@/rpc/bindings/method.agent.output"
 import type { SessionActivity } from "@/rpc/bindings/method.agent.output"
 import type { AgentInfo } from '@/store/ui-events'
-import { STRIP_CAP, TREE_CAP, cappedTree, childrenOf, detailOf, harnessName, isWaiting, live, observedState, rankSummary, sourceTag, stripRows, withAncestors, rootOf, subtrees } from './session-tree'
+import { STRIP_CAP, TREE_CAP, cappedTree, childrenOf, detailOf, finishedSubagentCount, harnessName, isFinishedSubagent, isWaiting, live, observedState, rankSummary, sourceTag, stripRows, withAncestors, rootOf, subtrees } from './session-tree'
 
 const s = (id: string, parent: string | null = null, desk?: string): SessionSummary => (receiveComponent("method.agent.output.SessionSummary", {
   id,
@@ -224,4 +224,48 @@ test('observed rows: state mapping, strip membership, source tags, defensive det
   expect(detailOf({ detail: null })).toEqual({})
   expect(detailOf({ detail: [1] })).toEqual({})
   expect(detailOf({ detail: { index: 1, agent: 'scout', tokens: '9k', cost: 0.12, lastIntent: '', completionPercent: 40 } })).toEqual({ index: 1, agent: 'scout', cost: 0.12, completionPercent: 40 })
+})
+
+test('subtrees excludes archived non-stream children; finishedSubagentCount skips live, waiting, jobbed, pinned, and parents of live children', () => {
+  const root = s('root')
+  const archivedKid = { ...s('arch-kid', 'root'), archived: true }
+  const liveKid = { ...s('live-kid', 'root'), running: true }
+  const doneKid = s('done-kid', 'root')
+  const archivedStream = { ...s('s1', 'root'), kind: 'stream' as const, archived: true }
+  const subs = subtrees([root, archivedKid, liveKid, doneKid, archivedStream])
+  expect(subs.get('root')?.map((x) => x.id)).toEqual(['live-kid', 'done-kid', 's1'])
+
+  const doneRow = waits('idle', 'idle', 'done1')
+  const cancelledRow = waits('cancelled', 'idle', 'done2')
+  const runningRow = waits('running', 'running', 'run1')
+  const waitingRow = waits('idle', 'waiting', 'wait1')
+  const jobbedRow = waits('idle', 'idle', 'job1')
+  jobbedRow.activity.jobs = 1
+  const parentOfLive = waits('idle', 'idle', 'parent-live')
+  const liveGc = waits('running', 'running', 'live-gc', 'parent-live')
+  const streamRow = row('s1', 'idle', 'root', { kind: 'stream' })
+
+  expect(isFinishedSubagent(doneRow)).toBe(true)
+  expect(isFinishedSubagent(cancelledRow)).toBe(true)
+  expect(isFinishedSubagent(runningRow)).toBe(false)
+  expect(isFinishedSubagent(waitingRow)).toBe(false)
+  expect(isFinishedSubagent(jobbedRow)).toBe(false)
+  expect(isFinishedSubagent(streamRow)).toBe(false)
+
+  const children = Object.fromEntries(
+    [doneRow, cancelledRow, runningRow, waitingRow, jobbedRow, parentOfLive, liveGc, streamRow].map((r) => [r.id, r]),
+  )
+  // Only `done1` and `done2` are eligible (`parent-live` has live grandchild `live-gc`).
+  expect(finishedSubagentCount('root', children, undefined)).toBe(2)
+
+  // Summary fallback when `children` hasn't been fetched yet.
+  expect(
+    finishedSubagentCount('root', undefined, [
+      root,
+      archivedKid,
+      liveKid,
+      doneKid,
+      { ...s('pinned-done', 'root'), pinned: true },
+    ]),
+  ).toBe(1)
 })

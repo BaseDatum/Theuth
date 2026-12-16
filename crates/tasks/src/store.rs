@@ -538,6 +538,36 @@ impl Store {
         Ok(rows.into_iter().map(Task::from).collect())
     }
 
+    /// Session IDs currently holding an active (non-orphaned) checkout on any
+    /// non-terminal task (`state NOT IN ('done', 'cancelled')`).
+    pub async fn active_checkout_sessions(
+        &self,
+    ) -> anyhow::Result<std::collections::HashSet<runtime::SessionId>> {
+        let rows: Vec<(String,)> = sqlx::query_as(
+            "SELECT checkout_json FROM tasks \
+             WHERE state NOT IN ('done', 'cancelled') AND checkout_json IS NOT NULL",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let mut out = std::collections::HashSet::new();
+        for (raw,) in rows {
+            let Ok(checkout) = serde_json::from_str::<Checkout>(&raw) else {
+                continue;
+            };
+            if checkout.orphaned {
+                continue;
+            }
+            let trimmed = checkout
+                .session
+                .strip_prefix("session:")
+                .unwrap_or(&checkout.session);
+            if let Ok(sid) = trimmed.parse::<runtime::SessionId>() {
+                out.insert(sid);
+            }
+        }
+        Ok(out)
+    }
+
     /// Append one event, stamping a uuidv7 `id`, `origin`, and causal `hlc`.
     pub async fn add_event(&self, task: &TaskId, e: &TaskEvent) -> anyhow::Result<()> {
         let mut conn = self.pool.acquire().await?;
@@ -3152,5 +3182,107 @@ mod tests {
         .await
         .unwrap();
         assert!(store.has_pending_wake_for(sid, Some("dev")).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn active_checkout_sessions_returns_only_non_orphaned_open_checkouts() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = super::Store::open(&dir.path().join("tasks.sqlite"))
+            .await
+            .unwrap();
+        let active_plain = runtime::SessionId::new();
+        let active_prefixed = runtime::SessionId::new();
+        let orphaned_sess = runtime::SessionId::new();
+        let done_sess = runtime::SessionId::new();
+
+        let mk = |id: &str, state: super::TaskState, session: String, orphaned: bool| super::Task {
+            id: super::TaskId(id.into()),
+            key: None,
+            title: id.into(),
+            brief: String::new(),
+            owner: super::Owner::Agent("theuth".into()),
+            state,
+            reviewer: None,
+            blockers: vec![],
+            resolved_blockers: vec![],
+            blocks: vec![],
+            parent: None,
+            project: None,
+            where_: None,
+            harness: None,
+            external: vec![],
+            thread: None,
+            checkout: Some(super::Checkout {
+                session,
+                engine: "local".into(),
+                epoch: 1,
+                progress_at_ms: 1_000,
+                orphaned,
+                taken: false,
+            }),
+            schedule: None,
+            created_by: "user".into(),
+            created_ms: 1_000,
+            updated_ms: 1_000,
+            no_progress_count: 0,
+            next_wake_after_ms: None,
+            done_when: None,
+            attachments: vec![],
+            priority: super::Priority::Medium,
+            home: None,
+            cost: None,
+            cost_flag: None,
+            accent: None,
+            item: None,
+            graph: None,
+            stage: None,
+            params: Default::default(),
+            assign: Default::default(),
+            rounds: Default::default(),
+            tree: None,
+        };
+
+        store
+            .put(&mk(
+                "t-active",
+                super::TaskState::Doing,
+                active_plain.to_string(),
+                false,
+            ))
+            .await
+            .unwrap();
+        store
+            .put(&mk(
+                "t-prefixed",
+                super::TaskState::Doing,
+                format!("session:{active_prefixed}"),
+                false,
+            ))
+            .await
+            .unwrap();
+        store
+            .put(&mk(
+                "t-orphaned",
+                super::TaskState::Doing,
+                orphaned_sess.to_string(),
+                true,
+            ))
+            .await
+            .unwrap();
+        store
+            .put(&mk(
+                "t-done",
+                super::TaskState::Done,
+                done_sess.to_string(),
+                false,
+            ))
+            .await
+            .unwrap();
+
+        let got = store.active_checkout_sessions().await.unwrap();
+        assert_eq!(
+            got,
+            std::collections::HashSet::from([active_plain, active_prefixed])
+        );
     }
 }

@@ -1798,15 +1798,31 @@ pub struct SessionEffort(pub SessionId);
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DeskSession(pub String);
 
-/// `ask` → `Result<(), String>`: archive or unarchive a root; archived trees
-/// leave the sidebar but stay in [`ListSessions`] and search (51 §3).
+/// `ask` → `Result<(), String>`: archive or unarchive a session; archived roots
+/// and their trees leave the sidebar but stay in [`ListSessions`] and search
+/// (51 §3); archived child sessions also leave the sidebar, `list_agents`, and
+/// default `discover_peers` while staying searchable and restorable.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ArchiveSession {
-    /// Target root session.
+    /// Target session.
     pub session: SessionId,
     /// `true` to archive, `false` to unarchive.
     pub archived: bool,
 }
+
+/// `ask` → `Result<ArchiveFinishedSubagentsResult, String>`: bulk-archive every
+/// finished, idle subagent child under `session`, leaving running, waiting,
+/// job/PTY/reminder/wait/checkout-holding, or otherwise live subagents intact.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct ArchiveFinishedSubagents {
+    /// Parent session whose finished subagents should be archived.
+    pub session: SessionId,
+    /// Calling session when invoked from the agent tool (`None` for the owner RPC).
+    #[serde(default)]
+    pub caller: Option<SessionId>,
+}
+
+pub use auto_archive::ArchiveFinishedSubagentsResult;
 
 /// `ask` → `Result<(), String>`: delete a session and every descendant — rows,
 /// messages, epochs — and drop their actors; one [`AgentEvent::SessionDeleted`]

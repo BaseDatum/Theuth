@@ -1022,6 +1022,7 @@ use super::*;
                 limit: Some(20),
                 cursor: None,
                 active_only: false,
+                include_archived: false,
             })
             .await
             .expect("list peers from s1");
@@ -1055,6 +1056,7 @@ use super::*;
                 limit: Some(20),
                 cursor: None,
                 active_only: false,
+                include_archived: false,
             })
             .await
             .expect("list peers from s0");

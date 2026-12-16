@@ -620,6 +620,9 @@ pub struct ListPeers {
     /// 183 F6: keep only rows of this kind; `contact` lists every contact row uncapped.
     #[serde(default)]
     pub kind: Option<DirectoryKind>,
+    /// Include archived sessions (archived roots and archived subagents). Default `false`.
+    #[serde(default)]
+    pub include_archived: bool,
 }
 
 /// 183 F6: the `discover_peers` `kind` filter.

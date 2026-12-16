@@ -288,6 +288,7 @@ export function Branch({
   const rows = byParent.get(parent)
   if (!rows?.length) return null
   const { shown, hidden } = cappedTree(rows, sessions, expanded, keep)
+  const canCollapse = expanded && cappedTree(rows, sessions, false, keep).hidden > 0
   return (
     <>
       {shown.map((r) => (
@@ -295,9 +296,9 @@ export function Branch({
           {render(r, <Branch parent={r.id} byParent={byParent} sessions={sessions} keep={keep} unit={unit} moreClass={moreClass} render={render} remember={remember} />)}
         </Fragment>
       ))}
-      {(hidden > 0 || expanded) && (
+      {(hidden > 0 || canCollapse) && (
         <button type="button" className={moreClass} style={{ paddingLeft: 8 + (rows[0]?.depth ?? 1) * unit }} onClick={toggle}>
-          {expanded ? 'Show less' : `Show more (${hidden})`}
+          {canCollapse ? 'Show less' : `Show more (${hidden})`}
         </button>
       )}
     </>
@@ -332,10 +333,17 @@ export function descendantKey(sessions: readonly SessionSummary[], root: string)
   return out.sort().join('\n')
 }
 
-/** A `list_agents` snapshot over the tree's rows: its rows win, a row it lacks (a live spawn newer than it) stays. */
-export function mergeChildren(current: Record<string, AgentInfo> | undefined, snapshot: AgentInfo[]): AgentInfo[] {
+/** A `list_agents` snapshot over the tree's rows: its rows win, a row it lacks (a live spawn newer than it) stays unless archived. */
+export function mergeChildren(
+  current: Record<string, AgentInfo> | undefined,
+  snapshot: AgentInfo[],
+  archivedIds?: ReadonlySet<string>,
+): AgentInfo[] {
   const ids = new Set(snapshot.map((a) => a.id))
-  return [...snapshot, ...Object.values(current ?? {}).filter((r) => !ids.has(r.id))]
+  return [
+    ...snapshot,
+    ...Object.values(current ?? {}).filter((r) => !ids.has(r.id) && !archivedIds?.has(r.id)),
+  ]
 }
 
 /**
@@ -360,6 +368,8 @@ export function AgentTree({ session, active, liveOnly = false, tick }: { session
   const mirrors = mirrorsOf(sessions)
   // The last fetch: a new session seeds at once, a changed subtree refetches after 300 ms of quiet.
   const fetched = useRef<{ api: typeof api; session: string; tree: string } | null>(null)
+  const loadRef = useRef(sessions)
+  loadRef.current = sessions
   useEffect(() => {
     const last = fetched.current
     const fresh = last?.api !== api || last.session !== session
@@ -369,7 +379,8 @@ export function AgentTree({ session, active, liveOnly = false, tick }: { session
       api.list_agents(session).then(
         (a) => {
           const st = useSessions.getState()
-          st.setChildren(session, mergeChildren(st.sessions[session]?.children, a))
+          const archivedIds = new Set(loadRef.current.filter((s) => s.archived && !isStream(s)).map((s) => s.id))
+          st.setChildren(session, mergeChildren(st.sessions[session]?.children, a, archivedIds))
         },
         () => {},
       )
@@ -380,13 +391,14 @@ export function AgentTree({ session, active, liveOnly = false, tick }: { session
   }, [api, session, tree])
   const { byParent, keep, some } = useMemo(() => {
     const rows = children ?? {}
-    const all = Object.values(rows)
+    const parentArchived = byId.get(session)?.archived === true
+    const all = Object.values(rows).filter((r) => parentArchived || isStream(r) || !byId.get(r.id)?.archived)
     const wanted = liveOnly ? withAncestors(rows, all.filter((r) => live(r.state.state)).map((r) => r.id)) : null
     const kept = wanted ? all.filter((r) => wanted.has(r.id)) : all
     // The open chat may be a mirrored remote root: its row in this tree is the proxy's.
     const open = active === undefined ? undefined : treeRowOf(active, sessions)
     return { byParent: foldMirrored(childrenOf(kept), sessions), keep: withAncestors(rows, open ? [open] : []), some: kept.length > 0 }
-  }, [children, liveOnly, active, sessions])
+  }, [children, liveOnly, active, sessions, byId, session])
   // The rows' `ago`: a tree per desk, per tree row and in the rail popover, so each clock re-renders its whole tree.
   // It runs only while rows show, by the second only while one of them reads seconds, never in a hidden window.
   const [now, setNow] = useState(Date.now())

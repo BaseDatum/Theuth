@@ -1132,6 +1132,7 @@ async fn a_granted_export_is_a_discover_peers_row_on_the_contacts_side_until_rev
                 limit: None,
                 active_only: true,
                 kind: None,
+                include_archived: false,
             })
             .await
             .unwrap()
@@ -1573,6 +1574,7 @@ async fn a_chat_shared_in_full_talks_both_ways_like_a_mesh_peer() {
                     limit: None,
                     active_only: false,
                     kind: None,
+                    include_archived: false,
                 })
                 .await
                 .unwrap()

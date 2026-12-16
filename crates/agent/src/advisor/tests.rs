@@ -960,6 +960,7 @@ async fn isolation(r: &mut Rig) {
             limit: None,
             active_only: false,
             kind: None,
+            include_archived: false,
         })
         .await
         .unwrap();

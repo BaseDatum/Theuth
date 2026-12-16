@@ -958,6 +958,9 @@ pub struct DiscoverPeersArgs {
     /// Only rows of this kind: `native` (theuth sessions), `acp` (external harnesses), `a2a` (remote agents and contacts), `node`, `parent`, or `contact` (contacts and EVERY chat or agent they share, none left out).
     #[serde(default)]
     pub kind: Option<crate::communication::DirectoryKind>,
+    /// Include archived sessions (archived roots and archived finished subagents). Default `false`.
+    #[serde(default)]
+    pub include_archived: bool,
 }
 
 /// The permitted peer directory (50 §5.1).
@@ -997,7 +1000,9 @@ impl Tool for DiscoverPeersTool {
              under `peer:<contact>`; discover_peers(kind=\"contact\", query=\"<contact>\") walks all of them with `cursor`. \
              Each is `peer:<contact>/session:<uuid>`; send_message reaches the ones with `send`. \
              Default {DISCOVER_DEFAULT_LIMIT} rows, max {DISCOVER_MAX_LIMIT}; pass `cursor` for the \
-             next page. Listing wakes nobody; it may refresh the contacts' shared lists in the background."
+             next page. Archived sessions (including auto-archived finished subagents) are omitted by default; \
+             pass `include_archived=True` to include them (messaging an archived subagent unarchives it). \
+             Listing wakes nobody; it may refresh the contacts' shared lists in the background."
         )
     }
 
@@ -1016,6 +1021,7 @@ impl Tool for DiscoverPeersTool {
                 limit: args.limit,
                 active_only: args.active_only,
                 kind: args.kind,
+                include_archived: args.include_archived,
             })
             .await
         {
@@ -1832,6 +1838,93 @@ impl Tool for StopSubagentTool {
         };
         let mut out = ToolOutput::ok(text);
         out.structured = serde_json::to_value(&receipt).ok();
+        Ok(out)
+    }
+}
+
+/// Arguments for [`ArchiveFinishedSubagentsTool`].
+#[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
+pub struct ArchiveFinishedSubagentsArgs {
+    /// Optional parent session (`session:<uuid>` or bare UUID) whose finished
+    /// subagents to archive; defaults to your current session.
+    #[serde(default)]
+    pub session: Option<String>,
+}
+
+/// Bulk-archive every finished, idle subagent child of the caller's session
+/// (or a specified parent session). Never archives running, waiting, or live
+/// children (including any with live jobs, PTYs, reminders, waits, checked-out
+/// tasks, or live descendants).
+pub struct ArchiveFinishedSubagentsTool;
+
+#[async_trait::async_trait]
+impl Tool for ArchiveFinishedSubagentsTool {
+    const NAME: &'static str = "archive_finished_subagents";
+    const RISK: Risk = Risk::Mutating;
+    const RETURNS: &'static str = "dict";
+    type Args = ArchiveFinishedSubagentsArgs;
+
+    fn promotable(&self) -> bool {
+        false
+    }
+
+    fn description(&self) -> String {
+        "Archive every finished, idle subagent child under your session (or the given \
+         `session`) at once. Leaves running, waiting, or otherwise live subagents \
+         untouched (including any with live background jobs, PTYs, pending reminders, \
+         open waits, checked-out tasks, or live child subagents). Archived subagents \
+         leave the sidebar, the session's children list, and default `discover_peers` \
+         results, while remaining searchable and restorable — messaging an archived \
+         subagent automatically unarchives it. Returns `{archived, count, skipped_live}`."
+            .into()
+    }
+
+    async fn call(
+        &self,
+        args: ArchiveFinishedSubagentsArgs,
+        cx: ToolCx,
+    ) -> anyhow::Result<ToolOutput> {
+        let agents = match supervisor() {
+            Ok(a) => a,
+            Err(out) => return Ok(ToolOutput::err(out)),
+        };
+        let target = match args.session.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            None => cx.session,
+            Some(raw) => {
+                let id_str = raw.strip_prefix("session:").unwrap_or(raw);
+                match id_str.parse::<runtime::SessionId>() {
+                    Ok(id) => id,
+                    Err(_) => {
+                        return Ok(ToolOutput::err(format!(
+                            "invalid `session` `{raw}`: expected `session:<uuid>` or a session UUID"
+                        )));
+                    }
+                }
+            }
+        };
+        let res = match agents
+            .ask(crate::ArchiveFinishedSubagents {
+                session: target,
+                caller: Some(cx.session),
+            })
+            .await
+        {
+            Ok(r) => r,
+            Err(SendError::HandlerError(e)) => return Ok(ToolOutput::err(e)),
+            Err(e) => return Ok(ToolOutput::err(format!("agent supervisor: {e}"))),
+        };
+        let skipped = match res.skipped_live {
+            0 => String::new(),
+            1 => " (1 live subagent kept)".into(),
+            n => format!(" ({n} live subagents kept)"),
+        };
+        let text = match res.count {
+            0 => format!("No finished subagents to archive{skipped}."),
+            1 => format!("Archived 1 finished subagent{skipped}."),
+            n => format!("Archived {n} finished subagents{skipped}."),
+        };
+        let mut out = ToolOutput::ok(text);
+        out.structured = serde_json::to_value(&res).ok();
         Ok(out)
     }
 }

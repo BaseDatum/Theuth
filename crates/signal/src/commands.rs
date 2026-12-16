@@ -958,6 +958,7 @@ async fn peers_cmd(session: Option<SessionId>, arg: &str) -> anyhow::Result<Repl
             limit: None,
             active_only: false,
             kind: None,
+            include_archived: false,
         })
         .await
         .map_err(err)?;

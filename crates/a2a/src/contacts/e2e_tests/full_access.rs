@@ -165,6 +165,7 @@ async fn full_access_lists_and_messages_any_session_until_it_is_turned_off() {
                     limit: None,
                     active_only: false,
                     kind: Some(agent::communication::DirectoryKind::Contact),
+                    include_archived: false,
                 })
                 .await
                 .ok()?;

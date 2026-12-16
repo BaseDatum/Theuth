@@ -79,7 +79,7 @@ export function Desks({ active, tick }: { active: string | undefined; tick?: Tic
           ))}
         </ul>
       </SidebarMenuItem>
-      {open?.id && <DeskTree id={open.id} name={open.name} active={active} tick={tick} />}
+      {open?.id && <DeskTree id={open.id} name={open.name} active={active} tick={tick} sessions={sessions} />}
     </>
   )
 }
@@ -88,10 +88,14 @@ export function Desks({ active, tick }: { active: string | undefined; tick?: Tic
  * The open desk's subagents below the grid, under a line naming the desk (the tiles show letters only) with its live and
  * finished counts; clicking the name opens the desk. No line while the desk has no subagents.
  */
-function DeskTree({ id, name, active, tick }: { id: string; name: string; active: string | undefined; tick?: Ticks }) {
+function DeskTree({ id, name, active, tick, sessions }: { id: string; name: string; active: string | undefined; tick?: Ticks; sessions: readonly SessionSummary[] }) {
   const sidebar = useOptionalSidebar()
   const drag = useSessionDrag(id, name)
-  const rows = Object.values(useSessionField(id, 'children') ?? {})
+  const archivedIds = useMemo(
+    () => new Set(sessions.filter((s) => s.archived && notStream(s)).map((s) => s.id)),
+    [sessions],
+  )
+  const rows = Object.values(useSessionField(id, 'children') ?? {}).filter((r) => isStream(r) || !archivedIds.has(r.id))
   const liveStreams = rows.filter((r) => isStream(r) && live(r.state.state)).length
   const liveOthers = rows.filter((r) => notStream(r) && live(r.state.state)).length
   const n = liveStreams + liveOthers

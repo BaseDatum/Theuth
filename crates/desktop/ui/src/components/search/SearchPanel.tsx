@@ -585,9 +585,9 @@ export function SearchPanel({ mode, active, onClose, onActivate, inputRef: exter
       })
       .slice(0, 6)
   })()
-  const scopedRecent = scope.scoped
-    ? filterSessionsByLens(recent.data ?? [], activeLens)
-    : (recent.data ?? [])
+  const scopedRecent = (
+    scope.scoped ? filterSessionsByLens(recent.data ?? [], activeLens) : (recent.data ?? [])
+  ).filter((s) => !(s.parent !== null && s.archived))
   // 183 §12.5: "New chat on <machine>" for each paired engine (this machine is the plain New chat).
   const machines = machineRows(useMesh().data).filter((m): m is typeof m & { id: string } => m.id !== null)
 

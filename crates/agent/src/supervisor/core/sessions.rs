@@ -1254,21 +1254,51 @@ impl Agents {
 }
 
 impl Agents {
-    /// [`ArchiveSession`]'s body, shared with the auto-archive sweep.
+    /// [`ArchiveSession`]'s body, shared with the auto-archive sweep and bulk
+    /// subagent archiving.
     async fn archive_session(&mut self, session: SessionId, archived: bool) -> Result<(), String> {
         self.store_for(session)
             .set_archived(session, archived)
             .await
             .map_err(|e| e.to_string())?;
         // An archived child's queued spawn turn never starts (01 §2.6),
-        // and any idle children of an ended/archived session are reaped.
+        // any idle children of an ended/archived session are reaped, and an
+        // idle archived child's actor is unloaded so it leaves live boards.
         if archived {
             self.drop_queued(session).await;
             self.reap_idle_children(session).await;
+            if self
+                .sessions
+                .get(&session)
+                .is_some_and(|l| l.parent.is_some() && l.kind != SessionKind::Stream)
+                && !self.running.contains(&session)
+                && !self.child_turns.contains_key(&session)
+                && !self.approvals.contains_key(&session)
+                && self.ledger.is_idle(session)
+            {
+                self.unload_session_only(session).await;
+            }
         }
         // Session hits carry the flag (49 §7): the next search rebuilds.
         self.search.invalidate();
         Ok(())
+    }
+
+    /// Unarchive an archived child session when a message arrives for it, without
+    /// pulling in `drop_queued` (avoiding async recursion from `enqueue_peer`).
+    pub(crate) async fn unarchive_child_on_message(
+        &mut self,
+        session: SessionId,
+        project: Option<String>,
+    ) {
+        if let Err(e) = self.store_for(session).set_archived(session, false).await {
+            tracing::warn!(%session, "unarchive child on message: {e:#}");
+            return;
+        }
+        self.search.invalidate();
+        self.rt
+            .publish(AgentEvent::SessionMetadataChanged { session, project })
+            .await;
     }
 }
 

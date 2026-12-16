@@ -45,6 +45,7 @@
   "approval_model",
   "approve_environment",
   "archive_environment",
+  "archive_finished_subagents",
   "archive_session",
   "artifact_bytes",
   "artifact_search_match",

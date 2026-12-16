@@ -295,6 +295,7 @@ impl Agents {
 
         for &id in &targets {
             self.display_activity.mark_stopped(id, kill_jobs);
+            let _ = self.store_for(id).mark_stopped_if_unset(id).await;
         }
         // Emit leaves-first so descendants and child report `idle` and propagate up to the parent.
         self.emit_activity_changed_many(targets.iter().rev().copied())
