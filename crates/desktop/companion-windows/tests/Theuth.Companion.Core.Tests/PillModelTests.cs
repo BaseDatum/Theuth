@@ -241,4 +241,92 @@ public sealed class PillModelTests
         Assert.Equal(PillView.Passive, m.View);
         Assert.True(m.Tick(Now + PillMetrics.DoneDismiss));
     }
+
+    // ---- Lane 2: PillPresenter across all 3 modes (Dictation, Agent, Point) + passive Esc ----
+
+    [Fact]
+    public void PillPresenter_DictationModeCoversListeningPolishingFinishingDoneAndError()
+    {
+        var hidden = PillPresenter.Decide(new DictationPillSnapshot(DictationPillPhase.Hidden, "Dictating into Notepad"));
+        Assert.Equal(PillView.Hidden, hidden.View);
+        Assert.Equal(PillMode.Dictation, hidden.Content.Mode);
+
+        var listening = PillPresenter.Decide(new DictationPillSnapshot(DictationPillPhase.Listening, "Dictating into Notepad", "hello", "world"));
+        Assert.Equal(PillView.Passive, listening.View);
+        Assert.Equal(PillMode.Dictation, listening.Content.Mode);
+        Assert.True(listening.Content.Recording);
+        Assert.Equal("hello", listening.Content.Finals);
+        Assert.Equal("world", listening.Content.Partial);
+        Assert.Equal(PillMetrics.Listening, listening.Content.Status);
+
+        var polishing = PillPresenter.Decide(new DictationPillSnapshot(DictationPillPhase.Polishing, "Dictating into Notepad", "hello world"));
+        Assert.Equal(PillView.Passive, polishing.View);
+        Assert.False(polishing.Content.Recording);
+        Assert.Equal(PillMetrics.Polishing, polishing.Content.Status);
+
+        var finishing = PillPresenter.Decide(new DictationPillSnapshot(DictationPillPhase.Finishing, "Dictating into Notepad", "hello world"));
+        Assert.Equal(PillView.Passive, finishing.View);
+        Assert.Equal(PillMetrics.Finishing, finishing.Content.Status);
+        Assert.False(finishing.Content.Recording);
+
+        var done = PillPresenter.Decide(new DictationPillSnapshot(DictationPillPhase.Done, "Dictating into Notepad", Status: "✓ 2 lines into Notepad"));
+        Assert.Equal(PillView.Passive, done.View);
+        Assert.Equal("✓ 2 lines into Notepad", done.Content.Status);
+        Assert.False(done.Content.Recording);
+        Assert.Null(done.Content.Error);
+
+        var err = PillPresenter.Decide(new DictationPillSnapshot(DictationPillPhase.Error, "Dictating into Notepad", Error: "Nothing to type into — button"));
+        Assert.Equal(PillView.Passive, err.View);
+        Assert.Equal("Nothing to type into — button", err.Content.Error);
+        Assert.Null(err.Content.Status);
+        Assert.False(err.Content.Recording);
+    }
+
+    [Fact]
+    public void PillPresenter_PointModeCoversListeningSendingDoneAndError()
+    {
+        var hidden = PillPresenter.Decide(new PointPillSnapshot(PointPillPhase.Hidden, PillMetrics.PointLabel));
+        Assert.Equal(PillView.Hidden, hidden.View);
+        Assert.Equal(PillMode.Point, hidden.Content.Mode);
+
+        var listening = PillPresenter.Decide(new PointPillSnapshot(PointPillPhase.Listening, PillMetrics.PointLabel, "what is", "this"));
+        Assert.Equal(PillView.Passive, listening.View);
+        Assert.Equal(PillMode.Point, listening.Content.Mode);
+        Assert.True(listening.Content.Recording);
+        Assert.Equal("what is", listening.Content.Finals);
+        Assert.Equal("this", listening.Content.Partial);
+        Assert.Equal(PillMetrics.Listening, listening.Content.Status);
+
+        var sending = PillPresenter.Decide(new PointPillSnapshot(PointPillPhase.Sending, PillMetrics.PointLabel, "what is this"));
+        Assert.Equal(PillView.Passive, sending.View);
+        Assert.False(sending.Content.Recording);
+        Assert.Equal(PillMetrics.Sending, sending.Content.Status);
+
+        var done = PillPresenter.Decide(new PointPillSnapshot(PointPillPhase.Done, PillMetrics.PointLabel, Status: "Nothing recognized"));
+        Assert.Equal(PillView.Passive, done.View);
+        Assert.Equal("Nothing recognized", done.Content.Status);
+        Assert.Null(done.Content.Error);
+
+        var err = PillPresenter.Decide(new PointPillSnapshot(PointPillPhase.Error, PillMetrics.PointLabel, Error: "disconnected"));
+        Assert.Equal(PillView.Passive, err.View);
+        Assert.Equal("disconnected", err.Content.Error);
+        Assert.Null(err.Content.Status);
+    }
+
+    [Fact]
+    public void Pill_CancelPassiveDismissesPassiveOnlyAndSeparatorSplitsTwoToneTranscript()
+    {
+        var m = new PillStateMachine();
+        Assert.False(m.CancelPassive());
+        m.Show(C("spoken", "partial"));
+        Assert.True(m.CancelPassive());
+        Assert.Equal(PillView.Hidden, m.View);
+        m.BeginTyping("", "draft");
+        Assert.False(m.CancelPassive());
+        Assert.Equal(PillView.Typing, m.View);
+
+        Assert.Equal(" ", PillText.Separator("hello", "world"));
+        Assert.Equal("", PillText.Separator("hello ", "world"));
+        Assert.Equal("", PillText.Separator("", "world"));
+    }
 }

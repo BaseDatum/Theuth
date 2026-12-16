@@ -94,4 +94,21 @@ public sealed class SpokenApprovalTests
         Assert.True(late.Closed);
         Assert.Null(late.Decided);
     }
+
+    [Fact]
+    public void SpokenApprovalEnabledOnAskPointAndCommandTurns()
+    {
+        Assert.True(SpokenApproval.EnabledFor(CardSource.Ask));
+        Assert.True(SpokenApproval.EnabledFor(CardSource.VoiceKey));
+        Assert.True(SpokenApproval.EnabledFor(CardSource.Command));
+
+        // Ask turn approval listen resolves spoken allow/deny identically to Command turns.
+        var askListen = new ApprovalListen("ask-ap-1", 5000);
+        Assert.Equal(Decision.Allow, askListen.Final("go ahead please", 6200));
+        Assert.True(askListen.Closed);
+
+        var denyListen = new ApprovalListen("ask-ap-2", 5000);
+        Assert.Equal(Decision.Deny, denyListen.Final("cancel", 6000));
+        Assert.True(denyListen.Closed);
+    }
 }

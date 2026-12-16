@@ -105,4 +105,36 @@ public sealed class WaveformEngineTests
         a.UpdateAt(AudioFeatures.Zero, false, 1000.02);
         Assert.NotEqual(b.Displacements(56, 11), a.Displacements(56, 11));
     }
+
+    [Fact]
+    public void Features_PcmExtractorSeparatesLowMidHighAndSilence()
+    {
+        static float[] Sine(double hz, int count = 1024, double amp = 0.5, double sr = 16_000)
+        {
+            var buf = new float[count];
+            for (int i = 0; i < count; i++) buf[i] = (float)(amp * Math.Sin(2.0 * Math.PI * hz * i / sr));
+            return buf;
+        }
+
+        var ex = new AudioFeatureExtractor(16_000);
+        Assert.Equal(AudioFeatures.Zero, ex.Extract(ReadOnlySpan<float>.Empty));
+
+        var low = ex.Extract(Sine(150));
+        Assert.True(low.Level > 0.3);
+        Assert.True(low.Low > low.Mid && low.Low > low.High);
+
+        ex.Reset();
+        var mid = ex.Extract(Sine(800));
+        Assert.True(mid.Mid > mid.Low && mid.Mid > mid.High);
+
+        ex.Reset();
+        var high = ex.Extract(Sine(3200));
+        Assert.True(high.High > high.Low && high.Brightness > low.Brightness);
+
+        // Int16 PCM overload matches Float32 path
+        ex.Reset();
+        var pcm16 = Sine(800).Select(v => (short)Math.Clamp(v * 32767f, short.MinValue, short.MaxValue)).ToArray();
+        var fromShort = ex.Extract((ReadOnlySpan<short>)pcm16);
+        Assert.True(fromShort.Level > 0.3 && fromShort.Mid > fromShort.Low);
+    }
 }

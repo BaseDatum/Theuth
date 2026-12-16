@@ -76,9 +76,9 @@ public sealed class CommandCardTests
     }
 
     [Fact]
-    public void CapAt12()
+    public void CapAt40()
     {
-        Assert.Equal(12, CommandCard.MaxSteps);
+        Assert.Equal(40, CommandCard.MaxSteps);
         var s = Working();
         var fx = new List<CommandEffect>();
         for (int i = 1; i < CommandCard.MaxSteps; i++)
@@ -89,21 +89,21 @@ public sealed class CommandCardTests
         }
         Assert.Empty(fx);
         Assert.Equal(CommandPhase.Working, s.Phase);
-        Assert.Equal(11, s.Current!.StepCount);
-        // The 12th start (H3-C1): cancel(desk, "root") once, freeze, "stopped after 12 steps — hold … to continue".
-        (s, fx) = Run(s, Tool("c12", "checking: step 12"));
+        Assert.Equal(39, s.Current!.StepCount);
+        // The 40th start: cancel(desk, "root") once, freeze, "stopped after 40 steps — hold … to continue".
+        (s, fx) = Run(s, Tool("c40", "checking: step 40"));
         Assert.Equal(new CommandEffect[] { new CommandEffect.CancelTurn("cap") }, fx);
         Assert.Equal(CommandPhase.Stopped, s.Phase);
         Assert.True(s.Current!.CapStopped);
-        Assert.Equal(12, s.Current.Steps.Count);
-        Assert.Equal(12, s.Current.StepCount);
+        Assert.Equal(40, s.Current.Steps.Count);
+        Assert.Equal(40, s.Current.StepCount);
         Assert.Equal(StepStatus.Cancelled, s.Current.Steps[^1].Status);
-        Assert.Equal("stopped after 12 steps — hold Ctrl+Alt+C to continue", CommandCard.StatusCopy(s, "Ctrl+Alt+C"));
+        Assert.Equal("stopped after 40 steps — hold Ctrl+Alt+C to continue", CommandCard.StatusCopy(s, "Ctrl+Alt+C"));
         // The cancelled turn's TurnFinished keeps it stopped, not failed; later tool events change nothing.
-        (s, fx) = Run(s, Tool("c14", "x"), new CommandInput.TurnFinished("cancelled", 60000));
+        (s, fx) = Run(s, Tool("c42", "x"), new CommandInput.TurnFinished("cancelled", 60000));
         Assert.Empty(fx);
         Assert.Equal(CommandPhase.Stopped, s.Phase);
-        Assert.Equal(12, s.Current!.Steps.Count);
+        Assert.Equal(40, s.Current!.Steps.Count);
         Assert.True(s.Settled);
         // A hold continues the thread: the next line says "continue".
         Assert.Equal("continue", CommandCard.ContinueText(s, ""));
@@ -219,6 +219,8 @@ public sealed class CommandCardTests
         Assert.Equal("[command, 1 s] go", CommandCard.CommandText("go", 0));
         Assert.Equal("[command, 2 s] open it\n[screen 1/2 …]", CommandCard.ComposeBody("  open it ", 1500, new[] { "[screen 1/2 …]" }));
         Assert.Equal("[command, 2 s] x", CommandCard.ComposeBody("x", 2000, Array.Empty<string>()));
+        Assert.Equal("[command, 2 s] clean build\n[context app=\"Code\" · role=field]\n[screen 1/1]",
+            CommandCard.ComposeBody("clean build", 1500, new[] { "[screen 1/1]" }, "[context app=\"Code\" · role=field]"));
     }
 
     [Fact]

@@ -36,6 +36,9 @@ internal sealed class VoiceRecorder
     /// <summary>One ~100 ms chunk (1600 samples; the tail on stop may be shorter), on the UI thread.</summary>
     public Action<short[]>? OnChunk { get; set; }
 
+    /// <summary>Mono Float32 PCM samples at 16 kHz, raised on the WASAPI capture thread (~10–100 ms) for real-time waveform rendering.</summary>
+    public Action<float[], int>? OnPcm { get; set; }
+
     /// <summary>The capture died after it opened (device unplugged, WASAPI error), on the UI thread.</summary>
     public Action<string>? OnFailed { get; set; }
 
@@ -163,14 +166,28 @@ internal sealed class VoiceRecorder
     private void OnData(ReadOnlySpan<byte> buffer, AudioClientBufferFlags flags, long devicePosition, long qpcPosition)
     {
         List<short[]> chunks;
+        float[]? waveformFloats = null;
+        var pcmSink = OnPcm;
         lock (gate)
         {
             if (stopping || recorder is null) return;
             if (direct)
             {
                 var samples = MemoryMarshal.Cast<byte, short>(buffer[..(buffer.Length & ~1)]);
-                if ((flags & AudioClientBufferFlags.Silent) != 0) chunks = chunker.Append(new short[samples.Length]);
-                else chunks = chunker.Append(samples);
+                if ((flags & AudioClientBufferFlags.Silent) != 0)
+                {
+                    if (pcmSink is not null && samples.Length > 0) waveformFloats = new float[samples.Length];
+                    chunks = chunker.Append(new short[samples.Length]);
+                }
+                else
+                {
+                    if (pcmSink is not null && samples.Length > 0)
+                    {
+                        waveformFloats = new float[samples.Length];
+                        for (int i = 0; i < samples.Length; i++) waveformFloats[i] = samples[i] / 32768f;
+                    }
+                    chunks = chunker.Append(samples);
+                }
             }
             else
             {
@@ -178,11 +195,13 @@ internal sealed class VoiceRecorder
                 if ((flags & AudioClientBufferFlags.Silent) != 0) Array.Clear(floats);
                 scratch.Clear();
                 resampler!.Push(floats, scratch);
+                if (pcmSink is not null && scratch.Count > 0) waveformFloats = scratch.ToArray();
                 var pcm = new short[scratch.Count];
                 for (int i = 0; i < pcm.Length; i++) pcm[i] = AskAudio.ToPcm16(scratch[i]);
                 chunks = chunker.Append(pcm);
             }
         }
+        if (waveformFloats is not null) pcmSink?.Invoke(waveformFloats, AskAudio.SampleRate);
         if (chunks.Count == 0) return;
         dispatcher.TryEnqueue(() =>
         {

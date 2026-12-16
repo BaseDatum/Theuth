@@ -62,8 +62,8 @@ internal sealed class Speaker : IDisposable
         var was = model.Stop(why);
         player.Stop();
         if (was is null) return;
-        Log.Write($"speaker: stop ({why}) — {was.Source} utterance {was.Id}");
-        _ = store.Client.CallRawAsync("stop_speaking", (object?)null).ContinueWith(_ => { }, TaskScheduler.Default);
+        Log.Write($"speaker: stop ({why}) — {was.Source} utterance {was.Id} (engineId={was.EngineId ?? "any"})");
+        _ = store.Client.StopSpeakingAsync(was.EngineId).ContinueWith(_ => { }, TaskScheduler.Default);
         Changed?.Invoke();
     }
 

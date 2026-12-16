@@ -438,4 +438,22 @@ public sealed class AskBarModelTests
         Assert.Equal(("Taken back", ""), AskBarModel.ReceiptLines(StoreModel.ReceiptRow.Undone.Instance, 0));
         Assert.Equal(("Sent · w2 · A", ""), AskBarModel.ReceiptLines(new StoreModel.ReceiptRow.Sent("w2 · A"), 0));
     }
+
+    [Fact]
+    public void AskSubmissionAttachesPendingContextLineAndClearsIt()
+    {
+        bar.Open();
+        bar.SetContext("[context app=\"Code\" · window=\"Program.cs\" · role=field]");
+        bar.FieldEdited("explain this error");
+        bar.Submit();
+        Assert.Null(bar.PendingContext);
+        clock.Advance(3);
+        Assert.Contains("send_input desk-1 explain this error\n[context app=\"Code\" · window=\"Program.cs\" · role=field]", engine.Calls);
+
+        // Next submission without a new context sends plain text.
+        bar.FieldEdited("follow up");
+        bar.Submit();
+        clock.Advance(3);
+        Assert.Contains("send_input desk-1 follow up", engine.Calls);
+    }
 }

@@ -48,6 +48,7 @@ internal sealed class PointController : IDisposable
     private readonly OverlayWindows overlays;
     private readonly PointerSampler sampler;
     private readonly VoiceRecorder recorder;
+    private readonly AnyApp.FocusReader focusReader = new();
     private readonly AskDictation dictation = new();
     /// <summary>Spoken replies (2026-10-09): the ONE shared speaker — the voice key's answer and Ask replies go through it (<see cref="Voice.Speaker"/>).</summary>
     private readonly Voice.Speaker speech;
@@ -92,8 +93,11 @@ internal sealed class PointController : IDisposable
     private CommandCardState command = CommandCardState.Empty;
     private int cardGen;
     private int windowGen;
-    private bool detached;                            // the card lives in the AnswerCardWindow (since an expand)
+    private bool detached;                            // the card lives in the AnswerCardWindow
+    private bool userCollapsed;                       // user explicitly collapsed: do not re-auto-expand on subsequent stream deltas
     private AnswerCardWindow? window;
+    private CommandApprovalBox? pointApproval;        // spoken/interactive approval on non-Command (Point/Ask) turns
+    private Task<string?>? capturedContextTask;       // UIA [context …] captured at press
     private ApprovalListen? listen;
     private string? listenDictation;
     private bool probing;                             // --probe-command / --probe-card / --probe-states: never acting
@@ -122,16 +126,17 @@ internal sealed class PointController : IDisposable
         sampler.Sampled += OnSample;
         recorder = new VoiceRecorder(dispatcher);
         recorder.OnChunk = OnChunk;
+        recorder.OnPcm = (samples, sr) => PillInstall.Current?.FeedPcm(samples, sr);
         recorder.OnFailed = why => dispatcher.TryEnqueue(() =>
         {
             Log.Write($"point: mic failed: {why}");
             if (listenDictation is not null && !state.IsGesture) { CloseListen($"mic failed: {why}"); return; }
-            ShowHint(why);
+            ShowHint(why, isError: true);
             // (b): a dead microphone mid-hold ends the gesture, which stops the engine dictation it started.
             if (state.IsGesture) Step(new PointEvent.Cancel());
         });
         tick = Timer(() => Step(new PointEvent.Tick(Now)));
-        hintTimer = Timer(() => { hint = null; if (state is PointState.Idle && !card.Visible) island.SetVoice(null); else RenderVoice(); });
+        hintTimer = Timer(() => { hint = null; if (state is PointState.Idle && !card.Visible) PillInstall.Current?.HideMode(PillMode.Point); else RenderVoice(); });
         doneTimer = Timer(OnDoneTimer);
         secondTimer = Timer(OnSecond);
         listenTimer = Timer(() => CloseListen($"{SpokenApproval.ListenSeconds} s with no answer"));
@@ -362,7 +367,7 @@ internal sealed class PointController : IDisposable
             case PointEffect.Discard d: Discard(d.Reason, d.Hint); break;
             case PointEffect.Conceal: Conceal(); break;
             case PointEffect.Refuse r:
-                ShowHint(PointFlow.RefusalHint(r.Reason));
+                ShowHint(PointFlow.RefusalHint(r.Reason), isError: true);
                 Log.Write($"point: refused — {r.Reason} ({pressMode.RawValue()})");
                 if (pressMode != PointMode.Ask) hotkeys.RaiseGesture(new ModeGesture.Refused(modeGestureId + 1, pressMode, r.Reason));
                 break;
@@ -422,6 +427,9 @@ internal sealed class PointController : IDisposable
         var s = settings();
         speech.Stop(SpeechStop.NewGesture); // a new voice-key gesture cuts whatever is being read aloud (voice key or Ask)
         lastStatusSecond = uint.MaxValue;
+        userCollapsed = false;
+        pointApproval = null;
+        capturedContextTask = probing ? null : focusReader.CaptureContextLineAsync();
         UpdateOverlays();
         sampler.Start(s.AnnotateMouse);
         RegisterEsc();
@@ -454,7 +462,7 @@ internal sealed class PointController : IDisposable
     private void UpdateOverlays()
     {
         bool want = ownCapture && state.IsGesture && (mode == PointMode.Ask || IncludeScreen(mode));
-        if (want && !overlaysShown) overlays.Reveal();
+        if (want && !overlaysShown) overlays.Reveal(settings().AnnotateMouse);
         else if (!want && overlaysShown) overlays.Hide();
         overlaysShown = want;
     }
@@ -695,10 +703,17 @@ internal sealed class PointController : IDisposable
         if (g != gesture) return;
         await store.ClaimDeltasAsync("point", target, "point-send"); // 189w D1: this desk's deltas join the connection's focus (it used to claim nothing)
         if (g != gesture) return;
-        // §10.2 (W-l): the command profile's marker; after a cap stop the line says "continue" (§10.4).
+        // §10.2 (W-l): the command profile's marker + UIA [context …] + optional [screen …] lines.
+        string? contextLine = null;
+        if (capturedContextTask is { } ct)
+        {
+            try { contextLine = await ct; } catch (Exception) { }
+            capturedContextTask = null;
+        }
+        var pointLines = contextLine is { Length: > 0 } ? new[] { contextLine }.Concat(lines).ToList() : lines;
         var body = sendMode == PointMode.Command
-            ? CommandCard.ComposeBody(CommandCard.ContinueText(command, text), durationMs, lines)
-            : PointFlow.ComposeBody(text, durationMs, lines);
+            ? CommandCard.ComposeBody(CommandCard.ContinueText(command, text), durationMs, lines, contextLine)
+            : PointFlow.ComposeBody(text, durationMs, pointLines);
         var clientId = Guid.NewGuid().ToString();
         if (sendMode == PointMode.Command) Observe(new CommandInput.Heard(text, Now));
         try
@@ -717,7 +732,8 @@ internal sealed class PointController : IDisposable
             if (sendMode == PointMode.Command) Observe(new CommandInput.Error(why));
             working = false;
             Step(new PointEvent.PanelDone());
-            RenderVoice();
+            PillInstall.Current?.HideMode(PillMode.Point);
+            EnsureCardOpen("send-failed");
             AuditDictation("stop (send_input failed)");
             return;
         }
@@ -729,7 +745,8 @@ internal sealed class PointController : IDisposable
         card.TurnStarted(Now);
         Log.Write($"point: sent to desk {target} ({body.Length} chars, {files.Count} files, {sendMode.RawValue()}) id={clientId}: {Clip(body.Split('\n')[0], 120)}");
         After(secondTimer, 1000);
-        RenderVoice();
+        PillInstall.Current?.HideMode(PillMode.Point);
+        EnsureCardOpen("sent");
         AuditDictation("send");
     }
 
@@ -848,12 +865,12 @@ internal sealed class PointController : IDisposable
             var s = settings();
             // The first HINT_USES misses show the hint; later ones stay quiet (voice-key.ts hintsShown).
             if (s.HintsShown < PointSettings.HintUses || reason != "short") ShowHint(h);
-            else island.SetVoice(null);
+            else PillInstall.Current?.HideMode(PillMode.Point);
             if (reason is "short" or "double-tap-missed") { s.HintsShown++; island.SavePointSettings(s); }
         }
         else
         {
-            island.SetVoice(null);
+            PillInstall.Current?.HideMode(PillMode.Point);
         }
         Log.Write($"point: discard ({reason})");
         AuditDictation($"discard ({reason})");
@@ -896,8 +913,8 @@ internal sealed class PointController : IDisposable
         // 149 R3: the card is gone but the voice may still be mid-sentence — SpeechPlayer follows deskSession, so keep it set
         // until the utterance finishes (SpeechFinished) or the next gesture; a null here would drop the rest of the packets.
         if (!speech.IsSpeaking) deskSession = null;
-        HideCard("conceal");
-        island.SetVoice(null);
+        HideCard("conceal", returnFocus: true);
+        PillInstall.Current?.HideMode(PillMode.Point);
     }
 
     /// <summary><c>--speech-probe</c>: open the desk, ask the engine to speak a line, and let <see cref="SpeechPlayer"/> report.</summary>
@@ -913,11 +930,14 @@ internal sealed class PointController : IDisposable
         catch (Exception e) { Log.Write($"speech-probe: failed: {Why(e)}"); }
     }
 
-    private void ShowHint(string h)
+    private void ShowHint(string h, bool isError = false)
     {
         hint = h;
         if (detached && card.Visible) { RenderCard(); After(hintTimer, PointFlow.HintMs); return; }
-        island.SetVoice(View(state is PointState.Idle && !card.Visible ? "hint" : Phase()));
+        var phase = isError || PillText.IsError(h) ? PointPillPhase.Error : PointPillPhase.Done;
+        var label = mode == PointMode.Command ? CommandCard.Title : PillMetrics.PointLabel;
+        PillInstall.Current?.Present(PillPresenter.Decide(new PointPillSnapshot(phase, label, Status: isError ? null : h, Error: isError ? h : null)),
+            autoDismiss: TimeSpan.FromMilliseconds(PointFlow.HintMs));
         After(hintTimer, PointFlow.HintMs);
     }
 
@@ -928,11 +948,19 @@ internal sealed class PointController : IDisposable
         if (type.StartsWith("Speech", StringComparison.Ordinal)) return; // the shared Speaker plays these; they never reach the card
         if (type == "ApprovalResolved")
         {
-            // ApprovalResolved carries no session: CommandCard matches it to the open box by id.
+            // ApprovalResolved carries no session: match to the open box by id (Command or Point/Ask).
             if (command.Approval is not null && CommandCard.FromEvent(type, json, deskSession ?? "", Now) is { } resolved)
             {
                 Observe(resolved);
                 RenderVoice();
+            }
+            else if (pointApproval is not null && CommandCard.FromEvent(type, json, deskSession ?? "", Now) is CommandInput.ApprovalResolved pr && pr.Id == pointApproval.Id)
+            {
+                pointApproval = null;
+                card.ApprovalOpen = false;
+                CloseListen("approval resolved");
+                RenderVoice();
+                ArmDone();
             }
             return;
         }
@@ -954,6 +982,7 @@ internal sealed class PointController : IDisposable
             case "TextDelta":
                 answer += d.Text ?? "";
                 card.TextDelta(d.Text ?? "", Now);
+                if (!userCollapsed) card.ApplyReplyShape(answer, finished: false);
                 RenderVoice();
                 break;
             case "ReasoningDelta":
@@ -977,13 +1006,22 @@ internal sealed class PointController : IDisposable
                 RenderVoice();
                 break;
             case "ApprovalRequested":
-                // §10.6: the box is in the card (command); the voice key's card shows the Attention panel's approval as before.
                 if (commandCard)
                 {
                     Log.Write($"point: approval in the command card — {command.Approval?.Question} {command.Approval?.RiskLine}");
-                    if (!detached) Expand("approval");
-                    else window?.TakeKey();
+                    EnsureCardOpen("approval");
+                    window?.TakeKey();
                     RenderVoice();
+                }
+                else if (SpokenApproval.EnabledFor(card.Source) && CommandCard.FromEvent(type, json, deskSession, Now) is CommandInput.ApprovalRequested ap)
+                {
+                    pointApproval = new CommandApprovalBox(ap.Id, ap.Tool, CommandCard.Clip(ap.Target, CommandCard.PurposeMax), ap.Risk, ap.AtMs);
+                    card.ApprovalOpen = true;
+                    Log.Write($"point: approval in the answer card ({card.Source}) — {pointApproval.Question} {pointApproval.RiskLine}");
+                    EnsureCardOpen("approval");
+                    window?.TakeKey();
+                    RenderVoice();
+                    _ = StartListen(ap.Id);
                 }
                 break;
             case "Error":
@@ -998,9 +1036,12 @@ internal sealed class PointController : IDisposable
                 working = false;
                 secondTimer.Stop();
                 card.TurnFinished(d.StopReason, Now);
+                if (!userCollapsed && card.Phase == CardPhase.Answer)
+                    card.ApplyReplyShape(answer, finished: true, CommandCard.ParseVerdict(answer));
+                bool speakToggle = settings().Speak || Settings.SettingsModel.Shared.Value.AskSpeak;
                 bool speakIt = card.Phase == CardPhase.Answer && !card.Latest.Stopped
-                    && SpeakerModel.ShouldSpeak(SpeechSource.VoiceKey, settings().Speak, askSpeak: false, answer, replaying || probing);
-                Log.Write($"point: desk turn finished ({d.StopReason}) — {answer.Length} chars, card {card.Phase.ToString().ToLowerInvariant()}{(commandCard ? $", command {command.Phase.ToString().ToLowerInvariant()} {CommandCard.Summary(command.Current?.Steps ?? Array.Empty<CommandStep>())}" : "")}{(speakIt ? ", speaking" : settings().Speak ? "" : " (Voice key › Speak the answer is off)")}");
+                    && SpeakerModel.ShouldSpeak(SpeechSource.VoiceKey, speakToggle, askSpeak: false, answer, replaying || probing);
+                Log.Write($"point: desk turn finished ({d.StopReason}) — {answer.Length} chars, card {card.Phase.ToString().ToLowerInvariant()}{(commandCard ? $", command {command.Phase.ToString().ToLowerInvariant()} {CommandCard.Summary(command.Current?.Steps ?? Array.Empty<CommandStep>())}" : "")}{(speakIt ? ", speaking" : speakToggle ? "" : " (Speak the answer is off)")}");
                 toolName = null;
                 if (speakIt && PictureFence.StripForVoice(answer) is { Length: > 0 } spoken) speech.Speak(deskSession, spoken, SpeechSource.VoiceKey); // final text only, never a partial; a diagram is not read aloud (192w)
                 RenderVoice();
@@ -1144,16 +1185,29 @@ internal sealed class PointController : IDisposable
 
     // MARK: §10.6 approvals: keys, clicks and the voice
 
+    private CommandApprovalBox? ActiveApproval => card.Source == CardSource.Command ? command.Approval : pointApproval;
+
     /// <summary>The box's answer from Enter / Esc / a click / the voice; Enter counts only after the box has been up a moment.</summary>
     private void AnswerApproval(Decision decision, string via)
     {
-        if (command.Approval is not { Answered: null } box) return;
+        if (ActiveApproval is not { Answered: null } box) return;
         if (via == "enter" && Now < box.AtMs + EnterApproveGuardMs)
         {
             Log.Write($"point: Enter {Now - box.AtMs} ms after the box appeared — ignored (guard {EnterApproveGuardMs} ms)");
             return;
         }
-        Observe(new CommandInput.Answer(decision, via));
+        if (card.Source == CardSource.Command)
+        {
+            Observe(new CommandInput.Answer(decision, via));
+        }
+        else
+        {
+            pointApproval = box with { Answered = decision, Line = null };
+            CloseListen($"answered via {via}");
+            Log.Write($"point: resolve_approval({box.Id}, {decision.RawValue()}) via {via}");
+            if (!probing)
+                _ = store.Client.ResolveApprovalAsync(box.Id, decision).ContinueWith(_ => { }, TaskScheduler.Default);
+        }
         RenderVoice();
     }
 
@@ -1218,7 +1272,8 @@ internal sealed class PointController : IDisposable
             }
             else if (SpokenApproval.Words(heard).Count > 0)
             {
-                Observe(new CommandInput.Unheard());
+                if (card.Source == CardSource.Command) Observe(new CommandInput.Unheard());
+                else if (pointApproval is { Answered: null } pa) pointApproval = pa with { Line = SpokenApproval.DidntCatch };
                 RenderVoice();
             }
         }
@@ -1263,14 +1318,41 @@ internal sealed class PointController : IDisposable
 
     private void RenderVoice()
     {
-        if (detached && card.Visible)
+        if (!ownCapture && state.IsGesture) return; // dictation's pill is the AnyApp controller's
+        if (state.IsGesture || (card.Visible && card.Phase is CardPhase.Listening or CardPhase.Finishing))
         {
-            RenderCard();
+            // Unified bottom-centre waveform pill owns voice capture — the Island is never hijacked.
+            var pillPhase = state.IsGesture ? PointPillPhase.Listening : PointPillPhase.Sending;
+            var pillLabel = mode == PointMode.Command ? CommandCard.Title : PillMetrics.PointLabel;
+            var finals = Join(prefixWords, dictation.FinalText);
+            if (finals.Length == 0 && dictation.PartialText.Length == 0 && live.Length > 0) finals = live;
+            string statusText = pillPhase == PointPillPhase.Listening
+                ? (locked ? $"locked · tap {ModeKeyText} to send" : PillMetrics.Listening)
+                : PillMetrics.Sending;
+            PillInstall.Current?.Present(PillPresenter.Decide(new PointPillSnapshot(pillPhase, pillLabel, finals, dictation.PartialText, statusText, Locked: locked)));
             return;
         }
-        if (!island.Window.InVoiceMode && state is PointState.Idle && !card.Visible) return;
-        if (!ownCapture && state.IsGesture) return; // dictation's pill is the AnyApp controller's
-        island.SetVoice(View(Phase()));
+        if (card.Visible)
+        {
+            PillInstall.Current?.HideMode(PillMode.Point);
+            if (!detached) EnsureCardOpen("render");
+            else RenderCard();
+            return;
+        }
+        PillInstall.Current?.HideMode(PillMode.Point);
+    }
+
+    private void EnsureCardOpen(string via)
+    {
+        if (!card.Visible) return;
+        var w = Window();
+        if (!detached)
+        {
+            detached = true;
+            windowGen = w.Begin(card.Source == CardSource.Command ? "command" : "voice");
+        }
+        w.Present(windowGen, Content(), expanded: card.Expanded);
+        if (via is "click" or "approval" or "sent" && !probing) w.TakeKey();
     }
 
     private VoiceView View(string phase)
@@ -1313,7 +1395,7 @@ internal sealed class PointController : IDisposable
     private IReadOnlyList<CardStepRow> StepRows() =>
         (command.Current?.Steps ?? Array.Empty<CommandStep>()).Select(s => new CardStepRow(s.Verb, s.Text, s.Status, s.Note)).ToList();
 
-    private CardApprovalBox? Box() => command.Approval is { } a
+    private CardApprovalBox? Box() => ActiveApproval is { } a
         ? new CardApprovalBox(a.Question, a.RiskLine, a.Context, a.Line, a.Answered is not null)
         : null;
 
@@ -1324,18 +1406,21 @@ internal sealed class PointController : IDisposable
         var x = card.Current;
         bool failed = card.Phase == CardPhase.Failed;
         bool thinking = card.Phase == CardPhase.Thinking || (cmd && command.Phase is CommandPhase.Heard or CommandPhase.Working or CommandPhase.NeedsOk);
-        string status = cmd ? CommandCard.StatusCopy(command, ModeKeyText) : hint ?? card.Copy(ModeKeyText, Now);
+        bool approvalPending = ActiveApproval is { Answered: null };
+        string status = cmd ? CommandCard.StatusCopy(command, ModeKeyText)
+            : approvalPending ? $"{ActiveApproval!.Question}  {ActiveApproval.RiskLine}"
+            : hint ?? card.Copy(ModeKeyText, Now);
         var tone = failed || (cmd && command.Phase == CommandPhase.Failed) ? CardTone.Failed
-            : command.Approval is { Answered: null } && cmd ? CardTone.Caution
+            : approvalPending ? CardTone.Caution
             : thinking ? CardTone.Working
             : cmd && command.Current?.Verdict.Kind == CommandVerdict.Ok ? CardTone.Success
             : CardTone.Normal;
         string body = cmd ? CommandReply() : failed ? AnswerCardState.FailedCopy(x.Error) + (x.Answer.Length > 0 ? "\n\n" + x.Answer : "") : x.Answer;
         string collapsed = cmd ? CommandReply() : failed ? AnswerCardState.FailedCopy(x.Error) : card.CollapsedText;
-        var ctx = new CardKeyContext(command.Approval is { Answered: null } && cmd, card.Expanded, thinking, card.Speaking, false, history.Open);
+        var ctx = new CardKeyContext(approvalPending, card.Expanded, thinking, card.Speaking, false, history.Open);
         var content = new AnswerCardContent
         {
-            Title = cmd ? CommandCard.Header(command) : "theuth desk",
+            Title = cmd ? CommandCard.Header(command) : "Point & ask · theuth",
             Subtitle = cmd ? null : card.Thread.Count > 1 ? $"{card.Index + 1} of {card.Thread.Count}" : card.Phase == CardPhase.Answer && card.Finished && !x.Stopped ? "replied just now" : null,
             ThreadIndex = card.Index,
             ThreadCount = card.Thread.Count,
@@ -1350,7 +1435,7 @@ internal sealed class PointController : IDisposable
             Chips = cmd ? Array.Empty<ToolChip>() : x.Tools,
             Steps = cmd ? StepRows() : Array.Empty<CardStepRow>(),
             StepSummary = null,
-            Approval = cmd ? Box() : null,
+            Approval = Box(),
             Footer = CardKeys.Footer(ctx, !cmd && !card.Expanded && card.Phase == CardPhase.Answer, ModeKeyText), // R1: AnswerCard.swift:145's row when expanded
             FollowUp = deskSession is not null && !failed,
             FollowUpHint = cmd ? $"add to the command… (or hold {ModeKeyText})" : $"follow up… (or hold {ModeKeyText})",
@@ -1412,6 +1497,7 @@ internal sealed class PointController : IDisposable
         w.ExpandedChanged += (gen, expanded) =>
         {
             if (gen != windowGen) return;
+            userCollapsed = !expanded;
             card.SetExpanded(expanded);
             ArmDone();
             RenderCard();
@@ -1421,7 +1507,7 @@ internal sealed class PointController : IDisposable
         return w;
     }
 
-    /// <summary>§12.3: the collapsed card detaches into the answer card window, expanded, at the island area; the island's voice view goes.</summary>
+    /// <summary>Expand the answer card window.</summary>
     public void Expand(string via)
     {
         if (!card.Visible || state.IsGesture && card.Phase == CardPhase.Listening && via != "approval") return;
@@ -1430,9 +1516,10 @@ internal sealed class PointController : IDisposable
         {
             detached = true;
             windowGen = w.Begin(card.Source == CardSource.Command ? "command" : "voice");
-            island.SetVoice(null);
+            PillInstall.Current?.HideMode(PillMode.Point);
         }
         bool expand = via != "approval" || card.Expanded;
+        if (expand) userCollapsed = false;
         card.SetExpanded(expand);
         w.Present(windowGen, Content(), expanded: expand);
         if (via is "click" or "approval") w.TakeKey();
@@ -1455,13 +1542,15 @@ internal sealed class PointController : IDisposable
         RenderCard();
     }
 
-    /// <summary>The card goes away (generation-checked on the window) and returns to the island next time.</summary>
-    private void HideCard(string why)
+    /// <summary>The card goes away (generation-checked on the window), restoring prior foreground when dismissed by Esc.</summary>
+    private void HideCard(string why, bool returnFocus = false)
     {
         history.Close();
         picked = null;
+        pointApproval = null;
+        card.ApprovalOpen = false;
         if (card.Visible) card.Hide(card.Generation);
-        if (detached && window is { } w) w.Hide(windowGen, why);
+        if (detached && window is { } w) w.Hide(windowGen, why, returnFocus);
         detached = false;
     }
 
@@ -1470,8 +1559,8 @@ internal sealed class PointController : IDisposable
         Log.Write($"point: card dismissed ({via})");
         if (state is PointState.Replying) { Step(new PointEvent.Esc()); return; }
         if (state is PointState.Sending && working && deskSession is not null) { FreezeStop(); return; }
-        HideCard(via);
-        if (!state.IsGesture) island.SetVoice(null);
+        HideCard(via, returnFocus: true);
+        if (!state.IsGesture) PillInstall.Current?.HideMode(PillMode.Point);
     }
 
     private void OnCardKey(int gen, CardKeyIntent intent)
@@ -1593,7 +1682,7 @@ internal sealed class PointController : IDisposable
     /// <summary>The registered Esc (plain, or with the held chord's modifiers): the approval box denies first (§15), then speech, then stop, then the machine.</summary>
     private void OnEsc()
     {
-        if (command.Approval is { Answered: null } && card.Source == CardSource.Command) { AnswerApproval(Decision.Deny, "esc"); return; }
+        if (ActiveApproval is { Answered: null }) { AnswerApproval(Decision.Deny, "esc"); return; }
         if (card.Speaking) { speech.Stop(SpeechStop.Esc); return; } // speaking leaves on Esc; the card stays (§12.4)
         if (state is PointState.Sending && working && deskSession is not null) { FreezeStop(); return; }
         if (history.Open && detached) { history.Close(); RenderCard(); return; } // R1: the list closes first (deny → list → collapse → dismiss)
@@ -1710,14 +1799,14 @@ internal sealed class PointController : IDisposable
     internal void ProbeDetachCollapsed()
     {
         var w = Window();
-        if (!detached) { detached = true; windowGen = w.Begin("probe"); island.SetVoice(null); }
+        if (!detached) { detached = true; windowGen = w.Begin("probe"); PillInstall.Current?.HideMode(PillMode.Point); }
         card.SetExpanded(false);
         w.Present(windowGen, Content(), expanded: false);
     }
 
     internal void ProbeAttach()
     {
-        if (detached && window is { } w) w.Hide(windowGen, "probe: back to the island");
+        if (detached && window is { } w) w.Hide(windowGen, "probe: back to pill");
         detached = false;
         card.SetExpanded(false);
         RenderVoice();
@@ -1726,16 +1815,16 @@ internal sealed class PointController : IDisposable
     internal async Task ProbeCapture(string name)
     {
         var dir = Path.GetTempPath();
-        string islandPng = Path.Combine(dir, $"153-{name}-island.png"), windowPng = Path.Combine(dir, $"153-{name}-card.png");
-        bool a = await island.Window.CapturePng(islandPng);
+        string pillPng = Path.Combine(dir, $"153-{name}-pill.png"), windowPng = Path.Combine(dir, $"153-{name}-card.png");
+        bool a = PillInstall.Current is { IsShown: true } p && await p.CapturePng(pillPng);
         bool b = window is { IsShown: true } w && await w.CapturePng(windowPng);
-        Log.Write($"probe153: {name} — card {card.Phase.ToString().ToLowerInvariant()} expanded={card.Expanded} visible={card.Visible} command={command.Phase.ToString().ToLowerInvariant()} copy=“{(card.Source == CardSource.Command ? CommandCard.StatusCopy(command, ModeKeyText) : card.Copy(ModeKeyText, Now))}” island={(a ? islandPng : "hidden")} window={(b ? windowPng : "hidden")}");
+        Log.Write($"probe153: {name} — card {card.Phase.ToString().ToLowerInvariant()} expanded={card.Expanded} visible={card.Visible} command={command.Phase.ToString().ToLowerInvariant()} copy=“{(card.Source == CardSource.Command ? CommandCard.StatusCopy(command, ModeKeyText) : card.Copy(ModeKeyText, Now))}” pill={(a ? pillPng : "hidden")} window={(b ? windowPng : "hidden")} islandVoice={island.Window.InVoiceMode}");
     }
 
     internal void EndProbe()
     {
         HideCard("probe end");
-        island.SetVoice(null);
+        PillInstall.Current?.HideMode(PillMode.Point);
         state = new PointState.Idle();
         deskSession = null;
         working = false;

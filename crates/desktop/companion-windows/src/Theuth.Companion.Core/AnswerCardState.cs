@@ -50,6 +50,79 @@ public sealed class AnswerCardState
     /// <summary>The session list shows the last answers of this many hours (§12.2, <c>activity_list</c> 24 h).</summary>
     public const int ListHours = 24;
 
+    /// <summary>Selection excerpt cap inside <c>[context …]</c> so huge selections never bloat the prompt (matches macOS).</summary>
+    public const int MaxSelectionContextChars = 2_000;
+
+    /// <summary>
+    /// Compact <c>[context …]</c> line built from UIA <see cref="FocusFacts"/> + optional window title + selection
+    /// (redacted on secure/password fields), matching macOS <c>AnswerCardState.contextLine</c>.
+    /// </summary>
+    public static string? ContextLine(FocusFacts facts, string? windowTitle = null, string? selection = null)
+    {
+        string app = !string.IsNullOrWhiteSpace(facts.App) ? facts.App : facts.Exe;
+        string? role = facts.Readable ? facts.Role : null;
+        return ContextLine(app, windowTitle, role, facts.IsPassword, selection);
+    }
+
+    public static string? ContextLine(string? appName, string? windowTitle = null, string? role = null, bool secure = false, string? selection = null)
+    {
+        var parts = new List<string>(4);
+        var app = (appName ?? "").Trim();
+        if (app.Length > 0) parts.Add($"app=\"{SanitizeContext(app, 120)}\"");
+        var title = (windowTitle ?? "").Trim();
+        if (title.Length > 0) parts.Add($"window=\"{SanitizeContext(title, 160)}\"");
+        var r = (role ?? "").Trim();
+        if (r.Length > 0) parts.Add($"role={SanitizeContext(r, 64)}");
+        if (!secure && !string.IsNullOrWhiteSpace(selection))
+        {
+            var sel = selection.Trim();
+            var clipped = sel.Length > MaxSelectionContextChars ? sel[..MaxSelectionContextChars] + "…" : sel;
+            parts.Add($"selection=\"{SanitizeContext(clipped, MaxSelectionContextChars + 1)}\"");
+        }
+        return parts.Count == 0 ? null : $"[context {string.Join(" · ", parts)}]";
+    }
+
+    /// <summary>Append optional <c>[context …]</c> and <c>[screen …]</c> metadata lines to a user Ask/Point prompt.</summary>
+    public static string ComposeMessage(string text, string? contextLine, IReadOnlyList<string>? screenLines = null)
+    {
+        var lines = new List<string> { text.Trim() };
+        if (!string.IsNullOrWhiteSpace(contextLine)) lines.Add(contextLine.Trim());
+        if (screenLines is not null)
+        {
+            foreach (var l in screenLines) if (!string.IsNullOrWhiteSpace(l)) lines.Add(l);
+        }
+        return string.Join("\n", lines);
+    }
+
+    private static string SanitizeContext(string s, int cap)
+    {
+        var single = s.Replace("\r\n", " ").Replace('\n', ' ').Replace('\r', ' ').Replace('"', '\'');
+        return single.Length > cap ? single[..(cap - 1)] + "…" : single;
+    }
+
+    /// <summary>Single-line ✓/✗ verdict stays compact (auto-dismiss); prose or multi-line expands into markdown.</summary>
+    public static bool IsCompactVerdict(ParsedVerdict verdict) =>
+        verdict.Kind is CommandVerdict.Ok or CommandVerdict.Failed && !verdict.Line.Contains('\n');
+
+    /// <summary>
+    /// Auto-expand prose or multi-line replies while keeping single-line ✓/✗ command confirmations compact
+    /// (matches macOS <c>AnswerCardState.applyReplyShape</c>).
+    /// </summary>
+    public bool ApplyReplyShape(string text, bool finished, ParsedVerdict? verdict = null)
+    {
+        if (finished && verdict is { } v)
+        {
+            SetExpanded(!IsCompactVerdict(v));
+            return Expanded;
+        }
+        var trimmed = (text ?? "").Trim();
+        if (trimmed.Length == 0) return Expanded;
+        bool startsMark = trimmed.StartsWith('✓') || trimmed.StartsWith('✔') || trimmed.StartsWith("✅", StringComparison.Ordinal)
+            || trimmed.StartsWith('✗') || trimmed.StartsWith('✘') || trimmed.StartsWith("❌", StringComparison.Ordinal);
+        if (!startsMark || trimmed.Contains('\n')) SetExpanded(true);
+        return Expanded;
+    }
+
     private readonly List<CardExchange> thread = new();
 
     public int Generation { get; private set; }
@@ -402,6 +475,14 @@ public sealed class AnswerCardList
     }
 }
 
+/// <summary>Column alignment of a Markdown table (<c>:---</c>, <c>:---:</c>, <c>---:</c>).</summary>
+public enum TableAlign
+{
+    Left,
+    Center,
+    Right,
+}
+
 /// <summary>A markdown block for the card's expanded body (the RichTextBlock renderer, §12.2's fallback to MarkdownTextBlock).</summary>
 public abstract record MdBlock
 {
@@ -415,6 +496,12 @@ public abstract record MdBlock
     public sealed record Bullet(IReadOnlyList<MdInline> Inlines, bool Numbered, int Number, int Indent = 0) : MdBlock;
 
     public sealed record Code(string Language, string Text) : MdBlock;
+
+    /// <summary>A GFM pipe table with parsed header cells, column alignments, and body rows (rendered as a real Grid in MarkdownView).</summary>
+    public sealed record Table(
+        IReadOnlyList<IReadOnlyList<MdInline>> Headers,
+        IReadOnlyList<TableAlign> Alignments,
+        IReadOnlyList<IReadOnlyList<IReadOnlyList<MdInline>>> Rows) : MdBlock;
 
     /// <summary>
     /// 192w P1: a picture fence (<c>json-render</c>, <c>mermaid</c>, <c>openui</c> — <see cref="PictureFence"/>). <paramref name="Lang"/> is the
@@ -458,10 +545,11 @@ public static class AnswerMarkdown
         Paragraph,
         Bullet,
         Code,
+        Table,
         Picture,
     }
 
-    private sealed record Raw(RawKind Kind, string Src, int Level = 0, bool Numbered = false, int Number = 0, int Indent = 0, string Language = "", bool Closed = false);
+    private sealed record Raw(RawKind Kind, string Src, int Level = 0, bool Numbered = false, int Number = 0, int Indent = 0, string Language = "", bool Closed = false, IReadOnlyList<string>? TableLines = null);
 
     public static IReadOnlyList<MdBlock> Parse(string? markdown) => Parse(markdown, streaming: false);
 
@@ -515,15 +603,15 @@ public static class AnswerMarkdown
             }
             if (t[0] == '|')
             {
-                // A table: its rows stay as written, in a monospace block (no cell layout in a "minimal" renderer).
+                // A GFM pipe table: collect contiguous pipe lines and parse header, separator alignments, and body rows.
                 Flush();
-                var rows = new StringBuilder(line.TrimEnd());
+                var tableLines = new List<string> { line.TrimEnd() };
                 while (i + 1 < lines.Length && lines[i + 1].TrimStart().StartsWith('|'))
                 {
                     i++;
-                    rows.Append('\n').Append(lines[i].TrimEnd());
+                    tableLines.Add(lines[i].TrimEnd());
                 }
-                raws.Add(new Raw(RawKind.Code, rows.ToString(), Language: "table"));
+                raws.Add(new Raw(RawKind.Table, "", TableLines: tableLines));
                 continue;
             }
             if (t.StartsWith("- ", StringComparison.Ordinal) || t.StartsWith("* ", StringComparison.Ordinal) || t.StartsWith("• ", StringComparison.Ordinal))
@@ -554,11 +642,104 @@ public static class AnswerMarkdown
                 RawKind.Heading => new MdBlock.Heading(r.Level, Inline(r.Src, open)),
                 RawKind.Paragraph => new MdBlock.Paragraph(Inline(r.Src, open)),
                 RawKind.Bullet => new MdBlock.Bullet(Inline(r.Src, open), r.Numbered, r.Number, r.Indent),
+                RawKind.Table => ParseTable(r.TableLines!, open),
                 RawKind.Picture => new MdBlock.Picture(r.Language, r.Src, r.Closed),
                 _ => new MdBlock.Code(r.Language, r.Src),
             });
         }
         return blocks;
+    }
+
+    private static MdBlock.Table ParseTable(IReadOnlyList<string> lines, bool streaming)
+    {
+        var headerCells = SplitTableRow(lines[0]);
+        int colCount = Math.Max(1, headerCells.Count);
+        var alignments = Enumerable.Repeat(TableAlign.Left, colCount).ToList();
+        int bodyStart = 1;
+        if (lines.Count > 1 && TryParseSeparator(lines[1], out var sepAligns))
+        {
+            colCount = Math.Max(colCount, sepAligns.Count);
+            alignments = Enumerable.Range(0, colCount).Select(c => c < sepAligns.Count ? sepAligns[c] : TableAlign.Left).ToList();
+            bodyStart = 2;
+        }
+        else if (streaming && lines.Count == 2 && IsPartialSeparator(lines[1]))
+        {
+            // While streaming, hold back a half-typed separator line (e.g. "| --- | --") so it never flashes as a data row.
+            bodyStart = 2;
+        }
+
+        var headers = new List<IReadOnlyList<MdInline>>(colCount);
+        for (int c = 0; c < colCount; c++)
+        {
+            var cell = c < headerCells.Count ? headerCells[c] : "";
+            headers.Add(Inline(cell, streaming && lines.Count == 1 && c == headerCells.Count - 1));
+        }
+
+        var rows = new List<IReadOnlyList<IReadOnlyList<MdInline>>>();
+        for (int r = bodyStart; r < lines.Count; r++)
+        {
+            bool isLastRow = r == lines.Count - 1;
+            var cells = SplitTableRow(lines[r]);
+            if (cells.Count == 0) continue;
+            var parsedRow = new List<IReadOnlyList<MdInline>>(colCount);
+            for (int c = 0; c < colCount; c++)
+            {
+                var cell = c < cells.Count ? cells[c] : "";
+                parsedRow.Add(Inline(cell, streaming && isLastRow && c == cells.Count - 1));
+            }
+            rows.Add(parsedRow);
+        }
+        return new MdBlock.Table(headers, alignments, rows);
+    }
+
+    private static List<string> SplitTableRow(string line)
+    {
+        var s = line.Trim();
+        if (s.StartsWith('|')) s = s[1..];
+        if (s.EndsWith('|') && (s.Length < 2 || s[^2] != '\\')) s = s[..^1];
+        var cells = new List<string>();
+        var cur = new StringBuilder();
+        for (int i = 0; i < s.Length; i++)
+        {
+            if (s[i] == '\\' && i + 1 < s.Length && s[i + 1] == '|')
+            {
+                cur.Append('|');
+                i++;
+                continue;
+            }
+            if (s[i] == '|')
+            {
+                cells.Add(cur.ToString().Trim());
+                cur.Clear();
+            }
+            else cur.Append(s[i]);
+        }
+        cells.Add(cur.ToString().Trim());
+        return cells;
+    }
+
+    private static bool TryParseSeparator(string line, out List<TableAlign> aligns)
+    {
+        aligns = new List<TableAlign>();
+        var cells = SplitTableRow(line);
+        if (cells.Count == 0) return false;
+        foreach (var raw in cells)
+        {
+            var c = raw.Trim();
+            if (c.Length == 0) return false;
+            bool left = c.StartsWith(':');
+            bool right = c.EndsWith(':');
+            var core = c.Trim(':');
+            if (core.Length == 0 || !core.All(ch => ch == '-')) return false;
+            aligns.Add(left && right ? TableAlign.Center : right ? TableAlign.Right : TableAlign.Left);
+        }
+        return true;
+    }
+
+    private static bool IsPartialSeparator(string line)
+    {
+        var s = line.Trim();
+        return s.Length > 0 && s.All(ch => ch is '|' or '-' or ':' or ' ');
     }
 
     /// <summary>Leading blanks → a nesting level (two columns each, a tab is four), at most four deep.</summary>
@@ -713,13 +894,14 @@ public static class AnswerMarkdown
 /// </summary>
 public static class MdDiff
 {
-    /// <summary>One letter per element type a view builds: <c>H</c> heading · <c>P</c> paragraph · <c>B</c> bullet · <c>C</c> code · <c>G</c> picture (graphic).</summary>
+    /// <summary>One letter per element type a view builds: <c>H</c> heading · <c>P</c> paragraph · <c>B</c> bullet · <c>C</c> code · <c>T</c> table · <c>G</c> picture (graphic).</summary>
     public static char Kind(MdBlock b) => b switch
     {
         MdBlock.Heading => 'H',
         MdBlock.Paragraph => 'P',
         MdBlock.Bullet => 'B',
         MdBlock.Code => 'C',
+        MdBlock.Table => 'T',
         MdBlock.Picture => 'G',
         _ => '?',
     };
@@ -744,6 +926,19 @@ public static class MdDiff
                 break;
             case MdBlock.Code c:
                 sb.Append(c.Language.Length).Append(':').Append(c.Language).Append(c.Text);
+                break;
+            case MdBlock.Table tb:
+                sb.Append(tb.Headers.Count).Append(':');
+                foreach (var a in tb.Alignments) sb.Append((int)a);
+                sb.Append('|');
+                foreach (var h in tb.Headers) { sb.Append('['); Inlines(sb, h); sb.Append(']'); }
+                sb.Append('|').Append(tb.Rows.Count).Append(':');
+                foreach (var row in tb.Rows)
+                {
+                    sb.Append('{');
+                    foreach (var cell in row) { sb.Append('['); Inlines(sb, cell); sb.Append(']'); }
+                    sb.Append('}');
+                }
                 break;
             case MdBlock.Picture g:
                 sb.Append(g.Lang.Length).Append(':').Append(g.Lang).Append(g.Closed ? '1' : '0').Append(g.Source);

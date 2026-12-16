@@ -33,14 +33,27 @@ internal sealed class AskBarInstall
     {
         store.AskProbe = AskFlags.Probe is not null || AskFlags.Replay;
         var bar = new AskBarWindow(store, dispatcher);
-        var pill = Ui.PillInstall.TryCreate(); // a2b8 stage 3: null unless --rail-capsule
-        IAskBarSurface surface = pill is null ? bar : new Ui.PillAskSurface(bar, pill);
+        var pill = Ui.PillInstall.Ensure(); // Unified bottom-centre voice pill across Dictation, Agent, and Point
+        bool usePillForAsk = AskFlags.Probe is null || Ui.RailCapsuleInstall.Enabled;
+        IAskBarSurface surface = usePillForAsk ? new Ui.PillAskSurface(bar, pill) : bar;
+        var contextReader = new AnyApp.FocusReader();
+        _ = contextReader.WarmAsync();
         var model = new AskBarModel(store, store.Dictation, surface, new DispatcherScheduler(dispatcher), () => DateTimeOffset.Now, Log.Write,
             keys: () => store.Keys, automated: AskFlags.Automated,
             micOnKeyDown: () => Settings.SettingsModel.Shared.Dictation.MicOnKeyDown); // 153 §8.5
         bar.Bind(model);
-        if (pill is not null) Ui.PillInstall.Bind(pill, model, dispatcher);
+        if (usePillForAsk) Ui.PillInstall.Bind(pill, model, store, dispatcher);
         var install = new AskBarInstall(bar, model);
+        void CaptureAskContext()
+        {
+            if (model.Automated) return;
+            _ = contextReader.CaptureContextLineAsync().ContinueWith(t =>
+            {
+                if (t.IsCompletedSuccessfully && t.Result is { Length: > 0 } ctx)
+                    dispatcher.TryEnqueue(() => model.SetContext(ctx));
+            }, TaskScheduler.Default);
+        }
+        store.AskBarRequested += CaptureAskContext;
         // 153 §8.1: the companion's recorder follows the engine's voice.input_devices — read at every connect.
         store.PropertyChanged += (_, e) =>
         {
@@ -48,13 +61,13 @@ internal sealed class AskBarInstall
         };
         try
         {
-            install.Suggestions = Ui.SuggestionCardWindow.Install(store, () => bar.IsShown ? bar.ScreenRect : null); // 153 §6.4
+            install.Suggestions = Ui.SuggestionCardWindow.Install(store, () => pill.IsShown ? pill.ScreenRect : bar.IsShown ? bar.ScreenRect : pill.AnchorRect); // 153 §6.4 anchored to active PillWindow
         }
         catch (Exception e)
         {
             Log.Write($"suggestion card: install failed: {e.GetType().Name}: {e.Message}");
         }
-        store.InstallSpokenReplies(() => Settings.SettingsModel.Shared.Value.AskSpeak); // spoken replies: an Ask reply is read aloud once final when the switch is on
+        store.InstallSpokenReplies(() => Settings.SettingsModel.Shared.Value.AskSpeak || (WW3Install.Current?.Island.PointSettings.Speak ?? false)); // linked spoken-replies toggle
         if (Ui.Surfaces.Current is { } surfaces)
         {
             surfaces.AskBarAvailable = () => true;
@@ -67,11 +80,13 @@ internal sealed class AskBarInstall
                 if (model.Automated) return;
                 if (action == KeyAction.OpenAskBar)
                 {
+                    CaptureAskContext();
                     // A press on the Ask-bar key: the bar is open now (OnHotkey ran first) — a hold dictates into it as before.
                     bar.HotkeyDown(store.Keys.ChordFor(KeyAction.OpenAskBar)?.KeyCode ?? VirtualKeys.Space);
                     return;
                 }
                 if (action != KeyAction.OpenPanel) return;
+                CaptureAskContext();
                 hold?.Stop();
                 var t = hold = dispatcher.CreateTimer();
                 t.Interval = TimeSpan.FromMilliseconds(HoldToTalkMs);

@@ -163,7 +163,7 @@ public abstract record CommandEffect
 public static class CommandCard
 {
     /// <summary>§10.4 / W-e: <c>COMMAND_MAX_STEPS</c>, tool calls per request, counted from <c>ToolCallStarted</c>.</summary>
-    public const int MaxSteps = 12;
+    public const int MaxSteps = 40;
 
     /// <summary>§10.3: a row's text is at most this many chars.</summary>
     public const int PurposeMax = 60;
@@ -386,11 +386,16 @@ public static class CommandCard
     /// <summary>§10.2 / W-l: <c>[command, N s] ‹text›</c> — the user line the desk's command profile keys on (at least one second).</summary>
     public static string CommandText(string text, long durationMs) => $"[command, {Math.Max(1, (long)Math.Ceiling(durationMs / 1000.0))} s] {text}";
 
-    /// <summary>The command line plus the engine's <c>[screen …]</c> lines when "Include the screen" is on (as the voice key's <c>composeBody</c>).</summary>
-    public static string ComposeBody(string text, long durationMs, IReadOnlyList<string> screenLines)
+    /// <summary>The command line plus optional UIA <c>[context …]</c> and the engine's <c>[screen …]</c> lines when "Include the screen" is on.</summary>
+    public static string ComposeBody(string text, long durationMs, IReadOnlyList<string> screenLines, string? contextLine = null)
     {
-        var line = CommandText(text.Trim(), durationMs);
-        return screenLines.Count == 0 ? line : line + "\n" + string.Join("\n", screenLines);
+        var lines = new List<string>(1 + (string.IsNullOrEmpty(contextLine) ? 0 : 1) + screenLines.Count)
+        {
+            CommandText(text.Trim(), durationMs),
+        };
+        if (!string.IsNullOrWhiteSpace(contextLine)) lines.Add(contextLine.Trim());
+        foreach (var s in screenLines) lines.Add(s);
+        return string.Join("\n", lines);
     }
 
     /// <summary>The follow-up line after a cap stop says "continue" (§10.4: "the next [command] line says continue").</summary>

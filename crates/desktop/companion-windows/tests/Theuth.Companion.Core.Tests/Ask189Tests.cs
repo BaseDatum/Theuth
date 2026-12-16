@@ -854,8 +854,9 @@ public sealed class MarkdownStreamingTests
     {
         var blocks = AnswerMarkdown.Parse("- top\n  - nested\n    - deeper\n1. one\n   - under one\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n```rust\nlet x = 1;", streaming: false);
         Assert.Equal(new[] { 0, 1, 2, 0, 1 }, blocks.OfType<MdBlock.Bullet>().Select(b => b.Indent).ToArray());
-        var table = blocks.OfType<MdBlock.Code>().First();
-        Assert.Equal(("table", "| a | b |\n|---|---|\n| 1 | 2 |"), (table.Language, table.Text));
+        var table = blocks.OfType<MdBlock.Table>().First();
+        Assert.Equal(2, table.Headers.Count);
+        Assert.Single(table.Rows);
         var open = blocks.OfType<MdBlock.Code>().Last();
         Assert.Equal(("rust", "let x = 1;"), (open.Language, open.Text));
     }

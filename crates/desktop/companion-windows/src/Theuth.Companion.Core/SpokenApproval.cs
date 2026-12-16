@@ -33,6 +33,9 @@ public static class SpokenApproval
     /// <summary>The box's line when an utterance matched nothing.</summary>
     public const string DidntCatch = "didn't catch that — Enter or Esc";
 
+    /// <summary>Spoken approvals are active on Ask, Point (VoiceKey), and Command turns alike (matching macOS).</summary>
+    public static bool EnabledFor(CardSource source) => source is CardSource.Ask or CardSource.VoiceKey or CardSource.Command;
+
     /// <summary>§7.1 <c>TOLERANCE = max(1, len / 5)</c> for phrases of ≥ 5 chars, else 0.</summary>
     public static int Tolerance(string phrase) => phrase.Length >= NearMissMinLen ? Math.Max(1, phrase.Length / 5) : 0;
 

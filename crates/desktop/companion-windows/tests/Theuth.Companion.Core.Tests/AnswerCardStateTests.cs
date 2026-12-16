@@ -245,4 +245,72 @@ public sealed class AnswerCardStateTests
         Assert.Equal("nothing in the last 24 h", AnswerCardList.EmptyLine);
         Assert.Equal("answer 3", new AnswerCardList() is var l2 && l2.Toggle(source.Take(4)) ? l2.Pick(0)!.Text : "");
     }
+
+    [Fact]
+    public void MarkdownParsesTableBlocksWithAlignmentsInlinesAndStreaming()
+    {
+        var md = "Summary:\n\n| Name | Status | Count |\n| :--- | :---: | ---: |\n| **auth** | `ok` | 42 |\n| [docs](https://example.com) | *pending* | 3 |\n\nDone.";
+        var blocks = AnswerMarkdown.Parse(md, streaming: false);
+        Assert.Equal(new[] { 'P', 'T', 'P' }, blocks.Select(MdDiff.Kind).ToArray());
+
+        var table = Assert.IsType<MdBlock.Table>(blocks[1]);
+        Assert.Equal(3, table.Headers.Count);
+        Assert.Equal(new[] { TableAlign.Left, TableAlign.Center, TableAlign.Right }, table.Alignments);
+        Assert.Equal("Name", Assert.IsType<MdInline.Text>(table.Headers[0][0]).Value);
+        Assert.Equal("Count", Assert.IsType<MdInline.Text>(table.Headers[2][0]).Value);
+        Assert.Equal(2, table.Rows.Count);
+        Assert.Equal(new MdInline[] { new MdInline.Bold("auth") }, table.Rows[0][0]);
+        Assert.Equal(new MdInline[] { new MdInline.Code("ok") }, table.Rows[0][1]);
+        Assert.Equal(new MdInline[] { new MdInline.Text("42") }, table.Rows[0][2]);
+        Assert.Equal(new MdInline[] { new MdInline.Link("docs", "https://example.com") }, table.Rows[1][0]);
+        Assert.Equal(new MdInline[] { new MdInline.Italic("pending") }, table.Rows[1][1]);
+
+        // Signature changes when table content or alignment changes
+        var sig1 = MdDiff.Signature(table);
+        var table2 = Assert.IsType<MdBlock.Table>(AnswerMarkdown.Parse("| Name | Status | Count |\n| --- | --- | --- |\n| **auth** | `ok` | 43 |")[0]);
+        Assert.NotEqual(sig1, MdDiff.Signature(table2));
+
+        // Streaming: partial separator line is held back rather than rendered as a body row
+        var partial = AnswerMarkdown.Parse("| A | B |\n| --- | --", streaming: true);
+        var pt = Assert.IsType<MdBlock.Table>(Assert.Single(partial));
+        Assert.Equal(2, pt.Headers.Count);
+        Assert.Empty(pt.Rows);
+    }
+
+    [Fact]
+    public void ContextLineFormatsMetadataAndRedactsSecureSelection()
+    {
+        var facts = new FocusFacts { App = "Notepad", Exe = "notepad.exe", ControlType = UiaControlType.Edit, IsPassword = false };
+        Assert.Equal("[context app=\"Notepad\" · window=\"Notes\" · role=field · selection=\"hello world\"]",
+            AnswerCardState.ContextLine(facts, "Notes", "hello\nworld"));
+
+        var secure = facts with { IsPassword = true };
+        var line = AnswerCardState.ContextLine(secure, "Login", "super-secret");
+        Assert.Equal("[context app=\"Notepad\" · window=\"Login\" · role=field]", line);
+        Assert.DoesNotContain("super-secret", line!);
+
+        Assert.Null(AnswerCardState.ContextLine(new FocusFacts { Readable = false, App = "", Exe = "" }));
+    }
+
+    [Fact]
+    public void ApplyReplyShapeAutoExpandsProseAndKeepsCompactVerdictsCollapsed()
+    {
+        var prose = new AnswerCardState();
+        prose.Begin(CardSource.VoiceKey, 0);
+        prose.TextDelta("Here is a breakdown of the build failure.", 100);
+        Assert.True(prose.ApplyReplyShape("Here is a breakdown of the build failure.", finished: false));
+        Assert.True(prose.Expanded);
+
+        var verdict = new AnswerCardState();
+        verdict.Begin(CardSource.Command, 0);
+        verdict.TextDelta("✓ Moved 14 files to Shots.", 100);
+        Assert.False(verdict.ApplyReplyShape("✓ Moved 14 files to Shots.", finished: true, CommandCard.ParseVerdict("✓ Moved 14 files to Shots.")));
+        Assert.False(verdict.Expanded);
+
+        var multi = new AnswerCardState();
+        multi.Begin(CardSource.Command, 0);
+        multi.TextDelta("✓ Done\nDetails on line 2", 100);
+        Assert.True(multi.ApplyReplyShape("✓ Done\nDetails on line 2", finished: true, CommandCard.ParseVerdict("✓ Done\nDetails on line 2")));
+        Assert.True(multi.Expanded);
+    }
 }

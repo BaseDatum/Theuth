@@ -93,6 +93,8 @@ public sealed class AskBarModel : INotifyPropertyChanged
 
     // 153 W153B
     private readonly Func<bool> micOnKeyDown;
+    private readonly Func<string?>? contextProvider;
+    private string? pendingContext;
     /// <summary>When the current voice press went down (§8.7 <c>press_ago_ms</c>); null for probes.</summary>
     private DateTimeOffset? pressAt;
     /// <summary>§8.5: the microphone opened at the press and buffers into <see cref="pendingChunks"/> until <c>dictation_start</c>.</summary>
@@ -114,9 +116,10 @@ public sealed class AskBarModel : INotifyPropertyChanged
 
     public AskBarModel(StoreModel store, IDictationCalls calls, IAskBarSurface surface, IStoreScheduler scheduler,
         Func<DateTimeOffset>? clock = null, Action<string>? log = null, Func<KeyTable>? keys = null, bool automated = false,
-        Func<bool>? micOnKeyDown = null)
+        Func<bool>? micOnKeyDown = null, Func<string?>? contextProvider = null)
     {
         this.micOnKeyDown = micOnKeyDown ?? (() => false);
+        this.contextProvider = contextProvider;
         this.store = store;
         this.calls = calls;
         this.surface = surface;
@@ -298,12 +301,27 @@ public sealed class AskBarModel : INotifyPropertyChanged
         }
     }
 
+    /// <summary>Optional UIA <c>[context …]</c> line captured at summon, attached to the next Ask submission.</summary>
+    public string? PendingContext => pendingContext;
+
+    public void SetContext(string? contextLine) => pendingContext = string.IsNullOrWhiteSpace(contextLine) ? null : contextLine.Trim();
+
+    /// <summary>Compose the outbound Ask payload with any captured <c>[context …]</c> line (and clear pending context).</summary>
+    private string ConsumeSubmission(string raw)
+    {
+        var trimmed = raw.Trim();
+        if (trimmed.Length == 0) return "";
+        var ctx = pendingContext ?? contextProvider?.Invoke();
+        pendingContext = null;
+        return string.IsNullOrWhiteSpace(ctx) ? trimmed : AnswerCardState.ComposeMessage(trimmed, ctx);
+    }
+
     /// <summary>Enter: the field goes to theuth's desk through the Store's hold (3 s, Esc undoes; then the desk routing).</summary>
     public void Submit()
     {
         if (Automated) log($"probe: typed send ({Text.Trim().Length} chars)");
         VoiceText = null;
-        store.SubmitAsk(Text);
+        store.SubmitAsk(ConsumeSubmission(Text));
     }
 
     /// <summary>The user edited the field (not the dictation): typing during a voice hold keeps editing instead of sending.</summary>
@@ -438,7 +456,7 @@ public sealed class AskBarModel : INotifyPropertyChanged
                     VoiceText = fx.Text;
                     Text = fx.Text ?? "";
                     dictatedId = store.Ask.Dictation.LastId;
-                    store.SubmitAsk(Text); // the same 3 s hold; typing or Esc keeps editing
+                    store.SubmitAsk(ConsumeSubmission(Text)); // the same 3 s hold; typing or Esc keeps editing
                     break;
                 case AskVoiceMachine.EffectKind.SendNow:
                     // 153 §7.4: the spoken "send it" was the confirmation — the text goes to the desk with no hold.
@@ -449,7 +467,7 @@ public sealed class AskBarModel : INotifyPropertyChanged
                     Text = fx.Text ?? "";
                     dictatedId = store.Ask.Dictation.LastId;
                     log($"voice: \"send it\" — sent without the hold ({Text.Length} chars)");
-                    store.SubmitAskNow(Text);
+                    store.SubmitAskNow(ConsumeSubmission(Text));
                     break;
                 case AskVoiceMachine.EffectKind.Fail:
                     micGeneration++;

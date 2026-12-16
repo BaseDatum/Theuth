@@ -42,6 +42,20 @@ public static class AppProfileList
     public static List<AppProfile> Update(IReadOnlyList<AppProfile> rows, string id, Func<AppProfile, AppProfile> change) =>
         rows.Select(p => string.Equals(p.Id, id, StringComparison.OrdinalIgnoreCase) ? change(p) : p).ToList();
 
+    /// <summary>
+    /// Resolution matching macOS <c>AppProfiles.resolve</c>: an explicit per-app row wins verbatim (so a user can uncheck
+    /// <c>terminal</c> on a built-in terminal); the <c>any_app</c> default row ORs the built-in terminal heuristic; with no
+    /// matching row, synthesize a row using the heuristic with polish and learn off.
+    /// </summary>
+    public static AppProfile Resolve(string exe, string app, IReadOnlyList<AppProfile> rows)
+    {
+        bool heuristic = AppMatch.IsTerminal(exe, null);
+        if (rows.FirstOrDefault(p => AppMatch.Same(p.Id, exe)) is { } own) return own;
+        if (rows.FirstOrDefault(p => string.Equals(p.Id, AppMatch.DefaultRowId, StringComparison.OrdinalIgnoreCase)) is { } d)
+            return d with { Id = exe, Name = app, Terminal = d.Terminal || heuristic };
+        return new AppProfile { Id = exe, Name = app, Terminal = heuristic, Polish = false, Learn = false };
+    }
+
     /// <summary>The Add menu: running apps with a window, minus the ones already listed and the companion itself, deduped, by name.</summary>
     public static List<(string Exe, string Name)> Addable(IEnumerable<(string Exe, string Name)> running, IReadOnlyList<AppProfile> rows, string ownExe)
     {

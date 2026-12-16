@@ -15,8 +15,8 @@ public enum SpeechStop { Esc, NewAsk, NewGesture, Glyph, Finished }
 /// </summary>
 public sealed class SpeakerModel
 {
-    /// <summary>The utterance speaking now: its id (the engine's speak id, or a request token until SpeechStarted names it), session and source.</summary>
-    public sealed record Current(string Id, string Session, SpeechSource Source);
+    /// <summary>The utterance speaking now: its id (the engine's speak id, or a request token until SpeechStarted names it), session, source, and whether the engine named it.</summary>
+    public sealed record Current(string Id, string Session, SpeechSource Source, string? EngineId = null);
 
     public Current? Speaking { get; private set; }
 
@@ -43,7 +43,7 @@ public sealed class SpeakerModel
     /// <summary>The engine named the utterance (SpeechStarted) for the session we follow: adopt its id.</summary>
     public void Named(string engineId)
     {
-        if (Speaking is { } s) Speaking = s with { Id = engineId };
+        if (Speaking is { } s) Speaking = s with { Id = engineId, EngineId = engineId };
     }
 
     /// <summary>Stop for <paramref name="why"/>: the utterance that was speaking (null when nothing was — a no-op stop).</summary>

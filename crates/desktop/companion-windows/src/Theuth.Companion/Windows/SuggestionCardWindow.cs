@@ -81,7 +81,7 @@ internal sealed partial class SuggestionCardWindow : ToolWindow
                 Log.Write($"suggestion card: {s.Id} is for surface {s.Surface?.Word() ?? "unknown"} — not ours");
                 return;
             }
-            card.Show(s, store.Ask.Dictation.LastId);
+            card.Show(s, s.Id);
         };
         Log.Write("suggestion card: installed (DictionarySuggestion for companion / any_app surfaces)");
         return card;
@@ -90,10 +90,10 @@ internal sealed partial class SuggestionCardWindow : ToolWindow
     /// <summary>The companion shows the card for its own fields and for any-app dictation (the surface of the last occurrence, W-o).</summary>
     public static bool ForCompanion(DictionarySuggestion s) => s.Surface is Surface.Companion or Surface.AnyApp;
 
-    public void Show(DictionarySuggestion s, string? dictation)
+    public void Show(DictionarySuggestion s, string? dictation = null)
     {
         current = s;
-        audioDictation = dictation;
+        audioDictation = string.IsNullOrEmpty(dictation) ? s.Id : dictation;
         LastOutcome = null;
         Render();
         ShowPassive();
@@ -140,9 +140,15 @@ internal sealed partial class SuggestionCardWindow : ToolWindow
         }
     }
 
+    public string? AudioDictationId => string.IsNullOrEmpty(audioDictation) ? current?.Id : audioDictation;
+
+    public void ProbePlay() => Play();
+
     private async void Play()
     {
-        if (current is not { } s || audioDictation is not { } id) return;
+        if (current is not { } s) return;
+        var id = string.IsNullOrEmpty(audioDictation) ? s.Id : audioDictation;
+        Log.Write($"suggestion card: requesting dictation_audio_get({id}) for suggestion {s.Id}");
         try
         {
             var b64 = await store.Client.DictationAudioGetAsync(id, null);
@@ -208,7 +214,7 @@ internal sealed partial class SuggestionCardWindow : ToolWindow
         buttons.Children.Add(Button("Not now", "suggestion-not-now", false, () => Answer(SuggestionAnswer.NotNow), theme));
         buttons.Children.Add(Button("Never for this", "suggestion-never", false, () => Answer(SuggestionAnswer.Never), theme));
         row.Children.Add(buttons);
-        if (s.HasAudio && audioDictation is not null)
+        if (s.HasAudio)
         {
             var play = new HyperlinkButton { Content = SuggestionCopy.Play, FontSize = CardChrome.Meta, Padding = new Thickness(4, 2, 0, 2), VerticalAlignment = VerticalAlignment.Center };
             AutomationProperties.SetAutomationId(play, "suggestion-play");
@@ -243,8 +249,10 @@ internal sealed partial class SuggestionCardWindow : ToolWindow
         if (anchor() is { } a)
         {
             probe = new PointInt32((a.left + a.right) / 2, (a.top + a.bottom) / 2);
+            var anchorWa = DisplayArea.GetFromPoint(probe, DisplayAreaFallback.Primary).WorkArea;
             x = probe.X - w / 2;
-            y = a.bottom + gap;
+            // Bottom-anchored pill sits in the lower half → place suggestion card ABOVE it (matching macOS); top-anchored AskBar → below.
+            y = a.top > anchorWa.Y + anchorWa.Height / 2 ? a.top - h - gap : a.bottom + gap;
         }
         else
         {

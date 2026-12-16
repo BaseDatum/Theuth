@@ -41,6 +41,10 @@ internal static class AskFixtures
     public const string Suggestion =
         """{"type":"DictionarySuggestion","id":"0199c3a2-7f00-7000-8000-0000000153d0","heard":"parakeet tee dee tee","typed":"Parakeet TDT","occurrences":2,"surface":"companion","has_audio":false}""";
 
+    /// <summary>AnyApp dictation suggestion with audio available (proves Play passes s.Id, anchored above PillWindow).</summary>
+    public const string SuggestionAnyApp =
+        """{"type":"DictionarySuggestion","id":"0199c3a2-7f00-7000-8000-0000000153d1","heard":"parakeet tee dee tee","typed":"Parakeet TDT","occurrences":2,"surface":"any_app","has_audio":true}""";
+
     public static void Run(string name, Store store, AskBarInstall install, DispatcherQueue dispatcher)
     {
         AskLog.Write($"ask-fixture {name}: recorded id {Rec} → probe ids; pace 900 ms");
@@ -48,11 +52,12 @@ internal static class AskFixtures
         {
             case "shaped": Dictate("shaped", Shaped, store, install, dispatcher); break;
             case "send-it": Dictate("send-it", SendIt, store, install, dispatcher); break;
-            case "suggestion": Suggest(store, install, dispatcher); break;
+            case "suggestion": Suggest(store, install, dispatcher, Suggestion, probePlay: false); break;
+            case "suggestion-anyapp": Suggest(store, install, dispatcher, SuggestionAnyApp, probePlay: true); break;
             default:
                 Dictate("shaped", Shaped, store, install, dispatcher);
                 After(dispatcher, 10, () => Dictate("send-it", SendIt, store, install, dispatcher));
-                After(dispatcher, 18, () => Suggest(store, install, dispatcher));
+                After(dispatcher, 18, () => Suggest(store, install, dispatcher, Suggestion, probePlay: false));
                 break;
         }
     }
@@ -88,17 +93,18 @@ internal static class AskFixtures
         AskLog.Write($"ask-fixture shot {name}: {(ok ? path : "failed")} field=\"{install.Model.FieldText}\" status=\"{install.Model.Status ?? ""}\"");
     }
 
-    private static void Suggest(Store store, AskBarInstall install, DispatcherQueue dispatcher)
+    private static void Suggest(Store store, AskBarInstall install, DispatcherQueue dispatcher, string json, bool probePlay)
     {
-        store.HandleEvent(System.Text.Encoding.UTF8.GetBytes(Suggestion));
+        store.HandleEvent(System.Text.Encoding.UTF8.GetBytes(json));
         var card = install.Suggestions;
         After(dispatcher, 0.8, async () =>
         {
-            var path = AskFlags.Png("5-suggestion");
+            var path = AskFlags.Png(probePlay ? "5-suggestion-anyapp" : "5-suggestion");
             bool ok = card is not null && await card.CapturePng(path);
-            AskLog.Write($"ask-fixture shot 5-suggestion: {(ok ? path : "failed")}");
+            AskLog.Write($"ask-fixture shot {(probePlay ? "5-suggestion-anyapp" : "5-suggestion")}: {(ok ? path : "failed")} audioId={card?.AudioDictationId ?? "none"}");
+            if (probePlay && card is not null) card.ProbePlay();
         });
-        AskLog.Write($"ask-fixture suggestion: card shown={(card?.IsShown == true ? "true" : "false")} current={card?.Showing?.Id ?? "none"} backdrop={card?.BackdropText ?? "-"} text=\"{(card?.Showing is { } c ? SuggestionCopy.Sentence(c) + " " + SuggestionCopy.Detail(c) : "")}\"");
+        AskLog.Write($"ask-fixture suggestion: card shown={(card?.IsShown == true ? "true" : "false")} current={card?.Showing?.Id ?? "none"} audioId={card?.AudioDictationId ?? "none"} backdrop={card?.BackdropText ?? "-"} text=\"{(card?.Showing is { } c ? SuggestionCopy.Sentence(c) + " " + SuggestionCopy.Detail(c) : "")}\"");
     }
 
 
