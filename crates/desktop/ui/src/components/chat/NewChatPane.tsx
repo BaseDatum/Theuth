@@ -1,16 +1,16 @@
 import { Capability, Unavailable, useSupported, useQuerySupport } from '@/rpc/capabilities'
 import { privateRequirements, endlessRequirements, logRequirements } from './requirements'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { type UseNavigateResult, useNavigate } from '@tanstack/react-router'
+import { type UseNavigateResult, useNavigate, useRouter } from '@tanstack/react-router'
 import { Box, Check, ChevronDown, ChevronRight, Cpu, Folder, HatGlasses, Loader2, Plus, Pyramid, SlidersHorizontal } from 'lucide-react'
-import { createContext, type ReactNode, useContext, useEffect, useId, useRef, useState } from 'react'
+import { createContext, type ReactNode, useContext, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { Composer, type DraftCreate } from '@/components/chat/Composer'
 import { ModeInfo } from '@/components/chat/ModeInfo'
 import { ModePicker } from '@/components/chat/ModePicker'
 import { Header } from '@/components/chat/Header'
-import { loadoutLabel } from '@/components/chat/loadout/queries'
 import { formatTokens, profileDisplayName } from '@/components/profiles/format'
-import { useProfiles, useProfilesSupported } from '@/components/profiles/queries'
+import { isMeasureResult, useProfileMeasureSupported, useProfiles, useProfilesSupported } from '@/components/profiles/queries'
+import { buildStackMeasurePlan, type StackProfile } from '@/components/profiles/stack'
 import { EclipseMark } from '@/components/Mark'
 import { LinkBanner } from '@/components/link/LinkFailure'
 import { useArchivedProjectNames, useProjects } from '@/components/chat/ProjectPicker'
@@ -393,55 +393,239 @@ function NewChatProjectMenu({
   )
 }
 
+/** Visible chip label for the picked new-chat profiles: `'Everything'`, `'Coding'`, `'Coding + Research'`, or `'N profiles'`. */
+export function profileChipLabel(selected: readonly string[]): string {
+  const clean = selected.filter((n) => n.trim() !== '')
+  if (clean.length === 0) return 'Everything'
+  if (clean.length === 1) return profileDisplayName(clean[0]!)
+  if (clean.length === 2) return `${profileDisplayName(clean[0]!)} + ${profileDisplayName(clean[1]!)}`
+  return `${clean.length} profiles`
+}
+
 /**
- * Compact borderless Tool Profile picker for the new-chat control row (same SlidersHorizontal icon as `LoadoutChip`).
- * Owner chats default to Everything (`value` empty -> `profiles` omitted from `create_session`) and can pick or stack
- * one or more saved profiles before sending the first message.
+ * Checkbox stacking transition for the new-chat profile picker:
+ * - Ticking `'everything'` clears all stacked profiles (`undefined` = Everything default).
+ * - Ticking any profile unticks Everything and adds it to the stack.
+ * - Unticking the last picked profile returns to Everything (`undefined`).
+ */
+export function toggleProfileSelection(current: readonly string[], name: string): string[] | undefined {
+  const clean = name.trim()
+  if (!clean || clean === 'everything') return undefined
+  const selected = current.filter((n) => n.trim() !== '')
+  const next = selected.includes(clean) ? selected.filter((n) => n !== clean) : [...selected, clean]
+  return next.length > 0 ? next : undefined
+}
+
+function ProfileCheckboxItem({
+  checked,
+  name,
+  description,
+  tokenSize,
+  tokenModel,
+  warning,
+  keepOpen = true,
+  onToggle,
+}: {
+  checked: boolean
+  name: string
+  description?: string | null
+  tokenSize?: number
+  tokenModel?: string
+  warning?: string
+  keepOpen?: boolean
+  onToggle(): void
+}) {
+  const close = useContext(PickerSheetContext)
+  const content = (
+    <>
+      <span
+        aria-hidden="true"
+        className={cn(
+          'mt-0.5 grid size-4 shrink-0 place-items-center rounded-[4px] border transition-colors',
+          checked ? 'border-primary bg-primary text-primary-foreground' : 'border-foreground/35 bg-transparent',
+        )}
+      >
+        {checked && <Check className="size-3 stroke-[2.5]" />}
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="block font-medium leading-tight">{name}</span>
+        {warning ? (
+          <span className="mt-0.5 block text-[11.5px] leading-snug text-warning">{warning}</span>
+        ) : description ? (
+          <span className="mt-0.5 block line-clamp-2 text-[11.5px] leading-snug text-fg-secondary">{description}</span>
+        ) : null}
+      </span>
+      {tokenSize !== undefined && (
+        <span
+          className="ml-auto shrink-0 pt-0.5 font-mono text-[11px] whitespace-nowrap text-fg-tertiary tabular-nums"
+          title={tokenModel ? `measured for ${tokenModel}` : undefined}
+        >
+          {formatTokens(tokenSize)}
+        </span>
+      )}
+    </>
+  )
+  if (close) {
+    return (
+      <button
+        type="button"
+        role="checkbox"
+        aria-checked={checked}
+        className="flex min-h-11 w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
+        onClick={() => {
+          if (!keepOpen) close()
+          onToggle()
+        }}
+      >
+        {content}
+      </button>
+    )
+  }
+  return (
+    <DropdownMenuItem
+      role="menuitemcheckbox"
+      aria-checked={checked}
+      onSelect={(e) => {
+        if (keepOpen) e.preventDefault()
+        onToggle()
+      }}
+      className="items-start gap-2.5 rounded-lg px-2 py-1.5 pointer-coarse:min-h-11"
+    >
+      {content}
+    </DropdownMenuItem>
+  )
+}
+
+/**
+ * Visible tool-profile chip for the new-chat options row (after the machine/target chip).
+ * Only shown for native theuth-harness chats; never for external ACP harnesses.
+ * Checkboxes stack profiles; ticking any profile unticks Everything, and clearing all returns to Everything.
  */
 export function NewChatProfileMenu({
   id,
   value,
   onChange,
   disabled = false,
+  leadingSeparator = false,
 }: {
   id?: string
   value: readonly string[]
   onChange(v: string[] | undefined): void
   disabled?: boolean
+  leadingSeparator?: boolean
 }) {
   const supported = useProfilesSupported()
+  const measureSupported = useProfileMeasureSupported()
+  const api = useApi()
+  const router = useRouter({ warn: false })
   const profiles = useProfiles()
+  const mobile = useIsMobile()
+  const coarse = usePointerCoarse()
+  const [menu, setMenu] = useState(false)
+  const [tip, setTip] = useState(false)
+
+  const selected = useMemo(() => value.filter((n) => n.trim() !== ''), [value])
+  const byName = useMemo(() => new Map((profiles.data ?? []).map((p) => [p.name, p])), [profiles.data])
+  const everythingSummary = byName.get('everything')
+  const listed = useMemo(() => (profiles.data ?? []).filter((p) => p.name !== 'everything'), [profiles.data])
+  const unknownSelected = useMemo(() => selected.filter((name) => !byName.has(name)), [selected, byName])
+
+  const selectedSummaries = useMemo(
+    () => selected.flatMap((name) => (byName.has(name) ? [byName.get(name)!] : [])),
+    [selected, byName],
+  )
+  const stackedPlan = useMemo(() => {
+    if (selectedSummaries.length < 2) return null
+    const stackProfiles: StackProfile[] = selectedSummaries.map((p) => ({
+      name: p.name,
+      groups: p.groups,
+      skills: p.skills,
+      mcp: p.mcp,
+      tools: p.tools,
+    }))
+    const groupIds = [...new Set(selectedSummaries.flatMap((p) => Object.keys(p.groups)))]
+    return buildStackMeasurePlan({ profiles: stackProfiles, extra: [], never: [], groupIds }).profilesOnly
+  }, [selectedSummaries])
+  const stackedKey = useMemo(() => (stackedPlan ? JSON.stringify(stackedPlan) : ''), [stackedPlan])
+  const stackedMeasure = useQuery({
+    enabled: supported && measureSupported && menu && stackedPlan !== null && unknownSelected.length === 0,
+    queryKey: ['new-chat-profile-measure', stackedKey],
+    staleTime: 30_000,
+    queryFn: async () => {
+      const res = await api.profile_measure(stackedPlan!)
+      return isMeasureResult(res) ? res : null
+    },
+  })
+
   if (!supported) return null
-  const selected = value.filter((n) => n.trim() !== '')
-  const chosenText = selected.length > 0 ? loadoutLabel({ is_everything: false, profiles: selected }) : 'Everything'
-  const label = `Profile: ${chosenText}`
-  const listed = (profiles.data ?? []).filter((p) => p.name !== 'everything')
-  const listedNames = new Set(listed.map((p) => p.name))
-  const unknownSelected = selected.filter((name) => !listedNames.has(name))
-  const toggle = (name: string) => {
-    const next = selected.includes(name) ? selected.filter((n) => n !== name) : [...selected, name]
-    onChange(next.length > 0 ? next : undefined)
-  }
-  return (
-    <IconPickerMenu
-      id={id}
-      title="Tool profile"
-      ariaLabel={label}
-      tooltip={label}
-      active={selected.length > 0}
-      activeValue={selected.length > 0 ? chosenText : undefined}
-      disabled={disabled}
-      contentClassName="w-[min(22rem,calc(100vw-2rem))]"
-      trigger={<SlidersHorizontal className="size-4 shrink-0" aria-hidden="true" />}
-    >
-      <PickerLabel>Tool profile</PickerLabel>
-      <PickerItem onSelect={() => onChange(undefined)} className="items-start gap-2.5">
-        <span className="min-w-0 flex-1">
-          <span className="block font-medium">Everything</span>
-          <span className="block truncate text-xs text-fg-secondary">Default · all tool groups, skills, and MCP servers</span>
+
+  const active = selected.length > 0
+  const chipLabel = profileChipLabel(selected)
+  const ariaLabel = `Profile: ${chipLabel}`
+  const tooltip = active
+    ? `Tool profile: ${selected.map(profileDisplayName).join(' + ')}`
+    : 'Tool profile: Everything'
+
+  const everythingTokens = stackedMeasure.data?.everything_size ?? everythingSummary?.token_size
+  const fallbackSum = selectedSummaries.reduce((acc, p) => acc + p.token_size, 0)
+  const fallbackStacked = everythingTokens !== undefined ? Math.min(fallbackSum, everythingTokens) : fallbackSum
+
+  let footerSummary: ReactNode
+  if (!active) {
+    footerSummary = everythingTokens !== undefined ? (
+      <span>
+        Everything: <b className="font-semibold text-foreground">{formatTokens(everythingTokens)}</b> per request
+      </span>
+    ) : (
+      <span>Everything · default</span>
+    )
+  } else if (selectedSummaries.length === 1 && unknownSelected.length === 0) {
+    footerSummary = (
+      <span>
+        Selected: <b className="font-semibold text-foreground">{formatTokens(selectedSummaries[0]!.token_size)}</b> per request
+        {everythingTokens !== undefined && ` (vs ${formatTokens(everythingTokens)})`}
+      </span>
+    )
+  } else if (selectedSummaries.length >= 2) {
+    if (stackedMeasure.data) {
+      footerSummary = (
+        <span>
+          Stacked: <b className="font-semibold text-foreground">{formatTokens(stackedMeasure.data.token_size)}</b> per request
+          {everythingTokens !== undefined && ` (vs ${formatTokens(everythingTokens)})`}
         </span>
-        {selected.length === 0 && <Check className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />}
-      </PickerItem>
+      )
+    } else if (measureSupported && stackedMeasure.isPending && unknownSelected.length === 0) {
+      footerSummary = <span>Stacked: Measuring…</span>
+    } else {
+      footerSummary = (
+        <span>
+          Stacked: <b className="font-semibold text-foreground">~{formatTokens(fallbackStacked)}</b> per request
+          {everythingTokens !== undefined && ` (vs ${formatTokens(everythingTokens)})`}
+        </span>
+      )
+    }
+  } else {
+    footerSummary = <span>{chipLabel}</span>
+  }
+
+  const menuHeader = (
+    <div className="flex items-baseline justify-between gap-2 px-2 pt-1.5 pb-1 text-[11px] text-fg-tertiary">
+      <span className="font-medium">Tool profile for this chat</span>
+      <span className="shrink-0 opacity-80">fixed once the chat starts</span>
+    </div>
+  )
+
+  const menuList = (
+    <>
+      <ProfileCheckboxItem
+        checked={!active}
+        name="Everything"
+        description="Every tool group, skill and MCP server. Default."
+        tokenSize={everythingSummary?.token_size}
+        tokenModel={everythingSummary?.token_model}
+        keepOpen={false}
+        onToggle={() => onChange(undefined)}
+      />
       <PickerSeparator />
       {profiles.isPending ? (
         <p role="status" className="px-2 py-1.5 text-xs text-fg-tertiary">Loading profiles…</p>
@@ -451,33 +635,108 @@ export function NewChatProfileMenu({
         <p className="px-2 py-1.5 text-xs text-fg-tertiary">No custom profiles saved yet.</p>
       ) : (
         <>
-          {listed.map((p) => {
-            const on = selected.includes(p.name)
-            return (
-              <PickerItem key={p.name} keepOpen onSelect={() => toggle(p.name)} className="items-start gap-2.5">
-                <span className="min-w-0 flex-1">
-                  <span className="block font-medium">{profileDisplayName(p.name)}</span>
-                  {p.description && <span className="block truncate text-xs text-fg-secondary">{p.description}</span>}
-                </span>
-                <span className="mt-0.5 flex shrink-0 items-center gap-1.5 text-xs text-fg-tertiary tabular-nums">
-                  <span title={`measured for ${p.token_model}`}>{formatTokens(p.token_size)}</span>
-                  {on && <Check className="size-3.5 text-foreground" aria-hidden="true" />}
-                </span>
-              </PickerItem>
-            )
-          })}
+          {listed.map((p) => (
+            <ProfileCheckboxItem
+              key={p.name}
+              checked={selected.includes(p.name)}
+              name={profileDisplayName(p.name)}
+              description={p.description}
+              tokenSize={p.token_size}
+              tokenModel={p.token_model}
+              keepOpen
+              onToggle={() => onChange(toggleProfileSelection(selected, p.name))}
+            />
+          ))}
           {unknownSelected.map((name) => (
-            <PickerItem key={name} keepOpen onSelect={() => toggle(name)} className="items-start gap-2.5">
-              <span className="min-w-0 flex-1">
-                <span className="block font-medium">{profileDisplayName(name)}</span>
-                <span className="block truncate text-xs text-warning">Profile not found on this engine</span>
-              </span>
-              <Check className="mt-0.5 size-3.5 shrink-0 text-foreground" aria-hidden="true" />
-            </PickerItem>
+            <ProfileCheckboxItem
+              key={name}
+              checked
+              name={profileDisplayName(name)}
+              warning="Profile not found on this engine"
+              keepOpen
+              onToggle={() => onChange(toggleProfileSelection(selected, name))}
+            />
           ))}
         </>
       )}
-    </IconPickerMenu>
+    </>
+  )
+
+  const menuFooter = (
+    <div className="flex items-center justify-between gap-3 border-t border-border px-2 pt-2 pb-1 text-[11.5px] text-fg-secondary">
+      <span className="min-w-0 truncate">{footerSummary}</span>
+      <a
+        href="/settings/profiles"
+        className="shrink-0 text-fg-secondary underline underline-offset-2 hover:text-foreground"
+        onClick={(e) => {
+          e.preventDefault()
+          setMenu(false)
+          void router?.navigate({ to: '/settings/$tab', params: { tab: 'profiles' } })
+        }}
+      >
+        Edit profiles…
+      </a>
+    </div>
+  )
+
+  const triggerBtn = (
+    <Button
+      id={id}
+      variant="ghost"
+      size="sm"
+      disabled={disabled}
+      aria-label={ariaLabel}
+      data-profile-active={active ? '' : undefined}
+      className={cn(
+        'h-7 max-w-52 gap-1.5 rounded-md px-2 text-xs font-medium touch-manipulation text-fg-secondary hover:text-foreground data-[state=open]:bg-accent data-[state=open]:text-foreground dark:data-[state=open]:bg-accent/50 pointer-coarse:min-h-10 pointer-coarse:px-2.5',
+        active && 'bg-accent text-foreground ring-1 ring-inset ring-foreground/20',
+      )}
+    >
+      <SlidersHorizontal className="size-3.5 shrink-0" aria-hidden="true" />
+      <span className="min-w-0 truncate">{chipLabel}</span>
+      <ChevronDown className="size-3 shrink-0 opacity-70" aria-hidden="true" />
+    </Button>
+  )
+
+  const picker = mobile ? (
+    <PickerBottomSheet open={menu} onOpenChange={setMenu} title="Tool profile for this chat" description={tooltip} trigger={triggerBtn}>
+      <p className="px-2 pb-1.5 text-xs text-fg-tertiary">fixed once the chat starts</p>
+      {menuList}
+      <div className="mt-2">{menuFooter}</div>
+    </PickerBottomSheet>
+  ) : (
+    <DropdownMenu
+      open={menu}
+      onOpenChange={(next) => {
+        setMenu(next)
+        if (next) setTip(false)
+      }}
+    >
+      {coarse ? (
+        <DropdownMenuTrigger asChild>{triggerBtn}</DropdownMenuTrigger>
+      ) : (
+        <Tooltip open={!menu && tip} onOpenChange={setTip}>
+          <TooltipTrigger asChild>
+            <span className="inline-flex">
+              <DropdownMenuTrigger asChild>{triggerBtn}</DropdownMenuTrigger>
+            </span>
+          </TooltipTrigger>
+          <TooltipContent side="bottom">{tooltip}</TooltipContent>
+        </Tooltip>
+      )}
+      <DropdownMenuContent align="center" collisionPadding={8} className="w-[min(23rem,calc(100vw-1rem))] p-1.5">
+        {menuHeader}
+        <div className="max-h-[min(20rem,calc(var(--visible-band,100dvh)-13rem))] overflow-y-auto">{menuList}</div>
+        {menuFooter}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+
+  return (
+    <>
+      {leadingSeparator && ROW_SEP}
+      {picker}
+    </>
   )
 }
 
@@ -1303,15 +1562,16 @@ export function CreateOptions({
           </Capability>
         )}
         <NewChatProjectMenu id={pid} value={project} onChange={onProject} />
+        {target}
         {allowProfiles && (
           <NewChatProfileMenu
             id={profId}
             value={profiles}
             onChange={(next) => onProfiles?.(next)}
             disabled={opening !== null}
+            leadingSeparator
           />
         )}
-        {target}
       </div>
       {allowMemory && (
         <Capability required={endlessRequirements} hide>

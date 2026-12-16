@@ -31,6 +31,7 @@ import {
   compactOrbSize,
   talkAriaLabel,
   talkOpenAction,
+  talkOrbAction,
 } from './TalkColumn'
 
 test('compactOrbSize uses 104 px normally and 80 px under 360 px width', () => {
@@ -59,6 +60,16 @@ test('talkAriaLabel matches active, elsewhere, and idle states', () => {
   expect(talkAriaLabel(false, true, '')).toBe('Talking in another chat')
   expect(talkAriaLabel(false, true, undefined)).toBe('Talking in another chat')
   expect(talkAriaLabel(false, false, undefined)).toBe('Start talking')
+  expect(talkAriaLabel(true, false, undefined, 'starting')).toBe('Connecting…')
+})
+
+test('talkOrbAction ignores taps while starting/stopping so connecting calls are never accidentally hung up', () => {
+  expect(talkOrbAction(true, false, 'starting', 's1')).toBe('noop')
+  expect(talkOrbAction(true, false, 'stopping', 's1')).toBe('noop')
+  expect(talkOrbAction(true, false, 'on', 's1')).toBe('stop')
+  expect(talkOrbAction(false, false, 'off', 's1')).toBe('start')
+  expect(talkOrbAction(false, true, 'on', 's1')).toBe('noop')
+  expect(talkOrbAction(false, false, 'off', null)).toBe('noop')
 })
 
 test('talkOpenAction keeps same-session inline, opens chat for draft, and opens talk view for elsewhere', () => {

@@ -11,8 +11,14 @@ import { NewChatProfileMenu } from './NewChatPane'
 
 const api = vi.hoisted(() => ({
   profiles_list: vi.fn(),
+  profile_measure: vi.fn(),
 }))
+const navigate = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/rpc', async (original) => ({ ...(await original<typeof Rpc>()), useApi: () => api }))
+vi.mock('@tanstack/react-router', async (original) => ({
+  ...(await original<object>()),
+  useRouter: () => ({ navigate }),
+}))
 
 const engineWith = (...methods: string[]): Discovery => ({
   ...disconnected(),
@@ -56,12 +62,20 @@ function StatefulMenu({ onRecorded }: { onRecorded: (v: string[] | undefined) =>
 }
 
 beforeEach(() => {
-  useConnection.setState({ discovery: engineWith('profiles_list') })
+  useConnection.setState({ discovery: engineWith('profiles_list', 'profile_measure') })
   api.profiles_list.mockResolvedValue([
-    summary('coding', { description: 'Files, shell, and code index.', token_size: 4_200 }),
-    summary('research', { description: 'Web search and documents.', token_size: 6_800 }),
-    summary('everything', { description: 'Unrestricted access.', token_size: 42_000 }),
+    summary('coding', { description: 'Files, shell, and code index.', token_size: 34_000, states: { files: 'included', shell: 'included' } }),
+    summary('research', { description: 'Web search and documents.', token_size: 29_000, states: { web: 'included', browser: 'included' } }),
+    summary('writing', { description: 'Documents and visual previews.', token_size: 24_000, states: { knowledge: 'included' } }),
+    summary('everything', { description: 'Unrestricted access.', token_size: 88_000, states: { files: 'included', shell: 'included', web: 'included', browser: 'included', knowledge: 'included', subagents: 'included' } }),
   ])
+  api.profile_measure.mockResolvedValue({
+    token_size: 41_000,
+    everything_size: 88_000,
+    measured_bytes: 164_000,
+    everything_measured_bytes: 352_000,
+    token_model: 'claude-sonnet-4',
+  })
 })
 
 afterEach(async () => {
@@ -74,45 +88,89 @@ afterEach(async () => {
 })
 
 describe('NewChatProfileMenu', () => {
-  test('renders Everything by default, lets the owner pick and stack profiles, and resets to Everything', async () => {
-    // Mobile bottom sheet uses standard buttons (Radix DropdownMenu pointer events need full browser),
-    // which exercises the exact same PickerItem / toggle / Everything logic in jsdom.
+  test('renders Everything by default, stacks checkboxes, shows measured totals + Edit profiles link, and clears back to Everything', async () => {
     stubMedia(true)
     const history: (string[] | undefined)[] = []
     mounted = await render(createElement(StatefulMenu, { onRecorded: (v) => history.push(v) }))
     await flush()
 
-    const trigger = mounted.host.querySelector<HTMLButtonElement>('button[aria-label="Profile: Everything"]')!
-    expect(trigger).not.toBeNull()
-    await click(trigger)
+    const trigger = () => mounted!.host.querySelector<HTMLButtonElement>('button')!
+    expect(trigger().getAttribute('aria-label')).toBe('Profile: Everything')
+    expect(trigger().textContent).toContain('Everything')
+    await click(trigger())
     await flush()
 
     const sheet = document.querySelector<HTMLElement>('[role=dialog]')!
+    expect(sheet.textContent).toContain('Tool profile for this chat')
+    expect(sheet.textContent).toContain('fixed once the chat starts')
     expect(sheet.textContent).toContain('Everything')
+    expect(sheet.textContent).toContain('88k tok')
     expect(sheet.textContent).toContain('Coding')
-    expect(sheet.textContent).toContain('4.2k tok')
+    expect(sheet.textContent).toContain('34k tok')
     expect(sheet.textContent).toContain('Research')
-    expect(sheet.textContent).toContain('6.8k tok')
-    // Built-in `everything` is represented once as the top default item, not duplicated below.
-    expect([...sheet.querySelectorAll('button')].filter((b) => b.textContent?.includes('Everything'))).toHaveLength(1)
+    expect(sheet.textContent).toContain('29k tok')
+    expect(sheet.textContent).toContain('Writing')
+    expect(sheet.textContent).toContain('24k tok')
 
-    const itemByText = (name: string) =>
-      [...sheet.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.includes(name))!
+    const checkboxByName = (name: string) =>
+      [...sheet.querySelectorAll<HTMLElement>('[role=checkbox], [role=menuitemcheckbox]')].find((el) =>
+        el.textContent?.includes(name),
+      )!
 
-    await click(itemByText('Coding'))
+    // Built-in `everything` appears once as the top default checkbox and starts checked.
+    const everythingBoxes = [...sheet.querySelectorAll<HTMLElement>('[role=checkbox], [role=menuitemcheckbox]')].filter((el) =>
+      el.textContent?.includes('Everything'),
+    )
+    expect(everythingBoxes).toHaveLength(1)
+    expect(checkboxByName('Everything').getAttribute('aria-checked')).toBe('true')
+    expect(checkboxByName('Coding').getAttribute('aria-checked')).toBe('false')
+
+    // Ticking Coding unticks Everything and updates the chip label.
+    await click(checkboxByName('Coding'))
     await flush()
     expect(history.at(-1)).toEqual(['coding'])
-    expect(mounted.host.querySelector('button')?.getAttribute('aria-label')).toBe('Profile: Coding')
+    expect(checkboxByName('Everything').getAttribute('aria-checked')).toBe('false')
+    expect(checkboxByName('Coding').getAttribute('aria-checked')).toBe('true')
+    expect(trigger().getAttribute('aria-label')).toBe('Profile: Coding')
+    expect(trigger().textContent).toContain('Coding')
+    expect(sheet.textContent).toContain('34k tok')
+    expect(sheet.textContent).toContain('vs 88k tok')
 
-    await click(itemByText('Research'))
+    // Ticking Research stacks Coding + Research and shows engine-measured stacked total in the footer.
+    await click(checkboxByName('Research'))
     await flush()
     expect(history.at(-1)).toEqual(['coding', 'research'])
-    expect(mounted.host.querySelector('button')?.getAttribute('aria-label')).toBe('Profile: Coding + Research')
+    expect(checkboxByName('Coding').getAttribute('aria-checked')).toBe('true')
+    expect(checkboxByName('Research').getAttribute('aria-checked')).toBe('true')
+    expect(trigger().getAttribute('aria-label')).toBe('Profile: Coding + Research')
+    expect(trigger().textContent).toContain('Coding + Research')
+    expect(api.profile_measure).toHaveBeenCalledTimes(1)
+    expect(sheet.textContent).toContain('41k tok')
+    expect(sheet.textContent).toContain('vs 88k tok')
 
-    await click(itemByText('Everything'))
+    // Ticking a 3rd profile collapses chip label to "3 profiles".
+    await click(checkboxByName('Writing'))
+    await flush()
+    expect(history.at(-1)).toEqual(['coding', 'research', 'writing'])
+    expect(trigger().getAttribute('aria-label')).toBe('Profile: 3 profiles')
+    expect(trigger().textContent).toContain('3 profiles')
+
+    // Unticking all 3 returns to Everything (undefined).
+    await click(checkboxByName('Coding'))
+    await click(checkboxByName('Research'))
+    await click(checkboxByName('Writing'))
     await flush()
     expect(history.at(-1)).toBeUndefined()
-    expect(mounted.host.querySelector('button')?.getAttribute('aria-label')).toBe('Profile: Everything')
+    expect(checkboxByName('Everything').getAttribute('aria-checked')).toBe('true')
+    expect(trigger().getAttribute('aria-label')).toBe('Profile: Everything')
+
+    // Footer includes an 'Edit profiles…' link to /settings/profiles.
+    const editLink = sheet.querySelector<HTMLAnchorElement>('a[href="/settings/profiles"]')!
+    expect(editLink).not.toBeNull()
+    expect(editLink.textContent).toContain('Edit profiles')
+    await click(editLink)
+    await flush()
+    expect(navigate).toHaveBeenCalledWith({ to: '/settings/$tab', params: { tab: 'profiles' } })
   })
 
   test('stays hidden and skips profiles_list when the engine does not advertise profiles_list', async () => {
