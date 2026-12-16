@@ -1240,8 +1240,8 @@ impl Message<CreateSession> for Agents {
             }
         }
         // 245 Ruling 5: resolve and validate profile loadout BEFORE creating any session row.
-        // Owner chats (non-system root sessions without a parent) ALWAYS resolve to Everything;
-        // asking for a narrower profile set is refused with a clear error.
+        // Owner chats default to Everything when no profile is chosen, and accept chosen
+        // profiles like any other session; only the root `theuth` desk is pinned to Everything.
         let now_ms = chrono::Utc::now().timestamp_millis();
         let initial_subject = if m.options.parent_session.is_none() && !m.options.system {
             tools::SessionSubject::OwnerChat
@@ -1641,15 +1641,11 @@ impl Message<InstallSessionLoadout> for Agents {
             }
             Some(row) => {
                 let is_root_theuth = row.parent.is_none() && row.desk.as_deref() == Some("theuth");
-                let is_owner_chat = self.is_owner_chat_session(m.session).await;
-                if (is_root_theuth || is_owner_chat) && !m.loadout.is_everything {
-                    return Err(if is_root_theuth {
+                if is_root_theuth && !m.loadout.is_everything {
+                    return Err(
                         "root theuth desk always resolves to Everything; narrower profiles are refused"
-                            .into()
-                    } else {
-                        "owner chats always resolve to Everything; narrower profiles are refused"
-                            .into()
-                    });
+                            .into(),
+                    );
                 }
                 m.loadout
             }
@@ -1707,7 +1703,9 @@ impl Message<RestartWithProfiles> for Agents {
             .ok_or_else(|| format!("unknown session {}", m.session))?;
         let now_ms = chrono::Utc::now().timestamp_millis();
 
-        // 245 Ruling 5: root `theuth` desk and owner chats (durable or private) ALWAYS resolve to Everything.
+        // 245 Ruling 5: only the root `theuth` desk (`parent == None && desk == Some("theuth")`)
+        // is pinned to Everything. Owner chats default to Everything when unprofiled and accept
+        // chosen profiles via `RestartWithProfiles` like any other session.
         let is_root_theuth = row.parent.is_none() && row.desk.as_deref() == Some("theuth");
         let is_owner_chat = self.is_owner_chat_session(m.session).await;
         let subject = if is_root_theuth {

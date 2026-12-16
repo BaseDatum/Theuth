@@ -2,6 +2,7 @@ import AVFAudio
 import CallKit
 import Foundation
 import Network
+import os
 
 // C-ABI callback signatures matching `crates/tauri-plugin-call/src/native.rs`.
 public typealias TheuthOnAudioCb = @convention(c) (
@@ -44,21 +45,24 @@ private enum CallActionCode: Int32 {
 /// - CallKit ONLY, everywhere on iOS (no CN guard, no LiveCommunicationKit, no web-audio fallback).
 /// - `includesCallsInRecents = false`.
 /// - Zero `WKWebView` dependency: all audio and control callbacks cross directly to Rust via C-ABI.
+/// - NEVER calls `AVAudioSession.setActive(true)`: CallKit owns audio-session activation and invokes
+///   `provider(_:didActivate:)` / `provider(_:didDeactivate:)` to start/stop `CallAudioEngine`.
 final class CallKitManager: NSObject, CXProviderDelegate {
   static let shared = CallKitManager()
+
+  private let log = Logger(subsystem: "io.theuth.ios", category: "callkit")
 
   private let provider: CXProvider
   private let callController = CXCallController()
   private let audioEngine = CallAudioEngine()
+  private let lifecycle = CallLifecycleState()
   private let delegateQueue = DispatchQueue(label: "io.theuth.ios.call.callkit")
   private let netQueue = DispatchQueue(label: "io.theuth.ios.call.network")
 
   private let lock = NSLock()
-  private var activeCallUUID: UUID?
-  private var endingProgrammatically: Bool = false
-
   private var pathMonitor: NWPathMonitor?
   private var lastPathKey: String?
+  private var audioObservers: [NSObjectProtocol] = []
 
   private var cbCtx: UnsafeMutableRawPointer?
   private var onAudio: TheuthOnAudioCb?
@@ -84,6 +88,7 @@ final class CallKitManager: NSObject, CXProviderDelegate {
     self.audioEngine.onPlayingChanged = { [weak self] speechId, cut in
       self?.emitPlaying(speechId: speechId, cut: cut)
     }
+    log.info("CallKitManager initialized (includesCallsInRecents=false)")
   }
 
   func registerCallbacks(
@@ -100,21 +105,23 @@ final class CallKitManager: NSObject, CXProviderDelegate {
     self.onNetwork = onNetwork
     self.onPlaying = onPlaying
     lock.unlock()
+    log.info("registerCallbacks completed")
   }
 
   /// Start a new outgoing CallKit call for `handleName`. Returns `true` if the request was accepted.
   func startOutgoing(handleName: String) -> Bool {
     let uuid = UUID()
-    lock.lock()
-    if activeCallUUID != nil {
-      lock.unlock()
+    guard lifecycle.beginOutgoing(uuid: uuid) else {
+      let existing = lifecycle.activeUUID?.uuidString ?? "unknown"
+      log.warning("startOutgoing rejected: call already active uuid=\(existing, privacy: .public)")
       return false
     }
-    activeCallUUID = uuid
-    endingProgrammatically = false
-    lock.unlock()
 
+    log.info("startOutgoing uuid=\(uuid.uuidString, privacy: .public) handle=\(handleName, privacy: .public)")
+    ensureRecordPermission()
+    // Configure AVAudioSession category/mode BEFORE requesting CallKit start. NEVER call setActive(true).
     configureAudioSession()
+    startAudioSessionObservers()
     startPathMonitor()
 
     let handle = CXHandle(type: .generic, value: handleName.isEmpty ? "theuth" : handleName)
@@ -125,69 +132,79 @@ final class CallKitManager: NSObject, CXProviderDelegate {
     callController.request(tx) { [weak self] error in
       guard let self else { return }
       if let error {
-        NSLog("[theuth-call] CXStartCallAction request failed: %@", "\(error)")
-        self.clearActiveCall(uuid: uuid)
-        self.stopPathMonitor()
-        self.audioEngine.stop()
-        self.emitAction(.callFailed, arg: 0)
+        let nsErr = error as NSError
+        self.log.error(
+          "CXStartCallAction request FAILED uuid=\(uuid.uuidString, privacy: .public) domain=\(nsErr.domain, privacy: .public) code=\(nsErr.code) desc=\(nsErr.localizedDescription, privacy: .public)"
+        )
+        if self.lifecycle.onStartRequestFailed(uuid: uuid) {
+          self.stopAudioSessionObservers()
+          self.stopPathMonitor()
+          self.audioEngine.stop()
+          self.emitAction(.callFailed, arg: 0)
+        }
+      } else {
+        self.log.info("CXStartCallAction request accepted by CallKit uuid=\(uuid.uuidString, privacy: .public)")
       }
     }
     return true
   }
 
   /// Mark the active outgoing call as connected (starts the lock screen / Dynamic Island timer).
+  /// Defers until `provider(_:perform: CXStartCallAction)` fulfills if called earlier.
   func reportConnected() {
-    lock.lock()
-    let uuid = activeCallUUID
-    lock.unlock()
-    guard let uuid else { return }
-    provider.reportOutgoingCall(with: uuid, connectedAt: Date())
+    if let uuid = lifecycle.onReportConnected() {
+      log.info("reportConnected immediate uuid=\(uuid.uuidString, privacy: .public)")
+      provider.reportOutgoingCall(with: uuid, connectedAt: Date())
+    } else if let pending = lifecycle.activeUUID {
+      log.info("reportConnected deferred until CXStartCallAction fulfills uuid=\(pending.uuidString, privacy: .public)")
+    } else {
+      log.info("reportConnected ignored: no active call")
+    }
   }
 
   /// End the call from the app UI ("End talk" in Composer).
   func endFromApp() {
-    lock.lock()
-    guard let uuid = activeCallUUID else {
-      lock.unlock()
+    guard let uuid = lifecycle.beginEndFromApp() else {
+      log.info("endFromApp ignored: no active call")
       return
     }
-    endingProgrammatically = true
-    lock.unlock()
+    log.info("endFromApp requesting CXEndCallAction uuid=\(uuid.uuidString, privacy: .public)")
 
     let action = CXEndCallAction(call: uuid)
     callController.request(CXTransaction(action: action)) { [weak self] error in
+      guard let self else { return }
       if let error {
-        NSLog("[theuth-call] CXEndCallAction failed: %@", "\(error)")
-        self?.forceTearDown(uuid: uuid)
+        let nsErr = error as NSError
+        self.log.error(
+          "CXEndCallAction request failed uuid=\(uuid.uuidString, privacy: .public) domain=\(nsErr.domain, privacy: .public) code=\(nsErr.code) desc=\(nsErr.localizedDescription, privacy: .public)"
+        )
+        self.forceTearDown(uuid: uuid)
+      } else {
+        self.log.info("CXEndCallAction request accepted uuid=\(uuid.uuidString, privacy: .public)")
       }
     }
   }
 
   /// End the call because the remote engine stopped Talk or reconnect grace expired.
   func endFromRemote() {
-    lock.lock()
-    guard let uuid = activeCallUUID else {
-      lock.unlock()
+    guard let uuid = lifecycle.endFromRemote() else {
+      log.info("endFromRemote ignored: no active call")
       return
     }
-    activeCallUUID = nil
-    endingProgrammatically = false
-    lock.unlock()
-
+    log.info("endFromRemote reporting call ended uuid=\(uuid.uuidString, privacy: .public)")
+    stopAudioSessionObservers()
     stopPathMonitor()
     audioEngine.stop()
     provider.reportCall(with: uuid, endedAt: Date(), reason: .remoteEnded)
   }
 
   func setMuted(_ muted: Bool) {
-    lock.lock()
-    let uuid = activeCallUUID
-    lock.unlock()
-    guard let uuid else { return }
+    guard let uuid = lifecycle.activeUUID else { return }
+    log.info("setMuted muted=\(muted) uuid=\(uuid.uuidString, privacy: .public)")
     let action = CXSetMutedCallAction(call: uuid, muted: muted)
-    callController.request(CXTransaction(action: action)) { error in
+    callController.request(CXTransaction(action: action)) { [weak self] error in
       if let error {
-        NSLog("[theuth-call] CXSetMutedCallAction failed: %@", "\(error)")
+        self?.log.error("CXSetMutedCallAction failed: \(error.localizedDescription, privacy: .public)")
       }
     }
   }
@@ -210,12 +227,14 @@ final class CallKitManager: NSObject, CXProviderDelegate {
 
   // MARK: - CXProviderDelegate
 
+  func providerDidBegin(_ provider: CXProvider) {
+    log.info("CXProviderDelegate.providerDidBegin")
+  }
+
   func providerDidReset(_ provider: CXProvider) {
-    lock.lock()
-    let hadCall = activeCallUUID != nil
-    activeCallUUID = nil
-    endingProgrammatically = false
-    lock.unlock()
+    let hadCall = lifecycle.onProviderDidReset()
+    log.warning("CXProviderDelegate.providerDidReset hadCall=\(hadCall)")
+    stopAudioSessionObservers()
     stopPathMonitor()
     audioEngine.stop()
     if hadCall {
@@ -224,6 +243,10 @@ final class CallKitManager: NSObject, CXProviderDelegate {
   }
 
   func provider(_ provider: CXProvider, perform action: CXStartCallAction) {
+    log.info(
+      "CXProviderDelegate.perform CXStartCallAction uuid=\(action.callUUID.uuidString, privacy: .public) handle=\(action.handle.value, privacy: .public)"
+    )
+    // Configure AVAudioSession BEFORE fulfilling CXStartCallAction (never call setActive(true)).
     configureAudioSession()
 
     let update = CXCallUpdate()
@@ -240,27 +263,46 @@ final class CallKitManager: NSObject, CXProviderDelegate {
     audioEngine.isMuted = false
     audioEngine.isHeld = false
     action.fulfill()
+
+    let shouldReportConnectedNow = lifecycle.onStartActionPerformed(uuid: action.callUUID)
+    log.info(
+      "CXStartCallAction fulfilled uuid=\(action.callUUID.uuidString, privacy: .public) deferredConnected=\(shouldReportConnectedNow)"
+    )
+    if shouldReportConnectedNow {
+      provider.reportOutgoingCall(with: action.callUUID, connectedAt: Date())
+    }
+  }
+
+  func provider(_ provider: CXProvider, perform action: CXAnswerCallAction) {
+    log.info("CXProviderDelegate.perform CXAnswerCallAction uuid=\(action.callUUID.uuidString, privacy: .public)")
+    action.fulfill()
   }
 
   func provider(_ provider: CXProvider, perform action: CXEndCallAction) {
-    lock.lock()
-    let programmatic = endingProgrammatically
-    if activeCallUUID == action.callUUID {
-      activeCallUUID = nil
-    }
-    endingProgrammatically = false
-    lock.unlock()
-
-    stopPathMonitor()
-    audioEngine.stop()
+    let outcome = lifecycle.onEndActionPerformed(uuid: action.callUUID)
+    log.info(
+      "CXProviderDelegate.perform CXEndCallAction uuid=\(action.callUUID.uuidString, privacy: .public) isCurrent=\(outcome.isCurrentCall) emitUserEnded=\(outcome.shouldEmitUserEnded)"
+    )
     action.fulfill()
 
-    if !programmatic {
+    guard outcome.isCurrentCall else {
+      log.warning("Ignoring stale CXEndCallAction for non-active uuid=\(action.callUUID.uuidString, privacy: .public)")
+      return
+    }
+
+    stopAudioSessionObservers()
+    stopPathMonitor()
+    audioEngine.stop()
+
+    if outcome.shouldEmitUserEnded {
       emitAction(.userEnded, arg: 0)
     }
   }
 
   func provider(_ provider: CXProvider, perform action: CXSetMutedCallAction) {
+    log.info(
+      "CXProviderDelegate.perform CXSetMutedCallAction uuid=\(action.callUUID.uuidString, privacy: .public) muted=\(action.isMuted)"
+    )
     // Mute zeroes captured PCM without stopping AVAudioEngine.
     audioEngine.isMuted = action.isMuted
     action.fulfill()
@@ -268,24 +310,66 @@ final class CallKitManager: NSObject, CXProviderDelegate {
   }
 
   func provider(_ provider: CXProvider, perform action: CXSetHeldCallAction) {
+    log.info(
+      "CXProviderDelegate.perform CXSetHeldCallAction uuid=\(action.callUUID.uuidString, privacy: .public) onHold=\(action.isOnHold)"
+    )
     // Hold zeroes captured PCM and pauses playback without dropping the call.
     audioEngine.isHeld = action.isOnHold
     action.fulfill()
     emitAction(.holdChanged, arg: action.isOnHold ? 1 : 0)
   }
 
+  func provider(_ provider: CXProvider, timedOutPerforming action: CXAction) {
+    log.error(
+      "CXProviderDelegate.timedOutPerforming action=\(String(describing: type(of: action)), privacy: .public) uuid=\(action.uuid.uuidString, privacy: .public)"
+    )
+  }
+
   func provider(_ provider: CXProvider, didActivate audioSession: AVAudioSession) {
-    configureAudioSession(audioSession)
+    let hasActiveCall = lifecycle.onAudioActivated()
+    let inputs = audioSession.currentRoute.inputs.map { "\($0.portType.rawValue):\($0.portName)" }.joined(separator: ",")
+    let outputs = audioSession.currentRoute.outputs.map { "\($0.portType.rawValue):\($0.portName)" }.joined(separator: ",")
+    log.info(
+      "CXProviderDelegate.didActivate hasActiveCall=\(hasActiveCall) cat=\(audioSession.category.rawValue, privacy: .public) mode=\(audioSession.mode.rawValue, privacy: .public) rate=\(audioSession.sampleRate) ioDur=\(audioSession.ioBufferDuration) vol=\(audioSession.outputVolume) in=[\(inputs, privacy: .public)] out=[\(outputs, privacy: .public)]"
+    )
+    // Do NOT call setCategory or setActive here — CallKit already activated the session.
+    guard hasActiveCall else {
+      log.warning("didActivate fired with no active call; skipping audioEngine.start()")
+      return
+    }
     audioEngine.start()
     emitAction(.audioActivated, arg: 0)
   }
 
   func provider(_ provider: CXProvider, didDeactivate audioSession: AVAudioSession) {
+    lifecycle.onAudioDeactivated()
+    log.info("CXProviderDelegate.didDeactivate stopping audioEngine (call remains alive unless ended)")
     audioEngine.stop()
     emitAction(.audioDeactivated, arg: 0)
   }
 
-  // MARK: - AVAudioSession & NWPathMonitor
+  // MARK: - AVAudioSession, Permissions & NWPathMonitor
+
+  private func ensureRecordPermission() {
+    let perm = AVAudioApplication.shared.recordPermission
+    switch perm {
+    case .granted:
+      log.info("recordPermission=granted")
+    case .denied:
+      log.error("recordPermission=denied — microphone capture will be silent until enabled in iOS Settings")
+    case .undetermined:
+      log.info("recordPermission=undetermined — requesting permission")
+      AVAudioApplication.requestRecordPermission { [weak self] granted in
+        guard let self else { return }
+        self.log.info("requestRecordPermission completed granted=\(granted)")
+        if granted {
+          self.audioEngine.ensureInputTapIfRunning()
+        }
+      }
+    @unknown default:
+      log.warning("recordPermission=unknown")
+    }
+  }
 
   private func configureAudioSession(_ session: AVAudioSession = AVAudioSession.sharedInstance()) {
     do {
@@ -294,15 +378,64 @@ final class CallKitManager: NSObject, CXProviderDelegate {
       #else
       let btOption: AVAudioSession.CategoryOptions = .allowBluetooth
       #endif
+      // Use .defaultToSpeaker so iPhone Talk plays audibly out of the loudspeaker when held in hand
+      // (AirPods/Bluetooth HFP, wired headsets, and CarPlay still override automatically), and omit
+      // .allowBluetoothA2DP which is output-only and conflicts with full-duplex .voiceChat.
       try session.setCategory(
         .playAndRecord,
         mode: .voiceChat,
-        options: [btOption, .allowBluetoothA2DP]
+        options: [btOption, .defaultToSpeaker]
       )
       try session.setPreferredSampleRate(CallAudioEngine.playbackRate)
       try session.setPreferredIOBufferDuration(0.02)
+      log.info(
+        "configureAudioSession ok cat=\(session.category.rawValue, privacy: .public) mode=\(session.mode.rawValue, privacy: .public) prefRate=\(CallAudioEngine.playbackRate)"
+      )
     } catch {
-      NSLog("[theuth-call] AVAudioSession configuration failed: %@", "\(error)")
+      log.error("configureAudioSession failed: \(error.localizedDescription, privacy: .public)")
+    }
+  }
+
+  private func startAudioSessionObservers() {
+    stopAudioSessionObservers()
+    let center = NotificationCenter.default
+    let interruptionObs = center.addObserver(
+      forName: AVAudioSession.interruptionNotification,
+      object: AVAudioSession.sharedInstance(),
+      queue: nil
+    ) { [weak self] note in
+      guard let self else { return }
+      let rawType = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt) ?? 0
+      let rawReason = (note.userInfo?[AVAudioSessionInterruptionReasonKey] as? UInt) ?? 0
+      self.log.info(
+        "AVAudioSession.interruptionNotification type=\(rawType) reason=\(rawReason) (informational; CallKit owns lifecycle)"
+      )
+    }
+    let routeObs = center.addObserver(
+      forName: AVAudioSession.routeChangeNotification,
+      object: AVAudioSession.sharedInstance(),
+      queue: nil
+    ) { [weak self] note in
+      guard let self else { return }
+      let rawReason = (note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt) ?? 0
+      let session = AVAudioSession.sharedInstance()
+      let outputs = session.currentRoute.outputs.map { "\($0.portType.rawValue):\($0.portName)" }.joined(separator: ",")
+      self.log.info(
+        "AVAudioSession.routeChangeNotification reason=\(rawReason) rate=\(session.sampleRate) out=[\(outputs, privacy: .public)]"
+      )
+    }
+    lock.lock()
+    audioObservers = [interruptionObs, routeObs]
+    lock.unlock()
+  }
+
+  private func stopAudioSessionObservers() {
+    lock.lock()
+    let obs = audioObservers
+    audioObservers.removeAll()
+    lock.unlock()
+    for o in obs {
+      NotificationCenter.default.removeObserver(o)
     }
   }
 
@@ -324,6 +457,7 @@ final class CallKitManager: NSObject, CXProviderDelegate {
       self.lock.unlock()
       // Skip the initial snapshot emitted right when NWPathMonitor starts.
       if prev != nil && prev != key {
+        self.log.info("NWPathMonitor changed satisfied=\(path.status == .satisfied) key=\(key, privacy: .public)")
         self.emitNetwork(satisfied: path.status == .satisfied)
       }
     }
@@ -339,17 +473,10 @@ final class CallKitManager: NSObject, CXProviderDelegate {
     monitor?.cancel()
   }
 
-  private func clearActiveCall(uuid: UUID) {
-    lock.lock()
-    if activeCallUUID == uuid {
-      activeCallUUID = nil
-    }
-    endingProgrammatically = false
-    lock.unlock()
-  }
-
   private func forceTearDown(uuid: UUID) {
-    clearActiveCall(uuid: uuid)
+    guard lifecycle.forceClear(uuid: uuid) else { return }
+    log.warning("forceTearDown uuid=\(uuid.uuidString, privacy: .public)")
+    stopAudioSessionObservers()
     stopPathMonitor()
     audioEngine.stop()
     provider.reportCall(with: uuid, endedAt: Date(), reason: .remoteEnded)

@@ -27,9 +27,32 @@ export function canCancelTalkOnEsc(here: boolean, state: State): boolean {
   return here && state !== 'listening' && state !== 'idle' && state !== 'interrupted'
 }
 
-/** Accessible label for the orb button across active, elsewhere, and idle states. */
-export function talkAriaLabel(here: boolean, elsewhere: boolean, otherTitle?: string): string {
+/** Accessible label for the orb button across active, connecting, elsewhere, and idle states. */
+export function talkAriaLabel(
+  here: boolean,
+  elsewhere: boolean,
+  otherTitle?: string,
+  phase?: talk.Talk['phase'],
+): string {
+  if (here && phase === 'starting') return 'Connecting…'
   return here ? 'Stop talking' : elsewhere ? `Talking in ${otherTitle || 'another chat'}` : 'Start talking'
+}
+
+/**
+ * Action taken when the user taps the Talk orb.
+ * While `starting` (CallKit / Noise handshake still connecting) or `stopping`, tapping the orb is a
+ * no-op so an accidental double-tap or a tap during connect never hangs up the call; only the
+ * explicit End talk button or a tap once `phase === 'on'` stops it.
+ */
+export function talkOrbAction(
+  here: boolean,
+  elsewhere: boolean,
+  phase: talk.Talk['phase'],
+  session: string | null,
+): 'start' | 'stop' | 'noop' {
+  if (here) return phase === 'starting' || phase === 'stopping' ? 'noop' : 'stop'
+  if (!elsewhere && session) return 'start'
+  return 'noop'
 }
 
 export type TalkOpenAction =
@@ -81,19 +104,21 @@ export function useTalkSession(session: string | null, enabled = true): TalkSess
   const { wave, source } = useTalkWave(here, state)
 
   const toggle = () => {
-    if (here) void talk.stop(api)
-    else if (!elsewhere && session) void talk.start(api, session)
+    const act = talkOrbAction(here, elsewhere, t.phase, session)
+    if (act === 'stop') void talk.stop(api)
+    else if (act === 'start' && session) void talk.start(api, session)
   }
   const stop = () => {
     if (here) void talk.stop(api)
   }
 
+  const connecting = here && t.phase === 'starting'
   const caption = here ? t.degraded : null
   // A2: the turn's phase, muted, above the orb (`talk.phaseLine`).
-  const phase = here ? talk.phaseLine(state, activity === 'tool', t.subs.agent !== '') : ''
-  // A4: what the tap does now, below the subtitles.
-  const hint = elsewhere ? null : talk.orbHint(state)
-  const label = talkAriaLabel(here, elsewhere, otherTitle)
+  const phase = connecting ? 'Connecting…' : here ? talk.phaseLine(state, activity === 'tool', t.subs.agent !== '') : ''
+  // A4: what the tap does now, below the subtitles. Never show "Tap the orb to speak" while connecting.
+  const hint = elsewhere || connecting ? null : talk.orbHint(state)
+  const label = talkAriaLabel(here, elsewhere, otherTitle, t.phase)
 
   return {
     talk: t,

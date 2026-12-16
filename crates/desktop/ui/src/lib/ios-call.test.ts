@@ -31,6 +31,10 @@ const listenMock = vi.hoisted(() =>
 )
 const openTapMock = vi.hoisted(() => vi.fn())
 const speechUnlockMock = vi.hoisted(() => vi.fn())
+const speechReleaseMock = vi.hoisted(() => vi.fn(() => Promise.resolve()))
+const speechStopMock = vi.hoisted(() => vi.fn())
+const speechSetTalkMock = vi.hoisted(() => vi.fn())
+const speechSetNativeCallActiveMock = vi.hoisted(() => vi.fn())
 const toastErrorMock = vi.hoisted(() => vi.fn())
 const exportSecretsMock = vi.hoisted(() =>
   vi.fn(() =>
@@ -47,11 +51,12 @@ vi.mock('@tauri-apps/api/event', () => ({ listen: listenMock }))
 vi.mock('@/lib/platform', () => ({ isIos: () => state.ios }))
 vi.mock('@/store/sessions', () => ({ on: () => () => undefined }))
 vi.mock('@/lib/speech', () => ({
-  setTalk: () => undefined,
-  stop: () => undefined,
-  release: () => Promise.resolve(),
+  setTalk: speechSetTalkMock,
+  stop: speechStopMock,
+  release: speechReleaseMock,
   playedPosition: () => null,
   unlock: speechUnlockMock,
+  setNativeCallActive: speechSetNativeCallActiveMock,
 }))
 vi.mock('@/lib/mic-tap', () => ({
   openTap: openTapMock,
@@ -99,9 +104,14 @@ beforeEach(() => {
   listenMock.mockClear()
   openTapMock.mockReset()
   speechUnlockMock.mockReset()
+  speechReleaseMock.mockClear()
+  speechStopMock.mockClear()
+  speechSetTalkMock.mockClear()
+  speechSetNativeCallActiveMock.mockClear()
   toastErrorMock.mockReset()
   exportSecretsMock.mockClear()
   handleNativeCallEvent({ kind: 'ended', reason: 'stopped' })
+  speechSetNativeCallActiveMock.mockClear()
   toastErrorMock.mockReset()
 })
 
@@ -283,6 +293,151 @@ describe('iOS CallKit-backed Talk routing', () => {
       speech: null,
       cut: true,
     })
+    expect(parseIosCallEvent({ kind: 'audio_activated' })).toEqual({ kind: 'audio_activated' })
+    expect(parseIosCallEvent({ kind: 'audio_deactivated' })).toEqual({ kind: 'audio_deactivated' })
     expect(parseIosCallEvent({ kind: 'unknown' })).toBeNull()
+  })
+
+  test('start() keeps phase="starting" when call_start returns connecting snapshot (talkId=null, state=idle) until connected arrives', async () => {
+    invokeMock.mockResolvedValueOnce({
+      active: true,
+      talkId: null,
+      sessionId: 'sess-dial',
+      engineName: 'Mac Studio',
+      state: 'idle',
+      muted: false,
+      reconnecting: false,
+      agentSubtitle: '',
+      userSubtitle: '',
+    })
+
+    await start(dummyApi(), 'sess-dial')
+
+    // Still dialing: must NOT report phase='on' with state='idle' (which rendered "Tap the orb to speak" while toggle stopped the call).
+    expect(currentTalk().phase).toBe('starting')
+    expect(currentTalk().session).toBe('sess-dial')
+    expect(speechSetNativeCallActiveMock).toHaveBeenCalledWith(true)
+
+    // CallKit audio activation / deactivation / mute / hold / reconnect events MUST NOT end the call.
+    handleNativeCallEvent({ kind: 'audio_activated' })
+    expect(currentTalk().phase).toBe('starting')
+    handleNativeCallEvent({ kind: 'connected', talkId: 'talk-dial', sessionId: 'sess-dial', state: 'listening' })
+    expect(currentTalk().phase).toBe('on')
+    expect(currentTalk().id).toBe('talk-dial')
+    expect(currentTalk().state).toBe('listening')
+
+    handleNativeCallEvent({ kind: 'audio_deactivated' })
+    handleNativeCallEvent({ kind: 'audio_activated' })
+    handleNativeCallEvent({ kind: 'mute_changed', muted: true })
+    handleNativeCallEvent({ kind: 'hold_changed', held: true })
+    handleNativeCallEvent({ kind: 'reconnecting', attempt: 1 })
+    expect(currentTalk().phase).toBe('on')
+    expect(currentTalk().id).toBe('talk-dial')
+
+    // Only explicit end/hangup ends the call.
+    handleNativeCallEvent({ kind: 'ended', reason: 'user_ended' })
+    expect(currentTalk()).toEqual(OFF)
+    expect(speechSetNativeCallActiveMock).toHaveBeenLastCalledWith(false)
+  })
+
+  test('visibilitychange / syncNativeCallStatus returning active=false while start() is in flight does not abort or drop the starting call', async () => {
+    let resolveStart!: (v: unknown) => void
+    const startPromise = new Promise((r) => {
+      resolveStart = r
+    })
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === 'call_start') return startPromise
+      if (cmd === 'call_status') {
+        return Promise.resolve({
+          active: false,
+          talkId: null,
+          sessionId: null,
+          engineName: null,
+          state: 'idle',
+          muted: false,
+          reconnecting: false,
+          agentSubtitle: '',
+          userSubtitle: '',
+        })
+      }
+      return Promise.resolve(undefined)
+    })
+
+    const starting = start(dummyApi(), 'sess-race')
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(currentTalk().phase).toBe('starting')
+
+    // Simulate CallKit banner / system focus transition firing visibilitychange before call_start stores active call.
+    await syncNativeCallStatus()
+    expect(currentTalk().phase).toBe('starting')
+
+    resolveStart({
+      active: true,
+      talkId: 'talk-race',
+      sessionId: 'sess-race',
+      engineName: 'Mac Studio',
+      state: 'listening',
+      muted: false,
+      reconnecting: false,
+      agentSubtitle: '',
+      userSubtitle: '',
+    })
+    await starting
+    expect(currentTalk().phase).toBe('on')
+    expect(currentTalk().id).toBe('talk-race')
+  })
+
+  test('native TalkFinished never touches WebView speech.ts audio session (release/setTalk)', async () => {
+    invokeMock.mockResolvedValueOnce({
+      active: true,
+      talkId: 'talk-fin',
+      sessionId: 'sess-fin',
+      engineName: 'Mac Studio',
+      state: 'listening',
+      muted: false,
+      reconnecting: false,
+      agentSubtitle: '',
+      userSubtitle: '',
+    })
+    await start(dummyApi(), 'sess-fin')
+
+    handleNativeCallEvent({
+      kind: 'talk_event',
+      event: { type: 'TalkFinished', id: 'talk-fin', reason: { reason: 'stopped' } },
+    })
+
+    expect(currentTalk()).toEqual(OFF)
+    expect(speechReleaseMock).not.toHaveBeenCalled()
+    expect(speechSetTalkMock).not.toHaveBeenCalled()
+    expect(speechSetNativeCallActiveMock).toHaveBeenLastCalledWith(false)
+  })
+
+  test('explicit stop() while exportIdentitySecrets is pending aborts start() without calling call_start', async () => {
+    let resolveSecrets!: (v: { devicePrivateB64: string; deviceMlkemSeedB64: string; deviceMldsaSeedB64: string }) => void
+    exportSecretsMock.mockImplementationOnce(
+      () =>
+        new Promise((r) => {
+          resolveSecrets = r
+        }),
+    )
+    invokeMock.mockResolvedValue(undefined)
+
+    const starting = start(dummyApi(), 'sess-cancel')
+    await Promise.resolve()
+    expect(currentTalk().phase).toBe('starting')
+
+    await stop(dummyApi())
+    expect(currentTalk()).toEqual(OFF)
+
+    resolveSecrets({
+      devicePrivateB64: 'dev-priv-b64',
+      deviceMlkemSeedB64: 'dev-kem-seed-b64',
+      deviceMldsaSeedB64: 'dev-dsa-seed-b64',
+    })
+    await starting
+
+    expect(invokeMock).not.toHaveBeenCalledWith('call_start', expect.anything())
+    expect(currentTalk()).toEqual(OFF)
   })
 })

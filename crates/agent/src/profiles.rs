@@ -1041,11 +1041,20 @@ mod tests {
     }
 
     #[test]
-    fn root_and_owner_chat_always_everything_narrower_refused() {
+    fn root_theuth_desk_always_everything_owner_chat_allows_profiles() {
         crate::with_test_registry(async {
             let dir = crate::test_dir("profiles-root-owner");
             let rt = Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
-            let _reg = tools::registry::start(&rt).await.unwrap();
+            let reg = tools::registry::start(&rt).await.unwrap();
+            for tool in [
+                stub("read_file", Risk::ReadOnly, true),
+                stub("sandbox_list", Risk::ReadOnly, false),
+                stub("browser_open", Risk::ReadOnly, false),
+                stub("add_skill", Risk::ReadOnly, false),
+                stub("search_web", Risk::ReadOnly, true),
+            ] {
+                reg.ask(RegisterTool(tool)).await.unwrap();
+            }
 
             put_profile(
                 dir.path(),
@@ -1060,28 +1069,20 @@ mod tests {
             )
             .unwrap();
 
-            // Direct subject guard checks.
+            // Direct subject guard checks: root theuth desk refuses narrowing; owner chat allows it
+            // and defaults to Everything when no profile is chosen.
+            let root_err = resolve_for_subject(
+                dir.path(),
+                SessionSubject::RootTheuth,
+                Some(&["narrow".into()]),
+                &[],
+                &[],
+                1_000,
+            )
+            .unwrap_err();
             assert!(
-                resolve_for_subject(
-                    dir.path(),
-                    SessionSubject::RootTheuth,
-                    Some(&["narrow".into()]),
-                    &[],
-                    &[],
-                    1_000,
-                )
-                .is_err()
-            );
-            assert!(
-                resolve_for_subject(
-                    dir.path(),
-                    SessionSubject::OwnerChat,
-                    Some(&["narrow".into()]),
-                    &[],
-                    &[],
-                    1_000,
-                )
-                .is_err()
+                root_err.contains("root theuth desk") && root_err.contains("Everything"),
+                "expected root theuth Everything refusal, got: {root_err}"
             );
             assert!(
                 resolve_for_subject(
@@ -1100,28 +1101,24 @@ mod tests {
                     .unwrap()
                     .is_everything
             );
+            let owner_coding = resolve_for_subject(
+                dir.path(),
+                SessionSubject::OwnerChat,
+                Some(&["coding".into()]),
+                &[],
+                &[],
+                1_000,
+            )
+            .expect("owner chat resolve_for_subject must accept chosen profiles");
+            assert!(!owner_coding.is_everything);
+            assert_eq!(owner_coding.profiles, vec!["coding".to_owned()]);
 
             // Live supervisor checks for owner chat AND root `theuth` desk.
             let agents =
                 crate::Agents::spawn(crate::supervisor::bare_agents(rt.clone(), None, false).await);
-            // 1. CreateSession for owner chat with narrower profile -> REFUSED.
-            let err = agents
-                .ask(crate::CreateSession {
-                    options: crate::CreateSessionOptions {
-                        profiles: Some(vec!["narrow".into()]),
-                        ..Default::default()
-                    },
-                    peer: None,
-                })
-                .await
-                .unwrap_err();
-            assert!(
-                err.to_string().contains("Everything"),
-                "expected clear Everything refusal, got: {err}"
-            );
 
-            // 2. Normal owner chat resolves to Everything, and RestartWithProfiles is REFUSED.
-            let owner_chat = agents
+            // 1. Owner chat with no choice resolves to Everything and gets all registered tools.
+            let everything_owner = agents
                 .ask(crate::CreateSession {
                     options: crate::CreateSessionOptions::default(),
                     peer: None,
@@ -1129,36 +1126,131 @@ mod tests {
                 .await
                 .unwrap()
                 .session;
-            let info = agents
+            let everything_info = agents
                 .ask(crate::GetSessionLoadout {
-                    session: owner_chat,
+                    session: everything_owner,
                 })
                 .await
                 .unwrap();
-            assert!(info.loadout.is_everything);
+            assert!(everything_info.loadout.is_everything);
+            let everything_tools = reg
+                .ask(ListTools(Some(everything_owner)))
+                .await
+                .unwrap();
 
-            let restart_owner_err = agents
+            // 2. CreateSession for owner chat with `profiles: ["coding"]` SUCCEEDS and shrinks
+            //    its resolved tool list compared to Everything.
+            let coding_owner = agents
+                .ask(crate::CreateSession {
+                    options: crate::CreateSessionOptions {
+                        profiles: Some(vec!["coding".into()]),
+                        ..Default::default()
+                    },
+                    peer: None,
+                })
+                .await
+                .expect("owner chat CreateSession with profiles must succeed")
+                .session;
+            let coding_info = agents
+                .ask(crate::GetSessionLoadout {
+                    session: coding_owner,
+                })
+                .await
+                .unwrap();
+            assert!(!coding_info.loadout.is_everything);
+            assert_eq!(coding_info.loadout.profiles, vec!["coding".to_owned()]);
+            let coding_tools = reg.ask(ListTools(Some(coding_owner))).await.unwrap();
+            assert!(
+                coding_tools.len() < everything_tools.len(),
+                "coding owner chat tool list ({}) must be smaller than Everything ({})",
+                coding_tools.len(),
+                everything_tools.len()
+            );
+            assert!(coding_tools.iter().any(|t| t.name == "read_file"));
+            assert!(!coding_tools.iter().any(|t| t.name == "add_skill"));
+            let denied = reg
+                .ask(Invoke(ToolCall {
+                    id: "c-owner-setup-denied".into(),
+                    name: "add_skill".into(),
+                    args: serde_json::json!({}),
+                    session: coding_owner,
+                    quiet: true,
+                }))
+                .await
+                .unwrap();
+            assert!(
+                denied.is_error,
+                "setup tool must be refused on coding owner chat, got: {}",
+                denied.content
+            );
+
+            // 3. Subagent spawned under a narrowed owner chat never widens past its parent.
+            let store = agents.ask(crate::DurableStore).await.unwrap();
+            let sub = SessionId::new();
+            store
+                .create_session(
+                    sub,
+                    "anthropic/claude-sonnet-4-6",
+                    Some(coding_owner),
+                    Some("sub"),
+                    None,
+                )
+                .await
+                .unwrap();
+            let installed_sub = agents
+                .ask(crate::InstallSessionLoadout {
+                    session: sub,
+                    loadout: tools::SessionLoadout::everything(2_000),
+                    only_if_absent: false,
+                })
+                .await
+                .unwrap();
+            assert_eq!(installed_sub.effective_group_state("setup"), GroupState::Off);
+
+            // 4. RestartWithProfiles on an owner chat SUCCEEDS and installs the new narrow loadout.
+            let restarted = agents
                 .ask(crate::RestartWithProfiles {
-                    session: owner_chat,
+                    session: everything_owner,
                     profiles: vec!["narrow".into()],
                     tools_extra: vec![],
                     never: vec![],
                 })
                 .await
-                .unwrap_err();
+                .expect("RestartWithProfiles on owner chat must succeed");
+            assert_eq!(restarted.old_session, everything_owner);
+            assert!(!restarted.loadout.is_everything);
+            assert_eq!(restarted.loadout.profiles, vec!["narrow".to_owned()]);
+            let restarted_tools = reg
+                .ask(ListTools(Some(restarted.new_session)))
+                .await
+                .unwrap();
             assert!(
-                restart_owner_err.to_string().contains("owner chat"),
-                "expected owner chat refusal, got: {restart_owner_err}"
+                restarted_tools.len() < everything_tools.len(),
+                "restarted owner chat tool list ({}) must be smaller than Everything ({})",
+                restarted_tools.len(),
+                everything_tools.len()
             );
 
-            // 3. Root `theuth` desk (`parent == None, desk == Some("theuth")`): RestartWithProfiles REFUSED.
-            let store = agents.ask(crate::DurableStore).await.unwrap();
+            // 5. Root `theuth` desk (`parent == None, desk == Some("theuth")`):
+            //    BOTH InstallSessionLoadout and RestartWithProfiles narrowing stay REFUSED.
             let theuth_desk = SessionId::new();
             store
                 .create_session(theuth_desk, "anthropic/claude-sonnet-4-6", None, None, None)
                 .await
                 .unwrap();
             store.set_desk(theuth_desk, Some("theuth")).await.unwrap();
+            let install_theuth_err = agents
+                .ask(crate::InstallSessionLoadout {
+                    session: theuth_desk,
+                    loadout: owner_coding,
+                    only_if_absent: false,
+                })
+                .await
+                .unwrap_err();
+            assert!(
+                install_theuth_err.to_string().contains("root theuth desk"),
+                "expected root theuth InstallSessionLoadout refusal, got: {install_theuth_err}"
+            );
             let restart_theuth_err = agents
                 .ask(crate::RestartWithProfiles {
                     session: theuth_desk,
@@ -1170,7 +1262,7 @@ mod tests {
                 .unwrap_err();
             assert!(
                 restart_theuth_err.to_string().contains("root theuth desk"),
-                "expected root theuth refusal, got: {restart_theuth_err}"
+                "expected root theuth RestartWithProfiles refusal, got: {restart_theuth_err}"
             );
         });
     }
@@ -1925,7 +2017,7 @@ mod tests {
     }
 
     #[test]
-    fn private_owner_chat_refuses_narrowing() {
+    fn private_owner_chat_allows_profiles_and_defaults_to_everything() {
         crate::with_test_registry(async {
             let dir = crate::test_dir("profiles-private-owner");
             put_profile(
@@ -1945,13 +2037,21 @@ mod tests {
                 .merge(("tools.approvals", false))
                 .merge(("tools.login_path", false));
             let rt = runtime::Runtime::new(fig, dir.path().to_path_buf());
-            let _reg = tools::registry::start(&rt).await.unwrap();
+            let reg = tools::registry::start(&rt).await.unwrap();
+            for tool in [
+                stub("read_file", Risk::ReadOnly, true),
+                stub("add_skill", Risk::ReadOnly, false),
+                stub("search_web", Risk::ReadOnly, true),
+            ] {
+                reg.ask(RegisterTool(tool)).await.unwrap();
+            }
 
             let agents =
                 crate::Agents::spawn(crate::supervisor::bare_agents(rt.clone(), None, false).await);
 
-            // 1. CreateSession for private owner chat with profiles -> REFUSED.
-            let create_err = agents
+            // 1. CreateSession for private owner chat with profiles -> SUCCEEDS and shrinks tools.
+            let narrow_peer = tokio_util::sync::CancellationToken::new();
+            let private_narrow = agents
                 .ask(crate::CreateSession {
                     options: crate::CreateSessionOptions {
                         retention: crate::Retention::Private,
@@ -1959,16 +2059,24 @@ mod tests {
                         profiles: Some(vec!["narrow".into()]),
                         ..Default::default()
                     },
-                    peer: Some((10, tokio_util::sync::CancellationToken::new())),
+                    peer: Some((10, narrow_peer)),
                 })
                 .await
-                .unwrap_err();
-            assert!(
-                create_err.to_string().contains("Everything"),
-                "private owner chat CreateSession with profiles must be refused, got: {create_err}"
-            );
+                .expect("private owner chat CreateSession with profiles must succeed")
+                .session;
+            let narrow_info = agents
+                .ask(crate::GetSessionLoadout {
+                    session: private_narrow,
+                })
+                .await
+                .unwrap();
+            assert!(!narrow_info.loadout.is_everything);
+            assert_eq!(narrow_info.loadout.profiles, vec!["narrow".to_owned()]);
+            let narrow_tools = reg.ask(ListTools(Some(private_narrow))).await.unwrap();
+            assert!(narrow_tools.iter().any(|t| t.name == "read_file"));
+            assert!(!narrow_tools.iter().any(|t| t.name == "add_skill"));
 
-            // 2. Open a normal private owner chat (resolves to Everything).
+            // 2. Open a normal private owner chat (no profiles -> resolves to Everything).
             let peer_closed = tokio_util::sync::CancellationToken::new();
             let private_owner = agents
                 .ask(crate::CreateSession {
@@ -1989,32 +2097,32 @@ mod tests {
                 .await
                 .unwrap();
             assert!(info.loadout.is_everything);
+            let everything_tools = reg.ask(ListTools(Some(private_owner))).await.unwrap();
+            assert!(narrow_tools.len() < everything_tools.len());
 
-            // 3. InstallSessionLoadout with a narrower loadout on private owner chat -> REFUSED.
+            // 3. InstallSessionLoadout with a narrower loadout on private owner chat -> SUCCEEDS.
             let narrow_loadout = resolve_for_subject(
                 dir.path(),
-                SessionSubject::Scoped,
+                SessionSubject::OwnerChat,
                 Some(&["narrow".into()]),
                 &[],
                 &[],
                 1_000,
             )
             .unwrap();
-            let install_err = agents
+            let installed = agents
                 .ask(crate::InstallSessionLoadout {
                     session: private_owner,
                     loadout: narrow_loadout,
                     only_if_absent: false,
                 })
                 .await
-                .unwrap_err();
-            assert!(
-                install_err.to_string().contains("owner chat"),
-                "InstallSessionLoadout must refuse narrowing a private owner chat, got: {install_err}"
-            );
+                .expect("InstallSessionLoadout on private owner chat must succeed");
+            assert!(!installed.is_everything);
+            assert_eq!(installed.profiles, vec!["narrow".to_owned()]);
 
-            // 4. RestartWithProfiles on private owner chat -> REFUSED.
-            let restart_err = agents
+            // 4. RestartWithProfiles on private owner chat -> SUCCEEDS.
+            let restarted = agents
                 .ask(crate::RestartWithProfiles {
                     session: private_owner,
                     profiles: vec!["narrow".into()],
@@ -2022,11 +2130,10 @@ mod tests {
                     never: vec![],
                 })
                 .await
-                .unwrap_err();
-            assert!(
-                restart_err.to_string().contains("owner chat"),
-                "RestartWithProfiles must refuse narrowing a private owner chat, got: {restart_err}"
-            );
+                .expect("RestartWithProfiles on private owner chat must succeed");
+            assert_eq!(restarted.old_session, private_owner);
+            assert!(!restarted.loadout.is_everything);
+            assert_eq!(restarted.loadout.profiles, vec!["narrow".to_owned()]);
         });
     }
 
