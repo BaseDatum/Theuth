@@ -239,10 +239,10 @@ pub(crate) fn deep_link_route(url: &tauri::Url) -> Option<String> {
         ("items", [id]) => return Some(format!("/tasks?view=items&q={id}")),
         // Exact bare routes (including `new` which rejects extra path segments).
         (
-            "new" | "attention" | "agents" | "projects" | "tasks" | "routines" | "graphs"
-            | "autoresearch" | "artifacts" | "knowledge" | "skills" | "notes" | "whiteboards"
-            | "decks" | "terminals" | "notebooks" | "meetings" | "secrets" | "vault" | "costs"
-            | "search" | "settings" | "library" | "tools",
+            "new" | "attention" | "activity" | "agents" | "projects" | "tasks" | "routines"
+            | "graphs" | "autoresearch" | "artifacts" | "knowledge" | "skills" | "notes"
+            | "whiteboards" | "decks" | "terminals" | "notebooks" | "meetings" | "secrets"
+            | "vault" | "costs" | "search" | "settings" | "library" | "tools",
             [],
         ) => format!("/{host}"),
         // Single-segment detail routes (and `@mm:ss` time locators on meetings/sources).
@@ -1286,6 +1286,8 @@ mod desktop {
                 Some("/attention/ask:abc:1")
             );
             assert_eq!(route("theuth://attention").as_deref(), Some("/attention"));
+            assert_eq!(route("theuth://activity").as_deref(), Some("/activity"));
+            assert_eq!(route("theuth://costs").as_deref(), Some("/costs"));
             assert_eq!(route("theuth://c/s-42/").as_deref(), Some("/c/s-42"));
             assert_eq!(route("theuth://sessions/s-42#7").as_deref(), Some("/c/s-42"));
             assert_eq!(route("theuth://new").as_deref(), Some("/new"));

@@ -124,7 +124,7 @@ function PinnedDeckRow({ deck, active, className }: { deck: DeckSummary; active:
   )
 }
 
-/** Expanded sidebar: one row per pinned deck, right after the Costs row (before the Desks). Renders nothing when none is pinned. */
+/** Expanded sidebar: one row per pinned deck, right after the Vault row (before the Desks). Renders nothing when none is pinned. */
 export function PinnedDecksRows({ className }: { className?: string }) {
   const { pinned, active } = usePinnedDecks()
   return (
@@ -177,7 +177,7 @@ function PinnedDeckRailItem({
   )
 }
 
-/** Collapsed rail: one icon per pinned deck (its icon and colour) with a hover label, right after the Costs icon. */
+/** Collapsed rail: one icon per pinned deck (its icon and colour) with a hover label, right after the Vault icon. */
 export function PinnedDecksRail({
   itemClass,
   wrap,

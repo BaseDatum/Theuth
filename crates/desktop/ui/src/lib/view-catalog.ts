@@ -50,7 +50,7 @@ const BUILTIN_VIEWS: readonly BuiltinViewSpec[] = [
   {
     path: '/activity',
     title: 'Activity',
-    group: 'activity',
+    group: 'agents',
     description: 'Live agent activity graph showing running and waiting sessions',
     get required() { return attentionRequirements },
   },
@@ -198,7 +198,7 @@ const BUILTIN_VIEWS: readonly BuiltinViewSpec[] = [
   {
     path: '/costs',
     title: 'Costs',
-    group: 'costs',
+    group: 'agents',
     description: 'Token usage and cost breakdown dashboard',
     get required() { return costsRequirements },
   },

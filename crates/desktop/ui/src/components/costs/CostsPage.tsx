@@ -4,22 +4,18 @@
 
 import { useNavigate } from '@tanstack/react-router'
 import { Download } from 'lucide-react'
-import { memo, type ReactNode, startTransition, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, startTransition, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import { notify as toast } from '@/lib/notify'
-import { SidebarLead } from '@/components/nav/SectionBand'
-import { useInsideTile } from '@/components/tiles/tile-context'
+import { SectionBand } from '@/components/nav/SectionBand'
+import { SectionRow } from '@/components/nav/SectionRow'
 import { Button } from '@/components/ui/button'
-import { useSidebar } from '@/components/ui/sidebar'
-import { cornerPad } from '@/lib/sidebar-corner'
 import { type Dim, defaultTz, type Filters, HOUR_MS, type Index, type Metric, options, type Range, series, sessions, toCsv } from '@/lib/costs/cube'
 import { int } from '@/lib/costs/format'
 import { useCostIndex, useCostsBridge } from '@/lib/costs/queries'
 import { type CostsSearch, effectiveGran, filtersOf, PRESET_LABEL, resolveRange, validateCostsSearch } from '@/lib/costs/search'
 import { saveBlob } from '@/lib/files'
-import { isMacDesktop } from '@/lib/hotkeys'
 import { useApi } from '@/lib/rpc'
 import { useOnboarding } from '@/lib/onboarding/state'
-import { cn } from '@/lib/utils'
 import { Breakdowns } from './Breakdowns'
 import { FilterChips } from './FilterChips'
 import { Kpis } from './Kpis'
@@ -65,27 +61,6 @@ const Sessions = memo(function Sessions({ v, now, onFilter }: { v: { ix: Index; 
   const rows = useMemo(() => sessions(v.ix, v.r, v.filters), [v])
   return <SessionsTable rows={rows} title={`Sessions · ${v.rangeLabel}`} now={now} onFilter={onFilter} />
 })
-
-/** The page's top bar. Its own component: the traffic-light inset follows the sidebar (`cornerPad`), so a toggle
- * re-renders this bar alone, never the page and its charts. */
-function CostsHeader({ children }: { children: ReactNode }) {
-  const sidebar = useSidebar()
-  const mac = isMacDesktop()
-  const insideTile = useInsideTile()
-  return (
-    <header
-      data-tauri-drag-region={(!insideTile && mac) || undefined}
-      className={cn(
-        'flex shrink-0 items-center gap-2.5 border-b border-border-subtle px-3 md:px-4',
-        insideTile ? 'h-10' : 'h-[52px]',
-        !insideTile && mac && cornerPad(sidebar),
-      )}
-    >
-      {!insideTile && <SidebarLead />}
-      {children}
-    </header>
-  )
-}
 
 /**
  * The costs page. Mounted once by `CostsResident` (and kept, hidden, when you leave); `search` is the /costs URL state,
@@ -177,12 +152,14 @@ export function CostsPage({ search, visible }: { search: CostsSearch; visible: b
   return (
     <CostsVisibleCtx value={visible}>
     <article className="flex min-h-0 min-w-0 flex-1 flex-col">
-      <CostsHeader>
-        <h1 className="text-[15px] font-semibold tracking-[0.2px]">Costs</h1>
-        <span className="hidden min-w-0 items-center gap-1.5 truncate font-mono text-[10px] tracking-[1.4px] text-fg-tertiary uppercase sm:inline-flex">
+      <SectionBand group="agents" />
+      <SectionRow className="gap-2.5 md:px-4">
+        <span className="inline-flex min-w-0 items-center gap-1.5 font-mono text-[10px] tracking-[1.4px] text-fg-tertiary uppercase">
           <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-success motion-safe:animate-pulse" />
-          live{firstMs !== null && ` · ledger since ${fmtDate(firstMs)}`}
-          {meta.engine && ` · ${meta.engine}`}
+          <span className="truncate">
+            live{firstMs !== null && ` · ledger since ${fmtDate(firstMs)}`}
+            {meta.engine && ` · ${meta.engine}`}
+          </span>
         </span>
         <div className="flex-1" />
         <RefreshButton visible={visible} />
@@ -190,7 +167,7 @@ export function CostsPage({ search, visible }: { search: CostsSearch; visible: b
           <Download />
           CSV
         </Button>
-      </CostsHeader>
+      </SectionRow>
       <div data-costs-scroll className="min-h-0 flex-1 overflow-y-auto">
         <div className="@container mx-auto flex max-w-[1600px] flex-col gap-3.5 px-3 pt-3.5 pb-5 md:px-4">
           <RangeBar search={live} r={rNow} gran={granNow} tz={tz} now={now} set={set} />

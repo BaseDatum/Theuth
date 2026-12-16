@@ -4,7 +4,7 @@ import { presentSteps, settled, TOUR_GIVE_UP_MS, TOUR_SETTLE_MS, TOURS, tourSele
 const anchors = (id: keyof typeof TOURS) => TOURS[id].steps.map((s) => s.anchor)
 
 test('main tour: the contract order, ending on the checklist', () => {
-  expect(anchors('main')).toEqual(['chat-composer', 'nav-inbox', 'nav-library', 'nav-costs', 'nav-agents', 'nav-settings', 'onboarding-checklist'])
+  expect(anchors('main')).toEqual(['chat-composer', 'nav-inbox', 'nav-library', 'nav-agents', 'nav-settings', 'onboarding-checklist'])
   // From the toast or the checklist on another page: a new chat, where its first anchor lives.
   expect(TOURS.main.route).toBe('chat')
 })
@@ -32,8 +32,8 @@ test('every step has short, concrete copy and a unique anchor within its tour', 
 })
 
 test('presentSteps keeps order, drops absent and skipped anchors', () => {
-  const on = new Set(['chat-composer', 'nav-inbox', 'nav-costs', 'onboarding-checklist'])
-  expect(presentSteps(TOURS.main.steps, (a) => on.has(a), ['onboarding-checklist']).map((s) => s.anchor)).toEqual(['chat-composer', 'nav-inbox', 'nav-costs'])
+  const on = new Set(['chat-composer', 'nav-inbox', 'nav-agents', 'onboarding-checklist'])
+  expect(presentSteps(TOURS.main.steps, (a) => on.has(a), ['onboarding-checklist']).map((s) => s.anchor)).toEqual(['chat-composer', 'nav-inbox', 'nav-agents'])
   expect(presentSteps(TOURS.main.steps, () => false)).toEqual([])
 })
 

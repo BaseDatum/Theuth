@@ -103,16 +103,18 @@ test('expanded sidebar and collapsed rail follow the exact 9-row order (includin
     'Spaces',
     'Chat',
     'Task',
-    'Activity',
     'Agents',
     'Projects',
     'Library',
     'Vault',
-    'Costs',
   ])
-  for (const absent of ['Talk', 'Meeting', 'Secrets', 'Whiteboards', 'Terminals', 'Note', 'Boards', 'Decks']) {
+  for (const absent of ['Activity', 'Costs', 'Talk', 'Meeting', 'Secrets', 'Whiteboards', 'Terminals', 'Note', 'Boards', 'Decks']) {
     expect(contentRows).not.toContain(absent)
   }
+  expect(document.querySelector('[aria-label="Activity"]')).toBeNull()
+  expect(document.querySelector('[aria-label="Costs"]')).toBeNull()
+  expect(document.querySelector('[data-tour="nav-activity"]')).toBeNull()
+  expect(document.querySelector('[data-tour="nav-costs"]')).toBeNull()
   expect(document.querySelector('[aria-label="Terminals"]')).toBeNull()
   expect(document.querySelector('[aria-label="New note"]')).toBeNull()
   expect(document.querySelector('[aria-label="Boards"]')).toBeNull()
@@ -170,10 +172,6 @@ test('expanded sidebar and collapsed rail follow the exact 9-row order (includin
   expect(libraryRow.getAttribute('data-tour')).toBe('nav-library')
   expect(libraryRow.querySelector('.lucide-landmark')).not.toBeNull()
   expect(libraryRow.querySelector('.lucide-library')).toBeNull()
-  // Costs row uses Scale icon.
-  const costsRow = row('Costs').item
-  expect(costsRow.querySelector('.lucide-scale')).not.toBeNull()
-  expect(costsRow.querySelector('.lucide-chart-column')).toBeNull()
 
   await unmount()
   await mount({ open: false })
@@ -185,12 +183,10 @@ test('expanded sidebar and collapsed rail follow the exact 9-row order (includin
     'Spaces',
     'New chat',
     'New task',
-    'Activity',
     'Agents',
     'Projects',
     'Library',
     'Vault',
-    'Costs',
   ])
   const railInboxLink = document.querySelector<HTMLAnchorElement>('nav[aria-label="Sidebar"] > a[aria-label="Inbox"]')!
   expect(railInboxLink.querySelector('.lucide-bird')).not.toBeNull()
@@ -222,9 +218,8 @@ test('expanded sidebar and collapsed rail follow the exact 9-row order (includin
   expect(railVaultLink.getAttribute('data-tour')).toBe('nav-vault')
   expect(railVaultLink.querySelector('.lucide-vault')).not.toBeNull()
   expect(railVaultLink.querySelector('.lucide-lock')).toBeNull()
-  const railCostsLink = document.querySelector<HTMLAnchorElement>('nav[aria-label="Sidebar"] > a[aria-label="Costs"]')!
-  expect(railCostsLink.querySelector('.lucide-scale')).not.toBeNull()
-  expect(railCostsLink.querySelector('.lucide-chart-column')).toBeNull()
+  expect(document.querySelector('nav[aria-label="Sidebar"] > a[aria-label="Activity"]')).toBeNull()
+  expect(document.querySelector('nav[aria-label="Sidebar"] > a[aria-label="Costs"]')).toBeNull()
   const railBroadcastBtn = document.querySelector<HTMLButtonElement>('[data-sidebar="rail-surface"] button[aria-label="Broadcast…"]')!
   expect(railBroadcastBtn.querySelector('.lucide-rss')).not.toBeNull()
   expect(railBroadcastBtn.querySelector('.lucide-megaphone')).toBeNull()
@@ -272,9 +267,26 @@ test('Vault highlights active on /secrets and /vault (not Library) and hides whe
   expect(document.querySelector('nav[aria-label="Sidebar"] > a[aria-label="Vault"]')).toBeNull()
 })
 
+test('T-814: /activity and /costs highlight the Agents row and rail icon without standalone Activity or Costs items', async () => {
+  for (const path of ['/activity', '/costs']) {
+    mockEnv.pathname = path
+    await mount({ open: true })
+    expect(row('Agents').item.querySelector('a')?.getAttribute('data-active')).toBe('true')
+    expect(document.querySelector('a[href="/activity"]')).toBeNull()
+    expect(document.querySelector('a[href="/costs"]')).toBeNull()
+    await unmount()
+
+    await mount({ open: false })
+    expect(document.querySelector('nav[aria-label="Sidebar"] > a[aria-label="Agents"]')?.getAttribute('data-active')).toBe('true')
+    expect(document.querySelector('nav[aria-label="Sidebar"] > a[aria-label="Activity"]')).toBeNull()
+    expect(document.querySelector('nav[aria-label="Sidebar"] > a[aria-label="Costs"]')).toBeNull()
+    await unmount()
+  }
+})
+
 test('every sidebar row except Spaces renders both pane and window actions; Library targets /library and keeps popover on row click', async () => {
   await mount()
-  const actionRows = ['Inbox', 'Chat', 'Task', 'Activity', 'Agents', 'Projects', 'Library', 'Vault', 'Costs', 'Settings']
+  const actionRows = ['Inbox', 'Chat', 'Task', 'Agents', 'Projects', 'Library', 'Vault', 'Settings']
   for (const name of actionRows) {
     const r = row(name)
     expect(r.paneButton, `${name} pane button`).not.toBeNull()
@@ -300,12 +312,10 @@ test('every sidebar row except Spaces renders both pane and window actions; Libr
   const pages: [string, string][] = [
     ['Inbox', '/attention'],
     ['Chat', '/new'],
-    ['Activity', '/activity'],
     ['Agents', '/agents'],
     ['Projects', '/tasks'],
     ['Library', '/library'],
     ['Vault', '/secrets'],
-    ['Costs', '/costs'],
     ['Settings', '/settings/appearance'],
   ]
   for (const [name, path] of pages) {
@@ -337,12 +347,10 @@ test('every sidebar row except Spaces opens its target in a new pane beside the 
 
   const viewRows: [string, string][] = [
     ['Inbox', '/attention'],
-    ['Activity', '/activity'],
     ['Agents', '/agents'],
     ['Projects', '/tasks'],
     ['Library', '/library'],
     ['Vault', '/secrets'],
-    ['Costs', '/costs'],
     ['Settings', '/settings/appearance'],
   ]
   for (const [name, path] of viewRows) {
@@ -389,9 +397,9 @@ test('collapsed on a desktop: the icon rail, its toggle expanding it again; expa
   expect(document.querySelector('[data-sidebar="menu-item"]')).toBeNull()
   expect(document.querySelector('[data-rail-sections]')).not.toBeNull()
   const labels = [...document.querySelectorAll<HTMLElement>('[data-slot="sidebar"] [aria-label]')].map((el) => el.getAttribute('aria-label'))
-  for (const name of ['Expand sidebar', 'Broadcast…', 'Inbox', 'Spaces', 'New chat', 'New task', 'Activity', 'Agents', 'Projects', 'Library', 'Vault', 'Costs', 'Settings'])
+  for (const name of ['Expand sidebar', 'Broadcast…', 'Inbox', 'Spaces', 'New chat', 'New task', 'Agents', 'Projects', 'Library', 'Vault', 'Settings'])
     expect(labels).toContain(name)
-  for (const absent of ['Talk', 'Talk (running)', 'Meeting', 'Secrets', 'Whiteboards', 'Terminals', 'New note', 'Boards', 'Decks'])
+  for (const absent of ['Activity', 'Costs', 'Talk', 'Talk (running)', 'Meeting', 'Secrets', 'Whiteboards', 'Terminals', 'New note', 'Boards', 'Decks'])
     expect(labels).not.toContain(absent)
   // No row action buttons beside icons in the collapsed rail when idle.
   expect(document.querySelector('[data-sidebar-row-action]')).toBeNull()
@@ -501,7 +509,7 @@ test('Inbox is the first row, Spaces sits directly below Inbox with Eye icon, an
   }
 })
 
-test('every New chat press opens a fresh window (its own label); a second Costs press brings the same window forward', async () => {
+test('every New chat press opens a fresh window (its own label); a second Vault press brings the same window forward', async () => {
   await mount()
   const labels = async (name: string) => {
     vi.mocked(openPopout).mockClear()
@@ -513,7 +521,7 @@ test('every New chat press opens a fresh window (its own label); a second Costs 
   expect(first).toMatch(/^popout-page-new-/)
   expect(second).toMatch(/^popout-page-new-/)
   expect(first).not.toBe(second)
-  expect(await labels('Costs')).toEqual(['popout-page-costs', 'popout-page-costs'])
+  expect(await labels('Vault')).toEqual(['popout-page-secrets', 'popout-page-secrets'])
 })
 
 test('when popouts are unsupported (e.g. iOS/iPad): new-window buttons are hidden while new-pane buttons stay', async () => {
@@ -521,7 +529,7 @@ test('when popouts are unsupported (e.g. iOS/iPad): new-window buttons are hidde
   await mount()
   expect(document.querySelector('[data-sidebar-row-action="window"]')).toBeNull()
   expect(document.querySelector('button[aria-label$="in new window"]')).toBeNull()
-  for (const name of ['Inbox', 'Chat', 'Task', 'Agents', 'Projects', 'Library', 'Vault', 'Costs', 'Settings']) {
+  for (const name of ['Inbox', 'Chat', 'Task', 'Agents', 'Projects', 'Library', 'Vault', 'Settings']) {
     expect(row(name).button).toBeNull()
     expect(row(name).paneButton).not.toBeNull()
   }
@@ -569,15 +577,15 @@ test('collapsed rail hosts open-in-pane and open-in-window actions inside the ho
   await unmount()
   vi.mocked(canPopout).mockReturnValue(false)
   await mount({ open: false })
-  const costsIcon = document.querySelector<HTMLAnchorElement>('nav[aria-label="Sidebar"] > a[aria-label="Costs"]')!
+  const agentsIcon = document.querySelector<HTMLAnchorElement>('nav[aria-label="Sidebar"] > a[aria-label="Agents"]')!
   await act(async () => {
-    costsIcon.dispatchEvent(ptr('pointerover'))
-    costsIcon.dispatchEvent(ptr('pointerenter'))
+    agentsIcon.dispatchEvent(ptr('pointerover'))
+    agentsIcon.dispatchEvent(ptr('pointerenter'))
   })
-  const costsTip = document.body.querySelector('[data-rail-tip="Costs"]')!
-  expect(costsTip).not.toBeNull()
-  expect(costsTip.querySelector('button[aria-label="Open Costs in new pane"]')).not.toBeNull()
-  expect(costsTip.querySelector('button[aria-label="Open Costs in new window"]')).toBeNull()
+  const agentsTip = document.body.querySelector('[data-rail-tip="Agents"]')!
+  expect(agentsTip).not.toBeNull()
+  expect(agentsTip.querySelector('button[aria-label="Open Agents in new pane"]')).not.toBeNull()
+  expect(agentsTip.querySelector('button[aria-label="Open Agents in new window"]')).toBeNull()
 })
 
 test('New task sits directly below Chat and opens the global task modal from expanded sidebar and collapsed rail', async () => {
@@ -595,7 +603,7 @@ test('New task sits directly below Chat and opens the global task modal from exp
   expect(openNewTaskModal).toHaveBeenCalledTimes(2)
 })
 
-test('every draggable sidebar row (all 8 + Settings) is a drag source with the right pane payload in both expanded sidebar and collapsed rail', async () => {
+test('every draggable sidebar row (all 7 + Settings) is a drag source with the right pane payload in both expanded sidebar and collapsed rail', async () => {
   type Expected =
     | { kind: 'view'; path: string; title: string }
     | { kind: 'draft'; title: string }
@@ -613,7 +621,6 @@ test('every draggable sidebar row (all 8 + Settings) is a drag source with the r
     { expanded: () => row('Projects').item.querySelector('a')!, railLabel: 'Projects', expected: { kind: 'view', path: '/tasks', title: 'Projects' } },
     { expanded: () => row('Library').item.querySelector('button')!, railLabel: 'Library', expected: { kind: 'view', path: '/library', title: 'Library' } },
     { expanded: () => row('Vault').item.querySelector('a')!, railLabel: 'Vault', expected: { kind: 'view', path: '/secrets', title: 'Vault' } },
-    { expanded: () => row('Costs').item.querySelector('a')!, railLabel: 'Costs', expected: { kind: 'view', path: '/costs', title: 'Costs' } },
     { expanded: () => row('Settings').item.querySelector('button')!, railLabel: 'Settings', expected: { kind: 'view', path: '/settings/appearance', title: 'Settings' } },
   ]
 
@@ -810,16 +817,18 @@ test('on phone (isMobile): SidebarRowActions and Chat shortcut hint are hidden, 
     expect(document.querySelector('[data-sidebar-row-action]')).toBeNull()
     expect(document.querySelector('button[aria-label$="in new pane"]')).toBeNull()
     expect(document.querySelector('button[aria-label$="in new window"]')).toBeNull()
-    for (const name of ['Inbox', 'Chat', 'Task', 'Agents', 'Projects', 'Library', 'Vault', 'Costs', 'Settings']) {
+    for (const name of ['Inbox', 'Chat', 'Task', 'Agents', 'Projects', 'Library', 'Vault', 'Settings']) {
       expect(row(name).paneButton, `${name} pane button`).toBeNull()
       expect(row(name).button, `${name} window button`).toBeNull()
     }
+    expect(document.querySelector('a[href="/activity"]')).toBeNull()
+    expect(document.querySelector('a[href="/costs"]')).toBeNull()
 
     // Chat row hides the keyboard-shortcut hint on phone.
     expect(row('Chat').item.textContent?.trim()).toBe('Chat')
 
     // Tapping each link row closes the mobile sheet even when href has not changed yet.
-    for (const name of ['Inbox', 'Agents', 'Projects', 'Vault', 'Costs']) {
+    for (const name of ['Inbox', 'Agents', 'Projects', 'Vault']) {
       await openSheet()
       const link = row(name).item.querySelector<HTMLAnchorElement>('a')!
       await act(async () => {
@@ -876,10 +885,12 @@ test('on iPad (>=768px, coarse pointer): SidebarRowActions pane buttons remain r
   const restoreMedia = stubMatchMedia((q) => q.includes('pointer: coarse'))
   try {
     await mount()
-    for (const name of ['Inbox', 'Chat', 'Task', 'Agents', 'Projects', 'Library', 'Vault', 'Costs', 'Settings']) {
+    for (const name of ['Inbox', 'Chat', 'Task', 'Agents', 'Projects', 'Library', 'Vault', 'Settings']) {
       expect(row(name).paneButton, `iPad ${name} pane button`).not.toBeNull()
       expect(row(name).button, `iPad ${name} window button`).toBeNull()
     }
+    expect(document.querySelector('a[href="/activity"]')).toBeNull()
+    expect(document.querySelector('a[href="/costs"]')).toBeNull()
   } finally {
     restoreMedia()
   }
@@ -903,28 +914,27 @@ const seedDecks = (qc: QueryClient) =>
     pinnedDeck('d-unpinned', 'Scratchpad', null),
   ])
 
-test('pinned decks get one row each after Costs and before the desks, in pin order, with their icon, colour and label; none pinned adds nothing', async () => {
+test('pinned decks get one row each after Vault and before the desks, in pin order, with their icon, colour and label; none pinned adds nothing', async () => {
   await mount({ seed: seedDecks })
   const labels = [...document.querySelectorAll<HTMLElement>('[data-sidebar="content"] [data-sidebar="menu-item"]')].map((el) => el.textContent?.trim() ?? '')
-  const short = (t: string) => t.replace(/^(Library|Vault|Costs).*/, '$1')
+  const short = (t: string) => t.replace(/^(Library|Vault).*/, '$1')
   const lib = labels.findIndex((t) => t.startsWith('Library'))
   expect(labels.slice(lib, lib + 2).map(short)).toEqual(['Library', 'Vault'])
-  const costs = labels.findIndex((t) => t.startsWith('Costs'))
-  expect(costs).toBeGreaterThan(lib)
-  expect(labels.slice(costs, costs + 3).map(short)).toEqual(['Costs', 'Ops', 'Release Radar'])
-  // Document order: Library < Vault < Costs < every pinned row (pin order) < the Desks section.
+  const vault = labels.findIndex((t) => t.startsWith('Vault'))
+  expect(vault).toBeGreaterThan(lib)
+  expect(labels.slice(vault, vault + 3).map(short)).toEqual(['Vault', 'Ops', 'Release Radar'])
+  // Document order: Library < Vault < every pinned row (pin order) < the Desks section.
   const after = (a: Element, b: Element) => !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING)
   const pinnedRows = [...document.querySelectorAll<HTMLElement>('[data-pinned-deck-row]')]
   const desks = document.querySelector('[data-desks-section]')!
   expect(pinnedRows.map((el) => el.getAttribute('data-pinned-deck-row'))).toEqual(['d-first', 'd-second'])
-  expect(after(row('Library').item, row('Costs').item)).toBe(true)
+  expect(after(row('Library').item, row('Vault').item)).toBe(true)
   for (const el of pinnedRows) {
     expect(after(row('Library').item, el)).toBe(true)
     expect(after(row('Vault').item, el), 'pinned rows are not between Library and Vault').toBe(true)
-    expect(after(row('Costs').item, el)).toBe(true)
     expect(after(el, desks)).toBe(true)
   }
-  expect(row('Costs').item.nextElementSibling).toBe(pinnedRows[0])
+  expect(row('Vault').item.nextElementSibling).toBe(pinnedRows[0])
   expect(pinnedRows.at(-1)!.nextElementSibling).toBe(desks)
   expect(labels.some((t) => t.startsWith('Scratchpad'))).toBe(false)
   const ops = document.querySelector<HTMLElement>('[data-pinned-deck-row="d-first"]')!
@@ -943,14 +953,14 @@ test('pinned decks get one row each after Costs and before the desks, in pin ord
   await unmount()
   await mount()
   expect(document.querySelector('[data-pinned-deck-row]')).toBeNull()
-  // No pinned decks: Costs is directly followed by the Desks section, no wrapper, header or gap between.
-  expect(row('Costs').item.nextElementSibling).toBe(document.querySelector('[data-desks-section]'))
+  // No pinned decks: Vault is directly followed by the Desks section, no wrapper, header or gap between.
+  expect(row('Vault').item.nextElementSibling).toBe(document.querySelector('[data-desks-section]'))
 
   await unmount()
   await mount({ open: false })
   const railNav = document.querySelector('nav[aria-label="Sidebar"]')!
   expect(railNav.querySelector('[data-pinned-deck-rail]')).toBeNull()
-  expect(railNav.querySelector(':scope > a[aria-label="Costs"]')!.nextElementSibling).toBe(railNav.querySelector(':scope > [role="separator"]'))
+  expect(railNav.querySelector(':scope > a[aria-label="Vault"]')!.nextElementSibling).toBe(railNav.querySelector(':scope > [role="separator"]'))
 })
 
 test('the open deck\'s row is the active one; opening: plain click tabs into the active pane (or follows the link with no pane), the pane button splits beside, shift-click opens a window', async () => {
@@ -1011,7 +1021,7 @@ test('the open deck\'s row is the active one; opening: plain click tabs into the
   expect(prevented).toBe(false)
 })
 
-test('collapsed rail: one icon per pinned deck after Costs (before the separator), in pin order, with icon, colour, hover label, active state and open actions', async () => {
+test('collapsed rail: one icon per pinned deck after Vault (before the separator), in pin order, with icon, colour, hover label, active state and open actions', async () => {
   const ws = tiling(['a'])
   usePanes.getState().select('a')
   mockEnv.pathname = '/decks/d-first'
@@ -1021,17 +1031,17 @@ test('collapsed rail: one icon per pinned deck after Costs (before the separator
   ].map((el) => el.getAttribute('aria-label'))
   const lib = navLabels.indexOf('Library')
   expect(navLabels.slice(lib, lib + 2)).toEqual(['Library', 'Vault'])
-  const costs = navLabels.indexOf('Costs')
-  expect(navLabels.slice(costs, costs + 3)).toEqual(['Costs', 'Ops', 'Release Radar'])
-  // Costs < pinned decks (pin order) < the rail separator that precedes RailSections.
+  const vault = navLabels.indexOf('Vault')
+  expect(navLabels.slice(vault, vault + 3)).toEqual(['Vault', 'Ops', 'Release Radar'])
+  // Vault < pinned decks (pin order) < the rail separator that precedes RailSections.
   const railNav = document.querySelector('nav[aria-label="Sidebar"]')!
-  const costsItem = railNav.querySelector<HTMLElement>(':scope > a[aria-label="Costs"]')!
+  const vaultItem = railNav.querySelector<HTMLElement>(':scope > a[aria-label="Vault"]')!
   const railDecks = [...railNav.querySelectorAll<HTMLElement>(':scope > a[data-pinned-deck-rail]')]
   const separator = railNav.querySelector<HTMLElement>(':scope > [role="separator"]')!
   const sections = railNav.querySelector<HTMLElement>('[data-rail-sections]')!
   expect(railDecks.map((el) => el.getAttribute('data-pinned-deck-rail'))).toEqual(['d-first', 'd-second'])
   for (const el of railDecks) {
-    expect(costsItem.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(vaultItem.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(el.compareDocumentPosition(separator) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(el.compareDocumentPosition(sections) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   }

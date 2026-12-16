@@ -194,11 +194,11 @@ test('sidebar view picks (Agents, Projects/Tasks) add new tabs in the active pan
   expect(shape(ws)).toBe(`chat-1|${agentsLeaf}*|${projectsLeaf}`)
   expect(usePanes.getState().leaves).toHaveLength(3)
 
-  // Open-in-new-pane button on Costs still splits beside into a separate panel.
-  const costsPaneBtn = document.querySelector<HTMLButtonElement>('button[aria-label="Open Costs in new pane"]')!
-  await act(async () => costsPaneBtn.click())
-  const costsLeaf = tileLeaf(tileId('view', '', '/costs'))
-  expect(ws.view(costsLeaf)!.panelId).not.toBe(ws.view('chat-1')!.panelId)
+  // Open-in-new-pane button on Vault still splits beside into a separate panel.
+  const vaultPaneBtn = document.querySelector<HTMLButtonElement>('button[aria-label="Open Vault in new pane"]')!
+  await act(async () => vaultPaneBtn.click())
+  const vaultLeaf = tileLeaf(tileId('view', '', '/secrets'))
+  expect(ws.view(vaultLeaf)!.panelId).not.toBe(ws.view('chat-1')!.panelId)
 
   // Open-in-new-window button on Inbox still opens a pop-out window.
   const inboxWinBtn = document.querySelector<HTMLButtonElement>('button[aria-label="Open Inbox in new window"]')!

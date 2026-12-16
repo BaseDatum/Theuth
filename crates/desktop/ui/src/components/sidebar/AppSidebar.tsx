@@ -3,12 +3,11 @@ import { supports } from '@/rpc/discovery'
 import { useConnection } from '@/store/connection'
 import { GROUPS, projectsLandingTab } from '@/lib/nav'
 import { requirements as attentionRequirements } from '@/components/attention/requirements'
-import { requirements as costsRequirements } from '@/components/costs/requirements'
 import { requirements as deckRequirements } from '@/components/decks/requirements'
 import { secretsRequirements } from '@/components/library/requirements'
 import { broadcastRequirements } from '@/components/chat/requirements'
 import { Link, useNavigate, useRouterState } from '@tanstack/react-router'
-import { Bird, Feather, Hourglass, MessageCircle, Orbit, Pyramid, Rss, Scale, Settings2, Vault } from 'lucide-react'
+import { Bird, Feather, Hourglass, MessageCircle, Pyramid, Rss, Settings2, Vault } from 'lucide-react'
 import { type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode, useEffect, useRef, useState } from 'react'
 import { SidebarToggleIcon } from '@/components/icons/SidebarToggleIcon'
 import { EngineSwitcher } from '@/components/link/EngineSwitcher'
@@ -168,9 +167,9 @@ function RailTip({ label, actions, children }: { label: string; actions?: RailTi
 }
 
 /**
- * Left sidebar & collapsed icon rail: Inbox, Spaces, Chat, Task, Agents, Projects, Library, Vault, Costs, pinned decks,
+ * Left sidebar & collapsed icon rail: Inbox, Spaces, Chat, Task, Agents, Projects, Library, Vault, pinned decks,
  * then Desks, plugin items, the chat list, and Settings; Search sits in the header beside the toggle (49 §5.1). 97: the Agents
- * pages and Library pages are grouped under their rows; the page under them carries the tab band (`SectionBand`), so
+ * pages (including Activity and Costs) and Library pages are grouped under their rows; the page under them carries the tab band (`SectionBand`), so
  * the rail stays short.
  */
 export function AppSidebar({ session }: { session: string | undefined }) {
@@ -221,11 +220,9 @@ export function AppSidebar({ session }: { session: string | undefined }) {
   // focused pane when the view is split, else goes to `/new`.
   const dragNew = useSessionDrag(null, 'New chat')
   const dragInbox = useViewDrag('/attention', 'Inbox')
-  const dragActivity = useViewDrag('/activity', 'Activity')
   const dragAgents = useViewDrag(agentsTab?.to ?? '/agents', 'Agents')
   const dragProjects = useViewDrag(projectsTab?.to ?? '/projects', 'Projects')
   const dragVault = useViewDrag('/secrets', 'Vault')
-  const dragCosts = useViewDrag('/costs', 'Costs')
   const dragSettings = useViewDrag('/settings/appearance', 'Settings')
   // The Chat row's ▸ ("New chat on", only with peers) sits at the right edge; the row actions shift left of it.
   const peers = machineRows(useMesh().data).length > 0
@@ -400,20 +397,6 @@ export function AppSidebar({ session }: { session: string | undefined }) {
                 </button>
               </RailTip>
             </Capability>
-            <Capability required={attentionRequirements} hide>
-              <RailTip
-                label="Activity"
-                actions={{
-                  name: 'Activity',
-                  onOpenPane: () => openViewInPane('/activity', 'Activity'),
-                  onOpenWindow: () => void openPopout({ kind: 'page', path: '/activity' }),
-                }}
-              >
-                <Link to="/activity" aria-label="Activity" className={RAIL_ITEM} data-active={section === 'activity' || undefined} data-tour="nav-activity" {...dragActivity} onClick={(e) => openViewInTab(e, '/activity', 'Activity')}>
-                  <Orbit />
-                </Link>
-              </RailTip>
-            </Capability>
             {agentsTab && (
               <RailTip
                 label="Agents"
@@ -454,20 +437,6 @@ export function AppSidebar({ session }: { session: string | undefined }) {
               >
                 <Link to="/secrets" preload="intent" aria-label="Vault" className={RAIL_ITEM} data-active={section === 'vault' || undefined} data-tour="nav-vault" {...dragVault} onClick={(e) => openViewInTab(e, '/secrets', 'Vault')}>
                   <Vault />
-                </Link>
-              </RailTip>
-            </Capability>
-            <Capability required={costsRequirements} hide>
-              <RailTip
-                label="Costs"
-                actions={{
-                  name: 'Costs',
-                  onOpenPane: () => openViewInPane('/costs', 'Costs'),
-                  onOpenWindow: () => void openPopout({ kind: 'page', path: '/costs' }),
-                }}
-              >
-                <Link to="/costs" preload="intent" aria-label="Costs" className={RAIL_ITEM} data-active={section === 'costs' || undefined} data-tour="nav-costs" {...dragCosts} onClick={(e) => openViewInTab(e, '/costs', 'Costs')}>
-                  <Scale />
                 </Link>
               </RailTip>
             </Capability>
@@ -609,19 +578,6 @@ export function AppSidebar({ session }: { session: string | undefined }) {
               className="absolute top-1.5 right-1.5 z-10"
             />
           </SidebarMenuItem></Capability>
-          <Capability required={attentionRequirements} hide><SidebarMenuItem className="group/popout-row" data-tour="nav-activity">
-            <SidebarMenuButton asChild isActive={section === 'activity'} className={cn('h-9 rounded-[10px] px-2.5', pad)}>
-              <Link to="/activity" {...dragActivity} onClick={(e) => openViewInTab(e, '/activity', 'Activity')}>
-                <Orbit /> Activity
-              </Link>
-            </SidebarMenuButton>
-            <SidebarRowActions
-              name="Activity"
-              onOpenPane={() => openViewInPane('/activity', 'Activity')}
-              onOpenWindow={() => void openPopout({ kind: 'page', path: '/activity' })}
-              className="absolute top-1.5 right-1.5 z-10"
-            />
-          </SidebarMenuItem></Capability>
           {agentsTab && (<SidebarMenuItem className="group/popout-row" data-tour="nav-agents">
             <SidebarMenuButton asChild isActive={section === 'agents'} className={cn('h-9 rounded-[10px] px-2.5', pad)}>
               <Link to={agentsTab.to} {...dragAgents} onClick={(e) => openViewInTab(e, agentsTab.to, 'Agents')}>
@@ -659,20 +615,6 @@ export function AppSidebar({ session }: { session: string | undefined }) {
               name="Vault"
               onOpenPane={() => openViewInPane('/secrets', 'Vault')}
               onOpenWindow={() => void openPopout({ kind: 'page', path: '/secrets' })}
-              className="absolute top-1.5 right-1.5 z-10"
-            />
-          </SidebarMenuItem></Capability>
-          {/* Sky, 2026-11-02: the costs dashboard (160) gets its own row; the HUD SPEND button stays too. */}
-          <Capability required={costsRequirements} hide><SidebarMenuItem className="group/popout-row" data-tour="nav-costs">
-            <SidebarMenuButton asChild isActive={section === 'costs'} className={cn('h-9 rounded-[10px] px-2.5', pad)}>
-              <Link to="/costs" preload="intent" {...dragCosts} onClick={(e) => openViewInTab(e, '/costs', 'Costs')}>
-                <Scale /> Costs
-              </Link>
-            </SidebarMenuButton>
-            <SidebarRowActions
-              name="Costs"
-              onOpenPane={() => openViewInPane('/costs', 'Costs')}
-              onOpenWindow={() => void openPopout({ kind: 'page', path: '/costs' })}
               className="absolute top-1.5 right-1.5 z-10"
             />
           </SidebarMenuItem></Capability>

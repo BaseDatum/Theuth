@@ -1,4 +1,4 @@
-import { Feather, Hourglass, Pyramid } from 'lucide-react'
+import { Feather, Hourglass, Orbit, Pyramid, Scale } from 'lucide-react'
 import { expect, test } from 'vitest'
 import { GROUPS, groupOf, pageTitle, projectsLandingTab, sectionOf, tabOf, tabTarget } from './nav'
 
@@ -55,7 +55,8 @@ test('sectionOf lights the right sidebar row', () => {
   expect(sectionOf('/projectsx')).toBeNull()
   expect(sectionOf('/routines/new')).toBe('agents')
   expect(sectionOf('/attention')).toBe('attention')
-  expect(sectionOf('/costs')).toBe('costs')
+  expect(sectionOf('/activity')).toBe('agents')
+  expect(sectionOf('/costs')).toBe('agents')
   expect(sectionOf('/attention/review%3Aabc')).toBe('attention')
   expect(sectionOf('/attention/decision:t:decision:u')).toBe('attention')
   expect(sectionOf('/attentionx')).toBeNull()
@@ -86,14 +87,24 @@ test('sectionOf lights the right sidebar row', () => {
   expect(sectionOf('/new')).toBeNull()
 })
 
-test('223: Agents keeps Agents, Routines, Graphs and Autoresearch; Projects holds the projects list and the task board', () => {
-  expect(GROUPS.agents.map((t) => t.label)).toEqual(['Agents', 'Routines', 'Graphs', 'Autoresearch'])
+test('T-814: Agents holds Agents, Routines, Graphs, Autoresearch, Activity and Costs; Projects holds the projects list and the task board', () => {
+  expect(GROUPS.agents.map((t) => t.label)).toEqual(['Agents', 'Routines', 'Graphs', 'Autoresearch', 'Activity', 'Costs'])
   expect(tabOf('agents', '/graphs')).toBe('/graphs')
   expect(tabOf('agents', '/graphs/software-feature')).toBe('/graphs')
+  expect(tabOf('agents', '/activity')).toBe('/activity')
+  expect(tabOf('agents', '/costs')).toBe('/costs')
   expect(groupOf('/graphs')).toBe('agents')
+  expect(groupOf('/activity')).toBe('agents')
+  expect(groupOf('/costs')).toBe('agents')
   expect(sectionOf('/graphs/software-feature')).toBe('agents')
+  expect(sectionOf('/activity')).toBe('agents')
+  expect(sectionOf('/costs')).toBe('agents')
   expect(pageTitle('/graphs')).toBe('Graphs')
+  expect(pageTitle('/activity')).toBe('Activity')
+  expect(pageTitle('/costs')).toBe('Costs')
   expect(GROUPS.agents.find((t) => t.to === '/agents')?.icon).toBe(Feather)
+  expect(GROUPS.agents.find((t) => t.to === '/activity')?.icon).toBe(Orbit)
+  expect(GROUPS.agents.find((t) => t.to === '/costs')?.icon).toBe(Scale)
   expect(GROUPS.projects.map((t) => t.to)).toEqual(['/projects', '/tasks'])
   expect(GROUPS.projects.find((t) => t.to === '/projects')?.icon).toBe(Pyramid)
   expect(GROUPS.projects.find((t) => t.to === '/tasks')?.icon).toBe(Hourglass)

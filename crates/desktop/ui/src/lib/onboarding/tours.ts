@@ -44,15 +44,9 @@ export const TOURS: Readonly<Record<SpotlightTour, Tour>> = {
         side: 'right',
       },
       {
-        anchor: 'nav-costs',
-        title: 'Costs: spend and limits',
-        body: 'Spend by model, provider and session, your plan’s usage windows, and what your subscription usage would have cost at API rates.',
-        side: 'right',
-      },
-      {
         anchor: 'nav-agents',
         title: 'Agents: work that runs without you',
-        body: 'Standing agents with a desk of their own, tasks on a board and routines on a schedule.',
+        body: 'Standing agents with a desk of their own, routines on a schedule, live activity and costs.',
         side: 'right',
       },
       {

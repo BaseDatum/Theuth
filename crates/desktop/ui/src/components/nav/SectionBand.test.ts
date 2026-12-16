@@ -33,18 +33,25 @@ const render = (group: 'agents' | 'projects' | 'library') => renderToStaticMarku
 const active = (html: string) => [...html.matchAll(/<button[^>]*data-state="active"[^>]*aria-label="([^"]+)"/g)].map((m) => m[1])
 const tabs = (html: string) => html.match(/role="tab"/g)?.length ?? 0
 
-test('agents group: four full-width tabs (Graphs beside Routines, 243; Autoresearch after Graphs, 140; Tasks moved to Projects, 223), Routines active under /routines/x, labels hidden below md', () => {
+test('agents group: six full-width tabs (including Activity and Costs, T-814; Tasks moved to Projects, 223), active tab follows route, labels hidden below md', () => {
   env.pathname = '/routines/x'
   const html = render('agents')
-  expect(tabs(html)).toBe(4)
+  expect(tabs(html)).toBe(6)
   expect(active(html)).toEqual(['Routines'])
   expect(html).toContain('title="Graphs"')
   expect(html).toContain('title="Autoresearch"')
+  expect(html).toContain('title="Activity"')
+  expect(html).toContain('title="Costs"')
   expect(html).not.toContain('title="Tasks"')
-  expect(html.match(/<span class="hidden md:inline">/g)?.length).toBe(4)
+  expect(html.match(/<span class="hidden md:inline">/g)?.length).toBe(6)
   expect(html).toContain('h-[52px]')
   expect(html).not.toContain('@container')
   expect(html).not.toContain('Show sidebar')
+
+  env.pathname = '/activity'
+  expect(active(render('agents'))).toEqual(['Activity'])
+  env.pathname = '/costs'
+  expect(active(render('agents'))).toEqual(['Costs'])
 })
 
 test('223 projects group: Projects then Tasks; Tasks active under /tasks/abc, Projects under a project page', () => {

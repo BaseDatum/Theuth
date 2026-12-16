@@ -4,6 +4,8 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type * as Router from '@tanstack/react-router'
 import type * as Rpc from '@/lib/rpc'
+import type * as ConnectionModule from '@/store/connection'
+import { readyConnection } from '@/components/settings/test-engine'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { costsFixture, limitsFixture } from '@/dev/costs-fixture'
 import { CUBE_KEY, LIMITS_KEY } from '@/lib/costs/queries'
@@ -13,7 +15,13 @@ import { CostsPage } from './CostsPage'
 vi.mock('@tanstack/react-router', async (original) => ({
   ...(await original<typeof Router>()),
   useNavigate: () => () => undefined,
+  useRouterState: ({ select }: { select: (s: { location: { pathname: string; search: Record<string, unknown> } }) => unknown }) =>
+    select({ location: { pathname: '/costs', search: {} } }),
 }))
+vi.mock('@/store/connection', async (original) => {
+  const m = await original<typeof ConnectionModule>()
+  return { ...m, useConnection: readyConnection(m.createConnection()) }
+})
 // Partial: the Subscription value card's imports (deep links) read `queryKeys` at module load.
 vi.mock('@/lib/rpc', async (original) => ({ ...(await original<typeof Rpc>()), useApi: () => ({}) }))
 vi.mock('@/components/ui/sidebar', () => ({ useSidebar: () => ({ open: true, isMobile: false, toggleSidebar: () => undefined }) }))
