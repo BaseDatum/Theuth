@@ -142,6 +142,10 @@ pub struct ProviderLimits {
     pub rates: Vec<RateLimit>,
     /// Credits / balance.
     pub balance: Option<Balance>,
+    /// Provider-nominated binding window id (e.g. Anthropic's `representative-claim`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub representative_claim: Option<String>,
     /// "response headers" | "usage endpoint" | "headers + usage endpoint" | "none".
     pub source: String,
     /// Newest observation.
@@ -736,6 +740,7 @@ struct Row {
     windows: Vec<UsageWindow>,
     rates: Vec<RateObs>,
     balance: Option<Balance>,
+    representative_claim: Option<String>,
     observed_at_ms: Option<u64>,
     /// 429 deadlines per model scope (`headers::model_group`; `""` = the whole
     /// row, from a poll): a 2xx clears only its own scope (review 160-LIM #3).
@@ -946,6 +951,9 @@ impl State {
         merge_windows(&mut row.windows, p.windows, now);
         if p.balance.is_some() {
             row.balance = p.balance;
+        }
+        if p.representative_claim.is_some() {
+            row.representative_claim = p.representative_claim;
         }
         if let Some(until) = p.limited_until_ms {
             row.limited.insert(scope.clone(), until);
@@ -1244,6 +1252,7 @@ impl State {
                 windows: Self::windows_at(row, now),
                 rates: Self::rates_at(row, now),
                 balance: row.balance.clone(),
+                representative_claim: row.representative_claim.clone(),
                 source: source.into(),
                 observed_at_ms: row.observed_at_ms,
             });
@@ -1293,6 +1302,7 @@ impl State {
                     .collect(),
                 windows: p.windows,
                 balance: p.balance,
+                representative_claim: p.representative_claim,
                 observed_at_ms: p.observed_at_ms,
                 restored: true,
                 provider: p.provider,

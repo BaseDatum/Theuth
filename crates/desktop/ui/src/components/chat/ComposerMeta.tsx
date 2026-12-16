@@ -1,12 +1,15 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useNavigate } from '@tanstack/react-router'
 import { Check, Images, Scissors, ScrollText, Shield, ShieldCheck, ShieldOff } from 'lucide-react'
 import { COMPOSER_ICON, COMPOSER_ICON_BOX, COMPOSER_ICON_STROKE } from './composer-icons'
 import { useEffect, useState } from 'react'
+import { useIsMobile } from '@/hooks/use-mobile'
 import { notify as toast } from '@/lib/notify'
 import { ResponsivePopover } from '@/components/ui/responsive-popover'
 import { useMesh } from '@/components/tasks/queries'
 import { useTileHost } from '@/components/tiles/host'
 import { openMemoryTile } from '@/components/tiles/open'
+import { useSubscriptionLimits } from '@/lib/costs/queries'
 import { useDraftTarget, useDrafts } from '@/lib/drafts'
 import { forEngine } from '@/lib/engine-call'
 import { fmtBytes } from '@/lib/files'
@@ -15,6 +18,8 @@ import type { LogIndexStatus } from '@/lib/logIndex'
 import { useTouchLayout } from '@/lib/mobile'
 import { costTitle, costTotal, moneyParts } from '@/lib/money'
 import { engineLabel, ownerUnreachable, routed, useOwnerOffline } from '@/lib/owner'
+import { openTabInActivePane } from '@/lib/panes'
+import { realModel } from '@/lib/remote-model'
 import { queryKeys, useApi } from '@/lib/rpc'
 import { cn } from '@/lib/utils'
 import { Capability, useQuerySupport } from '@/rpc/capabilities'
@@ -29,9 +34,21 @@ import { type AlwaysAskScope, alwaysAskEntries, alwaysAskSummary, alwaysAskWhere
 import { useToolsSheet } from './tools-sheet'
 import { type ContextReading, isTailReading, type TailContextReading, useContextReading } from './ContextMeter'
 import { MemoryPanel } from './MemoryPanel'
+import { useModels, usePlacement } from './ModelMenu'
 import { memoryRequirements } from './requirements'
 import { compactWith, contextCommand } from './slash'
 import { useCost } from './CostPill'
+import {
+  formatLimitGlance,
+  type LimitGlance,
+  type LimitTone,
+  pickRelevantWindow,
+  resolveModelProvider,
+  resolveSubscriptionLimit,
+  subscriptionLimitRowId,
+} from './subscription-limit'
+
+export { formatLimitGlance, pickRelevantWindow }
 
 /**
  * The composer strip's cost: one ballpark figure, `~` always (it is a glance, the dialog has the exact sum). Whole units
@@ -53,10 +70,10 @@ export function costGlance(bucket: CostBucket): { short: string; exact: string }
 
 const ktok = (n: number) => `${Math.round(n / 1000)}k`
 
-/** What the composer's top row shows: the cost glance (the context reading lives on the context button). */
-export type MetaData = {
-  cost: { short: string; exact: string; title: string }
-}
+/** What the composer's top row shows: the binding subscription usage limit or the cost glance. */
+export type MetaData =
+  | { cost: { short: string; exact: string; title: string }; limit?: undefined }
+  | { limit: LimitGlance; cost?: undefined }
 
 /** The context meter's reading of `session` (its memory mode from `list_sessions`): the context button's ring and popover. */
 function useSessionContext(session: string | null | undefined): {
@@ -71,38 +88,128 @@ function useSessionContext(session: string | null | undefined): {
   return { reading, memory }
 }
 
+const SUB_STALE = 60_000
+
 /**
- * The composer's `~$44` for `session`, or `null` when there is none to show (no session: the new-chat draft; nothing
- * priced). The cost is the breakdown dialog's `session_cost` query (`useCost`).
+ * The composer's top-right glance for `session`: the binding subscription usage limit when the session's active
+ * model routes through a subscription with usable window data, else `~$44` from `session_cost` (`useCost`), or
+ * `null` when there is nothing to show (no session: the new-chat draft; nothing priced and no limit).
  */
 export function useComposerMeta(session: string | null | undefined): MetaData | null {
   const cost = useCost(session ?? '')
-  if (!session || !cost) return null
-  const glance = costGlance(cost.total)
-  if (!glance) return null
-  return { cost: { ...glance, title: [glance.exact, costTitle(cost.total)].filter(Boolean).join('\n') } }
+  const api = useApi()
+  const info = useConnection((s) => s.info)
+  const mesh = useMesh()
+  const where = usePlacement(session ?? null)
+  const sessionModel = useSessionField(session ?? '', 'model')
+  const sliceAgent = useSessionField(session ?? '', 'agent')
+  const harnessModel = useSessionField(session ?? '', 'harnessModel')
+  const watching = useSessionField(session ?? '', 'kind') === 'observed'
+  const active = !!session
+  const node = where.node
+  const native = active && ((!sliceAgent && !watching) || node)
+  const modelId =
+    active && where.machine
+      ? realModel(node ? harnessModel : sessionModel, where.names)
+      : (active ? sessionModel : undefined) ?? info?.default_model
+  const models = useModels(session ?? null, native)
+
+  const engine = where.engine
+  const selfId = mesh.data?.self_id ?? ''
+  const remote = engine !== null && engine !== '' && engine !== selfId
+  const canEngineCall = useQuerySupport(['engine_call'])
+  const canLogins = useQuerySupport(['list_logins'])
+  const canProviders = useQuerySupport(['list_providers'])
+  const queriesEnabled = native && where.settled
+
+  const logins = useQuery({
+    queryKey: remote ? [...queryKeys.logins, engine] : queryKeys.logins,
+    queryFn: () => (remote ? forEngine(api, engine, selfId).list_logins() : api.list_logins()),
+    enabled: queriesEnabled && (remote ? canEngineCall : canLogins),
+    staleTime: SUB_STALE,
+    refetchOnWindowFocus: false,
+    retry: false,
+  })
+  const providers = useQuery({
+    queryKey: remote ? [...queryKeys.providers, engine] : queryKeys.providers,
+    queryFn: () => (remote ? forEngine(api, engine, selfId).list_providers() : api.list_providers()),
+    enabled: queriesEnabled && (remote ? canEngineCall : canProviders),
+    staleTime: SUB_STALE,
+    refetchOnWindowFocus: false,
+    retry: false,
+  })
+
+  const provider = queriesEnabled ? resolveModelProvider(modelId, models) : null
+  const providersReady = provider === 'opencode-go' || (remote ? providers.data !== undefined : !canProviders || providers.data !== undefined)
+  const wantRowId = queriesEnabled && providersReady ? subscriptionLimitRowId(provider, logins.data, providers.data) : null
+  const limits = useSubscriptionLimits(wantRowId !== null, remote ? engine : null, selfId)
+
+  if (!session) return null
+  const costInfo = cost ? costGlance(cost.total) : null
+  if (wantRowId && limits.data) {
+    const now = Math.max(Date.now(), limits.data.generated_at_ms)
+    const limit = resolveSubscriptionLimit({
+      modelId,
+      models,
+      logins: logins.data,
+      providers: providers.data,
+      limits: limits.data,
+      now,
+      cost: costInfo,
+    })
+    if (limit) return { limit }
+  }
+  if (!cost || !costInfo) return null
+  return { cost: { ...costInfo, title: [costInfo.exact, costTitle(cost.total)].filter(Boolean).join('\n') } }
+}
+
+const LIMIT_TONE: Record<LimitTone, string> = {
+  ok: 'hover:text-fg-secondary',
+  warn: 'text-warning hover:text-warning/85',
+  limited: 'text-danger font-medium hover:text-danger/85',
 }
 
 /**
- * The thin row inside the top of the composer box, above the text: `~$44`, right-aligned, subdued, borderless (the
- * model picker is on the bar, left of talk/mic/send; the context reading is the bar's context button). The cost's
- * tooltip is the exact total, and a click opens the breakdown (`CostDialog`, `/cost`).
+ * The thin row inside the top of the composer box, above the text: the binding subscription usage limit (`5h 42% · 14:20`)
+ * or `~$44`, right-aligned, subdued, borderless (the model picker is on the bar, left of talk/mic/send; the context
+ * reading is the bar's context button). Clicking a limit opens the Costs view; clicking a price opens `CostDialog`.
  * `hidden` (a voice note recording): the row keeps its height, empty, so the box does not jump.
  */
 export function ComposerMeta({ session, meta, hidden = false }: { session: string; meta: MetaData; hidden?: boolean }) {
+  const navigate = useNavigate()
+  const isMobile = useIsMobile()
+  const openCosts = () => {
+    if (!isMobile && openTabInActivePane({ kind: 'view', path: '/costs', title: 'Costs' }) !== null) return
+    void navigate({ to: '/costs' })
+  }
   return (
     <div data-composer-meta="" aria-hidden={hidden || undefined} className={cn('flex h-3 items-center justify-end gap-2 px-1 text-[11px] leading-3 text-fg-tertiary tabular-nums', hidden && 'invisible')}>
-      <button
-        type="button"
-        data-meta="cost"
-        tabIndex={hidden ? -1 : undefined}
-        className="rounded-sm outline-none hover:text-fg-secondary focus-visible:ring-2 focus-visible:ring-ring/50"
-        title={meta.cost.title}
-        aria-label={`Cost ${meta.cost.exact}`}
-        onClick={() => window.dispatchEvent(new CustomEvent('theuth:open-cost', { detail: { session } }))}
-      >
-        {meta.cost.short}
-      </button>
+      {meta.limit ? (
+        <button
+          type="button"
+          data-meta="limit"
+          data-limit-tone={meta.limit.tone}
+          tabIndex={hidden ? -1 : undefined}
+          className={cn('rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/50', LIMIT_TONE[meta.limit.tone])}
+          title={meta.limit.title}
+          aria-label={meta.limit.ariaLabel}
+          onClick={openCosts}
+        >
+          {meta.limit.text}
+        </button>
+      ) : (
+        <button
+          type="button"
+          data-meta="cost"
+          tabIndex={hidden ? -1 : undefined}
+          className="rounded-sm outline-none hover:text-fg-secondary focus-visible:ring-2 focus-visible:ring-ring/50"
+          title={meta.cost.title}
+          aria-label={`Cost ${meta.cost.exact}`}
+          onClick={() => window.dispatchEvent(new CustomEvent('theuth:open-cost', { detail: { session } }))}
+        >
+          {meta.cost.short}
+        </button>
+      )}
     </div>
   )
 }

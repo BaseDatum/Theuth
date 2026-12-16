@@ -62422,6 +62422,13 @@
             },
             "type": "array"
           },
+          "representative_claim": {
+            "description": "Provider-nominated binding window id (e.g. Anthropic's `representative-claim`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "source": {
             "description": "\"response headers\" | \"usage endpoint\" | \"headers + usage endpoint\" | \"none\".",
             "type": "string"
@@ -76597,6 +76604,13 @@
               "$ref": "#/components/schemas/method.agent.receiver.RateLimit"
             },
             "type": "array"
+          },
+          "representative_claim": {
+            "description": "Provider-nominated binding window id (e.g. Anthropic's `representative-claim`).",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "source": {
             "description": "\"response headers\" | \"usage endpoint\" | \"headers + usage endpoint\" | \"none\".",

@@ -81,6 +81,8 @@ export const queryKeys = {
   agents: (id: string) => ['agents', id] as const,
   /** `session_cost(id)` (51 §6.5); invalidated by `ModelUsageChanged`. */
   sessionCost: (id: string) => ['session-cost', id] as const,
+  /** `usage_limits()` (160 §5); invalidated by `ModelUsageChanged` (matches `LIMITS_KEY`). */
+  usageLimits: ['costs', 'limits'] as const,
   /** `advisor_status(id)` (125 §8.1); patched in place by `AdvisorChanged`. */
   advisorStatus: (id: string) => ['advisor-status', id] as const,
   /** `session_knowledge_harvester(id)`: the chat's own knowledge harvester pick; the setter's reply replaces it. */
@@ -344,7 +346,10 @@ export function useInvalidateOn(): void {
       on("agent.events@1", 'SessionClosing', (e) => {
         window.dispatchEvent(new CustomEvent('theuth:session-closing', { detail: e }))
       }),
-      on("agent.events@1", 'ModelUsageChanged', (e) => void qc.invalidateQueries({ queryKey: ['session-cost', e.session] })),
+      on("agent.events@1", 'ModelUsageChanged', (e) => {
+        void qc.invalidateQueries({ queryKey: ['session-cost', e.session] })
+        void qc.invalidateQueries({ queryKey: queryKeys.usageLimits })
+      }),
       on("agent.events@1", 'SessionMetadataChanged', () => {
         sessions()
         void qc.invalidateQueries({ queryKey: queryKeys.artifacts })

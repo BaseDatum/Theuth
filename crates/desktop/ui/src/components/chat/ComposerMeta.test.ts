@@ -26,6 +26,7 @@ import {
   tailTone,
 } from './ComposerMeta'
 
+vi.mock('@tanstack/react-router', () => ({ useNavigate: () => vi.fn() }))
 vi.mock('@/lib/notify', () => ({ notify: Object.assign(vi.fn(), { error: vi.fn(), message: vi.fn() }) }))
 
 test('cost: whole units from 1 up, cents only below 1', () => {

@@ -7,6 +7,7 @@ import { keepPreviousData, type QueryClient, useInfiniteQuery, useQuery, useQuer
 import { useCallback, useEffect, useRef } from 'react'
 import { useCostsVisible } from '@/components/costs/ui'
 import { costCallsFixture, costsFixture, limitsFixture } from '@/dev/costs-fixture'
+import { forEngine } from '@/lib/engine-call'
 import { queryKeys, useApi } from '@/lib/rpc'
 import type { Api } from '@/rpc/bindings/client'
 import type { CostCallsQuery } from '@/rpc/bindings/method.agent.input'
@@ -306,6 +307,34 @@ export function useUsageLimits(onScreen = true) {
     refetchInterval: active ? 15_000 : false,
     refetchOnWindowFocus: false,
     staleTime: 10_000,
+    retry: false,
+  })
+}
+
+/**
+ * Lightweight `usage_limits()` read for chat views: shares `LIMITS_KEY`, is not gated on the Costs view,
+ * keeps a 30 s stale time, and runs no 15 s polling loop (`ModelUsageChanged` invalidates it).
+ * When `engine` names another mesh engine (not `selfId`), forwards through `engine_call` and leaves `data`
+ * undefined if the remote engine lacks the RPC.
+ */
+export function useSubscriptionLimits(enabled = true, engine?: string | null, selfId = '') {
+  const canLimits = useQuerySupport(['usage_limits'])
+  const canEngineCall = useQuerySupport(['engine_call'])
+  const api = useApi()
+  const sim = costsSim()
+  const remote = engine != null && engine !== '' && engine !== selfId
+  return useQuery({
+    enabled: enabled && (remote ? canEngineCall : canLimits),
+    queryKey: remote ? [...LIMITS_KEY, engine] : LIMITS_KEY,
+    queryFn: () =>
+      remote
+        ? forEngine(api, engine, selfId).usage_limits()
+        : sim === 'costs'
+          ? limitsFixture(Date.now())
+          : api.usage_limits(),
+    refetchInterval: false,
+    refetchOnWindowFocus: false,
+    staleTime: 30_000,
     retry: false,
   })
 }
