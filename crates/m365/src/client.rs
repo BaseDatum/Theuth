@@ -172,7 +172,7 @@ pub struct GraphClient {
     http: reqwest::Client,
     /// Per-resource concurrency cap ([`MAX_CONCURRENT`]): the OWA token shares Exchange's
     /// per-mailbox budget with the user's own Outlook tab.
-    limits: [tokio::sync::Semaphore; 3],
+    limits: [tokio::sync::Semaphore; 4],
     tokens: Arc<dyn TokenSource>,
     graph_base: Url,
     outlook_base: Url,
@@ -598,6 +598,7 @@ fn res_index(res: Resource) -> usize {
         Resource::Graph => 0,
         Resource::Outlook => 1,
         Resource::Presence => 2,
+        Resource::Teams => 3,
     }
 }
 

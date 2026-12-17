@@ -16116,6 +16116,37 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e20f57f9918e5bd7bc58c22cdd70a6afc7375d4dd9683af5f2b34bd3d2bba619"
 
 [[package]]
+name = "m365"
+version = "2.48.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "base64 0.23.1",
+ "chrono",
+ "figment",
+ "jsonrpsee",
+ "kameo",
+ "parking_lot 0.12.5",
+ "reqwest 0.13.5",
+ "roster",
+ "rpc-core",
+ "rpc-core-macros",
+ "runtime",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tools",
+ "tracing",
+ "url",
+ "uuid",
+ "wire",
+ "wiremock",
+]
+
+[[package]]
 name = "mac"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -29359,6 +29390,7 @@ dependencies = [
  "jsonrpsee",
  "knowledge",
  "link",
+ "m365",
  "mail",
  "mcp-server",
  "meeting",
