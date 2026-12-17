@@ -4,8 +4,8 @@
 //! - [`sockets::LibprocSockets`]: `proc_listallpids` + `proc_pidinfo(PROC_PIDLISTFDS)` +
 //!   `proc_pidfdinfo(PROC_PIDFDSOCKETINFO)`. The kernel answers only for the user's own processes, so other
 //!   users' and root daemons' sockets are invisible (a blind spot, not an error).
-//! - [`nettop::NettopSource`]: a supervised `nettop -P -L 0 -x -J bytes_in,bytes_out -s 1` child on a pty
-//!   (nettop block-buffers a pipe), cumulative bytes for every process including root daemons.
+//! - [`nettop::NettopSource`]: back-to-back one-shot `nettop -P -L 1 -x -J bytes_in,bytes_out` samples (one every
+//!   ~5 s; a continuous nettop costs most of a core), cumulative bytes for every process including root daemons.
 //! - [`ifaces::IfList2`]: `sysctl(NET_RT_IFLIST2)` 64-bit interface counters.
 
 use super::Observers;

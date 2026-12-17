@@ -163,7 +163,12 @@ fn nettop_source_samples_and_its_child_dies_with_it() {
         std::thread::sleep(Duration::from_millis(250));
     };
     assert!(rows.iter().any(|r| r.proc_.pid == 1 && r.proc_.name == "launchd"), "{rows:#?}");
-    assert_eq!(src.starts(), 1);
+    assert!(src.starts() >= 1);
+    // The next one-shot child starts right after the ~5 s sample.
+    let until = Instant::now() + Duration::from_secs(3);
+    while src.child_pid().is_none() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(50));
+    }
     let pid = src.child_pid().expect("nettop running") as i32;
     drop(src);
     // SAFETY: signal 0 only probes whether the pid exists.
@@ -205,7 +210,7 @@ fn sampler_proof() {
                     (r.bytes_in.saturating_sub(b.0) + r.bytes_out.saturating_sub(b.1), r)
                 })
                 .collect();
-            d.sort_by(|a, b| b.0.cmp(&a.0));
+            d.sort_by_key(|x| std::cmp::Reverse(x.0));
             let top: Vec<_> = d
                 .iter()
                 .take(10)
@@ -217,6 +222,22 @@ fn sampler_proof() {
         }
         std::thread::sleep(Duration::from_secs(1));
     }
-    println!("sampler: {polls} polls in {secs}s, nettop starts {}, blind spots {:?}", src.starts(), src.blind_spots());
-    assert!(polls as u64 >= secs.saturating_sub(5), "only {polls} polls");
+    // SAFETY: getrusage fills a zeroed rusage.
+    let mut ru: libc::rusage = unsafe { std::mem::zeroed() };
+    // SAFETY: RUSAGE_CHILDREN of this process into `ru`.
+    unsafe { libc::getrusage(libc::RUSAGE_CHILDREN, &mut ru) };
+    let cpu = ru.ru_utime.tv_sec as f64 + ru.ru_stime.tv_sec as f64 + (ru.ru_utime.tv_usec + ru.ru_stime.tv_usec) as f64 / 1e6;
+    let samples: std::collections::BTreeSet<i64> = std::fs::read_to_string(&out)
+        .unwrap()
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()?["ts"].as_i64())
+        .collect();
+    println!(
+        "sampler: {polls} polls in {secs}s, {} distinct nettop samples, nettop starts {}, reaped children CPU {cpu:.2}s, blind spots {:?}",
+        samples.len(),
+        src.starts(),
+        src.blind_spots()
+    );
+    assert!(polls as u64 >= secs / 2, "only {polls} polls");
+    assert!(samples.len() as u64 >= secs / 6, "only {} samples", samples.len());
 }
