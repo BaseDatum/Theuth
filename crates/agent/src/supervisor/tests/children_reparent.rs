@@ -439,104 +439,15 @@ use super::*;
     }
 
     async fn archived_stream_parked_child_result_survives_restart_and_delivers_on_reparent_body() {
-        let (scratch, mut a1) = agents_with(true).await;
+        let scratch = crate::test_dir("agents");
         let dir = scratch.path().to_path_buf();
-        let store1 = a1.store.clone();
-        let (desk, _) = a1.session(None, None, None, (None, None)).await.unwrap();
-        store1.set_desk(desk, Some("ops")).await.unwrap();
-        store1
-            .set_session_memory(desk, MemoryMode::Log)
-            .await
-            .unwrap();
-        let agents1 = Agents::spawn(a1);
-        agents1
-            .ask(SetCommunication {
-                session: None,
-                enabled: true,
-            })
-            .await
-            .unwrap();
-        let s1 = agents1
-            .ask(ForkStream {
-                desk,
-                label: "s1".into(),
-            })
-            .await
-            .unwrap();
-        let s2 = agents1
-            .ask(ForkStream {
-                desk,
-                label: "s2".into(),
-            })
-            .await
-            .unwrap();
-        let (_, child, _) = agents1
-            .ask(SpawnChild {
-                parent: s1,
-                name: Some("worker".into()),
-                role: None,
-                task: "run".into(),
-                agent: None,
-                cwd: None,
-                model: None,
-                effort: None,
-                cap: None,
-                skills: Vec::new(),
-                call_id: String::new(),
-                progress: true,
-            })
-            .await
-            .unwrap();
-        agents1
-            .ask(ArchiveSession {
-                session: s1,
-                archived: true,
-            })
-            .await
-            .unwrap();
-
         let report_body = "N1 durable parked report payload surviving engine restart";
-        let ct = TurnId::new();
-        agents1
-            .ask(PeerTurnFinished {
-                session: child,
-                turn: ct,
-                scope: None,
-                text: report_body.into(),
-                stop_reason: "end_turn".into(),
-                tools: Vec::new(),
-            })
-            .await
-            .unwrap();
-        agents1
-            .tell(AgentEvent::TurnFinished {
-                session: child,
-                turn: ct,
-                stop_reason: "end_turn".into(),
-                usage: crate::Usage::default(),
-                context: 0,
-            })
-            .await
-            .unwrap();
-        let _ = agents1.ask(ListActivity).await.unwrap();
-
-        // Probe A4: durable `peer_exchanges` row exists after park.
-        let parked_before = store1.parked_exchanges().await.unwrap();
-        assert_eq!(
-            parked_before.len(),
-            1,
-            "parked child result must be durably recorded in peer_exchanges"
-        );
-        assert_eq!(parked_before[0].text, report_body);
-
-        // Simulate engine restart: stop first Agents and build a fresh Agents on the same store.
-        // The first engine's writers are gone before the second opens the file: its
-        // session actors and their tasks still hold store clones, whose in-process
-        // `session_log` seq would collide with the second store's (UNIQUE seq).
-        agents1.kill();
-        agents1.wait_for_shutdown().await;
-        store1.close().await;
-        drop(store1);
+        // Simulate engine restart: the first life's runtime — its `Agents` and
+        // every session actor — is gone before a fresh `Agents` opens the store.
+        let (s1, s2, child) = crate::first_life(archived_stream_parked_first_life(
+            dir.clone(),
+            report_body,
+        ));
 
         let mut a2 = agents_on(dir, None, true).await;
         let store2 = a2.store.clone();
@@ -629,4 +540,105 @@ use super::*;
         }
 
         agents2.kill();
+    }
+
+    /// The engine life before the restart: parks `child`'s result for archived
+    /// `s1` and returns `(s1, s2, child)`; its runtime dies on return.
+    async fn archived_stream_parked_first_life(
+        dir: PathBuf,
+        report_body: &'static str,
+    ) -> (SessionId, SessionId, SessionId) {
+        let mut a1 = agents_on(dir, None, true).await;
+        let store1 = a1.store.clone();
+        let (desk, _) = a1.session(None, None, None, (None, None)).await.unwrap();
+        store1.set_desk(desk, Some("ops")).await.unwrap();
+        store1
+            .set_session_memory(desk, MemoryMode::Log)
+            .await
+            .unwrap();
+        let agents1 = Agents::spawn(a1);
+        agents1
+            .ask(SetCommunication {
+                session: None,
+                enabled: true,
+            })
+            .await
+            .unwrap();
+        let s1 = agents1
+            .ask(ForkStream {
+                desk,
+                label: "s1".into(),
+            })
+            .await
+            .unwrap();
+        let s2 = agents1
+            .ask(ForkStream {
+                desk,
+                label: "s2".into(),
+            })
+            .await
+            .unwrap();
+        let (_, child, _) = agents1
+            .ask(SpawnChild {
+                parent: s1,
+                name: Some("worker".into()),
+                role: None,
+                task: "run".into(),
+                agent: None,
+                cwd: None,
+                model: None,
+                effort: None,
+                cap: None,
+                skills: Vec::new(),
+                call_id: String::new(),
+                progress: true,
+            })
+            .await
+            .unwrap();
+        agents1
+            .ask(ArchiveSession {
+                session: s1,
+                archived: true,
+            })
+            .await
+            .unwrap();
+
+        let ct = TurnId::new();
+        agents1
+            .ask(PeerTurnFinished {
+                session: child,
+                turn: ct,
+                scope: None,
+                text: report_body.into(),
+                stop_reason: "end_turn".into(),
+                tools: Vec::new(),
+            })
+            .await
+            .unwrap();
+        agents1
+            .tell(AgentEvent::TurnFinished {
+                session: child,
+                turn: ct,
+                stop_reason: "end_turn".into(),
+                usage: crate::Usage::default(),
+                context: 0,
+            })
+            .await
+            .unwrap();
+        let _ = agents1.ask(ListActivity).await.unwrap();
+
+        // Probe A4: durable `peer_exchanges` row exists after park.
+        let parked_before = store1.parked_exchanges().await.unwrap();
+        assert_eq!(
+            parked_before.len(),
+            1,
+            "parked child result must be durably recorded in peer_exchanges"
+        );
+        assert_eq!(parked_before[0].text, report_body);
+        // The first engine's writers are gone before the second opens the file:
+        // in-flight writes finish, later ones fail, then `first_life` drops the
+        // runtime (an old store's in-process `session_log` seq would collide
+        // with the second store's: UNIQUE seq).
+        store1.close().await;
+        (s1, s2, child)
     }

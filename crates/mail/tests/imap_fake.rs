@@ -471,6 +471,7 @@ fn account(imap: u16, smtp: u16) -> AccountConfig {
         username: Some("me".into()),
         password: "{{secret:fake}}".into(),
         auth: AuthKind::Basic,
+        watch: None,
     }
 }
 

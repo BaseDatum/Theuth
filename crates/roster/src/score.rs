@@ -80,6 +80,8 @@ pub fn base_class(item: &AttentionItem) -> BaseClass {
         // 216 §10.2: an approval card is yours to press; a `plugin-notify:` item is a notice.
         K::Plugin if id.starts_with("plugin:") => Yours,
         K::Plugin => Notice,
+        // New mail is yours to read or hand off; nobody waits behind it.
+        K::Mail => Yours,
     }
 }
 
@@ -191,6 +193,8 @@ pub fn base_text(item: &AttentionItem) -> &'static str {
         K::Finished => "finished",
         K::Plugin if id.starts_with("plugin:") => "plugin approval",
         K::Plugin => "plugin notice",
+        K::Mail if id.starts_with("mail-burst:") => "new emails",
+        K::Mail => "new email",
     }
 }
 

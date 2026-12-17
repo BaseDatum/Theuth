@@ -88,6 +88,8 @@ export function laneOf(item: AttentionItem): AttentionLane {
       return item.detail?.includes('paused') ? 'when_you_can' : 'digest'
     case 'plugin':
       return item.id.startsWith('plugin-notify:') ? 'digest' : 'when_you_can'
+    case 'mail':
+      return 'when_you_can'
     case 'finished':
       return item.stop?.outcome === 'failed' || item.stop?.outcome === 'timed_out' ? 'when_you_can' : 'digest'
     case 'show':

@@ -244,6 +244,11 @@ pub enum AttentionKind {
     /// 216 §10.2: an external plugin waits for a human press — install, widened manifest, or changed
     /// code. Id `plugin:<name>:<m8>:<c8>:<seq>`. No timeout; Dismiss leaves it awaiting approval.
     Plugin,
+    /// New mail in a watched mailbox (mail crate, inbound): `mail:<account>:<message id>`, or
+    /// `mail-burst:<account>:<ms>` when more than ten arrived within a minute. Actions open the
+    /// message or hand it to an agent; it leaves after three days. Subject, sender and preview
+    /// are the sender's untrusted text.
+    Mail,
 }
 
 /// One inbox item. `id` is stable across derivations (dismiss / snooze key).
@@ -252,7 +257,7 @@ pub enum AttentionKind {
 )]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct AttentionItem {
-    /// `approval:<id>` · `ask:<id>` · `decision:<task>:<decision>` · `hire:<agent>` · `blocked:<task>` · `review:<task>` · `budget:<agent>` · `node:<engine>` (kind node or home) · `misplaced:<task>` · `handoff:<id>` · `secret:<id>` · `show:<call_id>` · `web_view:<tile id>` · `resume:<session>:<turn>` · `resume:boot:<ms>` · `finished:<session>:<turn>` · `double:<question>` · `contact_first:<contact>:<export>` · `contact_roster:<record>` · `autoresearch:{finished,paused,reverted,pair,launch}:…` · `plugin:<name>:<m8>:<c8>:<seq>`.
+    /// `approval:<id>` · `ask:<id>` · `decision:<task>:<decision>` · `hire:<agent>` · `blocked:<task>` · `review:<task>` · `budget:<agent>` · `node:<engine>` (kind node or home) · `misplaced:<task>` · `handoff:<id>` · `secret:<id>` · `show:<call_id>` · `web_view:<tile id>` · `resume:<session>:<turn>` · `resume:boot:<ms>` · `finished:<session>:<turn>` · `double:<question>` · `contact_first:<contact>:<export>` · `contact_roster:<record>` · `autoresearch:{finished,paused,reverted,pair,launch}:…` · `plugin:<name>:<m8>:<c8>:<seq>` · `mail:<account>:<message>` · `mail-burst:<account>:<ms>`.
     pub id: String,
     /// What.
     pub kind: AttentionKind,

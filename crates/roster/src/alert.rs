@@ -76,7 +76,8 @@ pub fn class_of(item: &AttentionItem) -> Option<AlertClass> {
         // 216 §10.2: an install / widen / code-changed card waits for a human press; a
         // `plugin-notify:` item is a notice.
         K::Plugin => own("plugin:"),
-        K::Node | K::Show | K::WebView | K::Double => false,
+        // New mail is information in the inbox; the user's mail client already notifies.
+        K::Node | K::Show | K::WebView | K::Double | K::Mail => false,
     };
     needs_you.then_some(AlertClass::NeedsYou)
 }
@@ -160,6 +161,7 @@ pub fn why_of(item: &AttentionItem) -> String {
         }
         K::Plugin if item.id.starts_with("plugin:") => "a plugin waits for your approval".into(),
         K::Plugin => String::new(),
+        K::Mail => "new email".into(),
         K::Node | K::Show | K::WebView | K::Double => String::new(),
     }
 }
