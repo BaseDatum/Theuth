@@ -13,12 +13,13 @@ use async_trait::async_trait;
 use futures::StreamExt;
 use tgbot::api::{Client, ExecuteError, Method};
 use tgbot::types::{
-    AnswerCallbackQuery, BotCommand, BotCommandScope, ChatAction, CloseForumTopic,
+    AnswerCallbackQuery, BotCommand, BotCommandScope, ChatAction, ChatId, CloseForumTopic,
     CreateForumTopic, DeleteMessage, DeleteWebhook, EditForumTopic, EditMessageReplyMarkup,
     EditMessageText, EphemeralMessageParameters, GetBot, GetFile, GetUpdates, InlineKeyboardButton,
     InlineKeyboardMarkup, InputFileReader, InputRichMessage, PinChatMessage, ReactionType,
     ReplyParameters, SendChatAction, SendDocument, SendMessage, SendPhoto, SendRichMessage,
-    SendRichMessageDraft, SendVoice, SetBotCommands, SetMessageReaction, UnpinChatMessage,
+    SendRichMessageDraft, SendTarget, SendVoice, SetBotCommands, SetMessageReaction,
+    UnpinChatMessage,
 };
 use tokio::time::Instant;
 use tracing::Instrument;
@@ -503,6 +504,10 @@ fn convert(e: ExecuteError) -> ApiError {
     }
 }
 
+fn reply_parameters(message_id: i64) -> ReplyParameters {
+    ReplyParameters::default().with_message_id(message_id)
+}
+
 fn keyboard(k: &Keyboard) -> InlineKeyboardMarkup {
     let rows = k.rows.iter().map(|row| {
         row.iter().map(|b| match b {
@@ -601,7 +606,19 @@ impl Sender for Api {
         // 98 §8.1 (a): bare `<`/`&` outside code would be read as HTML by Rich Markdown;
         // guarding here covers every rich send of every module in one place.
         let md = crate::ui::guard(md);
-        let mut m = SendRichMessage::new(to.chat, InputRichMessage::markdown(md));
+        // tgbot 0.49: ephemeral parameters are part of the send target.
+        let target: SendTarget = match ephemeral {
+            Some(e) => {
+                let mut p = EphemeralMessageParameters::default()
+                    .with_receiver_user_id(i64::try_from(e.user).unwrap_or(i64::MAX));
+                if let Some(cb) = &e.callback_query_id {
+                    p = p.with_callback_query_id(cb.clone());
+                }
+                (ChatId::from(to.chat), p).into()
+            }
+            None => to.chat.into(),
+        };
+        let mut m = SendRichMessage::new(target, InputRichMessage::markdown(md));
         if let Some(t) = to.thread {
             m = m.with_message_thread_id(t);
         }
@@ -609,14 +626,7 @@ impl Sender for Api {
             m = m.with_reply_markup(keyboard(k));
         }
         if let Some(id) = reply_to {
-            m = m.with_reply_parameters(ReplyParameters::new(id));
-        }
-        if let Some(e) = ephemeral {
-            let mut p = EphemeralMessageParameters::from(i64::try_from(e.user).unwrap_or(i64::MAX));
-            if let Some(cb) = &e.callback_query_id {
-                p = p.with_callback_query_id(cb.clone());
-            }
-            m = m.with_ephemeral_message_parameters(p);
+            m = m.with_reply_parameters(reply_parameters(id));
         }
         Ok(self.call("sendRichMessage", m).await?.id)
     }
@@ -672,7 +682,7 @@ impl Sender for Api {
             m = m.with_message_thread_id(t);
         }
         if let Some(id) = reply_to {
-            m = m.with_reply_parameters(ReplyParameters::new(id));
+            m = m.with_reply_parameters(reply_parameters(id));
         }
         Ok(self.call("sendMessage", m).await?.id)
     }
@@ -724,7 +734,7 @@ impl Sender for Api {
     ) -> Result<i64, ApiError> {
         self.pace(&[(PaceKey::Chat(to.chat), chat_gap(to.chat))])
             .await;
-        let reply = reply_to.map(ReplyParameters::new);
+        let reply = reply_to.map(reply_parameters);
         let msg = match file_kind(&file.mime, &file.bytes) {
             FileKind::Photo => {
                 let mut m = SendPhoto::new(to.chat, reader(file));
@@ -884,7 +894,7 @@ impl Sender for Api {
         let bot = self.call("getMe", GetBot).await?;
         Ok(BotIdentity {
             id: u64::try_from(bot.id).unwrap_or(0),
-            username: bot.username,
+            username: bot.username.unwrap_or_default(),
             topics: bot.has_topics_enabled,
             users_may_create_topics: bot.allows_users_to_create_topics,
         })
