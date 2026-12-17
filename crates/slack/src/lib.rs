@@ -36,6 +36,7 @@ pub mod approvals;
 pub mod asks;
 pub mod board;
 pub mod bubble;
+pub mod brief;
 pub mod channel;
 pub mod commands;
 mod forward;

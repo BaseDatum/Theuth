@@ -8,6 +8,7 @@
 //! [`ports::Clock`] and [`ports::AnswerClassifier`]), or the actor via [`Briefing::new`].
 
 pub mod classify;
+pub mod clauses;
 pub mod engine;
 pub mod live;
 pub mod ports;
