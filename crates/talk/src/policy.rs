@@ -796,6 +796,19 @@ impl Policy {
         }
     }
 
+    /// Ledger sentences `range` (responder mode, one briefing utterance): `None` while any is
+    /// still to be heard; `Some(true)` when all played in full; `Some(false)` when one was
+    /// dropped (cut, failed). A range past a reset ledger counts as dropped.
+    pub fn settled(&self, range: std::ops::Range<usize>) -> Option<bool> {
+        let Some(sentences) = self.ledger.sentences.get(range) else {
+            return Some(false);
+        };
+        if sentences.iter().any(|s| s.unheard(self.sink)) {
+            return None;
+        }
+        Some(sentences.iter().all(|s| s.status == Status::Played))
+    }
+
     /// `Pause` replied: where the player stopped.
     pub fn paused(&mut self, played: Played) {
         self.played = Some(played);
