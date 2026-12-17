@@ -349,12 +349,13 @@ impl Registry {
     }
 
     /// The format of `path`: every format sniffs the first 8 KiB; a format scoring 0 is out; an extension match adds
-    /// 30. Highest score wins; ties go to the earlier registration.
+    /// 30. Highest score wins; ties go to the earlier registration. A directory (a Zarr store, a case folder) sniffs
+    /// with an empty head, so formats recognise it from the path alone.
     pub fn detect(&self, path: &Path) -> Result<&dyn Format, FmtError> {
         if self.formats.is_empty() {
             return Err(FmtError::Unsupported("no file formats are registered in this build".into()));
         }
-        let head = read_head(path)?;
+        let head = if path.is_dir() { Vec::new() } else { read_head(path)? };
         let ext = ext_of(path);
         let mut best: Option<(u32, &dyn Format)> = None;
         for f in &self.formats {
@@ -475,6 +476,44 @@ mod tests {
         assert_eq!(a.file_name().unwrap(), "x_y.png");
 
         assert_eq!(edit_target(Path::new("/d/m.ifc"), &Value::Null), PathBuf::from("/d/m.edited.ifc"));
+    }
+
+    struct DirFmt;
+    static DIRFMT: FormatInfo = FormatInfo {
+        id: "dirfmt",
+        name: "Directory store",
+        family: "data",
+        extensions: &["store"],
+        used_for: "tests",
+        ops: &[Op::Inspect],
+        convert_to: &[],
+    };
+    impl Format for DirFmt {
+        fn info(&self) -> &'static FormatInfo {
+            &DIRFMT
+        }
+        fn sniff(&self, p: &Path, head: &[u8]) -> u8 {
+            if head.is_empty() && p.join("meta.json").is_file() { 80 } else { 0 }
+        }
+        fn inspect(&self, _c: &Ctx, _p: &Path, _a: &Value) -> Result<OpResult, FmtError> {
+            Ok(OpResult::default())
+        }
+    }
+
+    #[test]
+    fn registry_detects_directories() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut reg = Registry::new();
+        reg.add(Box::new(Dummy));
+        reg.add(Box::new(DirFmt));
+        let store = dir.path().join("x.store");
+        std::fs::create_dir(&store).unwrap();
+        std::fs::write(store.join("meta.json"), b"{}").unwrap();
+        assert_eq!(reg.detect(&store).unwrap().info().id, "dirfmt");
+        // A directory nothing recognises is unsupported, not an I/O error.
+        let plain = dir.path().join("plain");
+        std::fs::create_dir(&plain).unwrap();
+        assert!(matches!(reg.detect(&plain), Err(FmtError::Unsupported(_))));
     }
 
     #[test]

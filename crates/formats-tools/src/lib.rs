@@ -162,12 +162,31 @@ pub struct FileEditArgs {
     #[serde(flatten)]
     #[allow(missing_docs)]
     pub common: FileOpArgs,
-    /// Absolute path to write the edited copy to (default `<stem>.edited.<ext>` next to the input).
+    /// Absolute path to write the edited copy to (default `<stem>.edited.<ext>` in this call's artifacts directory).
+    /// Must not be the input itself unless `in_place` is set.
     #[serde(default)]
     pub out: Option<PathBuf>,
-    /// Overwrite the input itself instead of writing a copy.
+    /// Overwrite the input itself instead of writing a copy (destructive: asks for approval).
     #[serde(default)]
     pub in_place: bool,
+}
+
+/// Per-call risk of an op tool's arguments: only `file_edit{in_place: true}` escalates (to destructive).
+trait CallRisk {
+    /// Whether [`CallRisk::call_risk`] reads the arguments.
+    const PER_CALL: bool = false;
+    fn call_risk(&self, base: Risk) -> Risk {
+        base
+    }
+}
+impl CallRisk for FileOpArgs {}
+impl CallRisk for FileConvertArgs {}
+impl CallRisk for FileDiffArgs {}
+impl CallRisk for FileEditArgs {
+    const PER_CALL: bool = true;
+    fn call_risk(&self, base: Risk) -> Risk {
+        if self.in_place { Risk::Destructive } else { base }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -253,6 +272,11 @@ macro_rules! op_tool {
             const RETURNS: &'static str = "dict";
             const CONSUMES_SECRETS: bool = false;
             type Args = $args;
+            const RISK_PER_CALL: bool = <$args as CallRisk>::PER_CALL;
+
+            fn risk_for(&self, _session: runtime::SessionId, args: &$args) -> Risk {
+                args.call_risk(Self::RISK)
+            }
 
             fn description(&self) -> String {
                 $desc.to_owned()
@@ -339,8 +363,8 @@ op_tool!(
     FileEditArgs,
     format!(
         "Edit an engineering or data file per the format's edit `args`. Writes an edited copy (`out`, default \
-         <stem>.edited.<ext> next to the input) and names it in the result; the original is only overwritten with \
-         `in_place: true`.{COMMON_DESC}"
+         <stem>.edited.<ext> in this call's artifacts directory) and names it in the result; the original is only \
+         overwritten with `in_place: true` (destructive: needs approval).{COMMON_DESC}"
     ),
     |a| {
         let mut common = a.common;
@@ -379,8 +403,40 @@ async fn run(reg: Arc<Registry>, req: Request, cx: &ToolCx) -> ToolOutput {
     }
     let secs = req.common.timeout_secs.unwrap_or(DEFAULT_TIMEOUT_SECS).clamp(1, MAX_TIMEOUT_SECS);
     let timeout = Duration::from_secs(secs);
-    let out_dir = cx.resources.dir("artifacts").join("formats").join(cx.session.to_string());
+    // One directory per call, so outputs of concurrent or repeated calls never collide.
+    let call: String = cx
+        .call_id
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .take(64)
+        .collect();
+    let call = if call.is_empty() { format!("call-{}", std::process::id()) } else { call };
+    let out_dir = cx.resources.dir("artifacts").join("formats").join(cx.session.to_string()).join(call);
     let max_rows = req.common.max_rows.unwrap_or(Ctx::DEFAULT_MAX_ROWS).clamp(1, 100_000);
+    let mut req = req;
+    if req.op == Op::Edit {
+        let args = req.common.args.get_or_insert_with(|| json!({}));
+        let in_place = args.get("in_place").and_then(Value::as_bool) == Some(true);
+        let out = args.get("out").and_then(Value::as_str).filter(|s| !s.is_empty()).map(PathBuf::from);
+        match out {
+            Some(o) if !o.is_absolute() => {
+                return ToolOutput::err(format!("{tool}: `out` must be absolute, got {}", o.display()));
+            }
+            Some(o) if !in_place && same_file(&o, &path) => {
+                return ToolOutput::err(format!(
+                    "{tool}: `out` is the input {} itself; pass in_place: true to overwrite it, or another `out`",
+                    path.display()
+                ));
+            }
+            Some(_) => {}
+            None if in_place => {}
+            None => {
+                let target = formats::edit_target(&path, &Value::Null);
+                let name = target.file_name().map(|n| n.to_owned()).unwrap_or_else(|| "edited".into());
+                args["out"] = Value::String(out_dir.join(name).to_string_lossy().into_owned());
+            }
+        }
+    }
 
     let worker_dir = out_dir.clone();
     let task = tokio::task::spawn_blocking(move || -> Result<Done, (Option<&'static str>, FmtError)> {
@@ -442,8 +498,12 @@ async fn run(reg: Arc<Registry>, req: Request, cx: &ToolCx) -> ToolOutput {
     };
 
     let cleanup = || {
-        // Drop the session output dir while nothing was ever written to it.
-        let _ = std::fs::remove_dir(&out_dir);
+        // Drop the per-call output dir (and the session dir above it) while nothing was ever written there.
+        if std::fs::remove_dir(&out_dir).is_ok()
+            && let Some(session_dir) = out_dir.parent()
+        {
+            let _ = std::fs::remove_dir(session_dir);
+        }
     };
     match outcome {
         Ok(Done { format, result }) => {
@@ -461,6 +521,11 @@ async fn run(reg: Arc<Registry>, req: Request, cx: &ToolCx) -> ToolOutput {
 fn stamp(p: &Path) -> Option<(u64, std::time::SystemTime)> {
     let m = std::fs::metadata(p).ok()?;
     Some((m.len(), m.modified().ok()?))
+}
+
+/// Whether `a` and `b` name the same file (lexically, or after resolving symlinks when both exist).
+fn same_file(a: &Path, b: &Path) -> bool {
+    a == b || matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(x), Ok(y)) if x == y)
 }
 
 fn reg_hint(format: Option<&'static str>) -> String {

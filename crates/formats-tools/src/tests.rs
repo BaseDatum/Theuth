@@ -149,7 +149,23 @@ async fn edit_writes_a_copy_unless_in_place() {
     let out = ErasedTool::call(&tool, json!({"path": p}), cx(dir.path())).await.unwrap();
     assert!(!out.is_error, "{}", out.content);
     assert_eq!(std::fs::read_to_string(&p).unwrap(), "DUM\nline 2\n");
-    assert!(dir.path().join("model.edited.dum").exists());
+    // The default copy lands in this call's artifacts directory, never next to the input.
+    assert!(!dir.path().join("model.edited.dum").exists());
+    let written = PathBuf::from(out.structured.unwrap()["outputs"][0]["path"].as_str().unwrap());
+    assert!(written.starts_with(dir.path().join("artifacts/formats")), "{}", written.display());
+    assert_eq!(written.file_name().unwrap(), "model.edited.dum");
+    assert!(written.parent().unwrap().ends_with("c1"));
+
+    // `out` naming the input without in_place is refused before the format runs.
+    let out = ErasedTool::call(&tool, json!({"path": p, "out": p}), cx(dir.path())).await.unwrap();
+    assert!(out.is_error && out.content.contains("in_place"), "{}", out.content);
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "DUM\nline 2\n");
+
+    // Only in_place escalates the call's risk.
+    let session = SessionId::new();
+    let args = |v: Value| -> FileEditArgs { serde_json::from_value(v).unwrap() };
+    assert_eq!(Tool::risk_for(&tool, session, &args(json!({"path": p}))), Risk::Mutating);
+    assert_eq!(Tool::risk_for(&tool, session, &args(json!({"path": p, "in_place": true}))), Risk::Destructive);
 
     let target = dir.path().join("x.dum");
     let out = ErasedTool::call(&tool, json!({"path": p, "out": target}), cx(dir.path())).await.unwrap();

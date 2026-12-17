@@ -8,9 +8,16 @@ description = "Engine plugin: the file_formats / file_inspect / file_query / fil
 
 [dependencies]
 formats = { workspace = true }
-# Family crates (each exports `pub fn register(reg: &mut formats::Registry)`). The integrator adds each as
-#   formats-bim = { path = "../formats-bim", optional = true }
-# here and turns its feature below into `formats-bim = ["dep:formats-bim"]`.
+# Family crates (each exports `pub fn register(reg: &mut formats::Registry)`), one optional dep + feature each.
+formats-bim = { workspace = true, optional = true }
+formats-pcf = { workspace = true, optional = true }
+formats-mech = { workspace = true, optional = true }
+formats-pointcloud = { workspace = true, optional = true }
+formats-gis = { workspace = true, optional = true }
+formats-diagram = { workspace = true, optional = true }
+formats-drawio = { workspace = true, optional = true }
+formats-data = { workspace = true, optional = true }
+formats-firmware = { workspace = true, optional = true }
 runtime = { workspace = true }
 tools = { workspace = true }
 anyhow = { workspace = true }
@@ -24,16 +31,26 @@ tracing = { workspace = true }
 
 [features]
 # One feature per family crate; each gates its `formats_<family>::register` call in `build_registry`.
-# Placeholders until the family crates are merged (see the dependency note above).
-formats-bim = []
-formats-pcf = []
-formats-mech = []
-formats-pointcloud = []
-formats-gis = []
-formats-diagram = []
-formats-drawio = []
-formats-data = []
-formats-firmware = []
+formats-bim = ["dep:formats-bim"]
+formats-pcf = ["dep:formats-pcf"]
+formats-mech = ["dep:formats-mech"]
+formats-pointcloud = ["dep:formats-pointcloud"]
+formats-gis = ["dep:formats-gis"]
+formats-diagram = ["dep:formats-diagram"]
+formats-drawio = ["dep:formats-drawio"]
+formats-data = ["dep:formats-data"]
+formats-firmware = ["dep:formats-firmware"]
+all = [
+    "formats-bim",
+    "formats-pcf",
+    "formats-mech",
+    "formats-pointcloud",
+    "formats-gis",
+    "formats-diagram",
+    "formats-drawio",
+    "formats-data",
+    "formats-firmware",
+]
 
 [dev-dependencies]
 tempfile = "3"

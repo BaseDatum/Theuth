@@ -780,6 +780,8 @@ fn zarr_v3_directory_all_ops() {
     write_zarr_v3(&z, None);
     let f = t.reg.get("zarr").unwrap();
     assert_eq!(f.sniff(&z, &[]), 100);
+    // Registry::detect on the directory itself (no file head to read).
+    assert_eq!(t.fmt(&z).info().id, "zarr");
     let s = f.inspect(&t.ctx, &z, &json!({})).unwrap().summary;
     assert_eq!(s["file"]["zarr_format"], 3);
     assert_eq!(s["file"]["store"], "directory");

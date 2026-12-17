@@ -515,6 +515,15 @@ svg-toolkit = { path = "crates/svg-toolkit" }
 # Engineering file formats: the `Format` trait/registry/helpers, and the `file_*` tools plugin over it.
 formats = { path = "crates/formats" }
 formats-tools = { path = "crates/formats-tools" }
+formats-bim = { path = "crates/formats-bim" }
+formats-pcf = { path = "crates/formats-pcf" }
+formats-mech = { path = "crates/formats-mech" }
+formats-pointcloud = { path = "crates/formats-pointcloud" }
+formats-gis = { path = "crates/formats-gis" }
+formats-diagram = { path = "crates/formats-diagram" }
+formats-drawio = { path = "crates/formats-drawio" }
+formats-data = { path = "crates/formats-data" }
+formats-firmware = { path = "crates/formats-firmware" }
 kurbo = "0.13"
 palette = "0.7"
 roxmltree = "0.21"
