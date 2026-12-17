@@ -12,7 +12,7 @@ use std::path::Path;
 mod dot;
 mod mermaid;
 mod model;
-// mod plantuml;
+mod plantuml;
 mod theme;
 
 use model::Graph;
@@ -21,7 +21,7 @@ use model::Graph;
 pub fn register(reg: &mut Registry) {
     reg.add(Box::new(DiagramFormat(dot::Dot)));
     reg.add(Box::new(DiagramFormat(mermaid::Mermaid)));
-    // PLANTUML
+    reg.add(Box::new(DiagramFormat(plantuml::PlantUml)));
     // reg.add(Box::new(DiagramFormat(d2::D2)));
 }
 

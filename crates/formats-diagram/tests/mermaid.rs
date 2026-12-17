@@ -1,3 +1,5 @@
+//! Integration tests over real example files.
+
 mod common;
 
 use common::*;
