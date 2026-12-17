@@ -217,7 +217,7 @@ async fn open_inner(ep: &Endpoint) -> MailResult<(ImapSession, Caps)> {
         .await
         .map_err(|e| MailError::Network(format!("{}: {e}", ep.server())))?;
     let _ = tcp.set_nodelay(true);
-    let mut client = match ep.tls {
+    let client = match ep.tls {
         TlsMode::Tls => {
             let mut c = Client::new(tls_wrap(ep, tcp).await?);
             greeting(&mut c).await?;

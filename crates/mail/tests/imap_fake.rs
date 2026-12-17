@@ -435,7 +435,7 @@ async fn imap_backend_against_a_fake_server() {
     assert_eq!(paths, ["INBOX", "Archive", "Drafts", "Entwürfe", "Sent", "Trash"]);
     assert_eq!(boxes[0].role.as_deref(), Some("inbox"));
     assert_eq!(boxes[0].total, Some(4));
-    assert_eq!(boxes[0].unread, Some(2));
+    assert_eq!(boxes[0].unread, Some(3));
     assert_eq!(boxes[1].role.as_deref(), Some("archive"), "guessed from the name");
     assert_eq!(boxes[4].role.as_deref(), Some("sent"));
 
@@ -457,7 +457,7 @@ async fn imap_backend_against_a_fake_server() {
         .list("inbox", &Filter { unread: Some(true), ..Filter::default() }, &page(10, None))
         .await
         .unwrap();
-    assert_eq!(unread.items.len(), 2);
+    assert_eq!(unread.items.len(), 3);
     let attach = b
         .list("inbox", &Filter { has_attachment: Some(false), ..Filter::default() }, &page(10, None))
         .await

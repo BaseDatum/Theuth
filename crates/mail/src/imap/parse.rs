@@ -50,47 +50,6 @@ pub(crate) fn utf7_decode(s: &str) -> String {
     inner(s).unwrap_or_else(|| s.to_owned())
 }
 
-/// Encode a mailbox name for the wire.
-pub(crate) fn utf7_encode(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut pending: Vec<u16> = Vec::new();
-    let flush = |pending: &mut Vec<u16>, out: &mut String| {
-        if pending.is_empty() {
-            return;
-        }
-        out.push('&');
-        let mut bits: u32 = 0;
-        let mut nbits = 0;
-        for u in pending.drain(..) {
-            bits = (bits << 16) | u32::from(u);
-            nbits += 16;
-            while nbits >= 6 {
-                nbits -= 6;
-                out.push(B64[((bits >> nbits) & 0x3f) as usize] as char);
-            }
-        }
-        if nbits > 0 {
-            out.push(B64[((bits << (6 - nbits)) & 0x3f) as usize] as char);
-        }
-        out.push('-');
-    };
-    for c in s.chars() {
-        if (' '..='~').contains(&c) {
-            flush(&mut pending, &mut out);
-            if c == '&' {
-                out.push_str("&-");
-            } else {
-                out.push(c);
-            }
-        } else {
-            let mut buf = [0u16; 2];
-            pending.extend_from_slice(c.encode_utf16(&mut buf));
-        }
-    }
-    flush(&mut pending, &mut out);
-    out
-}
-
 // ---------------------------------------------------------------------------------------------
 // Message ids: `<mailbox path>:<uidvalidity>:<uid>`.
 
@@ -230,6 +189,20 @@ pub(crate) fn role_from_name(name: &str) -> Option<&'static str> {
 /// Whether a BODYSTRUCTURE has a real (non-inline) attachment.
 pub(crate) fn has_attachment(bs: &BodyStructure<'_>) -> bool {
     match bs {
+        // multipart/related: the first part is the document, the rest are its resources
+        // (inline images), attachments only when they say so.
+        BodyStructure::Multipart { common, bodies, .. } if common.ty.subtype.eq_ignore_ascii_case("related") => {
+            bodies.first().is_some_and(has_attachment)
+                || bodies.iter().skip(1).any(|b| match b {
+                    BodyStructure::Multipart { .. } => has_attachment(b),
+                    BodyStructure::Basic { common, .. }
+                    | BodyStructure::Text { common, .. }
+                    | BodyStructure::Message { common, .. } => common
+                        .disposition
+                        .as_ref()
+                        .is_some_and(|d| d.ty.eq_ignore_ascii_case("attachment")),
+                })
+        }
         BodyStructure::Multipart { bodies, .. } => bodies.iter().any(has_attachment),
         BodyStructure::Text { common, .. } => common
             .disposition
@@ -459,7 +432,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn modified_utf7_round_trips() {
+    fn decodes_modified_utf7() {
         for (wire, text) in [
             ("INBOX", "INBOX"),
             ("Entw&APw-rfe", "Entwürfe"),
@@ -469,7 +442,6 @@ mod tests {
             ("&2D3eAA-", "😀"),
         ] {
             assert_eq!(utf7_decode(wire), text, "decode {wire}");
-            assert_eq!(utf7_encode(text), wire, "encode {text}");
         }
         assert_eq!(utf7_decode("broken&abc"), "broken&abc");
     }
