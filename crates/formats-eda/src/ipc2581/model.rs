@@ -673,10 +673,10 @@ pub(crate) fn parse(text: &str, ctx: &Ctx) -> Result<Board, FmtError> {
                 let mut lf = LayerFeat { layer: layer.clone(), ..Default::default() };
                 for set in children(c, "Set") {
                     let net = set.attribute("net").map(str::to_string);
-                    if let Some(cr) = child(set, "ColorRef").and_then(|r| r.attribute("id")) {
-                        if let Some(col) = b.colors.get(cr) {
-                            b.layer_colors.entry(layer.clone()).or_insert_with(|| col.clone());
-                        }
+                    if let Some(cr) = child(set, "ColorRef").and_then(|r| r.attribute("id"))
+                        && let Some(col) = b.colors.get(cr)
+                    {
+                        b.layer_colors.entry(layer.clone()).or_insert_with(|| col.clone());
                     }
                     let is_via = set.attribute("padUsage") == Some("VIA") || set.attribute("geometry") == Some("VIA");
                     for item in set.children().filter(Node::is_element) {

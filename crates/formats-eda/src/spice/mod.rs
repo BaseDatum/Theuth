@@ -168,11 +168,9 @@ fn checks(nl: &Netlist) -> Checks {
                 ),
                 _ => {}
             },
-            'D' | 'Q' | 'M' | 'J' | 'Z' | 'S' | 'W' | 'O' | 'U' | 'N' | 'A' => {
-                // LTspice resolves Q/M/D with a subckt of that name too.
-                if !models.contains(&ml) && !subs.contains_key(&ml) {
-                    c.missing_models.push(json!({"element": el.name, "model": m, "scope": el.scope}));
-                }
+            // LTspice resolves Q/M/D with a subckt of that name too.
+            'D' | 'Q' | 'M' | 'J' | 'Z' | 'S' | 'W' | 'O' | 'U' | 'N' | 'A' if !models.contains(&ml) && !subs.contains_key(&ml) => {
+                c.missing_models.push(json!({"element": el.name, "model": m, "scope": el.scope}));
             }
             _ => {}
         }
@@ -408,10 +406,10 @@ fn query(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
             if !types.is_empty() && !types.contains(&el.kind) {
                 continue;
             }
-            if let Some(m) = model {
-                if !el.model.as_deref().is_some_and(|x| x.eq_ignore_ascii_case(m)) {
-                    continue;
-                }
+            if let Some(m) = model
+                && !el.model.as_deref().is_some_and(|x| x.eq_ignore_ascii_case(m))
+            {
+                continue;
             }
             rows.push(element_row(el));
         }
@@ -814,7 +812,7 @@ fn edit(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
     }
     // Apply on physical lines, right to left.
     let mut lines: Vec<String> = l.text.split_inclusive('\n').map(str::to_string).collect();
-    repls.sort_by(|a, b| (b.line, b.start).cmp(&(a.line, a.start)));
+    repls.sort_by_key(|r| std::cmp::Reverse((r.line, r.start)));
     for w in repls.windows(2) {
         if w[0].line == w[1].line && w[1].end > w[0].start {
             return Err(FmtError::Args("two edits overlap the same text".into()));

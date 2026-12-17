@@ -486,7 +486,16 @@ fn shape_svg(s: &Shape, color: &str, opacity: f64, out: &mut String) {
 }
 
 fn render_svg(b: &Board, o: &RenderOpts, ctx: &Ctx) -> Result<String, FmtError> {
-    let (lo, hi) = o.bounds.or_else(|| b.bounds()).ok_or_else(|| FmtError::Unsupported("no board geometry (profile, layer features or components) to draw".into()))?;
+    let bounds = o.bounds.or_else(|| {
+        // Profile plus everything drawn (text and tabs can sit just outside the profile).
+        let (lo, hi) = b.bounds()?;
+        let mut bx = Bbox { lo, hi };
+        for lf in b.features.iter().filter(|lf| o.layers.contains(&lf.layer)) {
+            lf.shapes.iter().for_each(|s| bx.shape(s));
+        }
+        Some((bx.lo, bx.hi))
+    });
+    let (lo, hi) = bounds.ok_or_else(|| FmtError::Unsupported("no board geometry (profile, layer features or components) to draw".into()))?;
     let (w, h) = ((hi.0 - lo.0).max(1e-6), (hi.1 - lo.1).max(1e-6));
     let pad = w.max(h) * 0.04;
     let header = w.max(h) * 0.07;
@@ -684,10 +693,11 @@ fn opts_from(b: &Board, args: &Value, path: &Path) -> Result<RenderOpts, FmtErro
         layers = default_layers(b, &side);
     }
     let highlight_net = arg_str(args, "highlight_net").map(str::to_string);
-    if let Some(n) = &highlight_net {
-        if !b.nets.iter().any(|x| &x.name == n) && !b.features.iter().any(|lf| lf.shapes.iter().any(|s| s.net.as_ref() == Some(n))) {
-            return Err(FmtError::Args(format!("no net {n:?}")));
-        }
+    if let Some(n) = &highlight_net
+        && !b.nets.iter().any(|x| &x.name == n)
+        && !b.features.iter().any(|lf| lf.shapes.iter().any(|s| s.net.as_ref() == Some(n)))
+    {
+        return Err(FmtError::Args(format!("no net {n:?}")));
     }
     Ok(RenderOpts {
         layers,

@@ -378,10 +378,10 @@ fn read_binary(plot: &mut Plot, b: &[u8], pos: usize, ltspice: bool, ctx: &Ctx) 
             if p % 65536 == 0 {
                 ctx.check_deadline()?;
             }
-            for v in 0..nv {
+            for (v, imv) in im.iter_mut().enumerate() {
                 let off = if fast { pos + (v * npoints + p) * 16 } else { pos + p * rs + v * 16 };
                 plot.re[v].push(rd(off, 8));
-                im[v].push(rd(off + 8, 8));
+                imv.push(rd(off + 8, 8));
             }
         }
     } else if fast {
@@ -931,11 +931,11 @@ fn inspect(ctx: &Ctx, path: &Path) -> Result<OpResult, FmtError> {
         .enumerate()
         .map(|(i, p)| {
             let mut o = plot_overview(p, i);
-            if let Some(vars) = o["variables"].as_array_mut() {
-                if vars.len() > ctx.max_rows {
-                    vars.truncate(ctx.max_rows);
-                    truncated = true;
-                }
+            if let Some(vars) = o["variables"].as_array_mut()
+                && vars.len() > ctx.max_rows
+            {
+                vars.truncate(ctx.max_rows);
+                truncated = true;
             }
             // Per-trace ranges (magnitude for complex).
             let ranges: Vec<Value> = (if p.has_axis() { 1 } else { 0 }..p.vars.len())

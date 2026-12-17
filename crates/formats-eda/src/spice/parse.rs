@@ -17,7 +17,7 @@ pub(crate) fn decode(bytes: &[u8]) -> (String, Encoding) {
     let b = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
     if b.len() >= 2 && ((b[0] == 0xFF && b[1] == 0xFE) || (b[1] == 0 && b[0] != 0)) {
         let body = if b[0] == 0xFF && b[1] == 0xFE { &b[2..] } else { b };
-        let units: Vec<u16> = body.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        let units: Vec<u16> = body.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
         return (String::from_utf16_lossy(&units), Encoding::Utf16Le);
     }
     match std::str::from_utf8(b) {
@@ -216,12 +216,12 @@ pub(crate) fn tokens(s: &str) -> Vec<Tok> {
             }
         }
         if let Some(p) = eq_inside {
-            if p + 1 == t.len() {
-                if let Some(&(vx, vy)) = raw.get(i + 1) {
-                    out.push(Tok { text: s[a..vy].to_string(), start: a, end: vy, key: Some(t[..p].to_string()), vstart: vx });
-                    i += 2;
-                    continue;
-                }
+            if p + 1 == t.len()
+                && let Some(&(vx, vy)) = raw.get(i + 1)
+            {
+                out.push(Tok { text: s[a..vy].to_string(), start: a, end: vy, key: Some(t[..p].to_string()), vstart: vx });
+                i += 2;
+                continue;
             }
             out.push(Tok { text: t.to_string(), start: a, end: b, key: Some(t[..p].to_string()), vstart: a + p + 1 });
             i += 1;
@@ -783,10 +783,10 @@ pub(crate) fn terminal_names(el: &Element, subckt_ports: Option<&[String]>) -> V
     };
     (0..el.nodes.len())
         .map(|i| {
-            if el.kind == 'X' {
-                if let Some(p) = subckt_ports.and_then(|p| p.get(i)) {
-                    return p.clone();
-                }
+            if el.kind == 'X'
+                && let Some(p) = subckt_ports.and_then(|p| p.get(i))
+            {
+                return p.clone();
             }
             fixed.get(i).map(|s| s.to_string()).unwrap_or_else(|| (i + 1).to_string())
         })

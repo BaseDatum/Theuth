@@ -185,7 +185,13 @@ pub(crate) fn render_svg(nl: &Netlist, opts: &GraphOpts, ctx: &Ctx) -> Result<(S
         let (x, y) = px(pos[g]);
         if is_el {
             let el = &nl.elements[i];
-            let sub = el.value.clone().or_else(|| el.model.clone()).unwrap_or_default();
+            let sub = match &el.value {
+                Some(v) if v.len() > 10 && v.chars().all(|c| c.is_ascii_digit() || ".eE+-".contains(c)) => {
+                    v.parse::<f64>().map(crate::eng).unwrap_or_else(|_| v.clone())
+                }
+                Some(v) => v.clone(),
+                None => el.model.clone().unwrap_or_default(),
+            };
             let sub: String = if sub.chars().count() > 18 { format!("{}…", sub.chars().take(17).collect::<String>()) } else { sub };
             let tw = (el.name.chars().count().max(sub.chars().count()) as f64 * 7.2 + 16.0).max(44.0);
             let _ = write!(
