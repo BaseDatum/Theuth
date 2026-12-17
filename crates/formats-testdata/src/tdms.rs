@@ -1,11 +1,13 @@
 //! NI TDMS reader: segment lead-ins, incremental object lists, raw-data index reuse, contiguous and interleaved
-//! chunks, both byte orders, strings and timestamps. Values are read lazily from the file by sample range.
+//! chunks, both byte orders, strings and timestamps, DAQmx raw buffers (format-changing and digital-line scalers)
+//! with NI scaling, complex values as real/imaginary pairs. Values are read lazily from the file by sample range.
 
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
+use crate::daqmx::Scaling;
 use formats::FmtError;
 use serde_json::{Map, Value, json};
 
@@ -14,7 +16,6 @@ const TOC_NEW_OBJ_LIST: u32 = 1 << 2;
 const TOC_RAW: u32 = 1 << 3;
 const TOC_INTERLEAVED: u32 = 1 << 5;
 const TOC_BIG_ENDIAN: u32 = 1 << 6;
-const TOC_DAQMX: u32 = 1 << 7;
 const LEAD_IN: u64 = 28;
 /// Seconds between 1904-01-01 (LabVIEW epoch) and 1970-01-01.
 pub(crate) const LV_EPOCH_TO_UNIX: f64 = 2_082_844_800.0;
@@ -66,6 +67,65 @@ impl DType {
     pub(crate) fn numeric(self) -> bool {
         matches!(self.0, 1..=11 | 0x19..=0x1B | 0x21 | 0x44)
     }
+
+    /// Complex types read as (real, imaginary) pairs.
+    pub(crate) fn complex(self) -> bool {
+        matches!(self.0, 0x08_000C | 0x10_000D)
+    }
+}
+
+/// DAQmx scaler data type codes (they differ from TDMS type codes) as (TDMS type, byte size).
+fn daqmx_type(code: u32) -> Option<DType> {
+    Some(DType(match code {
+        0 => 5,
+        1 => 1,
+        2 => 6,
+        3 => 2,
+        4 => 7,
+        5 => 3,
+        6 => 8,
+        7 => 4,
+        8 => 9,
+        9 => 10,
+        0xFFFF_FFFF => 0x44,
+        _ => return None,
+    }))
+}
+
+/// How a run of values is encoded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Enc {
+    /// The channel's own data type.
+    Plain,
+    /// A DAQmx format-changing scaler of this TDMS type.
+    Scaler(DType),
+    /// A DAQmx digital-line scaler: bit `.1` (0-7) of a value of type `.0`.
+    Line(DType, u8),
+}
+
+/// Which half of a complex value to read (`Whole` for every other type).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Part {
+    Whole,
+    Re,
+    Im,
+}
+
+/// Append a run, merging a contiguous continuation of the previous one.
+fn merge_loc(locs: &mut Vec<Loc>, loc: Loc) {
+    if let Some(l) = locs.last_mut() {
+        if l.stride == loc.stride
+            && l.enc == loc.enc
+            && l.string_bytes == 0
+            && loc.string_bytes == 0
+            && l.big_endian == loc.big_endian
+            && l.offset + l.count * l.stride == loc.offset
+        {
+            l.count += loc.count;
+            return;
+        }
+    }
+    locs.push(loc);
 }
 
 /// Where a run of one channel's values sits in the file.
@@ -78,6 +138,18 @@ struct Loc {
     big_endian: bool,
     /// Strings: total bytes of the block (offset table + text).
     string_bytes: u64,
+    enc: Enc,
+}
+
+/// Values of one DAQmx raw scaler of a channel.
+#[derive(Clone, Debug)]
+pub(crate) struct ScalerData {
+    pub scale_id: u32,
+    pub dtype: DType,
+    /// Digital-line bit offset in the raw buffer row.
+    pub bit: Option<u32>,
+    pub len: u64,
+    locs: Vec<Loc>,
 }
 
 #[derive(Clone, Debug)]
@@ -88,6 +160,12 @@ pub(crate) struct Channel {
     pub props: Vec<(String, Value)>,
     pub daqmx: bool,
     locs: Vec<Loc>,
+    /// DAQmx raw scalers by scale id.
+    pub scalers: Vec<ScalerData>,
+    /// The NI scaling chain applied on read.
+    pub scaling: Option<std::sync::Arc<Scaling>>,
+    /// Why the defined scaling cannot be applied (values then read unscaled).
+    pub scaling_error: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -103,10 +181,28 @@ pub(crate) struct Tdms {
     pub version: u32,
     pub segments: usize,
     pub interleaved_segments: usize,
+    pub daqmx_segments: usize,
     pub big_endian: bool,
     pub incomplete: bool,
     pub props: Vec<(String, Value)>,
     pub groups: Vec<Group>,
+}
+
+/// One DAQmx scaler of a raw-data index.
+#[derive(Clone, Debug)]
+struct ScalerDef {
+    dtype: DType,
+    buffer: u32,
+    /// Byte offset in the buffer row (digital line: bit offset / 8).
+    byte: u32,
+    bit: Option<u32>,
+    scale_id: u32,
+}
+
+#[derive(Clone, Debug)]
+struct DaqmxIdx {
+    scalers: Vec<ScalerDef>,
+    widths: Vec<u32>,
 }
 
 /// Per-object raw data index as last seen.
@@ -115,7 +211,7 @@ struct RawIndex {
     dtype: DType,
     count: u64,
     string_bytes: u64,
-    daqmx: bool,
+    daqmx: Option<std::sync::Arc<DaqmxIdx>>,
 }
 
 struct Cur<'a> {
@@ -281,6 +377,7 @@ impl Tdms {
             version: 0,
             segments: 0,
             interleaved_segments: 0,
+            daqmx_segments: 0,
             big_endian: false,
             incomplete: false,
             props: Vec::new(),
@@ -344,22 +441,50 @@ impl Tdms {
                     let idx = match idx_len {
                         0xFFFF_FFFF => None,
                         0 => Some(last_index.get(&opath).cloned().ok_or_else(|| perr(&format!("{opath}: reuses a raw index it never had")))?),
-                        0x6912_0000 | 0x6913_0000 => {
+                        // DAQmx raw data: the word is the index marker (format-changing scaler 0x1269, digital
+                        // line scaler 0x126A; 0x1369 is documented as digital line but laid out as 0x1269).
+                        0x1269 | 0x1369 | 0x126A => {
                             let dtype = DType(c.u32()?);
                             let _dim = c.u32()?;
                             let count = c.u64()?;
-                            let scalers = c.u32()?;
-                            c.take(scalers as usize * 20)?;
-                            let widths = c.u32()?;
-                            c.take(widths as usize * 4)?;
-                            Some(RawIndex { dtype, count, string_bytes: 0, daqmx: true })
+                            let n = c.u32()? as usize;
+                            if n > 4096 {
+                                return Err(perr(&format!("{opath}: {n} DAQmx scalers")));
+                            }
+                            let mut scalers = Vec::with_capacity(n);
+                            for _ in 0..n {
+                                let code = c.u32()?;
+                                let buffer = c.u32()?;
+                                let off = c.u32()?;
+                                let line = idx_len == 0x126A;
+                                if line {
+                                    c.take(1)?;
+                                } else {
+                                    c.u32()?;
+                                }
+                                let scale_id = c.u32()?;
+                                let dt = daqmx_type(code).ok_or_else(|| perr(&format!("{opath}: DAQmx scaler type {code}")))?;
+                                scalers.push(ScalerDef {
+                                    dtype: dt,
+                                    buffer,
+                                    byte: if line { off / 8 } else { off },
+                                    bit: line.then_some(off),
+                                    scale_id,
+                                });
+                            }
+                            let nw = c.u32()? as usize;
+                            if nw > 4096 {
+                                return Err(perr(&format!("{opath}: {nw} DAQmx raw buffers")));
+                            }
+                            let widths = (0..nw).map(|_| c.u32()).collect::<Result<Vec<_>, _>>()?;
+                            Some(RawIndex { dtype, count, string_bytes: 0, daqmx: Some(std::sync::Arc::new(DaqmxIdx { scalers, widths })) })
                         }
                         _ => {
                             let dtype = DType(c.u32()?);
                             let _dim = c.u32()?;
                             let count = c.u64()?;
                             let string_bytes = if dtype.0 == 0x20 { c.u64()? } else { 0 };
-                            Some(RawIndex { dtype, count, string_bytes, daqmx: false })
+                            Some(RawIndex { dtype, count, string_bytes, daqmx: None })
                         }
                     };
                     if let Some(i) = &idx {
@@ -390,6 +515,9 @@ impl Tdms {
                                     props: Vec::new(),
                                     daqmx: false,
                                     locs: Vec::new(),
+                                    scalers: Vec::new(),
+                                    scaling: None,
+                                    scaling_error: None,
                                 });
                                 t.groups[g].channels.len() - 1
                             });
@@ -397,7 +525,7 @@ impl Tdms {
                             merge(&mut ch.props, props);
                             if let Some(i) = &idx {
                                 ch.dtype = i.dtype;
-                                ch.daqmx |= i.daqmx;
+                                ch.daqmx |= i.daqmx.is_some();
                             }
                         }
                     }
@@ -408,19 +536,12 @@ impl Tdms {
                 }
             }
 
-            if toc & TOC_RAW != 0 && toc & TOC_DAQMX == 0 {
-                t.place_raw(&list, &group_ix, &chan_ix, data_start, seg_end, toc & TOC_INTERLEAVED != 0, be)?;
-            } else if toc & TOC_DAQMX != 0 {
-                // DAQmx raw buffers need the scaler maps to decode; the channels are listed but marked unreadable.
-                for (p, _) in &list {
-                    let parts = split_path(p);
-                    if parts.len() >= 2 {
-                        if let Some(&g) = group_ix.get(&parts[0]) {
-                            if let Some(&ci) = chan_ix.get(&(g, parts[1].clone())) {
-                                t.groups[g].channels[ci].daqmx = true;
-                            }
-                        }
-                    }
+            if toc & TOC_RAW != 0 {
+                if list.iter().any(|(_, i)| i.as_ref().is_some_and(|i| i.daqmx.is_some())) {
+                    t.daqmx_segments += 1;
+                    t.place_daqmx(&list, &group_ix, &chan_ix, data_start, seg_end, be)?;
+                } else {
+                    t.place_raw(&list, &group_ix, &chan_ix, data_start, seg_end, toc & TOC_INTERLEAVED != 0, be)?;
                 }
             }
             if seg_end <= pos {
@@ -431,7 +552,106 @@ impl Tdms {
         if t.segments == 0 {
             return Err(perr("no segments"));
         }
+        t.resolve_scaling();
         Ok(t)
+    }
+
+    /// Attach the NI scaling chain (channel, else group, else file properties) to every numeric channel.
+    fn resolve_scaling(&mut self) {
+        let file_props = std::mem::take(&mut self.props);
+        for g in &mut self.groups {
+            for ch in &mut g.channels {
+                if !(ch.daqmx || matches!(ch.dtype.0, 1..=11 | 0x19..=0x1B)) {
+                    continue;
+                }
+                match Scaling::find(&ch.props, &g.props, &file_props) {
+                    Ok(s) => ch.scaling = s.map(std::sync::Arc::new),
+                    Err(e) => ch.scaling_error = Some(e),
+                }
+                if ch.daqmx {
+                    ch.len = ch.scalers.iter().map(|s| s.len).min().unwrap_or(0);
+                }
+            }
+        }
+        self.props = file_props;
+    }
+
+    /// Place one DAQmx raw-data segment: chunks of raw buffers laid out one after another; buffer `b` holds rows
+    /// of `widths[b]` bytes, and each scaler reads its type at a byte offset of every row of its buffer.
+    fn place_daqmx(
+        &mut self,
+        list: &[(String, Option<RawIndex>)],
+        group_ix: &HashMap<String, usize>,
+        chan_ix: &HashMap<(usize, String), usize>,
+        start: u64,
+        end: u64,
+        be: bool,
+    ) -> Result<(), FmtError> {
+        let mut objs: Vec<((usize, usize), std::sync::Arc<DaqmxIdx>, u64)> = Vec::new();
+        for (p, idx) in list {
+            let Some(idx) = idx else { continue };
+            if idx.count == 0 {
+                continue;
+            }
+            let Some(d) = &idx.daqmx else {
+                return Err(perr(&format!("{p}: standard raw data inside a DAQmx segment")));
+            };
+            let parts = split_path(p);
+            if parts.len() < 2 {
+                continue;
+            }
+            let Some(&g) = group_ix.get(&parts[0]) else { continue };
+            let Some(&c) = chan_ix.get(&(g, parts[1].clone())) else { continue };
+            objs.push(((g, c), d.clone(), idx.count));
+        }
+        let Some(first) = objs.first() else { return Ok(()) };
+        let widths: Vec<u64> = first.1.widths.iter().map(|w| u64::from(*w)).collect();
+        // Rows per buffer: the largest chunk size of any object with a scaler in it.
+        let mut rows = vec![0u64; widths.len()];
+        for (_, d, count) in &objs {
+            for s in &d.scalers {
+                let b = s.buffer as usize;
+                if b >= widths.len() {
+                    return Err(perr(&format!("DAQmx scaler reads raw buffer {b} of {}", widths.len())));
+                }
+                let size = s.dtype.size().unwrap_or(0);
+                if u64::from(s.byte) + size > widths[b] {
+                    return Err(perr(&format!("DAQmx scaler at byte {} ({} bytes) overruns a {}-byte row", s.byte, size, widths[b])));
+                }
+                rows[b] = rows[b].max(*count);
+            }
+        }
+        let chunk: u64 = rows.iter().zip(&widths).map(|(n, w)| n * w).sum();
+        if chunk == 0 {
+            return Ok(());
+        }
+        let mut p = start;
+        'chunks: while p < end {
+            for (b, (&n_b, &w)) in rows.iter().zip(&widths).enumerate() {
+                if n_b == 0 || w == 0 {
+                    continue;
+                }
+                // A short final chunk holds as many whole rows as fit.
+                let n = n_b.min((end - p) / w);
+                if n > 0 {
+                    for ((g, c), d, _) in &objs {
+                        for s in d.scalers.iter().filter(|s| s.buffer as usize == b) {
+                            let enc = match s.bit {
+                                Some(bit) => Enc::Line(s.dtype, (bit % 8) as u8),
+                                None => Enc::Scaler(s.dtype),
+                            };
+                            let loc = Loc { offset: p + u64::from(s.byte), count: n, stride: w, big_endian: be, string_bytes: 0, enc };
+                            self.groups[*g].channels[*c].push_scaler(s, loc);
+                        }
+                    }
+                }
+                p += n * w;
+                if n < n_b {
+                    break 'chunks;
+                }
+            }
+        }
+        Ok(())
     }
 
     fn group_slot(&mut self, ix: &mut HashMap<String, usize>, name: &str) -> usize {
@@ -480,7 +700,7 @@ impl Tdms {
             let rows = total / stride;
             let mut off = 0;
             for ((g, c), _, size) in &objs {
-                self.groups[*g].channels[*c].push_loc(Loc { offset: start + off, count: rows, stride, big_endian: be, string_bytes: 0 });
+                self.groups[*g].channels[*c].push_loc(Loc { offset: start + off, count: rows, stride, big_endian: be, string_bytes: 0, enc: Enc::Plain });
                 off += size;
             }
             return Ok(());
@@ -501,13 +721,13 @@ impl Tdms {
                         p = end;
                         break;
                     }
-                    self.groups[*g].channels[*c].push_loc(Loc { offset: p, count: idx.count, stride: 0, big_endian: be, string_bytes: idx.string_bytes });
+                    self.groups[*g].channels[*c].push_loc(Loc { offset: p, count: idx.count, stride: 0, big_endian: be, string_bytes: idx.string_bytes, enc: Enc::Plain });
                     p += idx.string_bytes;
                 } else {
                     // A short final chunk holds as many whole values as fit.
                     let n = idx.count.min(left / size);
                     if n > 0 {
-                        self.groups[*g].channels[*c].push_loc(Loc { offset: p, count: n, stride: *size, big_endian: be, string_bytes: 0 });
+                        self.groups[*g].channels[*c].push_loc(Loc { offset: p, count: n, stride: *size, big_endian: be, string_bytes: 0, enc: Enc::Plain });
                     }
                     p += n * size;
                     if n < idx.count {
@@ -520,23 +740,61 @@ impl Tdms {
         Ok(())
     }
 
-    /// Numeric values `[start, end)` of a channel, every `step`-th value. Timestamps are seconds since 1970.
+    /// Numeric values `[start, end)` of a channel, every `step`-th value, scaled through the channel's NI scaling
+    /// chain. Timestamps are seconds since 1970.
     pub(crate) fn read(&self, ch: &Channel, start: u64, end: u64, step: u64) -> Result<Vec<f64>, FmtError> {
-        if !ch.dtype.numeric() || ch.daqmx {
-            return Err(FmtError::Unsupported(format!("channel {:?} holds {} values", ch.name, if ch.daqmx { "DAQmx raw" } else { ch.dtype.name() })));
-        }
-        let size = ch.dtype.size().unwrap_or(8);
-        let step = step.max(1);
+        self.read_part(ch, Part::Whole, start, end, step)
+    }
+
+    /// Like `read`; `part` picks the real or imaginary half of complex values.
+    pub(crate) fn read_part(&self, ch: &Channel, part: Part, start: u64, end: u64, step: u64) -> Result<Vec<f64>, FmtError> {
         let end = end.min(ch.len);
+        let scale_err = |e: String| FmtError::Parse(format!("tdms: {}: scaling: {e}", ch.name));
+        if ch.daqmx {
+            let read_scaler = |s: &ScalerData| self.read_locs(&s.locs, s.dtype, start, end, step, Part::Whole);
+            let first = ch.scalers.first().ok_or_else(|| perr(&format!("{}: DAQmx channel without scalers", ch.name)))?;
+            let Some(sc) = &ch.scaling else { return read_scaler(first) };
+            let (ids, wants_raw) = sc.inputs();
+            let mut m = HashMap::new();
+            for id in ids {
+                let s = ch.scalers.iter().find(|s| s.scale_id == id).ok_or_else(|| scale_err(format!("no raw scaler with id {id}")))?;
+                m.insert(id, read_scaler(s)?);
+            }
+            // A channel typed like its one scaler has that scaler's values as its raw data.
+            let raw = if wants_raw && ch.dtype.0 != 0xFFFF_FFFF { Some(read_scaler(first)?) } else { None };
+            return sc.apply(raw.as_deref(), &m).map_err(scale_err);
+        }
+        if !(ch.dtype.numeric() || (ch.dtype.complex() && part != Part::Whole)) {
+            return Err(FmtError::Unsupported(format!("channel {:?} holds {} values", ch.name, ch.dtype.name())));
+        }
+        let v = self.read_locs(&ch.locs, ch.dtype, start, end, step, part)?;
+        match &ch.scaling {
+            Some(sc) if part == Part::Whole && sc.inputs().0.is_empty() => sc.apply(Some(&v), &HashMap::new()).map_err(scale_err),
+            _ => Ok(v),
+        }
+    }
+
+    /// Values `[start, end)` (in run order), every `step`-th, of runs whose plain encoding is `dtype`.
+    fn read_locs(&self, locs: &[Loc], dtype: DType, start: u64, end: u64, step: u64, part: Part) -> Result<Vec<f64>, FmtError> {
+        let step = step.max(1);
         let mut out = Vec::with_capacity(((end.saturating_sub(start)) / step) as usize + 1);
         let mut f = File::open(&self.path)?;
         let mut base = 0u64; // channel index of the first value of the current loc
         let mut next = start; // next wanted index
         let mut buf = Vec::new();
-        for loc in &ch.locs {
+        for loc in locs {
             if next >= end {
                 break;
             }
+            // (type decoded, byte offset inside the value, digital-line bit)
+            let (dt, add, bit) = match loc.enc {
+                Enc::Plain if dtype.0 == 0x08_000C => (DType(9), if part == Part::Im { 4 } else { 0 }, None),
+                Enc::Plain if dtype.0 == 0x10_000D => (DType(10), if part == Part::Im { 8 } else { 0 }, None),
+                Enc::Plain => (dtype, 0, None),
+                Enc::Scaler(d) => (d, 0, None),
+                Enc::Line(d, b) => (d, 0, Some(b)),
+            };
+            let size = dt.size().filter(|s| *s > 0).ok_or_else(|| perr(&format!("unreadable data type 0x{:X}", dt.0)))?;
             let loc_end = base + loc.count;
             if next < loc_end {
                 let first = next - base;
@@ -545,14 +803,18 @@ impl Tdms {
                 let mut i = first;
                 while i < last {
                     let span_vals = ((8u64 << 20) / loc.stride.max(1)).max(1).min(last - i);
-                    let bytes = (span_vals - 1) * loc.stride + size;
+                    let bytes = (span_vals - 1) * loc.stride + add + size;
                     buf.resize(bytes as usize, 0);
                     f.seek(SeekFrom::Start(loc.offset + i * loc.stride))?;
                     f.read_exact(&mut buf)?;
                     let mut k = 0;
                     while k < span_vals {
-                        let o = (k * loc.stride) as usize;
-                        out.push(decode_one(&buf[o..o + size as usize], ch.dtype, loc.big_endian));
+                        let o = (k * loc.stride + add) as usize;
+                        let v = decode_one(&buf[o..o + size as usize], dt, loc.big_endian);
+                        out.push(match bit {
+                            Some(b) => ((v as u64 >> b) & 1) as f64,
+                            None => v,
+                        });
                         k += step;
                     }
                     // `k` overshoots the window by the step phase, which carries into the next window/loc.
@@ -608,14 +870,20 @@ impl Tdms {
 impl Channel {
     fn push_loc(&mut self, loc: Loc) {
         self.len += loc.count;
-        // Merge a contiguous continuation.
-        if let Some(l) = self.locs.last_mut() {
-            if l.stride == loc.stride && l.string_bytes == 0 && loc.string_bytes == 0 && l.big_endian == loc.big_endian && l.offset + l.count * l.stride == loc.offset {
-                l.count += loc.count;
-                return;
+        merge_loc(&mut self.locs, loc);
+    }
+
+    fn push_scaler(&mut self, s: &ScalerDef, loc: Loc) {
+        let i = match self.scalers.iter().position(|d| d.scale_id == s.scale_id) {
+            Some(i) => i,
+            None => {
+                self.scalers.push(ScalerData { scale_id: s.scale_id, dtype: s.dtype, bit: s.bit, len: 0, locs: Vec::new() });
+                self.scalers.len() - 1
             }
-        }
-        self.locs.push(loc);
+        };
+        let d = &mut self.scalers[i];
+        d.len += loc.count;
+        merge_loc(&mut d.locs, loc);
     }
 
     pub(crate) fn prop(&self, k: &str) -> Option<&Value> {
@@ -649,6 +917,8 @@ enum TimeBase {
 pub(crate) struct TdmsSrc {
     pub file: Tdms,
     meas: crate::model::Meas,
+    /// Per model group: (file channel index, part) of each model channel (complex channels map to two).
+    map: Vec<Vec<(usize, Part)>>,
 }
 
 fn num_prop(ch: &Channel, k: &str) -> Option<f64> {
@@ -662,27 +932,33 @@ pub(crate) fn unit_of(ch: &Channel) -> String {
 impl TdmsSrc {
     pub(crate) fn open(path: &Path, deadline: std::time::Instant) -> Result<Self, FmtError> {
         let file = Tdms::open(path, deadline)?;
-        let groups = file
-            .groups
-            .iter()
-            .enumerate()
-            .map(|(gi, g)| crate::model::MGroup {
-                name: g.name.clone(),
-                channels: g
-                    .channels
-                    .iter()
-                    .enumerate()
-                    .map(|(ci, c)| crate::model::MChan {
-                        name: c.name.clone(),
-                        unit: unit_of(c),
-                        samples: c.len,
-                        numeric: c.dtype.numeric() && !c.daqmx,
-                        is_master: Self::stamp_channel(&file.groups[gi]) == Some(ci),
-                    })
-                    .collect(),
-            })
-            .collect();
-        Ok(TdmsSrc { file, meas: crate::model::Meas { groups } })
+        let mut map = Vec::new();
+        let mut groups = Vec::new();
+        for (gi, g) in file.groups.iter().enumerate() {
+            let stamp = Self::stamp_channel(&file.groups[gi]);
+            let mut chans = Vec::new();
+            let mut m = Vec::new();
+            for (ci, c) in g.channels.iter().enumerate() {
+                let mk = |name: String, numeric: bool| crate::model::MChan {
+                    name,
+                    unit: unit_of(c),
+                    samples: c.len,
+                    numeric,
+                    is_master: stamp == Some(ci),
+                };
+                if c.dtype.complex() && !c.daqmx {
+                    chans.push(mk(format!("{} (re)", c.name), true));
+                    chans.push(mk(format!("{} (im)", c.name), true));
+                    m.extend([(ci, Part::Re), (ci, Part::Im)]);
+                } else {
+                    chans.push(mk(c.name.clone(), c.daqmx || c.dtype.numeric()));
+                    m.push((ci, Part::Whole));
+                }
+            }
+            groups.push(crate::model::MGroup { name: g.name.clone(), channels: chans });
+            map.push(m);
+        }
+        Ok(TdmsSrc { file, meas: crate::model::Meas { groups }, map })
     }
 
     /// The group's only timestamp channel, if there is exactly one.
@@ -734,8 +1010,22 @@ impl TdmsSrc {
                         if !u.is_empty() {
                             j.insert("unit".into(), json!(u));
                         }
+                        if c.dtype.complex() {
+                            j.insert("read_as".into(), json!([format!("{} (re)", c.name), format!("{} (im)", c.name)]));
+                        }
                         if c.daqmx {
-                            j.insert("unreadable".into(), json!("DAQmx raw data (scaler-mapped buffers) is not decoded"));
+                            let sc: Vec<Value> = c
+                                .scalers
+                                .iter()
+                                .map(|s| json!({"scale_id": s.scale_id, "raw_type": s.dtype.name(), "samples": s.len, "digital_line_bit": s.bit}))
+                                .collect();
+                            j.insert("daqmx_scalers".into(), json!(sc));
+                        }
+                        if let Some(s) = &c.scaling {
+                            j.insert("scaling".into(), s.describe());
+                        }
+                        if let Some(e) = &c.scaling_error {
+                            j.insert("scaling_error".into(), json!(format!("{e}; values read unscaled")));
                         }
                         match self.time_base(gi, ci) {
                             TimeBase::Waveform { offset, increment } => {
@@ -770,7 +1060,7 @@ impl TdmsSrc {
                         let props: Map<String, Value> = c
                             .props
                             .iter()
-                            .filter(|(k, _)| !k.starts_with("wf_") && k != "unit_string")
+                            .filter(|(k, _)| !k.starts_with("wf_") && k != "unit_string" && !k.starts_with("NI_Scale"))
                             .take(40)
                             .map(|(k, v)| (k.clone(), v.clone()))
                             .collect();
@@ -789,6 +1079,7 @@ impl TdmsSrc {
             "segments": f.segments,
             "interleaved_segments": f.interleaved_segments,
             "big_endian": f.big_endian,
+            "daqmx_segments": f.daqmx_segments,
             "incomplete": f.incomplete,
             "properties": props_json(&f.props),
             "counts": {"groups": f.groups.len(), "channels": total_ch, "samples": total_samples},
@@ -805,9 +1096,10 @@ impl crate::model::Source for TdmsSrc {
 
     fn series(&self, ctx: &formats::Ctx, g: usize, c: usize, max_points: Option<usize>) -> Result<crate::model::Series, FmtError> {
         ctx.check_deadline()?;
+        let (c, part) = self.map[g][c];
         let ch = &self.file.groups[g].channels[c];
         let step = max_points.filter(|m| ch.len as usize > *m).map_or(1, |m| (ch.len as usize).div_ceil(m)) as u64;
-        let v = self.file.read(ch, 0, ch.len, step)?;
+        let v = self.file.read_part(ch, part, 0, ch.len, step)?;
         let t: Vec<f64> = match self.time_base(g, c) {
             TimeBase::Waveform { offset, increment } => (0..v.len()).map(|i| offset + (i as u64 * step) as f64 * increment).collect(),
             TimeBase::Stamps(s) => {
@@ -825,7 +1117,7 @@ impl crate::model::Source for TdmsSrc {
     }
 
     fn time_label(&self, g: usize, c: usize) -> String {
-        match self.time_base(g, c) {
+        match self.time_base(g, self.map[g][c].0) {
             TimeBase::Index => "sample".into(),
             _ => "time (s)".into(),
         }
@@ -854,5 +1146,52 @@ mod tests {
         assert_eq!(timestamp_iso(0.0), "1970-01-01T00:00:00.000Z");
         assert_eq!(timestamp_iso(1_796_117_400.25), "2026-12-01T09:30:00.250Z");
         assert_eq!(split_path("/'a''b'/'c/d'"), vec!["a'b".to_string(), "c/d".to_string()]);
+    }
+
+    /// A DAQmx digital-line segment laid out as npTDMS's `test_digital_line_scaler_with_multiple_channels`
+    /// builds it (no NI-written digital-line file is public): three line channels at bits 8..10 of a 4-byte row.
+    #[test]
+    fn daqmx_digital_line_scalers() {
+        let le = |v: u32| v.to_le_bytes().to_vec();
+        let mut meta = le(3);
+        for (i, name) in ["l0", "l1", "l2"].iter().enumerate() {
+            let p = format!("/'Group'/'{name}'");
+            meta.extend(le(p.len() as u32));
+            meta.extend(p.as_bytes());
+            meta.extend(le(0x126A));
+            meta.extend(le(0xFFFF_FFFF)); // DAQmx raw type
+            meta.extend(le(1)); // dimension
+            meta.extend(4u64.to_le_bytes()); // values per chunk
+            meta.extend(le(1)); // one scaler
+            meta.extend(le(0)); // u8
+            meta.extend(le(0)); // raw buffer 0
+            meta.extend(le(8 + i as u32)); // bit offset
+            meta.push(0); // sample format bitmap
+            meta.extend(le(0)); // scale id
+            meta.extend(le(1)); // one raw buffer
+            meta.extend(le(4)); // 4-byte rows
+            meta.extend(le(0)); // no properties
+        }
+        let rows = [0x00u8, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07];
+        let mut data = Vec::new();
+        for b in &rows[..4] {
+            data.extend([0xFF, *b, 0x00, 0xFF]);
+        }
+        let mut file = b"TDSm".to_vec();
+        file.extend(le(0x8E)); // meta, new object list, raw data, DAQmx
+        file.extend(le(4713));
+        file.extend(((meta.len() + data.len()) as u64).to_le_bytes());
+        file.extend((meta.len() as u64).to_le_bytes());
+        file.extend(&meta);
+        file.extend(&data);
+        let p = std::env::temp_dir().join(format!("daqmx-line-{}.tdms", std::process::id()));
+        std::fs::write(&p, &file).unwrap();
+        let t = Tdms::open(&p, std::time::Instant::now() + std::time::Duration::from_secs(30)).unwrap();
+        let g = &t.groups[0];
+        let bits: Vec<Vec<f64>> = g.channels.iter().map(|c| t.read(c, 0, c.len, 1).unwrap()).collect();
+        std::fs::remove_file(&p).unwrap();
+        assert_eq!(bits[0], vec![0.0, 1.0, 0.0, 1.0]);
+        assert_eq!(bits[1], vec![0.0, 0.0, 1.0, 1.0]);
+        assert_eq!(bits[2], vec![0.0, 0.0, 0.0, 0.0]);
     }
 }

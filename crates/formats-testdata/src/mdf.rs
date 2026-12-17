@@ -10,6 +10,7 @@ use falcon_mdf::{Conversion, Mf4File, SignalValues};
 use formats::{Ctx, FmtError};
 use serde_json::{Map, Value, json};
 
+use crate::bus::{self, BusGroup};
 use crate::model::{self, MChan, MGroup, Meas, Series, Source};
 
 pub(crate) enum File {
@@ -23,9 +24,14 @@ const INSPECT_TIMING_MAX_SAMPLES: u64 = 50_000_000;
 pub(crate) struct Mdf {
     pub file: File,
     meas: Meas,
-    /// (data group, channel group) per model group.
+    /// (data group, channel group) per model group read from the file; groups past these are DBC-decoded.
     keys: Vec<(usize, usize)>,
     times: RefCell<HashMap<usize, Arc<Vec<f64>>>>,
+    /// Bus-logging (CAN / LIN frame) groups.
+    pub bus: Vec<BusGroup>,
+    /// Signals decoded with `dbc`, one entry per decoded group: (times, values) per channel.
+    virt: Vec<Vec<Series>>,
+    decoded: Option<Value>,
 }
 
 fn ferr(e: falcon_mdf::Mf4Error) -> FmtError {
@@ -59,7 +65,8 @@ fn unique(names: &mut Vec<String>, n: String) -> String {
 }
 
 impl Mdf {
-    pub(crate) fn open(path: &Path) -> Result<Self, FmtError> {
+    /// Open a file; with `args.dbc`, CAN frames of bus-logging groups are decoded into extra signal groups.
+    pub(crate) fn open(path: &Path, args: &Value, ctx: &Ctx) -> Result<Self, FmtError> {
         let head = formats::read_head(path)?;
         let v = id_version(&head).ok_or_else(|| FmtError::Parse("mdf: missing MDF identification block".into()))?;
         let mut names = Vec::new();
@@ -118,7 +125,46 @@ impl Mdf {
             }
             File::V3(Box::new(f))
         };
-        Ok(Mdf { file, meas: Meas { groups }, keys, times: RefCell::new(HashMap::new()) })
+        let mut m = Mdf { file, meas: Meas { groups }, keys, times: RefCell::new(HashMap::new()), bus: Vec::new(), virt: Vec::new(), decoded: None };
+        if let File::V4(f) = &m.file {
+            m.bus = bus::detect(f, &m.keys);
+            // Frame fields (ids, payload bytes, flags) are not signals: keep them out of default plots and tables.
+            for bg in &m.bus {
+                for ch in &mut m.meas.groups[bg.g].channels {
+                    ch.numeric = false;
+                }
+            }
+        }
+        if let Some(dbc) = args.get("dbc").and_then(Value::as_str) {
+            let File::V4(f) = &m.file else {
+                return Err(FmtError::Args("dbc: MDF 3 files have no bus-logging groups".into()));
+            };
+            if m.bus.iter().all(|b| b.kind != bus::BusKind::Can) {
+                return Err(FmtError::Args("dbc: this file has no CAN bus-logging groups to decode".into()));
+            }
+            let dec = bus::decode(f, &m.bus, Path::new(dbc), ctx)?;
+            for (name, sigs) in dec.groups {
+                m.meas.groups.push(MGroup {
+                    name: unique(&mut names, name),
+                    channels: sigs
+                        .iter()
+                        .map(|(n, u, t, _)| MChan { name: n.clone(), unit: u.clone(), samples: t.len() as u64, numeric: true, is_master: false })
+                        .collect(),
+                });
+                m.virt.push(sigs.into_iter().map(|(_, _, t, v)| Series { t, v }).collect());
+            }
+            m.decoded = Some(dec.summary);
+        }
+        Ok(m)
+    }
+
+    pub(crate) fn group_names(&self) -> Vec<String> {
+        self.meas.groups.iter().map(|g| g.name.clone()).collect()
+    }
+
+    /// True when no channel outside the bus-logging groups is numeric (a pure bus log without `dbc`).
+    pub(crate) fn bus_only(&self) -> bool {
+        !self.bus.is_empty() && !self.meas.groups.iter().any(|g| g.channels.iter().any(|c| c.numeric && !c.is_master && c.samples > 0))
     }
 
     fn time(&self, g: usize) -> Result<Arc<Vec<f64>>, FmtError> {
@@ -155,7 +201,7 @@ impl Mdf {
         let mut t_lo = f64::INFINITY;
         let mut t_hi = f64::NEG_INFINITY;
         let mut total_channels = 0usize;
-        for (gi, g) in self.meas.groups.iter().enumerate() {
+        for (gi, g) in self.meas.groups.iter().enumerate().take(self.keys.len()) {
             ctx.check_deadline()?;
             total_channels += g.channels.len();
             let (d, c) = self.keys[gi];
@@ -354,6 +400,14 @@ impl Mdf {
             out.insert("time_span".into(), json!({"start": model::num(t_lo), "end": model::num(t_hi), "duration_s": model::num(t_hi - t_lo)}));
         }
         out.insert("groups".into(), Value::Array(groups));
+        if let File::V4(f) = &self.file {
+            if !self.bus.is_empty() {
+                out.insert("bus_logging".into(), bus::inspect(f, &self.bus, &self.group_names(), ctx)?);
+            }
+        }
+        if let Some(d) = &self.decoded {
+            out.insert("decoded".into(), d.clone());
+        }
         Ok((Value::Object(out), truncated))
     }
 }
@@ -424,6 +478,15 @@ impl Source for Mdf {
 
     fn series(&self, ctx: &Ctx, g: usize, c: usize, max_points: Option<usize>) -> Result<Series, FmtError> {
         ctx.check_deadline()?;
+        if let Some(vg) = g.checked_sub(self.keys.len()) {
+            let src = &self.virt[vg][c];
+            let mut s = Series { t: src.t.clone(), v: src.v.clone() };
+            if let Some(m) = max_points.filter(|m| s.v.len() > *m) {
+                let step = s.v.len().div_ceil(m);
+                s = Series { t: Arc::new(s.t.iter().step_by(step).copied().collect()), v: s.v.into_iter().step_by(step).collect() };
+            }
+            return Ok(s);
+        }
         let t = self.time(g)?;
         let (d, cg) = self.keys[g];
         let mut v = match &self.file {
