@@ -7882,6 +7882,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "formats"
+version = "2.48.0"
+dependencies = [
+ "csv",
+ "png",
+ "resvg",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "fraction"
 version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
