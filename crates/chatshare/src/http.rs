@@ -17,6 +17,7 @@
 //! grants and keys must never reach a log (T7).
 
 use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -133,27 +134,31 @@ impl Router {
         }
     }
 
-    /// Answer one request; `rest` is the path plus `?query` as `share::chat` passes it.
-    pub async fn handle(
+    /// Answer one request; `rest` is the path plus `?query` as `share::chat` passes it. The
+    /// future is boxed `Send` here, with concrete lifetimes, so callers that spawn it (hyper,
+    /// `async_trait`) never meet rustc's higher-ranked `Send` inference on `&Router`.
+    pub fn handle(
         &self,
         req: Request<Body>,
         rest: &str,
         visitor: SocketAddr,
         stop: CancellationToken,
-    ) -> Response<Body> {
+    ) -> Pin<Box<dyn Future<Output = Response<Body>> + Send + '_>> {
         let host = request_host(req.headers(), req.uri());
         let method = req.method().clone();
         let route = Route::of(rest);
-        let file = matches!(route, Route::File(_));
-        let mut resp = match route {
-            Route::Page => self.page(&method),
-            Route::Api(call) => self.api(req, call, &host, visitor).await,
-            Route::Socket => self.upgrade(req, &host, visitor, stop),
-            Route::File(handle) => self.file(&method, handle).await,
-            Route::NotFound => plain(StatusCode::NOT_FOUND, "not found"),
-        };
-        self.secure(resp.headers_mut(), &host, file);
-        resp
+        Box::pin(async move {
+            let file = matches!(route, Route::File(_));
+            let mut resp = match route {
+                Route::Page => self.page(&method),
+                Route::Api(call) => self.api(req, call, &host, visitor).await,
+                Route::Socket => self.upgrade(req, &host, visitor, stop),
+                Route::File(handle) => self.file(&method, handle).await,
+                Route::NotFound => plain(StatusCode::NOT_FOUND, "not found"),
+            };
+            self.secure(resp.headers_mut(), &host, file);
+            resp
+        })
     }
 
     /// The §6 headers, forced on every response. A `/c/f/<handle>` answer gets the sandbox CSP.
@@ -631,13 +636,10 @@ mod tests {
         assert_eq!(resp.into_body().collect().await.unwrap().to_bytes(), PAGE);
         for p in ["/", "/c", "/c/index.html", "/c/api/", "/c/api/other", "/c/assets/a.js", "/c/f/", "/c/f/a/b", "/x/c/"] {
             let resp = call(&r, req(Method::GET, p, &[], Bytes::new())).await;
-            let want = if p.starts_with("/c/api/") && p != "/c/api/" && p != "/c/api/other" {
-                StatusCode::METHOD_NOT_ALLOWED
-            } else {
-                StatusCode::NOT_FOUND
-            };
-            assert_eq!(resp.status(), want, "{p}");
+            assert_eq!(resp.status(), StatusCode::NOT_FOUND, "{p}");
         }
+        let resp = call(&r, req(Method::GET, "/c/api/open", &[], Bytes::new())).await;
+        assert_eq!(resp.status(), StatusCode::METHOD_NOT_ALLOWED);
         let resp = call(&r, req(Method::POST, "/c/", SAME, Bytes::new())).await;
         assert_eq!(resp.status(), StatusCode::METHOD_NOT_ALLOWED);
     }
