@@ -837,6 +837,16 @@ approached, since the chat mount adds 1. The `chat` label is not in the edge's o
 `reserved_words` (`share-proto/src/names.rs#L21`). If an operator reserved it, `ensure` fails with
 the edge's `reserved word` error, and the owner sees it.
 
+Verified against `crates/share-edge` (lane 2, code only, nothing deployed):
+
+- `PUT /v1/routes` (`control.rs` `put_routes`) accepts any `<label>.<name>.D` whose label passes
+  `names::parse_host` and whose name the mesh holds; `chat` passes (it is not in
+  `BUILTIN_RESERVED_WORDS`).
+- The visitor path (`sni.rs` `route_host`) routes by SNI only and splices bytes, so the edge never
+  sees `/c/` paths, the fragment, grants or WebSocket frames, and needs no WebSocket support.
+- The splice idle reset is `limits.idle_secs` (900 s default, 60 s in some operator configs). The
+  guest's `ping` every ≤ 25 s keeps an idle chat socket open under both.
+
 **Relay:** no change.
 
 **Engine release:** the guest bundle ships inside the engine binary (`include_str!`), so it ships
