@@ -49414,6 +49414,1277 @@
           }
         ]
       },
+      "event.widgets_2echanged.output.WidgetChanged": {
+        "description": "Wire event emitted whenever a widget is created, updated, deleted, or pushed.",
+        "properties": {
+          "action": {
+            "description": "`\"created\"` | `\"updated\"` | `\"deleted\"` | `\"pushed\"` | `\"synced\"`",
+            "type": "string"
+          },
+          "rev": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": {
+            "const": "WidgetChanged",
+            "type": "string"
+          },
+          "widget_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "widget_id",
+          "action",
+          "rev",
+          "type"
+        ],
+        "type": "object"
+      },
+      "event.widgets_2echanged.receiver.WidgetChanged": {
+        "description": "Wire event emitted whenever a widget is created, updated, deleted, or pushed.",
+        "properties": {
+          "action": {
+            "description": "`\"created\"` | `\"updated\"` | `\"deleted\"` | `\"pushed\"` | `\"synced\"`",
+            "type": "string"
+          },
+          "rev": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": {
+            "const": "WidgetChanged",
+            "type": "string"
+          },
+          "widget_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "widget_id",
+          "action",
+          "rev",
+          "type"
+        ],
+        "type": "object"
+      },
+      "event.widgets_2erender_2drequested.output.Appearance": {
+        "description": "The appearance the page is rendered under.",
+        "oneOf": [
+          {
+            "const": "dark",
+            "description": "The dark palette.",
+            "type": "string"
+          },
+          {
+            "const": "light",
+            "description": "The light palette.",
+            "type": "string"
+          }
+        ]
+      },
+      "event.widgets_2erender_2drequested.output.ButtonIntent": {
+        "description": "Interactive button intent inside [`Node::Button`].",
+        "oneOf": [
+          {
+            "description": "Open a `theuth://` or `https://` URL.",
+            "properties": {
+              "kind": {
+                "const": "open_url",
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "url"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Trigger a declared action on a bound Deck via `deck_interact`.",
+            "properties": {
+              "action": {
+                "type": "string"
+              },
+              "args": true,
+              "deck": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "deck_action",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "deck",
+              "action"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "event.widgets_2erender_2drequested.output.DateStyle": {
+        "description": "SwiftUI `Text(date, style:)` formatting mode for [`Node::Date`].",
+        "enum": [
+          "relative",
+          "time",
+          "date"
+        ],
+        "type": "string"
+      },
+      "event.widgets_2erender_2drequested.output.ItemsOrBind": {
+        "anyOf": [
+          {
+            "items": {
+              "$ref": "#/components/schemas/event.widgets_2erender_2drequested.output.ListItem"
+            },
+            "type": "array"
+          },
+          {
+            "type": "string"
+          }
+        ],
+        "description": "Items inside [`Node::List`] — either explicit rows or a `\"{{path}}\"` binding\nresolving to an array of `{title, detail?, tone?}` items in [`WidgetSnapshot`]."
+      },
+      "event.widgets_2erender_2drequested.output.ListItem": {
+        "description": "One row inside [`Node::List`].",
+        "properties": {
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "tone": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/event.widgets_2erender_2drequested.output.Tone"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "title"
+        ],
+        "type": "object"
+      },
+      "event.widgets_2erender_2drequested.output.Node": {
+        "description": "Closed declarative UI node vocabulary (App Store Guideline 2.5.2 safe: pure data, no code).",
+        "oneOf": [
+          {
+            "properties": {
+              "align": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/event.widgets_2erender_2drequested.output.StackAlign"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "children": {
+                "default": [],
+                "items": {
+                  "$ref": "#/components/schemas/event.widgets_2erender_2drequested.output.Node"
+                },
+                "type": "array"
+              },
+              "dir": {
+                "$ref": "#/components/schemas/event.widgets_2erender_2drequested.output.StackDir"
+              },
+              "gap": {
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "type": {
+                "const": "Stack",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "dir",
+              "children"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "lines": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "style": {
+                "$ref": "#/components/schemas/event.widgets_2erender_2drequested.output.TextStyle"
+              },
+              "text": {
+                "type": "string"
+              },
+              "tone": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/event.widgets_2erender_2drequested.output.Tone"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "type": {
+                "const": "Text",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "text",
+              "style"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "delta": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "label": {
+                "type": "string"
+              },
+              "trend": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/event.widgets_2erender_2drequested.output.Trend"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "type": {
+                "const": "Metric",
+                "type": "string"
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "label",
+              "value"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "label": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "max": {
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "min": {
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "type": {
+                "const": "Gauge",
+                "type": "string"
+              },
+              "value": {
+                "$ref": "#/components/schemas/event.widgets_2erender_2drequested.output.NumberOrBind"
+              }
+            },
+            "required": [
+              "type",
+              "value"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "type": {
+                "const": "Sparkline",
+                "type": "string"
+              },
+              "values": {
+                "$ref": "#/components/schemas/event.widgets_2erender_2drequested.output.ValuesOrBind"
+              }
+            },
+            "required": [
+              "type",
+              "values"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "items": {
+                "$ref": "#/components/schemas/event.widgets_2erender_2drequested.output.ItemsOrBind"
+              },
+              "max": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "type": {
+                "const": "List",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "items"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "tone": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/event.widgets_2erender_2drequested.output.Tone"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "type": {
+                "const": "Symbol",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "name"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "type": {
+                "const": "Spacer",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "type": {
+                "const": "Divider",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "intent": {
+                "$ref": "#/components/schemas/event.widgets_2erender_2drequested.output.ButtonIntent"
+              },
+              "label": {
+                "type": "string"
+              },
+              "symbol": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "type": {
+                "const": "Button",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "label",
+              "intent"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Rendered natively with SwiftUI `Text(date, style:)` so countdowns/clocks tick without refresh.",
+            "properties": {
+              "date": {
+                "type": "string"
+              },
+              "style": {
+                "$ref": "#/components/schemas/event.widgets_2erender_2drequested.output.DateStyle"
+              },
+              "type": {
+                "const": "Date",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "date",
+              "style"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "event.widgets_2erender_2drequested.output.NumberOrBind": {
+        "anyOf": [
+          {
+            "format": "double",
+            "type": "number"
+          },
+          {
+            "type": "string"
+          }
+        ],
+        "description": "Numeric value in a [`Node::Gauge`] — either a literal number or a `\"{{path}}\"` binding\nresolved to a concrete `Number` in [`WidgetSnapshot`]."
+      },
+      "event.widgets_2erender_2drequested.output.SessionId": {
+        "description": "Identifies a conversation; every event carries one.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "event.widgets_2erender_2drequested.output.StackAlign": {
+        "description": "Cross-axis alignment inside a [`Node::Stack`].",
+        "enum": [
+          "leading",
+          "center",
+          "trailing"
+        ],
+        "type": "string"
+      },
+      "event.widgets_2erender_2drequested.output.StackDir": {
+        "description": "Stack layout direction (`\"v\"` vertical, `\"h\"` horizontal).",
+        "enum": [
+          "v",
+          "h"
+        ],
+        "type": "string"
+      },
+      "event.widgets_2erender_2drequested.output.TextStyle": {
+        "description": "Typography style for [`Node::Text`].",
+        "enum": [
+          "title",
+          "headline",
+          "body",
+          "caption",
+          "mono"
+        ],
+        "type": "string"
+      },
+      "event.widgets_2erender_2drequested.output.Tone": {
+        "description": "Semantic color tone shared by Text, Symbol, and List items.",
+        "enum": [
+          "default",
+          "muted",
+          "accent",
+          "success",
+          "warning",
+          "danger"
+        ],
+        "type": "string"
+      },
+      "event.widgets_2erender_2drequested.output.Trend": {
+        "description": "Optional trend direction for [`Node::Metric`].",
+        "enum": [
+          "up",
+          "down",
+          "flat"
+        ],
+        "type": "string"
+      },
+      "event.widgets_2erender_2drequested.output.ValuesOrBind": {
+        "anyOf": [
+          {
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "type": "array"
+          },
+          {
+            "type": "string"
+          }
+        ],
+        "description": "Series of values in a [`Node::Sparkline`] — either literal numbers or a `\"{{path}}\"` binding\nresolving to a JSON array of numbers in [`WidgetSnapshot`]."
+      },
+      "event.widgets_2erender_2drequested.output.WidgetFamily": {
+        "description": "Supported iOS / iPadOS WidgetKit size families.",
+        "enum": [
+          "small",
+          "medium",
+          "large",
+          "extraLarge",
+          "accessoryCircular",
+          "accessoryRectangular",
+          "accessoryInline"
+        ],
+        "type": "string"
+      },
+      "event.widgets_2erender_2drequested.output.WidgetRenderId": {
+        "description": "Correlates a [`WidgetRenderRequested`] event with its [`WidgetRenderAnswer`] replies.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "event.widgets_2erender_2drequested.output.WidgetRenderRequested": {
+        "description": "Wire event: an agent `widget_preview` call wants a widget rendered offscreen to PNG.",
+        "properties": {
+          "appearance": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/event.widgets_2erender_2drequested.output.Appearance"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "family": {
+            "$ref": "#/components/schemas/event.widgets_2erender_2drequested.output.WidgetFamily"
+          },
+          "id": {
+            "$ref": "#/components/schemas/event.widgets_2erender_2drequested.output.WidgetRenderId"
+          },
+          "name": {
+            "type": "string"
+          },
+          "session": {
+            "$ref": "#/components/schemas/event.widgets_2erender_2drequested.output.SessionId"
+          },
+          "snapshot": {
+            "$ref": "#/components/schemas/event.widgets_2erender_2drequested.output.WidgetSnapshot"
+          },
+          "type": {
+            "const": "WidgetRenderRequested",
+            "type": "string"
+          },
+          "widget_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "session",
+          "widget_id",
+          "name",
+          "family",
+          "snapshot",
+          "type"
+        ],
+        "type": "object"
+      },
+      "event.widgets_2erender_2drequested.output.WidgetSnapshot": {
+        "description": "Materialized widget snapshot sent to the relay mailbox and rendered by the phone.",
+        "properties": {
+          "data": true,
+          "generated_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "layout": {
+            "$ref": "#/components/schemas/event.widgets_2erender_2drequested.output.Node"
+          },
+          "rev": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "stale_after_ms": {
+            "description": "Unix epoch milliseconds after which the widget should indicate staleness.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "widget_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "widget_id",
+          "rev",
+          "generated_ms",
+          "layout",
+          "data",
+          "stale_after_ms"
+        ],
+        "type": "object"
+      },
+      "event.widgets_2erender_2drequested.receiver.Appearance": {
+        "description": "The appearance the page is rendered under.",
+        "oneOf": [
+          {
+            "const": "dark",
+            "description": "The dark palette.",
+            "type": "string"
+          },
+          {
+            "const": "light",
+            "description": "The light palette.",
+            "type": "string"
+          }
+        ]
+      },
+      "event.widgets_2erender_2drequested.receiver.ButtonIntent": {
+        "description": "Interactive button intent inside [`Node::Button`].",
+        "oneOf": [
+          {
+            "description": "Open a `theuth://` or `https://` URL.",
+            "properties": {
+              "kind": {
+                "const": "open_url",
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "url"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Trigger a declared action on a bound Deck via `deck_interact`.",
+            "properties": {
+              "action": {
+                "type": "string"
+              },
+              "args": true,
+              "deck": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "deck_action",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "deck",
+              "action"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "event.widgets_2erender_2drequested.receiver.DateStyle": {
+        "description": "SwiftUI `Text(date, style:)` formatting mode for [`Node::Date`].",
+        "enum": [
+          "relative",
+          "time",
+          "date"
+        ],
+        "type": "string"
+      },
+      "event.widgets_2erender_2drequested.receiver.ItemsOrBind": {
+        "anyOf": [
+          {
+            "items": {
+              "$ref": "#/components/schemas/event.widgets_2erender_2drequested.receiver.ListItem"
+            },
+            "type": "array"
+          },
+          {
+            "type": "string"
+          }
+        ],
+        "description": "Items inside [`Node::List`] — either explicit rows or a `\"{{path}}\"` binding\nresolving to an array of `{title, detail?, tone?}` items in [`WidgetSnapshot`]."
+      },
+      "event.widgets_2erender_2drequested.receiver.ListItem": {
+        "description": "One row inside [`Node::List`].",
+        "properties": {
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "tone": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/event.widgets_2erender_2drequested.receiver.Tone"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "title"
+        ],
+        "type": "object"
+      },
+      "event.widgets_2erender_2drequested.receiver.Node": {
+        "description": "Closed declarative UI node vocabulary (App Store Guideline 2.5.2 safe: pure data, no code).",
+        "oneOf": [
+          {
+            "properties": {
+              "align": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/event.widgets_2erender_2drequested.receiver.StackAlign"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "children": {
+                "default": [],
+                "items": {
+                  "$ref": "#/components/schemas/event.widgets_2erender_2drequested.receiver.Node"
+                },
+                "type": "array"
+              },
+              "dir": {
+                "$ref": "#/components/schemas/event.widgets_2erender_2drequested.receiver.StackDir"
+              },
+              "gap": {
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "type": {
+                "const": "Stack",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "dir"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "lines": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "style": {
+                "$ref": "#/components/schemas/event.widgets_2erender_2drequested.receiver.TextStyle"
+              },
+              "text": {
+                "type": "string"
+              },
+              "tone": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/event.widgets_2erender_2drequested.receiver.Tone"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "type": {
+                "const": "Text",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "text",
+              "style"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "delta": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "label": {
+                "type": "string"
+              },
+              "trend": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/event.widgets_2erender_2drequested.receiver.Trend"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "type": {
+                "const": "Metric",
+                "type": "string"
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "label",
+              "value"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "label": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "max": {
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "min": {
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "type": {
+                "const": "Gauge",
+                "type": "string"
+              },
+              "value": {
+                "$ref": "#/components/schemas/event.widgets_2erender_2drequested.receiver.NumberOrBind"
+              }
+            },
+            "required": [
+              "type",
+              "value"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "type": {
+                "const": "Sparkline",
+                "type": "string"
+              },
+              "values": {
+                "$ref": "#/components/schemas/event.widgets_2erender_2drequested.receiver.ValuesOrBind"
+              }
+            },
+            "required": [
+              "type",
+              "values"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "items": {
+                "$ref": "#/components/schemas/event.widgets_2erender_2drequested.receiver.ItemsOrBind"
+              },
+              "max": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "type": {
+                "const": "List",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "items"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "tone": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/event.widgets_2erender_2drequested.receiver.Tone"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "type": {
+                "const": "Symbol",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "name"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "type": {
+                "const": "Spacer",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "type": {
+                "const": "Divider",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "intent": {
+                "$ref": "#/components/schemas/event.widgets_2erender_2drequested.receiver.ButtonIntent"
+              },
+              "label": {
+                "type": "string"
+              },
+              "symbol": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "type": {
+                "const": "Button",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "label",
+              "intent"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Rendered natively with SwiftUI `Text(date, style:)` so countdowns/clocks tick without refresh.",
+            "properties": {
+              "date": {
+                "type": "string"
+              },
+              "style": {
+                "$ref": "#/components/schemas/event.widgets_2erender_2drequested.receiver.DateStyle"
+              },
+              "type": {
+                "const": "Date",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "date",
+              "style"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "event.widgets_2erender_2drequested.receiver.NumberOrBind": {
+        "anyOf": [
+          {
+            "format": "double",
+            "type": "number"
+          },
+          {
+            "type": "string"
+          }
+        ],
+        "description": "Numeric value in a [`Node::Gauge`] — either a literal number or a `\"{{path}}\"` binding\nresolved to a concrete `Number` in [`WidgetSnapshot`]."
+      },
+      "event.widgets_2erender_2drequested.receiver.SessionId": {
+        "description": "Identifies a conversation; every event carries one.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "event.widgets_2erender_2drequested.receiver.StackAlign": {
+        "description": "Cross-axis alignment inside a [`Node::Stack`].",
+        "enum": [
+          "leading",
+          "center",
+          "trailing"
+        ],
+        "type": "string"
+      },
+      "event.widgets_2erender_2drequested.receiver.StackDir": {
+        "description": "Stack layout direction (`\"v\"` vertical, `\"h\"` horizontal).",
+        "enum": [
+          "v",
+          "h"
+        ],
+        "type": "string"
+      },
+      "event.widgets_2erender_2drequested.receiver.TextStyle": {
+        "description": "Typography style for [`Node::Text`].",
+        "enum": [
+          "title",
+          "headline",
+          "body",
+          "caption",
+          "mono"
+        ],
+        "type": "string"
+      },
+      "event.widgets_2erender_2drequested.receiver.Tone": {
+        "description": "Semantic color tone shared by Text, Symbol, and List items.",
+        "enum": [
+          "default",
+          "muted",
+          "accent",
+          "success",
+          "warning",
+          "danger"
+        ],
+        "type": "string"
+      },
+      "event.widgets_2erender_2drequested.receiver.Trend": {
+        "description": "Optional trend direction for [`Node::Metric`].",
+        "enum": [
+          "up",
+          "down",
+          "flat"
+        ],
+        "type": "string"
+      },
+      "event.widgets_2erender_2drequested.receiver.ValuesOrBind": {
+        "anyOf": [
+          {
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "type": "array"
+          },
+          {
+            "type": "string"
+          }
+        ],
+        "description": "Series of values in a [`Node::Sparkline`] — either literal numbers or a `\"{{path}}\"` binding\nresolving to a JSON array of numbers in [`WidgetSnapshot`]."
+      },
+      "event.widgets_2erender_2drequested.receiver.WidgetFamily": {
+        "description": "Supported iOS / iPadOS WidgetKit size families.",
+        "enum": [
+          "small",
+          "medium",
+          "large",
+          "extraLarge",
+          "accessoryCircular",
+          "accessoryRectangular",
+          "accessoryInline"
+        ],
+        "type": "string"
+      },
+      "event.widgets_2erender_2drequested.receiver.WidgetRenderId": {
+        "description": "Correlates a [`WidgetRenderRequested`] event with its [`WidgetRenderAnswer`] replies.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "event.widgets_2erender_2drequested.receiver.WidgetRenderRequested": {
+        "description": "Wire event: an agent `widget_preview` call wants a widget rendered offscreen to PNG.",
+        "properties": {
+          "appearance": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/event.widgets_2erender_2drequested.receiver.Appearance"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "family": {
+            "$ref": "#/components/schemas/event.widgets_2erender_2drequested.receiver.WidgetFamily"
+          },
+          "id": {
+            "$ref": "#/components/schemas/event.widgets_2erender_2drequested.receiver.WidgetRenderId"
+          },
+          "name": {
+            "type": "string"
+          },
+          "session": {
+            "$ref": "#/components/schemas/event.widgets_2erender_2drequested.receiver.SessionId"
+          },
+          "snapshot": {
+            "$ref": "#/components/schemas/event.widgets_2erender_2drequested.receiver.WidgetSnapshot"
+          },
+          "type": {
+            "const": "WidgetRenderRequested",
+            "type": "string"
+          },
+          "widget_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "session",
+          "widget_id",
+          "name",
+          "family",
+          "snapshot",
+          "type"
+        ],
+        "type": "object"
+      },
+      "event.widgets_2erender_2drequested.receiver.WidgetSnapshot": {
+        "description": "Materialized widget snapshot sent to the relay mailbox and rendered by the phone.",
+        "properties": {
+          "data": true,
+          "generated_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "layout": {
+            "$ref": "#/components/schemas/event.widgets_2erender_2drequested.receiver.Node"
+          },
+          "rev": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "stale_after_ms": {
+            "description": "Unix epoch milliseconds after which the widget should indicate staleness.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "widget_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "widget_id",
+          "rev",
+          "generated_ms",
+          "layout",
+          "data",
+          "stale_after_ms"
+        ],
+        "type": "object"
+      },
+      "event.widgets_2erender_2dresolved.output.WidgetRenderId": {
+        "description": "Correlates a [`WidgetRenderRequested`] event with its [`WidgetRenderAnswer`] replies.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "event.widgets_2erender_2dresolved.output.WidgetRenderResolved": {
+        "description": "Wire event: a `widget_preview` request completed or timed out; tear down offscreen mounts.",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/event.widgets_2erender_2dresolved.output.WidgetRenderId"
+          },
+          "type": {
+            "const": "WidgetRenderResolved",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "type"
+        ],
+        "type": "object"
+      },
+      "event.widgets_2erender_2dresolved.receiver.WidgetRenderId": {
+        "description": "Correlates a [`WidgetRenderRequested`] event with its [`WidgetRenderAnswer`] replies.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "event.widgets_2erender_2dresolved.receiver.WidgetRenderResolved": {
+        "description": "Wire event: a `widget_preview` request completed or timed out; tear down offscreen mounts.",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/event.widgets_2erender_2dresolved.receiver.WidgetRenderId"
+          },
+          "type": {
+            "const": "WidgetRenderResolved",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "type"
+        ],
+        "type": "object"
+      },
       "method.a2a.input.ContactPatch": {
         "description": "`contact_update`: each `Some` field replaces the contact's value; `grant` and `revoke`\nchange only the exports they name.",
         "properties": {
@@ -188596,6 +189867,1906 @@
           "threads"
         ],
         "type": "object"
+      },
+      "method.widgets.input.Client": {
+        "description": "Which kind of client rendered the page.",
+        "oneOf": [
+          {
+            "const": "desktop",
+            "description": "The Tauri desktop shell.",
+            "type": "string"
+          },
+          {
+            "const": "web",
+            "description": "A plain browser (dev server or relay-served build).",
+            "type": "string"
+          },
+          {
+            "const": "phone",
+            "description": "The iOS bundle.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.widgets.input.SessionId": {
+        "description": "Identifies a conversation; every event carries one.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "method.widgets.input.WidgetPushRegisterParams": {
+        "description": "Payload sent by the iOS app (`ios-widgets.ts`) when registering a WidgetKit push token.",
+        "properties": {
+          "app": {
+            "description": "iOS app bundle identifier (e.g. `\"io.theuth.ios\"`).",
+            "type": "string"
+          },
+          "sandbox": {
+            "default": false,
+            "description": "True when the token was minted against APNs sandbox.",
+            "type": "boolean"
+          },
+          "token": {
+            "description": "64 lowercase hex APNs WidgetKit push token.",
+            "type": "string"
+          },
+          "topic": {
+            "default": "",
+            "description": "APNs topic (e.g. `\"io.theuth.ios.push-type.widgets\"`).",
+            "type": "string"
+          },
+          "widget_ids": {
+            "default": [],
+            "description": "Widget IDs currently configured on the device (empty registers wildcard `\"*\"`).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "token",
+          "app"
+        ],
+        "type": "object"
+      },
+      "method.widgets.input.WidgetRenderAnswer": {
+        "description": "A client's answer to [`WidgetRenderRequested`].",
+        "oneOf": [
+          {
+            "description": "Extends the timeout from 2 s to 15 s.",
+            "properties": {
+              "client": {
+                "$ref": "#/components/schemas/method.widgets.input.Client"
+              },
+              "kind": {
+                "const": "started",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "client"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Finished rendering; first terminal answer wins.",
+            "properties": {
+              "client": {
+                "$ref": "#/components/schemas/method.widgets.input.Client"
+              },
+              "errors": {
+                "default": [],
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "height": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "kind": {
+                "const": "done",
+                "type": "string"
+              },
+              "png_base64": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "width": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "kind",
+              "width",
+              "height",
+              "client"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Client could not render the widget.",
+            "properties": {
+              "kind": {
+                "const": "failed",
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "reason"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "method.widgets.input.WidgetRenderId": {
+        "description": "Correlates a [`WidgetRenderRequested`] event with its [`WidgetRenderAnswer`] replies.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "method.widgets.output.ButtonIntent": {
+        "description": "Interactive button intent inside [`Node::Button`].",
+        "oneOf": [
+          {
+            "description": "Open a `theuth://` or `https://` URL.",
+            "properties": {
+              "kind": {
+                "const": "open_url",
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "url"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Trigger a declared action on a bound Deck via `deck_interact`.",
+            "properties": {
+              "action": {
+                "type": "string"
+              },
+              "args": true,
+              "deck": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "deck_action",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "deck",
+              "action"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "method.widgets.output.DateStyle": {
+        "description": "SwiftUI `Text(date, style:)` formatting mode for [`Node::Date`].",
+        "enum": [
+          "relative",
+          "time",
+          "date"
+        ],
+        "type": "string"
+      },
+      "method.widgets.output.InteractErrorCode": {
+        "description": "Structured error codes for [`InteractResponse`].",
+        "enum": [
+          "no_approved_script",
+          "revision_mismatch",
+          "undeclared_action",
+          "invalid_args",
+          "busy",
+          "timed_out",
+          "waiting_approval",
+          "paused",
+          "execution_error",
+          "conflict",
+          "not_home"
+        ],
+        "type": "string"
+      },
+      "method.widgets.output.InteractResponse": {
+        "description": "Per-caller response to an interactive Deck action (`deck_interact`).\n`result` is strictly private to the caller; shared broadcasts occur ONLY if Python called `deck_emit`.",
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "cached": {
+            "description": "`true` when returned from the idempotency cache without re-executing Python.",
+            "type": "boolean"
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "error_code": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.widgets.output.InteractErrorCode"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "private": {
+            "description": "Always `true`: return results belong only to this caller and are never broadcast.",
+            "type": "boolean"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "result": true,
+          "run_epoch": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "script_rev": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "request_id",
+          "action",
+          "ok",
+          "private",
+          "cached",
+          "run_epoch",
+          "script_rev"
+        ],
+        "type": "object"
+      },
+      "method.widgets.output.ItemsOrBind": {
+        "anyOf": [
+          {
+            "items": {
+              "$ref": "#/components/schemas/method.widgets.output.ListItem"
+            },
+            "type": "array"
+          },
+          {
+            "type": "string"
+          }
+        ],
+        "description": "Items inside [`Node::List`] — either explicit rows or a `\"{{path}}\"` binding\nresolving to an array of `{title, detail?, tone?}` items in [`WidgetSnapshot`]."
+      },
+      "method.widgets.output.ListItem": {
+        "description": "One row inside [`Node::List`].",
+        "properties": {
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "tone": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.widgets.output.Tone"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "title"
+        ],
+        "type": "object"
+      },
+      "method.widgets.output.Node": {
+        "description": "Closed declarative UI node vocabulary (App Store Guideline 2.5.2 safe: pure data, no code).",
+        "oneOf": [
+          {
+            "properties": {
+              "align": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/method.widgets.output.StackAlign"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "children": {
+                "default": [],
+                "items": {
+                  "$ref": "#/components/schemas/method.widgets.output.Node"
+                },
+                "type": "array"
+              },
+              "dir": {
+                "$ref": "#/components/schemas/method.widgets.output.StackDir"
+              },
+              "gap": {
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "type": {
+                "const": "Stack",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "dir",
+              "children"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "lines": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "style": {
+                "$ref": "#/components/schemas/method.widgets.output.TextStyle"
+              },
+              "text": {
+                "type": "string"
+              },
+              "tone": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/method.widgets.output.Tone"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "type": {
+                "const": "Text",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "text",
+              "style"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "delta": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "label": {
+                "type": "string"
+              },
+              "trend": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/method.widgets.output.Trend"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "type": {
+                "const": "Metric",
+                "type": "string"
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "label",
+              "value"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "label": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "max": {
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "min": {
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "type": {
+                "const": "Gauge",
+                "type": "string"
+              },
+              "value": {
+                "$ref": "#/components/schemas/method.widgets.output.NumberOrBind"
+              }
+            },
+            "required": [
+              "type",
+              "value"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "type": {
+                "const": "Sparkline",
+                "type": "string"
+              },
+              "values": {
+                "$ref": "#/components/schemas/method.widgets.output.ValuesOrBind"
+              }
+            },
+            "required": [
+              "type",
+              "values"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "items": {
+                "$ref": "#/components/schemas/method.widgets.output.ItemsOrBind"
+              },
+              "max": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "type": {
+                "const": "List",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "items"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "tone": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/method.widgets.output.Tone"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "type": {
+                "const": "Symbol",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "name"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "type": {
+                "const": "Spacer",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "type": {
+                "const": "Divider",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "intent": {
+                "$ref": "#/components/schemas/method.widgets.output.ButtonIntent"
+              },
+              "label": {
+                "type": "string"
+              },
+              "symbol": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "type": {
+                "const": "Button",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "label",
+              "intent"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Rendered natively with SwiftUI `Text(date, style:)` so countdowns/clocks tick without refresh.",
+            "properties": {
+              "date": {
+                "type": "string"
+              },
+              "style": {
+                "$ref": "#/components/schemas/method.widgets.output.DateStyle"
+              },
+              "type": {
+                "const": "Date",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "date",
+              "style"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "method.widgets.output.NumberOrBind": {
+        "anyOf": [
+          {
+            "format": "double",
+            "type": "number"
+          },
+          {
+            "type": "string"
+          }
+        ],
+        "description": "Numeric value in a [`Node::Gauge`] — either a literal number or a `\"{{path}}\"` binding\nresolved to a concrete `Number` in [`WidgetSnapshot`]."
+      },
+      "method.widgets.output.StackAlign": {
+        "description": "Cross-axis alignment inside a [`Node::Stack`].",
+        "enum": [
+          "leading",
+          "center",
+          "trailing"
+        ],
+        "type": "string"
+      },
+      "method.widgets.output.StackDir": {
+        "description": "Stack layout direction (`\"v\"` vertical, `\"h\"` horizontal).",
+        "enum": [
+          "v",
+          "h"
+        ],
+        "type": "string"
+      },
+      "method.widgets.output.TextStyle": {
+        "description": "Typography style for [`Node::Text`].",
+        "enum": [
+          "title",
+          "headline",
+          "body",
+          "caption",
+          "mono"
+        ],
+        "type": "string"
+      },
+      "method.widgets.output.Tone": {
+        "description": "Semantic color tone shared by Text, Symbol, and List items.",
+        "enum": [
+          "default",
+          "muted",
+          "accent",
+          "success",
+          "warning",
+          "danger"
+        ],
+        "type": "string"
+      },
+      "method.widgets.output.Trend": {
+        "description": "Optional trend direction for [`Node::Metric`].",
+        "enum": [
+          "up",
+          "down",
+          "flat"
+        ],
+        "type": "string"
+      },
+      "method.widgets.output.ValuesOrBind": {
+        "anyOf": [
+          {
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "type": "array"
+          },
+          {
+            "type": "string"
+          }
+        ],
+        "description": "Series of values in a [`Node::Sparkline`] — either literal numbers or a `\"{{path}}\"` binding\nresolving to a JSON array of numbers in [`WidgetSnapshot`]."
+      },
+      "method.widgets.output.WidgetDataSource": {
+        "anyOf": [
+          {
+            "properties": {
+              "deck": {
+                "description": "Deck identifier (e.g. `\"theuth-ci\"` or `\"dk_...\"`).",
+                "type": "string"
+              },
+              "key": {
+                "description": "Optional dot path inside the deck frame (empty/omitted = whole frame).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "deck"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "static": true
+            },
+            "required": [
+              "static"
+            ],
+            "type": "object"
+          }
+        ],
+        "description": "Data binding for a [`WidgetSpec`]: either a live Deck frame slice or static JSON data."
+      },
+      "method.widgets.output.WidgetFamily": {
+        "description": "Supported iOS / iPadOS WidgetKit size families.",
+        "enum": [
+          "small",
+          "medium",
+          "large",
+          "extraLarge",
+          "accessoryCircular",
+          "accessoryRectangular",
+          "accessoryInline"
+        ],
+        "type": "string"
+      },
+      "method.widgets.output.WidgetRefresh": {
+        "description": "Refresh cadence and push rate-limit configuration.",
+        "properties": {
+          "min_interval_secs": {
+            "default": 900,
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "min_interval_secs"
+        ],
+        "type": "object"
+      },
+      "method.widgets.output.WidgetSnapshot": {
+        "description": "Materialized widget snapshot sent to the relay mailbox and rendered by the phone.",
+        "properties": {
+          "data": true,
+          "generated_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "layout": {
+            "$ref": "#/components/schemas/method.widgets.output.Node"
+          },
+          "rev": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "stale_after_ms": {
+            "description": "Unix epoch milliseconds after which the widget should indicate staleness.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "widget_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "widget_id",
+          "rev",
+          "generated_ms",
+          "layout",
+          "data",
+          "stale_after_ms"
+        ],
+        "type": "object"
+      },
+      "method.widgets.output.WidgetSpec": {
+        "description": "Declarative widget specification stored by the engine and synced across the mesh.",
+        "properties": {
+          "created_by": {
+            "default": "",
+            "description": "Session ID that authored this widget.",
+            "type": "string"
+          },
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.widgets.output.WidgetDataSource"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Live Deck binding, static JSON payload, or `None`."
+          },
+          "families": {
+            "description": "Supported WidgetKit size families.",
+            "items": {
+              "$ref": "#/components/schemas/method.widgets.output.WidgetFamily"
+            },
+            "type": "array"
+          },
+          "id": {
+            "description": "Stable identifier of the form `\"w_<26-char Crockford Base32 ULID>\"`.",
+            "type": "string"
+          },
+          "layout": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.widgets.output.Node"
+              }
+            ],
+            "description": "Root declarative layout tree."
+          },
+          "name": {
+            "description": "User-visible widget name shown in the iOS Edit Widget picker and desktop UI.",
+            "type": "string"
+          },
+          "refresh": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.widgets.output.WidgetRefresh"
+              }
+            ],
+            "default": {
+              "min_interval_secs": 900
+            },
+            "description": "Refresh cadence and push rate limiting."
+          },
+          "rev": {
+            "description": "Monotonic revision counter (1 on create, +1 on every update).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "tap": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.widgets.output.WidgetTap"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional deep link opened when tapping the widget background."
+          },
+          "updated_ms": {
+            "description": "Last modification timestamp (Unix epoch milliseconds).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "rev",
+          "families",
+          "layout",
+          "data",
+          "refresh",
+          "tap",
+          "created_by",
+          "updated_ms"
+        ],
+        "type": "object"
+      },
+      "method.widgets.output.WidgetSummary": {
+        "description": "Summary combining a [`WidgetSpec`] (flattened at top level for direct `WidgetSpec` wire\ncompatibility with `ios-widgets.ts`) with local push/snapshot telemetry for UI and RPC lists.",
+        "properties": {
+          "created_by": {
+            "default": "",
+            "description": "Session ID that authored this widget.",
+            "type": "string"
+          },
+          "daily_budget": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.widgets.output.WidgetDataSource"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Live Deck binding, static JSON payload, or `None`."
+          },
+          "families": {
+            "description": "Supported WidgetKit size families.",
+            "items": {
+              "$ref": "#/components/schemas/method.widgets.output.WidgetFamily"
+            },
+            "type": "array"
+          },
+          "id": {
+            "description": "Stable identifier of the form `\"w_<26-char Crockford Base32 ULID>\"`.",
+            "type": "string"
+          },
+          "last_error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_push_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "last_snapshot_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "latest_snapshot": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.widgets.output.WidgetSnapshot"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "layout": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.widgets.output.Node"
+              }
+            ],
+            "description": "Root declarative layout tree."
+          },
+          "name": {
+            "description": "User-visible widget name shown in the iOS Edit Widget picker and desktop UI.",
+            "type": "string"
+          },
+          "pushes_today": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "refresh": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.widgets.output.WidgetRefresh"
+              }
+            ],
+            "default": {
+              "min_interval_secs": 900
+            },
+            "description": "Refresh cadence and push rate limiting."
+          },
+          "rev": {
+            "description": "Monotonic revision counter (1 on create, +1 on every update).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "tap": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.widgets.output.WidgetTap"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional deep link opened when tapping the widget background."
+          },
+          "updated_ms": {
+            "description": "Last modification timestamp (Unix epoch milliseconds).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "rev",
+          "families",
+          "layout",
+          "data",
+          "refresh",
+          "tap",
+          "created_by",
+          "updated_ms",
+          "pushes_today",
+          "daily_budget"
+        ],
+        "type": "object"
+      },
+      "method.widgets.output.WidgetTap": {
+        "description": "Whole-widget tap target (`widgetURL`).",
+        "properties": {
+          "open": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "open"
+        ],
+        "type": "object"
+      },
+      "method.widgets.receiver.ButtonIntent": {
+        "description": "Interactive button intent inside [`Node::Button`].",
+        "oneOf": [
+          {
+            "description": "Open a `theuth://` or `https://` URL.",
+            "properties": {
+              "kind": {
+                "const": "open_url",
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "url"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Trigger a declared action on a bound Deck via `deck_interact`.",
+            "properties": {
+              "action": {
+                "type": "string"
+              },
+              "args": true,
+              "deck": {
+                "type": "string"
+              },
+              "kind": {
+                "const": "deck_action",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "deck",
+              "action"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "method.widgets.receiver.DateStyle": {
+        "description": "SwiftUI `Text(date, style:)` formatting mode for [`Node::Date`].",
+        "enum": [
+          "relative",
+          "time",
+          "date"
+        ],
+        "type": "string"
+      },
+      "method.widgets.receiver.InteractErrorCode": {
+        "description": "Structured error codes for [`InteractResponse`].",
+        "enum": [
+          "no_approved_script",
+          "revision_mismatch",
+          "undeclared_action",
+          "invalid_args",
+          "busy",
+          "timed_out",
+          "waiting_approval",
+          "paused",
+          "execution_error",
+          "conflict",
+          "not_home"
+        ],
+        "type": "string"
+      },
+      "method.widgets.receiver.InteractResponse": {
+        "description": "Per-caller response to an interactive Deck action (`deck_interact`).\n`result` is strictly private to the caller; shared broadcasts occur ONLY if Python called `deck_emit`.",
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "cached": {
+            "description": "`true` when returned from the idempotency cache without re-executing Python.",
+            "type": "boolean"
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "error_code": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.widgets.receiver.InteractErrorCode"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "private": {
+            "description": "Always `true`: return results belong only to this caller and are never broadcast.",
+            "type": "boolean"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "result": true,
+          "run_epoch": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "script_rev": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "request_id",
+          "action",
+          "ok",
+          "private",
+          "cached",
+          "run_epoch",
+          "script_rev"
+        ],
+        "type": "object"
+      },
+      "method.widgets.receiver.ItemsOrBind": {
+        "anyOf": [
+          {
+            "items": {
+              "$ref": "#/components/schemas/method.widgets.receiver.ListItem"
+            },
+            "type": "array"
+          },
+          {
+            "type": "string"
+          }
+        ],
+        "description": "Items inside [`Node::List`] — either explicit rows or a `\"{{path}}\"` binding\nresolving to an array of `{title, detail?, tone?}` items in [`WidgetSnapshot`]."
+      },
+      "method.widgets.receiver.ListItem": {
+        "description": "One row inside [`Node::List`].",
+        "properties": {
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "tone": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.widgets.receiver.Tone"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "title"
+        ],
+        "type": "object"
+      },
+      "method.widgets.receiver.Node": {
+        "description": "Closed declarative UI node vocabulary (App Store Guideline 2.5.2 safe: pure data, no code).",
+        "oneOf": [
+          {
+            "properties": {
+              "align": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/method.widgets.receiver.StackAlign"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "children": {
+                "default": [],
+                "items": {
+                  "$ref": "#/components/schemas/method.widgets.receiver.Node"
+                },
+                "type": "array"
+              },
+              "dir": {
+                "$ref": "#/components/schemas/method.widgets.receiver.StackDir"
+              },
+              "gap": {
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "type": {
+                "const": "Stack",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "dir"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "lines": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "style": {
+                "$ref": "#/components/schemas/method.widgets.receiver.TextStyle"
+              },
+              "text": {
+                "type": "string"
+              },
+              "tone": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/method.widgets.receiver.Tone"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "type": {
+                "const": "Text",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "text",
+              "style"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "delta": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "label": {
+                "type": "string"
+              },
+              "trend": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/method.widgets.receiver.Trend"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "type": {
+                "const": "Metric",
+                "type": "string"
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "label",
+              "value"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "label": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "max": {
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "min": {
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "type": {
+                "const": "Gauge",
+                "type": "string"
+              },
+              "value": {
+                "$ref": "#/components/schemas/method.widgets.receiver.NumberOrBind"
+              }
+            },
+            "required": [
+              "type",
+              "value"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "type": {
+                "const": "Sparkline",
+                "type": "string"
+              },
+              "values": {
+                "$ref": "#/components/schemas/method.widgets.receiver.ValuesOrBind"
+              }
+            },
+            "required": [
+              "type",
+              "values"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "items": {
+                "$ref": "#/components/schemas/method.widgets.receiver.ItemsOrBind"
+              },
+              "max": {
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "type": {
+                "const": "List",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "items"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "tone": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/method.widgets.receiver.Tone"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "type": {
+                "const": "Symbol",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "name"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "type": {
+                "const": "Spacer",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "type": {
+                "const": "Divider",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "intent": {
+                "$ref": "#/components/schemas/method.widgets.receiver.ButtonIntent"
+              },
+              "label": {
+                "type": "string"
+              },
+              "symbol": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "type": {
+                "const": "Button",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "label",
+              "intent"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "Rendered natively with SwiftUI `Text(date, style:)` so countdowns/clocks tick without refresh.",
+            "properties": {
+              "date": {
+                "type": "string"
+              },
+              "style": {
+                "$ref": "#/components/schemas/method.widgets.receiver.DateStyle"
+              },
+              "type": {
+                "const": "Date",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "date",
+              "style"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "method.widgets.receiver.NumberOrBind": {
+        "anyOf": [
+          {
+            "format": "double",
+            "type": "number"
+          },
+          {
+            "type": "string"
+          }
+        ],
+        "description": "Numeric value in a [`Node::Gauge`] — either a literal number or a `\"{{path}}\"` binding\nresolved to a concrete `Number` in [`WidgetSnapshot`]."
+      },
+      "method.widgets.receiver.StackAlign": {
+        "description": "Cross-axis alignment inside a [`Node::Stack`].",
+        "enum": [
+          "leading",
+          "center",
+          "trailing"
+        ],
+        "type": "string"
+      },
+      "method.widgets.receiver.StackDir": {
+        "description": "Stack layout direction (`\"v\"` vertical, `\"h\"` horizontal).",
+        "enum": [
+          "v",
+          "h"
+        ],
+        "type": "string"
+      },
+      "method.widgets.receiver.TextStyle": {
+        "description": "Typography style for [`Node::Text`].",
+        "enum": [
+          "title",
+          "headline",
+          "body",
+          "caption",
+          "mono"
+        ],
+        "type": "string"
+      },
+      "method.widgets.receiver.Tone": {
+        "description": "Semantic color tone shared by Text, Symbol, and List items.",
+        "enum": [
+          "default",
+          "muted",
+          "accent",
+          "success",
+          "warning",
+          "danger"
+        ],
+        "type": "string"
+      },
+      "method.widgets.receiver.Trend": {
+        "description": "Optional trend direction for [`Node::Metric`].",
+        "enum": [
+          "up",
+          "down",
+          "flat"
+        ],
+        "type": "string"
+      },
+      "method.widgets.receiver.ValuesOrBind": {
+        "anyOf": [
+          {
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "type": "array"
+          },
+          {
+            "type": "string"
+          }
+        ],
+        "description": "Series of values in a [`Node::Sparkline`] — either literal numbers or a `\"{{path}}\"` binding\nresolving to a JSON array of numbers in [`WidgetSnapshot`]."
+      },
+      "method.widgets.receiver.WidgetDataSource": {
+        "anyOf": [
+          {
+            "properties": {
+              "deck": {
+                "description": "Deck identifier (e.g. `\"theuth-ci\"` or `\"dk_...\"`).",
+                "type": "string"
+              },
+              "key": {
+                "description": "Optional dot path inside the deck frame (empty/omitted = whole frame).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "deck"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "static": true
+            },
+            "required": [
+              "static"
+            ],
+            "type": "object"
+          }
+        ],
+        "description": "Data binding for a [`WidgetSpec`]: either a live Deck frame slice or static JSON data."
+      },
+      "method.widgets.receiver.WidgetFamily": {
+        "description": "Supported iOS / iPadOS WidgetKit size families.",
+        "enum": [
+          "small",
+          "medium",
+          "large",
+          "extraLarge",
+          "accessoryCircular",
+          "accessoryRectangular",
+          "accessoryInline"
+        ],
+        "type": "string"
+      },
+      "method.widgets.receiver.WidgetRefresh": {
+        "description": "Refresh cadence and push rate-limit configuration.",
+        "properties": {
+          "min_interval_secs": {
+            "default": 900,
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "method.widgets.receiver.WidgetSnapshot": {
+        "description": "Materialized widget snapshot sent to the relay mailbox and rendered by the phone.",
+        "properties": {
+          "data": true,
+          "generated_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "layout": {
+            "$ref": "#/components/schemas/method.widgets.receiver.Node"
+          },
+          "rev": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "stale_after_ms": {
+            "description": "Unix epoch milliseconds after which the widget should indicate staleness.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "widget_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "widget_id",
+          "rev",
+          "generated_ms",
+          "layout",
+          "data",
+          "stale_after_ms"
+        ],
+        "type": "object"
+      },
+      "method.widgets.receiver.WidgetSpec": {
+        "description": "Declarative widget specification stored by the engine and synced across the mesh.",
+        "properties": {
+          "created_by": {
+            "default": "",
+            "description": "Session ID that authored this widget.",
+            "type": "string"
+          },
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.widgets.receiver.WidgetDataSource"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Live Deck binding, static JSON payload, or `None`."
+          },
+          "families": {
+            "description": "Supported WidgetKit size families.",
+            "items": {
+              "$ref": "#/components/schemas/method.widgets.receiver.WidgetFamily"
+            },
+            "type": "array"
+          },
+          "id": {
+            "description": "Stable identifier of the form `\"w_<26-char Crockford Base32 ULID>\"`.",
+            "type": "string"
+          },
+          "layout": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.widgets.receiver.Node"
+              }
+            ],
+            "description": "Root declarative layout tree."
+          },
+          "name": {
+            "description": "User-visible widget name shown in the iOS Edit Widget picker and desktop UI.",
+            "type": "string"
+          },
+          "refresh": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.widgets.receiver.WidgetRefresh"
+              }
+            ],
+            "default": {
+              "min_interval_secs": 900
+            },
+            "description": "Refresh cadence and push rate limiting."
+          },
+          "rev": {
+            "description": "Monotonic revision counter (1 on create, +1 on every update).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "tap": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.widgets.receiver.WidgetTap"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional deep link opened when tapping the widget background."
+          },
+          "updated_ms": {
+            "description": "Last modification timestamp (Unix epoch milliseconds).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "rev",
+          "families",
+          "layout",
+          "updated_ms"
+        ],
+        "type": "object"
+      },
+      "method.widgets.receiver.WidgetSummary": {
+        "description": "Summary combining a [`WidgetSpec`] (flattened at top level for direct `WidgetSpec` wire\ncompatibility with `ios-widgets.ts`) with local push/snapshot telemetry for UI and RPC lists.",
+        "properties": {
+          "created_by": {
+            "default": "",
+            "description": "Session ID that authored this widget.",
+            "type": "string"
+          },
+          "daily_budget": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.widgets.receiver.WidgetDataSource"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Live Deck binding, static JSON payload, or `None`."
+          },
+          "families": {
+            "description": "Supported WidgetKit size families.",
+            "items": {
+              "$ref": "#/components/schemas/method.widgets.receiver.WidgetFamily"
+            },
+            "type": "array"
+          },
+          "id": {
+            "description": "Stable identifier of the form `\"w_<26-char Crockford Base32 ULID>\"`.",
+            "type": "string"
+          },
+          "last_error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_push_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "last_snapshot_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "latest_snapshot": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.widgets.receiver.WidgetSnapshot"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "layout": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.widgets.receiver.Node"
+              }
+            ],
+            "description": "Root declarative layout tree."
+          },
+          "name": {
+            "description": "User-visible widget name shown in the iOS Edit Widget picker and desktop UI.",
+            "type": "string"
+          },
+          "pushes_today": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "refresh": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.widgets.receiver.WidgetRefresh"
+              }
+            ],
+            "default": {
+              "min_interval_secs": 900
+            },
+            "description": "Refresh cadence and push rate limiting."
+          },
+          "rev": {
+            "description": "Monotonic revision counter (1 on create, +1 on every update).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "tap": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.widgets.receiver.WidgetTap"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional deep link opened when tapping the widget background."
+          },
+          "updated_ms": {
+            "description": "Last modification timestamp (Unix epoch milliseconds).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "rev",
+          "families",
+          "layout",
+          "updated_ms",
+          "pushes_today",
+          "daily_budget"
+        ],
+        "type": "object"
+      },
+      "method.widgets.receiver.WidgetTap": {
+        "description": "Whole-widget tap target (`widgetURL`).",
+        "properties": {
+          "open": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
       }
     }
   },
@@ -190131,6 +193302,55 @@
       "x-theuth-audience": "owner",
       "x-theuth-namedParams": true,
       "x-theuth-owner": "artifact"
+    },
+    {
+      "name": "answer_widget_render",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "id",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.widgets.input.WidgetRenderId"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "answer",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.widgets.input.WidgetRenderAnswer"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "session",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.widgets.input.SessionId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "boolean"
+        },
+        "x-theuth-receiverSchema": {
+          "type": "boolean"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "widgets"
     },
     {
       "name": "app_call_status",
@@ -222685,6 +225905,294 @@
       "x-theuth-owner": "document"
     },
     {
+      "name": "widget_action",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "widget_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": [
+            "widgetId"
+          ]
+        },
+        {
+          "name": "deck_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": [
+            "deckId"
+          ]
+        },
+        {
+          "name": "action",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "args",
+          "required": false,
+          "schema": true,
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.widgets.output.InteractResponse"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.widgets.receiver.InteractResponse"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "widgets"
+    },
+    {
+      "name": "widget_delete",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "boolean"
+        },
+        "x-theuth-receiverSchema": {
+          "type": "boolean"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "widgets"
+    },
+    {
+      "name": "widget_get",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/method.widgets.output.WidgetSummary"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "x-theuth-receiverSchema": {
+          "anyOf": [
+            {
+              "$ref": "#/components/schemas/method.widgets.receiver.WidgetSummary"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "widgets"
+    },
+    {
+      "name": "widget_list",
+      "paramStructure": "by-position",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "items": {
+            "$ref": "#/components/schemas/method.widgets.output.WidgetSummary"
+          },
+          "type": "array"
+        },
+        "x-theuth-receiverSchema": {
+          "items": {
+            "$ref": "#/components/schemas/method.widgets.receiver.WidgetSummary"
+          },
+          "type": "array"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "widgets"
+    },
+    {
+      "name": "widget_push_register",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "params",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.widgets.input.WidgetPushRegisterParams"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "boolean"
+        },
+        "x-theuth-receiverSchema": {
+          "type": "boolean"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "widgets"
+    },
+    {
+      "name": "widget_register_push_token",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "device_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": [
+            "deviceId"
+          ]
+        },
+        {
+          "name": "widget_id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": [
+            "widgetId"
+          ]
+        },
+        {
+          "name": "push_token",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": [
+            "pushToken"
+          ]
+        },
+        {
+          "name": "app_id",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": [
+            "appId"
+          ]
+        },
+        {
+          "name": "sandbox",
+          "required": false,
+          "schema": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "boolean"
+        },
+        "x-theuth-receiverSchema": {
+          "type": "boolean"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "widgets"
+    },
+    {
+      "name": "widget_snapshot",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.widgets.output.WidgetSnapshot"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.widgets.receiver.WidgetSnapshot"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "widgets"
+    },
+    {
+      "name": "widget_specs_sync",
+      "paramStructure": "by-position",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "items": {
+            "$ref": "#/components/schemas/method.widgets.output.WidgetSpec"
+          },
+          "type": "array"
+        },
+        "x-theuth-receiverSchema": {
+          "items": {
+            "$ref": "#/components/schemas/method.widgets.receiver.WidgetSpec"
+          },
+          "type": "array"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "widgets"
+    },
+    {
       "name": "window_close",
       "paramStructure": "by-position",
       "params": [
@@ -224556,6 +228064,39 @@
         },
         "topic": "whatsapp.events",
         "version": 1
+      },
+      {
+        "exposure": "internal",
+        "receiverSchema": {
+          "$ref": "#/components/schemas/event.widgets_2echanged.receiver.WidgetChanged"
+        },
+        "schema": {
+          "$ref": "#/components/schemas/event.widgets_2echanged.output.WidgetChanged"
+        },
+        "topic": "widgets.changed",
+        "version": 1
+      },
+      {
+        "exposure": "internal",
+        "receiverSchema": {
+          "$ref": "#/components/schemas/event.widgets_2erender_2drequested.receiver.WidgetRenderRequested"
+        },
+        "schema": {
+          "$ref": "#/components/schemas/event.widgets_2erender_2drequested.output.WidgetRenderRequested"
+        },
+        "topic": "widgets.render-requested",
+        "version": 1
+      },
+      {
+        "exposure": "internal",
+        "receiverSchema": {
+          "$ref": "#/components/schemas/event.widgets_2erender_2dresolved.receiver.WidgetRenderResolved"
+        },
+        "schema": {
+          "$ref": "#/components/schemas/event.widgets_2erender_2dresolved.output.WidgetRenderResolved"
+        },
+        "topic": "widgets.render-resolved",
+        "version": 1
       }
     ],
     "plugins": [
@@ -224608,7 +228149,8 @@
       "web",
       "webhooks",
       "webprofile",
-      "whatsapp"
+      "whatsapp",
+      "widgets"
     ],
     "protocolVersion": {
       "major": 1,

@@ -287,9 +287,9 @@ pub const CATEGORIES: &[CategoryDef] = &[
     CategoryDef {
         id: "decks",
         label: "Decks",
-        description: "Create, edit, script and show collaborative decks",
+        description: "Create, edit, script and show collaborative decks and widgets",
         exact: &["show_deck"],
-        prefixes: &["deck_"],
+        prefixes: &["deck_", "widget_"],
     },
     CategoryDef {
         id: "whiteboards",

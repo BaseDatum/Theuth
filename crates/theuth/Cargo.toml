@@ -16,6 +16,7 @@ platform = { workspace = true }
 tools = { workspace = true }
 document = { workspace = true }
 decks = { workspace = true }
+widgets = { workspace = true }
 environments = { workspace = true }  # 232
 guard = { workspace = true }  # 232
 knowledge = { workspace = true }

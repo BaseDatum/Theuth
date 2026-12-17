@@ -25821,6 +25821,7 @@ dependencies = [
  "webhooks",
  "webprofile",
  "whatsapp",
+ "widgets",
  "wire",
  "zeroize",
 ]
@@ -29626,6 +29627,50 @@ name = "widestring"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "72069c3113ab32ab29e5584db3c6ec55d416895e60715417b5b883a357c3e471"
+
+[[package]]
+name = "widgets"
+version = "0.1.0"
+dependencies = [
+ "agent",
+ "anyhow",
+ "artifact",
+ "async-trait",
+ "base64 0.23.1",
+ "chacha20poly1305 0.11.0",
+ "chrono",
+ "decks",
+ "document",
+ "figment",
+ "hex",
+ "jsonrpsee",
+ "kameo",
+ "link",
+ "parking_lot 0.12.5",
+ "platform",
+ "rand 0.10.3",
+ "replica",
+ "reqwest 0.13.5",
+ "rpc-core",
+ "rpc-core-macros",
+ "runtime",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "snow",
+ "sqlx",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "tools",
+ "tracing",
+ "url",
+ "uuid",
+ "wire",
+ "wiremock",
+]
 
 [[package]]
 name = "wild"

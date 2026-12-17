@@ -108,6 +108,7 @@ dreaming = { path = "crates/dreaming" }  # nightly own-context routine: knowledg
 autoresearch = { path = "crates/autoresearch" }  # measured experiment loop: noise gate, evaluator custody, git ratchet (140)
 cells = { path = "crates/cells" }  # user-run code cells: kernels, run store, RPC (171)
 decks = { path = "crates/decks" }  # native collaborative live Decks (229)
+widgets = { path = "crates/widgets" }  # agent-made declarative iOS widgets (T-820)
 environments = { path = "crates/environments" }  # toggleable per-session access bundles (232)
 guard = { path = "crates/guard" }  # OS sandbox + filtering proxy for guard: sandboxed (232)
 access-rules = { path = "crates/access-rules" }  # shared path/host access matcher (232 §19.2)
