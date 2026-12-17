@@ -1,7 +1,7 @@
 //! The IFC operations.
 
 use crate::geom::{self, Bbox, Geometry, class_color, hex, round3};
-use crate::model::{Element, Model, is_spatial_container};
+use crate::model::{Element, Model, is_spatial_container, lookup_schema};
 use formats::mesh::{Mesh, render_png, render_png_framed, write_glb};
 use formats::{Ctx, FmtError, OpResult, Output};
 use serde_json::{Map, Value, json};
@@ -256,12 +256,13 @@ pub fn inspect(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtErro
         .collect();
 
     let project = m.dm.entities.iter().find(|e| e.type_name == "IFCPROJECT");
-    let types = m.dm.entities.iter().filter(|e| ifc_lite_core::is_subtype_of_for_schema(schema_or_ifc4(&m.schema), &e.type_name, "IFCTYPEOBJECT")).count();
+    let types = m.dm.entities.iter().filter(|e| ifc_lite_core::is_subtype_of_for_schema(lookup_schema(&m.schema), &e.type_name, "IFCTYPEOBJECT")).count();
     let materials = m.dm.entities.iter().filter(|e| e.type_name == "IFCMATERIAL").count();
 
     let summary = json!({
         "file": {"path": path.display().to_string(), "size_bytes": m.file_size, "entity_count": m.dm.entities.len()},
         "schema": m.schema,
+        "encoding": m.source.label(),
         "header": {
             "originating_system": m.header.originating_system,
             "preprocessor": m.header.preprocessor,
@@ -287,10 +288,6 @@ pub fn inspect(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtErro
         "spatial_tree": tree,
     });
     Ok(OpResult { summary, outputs: Vec::new(), truncated })
-}
-
-fn schema_or_ifc4(s: &str) -> &str {
-    if ifc_lite_core::SchemaVersion::from_file_schema(s).is_some() { s } else { "IFC4" }
 }
 
 fn spatial_json(m: &Model, id: u32, depth: u16, gid_of: &HashMap<u32, &str>, budget: &mut usize, full: bool) -> Value {
@@ -639,7 +636,7 @@ pub fn render(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError
     let all = frame_all(args)?;
     let m = Model::load(path)?;
     ctx.check_deadline()?;
-    let g = Geometry::build(&m.bytes);
+    let g = Geometry::for_model(&m)?;
     ctx.check_deadline()?;
     let scene = build_scene(&m, &g, &filter, by_style, all);
     if scene.meshes.is_empty() {
@@ -680,7 +677,7 @@ pub fn convert(ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpResul
         "glb" => {
             let by_style = args.get("color_by").and_then(Value::as_str) == Some("style");
             let filter = Filter::from_args(args, true)?;
-            let g = Geometry::build(&m.bytes);
+            let g = Geometry::for_model(&m)?;
             ctx.check_deadline()?;
             let scene = build_scene(&m, &g, &filter, by_style, true);
             if scene.meshes.is_empty() {
@@ -728,7 +725,18 @@ pub fn convert(ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpResul
                 truncated: false,
             })
         }
-        other => Err(FmtError::Unsupported(format!("convert ifc -> {other}; supported: glb, csv, json"))),
+        "ifcjson" => {
+            let doc = crate::export::ifcjson(&m);
+            let out = ctx.out_path(&stem(path), "ifcjson.json");
+            std::fs::write(&out, crate::export::to_text(&doc))?;
+            let n = doc["data"].as_array().map(Vec::len).unwrap_or(0);
+            Ok(OpResult {
+                summary: json!({"objects": n, "schema": doc["schemaIdentifier"], "note": "ifcJSON carries the spatial tree, elements, attributes, property sets and quantities; geometry is not written."}),
+                outputs: vec![Output::file(out)],
+                truncated: false,
+            })
+        }
+        other => Err(FmtError::Unsupported(format!("convert ifc -> {other}; supported: glb, csv, json, ifcjson"))),
     }
 }
 
@@ -766,15 +774,17 @@ pub fn diff(ctx: &Ctx, a: &Path, b: &Path, args: &Value) -> Result<OpResult, Fmt
     ctx.check_deadline()?;
     let mb = Model::load(b)?;
     ctx.check_deadline()?;
-    let (ga, gb) = if cmp_geom {
-        let ga = Geometry::build(&ma.bytes);
+    // Geometry needs both sides tessellated (STEP or IFCX); ifcJSON/ifcXML compare data only.
+    let (ga, gb) = if cmp_geom && ma.has_geometry() && mb.has_geometry() {
+        let ga = Geometry::for_model(&ma)?;
         ctx.check_deadline()?;
-        let gb = Geometry::build(&mb.bytes);
+        let gb = Geometry::for_model(&mb)?;
         ctx.check_deadline()?;
         (Some(ga), Some(gb))
     } else {
         (None, None)
     };
+    let cmp_geom = ga.is_some();
     let bbox_a = ga.as_ref().map(|g| g.element_bounds()).unwrap_or_default();
     let bbox_b = gb.as_ref().map(|g| g.element_bounds()).unwrap_or_default();
 

@@ -6,6 +6,7 @@ use ifc_lite_processing::{ProcessingResult, process_geometry};
 use std::collections::HashMap;
 
 /// One tessellated piece of an element, positions in IFC world metres (Z up).
+#[derive(Clone)]
 pub struct WorldMesh {
     pub express_id: u32,
     pub class: String,
@@ -22,6 +23,18 @@ pub struct Geometry {
 }
 
 impl Geometry {
+    /// Tessellate STEP with ifc-lite, or take the meshes IFCX carries.
+    pub fn for_model(m: &crate::model::Model) -> Result<Self, formats::FmtError> {
+        match (&m.meshes, m.source) {
+            (Some(meshes), _) => Ok(Self { meshes: meshes.clone() }),
+            (None, crate::model::Source::Step) => Ok(Self::build(&m.bytes)),
+            (None, s) => Err(formats::FmtError::Unsupported(format!(
+                "{} carries no tessellated geometry this tool can mesh (render/glb need .ifc or .ifcx); inspect, query, convert to csv/json/ifcjson and data diff work",
+                s.label()
+            ))),
+        }
+    }
+
     pub fn build(bytes: &[u8]) -> Self {
         let r: ProcessingResult = process_geometry(bytes);
         let to_world = r.frame.world_mapper();

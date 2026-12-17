@@ -39,11 +39,33 @@ pub struct Element {
     pub set_ids: Vec<u32>,
 }
 
+/// The encoding a model was read from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    Step,
+    Ifcx,
+    IfcJson,
+    IfcXml,
+}
+
+impl Source {
+    pub fn label(self) -> &'static str {
+        match self {
+            Source::Step => "step",
+            Source::Ifcx => "ifcx",
+            Source::IfcJson => "ifcjson",
+            Source::IfcXml => "ifcxml",
+        }
+    }
+}
+
 pub struct Model {
+    /// STEP bytes (empty for the JSON/XML encodings).
     pub bytes: Vec<u8>,
+    pub source: Source,
     pub file_size: u64,
     pub header: Header,
-    /// The schema identifier the file declares (`IFC2X3`, `IFC4`, `IFC4X3_ADD2`).
+    /// The schema identifier the file declares (`IFC2X3`, `IFC4`, `IFC4X3_ADD2`, `IFCX`).
     pub schema: String,
     pub dm: DataModel,
     pub elements: Vec<Element>,
@@ -51,6 +73,19 @@ pub struct Model {
     pub psets: HashMap<u32, usize>,
     pub qsets: HashMap<u32, usize>,
     pub nodes: HashMap<u32, usize>,
+    /// Meshes an encoding carries itself (IFCX); STEP is tessellated on demand.
+    pub meshes: Option<Vec<crate::geom::WorldMesh>>,
+}
+
+/// A schema token ifc-lite's schema registry knows, for subtype lookups.
+pub fn lookup_schema(schema: &str) -> &str {
+    if ifc_lite_core::SchemaVersion::from_file_schema(schema).is_some() {
+        schema
+    } else if schema.starts_with("IFCX") || schema.starts_with("IFC5") {
+        "IFC4X3_ADD2"
+    } else {
+        "IFC4"
+    }
 }
 
 pub fn read_bytes(path: &Path) -> Result<Vec<u8>, FmtError> {
@@ -71,6 +106,12 @@ impl Model {
     pub fn load(path: &Path) -> Result<Self, FmtError> {
         let file_size = std::fs::metadata(path)?.len();
         let bytes = read_bytes(path)?;
+        let start = bytes.iter().position(|b| !b.is_ascii_whitespace() && !matches!(b, 0xEF | 0xBB | 0xBF)).unwrap_or(0);
+        match bytes.get(start) {
+            Some(b'{') => return Self::load_json(bytes, file_size),
+            Some(b'<') => return Self::load_xml(bytes, file_size),
+            _ => {}
+        }
         if !bytes.starts_with(b"ISO-10303-21") && !bytes[..bytes.len().min(4096)].windows(12).any(|w| w == b"ISO-10303-21") {
             return Err(FmtError::Parse("not a STEP Part 21 file (missing ISO-10303-21 magic)".into()));
         }
@@ -80,10 +121,48 @@ impl Model {
         if let Some(r) = &dm.refused {
             return Err(FmtError::TooLarge(r.clone()));
         }
-        Ok(Self::index(bytes, file_size, header, schema, dm))
+        Ok(Self::index(bytes, Source::Step, file_size, header, schema, dm, None))
     }
 
-    fn index(bytes: Vec<u8>, file_size: u64, header: Header, schema: String, dm: DataModel) -> Self {
+    fn load_json(bytes: Vec<u8>, file_size: u64) -> Result<Self, FmtError> {
+        let doc: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| FmtError::Parse(format!("JSON: {e}")))?;
+        if doc.get("header").and_then(|h| h.get("ifcxVersion")).is_some() {
+            let x = crate::ifcx::read(&doc)?;
+            let header = Header {
+                file_name: x.id,
+                time_stamp: x.time_stamp,
+                author: x.author.into_iter().collect(),
+                schema: vec!["IFCX".into()],
+                ..Default::default()
+            };
+            return Ok(Self::index(Vec::new(), Source::Ifcx, file_size, header, "IFCX".into(), x.model, Some(x.meshes)));
+        }
+        if doc.get("type").and_then(serde_json::Value::as_str).is_some_and(|t| t.eq_ignore_ascii_case("ifcJSON")) || doc.get("schemaIdentifier").is_some() {
+            let g = crate::graph::from_ifcjson(&doc)?;
+            return Ok(Self::from_graph(g, Source::IfcJson, file_size));
+        }
+        Err(FmtError::Parse("JSON is neither IFCX (header.ifcxVersion) nor ifcJSON (type: ifcJSON)".into()))
+    }
+
+    fn load_xml(bytes: Vec<u8>, file_size: u64) -> Result<Self, FmtError> {
+        let text = String::from_utf8(bytes).map_err(|e| FmtError::Parse(format!("ifcXML is not UTF-8: {e}")))?;
+        let g = crate::graph::from_ifcxml(&text)?;
+        Ok(Self::from_graph(g, Source::IfcXml, file_size))
+    }
+
+    fn from_graph(g: crate::graph::Graph, source: Source, file_size: u64) -> Self {
+        let schema = g.schema.clone();
+        let dm = crate::graph::to_data_model(&g, lookup_schema(&schema));
+        let header = Header {
+            originating_system: g.originating_system.clone(),
+            time_stamp: g.time_stamp.clone(),
+            schema: vec![schema.clone()],
+            ..Default::default()
+        };
+        Self::index(Vec::new(), source, file_size, header, schema, dm, None)
+    }
+
+    fn index(bytes: Vec<u8>, source: Source, file_size: u64, header: Header, schema: String, dm: DataModel, meshes: Option<Vec<crate::geom::WorldMesh>>) -> Self {
         let psets = dm.property_sets.iter().enumerate().map(|(i, p)| (p.pset_id, i)).collect();
         let qsets = dm.quantity_sets.iter().enumerate().map(|(i, q)| (q.qset_id, i)).collect();
         let nodes: HashMap<u32, usize> = dm.spatial_hierarchy.nodes.iter().enumerate().map(|(i, n)| (n.entity_id, i)).collect();
@@ -172,7 +251,12 @@ impl Model {
             });
         }
         let by_gid = elements.iter().enumerate().map(|(i, e)| (e.global_id.clone(), i)).collect();
-        Self { bytes, file_size, header, schema, dm, elements, by_gid, psets, qsets, nodes }
+        Self { bytes, source, file_size, header, schema, dm, elements, by_gid, psets, qsets, nodes, meshes }
+    }
+
+    /// True when render/glb/geometry diff can run: STEP (tessellated) or meshes the file carries.
+    pub fn has_geometry(&self) -> bool {
+        self.source == Source::Step || self.meshes.is_some()
     }
 
     pub fn node(&self, id: u32) -> Option<&SpatialNode> {
@@ -216,7 +300,7 @@ impl Model {
     /// True when `class` (PascalCase or upper) is `filter` or one of its subtypes.
     pub fn class_matches(&self, class: &str, filter: &str) -> bool {
         class.eq_ignore_ascii_case(filter)
-            || ifc_lite_core::is_subtype_of_for_schema(&self.schema, &class.to_ascii_uppercase(), &filter.to_ascii_uppercase())
+            || ifc_lite_core::is_subtype_of_for_schema(lookup_schema(&self.schema), &class.to_ascii_uppercase(), &filter.to_ascii_uppercase())
     }
 }
 
@@ -224,11 +308,7 @@ pub fn is_product(schema: &str, upper: &str) -> bool {
     if upper.starts_with("IFCREL") {
         return false;
     }
-    if ifc_lite_core::SchemaVersion::from_file_schema(schema).is_some() {
-        return ifc_lite_core::is_subtype_of_for_schema(schema, upper, "IFCPRODUCT");
-    }
-    // Unknown schema token: fall back to IFC4 knowledge.
-    ifc_lite_core::is_subtype_of_for_schema("IFC4", upper, "IFCPRODUCT")
+    ifc_lite_core::is_subtype_of_for_schema(lookup_schema(schema), upper, "IFCPRODUCT")
 }
 
 /// True for project/site/building/storey/facility-like spatial containers (not IfcSpace).
@@ -237,7 +317,7 @@ pub fn is_spatial_container(schema: &str, class: &str) -> bool {
     if up == "IFCSPACE" {
         return false;
     }
-    let s = if ifc_lite_core::SchemaVersion::from_file_schema(schema).is_some() { schema } else { "IFC4" };
+    let s = lookup_schema(schema);
     ifc_lite_core::is_subtype_of_for_schema(s, &up, "IFCSPATIALSTRUCTUREELEMENT")
         || ifc_lite_core::is_subtype_of_for_schema(s, &up, "IFCSPATIALELEMENT")
 }

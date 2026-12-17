@@ -439,3 +439,164 @@ fn edit_default_target_and_errors() {
     assert_eq!(ok.outputs[0].path, input);
     assert!(std::fs::read_to_string(&input).unwrap().contains("'W1'"));
 }
+
+// ------------------------------------------------- IFCX / ifcJSON / ifcXML
+
+fn find_class<'a>(n: &'a Value, class: &str) -> Option<&'a Value> {
+    if n["class"] == class {
+        return Some(n);
+    }
+    n["children"].as_array()?.iter().find_map(|c| find_class(c, class))
+}
+
+#[test]
+fn ifcjson_ifc2x3_hello_wall() {
+    let r = reg();
+    let d = tempfile::tempdir().unwrap();
+    let c = ctx(&d);
+    let f = fixture("ifcjson-hello-wall-with-door.json");
+    let fmt = r.detect(&f).unwrap();
+    assert_eq!(fmt.info().id, "ifcjson");
+    let ins = fmt.inspect(&c, &f, &json!({})).unwrap();
+    let s = &ins.summary;
+    assert_eq!(s["schema"], "IFC2X3");
+    assert_eq!(s["encoding"], "ifcjson");
+    assert_eq!(s["header"]["originating_system"], "IFC2JSON_python Version 0.0.1");
+    assert_eq!(s["classes"]["IfcWallStandardCase"], 1, "{}", s["classes"]);
+    assert_eq!(s["classes"]["IfcDoor"], 1);
+    assert!(find_class(&s["spatial_tree"], "IfcBuildingStorey").is_some(), "{}", s["spatial_tree"]);
+    let q = fmt.query(&c, &f, &json!({"classes": ["IfcWall"], "psets": ["Pset_WallCommon"]})).unwrap();
+    let row = &q.summary["rows"][0];
+    assert_eq!(row["name"], "Wall xyz");
+    assert_eq!(row["storey"], "Default Building Storey");
+    assert!(row["properties"].as_object().unwrap().keys().any(|k| k.starts_with("Pset_WallCommon.")), "{row}");
+    // no tessellation in ifcJSON: render says so instead of drawing nothing
+    assert!(matches!(fmt.render(&c, &f, &json!({})), Err(formats::FmtError::Unsupported(_))));
+}
+
+#[test]
+fn ifcjson_ifc4_column_type_props() {
+    let r = reg();
+    let d = tempfile::tempdir().unwrap();
+    let c = ctx(&d);
+    let f = fixture("ifcjson-column-extruded-solid.json");
+    let ins = r.detect(&f).unwrap().inspect(&c, &f, &json!({})).unwrap();
+    assert_eq!(ins.summary["schema"], "IFC4");
+    assert_eq!(ins.summary["classes"]["IfcColumnStandardCase"], 1, "{}", ins.summary["classes"]);
+    let q = r.detect(&f).unwrap().query(&c, &f, &json!({"classes": ["IfcColumn"]})).unwrap();
+    assert_eq!(q.summary["matched"], 1);
+}
+
+#[test]
+fn ifcxml_ifc4_surface_member() {
+    let r = reg();
+    let d = tempfile::tempdir().unwrap();
+    let c = ctx(&d);
+    let f = fixture("ifcxml-surface-member.ifcxml");
+    let fmt = r.detect(&f).unwrap();
+    assert_eq!(fmt.info().id, "ifcxml");
+    let ins = fmt.inspect(&c, &f, &json!({})).unwrap();
+    assert_eq!(ins.summary["encoding"], "ifcxml");
+    assert_eq!(ins.summary["project"]["name"], "IfcProject");
+    assert_eq!(ins.summary["classes"]["IfcStructuralSurfaceMember"], 1, "{}", ins.summary["classes"]);
+    assert!(find_class(&ins.summary["spatial_tree"], "IfcBuilding").is_some(), "{}", ins.summary["spatial_tree"]);
+    let csv = fmt.convert(&c, &f, "csv", &json!({})).unwrap();
+    assert!(std::fs::read_to_string(&csv.outputs[0].path).unwrap().contains("2NLMheYlP7Q8nixbVQjxxv"));
+}
+
+/// Not committed (no licence on the IfcOpenShell/files repo): the IFC4 spec's
+/// wall-with-opening-and-window as ifcXML. Same GlobalIds as the STEP fixture.
+#[test]
+fn ifcxml_matches_step_when_present() {
+    let p = PathBuf::from("/tmp/fmt-bim-ifcx/wwow.ifcxml");
+    if !p.exists() {
+        eprintln!("skipping: {} not present", p.display());
+        return;
+    }
+    let r = reg();
+    let d = tempfile::tempdir().unwrap();
+    let c = ctx(&d);
+    let fmt = r.detect(&p).unwrap();
+    let q = fmt.query(&c, &p, &json!({"classes": ["IfcWall"], "psets": ["Pset_WallCommon"]})).unwrap();
+    let row = &q.summary["rows"][0];
+    assert_eq!(row["global_id"], "3ZYW59sxj8lei475l7EhLU");
+    assert_eq!(row["storey"], "Default Building Storey");
+    assert_eq!(row["properties"]["Pset_WallCommon.Combustible"], "false", "{row}");
+    let diff = ifc(&r).diff(&c, &fixture("ifc4-wall-with-opening-and-window.ifc"), &p, &json!({})).unwrap();
+    assert_eq!(diff.summary["counts"]["added"], 0, "{}", diff.summary);
+    assert_eq!(diff.summary["counts"]["removed"], 0, "{}", diff.summary);
+    assert!(diff.outputs.is_empty(), "no geometry on the ifcXML side, so no images");
+}
+
+#[test]
+fn convert_to_ifcjson_round_trips() {
+    let r = reg();
+    let d = tempfile::tempdir().unwrap();
+    let c = ctx(&d);
+    let f = fixture("ifc4-building-architecture.ifc");
+    let res = ifc(&r).convert(&c, &f, "ifcjson", &json!({})).unwrap();
+    let out = &res.outputs[0].path;
+    let doc: Value = serde_json::from_slice(&std::fs::read(out).unwrap()).unwrap();
+    assert_eq!(doc["type"], "ifcJSON");
+    assert_eq!(doc["schemaIdentifier"], "IFC4");
+    // read back: same elements, storeys, properties and quantities
+    let back = r.detect(out).unwrap();
+    assert_eq!(back.info().id, "ifcjson");
+    let q = back.query(&c, out, &json!({"classes": ["IfcWall"]})).unwrap();
+    assert_eq!(q.summary["matched"], 4);
+    assert_eq!(q.summary["rows"][0]["storey"], "00 groundfloor");
+    let fire = back.query(&c, out, &json!({"where": [{"key": "Pset_SlabCommon.FireRating", "value": "REI30"}]})).unwrap();
+    assert_eq!(fire.summary["rows"][0]["global_id"], "3zR0BOEcLADRKln4HYporH");
+    assert_eq!(fire.summary["rows"][0]["quantities"]["Qto_SlabBaseQuantities.NetVolume"], 6.4375);
+    let diff = ifc(&r).diff(&c, &f, out, &json!({})).unwrap();
+    assert_eq!(diff.summary["counts"]["added"], 0, "{}", diff.summary);
+    assert_eq!(diff.summary["counts"]["removed"], 0);
+    assert_eq!(diff.summary["counts"]["changed"], 0, "{}", diff.summary["changed"]);
+}
+
+/// IFC5 examples (buildingSMART/IFC5-development; the repo states no licence
+/// for them, so they are not committed): fetched to /tmp/fmt-bim-ifcx.
+#[test]
+fn ifcx_when_present() {
+    let dir = PathBuf::from("/tmp/fmt-bim-ifcx");
+    let wall = dir.join("hello-wall.ifcx");
+    if !wall.exists() {
+        eprintln!("skipping: {} not present", wall.display());
+        return;
+    }
+    let r = reg();
+    let d = tempfile::tempdir().unwrap();
+    let c = ctx(&d);
+    let fmt = r.detect(&wall).unwrap();
+    assert_eq!(fmt.info().id, "ifcx");
+    let ins = fmt.inspect(&c, &wall, &json!({})).unwrap();
+    let s = &ins.summary;
+    assert_eq!(s["encoding"], "ifcx");
+    assert_eq!(s["classes"]["IfcWall"], 1, "{}", s["classes"]);
+    assert_eq!(s["classes"]["IfcWindow"], 2);
+    assert_eq!(s["project"]["name"], "My Project");
+    let storey = find_class(&s["spatial_tree"], "IfcBuildingStorey").expect("storey");
+    assert_eq!(storey["name"], "My Storey");
+    let q = fmt.query(&c, &wall, &json!({"classes": ["IfcWall"], "psets": ["*"]})).unwrap();
+    let row = &q.summary["rows"][0];
+    assert_eq!(row["global_id"], "2JUHrTM_j3UxZiBnyBfByx");
+    assert_eq!(row["storey"], "My Storey");
+    assert_eq!(row["properties"]["bsi::ifc::prop.IsExternal"], "true", "{row}");
+    let ren = fmt.render(&c, &wall, &json!({"views": ["iso"]})).unwrap();
+    keep_pngs(&ren, "ifcx-hello-wall");
+    assert!(ren.summary["classes"]["IfcWall"]["elements"] == 1, "{}", ren.summary);
+    assert!(ren.summary["classes"].get("IfcWindow").is_some());
+    let same = fmt.diff(&c, &wall, &wall, &json!({})).unwrap();
+    assert_eq!(same.summary["counts"]["changed"], 0);
+    assert_eq!(same.outputs.len(), 2);
+
+    let arch = dir.join("Building-Architecture.ifcx");
+    if arch.exists() {
+        let ren = fmt.render(&c, &arch, &json!({"views": ["iso"]})).unwrap();
+        keep_pngs(&ren, "ifcx-building-architecture");
+        assert!(ren.summary["classes"].get("IfcWall").is_some(), "{}", ren.summary);
+        let js = fmt.convert(&c, &arch, "ifcjson", &json!({})).unwrap();
+        let q = r.detect(&js.outputs[0].path).unwrap().query(&c, &js.outputs[0].path, &json!({"classes": ["IfcWall"]})).unwrap();
+        assert!(q.summary["matched"].as_u64().unwrap() >= 4);
+    }
+}
