@@ -89,7 +89,7 @@ pub fn container(head: &[u8]) -> Option<Container> {
     if h(4, 8) == Some(b"ftyp") {
         let size = head.get(0..4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]) as usize).unwrap_or(0);
         let end = size.clamp(16, 256).min(head.len());
-        let brands: Vec<&[u8]> = head.get(8..end).map(|b| b.chunks_exact(4).collect()).unwrap_or_default();
+        let brands: Vec<&[u8]> = head.get(8..end).map(|b| b.as_chunks::<4>().0.iter().map(|c| &c[..]).collect()).unwrap_or_default();
         if brands.first().is_some_and(|m| STILL_BRANDS.iter().any(|s| &s[..] == *m)) {
             return None;
         }

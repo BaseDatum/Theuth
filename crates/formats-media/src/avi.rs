@@ -68,7 +68,7 @@ pub fn wave_format_name(tag: u16) -> &'static str {
         0x000A => "Windows Media Audio Voice",
         0x2000 => "AC-3",
         0x2001 => "DTS",
-        0x674F | 0x6750 | 0x6751 => "Vorbis",
+        0x674F..=0x6751 => "Vorbis",
         0xF1AC => "FLAC",
         0x704F => "Opus",
         0xFFFE => "WAVE_FORMAT_EXTENSIBLE",

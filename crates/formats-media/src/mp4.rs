@@ -104,7 +104,7 @@ fn trak(b: &[u8]) -> Option<Trak<'_>> {
     let id = if tkhd.first() == Some(&1) { be32(tkhd, 20)? } else { be32(tkhd, 12)? };
     let chap_ref = child(b, b"tref")
         .and_then(|t| child(t, b"chap"))
-        .map(|c| c.chunks_exact(4).map(|x| u32::from_be_bytes([x[0], x[1], x[2], x[3]])).collect())
+        .map(|c| c.as_chunks::<4>().0.iter().map(|&x| u32::from_be_bytes(x)).collect())
         .unwrap_or_default();
     let mdia = child(b, b"mdia")?;
     let mdhd = child(mdia, b"mdhd")?;
