@@ -3,8 +3,8 @@
 //! Engine lane:
 //! - Mesh-synced `WidgetSpec` store (`<data_dir>/widgets.sqlite` via `replica::attach`)
 //! - Strict validation against the closed `Node` set (App Store Guideline 2.5.2)
-//! - Deck-bound snapshot builder (`{{path}}` resolution, `min_interval_secs` + 60/day push budget)
-//! - Encrypted relay mailbox client (`ChaCha20-Poly1305` + X25519/HKDF-SHA256)
+//! - Deck-bound snapshot builder (`{{path}}` resolution, `min_interval_secs` + content-hash throttle)
+//! - Encrypted relay mailbox & WidgetKit APNs delivery via `link::widgets`
 //! - Agent tools (`widget_create`, `widget_update`, `widget_list`, `widget_delete`, `widget_preview`)
 //! - Offscreen PNG preview rendering (`widgets.render-requested` / `answer_widget_render`)
 //! - `deck_action` intent dispatch via `decks::owner::InteractMsg`
@@ -13,7 +13,6 @@
 
 pub mod actor;
 pub mod model;
-pub mod relay_client;
 pub mod render;
 pub mod rpc;
 pub mod snapshot;
@@ -24,30 +23,20 @@ pub mod validate;
 #[cfg(test)]
 mod tests;
 
-use std::sync::Arc;
-
 use ::tools::ToolRegistry;
 use kameo::actor::Spawn;
 use runtime::Runtime;
 
 pub use actor::{
     CreateWidgetMsg, DeckFrameUpdatedMsg, DeleteWidgetMsg, FrameProcessReport, GetWidgetMsg,
-    InvokeDeckActionMsg, LinkStoreTargetProvider, ListWidgetSpecsMsg, ListWidgetsMsg,
-    PreviewWidgetMsg, RegisterPushTokenMsg, StaticTargetProvider, SyncWatchersMsg, UpdateWidgetMsg,
-    WIDGETS_ACTOR, WidgetTargetProvider, WidgetsActor,
+    InvokeDeckActionMsg, ListWidgetSpecsMsg, ListWidgetsMsg, PreviewWidgetMsg, SPECS_MAILBOX_ID,
+    SyncWatchersMsg, UpdateWidgetMsg, WIDGETS_ACTOR, WidgetsActor,
 };
 pub use model::{
-    ButtonIntent, DAILY_PUSH_BUDGET, DEFAULT_MIN_INTERVAL_SECS, DateStyle, ItemsOrBind, ListItem,
+    ButtonIntent, DEFAULT_MIN_INTERVAL_SECS, DateStyle, ItemsOrBind, ListItem,
     MAX_ALLOWED_INTERVAL_SECS, MIN_ALLOWED_INTERVAL_SECS, Node, NumberOrBind, StackAlign, StackDir,
     TextStyle, Tone, Trend, ValuesOrBind, WidgetChanged, WidgetDataSource, WidgetFamily,
     WidgetRefresh, WidgetSnapshot, WidgetSpec, WidgetSummary, WidgetTap, generate_widget_id,
-};
-pub use relay_client::{
-    DerivedMailboxKeys, ENVELOPE_ALG, ENVELOPE_VERSION, HKDF_SALT, HttpWidgetRelayClient,
-    NoopRelayClient, PushDeliveryReport, SealedSnapshotEnvelope, WIDGET_AUTH_DOMAIN,
-    WIDGET_KEY_DOMAIN, WidgetMailboxPayload, WidgetPushTarget, WidgetRelayClient,
-    derive_mailbox_keys, derive_mailbox_keys_x25519, derive_widget_key, open_snapshot,
-    relay_http_origin, seal_snapshot, x25519_shared_secret,
 };
 pub use render::{
     Appearance, Client, WidgetPreviewResult, WidgetRenderAnswer, WidgetRenderId,
@@ -58,7 +47,7 @@ pub use snapshot::{
     PushGateDecision, PushRateState, build_snapshot, evaluate_push_gate, interpolate_template,
     resolve_data, resolve_dot_path, resolve_node, snapshot_content_hash,
 };
-pub use store::{LocalPushState, REPLICATED_TABLES, WidgetPushTokenRow, WidgetStore};
+pub use store::{LocalPushState, REPLICATED_TABLES, WidgetStore};
 pub use validate::{
     ALLOWED_NODE_TYPES, ValidationError, parse_and_validate_layout, validate_families,
     validate_spec,
@@ -104,17 +93,6 @@ impl ::runtime::Plugin for WidgetsPlugin {
             }
         };
 
-        let link_cfg: link::LinkConfig = rt.section("link").unwrap_or_default();
-        let relay: Arc<dyn WidgetRelayClient> = if link_cfg.enabled {
-            Arc::new(HttpWidgetRelayClient::new(&link_cfg.relay))
-        } else {
-            Arc::new(NoopRelayClient)
-        };
-        let targets: Arc<dyn WidgetTargetProvider> = Arc::new(LinkStoreTargetProvider::new(
-            rt.data_dir.clone(),
-            store.clone(),
-        ));
-
         let decks_actor =
             kameo::actor::ActorRef::<decks::DeckSupervisor>::lookup(decks::DECKS_ACTOR)
                 .ok()
@@ -124,8 +102,7 @@ impl ::runtime::Plugin for WidgetsPlugin {
             store.clone(),
             rt.clone(),
             decks_actor,
-            relay,
-            targets,
+            None,
         ));
         if let Err(e) = actor.register(WIDGETS_ACTOR) {
             tracing::warn!("widgets: failed to register actor: {e:#}");
@@ -135,7 +112,7 @@ impl ::runtime::Plugin for WidgetsPlugin {
         // Start watching any decks bound by existing widgets.
         let _ = actor.ask(SyncWatchersMsg).send().await;
 
-        // Attach replicated tables (`widgets`, `widget_push_tokens`) to the mesh replica engine.
+        // Attach replicated table (`widgets`) to the mesh replica engine.
         let replica_store = store.clone();
         let replica_actor = actor.clone();
         let replica_rt = rt.clone();
