@@ -618,7 +618,7 @@ fn register_webgpu(plugin: Option<&Path>) -> Result<(), String> {
                 .map_err(|e| format!("register {}: {e}", p.display()))
         })?;
     }
-    let adapters = webgpu_adapters(&env);
+    let adapters = webgpu_adapters(env);
     if adapters.is_empty() {
         return Err(format!(
             "{WEBGPU_EP} registered but no WebGPU device was found (no GPU adapter, no Vulkan loader, or an old driver)"
@@ -640,7 +640,7 @@ fn register_webgpu(plugin: Option<&Path>) -> Result<(), String> {
     let plugin_version = if builtin {
         None
     } else {
-        ep_version(&env, *index)
+        ep_version(env, *index)
     };
     let core = runtime_version();
     let eligible = webgpu_concurrent(core, plugin_version.as_deref());
