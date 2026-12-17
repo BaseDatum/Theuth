@@ -13,6 +13,25 @@ import { type RpcClient, RpcError } from '@/rpc/client'
 import { type Discovery, UnsupportedCapability, ready, supports } from '@/rpc/discovery'
 import { scope } from '@/store/engine-scope'
 
+export const PUSH_CATEGORY_RESPONSE_READY = 'theuth.response_ready'
+export const PUSH_CATEGORY_NEEDS_YOU = 'theuth.needs_you'
+export const PUSH_CATEGORY_TURN_FAILED = 'theuth.turn_failed'
+
+export const PUSH_ACTION_READ_ALOUD = 'theuth.read_aloud'
+export const PUSH_ACTION_CALL_ME = 'theuth.call_me'
+export const PUSH_ACTION_DEFAULT = 'default'
+
+export type PushTapPayload = {
+  action?: string
+  category?: string
+  session?: string
+  turn?: string
+  attention?: string
+  engine?: string
+}
+
+export type PushActionHandler = (payload: PushTapPayload) => void | Promise<void>
+
 export type PushRegistration = {
   family: 1 | 2
   token: string
@@ -67,6 +86,77 @@ let unlistenToken: (() => void) | undefined
 let unlistenTapped: (() => void) | undefined
 let hiddenAt = 0
 let scanInFlight: Promise<void> | undefined
+let actionHandler: PushActionHandler | undefined
+let pendingTapAction: PushTapPayload | undefined
+
+function nonEmptyField(v: unknown): string | undefined {
+  if (typeof v === 'string') {
+    const t = v.trim()
+    return t.length > 0 ? t : undefined
+  }
+  if (typeof v === 'number' && Number.isFinite(v)) {
+    return String(v)
+  }
+  return undefined
+}
+
+/** Parse a raw `push-tapped` Tauri event payload without unsafe casts. */
+export function parsePushTapPayload(raw: unknown): PushTapPayload {
+  if (typeof raw !== 'object' || raw === null) return {}
+  const rec = raw as Record<string, unknown>
+  const out: PushTapPayload = {}
+  const action = nonEmptyField(rec.action)
+  const category = nonEmptyField(rec.category)
+  const session = nonEmptyField(rec.session)
+  const turn = nonEmptyField(rec.turn)
+  const attention = nonEmptyField(rec.attention)
+  const engine = nonEmptyField(rec.engine)
+  if (action !== undefined) out.action = action
+  if (category !== undefined) out.category = category
+  if (session !== undefined) out.session = session
+  if (turn !== undefined) out.turn = turn
+  if (attention !== undefined) out.attention = attention
+  if (engine !== undefined) out.engine = engine
+  return out
+}
+
+function hasActionOrMetadata(payload: PushTapPayload): boolean {
+  return Boolean(
+    (payload.action && payload.action !== PUSH_ACTION_DEFAULT) ||
+      payload.session ||
+      payload.engine ||
+      payload.attention,
+  )
+}
+
+function dispatchPushTap(payload: PushTapPayload): void {
+  if (!hasActionOrMetadata(payload)) {
+    void scanAndSwitchOnForeground()
+    return
+  }
+  if (actionHandler) {
+    void Promise.resolve(actionHandler(payload)).catch(() => undefined)
+  } else {
+    pendingTapAction = payload
+  }
+}
+
+/**
+ * Register the app-level handler for rich push notification taps and actions
+ * (`theuth.read_aloud`, `theuth.call_me`, and session-targeted default taps).
+ * Immediately flushes any rich action buffered during cold start.
+ */
+export function registerPushActionHandler(handler: PushActionHandler): () => void {
+  actionHandler = handler
+  if (pendingTapAction) {
+    const queued = pendingTapAction
+    pendingTapAction = undefined
+    void Promise.resolve(handler(queued)).catch(() => undefined)
+  }
+  return () => {
+    if (actionHandler === handler) actionHandler = undefined
+  }
+}
 
 /** Canonical hash for deduplicating `device_push_register` calls per engine. */
 export function pushHash(off: boolean, reg: PushRegistration | null | undefined, turns = true): string {
@@ -113,8 +203,8 @@ function ensureListeners(): Promise<void> {
       usePush.setState({ reg: e.payload })
       void syncAllOpenEngines()
     })
-    unlistenTapped = await listen('push-tapped', () => {
-      void scanAndSwitchOnForeground()
+    unlistenTapped = await listen<unknown>('push-tapped', (e) => {
+      dispatchPushTap(parsePushTapPayload(e?.payload))
     })
     await invoke<void>('plugin:push|ready').catch(() => undefined)
   })().catch((err) => {
@@ -285,6 +375,8 @@ export function scanAndSwitchOnForeground(): Promise<void> {
     }
   })().finally(() => {
     scanInFlight = undefined
+  actionHandler = undefined
+  pendingTapAction = undefined
   })
   return scanInFlight
 }

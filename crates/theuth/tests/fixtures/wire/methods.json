@@ -732,6 +732,7 @@
   "session_owner",
   "session_restart_with_profiles",
   "session_set_notebook",
+  "session_speak_last",
   "session_suffix",
   "session_take",
   "session_whiteboards",

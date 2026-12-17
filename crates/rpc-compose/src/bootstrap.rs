@@ -146,6 +146,78 @@ impl runtime::Plugin for RpcPlugin {
     }
 }
 
+/// Extract the turn identifier from an [`roster::attention::AttentionItem`], if available.
+fn attention_turn(item: &roster::attention::AttentionItem) -> Option<String> {
+    if let Some(turn) = item.turn {
+        return Some(turn.to_string());
+    }
+    // `finished:<session>:<turn>` encodes the turn id in the 3rd colon-delimited segment.
+    if let Some(rest) = item.id.strip_prefix("finished:")
+        && let Some((_, turn)) = rest.rsplit_once(':')
+        && !turn.is_empty()
+    {
+        return Some(turn.to_owned());
+    }
+    None
+}
+
+/// Build the raw body string for a push alert from an [`roster::attention::AttentionItem`].
+fn attention_body(item: &roster::attention::AttentionItem, event: u8) -> Option<String> {
+    match event {
+        link::push::EVENT_RESPONSE_READY => item
+            .context
+            .as_ref()
+            .and_then(|c| c.last_reply.clone())
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| item.summary.clone().filter(|s| !s.trim().is_empty()))
+            .or_else(|| item.detail.clone().filter(|s| !s.trim().is_empty())),
+        link::push::EVENT_NEEDS_YOU => match item.kind {
+            roster::attention::AttentionKind::Ask => item
+                .ask
+                .as_ref()
+                .and_then(|a| a.questions.first())
+                .map(|q| q.question.trim().to_owned())
+                .filter(|s| !s.is_empty())
+                .or_else(|| item.ask_line.clone().filter(|s| !s.trim().is_empty()))
+                .or_else(|| item.detail.clone().filter(|s| !s.trim().is_empty()))
+                .or_else(|| Some(item.title.clone()).filter(|s| !s.trim().is_empty())),
+            roster::attention::AttentionKind::Approval => {
+                if let Some(line) = item.ask_line.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    Some(line.to_owned())
+                } else {
+                    match (
+                        item.tool.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+                        item.detail.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+                    ) {
+                        (Some(tool), Some(detail)) => Some(format!("{tool}: {detail}")),
+                        (Some(tool), None) => Some(format!("Approve {tool}")),
+                        (None, Some(detail)) => Some(detail.to_owned()),
+                        (None, None) => Some(item.title.clone()).filter(|s| !s.trim().is_empty()),
+                    }
+                }
+            }
+            _ => item
+                .ask_line
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| match (item.title.trim(), item.detail.as_deref().map(str::trim)) {
+                    (t, Some(d)) if !t.is_empty() && !d.is_empty() => Some(format!("{t} — {d}")),
+                    (t, _) if !t.is_empty() => Some(t.to_owned()),
+                    (_, Some(d)) if !d.is_empty() => Some(d.to_owned()),
+                    _ => None,
+                }),
+        },
+        link::push::EVENT_TURN_FAILED => item
+            .stop
+            .as_ref()
+            .and_then(|s| s.error.clone())
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| item.detail.clone().filter(|s| !s.trim().is_empty()))
+            .or_else(|| item.summary.clone().filter(|s| !s.trim().is_empty())),
+        _ => None,
+    }
+}
+
 /// Maps one alert-bearing [`roster::attention::AttentionItem`] to a [`link::AlertNote`] (42 §5.5).
 pub(crate) fn alert_note_of(item: &roster::attention::AttentionItem) -> Option<link::AlertNote> {
     let alert = item.alert.as_ref()?;
@@ -161,9 +233,28 @@ pub(crate) fn alert_note_of(item: &roster::attention::AttentionItem) -> Option<l
             }
         },
     };
+    let title_name = item
+        .path
+        .first()
+        .cloned()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| item.agent.clone().filter(|s| !s.trim().is_empty()))
+        .or_else(|| {
+            item.asker
+                .as_ref()
+                .map(|a| a.role.clone())
+                .filter(|s| !s.trim().is_empty())
+        });
+    let attention = (event == link::push::EVENT_NEEDS_YOU).then(|| item.id.clone());
     Some(link::AlertNote {
         id: alert.id.clone(),
         event,
+        session: item.session.clone().filter(|s| !s.trim().is_empty()),
+        turn: attention_turn(item),
+        attention,
+        title_name,
+        subtitle: item.project.clone().filter(|s| !s.trim().is_empty()),
+        body: attention_body(item, event),
     })
 }
 
@@ -178,7 +269,49 @@ impl PushFeed {
         let Ok(items) = self.roster.ask(roster::attention::ListAttention).await else {
             return;
         };
-        let notes = items.iter().filter_map(alert_note_of).collect();
+        let agents = kameo::actor::ActorRef::<agent::Agents>::lookup(agent::AGENT_ACTOR)
+            .ok()
+            .flatten();
+        let mut notes: Vec<link::AlertNote> = items.iter().filter_map(alert_note_of).collect();
+        // Enrich `EVENT_RESPONSE_READY` with the actual final assistant reply text when available
+        // so the encrypted push preview gets the real reply (markdown stripped on the link side).
+        if let Some(agents) = agents {
+            for note in &mut notes {
+                if note.event != link::push::EVENT_RESPONSE_READY {
+                    continue;
+                }
+                let Some(sid) = note
+                    .session
+                    .as_deref()
+                    .and_then(|s| s.parse::<runtime::SessionId>().ok())
+                else {
+                    continue;
+                };
+                if let Ok(loaded) = agents
+                    .ask(agent::LoadSession {
+                        session: sid,
+                        before: None,
+                        limit: Some(12),
+                        settled_only: false,
+                    })
+                    .await
+                    && let Some((reply_text, reply_turn)) =
+                        loaded.history.iter().rev().find_map(|entry| match entry {
+                            agent::HistoryEntry::Assistant { text, turn, .. }
+                                if !text.trim().is_empty() =>
+                            {
+                                Some((text.clone(), *turn))
+                            }
+                            _ => None,
+                        })
+                {
+                    note.body = Some(reply_text);
+                    if note.turn.is_none() {
+                        note.turn = reply_turn.map(|t| t.to_string());
+                    }
+                }
+            }
+        }
         let _ = self.link.tell(link::Alerts(notes)).await;
     }
 }
@@ -329,6 +462,12 @@ mod push_feed_tests {
             Some(link::AlertNote {
                 id: "id:1@100".into(),
                 event: link::push::EVENT_NEEDS_YOU,
+                session: None,
+                turn: None,
+                attention: Some("id:1".into()),
+                title_name: None,
+                subtitle: None,
+                body: Some("title".into()),
             })
         );
 
@@ -378,5 +517,42 @@ mod push_feed_tests {
             None,
             "cancelled turns never push"
         );
+    }
+
+    #[test]
+    fn maps_rich_fields_for_response_ready_and_needs_you() {
+        let mut resp = item_with(
+            AttentionKind::Finished,
+            AlertClass::Finished,
+            Some(StopOutcome::Finished),
+        );
+        resp.id = "finished:sess-1:42".into();
+        resp.session = Some("sess-1".into());
+        resp.path = vec!["Release checklist".into()];
+        resp.project = Some("theuth".into());
+        resp.summary = Some("All green on main.".into());
+        let note = alert_note_of(&resp).unwrap();
+        assert_eq!(note.event, link::push::EVENT_RESPONSE_READY);
+        assert_eq!(note.session.as_deref(), Some("sess-1"));
+        assert_eq!(note.turn.as_deref(), Some("42"));
+        assert_eq!(note.attention, None);
+        assert_eq!(note.title_name.as_deref(), Some("Release checklist"));
+        assert_eq!(note.subtitle.as_deref(), Some("theuth"));
+        assert_eq!(note.body.as_deref(), Some("All green on main."));
+
+        let mut approval = item_with(AttentionKind::Approval, AlertClass::NeedsYou, None);
+        approval.id = "approval:999".into();
+        approval.session = Some("sess-2".into());
+        approval.agent = Some("builder".into());
+        approval.project = Some("core".into());
+        approval.tool = Some("bash".into());
+        approval.detail = Some("cargo test -p link".into());
+        let note2 = alert_note_of(&approval).unwrap();
+        assert_eq!(note2.event, link::push::EVENT_NEEDS_YOU);
+        assert_eq!(note2.session.as_deref(), Some("sess-2"));
+        assert_eq!(note2.attention.as_deref(), Some("approval:999"));
+        assert_eq!(note2.title_name.as_deref(), Some("builder"));
+        assert_eq!(note2.subtitle.as_deref(), Some("core"));
+        assert_eq!(note2.body.as_deref(), Some("bash: cargo test -p link"));
     }
 }

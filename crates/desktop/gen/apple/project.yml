@@ -96,6 +96,8 @@ targets:
         embed: true
       - target: WidgetExtension
         embed: true
+      - target: NotificationServiceExtension
+        embed: true
     preBuildScripts:
       - script: cargo tauri ios xcode-script -v --platform ${PLATFORM_DISPLAY_NAME:?} --sdk-root ${SDKROOT:?} --framework-search-paths "${FRAMEWORK_SEARCH_PATHS:?}" --header-search-paths "${HEADER_SEARCH_PATHS:?}" --gcc-preprocessor-definitions "${GCC_PREPROCESSOR_DEFINITIONS:-}" --configuration ${CONFIGURATION:?} ${FORCE_COLOR} ${ARCHS:?}
         name: Build Rust Code
@@ -169,6 +171,54 @@ targets:
       base:
         PRODUCT_NAME: WidgetExtension
         PRODUCT_BUNDLE_IDENTIFIER: io.theuth.ios.WidgetExtension
+        DEVELOPMENT_TEAM: 8H548FVL95
+        CODE_SIGN_STYLE: Automatic
+        APPLICATION_EXTENSION_API_ONLY: true
+        SKIP_INSTALL: true
+        ENABLE_BITCODE: false
+        ENABLE_USER_SCRIPT_SANDBOXING: false
+        TARGETED_DEVICE_FAMILY: "1,2"
+        IPHONEOS_DEPLOYMENT_TARGET: 17.4
+        ARCHS: [arm64]
+        EXCLUDED_ARCHS[sdk=iphoneos*]: x86_64
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/Frameworks"
+          - "@executable_path/../../Frameworks"
+    postCompileScripts:
+      - name: Sync Version From App
+        basedOnDependencyAnalysis: false
+        inputFiles:
+          - $(SRCROOT)/desktop_iOS/Info.plist
+        script: |
+          set -euo pipefail
+          APP_PLIST="${SRCROOT}/desktop_iOS/Info.plist"
+          EXT_PLIST="${TARGET_BUILD_DIR}/${INFOPLIST_PATH}"
+          if [ -f "$APP_PLIST" ] && [ -f "$EXT_PLIST" ]; then
+            SHORT_VER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_PLIST")"
+            BUILD_VER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP_PLIST")"
+            /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${SHORT_VER}" "$EXT_PLIST"
+            /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${BUILD_VER}" "$EXT_PLIST"
+          fi
+  NotificationServiceExtension:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: NotificationServiceExtension
+        excludes:
+          - Info.plist
+          - NotificationServiceExtension.entitlements
+    info:
+      path: NotificationServiceExtension/Info.plist
+    entitlements:
+      path: NotificationServiceExtension/NotificationServiceExtension.entitlements
+    dependencies:
+      - sdk: UserNotifications.framework
+      - sdk: Security.framework
+    settings:
+      base:
+        PRODUCT_NAME: NotificationServiceExtension
+        PRODUCT_BUNDLE_IDENTIFIER: io.theuth.ios.NotificationServiceExtension
         DEVELOPMENT_TEAM: 8H548FVL95
         CODE_SIGN_STYLE: Automatic
         APPLICATION_EXTENSION_API_ONLY: true

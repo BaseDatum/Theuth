@@ -45,11 +45,11 @@ use crate::push::limits::{
     WIDGET_PROVIDER_429_COOLDOWN_SECS, WidgetBudget, WidgetBudgetDrop, load_callers_file,
 };
 use crate::push::upstream::{Upstream, UpstreamOutcome};
-use crate::record::{self, DecodeError, FAMILY_APNS, FAMILY_FCM, FLAG_APNS_SANDBOX, MAX_RECORD_LEN, Record};
+use crate::record::{self, DecodeError, FAMILY_APNS, FAMILY_FCM, FLAG_APNS_SANDBOX, MAX_RECORD_LEN, MAX_RECORD_LEN_V2, Record, VERSION};
 use crate::relay::{Metrics, UpOut};
 
 /// Maximum HTTP body bytes accepted on `POST /push/v1` (stream cap).
-const MAX_HTTP_BODY_BYTES: usize = 1024;
+const MAX_HTTP_BODY_BYTES: usize = 4096;
 /// Maximum concurrent spawned uplink push tasks.
 const MAX_INFLIGHT_UPLINK_PUSHES: usize = 1024;
 
@@ -706,7 +706,12 @@ impl Push {
                 );
             }
         };
-        if bytes.len() > MAX_RECORD_LEN {
+        let max_record = if bytes.first().copied() == Some(VERSION) {
+            MAX_RECORD_LEN
+        } else {
+            MAX_RECORD_LEN_V2
+        };
+        if bytes.len() > max_record {
             return finish_served(pm, json_reason(StatusCode::PAYLOAD_TOO_LARGE, "too_large"));
         }
 
@@ -1075,6 +1080,7 @@ pub fn build_send_record(args: &SendArgs) -> anyhow::Result<Vec<u8>> {
         flags,
         app,
         token,
+        meta: None,
     };
     rec.encode()
         .map_err(|e| anyhow::anyhow!("invalid push record: {e}"))
@@ -1135,6 +1141,7 @@ mod unit_tests {
             flags: FLAG_APNS_SANDBOX,
             app: "io.theuth.ios".into(),
             token: vec![0xab; 32],
+        meta: None,
         };
         let raw = Bytes::from(rec.encode().unwrap());
         push.dispatch_uplink(*b"12345678", rec, raw, None, Arc::clone(&metrics));
@@ -1222,6 +1229,7 @@ mod unit_tests {
             flags: FLAG_APNS_SANDBOX,
             app: "io.theuth.ios".into(),
             token: vec![0xcd; 32],
+        meta: None,
         };
         let raw = rec.encode().unwrap();
         // Signed assuming HTTPS default-port stripping: `relay.example:443` -> `relay.example`.

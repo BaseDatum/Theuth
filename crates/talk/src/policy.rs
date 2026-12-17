@@ -125,6 +125,11 @@ pub enum Input {
     Tools(u32),
     /// `ApprovalRequested` on the talk's session: a one-line, pre-redacted summary (145 §0.6).
     Approval(String),
+    /// Speak a one-off prompt immediately (e.g. `open_with` need opener or approval confirmation).
+    ///
+    /// When called from [`State::Listening`], marks the synthetic turn done and moves to
+    /// [`State::Thinking`] so playback transitions `Thinking → Speaking → Listening` cleanly.
+    Announce(String),
     /// Agent `StatusChanged` on the talk's session: the `set_status` line, spoken as
     /// harness speech behind the sentence playing; newest wins while one waits.
     Status(String),
@@ -965,6 +970,15 @@ impl Policy {
                 let text = format!("Waiting for your approval to run {summary}.");
                 if let Some(text) = self.say(text, true, &mut out) {
                     out.push(Action::Announced(text));
+                }
+            }
+            Input::Announce(text) => {
+                if let Some(text) = self.say(text, true, &mut out) {
+                    out.push(Action::Announced(text));
+                    if self.state == State::Listening {
+                        self.ledger.turn_done = true;
+                        self.set(State::Thinking, &mut out);
+                    }
                 }
             }
             Input::Status(text) => self.status(&text, &mut out),
@@ -8459,6 +8473,59 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn announce_from_listening_speaks_then_returns_to_listening() {
+        let mut policy = Policy::new(TalkConfig::default(), Sink::Client);
+        let t0 = Instant::now();
+        let _ = policy.start();
+        assert_eq!(policy.state, State::Listening);
+
+        let actions = policy.step(Input::Announce("Which branch should I deploy?".into()), t0);
+        assert!(actions.iter().any(|a| matches!(a, Action::Speak { index: 0, .. })));
+        assert!(actions.iter().any(|a| matches!(a, Action::Announced(s) if s.contains("Which branch"))));
+        assert_eq!(policy.state, State::Thinking);
+
+        let sid = SpeechId::new();
+        policy.spoken(0, sid);
+        let _ = policy.step(Input::SpeechStarted(sid), t0 + Duration::from_millis(20));
+        assert_eq!(policy.state, State::Speaking);
+
+        let _ = policy.step(
+            Input::Packet { speech: sid, seq: 3 },
+            t0 + Duration::from_millis(150),
+        );
+        let _ = policy.step(
+            Input::SpeechFinished {
+                speech: sid,
+                done: true,
+            },
+            t0 + Duration::from_millis(200),
+        );
+        // Client sink waits for PlayedSeq before returning to Listening.
+        assert_eq!(policy.state, State::Speaking);
+        let _ = policy.step(
+            Input::PlayedSeq {
+                seq: 3,
+                speech: Some(sid),
+            },
+            t0 + Duration::from_millis(350),
+        );
+        assert_eq!(policy.state, State::Listening);
+
+        // If TTS fails, policy recovers back to Listening cleanly.
+        let actions2 = policy.step(Input::Announce("Try again.".into()), t0 + Duration::from_millis(400));
+        assert_eq!(policy.state, State::Thinking);
+        let idx = actions2
+            .iter()
+            .find_map(|a| match a {
+                Action::Speak { index, .. } => Some(*index),
+                _ => None,
+            })
+            .expect("second announce emits Speak");
+        let _ = policy.failed(idx);
+        assert_eq!(policy.state, State::Listening);
     }
 
     /// `Speak` index in `a` reported spoken as a fresh id.

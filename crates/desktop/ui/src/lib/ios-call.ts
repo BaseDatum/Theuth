@@ -14,6 +14,12 @@ export const IOS_CALL_EVENT = 'ios-call-event'
 /** Native capture rate streamed by `CallAudioEngine.swift` (16 kHz mono i16). */
 export const IOS_CALL_SAMPLE_RATE = 16_000
 
+/** Optional opening context passed to `talk_start` when answering a `theuth.needs_you` push ("Call me"). */
+export interface TalkOpenWith {
+  kind: 'needs_you'
+  attention: string
+}
+
 /** Parameters handed to Rust `call_start` so the native CallSession owns the Noise WebSocket. */
 export interface CallLinkConfig {
   relayUrl: string
@@ -28,6 +34,7 @@ export interface CallLinkConfig {
   engineMldsaPubB64?: string
   cueMode?: CueMode
   cueVolumeDb?: number
+  openWith?: TalkOpenWith
 }
 
 /** Snapshot returned by `call_status` (for foreground `visibilitychange` re-sync). */

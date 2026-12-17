@@ -442,12 +442,45 @@ pub struct SetPushEnabled {
 }
 
 /// One alert from `rpc-compose::push_feed` (42 §5.5).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AlertNote {
     /// Stable episode id (`<item id>@<at_ms>`).
     pub id: String,
     /// Wire event code: `1` = Response ready, `2` = Needs you, `3` = Turn failed.
     pub event: u8,
+    /// Owning session id, when session-born (`aps.thread-id` and `theuth.session`).
+    pub session: Option<String>,
+    /// Turn / seq identifier if available (`theuth.turn`).
+    pub turn: Option<String>,
+    /// Attention item id for `needs_you` (`theuth.attention`).
+    pub attention: Option<String>,
+    /// Agent or session display title (e.g. session title or role name).
+    pub title_name: Option<String>,
+    /// Project or space subtitle, if any.
+    pub subtitle: Option<String>,
+    /// Raw reply / question / approval text (encrypted end-to-end before leaving the engine).
+    pub body: Option<String>,
+}
+
+impl AlertNote {
+    /// Minimal bare alert (v1 wire format, no rich metadata).
+    pub fn bare(id: impl Into<String>, event: u8) -> Self {
+        Self {
+            id: id.into(),
+            event,
+            ..Self::default()
+        }
+    }
+
+    /// Whether this alert carries rich metadata or content requiring a v2 encrypted push record.
+    pub fn has_rich_meta(&self) -> bool {
+        self.session.is_some()
+            || self.turn.is_some()
+            || self.attention.is_some()
+            || self.title_name.is_some()
+            || self.subtitle.is_some()
+            || self.body.is_some()
+    }
 }
 
 /// `tell` from `rpc-compose::push_feed`: current full set of alert-bearing items (42 §5.5).

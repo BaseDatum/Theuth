@@ -73,7 +73,7 @@ mod android_bridge {
         // Forward Kotlin `trigger("push-tapped", ...)` through the cold-start event buffer.
         let tap_app = app.clone();
         let tap_channel = IpcChannel::new(move |_body| {
-            tap_app.state::<EventBuffer>().on_tap(&tap_app);
+            tap_app.state::<EventBuffer>().on_tap(&tap_app, crate::models::PushTapPayload::default());
             Ok(())
         });
         if let Err(err) = handle.run_mobile_plugin::<()>(

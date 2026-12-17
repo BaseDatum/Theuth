@@ -45,7 +45,7 @@ import { startWebViewAgent } from '@/lib/web-view-agent'
 import { startElementForms } from '@/lib/element-form'
 import { isAndroid, isDesktop, isIos, isMobile } from '@/lib/platform'
 import { POPOUT, closePopout, popoutMeeting, popoutSession } from '@/lib/popout'
-import { hydratePushPrefs, installPushForegroundWatcher, primePush, syncEnginePush, usePush } from '@/lib/push'
+import { hydratePushPrefs, installPushForegroundWatcher, primePush, registerPushActionHandler, syncEnginePush, usePush } from '@/lib/push'
 import { onOwnerChanged, onPeerChange, remoteAmong, settleAfterFollowLoss, withdrawRelayed } from '@/lib/owner'
 import { usePrivateOwner } from '@/lib/private'
 import { queueing } from '@/lib/outbox'
@@ -856,6 +856,35 @@ function Main({ initialConnection }: { initialConnection?: Promise<Connection> }
   }, [])
   useEffect(() => void hydratePushPrefs(), [])
   useEffect(() => (AUX || !isMobile() ? undefined : installPushForegroundWatcher()), [])
+  useEffect(() => {
+    if (AUX || !isMobile()) return
+    return registerPushActionHandler(async (payload) => {
+      const [{ handlePushTapAction }, speechMod] = await Promise.all([
+        import('@/lib/push-actions'),
+        import('@/lib/speech'),
+      ])
+      await handlePushTapAction(payload, {
+        navigateChat: (sessionId) => {
+          void router.navigate({ to: '/c/$session', params: { session: sessionId } })
+        },
+        navigateTalk: (sessionId) => {
+          void router.navigate({ to: '/talk/$session', params: { session: sessionId } })
+        },
+        startCall: async (engineId, sessionId, openWith) => {
+          if (useEngines.getState().active !== engineId) useEngines.getState().setActive(engineId)
+          const cur = talk.currentTalk()
+          if (cur.phase !== 'off' && cur.session === sessionId) return
+          const api = scope(engineId).connection.getState().api
+          await talk.start(api as Parameters<typeof talk.start>[0], sessionId, openWith ? { openWith } : undefined)
+        },
+        speakFallbackText: async (engineId, sessionId, text) => {
+          const api = scope(engineId).connection.getState().api
+          if (!api) return
+          await speechMod.speak(api, sessionId, 'push-read-aloud', text)
+        },
+      })
+    })
+  }, [])
   // 42 §8.1: defer mobile push token registration until at least one remote/cloud engine is paired.
   useEffect(() => {
     if (AUX || !isMobile() || !hydrated || pushOff || !hasPaired) return

@@ -17,6 +17,93 @@ pub const EVENT_PUSH_TOKEN: &str = "push-token";
 /// Tauri event emitted when the user opens or foregrounds the app by tapping a push notification.
 pub const EVENT_PUSH_TAPPED: &str = "push-tapped";
 
+/// APNs notification category for finished assistant responses (supports "Read aloud").
+pub const CATEGORY_RESPONSE_READY: &str = "theuth.response_ready";
+
+/// APNs notification category when the agent needs user input/approval (supports "Call me").
+pub const CATEGORY_NEEDS_YOU: &str = "theuth.needs_you";
+
+/// APNs notification category when a turn failed (no custom actions).
+pub const CATEGORY_TURN_FAILED: &str = "theuth.turn_failed";
+
+/// Notification action identifier for reading the last assistant reply aloud.
+pub const ACTION_READ_ALOUD: &str = "theuth.read_aloud";
+
+/// Notification action identifier for launching a CallKit call into the waiting session.
+pub const ACTION_CALL_ME: &str = "theuth.call_me";
+
+/// Normalized action identifier for tapping the notification body itself.
+pub const ACTION_DEFAULT: &str = "default";
+
+/// Payload emitted on `push-tapped` when the user taps a push notification or one of its
+/// registered action buttons (`theuth.read_aloud`, `theuth.call_me`).
+///
+/// All fields are optional and omitted when absent so legacy/zero-metadata taps serialize
+/// as `{}` (backward-compatible with existing listeners).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PushTapPayload {
+    /// Normalized action identifier (`"default"`, `"theuth.read_aloud"`, `"theuth.call_me"`, ...).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<String>,
+    /// APNs notification category identifier (`"theuth.response_ready"`, `"theuth.needs_you"`, ...).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+    /// Target session id from `userInfo.theuth.session`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    /// Target turn/seq id from `userInfo.theuth.turn` (stringified if numeric).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<String>,
+    /// Attention item id from `userInfo.theuth.attention` (for `needs_you`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attention: Option<String>,
+    /// Target engine id from `userInfo.theuth.engine`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine: Option<String>,
+}
+
+/// Returns `true` if `category` is one of theuth's registered push notification categories.
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+pub(crate) fn is_theuth_category(category: &str) -> bool {
+    matches!(
+        category,
+        CATEGORY_RESPONSE_READY | CATEGORY_NEEDS_YOU | CATEGORY_TURN_FAILED
+    )
+}
+
+fn non_empty_str(raw: Option<&str>) -> Option<String> {
+    raw.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+fn json_string_field(obj: &serde_json::Map<String, serde_json::Value>, key: &str) -> Option<String> {
+    match obj.get(key)? {
+        serde_json::Value::String(s) => non_empty_str(Some(s.as_str())),
+        serde_json::Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
+/// Build a [`PushTapPayload`] from an action identifier, notification category, and the
+/// decoded `userInfo["theuth"]` JSON object (if present).
+#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+pub(crate) fn parse_push_tap_payload(
+    action: Option<&str>,
+    category: Option<&str>,
+    theuth_json: Option<&serde_json::Value>,
+) -> PushTapPayload {
+    let obj = theuth_json.and_then(|v| v.as_object());
+    PushTapPayload {
+        action: non_empty_str(action),
+        category: non_empty_str(category),
+        session: obj.and_then(|m| json_string_field(m, "session")),
+        turn: obj.and_then(|m| json_string_field(m, "turn")),
+        attention: obj.and_then(|m| json_string_field(m, "attention")),
+        engine: obj.and_then(|m| json_string_field(m, "engine")),
+    }
+}
+
 /// Platform push registration token returned by `plugin:push|register` and emitted on `push-token`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PushTokenPayload {
@@ -195,6 +282,58 @@ mod tests {
         assert_eq!(encode_apns_token(&[]), None);
         assert_eq!(encode_apns_token(&[0xaa; 31]), None);
         assert_eq!(encode_apns_token(&[0xaa; 33]), None);
+    }
+
+    #[test]
+    fn push_tap_payload_serializes_empty_for_legacy_taps() {
+        round_trip(&PushTapPayload::default(), json!({}));
+    }
+
+    #[test]
+    fn push_tap_payload_parses_theuth_metadata_and_actions() {
+        let meta = json!({
+            "session": "sess-123",
+            "turn": 42,
+            "attention": "attn-9",
+            "engine": "eng-abc"
+        });
+        let call_me = parse_push_tap_payload(
+            Some(ACTION_CALL_ME),
+            Some(CATEGORY_NEEDS_YOU),
+            Some(&meta),
+        );
+        round_trip(
+            &call_me,
+            json!({
+                "action": "theuth.call_me",
+                "category": "theuth.needs_you",
+                "session": "sess-123",
+                "turn": "42",
+                "attention": "attn-9",
+                "engine": "eng-abc"
+            }),
+        );
+
+        let read_aloud = parse_push_tap_payload(
+            Some(ACTION_READ_ALOUD),
+            Some(CATEGORY_RESPONSE_READY),
+            Some(&json!({"session": "sess-123", "turn": "turn-7", "engine": "eng-abc"})),
+        );
+        round_trip(
+            &read_aloud,
+            json!({
+                "action": "theuth.read_aloud",
+                "category": "theuth.response_ready",
+                "session": "sess-123",
+                "turn": "turn-7",
+                "engine": "eng-abc"
+            }),
+        );
+
+        assert!(is_theuth_category(CATEGORY_RESPONSE_READY));
+        assert!(is_theuth_category(CATEGORY_NEEDS_YOU));
+        assert!(is_theuth_category(CATEGORY_TURN_FAILED));
+        assert!(!is_theuth_category("other.category"));
     }
 
     #[test]
