@@ -76,10 +76,10 @@ fn heading_styles(pkg: &Package) -> HashMap<String, u8> {
                     }
                 }
                 "outlineLvl" => {
-                    if let (Some(id), Some(l)) = (&cur, attr(&e, "val").and_then(|v| v.parse::<u8>().ok())) {
-                        if l < 9 {
-                            map.entry(id.clone()).or_insert(l + 1);
-                        }
+                    if let (Some(id), Some(l)) = (&cur, attr(&e, "val").and_then(|v| v.parse::<u8>().ok()))
+                        && l < 9
+                    {
+                        map.entry(id.clone()).or_insert(l + 1);
                     }
                 }
                 _ => {}
