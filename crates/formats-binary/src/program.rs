@@ -93,6 +93,38 @@ fn section_kind(k: SectionKind) -> &'static str {
     }
 }
 
+/// Whether a thin Mach-O image (`data` starts at its header) has an `LC_MAIN` load command.
+fn macho_has_lc_main(data: &[u8]) -> bool {
+    const LC_MAIN: u32 = 0x8000_0028;
+    let Some(magic) = data.get(..4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])) else { return false };
+    let (le, header) = match magic {
+        0xfeed_face => (true, 28),
+        0xfeed_facf => (true, 32),
+        0xcefa_edfe => (false, 28),
+        0xcffa_edfe => (false, 32),
+        _ => return false,
+    };
+    let u32_at = |o: usize| {
+        data.get(o..o + 4).map(|b| {
+            let b = [b[0], b[1], b[2], b[3]];
+            if le { u32::from_le_bytes(b) } else { u32::from_be_bytes(b) }
+        })
+    };
+    let Some(ncmds) = u32_at(16) else { return false };
+    let mut at = header;
+    for _ in 0..ncmds.min(4096) {
+        let (Some(cmd), Some(size)) = (u32_at(at), u32_at(at + 4)) else { return false };
+        if cmd == LC_MAIN {
+            return true;
+        }
+        if size < 8 {
+            return false;
+        }
+        at += size as usize;
+    }
+    false
+}
+
 /// Fat Mach-O slices: (arch name, offset, size).
 pub(crate) fn fat_slices(data: &[u8]) -> Result<Vec<(String, u64, u64)>, FmtError> {
     let multi = goblin::mach::MultiArch::new(data).map_err(|e| FmtError::Parse(format!("fat Mach-O: {e}")))?;
@@ -304,7 +336,21 @@ impl<'d> Program<'d> {
             }
         }
         symbols.sort_by(|a, b| a.addr.cmp(&b.addr).then_with(|| a.name.cmp(&b.name)));
-        let entry = if relocatable { None } else { Some(f.entry()).filter(|&e| e != 0) };
+        let mut entry = if relocatable { None } else { Some(f.entry()).filter(|&e| e != 0) };
+        // Mach-O LC_MAIN gives `entryoff`, a file offset (object returns it as is); LC_UNIXTHREAD gives the pc.
+        // Map the offset to its VM address through the segment that holds it.
+        if f.format() == object::BinaryFormat::MachO && macho_has_lc_main(data) {
+            if let Some(off) = entry {
+                use object::ObjectSegment as _;
+                entry = f
+                    .segments()
+                    .find_map(|s| {
+                        let (start, len) = s.file_range();
+                        (off >= start && off < start + len).then(|| s.address() + (off - start))
+                    })
+                    .or(entry);
+            }
+        }
         let mut p = Program {
             data,
             base_off: 0,

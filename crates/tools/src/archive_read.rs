@@ -42,6 +42,13 @@ pub(crate) async fn read(bytes: &[u8], name: &str, cache_dir: &Path) -> Option<a
         return None;
     }
     match detected {
+        // A container that does not list (truncated, corrupt) is left to the binary guard: type guess and hex head.
+        archives::Detected::Container(kind) if kind.listable() => {
+            let mut cur = std::io::Cursor::new(bytes);
+            archives::list(&mut cur, kind, archives::MAX_ENTRIES, &limits(READ_DEADLINE))
+                .ok()
+                .map(|l| Ok(Shown::Text(None, render_listing(&l))))
+        }
         archives::Detected::Container(kind) => Some(Ok(Shown::Text(None, listing_text(bytes, kind, name)))),
         archives::Detected::Stream(codec) => Some(read_stream(bytes, codec, name, cache_dir).await),
     }

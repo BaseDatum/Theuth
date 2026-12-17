@@ -129,6 +129,9 @@ fn macho_fat_signed() {
     assert_eq!(cs["entitlements"]["com.apple.security.app-sandbox"], true);
     assert_eq!(cs["cms_signature"], false);
     assert!(s["dylibs"].as_array().unwrap().iter().any(|d| d["name"].as_str().unwrap().contains("libSystem")));
+    // LC_MAIN's entryoff (a file offset) is reported as the VM address in __TEXT.
+    let entry = u64::from_str_radix(s["entry"].as_str().unwrap().trim_start_matches("0x"), 16).unwrap();
+    assert!(entry >= 0x1_0000_0000, "entry {entry:#x} is not a VM address");
 
     for (arch, mnemonic) in [("x86_64", "ret"), ("arm64", "ret")] {
         let d = query("demo-fat", json!({"kind": "disasm", "symbol": "main", "arch": arch}));

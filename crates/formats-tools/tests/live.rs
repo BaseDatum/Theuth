@@ -273,6 +273,10 @@ async fn tern_lanes_detect_inspect_and_read() {
     let tif = write("scan.tif", &tiny_tiff(&[]));
     let bmp = write("icon.bmp", &tiny_bmp());
     let cbor = write("doc.cbor", b"\xa2\x61a\x01\x61b\x82\x02\x03");
+    let cloud = write(
+        "cloud.ply",
+        b"ply\nformat ascii 1.0\nelement vertex 3\nproperty float x\nproperty float y\nproperty float z\nend_header\n0 0 0\n1 0 0\n0 1 0\n",
+    );
     let cases: Vec<(PathBuf, &str, Read)> = vec![
         (crate_fixture("formats-ml", "tiny.safetensors"), "safetensors", Inspect),
         (crate_fixture("formats-ml", "arrs.npz"), "npz", Inspect),
@@ -297,7 +301,8 @@ async fn tern_lanes_detect_inspect_and_read() {
         (crate_fixture("formats-firmware", "blinky.elf"), "elf", Inspect),
         (crate_fixture("formats-mech", "fbx/cube_hierarchy_ascii.fbx"), "fbx", Text),
         (crate_fixture("formats-pointcloud", "tetrahedron_little_endian.ply"), "ply-mesh", Inspect),
-        (crate_fixture("formats-pointcloud", "house_2_ok_ascii.ply"), "ply", Text),
+        (crate_fixture("formats-pointcloud", "house_2_ok_ascii.ply"), "ply-mesh", Text),
+        (cloud, "ply", Text),
         (crate_fixture("formats-media", "clip.mkv"), "media", Inspect),
         (crate_fixture("formats-media", "tone.opus"), "media", Inspect),
     ];
