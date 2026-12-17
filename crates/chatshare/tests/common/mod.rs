@@ -371,3 +371,156 @@ impl Guest {
             .collect()
     }
 }
+
+/// Over the wire: lane 2's real `http::Router` in front of the engine. `backend.rs` (lane 1's
+/// `ChatBackend`) is not in the module tree yet, so this adapter maps the router's three calls
+/// onto the engine API the contract names (§3 "Engine API for http.rs") the same way.
+pub mod wire {
+    use std::net::SocketAddr;
+    use std::sync::Arc;
+
+    use bytes::Bytes;
+    use chatshare::engine::Engine;
+    use chatshare::http::{ApiCall, ChatBackend, GuestSocket, Router};
+    use chatshare::socket::{self, WsIn, WsOut};
+    use futures::{SinkExt as _, StreamExt as _};
+    use http::{Request, Response, StatusCode};
+    use http_body_util::BodyExt as _;
+    use hyper_util::rt::TokioIo;
+    use share::proxy::{Body, full};
+    use tokio_tungstenite::tungstenite::Message;
+    use tokio_tungstenite::tungstenite::protocol::CloseFrame;
+    use tokio_util::sync::CancellationToken;
+
+    /// The page the router serves in these tests (one inline script, so the CSP carries a hash).
+    pub const PAGE: &str = "<!doctype html><html><head><script>window.guest=1</script></head><body></body></html>";
+    /// `chat.<name>.<domain>` in these tests.
+    pub const WIRE_HOST: &str = "chat.sky.tun.zip";
+
+    pub struct TestBackend(pub Arc<Engine>);
+
+    #[async_trait::async_trait]
+    impl ChatBackend for TestBackend {
+        async fn api(&self, call: ApiCall, body: Bytes, visitor: SocketAddr) -> (StatusCode, serde_json::Value) {
+            let Ok(v) = serde_json::from_slice::<serde_json::Value>(&body) else {
+                return (StatusCode::BAD_REQUEST, serde_json::json!({"error": "bad_request"}));
+            };
+            let token = v["token"].as_str().unwrap_or_default();
+            let a = match call {
+                ApiCall::Open => self.0.api_open(token, visitor.ip()).await,
+                ApiCall::Join => {
+                    self.0
+                        .api_join(token, v["key"].as_str(), v["name"].as_str().unwrap_or_default(), visitor.ip())
+                        .await
+                }
+            };
+            (StatusCode::from_u16(a.status).unwrap(), a.body)
+        }
+
+        async fn socket(&self, ws: GuestSocket, visitor: SocketAddr, stop: CancellationToken) {
+            let (mut sink, mut stream) = ws.split();
+            let (in_tx, in_rx) = tokio::sync::mpsc::channel(64);
+            let (out_tx, mut out_rx) = socket::channel();
+            tokio::spawn(socket::run(self.0.clone(), visitor.ip(), in_rx, out_tx));
+            loop {
+                tokio::select! {
+                    out = out_rx.recv() => match out {
+                        Some(WsOut::Text(t)) => {
+                            if sink.send(Message::Text(t.into())).await.is_err() {
+                                return;
+                            }
+                        }
+                        Some(WsOut::Close(code, reason)) => {
+                            let _ = sink
+                                .send(Message::Close(Some(CloseFrame {
+                                    code: code.into(),
+                                    reason: tokio_tungstenite::tungstenite::Utf8Bytes::from_static(reason),
+                                })))
+                                .await;
+                            return;
+                        }
+                        None => return,
+                    },
+                    m = stream.next() => {
+                        let f = match m {
+                            Some(Ok(Message::Text(t))) => WsIn::Text(t.as_str().to_owned()),
+                            Some(Ok(Message::Binary(_))) => WsIn::Binary,
+                            Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_))) => continue,
+                            _ => WsIn::Close,
+                        };
+                        let _ = in_tx.send(f).await;
+                    }
+                    () = stop.cancelled() => return,
+                }
+            }
+        }
+
+        async fn file(&self, handle: &str, _head: bool) -> Response<Body> {
+            match self.0.file(handle) {
+                Some(s) => Response::new(full(std::fs::read(&s.path).unwrap_or_default())),
+                None => {
+                    let mut r = Response::new(full("not found"));
+                    *r.status_mut() = StatusCode::NOT_FOUND;
+                    r
+                }
+            }
+        }
+    }
+
+    pub fn router(engine: &Arc<Engine>) -> Arc<Router> {
+        Arc::new(Router::new(PAGE, Arc::new(TestBackend(engine.clone()))))
+    }
+
+    /// One request through the router (the path `share::chat` hands it).
+    pub async fn call(r: &Router, rq: Request<Body>, visitor: SocketAddr) -> (Response<Body>, Bytes) {
+        let rest = rq.uri().path_and_query().map(|p| p.as_str().to_owned()).unwrap();
+        let resp = r.handle(rq, &rest, visitor, CancellationToken::new()).await;
+        let (parts, body) = resp.into_parts();
+        let bytes = body.collect().await.map(|c| c.to_bytes()).unwrap_or_default();
+        (Response::from_parts(parts, full(bytes.clone())), bytes)
+    }
+
+    pub fn req(method: http::Method, path: &str, headers: &[(&str, &str)], body: impl Into<Bytes>) -> Request<Body> {
+        let mut b = Request::builder().method(method).uri(path).header(http::header::HOST, WIRE_HOST);
+        for (k, v) in headers {
+            b = b.header(*k, *v);
+        }
+        b.body(full(body.into())).unwrap()
+    }
+
+    /// What the guest page sends: same-origin JSON.
+    pub const SAME: &[(&str, &str)] = &[
+        ("origin", "https://chat.sky.tun.zip"),
+        ("sec-fetch-site", "same-origin"),
+        ("content-type", "application/json"),
+    ];
+
+    /// One HTTP/1.1 connection with upgrades, served by `r` for `visitor`; `stop` is the mount's.
+    pub fn serve(r: Arc<Router>, visitor: SocketAddr, stop: CancellationToken) -> tokio::io::DuplexStream {
+        let (client, server) = tokio::io::duplex(1 << 16);
+        tokio::spawn(async move {
+            let svc = hyper::service::service_fn(move |rq: Request<hyper::body::Incoming>| {
+                let (r, stop) = (r.clone(), stop.clone());
+                async move {
+                    let rest = rq.uri().path_and_query().map(|p| p.as_str().to_owned()).unwrap();
+                    let rq = rq.map(|b| b.map_err(Into::into).boxed_unsync());
+                    Ok::<_, std::convert::Infallible>(r.handle(rq, &rest, visitor, stop).await)
+                }
+            });
+            let _ = hyper::server::conn::http1::Builder::new()
+                .serve_connection(TokioIo::new(server), svc)
+                .with_upgrades()
+                .await;
+        });
+        client
+    }
+
+    pub fn ws_request(origin: Option<&str>) -> http::Request<()> {
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
+        let mut rq = format!("ws://{WIRE_HOST}/c/ws").into_client_request().unwrap();
+        if let Some(o) = origin {
+            rq.headers_mut().insert(http::header::ORIGIN, http::HeaderValue::from_str(o).unwrap());
+        }
+        rq
+    }
+}

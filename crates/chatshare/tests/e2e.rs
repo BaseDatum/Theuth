@@ -66,7 +66,11 @@ async fn history_and_streaming() {
         .await;
     g.drain(Duration::from_millis(400)).await;
     let evs = g.events();
-    assert_eq!(evs.first().map(|e| e["kind"].clone()), Some(json!("turn_started")));
+    // The turn's opening row comes live as a `user` entry (contract §4), then the turn.
+    assert_eq!(evs[0]["kind"], "user", "{evs:?}");
+    assert_eq!(evs[0]["text"], "go on");
+    assert_eq!(evs[0]["author"]["kind"], "owner");
+    assert_eq!(evs[1]["kind"], "turn_started", "{evs:?}");
     let last_text = evs
         .iter()
         .rev()
@@ -290,7 +294,8 @@ async fn revoke_closes_socket_within_1s() {
     // grant_after_revoke_rejected
     let mut g2 = Guest::connect(&w.engine, ip(5));
     g2.say(json!({"t": "hello", "grant": grant})).await;
-    assert_eq!(g2.next_json().await["reason"], "revoked");
+    assert_eq!(g2.close_code().await, 4401, "an ended share's grant closes like a missing hello");
+    assert!(g2.seen.iter().all(|t| !t.contains("welcome")));
     assert_eq!(w.engine.api_open(&s.token, ip(6)).await.status, 404);
     assert_eq!(w.engine.api_join(&s.token, None, "Ana", ip(6)).await.status, 404);
     assert_eq!(*w.mount.released.lock(), 1, "the last share ending releases the mount");
@@ -634,4 +639,196 @@ async fn switch_off_ends_chat_shares() {
         .await;
     assert!(r.is_err(), "creation refused while sharing is off");
     assert!(w.engine.list(None, false).await.unwrap().is_empty());
+}
+
+// ---- Over the wire: lane 2's router, a real HTTP/1.1 connection and a tungstenite client. ----
+
+mod over_the_wire {
+    use super::*;
+    use common::wire::{self, SAME, WIRE_HOST};
+    use futures::{SinkExt as _, StreamExt as _};
+    use http::Method;
+    use tokio_tungstenite::tungstenite::Message;
+    use tokio_util::sync::CancellationToken;
+
+    fn visitor(n: u8) -> std::net::SocketAddr {
+        std::net::SocketAddr::new(ip(n), 40000 + u16::from(n))
+    }
+
+    /// T4 / T7 / T17: every chat-host answer carries the CSP and `Referrer-Policy: no-referrer`
+    /// and never a cookie; the token only ever travels in a JSON body.
+    fn assert_secure(h: &http::HeaderMap, what: &str) {
+        let csp = h[http::header::CONTENT_SECURITY_POLICY].to_str().unwrap();
+        assert!(csp.starts_with("default-src 'none'"), "{what}: {csp}");
+        assert!(csp.contains("script-src 'sha256-"), "{what}: {csp}");
+        assert!(csp.contains("frame-ancestors 'none'"), "{what}: {csp}");
+        assert!(csp.contains(&format!("connect-src 'self' wss://{WIRE_HOST}")), "{what}: {csp}");
+        assert_eq!(h[http::header::REFERRER_POLICY], "no-referrer", "{what}");
+        assert_eq!(h[http::header::X_CONTENT_TYPE_OPTIONS], "nosniff", "{what}");
+        assert_eq!(h[http::header::CACHE_CONTROL], "no-store", "{what}");
+        assert!(h.get(http::header::SET_COOKIE).is_none(), "{what}: no cookies on the chat host");
+    }
+
+    /// The whole guest journey over HTTP and a real WebSocket: page, open, join, hello,
+    /// history, a live event, then revoke closes the WebSocket with 4001 in ≤ 1 s.
+    #[tokio::test]
+    async fn guest_journey_over_http_and_websocket() {
+        let w = World::new().await;
+        let session = SessionId::new();
+        w.seed(session, "Trip", history());
+        let s = w.share(session, ChatShareMode::Observe, true, None).await;
+        let r = wire::router(&w.engine);
+
+        let (page, body) = wire::call(&r, wire::req(Method::GET, "/c/", &[], ""), visitor(1)).await;
+        assert_eq!(page.status(), 200);
+        assert_eq!(body, wire::PAGE);
+        assert_secure(page.headers(), "GET /c/");
+
+        let open_body = json!({"token": s.token}).to_string();
+        let (open, body) = wire::call(&r, wire::req(Method::POST, "/c/api/open", SAME, open_body.clone()), visitor(1)).await;
+        assert_eq!(open.status(), 200, "{body:?}");
+        assert_secure(open.headers(), "open");
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!((v["mode"].as_str(), v["key"].as_bool()), (Some("observe"), Some(true)));
+
+        let join_body = json!({"token": s.token, "key": s.key, "name": "Ana"}).to_string();
+        let (join, body) = wire::call(&r, wire::req(Method::POST, "/c/api/join", SAME, join_body), visitor(1)).await;
+        assert_eq!(join.status(), 200, "{body:?}");
+        assert_secure(join.headers(), "join");
+        let grant = serde_json::from_slice::<serde_json::Value>(&body).unwrap()["grant"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(!String::from_utf8_lossy(&body).contains(&s.token), "the token is never echoed");
+
+        let stop = CancellationToken::new();
+        let (mut ws, resp) = tokio_tungstenite::client_async(
+            wire::ws_request(Some(&format!("https://{WIRE_HOST}"))),
+            wire::serve(r.clone(), visitor(1), stop.clone()),
+        )
+        .await
+        .expect("same-origin upgrade");
+        assert!(resp.headers().get(http::header::SET_COOKIE).is_none());
+        ws.send(Message::Text(json!({"t": "hello", "grant": grant, "after": null}).to_string().into()))
+            .await
+            .unwrap();
+        let welcome = loop {
+            let m = tokio::time::timeout(Duration::from_secs(2), ws.next())
+                .await
+                .expect("a frame within 2 s")
+                .expect("open")
+                .expect("ok");
+            if let Message::Text(t) = m
+                && !t.as_str().contains("\"t\":\"presence\"")
+            {
+                break serde_json::from_str::<serde_json::Value>(t.as_str()).unwrap();
+            }
+        };
+        assert_eq!(welcome["t"], "welcome");
+        ws.send(Message::Text(json!({"t": "history", "before": null, "limit": 50}).to_string().into()))
+            .await
+            .unwrap();
+        let h = loop {
+            let m = tokio::time::timeout(Duration::from_secs(2), ws.next()).await.unwrap().unwrap().unwrap();
+            if let Message::Text(t) = m
+                && t.as_str().contains("\"t\":\"history\"")
+            {
+                break serde_json::from_str::<serde_json::Value>(t.as_str()).unwrap();
+            }
+        };
+        assert_eq!(h["entries"][1]["text"], "Day 1: **Lisbon**");
+
+        let t0 = Instant::now();
+        w.engine.revoke(&s.id).await.unwrap();
+        let mut closed_frame = false;
+        let code = loop {
+            match tokio::time::timeout(Duration::from_secs(1), ws.next()).await.expect("closed within 1 s") {
+                Some(Ok(Message::Text(t))) => closed_frame |= t.as_str() == r#"{"t":"closed","reason":"revoked"}"#,
+                Some(Ok(Message::Close(Some(f)))) => break u16::from(f.code),
+                Some(Ok(_)) => {}
+                other => panic!("socket ended without a close frame: {other:?}"),
+            }
+        };
+        assert!(closed_frame, "a closed{{revoked}} frame precedes the close");
+        assert_eq!(code, 4001);
+        assert!(t0.elapsed() < Duration::from_secs(1), "{:?}", t0.elapsed());
+        let (gone, _) = wire::call(&r, wire::req(Method::POST, "/c/api/open", SAME, open_body), visitor(2)).await;
+        assert_eq!(gone.status(), 404);
+        assert_secure(gone.headers(), "gone");
+    }
+
+    /// T6: cross-origin POSTs and WebSocket upgrades are refused before the engine sees them
+    /// (the per-IP budget is untouched).
+    #[tokio::test]
+    async fn cross_origin_post_and_ws_403() {
+        let w = World::new().await;
+        let session = SessionId::new();
+        w.seed(session, "Trip", history());
+        let s = w.share(session, ChatShareMode::Interact, false, None).await;
+        let r = wire::router(&w.engine);
+        let body = json!({"token": s.token, "key": null, "name": "Eve"}).to_string();
+        let evil: &[(&str, &str)] = &[
+            ("origin", "https://evil.example"),
+            ("sec-fetch-site", "cross-site"),
+            ("content-type", "application/json"),
+        ];
+        for _ in 0..(chatshare::auth::ATTEMPTS_PER_MIN + 2) {
+            for path in ["/c/api/open", "/c/api/join"] {
+                let (resp, _) = wire::call(&r, wire::req(Method::POST, path, evil, body.clone()), visitor(3)).await;
+                assert_eq!(resp.status(), 403, "{path}");
+                assert_secure(resp.headers(), path);
+            }
+        }
+        let (ok, b) = wire::call(&r, wire::req(Method::POST, "/c/api/open", SAME, json!({"token": s.token}).to_string()), visitor(3)).await;
+        assert_eq!(ok.status(), 200, "refused calls never reached the engine's budget: {b:?}");
+        assert!(w.engine.grants.count(&s.id) == 0, "no grant was issued cross-origin");
+
+        for origin in [Some("https://evil.example"), Some("https://other.sky.tun.zip"), None] {
+            let refused = tokio_tungstenite::client_async(
+                wire::ws_request(origin),
+                wire::serve(r.clone(), visitor(3), CancellationToken::new()),
+            )
+            .await;
+            match refused {
+                Err(tokio_tungstenite::tungstenite::Error::Http(resp)) => {
+                    assert_eq!(resp.status(), 403, "{origin:?}");
+                }
+                other => panic!("{origin:?}: cross-origin upgrade not refused: {:?}", other.map(|(_, r)| r.status())),
+            }
+        }
+    }
+
+    /// T9 over the wire: a binary frame closes the real WebSocket with 1003; a frame outside
+    /// the allowlist gets `bad_frame`.
+    #[tokio::test]
+    async fn binary_frame_closes_1003_over_websocket() {
+        let w = World::new().await;
+        let session = SessionId::new();
+        w.seed(session, "Trip", history());
+        let s = w.share(session, ChatShareMode::Observe, false, None).await;
+        let r = wire::router(&w.engine);
+        let grant = w.join(&s, "Ana", ip(4)).await;
+        let (mut ws, _) = tokio_tungstenite::client_async(
+            wire::ws_request(Some(&format!("https://{WIRE_HOST}"))),
+            wire::serve(r.clone(), visitor(4), CancellationToken::new()),
+        )
+        .await
+        .unwrap();
+        ws.send(Message::Text(json!({"t": "hello", "grant": grant}).to_string().into())).await.unwrap();
+        ws.send(Message::Text(json!({"t": "subscribe", "session": SessionId::new()}).to_string().into()))
+            .await
+            .unwrap();
+        ws.send(Message::Binary(vec![0u8, 1, 2].into())).await.unwrap();
+        let mut seen = Vec::new();
+        let code = loop {
+            match tokio::time::timeout(Duration::from_secs(2), ws.next()).await.expect("a frame") {
+                Some(Ok(Message::Text(t))) => seen.push(t.as_str().to_owned()),
+                Some(Ok(Message::Close(Some(f)))) => break u16::from(f.code),
+                Some(Ok(_)) => {}
+                other => panic!("no close frame: {other:?} after {seen:?}"),
+            }
+        };
+        assert_eq!(code, 1003, "{seen:?}");
+        assert!(seen.iter().any(|t| t.contains("bad_frame")), "{seen:?}");
+    }
 }
