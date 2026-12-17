@@ -28,6 +28,7 @@
     pub use tasks::GraphsApiClient;
     pub use artifact::rpc_hub::ArtifactHubApiClient;
     pub use link::rpc_hub::LinkHubApiClient;
+    #[cfg(feature = "talk")]
     pub use talk::rpc_hub::TalkHubApiClient;
     pub use search_providers::rpc_hub::SearchProvidersHubApiClient;
     pub use app::rpc_hub::AppHubApiClient;
@@ -39,6 +40,7 @@
     pub use agent::rpc_jobs::JobsApiClient;
     pub use agent::rpc_turns::TurnsApiClient;
     pub use agent::rpc_skills::SkillsApiClient;
+    #[cfg(feature = "computer")]
     pub use computer::rpc::ScreensApiClient;
     pub use mcp_server::rpc::McpApiClient;
     pub use ::codeindex::rpc::CodemapApiClient;
@@ -46,7 +48,9 @@
     pub use schedule::RoutinesApiClient;
     pub use roster::BoardsApiClient;
     pub use secrets::CredentialsApiClient;
+    #[cfg(feature = "talk")]
     pub use talk::SpeechApiClient;
+    #[cfg(feature = "meeting")]
     pub use meeting::MeetingsApiClient;
     pub use ::cells::rpc::KernelsApiClient;
     pub use dreaming::DreamsApiClient;

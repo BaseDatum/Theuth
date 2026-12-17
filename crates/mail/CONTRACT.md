@@ -201,7 +201,9 @@ submission 18587, SMTP 18025; users `alice@example.test` / `bob@example.test`, p
 provisioned by `tests/live/stalwart-provision.py`. Plain text on loopback, so IMAP/SMTP accounts
 use `tls: none`. The JMAP live test is `cargo test -p mail -- --ignored jmap_live`; Stalwart
 advertises `https://mail.example.test/jmap/` as its API URL, so that test goes through a small
-rewriting proxy (see `tests/jmap_live.rs`). The IMAP lane can add `imap_live` the same way.
+rewriting proxy (see `tests/jmap_live.rs`). The IMAP/SMTP live test is
+`cargo test -p mail --test imap_live -- --ignored imap_live` with the `MAIL_LIVE_*` variables in
+its header; provider settings (Gmail, iCloud, Outlook.com, Proton Bridge) are in `IMAP.md`.
 
 ## 9. JMAP backend notes (`src/jmap/`)
 

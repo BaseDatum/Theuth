@@ -18,8 +18,8 @@ pub mod rpc_settings;
 pub mod stage;
 
 pub use detect::{
-    InstallKind, InstallProbe, MockInstallProbe, SystemInstallProbe, Updateability,
-    detect_install_kind, evaluate_updateability, platform_key_for,
+    Flavor, InstallKind, InstallProbe, MockInstallProbe, SystemInstallProbe, Updateability,
+    detect_install_kind, evaluate_updateability, flavored_platform_key, platform_key_for,
 };
 pub use node_status::{NodeUpdateState, NodeUpdateStatus};
 
@@ -1048,7 +1048,12 @@ fn build_http_client() -> anyhow::Result<reqwest::Client> {
 }
 
 fn host_platform_key() -> String {
-    format!("cli-{}-{}", std::env::consts::OS, std::env::consts::ARCH)
+    flavored_platform_key(
+        InstallKind::LinuxHeadless,
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        Flavor::current(),
+    )
 }
 
 async fn resolve_chain(
@@ -3160,6 +3165,59 @@ mod tests {
         assert_eq!(
             custom_yaml.endpoints(),
             vec!["https://scratch.example/latest.json"]
+        );
+    }
+
+    /// A release manifest carrying both flavours of the Linux CLI (`release-s3.sh`).
+    fn two_flavour_manifest() -> Vec<u8> {
+        serde_json::json!({
+            "version": "2.2.0",
+            "platforms": {
+                "cli-linux-x86_64": {"url": "https://r.example/full.tar.gz", "signature": "s-full"},
+                "cli-lite-linux-x86_64": {"url": "https://r.example/lite.tar.gz", "signature": "s-lite"},
+            }
+        })
+        .to_string()
+        .into_bytes()
+    }
+
+    async fn chosen_url(manifest: Vec<u8>, flavor: Flavor) -> Option<String> {
+        let srv = spawn_mock_server(move |path| match path {
+            "/latest.json" => (200, manifest.clone()),
+            _ => (404, Vec::new()),
+        })
+        .await;
+        let url = srv.url("/latest.json");
+        let key = flavored_platform_key(InstallKind::LinuxHeadless, "linux", "x86_64", flavor);
+        let client = build_http_client().unwrap();
+        let r = resolve_chain(&client, &[url.as_str()], &key, &v("2.1.0"), UpdateChannel::Stable).await;
+        r.candidate.map(|(c, _)| c.platform.url)
+    }
+
+    // A lite node installs only `cli-lite-*` artefacts and a full node only full ones; a
+    // manifest without the lite key is "no update" for a lite node, never the full tarball.
+    #[tokio::test]
+    async fn each_flavour_updates_only_to_its_own_artefact() {
+        assert_eq!(
+            chosen_url(two_flavour_manifest(), Flavor::Lite).await.as_deref(),
+            Some("https://r.example/lite.tar.gz")
+        );
+        assert_eq!(
+            chosen_url(two_flavour_manifest(), Flavor::Full).await.as_deref(),
+            Some("https://r.example/full.tar.gz")
+        );
+        let full_only = manifest_json("2.2.0", "cli-linux-x86_64", "https://r.example/full.tar.gz", "s");
+        assert_eq!(chosen_url(full_only, Flavor::Lite).await, None);
+        for kind in [InstallKind::LinuxHeadless, InstallKind::HomebrewCli, InstallKind::MacosApp, InstallKind::Windows, InstallKind::CloudNode] {
+            assert_eq!(
+                flavored_platform_key(kind, "linux", "aarch64", Flavor::Lite),
+                "cli-lite-linux-aarch64",
+                "{kind:?}"
+            );
+        }
+        assert_eq!(
+            flavored_platform_key(InstallKind::MacosApp, "macos", "aarch64", Flavor::Full),
+            "darwin-aarch64"
         );
     }
 

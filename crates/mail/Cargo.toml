@@ -15,6 +15,15 @@ rpc-core = { workspace = true }
 rpc-core-macros = { workspace = true }
 jsonrpsee = { workspace = true }
 jmap-client = { workspace = true }
+async-imap = { workspace = true }
+lettre = { workspace = true }
+mail-builder = { workspace = true }
+mail-parser = { workspace = true }
+tokio-rustls = { workspace = true }
+rustls = { workspace = true }
+webpki-roots = { workspace = true }
+futures = { workspace = true }
+mime_guess = { workspace = true }
 html-to-markdown-rs = { workspace = true }
 anyhow = { workspace = true }
 async-trait = { workspace = true }

@@ -21,3 +21,17 @@ Optional larger sample (not committed; its test skips when absent): `/tmp/fwfix/
 | `verilator_basic.fst` | wellen test input `wellen/inputs/verilator/basic_test.fst` (Verilator output) | Distributed with wellen (BSD-3-Clause repository) |
 | `adc_capture.vcd` | Written for this crate (1 ps timescale, a 12-bit bus, a real-valued `volts`, an event and an integer counter). | AGPL-3.0-or-later (this repository) |
 | `ghdl_record.ghw`, `ghdl_record.vhdl` | wellen test input `wellen/inputs/ghdl/oscar/test.ghw` and its VHDL source (GHDL output; record, enum and 9-value std_logic signals) | Distributed with wellen (BSD-3-Clause repository) |
+
+## Device-tree sources (DTS)
+
+| File | Origin | Licence |
+|---|---|---|
+| `dtc/*.dts` (`test_tree1`, `include0`–`include8`, `references`, `path-references`, `delete_reinstate_multilabel`, `sized_cells`, `char_literal`, `escapes`, `omit-no-ref`, `multilabel`, `label_repeated`, `overlay_base`, `overlay_overlay`, `overlay_overlay_bypath`) | dtc test suite, `tests/` at commit 81891f1efd3abd9b2eeba0d3ad6afc4424767351: <https://git.kernel.org/pub/scm/utils/dtc/dtc.git/tree/tests> | GPL-2.0-or-later (dtc) |
+| `dtc/ref/*.dtb` | The sources above compiled with `dtc 1.8.1 -I dts -O dtb` (`overlay_base.symbols.dtb` with `-@`): the byte-exact reference for the compiler. | GPL-2.0-or-later, derived from the above |
+| `dts/theuth-soc.dtsi`, `dts/theuth-board.dts`, `dts/theuth-board-v2.dts`, `dts/theuth-cam.dtso`, `dts/include/dt-bindings/**` | Written for this crate: a SoC `.dtsi` with token-pasting macros, `#if`/`#ifdef`, `&label` overrides, `/delete-node/`, reserved memory and a translated bus; a v2 board for diffs; a `/plugin/` overlay. | AGPL-3.0-or-later (this repository) |
+| `dts-ref/*.dtb`, `dts-ref/theuth-cam.dtbo` | The board files run through `clang -E -nostdinc -Idts/include -undef -D__DTS__ -x assembler-with-cpp -P`, then `dtc 1.8.1 -I dts -O dtb` (the overlay through dtc alone). | AGPL-3.0-or-later (this repository) |
+
+Optional larger sample (not committed; its test skips when absent): a Zephyr checkout at
+`$ZEPHYR_BASE` or `/tmp/dtsfix/zephyr` (Apache-2.0), e.g.
+`git clone --depth 1 --filter=blob:none --sparse https://github.com/zephyrproject-rtos/zephyr && git -C zephyr sparse-checkout set dts include/zephyr/dt-bindings include/zephyr/sys boards/nordic/nrf52840dk`.
+The test compiles `boards/nordic/nrf52840dk/nrf52840dk_nrf52840.dts` (30 files with the full `util_macro.h` machinery) and compares with `clang -E | dtc` when both are installed.

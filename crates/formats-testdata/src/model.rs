@@ -307,7 +307,7 @@ pub(crate) fn align(series: &[Series], a: &Value) -> Result<Aligned, FmtError> {
     Ok(Aligned { time: grid, cols, method: format!("aligned to the densest time base ({})", if hold { "previous" } else { "linear" }) })
 }
 
-fn cell(v: f64) -> String {
+pub(crate) fn cell(v: f64) -> String {
     if v.is_finite() { format!("{v}") } else { String::new() }
 }
 

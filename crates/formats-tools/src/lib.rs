@@ -58,6 +58,18 @@ pub fn build_registry() -> Registry {
     formats_electronics::register(&mut reg);
     #[cfg(feature = "formats-revit")]
     formats_revit::register(&mut reg);
+    #[cfg(feature = "formats-iges")]
+    formats_iges::register(&mut reg);
+    #[cfg(feature = "formats-simmesh")]
+    formats_simmesh::register(&mut reg);
+    #[cfg(feature = "formats-plc")]
+    formats_plc::register(&mut reg);
+    #[cfg(feature = "formats-eda")]
+    formats_eda::register(&mut reg);
+    #[cfg(feature = "formats-syseng")]
+    formats_syseng::register(&mut reg);
+    #[cfg(feature = "formats-simres")]
+    formats_simres::register(&mut reg);
     reg
 }
 
@@ -127,7 +139,7 @@ pub struct FileFormatsArgs {
     #[serde(default)]
     pub format: Option<String>,
     /// Only formats of this family ("bim", "piping", "mech", "pointcloud", "gis", "diagram", "data", "firmware",
-    /// "network", "vehicle", "test", "plant", "electronics").
+    /// "network", "vehicle", "test", "plant", "electronics", "simulation", "industrial", "systems").
     #[serde(default)]
     pub family: Option<String>,
 }

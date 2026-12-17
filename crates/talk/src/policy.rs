@@ -8234,11 +8234,15 @@ mod tests {
         assert_eq!(sr, 48_000, "{name} must be 48 kHz");
         let pcm = &bytes[44..];
         let samples_48k: Vec<f32> = pcm
-            .chunks_exact(2)
-            .map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / 32768.0)
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| i16::from_le_bytes(*c) as f32 / 32768.0)
             .collect();
         samples_48k
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .map(|t| (t[0] + t[1] + t[2]) / 3.0)
             .collect()
     }
@@ -8274,7 +8278,7 @@ mod tests {
                 .chain(pcm16k.iter().map(|s| s * 0.1)) // -20 dB AEC residual
                 .chain(std::iter::repeat_n(0.0, 16_000))
                 .collect();
-            for frame in padded.chunks_exact(voice::vad::FRAME) {
+            for frame in padded.as_chunks::<{ voice::vad::FRAME }>().0 {
                 let rms = (frame.iter().map(|x| x * x).sum::<f32>() / frame.len() as f32).sqrt();
                 // Conservative upper bound: any frame with residual RMS > 0.01 scored as 1.0.
                 let p = if rms > 0.01 { 1.0 } else { 0.0 };

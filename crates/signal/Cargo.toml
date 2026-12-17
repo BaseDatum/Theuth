@@ -47,6 +47,7 @@ share = { workspace = true }
 ts-rs = { workspace = true, optional = true }
 
 [dev-dependencies]
+chat-common = { workspace = true, features = ["3d"] }  # its tests render 3D previews on demand
 tempfile = "3"
 figment = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }

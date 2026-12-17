@@ -17565,6 +17565,10 @@ pub(crate) mod thinking_tests;
 #[cfg(test)]
 mod empty_text_tests;
 
+/// v2.42.2 follow-up: `Turn::round` stores assistant rows without empty text, through a full turn.
+#[cfg(test)]
+mod empty_text_persist_tests;
+
 /// 76 §7: `CancelTurn { keep }` persists the heard prefix and stops with `interrupted`.
 #[cfg(test)]
 mod interrupt_tests;

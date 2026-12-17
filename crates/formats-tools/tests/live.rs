@@ -95,6 +95,14 @@ async fn every_family_inspects_and_renders() {
         ("electronics", "ecc83-pp.kicad_pcb", "kicad_pcb"),
         // The repo's .rvt fixtures are synthetic (1x1 preview, no bodies); the family file carries a real preview.
         ("revit", "bricks.rfa", "rvt"),
+        ("electronics", "ecc83-pp.kicad_sch", "kicad_sch"),
+        ("firmware", "board.dts", "dts"),
+        ("iges", "cube-10x10.igs", "iges"),
+        ("simmesh", "bracket-4.1.msh", "gmsh"),
+        ("plc", "beremiz_first_steps.xml", "plcopen"),
+        ("eda", "testcase3-revc-assembly.xml", "ipc2581"),
+        ("syseng", "simple_vehicle_model.sysml", "sysml"),
+        ("simres", "exodus/disk_out_ref.ex2", "exodus"),
     ];
     let mut rendered = 0;
     for (family, name, want) in cases {
