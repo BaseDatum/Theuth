@@ -61,7 +61,14 @@ function EngineLine({ defaultOpen }: { defaultOpen: boolean }) {
   const now = Date.now()
   const rate = `${s.state === 'open' ? formatRate(s.rate) : '–'} ev/s`
   const offline = isDown(s.state)
-  const idle = s.updating && s.state !== 'open' ? 'updating · reconnects by itself' : offline ? (s.retryAt !== null && s.retryAt > now ? `offline · retry ${secondsUntil(s.retryAt, now)}s` : 'offline · retrying') : rate
+  const connecting = s.state === 'connecting'
+  const idle = s.updating && s.state !== 'open'
+    ? 'updating · reconnects by itself'
+    : offline
+      ? (s.retryAt !== null && s.retryAt > now ? `offline · retry ${secondsUntil(s.retryAt, now)}s` : 'offline · retrying')
+      : connecting
+        ? 'connecting…'
+        : rate
   return (
     <Line
       defaultOpen={defaultOpen}
@@ -69,7 +76,7 @@ function EngineLine({ defaultOpen }: { defaultOpen: boolean }) {
       label={
         <>
           <StatusDot dot={s.dot} small />
-          {(notice || offline || !paused) && <Text leaving={leaving && !!notice}>{notice ? notice.text : idle}</Text>}
+          {(notice || offline || connecting || !paused) && <Text leaving={leaving && !!notice}>{notice ? notice.text : idle}</Text>}
         </>
       }
       extra={

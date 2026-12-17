@@ -79,6 +79,24 @@ test('switching back restores the last chat; a non-chat location forgets it', as
   expect(sw.visible('B')).toBe('B')
 })
 
+test('a cold launch with initialHref navigates with replace before revealing the engine', async () => {
+  const calls: { href: string; replace?: boolean }[] = []
+  const pending: (() => void)[] = []
+  const sw = new EngineSwitch((href, opts) => {
+    calls.push({ href, replace: opts?.replace })
+    const { promise, resolve } = Promise.withResolvers<void>()
+    pending.push(resolve)
+    return promise
+  })
+  const done = sw.activate('mesh-1', at('/'), '/c/sess-42')
+  expect(sw.shown).toBe(null)
+  expect(calls).toEqual([{ href: '/c/sess-42', replace: true }])
+  pending[0]!()
+  await done
+  expect(sw.shown).toBe('mesh-1')
+  expect(sw.visible('mesh-1')).toBe('mesh-1')
+})
+
 test('a navigation that rejects still shows the destination', async () => {
   const sw = new EngineSwitch(() => Promise.reject(new Error('blocked')))
   await sw.activate('A', at('/'))
