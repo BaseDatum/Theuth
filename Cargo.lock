@@ -7877,6 +7877,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "34aa73646ffb006b8f5147f3dc182bd4bcb190227ce861fc4a4844bf8e3cb2c0"
 
 [[package]]
+name = "encodify"
+version = "1.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ab7f638cb35e10aa08efd439d11ddcbeef7d52dd987c4956a6ff2cc1061020f3"
+dependencies = [
+ "memchr 2.8.3",
+ "simdutf8",
+]
+
+[[package]]
 name = "encoding_rs"
 version = "0.8.44"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8945,11 +8955,15 @@ dependencies = [
  "base64 0.22.1",
  "formats",
  "hdf5-pure",
+ "lz4_flex 0.14.2",
  "matio-rs",
+ "miniz_oxide 0.8.9",
  "netcdf-reader",
  "parquet",
  "png",
+ "ruzstd",
  "serde_json",
+ "snap",
  "tempfile",
  "zarrs",
  "zarrs_zip",
@@ -8986,6 +9000,17 @@ dependencies = [
  "serde_json",
  "tempfile",
  "unfair-codec-visio",
+]
+
+[[package]]
+name = "formats-eda"
+version = "2.48.0"
+dependencies = [
+ "formats",
+ "roxmltree 0.21.2",
+ "ruzstd",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -9033,6 +9058,16 @@ dependencies = [
  "shapefile",
  "tempfile",
  "zip 9.9.0",
+]
+
+[[package]]
+name = "formats-iges"
+version = "0.1.0"
+dependencies = [
+ "formats",
+ "serde_json",
+ "spade",
+ "tempfile",
 ]
 
 [[package]]
@@ -9088,6 +9123,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "formats-plc"
+version = "0.1.0"
+dependencies = [
+ "formats",
+ "roxmltree 0.21.2",
+ "serde",
+ "serde_json",
+ "similar 2.7.0",
+ "tempfile",
+]
+
+[[package]]
 name = "formats-pointcloud"
 version = "2.48.0"
 dependencies = [
@@ -9126,6 +9173,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "formats-simmesh"
+version = "0.1.0"
+dependencies = [
+ "formats",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "formats-simres"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "flate2",
+ "formats",
+ "hdf5-pure",
+ "netcdf-reader",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "formats-syseng"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "formats",
+ "roxmltree 0.21.2",
+ "serde_json",
+ "tempfile",
+ "zip 9.9.0",
+]
+
+[[package]]
 name = "formats-testdata"
 version = "0.1.0"
 dependencies = [
@@ -9133,6 +9214,7 @@ dependencies = [
  "arrow-schema",
  "falcon_mdf",
  "formats",
+ "formats-can",
  "parquet",
  "regex",
  "serde_json",
@@ -9151,16 +9233,22 @@ dependencies = [
  "formats-data",
  "formats-diagram",
  "formats-drawio",
+ "formats-eda",
  "formats-electronics",
  "formats-firmware",
  "formats-gis",
+ "formats-iges",
  "formats-mech",
  "formats-netcap",
  "formats-pcf",
  "formats-plant",
+ "formats-plc",
  "formats-pointcloud",
  "formats-revit",
  "formats-sched",
+ "formats-simmesh",
+ "formats-simres",
+ "formats-syseng",
  "formats-testdata",
  "kameo",
  "runtime",
@@ -14045,6 +14133,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "jmap-client"
+version = "0.4.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3280debcc329483dc2d9ce0c38f1f82aef334df408a89085919effa79a39bf16"
+dependencies = [
+ "ahash",
+ "async-stream",
+ "chrono",
+ "encodify",
+ "futures-util",
+ "maybe-async",
+ "parking_lot 0.12.5",
+ "reqwest 0.13.5",
+ "rustls-pki-types",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "jni"
 version = "0.21.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -16007,6 +16114,38 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fc04a4c58212d57930a24bf47d3fa87485264a3a054e9c10e042eb373573ad3c"
 
 [[package]]
+name = "mail"
+version = "2.48.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "axum",
+ "chrono",
+ "html-to-markdown-rs",
+ "jmap-client",
+ "jsonrpsee",
+ "parking_lot 0.12.5",
+ "reqwest 0.13.5",
+ "rpc-core",
+ "rpc-core-macros",
+ "runtime",
+ "schemars 1.2.3",
+ "secrets",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tools",
+ "tracing",
+ "url",
+ "uuid",
+ "wire",
+ "wiremock",
+]
+
+[[package]]
 name = "mail-builder"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -16236,6 +16375,17 @@ checksum = "3f607c237553f086e7043417a51df26b2eb899d3caff94e6a67592ff992fedc7"
 dependencies = [
  "autocfg",
  "rawpointer",
+]
+
+[[package]]
+name = "maybe-async"
+version = "0.2.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "746873a384ad60adc5db74471dfaba74bd278afbdcfd81db93fafcdfc8b5ca0c"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -29106,6 +29256,7 @@ dependencies = [
  "jsonrpsee",
  "knowledge",
  "link",
+ "mail",
  "mcp-server",
  "meeting",
  "mesh",

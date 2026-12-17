@@ -189,6 +189,151 @@ fn sch_edit_preserves_formatting() {
     assert!(f.edit(&c, &src, &json!({"ref": "R99", "value": "x"})).is_err());
 }
 
+fn output_with_ext<'a>(res: &'a formats::OpResult, ext: &str) -> Vec<&'a formats::Output> {
+    res.outputs.iter().filter(|o| o.path.extension().and_then(|e| e.to_str()) == Some(ext)).collect()
+}
+
+#[test]
+fn sch_render_kicad_7_8_9() {
+    let r = reg();
+    let (c, _t) = ctx("sch_render");
+    let f = fmt(&r, "kicad_sch");
+    // (fixture, strings the drawing must contain: references, values, labels, pin names, title)
+    let cases: [(&str, &[&str]); 3] = [
+        ("ecc83-pp.kicad_sch", &["R1", "1.5K", "U1A", "ECC Push-Pull", "File: ecc83-pp.kicad_sch"]),
+        ("pic_programmer_v8.kicad_sch", &["VCC_PIC", "CLOCK-RB6", "TXD", "U3"]),
+        ("pal-ntsc_v7.kicad_sch", &["TVB[0..7]", "BT812_RD-", "Size: A3"]),
+    ];
+    for (file, needles) in cases {
+        let res = f.render(&c, &fx(file), &json!({})).unwrap();
+        let png = output_with_ext(&res, "png");
+        let svg = output_with_ext(&res, "svg");
+        assert_eq!((png.len(), svg.len()), (1, 1), "{file}");
+        png_ok(&png[0].path);
+        let text = std::fs::read_to_string(&svg[0].path).unwrap();
+        for n in needles {
+            assert!(text.contains(&format!(">{n}<")) || text.contains(n), "{file}: {n:?} not drawn");
+        }
+        let s = &res.summary["rendered"][0];
+        assert!(s["symbols_drawn"].as_u64().unwrap() > 10, "{file}: {s}");
+        // Content sits on the page.
+        let cm = s["content_mm"].as_array().unwrap();
+        let pm = s["page_mm"].as_array().unwrap();
+        assert!(cm[0].as_f64().unwrap() >= -1.0 && cm[2].as_f64().unwrap() <= pm[0].as_f64().unwrap() + 1.0, "{file}: {s}");
+    }
+    // ecc83: the multi-unit tube is drawn per unit (U1A, U1B), the 4 no-connects as crosses, wires in wire green.
+    let res = f.render(&c, &fx("ecc83-pp.kicad_sch"), &json!({"frame": "content", "width": 1200})).unwrap();
+    let svg = std::fs::read_to_string(&output_with_ext(&res, "svg")[0].path).unwrap();
+    assert!(svg.contains(">U1B<"), "second unit of the ECC83 not drawn");
+    assert!(svg.contains("#009600"));
+    assert!(!svg.contains("Title:"), "frame=content draws no title block");
+    assert!(f.render(&c, &fx("ecc83-pp.kicad_sch"), &json!({"frame": "bogus"})).is_err());
+}
+
+#[test]
+fn sch_render_hierarchy_and_convert() {
+    let r = reg();
+    let (c, _t) = ctx("sch_render_hier");
+    let f = fmt(&r, "kicad_sch");
+    let p = fx("complex_hierarchy.kicad_sch");
+    let all = f.render(&c, &p, &json!({"all_sheets": true})).unwrap();
+    let pngs = output_with_ext(&all, "png");
+    assert_eq!(pngs.len(), 3, "root + 2 instances of ampli_ht");
+    for o in &pngs {
+        png_ok(&o.path);
+        assert!(o.role.as_deref().unwrap().starts_with("page-"));
+    }
+    // The two instances of the same sheet file carry different references.
+    let svgs: Vec<String> = output_with_ext(&all, "svg").iter().map(|o| std::fs::read_to_string(&o.path).unwrap()).collect();
+    assert!(svgs[0].contains("ampli_ht_vertical") && svgs[0].contains("File: ampli_ht.kicad_sch"), "sheet boxes on the root");
+    assert_ne!(svgs[1], svgs[2]);
+    let one = f.render(&c, &p, &json!({"sheet": "/ampli_ht_vertical/"})).unwrap();
+    assert_eq!(one.summary["rendered"][0]["sheet"], "/ampli_ht_vertical/");
+    assert_eq!(one.summary["rendered"][0]["file"], "ampli_ht.kicad_sch");
+    let e = f.render(&c, &p, &json!({"sheet": "/nope/"})).unwrap_err().to_string();
+    assert!(e.contains("/ampli_ht_vertical/"), "error lists sheets: {e}");
+    for to in ["svg", "png"] {
+        let res = f.convert(&c, &fx("pic_programmer_v8.kicad_sch"), to, &json!({})).unwrap();
+        assert_eq!(res.outputs.len(), 1);
+        assert_eq!(res.outputs[0].path.extension().unwrap(), to);
+    }
+}
+
+#[test]
+fn sch_diff_highlights_changed_symbol() {
+    let r = reg();
+    let (c, _t) = ctx("sch_diff_visual");
+    let f = fmt(&r, "kicad_sch");
+    let dir = tempfile::tempdir().unwrap();
+    let src = fx("ecc83-pp.kicad_sch");
+    // Value change on R1 (through the edit op) …
+    let edited = dir.path().join("ecc83-edited.kicad_sch");
+    f.edit(&c, &src, &json!({"ref": "R1", "value": "2k2", "out": edited.to_str().unwrap()})).unwrap();
+    // … and R1 rotated, plus one wire deleted, in a hand-modified copy.
+    let text = std::fs::read_to_string(&edited).unwrap();
+    assert!(text.contains("(at 157.48 85.09 180)"));
+    let mut moved = text.replacen("(at 157.48 85.09 180)", "(at 157.48 85.09 90)", 1);
+    let wire_at = moved.find("\t(wire").unwrap();
+    let wire_end = wire_at + moved[wire_at..].find("\n\t)\n").unwrap() + 4;
+    moved.replace_range(wire_at..wire_end, "");
+    let moved_path = dir.path().join("ecc83-moved.kicad_sch");
+    std::fs::write(&moved_path, moved).unwrap();
+
+    let res = f.diff(&c, &src, &edited, &json!({})).unwrap();
+    let s = &res.summary;
+    assert_eq!(s["identical"], false);
+    let sheet = &s["drawing"]["per_sheet"][0];
+    assert_eq!(sheet["symbols"]["fields_changed"], json!(["R1"]), "{s}");
+    let roles: Vec<&str> = res.outputs.iter().filter_map(|o| o.role.as_deref()).collect();
+    assert_eq!(roles, ["before", "after"]);
+    for o in &res.outputs[..2] {
+        png_ok(&o.path);
+        assert_eq!(o.kind, OutputKind::Image);
+    }
+
+    let res = f.diff(&c, &src, &moved_path, &json!({})).unwrap();
+    let d = &res.summary["drawing"];
+    let sheet = &d["per_sheet"][0];
+    let mv = &sheet["symbols"]["moved"][0];
+    assert_eq!(mv["ref"], "R1", "{d}");
+    assert_eq!(mv["change"], json!(["rotated"]));
+    assert_eq!(sheet["wires"]["removed"], 1, "{d}");
+    assert_eq!(sheet["wires"]["added"], 0);
+    // The before/after images differ, and both are framed on the same page extent.
+    let a = std::fs::read(&res.outputs[0].path).unwrap();
+    let b = std::fs::read(&res.outputs[1].path).unwrap();
+    assert_ne!(a, b);
+    assert_eq!(a[16..24], b[16..24], "PNG sizes differ: not a shared extent");
+    let csv = res.outputs.iter().find(|o| o.path.extension().unwrap() == "csv").unwrap();
+    let rows = std::fs::read_to_string(&csv.path).unwrap();
+    assert!(rows.contains("symbol_rotated,R1") && rows.contains("wire_removed"), "{rows}");
+
+    // ecc83 v1 → v2 moved junctions: reported as drawing changes.
+    let v = f.diff(&c, &src, &fx("ecc83-pp_v2.kicad_sch"), &json!({})).unwrap();
+    let j = &v.summary["drawing"]["per_sheet"][0]["junctions"];
+    assert!(!j["added"].as_array().unwrap().is_empty() && !j["removed"].as_array().unwrap().is_empty(), "{j}");
+    let same = f.diff(&c, &src, &src, &json!({})).unwrap();
+    assert_eq!(same.summary["drawing"]["changes"], 0);
+}
+
+#[test]
+fn sch_render_video_hierarchy_optional() {
+    let dir = std::env::var_os("KICAD_VIDEO_DEMO").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/tmp/kisch/video"));
+    let root = dir.join("video.kicad_sch");
+    if !root.exists() {
+        eprintln!("skipping: {} absent (see tests/fixtures/SOURCES.md)", root.display());
+        return;
+    }
+    let r = reg();
+    let (c, _t) = ctx("sch_render_video");
+    let res = fmt(&r, "kicad_sch").render(&c, &root, &json!({"all_sheets": true})).unwrap();
+    let pngs = output_with_ext(&res, "png");
+    assert_eq!(pngs.len(), 8, "{}", res.summary);
+    for p in pngs {
+        png_ok(&p.path);
+    }
+}
+
 // ------------------------------------------------------------------------------------------------- pcb
 
 #[test]

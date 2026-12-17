@@ -1,8 +1,9 @@
 //! Scientific and tabular data formats for the `formats` registry: Parquet, Arrow IPC / Feather v2, CSV/TSV,
-//! HDF5, NetCDF 3/4, MATLAB `.mat` (v5/v7 and v7.3) and Zarr v2/v3 (directory or zip store). Pure Rust except the
-//! bundled zstd codec.
+//! HDF5, NetCDF 3/4, MATLAB `.mat` (v5/v7 and v7.3) and Zarr v2/v3 (directory or zip store, Blosc included through
+//! a pure-Rust decoder). Pure Rust except the bundled zstd codec.
 
 mod arrays;
+mod blosc;
 mod h5;
 mod mat;
 mod nc;

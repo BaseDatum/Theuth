@@ -55,6 +55,7 @@ svg-toolkit = { workspace = true, optional = true }
 formats-tools = { workspace = true, optional = true }
 theuth-3d = { workspace = true, optional = true }
 cad = { workspace = true, optional = true }
+mail = { workspace = true }
 app = { workspace = true }
 js-runtime = { workspace = true }  # V8 platform init on the main thread for the in-process JS bundles
 voice = { workspace = true }
@@ -139,6 +140,12 @@ formats-sched = ["formats", "formats-tools/formats-sched"]
 formats-plant = ["formats", "formats-tools/formats-plant"]
 formats-electronics = ["formats", "formats-tools/formats-electronics"]
 formats-revit = ["formats", "formats-tools/formats-revit"]
+formats-iges = ["formats", "formats-tools/formats-iges"]
+formats-simmesh = ["formats", "formats-tools/formats-simmesh"]
+formats-plc = ["formats", "formats-tools/formats-plc"]
+formats-eda = ["formats", "formats-tools/formats-eda"]
+formats-syseng = ["formats", "formats-tools/formats-syseng"]
+formats-simres = ["formats", "formats-tools/formats-simres"]
 # The embedded browser (obscura) and what rides on it: `routes` (site_learn) and scrape's render tier.
 browser = ["dep:browser", "dep:routes", "rpc-compose/browser", "scrape/browser"]
 # Computer use: screens, input, native windows.

@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use super::{Backend, CloudSpeech, Decoder, STT_RATE, Tx, snippet};
+use super::{Backend, CloudSpeech, Decoder, STT_RATE, Tx};
 
 /// `provider: openai`.
 pub(super) struct OpenAi;
@@ -46,10 +46,10 @@ impl Backend for OpenAi {
         if let Some(k) = key {
             req = req.bearer_auth(k);
         }
-        let resp = req.send().await?;
-        let status = resp.status();
-        let bytes = resp.bytes().await?;
-        anyhow::ensure!(status.is_success(), "{status}: {}", snippet(&bytes));
+        let bytes = super::checked(cfg, req.send().await?)
+            .await?
+            .bytes()
+            .await?;
         Ok(serde_json::from_slice::<TranscriptionReply>(&bytes)?.text)
     }
 
@@ -78,12 +78,7 @@ impl Backend for OpenAi {
         if let Some(k) = key {
             req = req.bearer_auth(k);
         }
-        let resp = req.send().await?;
-        let status = resp.status();
-        if !status.is_success() {
-            let b = resp.bytes().await.unwrap_or_default();
-            anyhow::bail!("{status}: {}", snippet(&b));
-        }
+        let resp = super::checked(cfg, req.send().await?).await?;
         super::pump(resp, Decoder::new(), tx).await
     }
 }
@@ -111,7 +106,7 @@ pub(super) fn wav16(pcm: &[f32]) -> Vec<u8> {
 }
 
 /// `multipart/form-data` body: text `fields`, then `file` as `audio.wav`.
-fn multipart(boundary: &str, fields: &[(&str, &str)], file: &[u8]) -> Vec<u8> {
+pub(super) fn multipart(boundary: &str, fields: &[(&str, &str)], file: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(file.len() + 512);
     for (k, v) in fields {
         out.extend_from_slice(

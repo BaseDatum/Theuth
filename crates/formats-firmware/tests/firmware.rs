@@ -412,7 +412,7 @@ fn ops_listed_are_implemented() {
         let p = fx(file);
         assert!(f.inspect(&c, &p, &json!({"base_address": 0})).is_ok());
         assert_eq!(f.info().ops.contains(&Op::Render), !matches!(f.render(&c, &p, &json!({})), Err(formats::FmtError::Unsupported(_))), "{}", f.info().id);
-        assert!(!f.info().ops.contains(&Op::Edit));
+        assert_eq!(f.info().ops.contains(&Op::Edit), !matches!(f.edit(&c, &p, &json!({})), Err(formats::FmtError::Unsupported(_))), "{}", f.info().id);
     }
 }
 

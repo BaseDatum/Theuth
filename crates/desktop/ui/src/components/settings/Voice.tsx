@@ -56,6 +56,14 @@ const TTS_FORMATS: [TtsFormat, string][] = [
   ['pcm', 'PCM 24 kHz (OpenAI)'],
   ['wav', 'WAV (Groq and servers without PCM)'],
 ]
+/** `voice.cloud.provider`. Speech-only providers leave transcription on the local engine. */
+const PROVIDERS: [CloudSpeech['provider'], string][] = [
+  ['openai', 'OpenAI-compatible'],
+  ['elevenlabs', 'ElevenLabs (speech + Scribe)'],
+  ['fish', 'Fish Audio (speech only)'],
+  ['deepgram', 'Deepgram (Nova + Aura)'],
+  ['cartesia', 'Cartesia (speech only)'],
+]
 /** §7.2 defaults. */
 const END_DEFAULTS: EndPhrases = { send: ['send it'], scratch: ['scratch that'], literal: 'literal' }
 const HISTORY = 50
@@ -341,13 +349,17 @@ export function Dictation() {
               </SelectContent>
             </Select>
           </Row>
-          <Row label="Provider" description="Any OpenAI-compatible API: OpenAI, Groq, or a local server such as oMLX.">
+          <Row label="Provider" description="OpenAI-compatible covers OpenAI, Groq and local servers such as oMLX. Models, voice and key name left at the OpenAI defaults use the chosen provider's own (key: <provider>.api_key).">
             <Select value={cloud.config.provider} disabled={setCloud.isPending} onValueChange={(v) => editCloud({ provider: v as CloudSpeech['provider'] })}>
               <SelectTrigger className="w-56" aria-label="Provider">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="openai">OpenAI-compatible</SelectItem>
+                {PROVIDERS.map(([id, name]) => (
+                  <SelectItem key={id} value={id}>
+                    {name}
+                  </SelectItem>
+                ))}
               </SelectContent>
             </Select>
           </Row>

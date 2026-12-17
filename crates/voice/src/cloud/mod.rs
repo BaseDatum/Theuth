@@ -4,9 +4,12 @@
 //!
 //! Providers are a registry: [`Provider`] (`voice.cloud.provider`) names one, [`backend`] maps it
 //! to a [`Backend`] — one module per provider (`openai.rs`: any OpenAI-compatible API — OpenAI,
-//! Groq, oMLX on :8080). A new provider is a module with a `Backend` impl, a `Provider` variant
-//! and one `backend` arm; key lookup, the blocking bridge, sentence pieces, PCM decoding,
-//! fallback and status are shared here.
+//! Groq, oMLX on :8080; `elevenlabs.rs`, `fish.rs`, `deepgram.rs`, `cartesia.rs`). A new
+//! provider is a module with a `Backend` impl, a `Provider` variant and one `backend` arm; key
+//! lookup, the blocking bridge, sentence pieces, PCM decoding, status mapping, fallback and
+//! status are shared here. Model, voice and key-name fields left empty or at the `openai`
+//! defaults mean the chosen provider's own defaults, so switching provider never sends an OpenAI
+//! model name — or the OpenAI key — to another host.
 //!
 //! Opt-in and off by default (the owner, 2026-12-05): audio leaves the machine only while one
 //! of the two engines says `cloud`, and Settings › Voice says so. Streaming partials and barge-in
@@ -14,6 +17,10 @@
 //! read per request and never logged; an empty name sends no key (local servers). A missing key
 //! or a failed request logs one line and the local engine answers instead.
 
+mod cartesia;
+mod deepgram;
+mod elevenlabs;
+mod fish;
 mod openai;
 
 use std::sync::{Arc, LazyLock};
@@ -43,7 +50,35 @@ pub enum Provider {
     /// Any OpenAI-compatible API: OpenAI, Groq, local servers (oMLX).
     #[default]
     Openai,
+    /// ElevenLabs: streamed TTS, Scribe STT.
+    Elevenlabs,
+    /// Fish Audio: TTS.
+    Fish,
+    /// Deepgram: Nova STT, Aura TTS.
+    Deepgram,
+    /// Cartesia: Sonic TTS.
+    Cartesia,
 }
+
+impl Provider {
+    /// The config name (`voice.cloud.provider`).
+    fn as_str(self) -> &'static str {
+        match self {
+            Provider::Openai => "openai",
+            Provider::Elevenlabs => "elevenlabs",
+            Provider::Fish => "fish",
+            Provider::Deepgram => "deepgram",
+            Provider::Cartesia => "cartesia",
+        }
+    }
+}
+
+/// `voice.cloud` defaults (the `openai` provider's). Another provider reads a field still at
+/// one of these as "use your own default".
+const OPENAI_STT_MODEL: &str = "gpt-4o-mini-transcribe";
+const OPENAI_TTS_MODEL: &str = "gpt-4o-mini-tts";
+const OPENAI_TTS_VOICE: &str = "alloy";
+const OPENAI_KEY: &str = "openai.api_key";
 
 /// Where audio goes to [`Backend::speak`]: 24 kHz mono f32 chunks, in order.
 type Tx = tokio::sync::mpsc::Sender<anyhow::Result<Vec<f32>>>;
@@ -81,6 +116,10 @@ trait Backend: Send + Sync {
 fn backend(p: Provider) -> &'static dyn Backend {
     match p {
         Provider::Openai => &openai::OpenAi,
+        Provider::Elevenlabs => &elevenlabs::ElevenLabs,
+        Provider::Fish => &fish::Fish,
+        Provider::Deepgram => &deepgram::Deepgram,
+        Provider::Cartesia => &cartesia::Cartesia,
     }
 }
 
@@ -111,11 +150,11 @@ impl Default for CloudSpeech {
         Self {
             provider: Provider::Openai,
             base_url: String::new(),
-            stt_model: "gpt-4o-mini-transcribe".into(),
-            tts_model: "gpt-4o-mini-tts".into(),
-            tts_voice: "alloy".into(),
+            stt_model: OPENAI_STT_MODEL.into(),
+            tts_model: OPENAI_TTS_MODEL.into(),
+            tts_voice: OPENAI_TTS_VOICE.into(),
             tts_format: TtsFormat::Pcm,
-            api_key_secret: "openai.api_key".into(),
+            api_key_secret: OPENAI_KEY.into(),
         }
     }
 }
@@ -137,6 +176,42 @@ impl CloudSpeech {
     /// The host audio goes to.
     fn host(&self) -> String {
         host(self.base())
+    }
+
+    /// `stt_model`, or `own` when it is empty or still the `openai` default.
+    fn stt_model_or<'a>(&'a self, own: &'a str) -> &'a str {
+        own_unless_set(&self.stt_model, OPENAI_STT_MODEL, own)
+    }
+
+    /// `tts_model`, or `own` when it is empty or still the `openai` default.
+    fn tts_model_or<'a>(&'a self, own: &'a str) -> &'a str {
+        own_unless_set(&self.tts_model, OPENAI_TTS_MODEL, own)
+    }
+
+    /// `tts_voice`, or `own` when it is empty or still the `openai` default.
+    fn tts_voice_or<'a>(&'a self, own: &'a str) -> &'a str {
+        own_unless_set(&self.tts_voice, OPENAI_TTS_VOICE, own)
+    }
+
+    /// The vault name the key is read from: `api_key_secret`, except that the `openai` default
+    /// under another provider means `<provider>.api_key` (the OpenAI key never goes elsewhere).
+    fn key_name(&self) -> std::borrow::Cow<'_, str> {
+        let name = self.api_key_secret.trim();
+        if self.provider != Provider::Openai && name == OPENAI_KEY {
+            format!("{}.api_key", self.provider.as_str()).into()
+        } else {
+            name.into()
+        }
+    }
+}
+
+/// `field` (trimmed), or `own` when it is empty or `stock` (the field was never set for this
+/// provider).
+fn own_unless_set<'a>(field: &'a str, stock: &str, own: &'a str) -> &'a str {
+    match field.trim() {
+        "" => own,
+        f if f == stock => own,
+        f => f,
     }
 }
 
@@ -266,7 +341,8 @@ pub fn host(base_url: &str) -> String {
 }
 
 fn key_state(cfg: &CloudSpeech) -> KeyState {
-    let name = cfg.api_key_secret.trim();
+    let name = cfg.key_name();
+    let name = name.trim();
     if name.is_empty() {
         return KeyState::NotNeeded;
     }
@@ -279,7 +355,8 @@ fn key_state(cfg: &CloudSpeech) -> KeyState {
 
 /// The key `cfg` names, read from the vault; `None` when no name is configured.
 fn api_key(cfg: &CloudSpeech) -> anyhow::Result<Option<String>> {
-    let name = cfg.api_key_secret.trim();
+    let name = cfg.key_name();
+    let name = name.trim();
     if name.is_empty() {
         return Ok(None);
     }
@@ -335,6 +412,29 @@ async fn pump(mut resp: reqwest::Response, mut dec: Decoder, tx: &Tx) -> anyhow:
     }
     let tail = dec.finish()?;
     Ok(tail.is_empty() || tx.send(Ok(tail)).await.is_ok())
+}
+
+/// `resp` when it succeeded; otherwise one line with its status, what that status means for
+/// cloud speech (a refused key names its vault secret, never the key) and the body's start.
+async fn checked(cfg: &CloudSpeech, resp: reqwest::Response) -> anyhow::Result<reqwest::Response> {
+    let status = resp.status();
+    if status.is_success() {
+        return Ok(resp);
+    }
+    let body = resp.bytes().await.unwrap_or_default();
+    let why = match status.as_u16() {
+        401 | 403 => match cfg.key_name().trim() {
+            "" => "the provider wants a key; name its vault secret in voice.cloud.api_key_secret"
+                .to_owned(),
+            name => format!("the provider refused the key in vault secret `{name}`"),
+        },
+        402 | 429 => "rate limited or out of credit".to_owned(),
+        400 | 404 | 422 => "the provider rejected the request (model or voice?)".to_owned(),
+        _ => {
+            anyhow::bail!("{status}: {}", snippet(&body));
+        }
+    };
+    anyhow::bail!("{status}: {why}: {}", snippet(&body))
 }
 
 /// The start of an error body, for the one log line.
@@ -775,5 +875,39 @@ mod tests {
             serde_json::from_str(r#"{"base_url":"http://localhost:8080/v1"}"#).unwrap();
         assert_eq!(old.provider, Provider::Openai);
         assert_eq!(old.host(), "localhost:8080");
+    }
+
+    #[test]
+    fn another_provider_reads_the_openai_defaults_as_its_own() {
+        let c = CloudSpeech {
+            provider: Provider::Elevenlabs,
+            ..CloudSpeech::default()
+        };
+        // The OpenAI key is never sent to another host.
+        assert_eq!(c.key_name(), "elevenlabs.api_key");
+        assert_eq!(c.stt_model_or("scribe_v1"), "scribe_v1");
+        assert_eq!(c.tts_model_or("eleven_flash_v2_5"), "eleven_flash_v2_5");
+        assert_eq!(c.tts_voice_or("v"), "v");
+        assert_eq!(c.host(), "api.elevenlabs.io");
+        let set = CloudSpeech {
+            provider: Provider::Cartesia,
+            tts_model: " sonic-3 ".into(),
+            tts_voice: String::new(),
+            api_key_secret: "work.cartesia".into(),
+            ..CloudSpeech::default()
+        };
+        assert_eq!(set.tts_model_or("sonic-2"), "sonic-3");
+        assert_eq!(set.tts_voice_or("v"), "v");
+        assert_eq!(set.key_name(), "work.cartesia");
+        assert_eq!(CloudSpeech::default().key_name(), "openai.api_key");
+        for p in [
+            Provider::Openai,
+            Provider::Elevenlabs,
+            Provider::Fish,
+            Provider::Deepgram,
+            Provider::Cartesia,
+        ] {
+            assert_eq!(serde_json::to_value(p).unwrap(), p.as_str());
+        }
     }
 }

@@ -1,0 +1,22 @@
+// Overlay written for the theuth formats-firmware tests: adds a camera on i2c1.
+/dts-v1/;
+/plugin/;
+
+&i2c1 {
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	camera: camera@3c {
+		compatible = "ovti,ov5640";
+		reg = <0x3c>;
+		clocks = <&clk_apb>;
+		reset-gpios = <&gpio0 7 1>;
+	};
+};
+
+&{/leds} {
+	cam_led: led-1 {
+		label = "camera";
+		gpios = <&gpio0 6 0>;
+	};
+};

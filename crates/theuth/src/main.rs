@@ -2375,6 +2375,7 @@ async fn run() -> anyhow::Result<()> {
             Box::new(theuth_3d::ThreeDPlugin),
             #[cfg(feature = "cad")]
             Box::new(cad::CadPlugin),
+            Box::new(mail::MailPlugin),
             #[cfg(feature = "formats")]
             Box::new(formats_tools::FormatsPlugin),
             Box::new(app::AppPlugin),
@@ -2537,6 +2538,7 @@ fn rpc_composition(
         artifact::rpc_module(server.clone()),
         #[cfg(feature = "browser")]
         browser::rpc_module(server.clone()),
+        mail::rpc_module(server.clone()),
         document::rpc_module(server.clone()),
         decks::rpc_module(server.clone()),
         widgets::rpc_module(server.clone()),
@@ -2764,6 +2766,7 @@ fn engine_plugins(headless: bool, serve: bool) -> Vec<Box<dyn Plugin>> {
         Box::new(theuth_3d::ThreeDPlugin),
         #[cfg(feature = "cad")]
         Box::new(cad::CadPlugin),
+        Box::new(mail::MailPlugin),
         #[cfg(feature = "formats")]
         Box::new(formats_tools::FormatsPlugin),
         Box::new(app::AppPlugin),
