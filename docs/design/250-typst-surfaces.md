@@ -209,7 +209,9 @@ Wire types: any new struct crossing `crates/wire` goes through `just wire-schema
   `crates/desktop/ui/src/lib/{surface-fences.ts,typst-theme.ts,typst-types.ts}`, `components/chat/TypstBlock.tsx`
   (+ tests), fence routing in `MessageAssistant.tsx`, `editor/CodeBlock.tsx` + `editor/codeLanguages.ts` (typst language entry),
   `board/blocks.ts`/`BoardReader.tsx`,
-  `decks/deck-markdown.tsx`, `dev/fence-stream-fixture.tsx`, `crates/tui/**` fence fallback.
+  `decks/deck-markdown.tsx`, `dev/fence-stream-fixture.tsx`, `crates/tui/**` fence fallback. As built: `agent → typeset`
+  puts typst's `palette` (blanket `AsRef<PreAlpha<_>> for [T; N]`) in every agent dependent's graph, so `[u8; N].as_ref()`
+  comparisons there no longer infer; lane 2 fixes those call sites (`crates/link/src/follow.rs`) by slicing instead.
 - Lane 3 document: `crates/desktop/ui/src/components/typst/**` (except `Present*`), `artifacts/Viewer.tsx`,
   `chat/ArtifactCard.tsx`, `library/sources/artifacts.ts`, `FileView.tsx` if needed, `crates/tui/src/components/artifacts_apps.rs`.
 - Lane 4 slides: `crates/typeset/packages/slides/**`, `crates/desktop/ui/src/components/typst/Present*.tsx`

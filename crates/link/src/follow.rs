@@ -128,7 +128,7 @@ impl Message<secrets::SecretsEvent> for LinkActor {
             // and `mesh/device_mldsa_key`.
             Some((private, cached_mlkem, cached_mldsa)) => {
                 if let Ok(Some(k)) = secrets::mesh_device_key_existing(&self.ctx.rt).await
-                    && k.as_ref() != private.as_ref()
+                    && k[..] != private[..]
                 {
                     tracing::info!("mesh device key reset: the mesh uplink restarts under it");
                     self.revoke_all_devices().await;
