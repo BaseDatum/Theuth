@@ -1400,6 +1400,7 @@
             reply_to: None,
             scope: None,
             contact_mode: None,
+            guest: None,
         };
         let row = |text: &str| {
             from_history(
@@ -1538,6 +1539,7 @@
                         reply_to: None,
                         scope: None,
                         contact_mode,
+                        guest: None,
                     }),
                     vision: None,
                     channel: None,
@@ -1572,6 +1574,7 @@
                     reply_to: None,
                     scope: None,
                     contact_mode: Some(agent::ShareMode::Full),
+                    guest: None,
                 }),
                 vision: None,
                 channel: None,
