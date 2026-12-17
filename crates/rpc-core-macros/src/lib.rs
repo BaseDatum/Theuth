@@ -19,7 +19,7 @@ use heck::{ToLowerCamelCase, ToSnakeCase};
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as Tokens;
 use quote::quote;
-use syn::{Attribute, FnArg, GenericArgument, Ident, ItemTrait, LitStr, Pat, PathArguments, ReturnType, Token, TraitItem, Type, parse::Parser, spanned::Spanned};
+use syn::{Attribute, FnArg, GenericArgument, Ident, ItemTrait, LitStr, Pat, PathArguments, ReceiverKind, ReturnType, Safety, Token, TraitItem, Type, parse::Parser, spanned::Spanned};
 
 /// Generate a named `fn() -> rpc_core::Descriptors` for an owner RPC trait.
 /// Options: required `owner = "..."`, `descriptors = function_name`, and optional
@@ -131,7 +131,7 @@ impl RpcOptions {
 fn expand(args: Tokens, mut item: ItemTrait) -> syn::Result<Tokens> {
     let config = Config::parse(args.clone())?;
     check_attrs(&item.attrs, &["rpc", "cfg", "doc", "allow", "warn", "deny", "forbid", "deprecated"])?;
-    if !item.generics.params.is_empty() || item.generics.where_clause.is_some() || !item.supertraits.is_empty() || item.unsafety.is_some() || item.auto_token.is_some() {
+    if !item.generics.params.is_empty() || item.generics.where_clause.is_some() || !item.supertraits.is_empty() || item.unsafety.is_some() || item.modifiers.require_empty().is_err() {
         return Err(syn::Error::new_spanned(&item, "discovery requires a concrete, safe RPC trait without supertraits"));
     }
     let rpc: Vec<_> = item.attrs.iter().filter(|a| a.path().segments.last().unwrap().ident == "rpc").collect();
@@ -202,11 +202,11 @@ fn expand(args: Tokens, mut item: ItemTrait) -> syn::Result<Tokens> {
             None => config.audience.clone(),
         };
         let sig = &method.sig;
-        if !sig.generics.params.is_empty() || sig.generics.where_clause.is_some() || sig.variadic.is_some() || sig.unsafety.is_some() || sig.constness.is_some() || sig.abi.is_some() || method.default.is_some() {
+        if !sig.generics.params.is_empty() || sig.generics.where_clause.is_some() || sig.variadic.is_some() || !matches!(sig.safety, Safety::Default) || sig.constness.is_some() || sig.abi.is_some() || method.default.is_some() {
             return Err(syn::Error::new_spanned(sig, "unsupported RPC signature"));
         }
         let receiver = sig.receiver().ok_or_else(|| syn::Error::new_spanned(sig, "RPC methods require &self"))?;
-        if receiver.reference.is_none() || receiver.mutability.is_some() || receiver.colon_token.is_some() || !receiver.attrs.is_empty() {
+        if !matches!(receiver.kind, ReceiverKind::Reference(_, _, None)) || receiver.mutability.is_some() || !receiver.attrs.is_empty() {
             return Err(syn::Error::new_spanned(receiver, "RPC methods require plain &self"));
         }
         let annotations: Vec<_> = method.attrs.iter().filter(|a| a.path().is_ident("method") || a.path().is_ident("subscription")).collect();

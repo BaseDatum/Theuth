@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use async_imap::imap_proto::BodyStructure;
 use async_imap::types::NameAttribute;
 use chrono::{DateTime, NaiveDate, TimeZone, Utc};
-use mail_parser::{MessageParser, MimeHeaders, PartType};
+use mail_parser::{MessageParser, PartId, PartKind};
 
 use crate::backend::{Address, AttachmentMeta, MailError, MailResult, Message, Summary};
 
@@ -222,9 +222,9 @@ pub(crate) fn has_attachment(bs: &BodyStructure<'_>) -> bool {
 // ---------------------------------------------------------------------------------------------
 // MIME.
 
-fn addresses(a: Option<&mail_parser::Address<'_>>) -> Vec<Address> {
+fn addresses(a: Option<mail_parser::AddressList<'_>>) -> Vec<Address> {
     let Some(a) = a else { return Vec::new() };
-    a.iter()
+    a.mailboxes()
         .filter_map(|x| {
             let email = x.address()?.trim();
             (!email.is_empty()).then(|| Address {
@@ -239,21 +239,17 @@ fn addresses(a: Option<&mail_parser::Address<'_>>) -> Vec<Address> {
         .collect()
 }
 
-fn ids(v: &mail_parser::HeaderValue<'_>) -> Vec<String> {
+fn ids(v: Option<mail_parser::TextList<'_>>) -> Vec<String> {
     let strip = |s: &str| {
         s.trim()
             .trim_start_matches('<')
             .trim_end_matches('>')
             .to_owned()
     };
-    match v {
-        mail_parser::HeaderValue::Text(t) => vec![strip(t)],
-        mail_parser::HeaderValue::TextList(l) => l.iter().map(|t| strip(t)).collect(),
-        _ => Vec::new(),
-    }
+    v.map(|l| l.iter().map(strip).collect()).unwrap_or_default()
 }
 
-fn to_utc(d: &mail_parser::DateTime) -> Option<DateTime<Utc>> {
+fn to_utc(d: mail_parser::DateTime) -> Option<DateTime<Utc>> {
     Utc.timestamp_opt(d.to_timestamp(), 0).single()
 }
 
@@ -321,27 +317,22 @@ pub(crate) fn summary(f: &Fetched<'_>) -> Summary {
     }
 }
 
-/// IMAP section numbers (`1`, `2.1`, ...) of mail-parser part ids.
-pub(crate) fn sections(m: &mail_parser::Message<'_>) -> HashMap<u32, String> {
-    fn walk(m: &mail_parser::Message<'_>, id: u32, sec: String, out: &mut HashMap<u32, String>) {
-        if let Some(PartType::Multipart(children)) = m.parts.get(id as usize).map(|p| &p.body) {
-            for (i, c) in children.iter().enumerate() {
-                walk(m, *c, format!("{sec}.{}", i + 1), out);
-            }
+/// IMAP section numbers (`1`, `2.1`, ...) of the root message's mail-parser part ids.
+pub(crate) fn sections(m: &mail_parser::Message<'_>) -> HashMap<PartId, String> {
+    fn walk(p: mail_parser::MessagePart<'_>, sec: String, out: &mut HashMap<PartId, String>) {
+        for (i, c) in p.children().enumerate() {
+            walk(c, format!("{sec}.{}", i + 1), out);
         }
-        out.insert(id, sec);
+        out.insert(p.id(), sec);
     }
     let mut out = HashMap::new();
-    match m.parts.first().map(|p| &p.body) {
-        Some(PartType::Multipart(children)) => {
-            for (i, c) in children.iter().enumerate() {
-                walk(m, *c, (i + 1).to_string(), &mut out);
-            }
+    let root = m.root_part();
+    if root.is_multipart() {
+        for (i, c) in root.children().enumerate() {
+            walk(c, (i + 1).to_string(), &mut out);
         }
-        Some(_) => {
-            out.insert(0, "1".to_owned());
-        }
-        None => {}
+    } else {
+        out.insert(root.id(), "1".to_owned());
     }
     out
 }
@@ -376,33 +367,30 @@ pub(crate) fn message(f: &Fetched<'_>) -> MailResult<Message> {
     let mut summary = summary(f);
     let secs = sections(&m);
     let text: Vec<String> = m
-        .text_body
-        .iter()
-        .filter_map(|id| match &m.parts.get(*id as usize)?.body {
-            PartType::Text(t) => Some(t.to_string()),
+        .text_body()
+        .filter_map(|p| match p.kind() {
+            PartKind::Text => p.text().map(|t| t.into_owned()),
             _ => None,
         })
         .collect();
     let html: Vec<String> = m
-        .html_body
-        .iter()
-        .filter_map(|id| match &m.parts.get(*id as usize)?.body {
-            PartType::Html(h) => Some(mail_parser::decoders::html::html_to_text(h)),
+        .html_body()
+        .filter_map(|p| match p.kind() {
+            PartKind::Html => p.text().map(|h| mail_parser::html_to_text(&h)),
             _ => None,
         })
         .collect();
     let attachments: Vec<AttachmentMeta> = m
-        .attachments
-        .iter()
-        .filter_map(|id| {
-            let p = m.parts.get(*id as usize)?;
-            Some(AttachmentMeta {
-                part: secs.get(id).cloned().unwrap_or_else(|| id.to_string()),
-                name: p.attachment_name().map(str::to_owned),
-                mime: mime_of(p),
-                size: p.contents().len() as u64,
-                inline: p.content_disposition().is_some_and(|d| d.is_inline()),
-            })
+        .attachments()
+        .map(|p| AttachmentMeta {
+            part: secs
+                .get(&p.id())
+                .cloned()
+                .unwrap_or_else(|| p.id().to_string()),
+            name: p.attachment_name().map(str::to_owned),
+            mime: mime_of(&p),
+            size: p.decoded_len() as u64,
+            inline: p.content_disposition().is_some_and(|d| d.is_inline()),
         })
         .collect();
     if f.has_attachment.is_none() {
@@ -417,7 +405,7 @@ pub(crate) fn message(f: &Fetched<'_>) -> MailResult<Message> {
     let headers = EXTRA_HEADERS
         .iter()
         .filter_map(|h| {
-            let v = m.header_raw(*h)?;
+            let v = String::from_utf8_lossy(m.headers().get(*h)?.raw_value()).into_owned();
             let v = v.split_whitespace().collect::<Vec<_>>().join(" ");
             Some(((*h).to_owned(), v))
         })
@@ -450,9 +438,9 @@ pub(crate) fn part_bytes(raw: &[u8], part: &str) -> MailResult<Vec<u8>> {
     let want = part.trim();
     secs.iter()
         .find(|(_, s)| s.as_str() == want)
-        .and_then(|(id, _)| m.parts.get(*id as usize))
+        .and_then(|(id, _)| m.part(*id))
         .filter(|p| !p.is_multipart())
-        .map(|p| p.contents().to_vec())
+        .map(|p| p.decoded().into_owned())
         .ok_or_else(|| MailError::NotFound(format!("attachment part `{part}`")))
 }
 

@@ -251,14 +251,20 @@ mod tests {
             .unwrap();
         assert_eq!(m.subject(), Some("Grüße"));
         assert_eq!(m.message_id(), Some(c.message_id.as_str()));
-        assert_eq!(m.in_reply_to().as_text(), Some("orig@example.com"));
-        assert_eq!(m.references().as_text_list().map(<[_]>::len), Some(2));
+        assert_eq!(
+            m.in_reply_to().and_then(|l| l.first()),
+            Some("orig@example.com")
+        );
+        assert_eq!(m.references().map(|l| l.len()), Some(2));
         assert_eq!(
             m.from().unwrap().first().unwrap().address(),
             Some("me@example.org")
         );
-        assert_eq!(m.attachment_count(), 1);
-        assert_eq!(m.attachment(0).unwrap().contents(), b"attached text");
+        assert_eq!(m.attachments().len(), 1);
+        assert_eq!(
+            &*m.attachments().next().unwrap().decoded(),
+            b"attached text"
+        );
         assert_eq!(m.body_text(0).as_deref(), Some("Hello"));
     }
 
