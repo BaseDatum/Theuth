@@ -11,6 +11,7 @@
 //   unknown token             http://localhost:4790/c/#unknownTokenAAAAAAAAAA
 // Controls: POST /mock/revoke (every socket gets `closed{revoked}` + 4001), POST /mock/turn (stream a live turn).
 
+import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import type { ClientFrame, GuestEntry, GuestEvent, OpenOk, ServerFrame } from '../types'
 
@@ -25,6 +26,25 @@ type Ws = { data: { grant?: string; guest?: string; name?: string; share?: strin
 
 const port = Number(process.argv[2] ?? 4790)
 const page = process.argv[3] ?? new URL('../../../dist-chat-guest/chat-guest.html', import.meta.url).pathname
+
+// §6 T4: the chat host's CSP, with the page's one inline module script pinned by hash, so the mock proves the bundle
+// runs under the real policy (no eval, no external fetch, no inline handlers).
+const html = readFileSync(page, 'utf8')
+const OPEN = '<script type="module" crossorigin>'
+const body = html.slice(html.indexOf(OPEN) + OPEN.length, html.indexOf('</script>'))
+const CSP = [
+  `default-src 'none'`,
+  `script-src 'sha256-${createHash('sha256').update(body).digest('base64')}'`,
+  `style-src 'self' 'unsafe-inline'`,
+  `img-src 'self' data: blob:`,
+  `font-src 'self' data:`,
+  `connect-src 'self'`,
+  `worker-src 'self' blob:`,
+  `frame-src 'none'`,
+  `base-uri 'none'`,
+  `form-action 'self'`,
+  `frame-ancestors 'none'`,
+].join('; ')
 
 type Share = { id: string; mode: 'observe' | 'interact'; key: string | null; title: string; live: boolean }
 const SHARES: Record<string, Share> = {
@@ -164,7 +184,9 @@ Bun.serve({
   async fetch(req, server) {
     const url = new URL(req.url)
     if (url.pathname === '/c/' && req.method === 'GET')
-      return new Response(readFileSync(page), { headers: { 'content-type': 'text/html; charset=utf-8', 'referrer-policy': 'no-referrer', 'cache-control': 'no-store' } })
+      return new Response(html, {
+        headers: { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': CSP, 'referrer-policy': 'no-referrer', 'cache-control': 'no-store' },
+      })
     if (url.pathname === '/c/ws') return server.upgrade(req, { data: {} }) ? undefined : new Response('upgrade required', { status: 426 })
     if (url.pathname === '/c/api/open' && req.method === 'POST') {
       const { token } = (await req.json()) as { token: string }
