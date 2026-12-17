@@ -274,8 +274,8 @@ export function KindActions({ item, size = 'xs', onResolved }: { item: Attention
     <div className={cn('flex shrink-0 flex-wrap items-center gap-1.5', size !== 'xs' && 'min-w-0 flex-1')}>
       {/* 126 §10: "answered for you" — undo while the grace runs (`double_take_over`); the digest row only dismisses. */}
       {item.kind === 'double' && <DoubleUndo ids={doubleIds(item)} size={size} onError={(e) => setItemError([item.id], e)} />}
-      {(item.kind === 'ask' || item.kind === 'show') && (
-        // 104: the questions and the artifact need the screen; the card only points there.
+      {(item.kind === 'ask' || item.kind === 'show' || item.kind === 'contact_mail') && (
+        // 104: the questions and the artifact need the screen; the card only points there. T-25: so does a drop.
         <Button asChild size={size} variant="outline" className={paneClass(size, TONE_NEUTRAL)}>
           <Link to="/attention/$id" params={{ id: item.id }}>
             {item.kind === 'ask' ? 'Answer' : 'Open'}

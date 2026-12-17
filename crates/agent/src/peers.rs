@@ -729,7 +729,9 @@ impl Tool for SendMessageTool {
              external A2A peers), `parent` if you are a subagent, or one of your subagents by name — or a list of up to \
              {SEND_MAX_RECIPIENTS} such addresses (every address must resolve or nothing is sent). A contact (tag `contact`): \
              `peer:<contact>` reaches the contact's first shared chat (name order); `peer:<contact>/<export>` reaches a \
-             named one — discover_peers lists one such row per chat or agent the contact shares with you; the first \
+             named one — discover_peers lists one such row per chat or agent the contact shares with you; \
+             `peer:<contact>/~inbox` drops a message and files into the contact owner's Inbox with no shared chat (any \
+             contact, nothing shared needed; it reads `consumed` once there, and no answer comes back here); the first \
              message to an export set to Ask first is held until its owner presses Allow, then delivered automatically: \
              do not resend (its receipt reads `held`). A contact talks like a mesh peer: answer its <message> with \
              send_message(to=its from, reply_to=its id), as often as you like. Returns one receipt \

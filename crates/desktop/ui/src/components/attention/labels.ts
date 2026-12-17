@@ -20,6 +20,7 @@ export const KIND_LABEL: Record<AttentionItem['kind'], string> = {
   double: 'double',
   finished: 'stopped',
   contact_first: 'contact',
+  contact_mail: 'contact drop',
   web_view: 'web page',
   plugin: 'plugin',
   mail: 'mail',

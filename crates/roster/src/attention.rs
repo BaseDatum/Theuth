@@ -233,6 +233,10 @@ pub enum AttentionKind {
     /// `[a-z0-9_-]`); the title names the contact, its machine and the export.
     // 183 P3: E — derive these items from the waiting tasks.
     ContactFirst,
+    /// T-25: a contact dropped a message, files or both into the built-in `~inbox` (no chat):
+    /// Open · Save · Reply · Hand to agent · Dismiss. Id `contact_mail:<contact>:<mail id>`;
+    /// the post's text and files come from `contact_mail_list`.
+    ContactMail,
     /// A `show_web` call opened a live web page beside a chat (205): see it. Id
     /// `web_view:<tile id>` (the tile's `sha256(session ‖ origin)` prefix, 205 D4), so the same
     /// origin in the same chat is one item; it leaves when the tile closes.
@@ -2206,9 +2210,10 @@ pub fn derive(inputs: &Inputs, states: &HashMap<String, State>, now_ms: u64) -> 
             let eid = format!("item:{}", i.id);
             let name = match i.kind {
                 AttentionKind::Node | AttentionKind::Home => "Mesh".to_owned(),
-                AttentionKind::ContactFirst => i
+                AttentionKind::ContactFirst | AttentionKind::ContactMail => i
                     .id
                     .strip_prefix("contact_first:")
+                    .or_else(|| i.id.strip_prefix("contact_mail:"))
                     .and_then(|r| r.split(':').next())
                     .filter(|s| !s.is_empty())
                     .map(str::to_owned)
@@ -2235,7 +2240,11 @@ pub fn derive(inputs: &Inputs, states: &HashMap<String, State>, now_ms: u64) -> 
                 .filter(|t| !t.is_empty())
                 .unwrap_or(a)
                 .to_owned()
-        } else if let Some(rest) = i.id.strip_prefix("contact_first:") {
+        } else if let Some(rest) = i
+            .id
+            .strip_prefix("contact_first:")
+            .or_else(|| i.id.strip_prefix("contact_mail:"))
+        {
             rest.split(':')
                 .next()
                 .filter(|s| !s.is_empty())
@@ -2533,6 +2542,33 @@ pub fn derive(inputs: &Inputs, states: &HashMap<String, State>, now_ms: u64) -> 
                     action: "block".into(),
                     label: "Block".into(),
                     consequence: "rejects this and future messages from this contact.".into(),
+                },
+            ],
+            AttentionKind::ContactMail => vec![
+                ItemOutcome {
+                    action: "open".into(),
+                    label: "Open".into(),
+                    consequence: "shows the message and its files.".into(),
+                },
+                ItemOutcome {
+                    action: "save".into(),
+                    label: "Save".into(),
+                    consequence: "copies its files to a folder you pick.".into(),
+                },
+                ItemOutcome {
+                    action: "reply".into(),
+                    label: "Reply".into(),
+                    consequence: "drops your answer into the contact's Inbox.".into(),
+                },
+                ItemOutcome {
+                    action: "hand_to_agent".into(),
+                    label: "Hand to agent".into(),
+                    consequence: "starts a chat with the message and its files.".into(),
+                },
+                ItemOutcome {
+                    action: "dismiss".into(),
+                    label: "Dismiss".into(),
+                    consequence: "clears it; its files stay 30 days.".into(),
                 },
             ],
             AttentionKind::Budget if i.id.starts_with("limit:") => vec![ItemOutcome {

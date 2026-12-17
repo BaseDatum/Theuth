@@ -910,6 +910,13 @@ impl Ctx {
             {
                 tracing::warn!(%alias, "a2a: release held tasks: {e}");
             }
+            // A request in flight to an ended contact reads the revocation, never the
+            // connection error its close causes: the route's generation ends first.
+            if let Some(old) = old_clients.get(&alias)
+                && !clients.get(&alias).is_some_and(|c| Arc::ptr_eq(c, old))
+            {
+                old.generation().cancel();
+            }
             if let Some(net) = self.net() {
                 for eid in eids {
                     net.close_a2a(&eid);

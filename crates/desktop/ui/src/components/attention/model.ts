@@ -80,6 +80,7 @@ export function laneOf(item: AttentionItem): AttentionLane {
       return item.id.startsWith('node:') && item.kind === 'home' ? 'stopped' : 'when_you_can'
     case 'review':
     case 'hire':
+    case 'contact_mail':
       return 'when_you_can'
     case 'budget':
       if (item.id.startsWith('guardrail:') || item.id.startsWith('watchdog:')) return 'digest'

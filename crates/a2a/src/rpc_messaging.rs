@@ -70,6 +70,26 @@ pub trait A2aMessagingApi {
     /// review 1: then every contact message queued behind its chat's running turn (`queued`).
     #[method(name = "contact_first_waiting")]
     async fn contact_first_waiting(&self) -> RpcResult<Vec<a2a::contacts::FirstWaiting>>;
+    /// T-25: drop `text` and `files` (absolute paths on this machine) into `contact`'s
+    /// built-in Inbox, with no chat on either side. The files pass the egress gate (5 GB
+    /// each). `state`: `consumed` (in their Inbox) or `held` (their first-contact answer is
+    /// pending). Errors: `<contact> is not a contact`, a gate refusal, the contact's refusal.
+    #[method(name = "contact_send")]
+    async fn contact_send(
+        &self,
+        contact: String,
+        text: String,
+        files: Vec<std::path::PathBuf>,
+    ) -> RpcResult<a2a::contacts::drops::ContactSent>;
+    /// T-25: the posts contacts dropped into this machine's Inbox and not yet dismissed,
+    /// oldest first, with their files' cards (save one with `contact_file_export`).
+    #[method(name = "contact_mail_list")]
+    async fn contact_mail_list(
+        &self,
+    ) -> RpcResult<Vec<agent::communication::network::mail::ContactMail>>;
+    /// T-25: Dismiss post `id`: it leaves the Inbox; its files stay for 30 days.
+    #[method(name = "contact_mail_dismiss")]
+    async fn contact_mail_dismiss(&self, id: String) -> RpcResult<()>;
 }
 
 #[async_trait]
@@ -170,6 +190,31 @@ impl A2aMessagingApiServer for Server {
 
     async fn contact_first_waiting(&self) -> RpcResult<Vec<a2a::contacts::FirstWaiting>> {
         contacts(&self.rt, a2a::contacts::ContactsWaiting, Ok(Vec::new())).await
+    }
+
+    async fn contact_send(
+        &self,
+        contact: String,
+        text: String,
+        files: Vec<std::path::PathBuf>,
+    ) -> RpcResult<a2a::contacts::drops::ContactSent> {
+        let msg = a2a::contacts::drops::ContactSend {
+            contact,
+            text,
+            files,
+        };
+        contacts(&self.rt, msg, Err(failed(a2a::contacts::OFF))).await
+    }
+
+    async fn contact_mail_list(
+        &self,
+    ) -> RpcResult<Vec<agent::communication::network::mail::ContactMail>> {
+        contacts(&self.rt, a2a::contacts::drops::ContactMailList, Ok(Vec::new())).await
+    }
+
+    async fn contact_mail_dismiss(&self, id: String) -> RpcResult<()> {
+        let msg = a2a::contacts::drops::ContactMailDismiss(id);
+        contacts(&self.rt, msg, Err(failed(a2a::contacts::OFF))).await
     }
 }
 

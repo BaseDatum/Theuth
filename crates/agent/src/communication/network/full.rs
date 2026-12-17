@@ -269,6 +269,13 @@ impl Agents {
                 ret: true,
             }));
         }
+        // T-25: a drop into the contact's `~inbox` has no conversation and needs no offer.
+        if alias
+            .split_once('/')
+            .is_some_and(|(_, e)| e == super::mail::INBOX_ROUTE)
+        {
+            return Ok(None);
+        }
         // 200 (D10): `peer:<contact>/session:<uuid>` needs no offer: the latest verified card
         // decides whether it leaves (an unknown one: it leaves, the card is asked for).
         let export = if let Some((contact, session)) = super::access::contact_session(alias) {

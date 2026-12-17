@@ -291,6 +291,8 @@ impl FileService {
         for row in self.store.expired_files(now_ms(), &skip).await? {
             self.expire(&r, row).await?;
         }
+        // T-25: `~inbox` posts keep their files for their own retention.
+        crate::communication::network::mail::expire_mail(&self.store, &self.root).await;
         self.schedule().await?;
         self.outbox().await?;
         Ok(())

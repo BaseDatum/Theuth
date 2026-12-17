@@ -112,3 +112,19 @@ jobs:
             -configuration debug \
             CODE_SIGNING_ALLOWED=NO \
             build
+
+      - name: Test & compile-check iOS Notification Service Extension
+        run: |
+          set -euo pipefail
+          swiftc \
+            crates/desktop/gen/apple/NotificationServiceExtension/NotificationPayloadProcessor.swift \
+            crates/desktop/gen/apple/NotificationServiceExtensionTests/NotificationPayloadProcessorTests.swift \
+            -o "$RUNNER_TEMP/notification-service-tests"
+          "$RUNNER_TEMP/notification-service-tests"
+          xcodebuild \
+            -project crates/desktop/gen/apple/desktop.xcodeproj \
+            -target NotificationServiceExtension \
+            -sdk iphonesimulator \
+            -configuration debug \
+            CODE_SIGNING_ALLOWED=NO \
+            build

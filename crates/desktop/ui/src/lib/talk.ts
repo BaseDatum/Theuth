@@ -8,6 +8,7 @@ import { talkCues } from '@/lib/cue'
 import {
   IOS_CALL_SAMPLE_RATE,
   type IosCallEvent,
+  type TalkOpenWith,
   getNativeCallStatus,
   onNativeCallEvent,
   startNativeCall,
@@ -449,7 +450,9 @@ export async function refreshStatus(api: Api): Promise<void> {
  * paired remote engine (zero WKWebView/web-audio dependency). On desktop/web, a local peer hands the
  * daemon the devices (`sink: device`) and a relay client taps its mic and plays Opus through `speech.ts`.
  */
-export async function start(api: Api, session: string): Promise<void> {
+export type { TalkOpenWith }
+
+export async function start(api: Api, session: string, options?: { openWith?: TalkOpenWith }): Promise<void> {
   if (talk.phase !== 'off') return
   const epoch = ++startEpoch
   set({ ...OFF, phase: 'starting', session, mine: true })
@@ -479,6 +482,7 @@ export async function start(api: Api, session: string): Promise<void> {
         ...(engine.mldsaPub !== undefined ? { engineMldsaPubB64: engine.mldsaPub } : {}),
         cueMode,
         cueVolumeDb,
+        ...(options?.openWith !== undefined ? { openWith: options.openWith } : {}),
       })
       if (epoch !== startEpoch) return
       // `call_start` returns immediately with `{ talkId: null, state: 'idle' }` while the Noise WS connects.
@@ -514,7 +518,14 @@ export async function start(api: Api, session: string): Promise<void> {
     const t = remote ? await openTap('talk') : null
     tap = t
     if (t) speech.setTalk(session, (playing, cut) => handle({ type: 'Playing', speech: playing, cut: cut === true }))
-    const tid = await api.talk_start(session, t ? 'client' : 'device', t ? t.ctx.sampleRate : null)
+    const tid = options?.openWith
+      ? await (api.talk_start as unknown as (...args: unknown[]) => Promise<string>)(
+          session,
+          t ? 'client' : 'device',
+          t ? t.ctx.sampleRate : null,
+          options.openWith,
+        )
+      : await api.talk_start(session, t ? 'client' : 'device', t ? t.ctx.sampleRate : null)
     id = tid
     // `talk` was narrowed above and TS keeps that across awaits; read it fresh. `TalkStarted` may have beaten the reply.
     if (snapshot().phase === 'starting') set({ ...snapshot(), phase: 'on', id: tid })

@@ -208,3 +208,31 @@ test('desktop Talk feeds owned events into talkCues with current settings, and s
   state('thinking')
   expect(cueCalls.handle).not.toHaveBeenCalled()
 })
+
+test('start() preserves 3-arg talk_start without openWith and forwards 4th openWith arg when provided', async () => {
+  // Ensure clean idle state if a previous test left a non-owner TalkStarted active.
+  handle({ type: 'TalkFinished', id, reason: { reason: 'stopped' } })
+
+  const talk_start = vi.fn().mockResolvedValue('tid-1')
+  const talk_stop = vi.fn().mockResolvedValue(undefined)
+  const api = { talk_start, talk_stop } as unknown as Parameters<typeof start>[0]
+
+  // Without openWith -> exact 3 arguments.
+  await start(api, 'sess-plain')
+  expect(talk_start).toHaveBeenCalledTimes(1)
+  expect(talk_start.mock.calls[0]).toEqual(['sess-plain', 'device', null])
+  handle({ type: 'TalkFinished', id: 'tid-1', reason: { reason: 'stopped' } })
+
+  // With openWith -> 4th argument carries { kind: 'needs_you', attention }.
+  talk_start.mockClear()
+  talk_start.mockResolvedValueOnce('tid-2')
+  await start(api, 'sess-needs', { openWith: { kind: 'needs_you', attention: 'attn-55' } })
+  expect(talk_start).toHaveBeenCalledTimes(1)
+  expect(talk_start.mock.calls[0]).toEqual([
+    'sess-needs',
+    'device',
+    null,
+    { kind: 'needs_you', attention: 'attn-55' },
+  ])
+  handle({ type: 'TalkFinished', id: 'tid-2', reason: { reason: 'stopped' } })
+})

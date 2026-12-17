@@ -34315,6 +34315,11 @@
             "type": "string"
           },
           {
+            "const": "contact_mail",
+            "description": "T-25: a contact dropped a message, files or both into the built-in `~inbox` (no chat):\nOpen · Save · Reply · Hand to agent · Dismiss. Id `contact_mail:<contact>:<mail id>`;\nthe post's text and files come from `contact_mail_list`.",
+            "type": "string"
+          },
+          {
             "const": "web_view",
             "description": "A `show_web` call opened a live web page beside a chat (205): see it. Id\n`web_view:<tile id>` (the tile's `sha256(session ‖ origin)` prefix, 205 D4), so the same\norigin in the same chat is one item; it leaves when the tile closes.",
             "type": "string"
@@ -35444,6 +35449,11 @@
           {
             "const": "contact_first",
             "description": "183 §7.6 (W-27): a contact's first task for an export waits — Allow once · Always ·\nBlock (`contact_first_answer`). Id `contact_first:<contact>:<export>` (both names are\n`[a-z0-9_-]`); the title names the contact, its machine and the export.",
+            "type": "string"
+          },
+          {
+            "const": "contact_mail",
+            "description": "T-25: a contact dropped a message, files or both into the built-in `~inbox` (no chat):\nOpen · Save · Reply · Hand to agent · Dismiss. Id `contact_mail:<contact>:<mail id>`;\nthe post's text and files come from `contact_mail_list`.",
             "type": "string"
           },
           {
@@ -51630,6 +51640,134 @@
         ],
         "type": "object"
       },
+      "method.a2a.output.ContactFile": {
+        "description": "One file between contacts as a card shows it (`ContactFileChanged`,\n`PeerDelivered.files`, `contact_file`). Keys: `(holder, id)`.",
+        "oneOf": [
+          {
+            "description": "An offered file.",
+            "properties": {
+              "direction": {
+                "const": "out",
+                "type": "string"
+              },
+              "state": {
+                "$ref": "#/components/schemas/method.a2a.output.OutState"
+              }
+            },
+            "required": [
+              "direction",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "A received file.",
+            "properties": {
+              "direction": {
+                "const": "in",
+                "type": "string"
+              },
+              "state": {
+                "$ref": "#/components/schemas/method.a2a.output.InState"
+              }
+            },
+            "required": [
+              "direction",
+              "state"
+            ],
+            "type": "object"
+          }
+        ],
+        "properties": {
+          "blake3": {
+            "description": "Declared or computed BLAKE3, 64 lowercase hex.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "contact": {
+            "description": "The contact's display alias.",
+            "type": "string"
+          },
+          "contact_id": {
+            "description": "`ContactFacts.id`, the contact's record id; never the alias.",
+            "type": "string"
+          },
+          "deadline": {
+            "description": "The local deadline (D8).",
+            "format": "date-time",
+            "type": "string"
+          },
+          "done": {
+            "description": "Bytes moved so far.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "error": {
+            "description": "Why it failed.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "exchange": {
+            "description": "The exchange (message) that carried it.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "holder": {
+            "description": "The holder's endpoint id: the engine that stores (in) or serves (out) the bytes.",
+            "type": "string"
+          },
+          "id": {
+            "description": "The holder's local id, 32 lowercase hex.",
+            "type": "string"
+          },
+          "machine": {
+            "description": "The holder's machine name.",
+            "type": "string"
+          },
+          "media_type": {
+            "description": "Descriptive media type (`mime_guess`, else `application/octet-stream`).",
+            "type": "string"
+          },
+          "name": {
+            "description": "The sanitised declared name.",
+            "type": "string"
+          },
+          "path": {
+            "description": "In: the saved path on the holder.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "size": {
+            "description": "Declared, then actual size; `None` only for a P3 download in flight.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "holder",
+          "exchange",
+          "contact_id",
+          "contact",
+          "name",
+          "media_type",
+          "done",
+          "machine",
+          "deadline"
+        ],
+        "type": "object"
+      },
       "method.a2a.output.ContactMachine": {
         "description": "191 (D8): one machine of a contact, as this machine knows it.",
         "properties": {
@@ -51650,6 +51788,58 @@
           "eid",
           "name",
           "left"
+        ],
+        "type": "object"
+      },
+      "method.a2a.output.ContactMail": {
+        "description": "One post as the Inbox shows it (`contact_mail_list`).",
+        "properties": {
+          "contact": {
+            "description": "The contact's display name.",
+            "type": "string"
+          },
+          "created_ms": {
+            "description": "When it arrived, ms since the epoch.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "files": {
+            "description": "Its files, in message order (cards of the 199 file rows).",
+            "items": {
+              "$ref": "#/components/schemas/method.a2a.output.ContactFile"
+            },
+            "type": "array"
+          },
+          "holder": {
+            "description": "The engine that holds it (and its files): this one.",
+            "type": "string"
+          },
+          "id": {
+            "description": "Local id, 32 lowercase hex.",
+            "type": "string"
+          },
+          "machine": {
+            "description": "The contact's machine, from its card (may be empty).",
+            "type": "string"
+          },
+          "state": {
+            "description": "`held` · `open` · `done`.",
+            "type": "string"
+          },
+          "text": {
+            "description": "The message text (may be empty when only files came).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "holder",
+          "contact",
+          "machine",
+          "text",
+          "state",
+          "created_ms",
+          "files"
         ],
         "type": "object"
       },
@@ -51695,6 +51885,27 @@
           "kind",
           "state",
           "mode"
+        ],
+        "type": "object"
+      },
+      "method.a2a.output.ContactSent": {
+        "description": "What `contact_send` did.",
+        "properties": {
+          "files": {
+            "description": "The offered files as their cards show them (sending until their receipt).",
+            "items": {
+              "$ref": "#/components/schemas/method.a2a.output.ContactFile"
+            },
+            "type": "array"
+          },
+          "state": {
+            "description": "`consumed`: it is in their Inbox. `held`: it waits for their first-contact answer\n(delivered when they press Allow).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "files"
         ],
         "type": "object"
       },
@@ -51903,6 +52114,41 @@
         ],
         "type": "object"
       },
+      "method.a2a.output.InState": {
+        "description": "An incoming file's state; `Received` and `Failed` are terminal.",
+        "oneOf": [
+          {
+            "const": "queued",
+            "description": "Waiting for a download slot.",
+            "type": "string"
+          },
+          {
+            "const": "receiving",
+            "description": "Bytes are arriving.",
+            "type": "string"
+          },
+          {
+            "const": "publishing",
+            "description": "Verified; being linked into place (resolved by inode on restart).",
+            "type": "string"
+          },
+          {
+            "const": "saved",
+            "description": "Published while its exchange is still `accepted` or `held`: waits for it.",
+            "type": "string"
+          },
+          {
+            "const": "received",
+            "description": "Published, and its notice durably queued.",
+            "type": "string"
+          },
+          {
+            "const": "failed",
+            "description": "Failed; `error` says why.",
+            "type": "string"
+          }
+        ]
+      },
       "method.a2a.output.NearbyAgent": {
         "description": "`contact_nearby`: one A2A agent the browse saw (a hint, never stored, §7.1).",
         "properties": {
@@ -51978,6 +52224,31 @@
           {
             "const": "unavailable",
             "description": "Answers nothing right now (chat archived, or its messaging off).",
+            "type": "string"
+          }
+        ]
+      },
+      "method.a2a.output.OutState": {
+        "description": "An outgoing file's state; `Sent` and `Failed` are terminal.",
+        "oneOf": [
+          {
+            "const": "queued",
+            "description": "Offered; the receiver has not started fetching.",
+            "type": "string"
+          },
+          {
+            "const": "sending",
+            "description": "The receiver is fetching.",
+            "type": "string"
+          },
+          {
+            "const": "sent",
+            "description": "The receiver's `received` receipt arrived.",
+            "type": "string"
+          },
+          {
+            "const": "failed",
+            "description": "Failed; `error` says why.",
             "type": "string"
           }
         ]
@@ -52401,6 +52672,134 @@
         ],
         "type": "object"
       },
+      "method.a2a.receiver.ContactFile": {
+        "description": "One file between contacts as a card shows it (`ContactFileChanged`,\n`PeerDelivered.files`, `contact_file`). Keys: `(holder, id)`.",
+        "oneOf": [
+          {
+            "description": "An offered file.",
+            "properties": {
+              "direction": {
+                "const": "out",
+                "type": "string"
+              },
+              "state": {
+                "$ref": "#/components/schemas/method.a2a.receiver.OutState"
+              }
+            },
+            "required": [
+              "direction",
+              "state"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "A received file.",
+            "properties": {
+              "direction": {
+                "const": "in",
+                "type": "string"
+              },
+              "state": {
+                "$ref": "#/components/schemas/method.a2a.receiver.InState"
+              }
+            },
+            "required": [
+              "direction",
+              "state"
+            ],
+            "type": "object"
+          }
+        ],
+        "properties": {
+          "blake3": {
+            "description": "Declared or computed BLAKE3, 64 lowercase hex.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "contact": {
+            "description": "The contact's display alias.",
+            "type": "string"
+          },
+          "contact_id": {
+            "description": "`ContactFacts.id`, the contact's record id; never the alias.",
+            "type": "string"
+          },
+          "deadline": {
+            "description": "The local deadline (D8).",
+            "format": "date-time",
+            "type": "string"
+          },
+          "done": {
+            "description": "Bytes moved so far.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "error": {
+            "description": "Why it failed.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "exchange": {
+            "description": "The exchange (message) that carried it.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "holder": {
+            "description": "The holder's endpoint id: the engine that stores (in) or serves (out) the bytes.",
+            "type": "string"
+          },
+          "id": {
+            "description": "The holder's local id, 32 lowercase hex.",
+            "type": "string"
+          },
+          "machine": {
+            "description": "The holder's machine name.",
+            "type": "string"
+          },
+          "media_type": {
+            "description": "Descriptive media type (`mime_guess`, else `application/octet-stream`).",
+            "type": "string"
+          },
+          "name": {
+            "description": "The sanitised declared name.",
+            "type": "string"
+          },
+          "path": {
+            "description": "In: the saved path on the holder.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "size": {
+            "description": "Declared, then actual size; `None` only for a P3 download in flight.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "holder",
+          "exchange",
+          "contact_id",
+          "contact",
+          "name",
+          "media_type",
+          "done",
+          "machine",
+          "deadline"
+        ],
+        "type": "object"
+      },
       "method.a2a.receiver.ContactMachine": {
         "description": "191 (D8): one machine of a contact, as this machine knows it.",
         "properties": {
@@ -52421,6 +52820,58 @@
           "eid",
           "name",
           "left"
+        ],
+        "type": "object"
+      },
+      "method.a2a.receiver.ContactMail": {
+        "description": "One post as the Inbox shows it (`contact_mail_list`).",
+        "properties": {
+          "contact": {
+            "description": "The contact's display name.",
+            "type": "string"
+          },
+          "created_ms": {
+            "description": "When it arrived, ms since the epoch.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "files": {
+            "description": "Its files, in message order (cards of the 199 file rows).",
+            "items": {
+              "$ref": "#/components/schemas/method.a2a.receiver.ContactFile"
+            },
+            "type": "array"
+          },
+          "holder": {
+            "description": "The engine that holds it (and its files): this one.",
+            "type": "string"
+          },
+          "id": {
+            "description": "Local id, 32 lowercase hex.",
+            "type": "string"
+          },
+          "machine": {
+            "description": "The contact's machine, from its card (may be empty).",
+            "type": "string"
+          },
+          "state": {
+            "description": "`held` · `open` · `done`.",
+            "type": "string"
+          },
+          "text": {
+            "description": "The message text (may be empty when only files came).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "holder",
+          "contact",
+          "machine",
+          "text",
+          "state",
+          "created_ms",
+          "files"
         ],
         "type": "object"
       },
@@ -52466,6 +52917,27 @@
           "kind",
           "state",
           "mode"
+        ],
+        "type": "object"
+      },
+      "method.a2a.receiver.ContactSent": {
+        "description": "What `contact_send` did.",
+        "properties": {
+          "files": {
+            "description": "The offered files as their cards show them (sending until their receipt).",
+            "items": {
+              "$ref": "#/components/schemas/method.a2a.receiver.ContactFile"
+            },
+            "type": "array"
+          },
+          "state": {
+            "description": "`consumed`: it is in their Inbox. `held`: it waits for their first-contact answer\n(delivered when they press Allow).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "files"
         ],
         "type": "object"
       },
@@ -52669,6 +53141,41 @@
         ],
         "type": "object"
       },
+      "method.a2a.receiver.InState": {
+        "description": "An incoming file's state; `Received` and `Failed` are terminal.",
+        "oneOf": [
+          {
+            "const": "queued",
+            "description": "Waiting for a download slot.",
+            "type": "string"
+          },
+          {
+            "const": "receiving",
+            "description": "Bytes are arriving.",
+            "type": "string"
+          },
+          {
+            "const": "publishing",
+            "description": "Verified; being linked into place (resolved by inode on restart).",
+            "type": "string"
+          },
+          {
+            "const": "saved",
+            "description": "Published while its exchange is still `accepted` or `held`: waits for it.",
+            "type": "string"
+          },
+          {
+            "const": "received",
+            "description": "Published, and its notice durably queued.",
+            "type": "string"
+          },
+          {
+            "const": "failed",
+            "description": "Failed; `error` says why.",
+            "type": "string"
+          }
+        ]
+      },
       "method.a2a.receiver.NearbyAgent": {
         "description": "`contact_nearby`: one A2A agent the browse saw (a hint, never stored, §7.1).",
         "properties": {
@@ -52742,6 +53249,31 @@
           {
             "const": "unavailable",
             "description": "Answers nothing right now (chat archived, or its messaging off).",
+            "type": "string"
+          }
+        ]
+      },
+      "method.a2a.receiver.OutState": {
+        "description": "An outgoing file's state; `Sent` and `Failed` are terminal.",
+        "oneOf": [
+          {
+            "const": "queued",
+            "description": "Offered; the receiver has not started fetching.",
+            "type": "string"
+          },
+          {
+            "const": "sending",
+            "description": "The receiver is fetching.",
+            "type": "string"
+          },
+          {
+            "const": "sent",
+            "description": "The receiver's `received` receipt arrived.",
+            "type": "string"
+          },
+          {
+            "const": "failed",
+            "description": "Failed; `error` says why.",
             "type": "string"
           }
         ]
@@ -152065,6 +152597,11 @@
             "type": "string"
           },
           {
+            "const": "contact_mail",
+            "description": "T-25: a contact dropped a message, files or both into the built-in `~inbox` (no chat):\nOpen · Save · Reply · Hand to agent · Dismiss. Id `contact_mail:<contact>:<mail id>`;\nthe post's text and files come from `contact_mail_list`.",
+            "type": "string"
+          },
+          {
             "const": "web_view",
             "description": "A `show_web` call opened a live web page beside a chat (205): see it. Id\n`web_view:<tile id>` (the tile's `sha256(session ‖ origin)` prefix, 205 D4), so the same\norigin in the same chat is one item; it leaves when the tile closes.",
             "type": "string"
@@ -154658,6 +155195,11 @@
           {
             "const": "contact_first",
             "description": "183 §7.6 (W-27): a contact's first task for an export waits — Allow once · Always ·\nBlock (`contact_first_answer`). Id `contact_first:<contact>:<export>` (both names are\n`[a-z0-9_-]`); the title names the contact, its machine and the export.",
+            "type": "string"
+          },
+          {
+            "const": "contact_mail",
+            "description": "T-25: a contact dropped a message, files or both into the built-in `~inbox` (no chat):\nOpen · Save · Reply · Hand to agent · Dismiss. Id `contact_mail:<contact>:<mail id>`;\nthe post's text and files come from `contact_mail_list`.",
             "type": "string"
           },
           {
@@ -158329,6 +158871,11 @@
           {
             "const": "contact_first",
             "description": "183 §7.6 (W-27): a contact's first task for an export waits — Allow once · Always ·\nBlock (`contact_first_answer`). Id `contact_first:<contact>:<export>` (both names are\n`[a-z0-9_-]`); the title names the contact, its machine and the export.",
+            "type": "string"
+          },
+          {
+            "const": "contact_mail",
+            "description": "T-25: a contact dropped a message, files or both into the built-in `~inbox` (no chat):\nOpen · Save · Reply · Hand to agent · Dismiss. Id `contact_mail:<contact>:<mail id>`;\nthe post's text and files come from `contact_mail_list`.",
             "type": "string"
           },
           {
@@ -200908,6 +201455,55 @@
       "x-theuth-owner": "a2a"
     },
     {
+      "name": "contact_mail_dismiss",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "null"
+        },
+        "x-theuth-receiverSchema": {
+          "type": "null"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "a2a"
+    },
+    {
+      "name": "contact_mail_list",
+      "paramStructure": "by-position",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "items": {
+            "$ref": "#/components/schemas/method.a2a.output.ContactMail"
+          },
+          "type": "array"
+        },
+        "x-theuth-receiverSchema": {
+          "items": {
+            "$ref": "#/components/schemas/method.a2a.receiver.ContactMail"
+          },
+          "type": "array"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "a2a"
+    },
+    {
       "name": "contact_nearby",
       "paramStructure": "by-position",
       "params": [],
@@ -200984,6 +201580,51 @@
         },
         "x-theuth-receiverSchema": {
           "type": "null"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "a2a"
+    },
+    {
+      "name": "contact_send",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "contact",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "text",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "files",
+          "required": true,
+          "schema": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.a2a.output.ContactSent"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.a2a.receiver.ContactSent"
         }
       },
       "x-theuth-audience": "owner",

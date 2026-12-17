@@ -305,11 +305,11 @@ test('191 D8 Contacts: their machines (one that left struck through, muted), Pai
   expect(left.textContent).toBe('old-imac')
   expect(left.parentElement!.className).toContain('text-muted-foreground')
   expect(bob.querySelector('[role=status]')).toBeNull()
-  expect(buttonsIn(bob)).toEqual(['bob: Rename · Block · Remove', 'Rename', 'Choose what bob may reach…', 'Block…', 'Remove…'])
+  expect(buttonsIn(bob)).toEqual(['bob: Rename · Block · Remove', "Send to bob's Inbox…", 'Rename', 'Choose what bob may reach…', 'Block…', 'Remove…'])
   // Alert: the contact still works (its menu stays), Remove and the way to unpair one of ours.
   const carol = rowOf('roster we never signed')
   expect(carol.querySelector('[role=status]')!.className).toContain('text-destructive')
-  expect(buttonsIn(carol)).toEqual(['Network › Mesh', 'Remove…', 'carol: Rename · Block · Remove', 'Rename', 'Choose what carol may reach…', 'Block…', 'Remove…'])
+  expect(buttonsIn(carol)).toEqual(['Network › Mesh', 'Remove…', 'carol: Rename · Block · Remove', "Send to carol's Inbox…", 'Rename', 'Choose what carol may reach…', 'Block…', 'Remove…'])
   // Refused: Remove only; nothing shared is offered.
   const dave = rowOf("cannot verify this contact's machines")
   expect(dave.querySelector('[role=status]')!.className).toContain('text-destructive')

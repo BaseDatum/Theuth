@@ -14,6 +14,7 @@ use a2a_server::{RequestHandler, ServiceParams};
 use a2a_types::*;
 use agent::Agents;
 use agent::communication::network::access::{SESSION_ROUTE, session_route};
+use agent::communication::network::mail::{INBOX_ROUTE, MailIntake, MailTask};
 use agent::communication::network::{
     A2aCancel, A2aGet, A2aList, A2aPrincipal, A2aReturn, A2aSend, A2aStream, A2aSubscribe,
     RETURN_ROUTE, TaskStream,
@@ -324,6 +325,26 @@ impl Live {
                     )
                     .layer(RequestBodyLimitLayer::new(BODY_LIMIT)),
             );
+            // T-25: the built-in `~inbox` every paired contact may post to (no export, no
+            // chat): `SendMessage` and `GetTask` of its own posts only.
+            let handler = Arc::new(Handler {
+                export: INBOX_ROUTE.to_owned(),
+                export_id: None,
+                target: Target::Inbox,
+                agents: agents.clone(),
+                subscribers: subscribers.clone(),
+                epochs: epochs.clone(),
+                grants: grants.clone(),
+            });
+            router = router.nest(
+                &format!("/agents/{INBOX_ROUTE}"),
+                Router::new()
+                    .nest_service(
+                        "/rpc",
+                        jsonrpc_router(handler).layer(middleware::from_fn(exactly_one)),
+                    )
+                    .layer(RequestBodyLimitLayer::new(BODY_LIMIT)),
+            );
         }
         Self {
             router,
@@ -489,7 +510,7 @@ async fn dispatch(State(shared): State<Shared>, mut req: Request) -> Response {
         }
     }
     let Some(export) = export.filter(|e| {
-        (contact && (session || e == RETURN_ROUTE))
+        (contact && (session || e == RETURN_ROUTE || e == INBOX_ROUTE))
             || (principal.exports.contains(e) && live.open(e))
     }) else {
         return StatusCode::NOT_FOUND.into_response();
@@ -736,6 +757,9 @@ enum Target {
     /// 200 (D3): the one `~session` handler: the session a full-access contact named, from
     /// the trusted header `dispatch` set; `SendMessage`, `GetTask` and `CancelTask` only.
     Session,
+    /// T-25: the built-in `~inbox`: a contact's posts (a message, files or both) with no
+    /// export and no chat; `SendMessage` and `GetTask` only.
+    Inbox,
 }
 
 /// Application seam per export: typed requests → agent commands (§4).
@@ -825,6 +849,11 @@ impl Handler {
                 ));
             }
             (Target::Session, _) => return Err(A2AError::internal("admit_session serves it")),
+            (Target::Inbox, _) => {
+                return Err(A2AError::unsupported_operation(
+                    "a contact's ~inbox takes SendMessage and GetTask only",
+                ));
+            }
         };
         Ok(A2aPrincipal {
             binding,
@@ -966,6 +995,34 @@ impl RequestHandler for Handler {
         params: &ServiceParams,
         req: SendMessageRequest,
     ) -> Result<SendMessageResponse, A2AError> {
+        // T-25: a post to `~inbox`: any contact of ours (the gate ran), its first-contact
+        // answer for `~inbox` (absent or `ask`: held; `block`: refused).
+        if matches!(self.target, Target::Inbox) {
+            let (binding, _) = self.caller(params)?;
+            let grant = self.grants.get(&binding).ok_or_else(|| {
+                A2AError::unsupported_operation("export unavailable: only contacts reach ~inbox")
+            })?;
+            let ask_first = match grant.facts.first_contact.get(INBOX_ROUTE) {
+                Some(crate::config::FirstContact::Allow) => false,
+                Some(crate::config::FirstContact::Block) => {
+                    return Err(A2AError::unsupported_operation(format!(
+                        "export unavailable: {} is not allowed to reach {INBOX_ROUTE}",
+                        grant.alias
+                    )));
+                }
+                _ => true,
+            };
+            validate_send(&req, Some(&grant.facts))?;
+            return self
+                .ask(MailIntake {
+                    binding,
+                    alias: grant.alias.clone(),
+                    machine: grant.facts.machine.clone(),
+                    ask_first,
+                    request: req,
+                })
+                .await;
+        }
         // 186 (D5): an answer on the return route, from a contact (the gate let only its own
         // stream here).
         if matches!(self.target, Target::Return) {
@@ -1021,6 +1078,11 @@ impl RequestHandler for Handler {
         params: &ServiceParams,
         req: GetTaskRequest,
     ) -> Result<Task, A2AError> {
+        // T-25: a contact following its own `~inbox` post.
+        if matches!(self.target, Target::Inbox) {
+            let (binding, _) = self.caller(params)?;
+            return self.ask(MailTask { binding, id: req.id }).await;
+        }
         let principal = self.admit(params, false).await?;
         let history_length = req.history_length;
         let mut task = self

@@ -127,7 +127,8 @@ fn envelope(text: &str, files: &[Picked]) -> usize {
 /// Offers staged for one `send_message` with files.
 pub struct Staged {
     store: crate::store::Store,
-    session: SessionId,
+    /// What the offers are staged under: the sending session, or [`DROP_OWNER`].
+    owner: String,
     /// Each recipient's request id (the message's, `#<n>` per recipient of several).
     pub request_ids: Vec<String>,
     /// Each recipient's offers, in `files` order.
@@ -141,6 +142,85 @@ pub struct Staged {
 pub async fn stage(
     agents: &ActorRef<Agents>,
     session: SessionId,
+    to: &[String],
+    paths: &[PathBuf],
+    request_id: Option<&str>,
+    text: &str,
+) -> Result<Staged, String> {
+    let owner = session.to_string();
+    let sender = format!("session:{session}");
+    stage_as(agents, &owner, &sender, to, paths, request_id, text).await
+}
+
+/// T-25: the owner (and sender key) of a human drop's offers: no session sends them.
+pub const DROP_OWNER: &str = "drop";
+
+/// T-25: the exchange of a human drop's offers (`contact_send`): no exchange row exists.
+pub fn drop_exchange(request_id: &str) -> String {
+    format!("drop:{request_id}")
+}
+
+/// T-25 `contact_send`: gate, clone, hash and offer `paths` to contact `contact` (alias) for
+/// one drop with no session, under request id `request_id`. The offers are adopted at once by
+/// [`drop_exchange`]`(request_id)` (servable from now; a refused send fails them with
+/// [`fail_drop`]). The offers, in `paths` order.
+pub async fn stage_drop(
+    agents: &ActorRef<Agents>,
+    contact: &str,
+    paths: &[PathBuf],
+    request_id: &str,
+    text: &str,
+) -> Result<Vec<FileRow>, String> {
+    let to = [format!("peer:{contact}")];
+    let staged = stage_as(
+        agents,
+        DROP_OWNER,
+        DROP_OWNER,
+        &to,
+        paths,
+        Some(request_id),
+        text,
+    )
+    .await?;
+    let ex = drop_exchange(request_id);
+    staged
+        .store
+        .adopt_offers(&staged_tag(DROP_OWNER, request_id), &ex)
+        .await
+        .map_err(|e| format!("files: {e:#}"))?;
+    let rows = staged
+        .store
+        .exchange_files(&ex)
+        .await
+        .map_err(|e| format!("files: {e:#}"))?;
+    kick();
+    Ok(rows)
+}
+
+/// T-25: a drop that did not leave: its offers fail with `why`, their clones go.
+pub async fn fail_drop(agents: &ActorRef<Agents>, offers: &[FileRow], why: &str) {
+    let Some(svc) = agents
+        .ask(super::service::FileServiceOf)
+        .await
+        .ok()
+        .flatten()
+    else {
+        return;
+    };
+    for f in offers {
+        if let Err(e) = svc.store.offer_fail(&f.id, why).await {
+            tracing::warn!(file = %f.id, "T-25: drop offer: {e:#}");
+        }
+        if let Some(c) = &f.clone {
+            let _ = std::fs::remove_file(c);
+        }
+    }
+}
+
+async fn stage_as(
+    agents: &ActorRef<Agents>,
+    owner: &str,
+    sender: &str,
     to: &[String],
     paths: &[PathBuf],
     request_id: Option<&str>,
@@ -235,12 +315,12 @@ pub async fn stage(
         1 => vec![base.clone()],
         n => (0..n).map(|i| format!("{base}#{i}")).collect(),
     };
-    let sender = format!("session:{session}");
+    let sender = sender.to_owned();
     let now = Utc::now().timestamp_millis();
     let deadline = now + OFFER_TTL.as_millis() as i64;
     let mut requests = Vec::with_capacity(to.len());
     for (rid, contact) in request_ids.iter().zip(&contacts) {
-        let tag = staged_tag(&session.to_string(), rid);
+        let tag = staged_tag(owner, rid);
         let mut mine = Vec::with_capacity(picked.len());
         for (seq, f) in picked.iter().enumerate() {
             let id = local_id();
@@ -252,7 +332,7 @@ pub async fn stage(
             mine.push(FileRow {
                 id,
                 direction: "out".into(),
-                session: session.to_string(),
+                session: owner.to_owned(),
                 exchange: tag.clone(),
                 seq: seq as i64,
                 contact_id: contact.clone(),
@@ -300,7 +380,7 @@ pub async fn stage(
     };
     Ok(Staged {
         store: svc.store.clone(),
-        session,
+        owner: owner.to_owned(),
         request_ids,
         offers,
     })
@@ -313,7 +393,7 @@ impl Staged {
         for rid in &self.request_ids {
             match self
                 .store
-                .drop_staged_offers(&staged_tag(&self.session.to_string(), rid))
+                .drop_staged_offers(&staged_tag(&self.owner, rid))
                 .await
             {
                 Ok(rows) => {
