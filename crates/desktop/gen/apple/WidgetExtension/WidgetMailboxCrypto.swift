@@ -81,6 +81,12 @@ public enum WidgetMailboxCrypto {
 
     // MARK: - Key Derivation
 
+    /// Derive the 8-char `device_id` path segment (`base64url_nopad(device_pub)[..8]`),
+    /// matching `link::devices::device_id` and `crates/desktop/ui/src/link/keys.ts`.
+    public static func deviceId(devicePublicRaw: Data) -> String {
+        String(base64URLEncode(devicePublicRaw).prefix(8))
+    }
+
     public static func deriveKeys(devicePrivateRaw: Data, enginePublicRaw: Data) throws -> DerivedKeys {
         guard devicePrivateRaw.count == 32 else {
             throw WidgetCryptoError.invalidKeyLength(expected: 32, actual: devicePrivateRaw.count)
@@ -152,9 +158,10 @@ public enum WidgetMailboxCrypto {
     public static func sealBinary(
         plaintext: Data,
         key: SymmetricKey,
-        aad: Data = Data()
+        aad: Data = Data(),
+        nonce: ChaChaPoly.Nonce? = nil
     ) throws -> Data {
-        let sealed = try ChaChaPoly.seal(plaintext, using: key, authenticating: aad)
+        let sealed = try ChaChaPoly.seal(plaintext, using: key, nonce: nonce, authenticating: aad)
         var out = Data(capacity: 1 + 12 + sealed.ciphertext.count + 16)
         out.append(envelopeVersion)
         out.append(sealed.combined)

@@ -198,17 +198,37 @@ pub(crate) fn needs_fit(req: &mut ChatRequest, kind: AdapterKind) -> bool {
 /// down, aspect ratio kept, re-encoded. An image within the limit is left as
 /// it is, byte for byte. One log line per image changed. An image that cannot
 /// be decoded (or would not fit at any size) stays as it is: the provider's
-/// own error is the answer, as for any other file. Returns how many changed.
+/// own error is the answer, as for any other file. A panic inside the decoder
+/// is caught the same way: that image is sent as it is, with a warning, and the
+/// turn goes on. Returns how many changed.
 /// Blocking (decode and encode): callers run it on a blocking thread.
 pub(crate) fn fit_request(req: &mut ChatRequest, kind: AdapterKind) -> usize {
+    fit_request_with(req, kind, images::fit_to)
+}
+
+/// The image fitter [`fit_request`] runs ([`images::fit_to`]; a test's own).
+type Fitter = for<'a> fn(&'a [u8], &ImageLimit) -> Result<images::Fitted<'a>, String>;
+
+fn fit_request_with(req: &mut ChatRequest, kind: AdapterKind, fit: Fitter) -> usize {
     let limit = limit_for(kind);
     let mut changed = 0;
-    for_each_image(req, |b| changed += usize::from(fit_binary(b, &limit, kind)));
+    for_each_image(req, |b| {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            fit_binary(b, &limit, kind, fit)
+        })) {
+            Ok(c) => changed += usize::from(c),
+            Err(_) => tracing::warn!(
+                ?kind,
+                "image decoder panicked while downscaling for the provider; sent as is"
+            ),
+        }
+    });
     changed
 }
 
-/// [`fit_request`] for one image; whether it was replaced.
-fn fit_binary(b: &mut Binary, limit: &ImageLimit, kind: AdapterKind) -> bool {
+/// [`fit_request`] for one image; whether it was replaced. `b` is written only
+/// at the end, so a panic before that leaves it as it was.
+fn fit_binary(b: &mut Binary, limit: &ImageLimit, kind: AdapterKind, fit: Fitter) -> bool {
     use base64::Engine as _;
     if !over(b, limit) {
         return false;
@@ -219,7 +239,7 @@ fn fit_binary(b: &mut Binary, limit: &ImageLimit, kind: AdapterKind) -> bool {
     let Ok(raw) = base64::engine::general_purpose::STANDARD.decode(data) else {
         return false;
     };
-    let fitted = match images::fit_to(&raw, limit) {
+    let fitted = match fit(&raw, limit) {
         Ok(f) => f,
         Err(e) => {
             tracing::warn!(?kind, error = %e, "image over the provider limit could not be downscaled; sent as is");
@@ -433,5 +453,20 @@ mod tests {
         ]))]);
         assert!(!needs_fit(&mut req, AdapterKind::Anthropic));
         assert_eq!(fit_request(&mut req, AdapterKind::Anthropic), 0);
+    }
+
+    /// A panic inside the decoder does not fail the turn: the image goes as
+    /// it was attached.
+    #[test]
+    fn a_decoder_panic_sends_the_original() {
+        fn panics<'a>(_: &'a [u8], _: &ImageLimit) -> Result<images::Fitted<'a>, String> {
+            panic!("decoder bug");
+        }
+        let png = noise_png(2000, 1500);
+        let mut req = request_for(&user_with(&png), Transport::Plain);
+        assert_eq!(fit_request_with(&mut req, AdapterKind::Anthropic, panics), 0);
+        let (out, mime) = image_of(&req);
+        assert_eq!(out, png, "the original bytes");
+        assert_eq!(mime, "image/png");
     }
 }
