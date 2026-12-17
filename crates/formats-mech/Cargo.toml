@@ -1,0 +1,23 @@
+[package]
+name = "formats-mech"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Mechanical CAD and mesh formats (STEP, glTF/GLB, OBJ, STL, 3MF) for the formats registry"
+
+[dependencies]
+formats = { path = "../formats" }
+serde_json = { workspace = true }
+stepmesh = "=0.2.0"
+flate2 = { workspace = true }
+gltf = { version = "1.4", default-features = false, features = ["import", "utils", "names", "KHR_materials_pbrSpecularGlossiness"] }
+tobj = "4.0"
+stl_io = "0.11"
+threemf2 = { version = "=0.6.0", default-features = false, features = ["package-read", "package-write"] }
+base64 = { workspace = true }
+zip = { workspace = true, features = ["deflate"] }
+roxmltree = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"
