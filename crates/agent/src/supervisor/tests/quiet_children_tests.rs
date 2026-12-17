@@ -2087,7 +2087,27 @@
         async fn probe_r3_followup_suppressed_restart_strands_parent_body() {
             let scratch = crate::test_dir("quiet-probe-r3-followup-restart");
             let dir = scratch.path().to_path_buf();
-            let mut a1 = agents_on(dir.clone(), Some("b"), true).await;
+            let (p, child) = crate::first_life(probe_r3_followup_first_life(dir.clone()));
+
+            // Restart -> Turn 2's suppressed final MUST be reconciled to parent.
+            let a2 = agents_on(dir.clone(), Some("b"), true).await;
+            let store2 = a2.store.clone();
+            let agents2 = Agents::spawn(a2);
+            agents2.ask(ActivityRegistered).await.unwrap();
+
+            let mut rows = store2.peer_records(p, None, 20).await.unwrap();
+            rows.retain(|r| r.receipt.to == format!("session:{p}"));
+            assert_eq!(
+                rows.len(),
+                2,
+                "follow-up suppressed final lost across restart (no child_waits row): {rows:?}"
+            );
+        }
+
+        /// The engine life before the restart: its runtime, and with it the
+        /// child's session actor still running the follow-up, dies on return.
+        async fn probe_r3_followup_first_life(dir: PathBuf) -> (SessionId, SessionId) {
+            let mut a1 = agents_on(dir, Some("b"), true).await;
             let (p, _) = in_turn(&mut a1).await;
             let child = quiet_kid(&mut a1, p, "worker").await;
             child_waits::child_spawned(&mut a1, p, child, "call-probe-fu", None).await;
@@ -2157,21 +2177,7 @@
                 .insert((child, t2), "task 2 suppressed findings".into());
             a1.child_finished(child, t2, "end_turn").await;
             assert_eq!(parent_inputs(&a1, p).await.len(), 1);
-            drop(a1);
-
-            // Restart -> Turn 2's suppressed final MUST be reconciled to parent.
-            let a2 = agents_on(dir.clone(), Some("b"), true).await;
-            let store2 = a2.store.clone();
-            let agents2 = Agents::spawn(a2);
-            agents2.ask(ActivityRegistered).await.unwrap();
-
-            let mut rows = store2.peer_records(p, None, 20).await.unwrap();
-            rows.retain(|r| r.receipt.to == format!("session:{p}"));
-            assert_eq!(
-                rows.len(),
-                2,
-                "follow-up suppressed final lost across restart (no child_waits row): {rows:?}"
-            );
+            (p, child)
         }
 
         /// Boot reconciliation must count active `wait_peer` waits in
