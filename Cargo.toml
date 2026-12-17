@@ -142,7 +142,7 @@ toml = "1"  # 60
 # the process list (`kAudioHardwarePropertyProcessObjectList`; flexaudio has no enumeration);
 # `objc2-core-foundation` = its bundle-id CFStrings; `objc2-av-foundation` = the non-prompting mic
 # TCC probe; `libc` = `proc_name` and `statvfs`.
-rtrb = "0.3"  # 53
+rtrb = "0.4"  # 53
 ogg = "0.9"  # 53
 coreaudio-rs = "0.14"  # 53; the unit itself lives in `voice::mic` since 76 §0.5
 objc2-core-audio = { version = "0.3", default-features = false, features = ["std", "AudioHardware", "objc2-core-audio-types"] }  # 53
@@ -162,7 +162,7 @@ hound = "3.5"  # 53
 # english_2026-10 with our own config.json (crates/voice/data/pocket-tts-en-2026-10). `audio` (voice
 # cloning from audio) and `hub` (hf:// downloads) stay off. `opus` = libopus for 80 ms packets on the wire.
 ptts = { version = "0.7.1", default-features = false, features = ["hf"] }
-xn = "0.2.14"  # ptts's tensor library; only `set_num_threads` is called directly
+xn = "0.2.16"  # ptts's tensor library; only `set_num_threads` is called directly
 opus = "0.4"
 # Voice notes (design doc 45): `parakeet-rs` = Parakeet TDT speech-to-text on ONNX Runtime. `load-dynamic`, not
 # pyke's static build: `ort` below is `load-dynamic` workspace-wide (one ort-sys per graph). (Until ptts 0.7.1 it
@@ -186,7 +186,7 @@ candle-nn = "0.11"
 candle-transformers = { version = "0.11", default-features = false }  # `models::debertav2` for GLiNER2.5-Decide's DeBERTa-v3-large encoder (57 §GLiNER2.5-Decide checkpoint); same pin as candle-core
 symphonia = { version = "0.6", default-features = false, features = ["aac", "aiff", "alac", "caf", "flac", "isomp4", "mp3", "ogg", "wav", "pcm", "mkv", "vorbis"] }  # demux/decode inbound voice notes (45 §0.5); Opus packets go to `opus`
 rubato = "5"  # resample inbound audio to the model's 16 kHz (45 §0.5)
-mp3lame-encoder = "0.2"  # outbound clips: MP3 24 kHz mono 48 kbit/s, the one container every client plays (45 §0.4)
+mp3lame-encoder = "0.3"  # outbound clips: MP3 24 kHz mono 48 kbit/s, the one container every client plays (45 §0.4)
 # Held at 0.12 (dep-land-w23): parking_lot_core 0.10 needs libc ^0.2.191. The flexaudio-os-macos libc =0.2.186
 # block is lifted by `vendor/flexaudio-os-macos` (see [patch.crates-io]); bumping parking_lot is the dependency owner's call.
 parking_lot = "0.12"  # the STT model slot: locked only inside `spawn_blocking`, no poisoning to unwrap
@@ -415,14 +415,14 @@ unjar = { git = "https://github.com/skymoore/unjar", branch = "main", default-fe
 # Computer control (design doc 27): xcap enumerates displays (and captures off-macOS;
 # macOS uses `/usr/sbin/screencapture`, 27 §0.4); enigo simulates input on one thread;
 # `image` is xcap's dependency, used for resize + PNG (ends 13 §0.4's avoidance).
-xcap = { version = "0.9", default-features = false }
+xcap = { version = "0.10", default-features = false }
 enigo = "0.6"
 image = { version = "0.25", default-features = false, features = ["png"] }
 objc2-core-graphics = { version = "0.3", features = ["CGWindow"] }
 # Spike 121 + 240: in-process macOS screenshots & live SCStream capture. Pulls apple-cf +
 # apple-metal and compiles a Swift bridge in build.rs (needs `swift` + macOS SDK on
 # every macOS build host). `macos_15_0` = the desktop app's floor; `macos_14_0` would do.
-screencapturekit = { version = "12.0.1", default-features = false, features = ["macos_15_0"] }
+screencapturekit = { version = "12.0.2", default-features = false, features = ["macos_15_0"] }
 # 240: VideoToolbox hardware H.264/HEVC encoding for live window panes.
 objc2-core-video = { version = "0.3.2", default-features = false, features = ["std", "CVBase", "CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVReturn", "bitflags"] }  # 240
 objc2-core-media = { version = "0.3.2", default-features = false, features = ["std", "CMAttachment", "CMBase", "CMBlockBuffer", "CMFormatDescription", "CMSampleBuffer", "CMTime", "bitflags"] }  # 240
@@ -502,8 +502,8 @@ theuth-3d-spec = { path = "crates/theuth-3d-spec" }
 forma-core = { git = "https://github.com/BaseDatum/forma", rev = "3e52b67fb604d74bd4ea6c296be1233a2a15940d" }
 forma-lang = { git = "https://github.com/BaseDatum/forma", rev = "3e52b67fb604d74bd4ea6c296be1233a2a15940d" }
 forma-cad = { git = "https://github.com/BaseDatum/forma", rev = "3e52b67fb604d74bd4ea6c296be1233a2a15940d" }
-manifold-csg = { version = "0.4.2", default-features = false }
-wgpu = { version = "30.0.1", default-features = false, features = ["std", "parking_lot", "metal", "vulkan", "wgsl"] }
+manifold-csg = { version = "0.5.1", default-features = false }
+wgpu = { version = "31.0.1", default-features = false, features = ["std", "metal", "vulkan", "wgsl"] }
 bytemuck = { version = "1.25", features = ["derive"] }
 gltf = { version = "1.4", default-features = false }
 # Native CAD (DWG/DXF) tools (T-824): in-process maiyulao-cad fork (`feat/public-tool-dispatcher`

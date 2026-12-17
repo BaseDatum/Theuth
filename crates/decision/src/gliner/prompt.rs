@@ -22,7 +22,7 @@
 use std::sync::LazyLock;
 
 use regex::Regex;
-use tokenizers::Tokenizer;
+use crate::tokenize::{self, Tokenizer};
 
 use crate::question::Question;
 
@@ -223,10 +223,8 @@ pub fn words(state: &str) -> Vec<String> {
 }
 
 fn encode(tok: &Tokenizer, piece: &str, into: &mut Vec<i64>) -> Result<(), String> {
-    let enc = tok
-        .encode(piece, false)
-        .map_err(|e| format!("tokenize: {e}"))?;
-    into.extend(enc.get_ids().iter().map(|&i| i64::from(i)));
+    let ids = tokenize::ids(tok, piece, false).map_err(|e| format!("tokenize: {e}"))?;
+    into.extend(ids.into_iter().map(i64::from));
     Ok(())
 }
 
@@ -338,7 +336,7 @@ mod tests {
             );
             return None;
         }
-        Some(Tokenizer::from_file(&dir).unwrap())
+        Some(tokenize::load(&dir).unwrap())
     }
 
     fn unbounded() -> GlinerConfig {

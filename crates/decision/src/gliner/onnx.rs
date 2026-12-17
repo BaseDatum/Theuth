@@ -12,7 +12,7 @@ use ort::session::Session;
 use ort::session::builder::GraphOptimizationLevel;
 use ort::value::Tensor;
 use parking_lot::Mutex;
-use tokenizers::Tokenizer;
+use crate::tokenize::{self, Tokenizer};
 
 use super::prompt::{GlinerConfig, GlinerRow, GlinerSpecial, build_row};
 use super::{collate, downcast, scores};
@@ -74,7 +74,7 @@ impl Loaded {
     pub fn open(model: &Path, dir: &Path, data_dir: &Path, ep: &Ep) -> anyhow::Result<Loaded> {
         let t = Instant::now();
         models::onnx::ort_lib(data_dir).map_err(anyhow::Error::msg)?;
-        let tokenizer = Tokenizer::from_file(dir.join("tokenizer.json"))
+        let tokenizer = tokenize::load(dir.join("tokenizer.json"))
             .map_err(|e| anyhow::anyhow!("tokenizer.json: {e}"))?;
         GlinerSpecial::from_tokenizer(&tokenizer).map_err(anyhow::Error::msg)?;
         let lines: Arc<Mutex<Vec<(ort::logging::LogLevel, String)>>> = Arc::default();

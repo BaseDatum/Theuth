@@ -14,7 +14,7 @@ use std::time::Instant;
 use decision::engine::Scores;
 use decision::gliner::prompt::GlinerRow;
 use decision::{Candidate, Question};
-use tokenizers::Tokenizer;
+use decision::tokenize::{self, Tokenizer};
 
 /// Peak resident set (`ru_maxrss`, bytes on macOS, KiB on Linux) in MiB.
 fn peak_rss_mib() -> f64 {
@@ -36,7 +36,7 @@ fn footprint_mib() -> f64 {
 fn state_of(tok: &Tokenizer, subwords: usize) -> String {
     let unit = "Row 7: order #1007 shipped from depot 2, carrier UPS, status delayed. ";
     let mut s = String::new();
-    while tok.encode(s.as_str(), false).map(|e| e.len()).unwrap_or(0) < subwords {
+    while tokenize::ids(tok, &s, false).map(|e| e.len()).unwrap_or(0) < subwords {
         s.push_str(unit);
     }
     s
@@ -130,7 +130,7 @@ fn main() -> anyhow::Result<()> {
         }
     }
     let tokenizer =
-        Tokenizer::from_file(dir.join("tokenizer.json")).map_err(|e| anyhow::anyhow!("{e}"))?;
+        tokenize::load(dir.join("tokenizer.json")).map_err(|e| anyhow::anyhow!("{e}"))?;
     let before = footprint_mib();
     let t = Instant::now();
     let (label, mut b): (String, Box<dyn Backend>) = match backend.as_str() {

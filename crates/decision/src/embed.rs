@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use kameo::actor::ActorRef;
 use kameo::message::{Context, Message};
 use serde::{Deserialize, Serialize};
-use tokenizers::Tokenizer;
+use crate::tokenize::Tokenizer;
 
 use crate::IDLE_UNLOAD;
 use crate::candle::Gpu;

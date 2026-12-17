@@ -15,7 +15,7 @@ use candle_core::DType;
 use decision::candle::{Gpu, Loaded};
 use decision::laya::{self, Sequence};
 use decision::{Candidate, Question};
-use tokenizers::Tokenizer;
+use decision::tokenize::{self, Tokenizer};
 
 /// Peak resident set (`ru_maxrss`); `NaN` where `getrusage` does not exist.
 fn rss_mib() -> f64 {
@@ -60,7 +60,7 @@ fn state_of(tok: &Tokenizer, tokens: usize) -> String {
     let mut s = String::new();
     loop {
         s.push_str(unit);
-        let n = tok.encode(s.as_str(), false).map(|e| e.len()).unwrap_or(0);
+        let n = tokenize::ids(tok, &s, false).map(|e| e.len()).unwrap_or(0);
         if n >= tokens {
             return s;
         }

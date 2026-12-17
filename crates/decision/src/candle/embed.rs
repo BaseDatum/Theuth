@@ -7,7 +7,7 @@ use std::path::Path;
 
 use candle_core::{DType, Device, IndexOp, Tensor};
 use candle_nn::VarBuilder;
-use tokenizers::Tokenizer;
+use crate::tokenize::{self, Tokenizer};
 
 use super::Gpu;
 use super::config::EncoderConfig;
@@ -43,16 +43,14 @@ pub fn config(dir: &Path) -> anyhow::Result<EncoderConfig> {
 
 /// `tokenizer.json` of `dir`.
 pub fn tokenizer(dir: &Path) -> anyhow::Result<Tokenizer> {
-    Tokenizer::from_file(dir.join("tokenizer.json"))
+    tokenize::load(dir.join("tokenizer.json"))
         .map_err(|e| anyhow::anyhow!("tokenizer.json: {e}"))
 }
 
 /// Tokens of `text` as the model sees it (specials included), capped at [`MAX_TOKENS`].
 pub fn count_tokens(tok: &Tokenizer, text: &str) -> anyhow::Result<usize> {
-    let enc = tok
-        .encode(text, true)
-        .map_err(|e| anyhow::anyhow!("tokenize: {e}"))?;
-    Ok(enc.len())
+    let ids = tokenize::ids(tok, text, true).map_err(|e| anyhow::anyhow!("tokenize: {e}"))?;
+    Ok(ids.len())
 }
 
 impl Embedder {
@@ -116,11 +114,8 @@ impl Embedder {
     fn batch(&self, texts: &[String]) -> anyhow::Result<Vec<Vec<f32>>> {
         let mut rows: Vec<Vec<u32>> = Vec::with_capacity(texts.len());
         for t in texts {
-            let enc = self
-                .tokenizer
-                .encode(t.as_str(), true)
+            let mut ids = tokenize::ids(&self.tokenizer, t, true)
                 .map_err(|e| anyhow::anyhow!("tokenize: {e}"))?;
-            let mut ids = enc.get_ids().to_vec();
             ids.truncate(self.max_len);
             rows.push(ids);
         }

@@ -19,7 +19,7 @@ use candle_core::{DType, Device, Module, Tensor};
 use candle_nn::VarBuilder;
 use candle_transformers::models::debertav2::{Config, DebertaV2Model};
 use parking_lot::Mutex;
-use tokenizers::Tokenizer;
+use crate::tokenize::{self, Tokenizer};
 
 use super::prompt::{GlinerConfig, GlinerRow, GlinerSpecial, build_row};
 use super::{collate, downcast, scores};
@@ -122,7 +122,7 @@ impl Loaded {
                 (Device::Cpu, DType::F32)
             }
         };
-        let tokenizer = Tokenizer::from_file(dir.join("tokenizer.json"))
+        let tokenizer = tokenize::load(dir.join("tokenizer.json"))
             .map_err(|e| anyhow::anyhow!("tokenizer.json: {e}"))?;
         GlinerSpecial::from_tokenizer(&tokenizer)
             .map_err(|e| anyhow::anyhow!("tokenizer.json: {e}"))?;
