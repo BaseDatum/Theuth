@@ -2,13 +2,24 @@
 
 use std::collections::HashMap;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use chacha20poly1305::aead::{Aead, KeyInit, Payload};
+use chacha20poly1305::ChaCha20Poly1305;
+use hmac::{Hmac, Mac};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use snow::params::DHChoice;
+use snow::resolvers::{CryptoResolver, DefaultResolver};
+use zeroize::Zeroizing;
 
 use crate::devices::{PushReg, WidgetPushReg};
-use crate::types::{PushRegisterError, PushRegistration, WidgetPushRegistration};
+use crate::types::{AlertNote, PushRegisterError, PushRegistration, WidgetPushRegistration};
 
-/// Record wire version.
+/// Record wire version 1 (bare alert or WidgetKit reload).
 pub const RECORD_VERSION: u8 = 1;
+/// Record wire version 2 (alert with routing metadata + E2E encrypted content).
+pub const RECORD_VERSION_V2: u8 = 2;
 /// Event: a turn finished normally ("Response ready").
 pub const EVENT_RESPONSE_READY: u8 = 1;
 /// Event: an attention item waits on the user ("Needs you").
@@ -40,8 +51,35 @@ pub const GONE_BAD_TOKEN: u8 = 2;
 /// `PUSH_GONE` reason: token does not belong to `app` / sender.
 pub const GONE_WRONG_APP: u8 = 3;
 
-/// Maximum serialized push record length: `7 + 155 + 512`.
+/// Maximum serialized v1 push record length: `7 + 155 + 512`.
 pub const MAX_RECORD_LEN: usize = 674;
+/// Maximum serialized v2 metadata JSON length (matches `crates/relay/src/record.rs`).
+pub const MAX_META_LEN: usize = 2048;
+/// Maximum serialized v2 push record length.
+pub const MAX_RECORD_LEN_V2: usize = MAX_RECORD_LEN + 2 + MAX_META_LEN;
+
+/// APNs notification category for `EVENT_RESPONSE_READY`.
+pub const CATEGORY_RESPONSE_READY: &str = "theuth.response_ready";
+/// APNs notification category for `EVENT_NEEDS_YOU`.
+pub const CATEGORY_NEEDS_YOU: &str = "theuth.needs_you";
+/// APNs notification category for `EVENT_TURN_FAILED`.
+pub const CATEGORY_TURN_FAILED: &str = "theuth.turn_failed";
+
+/// Target maximum length (Unicode scalar values) for rich notification body previews.
+pub const ALERT_BODY_MAX_CHARS: usize = 180;
+/// Maximum length for rich notification titles (after `"theuth · "`).
+pub const ALERT_TITLE_NAME_MAX_CHARS: usize = 64;
+/// Maximum length for rich notification subtitles (project/space name).
+pub const ALERT_SUBTITLE_MAX_CHARS: usize = 64;
+
+/// Envelope format version for E2E encrypted push alert payloads (matches iOS NSE v1).
+pub const PUSH_CIPHER_VERSION: u8 = 1;
+/// ChaCha20-Poly1305 nonce length in bytes.
+pub const PUSH_NONCE_LEN: usize = 12;
+/// HKDF-SHA256 info label for E2E push alert encryption (matches iOS NSE `defaultHkdfInfo`).
+pub const PUSH_HKDF_INFO_ENC: &[u8] = b"theuth-push-v1";
+
+type HmacSha256 = Hmac<Sha256>;
 
 /// Maximum pushes delivered per device per rolling hour (42 §5.6).
 pub const PUSH_CAP_PER_HOUR: u32 = 30;
@@ -207,6 +245,554 @@ pub fn encode_push_payload(device_id: &str, event: u8, reg: &PushReg) -> Option<
     payload.extend_from_slice(&tag);
     payload.extend_from_slice(&record);
     Some(payload)
+}
+
+/// APNs notification category for a push event code.
+pub fn category_for_event(event: u8) -> Option<&'static str> {
+    match event {
+        EVENT_RESPONSE_READY => Some(CATEGORY_RESPONSE_READY),
+        EVENT_NEEDS_YOU => Some(CATEGORY_NEEDS_YOU),
+        EVENT_TURN_FAILED => Some(CATEGORY_TURN_FAILED),
+        _ => None,
+    }
+}
+
+/// Fallback generic body text for a push event code.
+pub fn fallback_body_for_event(event: u8) -> &'static str {
+    match event {
+        EVENT_RESPONSE_READY => "Response ready",
+        EVENT_NEEDS_YOU => "Needs you",
+        EVENT_TURN_FAILED => "Turn failed",
+        _ => "Response ready",
+    }
+}
+
+/// Strip markdown syntax for a compact mobile notification body preview:
+/// fenced code blocks become `"[code]"`, inline formatting/links/headings/lists are simplified,
+/// and whitespace is collapsed to single spaces.
+pub fn strip_markdown_for_push(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut in_fence: Option<char> = None;
+
+    for raw_line in input.lines() {
+        let trimmed = raw_line.trim_start();
+        if let Some(fence_ch) = in_fence {
+            if trimmed.starts_with(fence_ch)
+                && trimmed.chars().take_while(|&c| c == fence_ch).count() >= 3
+            {
+                in_fence = None;
+            }
+            continue;
+        }
+        if trimmed.starts_with("```") {
+            in_fence = Some('`');
+            if !out.is_empty() && !out.ends_with(' ') {
+                out.push(' ');
+            }
+            out.push_str("[code]");
+            continue;
+        }
+        if trimmed.starts_with("~~~") {
+            in_fence = Some('~');
+            if !out.is_empty() && !out.ends_with(' ') {
+                out.push(' ');
+            }
+            out.push_str("[code]");
+            continue;
+        }
+
+        // Strip leading blockquotes, headings, horizontal rules, and list markers.
+        let mut line = trimmed;
+        while let Some(rest) = line.strip_prefix('>') {
+            line = rest.trim_start();
+        }
+        let hashes = line.bytes().take_while(|&b| b == b'#').count();
+        if hashes > 0 && hashes <= 6 && line.as_bytes().get(hashes) == Some(&b' ') {
+            line = line[hashes + 1..].trim_start();
+        }
+        if let Some(rest) = line
+            .strip_prefix("- ")
+            .or_else(|| line.strip_prefix("* "))
+            .or_else(|| line.strip_prefix("+ "))
+        {
+            line = rest.trim_start();
+        } else {
+            let digits = line.bytes().take_while(|b| b.is_ascii_digit()).count();
+            if digits > 0
+                && digits <= 4
+                && matches!(line.as_bytes().get(digits), Some(b'.' | b')'))
+                && line.as_bytes().get(digits + 1) == Some(&b' ')
+            {
+                line = line[digits + 2..].trim_start();
+            }
+        }
+        if line.is_empty()
+            || (line.len() >= 3
+                && line
+                    .bytes()
+                    .all(|b| matches!(b, b'-' | b'*' | b'_' | b' ')))
+        {
+            continue;
+        }
+
+        let cleaned = strip_inline_markdown(line);
+        if !cleaned.is_empty() {
+            if !out.is_empty() && !out.ends_with(' ') {
+                out.push(' ');
+            }
+            out.push_str(&cleaned);
+        }
+    }
+
+    // Collapse runs of whitespace.
+    let mut collapsed = String::with_capacity(out.len());
+    let mut prev_space = true;
+    for ch in out.chars() {
+        if ch.is_whitespace() {
+            if !prev_space {
+                collapsed.push(' ');
+                prev_space = true;
+            }
+        } else {
+            collapsed.push(ch);
+            prev_space = false;
+        }
+    }
+    collapsed.trim().to_owned()
+}
+
+fn strip_inline_markdown(line: &str) -> String {
+    let chars: Vec<char> = line.chars().collect();
+    let n = chars.len();
+    let mut out = String::with_capacity(line.len());
+    let mut i = 0;
+
+    while i < n {
+        // Inline code: `code` -> code
+        if chars[i] == '`' {
+            let mut ticks = 0;
+            while i + ticks < n && chars[i + ticks] == '`' {
+                ticks += 1;
+            }
+            let mut j = i + ticks;
+            let mut closed = None;
+            while j + ticks <= n {
+                if (0..ticks).all(|k| chars[j + k] == '`') {
+                    closed = Some(j);
+                    break;
+                }
+                j += 1;
+            }
+            if let Some(end) = closed {
+                let inner: String = chars[i + ticks..end].iter().collect();
+                out.push_str(inner.trim());
+                i = end + ticks;
+                continue;
+            }
+            i += ticks;
+            continue;
+        }
+
+        // Image ![alt](url) or link [label](url)
+        let is_img = chars[i] == '!' && i + 1 < n && chars[i + 1] == '[';
+        if is_img || chars[i] == '[' {
+            let label_start = if is_img { i + 2 } else { i + 1 };
+            let mut j = label_start;
+            while j < n && chars[j] != ']' {
+                j += 1;
+            }
+            if j + 1 < n && chars[j] == ']' && chars[j + 1] == '(' {
+                let mut k = j + 2;
+                let mut depth = 1usize;
+                while k < n && depth > 0 {
+                    if chars[k] == '(' {
+                        depth += 1;
+                    } else if chars[k] == ')' {
+                        depth -= 1;
+                    }
+                    if depth > 0 {
+                        k += 1;
+                    }
+                }
+                if k < n && chars[k] == ')' {
+                    let label: String = chars[label_start..j].iter().collect();
+                    let label = label.trim();
+                    if !label.is_empty() {
+                        out.push_str(label);
+                    } else if is_img {
+                        out.push_str("[image]");
+                    }
+                    i = k + 1;
+                    continue;
+                }
+            }
+        }
+
+        // Emphasis / strikethrough delimiters: **, __, ~~, *, _
+        if (chars[i] == '*' || chars[i] == '_' || chars[i] == '~')
+            && i + 1 < n
+            && chars[i + 1] == chars[i]
+        {
+            i += 2;
+            continue;
+        }
+        if chars[i] == '*' {
+            i += 1;
+            continue;
+        }
+        // Only strip single `_` when acting as emphasis boundary (not snake_case identifiers).
+        if chars[i] == '_' {
+            let prev_alnum = i > 0 && chars[i - 1].is_alphanumeric();
+            let next_alnum = i + 1 < n && chars[i + 1].is_alphanumeric();
+            if !(prev_alnum && next_alnum) {
+                i += 1;
+                continue;
+            }
+        }
+        // Escaped markdown punctuation: \* -> *
+        if chars[i] == '\\' && i + 1 < n && matches!(chars[i + 1], '*' | '_' | '`' | '[' | ']' | '~' | '#') {
+            out.push(chars[i + 1]);
+            i += 2;
+            continue;
+        }
+
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
+/// Truncate `s` to at most `max_chars` Unicode scalar values, preferring a word boundary
+/// and appending `…` when truncated.
+pub fn truncate_push_text(s: &str, max_chars: usize) -> String {
+    let trimmed = s.trim();
+    if max_chars == 0 {
+        return String::new();
+    }
+    if trimmed.chars().count() <= max_chars {
+        return trimmed.to_owned();
+    }
+    if max_chars == 1 {
+        return "…".to_owned();
+    }
+    let limit = max_chars - 1;
+    let mut cut_byte = trimmed.len();
+    let mut last_space_byte = None;
+    let mut last_space_chars = 0usize;
+    for (idx, (byte_pos, ch)) in trimmed.char_indices().enumerate() {
+        if idx == limit {
+            cut_byte = byte_pos;
+            break;
+        }
+        if ch.is_whitespace() {
+            last_space_byte = Some(byte_pos);
+            last_space_chars = idx;
+        }
+    }
+    let end = match last_space_byte {
+        Some(sp) if last_space_chars >= limit / 2 => sp,
+        _ => cut_byte,
+    };
+    let prefix = trimmed[..end].trim_end();
+    format!("{prefix}…")
+}
+
+/// Plaintext alert display fields sealed inside `theuth.enc` for on-device decryption by the
+/// Notification Service Extension. Never transmitted unencrypted to the relay or APNs/FCM.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EncryptedAlertContent {
+    /// Display title (e.g. `"theuth · <session title>"` or `"theuth"`).
+    pub title: String,
+    /// Optional subtitle (project or space name).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtitle: Option<String>,
+    /// Compact plain-text body preview (≤ 180 chars, markdown stripped, code blocks → `"[code]"`).
+    pub body: String,
+}
+
+/// Build the rich display fields for `note` (ready to be E2E encrypted for each paired device).
+pub fn build_alert_content(note: &AlertNote) -> EncryptedAlertContent {
+    let title = match note.title_name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(name) if name.eq_ignore_ascii_case("theuth") => "theuth".to_owned(),
+        Some(name) => {
+            let short = truncate_push_text(&strip_markdown_for_push(name), ALERT_TITLE_NAME_MAX_CHARS);
+            if short.is_empty() {
+                "theuth".to_owned()
+            } else {
+                format!("theuth · {short}")
+            }
+        }
+        None => "theuth".to_owned(),
+    };
+    let subtitle = note
+        .subtitle
+        .as_deref()
+        .map(strip_markdown_for_push)
+        .map(|s| truncate_push_text(&s, ALERT_SUBTITLE_MAX_CHARS))
+        .filter(|s| !s.is_empty());
+    let body = note
+        .body
+        .as_deref()
+        .map(strip_markdown_for_push)
+        .map(|s| truncate_push_text(&s, ALERT_BODY_MAX_CHARS))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| fallback_body_for_event(note.event).to_owned());
+    EncryptedAlertContent {
+        title,
+        subtitle,
+        body,
+    }
+}
+
+/// Wire metadata JSON carried on v2 push records (matches `crates/relay/src/record.rs::PushMeta`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PushMeta {
+    /// Target session identifier (also used as APNs `thread-id`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    /// Turn or sequence identifier when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<String>,
+    /// Attention item identifier for `needs_you` notifications.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attention: Option<String>,
+    /// Engine identity hash (`link::identity`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine: Option<String>,
+    /// E2E-encrypted [`EncryptedAlertContent`] blob (`base64url(0x01 || nonce[12] || ct || tag[16])`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enc: Option<String>,
+}
+
+impl PushMeta {
+    /// Whether no fields are set.
+    pub fn is_empty(&self) -> bool {
+        self.session.is_none()
+            && self.turn.is_none()
+            && self.attention.is_none()
+            && self.engine.is_none()
+            && self.enc.is_none()
+    }
+}
+
+/// Ephemeral X25519 + HKDF-SHA256 + ChaCha20-Poly1305 JSON envelope matching iOS
+/// `NotificationServiceExtension` (`NotificationPayloadProcessor.openJSONEnvelope`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct PushEncryptedEnvelope {
+    v: u8,
+    alg: String,
+    epk: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    salt: Option<String>,
+    info: String,
+    nonce: String,
+    ciphertext: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    aad: Option<String>,
+}
+
+/// End-to-end encryption helper for push notification content.
+///
+/// Seals rich alert fields using a fresh ephemeral X25519 keypair + HKDF-SHA256 (`salt = ""`,
+/// `info = "theuth-push-v1"`) + ChaCha20-Poly1305 (`aad = category`) into a base64url-encoded
+/// JSON v1 envelope that iOS `NotificationServiceExtension` (`NotificationPayloadProcessor`)
+/// decrypts directly using the paired device X25519 private key (`device_private_b64`).
+pub struct PushAlertKeys {
+    /// Engine side holds `device_pub` (for sealing); device side holds `device_priv` (for opening).
+    key_bytes: Zeroizing<[u8; 32]>,
+}
+
+fn push_x25519_dh(local_priv: &[u8; 32], remote_pub: &[u8; 32]) -> Option<Zeroizing<[u8; 32]>> {
+    let mut dh = DefaultResolver
+        .resolve_dh(&DHChoice::Curve25519)
+        .expect("snow default resolver provides Curve25519");
+    dh.set(local_priv);
+    let mut out = Zeroizing::new([0u8; 32]);
+    dh.dh(remote_pub, out.as_mut()).ok()?;
+    if out.iter().all(|&b| b == 0) {
+        return None;
+    }
+    Some(out)
+}
+
+fn push_hkdf_sha256_32(salt: &[u8], ikm: &[u8], info: &[u8]) -> Zeroizing<[u8; 32]> {
+    let salt = if salt.is_empty() { &[0u8; 32][..] } else { salt };
+    let mut extract = HmacSha256::new_from_slice(salt).expect("HMAC accepts any key size");
+    extract.update(ikm);
+    let prk = extract.finalize().into_bytes();
+
+    let mut expand = HmacSha256::new_from_slice(&prk).expect("HMAC accepts any key size");
+    expand.update(info);
+    expand.update(&[1u8]);
+    let okm = expand.finalize().into_bytes();
+
+    let mut out = Zeroizing::new([0u8; 32]);
+    out.copy_from_slice(&okm[..32]);
+    out
+}
+
+impl PushAlertKeys {
+    /// Construct an engine-side sealer targeting a paired device with X25519 public key `device_pub`.
+    pub fn derive_engine(_engine_priv: &[u8; 32], device_pub: &[u8; 32]) -> Option<Self> {
+        if device_pub.iter().all(|&b| b == 0) {
+            return None;
+        }
+        Some(Self {
+            key_bytes: Zeroizing::new(*device_pub),
+        })
+    }
+
+    /// Construct a device-side opener using the device X25519 private key `device_priv`.
+    pub fn derive_device(device_priv: &[u8; 32], _engine_pub: &[u8; 32]) -> Option<Self> {
+        if device_priv.iter().all(|&b| b == 0) {
+            return None;
+        }
+        Some(Self {
+            key_bytes: Zeroizing::new(*device_priv),
+        })
+    }
+
+    /// Seal `content` into a base64url-encoded v1 ephemeral-X25519 JSON envelope with `aad = category`.
+    pub fn seal(&self, category: &str, content: &EncryptedAlertContent) -> Option<String> {
+        let nonce: [u8; PUSH_NONCE_LEN] = rand::random();
+        let eph = snow::Builder::new(crate::identity::params("NK").ok()?)
+            .generate_keypair()
+            .ok()?;
+        let eph_priv: [u8; 32] = eph.private.as_slice().try_into().ok()?;
+        let eph_pub: [u8; 32] = eph.public.as_slice().try_into().ok()?;
+        self.seal_with_ephemeral(category, content, &eph_priv, &eph_pub, &nonce)
+    }
+
+    /// Deterministic seal with caller-supplied ephemeral keypair and nonce (for CryptoKit test vectors).
+    pub fn seal_with_ephemeral(
+        &self,
+        category: &str,
+        content: &EncryptedAlertContent,
+        eph_priv: &[u8; 32],
+        eph_pub: &[u8; 32],
+        nonce: &[u8; PUSH_NONCE_LEN],
+    ) -> Option<String> {
+        let plaintext = serde_json::to_vec(content).ok()?;
+        let shared = push_x25519_dh(eph_priv, &self.key_bytes)?;
+        let enc_key = push_hkdf_sha256_32(b"", shared.as_slice(), PUSH_HKDF_INFO_ENC);
+        let cipher = ChaCha20Poly1305::new((&*enc_key).into());
+        let ct = cipher
+            .encrypt(
+                nonce.into(),
+                Payload {
+                    msg: &plaintext,
+                    aad: category.as_bytes(),
+                },
+            )
+            .ok()?;
+        let env = PushEncryptedEnvelope {
+            v: PUSH_CIPHER_VERSION,
+            alg: "chacha20-poly1305".to_owned(),
+            epk: URL_SAFE_NO_PAD.encode(eph_pub),
+            salt: None,
+            info: std::str::from_utf8(PUSH_HKDF_INFO_ENC).ok()?.to_owned(),
+            nonce: URL_SAFE_NO_PAD.encode(nonce),
+            ciphertext: URL_SAFE_NO_PAD.encode(ct),
+            aad: (!category.is_empty()).then(|| category.to_owned()),
+        };
+        let json = serde_json::to_vec(&env).ok()?;
+        Some(URL_SAFE_NO_PAD.encode(json))
+    }
+
+    /// Decrypt and authenticate a base64url v1 JSON envelope sealed with [`Self::seal`].
+    pub fn open(&self, category: &str, encoded: &str) -> Option<EncryptedAlertContent> {
+        let env_bytes = URL_SAFE_NO_PAD.decode(encoded).ok()?;
+        let env: PushEncryptedEnvelope = serde_json::from_slice(&env_bytes).ok()?;
+        if env.v != PUSH_CIPHER_VERSION {
+            return None;
+        }
+        let epk: [u8; 32] = URL_SAFE_NO_PAD.decode(&env.epk).ok()?.try_into().ok()?;
+        let nonce: [u8; PUSH_NONCE_LEN] = URL_SAFE_NO_PAD.decode(&env.nonce).ok()?.try_into().ok()?;
+        let ct = URL_SAFE_NO_PAD.decode(&env.ciphertext).ok()?;
+        let salt = match env.salt.as_deref() {
+            Some(s) => URL_SAFE_NO_PAD.decode(s).ok()?,
+            None => Vec::new(),
+        };
+        if let Some(aad_str) = env.aad.as_deref()
+            && !category.is_empty()
+            && aad_str != category
+        {
+            return None;
+        }
+        let shared = push_x25519_dh(&self.key_bytes, &epk)?;
+        let enc_key = push_hkdf_sha256_32(&salt, shared.as_slice(), env.info.as_bytes());
+        let cipher = ChaCha20Poly1305::new((&*enc_key).into());
+        let aad = env.aad.as_deref().unwrap_or(category).as_bytes();
+        let pt = cipher
+            .decrypt((&nonce).into(), Payload { msg: &ct, aad })
+            .ok()?;
+        serde_json::from_slice(&pt).ok()
+    }
+}
+
+/// Encode a v2 push record carrying routing metadata + E2E encrypted alert blob (`ver = 2`).
+pub fn encode_record_v2(event: u8, reg: &PushReg, meta: &PushMeta) -> Option<Vec<u8>> {
+    if meta.is_empty() {
+        return encode_record(event, reg);
+    }
+    let mut base = encode_record(event, reg)?;
+    let meta_bytes = serde_json::to_vec(meta).ok()?;
+    if meta_bytes.is_empty() || meta_bytes.len() > MAX_META_LEN {
+        return None;
+    }
+    let meta_len = u16::try_from(meta_bytes.len()).ok()?;
+    base[0] = RECORD_VERSION_V2;
+    base.extend_from_slice(&meta_len.to_le_bytes());
+    base.extend_from_slice(&meta_bytes);
+    if base.len() > MAX_RECORD_LEN_V2 {
+        return None;
+    }
+    Some(base)
+}
+
+/// Encode an `OP_PUSH` v2 frame payload: `tag[8] || v2_record`.
+pub fn encode_push_payload_v2(
+    device_id: &str,
+    event: u8,
+    reg: &PushReg,
+    meta: &PushMeta,
+) -> Option<Vec<u8>> {
+    let record = encode_record_v2(event, reg, meta)?;
+    let tag = push_tag(device_id, &reg.token);
+    let mut payload = Vec::with_capacity(8 + record.len());
+    payload.extend_from_slice(&tag);
+    payload.extend_from_slice(&record);
+    Some(payload)
+}
+
+/// Build an end-to-end encrypted v2 `OP_PUSH` payload for one paired device.
+///
+/// Rich display text (`title`, `subtitle`, `body`) is always encrypted under the pairwise
+/// X25519 key (`engine_priv`, `device_pub`) and never appears in plaintext in the record.
+pub fn build_encrypted_push_payload(
+    device_id: &str,
+    device_pub: &[u8; 32],
+    engine_priv: &[u8; 32],
+    engine_id: &str,
+    note: &AlertNote,
+    reg: &PushReg,
+) -> Option<Vec<u8>> {
+    let category = category_for_event(note.event)?;
+    let content = build_alert_content(note);
+    let enc = PushAlertKeys::derive_engine(engine_priv, device_pub)
+        .and_then(|keys| keys.seal(category, &content));
+    let meta = PushMeta {
+        session: note.session.clone().filter(|s| !s.is_empty()),
+        turn: note.turn.clone().filter(|s| !s.is_empty()),
+        attention: if note.event == EVENT_NEEDS_YOU {
+            note.attention.clone().filter(|s| !s.is_empty())
+        } else {
+            None
+        },
+        engine: (!engine_id.is_empty()).then(|| engine_id.to_owned()),
+        enc,
+    };
+    encode_push_payload_v2(device_id, note.event, reg, &meta)
 }
 
 /// Validate and normalize a [`WidgetPushRegistration`] into a [`WidgetPushReg`] (T-822).
@@ -523,6 +1109,118 @@ mod tests {
         assert!(!lim.take("dev1", tokio::time::Instant::now()));
     }
 
+
+    #[test]
+    fn strip_markdown_handles_code_blocks_links_and_formatting() {
+        let md = "# Summary\n\nFixed **the bug** in `push.rs`! See [docs](https://example.com).\n\n```rust\nfn main() { println!(\"hi\"); }\n```\n\n- First _item_\n- Second ~~old~~ item";
+        let plain = strip_markdown_for_push(md);
+        assert_eq!(
+            plain,
+            "Summary Fixed the bug in push.rs! See docs. [code] First item Second old item"
+        );
+        // snake_case identifiers preserve underscores.
+        assert_eq!(
+            strip_markdown_for_push("Ran `session_speak_last` on EVENT_NEEDS_YOU"),
+            "Ran session_speak_last on EVENT_NEEDS_YOU"
+        );
+    }
+
+    #[test]
+    fn truncate_push_text_respects_char_limit_and_word_boundary() {
+        let short = "Hello world";
+        assert_eq!(truncate_push_text(short, 180), short);
+
+        let long = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega alpha beta gamma delta epsilon zeta eta theta iota kappa lambda";
+        let trunc = truncate_push_text(long, ALERT_BODY_MAX_CHARS);
+        assert!(trunc.chars().count() <= ALERT_BODY_MAX_CHARS);
+        assert!(trunc.ends_with('…'));
+        assert!(!trunc.ends_with(" …"));
+
+        // Multi-byte UTF-8 never panics.
+        let emoji = "🚀 ".repeat(100);
+        let trunc_emoji = truncate_push_text(&emoji, 20);
+        assert!(trunc_emoji.chars().count() <= 20);
+        assert!(trunc_emoji.ends_with('…'));
+    }
+
+    #[test]
+    fn build_alert_content_and_e2e_v2_payload_roundtrip() {
+        let eng_kp = snow::Builder::new(crate::identity::params("NK").unwrap())
+            .generate_keypair()
+            .unwrap();
+        let dev_kp = snow::Builder::new(crate::identity::params("NK").unwrap())
+            .generate_keypair()
+            .unwrap();
+        let eng_priv: [u8; 32] = eng_kp.private.try_into().unwrap();
+        let eng_pub: [u8; 32] = eng_kp.public.try_into().unwrap();
+        let dev_priv: [u8; 32] = dev_kp.private.try_into().unwrap();
+        let dev_pub: [u8; 32] = dev_kp.public.try_into().unwrap();
+        let eng_id = URL_SAFE_NO_PAD.encode(eng_pub);
+
+        let note = AlertNote {
+            id: "ask:abc@100".into(),
+            event: EVENT_NEEDS_YOU,
+            session: Some("sess-999".into()),
+            turn: Some("12".into()),
+            attention: Some("ask:abc".into()),
+            title_name: Some("Deploy helper".into()),
+            subtitle: Some("theuth".into()),
+            body: Some("Approve `git push` to **main**?\n```bash\ngit push origin main\n```".into()),
+        };
+        let reg = PushReg {
+            family: FAMILY_APNS,
+            token: "bb".repeat(32),
+            app: "io.theuth.ios".into(),
+            flags: FLAG_APNS_SANDBOX,
+            keys: None,
+            via: eng_id.clone(),
+            at_ms: 1,
+            turns: true,
+        };
+
+        let payload = build_encrypted_push_payload("dev12345", &dev_pub, &eng_priv, &eng_id, &note, &reg)
+            .expect("v2 payload");
+        assert_eq!(&payload[..8], &push_tag("dev12345", &reg.token));
+        let rec = &payload[8..];
+        assert_eq!(rec[0], RECORD_VERSION_V2);
+        assert_eq!(rec[1], EVENT_NEEDS_YOU);
+
+        // Parse meta trailer after 7 + app_len + tok_len
+        let app_len = usize::from(rec[4]);
+        let tok_len = usize::from(u16::from_le_bytes([rec[5 + app_len], rec[6 + app_len]]));
+        let tok_end = 7 + app_len + tok_len;
+        let meta_len = usize::from(u16::from_le_bytes([rec[tok_end], rec[tok_end + 1]]));
+        let meta_raw = &rec[tok_end + 2..tok_end + 2 + meta_len];
+        let meta_str = std::str::from_utf8(meta_raw).unwrap();
+        // Plaintext reply/question never appears in the wire record!
+        assert!(!meta_str.contains("git push"));
+        assert!(!meta_str.contains("Deploy helper"));
+
+        let meta: PushMeta = serde_json::from_slice(meta_raw).unwrap();
+        assert_eq!(meta.session.as_deref(), Some("sess-999"));
+        assert_eq!(meta.turn.as_deref(), Some("12"));
+        assert_eq!(meta.attention.as_deref(), Some("ask:abc"));
+        assert_eq!(meta.engine.as_deref(), Some(eng_id.as_str()));
+        let enc = meta.enc.as_deref().expect("encrypted alert blob");
+
+        // Device decrypts with its own private key and engine's public key.
+        let dev_keys = PushAlertKeys::derive_device(&dev_priv, &eng_pub).unwrap();
+        let decrypted = dev_keys.open(CATEGORY_NEEDS_YOU, enc).expect("decrypt");
+        assert_eq!(decrypted.title, "theuth · Deploy helper");
+        assert_eq!(decrypted.subtitle.as_deref(), Some("theuth"));
+        assert_eq!(decrypted.body, "Approve git push to main? [code]");
+
+        // Wrong category AAD fails authentication.
+        assert!(dev_keys.open(CATEGORY_RESPONSE_READY, enc).is_none());
+
+        // Category mapping check
+        assert_eq!(category_for_event(EVENT_RESPONSE_READY), Some(CATEGORY_RESPONSE_READY));
+        assert_eq!(category_for_event(EVENT_NEEDS_YOU), Some(CATEGORY_NEEDS_YOU));
+        assert_eq!(category_for_event(EVENT_TURN_FAILED), Some(CATEGORY_TURN_FAILED));
+        assert_eq!(category_for_event(EVENT_WIDGET_RELOAD), None);
+    }
+
+
     mod integration_tests {
         use std::collections::HashSet;
         use std::sync::Arc;
@@ -793,10 +1491,7 @@ mod tests {
 
             // Initial Alerts seeds without sending.
             actor
-                .tell(Alerts(vec![AlertNote {
-                    id: "seed@1".into(),
-                    event: EVENT_NEEDS_YOU,
-                }]))
+                .tell(Alerts(vec![AlertNote::bare("seed@1", EVENT_NEEDS_YOU)]))
                 .await
                 .unwrap();
             tokio::time::sleep(Duration::from_millis(30)).await;
@@ -806,14 +1501,8 @@ mod tests {
             // New alert goes over mesh_uplink when both are connected.
             actor
                 .tell(Alerts(vec![
-                    AlertNote {
-                        id: "seed@1".into(),
-                        event: EVENT_NEEDS_YOU,
-                    },
-                    AlertNote {
-                        id: "new@2".into(),
-                        event: EVENT_NEEDS_YOU,
-                    },
+                    AlertNote::bare("seed@1", EVENT_NEEDS_YOU),
+                    AlertNote::bare("new@2", EVENT_NEEDS_YOU),
                 ]))
                 .await
                 .unwrap();
@@ -834,10 +1523,7 @@ mod tests {
             // Drop mesh_uplink (224 phone-only cloud node case): falls back to engine uplink.
             ctx.lock().mesh_uplink = None;
             actor
-                .tell(Alerts(vec![AlertNote {
-                    id: "fallback@3".into(),
-                    event: EVENT_TURN_FAILED,
-                }]))
+                .tell(Alerts(vec![AlertNote::bare("fallback@3", EVENT_TURN_FAILED)]))
                 .await
                 .unwrap();
             let Message::Binary(raw) = tokio::time::timeout(Duration::from_secs(2), eng_rx.recv())
@@ -881,10 +1567,7 @@ mod tests {
             actor.tell(Alerts(vec![])).await.unwrap();
             // Send 35 distinct alerts: per-device cap is 30/h.
             let notes: Vec<AlertNote> = (0..35)
-                .map(|i| AlertNote {
-                    id: format!("a:{i}@1"),
-                    event: EVENT_RESPONSE_READY,
-                })
+                .map(|i| AlertNote::bare(format!("a:{i}@1"), EVENT_RESPONSE_READY))
                 .collect();
             actor.tell(Alerts(notes.clone())).await.unwrap();
             // Flush actor mailbox via Status ask.
@@ -922,10 +1605,7 @@ mod tests {
             let (mesh_h2, mut mesh_rx2) = mock_handle(CAP_PUSH);
             ctx.lock().mesh_uplink = Some(mesh_h2);
             actor
-                .tell(Alerts(vec![AlertNote {
-                    id: "already-active@99".into(),
-                    event: EVENT_NEEDS_YOU,
-                }]))
+                .tell(Alerts(vec![AlertNote::bare("already-active@99", EVENT_NEEDS_YOU)]))
                 .await
                 .unwrap();
             let _ = actor.ask(Status).await.unwrap();
@@ -1091,9 +1771,9 @@ mod tests {
             actor.tell(Alerts(vec![])).await.unwrap();
             actor
                 .tell(Alerts(vec![
-                    AlertNote { id: "ny@1".into(), event: EVENT_NEEDS_YOU },
-                    AlertNote { id: "rr@1".into(), event: EVENT_RESPONSE_READY },
-                    AlertNote { id: "tf@1".into(), event: EVENT_TURN_FAILED },
+                    AlertNote::bare("ny@1", EVENT_NEEDS_YOU ),
+                    AlertNote::bare("rr@1", EVENT_RESPONSE_READY ),
+                    AlertNote::bare("tf@1", EVENT_TURN_FAILED ),
                 ]))
                 .await
                 .unwrap();
@@ -1144,9 +1824,9 @@ mod tests {
 
             actor
                 .tell(Alerts(vec![
-                    AlertNote { id: "ny@2".into(), event: EVENT_NEEDS_YOU },
-                    AlertNote { id: "rr@2".into(), event: EVENT_RESPONSE_READY },
-                    AlertNote { id: "tf@2".into(), event: EVENT_TURN_FAILED },
+                    AlertNote::bare("ny@2", EVENT_NEEDS_YOU ),
+                    AlertNote::bare("rr@2", EVENT_RESPONSE_READY ),
+                    AlertNote::bare("tf@2", EVENT_TURN_FAILED ),
                 ]))
                 .await
                 .unwrap();
@@ -1203,10 +1883,7 @@ mod tests {
             // Alerts with no uplink drop silently.
             actor.tell(Alerts(vec![])).await.unwrap();
             actor
-                .tell(Alerts(vec![AlertNote {
-                    id: "no-uplink@1".into(),
-                    event: EVENT_NEEDS_YOU,
-                }]))
+                .tell(Alerts(vec![AlertNote::bare("no-uplink@1", EVENT_NEEDS_YOU)]))
                 .await
                 .unwrap();
             let _ = actor.ask(Status).await.unwrap();
@@ -1238,15 +1915,89 @@ mod tests {
             assert!(stored2.turns);
 
             actor
-                .tell(Alerts(vec![AlertNote {
-                    id: "no-cap@2".into(),
-                    event: EVENT_NEEDS_YOU,
-                }]))
+                .tell(Alerts(vec![AlertNote::bare("no-cap@2", EVENT_NEEDS_YOU)]))
                 .await
                 .unwrap();
             let _ = actor.ask(Status).await.unwrap();
             assert!(no_push_rx.try_recv().is_err(), "must not send OP_PUSH when relay lacks CAP_PUSH");
             assert!(warned_flag.load(std::sync::atomic::Ordering::Relaxed));
+        }
+
+        #[tokio::test]
+        async fn rich_alert_emits_e2e_encrypted_v2_push_frame() {
+            let eng = identity();
+            let mesh_id = identity();
+            let ctx = test_ctx("wss://relay.test", Some(eng.clone()), Some(mesh_id.clone()));
+            let (mesh_h, mut mesh_rx) = mock_handle(CAP_PUSH);
+            ctx.lock().mesh_uplink = Some(mesh_h);
+
+            let dev_kp = Builder::new(params("NK").unwrap()).generate_keypair().unwrap();
+            let dev_priv: [u8; 32] = dev_kp.private.try_into().unwrap();
+            let dev_pub: [u8; 32] = dev_kp.public.try_into().unwrap();
+            let token = "cc".repeat(32);
+            ctx.lock().devices.insert(active_row(
+                dev_pub,
+                "Phone",
+                Some(PushReg {
+                    family: FAMILY_APNS,
+                    token: token.clone(),
+                    app: "io.theuth.ios".into(),
+                    flags: FLAG_APNS_SANDBOX,
+                    keys: None,
+                    via: mesh_id.id.clone(),
+                    at_ms: 1,
+                    turns: true,
+                }),
+            ));
+
+            let dir = tempfile::tempdir().unwrap();
+            let actor = spawn_actor(ctx.clone(), dir.path().join("config.yaml"), true);
+            actor.tell(Alerts(vec![])).await.unwrap();
+            actor
+                .tell(Alerts(vec![AlertNote {
+                    id: "finished:s1:9@100".into(),
+                    event: EVENT_RESPONSE_READY,
+                    session: Some("s1".into()),
+                    turn: Some("9".into()),
+                    attention: None,
+                    title_name: Some("Nightly build".into()),
+                    subtitle: Some("theuth".into()),
+                    body: Some("Done!\n```sh\ncargo test\n```".into()),
+                }]))
+                .await
+                .unwrap();
+
+            let Message::Binary(raw) =
+                tokio::time::timeout(Duration::from_secs(2), mesh_rx.recv())
+                    .await
+                    .unwrap()
+                    .unwrap()
+            else {
+                panic!("binary frame");
+            };
+            let (op, conn, payload) = parse(&raw).unwrap();
+            assert_eq!((op, conn), (OP_PUSH, 0));
+            let rec = &payload[8..];
+            assert_eq!(rec[0], RECORD_VERSION_V2);
+            assert_eq!(rec[1], EVENT_RESPONSE_READY);
+            let app_len = usize::from(rec[4]);
+            let tok_len = usize::from(u16::from_le_bytes([rec[5 + app_len], rec[6 + app_len]]));
+            let tok_end = 7 + app_len + tok_len;
+            let meta_len = usize::from(u16::from_le_bytes([rec[tok_end], rec[tok_end + 1]]));
+            let meta_raw = &rec[tok_end + 2..tok_end + 2 + meta_len];
+            let meta: PushMeta = serde_json::from_slice(meta_raw).unwrap();
+            assert_eq!(meta.session.as_deref(), Some("s1"));
+            assert_eq!(meta.turn.as_deref(), Some("9"));
+            assert_eq!(meta.attention, None);
+            assert_eq!(meta.engine.as_deref(), Some(mesh_id.id.as_str()));
+
+            let keys = PushAlertKeys::derive_device(&dev_priv, &mesh_id.public).unwrap();
+            let dec = keys
+                .open(CATEGORY_RESPONSE_READY, meta.enc.as_deref().unwrap())
+                .unwrap();
+            assert_eq!(dec.title, "theuth · Nightly build");
+            assert_eq!(dec.subtitle.as_deref(), Some("theuth"));
+            assert_eq!(dec.body, "Done! [code]");
         }
     }
 }

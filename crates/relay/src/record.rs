@@ -3,24 +3,34 @@
 //!
 //! Layout (all integers little-endian):
 //! ```text
-//! offset 0:           ver: u8      (must be 1)
-//! offset 1:           event: u8    (1 = Response ready, 2 = Needs you, 3 = Turn failed, 4 = Widget reload)
+//! offset 0:           ver: u8      (1 = bare alert/widget, 2 = alert with routing metadata + E2E encrypted content)
+//! offset 1:           event: u8    (1 = Response ready, 2 = Needs you, 3 = Turn failed, 4 = Widget reload [v1 only])
 //! offset 2:           family: u8   (1 = APNs, 2 = FCM; 3 = UnifiedPush reserved/invalid on wire)
 //! offset 3:           flags: u8    (bit 0 = APNs sandbox; must be 0 for FCM; bits 1..=7 must be 0)
 //! offset 4:           app_len: u8  (1..=155)
 //! offset 5:           app: [u8; app_len]  ([A-Za-z0-9._-]+)
 //! offset 5 + app_len: tok_len: u16 LE     (APNs alert: exact 32; APNs widget: 1..=256; FCM: 1..=512 printable ASCII 0x21..=0x7e)
 //! offset 7 + app_len: token: [u8; tok_len]
+//! [ver == 2 only]:
+//! offset 7 + app_len + tok_len: meta_len: u16 LE (1..=MAX_META_LEN)
+//! offset 9 + app_len + tok_len: meta: [u8; meta_len] (UTF-8 JSON of `PushMeta`, never plaintext reply content)
 //! ```
 
 use std::fmt;
 
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-/// Record wire format version.
+/// Record wire format version 1 (bare alert or WidgetKit reload).
 pub const VERSION: u8 = 1;
-/// Maximum valid encoded record length: `7 + 155 + 512`.
+/// Record wire format version 2 (alert with routing metadata + E2E encrypted alert blob).
+pub const VERSION_V2: u8 = 2;
+/// Maximum valid encoded v1 record length: `7 + 155 + 512`.
 pub const MAX_RECORD_LEN: usize = 674;
+/// Maximum UTF-8 JSON metadata length on a v2 record (fits comfortably inside APNs 4 KiB payload cap).
+pub const MAX_META_LEN: usize = 2048;
+/// Maximum valid encoded v2 record length: `MAX_RECORD_LEN + 2 + MAX_META_LEN`.
+pub const MAX_RECORD_LEN_V2: usize = MAX_RECORD_LEN + 2 + MAX_META_LEN;
 /// Maximum `app` identifier length in bytes.
 pub const MAX_APP_LEN: usize = 155;
 /// Exact APNs raw device token length in bytes for alert pushes.
@@ -50,8 +60,79 @@ pub const FAMILY_FCM: u8 = 2;
 /// `flags` bit 0: send to APNs sandbox (`api.sandbox.push.apple.com`).
 pub const FLAG_APNS_SANDBOX: u8 = 0x01;
 
-/// Fixed notification title for every push event.
+/// Fixed notification title for every push event (fallback when NSE is absent).
 pub const NOTIFICATION_TITLE: &str = "theuth";
+
+/// APNs notification category for `EVENT_RESPONSE_READY`.
+pub const CATEGORY_RESPONSE_READY: &str = "theuth.response_ready";
+/// APNs notification category for `EVENT_NEEDS_YOU`.
+pub const CATEGORY_NEEDS_YOU: &str = "theuth.needs_you";
+/// APNs notification category for `EVENT_TURN_FAILED`.
+pub const CATEGORY_TURN_FAILED: &str = "theuth.turn_failed";
+
+/// Routing metadata and opaque E2E-encrypted alert content carried on v2 alert records.
+///
+/// The relay never receives plaintext reply/question text: `enc` is ChaCha20-Poly1305 ciphertext
+/// sealed by the engine to the device's X25519 pairing key, decrypted on-device by the
+/// Notification Service Extension (`aps.mutable-content: 1`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PushMeta {
+    /// Owning session id (used for APNs `thread-id` and `theuth.session`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    /// Turn / seq identifier if available (`theuth.turn`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<String>,
+    /// Attention item id for `needs_you` (`theuth.attention`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attention: Option<String>,
+    /// Engine (or mesh) public key id (`theuth.engine`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine: Option<String>,
+    /// Base64url-encoded E2E encrypted alert payload (`0x01 || nonce[12] || ct || tag[16]`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enc: Option<String>,
+}
+
+impl PushMeta {
+    /// Whether no metadata fields are populated.
+    pub fn is_empty(&self) -> bool {
+        self.session.is_none()
+            && self.turn.is_none()
+            && self.attention.is_none()
+            && self.engine.is_none()
+            && self.enc.is_none()
+    }
+
+    fn validate(&self) -> Result<(), DecodeError> {
+        if self.is_empty() {
+            return Err(DecodeError::Malformed("empty v2 push meta"));
+        }
+        let check_id = |val: &Option<String>, max: usize, msg: &'static str| {
+            if let Some(s) = val
+                && (s.is_empty() || s.len() > max || s.bytes().any(|b| b < 0x20 || b == 0x7f))
+            {
+                return Err(DecodeError::Malformed(msg));
+            }
+            Ok(())
+        };
+        check_id(&self.session, 128, "invalid meta.session")?;
+        check_id(&self.turn, 64, "invalid meta.turn")?;
+        check_id(&self.attention, 128, "invalid meta.attention")?;
+        check_id(&self.engine, 64, "invalid meta.engine")?;
+        if let Some(enc) = &self.enc
+            && (enc.is_empty()
+                || enc.len() > 1600
+                || !enc
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')))
+        {
+            return Err(DecodeError::Malformed("invalid meta.enc"));
+        }
+        Ok(())
+    }
+}
 
 /// A validated push notification record.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -66,6 +147,8 @@ pub struct Record {
     pub app: String,
     /// Raw 32-byte APNs device token (or 1..=256-byte WidgetKit token) or printable ASCII FCM FID.
     pub token: Vec<u8>,
+    /// Optional v2 routing metadata + E2E encrypted alert blob (`None` on v1 records).
+    pub meta: Option<PushMeta>,
 }
 
 /// Errors produced when decoding or validating a push record.
@@ -102,11 +185,21 @@ pub fn decode(bytes: &[u8]) -> Result<Record, DecodeError> {
     if bytes.is_empty() {
         return Err(DecodeError::Malformed("empty record"));
     }
-    if bytes[0] != VERSION {
-        return Err(DecodeError::UnsupportedVersion(bytes[0]));
+    let ver = bytes[0];
+    if ver != VERSION && ver != VERSION_V2 {
+        return Err(DecodeError::UnsupportedVersion(ver));
     }
-    if bytes.len() > MAX_RECORD_LEN {
-        return Err(DecodeError::Malformed("record exceeds 674 bytes"));
+    let max_len = if ver == VERSION {
+        MAX_RECORD_LEN
+    } else {
+        MAX_RECORD_LEN_V2
+    };
+    if bytes.len() > max_len {
+        return Err(DecodeError::Malformed(if ver == VERSION {
+            "record exceeds 674 bytes"
+        } else {
+            "v2 record exceeds maximum length"
+        }));
     }
     if bytes.len() < 7 {
         return Err(DecodeError::Malformed("truncated record header"));
@@ -118,6 +211,9 @@ pub fn decode(bytes: &[u8]) -> Result<Record, DecodeError> {
         EVENT_RESPONSE_READY | EVENT_NEEDS_YOU | EVENT_TURN_FAILED | EVENT_WIDGET_RELOAD
     ) {
         return Err(DecodeError::Malformed("invalid event"));
+    }
+    if ver == VERSION_V2 && event == EVENT_WIDGET_RELOAD {
+        return Err(DecodeError::Malformed("widget reload must use v1 record"));
     }
 
     let family = bytes[2];
@@ -156,11 +252,16 @@ pub fn decode(bytes: &[u8]) -> Result<Record, DecodeError> {
         .to_owned();
 
     let tok_len = usize::from(u16::from_le_bytes([bytes[5 + app_len], bytes[6 + app_len]]));
-    if bytes.len() != 7 + app_len + tok_len {
-        return Err(DecodeError::Malformed("record length mismatch"));
+    let tok_end = 7 + app_len + tok_len;
+    if ver == VERSION {
+        if bytes.len() != tok_end {
+            return Err(DecodeError::Malformed("record length mismatch"));
+        }
+    } else if bytes.len() < tok_end + 2 {
+        return Err(DecodeError::Malformed("truncated v2 meta length"));
     }
 
-    let token_bytes = &bytes[7 + app_len..];
+    let token_bytes = &bytes[7 + app_len..tok_end];
     match family {
         FAMILY_APNS if event == EVENT_WIDGET_RELOAD => {
             if tok_len == 0 || tok_len > MAX_APNS_WIDGET_TOKEN_LEN {
@@ -185,12 +286,29 @@ pub fn decode(bytes: &[u8]) -> Result<Record, DecodeError> {
         _ => unreachable!("checked above"),
     }
 
+    let meta = if ver == VERSION_V2 {
+        let meta_len = usize::from(u16::from_le_bytes([bytes[tok_end], bytes[tok_end + 1]]));
+        if meta_len == 0 || meta_len > MAX_META_LEN {
+            return Err(DecodeError::Malformed("invalid v2 meta_len"));
+        }
+        if bytes.len() != tok_end + 2 + meta_len {
+            return Err(DecodeError::Malformed("v2 record length mismatch"));
+        }
+        let parsed: PushMeta = serde_json::from_slice(&bytes[tok_end + 2..])
+            .map_err(|_| DecodeError::Malformed("invalid v2 push meta json"))?;
+        parsed.validate()?;
+        Some(parsed)
+    } else {
+        None
+    };
+
     Ok(Record {
         event,
         family,
         flags,
         app,
         token: token_bytes.to_vec(),
+        meta,
     })
 }
 
@@ -238,8 +356,26 @@ impl Record {
             return Err(DecodeError::Malformed("invalid app"));
         }
 
-        let mut out = Vec::with_capacity(7 + self.app.len() + self.token.len());
-        out.push(VERSION);
+        let meta_bytes = match self.meta.as_ref().filter(|m| !m.is_empty()) {
+            Some(meta) => {
+                if self.event == EVENT_WIDGET_RELOAD {
+                    return Err(DecodeError::Malformed("widget reload cannot carry meta"));
+                }
+                meta.validate()?;
+                let raw = serde_json::to_vec(meta)
+                    .map_err(|_| DecodeError::Malformed("failed to serialize push meta"))?;
+                if raw.is_empty() || raw.len() > MAX_META_LEN {
+                    return Err(DecodeError::Malformed("v2 meta exceeds maximum length"));
+                }
+                Some(raw)
+            }
+            None => None,
+        };
+
+        let ver = if meta_bytes.is_some() { VERSION_V2 } else { VERSION };
+        let extra = meta_bytes.as_ref().map_or(0, |b| 2 + b.len());
+        let mut out = Vec::with_capacity(7 + self.app.len() + self.token.len() + extra);
+        out.push(ver);
         out.push(self.event);
         out.push(self.family);
         out.push(self.flags);
@@ -247,6 +383,10 @@ impl Record {
         out.extend_from_slice(self.app.as_bytes());
         out.extend_from_slice(&(self.token.len() as u16).to_le_bytes());
         out.extend_from_slice(&self.token);
+        if let Some(mb) = meta_bytes {
+            out.extend_from_slice(&(mb.len() as u16).to_le_bytes());
+            out.extend_from_slice(&mb);
+        }
         Ok(out)
     }
 
@@ -290,7 +430,7 @@ impl Record {
         if self.is_widget() { "widgets" } else { "alert" }
     }
 
-    /// Fixed notification body text for this event (contract §2.3).
+    /// Fixed notification body text for this event (contract §2.3; fallback when NSE is absent).
     pub fn body_text(&self) -> &'static str {
         match self.event {
             EVENT_RESPONSE_READY => "Response ready",
@@ -298,6 +438,30 @@ impl Record {
             EVENT_TURN_FAILED => "Turn failed",
             _ => "Response ready",
         }
+    }
+
+    /// APNs notification category identifier (`theuth.response_ready` | `theuth.needs_you` | `theuth.turn_failed`).
+    pub fn apns_category(&self) -> Option<&'static str> {
+        match self.event {
+            EVENT_RESPONSE_READY => Some(CATEGORY_RESPONSE_READY),
+            EVENT_NEEDS_YOU => Some(CATEGORY_NEEDS_YOU),
+            EVENT_TURN_FAILED => Some(CATEGORY_TURN_FAILED),
+            _ => None,
+        }
+    }
+
+    /// APNs `thread-id`: session id when present so notifications group per chat, else `"theuth"`.
+    pub fn apns_thread_id(&self) -> &str {
+        self.meta
+            .as_ref()
+            .and_then(|m| m.session.as_deref())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(NOTIFICATION_TITLE)
+    }
+
+    /// Whether this record carries an E2E-encrypted rich alert payload for the Notification Service Extension.
+    pub fn has_encrypted_content(&self) -> bool {
+        self.meta.as_ref().and_then(|m| m.enc.as_deref()).is_some()
     }
 
     /// Collapse ID / Android tag (`e1`, `e2`, `e3`, or `w` for widget reloads).
@@ -354,6 +518,7 @@ mod tests {
             flags: FLAG_APNS_SANDBOX,
             app: "io.theuth.ios".into(),
             token: vec![0xaa; 32],
+            meta: None,
         };
         let encoded = rec.encode().unwrap();
         assert_eq!(encoded.len(), 52);
@@ -380,6 +545,7 @@ mod tests {
             flags: 0,
             app: "a".repeat(MAX_APP_LEN),
             token: vec![b'~'; MAX_FCM_TOKEN_LEN],
+            meta: None,
         };
         let bytes = rec.encode().unwrap();
         assert_eq!(bytes.len(), MAX_RECORD_LEN);
@@ -396,6 +562,7 @@ mod tests {
             flags: 0,
             app: "io.theuth.android".into(),
             token: b"fcm-fid-123".to_vec(),
+            meta: None,
         };
         let dec3 = decode(&rec3.encode().unwrap()).unwrap();
         assert_eq!(dec3.body_text(), "Turn failed");
@@ -412,6 +579,7 @@ mod tests {
             flags: 0,
             app: "io.theuth.ios".into(),
             token: vec![0x11; 32],
+            meta: None,
         }
         .encode()
         .unwrap();
@@ -420,7 +588,7 @@ mod tests {
         assert_eq!(decode(&[]), Err(DecodeError::Malformed("empty record")));
 
         // Wrong versions
-        for ver in [0u8, 2, 255] {
+        for ver in [0u8, 3, 255] {
             let mut b = valid_apns.clone();
             b[0] = ver;
             assert_eq!(decode(&b), Err(DecodeError::UnsupportedVersion(ver)));
@@ -533,6 +701,7 @@ mod tests {
             flags: FLAG_APNS_SANDBOX,
             app: "io.theuth.ios".into(),
             token: vec![0x77; 80], // variable-length WidgetKit token (>32 bytes)
+            meta: None,
         };
         let raw = rec.encode().unwrap();
         let dec = decode(&raw).unwrap();
@@ -551,10 +720,43 @@ mod tests {
             flags: 0,
             app: "io.theuth.ios.push-type.widgets".into(),
             token: vec![0x88; 32],
+            meta: None,
         };
         let dec2 = decode(&rec_suffixed.encode().unwrap()).unwrap();
         assert!(!dec2.sandbox());
         assert_eq!(dec2.apns_topic(), "io.theuth.ios.push-type.widgets");
         assert_eq!(dec2.route_app(), "io.theuth.ios");
+    }
+
+    #[test]
+    fn v2_record_roundtrip_and_helpers() {
+        let rec = Record {
+            event: EVENT_NEEDS_YOU,
+            family: FAMILY_APNS,
+            flags: FLAG_APNS_SANDBOX,
+            app: "io.theuth.ios".into(),
+            token: vec![0xaa; 32],
+            meta: Some(PushMeta {
+                session: Some("sess-123".into()),
+                turn: Some("42".into()),
+                attention: Some("ask:abc".into()),
+                engine: Some("eng-pub-id".into()),
+                enc: Some("AQIDBAUGBwgJCgsMDQ4PEBESExQ".into()),
+            }),
+        };
+        let raw = rec.encode().unwrap();
+        assert_eq!(raw[0], VERSION_V2);
+        let dec = decode(&raw).unwrap();
+        assert_eq!(dec, rec);
+        assert_eq!(dec.apns_category(), Some(CATEGORY_NEEDS_YOU));
+        assert_eq!(dec.apns_thread_id(), "sess-123");
+        assert!(dec.has_encrypted_content());
+
+        // Unknown plaintext keys in meta JSON are rejected (relay never carries plaintext content).
+        let mut bad_meta = raw[..7 + rec.app.len() + rec.token.len()].to_vec();
+        let bad_json = br#"{"session":"s1","body":"secret plaintext"}"#;
+        bad_meta.extend_from_slice(&(bad_json.len() as u16).to_le_bytes());
+        bad_meta.extend_from_slice(bad_json);
+        assert!(matches!(decode(&bad_meta), Err(DecodeError::Malformed(_))));
     }
 }

@@ -218,19 +218,31 @@ impl Apns {
                 }),
             )
         } else {
-            (
-                "10",
+            let mut aps = serde_json::Map::new();
+            aps.insert(
+                "alert".into(),
                 json!({
-                    "aps": {
-                        "alert": {
-                            "title": NOTIFICATION_TITLE,
-                            "body": rec.body_text(),
-                        },
-                        "sound": "default",
-                        "thread-id": NOTIFICATION_TITLE,
-                    }
+                    "title": NOTIFICATION_TITLE,
+                    "body": rec.body_text(),
                 }),
-            )
+            );
+            aps.insert("sound".into(), json!("default"));
+            if let Some(category) = rec.apns_category() {
+                aps.insert("category".into(), json!(category));
+            }
+            aps.insert("thread-id".into(), json!(rec.apns_thread_id()));
+            if rec.has_encrypted_content() {
+                aps.insert("mutable-content".into(), json!(1));
+            }
+            let mut root = serde_json::Map::new();
+            root.insert("aps".into(), serde_json::Value::Object(aps));
+            if let Some(meta) = rec.meta.as_ref().filter(|m| !m.is_empty()) {
+                root.insert(
+                    "theuth".into(),
+                    serde_json::to_value(meta).unwrap_or_default(),
+                );
+            }
+            ("10", serde_json::Value::Object(root))
         };
 
         let res = self
@@ -448,6 +460,7 @@ pub(crate) mod tests {
             flags: FLAG_APNS_SANDBOX,
             app: "io.theuth.ios".into(),
             token: vec![0xab; 32],
+            meta: None,
         };
 
         // 200 OK -> Sent, verify headers & payload shape
@@ -533,6 +546,7 @@ pub(crate) mod tests {
             flags: 0,
             app: "io.theuth.ios".into(),
             token: vec![0xcd; 32],
+            meta: None,
         };
         for (status, body, expected) in cases {
             cap.lock().await.next = (status, body.to_owned());
@@ -598,6 +612,7 @@ pub(crate) mod tests {
             flags: 0,
             app: "io.theuth.ios".into(),
             token: vec![0x11; 32],
+            meta: None,
         };
         let rec_sand = Record {
             event: EVENT_RESPONSE_READY,
@@ -605,6 +620,7 @@ pub(crate) mod tests {
             flags: FLAG_APNS_SANDBOX,
             app: "io.theuth.ios".into(),
             token: vec![0x22; 32],
+            meta: None,
         };
 
         assert_eq!(apns.send(&rec_prod).await, SendOutcome::Sent);
@@ -671,6 +687,7 @@ pub(crate) mod tests {
             flags: 0,
             app: "io.theuth.ios".into(),
             token: vec![0x42; 64],
+            meta: None,
         };
         assert_eq!(apns.send(&prod_widget).await, SendOutcome::Sent);
         {
@@ -715,6 +732,7 @@ pub(crate) mod tests {
             flags: FLAG_APNS_SANDBOX,
             app: "io.theuth.ios".into(),
             token: vec![0x99; 48],
+            meta: None,
         };
         assert_eq!(apns.send(&sand_widget).await, SendOutcome::Sent);
         {
@@ -750,5 +768,60 @@ pub(crate) mod tests {
                 .verify(format!("{}.{}", parts[0], parts[1]).as_bytes(), &sig)
                 .unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn v2_alert_sets_category_thread_id_mutable_content_and_theuth_keys() {
+        let cap: Arc<AsyncMutex<Option<serde_json::Value>>> = Arc::new(AsyncMutex::new(None));
+        let c = cap.clone();
+        let router = Router::new().route(
+            "/3/device/{tok}",
+            post(move |body: axum::body::Bytes| {
+                let c = c.clone();
+                async move {
+                    *c.lock().await = serde_json::from_slice(&body).ok();
+                    StatusCode::OK
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, router).await });
+
+        let (pem, _) = gen_test_p256_pem();
+        let apns = Apns::new(
+            &pem,
+            "KEY1234567".into(),
+            "8H548FVL95".into(),
+            Some(format!("http://{addr}")),
+        )
+        .unwrap();
+
+        let rec = Record {
+            event: EVENT_NEEDS_YOU,
+            family: FAMILY_APNS,
+            flags: 0,
+            app: "io.theuth.ios".into(),
+            token: vec![0x33; 32],
+            meta: Some(crate::record::PushMeta {
+                session: Some("sess-42".into()),
+                turn: Some("7".into()),
+                attention: Some("ask:99".into()),
+                engine: Some("eng-123".into()),
+                enc: Some("AQIDBA".into()),
+            }),
+        };
+        assert_eq!(apns.send(&rec).await, SendOutcome::Sent);
+        let body = cap.lock().await.clone().expect("captured APNs JSON");
+        assert_eq!(body["aps"]["category"], "theuth.needs_you");
+        assert_eq!(body["aps"]["thread-id"], "sess-42");
+        assert_eq!(body["aps"]["mutable-content"], 1);
+        assert_eq!(body["aps"]["alert"]["title"], "theuth");
+        assert_eq!(body["aps"]["alert"]["body"], "Needs you");
+        assert_eq!(body["theuth"]["session"], "sess-42");
+        assert_eq!(body["theuth"]["turn"], "7");
+        assert_eq!(body["theuth"]["attention"], "ask:99");
+        assert_eq!(body["theuth"]["engine"], "eng-123");
+        assert_eq!(body["theuth"]["enc"], "AQIDBA");
     }
 }

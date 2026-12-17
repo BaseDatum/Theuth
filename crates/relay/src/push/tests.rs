@@ -84,6 +84,7 @@ fn apns_record(tok_byte: u8) -> (Record, Vec<u8>) {
         flags: FLAG_APNS_SANDBOX,
         app: "io.theuth.ios".into(),
         token: vec![tok_byte; 32],
+        meta: None,
     };
     let raw = rec.encode().unwrap();
     (rec, raw)
@@ -305,7 +306,7 @@ async fn push_v1_discovery_validation_auth_clock_and_policy() {
 
     // Wrong version -> 400 version
     let mut bad_ver = raw.clone();
-    bad_ver[0] = 2;
+    bad_ver[0] = 3;
     let (st, _, j) = post_signed(addr, &caller, &bad_ver, unix_now(), 1, None).await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
     assert_eq!(j["reason"], "version");
@@ -367,6 +368,7 @@ async fn push_v1_discovery_validation_auth_clock_and_policy() {
         flags: 0,
         app: "com.example.other".into(),
         token: vec![0x22; 32],
+        meta: None,
     }
     .encode()
     .unwrap();
@@ -838,6 +840,7 @@ async fn proxy_hops_http_bucket_and_cli_flags() {
                 t[..4].copy_from_slice(&i.to_le_bytes());
                 t
             },
+            meta: None,
         }
         .encode()
         .unwrap();
@@ -879,6 +882,7 @@ async fn proxy_hops_http_bucket_and_cli_flags() {
         flags: 0,
         app: "io.theuth.android".into(),
         token: b"fid-test-123".to_vec(),
+        meta: None,
     };
     assert_eq!(fcm_rec.fcm_fid(), "fid-test-123");
 
@@ -995,6 +999,7 @@ async fn widget_push_uplink_coalesce_budget_gone_and_http() {
         flags: FLAG_APNS_SANDBOX,
         app: "io.theuth.ios".into(),
         token: vec![0x5a; 64],
+        meta: None,
     };
     let raw = widget_rec.encode().unwrap();
     let mut payload = b"wtag0001".to_vec();
@@ -1052,6 +1057,7 @@ async fn widget_push_uplink_coalesce_budget_gone_and_http() {
         flags: 0,
         app: "io.theuth.ios.push-type.widgets".into(),
         token: vec![0x7c; 48],
+        meta: None,
     }
     .encode()
     .unwrap();
@@ -1089,6 +1095,7 @@ async fn widget_push_uplink_coalesce_budget_gone_and_http() {
         flags: 0,
         app: "io.theuth.ios".into(),
         token: vec![0x9e; 40],
+        meta: None,
     }
     .encode()
     .unwrap();
