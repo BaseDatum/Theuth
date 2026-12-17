@@ -113,6 +113,8 @@ function defaultLane(i: AttentionItem): AttentionLane {
       return i.detail?.includes('paused') ? 'when_you_can' : 'digest'
     case 'plugin':
       return i.id.startsWith('plugin-notify:') ? 'digest' : 'when_you_can'
+    case 'mail':
+      return 'when_you_can'
     case 'finished':
       return i.stop?.outcome === 'failed' || i.stop?.outcome === 'timed_out' ? 'when_you_can' : 'digest'
     default:

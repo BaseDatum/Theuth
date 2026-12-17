@@ -5,7 +5,7 @@ import { ApprovalScreen } from './ApprovalScreen'
 import { AskScreen } from './AskScreen'
 import { DecisionScreen } from './DecisionScreen'
 import { ItemError } from './ItemError'
-import { BlockedScreen, BudgetScreen, ContactFirstScreen, DoubleScreen, FinishedScreen, HandoffScreen, HireScreen, HomeScreen, NodeScreen, ResumeScreen, SecretScreen } from './PlainScreens'
+import { BlockedScreen, BudgetScreen, ContactFirstScreen, DoubleScreen, FinishedScreen, HandoffScreen, HireScreen, HomeScreen, MailScreen, NodeScreen, ResumeScreen, SecretScreen } from './PlainScreens'
 import { PluginInstallScreen } from './PluginInstallScreen'
 import { ReviewScreen } from './ReviewScreen'
 import { AskHeader, Body, useResolved } from './shared'
@@ -47,6 +47,7 @@ const SCREEN: Record<AttentionItem['kind'], ComponentType<{ item: AttentionItem 
   contact_first: ContactFirstScreen,
   web_view: WebViewScreen,
   plugin: PluginInstallScreen,
+  mail: MailScreen,
 }
 
 /**
