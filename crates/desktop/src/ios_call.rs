@@ -2922,6 +2922,7 @@ mod tests {
                     let reattach = s_reattach.clone();
                     let audio = s_audio.clone();
                     let talk_start_params = s_talk_start_params.clone();
+                    let other_calls = s_other.clone();
                     let pong = s_pong.clone();
                     let stop = s_stop.clone();
                     let drop_notify = s_drop.clone();
@@ -3249,7 +3250,7 @@ mod tests {
                                             }
                                         }
                                         other => {
-                                            s_other.lock().push((
+                                            other_calls.lock().push((
                                                 other.to_owned(),
                                                 serde_json::Value::Array(params.clone()),
                                             ));
