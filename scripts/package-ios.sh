@@ -115,6 +115,9 @@ fi
 if ! unzip -l "$IPA" | grep -q 'PlugIns/WidgetExtension.appex/'; then
   fail "built IPA is missing embedded PlugIns/WidgetExtension.appex ($IPA)"
 fi
+if ! unzip -l "$IPA" | grep -q 'PlugIns/NotificationServiceExtension.appex/'; then
+  fail "built IPA is missing embedded PlugIns/NotificationServiceExtension.appex ($IPA)"
+fi
 
 echo
 echo "done:"

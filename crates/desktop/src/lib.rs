@@ -35,6 +35,8 @@ mod ios_keyboard;
 mod ios_share_queue;
 #[cfg(any(target_os = "ios", test))]
 mod ios_widgets;
+#[cfg(any(target_os = "ios", test))]
+mod ios_audio;
 #[cfg(target_os = "ios")]
 mod ios_voice;
 #[cfg(target_os = "ios")]
@@ -456,6 +458,10 @@ mod mobile {
                 crate::ios_widgets::widget_actions_ack,
                 #[cfg(target_os = "ios")]
                 crate::ios_widgets::widget_reload,
+                #[cfg(target_os = "ios")]
+                crate::ios_audio::ios_audio_play,
+                #[cfg(target_os = "ios")]
+                crate::ios_audio::ios_audio_stop,
                 #[cfg(not(target_os = "ios"))]
                 crate::wb_capture
             ])

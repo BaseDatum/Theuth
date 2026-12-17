@@ -23,10 +23,15 @@ use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, ProtocolObject, Sel};
 use objc2::{ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, ffi, msg_send, sel};
-use objc2_foundation::{NSBundle, NSData, NSError, NSObject, NSObjectProtocol};
+use objc2_foundation::{
+    NSArray, NSBundle, NSData, NSDictionary, NSError, NSJSONSerialization, NSJSONWritingOptions,
+    NSObject, NSObjectProtocol, NSSet, NSString,
+};
 use objc2_ui_kit::{UIApplication, UIApplicationDelegate};
 use objc2_user_notifications::{
-    UNAuthorizationOptions, UNAuthorizationStatus, UNNotificationDismissActionIdentifier,
+    UNAuthorizationOptions, UNAuthorizationStatus, UNNotificationAction, UNNotificationActionIcon,
+    UNNotificationActionOptions, UNNotificationCategory, UNNotificationCategoryOptions,
+    UNNotificationDefaultActionIdentifier, UNNotificationDismissActionIdentifier,
     UNNotificationResponse, UNNotificationSettings, UNPushNotificationTrigger,
     UNUserNotificationCenter, UNUserNotificationCenterDelegate,
 };
@@ -35,7 +40,10 @@ use tokio::sync::oneshot;
 
 use crate::events::EventBuffer;
 use crate::models::{
-    FAMILY_APNS, PushPermission, PushStatusPayload, PushTokenPayload, encode_apns_token,
+    ACTION_CALL_ME, ACTION_DEFAULT, ACTION_READ_ALOUD, CATEGORY_NEEDS_YOU,
+    CATEGORY_RESPONSE_READY, CATEGORY_TURN_FAILED, FAMILY_APNS, PushPermission,
+    PushStatusPayload, PushTapPayload, PushTokenPayload, encode_apns_token, is_theuth_category,
+    parse_push_tap_payload,
 };
 
 /// Timeout waiting for `didRegisterForRemoteNotificationsWithDeviceToken:` or `didFailToRegister…`.
@@ -47,7 +55,7 @@ const APNS_NO_ENTITLEMENT_ERROR_CODE: isize = 3000;
 type DidRegisterImp = unsafe extern "C-unwind" fn(&AnyObject, Sel, &AnyObject, *mut NSData);
 type DidFailImp = unsafe extern "C-unwind" fn(&AnyObject, Sel, &AnyObject, *mut NSError);
 type TokenEmitter = Arc<dyn Fn(PushTokenPayload) + Send + Sync>;
-type TapEmitter = Arc<dyn Fn() + Send + Sync>;
+type TapEmitter = Arc<dyn Fn(PushTapPayload) + Send + Sync>;
 
 #[derive(Default)]
 struct IosState {
@@ -89,8 +97,8 @@ pub(crate) fn init<R: Runtime>(app: &AppHandle<R>) {
         st.emit_token = Some(Arc::new(move |payload: PushTokenPayload| {
             token_app.state::<EventBuffer>().on_token(&token_app, payload);
         }));
-        st.emit_tapped = Some(Arc::new(move || {
-            tap_app.state::<EventBuffer>().on_tap(&tap_app);
+        st.emit_tapped = Some(Arc::new(move |payload: PushTapPayload| {
+            tap_app.state::<EventBuffer>().on_tap(&tap_app, payload);
         }));
     }
 
@@ -440,15 +448,89 @@ fn resolve_pending(value: Option<PushTokenPayload>) {
     }
 }
 
-fn emit_tapped() {
+fn emit_tapped(payload: PushTapPayload) {
     let emitter = state()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .emit_tapped
         .clone();
     if let Some(emit) = emitter {
-        emit();
+        emit(payload);
     }
+}
+
+/// Extract the `userInfo["theuth"]` dictionary as a `serde_json::Value` if present and JSON-serializable.
+fn extract_theuth_metadata(user_info: &NSDictionary) -> Option<serde_json::Value> {
+    let key = NSString::from_str("theuth");
+    // SAFETY: `objectForKey:` is a standard `NSDictionary` lookup taking any ObjC object key.
+    let obj: Option<Retained<AnyObject>> = unsafe { msg_send![user_info, objectForKey: &*key] };
+    let obj = obj?;
+    // SAFETY: `isValidJSONObject:` checks whether `obj` can be serialized without throwing an ObjC exception.
+    let valid = unsafe { NSJSONSerialization::isValidJSONObject(&obj) };
+    if !valid {
+        return None;
+    }
+    // SAFETY: `obj` was verified by `isValidJSONObject:`.
+    let data = unsafe {
+        NSJSONSerialization::dataWithJSONObject_options_error(&obj, NSJSONWritingOptions::empty())
+    }
+    .ok()?;
+    let bytes = data.to_vec();
+    serde_json::from_slice(&bytes).ok()
+}
+
+/// Register theuth's interactive APNs notification categories on `UNUserNotificationCenter`:
+/// - `theuth.response_ready`: "Read aloud" (`theuth.read_aloud`, `.foreground` so AVAudioSession
+///   playback and engine RPC run reliably even after cold-start / suspension).
+/// - `theuth.needs_you`: "Call me" (`theuth.call_me`, `.foreground`) + default tap to open chat.
+/// - `theuth.turn_failed`: no custom actions.
+fn register_notification_categories(center: &UNUserNotificationCenter) {
+    let read_aloud_icon =
+        UNNotificationActionIcon::iconWithSystemImageName(&NSString::from_str("speaker.wave.2.fill"));
+    let read_aloud = UNNotificationAction::actionWithIdentifier_title_options_icon(
+        &NSString::from_str(ACTION_READ_ALOUD),
+        &NSString::from_str("Read aloud"),
+        UNNotificationActionOptions::Foreground,
+        Some(&read_aloud_icon),
+    );
+
+    let call_me_icon =
+        UNNotificationActionIcon::iconWithSystemImageName(&NSString::from_str("phone.fill"));
+    let call_me = UNNotificationAction::actionWithIdentifier_title_options_icon(
+        &NSString::from_str(ACTION_CALL_ME),
+        &NSString::from_str("Call me"),
+        UNNotificationActionOptions::Foreground,
+        Some(&call_me_icon),
+    );
+
+    let empty_intents: Retained<NSArray<NSString>> = NSArray::from_retained_slice(&[]);
+    let empty_actions: Retained<NSArray<UNNotificationAction>> = NSArray::from_retained_slice(&[]);
+
+    let cat_response_ready =
+        UNNotificationCategory::categoryWithIdentifier_actions_intentIdentifiers_options(
+            &NSString::from_str(CATEGORY_RESPONSE_READY),
+            &NSArray::from_retained_slice(&[read_aloud]),
+            &empty_intents,
+            UNNotificationCategoryOptions::empty(),
+        );
+    let cat_needs_you =
+        UNNotificationCategory::categoryWithIdentifier_actions_intentIdentifiers_options(
+            &NSString::from_str(CATEGORY_NEEDS_YOU),
+            &NSArray::from_retained_slice(&[call_me]),
+            &empty_intents,
+            UNNotificationCategoryOptions::empty(),
+        );
+    let cat_turn_failed =
+        UNNotificationCategory::categoryWithIdentifier_actions_intentIdentifiers_options(
+            &NSString::from_str(CATEGORY_TURN_FAILED),
+            &empty_actions,
+            &empty_intents,
+            UNNotificationCategoryOptions::empty(),
+        );
+
+    let categories =
+        NSSet::from_retained_slice(&[cat_response_ready, cat_needs_you, cat_turn_failed]);
+    center.setNotificationCategories(&categories);
 }
 
 struct PushCenterDelegateIvars {
@@ -475,16 +557,36 @@ define_class!(
             response: &UNNotificationResponse,
             completion_handler: &block2::DynBlock<dyn Fn()>,
         ) {
-            let is_push = response
-                .notification()
-                .request()
+            let request = response.notification().request();
+            let content = request.content();
+            let category_str = content.categoryIdentifier().to_string();
+            let is_push = request
                 .trigger()
                 .is_some_and(|t| t.isKindOfClass(UNPushNotificationTrigger::class()));
-            if is_push {
-                // SAFETY: `UNNotificationDismissActionIdentifier` is an immutable framework constant.
+            if is_push || is_theuth_category(&category_str) {
+                // SAFETY: `UNNotificationDismissActionIdentifier` and `UNNotificationDefaultActionIdentifier`
+                // are immutable framework constants.
                 let dismiss_id = unsafe { UNNotificationDismissActionIdentifier };
-                if &*response.actionIdentifier() != dismiss_id {
-                    emit_tapped();
+                let action_ns = response.actionIdentifier();
+                if &*action_ns != dismiss_id {
+                    let default_id = unsafe { UNNotificationDefaultActionIdentifier };
+                    let action_str = if &*action_ns == default_id {
+                        ACTION_DEFAULT.to_owned()
+                    } else {
+                        action_ns.to_string()
+                    };
+                    let user_info = content.userInfo();
+                    let theuth_meta = extract_theuth_metadata(&user_info);
+                    let payload = parse_push_tap_payload(
+                        Some(&action_str),
+                        if category_str.is_empty() {
+                            None
+                        } else {
+                            Some(&category_str)
+                        },
+                        theuth_meta.as_ref(),
+                    );
+                    emit_tapped(payload);
                 }
                 completion_handler.call(());
                 return;
@@ -525,6 +627,7 @@ fn install_center_delegate(mtm: MainThreadMarker) {
             return;
         }
         let center = UNUserNotificationCenter::currentNotificationCenter();
+        register_notification_categories(&center);
         let previous = center.delegate();
         let delegate = PushCenterDelegate::new(mtm, previous);
         let proto = ProtocolObject::from_ref(&*delegate);

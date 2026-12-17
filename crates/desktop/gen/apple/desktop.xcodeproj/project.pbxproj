@@ -7,75 +7,93 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		029439A042E65A509669D8D6 /* WidgetHostBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02EC7447EB368E97317C1A07 /* WidgetHostBridge.swift */; };
+		12024AF1571D96E25FBDC7BD /* SystemConfiguration.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 0F72CECF23FD286592B54CAA /* SystemConfiguration.framework */; };
+		1599612AE434097951629323 /* AVFAudio.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 17B601E512A2AC091D1A9C3C /* AVFAudio.framework */; };
+		18B32459C29B74A064F61418 /* Security.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 3F38D13C8F6223C6A627F2F0 /* Security.framework */; };
 		1E83CCA8B23807850E085625 /* MetalKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = B5A564FE39B13DCF7BBDE23A /* MetalKit.framework */; };
+		218F2358113443E3752ACB2D /* CallKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 37C268F0B4827300EFD09F4C /* CallKit.framework */; };
+		2190FFBEE7864E39FEB4EFD6 /* ShareAttachmentLoader.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD76E8711F7E1A2293FC0E36 /* ShareAttachmentLoader.swift */; };
+		23F8BCF6041FAECA8BC3F113 /* NotificationService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B89D1C2D68FD186A53EC0B1 /* NotificationService.swift */; };
+		2742084647E7A0DFB0FB5C94 /* WidgetExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = C4370B0C0CF539F3B494064B /* WidgetExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		28D0A49F13BEE8D349786D9C /* AppIntents.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 7605181881E4E1025980361B /* AppIntents.framework */; };
+		2BC91C979ECBEE559F3FA242 /* ShareSheetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4EAD2302A33CEBE702BE3AD6 /* ShareSheetView.swift */; };
+		308834A567B0E477370057DE /* WidgetStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 22B2E5190860764B36AFB467 /* WidgetStore.swift */; };
 		3C15E4CA94DE0397D1762460 /* WebKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 7A2559D9FA42404B609B8ACF /* WebKit.framework */; };
-		4A10C101B23807850E085625 /* CallKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 4A10C102B23807850E085625 /* CallKit.framework */; };
-		4A10C103B23807850E085625 /* AVFAudio.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 4A10C104B23807850E085625 /* AVFAudio.framework */; };
-		4A10C105B23807850E085625 /* Network.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 4A10C106B23807850E085625 /* Network.framework */; };
-		5A20B001B23807850E085625 /* ShareQueueStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A20F001B23807850E085625 /* ShareQueueStore.swift */; };
-		5A20B002B23807850E085625 /* ShareAttachmentLoader.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A20F002B23807850E085625 /* ShareAttachmentLoader.swift */; };
-		5A20B003B23807850E085625 /* ShareSheetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A20F003B23807850E085625 /* ShareSheetView.swift */; };
-		5A20B004B23807850E085625 /* ShareViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A20F004B23807850E085625 /* ShareViewController.swift */; };
-		5A20B005B23807850E085625 /* ShareExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 5A20F007B23807850E085625 /* ShareExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
-		6B30B001B23807850E085625 /* WidgetContract.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6B30F001B23807850E085625 /* WidgetContract.swift */; };
-		6B30B002B23807850E085625 /* WidgetStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6B30F002B23807850E085625 /* WidgetStore.swift */; };
-		6B30B003B23807850E085625 /* WidgetMailboxCrypto.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6B30F003B23807850E085625 /* WidgetMailboxCrypto.swift */; };
-		6B30B004B23807850E085625 /* WidgetKeychainStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6B30F004B23807850E085625 /* WidgetKeychainStore.swift */; };
-		6B30B005B23807850E085625 /* WidgetMailboxClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6B30F005B23807850E085625 /* WidgetMailboxClient.swift */; };
-		6B30B006B23807850E085625 /* WidgetSharedOpenIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6B30F006B23807850E085625 /* WidgetSharedOpenIntent.swift */; };
-		6B30B007B23807850E085625 /* WidgetIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6B30F007B23807850E085625 /* WidgetIntents.swift */; };
-		6B30B008B23807850E085625 /* WidgetTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6B30F008B23807850E085625 /* WidgetTheme.swift */; };
-		6B30B009B23807850E085625 /* WidgetRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6B30F009B23807850E085625 /* WidgetRenderer.swift */; };
-		6B30B010B23807850E085625 /* TheuthWidgets.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6B30F010B23807850E085625 /* TheuthWidgets.swift */; };
-		6B30B011B23807850E085625 /* WidgetPreviews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6B30F011B23807850E085625 /* WidgetPreviews.swift */; };
-		6B30B012B23807850E085625 /* WidgetExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 6B30F014B23807850E085625 /* WidgetExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
-		6B30B013B23807850E085625 /* WidgetHostBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6B30F015B23807850E085625 /* WidgetHostBridge.swift */; };
-		6B30B014B23807850E085625 /* WidgetSharedOpenIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6B30F006B23807850E085625 /* WidgetSharedOpenIntent.swift */; };
-		6B30B015B23807850E085625 /* WidgetKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 6B30F016B23807850E085625 /* WidgetKit.framework */; };
-		6B30B016B23807850E085625 /* AppIntents.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 6B30F017B23807850E085625 /* AppIntents.framework */; };
-		6B30B017B23807850E085625 /* WidgetKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 6B30F016B23807850E085625 /* WidgetKit.framework */; };
-		6B30B018B23807850E085625 /* SwiftUI.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 6B30F018B23807850E085625 /* SwiftUI.framework */; };
-		6B30B019B23807850E085625 /* AppIntents.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 6B30F017B23807850E085625 /* AppIntents.framework */; };
-		6B30B020B23807850E085625 /* Security.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 3F38D13C8F6223C6A627F2F0 /* Security.framework */; };
 		3F261A433C4A9FC231AE1B86 /* Metal.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 23E1972A7910727CF7C54324 /* Metal.framework */; };
 		453463D8A33F2C1835E8E179 /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 7A35E7E59E2418667E34196C /* LaunchScreen.storyboard */; };
+		462F667C7E168D68DA61895F /* WidgetMailboxClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 16BF751323E0CA677F518935 /* WidgetMailboxClient.swift */; };
+		4D2E8FF94FA4F322A7AB0359 /* TheuthWidgets.swift in Sources */ = {isa = PBXBuildFile; fileRef = 992C09F9C037194A37E10A40 /* TheuthWidgets.swift */; };
 		4EB31719E5BA4F1D7D05E3F5 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 5D9B1A5350D90F61AD5C52B0 /* Assets.xcassets */; };
-		6A4B8C2D1E3F50718293A4B5 /* GameController.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 6B5C9D3E2F40618293A4B5C6 /* GameController.framework */; };
+		5805D892F8407859FD11AE09 /* ShareViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9739AB18E5CC72BA838A192 /* ShareViewController.swift */; };
+		67795506DE4894644C03472F /* WidgetKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 895A35BB2B6E337D34788956 /* WidgetKit.framework */; };
+		6D9B1E6D35A36787A1BA5A9D /* NotificationServiceExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 40608DCF9D40A5AC69008D3F /* NotificationServiceExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		7601EB0F7D67DFE86367F904 /* WidgetKeychainStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = E425DF114410BE4D66729BB0 /* WidgetKeychainStore.swift */; };
+		76D7F01ABD87D7030DD9B6EF /* WidgetSharedOpenIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6EA4C555B63F72CFADB2BEFA /* WidgetSharedOpenIntent.swift */; };
+		77913865811FE14E9E68D6B9 /* SafariServices.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 296F98A6169C5CFA36F19965 /* SafariServices.framework */; };
+		7BE53E6CEBE409364CEB0BB6 /* UserNotifications.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 32102CDBA227E282EE926FE7 /* UserNotifications.framework */; };
+		7BF93E462F16947A632E4CDF /* Network.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 085A9097084A4A67A2E22726 /* Network.framework */; };
 		7E0E52D89107A801AD87E261 /* UIKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = C1884EE328BA41280C18F605 /* UIKit.framework */; };
+		84F15FF331FCF42CFA8A7CE2 /* WidgetMailboxCrypto.swift in Sources */ = {isa = PBXBuildFile; fileRef = 380FD83E1E4D1AF8B3CE3BF3 /* WidgetMailboxCrypto.swift */; };
 		896EF8EF42FC1C873E11B011 /* libapp.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 74836CA5EB5832243D76DD9D /* libapp.a */; };
+		93511FCC803A868A8E12C1CE /* GameController.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 4D0DE876BC9CE241DBD60646 /* GameController.framework */; };
 		9C6FC66F2B167A7C04BC33F4 /* CoreGraphics.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A7C57ACD09B24C3F2EC238B5 /* CoreGraphics.framework */; };
+		A743E6DF8A4685DF4BFE411D /* WidgetRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 24BC4B87BF3D477E4CA6B38B /* WidgetRenderer.swift */; };
 		A803E492E789017EFD4D2590 /* assets in Resources */ = {isa = PBXBuildFile; fileRef = B62BC3012357D04BFD6A9DF7 /* assets */; };
 		AE054C7456CE7E64E7DB79EC /* main.mm in Sources */ = {isa = PBXBuildFile; fileRef = 94E8CA94E8B2A7BC7F1B7394 /* main.mm */; };
+		AE47D9865FC1A041C51E8829 /* JavaScriptCore.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 1CD304640475FB8424DDC7E7 /* JavaScriptCore.framework */; };
+		AEB428DB7DF06D1338BB0CEA /* WidgetKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 895A35BB2B6E337D34788956 /* WidgetKit.framework */; };
+		AFC2B043E004ECF04C8AFBA5 /* WidgetIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F56FA8F058AF23A4F837D4E /* WidgetIntents.swift */; };
+		B97DDDE55D96CA188DFFBB3A /* WidgetContract.swift in Sources */ = {isa = PBXBuildFile; fileRef = 500825AFBA322AAE4A5840C6 /* WidgetContract.swift */; };
 		B9BD77EC7A1A6C96E5C23B5B /* QuartzCore.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = B688B5D5355279C31E8EC1FF /* QuartzCore.framework */; };
+		CC6B8F529B96E92DBEEAD3DC /* AppIntents.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 7605181881E4E1025980361B /* AppIntents.framework */; };
+		CEE8D39A035D4E55DBD4D623 /* AuthenticationServices.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 8ED3428ED8A5FFD37EE13D0B /* AuthenticationServices.framework */; };
+		D680F53D53741991C8C7B0C5 /* NotificationPayloadProcessor.swift in Sources */ = {isa = PBXBuildFile; fileRef = C6052B6715A866E3B7283961 /* NotificationPayloadProcessor.swift */; };
+		D72C8D27677C4B2FBBD7A236 /* ShareQueueStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0AE47361776316530DE60A9B /* ShareQueueStore.swift */; };
+		DA31F2CA2A783023577B74A5 /* Security.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 3F38D13C8F6223C6A627F2F0 /* Security.framework */; };
 		E3D28C613F45CDF4E9F23748 /* Security.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 3F38D13C8F6223C6A627F2F0 /* Security.framework */; };
+		E427A87D38AD63676CB179CC /* ShareExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = D0EE7E0396E96D8B1A58BBD1 /* ShareExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		E55034D148150D6E3363AE33 /* WidgetSharedOpenIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6EA4C555B63F72CFADB2BEFA /* WidgetSharedOpenIntent.swift */; };
+		E8E056A2B21E5D5074B66464 /* SwiftUI.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 85107A8C521798A5B8C83589 /* SwiftUI.framework */; };
+		E975E4A311224C5E0FEFD331 /* WidgetPreviews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 453C6EA2F7F692CF2B1E769B /* WidgetPreviews.swift */; };
+		EAF8B01E907A66928682CE26 /* AudioHostBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = B26DF76D75E3F29540CBB142 /* AudioHostBridge.swift */; };
+		FA6864655E32F80ED626E49F /* WidgetTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2129262AE4BF0CDA56C18EFF /* WidgetTheme.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
-		5A20P001B23807850E085625 /* PBXContainerItemProxy */ = {
+		015A8D91F743F7AEF1040BC1 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = C7D3327A9F104B7C1C0AF8A0 /* Project object */;
 			proxyType = 1;
-			remoteGlobalIDString = 5A20T001B23807850E085625;
+			remoteGlobalIDString = 9B0062C4F4FF9AF528D9F536;
+			remoteInfo = NotificationServiceExtension;
+		};
+		5EA2F9720D37FBAD60507D8A /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = C7D3327A9F104B7C1C0AF8A0 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = B7146E0765A87B5A1471FB9D;
 			remoteInfo = ShareExtension;
 		};
-		6B30P001B23807850E085625 /* PBXContainerItemProxy */ = {
+		661F12FA6C5F920F26C1CDAD /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = C7D3327A9F104B7C1C0AF8A0 /* Project object */;
 			proxyType = 1;
-			remoteGlobalIDString = 6B30T001B23807850E085625;
+			remoteGlobalIDString = 8FEDED7BA7DD9989E85CCDA0;
 			remoteInfo = WidgetExtension;
 		};
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXCopyFilesBuildPhase section */
-		5A20C001B23807850E085625 /* Embed Foundation Extensions */ = {
+		A8A471F59C99879D9071B1F8 /* Embed Foundation Extensions */ = {
 			isa = PBXCopyFilesBuildPhase;
 			buildActionMask = 2147483647;
 			dstPath = "";
 			dstSubfolderSpec = 13;
 			files = (
-				5A20B005B23807850E085625 /* ShareExtension.appex in Embed Foundation Extensions */,
-				6B30B012B23807850E085625 /* WidgetExtension.appex in Embed Foundation Extensions */,
+				E427A87D38AD63676CB179CC /* ShareExtension.appex in Embed Foundation Extensions */,
+				2742084647E7A0DFB0FB5C94 /* WidgetExtension.appex in Embed Foundation Extensions */,
+				6D9B1E6D35A36787A1BA5A9D /* NotificationServiceExtension.appex in Embed Foundation Extensions */,
 			);
 			name = "Embed Foundation Extensions";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -84,72 +102,111 @@
 
 /* Begin PBXFileReference section */
 		008D178D81064449D53DCB06 /* bindings.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = bindings.h; sourceTree = "<group>"; };
+		02EC7447EB368E97317C1A07 /* WidgetHostBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetHostBridge.swift; sourceTree = "<group>"; };
+		03FE7EF9CD9728418655D003 /* webview.rs */ = {isa = PBXFileReference; path = webview.rs; sourceTree = "<group>"; };
+		085A9097084A4A67A2E22726 /* Network.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Network.framework; path = System/Library/Frameworks/Network.framework; sourceTree = SDKROOT; };
+		0AE47361776316530DE60A9B /* ShareQueueStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareQueueStore.swift; sourceTree = "<group>"; };
+		0E8E04D8BA90E6B63165CD98 /* windows.rs */ = {isa = PBXFileReference; path = windows.rs; sourceTree = "<group>"; };
+		0F56FA8F058AF23A4F837D4E /* WidgetIntents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetIntents.swift; sourceTree = "<group>"; };
+		0F72CECF23FD286592B54CAA /* SystemConfiguration.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = SystemConfiguration.framework; path = System/Library/Frameworks/SystemConfiguration.framework; sourceTree = SDKROOT; };
+		15C358E5365302C492CB4E6A /* desktop_zoom.rs */ = {isa = PBXFileReference; path = desktop_zoom.rs; sourceTree = "<group>"; };
+		1679B31B13DF318603B096CA /* machine.rs */ = {isa = PBXFileReference; path = machine.rs; sourceTree = "<group>"; };
+		16BF751323E0CA677F518935 /* WidgetMailboxClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetMailboxClient.swift; sourceTree = "<group>"; };
+		16E2C992C2CDE8CAA8F591AA /* share.rs */ = {isa = PBXFileReference; path = share.rs; sourceTree = "<group>"; };
+		17B601E512A2AC091D1A9C3C /* AVFAudio.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = AVFAudio.framework; path = System/Library/Frameworks/AVFAudio.framework; sourceTree = SDKROOT; };
+		1CD304640475FB8424DDC7E7 /* JavaScriptCore.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = JavaScriptCore.framework; path = System/Library/Frameworks/JavaScriptCore.framework; sourceTree = SDKROOT; };
+		1F5604067B4B274F3B874927 /* pages.rs */ = {isa = PBXFileReference; path = pages.rs; sourceTree = "<group>"; };
+		1FE26F997B7ACBC73407FA07 /* power.rs */ = {isa = PBXFileReference; path = power.rs; sourceTree = "<group>"; };
+		2129262AE4BF0CDA56C18EFF /* WidgetTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetTheme.swift; sourceTree = "<group>"; };
+		22B2E5190860764B36AFB467 /* WidgetStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetStore.swift; sourceTree = "<group>"; };
 		23E1972A7910727CF7C54324 /* Metal.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Metal.framework; path = System/Library/Frameworks/Metal.framework; sourceTree = SDKROOT; };
+		24BC4B87BF3D477E4CA6B38B /* WidgetRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetRenderer.swift; sourceTree = "<group>"; };
+		26FEFE068A03A34A80431603 /* apple_tile.rs */ = {isa = PBXFileReference; path = apple_tile.rs; sourceTree = "<group>"; };
+		296F98A6169C5CFA36F19965 /* SafariServices.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = SafariServices.framework; path = System/Library/Frameworks/SafariServices.framework; sourceTree = SDKROOT; };
+		2ACD42DAC5B46EBBB69B506B /* ios_auth.rs */ = {isa = PBXFileReference; path = ios_auth.rs; sourceTree = "<group>"; };
+		2BED0B8EAC17449CBA007DF3 /* ios_widgets.rs */ = {isa = PBXFileReference; path = ios_widgets.rs; sourceTree = "<group>"; };
+		315A85885E7A46B19433B7D3 /* ios_keyboard.rs */ = {isa = PBXFileReference; path = ios_keyboard.rs; sourceTree = "<group>"; };
+		32102CDBA227E282EE926FE7 /* UserNotifications.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = UserNotifications.framework; path = System/Library/Frameworks/UserNotifications.framework; sourceTree = SDKROOT; };
 		3232A2624228243131761D2F /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		326BADC4E64B88A3589D30E5 /* apple_cookies.rs */ = {isa = PBXFileReference; path = apple_cookies.rs; sourceTree = "<group>"; };
+		37C268F0B4827300EFD09F4C /* CallKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CallKit.framework; path = System/Library/Frameworks/CallKit.framework; sourceTree = SDKROOT; };
+		380FD83E1E4D1AF8B3CE3BF3 /* WidgetMailboxCrypto.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetMailboxCrypto.swift; sourceTree = "<group>"; };
+		39740F8572D301BD0E9F5F8C /* update.rs */ = {isa = PBXFileReference; path = update.rs; sourceTree = "<group>"; };
 		3F38D13C8F6223C6A627F2F0 /* Security.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Security.framework; path = System/Library/Frameworks/Security.framework; sourceTree = SDKROOT; };
-		4A10C102B23807850E085625 /* CallKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CallKit.framework; path = System/Library/Frameworks/CallKit.framework; sourceTree = SDKROOT; };
-		4A10C104B23807850E085625 /* AVFAudio.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = AVFAudio.framework; path = System/Library/Frameworks/AVFAudio.framework; sourceTree = SDKROOT; };
-		4A10C106B23807850E085625 /* Network.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Network.framework; path = System/Library/Frameworks/Network.framework; sourceTree = SDKROOT; };
+		40608DCF9D40A5AC69008D3F /* NotificationServiceExtension.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = NotificationServiceExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		420FDD13DC55E9299655F1D6 /* other.rs */ = {isa = PBXFileReference; path = other.rs; sourceTree = "<group>"; };
+		453C6EA2F7F692CF2B1E769B /* WidgetPreviews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetPreviews.swift; sourceTree = "<group>"; };
 		474EE4EB0D70231EBBF208C4 /* launch.rs */ = {isa = PBXFileReference; path = launch.rs; sourceTree = "<group>"; };
-		5A20F001B23807850E085625 /* ShareQueueStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareQueueStore.swift; sourceTree = "<group>"; };
-		5A20F002B23807850E085625 /* ShareAttachmentLoader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareAttachmentLoader.swift; sourceTree = "<group>"; };
-		5A20F003B23807850E085625 /* ShareSheetView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareSheetView.swift; sourceTree = "<group>"; };
-		5A20F004B23807850E085625 /* ShareViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareViewController.swift; sourceTree = "<group>"; };
-		5A20F005B23807850E085625 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
-		5A20F006B23807850E085625 /* ShareExtension.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = ShareExtension.entitlements; sourceTree = "<group>"; };
-		5A20F007B23807850E085625 /* ShareExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = ShareExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
-		6B30F001B23807850E085625 /* WidgetContract.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetContract.swift; sourceTree = "<group>"; };
-		6B30F002B23807850E085625 /* WidgetStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetStore.swift; sourceTree = "<group>"; };
-		6B30F003B23807850E085625 /* WidgetMailboxCrypto.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetMailboxCrypto.swift; sourceTree = "<group>"; };
-		6B30F004B23807850E085625 /* WidgetKeychainStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetKeychainStore.swift; sourceTree = "<group>"; };
-		6B30F005B23807850E085625 /* WidgetMailboxClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetMailboxClient.swift; sourceTree = "<group>"; };
-		6B30F006B23807850E085625 /* WidgetSharedOpenIntent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetSharedOpenIntent.swift; sourceTree = "<group>"; };
-		6B30F007B23807850E085625 /* WidgetIntents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetIntents.swift; sourceTree = "<group>"; };
-		6B30F008B23807850E085625 /* WidgetTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetTheme.swift; sourceTree = "<group>"; };
-		6B30F009B23807850E085625 /* WidgetRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetRenderer.swift; sourceTree = "<group>"; };
-		6B30F010B23807850E085625 /* TheuthWidgets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TheuthWidgets.swift; sourceTree = "<group>"; };
-		6B30F011B23807850E085625 /* WidgetPreviews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetPreviews.swift; sourceTree = "<group>"; };
-		6B30F012B23807850E085625 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
-		6B30F013B23807850E085625 /* WidgetExtension.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = WidgetExtension.entitlements; sourceTree = "<group>"; };
-		6B30F014B23807850E085625 /* WidgetExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = WidgetExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
-		6B30F015B23807850E085625 /* WidgetHostBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetHostBridge.swift; sourceTree = "<group>"; };
-		6B30F016B23807850E085625 /* WidgetKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = WidgetKit.framework; path = System/Library/Frameworks/WidgetKit.framework; sourceTree = SDKROOT; };
-		6B30F017B23807850E085625 /* AppIntents.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = AppIntents.framework; path = System/Library/Frameworks/AppIntents.framework; sourceTree = SDKROOT; };
-		6B30F018B23807850E085625 /* SwiftUI.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = SwiftUI.framework; path = System/Library/Frameworks/SwiftUI.framework; sourceTree = SDKROOT; };
+		499FEEB12E783A3C43E452A6 /* web_rules.rs */ = {isa = PBXFileReference; path = web_rules.rs; sourceTree = "<group>"; };
+		4AAB517178D10EBF7D82FD56 /* linux.rs */ = {isa = PBXFileReference; path = linux.rs; sourceTree = "<group>"; };
+		4BD92CF057CA83E8F06F012A /* windows.rs */ = {isa = PBXFileReference; path = windows.rs; sourceTree = "<group>"; };
+		4D0DE876BC9CE241DBD60646 /* GameController.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = GameController.framework; path = System/Library/Frameworks/GameController.framework; sourceTree = SDKROOT; };
+		4EAD2302A33CEBE702BE3AD6 /* ShareSheetView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareSheetView.swift; sourceTree = "<group>"; };
+		500825AFBA322AAE4A5840C6 /* WidgetContract.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetContract.swift; sourceTree = "<group>"; };
+		5526619489FAA5BF0CA26C6D /* sso.rs */ = {isa = PBXFileReference; path = sso.rs; sourceTree = "<group>"; };
+		5B89D1C2D68FD186A53EC0B1 /* NotificationService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationService.swift; sourceTree = "<group>"; };
 		5D9B1A5350D90F61AD5C52B0 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
-		6B5C9D3E2F40618293A4B5C6 /* GameController.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = GameController.framework; path = System/Library/Frameworks/GameController.framework; sourceTree = SDKROOT; };
+		605F62901602C42D7EFA4B3E /* other.rs */ = {isa = PBXFileReference; path = other.rs; sourceTree = "<group>"; };
+		66E3F1A908CA66AA08627027 /* quit.rs */ = {isa = PBXFileReference; path = quit.rs; sourceTree = "<group>"; };
+		6EA4C555B63F72CFADB2BEFA /* WidgetSharedOpenIntent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetSharedOpenIntent.swift; sourceTree = "<group>"; };
+		70BA0302C30966B49ADF578A /* menu_edit.rs */ = {isa = PBXFileReference; path = menu_edit.rs; sourceTree = "<group>"; };
+		7302F39AEE0D699EDE0CB501 /* ios_engine.rs */ = {isa = PBXFileReference; path = ios_engine.rs; sourceTree = "<group>"; };
 		74836CA5EB5832243D76DD9D /* libapp.a */ = {isa = PBXFileReference; lastKnownFileType = archive.ar; path = libapp.a; sourceTree = "<group>"; };
+		74FFF691633F8979826F76A7 /* ios_windowing.rs */ = {isa = PBXFileReference; path = ios_windowing.rs; sourceTree = "<group>"; };
+		7605181881E4E1025980361B /* AppIntents.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = AppIntents.framework; path = System/Library/Frameworks/AppIntents.framework; sourceTree = SDKROOT; };
 		7A2559D9FA42404B609B8ACF /* WebKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = WebKit.framework; path = System/Library/Frameworks/WebKit.framework; sourceTree = SDKROOT; };
 		7A35E7E59E2418667E34196C /* LaunchScreen.storyboard */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; path = LaunchScreen.storyboard; sourceTree = "<group>"; };
+		7B926458730102354CC0E503 /* window_glass.rs */ = {isa = PBXFileReference; path = window_glass.rs; sourceTree = "<group>"; };
+		7F557A8E0F7076239C1D2C8E /* ios_webview.rs */ = {isa = PBXFileReference; path = ios_webview.rs; sourceTree = "<group>"; };
+		85107A8C521798A5B8C83589 /* SwiftUI.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = SwiftUI.framework; path = System/Library/Frameworks/SwiftUI.framework; sourceTree = SDKROOT; };
+		895A35BB2B6E337D34788956 /* WidgetKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = WidgetKit.framework; path = System/Library/Frameworks/WidgetKit.framework; sourceTree = SDKROOT; };
+		8ED3428ED8A5FFD37EE13D0B /* AuthenticationServices.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = AuthenticationServices.framework; path = System/Library/Frameworks/AuthenticationServices.framework; sourceTree = SDKROOT; };
 		93E9AA452B776C93B2E558EB /* desktop_iOS.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = desktop_iOS.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		94E8CA94E8B2A7BC7F1B7394 /* main.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = main.mm; sourceTree = "<group>"; };
 		952D4EC409C47B42CE34C260 /* desktop_iOS.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = desktop_iOS.entitlements; sourceTree = "<group>"; };
+		957D15785067A34537B57B50 /* menu_tile.rs */ = {isa = PBXFileReference; path = menu_tile.rs; sourceTree = "<group>"; };
+		992C09F9C037194A37E10A40 /* TheuthWidgets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TheuthWidgets.swift; sourceTree = "<group>"; };
+		A1C212A7C0A5AF715CD9E5A3 /* ios_share_queue.rs */ = {isa = PBXFileReference; path = ios_share_queue.rs; sourceTree = "<group>"; };
+		A504A34DF1445FC041FEBD9F /* macos.rs */ = {isa = PBXFileReference; path = macos.rs; sourceTree = "<group>"; };
 		A7C57ACD09B24C3F2EC238B5 /* CoreGraphics.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreGraphics.framework; path = System/Library/Frameworks/CoreGraphics.framework; sourceTree = SDKROOT; };
+		AA633460F6893E758C8E8325 /* ios_zoom.rs */ = {isa = PBXFileReference; path = ios_zoom.rs; sourceTree = "<group>"; };
+		AD5AAB80B07C9AE67A5D89E0 /* ios_call.rs */ = {isa = PBXFileReference; path = ios_call.rs; sourceTree = "<group>"; };
+		AD76E8711F7E1A2293FC0E36 /* ShareAttachmentLoader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareAttachmentLoader.swift; sourceTree = "<group>"; };
+		AFF332D67D1B2176B38F879D /* dock.rs */ = {isa = PBXFileReference; path = dock.rs; sourceTree = "<group>"; };
+		B26DF76D75E3F29540CBB142 /* AudioHostBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioHostBridge.swift; sourceTree = "<group>"; };
+		B5088C5B31C6052C154A88B0 /* login_item.rs */ = {isa = PBXFileReference; path = login_item.rs; sourceTree = "<group>"; };
+		B530B0624E7F27C23FFF6779 /* ios_audio.rs */ = {isa = PBXFileReference; path = ios_audio.rs; sourceTree = "<group>"; };
 		B5A564FE39B13DCF7BBDE23A /* MetalKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = MetalKit.framework; path = System/Library/Frameworks/MetalKit.framework; sourceTree = SDKROOT; };
 		B62BC3012357D04BFD6A9DF7 /* assets */ = {isa = PBXFileReference; lastKnownFileType = folder; path = assets; sourceTree = SOURCE_ROOT; };
 		B688B5D5355279C31E8EC1FF /* QuartzCore.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = QuartzCore.framework; path = System/Library/Frameworks/QuartzCore.framework; sourceTree = SDKROOT; };
+		BCC19D8A5B3E8CA272EA5BE6 /* mod.rs */ = {isa = PBXFileReference; path = mod.rs; sourceTree = "<group>"; };
 		C1884EE328BA41280C18F605 /* UIKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = UIKit.framework; path = System/Library/Frameworks/UIKit.framework; sourceTree = SDKROOT; };
+		C4370B0C0CF539F3B494064B /* WidgetExtension.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = WidgetExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		C6052B6715A866E3B7283961 /* NotificationPayloadProcessor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationPayloadProcessor.swift; sourceTree = "<group>"; };
+		CF7ADCA4039D4BC152A14412 /* models.rs */ = {isa = PBXFileReference; path = models.rs; sourceTree = "<group>"; };
+		D0EE7E0396E96D8B1A58BBD1 /* ShareExtension.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = ShareExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		D6196161D9FC7E6981D1A302 /* mod.rs */ = {isa = PBXFileReference; path = mod.rs; sourceTree = "<group>"; };
 		D67C1DD74A7D5195F4BD59E2 /* commands.rs */ = {isa = PBXFileReference; path = commands.rs; sourceTree = "<group>"; };
 		D7D3B6FC6F4841F28339C9C0 /* main.rs */ = {isa = PBXFileReference; path = main.rs; sourceTree = "<group>"; };
+		D7FF8CCE91B072462B57DF55 /* asset.rs */ = {isa = PBXFileReference; path = asset.rs; sourceTree = "<group>"; };
+		D8D75BBC718A2D24DC29EF9B /* window_driver.rs */ = {isa = PBXFileReference; path = window_driver.rs; sourceTree = "<group>"; };
 		DBCA5DEB8224D47F9498CB69 /* lib.rs */ = {isa = PBXFileReference; path = lib.rs; sourceTree = "<group>"; };
+		E175046E919934454466A0DF /* mod.rs */ = {isa = PBXFileReference; path = mod.rs; sourceTree = "<group>"; };
+		E425DF114410BE4D66729BB0 /* WidgetKeychainStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WidgetKeychainStore.swift; sourceTree = "<group>"; };
+		E7741CABCD411060AC0D90FF /* macos.rs */ = {isa = PBXFileReference; path = macos.rs; sourceTree = "<group>"; };
+		E9739AB18E5CC72BA838A192 /* ShareViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareViewController.swift; sourceTree = "<group>"; };
+		EAC9FD1ED8CA3EB0FAE811F0 /* open_path.rs */ = {isa = PBXFileReference; path = open_path.rs; sourceTree = "<group>"; };
+		EC191C3D2B3BF5E7BB43636B /* macos.rs */ = {isa = PBXFileReference; path = macos.rs; sourceTree = "<group>"; };
+		F4FB32F931B8182D62AE9226 /* ios_voice.rs */ = {isa = PBXFileReference; path = ios_voice.rs; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
-		5A20F101B23807850E085625 /* Frameworks */ = {
+		59E8F3C1AFD4A77D32E22FD7 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-		};
-		6B30F101B23807850E085625 /* Frameworks */ = {
-			isa = PBXFrameworksBuildPhase;
-			buildActionMask = 2147483647;
-			files = (
-				6B30B017B23807850E085625 /* WidgetKit.framework in Frameworks */,
-				6B30B018B23807850E085625 /* SwiftUI.framework in Frameworks */,
-				6B30B019B23807850E085625 /* AppIntents.framework in Frameworks */,
-				6B30B020B23807850E085625 /* Security.framework in Frameworks */,
+				7BE53E6CEBE409364CEB0BB6 /* UserNotifications.framework in Frameworks */,
+				DA31F2CA2A783023577B74A5 /* Security.framework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -159,24 +216,50 @@
 			files = (
 				896EF8EF42FC1C873E11B011 /* libapp.a in Frameworks */,
 				9C6FC66F2B167A7C04BC33F4 /* CoreGraphics.framework in Frameworks */,
-				6A4B8C2D1E3F50718293A4B5 /* GameController.framework in Frameworks */,
 				3F261A433C4A9FC231AE1B86 /* Metal.framework in Frameworks */,
 				1E83CCA8B23807850E085625 /* MetalKit.framework in Frameworks */,
 				B9BD77EC7A1A6C96E5C23B5B /* QuartzCore.framework in Frameworks */,
+				CEE8D39A035D4E55DBD4D623 /* AuthenticationServices.framework in Frameworks */,
+				1599612AE434097951629323 /* AVFAudio.framework in Frameworks */,
+				218F2358113443E3752ACB2D /* CallKit.framework in Frameworks */,
+				93511FCC803A868A8E12C1CE /* GameController.framework in Frameworks */,
+				AE47D9865FC1A041C51E8829 /* JavaScriptCore.framework in Frameworks */,
+				7BF93E462F16947A632E4CDF /* Network.framework in Frameworks */,
+				77913865811FE14E9E68D6B9 /* SafariServices.framework in Frameworks */,
 				E3D28C613F45CDF4E9F23748 /* Security.framework in Frameworks */,
+				12024AF1571D96E25FBDC7BD /* SystemConfiguration.framework in Frameworks */,
 				7E0E52D89107A801AD87E261 /* UIKit.framework in Frameworks */,
 				3C15E4CA94DE0397D1762460 /* WebKit.framework in Frameworks */,
-				4A10C101B23807850E085625 /* CallKit.framework in Frameworks */,
-				4A10C103B23807850E085625 /* AVFAudio.framework in Frameworks */,
-				4A10C105B23807850E085625 /* Network.framework in Frameworks */,
-				6B30B015B23807850E085625 /* WidgetKit.framework in Frameworks */,
-				6B30B016B23807850E085625 /* AppIntents.framework in Frameworks */,
+				AEB428DB7DF06D1338BB0CEA /* WidgetKit.framework in Frameworks */,
+				CC6B8F529B96E92DBEEAD3DC /* AppIntents.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		C7C5F1A095C508768627667D /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				67795506DE4894644C03472F /* WidgetKit.framework in Frameworks */,
+				E8E056A2B21E5D5074B66464 /* SwiftUI.framework in Frameworks */,
+				28D0A49F13BEE8D349786D9C /* AppIntents.framework in Frameworks */,
+				18B32459C29B74A064F61418 /* Security.framework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
+		0703F9B6E95936F58DCC3D0D /* point */ = {
+			isa = PBXGroup;
+			children = (
+				1679B31B13DF318603B096CA /* machine.rs */,
+				E7741CABCD411060AC0D90FF /* macos.rs */,
+				BCC19D8A5B3E8CA272EA5BE6 /* mod.rs */,
+				420FDD13DC55E9299655F1D6 /* other.rs */,
+			);
+			path = point;
+			sourceTree = "<group>";
+		};
 		1932459B89178EA383CD968A /* Externals */ = {
 			isa = PBXGroup;
 			children = (
@@ -187,23 +270,37 @@
 		37AC4316E01154E7B0B571E9 /* Frameworks */ = {
 			isa = PBXGroup;
 			children = (
+				7605181881E4E1025980361B /* AppIntents.framework */,
+				8ED3428ED8A5FFD37EE13D0B /* AuthenticationServices.framework */,
+				17B601E512A2AC091D1A9C3C /* AVFAudio.framework */,
+				37C268F0B4827300EFD09F4C /* CallKit.framework */,
 				A7C57ACD09B24C3F2EC238B5 /* CoreGraphics.framework */,
-				6B5C9D3E2F40618293A4B5C6 /* GameController.framework */,
+				4D0DE876BC9CE241DBD60646 /* GameController.framework */,
+				1CD304640475FB8424DDC7E7 /* JavaScriptCore.framework */,
 				74836CA5EB5832243D76DD9D /* libapp.a */,
 				23E1972A7910727CF7C54324 /* Metal.framework */,
 				B5A564FE39B13DCF7BBDE23A /* MetalKit.framework */,
+				085A9097084A4A67A2E22726 /* Network.framework */,
 				B688B5D5355279C31E8EC1FF /* QuartzCore.framework */,
+				296F98A6169C5CFA36F19965 /* SafariServices.framework */,
 				3F38D13C8F6223C6A627F2F0 /* Security.framework */,
+				85107A8C521798A5B8C83589 /* SwiftUI.framework */,
+				0F72CECF23FD286592B54CAA /* SystemConfiguration.framework */,
 				C1884EE328BA41280C18F605 /* UIKit.framework */,
+				32102CDBA227E282EE926FE7 /* UserNotifications.framework */,
 				7A2559D9FA42404B609B8ACF /* WebKit.framework */,
-				4A10C102B23807850E085625 /* CallKit.framework */,
-				4A10C104B23807850E085625 /* AVFAudio.framework */,
-				4A10C106B23807850E085625 /* Network.framework */,
-				6B30F016B23807850E085625 /* WidgetKit.framework */,
-				6B30F017B23807850E085625 /* AppIntents.framework */,
-				6B30F018B23807850E085625 /* SwiftUI.framework */,
+				895A35BB2B6E337D34788956 /* WidgetKit.framework */,
 			);
 			name = Frameworks;
+			sourceTree = "<group>";
+		};
+		41003725BAC0992F8FF27A5A /* NotificationServiceExtension */ = {
+			isa = PBXGroup;
+			children = (
+				C6052B6715A866E3B7283961 /* NotificationPayloadProcessor.swift */,
+				5B89D1C2D68FD186A53EC0B1 /* NotificationService.swift */,
+			);
+			path = NotificationServiceExtension;
 			sourceTree = "<group>";
 		};
 		54135A990838018DAC461EAA /* Sources */ = {
@@ -212,39 +309,6 @@
 				F4A1F3984D538F7D05B11838 /* desktop */,
 			);
 			path = Sources;
-			sourceTree = "<group>";
-		};
-		5A20G001B23807850E085625 /* ShareExtension */ = {
-			isa = PBXGroup;
-			children = (
-				5A20F001B23807850E085625 /* ShareQueueStore.swift */,
-				5A20F002B23807850E085625 /* ShareAttachmentLoader.swift */,
-				5A20F003B23807850E085625 /* ShareSheetView.swift */,
-				5A20F004B23807850E085625 /* ShareViewController.swift */,
-				5A20F005B23807850E085625 /* Info.plist */,
-				5A20F006B23807850E085625 /* ShareExtension.entitlements */,
-			);
-			path = ShareExtension;
-			sourceTree = "<group>";
-		};
-		6B30G001B23807850E085625 /* WidgetExtension */ = {
-			isa = PBXGroup;
-			children = (
-				6B30F001B23807850E085625 /* WidgetContract.swift */,
-				6B30F002B23807850E085625 /* WidgetStore.swift */,
-				6B30F003B23807850E085625 /* WidgetMailboxCrypto.swift */,
-				6B30F004B23807850E085625 /* WidgetKeychainStore.swift */,
-				6B30F005B23807850E085625 /* WidgetMailboxClient.swift */,
-				6B30F006B23807850E085625 /* WidgetSharedOpenIntent.swift */,
-				6B30F007B23807850E085625 /* WidgetIntents.swift */,
-				6B30F008B23807850E085625 /* WidgetTheme.swift */,
-				6B30F009B23807850E085625 /* WidgetRenderer.swift */,
-				6B30F010B23807850E085625 /* TheuthWidgets.swift */,
-				6B30F011B23807850E085625 /* WidgetPreviews.swift */,
-				6B30F012B23807850E085625 /* Info.plist */,
-				6B30F013B23807850E085625 /* WidgetExtension.entitlements */,
-			);
-			path = WidgetExtension;
 			sourceTree = "<group>";
 		};
 		609601DF1C93CF5931ED567F /* bindings */ = {
@@ -264,24 +328,98 @@
 			path = desktop_iOS;
 			sourceTree = "<group>";
 		};
+		ACD1A64970643D99E34E8261 /* island */ = {
+			isa = PBXGroup;
+			children = (
+				4AAB517178D10EBF7D82FD56 /* linux.rs */,
+				A504A34DF1445FC041FEBD9F /* macos.rs */,
+				E175046E919934454466A0DF /* mod.rs */,
+				0E8E04D8BA90E6B63165CD98 /* windows.rs */,
+			);
+			path = island;
+			sourceTree = "<group>";
+		};
 		B1A9BBC1AE544095187300B1 /* src */ = {
 			isa = PBXGroup;
 			children = (
+				326BADC4E64B88A3589D30E5 /* apple_cookies.rs */,
+				26FEFE068A03A34A80431603 /* apple_tile.rs */,
+				D7FF8CCE91B072462B57DF55 /* asset.rs */,
 				D67C1DD74A7D5195F4BD59E2 /* commands.rs */,
+				15C358E5365302C492CB4E6A /* desktop_zoom.rs */,
+				AFF332D67D1B2176B38F879D /* dock.rs */,
+				B530B0624E7F27C23FFF6779 /* ios_audio.rs */,
+				2ACD42DAC5B46EBBB69B506B /* ios_auth.rs */,
+				AD5AAB80B07C9AE67A5D89E0 /* ios_call.rs */,
+				7302F39AEE0D699EDE0CB501 /* ios_engine.rs */,
+				315A85885E7A46B19433B7D3 /* ios_keyboard.rs */,
+				A1C212A7C0A5AF715CD9E5A3 /* ios_share_queue.rs */,
+				F4FB32F931B8182D62AE9226 /* ios_voice.rs */,
+				7F557A8E0F7076239C1D2C8E /* ios_webview.rs */,
+				2BED0B8EAC17449CBA007DF3 /* ios_widgets.rs */,
+				74FFF691633F8979826F76A7 /* ios_windowing.rs */,
+				AA633460F6893E758C8E8325 /* ios_zoom.rs */,
 				474EE4EB0D70231EBBF208C4 /* launch.rs */,
 				DBCA5DEB8224D47F9498CB69 /* lib.rs */,
 				D7D3B6FC6F4841F28339C9C0 /* main.rs */,
+				70BA0302C30966B49ADF578A /* menu_edit.rs */,
+				957D15785067A34537B57B50 /* menu_tile.rs */,
+				CF7ADCA4039D4BC152A14412 /* models.rs */,
+				EAC9FD1ED8CA3EB0FAE811F0 /* open_path.rs */,
+				1F5604067B4B274F3B874927 /* pages.rs */,
+				1FE26F997B7ACBC73407FA07 /* power.rs */,
+				66E3F1A908CA66AA08627027 /* quit.rs */,
+				16E2C992C2CDE8CAA8F591AA /* share.rs */,
+				5526619489FAA5BF0CA26C6D /* sso.rs */,
+				39740F8572D301BD0E9F5F8C /* update.rs */,
+				499FEEB12E783A3C43E452A6 /* web_rules.rs */,
+				03FE7EF9CD9728418655D003 /* webview.rs */,
+				D8D75BBC718A2D24DC29EF9B /* window_driver.rs */,
+				7B926458730102354CC0E503 /* window_glass.rs */,
+				FEA44D8DAE635A787C329EBB /* companion */,
+				ACD1A64970643D99E34E8261 /* island */,
+				0703F9B6E95936F58DCC3D0D /* point */,
 			);
 			name = src;
 			path = ../../src;
+			sourceTree = "<group>";
+		};
+		BC02C0B2C8AE9CC5B187E2E1 /* WidgetExtension */ = {
+			isa = PBXGroup;
+			children = (
+				992C09F9C037194A37E10A40 /* TheuthWidgets.swift */,
+				500825AFBA322AAE4A5840C6 /* WidgetContract.swift */,
+				0F56FA8F058AF23A4F837D4E /* WidgetIntents.swift */,
+				E425DF114410BE4D66729BB0 /* WidgetKeychainStore.swift */,
+				16BF751323E0CA677F518935 /* WidgetMailboxClient.swift */,
+				380FD83E1E4D1AF8B3CE3BF3 /* WidgetMailboxCrypto.swift */,
+				453C6EA2F7F692CF2B1E769B /* WidgetPreviews.swift */,
+				24BC4B87BF3D477E4CA6B38B /* WidgetRenderer.swift */,
+				6EA4C555B63F72CFADB2BEFA /* WidgetSharedOpenIntent.swift */,
+				22B2E5190860764B36AFB467 /* WidgetStore.swift */,
+				2129262AE4BF0CDA56C18EFF /* WidgetTheme.swift */,
+			);
+			path = WidgetExtension;
+			sourceTree = "<group>";
+		};
+		BE81485482F965FF552123D2 /* ShareExtension */ = {
+			isa = PBXGroup;
+			children = (
+				AD76E8711F7E1A2293FC0E36 /* ShareAttachmentLoader.swift */,
+				0AE47361776316530DE60A9B /* ShareQueueStore.swift */,
+				4EAD2302A33CEBE702BE3AD6 /* ShareSheetView.swift */,
+				E9739AB18E5CC72BA838A192 /* ShareViewController.swift */,
+			);
+			path = ShareExtension;
 			sourceTree = "<group>";
 		};
 		C422CF061E3084F9C77E371F /* Products */ = {
 			isa = PBXGroup;
 			children = (
 				93E9AA452B776C93B2E558EB /* desktop_iOS.app */,
-				5A20F007B23807850E085625 /* ShareExtension.appex */,
-				6B30F014B23807850E085625 /* WidgetExtension.appex */,
+				40608DCF9D40A5AC69008D3F /* NotificationServiceExtension.appex */,
+				D0EE7E0396E96D8B1A58BBD1 /* ShareExtension.appex */,
+				C4370B0C0CF539F3B494064B /* WidgetExtension.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -293,11 +431,12 @@
 				5D9B1A5350D90F61AD5C52B0 /* Assets.xcassets */,
 				7A35E7E59E2418667E34196C /* LaunchScreen.storyboard */,
 				85D78550EE8411A7A8FB55EA /* desktop_iOS */,
-				5A20G001B23807850E085625 /* ShareExtension */,
-				6B30G001B23807850E085625 /* WidgetExtension */,
 				1932459B89178EA383CD968A /* Externals */,
+				41003725BAC0992F8FF27A5A /* NotificationServiceExtension */,
+				BE81485482F965FF552123D2 /* ShareExtension */,
 				54135A990838018DAC461EAA /* Sources */,
 				B1A9BBC1AE544095187300B1 /* src */,
+				BC02C0B2C8AE9CC5B187E2E1 /* WidgetExtension */,
 				37AC4316E01154E7B0B571E9 /* Frameworks */,
 				C422CF061E3084F9C77E371F /* Products */,
 			);
@@ -306,44 +445,36 @@
 		F4A1F3984D538F7D05B11838 /* desktop */ = {
 			isa = PBXGroup;
 			children = (
+				B26DF76D75E3F29540CBB142 /* AudioHostBridge.swift */,
 				94E8CA94E8B2A7BC7F1B7394 /* main.mm */,
-				6B30F015B23807850E085625 /* WidgetHostBridge.swift */,
+				02EC7447EB368E97317C1A07 /* WidgetHostBridge.swift */,
 				609601DF1C93CF5931ED567F /* bindings */,
 			);
 			path = desktop;
 			sourceTree = "<group>";
 		};
+		FEA44D8DAE635A787C329EBB /* companion */ = {
+			isa = PBXGroup;
+			children = (
+				B5088C5B31C6052C154A88B0 /* login_item.rs */,
+				EC191C3D2B3BF5E7BB43636B /* macos.rs */,
+				D6196161D9FC7E6981D1A302 /* mod.rs */,
+				605F62901602C42D7EFA4B3E /* other.rs */,
+				4BD92CF057CA83E8F06F012A /* windows.rs */,
+			);
+			path = companion;
+			sourceTree = "<group>";
+		};
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
-		5A20T001B23807850E085625 /* ShareExtension */ = {
+		8FEDED7BA7DD9989E85CCDA0 /* WidgetExtension */ = {
 			isa = PBXNativeTarget;
-			buildConfigurationList = 5A20L001B23807850E085625 /* Build configuration list for PBXNativeTarget "ShareExtension" */;
+			buildConfigurationList = 3A083ACB673E20A797F5CB95 /* Build configuration list for PBXNativeTarget "WidgetExtension" */;
 			buildPhases = (
-				5A20S001B23807850E085625 /* Sources */,
-				5A20F101B23807850E085625 /* Frameworks */,
-				5A20R001B23807850E085625 /* Resources */,
-				5A20S002B23807850E085625 /* Sync Version From App */,
-			);
-			buildRules = (
-			);
-			dependencies = (
-			);
-			name = ShareExtension;
-			packageProductDependencies = (
-			);
-			productName = ShareExtension;
-			productReference = 5A20F007B23807850E085625 /* ShareExtension.appex */;
-			productType = "com.apple.product-type.app-extension";
-		};
-		6B30T001B23807850E085625 /* WidgetExtension */ = {
-			isa = PBXNativeTarget;
-			buildConfigurationList = 6B30L001B23807850E085625 /* Build configuration list for PBXNativeTarget "WidgetExtension" */;
-			buildPhases = (
-				6B30S001B23807850E085625 /* Sources */,
-				6B30F101B23807850E085625 /* Frameworks */,
-				6B30R001B23807850E085625 /* Resources */,
-				6B30S002B23807850E085625 /* Sync Version From App */,
+				F167059D8A8ACBA94A08468A /* Sources */,
+				FF3CD4CC76C64F56AF831C06 /* Sync Version From App */,
+				C7C5F1A095C508768627667D /* Frameworks */,
 			);
 			buildRules = (
 			);
@@ -353,7 +484,44 @@
 			packageProductDependencies = (
 			);
 			productName = WidgetExtension;
-			productReference = 6B30F014B23807850E085625 /* WidgetExtension.appex */;
+			productReference = C4370B0C0CF539F3B494064B /* WidgetExtension.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+		9B0062C4F4FF9AF528D9F536 /* NotificationServiceExtension */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = EE8CF14458E09E4F21418B95 /* Build configuration list for PBXNativeTarget "NotificationServiceExtension" */;
+			buildPhases = (
+				F20569B94167ED41B627C76F /* Sources */,
+				A72D43C7221803BE98BB3783 /* Sync Version From App */,
+				59E8F3C1AFD4A77D32E22FD7 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = NotificationServiceExtension;
+			packageProductDependencies = (
+			);
+			productName = NotificationServiceExtension;
+			productReference = 40608DCF9D40A5AC69008D3F /* NotificationServiceExtension.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+		B7146E0765A87B5A1471FB9D /* ShareExtension */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = E960FA758D476A411018778C /* Build configuration list for PBXNativeTarget "ShareExtension" */;
+			buildPhases = (
+				BDE892B54292415924B7F996 /* Sources */,
+				F26CD6613864C5AB6187E8C2 /* Sync Version From App */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = ShareExtension;
+			packageProductDependencies = (
+			);
+			productName = ShareExtension;
+			productReference = D0EE7E0396E96D8B1A58BBD1 /* ShareExtension.appex */;
 			productType = "com.apple.product-type.app-extension";
 		};
 		E00BC70545A075F4DB9E884E /* desktop_iOS */ = {
@@ -364,13 +532,14 @@
 				8F89C6E351EAB27521F8F05F /* Sources */,
 				B64B01DF431F1EF487E8B76F /* Resources */,
 				9483EBEA59915E4DC6B20D7B /* Frameworks */,
-				5A20C001B23807850E085625 /* Embed Foundation Extensions */,
+				A8A471F59C99879D9071B1F8 /* Embed Foundation Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
-				5A20D001B23807850E085625 /* PBXTargetDependency */,
-				6B30D001B23807850E085625 /* PBXTargetDependency */,
+				CE87932B7BC8A68265E071EC /* PBXTargetDependency */,
+				2C845713A1136D0FEB111F2A /* PBXTargetDependency */,
+				B3030A13512F2D5A18C8B81E /* PBXTargetDependency */,
 			);
 			name = desktop_iOS;
 			packageProductDependencies = (
@@ -388,11 +557,15 @@
 				BuildIndependentTargetsInParallel = YES;
 				LastUpgradeCheck = 1430;
 				TargetAttributes = {
-					5A20T001B23807850E085625 = {
+					8FEDED7BA7DD9989E85CCDA0 = {
 						DevelopmentTeam = 8H548FVL95;
 						ProvisioningStyle = Automatic;
 					};
-					6B30T001B23807850E085625 = {
+					9B0062C4F4FF9AF528D9F536 = {
+						DevelopmentTeam = 8H548FVL95;
+						ProvisioningStyle = Automatic;
+					};
+					B7146E0765A87B5A1471FB9D = {
 						DevelopmentTeam = 8H548FVL95;
 						ProvisioningStyle = Automatic;
 					};
@@ -416,27 +589,14 @@
 			projectRoot = "";
 			targets = (
 				E00BC70545A075F4DB9E884E /* desktop_iOS */,
-				5A20T001B23807850E085625 /* ShareExtension */,
-				6B30T001B23807850E085625 /* WidgetExtension */,
+				B7146E0765A87B5A1471FB9D /* ShareExtension */,
+				8FEDED7BA7DD9989E85CCDA0 /* WidgetExtension */,
+				9B0062C4F4FF9AF528D9F536 /* NotificationServiceExtension */,
 			);
 		};
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
-		5A20R001B23807850E085625 /* Resources */ = {
-			isa = PBXResourcesBuildPhase;
-			buildActionMask = 2147483647;
-			files = (
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-		};
-		6B30R001B23807850E085625 /* Resources */ = {
-			isa = PBXResourcesBuildPhase;
-			buildActionMask = 2147483647;
-			files = (
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-		};
 		B64B01DF431F1EF487E8B76F /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -471,7 +631,7 @@
 			shellPath = /bin/sh;
 			shellScript = "cargo tauri ios xcode-script -v --platform ${PLATFORM_DISPLAY_NAME:?} --sdk-root ${SDKROOT:?} --framework-search-paths \"${FRAMEWORK_SEARCH_PATHS:?}\" --header-search-paths \"${HEADER_SEARCH_PATHS:?}\" --gcc-preprocessor-definitions \"${GCC_PREPROCESSOR_DEFINITIONS:-}\" --configuration ${CONFIGURATION:?} ${FORCE_COLOR} ${ARCHS:?}";
 		};
-		5A20S002B23807850E085625 /* Sync Version From App */ = {
+		A72D43C7221803BE98BB3783 /* Sync Version From App */ = {
 			isa = PBXShellScriptBuildPhase;
 			alwaysOutOfDate = 1;
 			buildActionMask = 2147483647;
@@ -489,9 +649,9 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "set -eu\nAPP_PLIST=\"${SRCROOT}/desktop_iOS/Info.plist\"\nEXT_PLIST=\"${TARGET_BUILD_DIR}/${INFOPLIST_PATH}\"\nif [ -f \"$APP_PLIST\" ] && [ -f \"$EXT_PLIST\" ]; then\n  SHORT_VER=\"$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' \"$APP_PLIST\")\"\n  BUILD_VER=\"$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' \"$APP_PLIST\")\"\n  /usr/libexec/PlistBuddy -c \"Set :CFBundleShortVersionString ${SHORT_VER}\" \"$EXT_PLIST\"\n  /usr/libexec/PlistBuddy -c \"Set :CFBundleVersion ${BUILD_VER}\" \"$EXT_PLIST\"\nfi\n";
+			shellScript = "set -euo pipefail\nAPP_PLIST=\"${SRCROOT}/desktop_iOS/Info.plist\"\nEXT_PLIST=\"${TARGET_BUILD_DIR}/${INFOPLIST_PATH}\"\nif [ -f \"$APP_PLIST\" ] && [ -f \"$EXT_PLIST\" ]; then\n  SHORT_VER=\"$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' \"$APP_PLIST\")\"\n  BUILD_VER=\"$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' \"$APP_PLIST\")\"\n  /usr/libexec/PlistBuddy -c \"Set :CFBundleShortVersionString ${SHORT_VER}\" \"$EXT_PLIST\"\n  /usr/libexec/PlistBuddy -c \"Set :CFBundleVersion ${BUILD_VER}\" \"$EXT_PLIST\"\nfi\n";
 		};
-		6B30S002B23807850E085625 /* Sync Version From App */ = {
+		F26CD6613864C5AB6187E8C2 /* Sync Version From App */ = {
 			isa = PBXShellScriptBuildPhase;
 			alwaysOutOfDate = 1;
 			buildActionMask = 2147483647;
@@ -509,66 +669,157 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "set -eu\nAPP_PLIST=\"${SRCROOT}/desktop_iOS/Info.plist\"\nEXT_PLIST=\"${TARGET_BUILD_DIR}/${INFOPLIST_PATH}\"\nif [ -f \"$APP_PLIST\" ] && [ -f \"$EXT_PLIST\" ]; then\n  SHORT_VER=\"$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' \"$APP_PLIST\")\"\n  BUILD_VER=\"$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' \"$APP_PLIST\")\"\n  /usr/libexec/PlistBuddy -c \"Set :CFBundleShortVersionString ${SHORT_VER}\" \"$EXT_PLIST\"\n  /usr/libexec/PlistBuddy -c \"Set :CFBundleVersion ${BUILD_VER}\" \"$EXT_PLIST\"\nfi\n";
+			shellScript = "set -euo pipefail\nAPP_PLIST=\"${SRCROOT}/desktop_iOS/Info.plist\"\nEXT_PLIST=\"${TARGET_BUILD_DIR}/${INFOPLIST_PATH}\"\nif [ -f \"$APP_PLIST\" ] && [ -f \"$EXT_PLIST\" ]; then\n  SHORT_VER=\"$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' \"$APP_PLIST\")\"\n  BUILD_VER=\"$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' \"$APP_PLIST\")\"\n  /usr/libexec/PlistBuddy -c \"Set :CFBundleShortVersionString ${SHORT_VER}\" \"$EXT_PLIST\"\n  /usr/libexec/PlistBuddy -c \"Set :CFBundleVersion ${BUILD_VER}\" \"$EXT_PLIST\"\nfi\n";
+		};
+		FF3CD4CC76C64F56AF831C06 /* Sync Version From App */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+				"$(SRCROOT)/desktop_iOS/Info.plist",
+			);
+			name = "Sync Version From App";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "set -euo pipefail\nAPP_PLIST=\"${SRCROOT}/desktop_iOS/Info.plist\"\nEXT_PLIST=\"${TARGET_BUILD_DIR}/${INFOPLIST_PATH}\"\nif [ -f \"$APP_PLIST\" ] && [ -f \"$EXT_PLIST\" ]; then\n  SHORT_VER=\"$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' \"$APP_PLIST\")\"\n  BUILD_VER=\"$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' \"$APP_PLIST\")\"\n  /usr/libexec/PlistBuddy -c \"Set :CFBundleShortVersionString ${SHORT_VER}\" \"$EXT_PLIST\"\n  /usr/libexec/PlistBuddy -c \"Set :CFBundleVersion ${BUILD_VER}\" \"$EXT_PLIST\"\nfi\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
-		5A20S001B23807850E085625 /* Sources */ = {
-			isa = PBXSourcesBuildPhase;
-			buildActionMask = 2147483647;
-			files = (
-				5A20B001B23807850E085625 /* ShareQueueStore.swift in Sources */,
-				5A20B002B23807850E085625 /* ShareAttachmentLoader.swift in Sources */,
-				5A20B003B23807850E085625 /* ShareSheetView.swift in Sources */,
-				5A20B004B23807850E085625 /* ShareViewController.swift in Sources */,
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-		};
-		6B30S001B23807850E085625 /* Sources */ = {
-			isa = PBXSourcesBuildPhase;
-			buildActionMask = 2147483647;
-			files = (
-				6B30B001B23807850E085625 /* WidgetContract.swift in Sources */,
-				6B30B002B23807850E085625 /* WidgetStore.swift in Sources */,
-				6B30B003B23807850E085625 /* WidgetMailboxCrypto.swift in Sources */,
-				6B30B004B23807850E085625 /* WidgetKeychainStore.swift in Sources */,
-				6B30B005B23807850E085625 /* WidgetMailboxClient.swift in Sources */,
-				6B30B006B23807850E085625 /* WidgetSharedOpenIntent.swift in Sources */,
-				6B30B007B23807850E085625 /* WidgetIntents.swift in Sources */,
-				6B30B008B23807850E085625 /* WidgetTheme.swift in Sources */,
-				6B30B009B23807850E085625 /* WidgetRenderer.swift in Sources */,
-				6B30B010B23807850E085625 /* TheuthWidgets.swift in Sources */,
-				6B30B011B23807850E085625 /* WidgetPreviews.swift in Sources */,
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-		};
 		8F89C6E351EAB27521F8F05F /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				EAF8B01E907A66928682CE26 /* AudioHostBridge.swift in Sources */,
+				029439A042E65A509669D8D6 /* WidgetHostBridge.swift in Sources */,
+				E55034D148150D6E3363AE33 /* WidgetSharedOpenIntent.swift in Sources */,
 				AE054C7456CE7E64E7DB79EC /* main.mm in Sources */,
-				6B30B013B23807850E085625 /* WidgetHostBridge.swift in Sources */,
-				6B30B014B23807850E085625 /* WidgetSharedOpenIntent.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		BDE892B54292415924B7F996 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				2190FFBEE7864E39FEB4EFD6 /* ShareAttachmentLoader.swift in Sources */,
+				D72C8D27677C4B2FBBD7A236 /* ShareQueueStore.swift in Sources */,
+				2BC91C979ECBEE559F3FA242 /* ShareSheetView.swift in Sources */,
+				5805D892F8407859FD11AE09 /* ShareViewController.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		F167059D8A8ACBA94A08468A /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				4D2E8FF94FA4F322A7AB0359 /* TheuthWidgets.swift in Sources */,
+				B97DDDE55D96CA188DFFBB3A /* WidgetContract.swift in Sources */,
+				AFC2B043E004ECF04C8AFBA5 /* WidgetIntents.swift in Sources */,
+				7601EB0F7D67DFE86367F904 /* WidgetKeychainStore.swift in Sources */,
+				462F667C7E168D68DA61895F /* WidgetMailboxClient.swift in Sources */,
+				84F15FF331FCF42CFA8A7CE2 /* WidgetMailboxCrypto.swift in Sources */,
+				E975E4A311224C5E0FEFD331 /* WidgetPreviews.swift in Sources */,
+				A743E6DF8A4685DF4BFE411D /* WidgetRenderer.swift in Sources */,
+				76D7F01ABD87D7030DD9B6EF /* WidgetSharedOpenIntent.swift in Sources */,
+				308834A567B0E477370057DE /* WidgetStore.swift in Sources */,
+				FA6864655E32F80ED626E49F /* WidgetTheme.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		F20569B94167ED41B627C76F /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				D680F53D53741991C8C7B0C5 /* NotificationPayloadProcessor.swift in Sources */,
+				23F8BCF6041FAECA8BC3F113 /* NotificationService.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
-		5A20D001B23807850E085625 /* PBXTargetDependency */ = {
+		2C845713A1136D0FEB111F2A /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
-			target = 5A20T001B23807850E085625 /* ShareExtension */;
-			targetProxy = 5A20P001B23807850E085625 /* PBXContainerItemProxy */;
+			target = 8FEDED7BA7DD9989E85CCDA0 /* WidgetExtension */;
+			targetProxy = 661F12FA6C5F920F26C1CDAD /* PBXContainerItemProxy */;
 		};
-		6B30D001B23807850E085625 /* PBXTargetDependency */ = {
+		B3030A13512F2D5A18C8B81E /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
-			target = 6B30T001B23807850E085625 /* WidgetExtension */;
-			targetProxy = 6B30P001B23807850E085625 /* PBXContainerItemProxy */;
+			target = 9B0062C4F4FF9AF528D9F536 /* NotificationServiceExtension */;
+			targetProxy = 015A8D91F743F7AEF1040BC1 /* PBXContainerItemProxy */;
+		};
+		CE87932B7BC8A68265E071EC /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = B7146E0765A87B5A1471FB9D /* ShareExtension */;
+			targetProxy = 5EA2F9720D37FBAD60507D8A /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
+		0B4C9DDF124A0EB7AC58C587 /* release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				ARCHS = (
+					arm64,
+				);
+				CODE_SIGN_ENTITLEMENTS = WidgetExtension/WidgetExtension.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = 8H548FVL95;
+				ENABLE_BITCODE = NO;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				"EXCLUDED_ARCHS[sdk=iphoneos*]" = x86_64;
+				INFOPLIST_FILE = WidgetExtension/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.4;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = io.theuth.ios.WidgetExtension;
+				PRODUCT_NAME = WidgetExtension;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = release;
+		};
+		1F0B36013FF58C1404647C88 /* debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				ARCHS = (
+					arm64,
+				);
+				CODE_SIGN_ENTITLEMENTS = NotificationServiceExtension/NotificationServiceExtension.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = 8H548FVL95;
+				ENABLE_BITCODE = NO;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				"EXCLUDED_ARCHS[sdk=iphoneos*]" = x86_64;
+				INFOPLIST_FILE = NotificationServiceExtension/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.4;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = io.theuth.ios.NotificationServiceExtension;
+				PRODUCT_NAME = NotificationServiceExtension;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = debug;
+		};
 		2A0432AE9EC6018B075ED3E7 /* release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -622,6 +873,34 @@
 				SWIFT_COMPILATION_MODE = wholemodule;
 				SWIFT_OPTIMIZATION_LEVEL = "-O";
 				SWIFT_VERSION = 5.0;
+			};
+			name = release;
+		};
+		550DD39821B5E31940D6A293 /* release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				ARCHS = (
+					arm64,
+				);
+				CODE_SIGN_ENTITLEMENTS = ShareExtension/ShareExtension.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = 8H548FVL95;
+				ENABLE_BITCODE = NO;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				"EXCLUDED_ARCHS[sdk=iphoneos*]" = x86_64;
+				INFOPLIST_FILE = ShareExtension/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.4;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = io.theuth.ios.ShareExtension;
+				PRODUCT_NAME = ShareExtension;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = release;
 		};
@@ -688,7 +967,7 @@
 			};
 			name = debug;
 		};
-		5A20X001B23807850E085625 /* debug */ = {
+		68E3F2CC399AE3BFE4079C91 /* debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
@@ -709,100 +988,12 @@
 					"@executable_path/../../Frameworks",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = io.theuth.ios.ShareExtension;
-				PRODUCT_NAME = "$(TARGET_NAME)";
+				PRODUCT_NAME = ShareExtension;
 				SDKROOT = iphoneos;
 				SKIP_INSTALL = YES;
-				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = debug;
-		};
-		5A20X002B23807850E085625 /* release */ = {
-			isa = XCBuildConfiguration;
-			buildSettings = {
-				APPLICATION_EXTENSION_API_ONLY = YES;
-				ARCHS = (
-					arm64,
-				);
-				CODE_SIGN_ENTITLEMENTS = ShareExtension/ShareExtension.entitlements;
-				CODE_SIGN_STYLE = Automatic;
-				DEVELOPMENT_TEAM = 8H548FVL95;
-				ENABLE_BITCODE = NO;
-				ENABLE_USER_SCRIPT_SANDBOXING = NO;
-				"EXCLUDED_ARCHS[sdk=iphoneos*]" = x86_64;
-				INFOPLIST_FILE = ShareExtension/Info.plist;
-				IPHONEOS_DEPLOYMENT_TARGET = 17.4;
-				LD_RUNPATH_SEARCH_PATHS = (
-					"$(inherited)",
-					"@executable_path/Frameworks",
-					"@executable_path/../../Frameworks",
-				);
-				PRODUCT_BUNDLE_IDENTIFIER = io.theuth.ios.ShareExtension;
-				PRODUCT_NAME = "$(TARGET_NAME)";
-				SDKROOT = iphoneos;
-				SKIP_INSTALL = YES;
-				SWIFT_VERSION = 5.0;
-				TARGETED_DEVICE_FAMILY = "1,2";
-			};
-			name = release;
-		};
-		6B30X001B23807850E085625 /* debug */ = {
-			isa = XCBuildConfiguration;
-			buildSettings = {
-				APPLICATION_EXTENSION_API_ONLY = YES;
-				ARCHS = (
-					arm64,
-				);
-				CODE_SIGN_ENTITLEMENTS = WidgetExtension/WidgetExtension.entitlements;
-				CODE_SIGN_STYLE = Automatic;
-				DEVELOPMENT_TEAM = 8H548FVL95;
-				ENABLE_BITCODE = NO;
-				ENABLE_USER_SCRIPT_SANDBOXING = NO;
-				"EXCLUDED_ARCHS[sdk=iphoneos*]" = x86_64;
-				INFOPLIST_FILE = WidgetExtension/Info.plist;
-				IPHONEOS_DEPLOYMENT_TARGET = 17.4;
-				LD_RUNPATH_SEARCH_PATHS = (
-					"$(inherited)",
-					"@executable_path/Frameworks",
-					"@executable_path/../../Frameworks",
-				);
-				PRODUCT_BUNDLE_IDENTIFIER = io.theuth.ios.WidgetExtension;
-				PRODUCT_NAME = "$(TARGET_NAME)";
-				SDKROOT = iphoneos;
-				SKIP_INSTALL = YES;
-				SWIFT_VERSION = 5.0;
-				TARGETED_DEVICE_FAMILY = "1,2";
-			};
-			name = debug;
-		};
-		6B30X002B23807850E085625 /* release */ = {
-			isa = XCBuildConfiguration;
-			buildSettings = {
-				APPLICATION_EXTENSION_API_ONLY = YES;
-				ARCHS = (
-					arm64,
-				);
-				CODE_SIGN_ENTITLEMENTS = WidgetExtension/WidgetExtension.entitlements;
-				CODE_SIGN_STYLE = Automatic;
-				DEVELOPMENT_TEAM = 8H548FVL95;
-				ENABLE_BITCODE = NO;
-				ENABLE_USER_SCRIPT_SANDBOXING = NO;
-				"EXCLUDED_ARCHS[sdk=iphoneos*]" = x86_64;
-				INFOPLIST_FILE = WidgetExtension/Info.plist;
-				IPHONEOS_DEPLOYMENT_TARGET = 17.4;
-				LD_RUNPATH_SEARCH_PATHS = (
-					"$(inherited)",
-					"@executable_path/Frameworks",
-					"@executable_path/../../Frameworks",
-				);
-				PRODUCT_BUNDLE_IDENTIFIER = io.theuth.ios.WidgetExtension;
-				PRODUCT_NAME = "$(TARGET_NAME)";
-				SDKROOT = iphoneos;
-				SKIP_INSTALL = YES;
-				SWIFT_VERSION = 5.0;
-				TARGETED_DEVICE_FAMILY = "1,2";
-			};
-			name = release;
 		};
 		89BFE0456FD8C99ABDA655C3 /* release */ = {
 			isa = XCBuildConfiguration;
@@ -814,7 +1005,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = desktop_iOS/desktop_iOS.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				DEVELOPMENT_TEAM = "8H548FVL95";
+				DEVELOPMENT_TEAM = 8H548FVL95;
 				ENABLE_BITCODE = NO;
 				"EXCLUDED_ARCHS[sdk=iphoneos*]" = x86_64;
 				FRAMEWORK_SEARCH_PATHS = (
@@ -828,22 +1019,39 @@
 				);
 				"LIBRARY_SEARCH_PATHS[arch=arm64]" = "$(inherited) $(PROJECT_DIR)/Externals/arm64/$(CONFIGURATION) $(SDKROOT)/usr/lib/swift $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/$(PLATFORM_NAME) $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-5.0/$(PLATFORM_NAME)";
 				"LIBRARY_SEARCH_PATHS[arch=x86_64]" = "$(inherited) $(PROJECT_DIR)/Externals/x86_64/$(CONFIGURATION) $(SDKROOT)/usr/lib/swift $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/$(PLATFORM_NAME) $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-5.0/$(PLATFORM_NAME)";
-				OTHER_LDFLAGS = (
-					"$(inherited)",
-					"-framework",
-					AuthenticationServices,
-					"-framework",
-					JavaScriptCore,
-					"-framework",
-					SafariServices,
-					"-framework",
-					SystemConfiguration,
-				);
 				PRODUCT_BUNDLE_IDENTIFIER = io.theuth.ios;
-				PRODUCT_NAME = "theuth";
+				PRODUCT_NAME = theuth;
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";
 				VALID_ARCHS = arm64;
+			};
+			name = release;
+		};
+		8FE30CC31B610F8BE38F549C /* release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				ARCHS = (
+					arm64,
+				);
+				CODE_SIGN_ENTITLEMENTS = NotificationServiceExtension/NotificationServiceExtension.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = 8H548FVL95;
+				ENABLE_BITCODE = NO;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				"EXCLUDED_ARCHS[sdk=iphoneos*]" = x86_64;
+				INFOPLIST_FILE = NotificationServiceExtension/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.4;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = io.theuth.ios.NotificationServiceExtension;
+				PRODUCT_NAME = NotificationServiceExtension;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = release;
 		};
@@ -857,7 +1065,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = desktop_iOS/desktop_iOS.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				DEVELOPMENT_TEAM = "8H548FVL95";
+				DEVELOPMENT_TEAM = 8H548FVL95;
 				ENABLE_BITCODE = NO;
 				"EXCLUDED_ARCHS[sdk=iphoneos*]" = x86_64;
 				FRAMEWORK_SEARCH_PATHS = (
@@ -871,22 +1079,39 @@
 				);
 				"LIBRARY_SEARCH_PATHS[arch=arm64]" = "$(inherited) $(PROJECT_DIR)/Externals/arm64/$(CONFIGURATION) $(SDKROOT)/usr/lib/swift $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/$(PLATFORM_NAME) $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-5.0/$(PLATFORM_NAME)";
 				"LIBRARY_SEARCH_PATHS[arch=x86_64]" = "$(inherited) $(PROJECT_DIR)/Externals/x86_64/$(CONFIGURATION) $(SDKROOT)/usr/lib/swift $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/$(PLATFORM_NAME) $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-5.0/$(PLATFORM_NAME)";
-				OTHER_LDFLAGS = (
-					"$(inherited)",
-					"-framework",
-					AuthenticationServices,
-					"-framework",
-					JavaScriptCore,
-					"-framework",
-					SafariServices,
-					"-framework",
-					SystemConfiguration,
-				);
 				PRODUCT_BUNDLE_IDENTIFIER = io.theuth.ios;
-				PRODUCT_NAME = "theuth";
+				PRODUCT_NAME = theuth;
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";
 				VALID_ARCHS = arm64;
+			};
+			name = debug;
+		};
+		C44B8BAB735B0832DFC7125D /* debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				ARCHS = (
+					arm64,
+				);
+				CODE_SIGN_ENTITLEMENTS = WidgetExtension/WidgetExtension.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = 8H548FVL95;
+				ENABLE_BITCODE = NO;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				"EXCLUDED_ARCHS[sdk=iphoneos*]" = x86_64;
+				INFOPLIST_FILE = WidgetExtension/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.4;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = io.theuth.ios.WidgetExtension;
+				PRODUCT_NAME = WidgetExtension;
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = debug;
 		};
@@ -911,20 +1136,29 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = debug;
 		};
-		5A20L001B23807850E085625 /* Build configuration list for PBXNativeTarget "ShareExtension" */ = {
+		3A083ACB673E20A797F5CB95 /* Build configuration list for PBXNativeTarget "WidgetExtension" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
-				5A20X001B23807850E085625 /* debug */,
-				5A20X002B23807850E085625 /* release */,
+				C44B8BAB735B0832DFC7125D /* debug */,
+				0B4C9DDF124A0EB7AC58C587 /* release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = debug;
 		};
-		6B30L001B23807850E085625 /* Build configuration list for PBXNativeTarget "WidgetExtension" */ = {
+		E960FA758D476A411018778C /* Build configuration list for PBXNativeTarget "ShareExtension" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
-				6B30X001B23807850E085625 /* debug */,
-				6B30X002B23807850E085625 /* release */,
+				68E3F2CC399AE3BFE4079C91 /* debug */,
+				550DD39821B5E31940D6A293 /* release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = debug;
+		};
+		EE8CF14458E09E4F21418B95 /* Build configuration list for PBXNativeTarget "NotificationServiceExtension" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				1F0B36013FF58C1404647C88 /* debug */,
+				8FE30CC31B610F8BE38F549C /* release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = debug;

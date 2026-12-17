@@ -2,9 +2,10 @@
 //!
 //! Native APNs/FCM callbacks can fire before the webview mounts and attaches its global
 //! `listen('push-token', ...)` and `listen('push-tapped', ...)` listeners. Until the frontend
-//! invokes `plugin:push|ready`, [`EventBuffer`] retains only the latest pending token and a
-//! pending tap flag without emitting. When `ready` runs, any pending `push-token` is flushed
-//! first, followed by any pending `push-tapped`, and all subsequent events emit immediately.
+//! invokes `plugin:push|ready`, [`EventBuffer`] retains only the latest pending token and
+//! pending tap/action payload without emitting. When `ready` runs, any pending `push-token`
+//! is flushed first, followed by any pending `push-tapped`, and all subsequent events emit
+//! immediately.
 
 use std::sync::Mutex;
 
@@ -13,13 +14,13 @@ use tauri::{AppHandle, Emitter, Runtime};
 
 #[cfg(any(mobile, test))]
 use crate::models::{EVENT_PUSH_TAPPED, EVENT_PUSH_TOKEN};
-use crate::models::PushTokenPayload;
+use crate::models::{PushTapPayload, PushTokenPayload};
 
 #[derive(Default)]
 struct BufferState {
     ready: bool,
     pending_token: Option<PushTokenPayload>,
-    pending_tap: bool,
+    pending_tap: Option<PushTapPayload>,
 }
 
 /// An event ready to be emitted to Tauri's global event bus.
@@ -28,8 +29,8 @@ struct BufferState {
 pub(crate) enum OutgoingEvent {
     /// Emit `push-token` with the platform registration payload.
     Token(PushTokenPayload),
-    /// Emit `push-tapped` with `{}`.
-    Tapped,
+    /// Emit `push-tapped` with the tap/action metadata payload (`{}` for zero-metadata taps).
+    Tapped(PushTapPayload),
 }
 
 /// Thread-safe cold-start event gate shared by the mobile push backends.
@@ -65,23 +66,23 @@ impl EventBuffer {
         }
     }
 
-    /// Emit `push-tapped` immediately if the frontend is ready, or record a pending tap.
+    /// Emit `push-tapped` immediately if the frontend is ready, or retain the latest pending tap payload.
     #[cfg_attr(not(any(mobile, test)), allow(dead_code))]
-    pub(crate) fn emit_or_buffer_tap<F>(&self, mut emit: F)
+    pub(crate) fn emit_or_buffer_tap<F>(&self, payload: PushTapPayload, mut emit: F)
     where
         F: FnMut(OutgoingEvent),
     {
-        let should_emit = {
+        let to_emit = {
             let mut st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             if st.ready {
-                true
+                Some(payload)
             } else {
-                st.pending_tap = true;
-                false
+                st.pending_tap = Some(payload);
+                None
             }
         };
-        if should_emit {
-            emit(OutgoingEvent::Tapped);
+        if let Some(payload) = to_emit {
+            emit(OutgoingEvent::Tapped(payload));
         }
     }
 
@@ -94,13 +95,13 @@ impl EventBuffer {
         let (pending_token, pending_tap) = {
             let mut st = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             st.ready = true;
-            (st.pending_token.take(), std::mem::take(&mut st.pending_tap))
+            (st.pending_token.take(), st.pending_tap.take())
         };
         if let Some(payload) = pending_token {
             emit(OutgoingEvent::Token(payload));
         }
-        if pending_tap {
-            emit(OutgoingEvent::Tapped);
+        if let Some(payload) = pending_tap {
+            emit(OutgoingEvent::Tapped(payload));
         }
     }
 
@@ -117,8 +118,8 @@ impl EventBuffer {
             OutgoingEvent::Token(payload) => {
                 let _ = app.emit(EVENT_PUSH_TOKEN, payload);
             }
-            OutgoingEvent::Tapped => {
-                let _ = app.emit(EVENT_PUSH_TAPPED, serde_json::json!({}));
+            OutgoingEvent::Tapped(payload) => {
+                let _ = app.emit(EVENT_PUSH_TAPPED, payload);
             }
         }
     }
@@ -131,8 +132,8 @@ impl EventBuffer {
 
     /// Emit or buffer a `push-tapped` event through the Tauri [`AppHandle`].
     #[cfg(mobile)]
-    pub(crate) fn on_tap<R: Runtime>(&self, app: &AppHandle<R>) {
-        self.emit_or_buffer_tap(|event| Self::dispatch(app, event));
+    pub(crate) fn on_tap<R: Runtime>(&self, app: &AppHandle<R>, payload: PushTapPayload) {
+        self.emit_or_buffer_tap(payload, |event| Self::dispatch(app, event));
     }
 
     /// Mark the frontend ready and flush buffered events through the Tauri [`AppHandle`].
@@ -145,7 +146,7 @@ impl EventBuffer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::{FAMILY_APNS, FAMILY_FCM};
+    use crate::models::{ACTION_CALL_ME, CATEGORY_NEEDS_YOU, FAMILY_APNS, FAMILY_FCM};
 
     fn apns_token(byte_hex: &str) -> PushTokenPayload {
         PushTokenPayload {
@@ -170,11 +171,20 @@ mod tests {
         let buf = EventBuffer::new();
         let mut emitted = Vec::new();
 
+        let call_tap = PushTapPayload {
+            action: Some(ACTION_CALL_ME.into()),
+            category: Some(CATEGORY_NEEDS_YOU.into()),
+            session: Some("sess-1".into()),
+            turn: None,
+            attention: Some("attn-2".into()),
+            engine: Some("eng-1".into()),
+        };
+
         // Tap arrives BEFORE token during cold start; neither emits before ready.
-        buf.emit_or_buffer_tap(|ev| emitted.push(ev));
+        buf.emit_or_buffer_tap(PushTapPayload::default(), |ev| emitted.push(ev));
         buf.emit_or_buffer_token(apns_token("aa"), |ev| emitted.push(ev));
-        // Second tap and rotated token arrive before ready: latest token wins, tap stays coalesced.
-        buf.emit_or_buffer_tap(|ev| emitted.push(ev));
+        // Second tap and rotated token arrive before ready: latest token and latest tap win.
+        buf.emit_or_buffer_tap(call_tap.clone(), |ev| emitted.push(ev));
         buf.emit_or_buffer_token(apns_token("bb"), |ev| emitted.push(ev));
 
         assert!(emitted.is_empty(), "must not emit before ready");
@@ -185,7 +195,7 @@ mod tests {
             emitted,
             vec![
                 OutgoingEvent::Token(apns_token("bb")),
-                OutgoingEvent::Tapped,
+                OutgoingEvent::Tapped(call_tap),
             ]
         );
 
@@ -203,18 +213,18 @@ mod tests {
         buf.mark_ready(|ev| emitted.push(ev));
         assert!(emitted.is_empty());
 
-        buf.emit_or_buffer_tap(|ev| emitted.push(ev));
+        buf.emit_or_buffer_tap(PushTapPayload::default(), |ev| emitted.push(ev));
         buf.emit_or_buffer_token(fcm_token("fid-1"), |ev| emitted.push(ev));
         buf.emit_or_buffer_token(fcm_token("fid-2"), |ev| emitted.push(ev));
-        buf.emit_or_buffer_tap(|ev| emitted.push(ev));
+        buf.emit_or_buffer_tap(PushTapPayload::default(), |ev| emitted.push(ev));
 
         assert_eq!(
             emitted,
             vec![
-                OutgoingEvent::Tapped,
+                OutgoingEvent::Tapped(PushTapPayload::default()),
                 OutgoingEvent::Token(fcm_token("fid-1")),
                 OutgoingEvent::Token(fcm_token("fid-2")),
-                OutgoingEvent::Tapped,
+                OutgoingEvent::Tapped(PushTapPayload::default()),
             ]
         );
     }
@@ -223,9 +233,9 @@ mod tests {
     fn ready_flushes_tap_only_or_token_only() {
         let tap_only = EventBuffer::new();
         let mut emitted = Vec::new();
-        tap_only.emit_or_buffer_tap(|ev| emitted.push(ev));
+        tap_only.emit_or_buffer_tap(PushTapPayload::default(), |ev| emitted.push(ev));
         tap_only.mark_ready(|ev| emitted.push(ev));
-        assert_eq!(emitted, vec![OutgoingEvent::Tapped]);
+        assert_eq!(emitted, vec![OutgoingEvent::Tapped(PushTapPayload::default())]);
 
         let token_only = EventBuffer::new();
         emitted.clear();
@@ -240,11 +250,11 @@ mod tests {
         let mut emitted = Vec::new();
 
         buf.emit_or_buffer_token(apns_token("cc"), |ev| emitted.push(ev));
-        buf.emit_or_buffer_tap(|ev| emitted.push(ev));
+        buf.emit_or_buffer_tap(PushTapPayload::default(), |ev| emitted.push(ev));
         buf.clear_pending_token();
 
         buf.mark_ready(|ev| emitted.push(ev));
-        assert_eq!(emitted, vec![OutgoingEvent::Tapped]);
+        assert_eq!(emitted, vec![OutgoingEvent::Tapped(PushTapPayload::default())]);
     }
 
     #[test]
