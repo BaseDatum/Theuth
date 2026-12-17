@@ -125,6 +125,8 @@ fn msg_convert_eml_writes_mime_with_attachments() {
     // The header block is plain ASCII (RFC 5322) and ends at the first blank line.
     let head = eml.split("\r\n\r\n").next().unwrap();
     assert!(head.is_ascii());
+    // The sender is an Exchange X.500 DN in this message: not an RFC 5322 address, so only the name is kept.
+    assert!(head.contains("From: \"Nagisetti, Satya\"\r\n"), "{head}");
 }
 
 #[test]
@@ -196,6 +198,39 @@ fn pst_inspect_query_convert() {
     let js = formats::Format::convert(&f, &c, &p, "json", &json!({})).unwrap();
     let v: Value = serde_json::from_slice(&std::fs::read(out_path(&js, None)).unwrap()).unwrap();
     assert_eq!(v["folders"].as_array().unwrap().len(), folders.len());
+}
+
+#[test]
+fn pst_with_items_lists_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = formats_msmisc::pst::Pst;
+    let c = ctx(&dir);
+    let p = gunzip("dist-list.pst.gz", "dist-list.pst", &dir);
+    let r = formats::Format::inspect(&f, &c, &p, &json!({})).unwrap();
+    assert_eq!(r.summary["message_count"], 3, "{}", r.summary);
+    let contacts = r.summary["folders"].as_array().unwrap().iter().find(|f| f["name"] == "Contacts").unwrap().clone();
+    assert_eq!(contacts["messages"], 2);
+
+    let q = formats::Format::query(&f, &c, &p, &json!({})).unwrap();
+    assert_eq!(q.summary["count"], 3, "{}", q.summary);
+    let appt = &q.summary["messages"][0];
+    assert_eq!(appt["subject"], "Test appointment");
+    assert_eq!(appt["folder"], "Calendar");
+    assert_eq!(appt["date"], "2016-08-02T00:27:12Z");
+    assert_eq!(appt["has_attachments"], true);
+    assert!(appt["size"].as_i64().unwrap() > 0);
+
+    let q = formats::Format::query(&f, &c, &p, &json!({"folder": "contacts", "contains": "DIST", "limit": 5})).unwrap();
+    assert_eq!(q.summary["count"], 1, "{}", q.summary);
+    assert_eq!(q.summary["messages"][0]["subject"], "test dist list");
+    let q = formats::Format::query(&f, &c, &p, &json!({"limit": 1})).unwrap();
+    assert_eq!((q.summary["count"].as_u64(), q.summary["more"].as_bool()), (Some(1), Some(true)));
+
+    let csv = formats::Format::convert(&f, &c, &p, "csv", &json!({})).unwrap();
+    let text = std::fs::read_to_string(out_path(&csv, None)).unwrap();
+    assert_eq!(text.lines().count(), 4, "{text}");
+    assert!(text.contains("Contacts,contact name 1,"), "{text}");
+    evidence(&out_path(&csv, None), "dist-list.pst.csv");
 }
 
 #[test]

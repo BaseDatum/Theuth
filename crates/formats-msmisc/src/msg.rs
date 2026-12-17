@@ -480,16 +480,22 @@ fn header_text(s: &str) -> String {
 }
 
 /// An address header: display names that are not ASCII become encoded-words, addresses stay as they are.
+/// Exchange-internal X.500 DNs (`/O=…/CN=…`, no `@`) are not RFC 5322 addresses: the display name alone stands in.
 fn header_addr(p: &Person) -> String {
     let (n, e) = (p.name.trim(), p.email.trim());
-    if e.is_empty() {
-        return header_text(n);
+    let e = if e.contains('@') && e.is_ascii() { e } else { "" };
+    let n = if n.is_empty() && e.is_empty() { p.email.trim() } else { n };
+    let quoted = |n: &str| {
+        let n: String = n.chars().filter(|c| !c.is_control()).collect();
+        if n.is_ascii() { format!("\"{}\"", n.replace(['"', '\\'], "")) } else { header_text(&n) }
+    };
+    match (n.is_empty(), e.is_empty()) {
+        (true, true) => String::new(),
+        (false, true) => quoted(n),
+        (true, false) => e.to_string(),
+        (false, false) if n == e => e.to_string(),
+        (false, false) => format!("{} <{e}>", quoted(n)),
     }
-    if n.is_empty() || n == e {
-        return e.to_string();
-    }
-    let name = if n.is_ascii() { format!("\"{}\"", n.replace(['"', '\\'], "")) } else { header_text(n) };
-    format!("{name} <{e}>")
 }
 
 /// ISO 8601 `YYYY-MM-DDThh:mm:ss…` → RFC 5322 `Thu, 17 Dec 2026 10:00:00 +0000`.
