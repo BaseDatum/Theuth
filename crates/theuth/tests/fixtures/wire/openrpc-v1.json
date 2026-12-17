@@ -189897,6 +189897,7 @@
         "description": "Payload sent by the iOS app (`ios-widgets.ts`) when registering a WidgetKit push token.",
         "properties": {
           "app": {
+            "default": "",
             "description": "iOS app bundle identifier (e.g. `\"io.theuth.ios\"`).",
             "type": "string"
           },
@@ -189906,7 +189907,7 @@
             "type": "boolean"
           },
           "token": {
-            "description": "64 lowercase hex APNs WidgetKit push token.",
+            "description": "Hex APNs WidgetKit push token (2..=512 hex chars / 1..=256 raw bytes).",
             "type": "string"
           },
           "topic": {
@@ -189916,7 +189917,7 @@
           },
           "widget_ids": {
             "default": [],
-            "description": "Widget IDs currently configured on the device (empty registers wildcard `\"*\"`).",
+            "description": "Widget IDs currently configured on the device.",
             "items": {
               "type": "string"
             },
@@ -189924,8 +189925,7 @@
           }
         },
         "required": [
-          "token",
-          "app"
+          "token"
         ],
         "type": "object"
       },
@@ -226054,78 +226054,6 @@
           "required": true,
           "schema": {
             "$ref": "#/components/schemas/method.widgets.input.WidgetPushRegisterParams"
-          },
-          "x-theuth-aliases": []
-        }
-      ],
-      "result": {
-        "name": "result",
-        "schema": {
-          "type": "boolean"
-        },
-        "x-theuth-receiverSchema": {
-          "type": "boolean"
-        }
-      },
-      "x-theuth-audience": "owner",
-      "x-theuth-namedParams": true,
-      "x-theuth-owner": "widgets"
-    },
-    {
-      "name": "widget_register_push_token",
-      "paramStructure": "by-position",
-      "params": [
-        {
-          "name": "device_id",
-          "required": true,
-          "schema": {
-            "type": "string"
-          },
-          "x-theuth-aliases": [
-            "deviceId"
-          ]
-        },
-        {
-          "name": "widget_id",
-          "required": true,
-          "schema": {
-            "type": "string"
-          },
-          "x-theuth-aliases": [
-            "widgetId"
-          ]
-        },
-        {
-          "name": "push_token",
-          "required": true,
-          "schema": {
-            "type": "string"
-          },
-          "x-theuth-aliases": [
-            "pushToken"
-          ]
-        },
-        {
-          "name": "app_id",
-          "required": false,
-          "schema": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "x-theuth-aliases": [
-            "appId"
-          ]
-        },
-        {
-          "name": "sandbox",
-          "required": false,
-          "schema": {
-            "type": [
-              "boolean",
-              "null"
-            ]
           },
           "x-theuth-aliases": []
         }

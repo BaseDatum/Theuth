@@ -67,6 +67,8 @@ export function PeekHost() {
   return (
     <div
       data-testid="peek-host"
+      // Native web views sit above all DOM: the panes' web tiles hide while the peek covers them (`useNativeLayer`).
+      data-native-cover=""
       role="region"
       aria-label={`Peeking outside ${peek.previousSpace.name}`}
       className="absolute inset-0 z-40 flex min-h-0 flex-col bg-background"
