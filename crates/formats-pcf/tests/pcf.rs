@@ -156,12 +156,8 @@ fn render_writes_model_views_and_schematic() {
     for g in ["pipe", "elbow", "tee", "reducer", "flange", "valve", "instrument", "gasket", "weld", "support", "filter", "fitting", "misc"] {
         assert!(names.contains(&g), "mesh group {g} missing from {names:?}");
     }
-    let warnings = r.summary["warnings"].as_array().unwrap();
     for v in ["iso", "top"] {
-        match r.outputs.iter().find(|o| o.role.as_deref() == Some(v)) {
-            Some(o) => assert!(is_png(&o.path)),
-            None => assert!(warnings.iter().any(|w| w.as_str().unwrap().contains(v)), "3D {v} view neither rendered nor reported"),
-        }
+        assert!(is_png(&role(v).path), "3D {v} view");
     }
     assert!(fmt().render(&c, &fixture("all-records.pcf"), &json!({"views": ["sideways"]})).is_err());
 }
@@ -216,7 +212,15 @@ fn diff_reports_component_changes_with_images() {
     assert_eq!(support["changes"]["geometry"]["moved_mm"], 100.0);
     assert_eq!(s["pipeline_changes"][0]["changes"]["REVISION"], json!(["2", "3"]));
     let roles: Vec<&str> = r.outputs.iter().filter_map(|o| o.role.as_deref()).collect();
-    assert_eq!(&roles[..2], ["before", "after"]);
+    assert_eq!(&roles[..4], ["before", "after", "before-3d", "after-3d"]);
+    assert!(r.outputs[..4].iter().all(|o| is_png(&o.path)));
+    // Shared framing: both schematic pages have the same size.
+    let dims = |p: &Path| {
+        let b = std::fs::read(p).unwrap();
+        (u32::from_be_bytes(b[16..20].try_into().unwrap()), u32::from_be_bytes(b[20..24].try_into().unwrap()))
+    };
+    assert_eq!(dims(&r.outputs[0].path), dims(&r.outputs[1].path));
+    assert_eq!(dims(&r.outputs[2].path), dims(&r.outputs[3].path));
     assert!(is_png(&r.outputs[0].path) && is_png(&r.outputs[1].path));
 
     let same = fmt().diff(&c, &fixture("all-records.pcf"), &fixture("all-records.pcf"), &json!({"images": false})).unwrap();

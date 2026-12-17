@@ -131,7 +131,49 @@ fn screen_axis(pcf: &Pcf, v: &View, c: &Component) -> Option<(f64, f64)> {
         .find_map(|o| unit(v.pt(o.end_points[0].pos), v.pt(o.end_points[1].pos)))
 }
 
-pub fn draw(pcf: &Pcf, marks: &HashMap<usize, Mark>, title_suffix: &str) -> String {
+/// Projected drawing extent (millimetres in iso space) and page height. Before/after diff drawings share
+/// the union so both use one scale and position.
+#[derive(Clone, Copy, Debug)]
+pub struct Extent {
+    x0: f64,
+    y0: f64,
+    x1: f64,
+    y1: f64,
+    h: f64,
+}
+
+impl Extent {
+    pub fn of(pcf: &Pcf) -> Extent {
+        let mm = pcf.units.coord_to_mm();
+        let mut pts: Vec<(f64, f64)> = pcf.components.iter().flat_map(|c| c.coords()).map(|p| iso([p[0] * mm, p[1] * mm, p[2] * mm])).collect();
+        for (_, r) in pcf.end_records() {
+            if let Some(p) = r.get("CO-ORDS").and_then(crate::model::parse_num_triple) {
+                pts.push(iso([p[0] * mm, p[1] * mm, p[2] * mm]));
+            }
+        }
+        let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+        for p in &pts {
+            x0 = x0.min(p.0);
+            y0 = y0.min(p.1);
+            x1 = x1.max(p.0);
+            y1 = y1.max(p.1);
+        }
+        if pts.is_empty() {
+            (x0, y0, x1, y1) = (0.0, 0.0, 1.0, 1.0);
+        }
+        let rows = bom(pcf).len();
+        let h = (60.0 + rows as f64 * ROW_H + 40.0 + 200.0).max(1100.0);
+        Extent { x0, y0, x1, y1, h }
+    }
+
+    pub fn union(self, o: Extent) -> Extent {
+        Extent { x0: self.x0.min(o.x0), y0: self.y0.min(o.y0), x1: self.x1.max(o.x1), y1: self.y1.max(o.y1), h: self.h.max(o.h) }
+    }
+}
+
+const ROW_H: f64 = 17.0;
+
+pub fn draw(pcf: &Pcf, marks: &HashMap<usize, Mark>, title_suffix: &str, extent: Option<Extent>) -> String {
     let rows = bom(pcf);
     let mut pt_of: HashMap<usize, usize> = HashMap::new();
     for r in &rows {
@@ -139,29 +181,12 @@ pub fn draw(pcf: &Pcf, marks: &HashMap<usize, Mark>, title_suffix: &str) -> Stri
             pt_of.insert(*rec, r.pt);
         }
     }
-    let row_h = 17.0;
-    let panel_h = 60.0 + rows.len() as f64 * row_h * 1.0 + 40.0;
-    let h = (panel_h + 200.0).max(1100.0);
+    let row_h = ROW_H;
+    let Extent { x0, y0, x1, y1, h } = extent.unwrap_or_else(|| Extent::of(pcf));
     let (draw_y0, draw_y1) = (80.0, h - 150.0);
+    let mm = pcf.units.coord_to_mm();
 
     // Fit the projected run into the drawing area.
-    let mm = pcf.units.coord_to_mm();
-    let mut pts: Vec<(f64, f64)> = pcf.components.iter().flat_map(|c| c.coords()).map(|p| iso([p[0] * mm, p[1] * mm, p[2] * mm])).collect();
-    for (_, r) in pcf.end_records() {
-        if let Some(p) = r.get("CO-ORDS").and_then(crate::model::parse_num_triple) {
-            pts.push(iso([p[0] * mm, p[1] * mm, p[2] * mm]));
-        }
-    }
-    let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
-    for p in &pts {
-        x0 = x0.min(p.0);
-        y0 = y0.min(p.1);
-        x1 = x1.max(p.0);
-        y1 = y1.max(p.1);
-    }
-    if pts.is_empty() {
-        (x0, y0, x1, y1) = (0.0, 0.0, 1.0, 1.0);
-    }
     let margin = 70.0;
     let k = ((DRAW_X1 - DRAW_X0 - 2.0 * margin) / (x1 - x0).max(1e-6)).min((draw_y1 - draw_y0 - 2.0 * margin) / (y1 - y0).max(1e-6));
     let k = if k.is_finite() && k > 0.0 { k } else { 1.0 };

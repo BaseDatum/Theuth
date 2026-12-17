@@ -177,13 +177,12 @@ fn file_stem(p: &Path) -> String {
     p.file_stem().and_then(|s| s.to_str()).unwrap_or("pcf").to_string()
 }
 
-/// Schematic isometric SVG and its PNG.
-fn iso_outputs(ctx: &Ctx, pcf: &Pcf, stem: &str, width: u32, marks: &HashMap<usize, iso::Mark>, suffix: &str, role: &str) -> Result<Vec<Output>, FmtError> {
-    let svg = iso::draw(pcf, marks, suffix);
+/// Write a schematic isometric SVG and its PNG.
+fn iso_outputs(ctx: &Ctx, stem: &str, svg: &str, width: u32, role: &str) -> Result<Vec<Output>, FmtError> {
     let svg_path = ctx.out_path(&format!("{stem}-iso"), "svg");
-    write_text(&svg_path, &svg)?;
+    write_text(&svg_path, svg)?;
     let png_path = ctx.out_path(&format!("{stem}-iso"), "png");
-    formats::render::svg_to_png(&svg, &png_path, width)?;
+    formats::render::svg_to_png(svg, &png_path, width)?;
     Ok(vec![Output::file(png_path).with_role(role), Output::file(svg_path).with_role(format!("{role}-svg"))])
 }
 
@@ -245,34 +244,30 @@ impl PcfFormat {
         let want_model = a.get("model").and_then(Value::as_bool).unwrap_or(true);
         let want_schematic = a.get("schematic").and_then(Value::as_bool).unwrap_or(true);
         let mut outputs = Vec::new();
-        let mut warnings = Vec::new();
         if want_schematic {
-            outputs.extend(iso_outputs(ctx, &pcf, &stem, width, &HashMap::new(), "", "isometric")?);
+            let svg = iso::draw(&pcf, &HashMap::new(), "", None);
+            outputs.extend(iso_outputs(ctx, &stem, &svg, width, "isometric")?);
         }
         if want_model {
             ctx.check_deadline()?;
-            let meshes = geom::build_meshes(&pcf, &|_| None);
+            let meshes = geom::build_meshes(&pcf, None, &|_| None);
             let glb = ctx.out_path(&stem, "glb");
             formats::mesh::write_glb(&meshes, &glb)?;
             outputs.push(Output::file(&glb).with_role("model"));
             for v in &views {
                 ctx.check_deadline()?;
                 let png = ctx.out_path(&format!("{stem}-3d-{v}"), "png");
-                match formats::mesh::render_png(&meshes, &png, v, width) {
-                    Ok(()) => outputs.push(Output::file(png).with_role(v.as_str())),
-                    Err(FmtError::Unsupported(m)) => warnings.push(format!("3D {v} view not rendered: {m}")),
-                    Err(e) => return Err(e),
-                }
+                formats::mesh::render_png(&meshes, &png, v, width)?;
+                outputs.push(Output::file(png).with_role(v.as_str()));
             }
         }
-        let f = geom::Frame::new(&pcf);
+        let f = geom::Frame::new(&pcf, None);
         Ok(OpResult {
             summary: json!({
                 "components": pcf.components.len(),
                 "pipelines": pcf.pipelines.iter().map(|p| &p.reference).collect::<Vec<_>>(),
-                "model_frame": {"units": "m", "up": "Z (glTF output rotated to Y-up)", "origin_file_units": round3(f.origin), "scale_file_to_m": f.scale},
+                "model_frame": {"units": "m", "up": "Z (glTF output rotated to Y-up)", "origin_m": round3(f.origin_m), "scale_file_to_m": f.scale},
                 "colors": {"pipe": "grey-blue", "elbow": "blue", "tee": "teal", "reducer": "purple", "flange": "yellow", "valve": "red", "instrument": "pink", "support": "orange", "weld/gasket": "dark"},
-                "warnings": warnings,
             }),
             outputs,
             truncated: false,
@@ -498,18 +493,18 @@ impl Format for PcfFormat {
             }
             "glb" => {
                 let p = ctx.out_path(&stem, "glb");
-                formats::mesh::write_glb(&geom::build_meshes(&pcf, &|_| None), &p)?;
+                formats::mesh::write_glb(&geom::build_meshes(&pcf, None, &|_| None), &p)?;
                 Output::file(p)
             }
             "svg" => {
                 let p = ctx.out_path(&format!("{stem}-iso"), "svg");
-                write_text(&p, &iso::draw(&pcf, &HashMap::new(), ""))?;
+                write_text(&p, &iso::draw(&pcf, &HashMap::new(), "", None))?;
                 Output::file(p)
             }
             "png" => {
                 let p = ctx.out_path(&format!("{stem}-iso"), "png");
                 let width = a.get("width").and_then(Value::as_u64).unwrap_or(1600).clamp(200, 8000) as u32;
-                formats::render::svg_to_png(&iso::draw(&pcf, &HashMap::new(), ""), &p, width)?;
+                formats::render::svg_to_png(&iso::draw(&pcf, &HashMap::new(), "", None), &p, width)?;
                 Output::file(p)
             }
             other => return Err(FmtError::Unsupported(format!("pcf → {other}; supported: csv, json, glb, svg, png"))),

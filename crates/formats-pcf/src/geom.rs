@@ -191,6 +191,10 @@ pub fn group_color(g: &str) -> [f32; 4] {
         "support" => [0.95, 0.55, 0.15, 1.0],
         "filter" => [0.40, 0.75, 0.35, 1.0],
         "fitting" => [0.45, 0.70, 0.95, 1.0],
+        "added" => [0.09, 0.64, 0.29, 1.0],
+        "removed" => [0.86, 0.15, 0.15, 1.0],
+        "changed" => [0.96, 0.62, 0.04, 1.0],
+        "unchanged" => [0.80, 0.82, 0.85, 1.0],
         _ => [0.70, 0.70, 0.70, 1.0],
     }
 }
@@ -198,21 +202,28 @@ pub fn group_color(g: &str) -> [f32; 4] {
 /// The geometry frame: file coordinates → metres, recentred.
 pub struct Frame {
     pub scale: f64,
-    pub origin: P3,
+    /// Recentring origin, in metres.
+    pub origin_m: V,
     pub bore_inch: bool,
 }
 
+/// Bounds of a run in metres (file coordinates scaled, not recentred).
+pub fn bounds_m(pcf: &Pcf) -> Option<(V, V)> {
+    let s = pcf.units.coord_to_mm() / 1000.0;
+    pcf.bounds().map(|(lo, hi)| (mul(lo, s), mul(hi, s)))
+}
+
 impl Frame {
-    pub fn new(pcf: &Pcf) -> Frame {
-        let (lo, hi) = pcf.bounds().unwrap_or(([0.0; 3], [0.0; 3]));
-        Frame {
-            scale: pcf.units.coord_to_mm() / 1000.0,
-            origin: [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, (lo[2] + hi[2]) / 2.0],
-            bore_inch: pcf.units.bore_is_inch(),
-        }
+    /// Frame recentred on `origin_m` (metres), or on the run's own bounding-box centre.
+    pub fn new(pcf: &Pcf, origin_m: Option<V>) -> Frame {
+        let origin_m = origin_m.unwrap_or_else(|| {
+            let (lo, hi) = bounds_m(pcf).unwrap_or(([0.0; 3], [0.0; 3]));
+            mul(add(lo, hi), 0.5)
+        });
+        Frame { scale: pcf.units.coord_to_mm() / 1000.0, origin_m, bore_inch: pcf.units.bore_is_inch() }
     }
     pub fn p(&self, q: P3) -> V {
-        mul(sub(q, self.origin), self.scale)
+        sub(mul(q, self.scale), self.origin_m)
     }
     /// Outside radius in metres for a bore in file bore units.
     pub fn radius(&self, bore: Option<f64>) -> f64 {
@@ -392,10 +403,17 @@ pub fn component_mesh(pcf: &Pcf, f: &Frame, c: &Component, b: &mut Builder) {
     }
 }
 
-/// Meshes grouped by display group. `highlight(record) -> Some(group)` overrides a component's group
-/// (diff colouring).
-pub fn build_meshes(pcf: &Pcf, highlight: &dyn Fn(usize) -> Option<&'static str>) -> Vec<Mesh> {
-    let f = Frame::new(pcf);
+/// Meshes grouped by display group, in `frame` (default: the run's own). `highlight(record) -> Some(group)`
+/// overrides a component's group (diff colouring: "added", "removed", "changed", "unchanged").
+pub fn build_meshes(pcf: &Pcf, frame: Option<&Frame>, highlight: &dyn Fn(usize) -> Option<&'static str>) -> Vec<Mesh> {
+    let own;
+    let f = match frame {
+        Some(f) => f,
+        None => {
+            own = Frame::new(pcf, None);
+            &own
+        }
+    };
     let mut groups: Vec<(&'static str, Builder)> = Vec::new();
     for c in &pcf.components {
         let g = highlight(c.record).unwrap_or_else(|| group_of(&c.kind));
@@ -406,7 +424,7 @@ pub fn build_meshes(pcf: &Pcf, highlight: &dyn Fn(usize) -> Option<&'static str>
                 groups.len() - 1
             }
         };
-        component_mesh(pcf, &f, c, &mut groups[pos].1);
+        component_mesh(pcf, f, c, &mut groups[pos].1);
     }
     groups
         .into_iter()

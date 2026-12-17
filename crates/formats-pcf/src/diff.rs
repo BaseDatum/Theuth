@@ -3,11 +3,13 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
-use formats::{Ctx, FmtError, OpResult};
+use formats::mesh::Mesh;
+use formats::{Ctx, FmtError, OpResult, Output};
 use serde_json::{Value, json};
 
 use crate::bom::{round, size_label};
-use crate::iso::Mark;
+use crate::geom::{Frame, bounds_m, build_meshes};
+use crate::iso::{self, Extent, Mark};
 use crate::model::{Component, Pcf, dist};
 
 const GEOMETRY_KEYS: &[&str] = &["END-POINT", "CENTRE-POINT", "BRANCH1-POINT", "BRANCH2-POINT", "CO-ORDS"];
@@ -190,11 +192,40 @@ pub fn diff(ctx: &Ctx, pa: &Path, pb: &Path, args: &Value) -> Result<OpResult, F
     if images {
         let stem_a = format!("{}-before", pa.file_stem().and_then(|s| s.to_str()).unwrap_or("a"));
         let stem_b = format!("{}-after", pb.file_stem().and_then(|s| s.to_str()).unwrap_or("b"));
-        let oa = crate::iso_outputs(ctx, &a, &stem_a, 1600, &marks_a, " — BEFORE", "before")?;
-        let ob = crate::iso_outputs(ctx, &b, &stem_b, 1600, &marks_b, " — AFTER", "after")?;
-        // PNG compare pair first, SVGs after.
+        // One shared extent so the pair overlays: same scale and position in both images.
+        let extent = Extent::of(&a).union(Extent::of(&b));
+        let oa = crate::iso_outputs(ctx, &stem_a, &iso::draw(&a, &marks_a, " — BEFORE", Some(extent)), 1600, "before")?;
+        let ob = crate::iso_outputs(ctx, &stem_b, &iso::draw(&b, &marks_b, " — AFTER", Some(extent)), 1600, "after")?;
+        ctx.check_deadline()?;
+        // 3D pair in one frame: a shared recentring origin and shared camera bounds.
+        let origin = match (bounds_m(&a), bounds_m(&b)) {
+            (Some((la, ha)), Some((lb, hb))) => Some([0, 1, 2].map(|k| (la[k].min(lb[k]) + ha[k].max(hb[k])) / 2.0)),
+            (Some((l, h)), None) | (None, Some((l, h))) => Some([0, 1, 2].map(|k| (l[k] + h[k]) / 2.0)),
+            (None, None) => None,
+        };
+        let mesh_of = |p: &Pcf, marks: &HashMap<usize, Mark>| {
+            let frame = Frame::new(p, origin);
+            build_meshes(p, Some(&frame), &|rec| {
+                Some(match marks.get(&rec) {
+                    Some(Mark::Added) => "added",
+                    Some(Mark::Removed) => "removed",
+                    Some(Mark::Changed) => "changed",
+                    None => "unchanged",
+                })
+            })
+        };
+        let (ma, mb) = (mesh_of(&a, &marks_a), mesh_of(&b, &marks_b));
+        let both: Vec<Mesh> = ma.iter().chain(mb.iter()).cloned().collect();
+        let frame_bounds = Some(formats::mesh::bounds(&both));
+        let pa3 = ctx.out_path(&format!("{stem_a}-3d"), "png");
+        let pb3 = ctx.out_path(&format!("{stem_b}-3d"), "png");
+        formats::mesh::render_png_framed(&ma, &pa3, "iso", 1600, frame_bounds)?;
+        formats::mesh::render_png_framed(&mb, &pb3, "iso", 1600, frame_bounds)?;
+        // PNG compare pairs first (schematic, then 3D), SVGs after.
         outputs.push(oa[0].clone());
         outputs.push(ob[0].clone());
+        outputs.push(Output::file(pa3).with_role("before-3d"));
+        outputs.push(Output::file(pb3).with_role("after-3d"));
         outputs.push(oa[1].clone());
         outputs.push(ob[1].clone());
     }
@@ -209,7 +240,7 @@ pub fn diff(ctx: &Ctx, pa: &Path, pb: &Path, args: &Value) -> Result<OpResult, F
             "added": added.iter().take(cap).map(|j| describe(&b, &b.components[*j])).collect::<Vec<_>>(),
             "removed": removed.iter().take(cap).map(|i| describe(&a, &a.components[*i])).collect::<Vec<_>>(),
             "changed": changed.into_iter().take(cap).collect::<Vec<_>>(),
-            "images": if images { "before/after isometrics: removed red, added green, changed amber" } else { "" },
+            "images": if images { "before/after pairs share one frame: schematic isometric (roles before/after) and shaded 3D (before-3d/after-3d); removed red, added green, changed amber, unchanged grey in 3D" } else { "" },
         }),
         outputs,
         truncated,
