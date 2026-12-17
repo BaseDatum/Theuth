@@ -5,7 +5,7 @@
 #   1. docker build -f deploy/update/Dockerfile --output type=local  → target/linux-out/{t,theuth-app-parser-<hash>}
 #      THEUTH_LINUX_NATIVE=1: no Docker — cargo build --release -p theuth + the bun app parser helper on this
 #      Linux host (scripts/build-remote.sh on the Ubuntu 24.04 build host), same two files in target/linux-out,
-#      stripped; their debug info → target/release/dist-debug/theuth_<ver>_linux-<arch>-debug.tar.gz
+#      stripped; their debug info → target/release/dist-debug/theuth_<ver>_linux-<arch>-debug.tar.xz
 #      (scripts/lib/split-debug.sh; the Docker build ships stripped without debug files)
 #   2. tar → target/release/dist/theuth_<ver>_linux-<arch>.tar.gz  (entries `t` + the helper, unsigned)
 #   3. aws s3 cp → s3://$THEUTH_S3_BUCKET/staging/<ver>/  (private; release-s3.sh signs, publishes, deletes)

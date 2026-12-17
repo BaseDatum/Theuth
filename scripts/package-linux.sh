@@ -10,7 +10,7 @@
 #   3. cargo tauri build --no-bundle, split theuth-desktop's debug info off, cargo tauri bundle
 #      --config <inline json>  (targets from tauri.linux.conf.json: deb, rpm, appimage)
 #   4. copy as theuth_<ver>_linux-<arch>.{deb,rpm,AppImage} → target/release/dist; t.debug + theuth-desktop.debug
-#      → target/release/dist-debug/theuth_<ver>_linux-<arch>-debug.tar.gz (GitHub Release only)
+#      → target/release/dist-debug/theuth_<ver>_linux-<arch>-debug.tar.xz (GitHub Release only)
 #   5. aws s3 cp → s3://$THEUTH_S3_BUCKET/staging/<ver>/  (private; release-s3.sh publishes)
 #
 # Native only: run on a box of the target arch; the bundles bind to the host's glibc and

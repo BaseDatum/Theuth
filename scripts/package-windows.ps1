@@ -155,8 +155,11 @@ if ($env:THEUTH_SKIP_TS_BINDINGS -eq '1') {
 }
 
 # Cargo.toml [profile.release] strips; on MSVC that means /DEBUG:NONE, no PDB at all. An MSVC exe carries no
-# symbol table either way, so build with strip off: the exe is the same, and the line tables land in the PDB.
+# symbol table either way, so build with strip off: the exe is the same, and the PDB keeps the symbols.
+# Without line tables: with them t.pdb outgrows the linker's PDB limit (LNK1140 on aarch64), so the PDBs
+# carry function names and their address ranges, not files and lines.
 $env:CARGO_PROFILE_RELEASE_STRIP = 'none'
+$env:CARGO_PROFILE_RELEASE_DEBUG = '0'
 
 Write-Host "==> [1/6] building theuth (release, $Triple)"
 Exec 'cargo build --release -p theuth' { cargo build --release -p theuth }

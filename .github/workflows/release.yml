@@ -10,7 +10,7 @@
 # plus the lite `t` (macOS aarch64, Linux x86_64/aarch64) on its own runners (`build-lite`), from the start.
 # Every native full build and the Docker image build wait on `ui-chunk-sweep` (imports each built UI chunk in a fresh Chrome page).
 # Each full build also uploads its split debug info (`debug-<platform>` artifact → GitHub Release asset
-# `theuth_<ver>_<platform>-debug.tar.gz|zip`; docs/update-setup.md §10 symbolicates a panic with it).
+# `theuth_<ver>_<platform>-debug.tar.xz|zip`; docs/update-setup.md §10 symbolicates a panic with it).
 # Once all builds succeed, two publish jobs run in parallel:
 #   - `publish`     (sign, S3, Wasabi, Homebrew tap, GitHub Release)
 #   - `publish-ios` (upload prebuilt `ios-ipa` artifact to App Store Connect / TestFlight)
@@ -495,7 +495,7 @@ jobs:
       - name: Install Homebrew build tools
         run: |
           set -euo pipefail
-          brew install llvm cmake protobuf jq awscli zstd
+          brew install llvm cmake protobuf jq awscli zstd xz
           echo "/opt/homebrew/opt/llvm/bin" >> "$GITHUB_PATH"
           echo "LIBCLANG_PATH=/opt/homebrew/opt/llvm/lib" >> "$GITHUB_ENV"
 
@@ -668,7 +668,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: debug-macos-aarch64
-          path: target/release/dist-debug/theuth_${{ needs.prepare.outputs.version }}_macos-aarch64-debug.tar.gz
+          path: target/release/dist-debug/theuth_${{ needs.prepare.outputs.version }}_macos-aarch64-debug.tar.xz
           if-no-files-found: error
           retention-days: 5
 
@@ -877,7 +877,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: debug-linux-${{ matrix.arch }}
-          path: target/release/dist-debug/theuth_${{ needs.prepare.outputs.version }}_linux-${{ matrix.arch }}-debug.tar.gz
+          path: target/release/dist-debug/theuth_${{ needs.prepare.outputs.version }}_linux-${{ matrix.arch }}-debug.tar.xz
           if-no-files-found: error
           retention-days: 5
 

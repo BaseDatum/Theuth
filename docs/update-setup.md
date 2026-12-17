@@ -478,13 +478,14 @@ just dev-manifest
 Release binaries (`t`, `theuth-desktop`, the app parser stub) ship stripped (root `Cargo.toml`
 `[profile.release]`). Their symbols and line tables (`debug = "line-tables-only"`: function, file and line
 per frame, inlined frames included, no variables) are attached to each GitHub Release, and only there
-(not S3, not Wasabi; in the workflow they are the `debug-<platform>` artifacts). The lite `t` has none.
+(not S3, not Wasabi; in the workflow they are the `debug-<platform>` artifacts). Windows gets function
+names only: with line tables `t.pdb` outgrows the MSVC linker's PDB limit. The lite `t` has none.
 
 | Asset | Contents | Made by |
 |---|---|---|
-| `theuth_<ver>_macos-aarch64-debug.tar.gz` | `t.dSYM`, `theuth-desktop.dSYM`, `theuth-app-parser-stub.dSYM`, UUIDs checked against the signed app | `scripts/package-macos.sh` (rustc's dsymutil, `split-debuginfo = "packed"`) |
-| `theuth_<ver>_linux-<arch>-debug.tar.gz` | `t.debug`, `theuth-desktop.debug`, `theuth-app-parser-stub.debug`; each shipped binary carries a `.gnu_debuglink` to its file and a GNU build id | `scripts/lib/split-debug.sh` (objcopy) from `package-linux.sh` / `stage-linux.sh` |
-| `theuth_<ver>_windows-<arch>-debug.zip` | `t.pdb`, `theuth_desktop.pdb`, `theuth_app_parser_stub.pdb` | `scripts/package-windows.ps1` |
+| `theuth_<ver>_macos-aarch64-debug.tar.xz` | `t.dSYM`, `theuth-desktop.dSYM`, `theuth-app-parser-stub.dSYM`, UUIDs checked against the signed app | `scripts/package-macos.sh` (rustc's dsymutil, `split-debuginfo = "packed"`) |
+| `theuth_<ver>_linux-<arch>-debug.tar.xz` | `t.debug`, `theuth-desktop.debug`, `theuth-app-parser-stub.debug`; each shipped binary carries a `.gnu_debuglink` to its file and a GNU build id | `scripts/lib/split-debug.sh` (objcopy) from `package-linux.sh` / `stage-linux.sh` |
+| `theuth_<ver>_windows-<arch>-debug.zip` | `t.pdb`, `theuth_desktop.pdb`, `theuth_app_parser_stub.pdb` (symbols, no line tables) | `scripts/package-windows.ps1` |
 
 A panic report always names its own site (`panicked at crates/…/x.rs:12:5` is compiled into the binary);
 the backtrace frames need the debug files. Every report from `t` ends with a line like
@@ -501,7 +502,8 @@ on macOS.
 
 **Reproducible: files beside the binary.** Unpack the archive into the directory of the binary that
 panicked and rerun with `RUST_BACKTRACE=1`: Rust's std picks up `t.dSYM` (macOS, matched by UUID),
-`t.debug` (Linux, by the debuglink) or `t.pdb` (Windows) there and prints names, files and lines itself.
+`t.debug` (Linux, by the debuglink) or `t.pdb` (Windows, names only) there and prints names, files and
+lines itself.
 Do this for a CLI install (`command -v t`), not inside `theuth.app`: a file added to a signed bundle breaks
 its seal.
 
@@ -513,15 +515,15 @@ path) resolves to whatever function the linker placed next.
 ```sh
 # macOS: atos takes the image base as the load address; it prints Rust v0 names mangled (_RNv…),
 # `rustfilt` (cargo install rustfilt) demangles them
-tar -xzf theuth_<ver>_macos-aarch64-debug.tar.gz
+tar -xf theuth_<ver>_macos-aarch64-debug.tar.xz
 atos -arch arm64 -o t.dSYM -l <image base> <address - 1>... | rustfilt
 
 # Linux: the binary is position-independent, so subtract the image base too
-tar -xzf theuth_<ver>_linux-<arch>-debug.tar.gz
+tar -xf theuth_<ver>_linux-<arch>-debug.tar.xz
 addr2line -f -C -i -e t.debug "$(printf '%#x' $(( <address> - 1 - <image base> )))"
 #   or: llvm-symbolizer --obj=t.debug <address - 1 - image base>
 
-# Windows: relative to the image base, with the shipped t.exe (from the CLI zip) and its PDB
+# Windows: relative to the image base, with the shipped t.exe (from the CLI zip) and its PDB (names only)
 llvm-symbolizer --obj=t.exe --pdb=t.pdb --relative-address <address - 1 - image base>
 ```
 

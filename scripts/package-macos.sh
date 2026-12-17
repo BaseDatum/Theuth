@@ -18,7 +18,7 @@
 #      the signed sidecar (library validation must still load the system Swift runtime)
 #   5. hdiutil DMG (after signing — Tauri's dmg target would snapshot pre-signature)
 #      + the dSYMs of the stripped binaries (UUIDs checked against the signed app) →
-#        target/release/dist-debug/theuth_<ver>_macos-aarch64-debug.tar.gz (GitHub Release only)
+#        target/release/dist-debug/theuth_<ver>_macos-aarch64-debug.tar.xz (GitHub Release only)
 #
 # Arm64-only: built on/for the host. Universal binaries are out of scope.
 #
@@ -195,8 +195,9 @@ fi
 
 # Cargo.toml [profile.release]: rustc ran dsymutil (split-debuginfo = "packed") before it stripped each
 # binary, so its dSYM holds the line tables and symbols the shipped copy lacks; codesign keeps the UUID.
-DEBUG_TGZ="target/release/dist-debug/theuth_${VERSION}_macos-aarch64-debug.tar.gz"
-echo "==> [5/5] debug info → $DEBUG_TGZ (GitHub Release only; docs/update-setup.md §10)"
+DEBUG_TXZ="target/release/dist-debug/theuth_${VERSION}_macos-aarch64-debug.tar.xz"
+echo "==> [5/5] debug info → $DEBUG_TXZ (GitHub Release only; docs/update-setup.md §10)"
+command -v xz >/dev/null || { echo "error: xz required (brew install xz)" >&2; exit 1; }
 dsym_matches() { # <shipped binary> <dSYM>
   local want got
   [[ -d "$2" ]] || { echo "error: $2 not produced (Cargo.toml [profile.release] split-debuginfo = \"packed\")" >&2; exit 1; }
@@ -208,11 +209,13 @@ dsym_matches() { # <shipped binary> <dSYM>
 dsym_matches "$APP/Contents/MacOS/t" target/release/t.dSYM
 dsym_matches "$APP/Contents/MacOS/theuth-desktop" target/release/theuth-desktop.dSYM
 dsym_matches "$APP/Contents/MacOS/$HELPER" target/release/theuth-app-parser-stub.dSYM
-mkdir -p "$(dirname "$DEBUG_TGZ")"
-rm -f "$DEBUG_TGZ"
-# Cargo's target/release/<bin>.dSYM is a symlink into deps/: -h archives what it points at.
-COPYFILE_DISABLE=1 tar --no-xattrs -h -czf "$DEBUG_TGZ" -C target/release t.dSYM theuth-desktop.dSYM theuth-app-parser-stub.dSYM
-ls -l "$DEBUG_TGZ"
+mkdir -p "$(dirname "$DEBUG_TXZ")"
+rm -f "$DEBUG_TXZ"
+# Cargo's target/release/<bin>.dSYM is a symlink into deps/: -h archives what it points at. xz, not tar's own
+# -J (single-threaded in bsdtar), and not gzip: the Linux line tables gzip to 575 MB, xz to ~370 MB.
+COPYFILE_DISABLE=1 tar --no-xattrs -h -cf - -C target/release t.dSYM theuth-desktop.dSYM theuth-app-parser-stub.dSYM \
+  | xz -T0 -6 > "$DEBUG_TXZ"
+ls -l "$DEBUG_TXZ"
 
 echo
 echo "done:"

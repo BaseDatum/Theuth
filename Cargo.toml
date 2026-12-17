@@ -727,7 +727,8 @@ debug = true
 # (docs/update-setup.md §10). macOS: rustc runs dsymutil (`packed` → `<bin>.dSYM`) and then strips.
 # Linux: rustc's strip would take the DWARF with the symbols, so scripts/lib/split-debug.sh builds with
 # strip off and splits with objcopy. Windows: on MSVC strip means no PDB at all, so
-# scripts/package-windows.ps1 builds with strip off (the exe carries no symbols anyway; the PDB keeps them).
+# scripts/package-windows.ps1 builds with strip off and without line tables (the exe carries no symbols
+# anyway; the PDB keeps the names; with line tables t.pdb outgrows the linker's PDB limit, LNK1140).
 [profile.release]
 debug = "line-tables-only"
 split-debuginfo = "packed"
