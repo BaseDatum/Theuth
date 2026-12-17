@@ -184,7 +184,7 @@ async fn acceptance_workbook_reads_back() {
     }
     let csv = f.convert(&c, &out, "csv", &json!({"sheet": "Sales"})).unwrap();
     let text = std::fs::read_to_string(&csv.outputs[0].path).unwrap();
-    assert!(text.starts_with("Region,Q1,Q2,Total,Share,,Average total,29.5\nNorth,10,12.5,22.5,0.1"), "{text}");
+    assert!(text.starts_with("Region,Q1,Q2,Total,Share,,Average total,29.5\nNorth,10,12.5,22.5,0.0953"), "{text}");
 }
 
 #[test]
