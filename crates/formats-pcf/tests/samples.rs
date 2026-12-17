@@ -45,6 +45,9 @@ fn all_samples_round_trip_and_inspect() {
         assert!(s["components"].as_u64().unwrap() > 0, "{n}: {s}");
         let r = formats_pcf::PcfFormat.convert(&c, &p, "png", &json!({})).unwrap();
         assert!(std::fs::metadata(&r.outputs[0].path).unwrap().len() > 1000);
+        let r = formats_pcf::PcfFormat.render(&c, &p, &json!({"views": ["iso"], "schematic": false})).unwrap();
+        let view = r.outputs.iter().find(|o| o.role.as_deref() == Some("iso")).expect("3D iso view");
+        assert!(std::fs::metadata(&view.path).unwrap().len() > 1000, "{n}");
     }
 }
 

@@ -108,6 +108,7 @@ pub fn diff(ctx: &Ctx, pa: &Path, pb: &Path, args: &Value) -> Result<OpResult, F
     let mm_a = a.units.coord_to_mm();
     let mm_b = b.units.coord_to_mm();
     for i in unmatched_a {
+        ctx.check_deadline()?;
         let ca = &a.components[i];
         let Some(pa_c) = ca.centroid() else {
             removed.push(i);
