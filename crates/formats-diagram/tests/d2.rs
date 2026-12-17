@@ -1,4 +1,5 @@
 //! Integration tests over real example files.
+#![cfg(feature = "d2")]
 
 mod common;
 

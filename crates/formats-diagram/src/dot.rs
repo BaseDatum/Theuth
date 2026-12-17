@@ -2,7 +2,8 @@
 //! for the structural model, and layout-rs for layout and SVG.
 
 use crate::model::{Cluster, Diagnostic, Graph};
-use crate::{Backend, Theme, guarded};
+use crate::layout::{layout_dot, layout_graph};
+use crate::{Backend, Theme};
 use formats::{FmtError, FormatInfo, Op};
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
@@ -41,20 +42,22 @@ impl Backend for Dot {
     }
 
     fn render_svg(&self, src: &str, _theme: Theme) -> Result<(String, bool), FmtError> {
-        // layout-rs takes the source as is when it can; otherwise (HTML labels, constructs it rejects)
-        // the normalized graph is laid out instead, keeping labels, shapes and colours.
-        if let Ok(svg) = layout_dot(src) {
-            return Ok((svg, false));
-        }
         let g = parse(src);
-        if !g.errors.is_empty() && g.nodes.is_empty() {
-            let e = &g.errors[0];
+        if let Some(e) = g.errors.first().filter(|_| g.nodes.is_empty()) {
             return Err(FmtError::Parse(match e.line {
                 Some(l) => format!("line {l}: {}", e.message),
                 None => e.message.clone(),
             }));
         }
-        layout_dot(&g.to_dot()).map(|s| (s, false))
+        // Clusters need the normalized graph (layout-rs ignores subgraphs; we draw their boxes). Otherwise
+        // layout-rs takes the source as written, falling back to the normalized graph for constructs it rejects
+        // (HTML labels, ...).
+        if g.clusters.is_empty()
+            && let Ok(svg) = layout_dot(src)
+        {
+            return Ok((svg, false));
+        }
+        layout_graph(&g).map(|s| (s, false))
     }
 }
 
@@ -76,26 +79,6 @@ fn strip_leading_comments(mut t: &str) -> &str {
             return t;
         }
     }
-}
-
-/// Lay out DOT with layout-rs and return its SVG.
-pub fn layout_dot(src: &str) -> Result<String, FmtError> {
-    use layout::backends::svg::SVGWriter;
-    use layout::gv::{DotParser, GraphBuilder};
-    let src = src.to_string();
-    guarded("dot layout", move || {
-        let mut parser = DotParser::new(&src);
-        let ast = parser.process().map_err(FmtError::Parse)?;
-        let mut gb = GraphBuilder::new();
-        gb.visit_graph(&ast);
-        let mut vg = gb.get();
-        if vg.num_nodes() == 0 {
-            return Err(FmtError::Parse("graph has no nodes".into()));
-        }
-        let mut svg = SVGWriter::new();
-        vg.do_it(false, false, false, &mut svg);
-        Ok(svg.finalize().replace("font-family: Times, serif;", "font-family: Helvetica, Arial, sans-serif;"))
-    })?
 }
 
 // ---------------------------------------------------------------- lexer

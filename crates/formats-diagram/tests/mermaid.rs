@@ -1,4 +1,5 @@
 //! Integration tests over real example files.
+#![cfg(feature = "mermaid")]
 
 mod common;
 
@@ -115,6 +116,7 @@ fn syntax_error_has_line() {
 }
 
 #[test]
+#[cfg(feature = "dot")]
 fn convert_targets() {
     let r = registry();
     let f = fixture("flowchart.mmd");

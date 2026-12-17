@@ -74,6 +74,7 @@ impl Graph {
 
 
     /// Adds a node unless one with this id exists; returns its index.
+    #[cfg_attr(not(any(feature = "mermaid", feature = "plantuml", feature = "d2")), allow(dead_code))]
     pub fn ensure_node(&mut self, id: &str, label: Option<&str>, kind: &str) -> usize {
         if let Some(i) = self.nodes.iter().position(|n| n.id == id) {
             if let Some(l) = label
@@ -109,6 +110,13 @@ impl Graph {
 
     /// A DOT rendering of the normalized graph, carrying label, shape and colour attributes.
     pub fn to_dot(&self) -> String {
+        self.to_dot_ordered().0
+    }
+
+    /// [`Self::to_dot`] plus the node ids in the order the DOT declares them (layout-rs numbers its nodes in
+    /// order of first appearance, so index `i` of its layout is `order[i]`).
+    pub fn to_dot_ordered(&self) -> (String, Vec<String>) {
+        let mut order = Vec::with_capacity(self.nodes.len());
         let mut out = String::new();
         let kw = if self.directed { "digraph" } else { "graph" };
         let arrow = if self.directed { "->" } else { "--" };
@@ -129,31 +137,40 @@ impl Graph {
             children: &BTreeMap<Option<&str>, Vec<&Cluster>>,
             depth: usize,
             out: &mut String,
+            order: &mut Vec<String>,
         ) {
             let pad = "  ".repeat(depth);
             for n in g.nodes.iter().filter(|n| n.cluster.as_deref() == cluster) {
-                let mut attrs = vec![("label".to_string(), n.label.clone())];
+                // Record shapes keep their raw `{a|b}` label; the display label flattens it.
+                let record = matches!(n.attrs.get("shape").map(String::as_str), Some("record" | "Mrecord"));
+                let label = match n.attrs.get("label") {
+                    Some(raw) if record => raw.clone(),
+                    _ => n.label.clone(),
+                };
+                let mut attrs = vec![("label".to_string(), label)];
                 for (k, v) in &n.attrs {
                     if DOT_NODE_ATTRS.contains(&k.as_str()) && k != "label" {
                         attrs.push((k.clone(), v.clone()));
                     }
                 }
                 out.push_str(&format!("{pad}{} [{}];\n", dot_id(&n.id), dot_attrs(&attrs)));
+                order.push(n.id.clone());
             }
             for c in children.get(&cluster).into_iter().flatten() {
-                out.push_str(&format!("{pad}subgraph {} {{\n", dot_id(&format!("cluster_{}", c.id))));
+                out.push_str(&format!("{pad}subgraph {} {{\n", dot_id(&cluster_name(&c.id))));
                 out.push_str(&format!("{pad}  label={};\n", dot_id(&c.label)));
-                emit(g, Some(c.id.as_str()), children, depth + 1, out);
+                emit(g, Some(c.id.as_str()), children, depth + 1, out, order);
                 out.push_str(&format!("{pad}}}\n"));
             }
         }
-        emit(self, None, &children, 1, &mut out);
+        emit(self, None, &children, 1, &mut out, &mut order);
         // Nodes whose cluster id names no cluster would otherwise be lost.
         for n in &self.nodes {
             if let Some(c) = &n.cluster
                 && !self.clusters.iter().any(|k| &k.id == c)
             {
                 out.push_str(&format!("  {} [label={}];\n", dot_id(&n.id), dot_id(&n.label)));
+                order.push(n.id.clone());
             }
         }
         // An edge to a cluster (Mermaid allows `a --> subgraph1`) attaches to a member node, clipped at the
@@ -190,7 +207,7 @@ impl Graph {
                     && self.clusters.iter().any(|c| c.id == id)
                     && let Some(m) = member_of(id)
                 {
-                    attrs.push((key.to_string(), format!("cluster_{id}")));
+                    attrs.push((key.to_string(), cluster_name(id)));
                     ends[i] = m;
                     compound = true;
                 }
@@ -202,8 +219,13 @@ impl Graph {
             out.push_str("  compound=true;\n");
         }
         out.push_str("}\n");
-        out
+        (out, order)
     }
+}
+
+/// The DOT subgraph name of a cluster: DOT's own `cluster…` ids stay as they are.
+fn cluster_name(id: &str) -> String {
+    if id.starts_with("cluster") { id.to_string() } else { format!("cluster_{id}") }
 }
 
 const DOT_GRAPH_ATTRS: &[&str] = &["rankdir", "bgcolor", "label", "fontname", "splines"];
