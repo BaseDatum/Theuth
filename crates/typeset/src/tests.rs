@@ -51,6 +51,31 @@ fn inline_compiles_to_a_content_sized_svg() {
 }
 
 #[test]
+fn theme_font_is_a_comma_separated_fallback_list() {
+    setup();
+    let theme = Theme {
+        font: Some("\"DejaVu Sans Mono\", Libertinus Serif".into()),
+        mono_font: Some("Nope Mono, 'DejaVu Sans Mono'".into()),
+        ..Theme::light()
+    };
+    let out = compile(&CompileRequest {
+        theme: Some(theme),
+        ..req("Hello `code`", Layout::Inline)
+    });
+    assert!(out.ok, "{:?}", out.diagnostics);
+    // Each family is its own list item: only the one missing family warns.
+    let unknown: Vec<_> = out
+        .diagnostics
+        .iter()
+        .filter(|d| d.message.contains("unknown font family"))
+        .collect();
+    assert!(
+        unknown.len() == 1 && unknown[0].message.ends_with("nope mono"),
+        "{unknown:?}"
+    );
+}
+
+#[test]
 fn paged_defaults_to_a4_pages() {
     setup();
     let out = compile(&req("= One\n#pagebreak()\n= Two", Layout::Paged));
@@ -119,11 +144,11 @@ fn slides_package_reports_deck_and_notes() {
     let out = compile(&req(src, Layout::Paged));
     assert!(out.ok, "{:?}", out.diagnostics);
     assert!(out.slides);
-    assert_eq!(out.pages.len(), 3, "title slide + two");
+    assert_eq!(out.pages.len(), 2, "title slide only via an explicit #title-slide()");
     assert_eq!(
         out.notes,
         vec![Note {
-            page: 1,
+            page: 0,
             text: "say hi".into()
         }]
     );

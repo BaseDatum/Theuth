@@ -387,17 +387,16 @@ pub(crate) fn preamble(layout: Layout, theme: Option<&Theme>) -> String {
             out.push_str(&format!("#set page(fill: rgb(\"{}\"))\n", color(&t.bg)));
         }
         let mut text = format!("fill: rgb(\"{fg}\")");
-        if let Some(font) = t.font.as_deref().filter(|f| !f.trim().is_empty()) {
-            text.push_str(&format!(", font: ({}, \"Libertinus Serif\")", string(font)));
+        if let Some(font) = t.font.as_deref().map(families).filter(|f| !f.is_empty()) {
+            text.push_str(&format!(", font: ({font}, \"Libertinus Serif\")"));
         }
         if let Some(size) = t.size_pt.filter(|s| s.is_finite() && *s > 0.0) {
             text.push_str(&format!(", size: {size}pt"));
         }
         out.push_str(&format!("#set text({text})\n"));
-        if let Some(mono) = t.mono_font.as_deref().filter(|f| !f.trim().is_empty()) {
+        if let Some(mono) = t.mono_font.as_deref().map(families).filter(|f| !f.is_empty()) {
             out.push_str(&format!(
-                "#show raw: set text(font: ({}, \"DejaVu Sans Mono\"))\n",
-                string(mono)
+                "#show raw: set text(font: ({mono}, \"DejaVu Sans Mono\"))\n"
             ));
         }
         let muted = color(&t.muted);
@@ -409,4 +408,15 @@ pub(crate) fn preamble(layout: Layout, theme: Option<&Theme>) -> String {
     }
     out.push_str("#include \"/main.typ\"\n");
     out
+}
+
+/// A CSS-style family list (`Inter, "Helvetica Neue", Arial`) as typst string items
+/// (`"Inter", "Helvetica Neue", "Arial"`); empty when no family is named.
+fn families(list: &str) -> String {
+    list.split(',')
+        .map(|f| f.trim().trim_matches(|c| c == '"' || c == '\''))
+        .filter(|f| !f.is_empty())
+        .map(string)
+        .collect::<Vec<_>>()
+        .join(", ")
 }

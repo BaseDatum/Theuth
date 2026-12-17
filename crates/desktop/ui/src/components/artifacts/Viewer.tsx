@@ -23,6 +23,7 @@ const LazyImageMediaCard = lazy(() =>
   import('@/components/media/image/ImageMediaCard').then((m) => ({ default: m.ImageMediaCard })),
 )
 const LazyTypstDocPane = lazy(() => import('@/components/typst/TypstDocPane'))
+import { PresentButton } from '@/components/typst/PresentButton'
 import { ArtifactMenu, PopoutButton, RevealButton, TEXT_KINDS, metaLine, saveAs, useText } from '@/components/chat/ArtifactCard'
 import { Img, useDocumentUrl, useFileUrl } from '@/components/chat/Attachments'
 import { HtmlPage } from '@/components/chat/HtmlPage'
@@ -570,7 +571,11 @@ function Body({ a, fill, popped }: { a: Artifact; fill: boolean; popped: boolean
   if (a.kind === 'typst') {
     return (
       <Suspense fallback={<div className="m-6 h-64 animate-pulse rounded-xl bg-layer-2" />}>
-        <LazyTypstDocPane artifact={a} fill={fill} />
+        <LazyTypstDocPane
+          artifact={a}
+          fill={fill}
+          toolbarExtra={({ view, current }) => <PresentButton output={view} artifact={view.name} start={current} />}
+        />
       </Suspense>
     )
   }

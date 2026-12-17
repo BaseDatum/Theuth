@@ -59,10 +59,10 @@ pub struct Theme {
     pub accent: String,
     /// Table strokes and secondary text.
     pub muted: String,
-    /// Body font family (falls back to Libertinus Serif).
+    /// Body font families, a CSS-style comma list (`Inter, "Helvetica Neue"`); falls back to Libertinus Serif.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub font: Option<String>,
-    /// `raw` font family (falls back to DejaVu Sans Mono).
+    /// `raw` font families, a comma list like `font`; falls back to DejaVu Sans Mono.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mono_font: Option<String>,
     /// Body size in pt; Typst's default (11) when absent.

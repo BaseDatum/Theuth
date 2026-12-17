@@ -4905,7 +4905,7 @@
         m.apply_agent(AgentEvent::TextDelta {
             session: s,
             turn: TurnId::new(),
-            text: format!("```typst\n{body}\n```\n"),
+            text: format!("```typst\n{body}\n```\n").into(),
         });
         let lines = assistant_lines(&mut m);
         assert_eq!(lines[0], "╭ typst", "{lines:?}");
