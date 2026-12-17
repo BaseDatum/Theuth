@@ -2108,6 +2108,7 @@ checksum = "9df454a9e18966698c6ec1900d4aba3aa43541c32f11ee88869f292b2b24218d"
 dependencies = [
  "aws-credential-types",
  "aws-runtime",
+ "aws-sdk-signin",
  "aws-sdk-sso",
  "aws-sdk-ssooidc",
  "aws-sdk-sts",
@@ -2119,15 +2120,20 @@ dependencies = [
  "aws-smithy-schema",
  "aws-smithy-types",
  "aws-types",
+ "base64-simd",
  "bytes",
  "fastrand",
  "hex",
  "http",
+ "p256",
+ "rand 0.10.5",
  "sha1 0.10.7",
+ "sha2 0.10.9",
  "time",
  "tokio",
  "tracing",
  "url",
+ "uuid",
  "zeroize",
 ]
 
@@ -2210,6 +2216,29 @@ name = "aws-sdk-secretsmanager"
 version = "1.133.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2b32b4792f73fc433e1b363fc447bd4030464fbef4123ee82c449f5c20c913da"
+dependencies = [
+ "arc-swap",
+ "aws-credential-types",
+ "aws-runtime",
+ "aws-smithy-async",
+ "aws-smithy-http",
+ "aws-smithy-json",
+ "aws-smithy-observability",
+ "aws-smithy-runtime",
+ "aws-smithy-runtime-api",
+ "aws-smithy-schema",
+ "aws-smithy-types",
+ "aws-types",
+ "fastrand",
+ "regex-lite",
+ "tracing",
+]
+
+[[package]]
+name = "aws-sdk-signin"
+version = "1.41.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3743c7da4506ce50f755a8d544303d6e7685d4bf69154764b4d6033f77580a59"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -10407,8 +10436,8 @@ dependencies = [
 
 [[package]]
 name = "genai"
-version = "0.7.6"
-source = "git+https://github.com/skymoore/rust-genai?branch=theuth%2Fsync-2026-11-24#820928b962f4b7875edc97bf31dbf19dbe19ffee"
+version = "0.7.7"
+source = "git+https://github.com/skymoore/rust-genai?branch=theuth%2Fsync-2026-12-17#6b5dac9a1a2a836f4f8177e14cf9f23ec089762b"
 dependencies = [
  "aws-config",
  "aws-credential-types",
