@@ -27,6 +27,7 @@ import { CostChip, CostFlag } from './TaskCost'
 import { type BoardView, applyBaseFilters, applyFilters, recallBoard, recallBoardScroll, rememberBoard, rememberBoardScroll, resolveView, takeOpenedTask } from './boardMemory'
 import { TaskList } from './TaskList'
 import { ItemsBoard } from './items/ItemsBoard'
+import { useItem } from './items/useItem'
 import { QueueBar, QueueList, useQueue, useQueueOpen } from './Queue'
 import { CardMenu } from './MoveHome'
 import { FilterRow, chipsRowOpen } from './FilterChips'
@@ -140,13 +141,28 @@ export function Board() {
       cancelAnimationFrame(frame)
     }
   }, [dragging])
+  // Resolve `?item=<id|key>` (e.g. from `theuth://items/<id>`) so we can scope the board to the item's own project
+  // and distinguish a missing item ("Item not found") from an empty filter result.
+  const resolvedItem = useItem(search.item)
+  const resolvingItem = Boolean(search.item) && search.project === undefined && resolvedItem.enabled && resolvedItem.isPending
+  const itemNotFound = Boolean(search.item) && resolvedItem.enabled && resolvedItem.isError
+  const resolvedItemProject =
+    search.project === undefined && resolvedItem.data !== undefined ? (resolvedItem.data.project ?? '') : undefined
+  const effectiveProjectSearch = search.project !== undefined ? search.project : resolvedItemProject
   // In a custom Space, default to '' (all projects in this Space's set) when no in-Space project is selected;
   // in Main, keep the historical first-project default unless explicitly '' ("All projects").
-  const rawProject = search.project && inLens(activeLens, search.project) ? search.project : undefined
+  const rawProject = effectiveProjectSearch && inLens(activeLens, effectiveProjectSearch) ? effectiveProjectSearch : undefined
   const project =
-    search.project === ''
+    effectiveProjectSearch === ''
       ? ''
       : rawProject ?? (activeLens.id !== MAIN_ID ? '' : (projects[0] ?? ''))
+  // Sync resolved item's project into the URL when the deep link omitted `?project=` so reloads and `pane_list` reflect it.
+  useEffect(() => {
+    if (!search.item || search.project !== undefined || !resolvedItem.data) return
+    const nextProject = resolvedItem.data.project ?? ''
+    if (nextProject !== '' && !inLens(activeLens, nextProject)) return
+    void navigate({ search: (s) => (s.project === undefined ? { ...s, project: nextProject } : s), replace: true })
+  }, [search.item, search.project, resolvedItem.data, activeLens, navigate])
   // The engine narrows only by engine and project (single values). States and owners are lists, filtered below by
   // `applyFilters` so one rule serves both views; the engine could take a state list, never an owner list.
   const tasks = useTasks(
@@ -192,7 +208,9 @@ export function Board() {
   // `total` is the count before the 242 filters (the "M" of "N of M tasks").
   // "Open blocker" is judged against every task (`everyTask`; the rows above may not hold the blocker), until it loads the rows.
   const byId = useMemo(() => new Map((everyTask ?? tasks.data ?? []).map((t) => [t.id, t])), [everyTask, tasks.data])
-  const visible = useMemo(() => tasks.data && applyFilters(tasks.data, shownSearch, byId), [tasks.data, shownSearch, byId])
+  const resolvedItemId = resolvedItem.data?.id
+  const resolvedItemLabel = resolvedItem.data ? (resolvedItem.data.name || resolvedItem.data.key || resolvedItem.data.id) : undefined
+  const visible = useMemo(() => tasks.data && applyFilters(tasks.data, shownSearch, byId, resolvedItemId), [tasks.data, shownSearch, byId, resolvedItemId])
   const total = useMemo(() => (tasks.data ? applyBaseFilters(tasks.data, shownSearch).length : 0), [tasks.data, shownSearch])
   // 118: coming back, show where the user was — the card they opened (scrolled into view, ringed for a moment) or,
   // without one on this board, the horizontal position they left. Once per mount, on the first render with columns.
@@ -232,20 +250,25 @@ export function Board() {
           onValueChange={(v) => {
             const next = v === ALL ? '' : v.slice(2)
             if (next) rememberProject(activeLens.id, next)
-            set({ project: next, projects: undefined })
+            set({ project: next, projects: undefined, ...(search.item ? { item: undefined } : {}) })
           }}
         >
           <SelectTrigger size="sm" className="w-44" aria-label="Project">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
+            {project !== '' && !projects.includes(project) && (
+              <SelectItem key={project} value={`p:${project}`}>
+                {project}
+              </SelectItem>
+            )}
             {projects.map((p) => (
               <SelectItem key={p} value={`p:${p}`}>
                 <ProjectIcon project={p} className="size-3.5" />
                 {p}
               </SelectItem>
             ))}
-            {projects.length > 0 && <SelectSeparator />}
+            {(projects.length > 0 || project !== '') && <SelectSeparator />}
             <SelectItem value={ALL}>All projects</SelectItem>
           </SelectContent>
         </Select>
@@ -323,7 +346,7 @@ export function Board() {
           <Plus /> New task
         </Button>
       </SectionRow>
-      <FilterRow search={shownSearch} shown={visible?.length ?? 0} total={total} onChange={set} phone={phone} toggled={chipsToggled} />
+      <FilterRow search={shownSearch} shown={visible?.length ?? 0} total={total} onChange={set} itemLabel={resolvedItemLabel} phone={phone} toggled={chipsToggled} />
       {/*
        * 115: the queue bar is pinned under the filters; below it one vertical scroller holds the queue's rows (when open)
        * and then the board, which is never shorter than the scroller (`min-h-full`): closed, nothing scrolls and the
@@ -343,19 +366,26 @@ export function Board() {
             className={cn('min-h-full flex-1', view === 'board' && 'overflow-x-auto overflow-y-hidden')}
             onScroll={(e) => rememberBoardScroll(e.currentTarget.scrollLeft)}
           >
-            {view !== 'items' && tasks.isPending && (
+            {resolvingItem && <p role="status" className="p-6 text-center text-sm text-fg-tertiary">Loading item…</p>}
+            {!resolvingItem && view !== 'items' && itemNotFound && (
+              <p role="status" data-slot="item-not-found" className="p-6 text-center text-sm text-fg-tertiary">
+                Item “{search.item}” was not found.
+              </p>
+            )}
+            {!resolvingItem && !itemNotFound && view !== 'items' && tasks.isPending && (
               <div className="flex gap-3 p-3">
                 <Skeleton className="h-40 w-64" />
                 <Skeleton className="h-40 w-64" />
               </div>
             )}
-            {view !== 'items' && tasks.isError && <p className="p-6 text-center text-sm text-fg-tertiary">{tasks.error.message}</p>}
-            {view === 'items' && (
+            {!resolvingItem && !itemNotFound && view !== 'items' && tasks.isError && <p className="p-6 text-center text-sm text-fg-tertiary">{tasks.error.message}</p>}
+            {!resolvingItem && view === 'items' && (
               <ItemsBoard
                 search={shownSearch}
                 project={project}
                 byId={byId}
                 lens={activeLens}
+                itemNotFound={itemNotFound}
                 renderTask={(t, extras) => (
                   <TaskCard
                     key={t.id}
@@ -366,7 +396,7 @@ export function Board() {
                 )}
               />
             )}
-            {visible && view === 'list' && (
+            {!resolvingItem && !itemNotFound && visible && view === 'list' && (
               <TaskList
                 tasks={listed}
                 parentTitles={hierarchy.titles}
@@ -377,7 +407,7 @@ export function Board() {
                 scrollEl={pane}
               />
             )}
-            {visible && view === 'board' && (
+            {!resolvingItem && !itemNotFound && visible && view === 'board' && (
               <div className="flex h-full snap-x gap-3 p-3">
                 {columns(visible, search.cancelled === true).filter(({ state }) => !search.states || search.states.includes(state)).map(({ state, tasks: col }) => {
                   const droppable = drag !== null && canDrag(drag.task.state, state)

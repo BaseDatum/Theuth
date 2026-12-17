@@ -150,6 +150,22 @@ export function resolveTargetProject(kind: CrossSpaceTargetKind, id: string): st
         if (hit && 'project' in hit) return hit.project ?? null
       }
     }
+    const itemEntries = qc.getQueriesData<unknown>({ queryKey: ['items'] })
+    for (const [, data] of itemEntries) {
+      if (Array.isArray(data)) {
+        const hit = data.find((d): d is { id?: string; key?: string | null; project?: string | null } =>
+          Boolean(d && typeof d === 'object' && ((d as { id?: string }).id === id || (d as { key?: string | null }).key === id)),
+        )
+        if (hit && 'project' in hit) return hit.project ?? null
+      } else if (
+        data &&
+        typeof data === 'object' &&
+        ((data as { id?: string }).id === id || (data as { key?: string | null }).key === id) &&
+        'project' in data
+      ) {
+        return (data as { project?: string | null }).project ?? null
+      }
+    }
   }
   return null
 }

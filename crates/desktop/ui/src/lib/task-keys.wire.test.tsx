@@ -116,7 +116,7 @@ describe('task keys on the wire via real makeApi', () => {
     })
     expect(calls).toEqual([{ method: 'resolve_task_keys', params: [['T-12', 'T-7', 'NOPE-999']] }])
     expect(host.querySelector('a[data-task-key-link="T-12"]')?.getAttribute('href')).toBe('/tasks/T-12')
-    expect(host.querySelector('a[data-task-key-link="T-7"]')?.getAttribute('href')).toBe('/tasks?view=items&q=T-7')
+    expect(host.querySelector('a[data-task-key-link="T-7"]')?.getAttribute('href')).toBe('/tasks?view=items&item=T-7')
     expect(host.querySelector('a[data-task-key-link="NOPE-999"]')).toBeNull()
     expect(host.querySelector('a[data-task-key-link="T-I7"]')).toBeNull()
     expect(host.textContent).toContain('NOPE-999')

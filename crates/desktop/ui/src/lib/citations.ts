@@ -86,7 +86,7 @@ export function routeOf(cite: Cite, nb?: string): CiteRoute {
     case 'tasks':
       return { to: '/tasks/$id', params: { id: cite.id }, search: {} }
     case 'items':
-      return { to: '/tasks', search: { view: 'items', q: cite.id } }
+      return { to: '/tasks', search: { view: 'items', item: cite.id } }
   }
 }
 
