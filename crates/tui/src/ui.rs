@@ -101,7 +101,7 @@ pub async fn run(links: Links) -> std::io::Result<()> {
 
 #[component]
 fn App(mut hooks: Hooks) -> impl Into<AnyElement<'static>> {
-    let mut system = hooks.use_context_mut::<SystemContext>();
+    let system = hooks.use_context_mut::<SystemContext>();
     let mut links = hooks.use_context_mut::<Links>();
     let default_model = links.default_model.clone();
     let default_effort = links.default_effort.clone();

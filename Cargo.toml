@@ -201,7 +201,7 @@ semver = "1"
 minisign-verify = "0.3"
 tar = "0.4"
 # Make an engine (67 §13 / 64 §4): built-in SSH client with a vault-held key, Docker Engine API.
-russh = "0.65"
+russh = "0.66"
 bollard = "0.21"
 # Artifacts (design doc 35): in-process Typst for markdown/Typst → PDF, page render for the model's
 # preview; `csv` parses table artifacts; `resvg` (already transitive via typst) rasterises SVG artifacts.
@@ -242,9 +242,9 @@ jsonrepair-rs = "0.2"
 jsonschema = { version = "0.60", default-features = false }
 # OAuth login (design doc 05). reqwest major must match rmcp's.
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "form", "query", "http2", "stream"] }
-# Fork `feat/shared-message-attachments` = upstream 2.31.1 (ab4d193a) + forwarded/unfurled
-# message fields on `SlackMessageAttachment`.
-slack-morphism = { git = "https://github.com/skymoore/slack-morphism-rust", rev = "d207bb5b9db990a611b1552242c1be48ef0cf76a", features = ["hyper"] }
+# Upstream 2.33.0 ships the forwarded/unfurled message fields on `SlackMessageAttachment` the
+# `skymoore/slack-morphism-rust` fork carried (upstream #395), so the fork is gone.
+slack-morphism = { version = "2.35.0", features = ["hyper"] }
 # Telegram Bot API client (98 §0.1). ZeroVer: exact pin, bumped by hand against its CHANGELOG.
 tgbot = { version = "=0.48.1", default-features = false }
 sha2 = "0.11"
@@ -281,14 +281,14 @@ aws-smithy-mocks = "0.2"  # 221 B3: secrets-aws tests
 # 221 B5: Bitwarden Password Manager, `bitwarden/sdk-internal` pinned to one commit (D3; GPL-3.0 option).
 # The light set (B0: no `bitwarden-pm`); `no-memory-hardening` is mandatory (theuth has its own allocator).
 secrets-bitwarden = { path = "crates/secrets-bitwarden" }  # 221 B5
-bitwarden-core = { git = "https://github.com/bitwarden/sdk-internal", rev = "2b06afa3b3579af116cd60f83d65b9e411fd2a56", features = ["internal", "no-memory-hardening"] }
-bitwarden-auth = { git = "https://github.com/bitwarden/sdk-internal", rev = "2b06afa3b3579af116cd60f83d65b9e411fd2a56" }
-bitwarden-vault = { git = "https://github.com/bitwarden/sdk-internal", rev = "2b06afa3b3579af116cd60f83d65b9e411fd2a56" }
-bitwarden-send = { git = "https://github.com/bitwarden/sdk-internal", rev = "2b06afa3b3579af116cd60f83d65b9e411fd2a56" }
-bitwarden-sync = { git = "https://github.com/bitwarden/sdk-internal", rev = "2b06afa3b3579af116cd60f83d65b9e411fd2a56" }
-bitwarden-collections = { git = "https://github.com/bitwarden/sdk-internal", rev = "2b06afa3b3579af116cd60f83d65b9e411fd2a56" }
-bitwarden-crypto = { git = "https://github.com/bitwarden/sdk-internal", rev = "2b06afa3b3579af116cd60f83d65b9e411fd2a56", features = ["no-memory-hardening"] }
-bitwarden-api-api = { git = "https://github.com/bitwarden/sdk-internal", rev = "2b06afa3b3579af116cd60f83d65b9e411fd2a56" }
+bitwarden-core = { git = "https://github.com/bitwarden/sdk-internal", rev = "4dc0f9cf5b4c6793ae193fd4317dcdd32905e24c", features = ["internal", "no-memory-hardening"] }
+bitwarden-auth = { git = "https://github.com/bitwarden/sdk-internal", rev = "4dc0f9cf5b4c6793ae193fd4317dcdd32905e24c" }
+bitwarden-vault = { git = "https://github.com/bitwarden/sdk-internal", rev = "4dc0f9cf5b4c6793ae193fd4317dcdd32905e24c" }
+bitwarden-send = { git = "https://github.com/bitwarden/sdk-internal", rev = "4dc0f9cf5b4c6793ae193fd4317dcdd32905e24c" }
+bitwarden-sync = { git = "https://github.com/bitwarden/sdk-internal", rev = "4dc0f9cf5b4c6793ae193fd4317dcdd32905e24c" }
+bitwarden-collections = { git = "https://github.com/bitwarden/sdk-internal", rev = "4dc0f9cf5b4c6793ae193fd4317dcdd32905e24c" }
+bitwarden-crypto = { git = "https://github.com/bitwarden/sdk-internal", rev = "4dc0f9cf5b4c6793ae193fd4317dcdd32905e24c", features = ["no-memory-hardening"] }
+bitwarden-api-api = { git = "https://github.com/bitwarden/sdk-internal", rev = "4dc0f9cf5b4c6793ae193fd4317dcdd32905e24c" }
 brush-core = "0.5"
 brush-builtins = "0.2"
 # Client features for crates/tools; `server` + `transport-streamable-http-server` for crates/mcp-server (158 §12.2)
@@ -395,7 +395,7 @@ arboard = { version = "3.6", default-features = false, features = ["image-data"]
 # Attachment mime check (17 §3.1); already in the tree via genai.
 mime_guess = "2"
 # Embedded headless browser (design doc 23 §3.3, §9): obscura's agent tool layer, in-process.
-# Fork branch `theuth/sync-2026-11-22b` (dd8f335) = upstream main fef5274 (v0.2.7 + 107) + the lossless
+# Fork branch `theuth/sync-v0.2.9` (523f5f2) = upstream tag v0.2.9 + the lossless
 # `host_only` round trip of `browser_storage_state` / `browser_set_storage_state` (209 §4.3) +
 # `tools()`/`call_tool()` (23 §3.3) + the `browser_network_capture` tool (44 §3.1: on_response exchanges
 # with request headers and bodies, documents and fetch/XHR only) + wreq `prefix-symbols` on every
@@ -404,15 +404,15 @@ mime_guess = "2"
 # carried is upstream since v0.2.6 (#850).
 # `stealth` = wreq/BoringSSL TLS fingerprint (needs cmake + clang to build); `render` =
 # layout/paint for `browser_screenshot`. obscura-js only for the main-thread warmup.
-obscura-mcp = { git = "https://github.com/skymoore/obscura", branch = "theuth/sync-2026-11-22b", features = ["stealth", "render"] }
-obscura-js = { git = "https://github.com/skymoore/obscura", branch = "theuth/sync-2026-11-22b", features = ["stealth", "render"] }
+obscura-mcp = { git = "https://github.com/skymoore/obscura", branch = "theuth/sync-v0.2.9", features = ["stealth", "render"] }
+obscura-js = { git = "https://github.com/skymoore/obscura", branch = "theuth/sync-v0.2.9", features = ["stealth", "render"] }
 # Stealth page fetches (design doc 122 revision 1, `crates/web/src/fetch/client.rs`): the exact wreq/wreq-util
 # pins obscura's `stealth` feature uses, so the graph holds ONE wreq (and one BoringSSL build). Features mirror
 # obscura-net's minus `socks`: streamed bodies, the decompressors Chrome's `Accept-Encoding` invites, the
 # default roots/runtime (`default-features = false` so the list is explicit), wreq-util's emulation profiles.
 # No `cookies` (122 §5). `prefix-symbols` stays obscura's Linux-only concern (features union).
-# Held at rc.29/rc.12: obscura-net (skymoore/obscura theuth/sync-2026-11-22b) still pins `wreq = "=6.0.0-rc.29"` and
-# its vendored wreq-util (patched in below) is `=3.0.0-rc.12`; bump both together once obscura moves.
+# Held at rc.29/rc.12: obscura-net (upstream v0.2.9, main d72fb83 and skymoore/obscura theuth/sync-v0.2.9) still pins
+# `wreq = "=6.0.0-rc.29"` and its vendored wreq-util (patched in below) is `=3.0.0-rc.12`; bump both together once obscura moves.
 wreq = { version = "=6.0.0-rc.29", default-features = false, features = ["webpki-roots", "tokio-rt", "stream", "gzip", "brotli", "deflate", "zstd"] }
 wreq-util = { version = "=3.0.0-rc.12", default-features = false, features = ["emulation", "emulation-compression"] }
 iana-time-zone = "0.1"
@@ -442,11 +442,11 @@ objc2-video-toolbox = { version = "0.3.2", default-features = false, features = 
 # objc2's ApplicationServices bindings, same family and versions as the entries above.
 objc2-application-services = { version = "0.3", default-features = false, features = ["std", "HIServices", "AXUIElement", "AXError", "libc"] }  # 96
 # 161: accessibility-tree snapshots and headless element actions, linked in-process (no CLI,
-# FFI or helpers). Tag v1.0.2; every crate is `publish = false`, so git pins by rev.
-agent-desktop-core = { git = "https://github.com/vercel-labs/agent-desktop", rev = "a47ed664e0db00d1d4df364eb3fe8a5599882f3c" }  # 161
-agent-desktop-macos = { git = "https://github.com/vercel-labs/agent-desktop", rev = "a47ed664e0db00d1d4df364eb3fe8a5599882f3c" }  # 161
-agent-desktop-windows = { git = "https://github.com/vercel-labs/agent-desktop", rev = "a47ed664e0db00d1d4df364eb3fe8a5599882f3c" }  # 161
-agent-desktop-linux = { git = "https://github.com/vercel-labs/agent-desktop", rev = "a47ed664e0db00d1d4df364eb3fe8a5599882f3c" }  # 161
+# FFI or helpers). Tag v1.4.1; every crate is `publish = false`, so git pins by rev.
+agent-desktop-core = { git = "https://github.com/vercel-labs/agent-desktop", rev = "e00ed7ab4b53e5dbbe2a01600783b33ca97fbd29" }  # 161
+agent-desktop-macos = { git = "https://github.com/vercel-labs/agent-desktop", rev = "e00ed7ab4b53e5dbbe2a01600783b33ca97fbd29" }  # 161
+agent-desktop-windows = { git = "https://github.com/vercel-labs/agent-desktop", rev = "e00ed7ab4b53e5dbbe2a01600783b33ca97fbd29" }  # 161
+agent-desktop-linux = { git = "https://github.com/vercel-labs/agent-desktop", rev = "e00ed7ab4b53e5dbbe2a01600783b33ca97fbd29" }  # 161
 # Desktop menubar app (design doc 25): Tauri 2 shell around the RPC client; the daemon is the
 # bundled `theuth` sidecar started on a pty (design doc 18). Plugins replace hand-written
 # NSStatusItem / LaunchServices / NSUserNotification glue.
@@ -627,9 +627,9 @@ brush-parser = { git = "https://github.com/skymoore/brush", branch = "on-spawn-0
 # only on Shift+Enter and leaves plain Enter to the parent (submit),
 # `TextInput.ignore_paste` so the owner, not the input, handles upstream's
 # `TerminalEvent::BracketedPaste`, and `TextInput.mask` for password fields (37 §5).
-# Branch `mask-0.9.3` = tag iocraft-v0.9.3 + three commits (also derives `Default`
-# for `KeyModifiers`).
-iocraft = { git = "https://github.com/skymoore/iocraft", branch = "mask-0.9.3" }
+# Branch `mask-0.9.7` = tag iocraft-v0.9.7 + the same three commits (also derives `Default`
+# for `KeyModifiers`; the mask maps the cursor through 0.9.7's `CursorPosition`).
+iocraft = { git = "https://github.com/skymoore/iocraft", branch = "mask-0.9.7" }
 # anydoc / pdf-inspector: identical to crates.io 0.2.4 / 1.25.2; the tags are
 # used because some networks' proxies refuse static.crates.io downloads of these
 # crates. Drop when that clears. (lopdf 0.45's `aes 0.9` is already in the graph.)
@@ -639,9 +639,9 @@ pdf-inspector = { git = "https://github.com/firecrawl/pdf-inspector", tag = "v1.
 # workspace; a git dependency's patches do not propagate, so we point at the same copies (23 §2).
 # Since v0.2.6 obscura-net takes wreq-util from `vendor/` too; patching it keeps crates/web on
 # the same copy (one wreq-util).
-taffy = { git = "https://github.com/skymoore/obscura", branch = "theuth/sync-2026-11-22b" }
-cosmic-text = { git = "https://github.com/skymoore/obscura", branch = "theuth/sync-2026-11-22b" }
-wreq-util = { git = "https://github.com/skymoore/obscura", branch = "theuth/sync-2026-11-22b" }
+taffy = { git = "https://github.com/skymoore/obscura", branch = "theuth/sync-v0.2.9" }
+cosmic-text = { git = "https://github.com/skymoore/obscura", branch = "theuth/sync-v0.2.9" }
+wreq-util = { git = "https://github.com/skymoore/obscura", branch = "theuth/sync-v0.2.9" }
 # genai: preserve ToolResponse.images (23 §5), plus upstream Bedrock profile selection,
 # credential refresh, region and explicit-profile isolation fixes (02 §2.2). Branch rebased
 # onto upstream jeremychone/rust-genai 2a8a5b39c on 2026-11-24.

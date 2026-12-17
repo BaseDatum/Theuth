@@ -1,7 +1,7 @@
 //! One theuth session's agent-desktop state on its worker thread (161 §3.2):
-//! the platform adapter, macOS's retained AX identity, and the session
-//! namespace on disk. Only the adapter constructor and `RetainedRefSession`
-//! are cfg-gated (D7).
+//! the platform adapter and the session namespace on disk. Only the adapter
+//! constructor is cfg-gated (D7). Since agent-desktop 1.4 a macOS ref carries
+//! the element's own AX token, so no retained-object session is held here.
 
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -39,54 +39,16 @@ impl Backend {
     };
 }
 
-/// Retained AX objects are pruned to the saved snapshots' tokens after this
-/// many captures, as agent-desktop's command host does
-/// (AD:`src/command_host/mod.rs:9`, `:56-69`).
-#[cfg(target_os = "macos")]
-const PRUNE_INTERVAL: usize = 4_096;
-
 /// What a session worker holds once its first command opened it.
 pub(super) struct Live {
     adapter: Box<dyn PlatformAdapter>,
-    #[cfg(target_os = "macos")]
-    retained: Retained,
-}
-
-/// macOS: retained AX identity, owned by this thread until dropped
-/// (AD:`crates/macos/src/tree/resolve/retained.rs:13-39`).
-#[cfg(target_os = "macos")]
-struct Retained {
-    owner: agent_desktop_macos::RetainedRefSession,
-    next_prune: usize,
 }
 
 impl Live {
     fn open(backend: Backend) -> Result<Self, AppError> {
         Ok(Self {
-            #[cfg(target_os = "macos")]
-            retained: Retained {
-                owner: agent_desktop_macos::RetainedRefSession::start()?,
-                next_prune: PRUNE_INTERVAL,
-            },
             adapter: (backend.adapter)()?,
         })
-    }
-
-    #[cfg(target_os = "macos")]
-    fn prune(&mut self, namespace: &str) {
-        let r = &mut self.retained;
-        if r.owner.capture_count() < r.next_prune {
-            return;
-        }
-        match agent_desktop_core::RefStore::for_session(Some(namespace))
-            .and_then(|store| store.retained_object_tokens())
-        {
-            Ok(tokens) => r.owner.retain(&tokens),
-            Err(error) => {
-                tracing::warn!(%error, "computer: retained-token inventory failed; pruning deferred")
-            }
-        }
-        r.next_prune = r.owner.capture_count().saturating_add(PRUNE_INTERVAL);
     }
 }
 
@@ -104,8 +66,6 @@ pub(super) fn execute(
         Some(live) => live,
         None => live.insert(Live::open(backend).map_err(not_delivered)?),
     };
-    #[cfg(target_os = "macos")]
-    live.prune(namespace);
     (backend.open)(namespace, engine).map_err(not_delivered)?;
     let cx = CommandContext::new(Some(namespace.to_owned()), None, false)
         .map_err(not_delivered)?

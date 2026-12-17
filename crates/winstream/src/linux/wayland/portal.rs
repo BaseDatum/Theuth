@@ -2,7 +2,7 @@
 //! atomic single-use `restore_token` rotation (`<data_dir>/window-portal-tokens.json`, mode `0600`),
 //! and direct `org.gnome.Mutter.ScreenCast.RecordVirtual` headless path (design 240 §2.0, §5).
 //!
-//! Speaks the exact Freedesktop Desktop Portal D-Bus interfaces directly via `zbus 5`
+//! Speaks the exact Freedesktop Desktop Portal D-Bus interfaces directly via `zbus 6`
 //! (`org.freedesktop.portal.RemoteDesktop`, `org.freedesktop.portal.ScreenCast`,
 //! `org.freedesktop.portal.Request`, `org.freedesktop.portal.Session`) so `crates/winstream`
 //! compiles cleanly without requiring extra feature flags on `ashpd`.
@@ -16,8 +16,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use zbus::export::futures_core::Stream;
 use zbus::proxy::SignalStream;
-use zbus::zvariant::{OwnedFd as ZOwnedFd, OwnedObjectPath, OwnedValue, Value};
-use zbus::{Connection, Message, Proxy};
+use zbus::{
+    Connection, Message, OwnedFd as ZOwnedFd, OwnedObjectPath, OwnedVariant, Proxy, Variant,
+};
 
 use crate::host::{HostError, MouseButton};
 
@@ -261,9 +262,9 @@ impl PortalSession {
         // 1. CreateSession on RemoteDesktop (combined session supports ScreenCast.SelectSources).
         let create_token = rand_token("create");
         let sess_token = rand_token("sess");
-        let mut create_opts: HashMap<&str, Value<'_>> = HashMap::new();
-        create_opts.insert("handle_token", Value::from(create_token.as_str()));
-        create_opts.insert("session_handle_token", Value::from(sess_token.as_str()));
+        let mut create_opts: HashMap<&str, Variant<'_>> = HashMap::new();
+        create_opts.insert("handle_token", Variant::from(create_token.as_str()));
+        create_opts.insert("session_handle_token", Variant::from(sess_token.as_str()));
 
         let create_res =
             portal_request(&conn, &rd, "CreateSession", &create_token, &(create_opts,)).await?;
@@ -275,12 +276,15 @@ impl PortalSession {
 
         // 2. RemoteDesktop.SelectDevices with persist_mode = 2 and optional restore_token (§5).
         let dev_token = rand_token("dev");
-        let mut dev_opts: HashMap<&str, Value<'_>> = HashMap::new();
-        dev_opts.insert("handle_token", Value::from(dev_token.as_str()));
-        dev_opts.insert("types", Value::from(DEVICE_TYPE_KEYBOARD_POINTER));
-        dev_opts.insert("persist_mode", Value::from(PERSIST_MODE_EXPLICITLY_REVOKED));
+        let mut dev_opts: HashMap<&str, Variant<'_>> = HashMap::new();
+        dev_opts.insert("handle_token", Variant::from(dev_token.as_str()));
+        dev_opts.insert("types", Variant::from(DEVICE_TYPE_KEYBOARD_POINTER));
+        dev_opts.insert(
+            "persist_mode",
+            Variant::from(PERSIST_MODE_EXPLICITLY_REVOKED),
+        );
         if let Some(rt) = restore_token {
-            dev_opts.insert("restore_token", Value::from(rt));
+            dev_opts.insert("restore_token", Variant::from(rt));
         }
         if let Err(e) = portal_request(
             &conn,
@@ -300,11 +304,11 @@ impl PortalSession {
         // `RemoteDesktop.SelectDevices` for a combined RemoteDesktop+ScreenCast session; passing
         // them to `ScreenCast.SelectSources` is rejected with InvalidArgs.
         let src_token = rand_token("src");
-        let mut src_opts: HashMap<&str, Value<'_>> = HashMap::new();
-        src_opts.insert("handle_token", Value::from(src_token.as_str()));
-        src_opts.insert("types", Value::from(source_types));
-        src_opts.insert("multiple", Value::from(false));
-        src_opts.insert("cursor_mode", Value::from(CURSOR_MODE_EMBEDDED));
+        let mut src_opts: HashMap<&str, Variant<'_>> = HashMap::new();
+        src_opts.insert("handle_token", Variant::from(src_token.as_str()));
+        src_opts.insert("types", Variant::from(source_types));
+        src_opts.insert("multiple", Variant::from(false));
+        src_opts.insert("cursor_mode", Variant::from(CURSOR_MODE_EMBEDDED));
         if let Err(e) = portal_request(
             &conn,
             &sc,
@@ -320,8 +324,8 @@ impl PortalSession {
 
         // 4. RemoteDesktop.Start — prompts picker once (or restores silently) and rotates token.
         let start_token = rand_token("start");
-        let mut start_opts: HashMap<&str, Value<'_>> = HashMap::new();
-        start_opts.insert("handle_token", Value::from(start_token.as_str()));
+        let mut start_opts: HashMap<&str, Variant<'_>> = HashMap::new();
+        start_opts.insert("handle_token", Variant::from(start_token.as_str()));
         let start_res = match portal_request(
             &conn,
             &rd,
@@ -355,7 +359,7 @@ impl PortalSession {
         }
 
         // 5. OpenPipeWireRemote -> OwnedFd
-        let empty_opts: HashMap<&str, Value<'_>> = HashMap::new();
+        let empty_opts: HashMap<&str, Variant<'_>> = HashMap::new();
         let pw_zfd: ZOwnedFd = match sc
             .call("OpenPipeWireRemote", &(&session_path, &empty_opts))
             .await
@@ -412,7 +416,7 @@ impl PortalSession {
         let rd = Proxy::new(&self.conn, PORTAL_DEST, PORTAL_PATH, IFACE_REMOTE_DESKTOP)
             .await
             .map_err(|e| HostError::Other(format!("RemoteDesktop proxy: {e}")))?;
-        let opts: HashMap<&str, Value<'_>> = HashMap::new();
+        let opts: HashMap<&str, Variant<'_>> = HashMap::new();
         rd.call::<_, _, ()>(
             "NotifyPointerMotionAbsolute",
             &(&self.session_path, opts, stream_node_id, x, y),
@@ -430,7 +434,7 @@ impl PortalSession {
         let rd = Proxy::new(&self.conn, PORTAL_DEST, PORTAL_PATH, IFACE_REMOTE_DESKTOP)
             .await
             .map_err(|e| HostError::Other(format!("RemoteDesktop proxy: {e}")))?;
-        let opts: HashMap<&str, Value<'_>> = HashMap::new();
+        let opts: HashMap<&str, Variant<'_>> = HashMap::new();
         let code = crate::linux::x11::input::mouse_button_to_evdev(button) as i32;
         let state = u32::from(pressed);
         rd.call::<_, _, ()>(
@@ -446,7 +450,7 @@ impl PortalSession {
         let rd = Proxy::new(&self.conn, PORTAL_DEST, PORTAL_PATH, IFACE_REMOTE_DESKTOP)
             .await
             .map_err(|e| HostError::Other(format!("RemoteDesktop proxy: {e}")))?;
-        let opts: HashMap<&str, Value<'_>> = HashMap::new();
+        let opts: HashMap<&str, Variant<'_>> = HashMap::new();
         rd.call::<_, _, ()>("NotifyPointerAxis", &(&self.session_path, opts, dx, dy))
             .await
             .map_err(|e| HostError::Other(format!("NotifyPointerAxis: {e}")))
@@ -461,7 +465,7 @@ impl PortalSession {
         let rd = Proxy::new(&self.conn, PORTAL_DEST, PORTAL_PATH, IFACE_REMOTE_DESKTOP)
             .await
             .map_err(|e| HostError::Other(format!("RemoteDesktop proxy: {e}")))?;
-        let opts: HashMap<&str, Value<'_>> = HashMap::new();
+        let opts: HashMap<&str, Variant<'_>> = HashMap::new();
         let state = u32::from(pressed);
         rd.call::<_, _, ()>(
             "NotifyKeyboardKeycode",
@@ -480,7 +484,7 @@ impl PortalSession {
         let rd = Proxy::new(&self.conn, PORTAL_DEST, PORTAL_PATH, IFACE_REMOTE_DESKTOP)
             .await
             .map_err(|e| HostError::Other(format!("RemoteDesktop proxy: {e}")))?;
-        let opts: HashMap<&str, Value<'_>> = HashMap::new();
+        let opts: HashMap<&str, Variant<'_>> = HashMap::new();
         let state = u32::from(pressed);
         rd.call::<_, _, ()>(
             "NotifyKeyboardKeysym",
@@ -510,7 +514,7 @@ pub async fn open_mutter_record_virtual(
     .await
     .map_err(|e| HostError::Unavailable(format!("Mutter ScreenCast proxy: {e}")))?;
 
-    let empty: HashMap<&str, Value<'_>> = HashMap::new();
+    let empty: HashMap<&str, Variant<'_>> = HashMap::new();
     let session_path: OwnedObjectPath = sc
         .call("CreateSession", &(empty,))
         .await
@@ -525,9 +529,9 @@ pub async fn open_mutter_record_virtual(
     .await
     .map_err(|e| HostError::Other(format!("Mutter Session proxy: {e}")))?;
 
-    let mut rec_props: HashMap<&str, Value<'_>> = HashMap::new();
-    rec_props.insert("cursor-mode", Value::from(1u32));
-    rec_props.insert("is-platform", Value::from(true));
+    let mut rec_props: HashMap<&str, Variant<'_>> = HashMap::new();
+    rec_props.insert("cursor-mode", Variant::from(1u32));
+    rec_props.insert("is-platform", Variant::from(true));
     let _ = (width, height, fps);
 
     let stream_path: OwnedObjectPath = match sess_proxy.call("RecordVirtual", &(rec_props,)).await {
@@ -628,9 +632,9 @@ async fn portal_request<B>(
     method: &str,
     handle_token: &str,
     body: &B,
-) -> Result<HashMap<String, OwnedValue>, HostError>
+) -> Result<HashMap<String, OwnedVariant>, HostError>
 where
-    B: serde::ser::Serialize + zbus::zvariant::DynamicType,
+    B: serde::ser::Serialize + zbus::DynamicType,
 {
     let req_path = expected_request_path(conn, handle_token)?;
     let req_proxy = Proxy::new(conn, PORTAL_DEST, req_path.as_str(), IFACE_REQUEST)
@@ -654,10 +658,10 @@ where
     .map_err(|_| HostError::Unavailable(format!("timed out waiting for portal {method} Response")))?
     .ok_or_else(|| HostError::Unavailable(format!("portal {method} Response stream closed")))?;
 
-    let (response_code, results): (u32, HashMap<String, OwnedValue>) = msg
-        .body()
-        .deserialize()
-        .map_err(|e| HostError::Protocol(format!("decode portal {method} Response: {e}")))?;
+    let (response_code, results): (u32, HashMap<String, OwnedVariant>) =
+        msg.body()
+            .deserialize()
+            .map_err(|e| HostError::Protocol(format!("decode portal {method} Response: {e}")))?;
 
     match response_code {
         0 => Ok(results),
@@ -670,31 +674,31 @@ where
     }
 }
 
-fn unwrap_value<'a>(mut val: &'a Value<'a>) -> &'a Value<'a> {
-    while let Value::Value(inner) = val {
+fn unwrap_value<'a>(mut val: &'a Variant<'a>) -> &'a Variant<'a> {
+    while let Variant::Variant(inner) = val {
         val = inner.as_ref();
     }
     val
 }
 
-fn value_as_string(val: &Value<'_>) -> Option<String> {
+fn value_as_string(val: &Variant<'_>) -> Option<String> {
     match unwrap_value(val) {
-        Value::Str(s) => Some(s.as_str().to_owned()),
-        Value::ObjectPath(p) => Some(p.as_str().to_owned()),
+        Variant::Str(s) => Some(s.as_str().to_owned()),
+        Variant::ObjectPath(p) => Some(p.as_str().to_owned()),
         _ => None,
     }
 }
 
-fn value_as_u32(val: &Value<'_>) -> Option<u32> {
+fn value_as_u32(val: &Variant<'_>) -> Option<u32> {
     match unwrap_value(val) {
-        Value::U32(n) => Some(*n),
-        Value::I32(n) => u32::try_from(*n).ok(),
+        Variant::U32(n) => Some(*n),
+        Variant::I32(n) => u32::try_from(*n).ok(),
         _ => None,
     }
 }
 
-fn value_as_i32_pair(val: &Value<'_>) -> Option<(i32, i32)> {
-    let Value::Structure(st) = unwrap_value(val) else {
+fn value_as_i32_pair(val: &Variant<'_>) -> Option<(i32, i32)> {
+    let Variant::Structure(st) = unwrap_value(val) else {
         return None;
     };
     let fields = st.fields();
@@ -702,34 +706,34 @@ fn value_as_i32_pair(val: &Value<'_>) -> Option<(i32, i32)> {
         return None;
     }
     let a = match unwrap_value(&fields[0]) {
-        Value::I32(n) => *n,
-        Value::U32(n) => *n as i32,
+        Variant::I32(n) => *n,
+        Variant::U32(n) => *n as i32,
         _ => return None,
     };
     let b = match unwrap_value(&fields[1]) {
-        Value::I32(n) => *n,
-        Value::U32(n) => *n as i32,
+        Variant::I32(n) => *n,
+        Variant::U32(n) => *n as i32,
         _ => return None,
     };
     Some((a, b))
 }
 
-fn extract_string(map: &HashMap<String, OwnedValue>, key: &str) -> Option<String> {
-    let val: &Value<'_> = map.get(key)?;
+fn extract_string(map: &HashMap<String, OwnedVariant>, key: &str) -> Option<String> {
+    let val: &Variant<'_> = map.get(key)?;
     value_as_string(val)
 }
 
-fn parse_portal_streams(map: &HashMap<String, OwnedValue>) -> Vec<PortalStreamInfo> {
+fn parse_portal_streams(map: &HashMap<String, OwnedVariant>) -> Vec<PortalStreamInfo> {
     let Some(raw_val) = map.get("streams") else {
         return Vec::new();
     };
-    let Value::Array(arr) = unwrap_value(raw_val) else {
+    let Variant::Array(arr) = unwrap_value(raw_val) else {
         return Vec::new();
     };
 
     let mut out = Vec::with_capacity(arr.len());
     for elem in arr.inner() {
-        let Value::Structure(st) = unwrap_value(elem) else {
+        let Variant::Structure(st) = unwrap_value(elem) else {
             continue;
         };
         let fields = st.fields();
@@ -746,7 +750,7 @@ fn parse_portal_streams(map: &HashMap<String, OwnedValue>) -> Vec<PortalStreamIn
         let mut id = None;
         let mut mapping_id = None;
 
-        if let Value::Dict(dict) = unwrap_value(&fields[1]) {
+        if let Variant::Dict(dict) = unwrap_value(&fields[1]) {
             for (k, v) in dict.iter() {
                 let Some(key_str) = value_as_string(k) else {
                     continue;

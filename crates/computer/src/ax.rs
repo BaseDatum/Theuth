@@ -676,14 +676,14 @@ mod windows_uia {
         // SAFETY: live element.
         unsafe { el.CurrentName() }
             .ok()
-            .and_then(|b| clean(b.to_string()))
+            .and_then(|b| clean(b.display().to_string()))
     }
 
     fn localized_type(el: &IUIAutomationElement) -> Option<String> {
         // SAFETY: live element.
         unsafe { el.CurrentLocalizedControlType() }
             .ok()
-            .and_then(|b| clean(b.to_string()))
+            .and_then(|b| clean(b.display().to_string()))
     }
 
     /// `ValuePattern.Value` when the element supports it.
@@ -694,7 +694,7 @@ mod windows_uia {
         // SAFETY: live pattern.
         unsafe { pattern.CurrentValue() }
             .ok()
-            .and_then(|b| clean(b.to_string()))
+            .and_then(|b| clean(b.display().to_string()))
     }
 
     /// The window element's `Name`, else `GetWindowTextW` on its HWND.
@@ -850,7 +850,7 @@ mod windows_uia {
                         (
                             el.CurrentProcessId().ok(),
                             el.CurrentNativeWindowHandle().ok(),
-                            el.CurrentClassName().ok().map(|b| b.to_string()),
+                            el.CurrentClassName().ok().map(|b| b.display().to_string()),
                         )
                     };
                     eprintln!(

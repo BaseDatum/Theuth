@@ -89,7 +89,7 @@ voice = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 # 199 (D6): `GetFileInformationByHandle`, `GetFileType`, `GetFinalPathNameByHandleW`, disk-full codes.
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
 figment = { workspace = true }

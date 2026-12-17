@@ -54,8 +54,8 @@ tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_
 rustls = { workspace = true }
 arc-swap = "1.9.3"
 listeners = "0.6.1"
-# 221 B5: held at the rc bitwarden-crypto pins (`=0.6.0-rc.8`, sdk-internal@2b06afa); one semver slot.
-argon2 = "=0.6.0-rc.8"
+# 221 B5: held at the exact argon2 bitwarden-crypto pins (`=0.6.0`, sdk-internal@4dc0f9c); one semver slot.
+argon2 = "=0.6.0"
 cookie = { version = "0.18.2", features = ["signed"] }
 ts-rs = { workspace = true, optional = true }
 

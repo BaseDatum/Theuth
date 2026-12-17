@@ -9,8 +9,16 @@ use agent_desktop_core::commands::{
     scroll_to, select, set_value, snapshot, toggle, type_text, uncheck,
 };
 use agent_desktop_core::context::CommandContext;
-use agent_desktop_core::{AppError, PlatformAdapter};
+use agent_desktop_core::{AppError, InteractionPolicy, PlatformAdapter};
 use serde_json::Value;
+
+/// Window operations may raise or focus the target window, but never move the pointer: what
+/// they did before agent-desktop 1.4 took a policy for them. agent-desktop's CLI passes
+/// `physical_input_policy()`, which under our headless context would refuse `focus-window`.
+const WINDOW_OP_POLICY: InteractionPolicy = InteractionPolicy {
+    allow_focus_steal: true,
+    allow_cursor_move: false,
+};
 
 /// The agent-desktop commands the 161 tools reach (§4). Nothing here spawns
 /// a helper: clipboard, overlay, launch, notification and screenshot
@@ -129,12 +137,12 @@ impl Command {
             Self::ScrollTo(args) => scroll_to::execute(args, a, cx),
             Self::ListWindows(args) => list_windows::execute(args, a),
             Self::ListApps(args) => list_apps::execute(args, a),
-            Self::FocusWindow(args) => focus_window::execute(args, a),
-            Self::Minimize(args) => minimize::execute(args, a),
-            Self::Maximize(args) => maximize::execute(args, a),
-            Self::Restore(args) => restore::execute(args, a),
-            Self::MoveWindow(args) => move_window::execute(args, a),
-            Self::ResizeWindow(args) => resize_window::execute(args, a),
+            Self::FocusWindow(args) => focus_window::execute(args, a, WINDOW_OP_POLICY),
+            Self::Minimize(args) => minimize::execute(args, a, WINDOW_OP_POLICY),
+            Self::Maximize(args) => maximize::execute(args, a, WINDOW_OP_POLICY),
+            Self::Restore(args) => restore::execute(args, a, WINDOW_OP_POLICY),
+            Self::MoveWindow(args) => move_window::execute(args, a, WINDOW_OP_POLICY),
+            Self::ResizeWindow(args) => resize_window::execute(args, a, WINDOW_OP_POLICY),
         }
     }
 }
