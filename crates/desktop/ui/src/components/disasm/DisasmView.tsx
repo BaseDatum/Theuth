@@ -184,7 +184,15 @@ function Viewer(
   // The first place: `initialGoto`, else the entry point, else the first function, else the first code section.
   const started = useRef(false)
   useEffect(() => {
-    if (started.current || !listing || !sections || !fns || wasm) return
+    if (!listing || !sections || !fns || wasm) return
+    if (started.current) {
+      // A new listing (the syntax or mode changed) re-reads the place on screen, from its function's start.
+      const a = sel ? big(sel.addr) : null
+      if (!sel || a === null) return
+      const fn = fns.containing(sel.section, a)
+      void listing.open(sel.section, fn && fn.addr <= a ? fn.addr : a)
+      return
+    }
     started.current = true
     const entry = big(info.entry ?? null)
     const at = entry !== null && entry > 0n ? sectionAt(sections, entry) : undefined

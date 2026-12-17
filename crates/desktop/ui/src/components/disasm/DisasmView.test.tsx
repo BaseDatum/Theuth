@@ -120,6 +120,20 @@ describe('DisasmView over captured formats-binary replies', () => {
     await vi.waitFor(() => expect(host.querySelector('[data-disasm-strings]')?.textContent).toContain('theuth binary fixture v1'))
   })
 
+  test('the syntax switch re-reads the place on screen in AT&T', async () => {
+    const eng = fakeEngine(libdemo as Captured[])
+    const host = await mount(eng.call)
+    await vi.waitFor(() => expect(row(host, '0x1370')?.textContent).toContain('edi, edi'))
+    const syntax = [...host.querySelectorAll('select')].find((s) => s.parentElement?.textContent?.startsWith('Syntax'))!
+    await act(async () => {
+      syntax.value = 'att'
+      syntax.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    await vi.waitFor(() => expect(row(host, '0x1370')?.textContent).toContain('%edi, %edi'))
+    expect(selected(host)).toBe('0x1370')
+    expect(eng.misses).toEqual([])
+  })
+
   test('side search filters the function list', async () => {
     const host = await mount(fakeEngine(libdemo as Captured[]).call)
     await vi.waitFor(() => expect(host.querySelectorAll('[data-disasm-side="functions"] [data-name]').length).toBe(3))
