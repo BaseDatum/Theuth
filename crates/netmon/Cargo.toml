@@ -34,6 +34,8 @@ ipnet = "=2.12.2"
 maxminddb = { version = "=0.34.0", features = ["mmap"] }
 reqwest = { workspace = true }
 sha2 = { workspace = true }
+# Public Suffix List for registrable domains (lane dns); crate MIT OR Apache-2.0, list data MPL-2.0.
+psl = "=2.1.246"
 
 [dev-dependencies]
 figment = { workspace = true }

@@ -19956,6 +19956,7 @@ dependencies = [
  "ipnet",
  "maxminddb",
  "reqwest 0.13.5",
+ "psl",
  "runtime",
  "rusqlite",
  "schemars 1.2.3",

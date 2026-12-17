@@ -53,6 +53,12 @@ pub trait DnsSource: Send {
     fn poll(&mut self) -> anyhow::Result<Vec<DnsEvent>>;
     /// What this source cannot see.
     fn blind_spots(&self) -> Vec<String>;
+    /// Events the OS kept from the last `window` (e.g. `log show --last`), for one-shot callers that have no
+    /// running actor; sources without OS history return nothing. (Added by lane `dns`, additive.)
+    fn history(&mut self, window: std::time::Duration) -> anyhow::Result<Vec<DnsEvent>> {
+        let _ = window;
+        Ok(Vec::new())
+    }
 }
 
 /// Every source available on this machine.
