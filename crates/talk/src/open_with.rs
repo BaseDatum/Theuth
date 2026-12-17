@@ -201,7 +201,9 @@ pub(crate) fn opening_prompt(need: &PendingNeed) -> String {
                 "I need your approval to run {summary}. Say yes to approve, no to deny, or tell me what you'd like instead."
             )
         }
-        PendingNeed::Fallback => "That request is no longer waiting on you. How can I help?".into(),
+        PendingNeed::Fallback => {
+            "That request is no longer waiting on you. How can I help?".into()
+        }
     }
 }
 
@@ -231,19 +233,67 @@ pub(crate) fn classify_yes_no(utterance: &str) -> SpokenIntent {
         return SpokenIntent::Unclear;
     }
     match norm.as_str() {
-        "yes" | "yeah" | "yep" | "yup" | "sure" | "ok" | "okay" | "approve" | "approved"
-        | "approve it" | "go ahead" | "do it" | "confirm" | "confirmed" | "yes approve"
-        | "yes approve it" | "yes please" | "yes go ahead" | "yes do it" | "yes confirm"
-        | "yes confirmed" | "yeah approve" | "yeah approve it" | "yeah go ahead" | "yeah do it"
-        | "sure approve" | "sure go ahead" => SpokenIntent::ClearYes,
-        "no" | "nope" | "nah" | "deny" | "denied" | "deny it" | "reject" | "reject it"
-        | "cancel" | "stop" | "dont" | "don't" | "do not" | "no deny" | "no deny it"
-        | "no thanks" | "no stop" | "no cancel" | "no dont" | "no don't" | "no do not"
-        | "don't do it" | "dont do it" | "no don't do it" | "no dont do it" | "don't do that"
-        | "dont do that" | "no don't do that" | "no dont do that" | "don't run that"
-        | "dont run that" | "no don't run that" | "no dont run that" | "nah deny" => {
-            SpokenIntent::ClearNo
-        }
+        "yes"
+        | "yeah"
+        | "yep"
+        | "yup"
+        | "sure"
+        | "ok"
+        | "okay"
+        | "approve"
+        | "approved"
+        | "approve it"
+        | "go ahead"
+        | "do it"
+        | "confirm"
+        | "confirmed"
+        | "yes approve"
+        | "yes approve it"
+        | "yes please"
+        | "yes go ahead"
+        | "yes do it"
+        | "yes confirm"
+        | "yes confirmed"
+        | "yeah approve"
+        | "yeah approve it"
+        | "yeah go ahead"
+        | "yeah do it"
+        | "sure approve"
+        | "sure go ahead" => SpokenIntent::ClearYes,
+        "no"
+        | "nope"
+        | "nah"
+        | "deny"
+        | "denied"
+        | "deny it"
+        | "reject"
+        | "reject it"
+        | "cancel"
+        | "stop"
+        | "dont"
+        | "don't"
+        | "do not"
+        | "no deny"
+        | "no deny it"
+        | "no thanks"
+        | "no stop"
+        | "no cancel"
+        | "no dont"
+        | "no don't"
+        | "no do not"
+        | "don't do it"
+        | "dont do it"
+        | "no don't do it"
+        | "no dont do it"
+        | "don't do that"
+        | "dont do that"
+        | "no don't do that"
+        | "no dont do that"
+        | "don't run that"
+        | "dont run that"
+        | "no don't run that"
+        | "no dont run that"
+        | "nah deny" => SpokenIntent::ClearNo,
         _ => SpokenIntent::Unclear,
     }
 }

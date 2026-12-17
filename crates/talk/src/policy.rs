@@ -8496,16 +8496,8 @@ mod tests {
         assert_eq!(policy.state, State::Listening);
 
         let actions = policy.step(Input::Announce("Which branch should I deploy?".into()), t0);
-        assert!(
-            actions
-                .iter()
-                .any(|a| matches!(a, Action::Speak { index: 0, .. }))
-        );
-        assert!(
-            actions
-                .iter()
-                .any(|a| matches!(a, Action::Announced(s) if s.contains("Which branch")))
-        );
+        assert!(actions.iter().any(|a| matches!(a, Action::Speak { index: 0, .. })));
+        assert!(actions.iter().any(|a| matches!(a, Action::Announced(s) if s.contains("Which branch"))));
         assert_eq!(policy.state, State::Thinking);
 
         let sid = SpeechId::new();
@@ -8514,10 +8506,7 @@ mod tests {
         assert_eq!(policy.state, State::Speaking);
 
         let _ = policy.step(
-            Input::Packet {
-                speech: sid,
-                seq: 3,
-            },
+            Input::Packet { speech: sid, seq: 3 },
             t0 + Duration::from_millis(150),
         );
         let _ = policy.step(
@@ -8539,10 +8528,7 @@ mod tests {
         assert_eq!(policy.state, State::Listening);
 
         // If TTS fails, policy recovers back to Listening cleanly.
-        let actions2 = policy.step(
-            Input::Announce("Try again.".into()),
-            t0 + Duration::from_millis(400),
-        );
+        let actions2 = policy.step(Input::Announce("Try again.".into()), t0 + Duration::from_millis(400));
         assert_eq!(policy.state, State::Thinking);
         let idx = actions2
             .iter()
@@ -8795,9 +8781,10 @@ mod tests {
             .into_iter()
             .flatten()
             .collect();
-        out.extend(said(
-            &p.step(Input::TurnFinished("end_turn".into()), ms(t0, 5000)),
-        ));
+        out.extend(said(&p.step(
+            Input::TurnFinished("end_turn".into()),
+            ms(t0, 5000),
+        )));
         out
     }
 
@@ -8846,22 +8833,19 @@ mod tests {
         .into_iter()
         .enumerate()
         {
-            out.extend(said(
-                &p.step(Input::Delta(d.into()), ms(t0, 1000 + i as u64)),
-            ));
+            out.extend(said(&p.step(Input::Delta(d.into()), ms(t0, 1000 + i as u64))));
         }
-        out.extend(said(
-            &p.step(Input::TurnFinished("end_turn".into()), ms(t0, 2000)),
-        ));
+        out.extend(said(&p.step(
+            Input::TurnFinished("end_turn".into()),
+            ms(t0, 2000),
+        )));
         assert!(out.is_empty(), "awkward splits spoke: {out:?}");
     }
 
     #[test]
     fn prose_around_visual_fence_speaks_only_prose() {
-        let with_blanks =
-            format!("First sentence. Second sentence.\n\n{SEQ_FIXED}\n\nAfter the diagram.");
-        let single_nl =
-            format!("First sentence. Second sentence.\n{SEQ_FIXED}\nAfter the diagram.");
+        let with_blanks = format!("First sentence. Second sentence.\n\n{SEQ_FIXED}\n\nAfter the diagram.");
+        let single_nl = format!("First sentence. Second sentence.\n{SEQ_FIXED}\nAfter the diagram.");
         for md in [&with_blanks, &single_nl] {
             for chunk in [1, 3, 7, md.len()] {
                 let spoken = speak_all(md, chunk);
@@ -8913,14 +8897,11 @@ mod tests {
                 .flatten()
                 .collect();
             out.extend(said(&p.step(Input::BlockEnd, ms(t0, 3000))));
-            out.extend(
-                stream(&mut p, ms(t0, 3100), SEQ_FIXED, 7)
-                    .into_iter()
-                    .flatten(),
-            );
-            out.extend(said(
-                &p.step(Input::TurnFinished("end_turn".into()), ms(t0, 6000)),
-            ));
+            out.extend(stream(&mut p, ms(t0, 3100), SEQ_FIXED, 7).into_iter().flatten());
+            out.extend(said(&p.step(
+                Input::TurnFinished("end_turn".into()),
+                ms(t0, 6000),
+            )));
             assert_eq!(out, expected);
         }
     }
