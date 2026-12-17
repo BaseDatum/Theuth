@@ -277,3 +277,12 @@ my lane" in your notes and final message.
 See `248-briefme-lanes/README.md`.
 
 ## 11. As-built (each lane appends a short subsection here at the end of its work)
+
+### Lane 2 — desktop (`th/briefme-desktop`)
+
+- `crates/talk/src/responder.rs`: `TalkResponder { kind: briefing, id }`, `BriefingPort` (seam to `briefing::BRIEFING_ACTOR`; a fake in tests), `Responder` (maps each briefing utterance to its ledger sentences; `Heard { seq }` once all played; `Next` when the last played utterance does not expect an answer; back to the session once `Paused`/`Done` and drained).
+- RPCs: `talk_start(…, open_with?, responder?)`, `talk_set_responder(id, responder|null)` (attach speaks every `said` utterance after the newest `heard.after_seq`; `null`/replace pauses the briefing), `talk_push_to_talk(id, down)`.
+- "brief me" = exact normalised phrase only (no decision-model fallback); "stop"/"stop briefing" always leaves responder mode (Talk calls `Stop` if the engine still says `Running`). In responder mode Talk ignores the session's agent events and approval announcements.
+- Push-to-talk = `state.push_to_talk` or a device-sink talk without AEC: VAD onsets pass only while the key is held (its text/close follow). The voice key does not *start* a briefing (it is the island's dictation key); it only drives push-to-talk while one runs. Brief me starts from the Inbox header button or by saying it in a talk.
+- Desktop start flow (`lib/briefing-talk.ts`): talk on (existing talk's session, else a draft) → `briefing_start({surface: desktop, aec, talk})` → `talk_set_responder`.
+- Client: `lib/briefing.ts` (types mirror §2 until bindings, RPCs, store, `useBriefing`); topic `briefing.events@1`. Panel: `components/briefing/BriefingPanel.tsx` (+ `BriefingDock`, `model.ts`); fixture `src/dev/briefing-fixture.html?theme=dark&hover=3.1`.
