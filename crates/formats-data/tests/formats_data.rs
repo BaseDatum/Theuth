@@ -866,3 +866,87 @@ fn zarr_v2_and_zip_stores() {
     let r = f.diff(&t.ctx, &v2, &dir, &json!({"metadata_only": true})).unwrap();
     assert!(r.summary["added"].as_array().unwrap().iter().any(|a| a["path"] == "/temp"));
 }
+
+// ------------------------------------------------------------------------------------------------------------------
+// Zarr + Blosc (stores written by Python zarr 2.18 / numcodecs 0.15 (C-Blosc 1.21) and zarr 3.4; see
+// fixtures/gen_blosc_zarr.py). Every array has an uncompressed twin in raw_v*.zarr.
+
+/// The value formula of gen_blosc_zarr.py for float arrays.
+fn blosc_expected_f(i: usize) -> f64 {
+    (i as f64 / 7.0).sin() * 100.0 + i as f64 * 0.25
+}
+
+#[test]
+fn zarr_v2_blosc_all_codecs_match_uncompressed_twin() {
+    let t = setup();
+    let blosc = fx("blosc_v2.zarr");
+    let raw = fx("raw_v2.zarr");
+    assert_eq!(t.fmt(&blosc).info().id, "zarr");
+
+    // Every array decodes (diff reads all data of both stores) and equals its uncompressed twin.
+    let r = t.diff(&blosc, &raw, json!({}));
+    assert_eq!(r.summary["data_changed"], json!([]), "{}", r.summary);
+    assert!(r.summary["removed"].as_array().unwrap().is_empty() && r.summary["added"].as_array().unwrap().is_empty());
+
+    let s = t.inspect(&blosc).summary;
+    assert_eq!(s["file"]["zarr_format"], 2);
+    let tree = s["tree"].as_array().unwrap();
+    let node = tree.iter().find(|n| n["path"] == "/zstd_s2").expect("/zstd_s2");
+    assert_eq!(node["dtype"], "float64");
+    assert_eq!(node["dims"], json!(["zstd_s2_y", "zstd_s2_x"]));
+    assert!(node.get("note").is_none(), "{node}");
+
+    // Exact values through query for every inner codec and shuffle mode: row 7 of a [40, 24] float64 array.
+    for cname in ["blosclz", "lz4", "lz4hc", "zlib", "zstd"] {
+        for shuf in 0..3 {
+            let var = format!("{cname}_s{shuf}");
+            let r = t.query(&blosc, json!({"var": var, "slice": "7, :"}));
+            let got = col(&r.summary["rows"], &var);
+            assert_eq!(got.len(), 24, "{var}: {}", r.summary);
+            for (j, v) in got.iter().enumerate() {
+                let want = blosc_expected_f(7 * 24 + j);
+                assert!((v.as_f64().unwrap() - want).abs() < 1e-9, "{var}[7,{j}] = {v}, want {want}");
+            }
+        }
+    }
+
+    // Multi-block chunks with a short leftover block (256-byte blocks), byte and bit shuffle, int32.
+    for var in ["i4_blocks", "i4_blocks_bit"] {
+        let r = t.query(&blosc, json!({"var": var, "slice": "49, 25:30"}));
+        let want: Vec<Value> = (49 * 30 + 25..49 * 30 + 30).map(|i| json!(((i * 7919) % 100003) as f64 - 50000.0)).collect();
+        assert_eq!(col(&r.summary["rows"], var), want, "{var}");
+    }
+    // Bitshuffle with an element count that is not a multiple of 8 (edge chunks), int16.
+    let r = t.query(&blosc, json!({"var": "i2_odd_bit", "slice": "12, :"}));
+    let want: Vec<Value> = (12 * 7..13 * 7).map(|i| json!((i % 1000) as f64 - 500.0)).collect();
+    assert_eq!(col(&r.summary["rows"], "i2_odd_bit"), want);
+    // Fortran order and big-endian float32.
+    let r = t.query(&blosc, json!({"var": "f8_forder", "slice": "29, 19"}));
+    assert!((col(&r.summary["rows"], "f8_forder")[0].as_f64().unwrap() - blosc_expected_f(29 * 20 + 19)).abs() < 1e-9);
+    let r = t.query(&blosc, json!({"var": "f4_big_endian", "slice": "3, 4"}));
+    assert!((col(&r.summary["rows"], "f4_big_endian")[0].as_f64().unwrap() - blosc_expected_f(3 * 20 + 4)).abs() < 1e-3);
+    // Incompressible chunk stored memcpy'd; stats over a blosc array.
+    let r = t.query(&blosc, json!({"var": "f4_noise", "stats": ["f4_noise"]}));
+    let st = &r.summary["columns"]["f4_noise"];
+    let (lo, hi) = (st["min"].as_f64().unwrap(), st["max"].as_f64().unwrap());
+    assert!((0.0..0.1).contains(&lo) && (0.9..1.0).contains(&hi), "{}", r.summary);
+
+    assert_png(&t.render(&blosc, json!({"var": "zstd_s2"})));
+}
+
+#[test]
+fn zarr_v3_blosc_codec_chain() {
+    let t = setup();
+    let blosc = fx("blosc_v3.zarr");
+    let raw = fx("raw_v3.zarr");
+    let s = t.inspect(&blosc).summary;
+    assert_eq!(s["file"]["zarr_format"], 3);
+    let r = t.diff(&blosc, &raw, json!({}));
+    assert_eq!(r.summary["data_changed"], json!([]), "{}", r.summary);
+    let r = t.query(&blosc, json!({"var": "zstd_bit", "slice": "39, 23"}));
+    assert!((col(&r.summary["rows"], "zstd_bit")[0].as_f64().unwrap() - blosc_expected_f(39 * 24 + 23)).abs() < 1e-9);
+    let r = t.query(&blosc, json!({"var": "blosclz_none", "slice": "0, 0:4"}));
+    assert_eq!(col(&r.summary["rows"], "blosclz_none"), vec![json!(0.0), json!(31.0), json!(62.0), json!(93.0)]);
+    let csv = output(&t.convert(&blosc, "csv", json!({"var": "lz4_byte"})), "csv");
+    assert_eq!(std::fs::read_to_string(csv).unwrap().lines().count(), 40 * 24 + 1);
+}

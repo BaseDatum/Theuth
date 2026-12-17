@@ -1,4 +1,4 @@
-//! Zarr v2 and v3 hierarchies through zarrs (pure Rust; no blosc): a directory store or a `.zip` store.
+//! Zarr v2 and v3 hierarchies through zarrs (pure Rust; Blosc via `crate::blosc`): a directory store or a `.zip` store.
 //! Dimension names come from v3 `dimension_names` or the xarray `_ARRAY_DIMENSIONS` attribute; a 1-D array named
 //! after a dimension in the same group (or an ancestor) is its coordinate.
 
@@ -63,6 +63,7 @@ fn dir_size(p: &Path) -> u64 {
 
 impl ZarrStore {
     pub fn open(path: &Path) -> Result<Self, FmtError> {
+        crate::blosc::register();
         let (store, layout): (ReadableListableStorage, &'static str) = if path.is_dir() {
             (Arc::new(FilesystemStore::new(path).map_err(perr)?), "directory")
         } else {
