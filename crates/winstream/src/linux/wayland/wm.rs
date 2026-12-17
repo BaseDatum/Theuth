@@ -565,7 +565,7 @@ pub async fn hyprland_destroy_headless_output(name: &str) {
 }
 
 // ---------------------------------------------------------------------------
-// KDE Plasma / KWin `/Scripting` adapter via `zbus 5`
+// KDE Plasma / KWin `/Scripting` adapter via `zbus 6`
 // ---------------------------------------------------------------------------
 
 /// Return `true` when `wl_id` can represent a real KWin window identifier or caption

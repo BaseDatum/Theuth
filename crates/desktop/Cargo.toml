@@ -128,7 +128,7 @@ winstream = { workspace = true, features = ["linux-gst"] }
 # the `deep-link` bridge because a `theuth://` link starts a second `theuth-desktop.exe` with the URL in argv.
 [target.'cfg(target_os = "windows")'.dependencies]
 raw-window-handle = "0.6"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_System_Threading"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_System_Threading"] }
 tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
 # `src/m365/windows.rs`: WebView2 `WebResourceRequested` with all source kinds (workers, service workers); the
 # lines wry 0.57 resolves.

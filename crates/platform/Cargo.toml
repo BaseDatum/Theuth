@@ -31,7 +31,7 @@ objc2-foundation = { workspace = true, features = ["NSProcessInfo"] }
 
 [target.'cfg(windows)'.dependencies]
 # 58 §0.4 Job Objects, §0.8 owner-only DACLs, §4 ShellExecuteW; features are the four API families used and nothing else.
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Security_Authorization",

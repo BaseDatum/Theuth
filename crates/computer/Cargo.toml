@@ -61,14 +61,14 @@ objc2-foundation = { workspace = true }
 # 161: agent-desktop's AX adapter (`a11y/session.rs`).
 agent-desktop-macos = { workspace = true }
 
-# 149 WE1: UI Automation reader (`ax.rs`, `windows_uia`). 0.62 is the `windows` the graph already
-# carries through xcap 0.9.8 (no workspace entry exists; `meeting` pins =0.54.0 for flexaudio),
-# so this adds a dependency edge, not a crate version. `Win32_System_Ole` + `Win32_System_Com`
+# 149 WE1: UI Automation reader (`ax.rs`, `windows_uia`). Same 0.101 `windows` line as winstream and
+# photocodecs (no workspace entry exists; `meeting` pins =0.54.0 for flexaudio, xcap and
+# agent-desktop-windows still carry 0.62; no `windows` type crosses those crate boundaries). `Win32_System_Ole` + `Win32_System_Com`
 # gate the `VARIANT` struct; `Win32_UI_WindowsAndMessaging` is the foreground window and
 # `GetWindowTextW` fallback; `Win32_System_Threading` is `QueryFullProcessImageNameW`.
 # 161: `Win32_UI_HiDpi` is `SetProcessDpiAwarenessContext` (per-monitor-v2 at plugin start).
 [target.'cfg(target_os = "windows")'.dependencies]
-windows = { version = "0.62", features = [
+windows = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_System_Com",
     "Win32_System_Ole",
