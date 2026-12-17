@@ -280,6 +280,8 @@ fn build_sheet(
     for (k, c) in &cells {
         if let Some(n) = c.value.as_f64() {
             vals.insert(*k, n);
+        } else if c.value.as_str().is_some_and(|s| s.starts_with('=')) {
+            vals.insert(*k, f64::NAN);
         }
     }
     let mut results: HashMap<(u32, u16), f64> = HashMap::new();

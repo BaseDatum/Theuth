@@ -127,7 +127,16 @@ pub fn cell_text(d: &Data) -> String {
             Some(t) => t.format("%Y-%m-%dT%H:%M:%S").to_string(),
             None => dt.as_f64().to_string(),
         },
-        Data::DateTime(dt) => dt.as_f64().to_string(),
+        Data::DateTime(dt) => match dt.as_duration() {
+            // Durations as [h]:mm:ss, rounded to the second (xls and xlsb store the fraction differently).
+            Some(d) => {
+                let secs = (d.num_milliseconds() as f64 / 1000.0).round() as i64;
+                let sign = if secs < 0 { "-" } else { "" };
+                let s = secs.abs();
+                format!("{sign}{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+            }
+            None => dt.as_f64().to_string(),
+        },
         other => other.to_string(),
     }
 }

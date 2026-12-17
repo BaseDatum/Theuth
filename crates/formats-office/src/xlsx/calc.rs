@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use super::a1;
 
-/// Known cell values of one sheet, 0-based (row, col).
+/// Known cell values of one sheet, 0-based (row, col); NaN = a formula cell whose result is not known (yet).
 pub type Values = HashMap<(u32, u16), f64>;
 
 /// Evaluate `formula` (with or without a leading `=`) against `vals`. `None` when unsupported or a ref is unknown.
@@ -180,6 +180,10 @@ impl Parser<'_> {
             for row in rc.r0..=rc.r1 {
                 for col in rc.c0..=rc.c1 {
                     if let Some(v) = self.vals.get(&(row, col)) {
+                        // NaN marks a formula cell not computed yet: the range's result is unknown.
+                        if v.is_nan() {
+                            return None;
+                        }
                         nums.push(*v);
                     }
                 }
