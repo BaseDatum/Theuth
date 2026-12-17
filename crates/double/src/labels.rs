@@ -329,6 +329,8 @@ mod tests {
                 })
                 .collect(),
             recommended: None,
+            if_yes: None,
+            if_no: None,
         }
     }
 
