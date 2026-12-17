@@ -1452,6 +1452,24 @@ mod tests {
         );
     }
 
+    /// A HEIC (detected by its bytes, here under a `.bin` name) is decoded to
+    /// a picture whose header names the source format, size and decoder.
+    #[tokio::test]
+    async fn read_heic_decodes_to_a_picture() {
+        let heic = include_bytes!("../../photocodecs/tests/fixtures/grid-1100x700.heic");
+        let dir = crate::test_dir("read-heic");
+        let p = dir.path().join("photo.bin");
+        std::fs::write(&p, heic).unwrap();
+        let out = Tool::call(&ReadFile, args(&p, None, None), cx())
+            .await
+            .unwrap();
+        assert!(!out.is_error, "{}", out.content);
+        let header = format!("[read_file {}: image/heic 1100\u{d7}700, ", p.display());
+        assert!(out.content.starts_with(&header), "{}", out.content);
+        assert!(out.content.contains("; decoded by "), "{}", out.content);
+        assert_eq!(image::image_dimensions(&out.files[0]).unwrap(), (1100, 700));
+    }
+
     #[tokio::test]
     async fn read_ranges_emit_separators_in_the_order_given() {
         let text: String = (1..=120).map(|i| format!("l{i}\n")).collect();

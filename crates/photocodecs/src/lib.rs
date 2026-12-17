@@ -177,7 +177,7 @@ pub fn decode(bytes: &[u8], kind: Kind, req: &Request) -> Result<Picture, Error>
 #[allow(unused_variables)]
 fn os_decode(bytes: &[u8], kind: Kind, req: &Request) -> Result<Option<(RgbaImage, &'static str)>, Error> {
     #[cfg(target_vendor = "apple")]
-    return apple::decode(bytes, req.max_edge).map(|i| Some((i, "imageio")));
+    return apple::decode(bytes, req.max_edge, kind.uti()).map(|i| Some((i, "imageio")));
     #[cfg(windows)]
     return wic::decode(bytes, req.max_edge).map(|i| {
         let i = if matches!(kind, Kind::Raw(_)) { orient(i, meta::exif_orientation(bytes, kind)) } else { i };

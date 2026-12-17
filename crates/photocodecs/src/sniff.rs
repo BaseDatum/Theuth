@@ -78,6 +78,28 @@ impl Kind {
 /// HEVC-coded HEIF major brands (AVIF's `avif`/`avis` are not ours).
 const HEIF_BRANDS: [&[u8; 4]; 8] = [b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis", b"hevm", b"hevs"];
 
+impl Kind {
+    /// Uniform Type Identifier (Apple's type-identifier hint for ImageIO).
+    pub fn uti(self) -> &'static str {
+        match self {
+            Kind::Heif => "public.heic",
+            Kind::Raw(r) => match r {
+                RawKind::Dng => "com.adobe.raw-image",
+                RawKind::Cr2 => "com.canon.cr2-raw-image",
+                RawKind::Cr3 => "com.canon.cr3-raw-image",
+                RawKind::Nef => "com.nikon.raw-image",
+                RawKind::Arw => "com.sony.arw-raw-image",
+                RawKind::Orf => "com.olympus.raw-image",
+                RawKind::Rw2 => "com.panasonic.rw2-raw-image",
+                RawKind::Pef => "com.pentax.raw-image",
+                RawKind::Srw => "com.samsung.raw-image",
+                RawKind::Raf => "com.fuji.raw-image",
+                RawKind::Other => "public.camera-raw-image",
+            },
+        }
+    }
+}
+
 /// The kind of `head` (the first bytes of a file), or `None`.
 pub fn sniff(head: &[u8]) -> Option<Kind> {
     if head.starts_with(b"FUJIFILMCCD-RAW") {

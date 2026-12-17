@@ -12,15 +12,20 @@ use objc2_core_graphics::{
 };
 use objc2_image_io::{
     CGImageSource, kCGImageSourceCreateThumbnailFromImageAlways, kCGImageSourceCreateThumbnailWithTransform,
-    kCGImageSourceShouldCacheImmediately, kCGImageSourceThumbnailMaxPixelSize,
+    kCGImageSourceShouldCacheImmediately, kCGImageSourceThumbnailMaxPixelSize, kCGImageSourceTypeIdentifierHint,
 };
 
 use crate::Error;
 
-pub(crate) fn decode(bytes: &[u8], max_edge: Option<u32>) -> Result<RgbaImage, Error> {
+pub(crate) fn decode(bytes: &[u8], max_edge: Option<u32>, uti: &str) -> Result<RgbaImage, Error> {
     let data = CFData::from_bytes(bytes);
-    // SAFETY: no options dictionary; `data` outlives the source (ImageIO retains it).
-    let src = unsafe { CGImageSource::with_data(&data, None) }
+    // Without a type hint ImageIO reads a TIFF-based RAW as the TIFF thumbnail in IFD0 (or finds nothing).
+    let hint = CFString::from_str(uti);
+    // SAFETY: the extern static is an immutable CFString.
+    let hint_key = unsafe { kCGImageSourceTypeIdentifierHint };
+    let src_opts: CFRetained<CFDictionary<CFString, CFType>> = CFDictionary::from_slices(&[hint_key], &[hint.as_ref()]);
+    // SAFETY: the one option is the documented type-identifier hint (a CFString); ImageIO retains `data`.
+    let src = unsafe { CGImageSource::with_data(&data, Some(src_opts.as_opaque())) }
         .ok_or_else(|| Error::Decode("ImageIO does not recognise the file".into()))?;
     // SAFETY: `src` is a valid image source.
     if unsafe { src.count() } == 0 {
