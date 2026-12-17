@@ -32,6 +32,8 @@ pub fn build_registry() -> Registry {
     formats_pcf::register(&mut reg);
     #[cfg(feature = "formats-mech")]
     formats_mech::register(&mut reg);
+    #[cfg(feature = "formats-ml")]
+    formats_ml::register(&mut reg);
     #[cfg(feature = "formats-pointcloud")]
     formats_pointcloud::register(&mut reg);
     #[cfg(feature = "formats-gis")]

@@ -9131,6 +9131,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "formats-ml"
+version = "2.49.0"
+dependencies = [
+ "formats",
+ "half",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "zip 9.9.0",
+]
+
+[[package]]
 name = "formats-netcap"
 version = "0.1.0"
 dependencies = [
@@ -9281,6 +9293,7 @@ dependencies = [
  "formats-gis",
  "formats-iges",
  "formats-mech",
+ "formats-ml",
  "formats-netcap",
  "formats-pcf",
  "formats-plant",

@@ -12,6 +12,7 @@ formats = { workspace = true }
 formats-bim = { workspace = true, optional = true }
 formats-pcf = { workspace = true, optional = true }
 formats-mech = { workspace = true, optional = true }
+formats-ml = { workspace = true, optional = true }
 formats-pointcloud = { workspace = true, optional = true }
 formats-gis = { workspace = true, optional = true }
 formats-diagram = { workspace = true, optional = true }
@@ -47,6 +48,7 @@ tracing = { workspace = true }
 formats-bim = ["dep:formats-bim"]
 formats-pcf = ["dep:formats-pcf"]
 formats-mech = ["dep:formats-mech"]
+formats-ml = ["dep:formats-ml"]
 formats-pointcloud = ["dep:formats-pointcloud"]
 formats-gis = ["dep:formats-gis"]
 formats-diagram = ["dep:formats-diagram"]
@@ -70,6 +72,7 @@ all = [
     "formats-bim",
     "formats-pcf",
     "formats-mech",
+    "formats-ml",
     "formats-pointcloud",
     "formats-gis",
     "formats-diagram",
