@@ -191,27 +191,53 @@ impl Fcm {
             self.fcm_base, self.project_id
         );
         let collapse = rec.collapse_id();
-        let payload = json!({
-            "message": {
-                "fid": rec.fcm_fid(),
+        let mut message = serde_json::Map::new();
+        message.insert("fid".into(), json!(rec.fcm_fid()));
+        message.insert(
+            "notification".into(),
+            json!({
+                "title": NOTIFICATION_TITLE,
+                "body": rec.body_text(),
+            }),
+        );
+        message.insert(
+            "android".into(),
+            json!({
+                "priority": "HIGH",
+                "ttl": "3600s",
+                "collapse_key": collapse,
+                "restricted_package_name": rec.app,
                 "notification": {
-                    "title": NOTIFICATION_TITLE,
-                    "body": rec.body_text(),
-                },
-                "android": {
-                    "priority": "HIGH",
-                    "ttl": "3600s",
-                    "collapse_key": collapse,
-                    "restricted_package_name": rec.app,
-                    "notification": {
-                        "channel_id": rec.fcm_channel(),
-                        "tag": collapse,
-                        "icon": "ic_stat_theuth",
-                        "sound": "default",
-                    }
+                    "channel_id": rec.fcm_channel(),
+                    "tag": collapse,
+                    "icon": "ic_stat_theuth",
+                    "sound": "default",
                 }
+            }),
+        );
+        if let Some(meta) = rec.meta.as_ref().filter(|m| !m.is_empty()) {
+            let mut data = serde_json::Map::new();
+            if let Some(cat) = rec.apns_category() {
+                data.insert("category".into(), json!(cat));
             }
-        });
+            if let Some(s) = &meta.session {
+                data.insert("session".into(), json!(s));
+            }
+            if let Some(t) = &meta.turn {
+                data.insert("turn".into(), json!(t));
+            }
+            if let Some(a) = &meta.attention {
+                data.insert("attention".into(), json!(a));
+            }
+            if let Some(e) = &meta.engine {
+                data.insert("engine".into(), json!(e));
+            }
+            if let Some(enc) = &meta.enc {
+                data.insert("enc".into(), json!(enc));
+            }
+            message.insert("data".into(), Value::Object(data));
+        }
+        let payload = json!({ "message": Value::Object(message) });
 
         let res = self
             .http
@@ -458,6 +484,7 @@ pub(crate) mod tests {
             flags: 0,
             app: "io.theuth.android".into(),
             token: b"fcm-fid-abc123".to_vec(),
+            meta: None,
         };
 
         // First send exchanges token and sends exact FCM v1 fid payload
@@ -502,6 +529,7 @@ pub(crate) mod tests {
             flags: 0,
             app: "io.theuth.android".into(),
             token: b"fcm-fid-abc123".to_vec(),
+            meta: None,
         };
         assert_eq!(fcm.send(&rec3).await, SendOutcome::Sent);
         assert_eq!(token_hits.load(Ordering::SeqCst), 1);

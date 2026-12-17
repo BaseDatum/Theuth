@@ -1046,6 +1046,14 @@ impl Message<Alerts> for LinkActor {
         if new_notes.is_empty() {
             return;
         }
+        struct PushTarget {
+            device_id: String,
+            device_pub: [u8; 32],
+            engine_priv: [u8; 32],
+            engine_id: String,
+            reg: PushReg,
+        }
+
         let (uplink, targets) = {
             let st = self.ctx.lock();
             if !st.cfg.push {
@@ -1054,17 +1062,28 @@ impl Message<Alerts> for LinkActor {
             let Some(uplink) = st.active_push_uplink().cloned() else {
                 return;
             };
-            let engine_id = st.identity.as_ref().map(|i| i.id.as_str());
-            let mesh_id = st.mesh_identity.as_ref().map(|i| i.id.as_str());
+            let eng = st.identity.as_ref();
+            let mesh = st.mesh_identity.as_ref();
             let serve_mesh = self.mesh_ready && self.follower.holding;
-            let targets: Vec<(String, PushReg)> = st
+            let targets: Vec<PushTarget> = st
                 .devices
                 .rows()
                 .filter_map(|r| {
                     let reg = r.push.as_ref()?;
-                    let eligible = engine_id == Some(reg.via.as_str())
-                        || (serve_mesh && mesh_id == Some(reg.via.as_str()));
-                    eligible.then(|| (r.id.clone(), reg.clone()))
+                    let via_id = if serve_mesh && mesh.is_some_and(|m| m.id == reg.via) {
+                        mesh
+                    } else if eng.is_some_and(|e| e.id == reg.via) {
+                        eng
+                    } else {
+                        None
+                    }?;
+                    Some(PushTarget {
+                        device_id: r.id.clone(),
+                        device_pub: r.key,
+                        engine_priv: via_id.private,
+                        engine_id: via_id.id.clone(),
+                        reg: reg.clone(),
+                    })
                 })
                 .collect();
             (uplink, targets)
@@ -1084,21 +1103,34 @@ impl Message<Alerts> for LinkActor {
                 note.event,
                 push::EVENT_RESPONSE_READY | push::EVENT_TURN_FAILED
             );
-            for (device_id, reg) in &targets {
-                if is_finished && !reg.turns {
+            for target in &targets {
+                if is_finished && !target.reg.turns {
                     continue;
                 }
-                if !self.push_buckets.take(device_id, now) {
+                if !self.push_buckets.take(&target.device_id, now) {
                     tracing::debug!(
-                        device = %device_id,
+                        device = %target.device_id,
                         alert = %note.id,
                         "push: per-device cap reached; dropping"
                     );
                     continue;
                 }
-                let Some(payload) = push::encode_push_payload(device_id, note.event, reg) else {
+                let encoded = if note.has_rich_meta() {
+                    push::build_encrypted_push_payload(
+                        &target.device_id,
+                        &target.device_pub,
+                        &target.engine_priv,
+                        &target.engine_id,
+                        note,
+                        &target.reg,
+                    )
+                    .or_else(|| push::encode_push_payload(&target.device_id, note.event, &target.reg))
+                } else {
+                    push::encode_push_payload(&target.device_id, note.event, &target.reg)
+                };
+                let Some(payload) = encoded else {
                     tracing::debug!(
-                        device = %device_id,
+                        device = %target.device_id,
                         event = note.event,
                         "push: could not encode record; dropping"
                     );
@@ -1106,7 +1138,7 @@ impl Message<Alerts> for LinkActor {
                 };
                 if let Err(e) = uplink.out.try_send(uplink::frame(uplink::OP_PUSH, 0, &payload)) {
                     tracing::debug!(
-                        device = %device_id,
+                        device = %target.device_id,
                         "push: uplink outbound queue unavailable; dropping ({e})"
                     );
                 }
