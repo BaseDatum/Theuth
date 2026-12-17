@@ -411,29 +411,27 @@ pub fn quality(s: &Schedule, c: &Cpm, high_float_days: f64, high_duration_days: 
 /// N-level predecessor/successor trace from one activity.
 pub fn trace(s: &Schedule, start: usize, dir: &str, levels: usize) -> Vec<(usize, usize, String)> {
     let idx = s.activity_index();
-    let mut seen: HashMap<usize, usize> = HashMap::new();
+    // uid → relations touching it on the traced side(s).
+    let mut adj: HashMap<&str, Vec<(&str, &'static str, &crate::model::Relation)>> = HashMap::new();
+    for r in &s.relations {
+        if dir == "predecessors" || dir == "both" {
+            adj.entry(r.succ.as_str()).or_default().push((r.pred.as_str(), "predecessor", r));
+        }
+        if dir == "successors" || dir == "both" {
+            adj.entry(r.pred.as_str()).or_default().push((r.succ.as_str(), "successor", r));
+        }
+    }
+    let mut seen: HashSet<usize> = HashSet::new();
     let mut out = Vec::new();
     let mut frontier = vec![start];
-    seen.insert(start, 0);
+    seen.insert(start);
     for level in 1..=levels {
         let mut next = Vec::new();
         for &i in &frontier {
-            let uid = s.activities[i].uid.as_str();
-            for r in &s.relations {
-                let (hit, other, side) = if (dir == "predecessors" || dir == "both") && r.succ == uid {
-                    (true, r.pred.as_str(), "predecessor")
-                } else if (dir == "successors" || dir == "both") && r.pred == uid {
-                    (true, r.succ.as_str(), "successor")
-                } else {
-                    (false, "", "")
-                };
-                if !hit {
-                    continue;
-                }
+            for &(other, side, r) in adj.get(s.activities[i].uid.as_str()).map(|v| v.as_slice()).unwrap_or(&[]) {
                 if let Some(&j) = idx.get(other)
-                    && !seen.contains_key(&j)
+                    && seen.insert(j)
                 {
-                    seen.insert(j, level);
                     out.push((j, level, format!("{side} {}{:+}d", r.kind.label(), round2(r.lag))));
                     next.push(j);
                 }

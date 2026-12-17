@@ -456,13 +456,14 @@ pub fn write(s: &Schedule) -> String {
         }
         let _ = write!(o, "<Duration>{}</Duration><DurationFormat>7</DurationFormat>", dur(a.duration * hpd));
         let _ = write!(o, "<Estimated>0</Estimated><Milestone>{}</Milestone><Summary>0</Summary>", u8::from(a.is_milestone()));
+        // MSPDI schema order: PercentComplete precedes the actual dates.
+        let _ = write!(o, "<PercentComplete>{}</PercentComplete>", a.pct.round() as i64);
         if let Some(d) = a.actual_start {
             let _ = write!(o, "<ActualStart>{}</ActualStart>", iso(d));
         }
         if let Some(d) = a.actual_finish {
             let _ = write!(o, "<ActualFinish>{}</ActualFinish>", iso(d));
         }
-        let _ = write!(o, "<PercentComplete>{}</PercentComplete>", a.pct.round() as i64);
         if let Some(r) = a.remaining {
             let _ = write!(o, "<RemainingDuration>{}</RemainingDuration>", dur(r * hpd));
         }

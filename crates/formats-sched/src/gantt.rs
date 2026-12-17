@@ -162,7 +162,8 @@ pub fn svg(s: &Schedule, c: &Cpm, all_rows: &[Row], o: &Opts) -> String {
     d0 -= Duration::days(pad);
     d1 += Duration::days(pad);
     let days = (d1 - d0).num_days().max(1) as f64;
-    let px = |d: NaiveDate| x0 + (x1 - x0) * ((d - d0).num_days() as f64) / days;
+    // Clamped to the chart so bars outside a window stop at its edge.
+    let px = |d: NaiveDate| (x0 + (x1 - x0) * ((d - d0).num_days() as f64) / days).clamp(x0, x1);
     let px_end = |d: NaiveDate| px(d + Duration::days(1));
 
     let mut o_ = String::new();

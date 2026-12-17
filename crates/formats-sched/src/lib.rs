@@ -111,13 +111,15 @@ fn load(src: Src, path: &Path, args: &Value) -> Result<Schedule, FmtError> {
         return Err(FmtError::TooLarge(format!("{len} bytes; schedule files above 1 GiB are not loaded")));
     }
     let project = args.get("project").and_then(Value::as_str);
-    match src {
+    let mut s = match src {
         Src::Mspdi => mspdi::read(&String::from_utf8_lossy(&std::fs::read(path)?)),
         Src::Pmxml => pmxml::read(&String::from_utf8_lossy(&std::fs::read(path)?), project),
         Src::Xer => xer::read(&std::fs::read(path)?, project),
         Src::Mpx => mpxjr::read(path, false),
         Src::Mpp => mpxjr::read(path, true),
-    }
+    }?;
+    s.index_resources();
+    Ok(s)
 }
 
 fn stem(path: &Path) -> String {
@@ -1055,6 +1057,7 @@ impl Format for Sched {
                 "today": {"description": "date for the 'today' line, YYYY-MM-DD; false hides it (default: the current date)", "type": ["string", "boolean"]},
                 "max_rows": {"type": "integer", "default": 250, "description": "row cap; the rest is summarised in a footer"},
                 "title": {"type": "string"},
+                "dates": {"type": "string", "enum": ["file", "computed"], "default": "file", "description": "file = dates stored in the schedule; computed = this tool's CPM early dates (shows what the logic implies)"},
             })), "description": "Gantt chart: WBS tree and activity table on the left, bars on a time axis (critical red, baseline thin grey, milestones diamonds, % complete dark band, data-date and today lines). Filters select activities; from+to also fix the time axis."}),
             Op::Convert => json!({"type": "object", "properties": merge(common, json!({
                 "to": {"type": "string", "enum": CONVERT, "description": "csv = activities + relationships tables; json = full model with CPM dates; mspdi = MS Project XML; xer = Primavera P6 XER (PROJECT, CALENDAR, PROJWBS, TASK, TASKPRED, RSRC, TASKRSRC); svg/png = Gantt"},
@@ -1136,8 +1139,23 @@ impl Format for Sched {
     }
 
     fn render(&self, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
-        let s = load(self.src, path, args)?;
+        let mut s = load(self.src, path, args)?;
         let c = cpm::run(&s);
+        match arg_str(args, "dates").unwrap_or("file") {
+            "file" => {}
+            "computed" => {
+                // Bars at the CPM early dates; completed work keeps its actual dates.
+                for (i, a) in s.activities.iter_mut().enumerate() {
+                    if let Some(n) = c.nodes[i].as_ref().filter(|_| a.status() != "complete") {
+                        if a.status() == "not_started" {
+                            a.start = n.early_start.map(|d| model::at(d, 8));
+                        }
+                        a.finish = n.early_finish.map(|d| model::at(d, 17));
+                    }
+                }
+            }
+            d => return Err(FmtError::Args(format!("dates must be file|computed, got {d:?}"))),
+        }
         let sel: HashSet<usize> = select(&s, &c, args)?.into_iter().collect();
         if sel.is_empty() {
             return Err(FmtError::Args("no activities match the filters".into()));

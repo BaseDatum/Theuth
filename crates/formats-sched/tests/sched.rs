@@ -161,6 +161,16 @@ fn render_gantt_png() {
         assert!(std::fs::metadata(&png.path).unwrap().len() > 10_000, "{file}");
         assert!(res.outputs.iter().any(|o| o.mime == "image/svg+xml"));
     }
+    // Computed dates, filtered by a date window and with arrows forced on.
+    let res = r
+        .get("mspdi")
+        .unwrap()
+        .render(&c, &fx("mspdirelations.xml"), &json!({"dates": "computed", "arrows": true, "from": "2000-01-01", "to": "2100-01-01", "today": false}))
+        .unwrap();
+    assert!(res.summary["activities_shown"].as_u64().unwrap() > 0);
+    let svg = std::fs::read_to_string(&res.outputs[1].path).unwrap();
+    assert!(svg.contains("marker-end"), "dependency arrows drawn");
+    assert!(r.get("mspdi").unwrap().render(&c, &fx("mspdirelations.xml"), &json!({"dates": "bogus"})).is_err());
 }
 
 #[test]
@@ -294,4 +304,31 @@ fn convert_xer_is_p6_shaped() {
     }
     assert!(text.trim_end().ends_with("%E"));
     assert!(text.contains("(0||CalendarData()((0||DaysOfWeek()("));
+}
+
+#[test]
+fn pmxml_relationships_and_diff_against_xer() {
+    // The corpus PMXML has no logic; add two P6 relationships the way P6 writes them (inside <Project>).
+    let src = std::fs::read_to_string(fx("percent-complete-8.4.pmxml")).unwrap();
+    let rels = "<Relationship><Lag>16</Lag><ObjectId>1</ObjectId><PredecessorActivityObjectId>101717</PredecessorActivityObjectId><SuccessorActivityObjectId>101721</SuccessorActivityObjectId><Type>Finish to Start</Type></Relationship>\
+                <Relationship><Lag>0</Lag><ObjectId>2</ObjectId><PredecessorActivityObjectId>101718</PredecessorActivityObjectId><SuccessorActivityObjectId>101722</SuccessorActivityObjectId><Type>Start to Start</Type></Relationship></Project>";
+    let edited = src.replacen("</Project>", rels, 1);
+    let (c, dir) = ctx();
+    let p = dir.join("pc-logic.pmxml");
+    std::fs::write(&p, edited).unwrap();
+    let r = reg();
+    let f = r.detect(&p).unwrap();
+    assert_eq!(f.info().id, "pmxml");
+    let s = f.inspect(&c, &p, &json!({})).unwrap().summary;
+    assert_eq!(s["counts"]["relationships"], 2);
+    assert_eq!(s["counts"]["relationship_types"]["SS"], 1);
+    let lags = s["quality"]["checks"].as_array().unwrap().iter().find(|x| x["check"] == "lags").unwrap().clone();
+    assert_eq!(lags["ids"], json!(["A1000->A1040 FS+2d"]), "{lags}");
+    let t = f.query(&c, &p, &json!({"activity": "A1040", "direction": "predecessors"})).unwrap().summary;
+    assert_eq!(t["rows"][0]["id"], "A1000");
+    // Cross-family diff (PMXML vs XER of the same project) pairs activities by Activity ID.
+    let d = f.diff(&c, &fx("percent-complete-8.4.xer"), &p, &json!({"render": false})).unwrap().summary;
+    assert_eq!(d["match_by"], "code");
+    assert_eq!(d["counts"]["activities_added"], 0, "{d}");
+    assert_eq!(d["counts"]["relationships_added"], 2, "{d}");
 }

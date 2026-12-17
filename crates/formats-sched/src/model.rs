@@ -16,6 +16,8 @@ pub struct Schedule {
     pub resources: Vec<Resource>,
     pub assignments: Vec<Assignment>,
     pub warnings: Vec<String>,
+    /// Activity uid → assigned resource names (built by `index_resources`).
+    pub res_by_activity: std::collections::HashMap<String, Vec<String>>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -254,6 +256,11 @@ pub struct Assignment {
     pub units: Option<f64>,
 }
 
+/// `d` at `h`:00.
+pub fn at(d: NaiveDate, h: u32) -> Dt {
+    d.and_hms_opt(h, 0, 0).unwrap_or_default()
+}
+
 impl Schedule {
     pub fn hours_per_day(&self) -> f64 {
         if self.project.hours_per_day > 0.0 { self.project.hours_per_day } else { 8.0 }
@@ -327,12 +334,19 @@ impl Schedule {
         set
     }
 
-    pub fn resources_of(&self, uid: &str) -> Vec<String> {
-        self.assignments
-            .iter()
-            .filter(|a| a.activity == uid)
-            .filter_map(|a| self.resources.iter().find(|r| r.id == a.resource).map(|r| r.name.clone()))
-            .collect()
+    pub fn index_resources(&mut self) {
+        let names: std::collections::HashMap<&str, &str> = self.resources.iter().map(|r| (r.id.as_str(), r.name.as_str())).collect();
+        let mut m: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
+        for a in &self.assignments {
+            if let Some(n) = names.get(a.resource.as_str()) {
+                m.entry(a.activity.clone()).or_default().push(n.to_string());
+            }
+        }
+        self.res_by_activity = m;
+    }
+
+    pub fn resources_of(&self, uid: &str) -> &[String] {
+        self.res_by_activity.get(uid).map(|v| v.as_slice()).unwrap_or(&[])
     }
 }
 
