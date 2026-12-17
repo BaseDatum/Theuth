@@ -119,6 +119,7 @@ pub fn from_hit(hit: &Hit) -> AttachRef {
                 ),
             }
         }
+        #[cfg(feature = "meeting")]
         Hit::Meeting(h) => {
             let m = &h.meeting;
             let mut meta = date_rfc3339(&m.started_at);

@@ -5,7 +5,7 @@
 #   - a native VM install (DigitalOcean cloud-init; the systemd unit runs `install` as
 #     ExecStartPre and `join` as its own unit).
 #
-#   theuth-install.sh install         newest signed `t` into $THEUTH_DATA_DIR/bin
+#   theuth-install.sh install         newest signed `t` into $THEUTH_DATA_DIR/bin (THEUTH_FLAVOR=lite: the lite `t`)
 #   theuth-install.sh config NAME KIND   first start: mesh.name / class into config.yaml
 #   theuth-install.sh join            until paired: `t mesh add <ticket>` (blocks; exit 0 when paired)
 #
@@ -22,7 +22,9 @@
 # minisign against $THEUTH_PUBKEY_FILE (Tauri's base64 of the minisign public key file), its trusted
 # comment must name the file and the unpacked `t --version` must equal the manifest's version.
 # Never a downgrade; any failure leaves the installed `t` as it was. Exit 1 only if no `t` is
-# installed afterwards. The engine's own updater (crates/update) later replaces $BIN/t in place:
+# installed afterwards. THEUTH_FLAVOR=lite installs the lite `t` instead (desktop-only subsystems
+# compiled out; scripts/package-lite.sh): the manifest's `cli-lite-linux-<arch>` tarball
+# `theuth_<ver>_lite-linux-<arch>.tar.gz`; the engine's updater then keeps it lite. The engine's own updater (crates/update) later replaces $BIN/t in place:
 # the directory belongs to the engine's user.
 #
 # join: the ticket is $THEUTH_DATA_DIR/pair-ticket, else $THEUTH_PAIR_TICKET_FILE, else
@@ -36,6 +38,16 @@ DATA="${THEUTH_DATA_DIR:-/data}"
 BIN="$DATA/bin"
 BAKED="${THEUTH_BAKED_DIR:-}"
 PUBKEY_FILE="${THEUTH_PUBKEY_FILE:-/usr/local/share/theuth/pubkey.txt}"
+# full | lite: which `t` the release manifest is read for (key `cli-linux-<arch>` or `cli-lite-linux-<arch>`).
+FLAVOR="${THEUTH_FLAVOR:-full}"
+case "$FLAVOR" in
+full) KEY_PREFIX="cli-linux-" FILE_PREFIX="linux-" ;;
+lite) KEY_PREFIX="cli-lite-linux-" FILE_PREFIX="lite-linux-" ;;
+*)
+	printf 'theuth-install: THEUTH_FLAVOR must be full or lite (got %s)\n' "$FLAVOR" >&2
+	exit 2
+	;;
+esac
 MARKER="$DATA/.theuth-paired"
 
 log() { printf 'theuth-install: %s\n' "$*" >&2; }
@@ -80,9 +92,9 @@ install_release() {
 	rm -rf "$stage" && mkdir -p "$stage/x"
 	file="${url##*/}"
 	case "$file" in
-	"theuth_${v}_linux-"*.tar.gz) ;;
+	"theuth_${v}_${FILE_PREFIX}"*.tar.gz) ;;
 	*)
-		log "manifest $v names $file; not a linux tarball of that version"
+		log "manifest $v names $file; not a $FLAVOR linux tarball of that version"
 		rm -rf "$stage"
 		return 1
 		;;
@@ -118,7 +130,7 @@ install_release() {
 	rm -rf "$stage"
 }
 
-# manifest_entry URL: `VERSION URL SIGNATURE` for this machine's `cli-linux-<arch>`.
+# manifest_entry URL: `VERSION URL SIGNATURE` for this machine's `cli-linux-<arch>` (lite: `cli-lite-linux-<arch>`).
 manifest_entry() {
 	case "$(uname -m)" in
 	x86_64 | amd64) arch=x86_64 ;;
@@ -128,9 +140,9 @@ manifest_entry() {
 	curl -fsSL --retry 2 --max-time 30 "$1" | python3 -c '
 import json, sys
 m = json.load(sys.stdin)
-p = m["platforms"]["cli-linux-" + sys.argv[1]]
+p = m["platforms"][sys.argv[2] + sys.argv[1]]
 print(m["version"], p["url"], p["signature"])
-' "$arch"
+' "$arch" "$KEY_PREFIX"
 }
 
 cmd_install() {

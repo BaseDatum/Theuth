@@ -54,6 +54,7 @@ libsqlite3-sys = { workspace = true, optional = true }
 ts-rs = { workspace = true, optional = true }
 
 [dev-dependencies]
+chat-common = { workspace = true, features = ["3d"] }  # its tests render 3D previews on demand
 figment = { workspace = true }
 ogg = { workspace = true }
 qrcode = { workspace = true }

@@ -27,22 +27,22 @@ knowledge = { path = "crates/knowledge" }
 search = { path = "crates/search" }  # shared fuzzy matching/snippet/page envelope (design doc 49 §4.1)
 agent = { path = "crates/agent" }
 rpc = { path = "crates/rpc" }
-rpc-compose = { path = "crates/rpc-compose" }
+rpc-compose = { path = "crates/rpc-compose", default-features = false }  # the lite `t` (no-default `theuth`) turns the desktop-only parts off
 rpc-core = { path = "crates/rpc-core" }
 rpc-core-macros = { path = "crates/rpc-core-macros" }
-tui = { path = "crates/tui" }
+tui = { path = "crates/tui", default-features = false }  # the lite `t` (no-default `theuth`) turns the desktop-only parts off
 cursor = { path = "crates/cursor" }
 signal = { path = "crates/signal" }
 slack = { path = "crates/slack" }
 telegram = { path = "crates/telegram" }
 whatsapp = { path = "crates/whatsapp" }
-chat-common = { path = "crates/chat-common" }  # helpers shared by the signal/slack/telegram adapters
+chat-common = { path = "crates/chat-common", default-features = false }  # helpers shared by the signal/slack/telegram adapters
 acp = { path = "crates/acp" }
 web = { path = "crates/web" }
 search-providers = { path = "crates/search-providers" }
 browser = { path = "crates/browser" }
 firecrawl-native = { path = "crates/firecrawl-native" }
-scrape = { path = "crates/scrape" }
+scrape = { path = "crates/scrape", default-features = false }  # the lite `t` (no-default `theuth`) turns the desktop-only parts off
 routes = { path = "crates/routes" }
 computer = { path = "crates/computer" }
 winstream = { path = "crates/winstream" }  # 240: live native window panes (`show_window`)
@@ -58,7 +58,7 @@ cloudnodes = { path = "crates/cloudnodes" }  # cloud nodes: always-on engines on
 tasks = { path = "crates/tasks" }  # task records, wakes, checkout, disposition (67 §7)
 roster = { path = "crates/roster" }  # agents as files, desks, episodes, budgets, proposals (67 §6)
 webprofile = { path = "crates/webprofile" }  # one sealed, mesh-replicated browser profile for the tile and obscura (209)
-plugins = { path = "crates/plugins" }  # 216: external plugins (child processes, any language)
+plugins = { path = "crates/plugins", default-features = false }  # 216: external plugins (child processes, any language)
 # Mesh (design doc 67 §4, §17): iroh = QUIC dialed by public key, hole punching, relay fallback; `tls-aws-lc-rs`
 # only, because `theuth::main` installs aws-lc-rs as the process CryptoProvider. iroh-gossip = lease heartbeats
 # over the same endpoint; iroh-mdns-address-lookup = LAN discovery (split out of iroh in 1.0); data-encoding =
@@ -101,9 +101,9 @@ update = { path = "crates/update" }  # self-update from the release bucket (39)
 voice = { path = "crates/voice" }  # read replies aloud: Pocket TTS in-process (43)
 talk = { path = "crates/talk" }  # live, interruptible spoken conversation over voice's devices and models (76)
 meeting = { path = "crates/meeting" }  # meeting recorder: process tap + VPIO mic, three Opus tracks (53)
-mcp-server = { path = "crates/mcp-server" }  # theuth as an MCP server: rmcp streamable HTTP on 127.0.0.1:7788, stdio via `t mcp` (158 §12)
+mcp-server = { path = "crates/mcp-server", default-features = false }  # theuth as an MCP server: rmcp streamable HTTP on 127.0.0.1:7788, stdio via `t mcp` (158 §12)
 decision = { path = "crates/decision" }  # local typed-probability oracle + selective gate (57)
-double = { path = "crates/double" }  # the owner's double: decision model + autonomy ladder (126)
+double = { path = "crates/double", default-features = false }  # the owner's double: decision model + autonomy ladder (126)
 dreaming = { path = "crates/dreaming" }  # nightly own-context routine: knowledge tidy, cases, gated skill edits (136)
 autoresearch = { path = "crates/autoresearch" }  # measured experiment loop: noise gate, evaluator custody, git ratchet (140)
 cells = { path = "crates/cells" }  # user-run code cells: kernels, run store, RPC (171)
@@ -542,6 +542,12 @@ formats-sched = { path = "crates/formats-sched" }
 formats-plant = { path = "crates/formats-plant" }
 formats-electronics = { path = "crates/formats-electronics" }
 formats-revit = { path = "crates/formats-revit" }
+formats-iges = { path = "crates/formats-iges" }
+formats-simmesh = { path = "crates/formats-simmesh" }
+formats-plc = { path = "crates/formats-plc" }
+formats-eda = { path = "crates/formats-eda" }
+formats-syseng = { path = "crates/formats-syseng" }
+formats-simres = { path = "crates/formats-simres" }
 kurbo = "0.13"
 palette = "0.7"
 roxmltree = "0.21"
@@ -692,4 +698,14 @@ debug = true
 # rustc materialises once per codegen unit that touches it: with the default 16 units the release
 # `t` carried four copies (+114 MiB, F6 measured). One unit for that crate = one copy.
 [profile.release.package.microsandbox]
+codegen-units = 1
+
+# The lite `t` (headless nodes, `--no-default-features --features lite -p theuth`): symbols stripped
+# and thin LTO. The full release keeps its symbols for crash symbolication.
+[profile.release-lite]
+inherits = "release"
+strip = "symbols"
+lto = "thin"
+
+[profile.release-lite.package.microsandbox]
 codegen-units = 1

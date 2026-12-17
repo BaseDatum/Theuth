@@ -8995,11 +8995,15 @@ dependencies = [
  "base64 0.22.1",
  "formats",
  "hdf5-pure",
+ "lz4_flex 0.14.2",
  "matio-rs",
+ "miniz_oxide 0.8.9",
  "netcdf-reader",
  "parquet",
  "png",
+ "ruzstd",
  "serde_json",
+ "snap",
  "tempfile",
  "zarrs",
  "zarrs_zip",
@@ -9036,6 +9040,17 @@ dependencies = [
  "serde_json",
  "tempfile",
  "unfair-codec-visio",
+]
+
+[[package]]
+name = "formats-eda"
+version = "2.48.0"
+dependencies = [
+ "formats",
+ "roxmltree 0.21.2",
+ "ruzstd",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -9083,6 +9098,16 @@ dependencies = [
  "shapefile",
  "tempfile",
  "zip 9.9.0",
+]
+
+[[package]]
+name = "formats-iges"
+version = "0.1.0"
+dependencies = [
+ "formats",
+ "serde_json",
+ "spade",
+ "tempfile",
 ]
 
 [[package]]
@@ -9138,6 +9163,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "formats-plc"
+version = "0.1.0"
+dependencies = [
+ "formats",
+ "roxmltree 0.21.2",
+ "serde",
+ "serde_json",
+ "similar 2.7.0",
+ "tempfile",
+]
+
+[[package]]
 name = "formats-pointcloud"
 version = "2.48.0"
 dependencies = [
@@ -9176,6 +9213,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "formats-simmesh"
+version = "0.1.0"
+dependencies = [
+ "formats",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "formats-simres"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "flate2",
+ "formats",
+ "hdf5-pure",
+ "netcdf-reader",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "formats-syseng"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "formats",
+ "roxmltree 0.21.2",
+ "serde_json",
+ "tempfile",
+ "zip 9.9.0",
+]
+
+[[package]]
 name = "formats-testdata"
 version = "0.1.0"
 dependencies = [
@@ -9183,6 +9254,7 @@ dependencies = [
  "arrow-schema",
  "falcon_mdf",
  "formats",
+ "formats-can",
  "parquet",
  "regex",
  "serde_json",
@@ -9201,16 +9273,22 @@ dependencies = [
  "formats-data",
  "formats-diagram",
  "formats-drawio",
+ "formats-eda",
  "formats-electronics",
  "formats-firmware",
  "formats-gis",
+ "formats-iges",
  "formats-mech",
  "formats-netcap",
  "formats-pcf",
  "formats-plant",
+ "formats-plc",
  "formats-pointcloud",
  "formats-revit",
  "formats-sched",
+ "formats-simmesh",
+ "formats-simres",
+ "formats-syseng",
  "formats-testdata",
  "kameo",
  "runtime",
@@ -29259,6 +29337,7 @@ dependencies = [
  "browser",
  "cad",
  "cells",
+ "chat-common",
  "chrono",
  "clap",
  "cloudnodes",

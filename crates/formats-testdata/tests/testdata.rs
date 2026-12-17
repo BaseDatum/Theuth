@@ -362,3 +362,160 @@ fn sniff_and_schemas() {
     std::fs::write(&badm, &m).unwrap();
     let _ = mdf.inspect(&ctx, &badm, &Value::Null);
 }
+
+// ---------------- MDF4 bus logging ----------------
+
+fn dbc() -> String {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../formats-can/tests/fixtures/comma_body.dbc").to_string_lossy().into_owned()
+}
+
+#[test]
+fn mdf4_bus_logging_frames() {
+    // python-can MF4Writer (asammdf) bus log: 803 CAN frames on two buses, ASAM CAN_DataFrame composition.
+    let r = reg();
+    let p = fx("can_body_bus.mf4");
+    let f = fmt(&r, &p);
+    let (_d, ctx) = ctx();
+    let s = f.inspect(&ctx, &p, &Value::Null).unwrap().summary;
+    let bus = &s["bus_logging"][0];
+    assert_eq!(bus["kind"], "CAN");
+    assert_eq!(bus["frames"], 803);
+    assert_eq!(bus["buses"], json!([0, 1]));
+    assert_eq!(bus["t_start"], 0.0);
+    let ids: Vec<&str> = bus["ids"].as_array().unwrap().iter().map(|i| i["id"].as_str().unwrap()).collect();
+    assert!(ids.contains(&"0x201") && ids.contains(&"0x203") && ids.contains(&"0x250"), "{ids:?}");
+    let m201 = bus["ids"].as_array().unwrap().iter().find(|i| i["id"] == "0x201").unwrap();
+    assert!((m201["period_ms"].as_f64().unwrap() - 10.0).abs() < 0.5, "{m201}");
+
+    let q = f.query(&ctx, &p, &json!({"bus": "frames", "ids": ["0x201"], "t_end": 0.05})).unwrap();
+    let cols = q.summary["columns"].as_array().unwrap();
+    assert_eq!(cols[3], "id");
+    let rows = q.summary["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), q.summary["row_count"].as_u64().unwrap() as usize);
+    assert!(rows.len() >= 5);
+    assert_eq!(rows[0][3], "0x201");
+    assert_eq!(rows[0][8], "8");
+    assert_eq!(rows[0][9], "00 00 00 70 00 00 00 B2");
+    assert_eq!(rows[1][9], "00 0A 00 79 00 00 01 C6");
+    // All frames to CSV.
+    let c = f.convert(&ctx, &p, "csv", &json!({"bus": "frames", "dbc": dbc()})).unwrap();
+    let csv = std::fs::read_to_string(&c.outputs[0].path).unwrap();
+    assert_eq!(csv.lines().count(), 804);
+    assert!(csv.lines().nth(1).unwrap().ends_with("MOTORS_DATA"), "{}", csv.lines().nth(1).unwrap());
+    // Without a DBC, render charts frames/s per id.
+    let out = f.render(&ctx, &p, &json!({})).unwrap();
+    assert_eq!(out.summary["mode"], "bus_overview");
+    png_ok(&out.outputs[0].path);
+}
+
+#[test]
+fn mdf4_bus_logging_dbc_signals() {
+    let r = reg();
+    let p = fx("can_body_bus.mf4");
+    let f = fmt(&r, &p);
+    let (_d, ctx) = ctx();
+    let s = f.inspect(&ctx, &p, &json!({"dbc": dbc()})).unwrap().summary;
+    let d = &s["decoded"];
+    assert_eq!(d["frames"], 803);
+    assert!(d["decoded_frames"].as_u64().unwrap() > 700, "{d}");
+    let groups: Vec<&str> = d["messages"].as_array().unwrap().iter().map(|m| m["group"].as_str().unwrap()).collect();
+    assert!(groups.contains(&"CAN0.MOTORS_DATA") && groups.contains(&"CAN0.BODY_DATA"), "{groups:?}");
+    // Decoded signals are channels: frame 1 of 0x201 has SPEED_R = 0x0070, frame 2 SPEED_L = 0x000A.
+    let q = f.query(&ctx, &p, &json!({"dbc": dbc(), "channels": ["CAN0.MOTORS_DATA/SPEED_L", "CAN0.MOTORS_DATA/SPEED_R"], "t_end": 0.025})).unwrap();
+    let rows = q.summary["rows"].as_array().unwrap();
+    assert_eq!(rows[0][0], 0.0);
+    assert_eq!(rows[0][2], 112.0);
+    assert_eq!(rows[1][1], 10.0);
+    assert_eq!(rows[1][2], 121.0);
+    let st = f.query(&ctx, &p, &json!({"dbc": dbc(), "pattern": "BATT_VOLTAGE", "stats_only": true})).unwrap().summary;
+    let v = &st["channels"][0]["stats"];
+    assert!(v["count"].as_u64().unwrap() >= 10 && v["min"].as_f64().unwrap() > 20.0 && v["max"].as_f64().unwrap() < 60.0, "{st}");
+    let out = f.render(&ctx, &p, &json!({"dbc": dbc(), "pattern": "MOTORS_DATA/SPEED|BATT_VOLTAGE|MCU_TEMP"})).unwrap();
+    assert_eq!(out.summary["channels"].as_array().unwrap().len(), 4);
+    png_ok(&out.outputs[0].path);
+    let c = f.convert(&ctx, &p, "csv", &json!({"dbc": dbc(), "pattern": "SPEED"})).unwrap();
+    assert!(std::fs::read_to_string(&c.outputs[0].path).unwrap().lines().count() > 100);
+    // Diff decodes both sides with the DBC: the CAN FD log has none of these messages, so they are removed.
+    let df = f.diff(&ctx, &p, &fx("canfd_bus.mf4"), &json!({"dbc": dbc()})).unwrap();
+    assert!(df.summary["removed"].to_string().contains("SPEED_L"), "{}", df.summary);
+}
+
+#[test]
+fn mdf4_bus_logging_can_fd() {
+    let r = reg();
+    let p = fx("canfd_bus.mf4");
+    let f = fmt(&r, &p);
+    let (_d, ctx) = ctx();
+    let s = f.inspect(&ctx, &p, &Value::Null).unwrap().summary;
+    assert_eq!(s["bus_logging"][0]["frames"], 3);
+    assert_eq!(s["bus_logging"][0]["fd_frames"], 3);
+    assert_eq!(s["bus_logging"][0]["extended_frames"], 1);
+    let q = f.query(&ctx, &p, &json!({"bus": "frames"})).unwrap().summary;
+    let rows = q["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    assert!(rows.iter().all(|r| r[5] == "1"));
+    assert_eq!(rows[1][4], "1");
+    assert_eq!(rows[1][3], format!("0x{:08X}", 474841255));
+    assert!(f.inspect(&ctx, &p, &json!({"dbc": dbc()})).unwrap().summary["decoded"]["decoded_frames"] == 0);
+}
+
+// ---------------- TDMS DAQmx / complex ----------------
+
+fn first_values(f: &dyn Format, ctx: &Ctx, p: &Path, group: &str, ch: &str, n: usize) -> Vec<f64> {
+    let q = f.query(ctx, p, &json!({"group": group, "channels": [ch], "csv": false})).unwrap().summary;
+    q["rows"].as_array().unwrap().iter().take(n).map(|r| r[1].as_f64().unwrap()).collect()
+}
+
+#[test]
+fn tdms_daqmx_raw_data_reads_scaled_values() {
+    // npTDMS test file written by NI DAQmx logging: i16 format-changing scalers + NI linear scale to volts.
+    let r = reg();
+    let p = fx("raw1.tdms");
+    let f = fmt(&r, &p);
+    let (_d, ctx) = ctx();
+    let s = f.inspect(&ctx, &p, &Value::Null).unwrap().summary;
+    assert!(s["daqmx_segments"].as_u64().unwrap() > 0);
+    let g = group(&s, "Layer Data");
+    let c = chan(g, "First  Channel");
+    assert_eq!(c["type"], "daqmx_raw");
+    assert_eq!(c["samples"], 2000);
+    assert_eq!(c["unit"], "Volts");
+    assert_eq!(c["daqmx_scalers"][0]["raw_type"], "i16");
+    assert_eq!(c["scaling"][1]["type"], "linear");
+    assert_eq!(c["scaling"][0]["type"], "daqmx_scaler");
+    assert!(c.get("unreadable").is_none());
+    // Expected values: npTDMS test_raw_format.
+    let want = [-0.18402661, 0.14801477, -0.24506363, -0.29725028, -0.20020142, 0.18158513, 0.02380444, 0.20661031, 0.20447401, 0.2517777];
+    let got = first_values(f, &ctx, &p, "Layer Data", "First  Channel", 10);
+    for (g, w) in got.iter().zip(want) {
+        assert!((g - w).abs() < 1e-7, "{got:?}");
+    }
+    let got = first_values(f, &ctx, &p, "Layer Data", "Second Chan", 2);
+    assert!((got[0] - 1.03030488).abs() < 1e-7 && (got[1] - 0.64973907).abs() < 1e-7, "{got:?}");
+    let out = f.render(&ctx, &p, &json!({"group": "Layer Data"})).unwrap();
+    png_ok(&out.outputs[0].path);
+}
+
+#[test]
+fn tdms_complex_reads_real_imaginary_pairs() {
+    let r = reg();
+    let p = fx("complex_fft.tdms");
+    let f = fmt(&r, &p);
+    let (_d, ctx) = ctx();
+    let s = f.inspect(&ctx, &p, &Value::Null).unwrap().summary;
+    let c = chan(group(&s, "FFT"), "bins128");
+    assert_eq!(c["type"], "complex128");
+    assert_eq!(c["read_as"], json!(["bins128 (re)", "bins128 (im)"]));
+    for ch in ["bins128", "bins64"] {
+        let re = first_values(f, &ctx, &p, "FFT", &format!("{ch} (re)"), 64);
+        let im = first_values(f, &ctx, &p, "FFT", &format!("{ch} (im)"), 64);
+        assert_eq!(re.len(), 64);
+        for k in [0usize, 5, 8, 33] {
+            let a = (-(k as f64) / 20.0).exp();
+            let ph = k as f64 * std::f64::consts::PI / 16.0;
+            assert!((re[k] - a * ph.cos()).abs() < 1e-6 && (im[k] - a * ph.sin()).abs() < 1e-6, "{ch} bin {k}: {} {}", re[k], im[k]);
+        }
+    }
+    let out = f.render(&ctx, &p, &json!({"pattern": "bins128"})).unwrap();
+    png_ok(&out.outputs[0].path);
+}

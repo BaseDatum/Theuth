@@ -25,6 +25,12 @@ formats-sched = { workspace = true, optional = true }
 formats-plant = { workspace = true, optional = true }
 formats-electronics = { workspace = true, optional = true }
 formats-revit = { workspace = true, optional = true }
+formats-iges = { workspace = true, optional = true }
+formats-simmesh = { workspace = true, optional = true }
+formats-plc = { workspace = true, optional = true }
+formats-eda = { workspace = true, optional = true }
+formats-syseng = { workspace = true, optional = true }
+formats-simres = { workspace = true, optional = true }
 runtime = { workspace = true }
 tools = { workspace = true }
 anyhow = { workspace = true }
@@ -54,6 +60,12 @@ formats-sched = ["dep:formats-sched"]
 formats-plant = ["dep:formats-plant"]
 formats-electronics = ["dep:formats-electronics"]
 formats-revit = ["dep:formats-revit"]
+formats-iges = ["dep:formats-iges"]
+formats-simmesh = ["dep:formats-simmesh"]
+formats-plc = ["dep:formats-plc"]
+formats-eda = ["dep:formats-eda"]
+formats-syseng = ["dep:formats-syseng"]
+formats-simres = ["dep:formats-simres"]
 all = [
     "formats-bim",
     "formats-pcf",
@@ -71,6 +83,12 @@ all = [
     "formats-plant",
     "formats-electronics",
     "formats-revit",
+    "formats-iges",
+    "formats-simmesh",
+    "formats-plc",
+    "formats-eda",
+    "formats-syseng",
+    "formats-simres",
 ]
 
 [dev-dependencies]
