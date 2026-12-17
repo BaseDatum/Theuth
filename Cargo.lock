@@ -4849,6 +4849,7 @@ dependencies = [
  "bytes",
  "chrono",
  "data-encoding",
+ "figment",
  "flate2",
  "futures",
  "http",
