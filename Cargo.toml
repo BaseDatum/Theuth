@@ -63,12 +63,12 @@ plugins = { path = "crates/plugins", default-features = false }  # 216: external
 # only, because `theuth::main` installs aws-lc-rs as the process CryptoProvider. iroh-gossip = lease heartbeats
 # over the same endpoint; iroh-mdns-address-lookup = LAN discovery (split out of iroh in 1.0); data-encoding =
 # base32 pairing strings (already in the graph under iroh).
-iroh = { version = "1.2", default-features = false, features = ["tls-aws-lc-rs"] }  # 67
+iroh = { version = "1.7", default-features = false, features = ["tls-aws-lc-rs"] }  # 67
 iroh-blobs = { version = "0.105", default-features = false, features = ["fs-store"] }
-iroh-gossip = { version = "0.101", default-features = false, features = ["net"] }  # 67
+iroh-gossip = { version = "0.103", default-features = false, features = ["net"] }  # 67
 iroh-mdns-address-lookup = "0.6"  # 67
 data-encoding = "2"  # 67
-negentropy = "0.5.2"  # record-replica range-based set reconciliation (theuth/records/2)
+negentropy = "0.5.3"  # record-replica range-based set reconciliation (theuth/records/2)
 # Post-quantum TLS (design 241 Phase 0): deliberately pin rustls `prefer-post-quantum` workspace-wide
 # so X25519MLKEM768 leads aws-lc-rs DEFAULT_KX_GROUPS on every rustls link (iroh mesh, relay, share,
 # outbound HTTPS) instead of relying on accidental feature unification from aws-smithy-http-client.
@@ -82,14 +82,14 @@ share-proto = { path = "crates/share-proto" }  # 210
 share = { path = "crates/share" }  # 210
 # 241: hybrid post-quantum signatures (FIPS 204 ML-DSA-65 alongside Ed25519).
 pqsig = { path = "crates/pqsig" }
-ml-dsa = { version = "0.1.2", default-features = false, features = ["alloc", "zeroize"] }
+ml-dsa = { version = "0.1.3", default-features = false, features = ["alloc", "zeroize"] }
 webhooks = { path = "crates/webhooks" }  # 231: webhook receivers
-iroh-base = { version = "1.4", default-features = false, features = ["key"] }  # 210
+iroh-base = { version = "1.7", default-features = false, features = ["key"] }  # 210
 iroh-tickets = "1.0.0"  # 210
-postcard = { version = "1.1.3", default-features = false, features = ["use-std"] }  # 210
+postcard = { version = "1.2.0", default-features = false, features = ["use-std"] }  # 210
 x509-parser = { version = "0.18.1", features = ["verify-aws"] }  # 210
-rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs", "pem"] }  # 210
-instant-acme = { version = "0.8.5", default-features = false, features = ["aws-lc-rs", "hyper-rustls", "time", "x509-parser"] }  # 210 §6.1
+rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "pem"] }  # 210
+instant-acme = { version = "0.8.6", default-features = false, features = ["aws-lc-rs", "hyper-rustls", "time", "x509-parser"] }  # 210 §6.1
 zone-update = { version = "=0.12.3", default-features = false, features = ["async", "porkbun"] }  # 210 §6.1
 ppp = "2.3.0"  # 210 §5.3: PROXY v2 visitor preamble
 governor = "0.10.4"  # 210 §9.4
@@ -202,7 +202,7 @@ minisign-verify = "0.3"
 tar = "0.4"
 # Make an engine (67 §13 / 64 §4): built-in SSH client with a vault-held key, Docker Engine API.
 russh = "0.66"
-bollard = "0.21"
+bollard = "0.22"
 # Artifacts (design doc 35): in-process Typst for markdown/Typst → PDF, page render for the model's
 # preview; `csv` parses table artifacts; `resvg` (already transitive via typst) rasterises SVG artifacts.
 # typst-as-lib's kit features = embedded fonts + system font scan through typst-kit; `typst-layout`
@@ -250,7 +250,7 @@ tgbot = { version = "=0.48.1", default-features = false }
 sha2 = "0.11"
 hmac = "0.13"
 hex = "0.4"  # digest 0.11 outputs (hybrid-array) have no `LowerHex`
-blake3 = "1.8.7"  # 199 (D9): contact-file digests; already built for iroh
+blake3 = "1.8.9"  # 199 (D9): contact-file digests; already built for iroh
 # Documents (design doc 59): `yrs` = the Yjs-compatible CRDT the harness holds as authority; `sync` = y-protocols
 # awareness. Pinned exactly: the desktop and helper pin `yjs` 13.6.33, and the two must agree on the wire.
 yrs = { version = "=0.28.2", features = ["sync"] }
@@ -476,10 +476,10 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 # (crates/relay); dashmap = its id → uplink table.
 snow = "0.10"
 # 241: post-quantum hybrid Noise (`theuth-link-2`): FIPS 203 ML-KEM-768 shared secret into PSK slot.
-ml-kem = { version = "0.3.4", features = ["getrandom", "zeroize"] }
+ml-kem = { version = "0.3.8", features = ["getrandom", "zeroize"] }
 tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
 axum = { version = "0.8", features = ["ws"] }
-axum-server = { version = "0.8", features = ["tls-rustls"] }
+axum-server = { version = "0.9", features = ["tls-rustls"] }
 tower-http = { version = "0.7", features = ["fs", "set-header"] }
 dashmap = "6"
 # Agent communication (design doc 50 §3.1): the official A2A Rust SDK, exact pre-1.0 pins the user
@@ -487,9 +487,9 @@ dashmap = "6"
 # Published names carry `-lf`; the future local plugin crate is `a2a`, so the core SDK is aliased
 # `a2a-types` (imports are `a2a_types::…`). Default `rustls-tls` = aws-lc-rs, the provider
 # `theuth::main` installs. Both pull `a2a-pb` (prost/pbjson): the HTTP wire is ProtoJSON.
-a2a-types = { package = "a2a-lf", version = "=0.4.2" }
-a2a-client = { package = "a2a-client-lf", version = "=0.2.9" }
-a2a-server = { package = "a2a-server-lf", version = "=0.5.3" }
+a2a-types = { package = "a2a-lf", version = "=0.4.3" }
+a2a-client = { package = "a2a-client-lf", version = "=0.3.0" }
+a2a-server = { package = "a2a-server-lf", version = "=0.6.0" }
 rand = "0.10"
 # Schedule (design doc 34): croner = cron parsing + next occurrence in a chrono TimeZone
 # (local time, DST-correct) + `describe()`; humantime = `every:` durations.
@@ -506,7 +506,7 @@ chacha20poly1305 = "0.11"  # secrets vault (37)
 zeroize = "1"  # secrets vault (37)
 aho-corasick = "1"  # secrets vault (37)
 rpassword = "7"  # secrets vault (37)
-argon2 = { version = "0.5", default-features = false, features = ["alloc"] }  # 225: master-password KEK (Argon2id)
+argon2 = { version = "0.6", default-features = false, features = ["alloc"] }  # 225: master-password KEK (Argon2id)
 # 236: Native 3D layer (models + 3D data viz): facade crate + BaseDatum forma fork (raised segment caps, `tol=`, pole-fan BVH fix, based on upstream v0.4.6 48d3a987, GPL-3.0-or-later) + offscreen wgpu.
 theuth-3d = { path = "crates/theuth-3d" }
 theuth-3d-spec = { path = "crates/theuth-3d-spec" }
@@ -665,8 +665,8 @@ pbjson-types = { path = "vendor/pbjson-types" }
 # a2a-client-lf (the A2A SDK client): its shared SSE parser appended every body chunk to an
 # unbounded reassembly buffer before looking for an event terminator, so a peer that never
 # sends the blank line (or sends one huge frame) could grow memory without limit ahead of
-# theuth's post-decode caps (50 §8). `vendor/a2a-client` = crates.io 0.2.9 (a2aproject/a2a-rs
-# 9a8d77e) + `MAX_SSE_EVENT_BYTES` (64 KiB) enforced in `parse_sse_bytes` before the
+# theuth's post-decode caps (50 §8). `vendor/a2a-client` = crates.io 0.3.0 (a2aproject/a2a-rs
+# 434ca2b) + `MAX_SSE_EVENT_BYTES` (64 KiB) enforced in `parse_sse_bytes` before the
 # append; an oversized event yields one `A2AError` and ends the stream (50 §3.4). Unary bodies
 # (incl. `wire::response_text`) are read under `MAX_RESPONSE_BYTES` (2 MiB). Drop when
 # an a2a-client-lf release bounds the frame.

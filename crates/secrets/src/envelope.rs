@@ -577,6 +577,23 @@ pub(crate) mod tests {
         assert_eq!(f.methods[0].kdf.as_ref().unwrap().alg, "argon2id");
     }
 
+    /// Existing vaults only open if the KEK bytes never change across argon2 releases.
+    /// Expected value from the reference implementation (libargon2 20190702:
+    /// `argon2 'theuth-kat-salt!' -id -t 2 -k 64 -p 1 -l 32 -r`).
+    #[test]
+    fn kdf_matches_reference_argon2id() {
+        let kdf = Kdf {
+            alg: "argon2id".into(),
+            m_kib: 64,
+            t: 2,
+            p: 1,
+            salt: B64.encode(b"theuth-kat-salt!"),
+        };
+        let kek = kdf.derive("correct horse battery staple").unwrap();
+        let hex: String = kek.iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(hex, "d0c1a0d96cab2a8fd9676440e30068ffa064dc88a8b987c28649434ef9173942");
+    }
+
     #[test]
     fn migrates_a_file_key_without_changing_it() {
         let dir = tempfile::tempdir().unwrap();

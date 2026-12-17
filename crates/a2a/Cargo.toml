@@ -27,7 +27,7 @@ sha2 = { workspace = true }
 pqsig = { workspace = true }
 rand = { workspace = true }
 swarm-discovery = "0.6"
-a2a-pb = "=0.3.2"
+a2a-pb = "=0.4.0"
 hyper = { version = "1", features = ["client", "server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio", "service"] }
 http-body-util = "0.1"

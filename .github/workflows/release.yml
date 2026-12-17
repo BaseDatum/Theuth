@@ -1719,7 +1719,7 @@ jobs:
         run: |
           set -euo pipefail
           PINNED="$( { grep -E '^iroh[[:space:]]*=' Cargo.toml || true; } | { grep -oE '[0-9]+\.[0-9]+\.[0-9]+' || true; } | head -1)"
-          IROH_VERSION="${PINNED:-1.2.0}"
+          IROH_VERSION="${PINNED:-1.7.0}"
           mkdir -p deploy/relay/.iroh-relay
           for triple in x86_64-unknown-linux-musl aarch64-unknown-linux-musl; do
             f="iroh-relay-v${IROH_VERSION}-${triple}.tar.gz"

@@ -48,15 +48,15 @@ libc = { workspace = true }
 zeroize = { workspace = true }
 # 210 appendix §4.6: TLS termination, serving, proxy, upgrades, gate.
 hyper = { version = "1", features = ["client", "server", "http1", "http2"] }
-hyper-util = { version = "0.1.21", features = ["tokio", "service", "server-auto", "client-legacy", "http1", "http2"] }
+hyper-util = { version = "0.1.22", features = ["tokio", "service", "server-auto", "client-legacy", "http1", "http2"] }
 http-body-util = "0.1"
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs"] }
 rustls = { workspace = true }
-arc-swap = "1.9.3"
+arc-swap = "1.9.5"
 listeners = "0.6.1"
 # 221 B5: held at the exact argon2 bitwarden-crypto pins (`=0.6.0`, sdk-internal@4dc0f9c); one semver slot.
 argon2 = "=0.6.0"
-cookie = { version = "0.18.2", features = ["signed"] }
+cookie = { version = "0.18.4", features = ["signed"] }
 ts-rs = { workspace = true, optional = true }
 
 [dev-dependencies]

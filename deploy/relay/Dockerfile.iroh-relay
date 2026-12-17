@@ -8,7 +8,7 @@
 #   docker build -f deploy/relay/Dockerfile.iroh-relay -t theuth-iroh-relay .   (after the recipe fetched the tarballs)
 FROM --platform=$BUILDPLATFORM debian:trixie-slim AS unpack
 ARG TARGETARCH
-ARG IROH_RELAY_VERSION=1.2.0
+ARG IROH_RELAY_VERSION=1.7.0
 COPY deploy/relay/.iroh-relay/ /tarballs/
 RUN set -eu; \
     case "$TARGETARCH" in amd64) triple=x86_64-unknown-linux-musl;; arm64) triple=aarch64-unknown-linux-musl;; *) echo "unsupported TARGETARCH $TARGETARCH" >&2; exit 1;; esac; \

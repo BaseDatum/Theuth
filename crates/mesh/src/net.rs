@@ -26,7 +26,7 @@ use iroh::{
     Endpoint, EndpointAddr, EndpointId, RelayMap, RelayMode, RelayUrl, SecretKey, TransportAddr,
 };
 use iroh_blobs::BlobsProtocol;
-use iroh_gossip::net::Gossip;
+use iroh_gossip::Gossip;
 use replica::{ByteStream, PeerEvent, PeerId, Transport};
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncReadExt;

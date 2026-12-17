@@ -5,7 +5,7 @@
 use crate::keys;
 use crate::util::{self, Tlv, CONTEXT, T_INT, T_OCTETS, T_OID, UNIVERSAL};
 use crate::x509;
-use aes::cipher::{block_padding::Pkcs7, BlockDecryptMut, KeyIvInit};
+use aes::cipher::{block_padding::Pkcs7, BlockModeDecrypt, KeyIvInit};
 use serde_json::{json, Value};
 
 const MAX_ITER: u64 = 10_000_000;
@@ -66,17 +66,17 @@ fn decrypt_pbes2(alg: &Tlv<'_>, data: &[u8], password: &str, deadline: std::time
     let pw = password.as_bytes();
     let it = iter as u32;
     match prf.as_str() {
-        "1.2.840.113549.2.7" => pbkdf2::pbkdf2_hmac::<sha1_10::Sha1>(pw, salt, it, &mut key),
-        "1.2.840.113549.2.9" => pbkdf2::pbkdf2_hmac::<sha2_10::Sha256>(pw, salt, it, &mut key),
-        "1.2.840.113549.2.10" => pbkdf2::pbkdf2_hmac::<sha2_10::Sha384>(pw, salt, it, &mut key),
-        "1.2.840.113549.2.11" => pbkdf2::pbkdf2_hmac::<sha2_10::Sha512>(pw, salt, it, &mut key),
+        "1.2.840.113549.2.7" => pbkdf2::pbkdf2_hmac::<sha1::Sha1>(pw, salt, it, &mut key),
+        "1.2.840.113549.2.9" => pbkdf2::pbkdf2_hmac::<sha2::Sha256>(pw, salt, it, &mut key),
+        "1.2.840.113549.2.10" => pbkdf2::pbkdf2_hmac::<sha2::Sha384>(pw, salt, it, &mut key),
+        "1.2.840.113549.2.11" => pbkdf2::pbkdf2_hmac::<sha2::Sha512>(pw, salt, it, &mut key),
         other => return Err(format!("PBKDF2 PRF {} is not supported", util::known_oid(other).unwrap_or(other))),
     }
     let bad = |_| "wrong password (padding check failed)".to_string();
     let out = match klen {
-        16 => cbc::Decryptor::<aes::Aes128>::new_from_slices(&key, iv).map_err(|e| e.to_string())?.decrypt_padded_vec_mut::<Pkcs7>(data).map_err(bad)?,
-        24 => cbc::Decryptor::<aes::Aes192>::new_from_slices(&key, iv).map_err(|e| e.to_string())?.decrypt_padded_vec_mut::<Pkcs7>(data).map_err(bad)?,
-        _ => cbc::Decryptor::<aes::Aes256>::new_from_slices(&key, iv).map_err(|e| e.to_string())?.decrypt_padded_vec_mut::<Pkcs7>(data).map_err(bad)?,
+        16 => cbc::Decryptor::<aes::Aes128>::new_from_slices(&key, iv).map_err(|e| e.to_string())?.decrypt_padded_vec::<Pkcs7>(data).map_err(bad)?,
+        24 => cbc::Decryptor::<aes::Aes192>::new_from_slices(&key, iv).map_err(|e| e.to_string())?.decrypt_padded_vec::<Pkcs7>(data).map_err(bad)?,
+        _ => cbc::Decryptor::<aes::Aes256>::new_from_slices(&key, iv).map_err(|e| e.to_string())?.decrypt_padded_vec::<Pkcs7>(data).map_err(bad)?,
     };
     key.iter_mut().for_each(|b| *b = 0);
     Ok(out)

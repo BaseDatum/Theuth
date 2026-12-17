@@ -70,7 +70,7 @@ Mount key files read-only (`0400`, owned by `65532:65532`) into the container (e
 
 Engines default to `mesh.relay: https://iroh.relay.theuth.io` (`crates/mesh/src/config.rs`); `mesh.relay: public` uses n0's relays instead, `mesh.relay: ""` disables relaying (LAN only).
 
-**What it is.** The stock `iroh-relay` server from the iroh project, version-pinned to the `iroh` line in the workspace `Cargo.toml` (1.2.x). No theuth code. Locally: `cargo install iroh-relay --version 1.2.0 --features server`, then `iroh-relay --config-path deploy/relay/iroh-relay.toml`.
+**What it is.** The stock `iroh-relay` server from the iroh project, version-pinned to the `iroh` line in the workspace `Cargo.toml` (1.7.x). No theuth code. Locally: `cargo install iroh-relay --version 1.7.0 --features server`, then `iroh-relay --config-path deploy/relay/iroh-relay.toml`.
 
 **Config** is `iroh-relay.toml`: relay + QUIC address discovery on, metrics on, `access = "everyone"` (the mesh is pairwise authenticated by key, 67 §15; switch to `access.allowlist = [...]` with engine ids if abused).
 

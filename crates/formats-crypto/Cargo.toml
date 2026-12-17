@@ -17,12 +17,10 @@ hex = { workspace = true }
 x509-parser = { version = "0.18.1", default-features = false }
 plist = "1.10"
 # PKCS#12 decryption (PBES2: PBKDF2-HMAC-SHA* + AES-CBC) when the caller supplies the password.
-pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
-hmac = "0.12"
-sha1-10 = { package = "sha1", version = "0.10" }
-sha2-10 = { package = "sha2", version = "0.10" }
-aes = "0.8"
-cbc = { version = "0.1", features = ["alloc"] }
+pbkdf2 = { version = "0.13", default-features = false, features = ["hmac"] }
+hmac = { workspace = true }
+aes = "0.9"
+cbc = { version = "0.2", features = ["alloc"] }
 
 [dev-dependencies]
 tempfile = "3"

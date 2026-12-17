@@ -388,6 +388,15 @@ mod tests {
     use crate::model::Source;
     use http_body_util::Full;
 
+    /// Share passwords stored before an argon2 upgrade must keep verifying. PHC string from
+    /// the reference implementation (libargon2: `argon2 'theuth-kat-salt!' -id -t 2 -k 64 -p 1 -e`).
+    #[test]
+    fn verifies_a_reference_argon2id_phc() {
+        let phc = "$argon2id$v=19$m=64,t=2,p=1$dGhldXRoLWthdC1zYWx0IQ$0MGg2WyrKo/ZZ2RA4wBo/6Bk3IiouYfChklDTvkXOUI";
+        assert!(verify("correct horse battery staple", phc));
+        assert!(!verify("correct horse battery stapler", phc));
+    }
+
     fn m(access: Access) -> Mount {
         Mount {
             share: "s1".into(),

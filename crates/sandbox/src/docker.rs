@@ -18,8 +18,8 @@ use bollard::models::{
 };
 use bollard::query_parameters::{
     BuildImageOptionsBuilder, CreateContainerOptionsBuilder, CreateImageOptionsBuilder,
-    ListContainersOptionsBuilder, RemoveContainerOptionsBuilder, RemoveVolumeOptions,
-    StartContainerOptions, UploadToContainerOptionsBuilder,
+    InspectImageOptions, ListContainersOptionsBuilder, RemoveContainerOptionsBuilder,
+    RemoveVolumeOptions, StartContainerOptions, UploadToContainerOptionsBuilder,
 };
 use bytes::Bytes;
 use futures::StreamExt;
@@ -130,7 +130,11 @@ impl DockerSandbox {
     }
 
     async fn image_id(&self, r: &str) -> anyhow::Result<Option<String>> {
-        match self.docker.inspect_image(r).await {
+        match self
+            .docker
+            .inspect_image(r, None::<InspectImageOptions>)
+            .await
+        {
             Ok(i) => Ok(i.id),
             Err(DockerError::DockerResponseServerError {
                 status_code: 404, ..
