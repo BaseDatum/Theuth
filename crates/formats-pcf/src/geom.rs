@@ -330,10 +330,10 @@ pub fn component_mesh(pcf: &Pcf, f: &Frame, c: &Component, b: &mut Builder) {
             let body = if g == "valve" { 1.6 } else { 1.4 };
             b.frustum(ep[0], mid, r * body, r * 0.45);
             b.frustum(mid, ep[1], r * 0.45, r * body);
-            if c.kind == "VALVE-3WAY" {
-                if let Some(br) = &c.branch1 {
-                    b.frustum(f.p(br.pos), mid, r * body, r * 0.45);
-                }
+            if c.kind == "VALVE-3WAY"
+                && let Some(br) = &c.branch1
+            {
+                b.frustum(f.p(br.pos), mid, r * body, r * 0.45);
             }
             if g == "valve" && has_two {
                 // Stem and handwheel, perpendicular to the run (up when the run is horizontal).

@@ -75,6 +75,7 @@ impl Canvas {
             a.0, a.1, b.0, b.1
         );
     }
+    #[allow(clippy::too_many_arguments)]
     fn text(&mut self, x: f64, y: f64, size: f64, anchor: &str, fill: &str, weight: &str, t: &str) {
         let _ = writeln!(
             self.s,
@@ -116,10 +117,10 @@ fn along(p: (f64, f64), d: (f64, f64), t: f64) -> (f64, f64) {
 
 /// Projected axis of a component at its first end point (from itself or a neighbour).
 fn screen_axis(pcf: &Pcf, v: &View, c: &Component) -> Option<(f64, f64)> {
-    if c.end_points.len() >= 2 {
-        if let Some(d) = unit(v.pt(c.end_points[0].pos), v.pt(c.end_points[1].pos)) {
-            return Some(d);
-        }
+    if c.end_points.len() >= 2
+        && let Some(d) = unit(v.pt(c.end_points[0].pos), v.pt(c.end_points[1].pos))
+    {
+        return Some(d);
     }
     let at = c.end_points.first().map(|e| e.pos).or(c.co_ords.as_ref().map(|e| e.pos))?;
     let tol = 0.5 / pcf.units.coord_to_mm();
@@ -147,7 +148,7 @@ pub fn draw(pcf: &Pcf, marks: &HashMap<usize, Mark>, title_suffix: &str) -> Stri
     let mm = pcf.units.coord_to_mm();
     let mut pts: Vec<(f64, f64)> = pcf.components.iter().flat_map(|c| c.coords()).map(|p| iso([p[0] * mm, p[1] * mm, p[2] * mm])).collect();
     for (_, r) in pcf.end_records() {
-        if let Some(p) = r.get("CO-ORDS").and_then(|v| crate::model::parse_num_triple(v)) {
+        if let Some(p) = r.get("CO-ORDS").and_then(crate::model::parse_num_triple) {
             pts.push(iso([p[0] * mm, p[1] * mm, p[2] * mm]));
         }
     }

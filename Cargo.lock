@@ -7895,6 +7895,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "formats-pcf"
+version = "2.48.0"
+dependencies = [
+ "formats",
+ "serde_json",
+]
+
+[[package]]
 name = "fraction"
 version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

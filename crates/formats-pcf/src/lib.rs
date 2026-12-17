@@ -117,53 +117,22 @@ impl Filter {
             return false;
         }
         let bores: Vec<f64> = c.all_points().filter_map(|p| p.bore).collect();
-        if let Some(b) = self.bore {
-            if !bores.iter().any(|x| (x - b).abs() < 1e-6) {
-                return false;
-            }
-        }
-        if let Some(b) = self.bore_min {
-            if !bores.iter().any(|x| *x >= b) {
-                return false;
-            }
-        }
-        if let Some(b) = self.bore_max {
-            if !bores.iter().any(|x| *x <= b) {
-                return false;
-            }
-        }
         let text_match = |have: Option<&str>, want: &str| {
             have.is_some_and(|h| if self.exact { h.eq_ignore_ascii_case(want) } else { h.to_ascii_lowercase().contains(&want.to_ascii_lowercase()) })
         };
-        if let Some(code) = &self.item_code {
-            if !text_match(c.item_code.as_deref(), code) {
-                return false;
-            }
-        }
-        if let Some(sk) = &self.skey {
-            if !c.skey.as_deref().is_some_and(|s| s.eq_ignore_ascii_case(sk)) {
-                return false;
-            }
-        }
-        if let Some(t) = &self.text {
-            if !text_match(c.description.as_deref(), t) {
-                return false;
-            }
-        }
-        if let Some(id) = &self.identifier {
-            if c.identifier.as_deref() != Some(id.as_str()) {
-                return false;
-            }
-        }
-        if let Some(r) = self.record {
-            if c.record + 1 != r {
-                return false;
-            }
-        }
-        if let Some(p) = &self.pipeline {
-            if !c.pipeline.is_some_and(|i| pcf.pipelines[i].reference.eq_ignore_ascii_case(p)) {
-                return false;
-            }
+        let checks = [
+            self.bore.is_none_or(|b| bores.iter().any(|x| (x - b).abs() < 1e-6)),
+            self.bore_min.is_none_or(|b| bores.iter().any(|x| *x >= b)),
+            self.bore_max.is_none_or(|b| bores.iter().any(|x| *x <= b)),
+            self.item_code.as_deref().is_none_or(|code| text_match(c.item_code.as_deref(), code)),
+            self.skey.as_deref().is_none_or(|sk| c.skey.as_deref().is_some_and(|s| s.eq_ignore_ascii_case(sk))),
+            self.text.as_deref().is_none_or(|t| text_match(c.description.as_deref(), t)),
+            self.identifier.as_deref().is_none_or(|id| c.identifier.as_deref() == Some(id)),
+            self.record.is_none_or(|r| c.record + 1 == r),
+            self.pipeline.as_deref().is_none_or(|p| c.pipeline.is_some_and(|i| pcf.pipelines[i].reference.eq_ignore_ascii_case(p))),
+        ];
+        if checks.contains(&false) {
+            return false;
         }
         let rec = pcf.record(c);
         self.attributes.iter().all(|(k, want)| {
@@ -193,6 +162,9 @@ fn filter_schema() -> serde_json::Map<String, Value> {
 fn write_text(path: &Path, s: &str) -> Result<(), FmtError> {
     std::fs::write(path, s).map_err(FmtError::from)
 }
+
+/// CSV headers and rows for a query result.
+type CsvTable<'a> = (Vec<&'a str>, Vec<Vec<String>>);
 
 fn rows_csv(ctx: &Ctx, stem: &str, headers: &[&str], rows: Vec<Vec<String>>) -> Result<Output, FmtError> {
     let out = ctx.out_path(stem, "csv");
@@ -455,7 +427,7 @@ impl Format for PcfFormat {
             })
             .filter(|c| filter.matches(&pcf, c))
             .collect();
-        let (rows, csv): (Vec<Value>, Option<(Vec<&str>, Vec<Vec<String>>)>) = match select {
+        let (rows, csv): (Vec<Value>, Option<CsvTable>) = match select {
             "components" | "welds" | "supports" => (
                 selected.iter().map(|c| bom::component_row(&pcf, c)).collect(),
                 Some((bom::CSV_HEADERS.to_vec(), selected.iter().map(|c| bom::component_csv_row(&pcf, c)).collect())),
@@ -492,10 +464,10 @@ impl Format for PcfFormat {
         };
         let total = rows.len();
         let mut outputs = Vec::new();
-        if let Some((headers, csv_rows)) = csv {
-            if force_csv || total > 50 {
-                outputs.push(rows_csv(ctx, &stem, &headers, csv_rows)?);
-            }
+        if let Some((headers, csv_rows)) = csv
+            && (force_csv || total > 50)
+        {
+            outputs.push(rows_csv(ctx, &stem, &headers, csv_rows)?);
         }
         let truncated = total > ctx.max_rows;
         let rows: Vec<Value> = rows.into_iter().take(ctx.max_rows).collect();
