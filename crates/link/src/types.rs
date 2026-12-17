@@ -403,6 +403,37 @@ pub struct SetPush {
     pub reg: Option<PushRegistration>,
 }
 
+/// Input for registering a paired iOS device's WidgetKit APNs push token (T-822).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct WidgetPushRegistration {
+    /// Variable-length APNs WidgetKit push token as hex (`2..=512` hex chars / `1..=256` raw bytes).
+    pub token: String,
+    /// Base bundle ID (e.g. `io.theuth.ios`); a trailing `.push-type.widgets` is accepted and normalized.
+    /// If empty, falls back to `topic` (with `.push-type.widgets` stripped).
+    #[serde(default)]
+    pub app: String,
+    /// Optional explicit APNs widget topic (e.g. `io.theuth.ios.push-type.widgets`), accepted from the iOS bridge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topic: Option<String>,
+    /// APNs sandbox flag (`true` for dev/Xcode builds, `false` for TestFlight/App Store).
+    /// Must follow the iOS build environment (`#if DEBUG` / provisioning `aps-environment`).
+    #[serde(default)]
+    pub sandbox: bool,
+    /// Optional active widget IDs currently installed on the device (accepted from the iOS bridge).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub widget_ids: Vec<String>,
+}
+
+/// `ask` → `Result<PushState, PushRegisterError>`: register or clear WidgetKit push token for device static `key` (T-822).
+#[derive(Clone, Debug)]
+pub struct SetWidgetPush {
+    /// Authenticated device's X25519 static public key.
+    pub key: [u8; 32],
+    /// `Some` registers/updates the widget push token; `None` clears it.
+    pub reg: Option<WidgetPushRegistration>,
+}
+
 /// `ask` → `Result<(), String>`: toggle `link.push` in `config.yaml` and live state (42 §5.5).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SetPushEnabled {

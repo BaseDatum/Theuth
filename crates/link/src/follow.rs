@@ -421,6 +421,7 @@ mod tests {
             pushed: Default::default(),
             push_seeded: false,
             push_buckets: Default::default(),
+            widget_push_budget: Default::default(),
         };
         actor.start_uplink();
         let actor = LinkActor::spawn(actor);
@@ -496,6 +497,7 @@ mod tests {
             last_seen_ms: 0,
             revoked_ms: None,
             push: None,
+            widget_push: None,
             mlkem_pub: None,
             v2_confirmed_ms: None,
             mldsa_pub: None,
@@ -558,6 +560,7 @@ mod tests {
                 last_seen_ms: 0,
                 revoked_ms: None,
                 push: None,
+                widget_push: None,
                 mlkem_pub: None,
                 v2_confirmed_ms: None,
                 mldsa_pub: None,
@@ -601,6 +604,7 @@ mod tests {
                 last_seen_ms: 0,
                 revoked_ms: None,
                 push: None,
+                widget_push: None,
                 mlkem_pub: None,
                 v2_confirmed_ms: None,
                 mldsa_pub: None,
@@ -631,6 +635,7 @@ mod tests {
             pushed: Default::default(),
             push_seeded: false,
             push_buckets: Default::default(),
+            widget_push_budget: Default::default(),
         });
         let id = |k: &[u8; 32]| crate::devices::device_id(k);
         actor.ask(crate::Revoke { id: id(&revoked) }).await.unwrap();
@@ -682,6 +687,7 @@ mod tests {
                 last_seen_ms: 0,
                 revoked_ms: None,
                 push: None,
+                widget_push: None,
                 mlkem_pub: None,
                 v2_confirmed_ms: None,
                 mldsa_pub: None,
@@ -715,6 +721,7 @@ mod tests {
             pushed: Default::default(),
             push_seeded: false,
             push_buckets: Default::default(),
+            widget_push_budget: Default::default(),
         });
         assert_eq!(actor.ask(crate::ResetDevices).await.unwrap(), 2);
         let st = ctx.lock();
@@ -742,6 +749,7 @@ mod tests {
             last_seen_ms: 0,
             revoked_ms: None,
             push: None,
+            widget_push: None,
             mlkem_pub: None,
             v2_confirmed_ms: None,
             mldsa_pub: None,
@@ -759,6 +767,7 @@ mod tests {
             pushed: Default::default(),
             push_seeded: false,
             push_buckets: Default::default(),
+            widget_push_budget: Default::default(),
         };
         assert_eq!(actor.revoke_all_devices().await, 1);
         assert!(
@@ -790,6 +799,7 @@ mod tests {
                 last_seen_ms: 0,
                 revoked_ms: None,
                 push: None,
+                widget_push: None,
                 mlkem_pub: None,
                 v2_confirmed_ms: None,
                 mldsa_pub: None,
@@ -808,6 +818,7 @@ mod tests {
             pushed: Default::default(),
             push_seeded: false,
             push_buckets: Default::default(),
+            widget_push_budget: Default::default(),
         });
 
         // 1. Pre-DeviceAuth conn (`pending_key` set, `device: None`) is cancelled by Revoke.
