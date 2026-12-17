@@ -265,7 +265,7 @@ jobs:
         if: steps.bindings_cache.outputs.hit != 'true' && steps.bindings_cache.outputs.has_fixtures != 'true'
         uses: taiki-e/install-action@v2
         with:
-          tool: sccache@0.20.1
+          tool: sccache@0.21.0
 
       - name: Install Linux build dependencies for export_bindings (Rust fallback only)
         if: steps.bindings_cache.outputs.hit != 'true' && steps.bindings_cache.outputs.has_fixtures != 'true'
@@ -462,7 +462,7 @@ jobs:
       - name: Install cargo-tauri, just, and sccache
         uses: taiki-e/install-action@v2
         with:
-          tool: tauri-cli@2.12.6,just,sccache@0.20.1
+          tool: tauri-cli@2.13.1,just,sccache@0.21.0
 
       - name: Install Homebrew build tools
         run: |
@@ -727,7 +727,7 @@ jobs:
       - name: Install cargo-tauri, just, and sccache
         uses: taiki-e/install-action@v2
         with:
-          tool: tauri-cli@2.12.6,just,sccache@0.20.1
+          tool: tauri-cli@2.13.1,just,sccache@0.21.0
 
       - name: Cache Cargo registry
         uses: actions/cache@v6
@@ -913,7 +913,7 @@ jobs:
       - name: Install cargo-tauri, just, and sccache
         uses: taiki-e/install-action@v2
         with:
-          tool: tauri-cli@2.12.6,just,sccache@0.20.1
+          tool: tauri-cli@2.13.1,just,sccache@0.21.0
 
       - name: Ensure Windows native build tools (LLVM, protoc, cmake, perl, nasm)
         shell: pwsh
@@ -1183,7 +1183,7 @@ jobs:
       - name: Install cargo-tauri
         uses: taiki-e/install-action@v2
         with:
-          tool: tauri-cli@2.12.6
+          tool: tauri-cli@2.13.1
 
       - name: Install awscli, jq, and minisign
         run: brew install awscli jq minisign
@@ -1373,7 +1373,7 @@ jobs:
       - name: Install cargo-tauri, just, and sccache
         uses: taiki-e/install-action@v2
         with:
-          tool: tauri-cli@2.13.1,just,sccache@0.20.1
+          tool: tauri-cli@2.13.1,just,sccache@0.21.0
 
       - name: Install awscli and zstd for target/ cache
         run: |
