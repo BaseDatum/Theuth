@@ -17,6 +17,7 @@ tobj = "4.0"
 stl_io = "0.11"
 threemf2 = { version = "=0.6.0", default-features = false, features = ["package-read", "package-write"] }
 base64 = { workspace = true }
+vtkio = { version = "=0.6.3", default-features = false, features = ["xml"] }
 
 [dev-dependencies]
 tempfile = "3"

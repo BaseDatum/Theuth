@@ -8,6 +8,8 @@ mod meshio;
 mod model;
 mod step;
 mod stepgeom;
+mod vtk;
+mod vtkzlib;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -21,6 +23,7 @@ pub fn register(reg: &mut Registry) {
     for k in [Kind::Step, Kind::Gltf, Kind::Obj, Kind::Stl, Kind::ThreeMf] {
         reg.add(Box::new(Mech(k)));
     }
+    reg.add(Box::new(vtk::VtkFormat));
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
