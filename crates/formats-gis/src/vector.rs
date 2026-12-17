@@ -390,12 +390,16 @@ fn render_layer(ctx: &Ctx, layer: &Layer, args: &Value) -> Result<OpResult, FmtE
         let numeric = vals.iter().filter(|v| !v.is_null()).all(|v| matches!(json_type(v), "integer" | "number"));
         let distinct: std::collections::BTreeSet<String> = vals.iter().filter(|v| !v.is_null()).map(|v| value_text(v)).collect();
         if numeric && distinct.len() > 12 {
-            let nums: Vec<f64> = vals.iter().filter_map(|v| v.as_f64()).collect();
-            let (lo, hi) = nums.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &v| (a.min(v), b.max(v)));
+            // Colour by rank (quantiles) so skewed data such as populations still spreads over the ramp.
+            let mut nums: Vec<f64> = vals.iter().filter_map(|v| v.as_f64()).collect();
+            nums.sort_by(f64::total_cmp);
+            let (lo, hi) = (nums[0], nums[nums.len() - 1]);
+            let denom = (nums.len() - 1).max(1) as f64;
             for (i, v) in vals.iter().enumerate() {
-                colors[i] = v.as_f64().map(|x| map::ramp(if hi > lo { (x - lo) / (hi - lo) } else { 0.5 }));
+                colors[i] = v.as_f64().map(|x| map::ramp(nums.partition_point(|n| *n < x) as f64 / denom));
             }
-            colorbar = Some((cb.to_string(), lo, hi, (0..=10).map(|i| map::ramp(i as f64 / 10.0)).collect()));
+            let median = nums[nums.len() / 2];
+            colorbar = Some((format!("{cb} · quantile scale, median {}", map::fmt_num(median)), lo, hi, (0..=10).map(|i| map::ramp(i as f64 / 10.0)).collect()));
         } else {
             let mut freq: HashMap<String, usize> = HashMap::new();
             for v in vals.iter().filter(|v| !v.is_null()) {
@@ -456,7 +460,19 @@ fn render_layer(ctx: &Ctx, layer: &Layer, args: &Value) -> Result<OpResult, FmtE
     }
     let ext = match extent_arg(args, &layer.crs, display)? {
         Some(e) => e,
-        None => styled.iter().filter_map(|s| s.geom.bounding_rect()).fold(None, |a, b| union(a, Some(b))).ok_or_else(|| FmtError::Args("nothing to draw: no feature has a geometry (after filters)".into()))?,
+        None => {
+            let mut e = styled
+                .iter()
+                .filter_map(|s| s.geom.bounding_rect())
+                .fold(None, |a, b| union(a, Some(b)))
+                .ok_or_else(|| FmtError::Args("nothing to draw: no feature has a geometry (after filters)".into()))?;
+            if display == Display::WebMercator && e.max().y > -12_000_000.0 && e.min().y < 12_000_000.0 {
+                // Keep polar areas (Antarctica at ±85°) from dominating world maps: clip the view to ±80°.
+                const Y80: f64 = 15_538_711.1;
+                e = Rect::new(Coord { x: e.min().x, y: e.min().y.max(-Y80) }, Coord { x: e.max().x, y: e.max().y.min(Y80) });
+            }
+            e
+        }
     };
     let (extent, _, _) = map::fit_extent(ext, 0.04);
     let title = args.get("title").and_then(Value::as_str).map(String::from).unwrap_or_else(|| layer.name.clone());

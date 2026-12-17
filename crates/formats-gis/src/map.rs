@@ -273,6 +273,22 @@ fn trim_num(v: f64) -> String {
     s.trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
+/// Legend number: thousands separators for big values, ≤ 3 decimals otherwise.
+pub fn fmt_num(v: f64) -> String {
+    if v.abs() < 10_000.0 {
+        return trim_num(v);
+    }
+    let s = format!("{:.0}", v.abs());
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    if v < 0.0 { format!("-{out}") } else { out }
+}
+
 /// Build the SVG map.
 pub fn map_svg(spec: &MapSpec, feats: &[Styled], to_wgs: Option<&Reproj>, from_wgs: Option<&Reproj>) -> String {
     let (extent, fw, fh) = (spec.extent, W - ML - MR, (W - ML - MR) * spec.extent.height() / spec.extent.width());
@@ -412,8 +428,8 @@ pub fn map_svg(spec: &MapSpec, feats: &[Styled], to_wgs: Option<&Reproj>, from_w
             }
             o.push_str("</linearGradient></defs>");
             let _ = write!(o, r##"<rect x="{:.1}" y="{:.1}" width="200" height="12" fill="url(#cb)" stroke="#718096" stroke-width="0.5"/>"##, lx + 10.0, y - 12.0);
-            let _ = write!(o, r##"<text x="{:.1}" y="{:.1}" font-size="11" fill="#1a202c">{}</text>"##, lx + 10.0, y + 12.0, esc(&trim_num(*lo)));
-            let _ = write!(o, r##"<text x="{:.1}" y="{:.1}" font-size="11" text-anchor="end" fill="#1a202c">{}</text>"##, lx + 210.0, y + 12.0, esc(&trim_num(*hi)));
+            let _ = write!(o, r##"<text x="{:.1}" y="{:.1}" font-size="11" fill="#1a202c">{}</text>"##, lx + 10.0, y + 12.0, esc(&fmt_num(*lo)));
+            let _ = write!(o, r##"<text x="{:.1}" y="{:.1}" font-size="11" text-anchor="end" fill="#1a202c">{}</text>"##, lx + 210.0, y + 12.0, esc(&fmt_num(*hi)));
             let _ = write!(o, r##"<text x="{:.1}" y="{:.1}" font-size="11" fill="#4a5568">{}</text>"##, lx + 10.0, y + 26.0, esc(name));
         }
         for it in &spec.legend {

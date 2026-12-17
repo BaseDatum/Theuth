@@ -380,6 +380,10 @@ fn geotiff_render_convert_diff() {
     assert_eq!(png_size(&out.outputs[0].path), (20, 20));
     let pgw = std::fs::read_to_string(&out.outputs[1].path).unwrap();
     assert_eq!(pgw.lines().next().unwrap(), "60");
+    // Subsampled read path (strip streaming, every 2nd pixel): pixel size doubles in the world file.
+    let out = g.convert(&c, &fx("byte.tif"), "png", &json!({"max_width": 10})).unwrap();
+    assert_eq!(png_size(&out.outputs[0].path), (10, 10));
+    assert_eq!(std::fs::read_to_string(&out.outputs[1].path).unwrap().lines().next().unwrap(), "120");
     let out = g.convert(&c, &fx("byte.tif"), "csv", &json!({})).unwrap();
     assert_eq!(std::fs::read_to_string(&out.outputs[0].path).unwrap().lines().count(), 401);
     // diff: identical vs. different grids
@@ -388,4 +392,18 @@ fn geotiff_render_convert_diff() {
     assert_eq!(df.outputs.len(), 2);
     assert!(g.diff(&c, &fx("byte.tif"), &fx("n43.tif"), &json!({})).is_err());
     assert!(!g.info().ops.contains(&Op::Edit));
+}
+
+/// Optional large raster (set GIS_LARGE_TIF); skipped when absent.
+#[test]
+fn large_geotiff_is_sampled_within_deadline() {
+    let Ok(p) = std::env::var("GIS_LARGE_TIF") else { return };
+    let r = reg();
+    let d = tempfile::tempdir().unwrap();
+    let c = ctx(&d);
+    let g = fmt(&r, "geotiff");
+    let s = g.inspect(&c, Path::new(&p), &json!({})).unwrap().summary;
+    assert!(s["width"].as_u64().unwrap() > 0);
+    let out = g.render(&c, Path::new(&p), &json!({})).unwrap();
+    keep(&first_png(&out));
 }
