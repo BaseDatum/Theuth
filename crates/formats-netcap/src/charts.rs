@@ -260,15 +260,42 @@ pub fn conversations_svg(a: &Analysis, title: &str, n: usize) -> String {
     let names = dns_names_by_ip(a);
     let (w, h) = (1400u32, 1100u32);
     let (cx, cy) = (w as f64 / 2.0, h as f64 / 2.0 + 20.0);
-    let r = if hosts.len() <= 2 { 220.0 } else { 380.0 };
-    let pos: HashMap<IpAddr, (f64, f64)> = hosts
-        .iter()
-        .enumerate()
-        .map(|(i, ip)| {
-            let ang = -std::f64::consts::FRAC_PI_2 + i as f64 / hosts.len().max(1) as f64 * std::f64::consts::TAU;
-            (*ip, (cx + r * ang.cos(), cy + r * ang.sin()))
-        })
-        .collect();
+    // Hubs (hosts in 3+ of the drawn conversations) go in the middle, the rest on a ring grouped by their hub, so
+    // edges fan out instead of crossing the circle.
+    let mut degree: HashMap<IpAddr, usize> = HashMap::new();
+    for ((x, y), _) in &convs {
+        *degree.entry(*x).or_default() += 1;
+        *degree.entry(*y).or_default() += 1;
+    }
+    let hubs: Vec<IpAddr> = hosts.iter().filter(|ip| degree[*ip] >= 3).take(4).copied().collect();
+    let hub_of = |ip: &IpAddr| -> usize {
+        convs
+            .iter()
+            .filter_map(|((x, y), c)| {
+                let other = if x == ip { y } else if y == ip { x } else { return None };
+                hubs.iter().position(|hb| hb == other).map(|i| (i, c.bytes_ab + c.bytes_ba))
+            })
+            .max_by_key(|(_, b)| *b)
+            .map(|(i, _)| i)
+            .unwrap_or(usize::MAX)
+    };
+    let mut ring: Vec<IpAddr> = hosts.iter().filter(|ip| !hubs.contains(ip)).copied().collect();
+    ring.sort_by_cached_key(|ip| (hub_of(ip), std::cmp::Reverse(host_bytes[ip]), *ip));
+    let r = if ring.len() <= 2 { 220.0 } else { 400.0 };
+    let mut pos: HashMap<IpAddr, (f64, f64)> = HashMap::new();
+    for (i, ip) in hubs.iter().enumerate() {
+        let p = if hubs.len() == 1 {
+            (cx, cy)
+        } else {
+            let ang = -std::f64::consts::FRAC_PI_2 + i as f64 / hubs.len() as f64 * std::f64::consts::TAU;
+            (cx + 150.0 * ang.cos(), cy + 150.0 * ang.sin())
+        };
+        pos.insert(*ip, p);
+    }
+    for (i, ip) in ring.iter().enumerate() {
+        let ang = -std::f64::consts::FRAC_PI_2 + i as f64 / ring.len().max(1) as f64 * std::f64::consts::TAU;
+        pos.insert(*ip, (cx + r * ang.cos(), cy + r * ang.sin()));
+    }
     let max_edge = convs.iter().map(|(_, c)| c.bytes_ab + c.bytes_ba).max().unwrap_or(1).max(1) as f64;
     let max_host = host_bytes.values().copied().max().unwrap_or(1).max(1) as f64;
     let mut s = header(w, h);
@@ -288,8 +315,10 @@ pub fn conversations_svg(a: &Analysis, title: &str, n: usize) -> String {
     }
     // edge labels on the top edges only, to stay legible
     for ((x, y), c) in convs.iter().take(12) {
-        let (p, q) = (pos[x], pos[y]);
-        let (mx, my) = ((p.0 + q.0) / 2.0, (p.1 + q.1) / 2.0);
+        // label nearer the leaf end so labels of a hub's edges do not pile up in the middle
+        let (p, q) = if hubs.contains(y) { (pos[y], pos[x]) } else { (pos[x], pos[y]) };
+        let t = if hubs.contains(x) || hubs.contains(y) { 0.62 } else { 0.5 };
+        let (mx, my) = (p.0 + (q.0 - p.0) * t, p.1 + (q.1 - p.1) * t);
         let label = human_bytes(c.bytes_ab + c.bytes_ba);
         let wd = label.len() as f64 * 7.4 + 10.0;
         let _ = writeln!(s, "<rect x=\"{:.1}\" y=\"{:.1}\" width=\"{wd:.1}\" height=\"20\" rx=\"4\" fill=\"#ffffff\" fill-opacity=\"0.85\"/>", mx - wd / 2.0, my - 14.0);
@@ -299,15 +328,20 @@ pub fn conversations_svg(a: &Analysis, title: &str, n: usize) -> String {
         let (x, y) = pos[ip];
         let rad = 8.0 + 22.0 * (host_bytes[ip] as f64 / max_host).sqrt();
         let _ = writeln!(s, "<circle cx=\"{x:.1}\" cy=\"{y:.1}\" r=\"{rad:.1}\" fill=\"#f28e2b\" stroke=\"#ffffff\" stroke-width=\"2\"/>");
-        // label outward from the circle centre
+        // ring nodes: label outward from the centre; hubs: label below the node
         let (dx, dy) = (x - cx, y - cy);
-        let norm = (dx * dx + dy * dy).sqrt().max(1.0);
-        let (lx, ly) = (x + dx / norm * (rad + 12.0), y + dy / norm * (rad + 12.0));
-        let anchor = if dx.abs() < 40.0 { "middle" } else if dx > 0.0 { "start" } else { "end" };
-        let ly = if dy < -40.0 { ly - 8.0 } else if dy > 40.0 { ly + 14.0 } else { ly + 5.0 };
-        let _ = writeln!(s, "<text x=\"{lx:.1}\" y=\"{ly:.1}\" font-size=\"14\" font-weight=\"bold\" fill=\"#222\" text-anchor=\"{anchor}\">{}</text>", esc(&ip.to_string()));
+        let (lx, ly, anchor) = if hubs.contains(ip) {
+            (x, y + rad + 18.0, "middle")
+        } else {
+            let norm = (dx * dx + dy * dy).sqrt().max(1.0);
+            let (lx, ly) = (x + dx / norm * (rad + 12.0), y + dy / norm * (rad + 12.0));
+            let anchor = if dx.abs() < 40.0 { "middle" } else if dx > 0.0 { "start" } else { "end" };
+            (lx, if dy < -40.0 { ly - 8.0 } else if dy > 40.0 { ly + 14.0 } else { ly + 5.0 }, anchor)
+        };
+        let halo = "paint-order=\"stroke\" stroke=\"#ffffff\" stroke-width=\"4\" stroke-linejoin=\"round\"";
+        let _ = writeln!(s, "<text x=\"{lx:.1}\" y=\"{ly:.1}\" font-size=\"14\" font-weight=\"bold\" fill=\"#222\" text-anchor=\"{anchor}\" {halo}>{}</text>", esc(&ip.to_string()));
         if let Some(n) = names.get(ip) {
-            let _ = writeln!(s, "<text x=\"{lx:.1}\" y=\"{:.1}\" font-size=\"12\" fill=\"#666\" text-anchor=\"{anchor}\">{}</text>", ly + 15.0, esc(n));
+            let _ = writeln!(s, "<text x=\"{lx:.1}\" y=\"{:.1}\" font-size=\"12\" fill=\"#666\" text-anchor=\"{anchor}\" {halo}>{}</text>", ly + 15.0, esc(n));
         }
     }
     if hosts.is_empty() {
@@ -330,7 +364,7 @@ pub struct SeqPkt {
 
 /// Ladder diagram: client and server lifelines, one arrow per packet top to bottom.
 pub fn flow_svg(title: &str, client: &str, server: &str, pkts: &[SeqPkt], omitted: usize) -> String {
-    let row = 30.0;
+    let row = 36.0;
     let top = 130.0;
     let w = 1200u32;
     let h = (top + pkts.len() as f64 * row + 70.0) as u32;
@@ -352,8 +386,9 @@ pub fn flow_svg(title: &str, client: &str, server: &str, pkts: &[SeqPkt], omitte
     for (i, p) in pkts.iter().enumerate() {
         let y = top + i as f64 * row + row / 2.0;
         let (x1, x2) = if p.from_client { (xc, xs) } else { (xs, xc) };
-        let _ = writeln!(s, "<text x=\"30\" y=\"{:.1}\" font-size=\"12\" fill=\"#666\">{:.6}</text>", y + 4.0, p.rel);
-        let _ = writeln!(s, "<line x1=\"{x1:.1}\" y1=\"{:.1}\" x2=\"{x2:.1}\" y2=\"{:.1}\" stroke=\"{}\" stroke-width=\"1.6\" marker-end=\"url(#ah{})\"/>", y - 6.0, y + 6.0, p.color, &p.color[1..]);
+        // label sits above its arrow; the arrow slopes down slightly (time runs downwards)
+        let _ = writeln!(s, "<text x=\"30\" y=\"{:.1}\" font-size=\"12\" fill=\"#666\">{:.6}</text>", y + 8.0, p.rel);
+        let _ = writeln!(s, "<line x1=\"{x1:.1}\" y1=\"{:.1}\" x2=\"{x2:.1}\" y2=\"{:.1}\" stroke=\"{}\" stroke-width=\"1.6\" marker-end=\"url(#ah{})\"/>", y + 2.0, y + 10.0, p.color, &p.color[1..]);
         let _ = writeln!(
             s,
             "<text x=\"{:.1}\" y=\"{:.1}\" font-size=\"12.5\" fill=\"#222\" text-anchor=\"middle\" paint-order=\"stroke\" stroke=\"#fff\" stroke-width=\"4\">{}</text>",

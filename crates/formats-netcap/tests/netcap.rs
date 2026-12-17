@@ -397,7 +397,7 @@ fn render_overview_and_flow() {
     check_png(&res.outputs[0]);
     assert_eq!(res.summary["flow"]["packets_in_flow"], 8);
     let svg = std::fs::read_to_string(&res.outputs[1].path).unwrap();
-    assert!(svg.contains("[S] seq=0") && svg.contains("SNI=example.org"), "ladder labels");
+    assert!(svg.contains("[S] seq=0") && svg.contains("SNI=example.org") && svg.matches("RETRANSMISSION").count() == 1, "ladder labels");
     let res = f.render(&c, &p, &json!({"kind": "flow", "flow": 3})).unwrap();
     assert_eq!(res.summary["flow"]["flow"]["app"], "http");
     assert!(f.render(&c, &p, &json!({"flow": 99})).is_err());

@@ -529,7 +529,7 @@ fn parse_contains(s: &str) -> Result<Vec<u8>, FmtError> {
 
 pub fn parse_hex(h: &str) -> Result<Vec<u8>, FmtError> {
     let h: String = h.chars().filter(|c| !c.is_whitespace() && *c != ':').collect();
-    if h.is_empty() || h.len() % 2 != 0 {
+    if h.is_empty() || !h.len().is_multiple_of(2) {
         return Err(FmtError::Args(format!("hex string `{h}` must have an even number of digits")));
     }
     (0..h.len())

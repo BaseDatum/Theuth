@@ -198,6 +198,9 @@ pub const STATS_FIELDS: [&str; 24] = [
 
 pub const QUERY_MODES: [&str; 9] = ["packets", "flows", "dns", "http", "tls", "dhcp", "modbus", "stats", "conversations"];
 
+/// stats mode: (packets, bytes, first, last) per group.
+type GroupStat = (u64, u64, Option<Duration>, Duration);
+
 pub fn query(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
     let f = filter::from_args(args)?;
     let mode = arg_str(args, "mode").unwrap_or("packets");
@@ -241,7 +244,7 @@ pub fn query(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError>
                 "packets" => flows.sort_by(|x, y| (y.1.pkts[0] + y.1.pkts[1]).cmp(&(x.1.pkts[0] + x.1.pkts[1]))),
                 "start" | "id" => flows.sort_by_key(|x| x.1.id),
                 "duration" => flows.sort_by(|x, y| y.1.duration().total_cmp(&x.1.duration())),
-                "retransmissions" => flows.sort_by(|x, y| y.1.retrans.cmp(&x.1.retrans)),
+                "retransmissions" => flows.sort_by_key(|x| std::cmp::Reverse(x.1.retrans)),
                 "bytes" => flows.sort_by(|x, y| y.1.total_bytes().cmp(&x.1.total_bytes()).then(x.1.id.cmp(&y.1.id))),
                 s => return Err(FmtError::Args(format!("unknown sort `{s}` (bytes, packets, start, duration, retransmissions)"))),
             }
@@ -364,7 +367,7 @@ pub fn query(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError>
                 return Err(FmtError::Args("`group_by` is empty".into()));
             }
             let interval = args.get("interval").and_then(Value::as_f64).unwrap_or(1.0).max(1e-6);
-            let mut groups: BTreeMap<Vec<String>, (u64, u64, Option<Duration>, Duration)> = BTreeMap::new();
+            let mut groups: BTreeMap<Vec<String>, GroupStat> = BTreeMap::new();
             let mut err = None;
             scan(ctx, path, &f, |_, fr, d, origin| {
                 let mut key = Vec::with_capacity(group.len());
@@ -387,7 +390,7 @@ pub fn query(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError>
             if let Some(e) = err {
                 return Err(e);
             }
-            let mut v: Vec<(Vec<String>, (u64, u64, Option<Duration>, Duration))> = groups.into_iter().collect();
+            let mut v: Vec<(Vec<String>, GroupStat)> = groups.into_iter().collect();
             let by_time = group.iter().any(|g| g == "time_bucket" || g == "time");
             if !by_time {
                 v.sort_by(|a, b| b.1 .1.cmp(&a.1 .1).then(a.0.cmp(&b.0)));
@@ -466,6 +469,8 @@ fn flow_chart(ctx: &Ctx, path: &Path, a: &Analysis, spec: &Value, max_packets: u
     let fl = find_flow(a, spec)?;
     let key = FlowKey { proto: fl.proto, a: fl.client.min(fl.server), b: fl.client.max(fl.server) };
     let mut isn: [Option<u32>; 2] = [None, None];
+    // highest sequence end seen per direction, to flag retransmitted segments
+    let mut seq_end: [Option<u32>; 2] = [None, None];
     let mut pkts: Vec<SeqPkt> = Vec::new();
     let mut total = 0usize;
     let origin = fl.first;
@@ -490,10 +495,17 @@ fn flow_chart(ctx: &Ctx, path: &Path, a: &Analysis, spec: &Value, max_packets: u
                     l.push_str(&format!(" ack={rack}"));
                 }
                 l.push_str(&format!(" win={win} len={}", d.payload_len));
+                if d.payload_len > 0 && flags & SYN == 0 {
+                    let end = seq.wrapping_add(d.payload_len as u32);
+                    match seq_end[dir] {
+                        Some(me) if (me.wrapping_sub(end) as i32) >= 0 => l.push_str(" · RETRANSMISSION"),
+                        _ => seq_end[dir] = Some(end),
+                    }
+                }
                 if let Some(app) = &d.app {
                     l.push_str(&format!(" · {}", app_info(app)));
                 }
-                let c = if flags & RST != 0 {
+                let c = if flags & RST != 0 || l.contains("RETRANSMISSION") {
                     SEQ_COLORS[2]
                 } else if flags & (SYN | FIN) != 0 {
                     SEQ_COLORS[3]
@@ -750,13 +762,16 @@ mod csv_lite {
 }
 
 /// Write packets matching `f` (optionally transformed) to `out`. Returns (written, skipped for link type, meta).
+/// Rewrites a frame's bytes on the way out (anonymise, truncate).
+type Transform<'t> = dyn FnMut(&Frame, &Decoded) -> Vec<u8> + 't;
+
 fn write_filtered(
     ctx: &Ctx,
     path: &Path,
     out: &Path,
     kind: Kind,
     f: &Expr,
-    mut transform: Option<&mut dyn FnMut(&Frame, &Decoded) -> Vec<u8>>,
+    mut transform: Option<&mut Transform>,
     keep_metadata: bool,
 ) -> Result<(u64, u64, Meta), FmtError> {
     let mut w: Option<CapWriter> = None;
@@ -824,7 +839,7 @@ pub fn diff(ctx: &Ctx, pa: &Path, pb: &Path, args: &Value) -> Result<OpResult, F
             (x != y).then(|| (delta(x, y).abs(), json!({"host": ip.to_string(), "bytes_before": x, "bytes_after": y, "delta": delta(x, y)})))
         })
         .collect();
-    h_changed.sort_by(|p, q| q.0.cmp(&p.0));
+    h_changed.sort_by_key(|x| std::cmp::Reverse(x.0));
     truncated |= h_add.len() > n || h_rem.len() > n || h_changed.len() > n;
     let hb_sorted = |v: &[std::net::IpAddr], x: &Analysis| {
         let mut v: Vec<Value> = v.iter().map(|ip| json!({"host": ip.to_string(), "bytes": host_bytes(x, ip)})).collect();
@@ -838,7 +853,7 @@ pub fn diff(ctx: &Ctx, pa: &Path, pb: &Path, args: &Value) -> Result<OpResult, F
     let (f_add, f_rem) = set_diff(&fa, &fb);
     let flow_list = |keys: &[FlowKey], x: &Analysis| {
         let mut v: Vec<&Flow> = keys.iter().filter_map(|k| x.flows.get(k)).collect();
-        v.sort_by(|p, q| q.total_bytes().cmp(&p.total_bytes()));
+        v.sort_by_key(|f| std::cmp::Reverse(f.total_bytes()));
         v.iter().take(n).map(|fl| json!({"flow": fl.key_string(), "id": fl.id, "app": fl.app, "detail": fl.detail, "bytes": fl.total_bytes(), "packets": fl.pkts[0] + fl.pkts[1]})).collect::<Vec<_>>()
     };
     let mut f_changed: Vec<(i64, Value)> = fa
@@ -853,7 +868,7 @@ pub fn diff(ctx: &Ctx, pa: &Path, pb: &Path, args: &Value) -> Result<OpResult, F
             })
         })
         .collect();
-    f_changed.sort_by(|p, q| q.0.cmp(&p.0));
+    f_changed.sort_by_key(|x| std::cmp::Reverse(x.0));
     truncated |= f_add.len() > n || f_rem.len() > n || f_changed.len() > n;
 
     // protocols (hierarchy paths)

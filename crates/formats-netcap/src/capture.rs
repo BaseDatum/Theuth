@@ -243,6 +243,9 @@ fn iface_from_idb(idb: &InterfaceDescriptionBlock<'_>, section: u32) -> Iface {
 
 /// Stream every packet of `path` into `f`; `f` returns `false` to stop. Stops early (recording
 /// `Meta::read_error`) when the file is cut short or a block is malformed after the header.
+/// (interface, timestamp, original length, data, comments) of a packet block.
+type RawPkt<'a> = (u32, Duration, u32, &'a [u8], Vec<String>);
+
 pub fn read_capture(
     path: &Path,
     ctx: Option<&Ctx>,
@@ -267,7 +270,7 @@ pub fn read_capture(
         packets: 0,
     };
     let check = |i: u64| -> Result<(), FmtError> {
-        if i % 4096 == 0 {
+        if i.is_multiple_of(4096) {
             if let Some(c) = ctx {
                 c.check_deadline()?;
             }
@@ -339,7 +342,7 @@ pub fn read_capture(
                         break;
                     }
                 };
-                let pkt: Option<(u32, Duration, u32, &[u8], Vec<String>)> = match &block {
+                let pkt: Option<RawPkt> = match &block {
                     Block::SectionHeader(s) => {
                         if !first_section {
                             meta.sections.push(section_of(s));

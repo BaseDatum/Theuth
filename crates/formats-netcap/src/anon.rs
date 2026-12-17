@@ -60,12 +60,10 @@ impl Anon {
                     }
                 }
             }
-            DataLink::LINUX_SLL => {
-                if buf.len() >= 12 && buf[4..6] == [0, 6] {
-                    let m: [u8; 6] = buf[6..12].try_into().unwrap_or_default();
-                    let n = self.map_mac(m);
-                    buf[6..12].copy_from_slice(&n);
-                }
+            DataLink::LINUX_SLL if buf.len() >= 12 && buf[4..6] == [0, 6] => {
+                let m: [u8; 6] = buf[6..12].try_into().unwrap_or_default();
+                let n = self.map_mac(m);
+                buf[6..12].copy_from_slice(&n);
             }
             _ => {}
         }

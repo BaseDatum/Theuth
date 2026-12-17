@@ -178,7 +178,7 @@ impl Decoded {
         self.stack.last().copied().unwrap_or("unknown")
     }
     pub fn has(&self, proto: &str) -> bool {
-        self.stack.iter().any(|p| *p == proto)
+        self.stack.contains(&proto)
     }
     pub fn payload<'a>(&self, data: &'a [u8]) -> &'a [u8] {
         let end = (self.payload_off + self.payload_len).min(data.len());
@@ -700,7 +700,7 @@ fn dns_name(msg: &[u8], mut pos: usize) -> Option<(String, usize)> {
             break;
         }
         if len & 0xc0 == 0xc0 {
-            let ptr = (usize::from(be16(msg, pos)?) & 0x3fff) as usize;
+            let ptr = usize::from(be16(msg, pos)?) & 0x3fff;
             end.get_or_insert(pos + 2);
             jumps += 1;
             if jumps > 32 || ptr >= msg.len() {

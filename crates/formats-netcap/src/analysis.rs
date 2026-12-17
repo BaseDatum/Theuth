@@ -574,7 +574,7 @@ impl Analysis {
                     (*p, o)
                 })
                 .collect();
-            v.sort_by(|a, b| b.0.cmp(&a.0));
+            v.sort_by_key(|x| std::cmp::Reverse(x.0));
             v.into_iter().map(|x| x.1).collect()
         }
         Value::Array(build(&self.hier, "", self.packets))
@@ -661,7 +661,7 @@ impl Analysis {
                 "avg_packet_rate_pps": if span > 0.0 { (self.packets as f64 / span * 10.0).round() / 10.0 } else { 0.0 },
                 "avg_bit_rate": if span > 0.0 { crate::util::human_rate(self.bytes as f64 * 8.0 / span) } else { "-".into() },
             },
-            "avg_packet_bytes": if self.packets > 0 { self.bytes / self.packets } else { 0 },
+            "avg_packet_bytes": self.bytes.checked_div(self.packets).unwrap_or(0),
             "protocol_hierarchy": self.hierarchy_json(),
             "traffic_by_category": cat,
             "hosts": self.hosts.len(),
