@@ -172,6 +172,9 @@ pub(crate) fn chart_svg(spec: &Value) -> Result<String, FmtError> {
             let group = band * 0.8;
             let bw = group / k;
             let base = sy(0.0_f64.clamp(y0, y1));
+            if y0 < 0.0 {
+                let _ = write!(s, "<line x1=\"{left}\" x2=\"{}\" y1=\"{base:.1}\" y2=\"{base:.1}\" stroke=\"#8c959f\"/>", left + pw);
+            }
             for (si, se) in series.iter().enumerate() {
                 let c = PALETTE[si % PALETTE.len()];
                 for (i, v) in se.values.iter().enumerate() {
