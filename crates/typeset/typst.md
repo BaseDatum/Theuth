@@ -100,18 +100,18 @@ Present button (full screen, arrow keys, `N` toggles presenter notes).
 
 | call | what it does |
 |---|---|
-| `#show: slides.with(title:, author:, date:, theme: auto)` | turns the document into a deck; `theme: auto` follows the app's light/dark |
+| `#show: slides.with(title:, author:, date:, theme: auto)` | turns the document into a deck; `date` is a string or a `datetime`; `theme: auto` follows the app's palette, `"light"`/`"dark"` force one, a dictionary of `fg`/`bg`/`accent`/`muted` overrides those colours |
 | `#title-slide()` | the title page from `title`/`author`/`date` |
-| `#section[Name]` | a section divider page |
-| `#slide(title: none)[…]` | one slide; `title` is the heading |
+| `#section[Name]` | a divider page; its name also shows in later slides' footers |
+| `#slide(title: none)[…]` | one slide; `title` is the heading with an accent rule; the footer shows deck title and `n / total` |
 | `#note[…]` | presenter notes for the slide it is in (never shown on the slide) |
-| `#pause` | reveal the rest of the slide on the next step (optional) |
+| `#pause` | accepted and ignored: one page per slide, no step-by-step reveals |
 
 A complete five-slide deck:
 
 ```typst
 #import "@theuth/slides:0.1.0": *
-#show: slides.with(title: "Q3 review", author: "Platform team", date: "2 October 2026", theme: auto)
+#show: slides.with(title: "Q3 review", author: "Platform team", date: datetime(year: 2026, month: 10, day: 2))
 
 #title-slide()
 #note[Thirty seconds: what changed and the one ask at the end.]
@@ -119,7 +119,6 @@ A complete five-slide deck:
 #slide(title: "Revenue up 12 %")[
   - Europe West and North America lead the growth
   - Churn fell to 1.8 % — the third quarter in a row
-  #pause
   - Latin America is the outlier: the August payment outage
   #note[Have the outage timeline ready if asked.]
 ]
