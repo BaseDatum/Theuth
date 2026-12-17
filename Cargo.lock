@@ -3757,6 +3757,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "briefing"
+version = "2.22.2"
+dependencies = [
+ "agent",
+ "anyhow",
+ "async-trait",
+ "chrono",
+ "decision",
+ "figment",
+ "jsonrpsee",
+ "kameo",
+ "roster",
+ "rpc-core",
+ "rpc-core-macros",
+ "runtime",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tasks",
+ "tokio",
+ "tools",
+ "tracing",
+ "ts-rs",
+ "uuid",
+ "wire",
+]
+
+[[package]]
 name = "brotli"
 version = "9.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -25249,6 +25278,7 @@ dependencies = [
  "async-trait",
  "autoresearch",
  "base64 0.23.1",
+ "briefing",
  "browser",
  "cells",
  "chrono",
@@ -27878,6 +27908,7 @@ dependencies = [
  "anyhow",
  "artifact",
  "async-trait",
+ "briefing",
  "chat-common",
  "chrono",
  "double",
@@ -28285,6 +28316,7 @@ dependencies = [
  "anyhow",
  "artifact",
  "async-trait",
+ "briefing",
  "chat-common",
  "chrono",
  "double",
@@ -30569,6 +30601,7 @@ dependencies = [
  "anyhow",
  "artifact",
  "async-trait",
+ "briefing",
  "chat-common",
  "chrono",
  "double",
@@ -30794,6 +30827,7 @@ dependencies = [
  "artifact",
  "async-trait",
  "autoresearch",
+ "briefing",
  "browser",
  "cad",
  "cells",
@@ -34769,6 +34803,7 @@ dependencies = [
  "artifact",
  "async-trait",
  "base64 0.23.1",
+ "briefing",
  "chat-common",
  "chrono",
  "double",
