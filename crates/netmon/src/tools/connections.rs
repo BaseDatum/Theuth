@@ -6,6 +6,7 @@
 //! paged at 200 with `next_offset`.
 
 use std::collections::{BTreeSet, HashMap};
+use std::net::IpAddr;
 use std::sync::Arc;
 
 use ::tools::{Risk, Tool, ToolCx, ToolOutput};
@@ -16,7 +17,7 @@ use serde_json::json;
 use super::NetmonCtx;
 use crate::cards;
 use crate::enrich::{Enrich, NullEnrich};
-use crate::types::{AddrScope, ListHit, ProcRef, Proto, SocketRow, SourceReport};
+use crate::types::{AddrScope, Enrichment, ListHit, ProcRef, Proto, SocketRow, SourceReport};
 
 /// Most rows (or groups) per page.
 pub const MAX_ROWS: usize = 200;
@@ -155,32 +156,381 @@ pub struct ConnGroupRow {
 
 /// Keep the rows `a` asks for.
 pub(crate) fn select(rows: Vec<SocketRow>, a: &NetConnectionsArgs) -> Vec<SocketRow> {
-    let _ = a;
-    rows
+    let remote_only = a.remote_only.unwrap_or(true);
+    let states: Option<Vec<String>> = a.state.as_ref().map(|s| s.iter().map(|x| norm_state(x)).collect());
+    let matcher = a.process.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(ProcMatch::new);
+    rows.into_iter()
+        .filter(|r| {
+            let proto_ok = match a.proto {
+                Some(NetProto::Tcp) => r.proto == Proto::Tcp,
+                Some(NetProto::Udp) => r.proto == Proto::Udp,
+                None => true,
+            };
+            let state_ok = states
+                .as_ref()
+                .is_none_or(|st| r.state.as_deref().is_some_and(|s| st.contains(&norm_state(s))));
+            proto_ok
+                && state_ok
+                && (!remote_only || is_remote(r))
+                && matcher.as_ref().is_none_or(|m| m.matches(r.proc_.as_ref()))
+        })
+        .collect()
 }
 
-/// Rows → sorted [`ConnRow`]s (by app/process, pid, remote), enriched through `e`.
+fn norm_state(s: &str) -> String {
+    s.trim().to_ascii_lowercase().replace(['-', ' '], "_")
+}
+
+/// A connection to another machine: not listening, with a remote that is neither loopback nor unspecified.
+fn is_remote(r: &SocketRow) -> bool {
+    r.state.as_deref() != Some("listen")
+        && r.remote.is_some_and(|a| !a.ip().is_loopback() && !a.ip().is_unspecified())
+}
+
+/// The `process` argument.
+enum ProcMatch {
+    Pid(u32),
+    /// Lower-cased name: equal to the process name, its app bundle or its executable's file name.
+    Name(String),
+    /// Lower-cased glob over the name, app bundle, executable file name and path.
+    Glob(String),
+}
+
+impl ProcMatch {
+    fn new(s: &str) -> Self {
+        if let Ok(pid) = s.parse() {
+            Self::Pid(pid)
+        } else if s.contains(['*', '?']) {
+            Self::Glob(s.to_lowercase())
+        } else {
+            Self::Name(s.to_lowercase())
+        }
+    }
+
+    fn matches(&self, p: Option<&ProcRef>) -> bool {
+        let Some(p) = p else { return false };
+        let app = p.path.as_deref().and_then(app_name);
+        let file = p.path.as_deref().and_then(|x| x.rsplit(['/', '\\']).next());
+        let names = [Some(p.name.as_str()), app, file];
+        match self {
+            Self::Pid(pid) => p.pid == *pid,
+            Self::Name(n) => names.into_iter().flatten().any(|c| c.to_lowercase() == *n),
+            Self::Glob(g) => {
+                names.into_iter().chain([p.path.as_deref()]).flatten().any(|c| glob(g, &c.to_lowercase()))
+            }
+        }
+    }
+}
+
+/// The outermost application bundle of an executable path: `/Applications/Google Chrome.app/…` → `Google Chrome`.
+pub(crate) fn app_name(path: &str) -> Option<&str> {
+    path.split('/').find_map(|c| c.strip_suffix(".app")).filter(|s| !s.is_empty())
+}
+
+/// `*` (any run) and `?` (one character) wildcard match of the whole `text`.
+pub(crate) fn glob(pattern: &str, text: &str) -> bool {
+    let (p, t): (Vec<char>, Vec<char>) = (pattern.chars().collect(), text.chars().collect());
+    let (mut i, mut j, mut star, mut mark) = (0, 0, None, 0);
+    while j < t.len() {
+        if i < p.len() && (p[i] == '?' || p[i] == t[j]) {
+            i += 1;
+            j += 1;
+        } else if i < p.len() && p[i] == '*' {
+            star = Some(i);
+            mark = j;
+            i += 1;
+        } else if let Some(s) = star {
+            i = s + 1;
+            mark += 1;
+            j = mark;
+        } else {
+            return false;
+        }
+    }
+    p[i..].iter().all(|&c| c == '*')
+}
+
+fn proto_name(p: Proto) -> String {
+    match p {
+        Proto::Tcp => "tcp".into(),
+        Proto::Udp => "udp".into(),
+        Proto::Icmp => "icmp".into(),
+        Proto::Other(n) => format!("ip{n}"),
+    }
+}
+
+/// Rows → sorted [`ConnRow`]s (by app/process, pid, remote; ownerless last), enriched through `e`. With
+/// `resolve` false the names (DNS answer, rDNS) are left out; offline geo/ASN/lists stay.
 pub(crate) fn enrich_rows(rows: Vec<SocketRow>, e: &dyn Enrich, resolve: bool) -> Vec<ConnRow> {
-    let _ = (rows, e, resolve);
-    Vec::new()
+    let mut cache: HashMap<IpAddr, Enrichment> = HashMap::new();
+    let mut out: Vec<ConnRow> = rows
+        .into_iter()
+        .map(|r| {
+            let en = r.remote.map(|a| cache.entry(a.ip()).or_insert_with(|| e.enrich(a.ip())).clone());
+            let en = en.as_ref();
+            // TODO(int): the last DNS answer for this IP comes from the actor's DNS map when it runs; until then
+            // only what the enricher puts in `Enrichment::domain`.
+            let domain = en.and_then(|x| x.domain.clone()).filter(|_| resolve);
+            let rdns = en.and_then(|x| x.rdns.clone()).filter(|_| resolve);
+            let mut threat_hits = en.map(|x| x.list_hits.clone()).unwrap_or_default();
+            if let Some(d) = &domain {
+                threat_hits.extend(e.lookup_domain(d));
+            }
+            let (pid, process, path) = match r.proc_ {
+                Some(p) => (Some(p.pid), Some(p.name), p.path),
+                None => (None, None, None),
+            };
+            ConnRow {
+                pid,
+                process,
+                app: path.as_deref().and_then(app_name).map(str::to_owned),
+                path,
+                proto: proto_name(r.proto),
+                local: r.local.to_string(),
+                remote: r.remote.map(|a| a.to_string()),
+                state: r.state,
+                remote_host: domain.clone().or_else(|| rdns.clone()),
+                domain,
+                rdns,
+                country: en.and_then(|x| x.country.clone()),
+                asn: en.and_then(|x| x.asn),
+                as_name: en.and_then(|x| x.as_name.clone()),
+                // TODO(int): port → service from the enrich lane's IANA table when `Enrich` exposes it.
+                service: en.and_then(|x| x.service.clone()),
+                scope: en.map(|x| x.scope),
+                threat_hits,
+                bytes_in: r.bytes_in,
+                bytes_out: r.bytes_out,
+            }
+        })
+        .collect();
+    out.sort_by_cached_key(|r| {
+        let who = r.app.as_ref().or(r.process.as_ref()).map(|s| s.to_lowercase()).unwrap_or_default();
+        (r.pid.is_none(), who, r.pid, r.remote.clone(), r.proto.clone(), r.local.clone())
+    });
+    out
 }
 
-/// Group rows, largest group first.
+/// The IP of a `SocketAddr` string (the string itself when it is not one).
+fn ip_of(addr: &str) -> String {
+    addr.parse::<std::net::SocketAddr>().map_or_else(|_| addr.to_owned(), |a| a.ip().to_string())
+}
+
+const UNKNOWN: &str = "unknown";
+
+/// Group rows, largest group first (ties by key; `unknown` last).
 pub(crate) fn group(rows: &[ConnRow], by: ConnGroup) -> Vec<ConnGroupRow> {
-    let _ = (rows, by);
-    Vec::new()
+    #[derive(Default)]
+    struct Acc {
+        n: usize,
+        remotes: BTreeSet<String>,
+        procs: BTreeSet<String>,
+        pids: BTreeSet<u32>,
+    }
+    let mut map: HashMap<String, Acc> = HashMap::new();
+    for r in rows {
+        let key = match by {
+            ConnGroup::Process => r.process.clone(),
+            ConnGroup::Host => r.remote_host.clone().or_else(|| r.remote.as_deref().map(ip_of)),
+            ConnGroup::Country => r.country.clone(),
+            ConnGroup::Asn => r.asn.map(|n| match &r.as_name {
+                Some(name) => format!("AS{n} {name}"),
+                None => format!("AS{n}"),
+            }),
+        };
+        let a = map.entry(key.unwrap_or_else(|| UNKNOWN.to_owned())).or_default();
+        a.n += 1;
+        if let Some(rm) = &r.remote {
+            a.remotes.insert(ip_of(rm));
+        }
+        if let Some(p) = &r.process {
+            a.procs.insert(p.clone());
+        }
+        if let Some(pid) = r.pid {
+            a.pids.insert(pid);
+        }
+    }
+    let mut out: Vec<ConnGroupRow> = map
+        .into_iter()
+        .map(|(key, a)| ConnGroupRow {
+            key,
+            connections: a.n,
+            remotes: a.remotes.len(),
+            processes: a.procs.into_iter().take(5).collect(),
+            pids: a.pids.into_iter().take(10).collect(),
+        })
+        .collect();
+    out.sort_by_cached_key(|g| (std::cmp::Reverse(g.connections), g.key == UNKNOWN, g.key.to_lowercase()));
+    out
 }
 
-/// The page `[start, end)` of `len` items and the next offset when more follow.
+/// The page `[start, end)` of `len` items and the next offset when more follow (limit 1–200, default 200).
 pub(crate) fn page(len: usize, offset: Option<u32>, limit: Option<u32>) -> (usize, usize, Option<usize>) {
-    let _ = (offset, limit);
-    (0, len, None)
+    let limit = (limit.unwrap_or(MAX_ROWS as u32) as usize).clamp(1, MAX_ROWS);
+    let start = (offset.unwrap_or(0) as usize).min(len);
+    let end = start.saturating_add(limit).min(len);
+    (start, end, (end < len).then_some(end))
 }
 
-/// The full answer for a snapshot.
+fn group_label(by: ConnGroup) -> &'static str {
+    match by {
+        ConnGroup::Process => "process",
+        ConnGroup::Host => "host",
+        ConnGroup::Country => "country",
+        ConnGroup::Asn => "asn",
+    }
+}
+
+/// `Google Chrome Helper (pid 811)`, or who it may be when the OS hides the owner.
+fn who(r: &ConnRow) -> String {
+    match (&r.process, r.pid) {
+        (Some(n), Some(pid)) => format!("{n} (pid {pid})"),
+        _ => "unknown process (another user's or root's)".to_owned(),
+    }
+}
+
+/// ` [host, service, US, AS15169 GOOGLE, LISTED …]` for a content line.
+fn where_(r: &ConnRow) -> String {
+    let mut v: Vec<String> = Vec::new();
+    v.extend(r.remote_host.clone());
+    v.extend(r.service.clone());
+    v.extend(r.country.clone());
+    if let Some(n) = r.asn {
+        v.push(r.as_name.as_ref().map_or_else(|| format!("AS{n}"), |a| format!("AS{n} {a}")));
+    }
+    for h in &r.threat_hits {
+        v.push(format!("LISTED on {} ({})", h.list, h.entry));
+    }
+    if v.is_empty() { String::new() } else { format!(" [{}]", v.join(", ")) }
+}
+
+/// The full answer for a snapshot: filtered, enriched, grouped or listed, paged, with a card.
 pub(crate) fn answer(rows: Vec<SocketRow>, report: SourceReport, a: &NetConnectionsArgs, e: &dyn Enrich) -> ToolOutput {
-    let _ = (rows, a, e);
-    super::output(String::new(), json!({}), None, &report)
+    let rows = enrich_rows(select(rows, a), e, a.resolve.unwrap_or(true));
+    let total = rows.len();
+    let processes = rows.iter().filter_map(|r| r.pid).collect::<BTreeSet<_>>().len();
+    let geo = rows.iter().any(|r| r.country.is_some() || r.asn.is_some());
+    let scope = a.process.as_deref().map(|p| format!(" matching process {p:?}")).unwrap_or_default();
+    let mut text = String::new();
+    let (fields, card) = if let Some(by) = a.group_by {
+        let groups = group(&rows, by);
+        let (s, end, next) = page(groups.len(), a.offset, a.limit);
+        let shown = &groups[s..end];
+        let label = group_label(by);
+        text.push_str(&format!(
+            "{total} sockets{scope} in {} groups by {label} (groups {}–{end}):\n",
+            groups.len(),
+            (s + 1).min(end)
+        ));
+        for g in shown {
+            let procs = if g.processes.is_empty() { UNKNOWN.to_owned() } else { g.processes.join(", ") };
+            text.push_str(&format!(
+                "- {}: {} sockets to {} remote IPs; processes: {procs}\n",
+                g.key, g.connections, g.remotes
+            ));
+        }
+        if let Some(n) = next {
+            text.push_str(&format!("More groups: call again with offset={n} (next_offset={n}).\n"));
+        }
+        let mut parts = vec![cards::table(
+            &[label, "Sockets", "Remote IPs", "Processes"],
+            shown.iter().map(|g| {
+                vec![g.key.clone(), g.connections.to_string(), g.remotes.to_string(), g.processes.join(", ")]
+            }),
+        )];
+        if geo && matches!(by, ConnGroup::Country | ConnGroup::Asn) {
+            parts.push(cards::attribution());
+        }
+        let fields = json!({
+            "group_by": label, "total": total, "processes": processes, "groups_total": groups.len(),
+            "offset": s, "next_offset": next, "groups": shown,
+        });
+        (fields, cards::card(&format!("Connections by {label}"), parts))
+    } else {
+        let (s, end, next) = page(total, a.offset, a.limit);
+        let shown = &rows[s..end];
+        if total == 0 {
+            text.push_str(&format!("No sockets{scope}.\n"));
+        } else {
+            text.push_str(&format!(
+                "{total} sockets{scope} from {processes} processes (rows {}–{end}):\n",
+                (s + 1).min(end)
+            ));
+        }
+        for r in shown {
+            text.push_str(&format!(
+                "- {}: {} {} → {}{}{}\n",
+                who(r),
+                r.proto,
+                r.local,
+                r.remote.as_deref().unwrap_or("*"),
+                r.state.as_deref().map(|s| format!(" {s}")).unwrap_or_default(),
+                where_(r)
+            ));
+        }
+        if let Some(n) = next {
+            text.push_str(&format!("More rows: call again with offset={n} (next_offset={n}).\n"));
+        }
+        let hosts = rows
+            .iter()
+            .filter_map(|r| r.remote_host.clone().or_else(|| r.remote.as_deref().map(ip_of)))
+            .collect::<BTreeSet<_>>()
+            .len();
+        let mut parts = vec![
+            cards::metric_grid(&[
+                ("Sockets", total.to_string()),
+                ("Processes", processes.to_string()),
+                ("Remote hosts", hosts.to_string()),
+            ]),
+            cards::table(
+                &["App", "Process", "Remote", "Host", "State", "Country"],
+                shown.iter().map(|r| {
+                    vec![
+                        r.app.clone().or(r.process.clone()).unwrap_or_else(|| UNKNOWN.to_owned()),
+                        r.pid.map(|p| format!("{} ({p})", r.process.as_deref().unwrap_or_default())).unwrap_or_default(),
+                        r.remote.clone().unwrap_or_default(),
+                        r.remote_host.clone().unwrap_or_default(),
+                        r.state.clone().unwrap_or_else(|| r.proto.clone()),
+                        r.country.clone().unwrap_or_default(),
+                    ]
+                }),
+            ),
+        ];
+        if geo {
+            parts.push(cards::attribution());
+        }
+        let fields = json!({
+            "total": total, "processes": processes, "offset": s, "returned": shown.len(),
+            "next_offset": next, "rows": shown,
+        });
+        (fields, cards::card("Connections by app", parts))
+    };
+    if !report.blind_spots.is_empty() {
+        text.push_str(&format!("Not visible here: {}.", report.blind_spots.join("; ")));
+    }
+    super::output(text.trim_end().to_owned(), fields, Some(card), &report)
+}
+
+/// One snapshot of every socket source of this OS, or `None` where there is none.
+fn snapshot() -> Option<(Vec<SocketRow>, SourceReport)> {
+    // TODO(int): when the actor runs, read its latest snapshot (`NetmonHandle::sockets()`) instead.
+    let mut sources = crate::observe::platform().sockets;
+    if sources.is_empty() {
+        return None;
+    }
+    let mut rows = Vec::new();
+    let mut report = SourceReport::default();
+    for s in &mut sources {
+        match s.snapshot() {
+            Ok(r) => {
+                rows.extend(r);
+                report.sources.push(s.name().to_owned());
+            }
+            Err(e) => report.blind_spots.push(format!("{} failed: {e:#}", s.name())),
+        }
+        report.blind_spots.extend(s.blind_spots());
+    }
+    Some((rows, report))
 }
 
 /// The `net_connections` tool.
@@ -211,8 +561,16 @@ impl Tool for NetConnectionsTool {
 
     async fn call(&self, a: NetConnectionsArgs, _cx: ToolCx) -> anyhow::Result<ToolOutput> {
         super::run(Self::NAME, a.engine.as_deref(), async || {
-            let _ = &self.ctx;
-            Ok(super::not_implemented(Self::NAME))
+            let Some((rows, report)) = tokio::task::spawn_blocking(snapshot).await? else {
+                return Ok(super::unavailable(
+                    "no socket table on this OS yet",
+                    None,
+                    json!({"tool": Self::NAME, "os": std::env::consts::OS}),
+                ));
+            };
+            // TODO(int): the engine's enricher (`enrich::default_enricher(&self.ctx.data_dir)` on `NetmonCtx`);
+            // until the enrich lane lands every row gets the address scope only.
+            Ok(answer(rows, report, &a, &NullEnrich))
         })
         .await
     }

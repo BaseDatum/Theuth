@@ -58,7 +58,7 @@ pub(super) fn parse_socket_fdinfo(b: &[u8; SOCKET_FDINFO_SIZE]) -> Option<Parsed
     let vflag = b[ini + INSI_VFLAG];
     let addr = |at: usize| -> IpAddr {
         let a = &b[ini + at..ini + at + 16];
-        if family == AF_INET || vflag & INI_IPV6 == 0 && vflag & INI_IPV4 != 0 {
+        if family == AF_INET || (vflag & INI_IPV6 == 0 && vflag & INI_IPV4 != 0) {
             IpAddr::V4(Ipv4Addr::new(a[12], a[13], a[14], a[15]))
         } else {
             let mut o = [0u8; 16];

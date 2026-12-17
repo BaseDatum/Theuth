@@ -98,7 +98,7 @@ fn fake_proc() -> tempfile::TempDir {
     for (fd, inode) in [(3, 46_345_310), (4, 46_345_311), (5, 46_345_312)] {
         symlink(format!("socket:[{inode}]"), p.join(format!("fd/{fd}"))).unwrap();
     }
-    // Another user's process: its fd directory is unreadable.
+    // A process without sockets, and a non-pid entry.
     std::fs::create_dir_all(root.join("1/fd")).unwrap();
     std::fs::create_dir_all(root.join("self")).unwrap();
     d
