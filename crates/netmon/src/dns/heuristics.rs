@@ -302,6 +302,11 @@ pub fn dga_reason(name: &str) -> Option<String> {
     })
 }
 
+/// Whether process `name` is this program (`exe`): equal, or `name` is the OS's 15-character cut of it.
+fn is_self_name(name: &str, exe: &str) -> bool {
+    !exe.is_empty() && (name == exe || (name.len() >= 15 && exe.starts_with(name)))
+}
+
 fn is_local(name: &str) -> bool {
     let n = name.trim_end_matches('.').to_ascii_lowercase();
     !n.contains('.')
@@ -428,8 +433,9 @@ pub struct Analyzer {
     parents: HashMap<String, ParentWin>,
     flux: HashMap<String, VecDeque<(i64, IpAddr)>>,
     checked_sockets: HashSet<(String, std::net::SocketAddr)>,
-    /// This process: its own (reverse) lookups are not judged.
+    /// This process and its executable name: their own (reverse) lookups are not judged.
     self_pid: u32,
+    self_name: String,
 }
 
 impl Analyzer {
@@ -451,6 +457,10 @@ impl Analyzer {
             flux: HashMap::new(),
             checked_sockets: HashSet::new(),
             self_pid: std::process::id(),
+            self_name: std::env::current_exe()
+                .ok()
+                .and_then(|p| p.file_stem().map(|n| n.to_string_lossy().into_owned()))
+                .unwrap_or_default(),
         }
     }
 
@@ -476,9 +486,9 @@ impl Analyzer {
     /// Look at one event (and the current socket table); new or escalated findings come back.
     pub fn ingest(&mut self, ev: &DnsEvent, sockets: &[SocketRow]) -> Vec<Finding> {
         let mut out = self.check_sockets(sockets, ev.ts);
-        // This process's own lookups are the monitor's reverse DNS of the addresses it observes (many answer
-        // NXDOMAIN): not evidence about this machine's traffic.
-        if ev.proc_.as_ref().is_some_and(|p| p.pid == self.self_pid) {
+        // This program's own lookups (this process, or an earlier run of it in the OS history) are the monitor's
+        // reverse DNS of the addresses it observes, many answering NXDOMAIN: not evidence about the traffic.
+        if ev.proc_.as_ref().is_some_and(|p| p.pid == self.self_pid || is_self_name(&p.name, &self.self_name)) {
             return out;
         }
         let ts = ev.ts;
