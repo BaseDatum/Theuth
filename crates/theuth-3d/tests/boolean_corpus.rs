@@ -717,7 +717,7 @@ fn manifold_fallback_utf8_pipe_dialect() {
         strict_manifold: true,
         ..EvalOpts::default()
     };
-    // Pipe dialect identifiers are ASCII-only in forma-lang, so exercise non-ASCII in both
+    // Pipe dialect identifiers are ASCII-only in sculta-lang, so exercise non-ASCII in both
     // comments and a material string literal carried through a local-alias rewrite into output.
     let script = "\
 // 2×2 — größe

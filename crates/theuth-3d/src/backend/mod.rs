@@ -58,7 +58,7 @@ pub struct EvalOpts {
     pub strict_manifold: bool,
     /// Optional base GLB bytes pre-registered as `"base.glb"` in the sandboxed asset table.
     pub base_glb: Option<Vec<u8>>,
-    /// Optional base STEP (`.step`/`.stp`) bytes imported via `forma-cad` into the initial scene.
+    /// Optional base STEP (`.step`/`.stp`) bytes imported via `sculta-cad` into the initial scene.
     pub base_step: Option<Vec<u8>>,
     /// Optional wall-clock deadline for cooperative cancellation between evaluation stages.
     ///

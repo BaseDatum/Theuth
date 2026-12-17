@@ -2,7 +2,7 @@
 //!
 //! Upstream bugs avoided in this adapter:
 //! - forma #57 (`forma-cli` ignores `--out` extension): we never link `forma-cli`;
-//!   we write GLB/OBJ/3MF directly from [`Model`] and call `forma_core::export`
+//!   we write GLB/OBJ/3MF directly from [`Model`] and call `sculta_core::export`
 //!   directly for STL/STEP/SVG, naming artifacts ourselves.
 //! - forma #58 (`Scene::merged_mesh(None)` returns only the last modified part):
 //!   we NEVER call `Scene::merged_mesh(None)`. We extract every part via
@@ -14,14 +14,14 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 #[cfg(all(feature = "manifold", not(target_os = "ios")))]
 use std::time::{Duration, Instant};
 
-use forma_core::Scene;
-use forma_core::analytic::{
+use sculta_core::Scene;
+use sculta_core::analytic::{
     AnalyticSurface as FormaAnalyticSurface, SurfaceRef as FormaSurfaceRef,
 };
-use forma_core::math::Vec3;
-use forma_core::mesh::{Material as FormaMaterial, PolyMesh};
-use forma_core::units::Unit as FormaUnit;
-use forma_lang::Dialect as FormaDialect;
+use sculta_core::math::Vec3;
+use sculta_core::mesh::{Material as FormaMaterial, PolyMesh};
+use sculta_core::units::Unit as FormaUnit;
+use sculta_lang::Dialect as FormaDialect;
 
 use crate::backend::{
     CpuRenderOpts, CpuView, Dialect, EvalOpts, EvalOutput, Format, Kernel, KernelError,
@@ -74,7 +74,7 @@ impl Kernel for FormaKernel {
             );
             (Some(obs_text), Vec::new())
         } else {
-            match forma_lang::eval_script(&mut scene, to_forma_dialect(dialect), src) {
+            match sculta_lang::eval_script(&mut scene, to_forma_dialect(dialect), src) {
                 Ok(obs) => {
                     #[cfg(all(feature = "manifold", not(target_os = "ios")))]
                     {
@@ -213,12 +213,12 @@ impl Kernel for FormaKernel {
                     .collect();
                 let refs: Vec<(&str, &PolyMesh)> =
                     built.iter().map(|(n, m)| (n.as_str(), m)).collect();
-                forma_core::export::write_scene_step_bytes_with_unit(&refs, unit)
+                sculta_core::export::write_scene_step_bytes_with_unit(&refs, unit)
                     .map_err(|e| KernelError::Failed(format!("step export failed: {e}")))
             }
             Format::Stl => {
                 let merged = merge_model_mesh(model)?;
-                forma_core::export::export_mesh_bytes_with_unit(&merged, format.ext(), unit)
+                sculta_core::export::export_mesh_bytes_with_unit(&merged, format.ext(), unit)
                     .map_err(|e| KernelError::Failed(format!("{format} export failed: {e}")))
             }
             Format::SvgBlueprint => {
@@ -228,7 +228,7 @@ impl Kernel for FormaKernel {
                 } else {
                     "assembly"
                 };
-                let svg = forma_core::render::render_blueprint_svg_string(&merged, title)
+                let svg = sculta_core::render::render_blueprint_svg_string(&merged, title)
                     .map_err(|e| KernelError::Failed(format!("svg blueprint failed: {e}")))?;
                 Ok(svg.into_bytes())
             }
@@ -239,9 +239,9 @@ impl Kernel for FormaKernel {
         let merged = merge_model_mesh(model)?;
         let size = opts.size.clamp(MIN_PREVIEW_SIZE, HARD_MAX_PREVIEW_SIZE) as usize;
         match opts.view {
-            CpuView::Quad => forma_core::render::render_quad_png_bytes(&merged, size)
+            CpuView::Quad => sculta_core::render::render_quad_png_bytes(&merged, size)
                 .map_err(|e| KernelError::Failed(format!("cpu quad render failed: {e}"))),
-            other => forma_core::render::render_view_png_bytes(&merged, size, other.as_str())
+            other => sculta_core::render::render_view_png_bytes(&merged, size, other.as_str())
                 .map_err(|e| {
                     KernelError::Failed(format!("cpu {} render failed: {e}", other.as_str()))
                 }),
@@ -283,7 +283,7 @@ impl Kernel for FormaKernel {
             });
         }
         if ext.eq_ignore_ascii_case("glb") {
-            let glb_parts = forma_core::import::read_glb_parts(bytes, None)
+            let glb_parts = sculta_core::import::read_glb_parts(bytes, None)
                 .map_err(|e| KernelError::Failed(format!("import .glb failed: {e}")))?;
             if !glb_parts.is_empty() {
                 let mut parts = Vec::with_capacity(glb_parts.len());
@@ -309,7 +309,7 @@ impl Kernel for FormaKernel {
                 });
             }
         }
-        let mesh = forma_core::import::import_mesh_bytes_with_opts(bytes, ext, None)
+        let mesh = sculta_core::import::import_mesh_bytes_with_opts(bytes, ext, None)
             .map_err(|e| KernelError::Failed(format!("import .{ext} failed: {e}")))?;
         let part = polymesh_to_part("model".to_owned(), &mesh);
         let bbox = BBox::from_points(part.verts.iter().copied());
@@ -587,8 +587,8 @@ fn polymesh_to_part(name: String, mesh: &PolyMesh) -> Part {
     }
 }
 
-fn import_step_guarded(bytes: &[u8]) -> Result<forma_cad::StepImportedScene, KernelError> {
-    match catch_unwind(AssertUnwindSafe(|| forma_cad::import_step_bytes(bytes))) {
+fn import_step_guarded(bytes: &[u8]) -> Result<sculta_cad::StepImportedScene, KernelError> {
+    match catch_unwind(AssertUnwindSafe(|| sculta_cad::import_step_bytes(bytes))) {
         Ok(Ok(imported)) => Ok(imported),
         Ok(Err(err)) => Err(KernelError::Failed(format!("import .step failed: {err}"))),
         Err(payload) => {
@@ -730,7 +730,7 @@ fn to_forma_analytic_surface(s: AnalyticSurface) -> FormaAnalyticSurface {
 
 /// Extract exact double-precision B-Rep witness metadata when `mesh` is a closed,
 /// positive-volume manifold solid carrying at least one valid analytic surface
-/// (matching the preconditions of `forma_core::step_brep::append_analytic_step_solid`).
+/// (matching the preconditions of `sculta_core::step_brep::append_analytic_step_solid`).
 fn extract_part_brep(mesh: &PolyMesh) -> Option<PartBrep> {
     if mesh.verts.is_empty() || mesh.faces.is_empty() || mesh.surfaces.is_empty() {
         return None;

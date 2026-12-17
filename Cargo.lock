@@ -9239,38 +9239,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "forma-cad"
-version = "0.1.0"
-source = "git+https://github.com/BaseDatum/forma?rev=3e52b67fb604d74bd4ea6c296be1233a2a15940d#3e52b67fb604d74bd4ea6c296be1233a2a15940d"
-dependencies = [
- "forma-core",
- "forma-lang",
- "serde",
- "serde_json",
- "smallvec",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "forma-core"
-version = "0.4.6"
-source = "git+https://github.com/BaseDatum/forma?rev=3e52b67fb604d74bd4ea6c296be1233a2a15940d#3e52b67fb604d74bd4ea6c296be1233a2a15940d"
-dependencies = [
- "serde",
- "serde_json",
- "smallvec",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "forma-lang"
-version = "0.4.6"
-source = "git+https://github.com/BaseDatum/forma?rev=3e52b67fb604d74bd4ea6c296be1233a2a15940d#3e52b67fb604d74bd4ea6c296be1233a2a15940d"
-dependencies = [
- "forma-core",
-]
-
-[[package]]
 name = "formats"
 version = "2.49.1"
 dependencies = [
@@ -26477,6 +26445,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "sculta-cad"
+version = "0.1.0"
+source = "git+https://github.com/BaseDatum/forma?rev=2f6b217a76a00e6715652b66ec449be8285d14c4#2f6b217a76a00e6715652b66ec449be8285d14c4"
+dependencies = [
+ "sculta-core",
+ "sculta-lang",
+ "serde",
+ "serde_json",
+ "smallvec",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "sculta-core"
+version = "0.4.7"
+source = "git+https://github.com/BaseDatum/forma?rev=2f6b217a76a00e6715652b66ec449be8285d14c4#2f6b217a76a00e6715652b66ec449be8285d14c4"
+dependencies = [
+ "serde",
+ "serde_json",
+ "smallvec",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "sculta-lang"
+version = "0.4.7"
+source = "git+https://github.com/BaseDatum/forma?rev=2f6b217a76a00e6715652b66ec449be8285d14c4#2f6b217a76a00e6715652b66ec449be8285d14c4"
+dependencies = [
+ "sculta-core",
+]
+
+[[package]]
 name = "sdd"
 version = "4.10.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -30705,9 +30705,6 @@ dependencies = [
  "async-trait",
  "bytemuck",
  "figment",
- "forma-cad",
- "forma-core",
- "forma-lang",
  "futures",
  "gltf",
  "kameo",
@@ -30717,6 +30714,9 @@ dependencies = [
  "png",
  "runtime",
  "schemars 1.2.3",
+ "sculta-cad",
+ "sculta-core",
+ "sculta-lang",
  "serde",
  "serde_json",
  "tempfile",

@@ -7,9 +7,9 @@ license.workspace = true
 description = "Native 3D layer facade: scene interchange, bounded forma kernel, CPU/GPU picture paths, and runtime tools (design doc 236)"
 
 [dependencies]
-forma-core = { workspace = true }
-forma-lang = { workspace = true }
-forma-cad = { workspace = true }
+sculta-core = { workspace = true }
+sculta-lang = { workspace = true }
+sculta-cad = { workspace = true }
 theuth-3d-spec = { workspace = true }
 artifact = { workspace = true }
 platform = { workspace = true }

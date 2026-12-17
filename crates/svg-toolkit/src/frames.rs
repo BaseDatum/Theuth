@@ -203,7 +203,7 @@ pub fn render_lottie_frames(
         ctx.flush();
         let mut resources = Resources::new();
         let mut target = VelloPixmap::new(w as u16, h as u16);
-        ctx.render_to_pixmap(&mut resources, &mut target);
+        ctx.render(&mut target, &mut resources);
 
         let mut rgba = RgbaImage::new(w, h);
         for (dst, src) in rgba.pixels_mut().zip(target.data()) {
