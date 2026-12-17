@@ -65,7 +65,7 @@ async function mount(element: ReactNode = createElement(TileHost.Provider, { val
 }
 /** jsdom has no layout: give the Artifacts card's scroller a height, or its virtual list shows nothing. */
 let offset: { mockRestore(): void }
-let client: { mockRestore(): void }
+let clientH: { mockRestore(): void }
 /** The tray open with the Artifacts card expanded, as the dash leaves it. */
 const openArtifactsCard = () => {
   useSessions.getState().setTodosShown('s1', true)
@@ -76,7 +76,7 @@ const art = (n: number) => ({ id: `a${n}`, session: 's1', call_id: `c${n}`, name
 beforeEach(() => {
   vi.clearAllMocks()
   offset = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(288)
-  client = vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(288)
+  clientH = vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(288)
   Element.prototype.scrollIntoView = vi.fn()
   popout.can = false
   ended.length = 0
@@ -102,7 +102,7 @@ beforeEach(() => {
 })
 afterEach(async () => {
   offset.mockRestore()
-  client.mockRestore()
+  clientH.mockRestore()
   await unmount()
   client?.clear()
   document.body.innerHTML = ''
