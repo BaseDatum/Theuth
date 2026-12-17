@@ -5,9 +5,12 @@
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
-use mail::{AccountConfig, AccountKind, Address, AuthKind, Draft, Filter, MailBackend, MailError, Page, TlsMode};
 use mail::config::{ImapConfig, SmtpConfig};
 use mail::imap::ImapBackend;
+use mail::{
+    AccountConfig, AccountKind, Address, AuthKind, Draft, Filter, MailBackend, MailError, Page,
+    TlsMode,
+};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -38,7 +41,10 @@ struct State {
 
 impl State {
     fn folder(&mut self, name: &str) -> &mut Folder {
-        self.folders.iter_mut().find(|f| f.name.eq_ignore_ascii_case(name)).unwrap()
+        self.folders
+            .iter_mut()
+            .find(|f| f.name.eq_ignore_ascii_case(name))
+            .unwrap()
     }
     fn deliver(&mut self, folder: &str, raw: String, flags: &[&str]) -> u32 {
         let f = self.folder(folder);
@@ -87,10 +93,18 @@ fn seed() -> State {
         ..State::default()
     };
     s.deliver("INBOX", mail(1, "Hello one", "first body"), &["\\Seen"]);
-    s.deliver("INBOX", mail(2, "Invoice 42", "please pay the invoice"), &[]);
+    s.deliver(
+        "INBOX",
+        mail(2, "Invoice 42", "please pay the invoice"),
+        &[],
+    );
     s.deliver("INBOX", mail(3, "Hello three", "third body"), &[]);
     s.deliver("INBOX", WITH_ATTACHMENT.to_owned(), &["\\Flagged"]);
-    s.deliver("Archive", mail(5, "Old invoice", "an archived invoice"), &["\\Seen"]);
+    s.deliver(
+        "Archive",
+        mail(5, "Old invoice", "an archived invoice"),
+        &["\\Seen"],
+    );
     s
 }
 
@@ -158,8 +172,12 @@ fn matches(m: &Msg, crit: &[String], max: u32) -> bool {
             }
             "HEADER" => {
                 i += 2;
-                let (name, value) = (format!("{}:", crit[i - 1].to_lowercase()), crit[i].to_lowercase());
-                raw.lines().any(|l| l.starts_with(&name) && l.contains(&value))
+                let (name, value) = (
+                    format!("{}:", crit[i - 1].to_lowercase()),
+                    crit[i].to_lowercase(),
+                );
+                raw.lines()
+                    .any(|l| l.starts_with(&name) && l.contains(&value))
             }
             "SINCE" | "BEFORE" => {
                 i += 1;
@@ -178,7 +196,9 @@ fn matches(m: &Msg, crit: &[String], max: u32) -> bool {
 async fn imap_session(stream: TcpStream, state: Arc<Mutex<State>>) {
     let (r, mut w) = stream.into_split();
     let mut r = BufReader::new(r);
-    w.write_all(b"* OK [CAPABILITY IMAP4rev1] fake ready\r\n").await.unwrap();
+    w.write_all(b"* OK [CAPABILITY IMAP4rev1] fake ready\r\n")
+        .await
+        .unwrap();
     let mut selected: Option<String> = None;
     loop {
         let mut line = String::new();
@@ -215,7 +235,9 @@ async fn imap_session(stream: TcpStream, state: Arc<Mutex<State>>) {
                 t[0] = format!("UID {}", t[0].to_ascii_uppercase());
             }
             match t[0].to_ascii_uppercase().as_str() {
-                "CAPABILITY" => out.push_str("* CAPABILITY IMAP4rev1 MOVE UIDPLUS SPECIAL-USE LITERAL+\r\n"),
+                "CAPABILITY" => {
+                    out.push_str("* CAPABILITY IMAP4rev1 MOVE UIDPLUS SPECIAL-USE LITERAL+\r\n")
+                }
                 "LOGIN" => {
                     if t[2] != PASSWORD {
                         status = "NO [AUTHENTICATIONFAILED] Invalid credentials".into();
@@ -230,8 +252,16 @@ async fn imap_session(stream: TcpStream, state: Arc<Mutex<State>>) {
                 }
                 "STATUS" => {
                     let f = st.folder(&t[1]);
-                    let unseen = f.msgs.iter().filter(|m| !m.flags.contains("\\Seen")).count();
-                    out.push_str(&format!("* STATUS \"{}\" (MESSAGES {} UNSEEN {unseen})\r\n", f.name, f.msgs.len()));
+                    let unseen = f
+                        .msgs
+                        .iter()
+                        .filter(|m| !m.flags.contains("\\Seen"))
+                        .count();
+                    out.push_str(&format!(
+                        "* STATUS \"{}\" (MESSAGES {} UNSEEN {unseen})\r\n",
+                        f.name,
+                        f.msgs.len()
+                    ));
                 }
                 "SELECT" | "EXAMINE" => {
                     let f = st.folder(&t[1]);
@@ -248,9 +278,20 @@ async fn imap_session(stream: TcpStream, state: Arc<Mutex<State>>) {
                 "UID SEARCH" => {
                     let f = st.folder(selected.as_deref().unwrap());
                     let max = f.msgs.iter().map(|m| m.uid).max().unwrap_or(0);
-                    let crit: Vec<String> = t[1..].iter().filter(|x| !x.eq_ignore_ascii_case("CHARSET") && *x != "UTF-8").cloned().collect();
-                    let hits: Vec<String> = f.msgs.iter().filter(|m| matches(m, &crit, max)).map(|m| m.uid.to_string()).collect();
-                    out.push_str(&format!("* SEARCH {}\r\n", hits.join(" ")).replace(" \r\n", "\r\n"));
+                    let crit: Vec<String> = t[1..]
+                        .iter()
+                        .filter(|x| !x.eq_ignore_ascii_case("CHARSET") && *x != "UTF-8")
+                        .cloned()
+                        .collect();
+                    let hits: Vec<String> = f
+                        .msgs
+                        .iter()
+                        .filter(|m| matches(m, &crit, max))
+                        .map(|m| m.uid.to_string())
+                        .collect();
+                    out.push_str(
+                        &format!("* SEARCH {}\r\n", hits.join(" ")).replace(" \r\n", "\r\n"),
+                    );
                 }
                 "UID FETCH" => {
                     let items = t[2..].join(" ");
@@ -266,7 +307,10 @@ async fn imap_session(stream: TcpStream, state: Arc<Mutex<State>>) {
                             out.push_str(&format!(" FLAGS ({})", flags.join(" ")));
                         }
                         if items.contains("INTERNALDATE") {
-                            out.push_str(&format!(" INTERNALDATE \"15-Dec-2026 10:00:{:02} +0000\"", m.uid));
+                            out.push_str(&format!(
+                                " INTERNALDATE \"15-Dec-2026 10:00:{:02} +0000\"",
+                                m.uid
+                            ));
                         }
                         if items.contains("RFC822.SIZE") {
                             out.push_str(&format!(" RFC822.SIZE {}", m.raw.len()));
@@ -275,7 +319,11 @@ async fn imap_session(stream: TcpStream, state: Arc<Mutex<State>>) {
                             panic!("non-PEEK body fetch: {items}");
                         }
                         if items.contains("BODY.PEEK[]") {
-                            let partial = if items.contains("BODY.PEEK[]<0.") { "<0>" } else { "" };
+                            let partial = if items.contains("BODY.PEEK[]<0.") {
+                                "<0>"
+                            } else {
+                                ""
+                            };
                             out.push_str(&format!(" BODY[]{partial} {{{}}}\r\n", m.raw.len()));
                             out.push_str(&String::from_utf8_lossy(&m.raw));
                         }
@@ -285,7 +333,10 @@ async fn imap_session(stream: TcpStream, state: Arc<Mutex<State>>) {
                 "UID STORE" => {
                     let f = st.folder(selected.as_deref().unwrap());
                     let max = f.msgs.iter().map(|m| m.uid).max().unwrap_or(0);
-                    let flags: Vec<String> = t[3..].iter().map(|x| x.trim_matches(|c| c == '(' || c == ')').to_owned()).collect();
+                    let flags: Vec<String> = t[3..]
+                        .iter()
+                        .map(|x| x.trim_matches(|c| c == '(' || c == ')').to_owned())
+                        .collect();
                     for m in f.msgs.iter_mut().filter(|m| in_set(&t[1], m.uid, max)) {
                         for fl in &flags {
                             if t[2].starts_with('+') {
@@ -300,7 +351,8 @@ async fn imap_session(stream: TcpStream, state: Arc<Mutex<State>>) {
                     let src = selected.clone().unwrap();
                     let f = st.folder(&src);
                     let max = f.msgs.iter().map(|m| m.uid).max().unwrap_or(0);
-                    let (moving, kept): (Vec<Msg>, Vec<Msg>) = f.msgs.drain(..).partition(|m| in_set(&t[1], m.uid, max));
+                    let (moving, kept): (Vec<Msg>, Vec<Msg>) =
+                        f.msgs.drain(..).partition(|m| in_set(&t[1], m.uid, max));
                     f.msgs = kept;
                     let dest = st.folder(&t[2]);
                     for mut m in moving {
@@ -379,7 +431,10 @@ async fn smtp_session(stream: TcpStream, state: Arc<Mutex<State>>) {
 async fn serve(state: Arc<Mutex<State>>) -> (u16, u16) {
     let imap = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let smtp = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let ports = (imap.local_addr().unwrap().port(), smtp.local_addr().unwrap().port());
+    let ports = (
+        imap.local_addr().unwrap().port(),
+        smtp.local_addr().unwrap().port(),
+    );
     let s = state.clone();
     tokio::spawn(async move {
         while let Ok((c, _)) = imap.accept().await {
@@ -430,22 +485,34 @@ async fn imap_backend_against_a_fake_server() {
     let a = account(imap, smtp);
     a.validate().unwrap();
 
-    let Err(e) = ImapBackend::connect(&a, "wrong").await else { panic!("bad password accepted") };
+    let Err(e) = ImapBackend::connect(&a, "wrong").await else {
+        panic!("bad password accepted")
+    };
     assert!(matches!(e, MailError::Auth(_)), "{e:?}");
     let b = ImapBackend::connect(&a, PASSWORD).await.unwrap();
 
     // Folders: inbox first, roles from SPECIAL-USE, modified UTF-7 decoded, counts.
     let boxes = b.mailboxes().await.unwrap();
     let paths: Vec<&str> = boxes.iter().map(|m| m.path.as_str()).collect();
-    assert_eq!(paths, ["INBOX", "Archive", "Drafts", "Entwürfe", "Sent", "Trash"]);
+    assert_eq!(
+        paths,
+        ["INBOX", "Archive", "Drafts", "Entwürfe", "Sent", "Trash"]
+    );
     assert_eq!(boxes[0].role.as_deref(), Some("inbox"));
     assert_eq!(boxes[0].total, Some(4));
     assert_eq!(boxes[0].unread, Some(3));
-    assert_eq!(boxes[1].role.as_deref(), Some("archive"), "guessed from the name");
+    assert_eq!(
+        boxes[1].role.as_deref(),
+        Some("archive"),
+        "guessed from the name"
+    );
     assert_eq!(boxes[4].role.as_deref(), Some("sent"));
 
     // Listing: newest first, cursor paging, totals, flags, attachment detection.
-    let l = b.list("inbox", &Filter::default(), &page(3, None)).await.unwrap();
+    let l = b
+        .list("inbox", &Filter::default(), &page(3, None))
+        .await
+        .unwrap();
     assert_eq!(l.total, Some(4));
     let subjects: Vec<&str> = l.items.iter().map(|s| s.subject.as_str()).collect();
     assert_eq!(subjects, ["Report", "Hello three", "Invoice 42"]);
@@ -453,18 +520,35 @@ async fn imap_backend_against_a_fake_server() {
     assert_eq!(l.items[0].id, "INBOX:11:4");
     assert_eq!(l.items[2].from[0].email, "s2@example.com");
     assert_eq!(l.items[2].preview, "please pay the invoice");
-    let l2 = b.list("INBOX", &Filter::default(), &page(3, l.next_cursor.clone())).await.unwrap();
+    let l2 = b
+        .list("INBOX", &Filter::default(), &page(3, l.next_cursor.clone()))
+        .await
+        .unwrap();
     assert_eq!(l2.items.len(), 1);
     assert_eq!(l2.items[0].subject, "Hello one");
     assert!(l2.items[0].seen);
     assert_eq!(l2.next_cursor, None);
     let unread = b
-        .list("inbox", &Filter { unread: Some(true), ..Filter::default() }, &page(10, None))
+        .list(
+            "inbox",
+            &Filter {
+                unread: Some(true),
+                ..Filter::default()
+            },
+            &page(10, None),
+        )
         .await
         .unwrap();
     assert_eq!(unread.items.len(), 3);
     let attach = b
-        .list("inbox", &Filter { has_attachment: Some(false), ..Filter::default() }, &page(10, None))
+        .list(
+            "inbox",
+            &Filter {
+                has_attachment: Some(false),
+                ..Filter::default()
+            },
+            &page(10, None),
+        )
         .await
         .unwrap();
     assert_eq!(attach.items.len(), 3);
@@ -472,43 +556,83 @@ async fn imap_backend_against_a_fake_server() {
     // Reading never marks read.
     let m = b.get("INBOX:11:2").await.unwrap();
     assert_eq!(m.summary.subject, "Invoice 42");
-    assert_eq!(m.text.as_deref().map(str::trim), Some("please pay the invoice"));
+    assert_eq!(
+        m.text.as_deref().map(str::trim),
+        Some("please pay the invoice")
+    );
     assert_eq!(m.message_id, ["m2@example.com"]);
     assert!(!m.summary.seen);
-    assert!(state.lock().unwrap().folder("INBOX").msgs[1].flags.is_empty());
+    assert!(
+        state.lock().unwrap().folder("INBOX").msgs[1]
+            .flags
+            .is_empty()
+    );
 
     // Attachments by IMAP part number.
     let rep = b.get("INBOX:11:4").await.unwrap();
     assert_eq!(rep.attachments.len(), 1);
     assert_eq!(rep.attachments[0].part, "2");
     assert_eq!(rep.attachments[0].name.as_deref(), Some("r.csv"));
-    assert_eq!(b.attachment("INBOX:11:4", "2").await.unwrap(), b"a,b\n1,2\n");
+    assert_eq!(
+        b.attachment("INBOX:11:4", "2").await.unwrap(),
+        b"a,b\n1,2\n"
+    );
 
     // Stale and foreign ids.
-    assert!(matches!(b.get("INBOX:99:2").await, Err(MailError::NotFound(_))));
+    assert!(matches!(
+        b.get("INBOX:99:2").await,
+        Err(MailError::NotFound(_))
+    ));
     assert!(matches!(b.get("M123").await, Err(MailError::NotFound(_))));
-    assert!(matches!(b.get("INBOX:11:77").await, Err(MailError::NotFound(_))));
-    assert!(matches!(b.get("Nowhere:1:1").await, Err(MailError::NotFound(_))));
+    assert!(matches!(
+        b.get("INBOX:11:77").await,
+        Err(MailError::NotFound(_))
+    ));
+    assert!(matches!(
+        b.get("Nowhere:1:1").await,
+        Err(MailError::NotFound(_))
+    ));
 
     // Flags.
-    b.set_flags(&["INBOX:11:2".into(), "INBOX:11:3".into()], Some(true), Some(true)).await.unwrap();
-    b.set_flags(&["INBOX:11:3".into()], None, Some(false)).await.unwrap();
+    b.set_flags(
+        &["INBOX:11:2".into(), "INBOX:11:3".into()],
+        Some(true),
+        Some(true),
+    )
+    .await
+    .unwrap();
+    b.set_flags(&["INBOX:11:3".into()], None, Some(false))
+        .await
+        .unwrap();
     {
         let mut st = state.lock().unwrap();
         let inbox = st.folder("INBOX");
-        assert!(inbox.msgs[1].flags.contains("\\Seen") && inbox.msgs[1].flags.contains("\\Flagged"));
-        assert!(inbox.msgs[2].flags.contains("\\Seen") && !inbox.msgs[2].flags.contains("\\Flagged"));
+        assert!(
+            inbox.msgs[1].flags.contains("\\Seen") && inbox.msgs[1].flags.contains("\\Flagged")
+        );
+        assert!(
+            inbox.msgs[2].flags.contains("\\Seen") && !inbox.msgs[2].flags.contains("\\Flagged")
+        );
     }
 
     // Changes: baseline, then a new INBOX message.
     let base = b.changes(None).await.unwrap();
     assert!(base.created.is_empty());
     assert_eq!(base.new_state, "11:5");
-    let uid = state.lock().unwrap().deliver("INBOX", mail(6, "Fresh", "new"), &[]);
+    let uid = state
+        .lock()
+        .unwrap()
+        .deliver("INBOX", mail(6, "Fresh", "new"), &[]);
     let ch = b.changes(Some(&base.new_state)).await.unwrap();
     assert_eq!(ch.created, [format!("INBOX:11:{uid}")]);
     assert_eq!(ch.new_state, "11:6");
-    assert!(b.changes(Some(&ch.new_state)).await.unwrap().created.is_empty());
+    assert!(
+        b.changes(Some(&ch.new_state))
+            .await
+            .unwrap()
+            .created
+            .is_empty()
+    );
     let stale = b.changes(Some("10:5")).await.unwrap_err();
     assert!(stale.to_string().contains("cannotCalculateChanges"));
 
@@ -520,7 +644,11 @@ async fn imap_backend_against_a_fake_server() {
         assert_eq!(st.folder("INBOX").msgs.len(), 3);
         assert_eq!(st.folder("Archive").msgs.len(), 2);
         assert_eq!(st.folder("Trash").msgs.len(), 1);
-        assert!(st.log.iter().all(|c| !c.to_ascii_uppercase().contains("EXPUNGE")));
+        assert!(
+            st.log
+                .iter()
+                .all(|c| !c.to_ascii_uppercase().contains("EXPUNGE"))
+        );
     }
 
     // Search across folders.
@@ -543,7 +671,9 @@ async fn imap_backend_against_a_fake_server() {
     {
         let st = state.lock().unwrap();
         assert_eq!(st.smtp.len(), 1);
-        assert!(st.smtp[0].contains("Subject: Status") && !st.smtp[0].contains("hidden@example.com"));
+        assert!(
+            st.smtp[0].contains("Subject: Status") && !st.smtp[0].contains("hidden@example.com")
+        );
     }
     let copy = b.get(&sent_id).await.unwrap();
     assert_eq!(copy.bcc, [Address::new("hidden@example.com")]);
@@ -551,9 +681,19 @@ async fn imap_backend_against_a_fake_server() {
     assert!(copy.summary.seen);
 
     // Drafts.
-    let draft_id = b.save_draft(&Draft { subject: "Later".into(), ..Draft::default() }).await.unwrap();
+    let draft_id = b
+        .save_draft(&Draft {
+            subject: "Later".into(),
+            ..Draft::default()
+        })
+        .await
+        .unwrap();
     assert!(draft_id.starts_with("Drafts:15:"), "{draft_id}");
-    assert!(state.lock().unwrap().folder("Drafts").msgs[0].flags.contains("\\Draft"));
+    assert!(
+        state.lock().unwrap().folder("Drafts").msgs[0]
+            .flags
+            .contains("\\Draft")
+    );
 
     let h = b.test().await;
     assert!(h.ok, "{h:?}");

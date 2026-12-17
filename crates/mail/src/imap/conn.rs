@@ -39,7 +39,11 @@ pub(crate) enum Stream {
 }
 
 impl AsyncRead for Stream {
-    fn poll_read(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
         match self.get_mut() {
             Self::Plain(s) => Pin::new(s).poll_read(cx, buf),
             Self::Tls(s) => Pin::new(s.as_mut()).poll_read(cx, buf),
@@ -48,7 +52,11 @@ impl AsyncRead for Stream {
 }
 
 impl AsyncWrite for Stream {
-    fn poll_write(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
         match self.get_mut() {
             Self::Plain(s) => Pin::new(s).poll_write(cx, buf),
             Self::Tls(s) => Pin::new(s.as_mut()).poll_write(cx, buf),
@@ -168,7 +176,12 @@ impl rustls::client::danger::ServerCertVerifier for NoVerify {
         cert: &CertificateDer<'_>,
         dss: &rustls::DigitallySignedStruct,
     ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls12_signature(message, cert, dss, &self.0.signature_verification_algorithms)
+        rustls::crypto::verify_tls12_signature(
+            message,
+            cert,
+            dss,
+            &self.0.signature_verification_algorithms,
+        )
     }
     fn verify_tls13_signature(
         &self,
@@ -176,7 +189,12 @@ impl rustls::client::danger::ServerCertVerifier for NoVerify {
         cert: &CertificateDer<'_>,
         dss: &rustls::DigitallySignedStruct,
     ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls13_signature(message, cert, dss, &self.0.signature_verification_algorithms)
+        rustls::crypto::verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &self.0.signature_verification_algorithms,
+        )
     }
     fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
         self.0.signature_verification_algorithms.supported_schemes()
@@ -184,8 +202,13 @@ impl rustls::client::danger::ServerCertVerifier for NoVerify {
 }
 
 async fn tls_wrap(ep: &Endpoint, tcp: TcpStream) -> MailResult<Stream> {
-    let name = ServerName::try_from(ep.host.trim_start_matches('[').trim_end_matches(']').to_owned())
-        .map_err(|e| MailError::Config(format!("imap.host `{}`: {e}", ep.host)))?;
+    let name = ServerName::try_from(
+        ep.host
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .to_owned(),
+    )
+    .map_err(|e| MailError::Config(format!("imap.host `{}`: {e}", ep.host)))?;
     let connector = tokio_rustls::TlsConnector::from(tls_config(&ep.host, ep.accept_invalid_certs));
     let tls = connector
         .connect(name, tcp)
@@ -203,11 +226,15 @@ async fn greeting(client: &mut Client<Stream>) -> MailResult<()> {
                 ..
             } = r.parsed()
             {
-                return Err(MailError::Network("the IMAP server refused the connection (BYE)".into()));
+                return Err(MailError::Network(
+                    "the IMAP server refused the connection (BYE)".into(),
+                ));
             }
             Ok(())
         }
-        Ok(None) => Err(MailError::Network("the IMAP server closed the connection".into())),
+        Ok(None) => Err(MailError::Network(
+            "the IMAP server closed the connection".into(),
+        )),
         Err(e) => Err(MailError::Network(e.to_string())),
     }
 }
@@ -229,7 +256,9 @@ async fn open_inner(ep: &Endpoint) -> MailResult<(ImapSession, Caps)> {
             plain
                 .run_command_and_check_ok("STARTTLS", None)
                 .await
-                .map_err(|e| MailError::Network(format!("STARTTLS refused by {}: {e}", ep.server())))?;
+                .map_err(|e| {
+                    MailError::Network(format!("STARTTLS refused by {}: {e}", ep.server()))
+                })?;
             let Stream::Plain(tcp) = plain.into_inner() else {
                 unreachable!("STARTTLS starts from a plain stream")
             };
@@ -263,7 +292,10 @@ async fn open_inner(ep: &Endpoint) -> MailResult<(ImapSession, Caps)> {
         literal_plus: has("LITERAL+") || has("LITERAL-"),
     };
     if has("QRESYNC") && has("ENABLE") {
-        out.qresync = session.run_command_and_check_ok("ENABLE QRESYNC").await.is_ok();
+        out.qresync = session
+            .run_command_and_check_ok("ENABLE QRESYNC")
+            .await
+            .is_ok();
     }
     Ok((session, out))
 }
@@ -290,8 +322,14 @@ pub(crate) struct Conn {
 
 impl Conn {
     /// `SELECT` `wire` unless it already is (or `fresh`, to re-read UIDNEXT/HIGHESTMODSEQ).
-    pub async fn select(&mut self, wire: &str, fresh: bool, condstore: bool) -> MailResult<Mailbox> {
-        if !fresh && let Some((name, mb)) = &self.selected
+    pub async fn select(
+        &mut self,
+        wire: &str,
+        fresh: bool,
+        condstore: bool,
+    ) -> MailResult<Mailbox> {
+        if !fresh
+            && let Some((name, mb)) = &self.selected
             && name == wire
         {
             return Ok(mb.clone());
@@ -303,7 +341,9 @@ impl Conn {
             self.session.select(wire).await
         }
         .map_err(|e| match e {
-            async_imap::error::Error::No(m) => MailError::NotFound(format!("mailbox `{wire}`: {m}")),
+            async_imap::error::Error::No(m) => {
+                MailError::NotFound(format!("mailbox `{wire}`: {m}"))
+            }
             other => imap_err(other),
         })?;
         self.selected = Some((wire.to_owned(), mb.clone()));
@@ -313,23 +353,40 @@ impl Conn {
     /// `APPEND` `bytes` to `wire` with `flags` (`(\Seen)`); the new message's
     /// `(uidvalidity, uid)` when the server answers `APPENDUID` (UIDPLUS). `async-imap`'s own
     /// `append` drops that response code.
-    pub async fn append(&mut self, wire: &str, flags: &str, bytes: &[u8]) -> MailResult<Option<(u32, u32)>> {
+    pub async fn append(
+        &mut self,
+        wire: &str,
+        flags: &str,
+        bytes: &[u8],
+    ) -> MailResult<Option<(u32, u32)>> {
         use async_imap::imap_proto::rfc4315::UidSetMember;
         use async_imap::imap_proto::{Response, ResponseCode, Status};
         use tokio::io::AsyncWriteExt as _;
         let refused = |m: String| MailError::Protocol(format!("APPEND to {wire} refused: {m}"));
         let tag = self
             .session
-            .run_command(format!("APPEND {} {flags} {{{}}}", super::parse::quote(wire), bytes.len()))
+            .run_command(format!(
+                "APPEND {} {flags} {{{}}}",
+                super::parse::quote(wire),
+                bytes.len()
+            ))
             .await
             .map_err(imap_err)?;
         loop {
-            let r = self.session.read_response().await.map_err(|e| MailError::Network(e.to_string()))?;
+            let r = self
+                .session
+                .read_response()
+                .await
+                .map_err(|e| MailError::Network(e.to_string()))?;
             let r = r.ok_or_else(|| MailError::Network("the IMAP connection was closed".into()))?;
             match r.parsed() {
                 Response::Continue(_) => break,
-                Response::Done { tag: t, outcome, .. } if *t == tag => {
-                    return Err(refused(outcome.information.as_deref().unwrap_or("").to_owned()));
+                Response::Done {
+                    tag: t, outcome, ..
+                } if *t == tag => {
+                    return Err(refused(
+                        outcome.information.as_deref().unwrap_or("").to_owned(),
+                    ));
                 }
                 _ => {}
             }
@@ -340,19 +397,31 @@ impl Conn {
         stream.write_all(b"\r\n").await.map_err(io)?;
         stream.flush().await.map_err(io)?;
         loop {
-            let r = self.session.read_response().await.map_err(|e| MailError::Network(e.to_string()))?;
+            let r = self
+                .session
+                .read_response()
+                .await
+                .map_err(|e| MailError::Network(e.to_string()))?;
             let r = r.ok_or_else(|| MailError::Network("the IMAP connection was closed".into()))?;
-            if let Response::Done { tag: t, status, outcome } = r.parsed()
+            if let Response::Done {
+                tag: t,
+                status,
+                outcome,
+            } = r.parsed()
                 && *t == tag
             {
                 if *status != Status::Ok {
-                    return Err(refused(outcome.information.as_deref().unwrap_or("").to_owned()));
+                    return Err(refused(
+                        outcome.information.as_deref().unwrap_or("").to_owned(),
+                    ));
                 }
                 return Ok(match &outcome.code {
-                    Some(ResponseCode::AppendUid(uidvalidity, uids)) => uids.first().map(|m| match m {
-                        UidSetMember::Uid(u) => (*uidvalidity, *u),
-                        UidSetMember::UidRange(r) => (*uidvalidity, *r.start()),
-                    }),
+                    Some(ResponseCode::AppendUid(uidvalidity, uids)) => {
+                        uids.first().map(|m| match m {
+                            UidSetMember::Uid(u) => (*uidvalidity, *u),
+                            UidSetMember::UidRange(r) => (*uidvalidity, *r.start()),
+                        })
+                    }
                     _ => None,
                 });
             }
@@ -457,12 +526,17 @@ impl<'p> Lease<'p> {
     }
 
     pub fn conn(&mut self) -> &mut Conn {
-        self.conn.as_mut().expect("lease holds a connection until finish")
+        self.conn
+            .as_mut()
+            .expect("lease holds a connection until finish")
     }
 
     /// End an operation run under [`OP_TIMEOUT`]: keep the connection when the outcome says it
     /// is still in sync (success, not-found, config), drop it otherwise.
-    pub fn finish<T>(mut self, r: Result<MailResult<T>, tokio::time::error::Elapsed>) -> MailResult<T> {
+    pub fn finish<T>(
+        mut self,
+        r: Result<MailResult<T>, tokio::time::error::Elapsed>,
+    ) -> MailResult<T> {
         let r = r.unwrap_or_else(|_| {
             Err(MailError::Network(format!(
                 "the IMAP server did not answer within {}s",

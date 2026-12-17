@@ -172,7 +172,9 @@ pub(crate) fn role_from_attrs(attrs: &[NameAttribute<'_>]) -> Option<&'static st
 /// Role guessed from a folder's last name segment, for servers without SPECIAL-USE.
 pub(crate) fn role_from_name(name: &str) -> Option<&'static str> {
     match name.trim().to_lowercase().as_str() {
-        "sent" | "sent items" | "sent messages" | "sent mail" | "gesendet" | "envoyés" => Some("sent"),
+        "sent" | "sent items" | "sent messages" | "sent mail" | "gesendet" | "envoyés" => {
+            Some("sent")
+        }
         "drafts" | "draft" | "entwürfe" | "brouillons" => Some("drafts"),
         "trash" | "deleted items" | "deleted messages" | "bin" | "papierkorb" | "corbeille" => {
             Some("trash")
@@ -191,7 +193,9 @@ pub(crate) fn has_attachment(bs: &BodyStructure<'_>) -> bool {
     match bs {
         // multipart/related: the first part is the document, the rest are its resources
         // (inline images), attachments only when they say so.
-        BodyStructure::Multipart { common, bodies, .. } if common.ty.subtype.eq_ignore_ascii_case("related") => {
+        BodyStructure::Multipart { common, bodies, .. }
+            if common.ty.subtype.eq_ignore_ascii_case("related") =>
+        {
             bodies.first().is_some_and(has_attachment)
                 || bodies.iter().skip(1).any(|b| match b {
                     BodyStructure::Multipart { .. } => has_attachment(b),
@@ -208,12 +212,10 @@ pub(crate) fn has_attachment(bs: &BodyStructure<'_>) -> bool {
             .disposition
             .as_ref()
             .is_some_and(|d| d.ty.eq_ignore_ascii_case("attachment")),
-        BodyStructure::Basic { common, .. } | BodyStructure::Message { common, .. } => {
-            !common
-                .disposition
-                .as_ref()
-                .is_some_and(|d| d.ty.eq_ignore_ascii_case("inline"))
-        }
+        BodyStructure::Basic { common, .. } | BodyStructure::Message { common, .. } => !common
+            .disposition
+            .as_ref()
+            .is_some_and(|d| d.ty.eq_ignore_ascii_case("inline")),
     }
 }
 
@@ -226,7 +228,11 @@ fn addresses(a: Option<&mail_parser::Address<'_>>) -> Vec<Address> {
         .filter_map(|x| {
             let email = x.address()?.trim();
             (!email.is_empty()).then(|| Address {
-                name: x.name().map(str::trim).filter(|n| !n.is_empty()).map(str::to_owned),
+                name: x
+                    .name()
+                    .map(str::trim)
+                    .filter(|n| !n.is_empty())
+                    .map(str::to_owned),
                 email: email.to_owned(),
             })
         })
@@ -234,7 +240,12 @@ fn addresses(a: Option<&mail_parser::Address<'_>>) -> Vec<Address> {
 }
 
 fn ids(v: &mail_parser::HeaderValue<'_>) -> Vec<String> {
-    let strip = |s: &str| s.trim().trim_start_matches('<').trim_end_matches('>').to_owned();
+    let strip = |s: &str| {
+        s.trim()
+            .trim_start_matches('<')
+            .trim_end_matches('>')
+            .to_owned()
+    };
     match v {
         mail_parser::HeaderValue::Text(t) => vec![strip(t)],
         mail_parser::HeaderValue::TextList(l) => l.iter().map(|t| strip(t)).collect(),
@@ -277,10 +288,22 @@ pub(crate) fn summary(f: &Fetched<'_>) -> Summary {
             addresses(m.to()),
             m.subject().unwrap_or_default().to_owned(),
             m.date().and_then(to_utc),
-            m.body_preview(256).map(|p| truncate_chars(&p, 256)).unwrap_or_default(),
-            m.attachments().any(|p| !p.is_content_type("message", "delivery-status") && !p.content_disposition().is_some_and(|d| d.is_inline())),
+            m.body_preview(256)
+                .map(|p| truncate_chars(&p, 256))
+                .unwrap_or_default(),
+            m.attachments().any(|p| {
+                !p.is_content_type("message", "delivery-status")
+                    && !p.content_disposition().is_some_and(|d| d.is_inline())
+            }),
         ),
-        None => (Vec::new(), Vec::new(), String::new(), None, String::new(), false),
+        None => (
+            Vec::new(),
+            Vec::new(),
+            String::new(),
+            None,
+            String::new(),
+            false,
+        ),
     };
     Summary {
         id: format_id(f.mailbox, f.uidvalidity, f.uid),
@@ -347,9 +370,9 @@ const EXTRA_HEADERS: &[&str] = &[
 
 /// A full [`Message`] from the complete RFC 5322 bytes.
 pub(crate) fn message(f: &Fetched<'_>) -> MailResult<Message> {
-    let m = MessageParser::default()
-        .parse(f.raw)
-        .ok_or_else(|| MailError::Protocol("the server returned a message that is not MIME".into()))?;
+    let m = MessageParser::default().parse(f.raw).ok_or_else(|| {
+        MailError::Protocol("the server returned a message that is not MIME".into())
+    })?;
     let mut summary = summary(f);
     let secs = sections(&m);
     let text: Vec<String> = m
@@ -386,7 +409,10 @@ pub(crate) fn message(f: &Fetched<'_>) -> MailResult<Message> {
         summary.has_attachment = attachments.iter().any(|a| !a.inline);
     }
     if summary.preview.is_empty() {
-        summary.preview = m.body_preview(256).map(|p| truncate_chars(&p, 256)).unwrap_or_default();
+        summary.preview = m
+            .body_preview(256)
+            .map(|p| truncate_chars(&p, 256))
+            .unwrap_or_default();
     }
     let headers = EXTRA_HEADERS
         .iter()
@@ -401,7 +427,10 @@ pub(crate) fn message(f: &Fetched<'_>) -> MailResult<Message> {
         cc: addresses(m.cc()),
         bcc: addresses(m.bcc()),
         reply_to: addresses(m.reply_to()),
-        message_id: m.message_id().map(|i| vec![i.to_owned()]).unwrap_or_default(),
+        message_id: m
+            .message_id()
+            .map(|i| vec![i.to_owned()])
+            .unwrap_or_default(),
         in_reply_to: ids(m.in_reply_to()),
         references: ids(m.references()),
         sent_at: m.date().and_then(to_utc),
@@ -414,9 +443,9 @@ pub(crate) fn message(f: &Fetched<'_>) -> MailResult<Message> {
 
 /// The decoded bytes of the part numbered `part` (IMAP section) in `raw`.
 pub(crate) fn part_bytes(raw: &[u8], part: &str) -> MailResult<Vec<u8>> {
-    let m = MessageParser::default()
-        .parse(raw)
-        .ok_or_else(|| MailError::Protocol("the server returned a message that is not MIME".into()))?;
+    let m = MessageParser::default().parse(raw).ok_or_else(|| {
+        MailError::Protocol("the server returned a message that is not MIME".into())
+    })?;
     let secs = sections(&m);
     let want = part.trim();
     secs.iter()
@@ -470,9 +499,18 @@ mod tests {
 
     #[test]
     fn search_strings_quote_or_literal() {
-        assert_eq!(search_string(r#"say "hi"\"#, false), (r#""say \"hi\"\\""#.to_owned(), false));
-        assert_eq!(search_string("grüße", true), ("{7+}\r\ngrüße".to_owned(), true));
-        assert_eq!(search_string("grüße", false), ("\"grüße\"".to_owned(), true));
+        assert_eq!(
+            search_string(r#"say "hi"\"#, false),
+            (r#""say \"hi\"\\""#.to_owned(), false)
+        );
+        assert_eq!(
+            search_string("grüße", true),
+            ("{7+}\r\ngrüße".to_owned(), true)
+        );
+        assert_eq!(
+            search_string("grüße", false),
+            ("\"grüße\"".to_owned(), true)
+        );
         assert_eq!(search_string("a\r\nb", false).0, "\"ab\"");
     }
 
@@ -483,8 +521,14 @@ mod tests {
         assert_eq!(role_from_name("Spam"), Some("junk"));
         assert_eq!(role_from_name("Junk Mail"), Some("junk"));
         assert_eq!(role_from_name("Projects"), None);
-        assert_eq!(role_from_attrs(&[NameAttribute::NoInferiors, NameAttribute::Sent]), Some("sent"));
-        assert_eq!(role_from_attrs(&[NameAttribute::Extension("\\Spam".into())]), Some("junk"));
+        assert_eq!(
+            role_from_attrs(&[NameAttribute::NoInferiors, NameAttribute::Sent]),
+            Some("sent")
+        );
+        assert_eq!(
+            role_from_attrs(&[NameAttribute::Extension("\\Spam".into())]),
+            Some("junk")
+        );
     }
 
     const MIXED: &str = "From: Ada <ada@example.com>\r\n\
@@ -538,40 +582,82 @@ JVBERi0xLjQK\r\n\
         let m = message(&fetched(MIXED.as_bytes())).unwrap();
         assert_eq!(m.summary.id, "INBOX:9:3");
         assert_eq!(m.summary.subject, "Grüße");
-        assert_eq!(m.summary.from, vec![Address { name: Some("Ada".into()), email: "ada@example.com".into() }]);
+        assert_eq!(
+            m.summary.from,
+            vec![Address {
+                name: Some("Ada".into()),
+                email: "ada@example.com".into()
+            }]
+        );
         assert_eq!(m.summary.to.len(), 2);
         assert_eq!(m.summary.to[1].name.as_deref(), Some("Carol C"));
         assert_eq!(m.cc, vec![Address::new("dan@example.com")]);
         assert!(m.summary.flagged && !m.summary.seen && m.summary.has_attachment);
-        assert_eq!(m.summary.received_at.to_rfc3339(), "2026-12-15T10:00:00+00:00");
+        assert_eq!(
+            m.summary.received_at.to_rfc3339(),
+            "2026-12-15T10:00:00+00:00"
+        );
         assert_eq!(m.message_id, vec!["m1@example.com"]);
         assert_eq!(m.in_reply_to, vec!["m0@example.com"]);
         assert_eq!(m.references, vec!["a@x", "m0@example.com"]);
-        assert_eq!(m.text.as_deref().map(str::trim), Some("Hello Bob,\r\nsee attached.".trim()));
-        assert_eq!(m.html_as_text, None, "only when there is no text/plain body");
-        let html_only = "From: x@y.z\r\nSubject: H\r\nContent-Type: text/html\r\n\r\n<p>Only <b>HTML</b></p>";
+        assert_eq!(
+            m.text.as_deref().map(str::trim),
+            Some("Hello Bob,\r\nsee attached.".trim())
+        );
+        assert_eq!(
+            m.html_as_text, None,
+            "only when there is no text/plain body"
+        );
+        let html_only =
+            "From: x@y.z\r\nSubject: H\r\nContent-Type: text/html\r\n\r\n<p>Only <b>HTML</b></p>";
         let h = message(&fetched(html_only.as_bytes())).unwrap();
         assert_eq!(h.text, None);
         assert!(h.html_as_text.as_deref().unwrap().contains("Only HTML"));
         assert!(m.summary.preview.starts_with("Hello Bob, see attached."));
-        assert_eq!(m.headers, vec![("List-Unsubscribe".into(), "<mailto:unsub@example.com>".into())]);
+        assert_eq!(
+            m.headers,
+            vec![(
+                "List-Unsubscribe".into(),
+                "<mailto:unsub@example.com>".into()
+            )]
+        );
         assert_eq!(m.attachments.len(), 1);
         let a = &m.attachments[0];
-        assert_eq!((a.part.as_str(), a.name.as_deref(), a.mime.as_str(), a.inline), ("2", Some("report.pdf"), "application/pdf", false));
+        assert_eq!(
+            (
+                a.part.as_str(),
+                a.name.as_deref(),
+                a.mime.as_str(),
+                a.inline
+            ),
+            ("2", Some("report.pdf"), "application/pdf", false)
+        );
         assert_eq!(part_bytes(MIXED.as_bytes(), "2").unwrap(), b"%PDF-1.4\n");
-        assert_eq!(part_bytes(MIXED.as_bytes(), "1.1").unwrap(), b"Hello Bob,\r\nsee attached.");
-        assert!(matches!(part_bytes(MIXED.as_bytes(), "1"), Err(MailError::NotFound(_))));
-        assert!(matches!(part_bytes(MIXED.as_bytes(), "7"), Err(MailError::NotFound(_))));
+        assert_eq!(
+            part_bytes(MIXED.as_bytes(), "1.1").unwrap(),
+            b"Hello Bob,\r\nsee attached."
+        );
+        assert!(matches!(
+            part_bytes(MIXED.as_bytes(), "1"),
+            Err(MailError::NotFound(_))
+        ));
+        assert!(matches!(
+            part_bytes(MIXED.as_bytes(), "7"),
+            Err(MailError::NotFound(_))
+        ));
     }
 
     #[test]
     fn summary_of_a_truncated_single_part_message() {
-        let raw = "From: x@y.z\r\nSubject: Hi\r\nContent-Type: text/plain\r\n\r\nBody text that was cut";
+        let raw =
+            "From: x@y.z\r\nSubject: Hi\r\nContent-Type: text/plain\r\n\r\nBody text that was cut";
         let s = summary(&fetched(raw.as_bytes()));
         assert_eq!(s.subject, "Hi");
         assert_eq!(s.preview, "Body text that was cut");
         assert!(!s.has_attachment);
-        let m = mail_parser::MessageParser::default().parse(raw.as_bytes()).unwrap();
+        let m = mail_parser::MessageParser::default()
+            .parse(raw.as_bytes())
+            .unwrap();
         assert_eq!(sections(&m).get(&0).map(String::as_str), Some("1"));
     }
 }

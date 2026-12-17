@@ -17,7 +17,9 @@ use std::time::Duration;
 
 use mail::config::{ImapConfig, SmtpConfig};
 use mail::imap::ImapBackend;
-use mail::{AccountConfig, AccountKind, Address, AuthKind, Draft, Filter, MailBackend, Page, TlsMode};
+use mail::{
+    AccountConfig, AccountKind, Address, AuthKind, Draft, Filter, MailBackend, Page, TlsMode,
+};
 
 fn env(k: &str) -> String {
     std::env::var(k).unwrap_or_else(|_| panic!("set {k} (see the header of tests/imap_live.rs)"))
@@ -57,11 +59,23 @@ fn account(name: &str, address: String, login: Option<String>) -> AccountConfig 
 #[tokio::test]
 #[ignore = "needs a live IMAP/SMTP server; see the file header"]
 async fn imap_live() {
-    let a_cfg = account("a", env("MAIL_LIVE_A"), std::env::var("MAIL_LIVE_A_LOGIN").ok());
-    let b_cfg = account("b", env("MAIL_LIVE_B"), std::env::var("MAIL_LIVE_B_LOGIN").ok());
+    let a_cfg = account(
+        "a",
+        env("MAIL_LIVE_A"),
+        std::env::var("MAIL_LIVE_A_LOGIN").ok(),
+    );
+    let b_cfg = account(
+        "b",
+        env("MAIL_LIVE_B"),
+        std::env::var("MAIL_LIVE_B_LOGIN").ok(),
+    );
     a_cfg.validate().unwrap();
-    let a = ImapBackend::connect(&a_cfg, &env("MAIL_LIVE_A_PASSWORD")).await.unwrap();
-    let b = ImapBackend::connect(&b_cfg, &env("MAIL_LIVE_B_PASSWORD")).await.unwrap();
+    let a = ImapBackend::connect(&a_cfg, &env("MAIL_LIVE_A_PASSWORD"))
+        .await
+        .unwrap();
+    let b = ImapBackend::connect(&b_cfg, &env("MAIL_LIVE_B_PASSWORD"))
+        .await
+        .unwrap();
     let health = a.test().await;
     assert!(health.ok, "{health:?}");
 
@@ -82,7 +96,17 @@ async fn imap_live() {
     // Delivery is asynchronous: poll B's inbox.
     let mut id = None;
     for _ in 0..30 {
-        let l = b.list("inbox", &Filter::default(), &Page { limit: 20, cursor: None }).await.unwrap();
+        let l = b
+            .list(
+                "inbox",
+                &Filter::default(),
+                &Page {
+                    limit: 20,
+                    cursor: None,
+                },
+            )
+            .await
+            .unwrap();
         if let Some(s) = l.items.iter().find(|s| s.subject == subject) {
             id = Some(s.id.clone());
             break;
@@ -94,23 +118,66 @@ async fn imap_live() {
     assert!(ch.created.contains(&id), "changes since baseline: {ch:?}");
 
     let m = b.get(&id).await.unwrap();
-    assert_eq!(m.text.as_deref().map(str::trim), Some("Hello from the IMAP lane."));
+    assert_eq!(
+        m.text.as_deref().map(str::trim),
+        Some("Hello from the IMAP lane.")
+    );
     assert!(!m.summary.seen, "get must not mark read");
     assert_eq!(m.summary.from[0].email, a_cfg.address);
 
-    let found = b.search(&subject, &Page { limit: 5, cursor: None }).await.unwrap();
+    let found = b
+        .search(
+            &subject,
+            &Page {
+                limit: 5,
+                cursor: None,
+            },
+        )
+        .await
+        .unwrap();
     assert!(found.items.iter().any(|s| s.id == id), "search: {found:?}");
 
-    b.set_flags(std::slice::from_ref(&id), Some(true), Some(true)).await.unwrap();
+    b.set_flags(std::slice::from_ref(&id), Some(true), Some(true))
+        .await
+        .unwrap();
     let m = b.get(&id).await.unwrap();
     assert!(m.summary.seen && m.summary.flagged);
 
     // Move to Junk (every server has one) and find it there.
     b.move_to(std::slice::from_ref(&id), "junk").await.unwrap();
-    let junk = b.list("junk", &Filter::default(), &Page { limit: 20, cursor: None }).await.unwrap();
-    let moved = junk.items.iter().find(|s| s.subject == subject).expect("moved to junk").id.clone();
+    let junk = b
+        .list(
+            "junk",
+            &Filter::default(),
+            &Page {
+                limit: 20,
+                cursor: None,
+            },
+        )
+        .await
+        .unwrap();
+    let moved = junk
+        .items
+        .iter()
+        .find(|s| s.subject == subject)
+        .expect("moved to junk")
+        .id
+        .clone();
 
     b.delete(std::slice::from_ref(&moved)).await.unwrap();
-    let trash = b.list("trash", &Filter::default(), &Page { limit: 20, cursor: None }).await.unwrap();
-    assert!(trash.items.iter().any(|s| s.subject == subject), "deleted to trash");
+    let trash = b
+        .list(
+            "trash",
+            &Filter::default(),
+            &Page {
+                limit: 20,
+                cursor: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(
+        trash.items.iter().any(|s| s.subject == subject),
+        "deleted to trash"
+    );
 }

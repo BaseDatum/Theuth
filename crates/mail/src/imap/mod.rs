@@ -84,7 +84,10 @@ impl ImapBackend {
     /// Connect and sign in to `account.imap` with `password` (the resolved vault secret).
     pub async fn connect(account: &AccountConfig, password: &str) -> MailResult<Self> {
         if account.kind != AccountKind::Imap {
-            return Err(MailError::Config(format!("mail account `{}` is not kind imap", account.name)));
+            return Err(MailError::Config(format!(
+                "mail account `{}` is not kind imap",
+                account.name
+            )));
         }
         if account.auth == AuthKind::Bearer {
             return Err(MailError::Unsupported(NO_BEARER.into()));
@@ -110,7 +113,10 @@ impl ImapBackend {
             pool: Pool::new(endpoint, session, caps),
             smtp: smtp_client,
             from: Address {
-                name: account.display_name.clone().filter(|n| !n.trim().is_empty()),
+                name: account
+                    .display_name
+                    .clone()
+                    .filter(|n| !n.trim().is_empty()),
                 email: account.address.trim().to_owned(),
             },
             smtp_host: smtp.host.trim().to_ascii_lowercase(),
@@ -121,9 +127,16 @@ impl ImapBackend {
     /// Providers that file a copy of SMTP-submitted mail in Sent themselves.
     fn provider_saves_sent(&self) -> bool {
         self.pool.caps().gmail
-            || ["gmail.com", "googlemail.com", "office365.com", "outlook.com", "hotmail.com", "live.com"]
-                .iter()
-                .any(|d| self.smtp_host == *d || self.smtp_host.ends_with(&format!(".{d}")))
+            || [
+                "gmail.com",
+                "googlemail.com",
+                "office365.com",
+                "outlook.com",
+                "hotmail.com",
+                "live.com",
+            ]
+            .iter()
+            .any(|d| self.smtp_host == *d || self.smtp_host.ends_with(&format!(".{d}")))
     }
 
     // ---------------------------------------------------------------------------------------
@@ -131,7 +144,8 @@ impl ImapBackend {
 
     async fn folders(&self, c: &mut Conn, refresh: bool) -> MailResult<Arc<Vec<Folder>>> {
         let mut cache = self.folders.lock().await;
-        if !refresh && let Some((at, f)) = cache.as_ref()
+        if !refresh
+            && let Some((at, f)) = cache.as_ref()
             && at.elapsed() < FOLDER_TTL
         {
             return Ok(f.clone());
@@ -158,7 +172,11 @@ impl ImapBackend {
             let delim = n.delimiter().filter(|d| !d.is_empty());
             let (path, name) = match delim {
                 Some(d) => (
-                    if d == "/" { decoded.clone() } else { decoded.replace(d, "/") },
+                    if d == "/" {
+                        decoded.clone()
+                    } else {
+                        decoded.replace(d, "/")
+                    },
                     decoded.rsplit(d).next().unwrap_or(&decoded).to_owned(),
                 ),
                 None => (decoded.clone(), decoded.clone()),
@@ -188,7 +206,9 @@ impl ImapBackend {
             }
             let guess = out
                 .iter_mut()
-                .filter(|f| f.info.role.is_none() && parse::role_from_name(&f.info.name) == Some(role))
+                .filter(|f| {
+                    f.info.role.is_none() && parse::role_from_name(&f.info.name) == Some(role)
+                })
                 .min_by_key(|f| f.info.path.matches('/').count());
             if let Some(f) = guess {
                 f.info.role = Some(role.to_owned());
@@ -196,7 +216,9 @@ impl ImapBackend {
         }
         out.sort_by(|a, b| {
             let inbox = |f: &Folder| f.info.role.as_deref() != Some("inbox");
-            inbox(a).cmp(&inbox(b)).then_with(|| a.info.path.to_lowercase().cmp(&b.info.path.to_lowercase()))
+            inbox(a)
+                .cmp(&inbox(b))
+                .then_with(|| a.info.path.to_lowercase().cmp(&b.info.path.to_lowercase()))
         });
         let out = Arc::new(out);
         *cache = Some((Instant::now(), out.clone()));
@@ -214,8 +236,15 @@ impl ImapBackend {
             }
         }
         let folders = self.folders(c, false).await?;
-        let known: Vec<&str> = folders.iter().map(|f| f.info.path.as_str()).take(40).collect();
-        Err(MailError::NotFound(format!("mailbox `{arg}`; this account has: {}", known.join(", "))))
+        let known: Vec<&str> = folders
+            .iter()
+            .map(|f| f.info.path.as_str())
+            .take(40)
+            .collect();
+        Err(MailError::NotFound(format!(
+            "mailbox `{arg}`; this account has: {}",
+            known.join(", ")
+        )))
     }
 
     async fn role_folder(&self, c: &mut Conn, role: &str) -> MailResult<Folder> {
@@ -260,8 +289,18 @@ impl ImapBackend {
     }
 
     async fn uid_search(&self, c: &mut Conn, criteria: &str, utf8: bool) -> MailResult<Vec<u32>> {
-        let q = if utf8 { format!("CHARSET UTF-8 {criteria}") } else { criteria.to_owned() };
-        let mut uids: Vec<u32> = c.session.uid_search(q).await.map_err(imap_err)?.into_iter().collect();
+        let q = if utf8 {
+            format!("CHARSET UTF-8 {criteria}")
+        } else {
+            criteria.to_owned()
+        };
+        let mut uids: Vec<u32> = c
+            .session
+            .uid_search(q)
+            .await
+            .map_err(imap_err)?
+            .into_iter()
+            .collect();
         uids.sort_unstable_by(|a, b| b.cmp(a));
         Ok(uids)
     }
@@ -278,8 +317,14 @@ impl ImapBackend {
         if uids.is_empty() {
             return Ok(out);
         }
-        let query = format!("(UID FLAGS INTERNALDATE RFC822.SIZE BODYSTRUCTURE BODY.PEEK[]<0.{SUMMARY_BYTES}>)");
-        let mut stream = c.session.uid_fetch(uid_set(uids), query).await.map_err(imap_err)?;
+        let query = format!(
+            "(UID FLAGS INTERNALDATE RFC822.SIZE BODYSTRUCTURE BODY.PEEK[]<0.{SUMMARY_BYTES}>)"
+        );
+        let mut stream = c
+            .session
+            .uid_fetch(uid_set(uids), query)
+            .await
+            .map_err(imap_err)?;
         while let Some(f) = stream.try_next().await.map_err(imap_err)? {
             let Some(uid) = f.uid else { continue };
             let (seen, flagged) = flags(&f);
@@ -299,8 +344,18 @@ impl ImapBackend {
         Ok(out)
     }
 
-    async fn list_on(&self, c: &mut Conn, mailbox: &str, filter: &Filter, page: &Page) -> MailResult<Listing> {
-        let mailbox = if mailbox.trim().is_empty() { "inbox" } else { mailbox };
+    async fn list_on(
+        &self,
+        c: &mut Conn,
+        mailbox: &str,
+        filter: &Filter,
+        page: &Page,
+    ) -> MailResult<Listing> {
+        let mailbox = if mailbox.trim().is_empty() {
+            "inbox"
+        } else {
+            mailbox
+        };
         let folder = self.resolve(c, mailbox).await?;
         let mb = c.select(&folder.wire, false, false).await?;
         let uv = mb.uid_validity.unwrap_or(0);
@@ -309,10 +364,15 @@ impl ImapBackend {
         let all = self.uid_search(c, &criteria, utf8).await?;
         let total = all.len() as u64;
         let mut candidates = all;
-        if let Some(cur) = page.cursor.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
-            let below: u32 = cur
-                .parse()
-                .map_err(|_| MailError::Config(format!("cursor `{cur}` is not from this mailbox listing")))?;
+        if let Some(cur) = page
+            .cursor
+            .as_deref()
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+        {
+            let below: u32 = cur.parse().map_err(|_| {
+                MailError::Config(format!("cursor `{cur}` is not from this mailbox listing"))
+            })?;
             candidates.retain(|u| *u < below);
         }
         let limit = page.limit.clamp(1, 100) as usize;
@@ -333,7 +393,8 @@ impl ImapBackend {
                 }
             }
         }
-        let next_cursor = (examined < candidates.len() && examined > 0).then(|| candidates[examined - 1].to_string());
+        let next_cursor = (examined < candidates.len() && examined > 0)
+            .then(|| candidates[examined - 1].to_string());
         Ok(Listing {
             items,
             next_cursor,
@@ -347,28 +408,44 @@ impl ImapBackend {
             return Err(MailError::Config("search needs a query".into()));
         }
         let caps = self.pool.caps();
-        let offset: usize = match page.cursor.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
-            Some(cur) => cur
-                .parse()
-                .map_err(|_| MailError::Config(format!("cursor `{cur}` is not from this search")))?,
+        let offset: usize = match page
+            .cursor
+            .as_deref()
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+        {
+            Some(cur) => cur.parse().map_err(|_| {
+                MailError::Config(format!("cursor `{cur}` is not from this search"))
+            })?,
             None => 0,
         };
         let limit = page.limit.clamp(1, 100) as usize;
         let depth = (offset + limit).min(MAX_SEARCH_DEPTH);
         let folders = self.folders(c, false).await?;
-        let all_mail = folders.iter().find(|f| f.info.role.as_deref() == Some("all"));
+        let all_mail = folders
+            .iter()
+            .find(|f| f.info.role.as_deref() == Some("all"));
         // Gmail's All Mail holds every message once; elsewhere search each folder.
         let targets: Vec<&Folder> = match all_mail {
             Some(all) if caps.gmail => vec![all],
-            _ => folders.iter().filter(|f| f.info.role.as_deref() != Some("all")).collect(),
+            _ => folders
+                .iter()
+                .filter(|f| f.info.role.as_deref() != Some("all"))
+                .collect(),
         };
         let (s, utf8) = search_string(query, caps.literal_plus);
-        let criteria = if caps.gmail { format!("X-GM-RAW {s}") } else { format!("TEXT {s}") };
+        let criteria = if caps.gmail {
+            format!("X-GM-RAW {s}")
+        } else {
+            format!("TEXT {s}")
+        };
         let mut total = 0u64;
         // (folder index, uidvalidity, uid, received)
         let mut hits: Vec<(usize, u32, u32, DateTime<Utc>)> = Vec::new();
         for (i, f) in targets.iter().enumerate() {
-            let Ok(mb) = c.select(&f.wire, false, false).await else { continue };
+            let Ok(mb) = c.select(&f.wire, false, false).await else {
+                continue;
+            };
             let uv = mb.uid_validity.unwrap_or(0);
             let mut uids = self.uid_search(c, &criteria, utf8).await?;
             total += uids.len() as u64;
@@ -376,10 +453,16 @@ impl ImapBackend {
             if uids.is_empty() {
                 continue;
             }
-            let mut stream = c.session.uid_fetch(uid_set(&uids), "(UID INTERNALDATE)").await.map_err(imap_err)?;
+            let mut stream = c
+                .session
+                .uid_fetch(uid_set(&uids), "(UID INTERNALDATE)")
+                .await
+                .map_err(imap_err)?;
             while let Some(fe) = stream.try_next().await.map_err(imap_err)? {
                 if let Some(uid) = fe.uid {
-                    let at = fe.internal_date().map_or(DateTime::<Utc>::MIN_UTC, |d| d.with_timezone(&Utc));
+                    let at = fe
+                        .internal_date()
+                        .map_or(DateTime::<Utc>::MIN_UTC, |d| d.with_timezone(&Utc));
                     hits.push((i, uv, uid, at));
                 }
             }
@@ -388,7 +471,11 @@ impl ImapBackend {
         let page_hits: Vec<_> = hits.iter().skip(offset).take(limit).copied().collect();
         let mut by_folder: BTreeMap<usize, (u32, Vec<u32>)> = BTreeMap::new();
         for (i, uv, uid, _) in &page_hits {
-            by_folder.entry(*i).or_insert((*uv, Vec::new())).1.push(*uid);
+            by_folder
+                .entry(*i)
+                .or_insert((*uv, Vec::new()))
+                .1
+                .push(*uid);
         }
         let mut got: HashMap<(usize, u32), Summary> = HashMap::new();
         for (i, (uv, uids)) in by_folder {
@@ -398,9 +485,13 @@ impl ImapBackend {
                 got.insert((i, uid), s);
             }
         }
-        let items: Vec<Summary> = page_hits.iter().filter_map(|(i, _, uid, _)| got.remove(&(*i, *uid))).collect();
+        let items: Vec<Summary> = page_hits
+            .iter()
+            .filter_map(|(i, _, uid, _)| got.remove(&(*i, *uid)))
+            .collect();
         let reached = offset + limit;
-        let next_cursor = ((reached as u64) < total && reached < MAX_SEARCH_DEPTH).then(|| reached.to_string());
+        let next_cursor =
+            ((reached as u64) < total && reached < MAX_SEARCH_DEPTH).then(|| reached.to_string());
         Ok(Listing {
             items,
             next_cursor,
@@ -408,12 +499,19 @@ impl ImapBackend {
         })
     }
 
-    async fn fetch_full(&self, c: &mut Conn, id: &str) -> MailResult<(parse::MsgRef, Folder, FullFetch)> {
+    async fn fetch_full(
+        &self,
+        c: &mut Conn,
+        id: &str,
+    ) -> MailResult<(parse::MsgRef, Folder, FullFetch)> {
         let r = parse_id(id)?;
         let folder = self.open_msg(c, &r).await?;
         let mut stream = c
             .session
-            .uid_fetch(r.uid.to_string(), "(UID FLAGS INTERNALDATE RFC822.SIZE BODYSTRUCTURE BODY.PEEK[])")
+            .uid_fetch(
+                r.uid.to_string(),
+                "(UID FLAGS INTERNALDATE RFC822.SIZE BODYSTRUCTURE BODY.PEEK[])",
+            )
             .await
             .map_err(imap_err)?;
         let mut found = None;
@@ -476,7 +574,13 @@ impl ImapBackend {
         Ok(out)
     }
 
-    async fn set_flags_on(&self, c: &mut Conn, ids: &[String], seen: Option<bool>, flagged: Option<bool>) -> MailResult<()> {
+    async fn set_flags_on(
+        &self,
+        c: &mut Conn,
+        ids: &[String],
+        seen: Option<bool>,
+        flagged: Option<bool>,
+    ) -> MailResult<()> {
         let mut add = Vec::new();
         let mut remove = Vec::new();
         for (flag, v) in [("\\Seen", seen), ("\\Flagged", flagged)] {
@@ -492,7 +596,10 @@ impl ImapBackend {
             for (op, list) in [("+", &add), ("-", &remove)] {
                 if !list.is_empty() {
                     c.session
-                        .run_command_and_check_ok(format!("UID STORE {set} {op}FLAGS.SILENT ({})", list.join(" ")))
+                        .run_command_and_check_ok(format!(
+                            "UID STORE {set} {op}FLAGS.SILENT ({})",
+                            list.join(" ")
+                        ))
                         .await
                         .map_err(imap_err)?;
                 }
@@ -525,8 +632,15 @@ impl ImapBackend {
                 .run_command_and_check_ok(format!("UID STORE {set} +FLAGS.SILENT (\\Deleted)"))
                 .await
                 .map_err(imap_err)?;
-            let expunge = if caps.uidplus { format!("UID EXPUNGE {set}") } else { "EXPUNGE".to_owned() };
-            c.session.run_command_and_check_ok(expunge).await.map_err(imap_err)?;
+            let expunge = if caps.uidplus {
+                format!("UID EXPUNGE {set}")
+            } else {
+                "EXPUNGE".to_owned()
+            };
+            c.session
+                .run_command_and_check_ok(expunge)
+                .await
+                .map_err(imap_err)?;
         }
         Ok(())
     }
@@ -561,9 +675,19 @@ impl ImapBackend {
             }
             let mb = c.select(&folder.wire, true, false).await?;
             // HEADER matches substrings: the bare id finds `<id>` whatever the server stored.
-            let uids = self.uid_search(c, &format!("HEADER Message-ID {}", quote(message_id)), false).await?;
+            let uids = self
+                .uid_search(
+                    c,
+                    &format!("HEADER Message-ID {}", quote(message_id)),
+                    false,
+                )
+                .await?;
             if let Some(uid) = uids.first() {
-                return Ok(Some(format_id(&folder.info.id, mb.uid_validity.unwrap_or(0), *uid)));
+                return Ok(Some(format_id(
+                    &folder.info.id,
+                    mb.uid_validity.unwrap_or(0),
+                    *uid,
+                )));
             }
         }
         Ok(None)
@@ -580,7 +704,9 @@ impl ImapBackend {
         provider_files_it: bool,
     ) -> MailResult<String> {
         let folder = self.role_folder(c, role).await?;
-        if provider_files_it && let Some(id) = self.find_by_message_id(c, &folder, message_id, 6).await? {
+        if provider_files_it
+            && let Some(id) = self.find_by_message_id(c, &folder, message_id, 6).await?
+        {
             return Ok(id);
         }
         if let Some((uidvalidity, uid)) = c.append(&folder.wire, flags, bytes).await? {
@@ -588,7 +714,12 @@ impl ImapBackend {
         }
         self.find_by_message_id(c, &folder, message_id, 5)
             .await?
-            .ok_or_else(|| MailError::Protocol(format!("the copy in {} cannot be found after APPEND", folder.info.path)))
+            .ok_or_else(|| {
+                MailError::Protocol(format!(
+                    "the copy in {} cannot be found after APPEND",
+                    folder.info.path
+                ))
+            })
     }
 
     // ---------------------------------------------------------------------------------------
@@ -601,7 +732,11 @@ impl ImapBackend {
         let uv = mb.uid_validity.unwrap_or(0);
         let next = match mb.uid_next {
             Some(n) => n,
-            None => self.uid_search(c, "ALL", false).await?.first().map_or(1, |u| u + 1),
+            None => self
+                .uid_search(c, "ALL", false)
+                .await?
+                .first()
+                .map_or(1, |u| u + 1),
         };
         let modseq = mb.highest_modseq.filter(|_| caps.condstore);
         let Some(since) = since else {
@@ -618,13 +753,19 @@ impl ImapBackend {
         }
         let mut created: Vec<u32> = Vec::new();
         if next > old_next {
-            created = self.uid_search(c, &format!("UID {old_next}:*"), false).await?;
+            created = self
+                .uid_search(c, &format!("UID {old_next}:*"), false)
+                .await?;
             created.retain(|u| *u >= old_next);
             created.sort_unstable();
         }
         let has_more = created.len() > MAX_CREATED;
         created.truncate(MAX_CREATED);
-        let new_next = if has_more { created.last().map_or(next, |u| u + 1) } else { next.max(old_next) };
+        let new_next = if has_more {
+            created.last().map_or(next, |u| u + 1)
+        } else {
+            next.max(old_next)
+        };
         let mut updated = Vec::new();
         let mut destroyed = Vec::new();
         if let (Some(old), Some(now)) = (old_modseq, modseq)
@@ -636,7 +777,10 @@ impl ImapBackend {
             {
                 let mut stream = c
                     .session
-                    .uid_fetch(format!("1:{}", old_next - 1), format!("(UID FLAGS) (CHANGEDSINCE {old}{vanished})"))
+                    .uid_fetch(
+                        format!("1:{}", old_next - 1),
+                        format!("(UID FLAGS) (CHANGEDSINCE {old}{vanished})"),
+                    )
                     .await
                     .map_err(imap_err)?;
                 while let Some(f) = stream.try_next().await.map_err(imap_err)? {
@@ -655,8 +799,16 @@ impl ImapBackend {
                 }
             }
         }
-        let new_modseq = if has_more { old_modseq } else { modseq.or(old_modseq) };
-        let ids = |v: Vec<u32>| v.into_iter().map(|u| format_id(&inbox.info.id, uv, u)).collect();
+        let new_modseq = if has_more {
+            old_modseq
+        } else {
+            modseq.or(old_modseq)
+        };
+        let ids = |v: Vec<u32>| {
+            v.into_iter()
+                .map(|u| format_id(&inbox.info.id, uv, u))
+                .collect()
+        };
         Ok(Changes {
             created: ids(created),
             updated: ids(updated),
@@ -697,7 +849,11 @@ fn find_folder<'f>(folders: &'f [Folder], arg: &str) -> Option<&'f Folder> {
         .find(|f| f.info.id == arg)
         .or_else(|| folders.iter().find(|f| eq(&f.info.path)))
         .or_else(|| folders.iter().find(|f| eq(&f.info.name)))
-        .or_else(|| folders.iter().find(|f| f.info.role.as_deref().is_some_and(eq)))
+        .or_else(|| {
+            folders
+                .iter()
+                .find(|f| f.info.role.as_deref().is_some_and(eq))
+        })
         .or_else(|| folders.iter().find(|f| f.wire == arg))
 }
 
@@ -710,16 +866,27 @@ fn criteria(filter: &Filter, gmail: bool, literal_plus: bool) -> (String, bool) 
         Some(false) => parts.push("SEEN".to_owned()),
         None => {}
     }
-    if let Some(from) = filter.from.as_deref().map(str::trim).filter(|f| !f.is_empty()) {
+    if let Some(from) = filter
+        .from
+        .as_deref()
+        .map(str::trim)
+        .filter(|f| !f.is_empty())
+    {
         let (s, u) = search_string(from, literal_plus);
         utf8 |= u;
         parts.push(format!("FROM {s}"));
     }
     if let Some(since) = filter.since {
-        parts.push(format!("SINCE {}", parse::imap_date(since.date_naive() - chrono::Days::new(1))));
+        parts.push(format!(
+            "SINCE {}",
+            parse::imap_date(since.date_naive() - chrono::Days::new(1))
+        ));
     }
     if let Some(until) = filter.until {
-        parts.push(format!("BEFORE {}", parse::imap_date(until.date_naive() + chrono::Days::new(2))));
+        parts.push(format!(
+            "BEFORE {}",
+            parse::imap_date(until.date_naive() + chrono::Days::new(2))
+        ));
     }
     if filter.has_attachment == Some(true) {
         parts.push(if gmail {
@@ -749,7 +916,11 @@ fn state(uidvalidity: u32, uidnext: u32, modseq: Option<u64>) -> String {
 }
 
 fn parse_state(s: &str) -> MailResult<(u32, u32, Option<u64>)> {
-    let bad = || MailError::Protocol(format!("cannotCalculateChanges: `{s}` is not an IMAP state of this backend"));
+    let bad = || {
+        MailError::Protocol(format!(
+            "cannotCalculateChanges: `{s}` is not an IMAP state of this backend"
+        ))
+    };
     let mut it = s.trim().split(':');
     let uv = it.next().and_then(|x| x.parse().ok()).ok_or_else(bad)?;
     let next = it.next().and_then(|x| x.parse().ok()).ok_or_else(bad)?;
@@ -791,11 +962,12 @@ impl MailBackend for ImapBackend {
 
     async fn send(&self, draft: &Draft) -> MailResult<String> {
         let composed = compose::compose(&self.from, draft).await?;
-        self.smtp.send(&self.from.email, draft, &composed.wire).await?;
+        self.smtp
+            .send(&self.from.email, draft, &composed.wire)
+            .await?;
         let auto = self.provider_saves_sent();
         let mid = composed.message_id.clone();
-        let filed: MailResult<String> =
-            with_conn!(self, c => self.store_copy(c, "sent", &mid, &composed.stored, "(\\Seen)", auto));
+        let filed: MailResult<String> = with_conn!(self, c => self.store_copy(c, "sent", &mid, &composed.stored, "(\\Seen)", auto));
         // The message is out; never report failure (the caller would send it again).
         Ok(filed.unwrap_or_else(|e| {
             tracing::warn!(target: "mail", "sent, but no copy could be filed in Sent: {e}");
@@ -813,7 +985,12 @@ impl MailBackend for ImapBackend {
         with_conn!(self, c => self.move_to_on(c, ids, mailbox))
     }
 
-    async fn set_flags(&self, ids: &[String], seen: Option<bool>, flagged: Option<bool>) -> MailResult<()> {
+    async fn set_flags(
+        &self,
+        ids: &[String],
+        seen: Option<bool>,
+        flagged: Option<bool>,
+    ) -> MailResult<()> {
         if seen.is_none() && flagged.is_none() {
             return Ok(());
         }
@@ -830,7 +1007,8 @@ impl MailBackend for ImapBackend {
 
     async fn test(&self) -> AccountHealth {
         let server = self.pool.endpoint().server();
-        let listed: MailResult<usize> = async { with_conn!(self, c => async { Ok(self.folders(c, true).await?.len()) }) }.await;
+        let listed: MailResult<usize> =
+            async { with_conn!(self, c => async { Ok(self.folders(c, true).await?.len()) }) }.await;
         let count = match listed {
             Ok(n) => n,
             Err(e) => return AccountHealth::failed(AccountKind::Imap, server, &e),
@@ -879,11 +1057,25 @@ mod tests {
             folder("Sent Items", Some("sent")),
         ];
         assert_eq!(find_folder(&fs, "inbox").unwrap().info.id, "INBOX");
-        assert_eq!(find_folder(&fs, "archive/2026").unwrap().info.id, "Archive/2026");
+        assert_eq!(
+            find_folder(&fs, "archive/2026").unwrap().info.id,
+            "Archive/2026"
+        );
         assert_eq!(find_folder(&fs, "2026").unwrap().info.id, "Archive/2026");
-        assert_eq!(find_folder(&fs, "SENT").unwrap().info.id, "Projects/Sent", "name before role");
-        assert_eq!(find_folder(&fs, "sent items").unwrap().info.id, "Sent Items");
-        assert_eq!(find_folder(&fs, "Archive.2026").unwrap().info.id, "Archive/2026", "wire name last");
+        assert_eq!(
+            find_folder(&fs, "SENT").unwrap().info.id,
+            "Projects/Sent",
+            "name before role"
+        );
+        assert_eq!(
+            find_folder(&fs, "sent items").unwrap().info.id,
+            "Sent Items"
+        );
+        assert_eq!(
+            find_folder(&fs, "Archive.2026").unwrap().info.id,
+            "Archive/2026",
+            "wire name last"
+        );
         assert!(find_folder(&fs, "Nope").is_none());
     }
 
@@ -902,9 +1094,21 @@ mod tests {
             "UNSEEN FROM {4+}\r\nZoë SINCE 09-Dec-2026 BEFORE 14-Dec-2026 HEADER Content-Type \"multipart/mixed\""
         );
         assert!(utf8);
-        assert_eq!(criteria(&Filter::default(), false, false), ("ALL".into(), false));
         assert_eq!(
-            criteria(&Filter { has_attachment: Some(true), unread: Some(false), ..Filter::default() }, true, false).0,
+            criteria(&Filter::default(), false, false),
+            ("ALL".into(), false)
+        );
+        assert_eq!(
+            criteria(
+                &Filter {
+                    has_attachment: Some(true),
+                    unread: Some(false),
+                    ..Filter::default()
+                },
+                true,
+                false
+            )
+            .0,
             "SEEN X-GM-RAW \"has:attachment\""
         );
     }
@@ -927,18 +1131,42 @@ mod tests {
             size: 0,
         };
         assert!(keep(&s, &Filter::default()));
-        assert!(!keep(&s, &Filter { since: Some(at + chrono::Duration::seconds(1)), ..Filter::default() }));
-        assert!(keep(&s, &Filter { until: Some(at), ..Filter::default() }));
-        assert!(!keep(&s, &Filter { has_attachment: Some(true), ..Filter::default() }));
+        assert!(!keep(
+            &s,
+            &Filter {
+                since: Some(at + chrono::Duration::seconds(1)),
+                ..Filter::default()
+            }
+        ));
+        assert!(keep(
+            &s,
+            &Filter {
+                until: Some(at),
+                ..Filter::default()
+            }
+        ));
+        assert!(!keep(
+            &s,
+            &Filter {
+                has_attachment: Some(true),
+                ..Filter::default()
+            }
+        ));
     }
 
     #[test]
     fn change_states_round_trip_and_reject_garbage() {
         assert_eq!(parse_state(&state(7, 42, None)).unwrap(), (7, 42, None));
-        assert_eq!(parse_state(&state(7, 42, Some(9001))).unwrap(), (7, 42, Some(9001)));
+        assert_eq!(
+            parse_state(&state(7, 42, Some(9001))).unwrap(),
+            (7, 42, Some(9001))
+        );
         for bad in ["", "abc", "1", "1:2:x", "1:2:3:4", "Sa1b2"] {
             let e = parse_state(bad).unwrap_err();
-            assert!(e.to_string().contains("cannotCalculateChanges"), "{bad}: {e}");
+            assert!(
+                e.to_string().contains("cannotCalculateChanges"),
+                "{bad}: {e}"
+            );
         }
     }
 

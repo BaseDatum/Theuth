@@ -29,7 +29,10 @@ pub(crate) struct Composed {
 }
 
 fn baddr(a: &Address) -> BAddress<'static> {
-    BAddress::new_address(a.name.clone().filter(|n| !n.trim().is_empty()), a.email.clone())
+    BAddress::new_address(
+        a.name.clone().filter(|n| !n.trim().is_empty()),
+        a.email.clone(),
+    )
 }
 
 fn blist(v: &[Address]) -> BAddress<'static> {
@@ -59,10 +62,14 @@ pub(crate) async fn compose(from: &Address, draft: &Draft) -> MailResult<Compose
                 MAX_ATTACHMENTS / (1024 * 1024)
             )));
         }
-        let name = path
-            .file_name()
-            .map_or_else(|| "attachment".to_owned(), |n| n.to_string_lossy().into_owned());
-        let mime = mime_guess::from_path(path).first_or_octet_stream().essence_str().to_owned();
+        let name = path.file_name().map_or_else(
+            || "attachment".to_owned(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        let mime = mime_guess::from_path(path)
+            .first_or_octet_stream()
+            .essence_str()
+            .to_owned();
         files.push((mime, name, bytes));
     }
     let build = |with_bcc: bool| -> MailResult<Vec<u8>> {
@@ -81,10 +88,20 @@ pub(crate) async fn compose(from: &Address, draft: &Draft) -> MailResult<Compose
         if with_bcc && !draft.bcc.is_empty() {
             b = b.bcc(blist(&draft.bcc));
         }
-        if let Some(r) = draft.in_reply_to.as_deref().map(clean_id).filter(|r| !r.is_empty()) {
+        if let Some(r) = draft
+            .in_reply_to
+            .as_deref()
+            .map(clean_id)
+            .filter(|r| !r.is_empty())
+        {
             b = b.in_reply_to(r);
         }
-        let refs: Vec<String> = draft.references.iter().map(|r| clean_id(r)).filter(|r| !r.is_empty()).collect();
+        let refs: Vec<String> = draft
+            .references
+            .iter()
+            .map(|r| clean_id(r))
+            .filter(|r| !r.is_empty())
+            .collect();
         if !refs.is_empty() {
             b = b.references(refs);
         }
@@ -94,7 +111,8 @@ pub(crate) async fn compose(from: &Address, draft: &Draft) -> MailResult<Compose
         for (mime, name, bytes) in &files {
             b = b.attachment(mime.clone(), name.clone(), bytes.clone());
         }
-        b.write_to_vec().map_err(|e| MailError::Other(format!("could not build the message: {e}")))
+        b.write_to_vec()
+            .map_err(|e| MailError::Other(format!("could not build the message: {e}")))
     };
     Ok(Composed {
         message_id: message_id.clone(),
@@ -104,7 +122,10 @@ pub(crate) async fn compose(from: &Address, draft: &Draft) -> MailResult<Compose
 }
 
 fn clean_id(s: &str) -> String {
-    s.trim().trim_start_matches('<').trim_end_matches('>').to_owned()
+    s.trim()
+        .trim_start_matches('<')
+        .trim_end_matches('>')
+        .to_owned()
 }
 
 /// Map a lettre error: 5.3.x / 535 are credential problems, other replies are the server's word.
@@ -166,7 +187,10 @@ impl Smtp {
     pub async fn check(&self) -> MailResult<()> {
         match self.transport.test_connection().await {
             Ok(true) => Ok(()),
-            Ok(false) => Err(MailError::Network(format!("SMTP {}: no answer", self.server))),
+            Ok(false) => Err(MailError::Network(format!(
+                "SMTP {}: no answer",
+                self.server
+            ))),
             Err(e) => Err(smtp_err(&self.server, e)),
         }
     }
@@ -178,7 +202,10 @@ impl Smtp {
                 .parse::<LettreAddress>()
                 .map_err(|e| MailError::Config(format!("`{a}` is not a valid address: {e}")))
         };
-        let to = draft.recipients().map(|a| parse(&a.email)).collect::<MailResult<Vec<_>>>()?;
+        let to = draft
+            .recipients()
+            .map(|a| parse(&a.email))
+            .collect::<MailResult<Vec<_>>>()?;
         if to.is_empty() {
             return Err(MailError::Config("the message has no recipients".into()));
         }
@@ -219,12 +246,17 @@ mod tests {
         let stored = String::from_utf8_lossy(&c.stored);
         assert!(!wire.contains("secret@example.com"));
         assert!(stored.contains("secret@example.com"));
-        let m = mail_parser::MessageParser::default().parse(&c.wire).unwrap();
+        let m = mail_parser::MessageParser::default()
+            .parse(&c.wire)
+            .unwrap();
         assert_eq!(m.subject(), Some("Grüße"));
         assert_eq!(m.message_id(), Some(c.message_id.as_str()));
         assert_eq!(m.in_reply_to().as_text(), Some("orig@example.com"));
         assert_eq!(m.references().as_text_list().map(<[_]>::len), Some(2));
-        assert_eq!(m.from().unwrap().first().unwrap().address(), Some("me@example.org"));
+        assert_eq!(
+            m.from().unwrap().first().unwrap().address(),
+            Some("me@example.org")
+        );
         assert_eq!(m.attachment_count(), 1);
         assert_eq!(m.attachment(0).unwrap().contents(), b"attached text");
         assert_eq!(m.body_text(0).as_deref(), Some("Hello"));
@@ -237,7 +269,10 @@ mod tests {
             attachments: vec!["relative.txt".into()],
             ..Draft::default()
         };
-        let err = compose(&Address::new("me@example.org"), &draft).await.err().unwrap();
+        let err = compose(&Address::new("me@example.org"), &draft)
+            .await
+            .err()
+            .unwrap();
         assert!(matches!(err, MailError::Config(_)), "{err}");
     }
 }
