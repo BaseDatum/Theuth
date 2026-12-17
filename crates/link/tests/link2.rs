@@ -403,6 +403,7 @@ fn responder_refuses_link1_for_v2_confirmed_device_but_allows_unconfirmed_with_m
         last_seen_ms: 0,
         revoked_ms: None,
         push: None,
+        widget_push: None,
         mlkem_pub: Some(device.mlkem.as_ref().unwrap().public_b64()),
         v2_confirmed_ms: None,
         mldsa_pub: None,
@@ -638,12 +639,13 @@ async fn devices_store_persists_mlkem_pub_and_v2_confirmed() {
         last_seen_ms: 0,
         revoked_ms: None,
         push: None,
+        widget_push: None,
         mlkem_pub: Some(pk_b64.clone()),
         v2_confirmed_ms: None,
         mldsa_pub: None,
         v3_confirmed_ms: None,
     };
-    store.apply(&Op::PutDevice(row.clone())).await.unwrap();
+    store.apply(&Op::PutDevice(Box::new(row.clone()))).await.unwrap();
     let devices = Devices::open(store.clone()).await;
     let loaded = devices.by_id(&row.id).unwrap();
     assert_eq!(loaded.mlkem_pub.as_deref(), Some(pk_b64.as_str()));

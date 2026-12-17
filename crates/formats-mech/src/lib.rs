@@ -7,6 +7,7 @@
 mod meshio;
 mod model;
 mod step;
+mod stepgeom;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -169,8 +170,8 @@ fn colors(parts: &[&Part], color_by: &str) -> Vec<[f32; 4]> {
         .iter()
         .enumerate()
         .map(|(i, p)| match color_by {
-            "material" => p.color.unwrap_or_else(|| palette(i)),
-            _ => palette(i),
+            "part" => palette(i),
+            _ => p.color.unwrap_or_else(|| palette(i)),
         })
         .collect()
 }
@@ -248,18 +249,6 @@ fn views(args: &Value) -> Result<Vec<String>, FmtError> {
         }
     }
     Ok(v)
-}
-
-/// Invisible zero-area triangles at the eight corners of `lo..hi`, so two renders share one camera framing.
-fn frame_mesh(lo: [f32; 3], hi: [f32; 3]) -> formats::mesh::Mesh {
-    let corners = (0..8).map(|i| [0, 1, 2].map(|k| if i >> k & 1 == 1 { hi[k] } else { lo[k] }));
-    formats::mesh::Mesh {
-        name: "frame".into(),
-        positions: corners.flat_map(|c| [c, c, c]).collect(),
-        normals: None,
-        indices: Vec::new(),
-        color: Some([1.0, 1.0, 1.0, 0.0]),
-    }
 }
 
 fn part_row(key: &str, p: &Part, s: &Stats, count: Option<usize>) -> Value {
@@ -368,8 +357,8 @@ fn render_props() -> Value {
             "oneOf": [{"type": "string", "enum": ["iso", "top", "front", "right", "all"]},
                       {"type": "array", "items": {"type": "string", "enum": ["iso", "top", "front", "right"]}}]},
         "width": {"type": "integer", "minimum": 200, "maximum": 4096, "default": 1600, "description": "PNG width in pixels."},
-        "color_by": {"type": "string", "enum": ["part", "material"], "default": "part",
-            "description": "part: a distinct colour per part; material: the file's material colours (parts without one get a distinct colour)."}
+        "color_by": {"type": "string", "enum": ["file", "part"], "default": "file",
+            "description": "file: the file's own colours (STEP presentation styles, glTF/OBJ/3MF materials), parts without one get a distinct palette colour; part: a distinct palette colour per part. 'material' is accepted as an alias of 'file'."}
     })
 }
 
@@ -541,6 +530,9 @@ impl Format for Mech {
                     if let Some(m) = &p.material {
                         row["material"] = json!(m);
                     }
+                    if let Some(c) = p.color {
+                        row["color"] = json!(hex(c));
+                    }
                     parts.push(row);
                 }
                 summary.insert("parts".into(), Value::Array(parts));
@@ -600,7 +592,7 @@ impl Format for Mech {
         let l = self.load(ctx, path, args, true, true)?;
         let sel = select(&l.scene, args)?;
         let parts: Vec<&Part> = sel.iter().map(|(_, p)| *p).collect();
-        let cols = colors(&parts, args.get("color_by").and_then(Value::as_str).unwrap_or("part"));
+        let cols = colors(&parts, args.get("color_by").and_then(Value::as_str).unwrap_or("file"));
         let mut outputs = Vec::new();
         let w = width(args);
         let base = stem(path);
@@ -622,7 +614,7 @@ impl Format for Mech {
             .iter()
             .zip(&cols)
             .take(ctx.max_rows)
-            .map(|((k, _), c)| json!({"key": k, "rgb": format!("#{:02x}{:02x}{:02x}", (c[0] * 255.0) as u8, (c[1] * 255.0) as u8, (c[2] * 255.0) as u8)}))
+            .map(|((k, p), c)| json!({"key": k, "rgb": hex(*c), "from_file": p.color.is_some()}))
             .collect();
         let all: Vec<&Part> = parts.clone();
         let s = stats(&all);
@@ -646,7 +638,7 @@ impl Format for Mech {
         let l = self.load(ctx, path, args, true, true)?;
         let sel = select(&l.scene, args)?;
         let parts: Vec<&Part> = sel.iter().map(|(_, p)| *p).collect();
-        let cols = colors(&parts, args.get("color_by").and_then(Value::as_str).unwrap_or("material"));
+        let cols = colors(&parts, args.get("color_by").and_then(Value::as_str).unwrap_or("file"));
         let base = stem(path);
         let out = ctx.out_path(&base, &to);
         let sub = Scene { parts: parts.iter().map(|p| (*p).clone()).collect(), units: l.scene.units };
@@ -809,17 +801,27 @@ impl Format for Mech {
             let (lo_b, hi_b) = bbox32(&tb);
             let lo = [0, 1, 2].map(|i| lo_a[i].min(lo_b[i]));
             let hi = [0, 1, 2].map(|i| hi_a[i].max(hi_b[i]));
+            let by_part = args.get("color_by").and_then(Value::as_str) == Some("part");
             for (role, keys, parts) in [("before", &ka, &all_a), ("after", &kb, &all_b)] {
-                let cols: Vec<[f32; 4]> = keys.iter().map(|k| key_color[k.as_str()]).collect();
-                let mut meshes = to_meshes(parts, &cols, 1.0, false);
-                meshes.push(frame_mesh(lo, hi));
+                let cols: Vec<[f32; 4]> = keys
+                    .iter()
+                    .zip(parts.iter())
+                    .map(|(k, p)| if by_part { key_color[k.as_str()] } else { p.color.unwrap_or(key_color[k.as_str()]) })
+                    .collect();
+                let meshes = to_meshes(parts, &cols, 1.0, false);
                 let out = ctx.out_path(&format!("{}-{role}", stem(if role == "before" { a } else { b })), "png");
-                formats::mesh::render_png(&meshes, &out, &view, w)?;
+                let frame = lo.iter().chain(&hi).all(|v| v.is_finite()).then_some((lo, hi));
+                formats::mesh::render_png_framed(&meshes, &out, &view, w, frame)?;
                 outputs.push(Output::file(out).with_role(role));
             }
         }
         Ok(OpResult { summary: Value::Object(summary), outputs, truncated })
     }
+}
+
+fn hex(c: [f32; 4]) -> String {
+    let b = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    format!("#{:02x}{:02x}{:02x}", b(c[0]), b(c[1]), b(c[2]))
 }
 
 fn bbox32(s: &Stats) -> ([f32; 3], [f32; 3]) {

@@ -757,6 +757,7 @@ mod tests {
             web: None,
             oauth: Arc::new(oauth),
             claims: Arc::default(),
+            widgets: Arc::default(),
             proxy_hops: 0,
             tls: false,
         };
@@ -870,6 +871,7 @@ mod tests {
             web: None,
             oauth: oauth.clone(),
             claims: Arc::default(),
+            widgets: Arc::default(),
             proxy_hops: 0,
             tls: false,
         };
@@ -1257,6 +1259,7 @@ mod tests {
             web: None,
             oauth: oauth.clone(),
             claims: Arc::default(),
+            widgets: Arc::default(),
             proxy_hops: 0,
             tls: false,
         };

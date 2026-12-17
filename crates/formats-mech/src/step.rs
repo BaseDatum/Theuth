@@ -576,48 +576,115 @@ pub fn mesh_schema() -> Value {
 /// worker finishes in the background, bounded by `max_triangles`).
 pub fn mesh(bytes: &[u8], opts: &MeshOpts, ctx: &Ctx) -> Result<Scene, FmtError> {
     ctx.check_deadline()?;
-    let o = stepmesh::Options {
-        linear_deflection: opts.linear_deflection,
-        angular_deflection: opts.angular_deflection,
-        max_triangles: Some(opts.max_triangles),
-        max_boundary_gap: opts.max_boundary_gap,
-    };
     let owned = bytes.to_vec();
+    let opts = opts.clone();
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::Builder::new()
         .name("stepmesh".into())
         .spawn(move || {
-            let _ = tx.send(stepmesh::read_step(&owned, &o));
+            let _ = tx.send(mesh_now(&owned, &opts));
         })
         .map_err(FmtError::Io)?;
     let wait = ctx.deadline.saturating_duration_since(std::time::Instant::now());
-    let result = match rx.recv_timeout(wait) {
+    match rx.recv_timeout(wait) {
         Ok(r) => r,
-        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => return Err(FmtError::Timeout),
-        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-            return Err(FmtError::Other("STEP tessellation worker panicked".into()));
-        }
-    };
-    let m = result.map_err(|e| match e {
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err(FmtError::Timeout),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err(FmtError::Other("STEP tessellation worker panicked".into())),
+    }
+}
+
+fn mesh_err(e: stepmesh::Error) -> FmtError {
+    match e {
         stepmesh::Error::TriangleLimit { count, limit } => FmtError::TooLarge(format!(
             "tessellation needs {count}+ triangles (limit {limit}); raise linear_deflection or max_triangles"
         )),
         stepmesh::Error::NotStep | stepmesh::Error::Syntax { .. } => FmtError::Parse(e.to_string()),
         other => FmtError::Other(format!("STEP tessellation failed: {other}")),
-    })?;
-    ctx.check_deadline()?;
-    let parts = m
-        .solids
-        .into_iter()
-        .enumerate()
-        .map(|(i, s)| Part {
-            name: s.name.filter(|n| !n.is_empty()).unwrap_or_else(|| format!("solid {}", i + 1)),
-            positions: s.positions,
-            triangles: s.triangles,
-            color: None,
-            material: None,
-        })
-        .collect();
+    }
+}
+
+fn part_name(name: Option<String>, i: usize) -> String {
+    name.filter(|n| !n.is_empty()).unwrap_or_else(|| format!("solid {}", i + 1))
+}
+
+/// Advanced B-rep solids through stepmesh; FACETED_BREP solids through [`stepgeom::mesh_faceted`]. Colours from
+/// the file's presentation styles.
+fn mesh_now(bytes: &[u8], opts: &MeshOpts) -> Result<Scene, FmtError> {
+    use crate::stepgeom;
+    let x = p21::parse(bytes).map_err(p21_err)?;
+    let colours = stepgeom::solid_colours(&x);
+    let faceted = stepgeom::faceted_ids(&x);
+    let mut parts = Vec::new();
+    if faceted.is_empty() {
+        let o = stepmesh::Options {
+            linear_deflection: opts.linear_deflection,
+            angular_deflection: opts.angular_deflection,
+            max_triangles: Some(opts.max_triangles),
+            max_boundary_gap: opts.max_boundary_gap,
+        };
+        let m = stepmesh::read_step(bytes, &o).map_err(mesh_err)?;
+        // Same traversal as read_step: solid i is placement i. Without a match, no file colours.
+        let placed = stepgeom::placements(&x).ok().filter(|p| p.len() == m.solids.len()).unwrap_or_default();
+        for (i, s) in m.solids.into_iter().enumerate() {
+            parts.push(Part {
+                name: part_name(s.name, i),
+                positions: s.positions,
+                triangles: s.triangles,
+                color: placed.get(i).and_then(|p| colours.get(&p.brep).copied()),
+                material: None,
+            });
+        }
+    } else {
+        let y = stepgeom::as_manifold(&x, &faceted);
+        let mut placed = match stepgeom::placements(&y) {
+            Ok(p) => p,
+            Err(stepmesh::Error::NoGeometry) => Vec::new(),
+            Err(e) => return Err(mesh_err(e)),
+        };
+        if placed.is_empty() {
+            // Faceted solids outside any shape representation: mesh them where they are, in mm.
+            let mut ids: Vec<u64> = faceted.iter().copied().collect();
+            ids.sort();
+            placed = ids
+                .into_iter()
+                .map(|brep| stepgeom::Placed {
+                    brep,
+                    units: stepmesh::internals::Units { length_mm: 1.0, angle_rad: 1.0 },
+                    transform: stepmesh::internals::Transform::identity(),
+                    name: None,
+                })
+                .collect();
+        }
+        if let Some(p) = placed.iter().find(|p| !faceted.contains(&p.brep)) {
+            return Err(FmtError::Unsupported(format!(
+                "file mixes FACETED_BREP with advanced B-rep solids (#{}); only one kind per file is meshed",
+                p.brep
+            )));
+        }
+        let mut cache: HashMap<(u64, u64), stepgeom::SolidMesh> = HashMap::new();
+        let mut total = 0usize;
+        for (i, p) in placed.into_iter().enumerate() {
+            let key = (p.brep, p.units.length_mm.to_bits());
+            let (pos, tris) = match cache.entry(key) {
+                std::collections::hash_map::Entry::Occupied(o) => o.into_mut(),
+                std::collections::hash_map::Entry::Vacant(v) => v.insert(
+                    stepgeom::mesh_faceted(&x, p.brep, p.units.length_mm)
+                        .map_err(|e| FmtError::Other(format!("FACETED_BREP #{}: {e}", p.brep)))?,
+                ),
+            };
+            total += tris.len();
+            if total > opts.max_triangles {
+                return Err(FmtError::TooLarge(format!("{total}+ triangles exceed max_triangles {}", opts.max_triangles)));
+            }
+            parts.push(Part {
+                name: part_name(p.name, i),
+                positions: pos.iter().map(|&q| p.transform.apply(q)).collect(),
+                triangles: tris.clone(),
+                color: colours.get(&p.brep).copied(),
+                material: None,
+            });
+        }
+    }
     Ok(Scene { parts, units: "mm" })
 }
 

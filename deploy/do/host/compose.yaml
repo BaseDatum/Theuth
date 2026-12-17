@@ -89,11 +89,15 @@ services:
       # Optional: the DigitalOcean OAuth app for cloud-node sign-in (design doc 224); empty → /oauth/digitalocean/* 503.
       THEUTH_DO_OAUTH_CLIENT_ID: ${THEUTH_DO_OAUTH_CLIENT_ID:-}
       THEUTH_DO_OAUTH_CLIENT_SECRET: ${THEUTH_DO_OAUTH_CLIENT_SECRET:-}
-      # Optional: mobile push notifications (design doc 42, docs/push-setup.md). Absent key files disable only that route.
+      # Optional: mobile push notifications (design doc 42, docs/push-setup.md, T-822 widgets). Absent key files disable only that route.
       THEUTH_RELAY_APNS_KEY: /run/secrets/theuth-relay/apns.p8
       THEUTH_RELAY_APNS_KEY_ID: ${THEUTH_RELAY_APNS_KEY_ID:-}
       THEUTH_RELAY_APNS_TEAM: ${THEUTH_RELAY_APNS_TEAM:-}
       THEUTH_RELAY_APNS_TOPICS: ${THEUTH_RELAY_APNS_TOPICS:-io.theuth.ios}
+      # Optional: separate sandbox APNs .p8 key for dev/Xcode builds when the primary key is production-only.
+      THEUTH_RELAY_APNS_SANDBOX_KEY: /run/secrets/theuth-relay/apns-sandbox.p8
+      THEUTH_RELAY_APNS_SANDBOX_KEY_ID: ${THEUTH_RELAY_APNS_SANDBOX_KEY_ID:-}
+      THEUTH_RELAY_APNS_SANDBOX_TEAM: ${THEUTH_RELAY_APNS_SANDBOX_TEAM:-}
       THEUTH_RELAY_FCM_CREDENTIALS: /run/secrets/theuth-relay/fcm.json
       THEUTH_RELAY_FCM_PACKAGES: ${THEUTH_RELAY_FCM_PACKAGES:-io.theuth.android}
       THEUTH_RELAY_PUSH_KEY: ${THEUTH_RELAY_PUSH_KEY:-}

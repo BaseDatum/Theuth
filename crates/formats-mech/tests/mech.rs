@@ -249,6 +249,55 @@ fn step_args_schemas_describe_every_property() {
     }
 }
 
+#[test]
+fn step_faceted_brep_with_file_colours() {
+    let r = reg();
+    let (_d, c) = ctx();
+    let p = fx("IDC-Header_2x05_P1.27mm_Vertical.stp");
+    let f = fmt(&r, &p, "step");
+    let s = f.inspect(&c, &p, &json!({})).unwrap().summary;
+    assert!(s.get("mesh_error").is_none(), "{}", s["mesh_error"]);
+    assert_eq!(s["brep_solids_defined"], 17);
+    assert_eq!(s["part_count"], 17);
+    assert_eq!(s["totals"]["watertight"], true, "{}", s["totals"]);
+    assert!(s["totals"]["volume"].as_f64().unwrap() > 0.0);
+    let parts = s["parts"].as_array().unwrap();
+    // KiCad model: a dark body and gold pins from STYLED_ITEM → COLOUR_RGB.
+    let colours: std::collections::BTreeSet<&str> = parts.iter().filter_map(|p| p["color"].as_str()).collect();
+    assert_eq!(parts.iter().filter(|p| p["color"].is_string()).count(), 17);
+    assert!(colours.contains("#1f1f1f"), "{colours:?}");
+    assert!(colours.len() >= 2, "{colours:?}");
+    let res = f.render(&c, &p, &json!({"width": 800})).unwrap();
+    let legend = res.summary["legend"].as_array().unwrap();
+    assert!(legend.iter().all(|l| l["from_file"] == true));
+    let png = res.outputs.iter().find(|o| o.kind == OutputKind::Image).unwrap();
+    assert_eq!(png_size(&png.path).0, 800);
+    let by_part = f.render(&c, &p, &json!({"width": 800, "color_by": "part", "glb": false})).unwrap();
+    assert_eq!(by_part.summary["legend"][0]["rgb"], "#4e79a7");
+}
+
+#[test]
+fn step_faceted_without_representation_reports_gap() {
+    let r = reg();
+    let (_d, c) = ctx();
+    let p = fx("gapped-tetrahedron.stp");
+    let s = fmt(&r, &p, "step").inspect(&c, &p, &json!({})).unwrap().summary;
+    assert!(s.get("mesh_error").is_none(), "{}", s["mesh_error"]);
+    assert_eq!(s["totals"]["triangles"], 4);
+    // One corner is 1e-6 mm off: the shell does not close.
+    assert_eq!(s["totals"]["watertight"], false);
+    assert!(s["totals"]["volume"].is_null());
+}
+
+#[test]
+fn step_nist_styled_solid_colour() {
+    let r = reg();
+    let (_d, c) = ctx();
+    let p = fx("nist_ctc_01_asme1_ap242-e1.stp");
+    let s = fmt(&r, &p, "step").inspect(&c, &p, &json!({})).unwrap().summary;
+    assert!(s["parts"][0]["color"].is_string(), "{}", s["parts"]);
+}
+
 // ---------------- glTF ----------------
 
 #[test]

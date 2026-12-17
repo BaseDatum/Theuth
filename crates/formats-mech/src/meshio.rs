@@ -162,7 +162,7 @@ pub fn load_gltf(path: &Path, ctx: &Ctx) -> Result<(Scene, GltfInfo), FmtError> 
                     name,
                     positions,
                     triangles: tris,
-                    color: Some(color),
+                    color: material.index().map(|_| color),
                     material: material.name().map(str::to_string).or_else(|| material.index().map(|i| format!("material {i}"))),
                 });
             }

@@ -10,6 +10,7 @@ description = "Mechanical CAD and mesh formats (STEP, glTF/GLB, OBJ, STL, 3MF) f
 formats = { path = "../formats" }
 serde_json = { workspace = true }
 stepmesh = "=0.2.0"
+spade = "2.15"
 flate2 = { workspace = true }
 gltf = { version = "1.4", default-features = false, features = ["utils", "names"] }
 tobj = "4.0"

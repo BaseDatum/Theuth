@@ -59,10 +59,11 @@ pub mod state;
 pub mod store;
 pub mod types;
 pub mod uplink;
+pub mod widgets;
 
 pub use claim::ClaimPairing;
 pub use conn::RecordChannel;
-pub use devices::PushReg;
+pub use devices::{PushReg, WidgetPushReg};
 pub use types::*;
 
 use devices::Devices;
@@ -113,6 +114,8 @@ pub struct LinkActor {
     push_seeded: bool,
     /// Per-device 30/h push rate cap (42 §5.6).
     push_buckets: push::PushRateLimiter,
+    /// Per-device Apple WidgetKit push budget and trailing-edge coalescer (T-822).
+    widget_push_budget: widgets::WidgetPushBudget,
 }
 
 /// Terminal-mode answer when the uplink is off.
@@ -464,6 +467,7 @@ impl Message<Revoke> for LinkActor {
             }
             st.devices.remove(&m.id);
             self.push_buckets.remove(&m.id);
+            self.widget_push_budget.remove(&m.id);
         }
         self.ctx
             .rt
@@ -491,6 +495,7 @@ impl Message<DeleteDevice> for LinkActor {
             st.devices.delete(&m.id).is_some_and(|r| r.active())
         };
         self.push_buckets.remove(&m.id);
+        self.widget_push_budget.remove(&m.id);
         if was_active {
             self.ctx
                 .rt
@@ -518,6 +523,7 @@ impl LinkActor {
             for id in &active_ids {
                 st.devices.remove(id);
                 self.push_buckets.remove(id);
+                self.widget_push_budget.remove(id);
             }
             active_ids
         };
@@ -705,6 +711,307 @@ impl Message<SetPush> for LinkActor {
     }
 }
 
+impl Message<SetWidgetPush> for LinkActor {
+    type Reply = Result<PushState, PushRegisterError>;
+
+    async fn handle(&mut self, m: SetWidgetPush, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        let (changed, state) = {
+            let mut st = self.ctx.lock();
+            let Some(row_id) = st.devices.by_key(&m.key).map(|r| r.id.clone()) else {
+                return Err(PushRegisterError {
+                    code: rpc_core::UNAUTHORIZED,
+                    message: "unknown or revoked device".into(),
+                });
+            };
+            let widget_reg = match m.reg {
+                Some(reg) => {
+                    let on_mesh = st.mesh_conns.values().any(|c| c.device == Some(m.key));
+                    let on_engine = st.conns.values().any(|c| c.device == Some(m.key));
+                    let via = if on_mesh {
+                        st.mesh_identity
+                            .as_ref()
+                            .or(st.identity.as_ref())
+                            .map(|i| i.id.clone())
+                    } else if on_engine {
+                        st.identity
+                            .as_ref()
+                            .or(st.mesh_identity.as_ref())
+                            .map(|i| i.id.clone())
+                    } else {
+                        st.mesh_identity
+                            .as_ref()
+                            .or(st.identity.as_ref())
+                            .map(|i| i.id.clone())
+                    };
+                    let Some(via) = via else {
+                        return Err(PushRegisterError {
+                            code: rpc_core::ASK_FAILED,
+                            message: "no link identity available".into(),
+                        });
+                    };
+                    Some(push::validate_widget_registration(reg, via, identity::now_ms())?)
+                }
+                None => None,
+            };
+            let changed = st
+                .devices
+                .set_widget_push(&row_id, widget_reg)
+                .ok_or_else(|| PushRegisterError {
+                    code: rpc_core::UNAUTHORIZED,
+                    message: "unknown or revoked device".into(),
+                })?;
+            let state = PushState {
+                enabled: st.cfg.push,
+                relay_push: st
+                    .active_push_uplink()
+                    .is_some_and(|u| u.caps & uplink::CAP_PUSH != 0),
+            };
+            (changed, state)
+        };
+        if changed {
+            self.ctx.rt.publish(LinkEvent::DevicesChanged).await;
+        }
+        Ok(state)
+    }
+}
+
+impl Message<widgets::PutWidgetSnapshot> for LinkActor {
+    type Reply = Result<widgets::PutSnapshotReport, widgets::WidgetMailboxError>;
+
+    async fn handle(
+        &mut self,
+        m: widgets::PutWidgetSnapshot,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        if !widgets::is_valid_widget_id(&m.widget_id) {
+            return Err(widgets::WidgetMailboxError::InvalidWidgetId(m.widget_id));
+        }
+        if m.bytes.len() > widgets::MAX_PLAINTEXT_BYTES {
+            return Err(widgets::WidgetMailboxError::SnapshotTooLarge {
+                len: m.bytes.len(),
+                max: widgets::MAX_PLAINTEXT_BYTES,
+            });
+        }
+
+        struct Target {
+            device_id: String,
+            device_pub: [u8; 32],
+            engine_priv: [u8; 32],
+            widget_push: Option<WidgetPushReg>,
+        }
+
+        let (relay_url, push_enabled, uplink, targets) = {
+            let st = self.ctx.lock();
+            let serve_mesh = self.mesh_ready && self.follower.holding;
+            let eng = st.identity.as_ref();
+            let mesh = st.mesh_identity.as_ref().filter(|_| serve_mesh);
+            let mut targets = Vec::new();
+            for r in st.devices.rows() {
+                let via = r
+                    .widget_push
+                    .as_ref()
+                    .map(|w| w.via.as_str())
+                    .or_else(|| r.push.as_ref().map(|p| p.via.as_str()));
+                let id_for_dev = match via {
+                    Some(v) if mesh.is_some_and(|m| m.id == v) => mesh,
+                    Some(v) if eng.is_some_and(|e| e.id == v) => eng,
+                    Some(_) => None, // belongs to mesh hub we do not currently hold
+                    None => mesh.or(eng),
+                };
+                if let Some(id) = id_for_dev {
+                    targets.push(Target {
+                        device_id: r.id.clone(),
+                        device_pub: r.key,
+                        engine_priv: id.private,
+                        widget_push: r.widget_push.clone(),
+                    });
+                }
+            }
+            (
+                st.cfg.relay.clone(),
+                st.cfg.push,
+                st.active_push_uplink().cloned(),
+                targets,
+            )
+        };
+
+        let mut report = widgets::PutSnapshotReport::default();
+        if targets.is_empty() {
+            return Ok(report);
+        }
+
+        let client = widgets::WidgetMailboxClient::new(&relay_url)?;
+        let can_push = push_enabled
+            && uplink
+                .as_ref()
+                .is_some_and(|u| u.caps & uplink::CAP_PUSH != 0);
+
+        for target in targets {
+            let keys = match widgets::MailboxKeys::derive_engine(
+                &target.engine_priv,
+                &target.device_pub,
+            ) {
+                Ok(k) => k,
+                Err(e) => {
+                    tracing::warn!(device = %target.device_id, err = %e, "widgets: key derivation failed");
+                    report.upload_failed += 1;
+                    continue;
+                }
+            };
+            // Always upload the latest encrypted snapshot to the relay mailbox first so
+            // timeline refreshes and coalesced pushes read the freshest state.
+            if let Err(e) = client.put_encrypted(&keys, &m.widget_id, &m.bytes).await {
+                tracing::debug!(
+                    device = %target.device_id,
+                    widget = %m.widget_id,
+                    err = %e,
+                    "widgets: mailbox upload failed"
+                );
+                report.upload_failed += 1;
+                continue;
+            }
+            report.uploaded += 1;
+
+            let Some(wp) = target.widget_push.as_ref() else {
+                continue;
+            };
+            if !can_push {
+                continue;
+            }
+            let Some(up) = uplink.as_ref() else {
+                continue;
+            };
+            let now = tokio::time::Instant::now();
+            match self.widget_push_budget.decide(&target.device_id, now) {
+                widgets::PushDecision::SendNow => {
+                    if let Some(payload) = push::encode_widget_push_payload(&target.device_id, wp)
+                        && up
+                            .out
+                            .try_send(uplink::frame(uplink::OP_PUSH, 0, &payload))
+                            .is_ok()
+                    {
+                        report.pushed += 1;
+                    }
+                }
+                widgets::PushDecision::CoalesceAfter(delay) => {
+                    report.coalesced += 1;
+                    let me = ctx.actor_ref().clone();
+                    let dev_id = target.device_id.clone();
+                    tokio::spawn(async move {
+                        tokio::time::sleep(delay).await;
+                        let _ = me
+                            .tell(widgets::FlushWidgetPush { device_id: dev_id })
+                            .await;
+                    });
+                }
+                widgets::PushDecision::Coalesced => {
+                    report.coalesced += 1;
+                }
+                widgets::PushDecision::BudgetExceeded => {
+                    tracing::debug!(
+                        device = %target.device_id,
+                        widget = %m.widget_id,
+                        "widgets: Apple push budget exceeded; keeping latest snapshot in mailbox"
+                    );
+                    report.budget_dropped += 1;
+                }
+            }
+        }
+
+        Ok(report)
+    }
+}
+
+impl Message<widgets::FlushWidgetPush> for LinkActor {
+    type Reply = ();
+
+    async fn handle(&mut self, m: widgets::FlushWidgetPush, _: &mut Context<Self, ()>) {
+        if !self
+            .widget_push_budget
+            .flush(&m.device_id, tokio::time::Instant::now())
+        {
+            return;
+        }
+        let send_target = {
+            let st = self.ctx.lock();
+            if !st.cfg.push {
+                return;
+            }
+            let Some(up) = st.active_push_uplink().cloned() else {
+                return;
+            };
+            if up.caps & uplink::CAP_PUSH == 0 {
+                return;
+            }
+            let Some(wp) = st
+                .devices
+                .by_id(&m.device_id)
+                .and_then(|r| r.widget_push.clone())
+            else {
+                return;
+            };
+            (up, wp)
+        };
+        let (up, wp) = send_target;
+        if let Some(payload) = push::encode_widget_push_payload(&m.device_id, &wp) {
+            let _ = up
+                .out
+                .try_send(uplink::frame(uplink::OP_PUSH, 0, &payload));
+        }
+    }
+}
+
+impl Message<widgets::DeleteWidgetSnapshot> for LinkActor {
+    type Reply = Result<usize, widgets::WidgetMailboxError>;
+
+    async fn handle(
+        &mut self,
+        m: widgets::DeleteWidgetSnapshot,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        if !widgets::is_valid_widget_id(&m.widget_id) {
+            return Err(widgets::WidgetMailboxError::InvalidWidgetId(m.widget_id));
+        }
+        let (relay_url, targets) = {
+            let st = self.ctx.lock();
+            let serve_mesh = self.mesh_ready && self.follower.holding;
+            let eng = st.identity.as_ref();
+            let mesh = st.mesh_identity.as_ref().filter(|_| serve_mesh);
+            let mut targets = Vec::new();
+            for r in st.devices.rows() {
+                let via = r
+                    .widget_push
+                    .as_ref()
+                    .map(|w| w.via.as_str())
+                    .or_else(|| r.push.as_ref().map(|p| p.via.as_str()));
+                let id_for_dev = match via {
+                    Some(v) if mesh.is_some_and(|m| m.id == v) => mesh,
+                    Some(v) if eng.is_some_and(|e| e.id == v) => eng,
+                    Some(_) => None,
+                    None => mesh.or(eng),
+                };
+                if let Some(id) = id_for_dev {
+                    targets.push((r.key, id.private));
+                }
+            }
+            (st.cfg.relay.clone(), targets)
+        };
+        if targets.is_empty() {
+            return Ok(0);
+        }
+        let client = widgets::WidgetMailboxClient::new(&relay_url)?;
+        let mut deleted = 0usize;
+        for (device_pub, engine_priv) in targets {
+            if let Ok(keys) = widgets::MailboxKeys::derive_engine(&engine_priv, &device_pub)
+                && client.delete(&keys, &m.widget_id).await.is_ok()
+            {
+                deleted += 1;
+            }
+        }
+        Ok(deleted)
+    }
+}
+
 impl Message<SetPushEnabled> for LinkActor {
     type Reply = Result<(), String>;
 
@@ -814,20 +1121,30 @@ impl Message<PushGone> for LinkActor {
     async fn handle(&mut self, m: PushGone, _: &mut Context<Self, ()>) {
         let cleared = {
             let mut st = self.ctx.lock();
-            let target = st.devices.rows().find_map(|r| {
+            let alert_target = st.devices.rows().find_map(|r| {
                 let p = r.push.as_ref()?;
                 (push::push_tag(&r.id, &p.token) == m.tag).then(|| (r.id.clone(), r.name.clone()))
             });
-            if let Some((id, name)) = target {
+            if let Some((id, name)) = alert_target {
                 let _ = st.devices.set_push(&id, None);
-                Some(name)
+                Some((name, "alert"))
             } else {
-                None
+                let widget_target = st.devices.rows().find_map(|r| {
+                    let wp = r.widget_push.as_ref()?;
+                    (push::widget_push_tag(&r.id, &wp.token) == m.tag)
+                        .then(|| (r.id.clone(), r.name.clone()))
+                });
+                if let Some((id, name)) = widget_target {
+                    let _ = st.devices.set_widget_push(&id, None);
+                    Some((name, "widget"))
+                } else {
+                    None
+                }
             }
         };
-        if let Some(name) = cleared {
+        if let Some((name, kind)) = cleared {
             tracing::debug!(
-                "push: {}'s token is gone ({})",
+                "push: {}'s {kind} token is gone ({})",
                 name,
                 push::gone_reason_name(m.reason)
             );
@@ -936,6 +1253,7 @@ impl runtime::Plugin for LinkPlugin {
             pushed: HashSet::new(),
             push_seeded: false,
             push_buckets: push::PushRateLimiter::default(),
+            widget_push_budget: widgets::WidgetPushBudget::default(),
         };
         if enabled {
             actor.start_uplink();

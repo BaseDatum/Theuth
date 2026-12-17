@@ -5,6 +5,8 @@
 | `assembly_two_boxes.step`, `box.step`, `box_inch.step`, `box_with_hole.step`, `fillet_box.step`, `torus.step`, `external_reference.step` | stepmesh 0.2.0 test fixtures (AP214, generated with CadQuery/OpenCascade), <https://github.com/serdarvaran/stepmesh/tree/main/tests/fixtures> | MIT OR Apache-2.0 |
 | `nist_ctc_01_asme1_ap242-e1.stp` | NIST MBE PMI Combined Test Case 1 (AP242, mm), via <https://github.com/cadmpeg/cadmpeg/tree/main/corpus/nist-pmi/step>; original <https://www.nist.gov/document/nist-pmi-step-files> | Public domain (17 U.S.C. §105, NIST) |
 | `nist_ftc_09_asme1_rd.stpz` | NIST MBE PMI Fully-toleranced Test Case 9 (AP203, inch), same source; gzip-compressed here to exercise `.stpz` | Public domain (17 U.S.C. §105, NIST) |
+| `IDC-Header_2x05_P1.27mm_Vertical.stp` | KiCad 3D model (AP214, 18 FACETED_BREP solids with STYLED_ITEM colours), <https://github.com/MuratovAS/KiCadLibrary/blob/master/MAS_3DModel/IDC-Header_2x05_P1.27mm_Vertical.stp> | Apache-2.0 |
+| `gapped-tetrahedron.stp` | Lince laboratory data (bare FACETED_BREP, one vertex 1e-6 mm off), <https://github.com/lince-social/lince/blob/main/crates/laboratory/data/gapped-tetrahedron.stp> | MIT |
 | `Box.glb` | Khronos glTF-Sample-Assets, <https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/Box> | CC-BY-4.0 (© 2017 Cesium) |
 | `TriangleWithoutIndices.gltf` | Khronos glTF-Sample-Assets, <https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/TriangleWithoutIndices> | CC0-1.0 |
 | `cornell_box.obj`, `cornell_box.mtl`, `cornell_box2.mtl` | tobj test data, <https://github.com/Twinklebear/tobj/tree/master/obj> | MIT |
