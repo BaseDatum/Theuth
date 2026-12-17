@@ -22,21 +22,25 @@ pub enum Resource {
     Outlook,
     /// Teams presence (`https://presence.teams.microsoft.com`).
     Presence,
+    /// Microsoft Teams' Substrate API (`https://substrate.office.com`): a bearer token a pinned
+    /// Teams-on-the-web page sends there (meeting transcripts and recordings, TEAMS-TOKENS.md).
+    Teams,
 }
 
 impl Resource {
-    /// The serde name: `graph` | `outlook` | `presence`.
+    /// The serde name: `graph` | `outlook` | `presence` | `teams`.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Graph => "graph",
             Self::Outlook => "outlook",
             Self::Presence => "presence",
+            Self::Teams => "teams",
         }
     }
 
     /// Every resource, in a fixed order.
-    pub const ALL: [Self; 3] = [Self::Graph, Self::Outlook, Self::Presence];
+    pub const ALL: [Self; 4] = [Self::Graph, Self::Outlook, Self::Presence, Self::Teams];
 }
 
 impl std::fmt::Display for Resource {
