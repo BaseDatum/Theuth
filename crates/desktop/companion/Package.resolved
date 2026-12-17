@@ -1,5 +1,5 @@
 {
-  "originHash" : "f7e046dc32a02a85d8a61e20f1d14950bad7091167bec1ee41615629354b159c",
+  "originHash" : "ea487add4086ef67bca65516d214aa59cdd02fae6cdf61efb0da45c1dfad14b5",
   "pins" : [
     {
       "identity" : "equatable",
@@ -31,8 +31,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/sindresorhus/KeyboardShortcuts",
       "state" : {
-        "revision" : "70caa8dea43e2d273cd5ab78885d7eff01df550c",
-        "version" : "1.10.0"
+        "revision" : "772133d9dbe800fdac0473226822994c5c162c58",
+        "version" : "3.1.0"
       }
     },
     {
@@ -58,8 +58,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/swiftlang/swift-syntax.git",
       "state" : {
-        "revision" : "4799286537280063c85a32f09884cfbca301b1a1",
-        "version" : "602.0.0"
+        "revision" : "79e4b74a295b6eb74a8b585e3a39d29e70c1dbd1",
+        "version" : "603.0.2"
       }
     },
     {
@@ -67,7 +67,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/microsoft/SwiftStreamingMarkdown",
       "state" : {
-        "revision" : "5f7c04e0558df6146f90d482edb62cb456986bda"
+        "revision" : "95bb755a9b23a1aea8682b9ebc912cb72b176c95"
       }
     },
     {

@@ -6,7 +6,7 @@
 # proxies block it from containers).
 #   just iroh-relay-docker-push            # tag = pinned version
 #   docker build -f deploy/relay/Dockerfile.iroh-relay -t theuth-iroh-relay .   (after the recipe fetched the tarballs)
-FROM --platform=$BUILDPLATFORM debian:bookworm-slim AS unpack
+FROM --platform=$BUILDPLATFORM debian:trixie-slim AS unpack
 ARG TARGETARCH
 ARG IROH_RELAY_VERSION=1.2.0
 COPY deploy/relay/.iroh-relay/ /tarballs/
@@ -15,7 +15,7 @@ RUN set -eu; \
     mkdir -p /out && tar -xzf "/tarballs/iroh-relay-v${IROH_RELAY_VERSION}-${triple}.tar.gz" -C /out && \
     find /out -type f -name iroh-relay -exec mv {} /out/iroh-relay \; && chmod +x /out/iroh-relay
 
-FROM debian:bookworm-slim
+FROM debian:trixie-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
 COPY --from=unpack /out/iroh-relay /usr/local/bin/iroh-relay
 COPY deploy/relay/iroh-relay.toml /etc/iroh-relay.toml

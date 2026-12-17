@@ -27,27 +27,27 @@
     <Version>$(TheuthVersion)</Version>
   </PropertyGroup>
 
-  <!-- Windows App SDK 2.5.1 as the trimmed component set (D1, R2 — never the Microsoft.WindowsAppSDK meta package,
+  <!-- Windows App SDK 2.7.2 as the trimmed component set (D1, R2 — never the Microsoft.WindowsAppSDK meta package,
        which drags ~38 MB of ML: onnxruntime.dll + DirectML.dll). Pinned here so every wave builds the same bits.
-       InteractiveExperiences is pinned at 2.1.9 because WinUI 2.3.9 asks for >= 2.1.8, which nuget.org never had (NU1603 in A2). -->
+       Since 2.6 every component carries the release version, so the five move as one set (the 2.7.2 meta nuspec's deps). -->
   <PropertyGroup>
-    <WasdkWinUIVersion>2.3.9</WasdkWinUIVersion>
-    <WasdkFoundationVersion>2.3.12</WasdkFoundationVersion>
-    <WasdkBaseVersion>2.0.4</WasdkBaseVersion>
-    <WasdkInteractiveExperiencesVersion>2.1.9</WasdkInteractiveExperiencesVersion>
+    <WasdkWinUIVersion>2.7.2</WasdkWinUIVersion>
+    <WasdkFoundationVersion>2.7.2</WasdkFoundationVersion>
+    <WasdkBaseVersion>2.7.2</WasdkBaseVersion>
+    <WasdkInteractiveExperiencesVersion>2.7.2</WasdkInteractiveExperiencesVersion>
     <!-- Download-only: the five deployment/insights files toasts need are extracted from its runtime MSIX (§2 C2b, §5.7). -->
-    <WasdkRuntimeVersion>2.5.1</WasdkRuntimeVersion>
+    <WasdkRuntimeVersion>2.7.2</WasdkRuntimeVersion>
   </PropertyGroup>
 
   <!-- W2: Win32 interop source generator (tray, rail styles, hotkeys) for src/Theuth.Companion. -->
   <PropertyGroup>
-    <CsWin32Version>0.3.358</CsWin32Version>
+    <CsWin32Version>0.3.371</CsWin32Version>
   </PropertyGroup>
 
   <!-- W4: NAudio.Wasapi (D7, R2-4) — the microphone for the Ask bar's live dictation. -->
   <PropertyGroup>
-    <NAudioWasapiVersion>3.1.0</NAudioWasapiVersion>
+    <NAudioWasapiVersion>3.3.0</NAudioWasapiVersion>
     <!-- 149 WW3 R3: Concentus (pure managed Opus decoder, MIT) for the companion's speech playback. -->
-    <ConcentusVersion>2.2.2</ConcentusVersion>
+    <ConcentusVersion>2.2.3</ConcentusVersion>
   </PropertyGroup>
 </Project>
