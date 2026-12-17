@@ -555,4 +555,51 @@ mod push_feed_tests {
         assert_eq!(note2.subtitle.as_deref(), Some("core"));
         assert_eq!(note2.body.as_deref(), Some("bash: cargo test -p link"));
     }
+
+    /// Every alert-bearing kind keeps its session (the chat a push tap opens) and, for
+    /// `needs_you`, its attention id (what an attention-only tap opens in the Inbox).
+    #[test]
+    fn keeps_session_and_attention_for_every_alerting_kind() {
+        let needs_you = [
+            (AttentionKind::Approval, "approval:1"),
+            (AttentionKind::Ask, "ask:1"),
+            (AttentionKind::Decision, "decision:t1:d1"),
+            (AttentionKind::Review, "review:t1"),
+            (AttentionKind::Blocked, "blocked:t1"),
+            (AttentionKind::Hire, "hire:amy"),
+            (AttentionKind::Handoff, "handoff:1"),
+            (AttentionKind::Secret, "secret:1"),
+            (AttentionKind::Resume, "resume:s:1"),
+            (AttentionKind::Budget, "budget:cap"),
+            (AttentionKind::Home, "node:e2"),
+            (AttentionKind::ContactFirst, "contact_first:1"),
+        ];
+        for (kind, id) in needs_you {
+            let mut it = item_with(kind, AlertClass::NeedsYou, None);
+            it.id = id.into();
+            it.session = Some("sess-9".into());
+            let note = alert_note_of(&it).unwrap();
+            assert_eq!(note.event, link::push::EVENT_NEEDS_YOU, "{id}");
+            assert_eq!(note.session.as_deref(), Some("sess-9"), "{id}");
+            assert_eq!(note.attention.as_deref(), Some(id), "{id}");
+
+            // No session (a task review with no chat, a home item): attention-only.
+            it.session = None;
+            let bare = alert_note_of(&it).unwrap();
+            assert_eq!(bare.session, None, "{id}");
+            assert_eq!(bare.attention.as_deref(), Some(id), "{id}");
+        }
+
+        let mut finished = item_with(
+            AttentionKind::Finished,
+            AlertClass::Finished,
+            Some(StopOutcome::Failed),
+        );
+        finished.id = "finished:sess-9:3".into();
+        finished.session = Some("sess-9".into());
+        let note = alert_note_of(&finished).unwrap();
+        assert_eq!(note.event, link::push::EVENT_TURN_FAILED);
+        assert_eq!(note.session.as_deref(), Some("sess-9"));
+        assert_eq!(note.attention, None);
+    }
 }

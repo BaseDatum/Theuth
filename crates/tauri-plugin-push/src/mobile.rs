@@ -70,10 +70,16 @@ mod android_bridge {
             tracing::warn!("push: failed to attach Android push-token listener: {err}");
         }
 
-        // Forward Kotlin `trigger("push-tapped", ...)` through the cold-start event buffer.
+        // Forward Kotlin `trigger("push-tapped", {action, category, session, ...})` through the
+        // cold-start event buffer with the tap's routing metadata.
         let tap_app = app.clone();
-        let tap_channel = IpcChannel::new(move |_body| {
-            tap_app.state::<EventBuffer>().on_tap(&tap_app, crate::models::PushTapPayload::default());
+        let tap_channel = IpcChannel::new(move |body| {
+            let raw = match body {
+                InvokeResponseBody::Json(raw) => raw,
+                InvokeResponseBody::Raw(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+            };
+            let payload = crate::models::parse_android_tap_payload(&raw);
+            tap_app.state::<EventBuffer>().on_tap(&tap_app, payload);
             Ok(())
         });
         if let Err(err) = handle.run_mobile_plugin::<()>(

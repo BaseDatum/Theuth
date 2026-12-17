@@ -1438,7 +1438,15 @@ pub fn derive(inputs: &Inputs, states: &HashMap<String, State>, now_ms: u64) -> 
                     out.push(AttentionItem {
                         task: Some(t.id.clone()),
                         agent: owner_agent.clone(),
-                        session: session.clone(),
+                        // A task with no working session: the escalation's ask card names the
+                        // session it was raised on (question id = this `decision:` key).
+                        session: session.clone().or_else(|| {
+                            inputs
+                                .asks
+                                .iter()
+                                .find(|a| a.questions.iter().any(|q| q.id == **d))
+                                .map(|a| a.session.to_string())
+                        }),
                         decision: Some((*d).clone()),
                         packet: packet.map(|p| p.key.clone()),
                         priority,
@@ -1627,6 +1635,8 @@ pub fn derive(inputs: &Inputs, states: &HashMap<String, State>, now_ms: u64) -> 
                 .unwrap_or(now_ms);
             out.push(AttentionItem {
                 agent: Some(name.clone()),
+                // Like hire: the agent's open desk is its session, so a push tap opens that chat.
+                session: a.desk.clone(),
                 ..item(
                     format!("budget:{name}"),
                     AttentionKind::Budget,
@@ -6232,6 +6242,51 @@ mod tests {
         let sessions: Vec<_> = items.iter().map(|i| i.session.as_deref()).collect();
         // 207 §3: the decision (600) first, then the yours-to-do items longest-waiting first.
         assert_eq!(sessions, [Some("work-1"), None, Some("work-2")]);
+    }
+
+    #[test]
+    fn sessionless_decision_and_budget_items_take_the_session_that_exists() {
+        // A decision escalated from a session while the task had no checkout: the ask card's
+        // session (question id = the `decision:` key) is where a push tap should land.
+        let ops = tasks::Owner::Agent("ops".into());
+        let parked = task(
+            "rollout",
+            tasks::TaskState::Blocked,
+            ops,
+            &["decision:d9"],
+            None,
+            50,
+        );
+        let raised_on = runtime::SessionId::new();
+        let mut card = ask(raised_on, &[("Ship it?", &["yes", "no"])]);
+        card.questions[0].id = "decision:d9".into();
+        // A budget-paused agent with an open desk.
+        let mut capped = agent(
+            "cap",
+            AgentStatus::Paused,
+            "10 USD/month".parse().unwrap(),
+            10.0,
+            None,
+            true,
+        );
+        capped.desk = Some("desk-cap".into());
+        let inputs = Inputs {
+            tasks: vec![parked],
+            asks: vec![card],
+            agents: vec![capped],
+            ..Default::default()
+        };
+        let items = derive(&inputs, &HashMap::new(), 100);
+        let session_of = |prefix: &str| {
+            items
+                .iter()
+                .find(|i| i.id.starts_with(prefix))
+                .unwrap_or_else(|| panic!("no {prefix} item"))
+                .session
+                .clone()
+        };
+        assert_eq!(session_of("decision:"), Some(raised_on.to_string()));
+        assert_eq!(session_of("budget:cap"), Some("desk-cap".to_owned()));
     }
 
     #[test]

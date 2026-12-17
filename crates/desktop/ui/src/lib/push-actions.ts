@@ -4,7 +4,10 @@
 //   via native iOS `AVAudioSession(.playback)` (`ios_audio_play`) or web audio fallback.
 // - `theuth.call_me` (from `theuth.needs_you`): opens the existing Talk call UI (`/talk/$session`)
 //   and starts the existing call flow with `open_with: { kind: 'needs_you', attention }`.
-// - Default notification tap with `session` metadata: switches to the target engine and opens `/c/$session`.
+// - Default notification tap with `session` metadata: switches to the target engine and opens `/c/$session`
+//   (a `needs_you` item with a chat opens the chat: approvals, asks and decisions answer inline there).
+// - Default tap with only an `attention` id (a task review, decision or approval with no chat): opens
+//   that Inbox item (`theuth://attention/<id>`).
 
 import { invoke } from '@tauri-apps/api/core'
 import { notify as toast } from '@/lib/notify'
@@ -41,6 +44,8 @@ export type SpeakLastOutcome =
 export interface PushActionDeps {
   navigateChat: (sessionId: string) => void
   navigateTalk: (sessionId: string) => void
+  /** Open one Inbox item (`/attention/$id`), for `needs_you` alerts that have no chat. */
+  navigateAttention: (attentionId: string) => void
   startCall: (engineId: string, sessionId: string, openWith?: TalkOpenWith) => Promise<void>
   playAudioB64?: (audioB64: string, mime?: string) => Promise<void>
   fetchAudioUrl?: (url: string, headers?: Record<string, string>) => Promise<{ bytes: Uint8Array; mime?: string }>
@@ -259,7 +264,8 @@ export async function stopNativeReadAloud(): Promise<void> {
  * Execute an interactive push notification tap/action:
  * - `theuth.call_me`: switch engine, open `/talk/$session`, and start the Talk call with `open_with`.
  * - `theuth.read_aloud`: switch engine, open `/c/$session`, call `session_speak_last`, and play audio.
- * - Default tap: switch engine and open `/c/$session` (or scan foreground alerts when zero-metadata).
+ * - Default tap: switch engine and open `/c/$session`; with no session but an `attention` id, open that
+ *   Inbox item; with neither, scan foreground alerts.
  */
 export async function handlePushTapAction(
   payload: PushTapPayload,
@@ -342,13 +348,20 @@ export async function handlePushTapAction(
     return
   }
 
-  // 3. Default tap on notification body: open target chat if session is known
+  // 3. Default tap on notification body: open target chat if session is known. A `needs_you` item
+  //    with both a chat and an attention id opens the chat, where its card is answered inline.
   if (payload.session) {
     deps.navigateChat(payload.session)
     return
   }
 
-  // 4. Legacy / zero-metadata fallback
+  // 4. Attention-only `needs_you` (task review, decision, approval without a chat): open the Inbox item.
+  if (payload.attention) {
+    deps.navigateAttention(payload.attention)
+    return
+  }
+
+  // 5. Legacy / zero-metadata fallback
   if (!targetEngineId) {
     await scanAndSwitchOnForeground()
   }

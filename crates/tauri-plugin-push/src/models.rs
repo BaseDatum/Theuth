@@ -87,7 +87,7 @@ fn json_string_field(obj: &serde_json::Map<String, serde_json::Value>, key: &str
 
 /// Build a [`PushTapPayload`] from an action identifier, notification category, and the
 /// decoded `userInfo["theuth"]` JSON object (if present).
-#[cfg_attr(not(any(target_os = "ios", test)), allow(dead_code))]
+#[cfg_attr(not(any(mobile, test)), allow(dead_code))]
 pub(crate) fn parse_push_tap_payload(
     action: Option<&str>,
     category: Option<&str>,
@@ -102,6 +102,23 @@ pub(crate) fn parse_push_tap_payload(
         attention: obj.and_then(|m| json_string_field(m, "attention")),
         engine: obj.and_then(|m| json_string_field(m, "engine")),
     }
+}
+
+/// Build a [`PushTapPayload`] from the Android `push-tapped` plugin event body: the flat JSON object
+/// `io.theuth.push.PushPlugin` builds from the tap intent extras (`{ action, category, session,
+/// turn, attention, engine }`, FCM data values). A missing `action` is a body tap (`"default"`);
+/// a body that is not a JSON object yields a bare default tap.
+#[cfg_attr(not(any(target_os = "android", test)), allow(dead_code))]
+pub(crate) fn parse_android_tap_payload(raw: &str) -> PushTapPayload {
+    let json = serde_json::from_str::<serde_json::Value>(raw).ok();
+    let obj = json.as_ref().and_then(|v| v.as_object());
+    let action = obj.and_then(|m| json_string_field(m, "action"));
+    let category = obj.and_then(|m| json_string_field(m, "category"));
+    parse_push_tap_payload(
+        Some(action.as_deref().unwrap_or(ACTION_DEFAULT)),
+        category.as_deref(),
+        json.as_ref(),
+    )
 }
 
 /// Platform push registration token returned by `plugin:push|register` and emitted on `push-token`.
@@ -334,6 +351,44 @@ mod tests {
         assert!(is_theuth_category(CATEGORY_NEEDS_YOU));
         assert!(is_theuth_category(CATEGORY_TURN_FAILED));
         assert!(!is_theuth_category("other.category"));
+    }
+
+    #[test]
+    fn android_tap_payload_matches_ios_shape() {
+        // `PushPlugin.kt` event body for a "Call me" action tap (FCM data values are strings).
+        let call_me = parse_android_tap_payload(
+            r#"{"action":"theuth.call_me","category":"theuth.needs_you","session":"sess-123","turn":"42","attention":"attn-9","engine":"eng-abc"}"#,
+        );
+        assert_eq!(
+            call_me,
+            parse_push_tap_payload(
+                Some(ACTION_CALL_ME),
+                Some(CATEGORY_NEEDS_YOU),
+                Some(
+                    &json!({"session": "sess-123", "turn": 42, "attention": "attn-9", "engine": "eng-abc"})
+                ),
+            )
+        );
+
+        // A body tap without `action` (legacy system-built notification) is `default`; blanks drop.
+        round_trip(
+            &parse_android_tap_payload(
+                r#"{"category":"theuth.needs_you","session":"  ","attention":"decision:t1:k","enc":"x"}"#,
+            ),
+            json!({
+                "action": "default",
+                "category": "theuth.needs_you",
+                "attention": "decision:t1:k"
+            }),
+        );
+
+        // An empty or malformed body still opens the app as a bare default tap.
+        let bare = PushTapPayload {
+            action: Some(ACTION_DEFAULT.into()),
+            ..PushTapPayload::default()
+        };
+        assert_eq!(parse_android_tap_payload("{}"), bare);
+        assert_eq!(parse_android_tap_payload(""), bare);
     }
 
     #[test]
