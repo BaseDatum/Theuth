@@ -51,9 +51,9 @@ use std::time::Duration;
 #[cfg(not(target_os = "ios"))]
 use futures::StreamExt as _;
 #[cfg(not(target_os = "ios"))]
-use iroh_gossip::TopicId;
+use iroh_gossip::Event as GossipEvent;
 #[cfg(not(target_os = "ios"))]
-use iroh_gossip::api::Event as GossipEvent;
+use iroh_gossip::TopicId;
 use kameo::actor::ActorRef;
 #[cfg(not(target_os = "ios"))]
 use kameo::actor::Spawn;
