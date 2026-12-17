@@ -231,10 +231,14 @@ Wire types: any new struct crossing `crates/wire` goes through `just wire-schema
     atomic unpack) with its own `Downloader` over ureq 3 + rustls (no `system-downloader`: native-tls/openssl).
     Cache `<data_dir>/typst/packages/<ns>/<name>/<ver>/`; a hit never touches the network; a miss downloads
     once (serialised) when `Config::network`; other namespaces are cache-only (drop a local package there).
-    Network-free path tested (`preview_package_from_cache_without_network`); live fetch: see the
-    `live_universe_download` result below.
+    Network-free path tested (`preview_package_from_cache_without_network`); live fetch verified 2026-12-17
+    (`TYPESET_TEST_NETWORK=1 cargo test -p typeset -- --ignored live_universe_download`: `@preview/example:0.1.0`
+    downloaded from packages.typst.org, unpacked into the cache, compiled).
   - typst-ide 0.15.1: yes, same typst 0.15.1 (`cargo tree -d -e normal` has no typst* duplicate);
     `jump_from_click` drives `typst_doc_jump`.
   - comemo: stateless compiles `evict(10)`; sessions never evict per compile (close/idle sweep evicts(10)).
     `artifact::pdf` still calls `evict(0)` after each PDF compile, which also drops session memos (next session
     update recompiles cold once) — acceptable, noted for a later pdf.rs cleanup.
+  - Timings (debug build, `cargo test -p typeset -- --nocapture`, loaded shared machine): cold inline compile
+    1712 ms (first compile in the process, includes building the font book), cached 0.015 ms (LRU hit),
+    3-page doc session update 9.6 ms (one page re-rendered, two sent as `svg: ""`).
