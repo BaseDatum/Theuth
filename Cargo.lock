@@ -9133,6 +9133,7 @@ dependencies = [
  "arrow-schema",
  "falcon_mdf",
  "formats",
+ "formats-can",
  "parquet",
  "regex",
  "serde_json",
