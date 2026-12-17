@@ -24,13 +24,17 @@ vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => undefined })
 import { NO_SUBTITLES, OFF } from '@/lib/talk'
 import { Subtitles } from './Subtitles'
 import {
+  COLLAPSED_ORB_PX,
   COMPACT_ORB_BREAKPOINT_PX,
   COMPACT_ORB_NARROW_PX,
   COMPACT_ORB_PX,
+  TalkCollapsedBar,
   TalkColumn,
   type TalkSessionView,
   canCancelTalkOnEsc,
+  collapsedTalkPreview,
   compactOrbSize,
+  isTalkCollapsible,
   talkAriaLabel,
   talkOpenAction,
   talkOrbAction,
@@ -156,7 +160,8 @@ test('Composer hosts TalkColumn inline without opening the talk view for this se
 
   // Composer uses shared hook & column, replaces textarea area when talkColumn, and removes the old open-talk-view indicator.
   expect(composer).toContain('const talkView = useTalkSession(session, !readOnly)')
-  expect(composer).toContain('<TalkColumn view={talkView} compact />')
+  expect(composer).toContain('<TalkColumn view={talkView} compact onCollapse={canCollapseTalk ? () => setComposerCollapsed(true) : undefined} />')
+  expect(composer).toContain('<TalkCollapsedBar view={talkView} onExpand={() => setComposerCollapsed(false)} />')
   expect(composer).not.toContain('aria-label="Talk running — open"')
   expect(composer).toContain("aria-label={talkTyping ? 'Talk view' : 'Type'}")
   expect(composer).toContain('aria-label="End talk"')
@@ -167,4 +172,112 @@ test('Composer hosts TalkColumn inline without opening the talk view for this se
   expect(route).toContain('const talkView = useTalkSession(session)')
   expect(route).toContain('<TalkColumn view={talkView} size={size} />')
   expect(route).toContain('if (canCancelTalkOnEsc(here, state))')
+})
+
+test('isTalkCollapsible enables collapse on phones (mobile viewport or iPhone shell) and leaves iPad and desktop unchanged', () => {
+  expect(isTalkCollapsible(true, false, false)).toBe(true)
+  expect(isTalkCollapsible(true, true, false)).toBe(true)
+  expect(isTalkCollapsible(false, true, false)).toBe(true) // iPhone landscape
+  expect(isTalkCollapsible(false, true, true)).toBe(false) // iPad
+  expect(isTalkCollapsible(false, false, false)).toBe(false) // desktop
+})
+
+test('collapsedTalkPreview picks speaking agent reply, listening user partial, frozen agent, caption, or hint', () => {
+  expect(
+    collapsedTalkPreview({ state: 'speaking', agentSub: 'Building the patch now.', userSub: 'Go ahead', caption: null, hint: 'Tap the orb to stop' }),
+  ).toEqual({ text: 'Building the patch now.', tone: 'agent' })
+
+  expect(
+    collapsedTalkPreview({ state: 'listening', agentSub: 'Previous answer', userSub: 'Can you check the logs?', caption: null, hint: 'Tap the orb to stop listening' }),
+  ).toEqual({ text: 'Can you check the logs?', tone: 'user' })
+
+  expect(
+    collapsedTalkPreview({ state: 'listening', agentSub: 'Interrupted reply.', userSub: '', caption: null, hint: 'Tap the orb to stop listening' }),
+  ).toEqual({ text: 'Interrupted reply.', tone: 'agent' })
+
+  expect(
+    collapsedTalkPreview({ state: 'thinking', agentSub: '', userSub: '', caption: 'No echo cancellation', hint: 'Tap the orb to stop' }),
+  ).toEqual({ text: 'No echo cancellation', tone: 'caption' })
+
+  expect(
+    collapsedTalkPreview({ state: 'listening', agentSub: '', userSub: '', caption: null, hint: 'Tap the orb to stop listening' }),
+  ).toEqual({ text: 'Tap the orb to stop listening', tone: 'hint' })
+})
+
+test('TalkColumn renders collapse chevron only when onCollapse is provided', () => {
+  const view: TalkSessionView = {
+    talk: { ...OFF, phase: 'on', id: 't1', session: 's1', state: 'listening', subs: { ...NO_SUBTITLES, user: 'Hello there' } },
+    here: true,
+    elsewhere: false,
+    otherTitle: undefined,
+    state: 'listening',
+    orb: 'idle',
+    wave: 'listening',
+    source: null,
+    phase: 'Listening',
+    hint: 'Tap the orb to stop listening',
+    label: 'Stop talking',
+    agentSub: '',
+    userSub: 'Hello there',
+    caption: null,
+    toggle: vi.fn(),
+    stop: vi.fn(),
+  }
+
+  const desktopHtml = renderToStaticMarkup(h(TalkColumn, { view, compact: true }))
+  expect(desktopHtml).not.toContain('data-talk-collapse')
+  expect(desktopHtml).not.toContain('Collapse talk composer')
+
+  const phoneHtml = renderToStaticMarkup(h(TalkColumn, { view, compact: true, onCollapse: vi.fn() }))
+  expect(phoneHtml).toContain('data-talk-collapse=""')
+  expect(phoneHtml).toContain('aria-label="Collapse talk composer"')
+  expect(phoneHtml).toContain('aria-expanded="true"')
+})
+
+test('TalkCollapsedBar renders left mini orb, status indicator, truncated preview, expand control, and bottom waveform strip', () => {
+  const view: TalkSessionView = {
+    talk: { ...OFF, phase: 'on', id: 't1', session: 's1', state: 'speaking', subs: { ...NO_SUBTITLES, agent: 'I checked the CI run and the build is green.' } },
+    here: true,
+    elsewhere: false,
+    otherTitle: undefined,
+    state: 'speaking',
+    orb: 'speaking',
+    wave: 'speaking',
+    source: null,
+    phase: 'Speaking',
+    hint: 'Tap the orb to stop',
+    label: 'Stop talking',
+    agentSub: 'I checked the CI run and the build is green.',
+    userSub: '',
+    caption: null,
+    toggle: vi.fn(),
+    stop: vi.fn(),
+  }
+
+  const html = renderToStaticMarkup(h(TalkCollapsedBar, { view, onExpand: vi.fn() }))
+  expect(html).toContain('data-talk-collapsed=""')
+  expect(html).toContain(`width:${COLLAPSED_ORB_PX}px;height:${COLLAPSED_ORB_PX}px`)
+  expect(html).toContain('data-size="sm"')
+  expect(html).toContain('aria-label="Stop talking"')
+  expect(html).toContain('data-talk-status=""')
+  expect(html).toContain('Speaking')
+  expect(html).toContain('data-talk-preview-text=""')
+  expect(html).toContain('line-clamp-2')
+  expect(html).toContain('I checked the CI run and the build is green.')
+  expect(html).toContain('aria-label="Expand talk composer"')
+  expect(html).toContain('aria-expanded="false"')
+  expect(html).toContain('data-slot="waveform"')
+  expect(html).toContain('h-5 w-full')
+
+  // DOM order: mini orb (left) → status → preview text → expand button (right) → bottom waveform strip.
+  const order = [
+    'aria-label="Stop talking"',
+    'data-talk-status=""',
+    'data-talk-preview-text=""',
+    'aria-label="Expand talk composer"',
+    'data-slot="waveform"',
+  ]
+  const idxs = order.map((s) => html.indexOf(s))
+  for (const [i, idx] of idxs.entries()) expect(idx, order[i]).toBeGreaterThan(0)
+  expect([...idxs].sort((a, b) => a - b)).toEqual(idxs)
 })

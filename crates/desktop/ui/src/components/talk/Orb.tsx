@@ -27,6 +27,7 @@ export function Orb({ state, size, onClick, label }: { state: OrbState; size: nu
         <span
           aria-hidden
           data-state={state}
+          data-size={size <= 48 ? 'sm' : undefined}
           className={cn(
             'talk-orb block size-full rounded-full',
             state === 'thinking' && 'talk-orb-thinking',
