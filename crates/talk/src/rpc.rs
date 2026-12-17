@@ -19,6 +19,15 @@ pub trait SpeechApi {
     /// follows as `SpeechAudio` events on `subscribe_events`.
     #[method(name = "speak", with_extensions)]
     async fn speak(&self, session: SessionId, text: String) -> RpcResult<SpeechId>;
+    /// Synthesize the last (or requested `turn`'s) assistant reply in `session` via the existing
+    /// TTS path and return encoded audio (`audio_b64`, `mime`, `duration_ms`) plus the reply
+    /// `text`. Refuses cleanly when no matching assistant reply exists.
+    #[method(name = "session_speak_last", with_extensions)]
+    async fn session_speak_last(
+        &self,
+        session: SessionId,
+        turn: Option<talk::SpeakLastTurn>,
+    ) -> RpcResult<talk::SpeakLastReply>;
     /// Stop utterance `id`, or whatever is speaking when `null`. Idempotent.
     #[method(name = "stop_speaking")]
     async fn stop_speaking(&self, id: Option<SpeechId>) -> RpcResult<()>;
@@ -175,6 +184,7 @@ pub trait SpeechApi {
         session: SessionId,
         sink: talk::Sink,
         sample_rate: Option<u32>,
+        open_with: Option<talk::TalkOpenWith>,
     ) -> RpcResult<talk::TalkId>;
     /// Stop talk `id`; `TalkFinished` follows as an event. Idempotent. Any
     /// authenticated peer may stop, including a relay peer.
@@ -221,6 +231,48 @@ impl SpeechApiServer for Server {
             Err(_) => None,
         };
         send(&voice()?, speak_message(session, text, active.as_ref())).await
+    }
+
+    async fn session_speak_last(
+        &self,
+        ext: &Extensions,
+        session: SessionId,
+        turn: Option<talk::SpeakLastTurn>,
+    ) -> RpcResult<talk::SpeakLastReply> {
+        self.authorize(ext, session).await?;
+        let want_turn = match turn {
+            Some(t) => Some(t.as_i64().ok_or_else(|| failed("invalid turn"))?),
+            None => None,
+        };
+        let loaded = ask::<Agents, _>(
+            agent::AGENT_ACTOR,
+            agent::LoadSession {
+                session,
+                before: None,
+                limit: Some(40),
+                settled_only: false,
+            },
+        )
+        .await?;
+        let mut picked = talk::speak_last::pick_assistant_reply(&loaded.history, want_turn);
+        if picked.is_none() && want_turn.is_some() && loaded.more {
+            let full = ask::<Agents, _>(
+                agent::AGENT_ACTOR,
+                agent::LoadSession {
+                    session,
+                    before: None,
+                    limit: None,
+                    settled_only: false,
+                },
+            )
+            .await?;
+            picked = talk::speak_last::pick_assistant_reply(&full.history, want_turn);
+        }
+        let Some((text, found_turn)) = picked else {
+            return Err(failed("no assistant reply to speak"));
+        };
+        let clip = send(&voice()?, voice::Synthesize { text: text.clone() }).await?;
+        talk::speak_last::build_speak_last_reply(session, found_turn, text, clip).map_err(failed)
     }
 
     async fn stop_speaking(&self, id: Option<SpeechId>) -> RpcResult<()> {
@@ -537,6 +589,7 @@ impl SpeechApiServer for Server {
         session: SessionId,
         sink: talk::Sink,
         sample_rate: Option<u32>,
+        open_with: Option<talk::TalkOpenWith>,
     ) -> RpcResult<talk::TalkId> {
         let peer = peer(ext)?;
         match (sink, sample_rate) {
@@ -557,6 +610,7 @@ impl SpeechApiServer for Server {
                 session,
                 sink,
                 sample_rate,
+                open_with,
             },
         )
         .await?;
@@ -726,5 +780,35 @@ mod tests {
             .expect("talk_reattach descriptor");
         let names: Vec<(&str, bool)> = desc.params.iter().map(|p| (p.name, p.optional)).collect();
         assert_eq!(names, vec![("id", false)]);
+    }
+
+    #[test]
+    fn talk_start_descriptor_includes_optional_open_with() {
+        let desc = rpc_descriptors()
+            .methods
+            .into_iter()
+            .find(|m| m.name == "talk_start")
+            .expect("talk_start descriptor");
+        let names: Vec<(&str, bool)> = desc.params.iter().map(|p| (p.name, p.optional)).collect();
+        assert_eq!(
+            names,
+            vec![
+                ("session", false),
+                ("sink", false),
+                ("sample_rate", true),
+                ("open_with", true),
+            ]
+        );
+    }
+
+    #[test]
+    fn session_speak_last_descriptor_has_session_and_optional_turn() {
+        let desc = rpc_descriptors()
+            .methods
+            .into_iter()
+            .find(|m| m.name == "session_speak_last")
+            .expect("session_speak_last descriptor");
+        let names: Vec<(&str, bool)> = desc.params.iter().map(|p| (p.name, p.optional)).collect();
+        assert_eq!(names, vec![("session", false), ("turn", true)]);
     }
 }

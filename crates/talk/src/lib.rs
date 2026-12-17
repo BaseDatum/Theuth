@@ -41,7 +41,13 @@ pub fn rpc_module(server: rpc_core::Server) -> rpc_core::DescribedModule {
         .expect("talk RPC composition")
 }
 
+/// Call-me `open_with` need resolution and spoken ask/approval routing.
+pub mod open_with;
 mod policy;
+/// `session_speak_last` read-aloud RPC helpers.
+pub mod speak_last;
+pub use open_with::TalkOpenWith;
+pub use speak_last::{SpeakLastReply, SpeakLastTurn};
 /// Speech, dictation and live-conversation RPC methods.
 pub mod rpc;
 pub use rpc::SpeechApiClient;
@@ -203,7 +209,7 @@ impl Default for TalkConfig {
 /// `"already talking"`. `sample_rate` is the remote client's PCM rate
 /// ([`Sink::Client`] only); `None` = the daemon's microphone.
 /// `ask` → `Result<TalkId, String>`.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct StartTalk {
     /// The session the conversation is with.
     pub session: SessionId,
@@ -211,6 +217,9 @@ pub struct StartTalk {
     pub sink: Sink,
     /// Rate of the PCM the client will push; a multiple of 50 (20 ms chunks).
     pub sample_rate: Option<u32>,
+    /// Optional opening behaviour (e.g. speak a pending `needs_you` question/approval first).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_with: Option<TalkOpenWith>,
 }
 
 /// The remote leg (76 §5.3): mono i16 PCM at the rate given at start, any
@@ -524,6 +533,8 @@ struct Live {
     grace_gen: u64,
     /// `true` while waiting for `ReattachTalk` after a `Sink::Client` peer closed.
     in_grace: bool,
+    /// Pending `needs_you` ask/approval attached via `StartTalk.open_with`, if any.
+    pending_need: Option<open_with::PendingNeed>,
 }
 
 /// The actor's end of a client talk's audio: pushed PCM rechunked into 20 ms
@@ -602,6 +613,14 @@ fn agents() -> Option<ActorRef<agent::Agents>> {
     ActorRef::lookup(agent::AGENT_ACTOR).ok().flatten()
 }
 
+fn tools_ask() -> Option<ActorRef<tools::AskUser>> {
+    ActorRef::lookup(tools::ASK_ACTOR).ok().flatten()
+}
+
+fn tools_approval() -> Option<ActorRef<tools::Approval>> {
+    ActorRef::lookup(tools::APPROVAL_ACTOR).ok().flatten()
+}
+
 /// The [`TALK_ACTOR`] actor: owns the one talk (76 §4.1) — its lease, its
 /// devices, its timers — and carries out the [`Policy`]'s decisions.
 #[derive(kameo::Actor)]
@@ -631,6 +650,34 @@ impl Talk {
         };
         let actions = live.policy.step(input, now);
         self.run(me, actions).await;
+    }
+
+    /// Resolve a `StartTalk.open_with` payload against pending asks/approvals and speak it first.
+    async fn open_with_need(
+        &mut self,
+        me: &ActorRef<Self>,
+        session: SessionId,
+        open_with: TalkOpenWith,
+    ) {
+        let TalkOpenWith::NeedsYou { attention } = open_with;
+        let asks = match tools_ask() {
+            Some(a) => a.ask(tools::PendingAsks).await.unwrap_or_default(),
+            None => Vec::new(),
+        };
+        let approvals = match tools_approval() {
+            Some(a) => a.ask(tools::PendingApprovals).await.unwrap_or_default(),
+            None => Vec::new(),
+        };
+        let need = open_with::resolve_need(&attention, session, &asks, &approvals);
+        self.apply_open_with(me, need).await;
+    }
+
+    async fn apply_open_with(&mut self, me: &ActorRef<Self>, need: open_with::PendingNeed) {
+        let prompt = open_with::opening_prompt(&need);
+        if let Some(live) = self.active.as_mut() {
+            live.pending_need = Some(need);
+        }
+        self.step(me, Input::Announce(prompt)).await;
     }
 
     /// Carry out `actions` in order (76 §4.5: one handler, nothing else between them).
@@ -698,6 +745,88 @@ impl Talk {
                         .await;
                 }
                 Action::Submit { text, interrupted } => {
+                    let route = if live.pending_need.is_some() {
+                        Some(open_with::route_spoken_answer(
+                            &mut live.pending_need,
+                            &text,
+                        ))
+                    } else {
+                        None
+                    };
+                    if let Some(route) = route {
+                        match route {
+                            open_with::SpokenRoute::AnswerAsk {
+                                id: ask_id,
+                                answers,
+                            } => match agent::answer_ask(ask_id, Some(answers)).await {
+                                Ok(_) => {
+                                    self.rt
+                                        .publish(TalkEvent::Submitted {
+                                            id,
+                                            text,
+                                            interrupted,
+                                        })
+                                        .await;
+                                    continue;
+                                }
+                                Err(e) => {
+                                    tracing::warn!(%session, "talk open_with answer_ask failed: {e}");
+                                }
+                            },
+                            open_with::SpokenRoute::ConfirmApproval { prompt } => {
+                                self.rt
+                                    .publish(TalkEvent::Submitted {
+                                        id,
+                                        text,
+                                        interrupted,
+                                    })
+                                    .await;
+                                let now = Instant::now();
+                                queue.extend(
+                                    live.policy
+                                        .step(Input::TurnFinished("confirm".into()), now),
+                                );
+                                queue.extend(live.policy.step(Input::Announce(prompt), now));
+                                continue;
+                            }
+                            open_with::SpokenRoute::ResolveApproval {
+                                id: app_id,
+                                decision,
+                                announcement,
+                            } => {
+                                let resolved = match tools_approval() {
+                                    Some(a) => a
+                                        .ask(tools::Resolve {
+                                            id: app_id,
+                                            decision,
+                                        })
+                                        .await
+                                        .unwrap_or(false),
+                                    None => false,
+                                };
+                                if resolved {
+                                    self.rt
+                                        .publish(TalkEvent::Submitted {
+                                            id,
+                                            text,
+                                            interrupted,
+                                        })
+                                        .await;
+                                    queue.extend(
+                                        live.policy
+                                            .step(Input::Announce(announcement), Instant::now()),
+                                    );
+                                    continue;
+                                }
+                                tracing::warn!(
+                                    %session,
+                                    approval = %app_id.0,
+                                    "talk open_with approval no longer pending; forwarding as message"
+                                );
+                            }
+                            open_with::SpokenRoute::ForwardAsMessage => {}
+                        }
+                    }
                     let sent = match agents() {
                         Some(a) => a
                             .ask(agent::OwnerSendInput(agent::SendInput {
@@ -1015,6 +1144,7 @@ impl Message<StartTalk> for Talk {
             owner_peer: None,
             grace_gen: 0,
             in_grace: false,
+            pending_need: None,
         });
         self.rt
             .publish(TalkEvent::TalkStarted {
@@ -1046,6 +1176,9 @@ impl Message<StartTalk> for Talk {
             .unwrap_or_default();
         let me = ctx.actor_ref().clone();
         self.run(&me, opened).await;
+        if let Some(open_with) = m.open_with {
+            self.open_with_need(&me, m.session, open_with).await;
+        }
         Ok(id)
     }
 }
@@ -1772,6 +1905,7 @@ mod tests {
             owner_peer: None,
             grace_gen: 0,
             in_grace: false,
+            pending_need: None,
         });
 
         // Capture `TalkEvent`s published on `rt`.
@@ -1986,5 +2120,284 @@ mod tests {
         let (peer2, _guard2) = rpc_core::RpcPeer::open_remote();
         let err = actor.ask(ReattachTalk { id, peer: peer2 }).await.unwrap_err();
         assert!(err.to_string().contains("not talking"), "got: {err}");
+    }
+
+    struct TestOpenWith(TalkOpenWith);
+    impl Message<TestOpenWith> for Talk {
+        type Reply = ();
+        async fn handle(&mut self, m: TestOpenWith, ctx: &mut Context<Self, Self::Reply>) {
+            let Some(session) = self.active.as_ref().map(|l| l.session) else {
+                return;
+            };
+            let me = ctx.actor_ref().clone();
+            self.open_with_need(&me, session, m.0).await;
+        }
+    }
+
+    struct TestSpeak {
+        utterance: u32,
+        text: String,
+    }
+    impl Message<TestSpeak> for Talk {
+        type Reply = ();
+        async fn handle(&mut self, m: TestSpeak, ctx: &mut Context<Self, Self::Reply>) {
+            let me = ctx.actor_ref().clone();
+            self.step(&me, Input::Onset).await;
+            self.step(
+                &me,
+                Input::Text {
+                    utterance: m.utterance,
+                    text: m.text,
+                    is_final: true,
+                },
+            )
+            .await;
+            self.step(&me, Input::Close).await;
+            self.step(&me, Input::Timer(Timer::EndOfTurn)).await;
+        }
+    }
+
+    struct TestHasPendingNeed;
+    impl Message<TestHasPendingNeed> for Talk {
+        type Reply = bool;
+        async fn handle(&mut self, _: TestHasPendingNeed, _: &mut Context<Self, Self::Reply>) -> bool {
+            self.active.as_ref().is_some_and(|l| l.pending_need.is_some())
+        }
+    }
+
+    fn drain_events(rx: &mut tokio::sync::mpsc::UnboundedReceiver<TalkEvent>) -> Vec<TalkEvent> {
+        let mut out = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            out.push(ev);
+        }
+        out
+    }
+
+    #[tokio::test]
+    async fn call_without_open_with_does_not_announce_or_intercept() {
+        let (actor, id, _session, _cancel, mut ev_rx) =
+            spawn_live_for_test(Sink::Client, Duration::from_secs(5)).await;
+
+        assert!(!actor.ask(TestHasPendingNeed).await.unwrap());
+        let events = drain_events(&mut ev_rx);
+        assert!(
+            !events.iter().any(|e| matches!(e, TalkEvent::Announced { .. })),
+            "without open_with, call must not speak an opener: {events:?}"
+        );
+
+        let st = actor.ask(TalkStatus).await.unwrap();
+        assert_eq!(st.active.as_ref().map(|a| a.state), Some(State::Listening));
+        actor.ask(StopTalk { id }).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn call_with_open_with_speaks_first_and_routes_ask_and_approval() {
+        // Spawn and register real AskUser and Approval actors for this fake-call test.
+        let rt = Runtime::new(figment::Figment::new(), std::env::temp_dir().join(format!("talk-open-with-{}", uuid::Uuid::new_v4())));
+        let ask_actor = tools::AskUser::spawn(tools::AskUser::new(rt.clone(), Duration::from_secs(30)));
+        ask_actor.register(tools::ASK_ACTOR).expect("register ask actor");
+        let approval_actor = tools::Approval::spawn(tools::Approval::new(rt.clone(), Duration::from_secs(30)));
+        approval_actor
+            .register(tools::APPROVAL_ACTOR)
+            .expect("register approval actor");
+
+        // --- 1. Ask flow: agent speaks question + options first, spoken answer resolves AskUser ---
+        let (actor, id, session, _cancel, mut ev_rx) =
+            spawn_live_for_test(Sink::Client, Duration::from_secs(5)).await;
+
+        let ask_actor_bg = ask_actor.clone();
+        let ask_task = tokio::spawn(async move {
+            ask_actor_bg
+                .ask(tools::ask::Request {
+                    session,
+                    questions: vec![tools::Question {
+                        id: "target".into(),
+                        question: "Which target should I deploy?".into(),
+                        options: vec![
+                            tools::Choice {
+                                label: "Staging".into(),
+                                description: None,
+                            },
+                            tools::Choice {
+                                label: "Production".into(),
+                                description: None,
+                            },
+                        ],
+                        recommended: None,
+                        if_yes: None,
+                        if_no: None,
+                    }],
+                    call_id: None,
+                })
+                .await
+                .unwrap()
+        });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let pending_asks = ask_actor.ask(tools::PendingAsks).await.unwrap();
+        assert_eq!(pending_asks.len(), 1);
+        let ask_id = pending_asks[0].id;
+
+        actor
+            .ask(TestOpenWith(TalkOpenWith::NeedsYou {
+                attention: format!("ask:{}", ask_id.0),
+            }))
+            .await
+            .unwrap();
+        assert!(actor.ask(TestHasPendingNeed).await.unwrap());
+
+        let events = drain_events(&mut ev_rx);
+        let announced = events.iter().find_map(|e| match e {
+            TalkEvent::Announced { text, .. } => Some(text.as_str()),
+            _ => None,
+        });
+        assert!(
+            announced.is_some_and(|t| t.contains("Which target should I deploy?") && t.contains("Staging")),
+            "expected opening question announcement, got: {events:?}"
+        );
+
+        // With no Voice actor in unit tests, Speak fails cleanly and returns Policy to Listening.
+        let st = actor.ask(TalkStatus).await.unwrap();
+        assert_eq!(st.active.as_ref().map(|a| a.state), Some(State::Listening));
+
+        // User speaks their answer -> resolves the pending AskUser directly.
+        actor
+            .ask(TestSpeak {
+                utterance: 1,
+                text: "Staging".into(),
+            })
+            .await
+            .unwrap();
+        let outcome = tokio::time::timeout(Duration::from_secs(2), ask_task)
+            .await
+            .expect("ask should resolve")
+            .unwrap();
+        let answers = outcome.answers.expect("ask answered");
+        assert_eq!(answers, vec![tools::Answer::Choice { index: 0 }]);
+        assert!(!actor.ask(TestHasPendingNeed).await.unwrap());
+        actor.ask(StopTalk { id }).await.unwrap();
+
+        // --- 2. Approval flow: confirm-before-approve on yes, immediate deny on clear no ---
+        let (actor, id, session, _cancel, mut ev_rx) =
+            spawn_live_for_test(Sink::Client, Duration::from_secs(5)).await;
+        let app_actor_bg = approval_actor.clone();
+        let app_task = tokio::spawn(async move {
+            app_actor_bg
+                .ask(tools::approval::RequestApproval {
+                    session,
+                    tool: "shell".into(),
+                    args: serde_json::json!({"command": "git push origin main"}),
+                    risk: tools::Risk::Mutating,
+                    call_id: None,
+                    always_ask: None,
+                    secret_reads: Vec::new(),
+                    root_session: None,
+                })
+                .await
+                .unwrap()
+        });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let pending_apps = approval_actor.ask(tools::PendingApprovals).await.unwrap();
+        assert_eq!(pending_apps.len(), 1);
+        let app_id = pending_apps[0].id;
+
+        actor
+            .ask(TestOpenWith(TalkOpenWith::NeedsYou {
+                attention: format!("approval:{}", app_id.0),
+            }))
+            .await
+            .unwrap();
+        let events = drain_events(&mut ev_rx);
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, TalkEvent::Announced { text, .. } if text.contains("shell"))),
+            "expected opening approval announcement: {events:?}"
+        );
+
+        // First "yes" MUST repeat back and ask for confirmation instead of approving immediately.
+        actor
+            .ask(TestSpeak {
+                utterance: 1,
+                text: "yes".into(),
+            })
+            .await
+            .unwrap();
+        let events = drain_events(&mut ev_rx);
+        assert!(
+            events.iter().any(|e| matches!(
+                e,
+                TalkEvent::Announced { text, .. } if text.contains("Just to confirm: approve")
+            )),
+            "expected repeat-back confirmation prompt: {events:?}"
+        );
+        assert!(!app_task.is_finished(), "must not approve before confirmation");
+        let st = actor.ask(TalkStatus).await.unwrap();
+        assert_eq!(st.active.as_ref().map(|a| a.state), Some(State::Listening));
+
+        // Second "yes" confirms and resolves Decision::Allow.
+        actor
+            .ask(TestSpeak {
+                utterance: 2,
+                text: "yes".into(),
+            })
+            .await
+            .unwrap();
+        let decision = tokio::time::timeout(Duration::from_secs(2), app_task)
+            .await
+            .expect("approval should resolve")
+            .unwrap();
+        assert_eq!(decision.decision, tools::Decision::Allow);
+        let events = drain_events(&mut ev_rx);
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, TalkEvent::Announced { text, .. } if text == "Approved.")),
+            "expected Approved. announcement: {events:?}"
+        );
+        actor.ask(StopTalk { id }).await.unwrap();
+
+        // --- 3. Approval flow: clear "no" denies without requiring confirmation ---
+        let (actor, id, session, _cancel, mut ev_rx) =
+            spawn_live_for_test(Sink::Client, Duration::from_secs(5)).await;
+        let app_actor_bg = approval_actor.clone();
+        let app_task = tokio::spawn(async move {
+            app_actor_bg
+                .ask(tools::approval::RequestApproval {
+                    session,
+                    tool: "shell".into(),
+                    args: serde_json::json!({"command": "rm -rf /tmp/foo"}),
+                    risk: tools::Risk::Destructive,
+                    call_id: None,
+                    always_ask: None,
+                    secret_reads: Vec::new(),
+                    root_session: None,
+                })
+                .await
+                .unwrap()
+        });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let pending_apps = approval_actor.ask(tools::PendingApprovals).await.unwrap();
+        let app_id = pending_apps.iter().find(|a| a.session == session).unwrap().id;
+        actor
+            .ask(TestOpenWith(TalkOpenWith::NeedsYou {
+                attention: format!("approval:{}", app_id.0),
+            }))
+            .await
+            .unwrap();
+        let _ = drain_events(&mut ev_rx);
+
+        actor
+            .ask(TestSpeak {
+                utterance: 1,
+                text: "no, don't run that".into(),
+            })
+            .await
+            .unwrap();
+        let decision = tokio::time::timeout(Duration::from_secs(2), app_task)
+            .await
+            .expect("approval should resolve on deny")
+            .unwrap();
+        assert_eq!(decision.decision, tools::Decision::Deny);
+        actor.ask(StopTalk { id }).await.unwrap();
     }
 }
