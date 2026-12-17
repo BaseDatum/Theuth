@@ -146,6 +146,19 @@ pub enum GuestEntry {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum GuestEvent {
+    /// The user row that opened a turn, as the history `user` entry (same id and author rule).
+    User {
+        /// The row's seq.
+        id: String,
+        /// `null`.
+        at: Option<String>,
+        /// Scrubbed text.
+        text: String,
+        /// Owner, guest or outside.
+        author: Author,
+        /// Attachments (none live).
+        files: Vec<FileRef>,
+    },
     /// A turn started.
     TurnStarted {
         /// Who opened it.
@@ -525,7 +538,13 @@ impl Projector {
         let mut out = Vec::new();
         let mut fx = Vec::new();
         match ev {
-            AgentEvent::TurnStarted { turn, channel, .. } => {
+            AgentEvent::TurnStarted {
+                turn,
+                channel,
+                text,
+                turn_seq,
+                ..
+            } => {
                 self.flush_text(&mut out, now);
                 self.text.clear();
                 self.text_id = turn.to_string();
@@ -534,6 +553,13 @@ impl Projector {
                     Author::external()
                 } else {
                     Author::Owner
+                });
+                out.push(GuestEvent::User {
+                    id: turn_seq.to_string(),
+                    at: None,
+                    text: self.sc.scrub_markdown(text, &mut |_| None),
+                    author: author.clone(),
+                    files: Vec::new(),
                 });
                 out.push(GuestEvent::TurnStarted { author });
             }
