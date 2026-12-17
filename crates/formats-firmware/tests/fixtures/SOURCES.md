@@ -11,3 +11,12 @@
 
 Optional larger sample (not committed; its test skips when absent): `/tmp/fwfix/STM32F030.svd` from
 <https://github.com/cmsis-svd/cmsis-svd-data/blob/main/data/STMicro/STM32F030.svd>.
+
+## Waveforms (VCD / FST)
+
+| File | Origin | Licence |
+|---|---|---|
+| `uart.vcd`, `uart_v2.vcd` | Written for this crate (clock, reset, an 8-bit `data` bus with `valid` and `tx`; v2 sends 0x44 instead of 0x43 at 120 ns and adds `state[3:0]`). | AGPL-3.0-or-later (this repository) |
+| `counter.vcd`, `counter.fst` | wellen test inputs `wellen/inputs/surfer/counter.vcd` and `counter.vcd.fst` (same waveform in both encodings): <https://github.com/ekiwi/wellen/tree/main/wellen/inputs/surfer> | Distributed with wellen (BSD-3-Clause repository) |
+| `verilator_basic.fst` | wellen test input `wellen/inputs/verilator/basic_test.fst` (Verilator output) | Distributed with wellen (BSD-3-Clause repository) |
+| `wikipedia_example.vcd` | wellen test input `wellen/inputs/wikipedia/example.vcd`, the example from the Wikipedia "Value change dump" article | CC BY-SA (Wikipedia text), via wellen |
