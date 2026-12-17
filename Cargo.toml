@@ -9,7 +9,7 @@ publish = false
 license = "AGPL-3.0-or-later"  # 221 D26 (amended 2026-12-04: AGPL)
 
 [workspace.dependencies]
-# Knowledge bundle (design doc 10): OKF v0.2 format (okf-core only: no validator/studio), and local-only git history via gitoxide
+# Knowledge bundle (design doc 10): OKF v0.3 (bundles without `okf_version` read with the v0.2 fallbacks; okf-core only: no validator/studio), and local-only git history via gitoxide
 # (no default features: no network, no interrupt/parking_lot; `parallel` = Arc-based sharing so the handle is Send; skills clone/pull stay on the user's git, 04 §2.2).
 okf = { version = "0.3.0", default-features = false }
 gix = { version = "0.91", default-features = false, features = ["revision", "blob-diff", "sha1", "parallel"] }
