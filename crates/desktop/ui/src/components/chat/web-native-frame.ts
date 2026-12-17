@@ -9,7 +9,9 @@ import { useWebViews } from '@/lib/web-views'
 import { SIDEBAR_SLIDE_EVENT } from '@/lib/sidebar-slide'
 
 /** Open things a native web view would draw over (it sits above all DOM): radix dialogs, sheets, menus, popovers,
- * selects, the modal backdrops and the notice history. Tooltips are not among them: they come and go with the pointer. */
+ * selects, the modal backdrops, the notice history, and the layers laid over the pane area while the workspace stays
+ * mounted under them (`data-native-cover`: the cross-Space peek, T-768). Tooltips are not among them: they come and go
+ * with the pointer. An overlay holding the frame itself does not cover it. */
 const OVERLAYS = [
   '[role="dialog"]',
   '[role="alertdialog"]',
@@ -19,6 +21,7 @@ const OVERLAYS = [
   '[data-slot="sheet-content"]',
   '[data-slot$="-overlay"]',
   '[data-notice-popover]',
+  '[data-native-cover]',
 ].join(',')
 
 const isTooltip = (el: Element) => el.querySelector('[role="tooltip"],[data-slot="tooltip-content"]') !== null
@@ -43,7 +46,7 @@ function useOverlayOver(ref: RefObject<HTMLElement | null>, enabled: boolean): b
       const el = ref.current
       if (!el) return
       const box = el.getBoundingClientRect()
-      setOver([...document.querySelectorAll(OVERLAYS)].some((o) => !el.contains(o) && !isTooltip(o) && intersects(o.getBoundingClientRect(), box)))
+      setOver([...document.querySelectorAll(OVERLAYS)].some((o) => !el.contains(o) && !o.contains(el) && !isTooltip(o) && intersects(o.getBoundingClientRect(), box)))
     }
     const mo = new MutationObserver((records) => {
       if (!frame && records.some((r) => !inTranscript(r.target))) frame = requestAnimationFrame(check)
