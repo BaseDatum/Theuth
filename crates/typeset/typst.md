@@ -44,8 +44,9 @@ $ x = (-b plus.minus sqrt(b^2 - 4 a c)) / (2 a) $
 - So **do not set page size, page fill or text colour** unless the picture needs it. A fixed
   `#set page(width: 12cm)` is fine for a wide table; `fill: white` breaks dark mode.
 - Colour that follows the theme comes from the theme package:
-  `#import "@theuth/theme:0.1.0": *` gives `fg`, `bg`, `accent`, `muted` (colours) and
-  `appearance` (`"light"` or `"dark"`).
+  `#import "@theuth/theme:0.1.0": *` gives `fg`, `bg`, `accent`, `muted` (colours),
+  `appearance` (`"light"` or `"dark"`) and `themed` (`false` when compiled without a theme, e.g. a
+  paged document — the colours are then the light defaults).
 - A block that fails to compile is not shown; you get a `<surface_error>` naming `line:L:C` and the
   message, counted in the block's own lines. Reply with the corrected block only.
 - The terminal shows the source (or a picture where it can); channels get a PNG through
@@ -154,10 +155,10 @@ Keep a slide to one idea and about six lines; put the detail in `#note[…]`.
 A template is a Typst file that reads its numbers from data, so the same layout renders again with
 new data — by you, or by a routine on a schedule.
 
-```python
-typst_render(template="invoice", data={...}, out="pdf")              # → {artifact, paths, pages, diagnostics}
-typst_render(template="report.typ", data=rows, out="png", name="q3")  # an artifact name works too
-typst_render(template="#let d = json(\"data.json\")\n= #d.title", data={"title": "Hi"}, out="pdf")
+```
+typst_render{template: "invoice", data: {…}}                                   # out defaults to "pdf"
+typst_render{template: "report.typ", data: {…}, out: "png", name: "q3-report"} # a .typ artifact
+typst_render{template: "#let d = json(\"data.json\")\n= #d.title", data: {title: "Hi"}}
 ```
 
 - `template`: inline source (anything containing `#` or a newline), the name or id of a `.typ`
@@ -170,15 +171,17 @@ typst_render(template="#let d = json(\"data.json\")\n= #d.title", data={"title":
   ```
 - `dataFiles: [{path: "data.csv", text: "…"}]` adds more files (`csv("data.csv")`,
   `yaml("data.yaml")`; binary as `base64`); `inputs: {paper: "us-letter"}` adds `sys.inputs` strings.
-- `out`: `pdf` (one file) or `png` / `svg` (one file per page). The result is stored as an
-  artifact (default name `<template>.<out>`) and returned as `{artifact, paths, pages, diagnostics}`.
-  Show it with `show{path: paths[0]}`, or send it with `message_user(files=paths)`.
+- `out`: `pdf` (default, one file) or `png` / `svg` (one file per page). The output is stored as
+  an artifact and shown as a file card (`name` sets the file stem; default the template's name), and
+  the result is `{artifact, paths, pages, diagnostics}` — send it on with `message_user(files=paths)`.
+  When the template does not compile nothing is stored and `diagnostics` give `line:col` in the
+  template: fix the template (or the data) and call again.
 - Compute in the template, not in the data: totals, tax, percentages, worst status. The data stays
   what the source system says, and the numbers cannot disagree with each other.
 
 **Saving a template.** Write it to `<data_dir>/typst/templates/<name>.typ` with `write_file`;
 files next to it (a logo, a font, a CSV) are available to it by relative path. Then
-`typst_render(template="<name>", …)` finds it by name. Three starting points are installed there
+`typst_render{template: "<name>", …}` finds it by name. Three starting points are installed there
 on first run and can be copied or edited: `report` (title, period, KPI tiles, a data-driven
 table, sections), `invoice` (seller, buyer, line items; discount, tax per rate and totals computed
 in Typst) and `status` (services with status, latency against SLO, incidents; coloured badges).
@@ -186,15 +189,18 @@ Each has a sample `<name>.json` beside it showing the data it expects — read i
 
 **In a routine.** Propose a routine (`routine_draft`, the `routines` skill) whose prompt fetches the
 data and renders it, e.g. every Monday at 08:00: "Collect last week's service metrics and incidents
-as the `status` template's JSON, call `typst_render(template="status", data=…, out="pdf",
-name="status-<ISO week>.pdf")`, and `message_user` the PDF with a one-line summary."
+as the `status` template's JSON, call `typst_render{template: "status", data: …, name:
+"status-<ISO week>"}`, and `message_user` the PDF with a one-line summary."
 
 ## 6. Packages
 
-`@theuth/theme:0.1.0` and `@theuth/slides:0.1.0` are built in. Typst Universe packages
-(`#import "@preview/…"`) are not available: compiles run offline and such an import fails with
-a "package not found" diagnostic. Write the helper yourself — a table style, a badge, a number
-format is a few lines (see the templates).
+`@theuth/theme:0.1.0` and `@theuth/slides:0.1.0` are built in. A Typst Universe import
+(`#import "@preview/cetz:0.4.2"`) is served from the package cache under
+`<data_dir>/typst/packages` and downloaded into it once, on first use, where the engine is allowed
+to fetch; offline, or where downloads are off, it fails with a diagnostic naming the package. So
+prefer writing the helper yourself — a table style, a badge, a number format is a few lines (see
+the templates) — and reach for a package only for what is genuinely large (a plotting or diagram
+library) and only after checking the import compiles.
 
 ## 7. Typst 0.15 mistakes that fail a compile
 
