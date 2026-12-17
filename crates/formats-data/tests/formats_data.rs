@@ -560,3 +560,94 @@ fn errors_are_specific() {
     let e = t.fmt(&h).query(&t.ctx, &h, &json!({"var": "nothing"})).unwrap_err().to_string();
     assert!(e.contains("arrays: /values"), "{e}");
 }
+
+#[test]
+fn parquet_row_group_pruning() {
+    let t = setup();
+    // 7300 rows in row groups of 500 (written by our converter), id in contiguous-ish blocks.
+    let src = fx("alltypes_tiny_pages_plain.parquet");
+    let p = output(&t.convert(&src, "parquet", json!({"row_group_size": 500})), "parquet");
+    assert_eq!(t.inspect(&p).summary["row_groups"], 15);
+    let cases = [
+        json!({"col": "id", "op": "lt", "value": 50}),
+        json!({"col": "id", "op": "ge", "value": 7250}),
+        json!({"col": "id", "op": "eq", "value": 4000}),
+        json!({"col": "id", "op": "between", "value": [100, 120]}),
+        json!({"col": "id", "op": "in", "value": [3, 7299]}),
+        json!({"col": "string_col", "op": "eq", "value": "zzz"}),
+        json!({"all": [{"col": "id", "op": "le", "value": 10}, {"col": "int_col", "op": "gt", "value": 3}]}),
+    ];
+    for c in cases {
+        let pruned = t.query(&p, json!({"where": c, "columns": ["id"], "count": true, "limit": 100000}));
+        // `not(not(c))` matches the same rows but is never pruned.
+        let full = t.query(&p, json!({"where": {"not": {"not": c}}, "columns": ["id"], "count": true, "limit": 100000}));
+        assert_eq!(pruned.summary["matched"], full.summary["matched"], "{c}");
+        assert_eq!(full.summary["row_groups_scanned"], 15);
+        assert_eq!(pruned.summary["row_groups_total"], 15);
+        assert!(pruned.summary["row_groups_scanned"].as_u64().unwrap() < 15, "{c} scanned {}", pruned.summary["row_groups_scanned"]);
+    }
+    // between matches by value on unpruned data too.
+    let r = t.query(&p, json!({"where": {"col": "id", "op": "between", "value": [100, 120]}, "columns": ["id"], "sort": "id"}));
+    assert_eq!(r.summary["matched"], 21);
+    // Group-by and stats report pruning as well.
+    let r = t.query(&p, json!({"where": "id < 50", "group_by": "bool_col"}));
+    assert!(r.summary["row_groups_scanned"].as_u64().unwrap() < 15);
+    let r = t.query(&p, json!({"where": "id < 50", "stats": ["float_col"]}));
+    assert_eq!(r.summary["columns"]["float_col"]["count"], 50);
+    // is_null on a column with a null (1 group, kept) and not_null.
+    let d = fx("datapage_v2.snappy.parquet");
+    let r = t.query(&d, json!({"where": {"col": "a", "op": "is_null"}, "count": true}));
+    assert_eq!(r.summary["matched"], 1);
+    assert_eq!(r.summary["row_groups_scanned"], 1);
+}
+
+#[test]
+fn hdf5_compound_datasets() {
+    let t = setup();
+    // HDF Group h5dump test file: integer members of every width and signedness.
+    let p = fx("tcmpdints.h5");
+    let s = t.inspect(&p).summary;
+    let node = s["tree"].as_array().unwrap().iter().find(|n| n["path"] == "/CompoundInts").expect("CompoundInts").clone();
+    assert!(node["note"].as_str().unwrap().starts_with("compound"), "{node}");
+    assert_eq!(s["preview"]["/CompoundInts"]["DS08BITS"][7], -128.0);
+    assert_eq!(s["preview"]["/CompoundInts"]["DU16BITS"][0], 65535.0);
+
+    let r = t.query(&p, json!({"var": "/CompoundInts", "columns": ["DS08BITS", "DU08BITS", "DS64BITS"], "where": "DS08BITS == -128", "count": true}));
+    assert!(r.summary["matched"].as_u64().unwrap() >= 1, "{}", r.summary);
+    let row = &r.summary["rows"][0];
+    assert_eq!(row["DU08BITS"], 128.0);
+    assert_eq!(row["DS64BITS"], -128.0);
+    let r = t.query(&p, json!({"var": "/CompoundInts", "stats": ["DS32BITS"]}));
+    assert!(r.summary["columns"]["DS32BITS"]["min"].as_f64().unwrap() < 0.0);
+    let r = t.query(&p, json!({"stats": true}));
+    assert!(r.summary["arrays"].as_object().unwrap().contains_key("/CompoundInts.DU32BITS"), "{}", r.summary);
+
+    let csv = output(&t.convert(&p, "csv", json!({"var": "/CompoundInts"})), "csv");
+    let text = std::fs::read_to_string(csv).unwrap();
+    let header = text.lines().next().unwrap();
+    assert!(header.contains("DU08BITS") && header.contains("DS64BITS"), "{header}");
+    assert_eq!(text.lines().count() as u64, node["shape"].as_array().unwrap().iter().map(|d| d.as_u64().unwrap()).product::<u64>() + 1);
+
+    // Nested arrays inside the compound flatten to `a[0]`, `a[1]`, ...
+    let c = fx("tcompound_complex2.h5");
+    let r = t.query(&c, json!({"var": "/CompoundComplex1D", "columns": ["dim0", "a[0]", "a[3]", "b[5]"], "limit": 3}));
+    assert_eq!(col(&r.summary["rows"], "a[3]"), vec![json!(3.0), json!(13.0), json!(23.0)]);
+    assert_eq!(col(&r.summary["rows"], "b[5]"), vec![json!(5.0), json!(-5.0), json!(-15.0)]);
+    assert_png(&t.render(&c, json!({"var": "/CompoundComplex1D"})));
+
+    // Diff: identical with itself; one member value patched in a copy.
+    assert_eq!(t.diff(&c, &c, json!({})).summary["identical"], true);
+    let mut bytes = std::fs::read(&c).unwrap();
+    let pat: Vec<u8> = [70i32, 71, 72, 73].iter().flat_map(|v| v.to_le_bytes()).collect();
+    let at = bytes.windows(pat.len()).position(|w| w == pat.as_slice()).expect("a[] of element 7 as little-endian i32");
+    bytes[at..at + 4].copy_from_slice(&99i32.to_le_bytes());
+    let edited = t.ctx.out_dir.join("tcompound_complex2-edited.h5");
+    std::fs::write(&edited, bytes).unwrap();
+    let r = t.diff(&c, &edited, json!({}));
+    let d = &r.summary["data_changed"];
+    assert_eq!(d.as_array().unwrap().len(), 1, "{d}");
+    assert_eq!(d[0]["path"], "/CompoundComplex1D.a[0]");
+    assert_eq!(d[0]["elements_changed"], 1);
+    assert_eq!(d[0]["first_changed_index"], json!([7]));
+    assert_eq!(d[0]["max_abs_diff"], 29.0);
+}

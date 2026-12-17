@@ -36,10 +36,12 @@ pub(crate) enum TableKind {
 
 pub(crate) type Batches = Box<dyn Iterator<Item = Result<RecordBatch, FmtError>>>;
 
-/// An opened table: its full (unprojected) schema and the projected batch stream.
+/// An opened table: its full (unprojected) schema, the projected batch stream and, for Parquet,
+/// (row groups read, row groups in the file) after statistics pruning.
 pub(crate) struct Table {
     pub schema: SchemaRef,
     pub batches: Batches,
+    pub row_groups: Option<(usize, usize)>,
 }
 
 fn csv_delimiter(path: &Path) -> u8 {
@@ -78,13 +80,20 @@ fn is_ipc_file(path: &Path) -> Result<bool, FmtError> {
     Ok(n == 6 && &magic == b"ARROW1")
 }
 
-/// Open `path`, reading only the top-level columns `cols` (indices into the full schema) when given.
-pub(crate) fn open(kind: TableKind, path: &Path, cols: Option<&[usize]>) -> Result<Table, FmtError> {
+/// Open `path`, reading only the top-level columns `cols` (indices into the full schema) when given. For Parquet,
+/// row groups whose footer statistics prove that `prune` cannot match are skipped.
+pub(crate) fn open(kind: TableKind, path: &Path, cols: Option<&[usize]>, prune: Option<&Cond>) -> Result<Table, FmtError> {
     match kind {
         TableKind::Parquet => {
             let b = ParquetRecordBatchReaderBuilder::try_new(File::open(path)?).map_err(perr)?;
             let schema = b.schema().clone();
-            let b = b.with_batch_size(BATCH);
+            let total = b.metadata().num_row_groups();
+            let keep: Vec<usize> = match prune {
+                Some(c) => (0..total).filter(|&i| rg_may_match(c, b.metadata().row_group(i), b.parquet_schema(), &schema)).collect(),
+                None => (0..total).collect(),
+            };
+            let row_groups = Some((keep.len(), total));
+            let b = b.with_batch_size(BATCH).with_row_groups(keep);
             let b = match cols {
                 Some(c) => {
                     let mask = ProjectionMask::roots(b.parquet_schema(), c.iter().copied());
@@ -93,7 +102,7 @@ pub(crate) fn open(kind: TableKind, path: &Path, cols: Option<&[usize]>) -> Resu
                 None => b,
             };
             let r = b.build().map_err(perr)?;
-            Ok(Table { schema, batches: Box::new(r.map(|b| b.map_err(perr))) })
+            Ok(Table { schema, batches: Box::new(r.map(|b| b.map_err(perr))), row_groups })
         }
         TableKind::Ipc => {
             if is_ipc_file(path)? {
@@ -101,12 +110,12 @@ pub(crate) fn open(kind: TableKind, path: &Path, cols: Option<&[usize]>) -> Resu
                     .map_err(perr)?;
                 // The reader's schema is projected; keep the full one for column lookups.
                 let full = arrow::ipc::reader::FileReader::try_new(BufReader::new(File::open(path)?), None).map_err(perr)?;
-                Ok(Table { schema: full.schema(), batches: Box::new(r.map(|b| b.map_err(perr))) })
+                Ok(Table { schema: full.schema(), batches: Box::new(r.map(|b| b.map_err(perr))), row_groups: None })
             } else {
                 let r = arrow::ipc::reader::StreamReader::try_new(BufReader::new(File::open(path)?), cols.map(<[usize]>::to_vec))
                     .map_err(perr)?;
                 let full = arrow::ipc::reader::StreamReader::try_new(BufReader::new(File::open(path)?), None).map_err(perr)?;
-                Ok(Table { schema: full.schema(), batches: Box::new(r.map(|b| b.map_err(perr))) })
+                Ok(Table { schema: full.schema(), batches: Box::new(r.map(|b| b.map_err(perr))), row_groups: None })
             }
         }
         TableKind::Csv => {
@@ -119,7 +128,7 @@ pub(crate) fn open(kind: TableKind, path: &Path, cols: Option<&[usize]>) -> Resu
                 b = b.with_projection(c.to_vec());
             }
             let r = b.build(BufReader::new(File::open(path)?)).map_err(perr)?;
-            Ok(Table { schema, batches: Box::new(r.map(|b| b.map_err(perr))) })
+            Ok(Table { schema, batches: Box::new(r.map(|b| b.map_err(perr))), row_groups: None })
         }
     }
 }
@@ -235,7 +244,7 @@ fn col_index(schema: &Schema, name: &str) -> Result<usize, FmtError> {
 // Filters
 
 #[derive(Debug)]
-enum Cond {
+pub(crate) enum Cond {
     All(Vec<Cond>),
     Any(Vec<Cond>),
     Not(Box<Cond>),
@@ -243,7 +252,7 @@ enum Cond {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum CmpOp {
+pub(crate) enum CmpOp {
     Eq,
     Ne,
     Lt,
@@ -257,6 +266,8 @@ enum CmpOp {
     NotIn,
     IsNull,
     NotNull,
+    /// Inclusive range: `value` is `[low, high]`.
+    Between,
 }
 
 fn parse_op(s: &str) -> Result<CmpOp, FmtError> {
@@ -274,6 +285,7 @@ fn parse_op(s: &str) -> Result<CmpOp, FmtError> {
         "not_in" => CmpOp::NotIn,
         "is_null" => CmpOp::IsNull,
         "not_null" => CmpOp::NotNull,
+        "between" => CmpOp::Between,
         o => return Err(FmtError::Args(format!("unknown filter op {o:?}"))),
     })
 }
@@ -298,6 +310,9 @@ fn parse_cond(v: &Value) -> Result<Cond, FmtError> {
                 .ok_or_else(|| FmtError::Args("filter needs `col`, or `all`/`any`/`not`".into()))?;
             let op = parse_op(o.get("op").and_then(Value::as_str).unwrap_or("eq"))?;
             let value = o.get("value").cloned().unwrap_or(Value::Null);
+            if op == CmpOp::Between && value.as_array().is_none_or(|a| a.len() != 2) {
+                return Err(FmtError::Args("`between` needs `value: [low, high]`".into()));
+            }
             if matches!(op, CmpOp::In | CmpOp::NotIn) && !value.is_array() {
                 return Err(FmtError::Args("`in`/`not_in` need an array `value`".into()));
             }
@@ -456,6 +471,12 @@ fn eval(c: &Cond, batch: &RecordBatch, views: &mut HashMap<String, ColView>) -> 
                         .map(|i| !nums.is_null(i) && nums.value(i).partial_cmp(&rhs).map(ord).unwrap_or(false))
                         .collect());
                 }
+            if let (Some(nums), CmpOp::Between) = (&view.nums, op) {
+                let b = value.as_array().expect("checked at parse");
+                if let (Some(lo), Some(hi)) = (value_f64(&b[0]), value_f64(&b[1])) {
+                    return Ok((0..n).map(|i| !nums.is_null(i) && (lo..=hi).contains(&nums.value(i))).collect());
+                }
+            }
             if let (Some(nums), CmpOp::In | CmpOp::NotIn) = (&view.nums, op) {
                 let set: Vec<f64> = value.as_array().map(|a| a.iter().filter_map(value_f64).collect()).unwrap_or_default();
                 let want = *op == CmpOp::In;
@@ -474,10 +495,105 @@ fn eval(c: &Cond, batch: &RecordBatch, views: &mut HashMap<String, ColView>) -> 
                         CmpOp::EndsWith => s.ends_with(&rhs),
                         CmpOp::In => set.contains(s),
                         CmpOp::NotIn => !set.contains(s),
+                        CmpOp::Between => set.len() == 2 && set[0].as_str() <= s.as_str() && s.as_str() <= set[1].as_str(),
                         _ => ord(s.as_str().cmp(rhs.as_str())),
                     },
                 })
                 .collect())
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Parquet row-group pruning
+
+/// A footer min/max bound in the same domain the filter compares in.
+#[derive(Clone, Debug, PartialEq, PartialOrd)]
+enum Bound {
+    Num(f64),
+    Text(String),
+}
+
+/// Footer statistics of one top-level column in one row group.
+struct RgStats {
+    /// (min, max) when both are present.
+    range: Option<(Bound, Bound)>,
+    nulls: Option<u64>,
+    rows: u64,
+}
+
+fn rg_stats(rg: &parquet::file::metadata::RowGroupMetaData, descr: &parquet::schema::types::SchemaDescriptor, arrow: &Schema, col: &str) -> Option<RgStats> {
+    use parquet::file::statistics::Statistics as S;
+    // Only columns whose Arrow value domain equals the physical statistics domain: signed integers, floats and
+    // UTF-8 (unsigned, decimal, temporal and dictionary-encoded logical types compare differently).
+    let numeric = match arrow.field_with_name(col).ok()?.data_type() {
+        DataType::Int8 | DataType::Int16 | DataType::Int32 | DataType::Int64 | DataType::Float32 | DataType::Float64 => true,
+        DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View => false,
+        _ => return None,
+    };
+    let leaf = descr.columns().iter().position(|c| c.path().parts().len() == 1 && c.path().parts()[0] == col)?;
+    let st = rg.column(leaf).statistics()?;
+    let nulls = st.null_count_opt();
+    let num = |a: Option<f64>, b: Option<f64>| a.zip(b).map(|(a, b)| (Bound::Num(a), Bound::Num(b)));
+    let range = match (st, numeric) {
+        (S::Int32(v), true) => num(v.min_opt().map(|x| *x as f64), v.max_opt().map(|x| *x as f64)),
+        (S::Int64(v), true) => num(v.min_opt().map(|x| *x as f64), v.max_opt().map(|x| *x as f64)),
+        (S::Float(v), true) => num(v.min_opt().map(|x| *x as f64), v.max_opt().map(|x| *x as f64)),
+        (S::Double(v), true) => num(v.min_opt().copied(), v.max_opt().copied()),
+        (S::ByteArray(v), false) => {
+            let t = |b: Option<&parquet::data_type::ByteArray>| b.and_then(|b| b.as_utf8().ok().map(str::to_string));
+            t(v.min_opt()).zip(t(v.max_opt())).map(|(a, b)| (Bound::Text(a), Bound::Text(b)))
+        }
+        _ => None,
+    };
+    let range = range.filter(|(a, b)| !matches!((a, b), (Bound::Num(x), Bound::Num(y)) if x.is_nan() || y.is_nan()));
+    Some(RgStats { range, nulls, rows: rg.num_rows().max(0) as u64 })
+}
+
+/// False only when the row group's statistics prove no row can satisfy `c`.
+fn rg_may_match(c: &Cond, rg: &parquet::file::metadata::RowGroupMetaData, descr: &parquet::schema::types::SchemaDescriptor, arrow: &Schema) -> bool {
+    match c {
+        Cond::All(v) => v.iter().all(|c| rg_may_match(c, rg, descr, arrow)),
+        Cond::Any(v) => v.is_empty() || v.iter().any(|c| rg_may_match(c, rg, descr, arrow)),
+        Cond::Not(_) => true,
+        Cond::Cmp { col, op, value } => {
+            let Some(RgStats { range, nulls, rows }) = rg_stats(rg, descr, arrow, col) else {
+                return true;
+            };
+            match op {
+                CmpOp::IsNull => return nulls != Some(0),
+                CmpOp::NotNull => return nulls.is_none_or(|n| n < rows),
+                _ => {}
+            }
+            if nulls == Some(rows) && rows > 0 {
+                // All null: no comparison matches.
+                return false;
+            }
+            let Some((lo, hi)) = range else {
+                return true;
+            };
+            let rhs = |v: &Value| -> Option<Bound> {
+                match lo {
+                    Bound::Num(_) => value_f64(v).map(Bound::Num),
+                    Bound::Text(_) => Some(Bound::Text(value_text(v))),
+                }
+            };
+            let cmp = |v: &Value, f: &dyn Fn(&Bound) -> bool| rhs(v).is_none_or(|r| f(&r));
+            match op {
+                CmpOp::Eq => cmp(value, &|r| lo <= *r && *r <= hi),
+                CmpOp::Lt => cmp(value, &|r| lo < *r),
+                CmpOp::Le => cmp(value, &|r| lo <= *r),
+                CmpOp::Gt => cmp(value, &|r| hi > *r),
+                CmpOp::Ge => cmp(value, &|r| hi >= *r),
+                CmpOp::Between => match value.as_array().map(|a| (rhs(&a[0]), rhs(&a[1]))) {
+                    Some((Some(a), Some(b))) => hi >= a && lo <= b,
+                    _ => true,
+                },
+                CmpOp::In => value
+                    .as_array()
+                    .is_none_or(|a| a.iter().any(|v| rhs(v).is_none_or(|r| lo <= r && r <= hi))),
+                _ => true,
+            }
         }
     }
 }
@@ -551,7 +667,7 @@ impl Plan {
 
 /// A source that can be (re)opened with a column projection.
 pub(crate) trait Source {
-    fn open(&self, cols: Option<&[usize]>) -> Result<Table, FmtError>;
+    fn open(&self, cols: Option<&[usize]>, prune: Option<&Cond>) -> Result<Table, FmtError>;
 }
 
 pub(crate) struct FileSource<'a> {
@@ -560,8 +676,8 @@ pub(crate) struct FileSource<'a> {
 }
 
 impl Source for FileSource<'_> {
-    fn open(&self, cols: Option<&[usize]>) -> Result<Table, FmtError> {
-        open(self.kind, self.path, cols)
+    fn open(&self, cols: Option<&[usize]>, prune: Option<&Cond>) -> Result<Table, FmtError> {
+        open(self.kind, self.path, cols, prune)
     }
 }
 
@@ -572,13 +688,34 @@ pub(crate) struct MemSource {
 }
 
 impl Source for MemSource {
-    fn open(&self, cols: Option<&[usize]>) -> Result<Table, FmtError> {
+    fn open(&self, cols: Option<&[usize]>, _prune: Option<&Cond>) -> Result<Table, FmtError> {
         let batches = match cols {
             None => self.batches.clone(),
             Some(c) => self.batches.iter().map(|b| b.project(c).map_err(oerr)).collect::<Result<_, _>>()?,
         };
-        Ok(Table { schema: self.schema.clone(), batches: Box::new(batches.into_iter().map(Ok)) })
+        Ok(Table { schema: self.schema.clone(), batches: Box::new(batches.into_iter().map(Ok)), row_groups: None })
     }
+}
+
+/// What a scan read: the full schema and, for Parquet, row groups scanned / total.
+pub(crate) struct Scanned {
+    pub schema: SchemaRef,
+    pub row_groups: Option<(usize, usize)>,
+}
+
+impl Scanned {
+    /// Add `row_groups_scanned` / `row_groups_total` to a summary.
+    pub fn annotate(&self, summary: &mut Value) {
+        if let (Some((scanned, total)), Some(o)) = (self.row_groups, summary.as_object_mut()) {
+            o.insert("row_groups_scanned".into(), scanned.into());
+            o.insert("row_groups_total".into(), total.into());
+        }
+    }
+}
+
+/// The full schema of a source, without reading data.
+pub(crate) fn schema_of(src: &dyn Source) -> Result<SchemaRef, FmtError> {
+    Ok(src.open(Some(&[]), None)?.schema)
 }
 
 /// Stream filtered, projected batches through `f` until it returns false.
@@ -588,12 +725,11 @@ pub(crate) fn scan(
     plan: &Plan,
     extra: &[String],
     mut f: impl FnMut(RecordBatch) -> Result<bool, FmtError>,
-) -> Result<SchemaRef, FmtError> {
-    let probe = src.open(Some(&[]))?;
-    let full = probe.schema.clone();
-    drop(probe);
+) -> Result<Scanned, FmtError> {
+    let full = schema_of(src)?;
     let need = plan.needed(&full, extra)?;
-    let t = src.open(need.as_deref())?;
+    let t = src.open(need.as_deref(), plan.cond.as_ref())?;
+    let row_groups = t.row_groups;
     for b in t.batches {
         ctx.check_deadline()?;
         let b = plan.apply(&b?, extra)?;
@@ -601,7 +737,7 @@ pub(crate) fn scan(
             break;
         }
     }
-    Ok(full)
+    Ok(Scanned { schema: full, row_groups })
 }
 
 fn write_csv_batches(path: &Path, batches: &[RecordBatch], delim: u8) -> Result<(), FmtError> {
@@ -693,7 +829,7 @@ pub(crate) fn inspect(ctx: &Ctx, kind: TableKind, path: &Path, args: &Value) -> 
         TableKind::Ipc => {
             let file = is_ipc_file(path)?;
             summary.insert("ipc_layout".into(), if file { "file (Feather v2)" } else { "stream" }.into());
-            let t = open(kind, path, None)?;
+            let t = open(kind, path, None, None)?;
             summary.insert("schema".into(), schema_json(&t.schema));
             if !t.schema.metadata().is_empty() {
                 summary.insert("metadata".into(), meta_json(t.schema.metadata().iter()));
@@ -701,7 +837,7 @@ pub(crate) fn inspect(ctx: &Ctx, kind: TableKind, path: &Path, args: &Value) -> 
             // IPC has no row count in the footer; count batch rows (metadata-only cost per batch for files).
             let mut rows = 0u64;
             let mut nb = 0u64;
-            let t2 = open(kind, path, Some(&[]))?;
+            let t2 = open(kind, path, Some(&[]), None)?;
             for b in t2.batches {
                 ctx.check_deadline()?;
                 rows += b?.num_rows() as u64;
@@ -730,7 +866,7 @@ pub(crate) fn inspect(ctx: &Ctx, kind: TableKind, path: &Path, args: &Value) -> 
             summary.insert("rows_note".into(), "line count minus header; quoted newlines count as rows".into());
         }
     }
-    let t = open(kind, path, None)?;
+    let t = open(kind, path, None, None)?;
     summary.insert("columns".into(), t.schema.fields().len().into());
     let mut preview = Vec::new();
     for b in t.batches {
@@ -811,11 +947,11 @@ fn rows_query(ctx: &Ctx, src: &dyn Source, plan: &Plan, args: &Value, stem: &str
     let mut complete = true;
     let mut kept: Vec<RecordBatch> = Vec::new();
     let mode;
-    let schema;
+    let scanned;
     if !sort.is_empty() {
         mode = "sort";
         let mut held = 0usize;
-        schema = scan(ctx, src, plan, &sort_cols, |b| {
+        scanned = scan(ctx, src, plan, &sort_cols, |b| {
             matched += b.num_rows() as u64;
             held += b.num_rows();
             if held > MATERIALIZE_CAP {
@@ -848,7 +984,7 @@ fn rows_query(ctx: &Ctx, src: &dyn Source, plan: &Plan, args: &Value, stem: &str
         mode = "tail";
         let mut q: VecDeque<RecordBatch> = VecDeque::new();
         let mut held = 0usize;
-        schema = scan(ctx, src, plan, &[], |b| {
+        scanned = scan(ctx, src, plan, &[], |b| {
             matched += b.num_rows() as u64;
             held += b.num_rows();
             q.push_back(b);
@@ -872,7 +1008,7 @@ fn rows_query(ctx: &Ctx, src: &dyn Source, plan: &Plan, args: &Value, stem: &str
         mode = "sample";
         let mut rng = Rng::new(args.get("seed").and_then(Value::as_u64).unwrap_or(42));
         let mut res: Option<RecordBatch> = None;
-        schema = scan(ctx, src, plan, &[], |b| {
+        scanned = scan(ctx, src, plan, &[], |b| {
             let base = res.as_ref().map_or(0, RecordBatch::num_rows);
             let mut idx: Vec<u32> = (0..base as u32).collect();
             for i in 0..b.num_rows() {
@@ -901,7 +1037,7 @@ fn rows_query(ctx: &Ctx, src: &dyn Source, plan: &Plan, args: &Value, stem: &str
         let mut skip = offset;
         let mut got = 0usize;
         let count_all = arg_bool(args, "count");
-        schema = scan(ctx, src, plan, &[], |b| {
+        scanned = scan(ctx, src, plan, &[], |b| {
             matched += b.num_rows() as u64;
             if got < limit {
                 let mut b = b;
@@ -940,7 +1076,7 @@ fn rows_query(ctx: &Ctx, src: &dyn Source, plan: &Plan, args: &Value, stem: &str
     }
     let columns: Vec<String> = match kept.first() {
         Some(b) => b.schema().fields().iter().map(|f| f.name().clone()).collect(),
-        None => plan.select.clone().unwrap_or_else(|| schema.fields().iter().map(|f| f.name().clone()).collect()),
+        None => plan.select.clone().unwrap_or_else(|| scanned.schema.fields().iter().map(|f| f.name().clone()).collect()),
     };
     let mut s = Map::new();
     s.insert("mode".into(), mode.into());
@@ -953,7 +1089,9 @@ fn rows_query(ctx: &Ctx, src: &dyn Source, plan: &Plan, args: &Value, stem: &str
     }
     s.insert("returned".into(), returned.into());
     s.insert("rows".into(), Value::Array(rows));
-    Ok(OpResult { summary: Value::Object(s), outputs, truncated })
+    let mut summary = Value::Object(s);
+    scanned.annotate(&mut summary);
+    Ok(OpResult { summary, outputs, truncated })
 }
 
 fn drop_extra(b: RecordBatch, plan: &Plan) -> Result<RecordBatch, FmtError> {
@@ -1080,7 +1218,9 @@ fn group_query(ctx: &Ctx, src: &dyn Source, plan: &Plan, args: &Value, stem: &st
     let mut groups: HashMap<Vec<String>, Acc> = HashMap::new();
     let mut order: Vec<Vec<String>> = Vec::new();
     let mut matched = 0u64;
-    scan(ctx, src, plan, &extra, |b| {
+    // Read only the key and aggregate columns (plus the filter's).
+    let plan = Plan { select: Some(extra), cond: plan.cond.as_ref().map(clone_cond) };
+    let scanned = scan(ctx, src, &plan, &[], |b| {
         let schema = b.schema();
         let key_cols = keys
             .iter()
@@ -1222,11 +1362,9 @@ fn group_query(ctx: &Ctx, src: &dyn Source, plan: &Plan, args: &Value, stem: &st
         outputs.push(Output::file(p));
     }
     let truncated = table.len() > rows.len();
-    Ok(OpResult {
-        summary: json!({"mode": "group_by", "group_by": keys, "aggregates": labels, "matched": matched, "groups": table.len(), "rows": rows}),
-        outputs,
-        truncated,
-    })
+    let mut summary = json!({"mode": "group_by", "group_by": keys, "aggregates": labels, "matched": matched, "groups": table.len(), "rows": rows});
+    scanned.annotate(&mut summary);
+    Ok(OpResult { summary, outputs, truncated })
 }
 
 /// Per-column statistics accumulated over a stream.
@@ -1305,10 +1443,10 @@ impl ColStats {
     }
 }
 
-pub(crate) fn column_stats(ctx: &Ctx, src: &dyn Source, plan: &Plan) -> Result<(Vec<ColStats>, u64), FmtError> {
+pub(crate) fn column_stats(ctx: &Ctx, src: &dyn Source, plan: &Plan) -> Result<(Vec<ColStats>, u64, Scanned), FmtError> {
     let mut stats: Vec<ColStats> = Vec::new();
     let mut rows = 0u64;
-    scan(ctx, src, plan, &[], |b| {
+    let scanned = scan(ctx, src, plan, &[], |b| {
         if stats.is_empty() {
             stats = b.schema().fields().iter().map(|f| ColStats::new(f)).collect();
         }
@@ -1318,7 +1456,7 @@ pub(crate) fn column_stats(ctx: &Ctx, src: &dyn Source, plan: &Plan) -> Result<(
         }
         Ok(true)
     })?;
-    Ok((stats, rows))
+    Ok((stats, rows, scanned))
 }
 
 fn stats_query(ctx: &Ctx, src: &dyn Source, plan: &Plan, args: &Value) -> Result<OpResult, FmtError> {
@@ -1327,16 +1465,14 @@ fn stats_query(ctx: &Ctx, src: &dyn Source, plan: &Plan, args: &Value) -> Result
         plan_cols.select = Some(cols);
     }
     let plan = Plan { select: plan_cols.select, cond: Plan::parse(args)?.cond };
-    let (stats, rows) = column_stats(ctx, src, &plan)?;
+    let (stats, rows, scanned) = column_stats(ctx, src, &plan)?;
     let mut m = Map::new();
     for s in stats.iter().take(ctx.max_rows) {
         m.insert(s.name.clone(), s.to_json());
     }
-    Ok(OpResult {
-        summary: json!({"mode": "stats", "rows": rows, "columns": Value::Object(m)}),
-        outputs: vec![],
-        truncated: stats.len() > ctx.max_rows,
-    })
+    let mut summary = json!({"mode": "stats", "rows": rows, "columns": Value::Object(m)});
+    scanned.annotate(&mut summary);
+    Ok(OpResult { summary, outputs: vec![], truncated: stats.len() > ctx.max_rows })
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1344,9 +1480,7 @@ fn stats_query(ctx: &Ctx, src: &dyn Source, plan: &Plan, args: &Value) -> Result
 
 pub(crate) fn render(ctx: &Ctx, src: &dyn Source, args: &Value, stem: &str, title: &str) -> Result<OpResult, FmtError> {
     let plan = Plan::parse(args)?;
-    let probe = src.open(Some(&[]))?;
-    let schema = probe.schema.clone();
-    drop(probe);
+    let schema = schema_of(src)?;
     let kind = arg_str(args, "kind").unwrap_or("line");
     let width = arg_usize(args, "width")?.unwrap_or(1600) as u32;
     let x = arg_str(args, "x").map(str::to_string);
@@ -1524,7 +1658,7 @@ pub(crate) fn convert(ctx: &Ctx, src: &dyn Source, to: &str, args: &Value, stem:
     let mut truncated = false;
     let cap = if matches!(ext, "json" | "jsonl") { Some(json_cap) } else { limit };
     let mut sink: Option<Sink> = None;
-    let schema = scan(ctx, src, &plan, &[], |b| {
+    let scanned = scan(ctx, src, &plan, &[], |b| {
         let mut b = b;
         if let Some(c) = cap
             && rows + b.num_rows() > c {
@@ -1543,17 +1677,15 @@ pub(crate) fn convert(ctx: &Ctx, src: &dyn Source, to: &str, args: &Value, stem:
         None => {
             // No rows matched: still write a valid empty file with the projected schema.
             let fields: Vec<Field> = match &plan.select {
-                Some(sel) => sel.iter().map(|n| schema.field_with_name(n).cloned().map_err(oerr)).collect::<Result<_, _>>()?,
-                None => schema.fields().iter().map(|f| f.as_ref().clone()).collect(),
+                Some(sel) => sel.iter().map(|n| scanned.schema.field_with_name(n).cloned().map_err(oerr)).collect::<Result<_, _>>()?,
+                None => scanned.schema.fields().iter().map(|f| f.as_ref().clone()).collect(),
             };
             Sink::new(ext, &out, &Arc::new(Schema::new(fields)), args)?.finish()?;
         }
     }
-    Ok(OpResult {
-        summary: json!({"to": ext, "rows": rows, "path": out, "bytes": crate::util::file_size(&out)}),
-        outputs: vec![Output::file(out)],
-        truncated,
-    })
+    let mut summary = json!({"to": ext, "rows": rows, "path": out, "bytes": crate::util::file_size(&out)});
+    scanned.annotate(&mut summary);
+    Ok(OpResult { summary, outputs: vec![Output::file(out)], truncated })
 }
 
 enum Sink {
@@ -1580,7 +1712,11 @@ impl Sink {
                     "zstd" => Compression::ZSTD(ZstdLevel::default()),
                     o => return Err(FmtError::Args(format!("parquet compression {o:?}: none, snappy, gzip, lz4, zstd"))),
                 };
-                let props = parquet::file::properties::WriterProperties::builder().set_compression(comp).build();
+                let mut props = parquet::file::properties::WriterProperties::builder().set_compression(comp);
+                if let Some(n) = arg_usize(args, "row_group_size")? {
+                    props = props.set_max_row_group_row_count(Some(n.max(1)));
+                }
+                let props = props.build();
                 Sink::Parquet(parquet::arrow::ArrowWriter::try_new(f, schema.clone(), Some(props)).map_err(oerr)?)
             }
             "arrow" => Sink::Ipc(arrow::ipc::writer::FileWriter::try_new(BufWriter::new(f), schema).map_err(oerr)?),
@@ -1640,8 +1776,8 @@ impl Sink {
 
 pub(crate) fn diff(ctx: &Ctx, a: &dyn Source, b: &dyn Source, args: &Value, stem: &str) -> Result<OpResult, FmtError> {
     let plan = Plan::parse(args)?;
-    let sa = a.open(Some(&[]))?.schema;
-    let sb = b.open(Some(&[]))?.schema;
+    let sa = schema_of(a)?;
+    let sb = schema_of(b)?;
     let mut schema_changes = Vec::new();
     for f in sa.fields() {
         match sb.field_with_name(f.name()) {
@@ -1660,8 +1796,8 @@ pub(crate) fn diff(ctx: &Ctx, a: &dyn Source, b: &dyn Source, args: &Value, stem
             schema_changes.push(json!({"column": g.name(), "change": "added", "type": g.data_type().to_string()}));
         }
     }
-    let (st_a, rows_a) = column_stats(ctx, a, &plan)?;
-    let (st_b, rows_b) = column_stats(ctx, b, &plan)?;
+    let (st_a, rows_a, _) = column_stats(ctx, a, &plan)?;
+    let (st_b, rows_b, _) = column_stats(ctx, b, &plan)?;
     let mut stat_changes = Map::new();
     for x in &st_a {
         if let Some(y) = st_b.iter().find(|y| y.name == x.name) {

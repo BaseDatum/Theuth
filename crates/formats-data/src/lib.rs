@@ -121,7 +121,7 @@ fn table_kind_of(path: &Path) -> Result<TableKind, FmtError> {
 
 fn filter_schema() -> Value {
     json!({
-        "description": "Row filter. A condition {\"col\",\"op\",\"value\"} with op one of eq, ne, lt, le, gt, ge, contains, starts_with, ends_with, in, not_in, is_null, not_null; a list (AND); {\"all\":[...]}, {\"any\":[...]}, {\"not\":cond}; or a string like \"speed > 3 and site == 'A'\". Numbers compare numerically, other types by their display text (ISO dates compare correctly).",
+        "description": "Row filter. A condition {\"col\",\"op\",\"value\"} with op one of eq, ne, lt, le, gt, ge, contains, starts_with, ends_with, in, not_in, is_null, not_null, between (value [low, high]); a list (AND); {\"all\":[...]}, {\"any\":[...]}, {\"not\":cond}; or a string like \"speed > 3 and site == 'A'\". Numbers compare numerically, other types by their display text (ISO dates compare correctly). On Parquet, row groups whose footer min/max/null counts rule out =, <, <=, >, >=, between, in and is_null conditions are skipped.",
         "anyOf": [{"type": "object"}, {"type": "array"}, {"type": "string"}]
     })
 }
@@ -169,7 +169,8 @@ fn convert_props() -> serde_json::Map<String, Value> {
         "columns": columns_schema(),
         "where": filter_schema(),
         "limit": {"type": "integer", "minimum": 0, "description": "Rows to write (json/jsonl default 100000, others unlimited)."},
-        "compression": {"type": "string", "enum": ["zstd", "snappy", "gzip", "lz4", "none"], "description": "Parquet compression (default zstd)."}
+        "compression": {"type": "string", "enum": ["zstd", "snappy", "gzip", "lz4", "none"], "description": "Parquet compression (default zstd)."},
+        "row_group_size": {"type": "integer", "minimum": 1, "description": "Parquet rows per row group (default 1M); smaller groups prune better on filtered reads."}
     });
     v.as_object().cloned().unwrap_or_default()
 }

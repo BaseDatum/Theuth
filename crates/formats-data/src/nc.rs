@@ -187,7 +187,7 @@ impl ArrayStore for NcStore {
                 }
                 Ok(SlabData::Str(slice_mem(&all, &node.shape, sel)))
             }
-            Readable::No => Err(FmtError::Unsupported(format!("{} has a user-defined type ({})", node.path, node.dtype))),
+            Readable::No | Readable::Compound => Err(FmtError::Unsupported(format!("{} has a user-defined type ({})", node.path, node.dtype))),
         }
     }
 

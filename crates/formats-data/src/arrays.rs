@@ -20,6 +20,8 @@ const MAX_ELEMENTS: u64 = 20_000_000;
 pub(crate) enum Readable {
     Num,
     Str,
+    /// HDF5 compound: one column per decodable field.
+    Compound,
     No,
 }
 
@@ -73,6 +75,8 @@ impl DimSel {
 pub(crate) enum SlabData {
     Num(Vec<f64>),
     Str(Vec<String>),
+    /// Compound members, in declaration order.
+    Fields(Vec<(String, SlabData)>),
 }
 
 pub(crate) trait ArrayStore {
@@ -268,14 +272,7 @@ pub(crate) fn inspect(ctx: &Ctx, store: &dyn ArrayStore, args: &Value) -> Result
             .map(|(i, &d)| DimSel { start: 0, count: if i + 1 == n.shape.len() { d.min(preview_n) } else { d.min(1) }, step: 1, index: false })
             .collect();
         let v = match store.read(n, &sel) {
-            Ok(SlabData::Num(v)) => Value::Array(v.into_iter().map(num).collect()),
-            Ok(SlabData::Str(v)) => Value::Array(v.into_iter().map(|mut s| {
-                if s.len() > 200 {
-                    s.truncate(200);
-                    s.push('…');
-                }
-                Value::String(s)
-            }).collect()),
+            Ok(d) => preview_json(d),
             Err(e) => Value::String(format!("unreadable: {e}")),
         };
         preview.insert(n.path.clone(), v);
@@ -292,6 +289,28 @@ pub(crate) fn inspect(ctx: &Ctx, store: &dyn ArrayStore, args: &Value) -> Result
         outputs: vec![],
         truncated: nodes.len() > ctx.max_rows,
     })
+}
+
+fn preview_json(d: SlabData) -> Value {
+    match d {
+        SlabData::Num(v) => Value::Array(v.into_iter().map(num).collect()),
+        SlabData::Str(v) => Value::Array(
+            v.into_iter()
+                .map(|mut s| {
+                    if s.len() > 200 {
+                        let mut end = 200;
+                        while !s.is_char_boundary(end) {
+                            end -= 1;
+                        }
+                        s.truncate(end);
+                        s.push('…');
+                    }
+                    Value::String(s)
+                })
+                .collect(),
+        ),
+        SlabData::Fields(fs) => Value::Object(fs.into_iter().map(|(k, v)| (k, preview_json(v))).collect()),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -365,21 +384,34 @@ fn selection_batch(ctx: &Ctx, store: &dyn ArrayStore, s: &Selection<'_>) -> Resu
         if used.contains(&name) {
             name = v.path.clone();
         }
-        used.push(name.clone());
-        match store.read(v, &s.sel)? {
-            SlabData::Num(x) => {
-                if x.len() != n {
-                    return Err(FmtError::Other(format!("{} read {} values, expected {n}", v.path, x.len())));
-                }
-                fields.push(Field::new(&name, DataType::Float64, true));
-                cols.push(Arc::new(Float64Array::from(x)));
+        let parts = match store.read(v, &s.sel)? {
+            SlabData::Fields(fs) => {
+                let multi = s.vars.len() > 1;
+                fs.into_iter().map(|(f, d)| (if multi { format!("{name}.{f}") } else { f }, d)).collect()
             }
-            SlabData::Str(x) => {
-                if x.len() != n {
-                    return Err(FmtError::Other(format!("{} read {} strings, expected {n}", v.path, x.len())));
+            other => vec![(name, other)],
+        };
+        for (mut name, data) in parts {
+            if used.contains(&name) {
+                name = format!("{}.{name}", v.path);
+            }
+            used.push(name.clone());
+            match data {
+                SlabData::Num(x) => {
+                    if x.len() != n {
+                        return Err(FmtError::Other(format!("{} read {} values, expected {n}", v.path, x.len())));
+                    }
+                    fields.push(Field::new(&name, DataType::Float64, true));
+                    cols.push(Arc::new(Float64Array::from(x)));
                 }
-                fields.push(Field::new(&name, DataType::Utf8, true));
-                cols.push(Arc::new(StringArray::from(x)));
+                SlabData::Str(x) => {
+                    if x.len() != n {
+                        return Err(FmtError::Other(format!("{} read {} strings, expected {n}", v.path, x.len())));
+                    }
+                    fields.push(Field::new(&name, DataType::Utf8, true));
+                    cols.push(Arc::new(StringArray::from(x)));
+                }
+                SlabData::Fields(_) => return Err(FmtError::Other(format!("{}: nested field data", v.path))),
             }
         }
     }
@@ -409,19 +441,30 @@ pub(crate) fn query(ctx: &Ctx, store: &dyn ArrayStore, args: &Value, stem: &str)
         // Per-array stats over every numeric array (within the element cap).
         let mut m = Map::new();
         let mut skipped = Vec::new();
-        for n in store.nodes().iter().filter(|n| !n.group && n.readable == Readable::Num) {
+        for n in store.nodes().iter().filter(|n| !n.group && matches!(n.readable, Readable::Num | Readable::Compound)) {
             ctx.check_deadline()?;
             if n.len() > MAX_ELEMENTS {
                 skipped.push(json!({"path": n.path, "elements": n.len()}));
                 continue;
             }
             let sel: Vec<DimSel> = n.shape.iter().map(|&d| DimSel::all(d)).collect();
-            if let SlabData::Num(v) = store.read(n, &sel)? {
+            let mut add = |key: String, v: &[f64]| {
                 let mut st = Stats::default();
                 v.iter().for_each(|x| st.push(Some(*x)));
                 let mut j = st.to_json();
                 j["shape"] = json!(n.shape);
-                m.insert(n.path.clone(), j);
+                m.insert(key, j);
+            };
+            match store.read(n, &sel)? {
+                SlabData::Num(v) => add(n.path.clone(), &v),
+                SlabData::Fields(fs) => {
+                    for (f, d) in fs {
+                        if let SlabData::Num(v) = d {
+                            add(format!("{}.{f}", n.path), &v);
+                        }
+                    }
+                }
+                SlabData::Str(_) => {}
             }
             if m.len() >= ctx.max_rows {
                 break;
@@ -493,7 +536,9 @@ pub(crate) fn render(ctx: &Ctx, store: &dyn ArrayStore, args: &Value, stem: &str
     if free.len() == 2 && kind.as_deref().is_none_or(|k| k == "heatmap") {
         let data = match store.read(s.vars[0], &s.sel)? {
             SlabData::Num(v) => v,
-            SlabData::Str(_) => return Err(FmtError::Args("cannot draw a heatmap of strings".into())),
+            SlabData::Str(_) | SlabData::Fields(_) => {
+                return Err(FmtError::Args("heatmaps need a plain numeric array; pass kind=line or hist for compound fields".into()));
+            }
         };
         let (r, c) = (s.sel[free[0]].count as usize, s.sel[free[1]].count as usize);
         let axis = |d: usize| -> Axis {
@@ -526,7 +571,14 @@ pub(crate) fn render(ctx: &Ctx, store: &dyn ArrayStore, args: &Value, stem: &str
     let batch = selection_batch(ctx, store, &s)?;
     let x = free.first().map(|&d| s.vars[0].dim_name(d));
     let src = mem(batch);
-    let ys: Vec<String> = src.schema.fields().iter().skip(free.len()).map(|f| f.name().clone()).collect();
+    let ys: Vec<String> = src
+        .schema
+        .fields()
+        .iter()
+        .skip(free.len())
+        .filter(|f| f.data_type() == &DataType::Float64)
+        .map(|f| f.name().clone())
+        .collect();
     let mut targs = json!({"y": ys, "title": title, "width": width});
     for k in ["kind", "bins", "max_points", "where"] {
         if let Some(v) = args.get(k) {
@@ -761,34 +813,39 @@ pub(crate) fn diff(ctx: &Ctx, a: &dyn ArrayStore, b: &dyn ArrayStore, args: &Val
         if !attrs.is_empty() {
             c.insert("attrs".into(), Value::Object(attrs));
         }
-        // Data: compare numeric arrays of equal shape within the element cap.
-        if compare_data && !x.group && x.shape == y.shape && x.readable == Readable::Num && y.readable == Readable::Num && x.len() <= MAX_ELEMENTS {
+        // Data: compare numeric (and compound) arrays of equal shape within the element cap.
+        let comparable = |n: &Node| matches!(n.readable, Readable::Num | Readable::Compound);
+        if compare_data && !x.group && x.shape == y.shape && comparable(x) && comparable(y) && x.len() <= MAX_ELEMENTS {
             let sel: Vec<DimSel> = x.shape.iter().map(|&d| DimSel::all(d)).collect();
-            if let (SlabData::Num(p), SlabData::Num(q)) = (a.read(x, &sel)?, b.read(y, &sel)?) {
-                let mut n_diff = 0u64;
-                let mut max_abs = 0f64;
-                let mut first = None;
-                for (i, (u, v)) in p.iter().zip(&q).enumerate() {
-                    let same = u == v || (u.is_nan() && v.is_nan());
-                    if !same {
-                        n_diff += 1;
-                        let d = (u - v).abs();
-                        if d.is_finite() {
-                            max_abs = max_abs.max(d);
+            match (a.read(x, &sel)?, b.read(y, &sel)?) {
+                (SlabData::Num(p), SlabData::Num(q)) => data_changed.extend(compare_values(&x.path, &x.shape, &p, &q)),
+                (SlabData::Fields(p), SlabData::Fields(q)) => {
+                    for (name, pf) in &p {
+                        let path = format!("{}.{name}", x.path);
+                        match (pf, q.iter().find(|(n, _)| n == name).map(|f| &f.1)) {
+                            (SlabData::Num(u), Some(SlabData::Num(v))) => data_changed.extend(compare_values(&path, &x.shape, u, v)),
+                            (SlabData::Str(u), Some(SlabData::Str(v))) => {
+                                let n_diff = u.iter().zip(v).filter(|(s, t)| s != t).count();
+                                if n_diff > 0 {
+                                    let first = u.iter().zip(v).position(|(s, t)| s != t).map(|i| unravel(i as u64, &x.shape));
+                                    data_changed.push(json!({"path": path, "elements_changed": n_diff, "of": u.len(), "first_changed_index": first}));
+                                }
+                            }
+                            (_, None) => {
+                                c.insert(format!("field {name}"), json!("removed"));
+                            }
+                            _ => {
+                                c.insert(format!("field {name}"), json!("type changed"));
+                            }
                         }
-                        first.get_or_insert(i);
+                    }
+                    for (name, _) in &q {
+                        if !p.iter().any(|(n, _)| n == name) {
+                            c.insert(format!("field {name}"), json!("added"));
+                        }
                     }
                 }
-                if n_diff > 0 {
-                    let (mut sa, mut sb) = (Stats::default(), Stats::default());
-                    p.iter().for_each(|v| sa.push(Some(*v)));
-                    q.iter().for_each(|v| sb.push(Some(*v)));
-                    let idx = first.map(|i| unravel(i as u64, &x.shape));
-                    let d = json!({"path": x.path, "elements_changed": n_diff, "of": p.len(), "max_abs_diff": num(max_abs),
-                        "first_changed_index": idx, "mean": {"before": sa.mean().map(num), "after": sb.mean().map(num)},
-                        "min": {"before": num(sa.min), "after": num(sb.min)}, "max": {"before": num(sa.max), "after": num(sb.max)}});
-                    data_changed.push(d);
-                }
+                _ => {}
             }
         }
         if c.is_empty() {
@@ -867,6 +924,33 @@ pub(crate) fn diff(ctx: &Ctx, a: &dyn ArrayStore, b: &dyn ArrayStore, args: &Val
         }
     }
     Ok(OpResult { summary, outputs, truncated })
+}
+
+/// Value-level comparison of two equal-shape arrays; None when identical.
+fn compare_values(path: &str, shape: &[u64], p: &[f64], q: &[f64]) -> Option<Value> {
+    let mut n_diff = 0u64;
+    let mut max_abs = 0f64;
+    let mut first = None;
+    for (i, (u, v)) in p.iter().zip(q).enumerate() {
+        if !(u == v || (u.is_nan() && v.is_nan())) {
+            n_diff += 1;
+            let d = (u - v).abs();
+            if d.is_finite() {
+                max_abs = max_abs.max(d);
+            }
+            first.get_or_insert(i);
+        }
+    }
+    if n_diff == 0 {
+        return None;
+    }
+    let (mut sa, mut sb) = (Stats::default(), Stats::default());
+    p.iter().for_each(|v| sa.push(Some(*v)));
+    q.iter().for_each(|v| sb.push(Some(*v)));
+    let idx = first.map(|i| unravel(i as u64, shape));
+    Some(json!({"path": path, "elements_changed": n_diff, "of": p.len(), "max_abs_diff": num(max_abs),
+        "first_changed_index": idx, "mean": {"before": sa.mean().map(num), "after": sb.mean().map(num)},
+        "min": {"before": num(sa.min), "after": num(sb.min)}, "max": {"before": num(sa.max), "after": num(sb.max)}}))
 }
 
 fn unravel(mut i: u64, shape: &[u64]) -> Vec<u64> {
