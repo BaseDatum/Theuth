@@ -82,7 +82,8 @@ fn enum_arguments_list_their_values() {
 #[tokio::test]
 async fn every_stub_answers_not_implemented_with_sources() {
     let dir = tempfile::tempdir().unwrap();
-    for t in tools(dir.path()) {
+    // Implemented tools leave this list (lane `dns`: net_dns).
+    for t in tools(dir.path()).into_iter().filter(|t| t.spec().name != "net_dns") {
         let name = t.spec().name;
         let out = ErasedTool::call(&*t, minimal(&name), cx(dir.path())).await.unwrap();
         assert!(!out.is_error, "{name}: {}", out.content);

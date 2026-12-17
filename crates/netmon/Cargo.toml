@@ -17,6 +17,8 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
+# Public Suffix List for registrable domains (lane dns); crate MIT OR Apache-2.0, list data MPL-2.0.
+psl = "=2.1.246"
 
 [dev-dependencies]
 surface = { workspace = true }
