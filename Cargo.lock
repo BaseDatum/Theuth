@@ -26501,6 +26501,7 @@ dependencies = [
  "browser",
  "cad",
  "cells",
+ "chat-common",
  "chrono",
  "clap",
  "cloudnodes",

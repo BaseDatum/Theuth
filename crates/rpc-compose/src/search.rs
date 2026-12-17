@@ -948,10 +948,13 @@ fn redact(resp: &mut SearchResponse) {
                 .hits
                 .iter_mut()
                 .for_each(|h| text_match(&mut h.r#match)),
+            #[cfg(feature = "meeting")]
             SearchGroup::Meetings { page } => page
                 .hits
                 .iter_mut()
                 .for_each(|h| text_match(&mut h.r#match)),
+            #[cfg(not(feature = "meeting"))]
+            SearchGroup::Meetings { .. } => {}
             SearchGroup::Sources { page } | SearchGroup::Notebooks { page } => page
                 .hits
                 .iter_mut()

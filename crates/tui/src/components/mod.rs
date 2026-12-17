@@ -40,6 +40,8 @@ pub mod broadcast;
 pub mod knowledge;
 pub mod mcp;
 pub mod search_attach;
+// Dictation and read-aloud call the speech RPCs `talk` serves.
+#[cfg(feature = "talk")]
 pub mod dictation_voice;
 #[cfg(feature = "talk")]
 pub mod talk;

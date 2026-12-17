@@ -50,6 +50,7 @@ fn compose(app_enabled: bool, interactive: bool, models: models::Models, advisor
     registry.register(knowledge::Knowledge::default()).expect("built-in component registration");
     registry.register(mcp::Mcp::default()).expect("built-in component registration");
     registry.register(search_attach::SearchAttach::default()).expect("built-in component registration");
+    #[cfg(feature = "talk")]
     registry.register(dictation_voice::DictationVoice::default()).expect("built-in component registration");
     #[cfg(feature = "talk")]
     registry.register(talk::Talk::default()).expect("built-in component registration");
