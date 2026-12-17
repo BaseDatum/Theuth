@@ -46,6 +46,7 @@ pub mod api;
 pub mod approvals;
 pub mod asks;
 pub mod board;
+pub mod brief;
 pub mod bubble;
 pub mod cards;
 pub mod channel;

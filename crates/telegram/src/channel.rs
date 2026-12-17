@@ -369,6 +369,11 @@ pub(crate) struct State {
     chats: HashMap<i64, ChatInfo>,
     /// 210 §7.4 item 9: the owner's live-share message.
     sharing: sharing::LiveMessage,
+    /// 248 §5.4: the briefing running in each private chat.
+    pub(crate) briefs: HashMap<i64, crate::brief::Live>,
+    /// Voice-note transcripts the briefing took but did not use, by file id, so the
+    /// normal route does not transcribe them again.
+    pub(crate) heard: HashMap<String, Result<voice::Transcript, String>>,
 }
 
 /// Everything shared by the tasks and the [`Handle`].
@@ -388,6 +393,10 @@ pub(crate) struct Channel {
     inbound_tx: mpsc::UnboundedSender<Incoming>,
     /// Worker → channel notes; drained by `run`.
     notes_tx: mpsc::UnboundedSender<WorkerNote>,
+    /// 248 §5.4: the briefing engine (the `briefing` actor; a fake in tests).
+    pub(crate) briefer: Arc<dyn briefing::clauses::Briefer>,
+    /// Transcription and Ogg Opus synthesis (the `voice` plugin; a fake in tests).
+    pub(crate) speech: Arc<dyn crate::brief::Speech>,
 }
 
 /// Control handle the `"telegram"` actor uses. Cheap to clone.
@@ -765,12 +774,16 @@ impl Channel {
                 sharing: sharing::LiveMessage::new(sharing::load_message(&sharing::message_path(
                     &rt.data_dir,
                 ))),
+                briefs: HashMap::new(),
+                heard: HashMap::new(),
             }),
             port,
             cfg,
             recent: Arc::new(Mutex::new(RecentKeys::default())),
             inbound_tx,
             notes_tx,
+            briefer: Arc::new(briefing::clauses::ActorBriefer),
+            speech: Arc::new(crate::brief::ActorSpeech),
             rt,
         };
         (chan, notes_rx)
@@ -1362,6 +1375,10 @@ impl Channel {
                 }
                 return;
             }
+            // 248 §5.4: `/brief` in the owner's private chat.
+            if self.brief_intercept(&m, from.id).await {
+                return;
+            }
             self.command(&m, &from, in_group).await;
             return;
         }
@@ -1406,6 +1423,10 @@ impl Channel {
                 self.ask_text(id, &m, &from).await;
                 return;
             }
+        }
+        // 248 §5.4: "brief me" and numbered replies to a running briefing.
+        if m.media_group_id.is_none() && self.brief_intercept(&m, from.id).await {
+            return;
         }
         if m.media_group_id.is_some() {
             self.album(m).await;
@@ -1740,7 +1761,12 @@ impl Channel {
             }
             let mut suffix = "";
             if spoken {
-                match transcribe(&path).await {
+                let kept = self.lock().heard.remove(&a.file_id);
+                let heard = match kept {
+                    Some(r) => r,
+                    None => self.speech.transcribe(&path).await,
+                };
+                match heard {
                     Ok(t) if !t.text.trim().is_empty() => {
                         voice = true;
                         lines.push(voice::note_text(&t.text, t.duration_ms));
@@ -2131,6 +2157,8 @@ impl Channel {
             self.press_cmd(&cb, rest).await;
         } else if let Some(call_id) = data.strip_prefix("out:") {
             self.press_out(&cb, call_id).await;
+        } else if let Some(p) = crate::brief::parse_press(data) {
+            self.brief_press(&cb, p).await;
         } else {
             tracing::debug!(data, "telegram callback with unknown data");
             self.answer(&cb.id, None).await;
@@ -2912,7 +2940,7 @@ const TRANSCRIBE_BOUND: Duration = Duration::from_secs(60);
 
 /// `Transcribe` on the `voice` plugin's actor; `Err` when it is not running
 /// (45 §4.5.1) or when it took longer than [`TRANSCRIBE_BOUND`].
-async fn transcribe(path: &Path) -> Result<voice::Transcript, String> {
+pub(crate) async fn transcribe(path: &Path) -> Result<voice::Transcript, String> {
     let stt = ActorRef::<voice::Transcriber>::lookup(voice::TRANSCRIBER_ACTOR)
         .ok()
         .flatten()
