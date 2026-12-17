@@ -577,13 +577,13 @@ fn partial_caption(text: &str, kept: usize, dropped: usize) -> String {
 
 // region:    --- Surfaces
 
-/// Fence info strings that are surfaces (197 §1): what the desktop renders as pictures.
-const SURFACE_LANGS: [&str; 4] = ["json-render", "openui", "mermaid", "model3d"];
+/// Fence info strings that are surfaces (197 §1, 250 §4): what the desktop renders as pictures.
+const SURFACE_LANGS: [&str; 5] = ["json-render", "openui", "mermaid", "model3d", "typst"];
 
 /// One surface fence of a text part (197 §3).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SurfaceFence<'a> {
-    /// `json-render`, `openui` or `mermaid`.
+    /// `json-render`, `openui`, `mermaid`, `model3d` or `typst`.
     pub lang: &'a str,
     /// From the opening line's start to the closing line's end, its line
     /// break excluded; to the part's last line end when unclosed.
@@ -601,7 +601,7 @@ pub struct SurfaceFence<'a> {
 /// opener's info holds no backtick). It closes at the next line made of the
 /// same character, at least as many, then only whitespace; an unclosed fence
 /// runs to the end of the part. Only info strings exactly `json-render`,
-/// `openui` or `mermaid` (trailing whitespace aside) are surface fences and
+/// `openui`, `mermaid`, `model3d` or `typst` (trailing whitespace aside) are surface fences and
 /// counted. Every other fence (` ```rust `, a bare ` ``` `) is skipped whole:
 /// a surface-looking line inside it is content. `\r\n` line ends are accepted.
 pub fn surface_fences(text: &str) -> Vec<SurfaceFence<'_>> {
@@ -734,6 +734,7 @@ fn fence_label(f: &SurfaceFence<'_>) -> String {
             t => preview(&t.join(", ")),
         },
         "mermaid" => preview(mermaid_keyword(f.body).unwrap_or("mermaid")),
+        "typst" => format!("typst: {}", preview(f.body)),
         _ => preview(&openui_root(f.body).map_or("openui".into(), |r| format!("openui: {r}"))),
     }
 }
@@ -746,6 +747,7 @@ fn fence_marker(f: &SurfaceFence<'_>) -> String {
             t => format!("[diagram removed from context: {}]", t.join(", ")),
         },
         "mermaid" => "[mermaid diagram removed from context]".into(),
+        "typst" => "[typst block removed from context]".into(),
         _ => "[openui surface removed from context]".into(),
     }
 }
@@ -3126,6 +3128,22 @@ mod tests {
         assert_eq!(surface_fences(&reply()).len(), 2);
         assert!(surface_fences("```rust\n```mermaid\n```\n").is_empty());
         assert!(surface_fences("no fences").is_empty());
+    }
+
+    #[test]
+    fn typst_fences_are_surfaces_with_label_and_marker() {
+        let t = "Formula:\n```typst\n$ x = (-b plus.minus sqrt(b^2 - 4 a c)) / (2 a) $\n```\n```typ\nnot one\n```\n";
+        let got = surface_fences(t);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].lang, "typst");
+        assert_eq!(
+            fence_label(&got[0]),
+            "typst: $ x = (-b plus.minus sqrt(b^2 - 4 a c)) / (2 a) $"
+        );
+        assert_eq!(
+            cut_fences(t, |_| true),
+            "Formula:\n[typst block removed from context]\n```typ\nnot one\n```\n"
+        );
     }
 
     #[test]

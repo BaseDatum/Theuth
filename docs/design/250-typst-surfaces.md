@@ -42,7 +42,7 @@ pub enum Appearance { Light, Dark }                       // "light" | "dark"
 pub struct Theme {                                        // injected as a preamble + @theuth/theme
     pub appearance: Appearance,
     pub fg: String, pub bg: String, pub accent: String, pub muted: String, // "#rrggbb"
-    pub font: Option<String>, pub mono_font: Option<String>,
+    pub font: Option<String>, pub mono_font: Option<String>, // CSS-style comma list ("Helvetica, Arial"): a typst font fallback list
     pub size_pt: Option<f32>,                             // default 11
 }
 pub enum Layout { Inline, Paged }                         // "inline" | "paged"
@@ -116,7 +116,8 @@ equal hash ⇒ identical SVG; after a full reparse unchanged pages may get a new
 | `typst_export` | `{ session? , source?, format: "pdf"\|"png"\|"svg", page?: u32, scale?: f32 }` (exactly one of session/source; png/svg store one artifact per page `<stem>-N.png`, `page` keeps one; a `source` export is recorded under the export session) | `{ artifact: string, name: string, paths: string[] }` (stored as an artifact; UI offers download/open) |
 | `typst_render` | `{ template: string, data?: Json, dataFiles?: VirtualFile[], inputs?, out: "pdf"\|"png"\|"svg", name?: string }` | `{ artifact, paths: string[], pages: u32, diagnostics: Diag[] }` (`artifact` empty + diagnostics when the template does not compile) |
 
-`theme` on the wire is `Theme` above. Sessions are per-connection-agnostic ids; the engine keeps them
+`theme` on the wire is `Theme` above. Params are positional in the order the table lists them (the hub's jsonrpsee
+convention): the UI calls `api.typst_compile(source, layout, theme)`. Sessions are per-connection-agnostic ids; the engine keeps them
 in `typeset::sessions()`. Live agent edits: when an artifact named `*.typ` gets a new version (show with
 `content`/`edits`/`path`), the existing `artifact.shown` event fires; an open pane for that artifact
 reloads the source (if the user has no unsaved local edit; otherwise shows "agent changed this — reload").
@@ -216,9 +217,12 @@ Wire types: any new struct crossing `crates/wire` goes through `just wire-schema
   lane 3 replaces it with the real card).
 - Lane 2 inline: `crates/agent/src/{context.rs,loop_.rs}` (typst in SURFACE_LANGS + native check),
   `crates/agent/Cargo.toml`, `crates/surface/src/lib.rs` (only if the error formatting needs it),
-  `crates/desktop/ui/src/lib/{surface-fences.ts,typst-theme.ts}`, `components/chat/TypstBlock.tsx`
-  (+ tests), fence routing in `MessageAssistant.tsx`, `editor/CodeBlock.tsx`, `board/blocks.ts`/`BoardReader.tsx`,
-  `decks/deck-markdown.tsx`, `dev/fence-stream-fixture.tsx`, `crates/tui/**` fence fallback.
+  `crates/desktop/ui/src/lib/{surface-fences.ts,typst-theme.ts,typst-types.ts}`, `components/chat/TypstBlock.tsx`
+  (+ tests), fence routing in `MessageAssistant.tsx`, `editor/CodeBlock.tsx` + `editor/codeLanguages.ts` (typst language entry),
+  `board/blocks.ts`/`BoardReader.tsx`,
+  `decks/deck-markdown.tsx`, `dev/fence-stream-fixture.tsx`, `crates/tui/**` fence fallback. As built: `agent → typeset`
+  puts typst's `palette` (blanket `AsRef<PreAlpha<_>> for [T; N]`) in every agent dependent's graph, so `[u8; N].as_ref()`
+  comparisons there no longer infer; lane 2 fixes those call sites (`crates/link/src/follow.rs`) by slicing instead.
 - Lane 3 document: `crates/desktop/ui/src/components/typst/**` (except `Present*`), `artifacts/Viewer.tsx`,
   `chat/ArtifactCard.tsx`, `library/sources/artifacts.ts` (+ its `KINDS` list in `library/libraryFilter.test.ts`),
   `lib/typst-types.ts` (identical copy of lane 2's), `FileView.tsx` if needed, `crates/tui/src/components/artifacts_apps.rs`.

@@ -8,6 +8,7 @@ import { NoteCell } from '@/components/cells/NoteCell'
 import { NoteHost } from '@/components/cells/note-context'
 import { firstDefaults, noteRef, routeOf } from '@/components/cells/note-edit'
 import { loadMermaid, MermaidFence } from '@/components/chat/Mermaid'
+import { TypstFence } from '@/components/chat/TypstBlock'
 import { LazyJsonRenderFence as JsonRenderFence } from '@/components/chat/surface/FenceContext'
 import { parseSpec } from '@/components/chat/surface/parse'
 import { CODE_BLOCK_OPTIONS, type Diagram, diagramOf } from '@/components/editor/codeLanguages'
@@ -40,7 +41,8 @@ export const MERMAID_PARSE_DEBOUNCE_MS = 200
 
 /**
  * Whether `source` renders as `kind`: `false` also for empty source, `null` while mermaid is still parsing.
- * Mermaid parsing is debounced (`MERMAID_PARSE_DEBOUNCE_MS`) so typing in large charts stays responsive.
+ * Mermaid parsing is debounced (`MERMAID_PARSE_DEBOUNCE_MS`) so typing in large charts stays responsive. Typst has no
+ * client parser: any source goes to the engine, and `TypstFence` shows its diagnostics.
  */
 function useParses(kind: Diagram | null, source: string): boolean | null {
   const [ok, setOk] = useState<boolean | null>(null)
@@ -52,6 +54,10 @@ function useParses(kind: Diagram | null, source: string): boolean | null {
     }
     if (kind === 'json-render') {
       setOk(!('error' in parseSpec(source)))
+      return
+    }
+    if (kind === 'typst') {
+      setOk(true)
       return
     }
     let live = true
@@ -111,6 +117,7 @@ function DiagramView({
   let surface: ReactNode
   if (parses === null) surface = <div className="flex min-h-28 items-center justify-center text-xs text-fg-tertiary">Rendering diagram…</div>
   else if (kind === 'mermaid') surface = <MermaidFence code={source} language={kind} isIncomplete={false} />
+  else if (kind === 'typst') surface = <TypstFence code={source} language={kind} isIncomplete={false} />
   else surface = <JsonRenderFence code={source} language={kind} isIncomplete={false} />
   return (
     // Keyboard path: the arrow keys land the caret in the parked source, which shows it.
@@ -147,7 +154,7 @@ function GuestBlock({ api, doc, spec, source, block, editor }: { api: Api; doc: 
 /**
  * Source is shown when the block is code, has the caret or a selection, or does not parse; otherwise the diagram.
  * Leaving the block (the selection moves out) is what returns to the diagram, so no toggle state lives outside
- * the editor. `mermaid`/`json-render` aliases count (`diagramOf`).
+ * the editor. `mermaid`/`json-render`/`typst` aliases count (`diagramOf`).
  */
 export function CodeBlock({ block, editor, contentRef }: Props) {
   const kind = diagramOf(block.props.language)

@@ -451,6 +451,7 @@ dependencies = [
  "tools",
  "tracing",
  "ts-rs",
+ "typeset",
  "url",
  "uuid",
  "voice",
