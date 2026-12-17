@@ -114,7 +114,7 @@ impl ActionSink for LiveSink {
                 };
                 let mut answers = vec![first];
                 answers.extend(req.questions.iter().skip(1).map(|_| tools::Answer::Skipped));
-                agent::answer_ask(req.id.clone(), Some(answers))
+                agent::answer_ask(req.id, Some(answers))
                     .await
                     .map(|_| ())
                     .map_err(|e| e.to_string())
