@@ -150,6 +150,8 @@ formats-plc = ["formats", "formats-tools/formats-plc"]
 formats-eda = ["formats", "formats-tools/formats-eda"]
 formats-syseng = ["formats", "formats-tools/formats-syseng"]
 formats-simres = ["formats", "formats-tools/formats-simres"]
+formats-office = ["formats", "formats-tools/formats-office"]
+formats-msmisc = ["formats", "formats-tools/formats-msmisc"]
 # The embedded browser (obscura) and what rides on it: `routes` (site_learn) and scrape's render tier.
 browser = ["dep:browser", "dep:routes", "rpc-compose/browser", "scrape/browser"]
 # Computer use: screens, input, native windows.

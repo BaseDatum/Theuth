@@ -1,0 +1,17 @@
+[package]
+name = "office-export"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Markdown (theuth notes and boards) to Word .docx and PowerPoint .pptx, for doc_export; light enough for iOS"
+
+# Contract: docs/design/office-formats-contract.md. Lane exports owns this crate.
+
+[dependencies]
+pulldown-cmark = { workspace = true }
+docx-rs = "0.4.22"
+ppt-rs = { version = "0.2.39", default-features = false, features = ["pdf-native"] }  # 0.2.39 does not build without pdf-native (pdfrs used unconditionally)
+
+[lints]
+workspace = true

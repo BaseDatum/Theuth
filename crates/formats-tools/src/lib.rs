@@ -70,6 +70,10 @@ pub fn build_registry() -> Registry {
     formats_syseng::register(&mut reg);
     #[cfg(feature = "formats-simres")]
     formats_simres::register(&mut reg);
+    #[cfg(feature = "formats-office")]
+    formats_office::register(&mut reg);
+    #[cfg(feature = "formats-msmisc")]
+    formats_msmisc::register(&mut reg);
     reg
 }
 
