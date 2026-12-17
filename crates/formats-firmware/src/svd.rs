@@ -406,7 +406,16 @@ fn render(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
                     start: p.base,
                     size: p.span.max(4),
                     label: p.name.clone(),
-                    sub: format!("{}{} regs", if p.group.is_empty() { String::new() } else { format!("{} · ", p.group) }, p.regs.len()),
+                    sub: {
+                        let mut parts = vec![format!("{} regs", p.regs.len())];
+                        if !p.group.is_empty() && p.group != p.name {
+                            parts.insert(0, p.group.clone());
+                        }
+                        if !p.desc.is_empty() {
+                            parts.push(p.desc.clone());
+                        }
+                        parts.join(" · ")
+                    },
                     fill: f,
                     stroke: s,
                 }
@@ -425,12 +434,16 @@ fn render(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
         };
         (
             format!("{} peripheral address map", d.name),
-            format!(
-                "{} peripherals · CPU {} · {}",
-                d.periphs.len(),
-                d.cpu.get("name").and_then(Value::as_str).unwrap_or("?"),
-                d.vendor.clone().unwrap_or_default()
-            ),
+            [
+                Some(format!("{} peripherals", d.periphs.len())),
+                d.cpu.get("name").and_then(Value::as_str).map(|c| format!("CPU {c}")),
+                d.vendor.clone(),
+                Some(d.description.clone()).filter(|s| !s.is_empty() && *s != d.name),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · "),
             vec![Lane { title: "Peripherals".into(), weight: 1.0, blocks }],
             legend,
             format!("{}-periph-map", file_stem(path)),

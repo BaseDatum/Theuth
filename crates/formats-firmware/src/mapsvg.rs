@@ -80,19 +80,34 @@ fn fit(s: &str, width: f32, font: f32) -> String {
 
 /// Render the map. `legend` is `(label, fill, stroke)`.
 pub fn memory_map_svg(title: &str, subtitle: &str, lanes: &[Lane], legend: &[(String, &str, &str)]) -> String {
-    let mut bounds: Vec<u64> = lanes
-        .iter()
-        .flat_map(|l| l.blocks.iter())
-        .filter(|b| b.size > 0)
-        .flat_map(|b| [b.start, b.start.saturating_add(b.size)])
-        .collect();
+    memory_map_svg_aligned(title, subtitle, lanes, legend, &[])
+}
+
+/// Like [`memory_map_svg`], but rows also follow the blocks of `ghost` lanes (not drawn), so two
+/// maps rendered against each other's blocks share identical row geometry for a compare pair.
+pub fn memory_map_svg_aligned(
+    title: &str,
+    subtitle: &str,
+    lanes: &[Lane],
+    legend: &[(String, &str, &str)],
+    ghost: &[Lane],
+) -> String {
+    let all = || lanes.iter().chain(ghost).flat_map(|l| l.blocks.iter()).filter(|b| b.size > 0);
+    let mut bounds: Vec<u64> = all().flat_map(|b| [b.start, b.start.saturating_add(b.size)]).collect();
     bounds.sort_unstable();
     bounds.dedup();
+    let mut spans: Vec<(u64, u64)> = all().map(|b| (b.start, b.start.saturating_add(b.size))).collect();
+    spans.sort_unstable();
+    // Prefix maximum of span ends: an interval [s, e) is covered when some span starting at or before s reaches e.
+    let mut reach = Vec::with_capacity(spans.len());
+    let mut m = 0u64;
+    for sp in &spans {
+        m = m.max(sp.1);
+        reach.push(m);
+    }
     let covered = |s: u64, e: u64| {
-        lanes
-            .iter()
-            .flat_map(|l| l.blocks.iter())
-            .any(|b| b.size > 0 && b.start <= s && b.start.saturating_add(b.size) >= e)
+        let i = spans.partition_point(|sp| sp.0 <= s);
+        i > 0 && reach[i - 1] >= e
     };
     let top = 100.0f32;
     let mut y = top;
@@ -224,12 +239,22 @@ pub fn memory_map_svg(title: &str, subtitle: &str, lanes: &[Lane], legend: &[(St
 
     // Blocks.
     for (l, (lx, lw)) in lanes.iter().zip(&lane_x) {
-        let mut blocks: Vec<&Block> = l.blocks.iter().filter(|b| b.size > 0).collect();
+        // Blocks at the same address range (alternate registers, aliases) share one box.
+        let mut merged: Vec<(u64, u64, String, &Block)> = Vec::new();
+        for b in l.blocks.iter().filter(|b| b.size > 0) {
+            match merged.iter_mut().find(|m| m.0 == b.start && m.1 == b.size) {
+                Some(m) => {
+                    m.2.push_str(" / ");
+                    m.2.push_str(&b.label);
+                }
+                None => merged.push((b.start, b.size, b.label.clone(), b)),
+            }
+        }
         // Larger first so nested/overlapping smaller blocks stay visible on top.
-        blocks.sort_by_key(|b| std::cmp::Reverse(b.size));
-        for b in blocks {
-            let end = b.start.saturating_add(b.size);
-            let (Some(&t), Some(&bt)) = (top_of.get(&b.start), bottom_of.get(&end)) else { continue };
+        merged.sort_by_key(|m| std::cmp::Reverse(m.1));
+        for (start, size, label, b) in merged {
+            let end = start.saturating_add(size);
+            let (Some(&t), Some(&bt)) = (top_of.get(&start), bottom_of.get(&end)) else { continue };
             let h = (bt - t - 2.0).max(4.0);
             let (x0, w) = (lx + 1.0, lw - 2.0);
             s.push_str(&format!(
@@ -238,14 +263,14 @@ pub fn memory_map_svg(title: &str, subtitle: &str, lanes: &[Lane], legend: &[(St
                 b.fill,
                 b.stroke
             ));
-            let size_txt = human(b.size);
+            let size_txt = human(size);
             let detail = if b.sub.is_empty() { size_txt.clone() } else { format!("{size_txt} · {}", b.sub) };
             if h >= 34.0 {
                 s.push_str(&format!(
                     "<text x=\"{:.1}\" y=\"{:.1}\" font-size=\"13\" font-weight=\"700\" fill=\"#1d1d1f\">{}</text>\n",
                     x0 + 6.0,
                     t + 17.0,
-                    xml_esc(&fit(&b.label, w - 10.0, 13.0))
+                    xml_esc(&fit(&label, w - 10.0, 14.0))
                 ));
                 s.push_str(&format!(
                     "<text x=\"{:.1}\" y=\"{:.1}\" font-size=\"11\" fill=\"#333\">{}</text>\n",
@@ -254,18 +279,15 @@ pub fn memory_map_svg(title: &str, subtitle: &str, lanes: &[Lane], legend: &[(St
                     xml_esc(&fit(&detail, w - 10.0, 11.0))
                 ));
             } else {
-                let name_w = (b.label.chars().count() as f32 * 12.0 * 0.58).min(w * 0.6);
+                // One line: bold name then detail; tspans let the renderer place the detail after the name.
+                let name = fit(&label, w * 0.6, 13.5);
+                let name_w = name.chars().count() as f32 * 12.0 * 0.66;
                 s.push_str(&format!(
-                    "<text x=\"{:.1}\" y=\"{:.1}\" font-size=\"12\" font-weight=\"700\" fill=\"#1d1d1f\">{}</text>\n",
+                    "<text x=\"{:.1}\" y=\"{:.1}\" font-size=\"12\" fill=\"#1d1d1f\"><tspan font-weight=\"700\">{}</tspan><tspan dx=\"8\" font-size=\"11\" fill=\"#333\">{}</tspan></text>\n",
                     x0 + 6.0,
                     t + 1.0 + h / 2.0 + 4.0,
-                    xml_esc(&fit(&b.label, w * 0.6, 12.0))
-                ));
-                s.push_str(&format!(
-                    "<text x=\"{:.1}\" y=\"{:.1}\" font-size=\"11\" fill=\"#333\">{}</text>\n",
-                    x0 + 14.0 + name_w,
-                    t + 1.0 + h / 2.0 + 4.0,
-                    xml_esc(&fit(&detail, w - name_w - 20.0, 11.0))
+                    xml_esc(&name),
+                    xml_esc(&fit(&detail, (w - name_w - 22.0).max(10.0), 11.0))
                 ));
             }
         }

@@ -808,7 +808,9 @@ fn cat_color(c: &str) -> (&'static str, &'static str) {
     }
 }
 
-fn map_svg(b: &Bin, title: &str, show_lma: bool) -> String {
+type Legend = Vec<(String, &'static str, &'static str)>;
+
+fn map_parts(b: &Bin, show_lma: bool) -> (Vec<Lane>, String, Legend) {
     let mut secs: Vec<Sec> = b.sections.iter().filter(|s| s.alloc && s.size > 0).cloned().collect();
     if b.relocatable {
         // Relocatable objects have every section at 0: lay them out back to back.
@@ -870,7 +872,7 @@ fn map_svg(b: &Bin, title: &str, show_lma: bool) -> String {
         t["bss_h"].as_str().unwrap_or(""),
         if b.relocatable { " · relocatable: sections laid out back to back" } else { "" }
     );
-    let legend: Vec<(String, &str, &str)> = ["code", "rodata", "data", "bss", "other"]
+    let legend: Legend = ["code", "rodata", "data", "bss", "other"]
         .iter()
         .filter(|c| secs.iter().any(|s| s.category == **c))
         .map(|c| {
@@ -878,7 +880,41 @@ fn map_svg(b: &Bin, title: &str, show_lma: bool) -> String {
             (c.to_string(), f, s)
         })
         .collect();
+    (lanes, sub, legend)
+}
+
+fn map_svg(b: &Bin, title: &str, show_lma: bool) -> String {
+    let (lanes, sub, legend) = map_parts(b, show_lma);
     mapsvg::memory_map_svg(title, &sub, &lanes, &legend)
+}
+
+/// Before/after maps with the same lanes, legend and row geometry, for a compare pair.
+fn map_svg_pair(a: &Bin, b: &Bin, ta: &str, tb: &str) -> (String, String) {
+    let (mut la, sa, ga) = map_parts(a, true);
+    let (mut lb, sb, gb) = map_parts(b, true);
+    let order = ["Segments (VMA)", "Sections", "Load copies (LMA ≠ VMA)"];
+    for lanes in [&mut la, &mut lb] {
+        let missing: Vec<&str> = order.iter().copied().filter(|t| !lanes.iter().any(|l| l.title == *t)).collect();
+        for t in missing {
+            let weight = match t {
+                "Segments (VMA)" => 0.75,
+                "Sections" => 1.3,
+                _ => 1.0,
+            };
+            lanes.push(Lane { title: t.into(), weight, blocks: vec![] });
+        }
+        lanes.sort_by_key(|l| order.iter().position(|t| *t == l.title));
+    }
+    let mut legend = ga;
+    for g in gb {
+        if !legend.iter().any(|x| x.0 == g.0) {
+            legend.push(g);
+        }
+    }
+    (
+        mapsvg::memory_map_svg_aligned(ta, &sa, &la, &legend, &lb),
+        mapsvg::memory_map_svg_aligned(tb, &sb, &lb, &legend, &la),
+    )
 }
 
 fn render(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
@@ -1039,8 +1075,9 @@ fn diff(ctx: &Ctx, pa: &Path, pb: &Path, args: &Value) -> Result<OpResult, FmtEr
         let na = pa.file_name().and_then(|s| s.to_str()).unwrap_or("before");
         let nb = pb.file_name().and_then(|s| s.to_str()).unwrap_or("after");
         if a.sections.iter().any(|s| s.alloc && s.size > 0) && b.sections.iter().any(|s| s.alloc && s.size > 0) {
-            let mut o = write_svg_png(ctx, "memmap-before", &map_svg(&a, &format!("Before: {na}"), true), w, Some("before"))?;
-            o.extend(write_svg_png(ctx, "memmap-after", &map_svg(&b, &format!("After: {nb}"), true), w, Some("after"))?);
+            let (sa, sb) = map_svg_pair(&a, &b, &format!("Before: {na}"), &format!("After: {nb}"));
+            let mut o = write_svg_png(ctx, "memmap-before", &sa, w, Some("before"))?;
+            o.extend(write_svg_png(ctx, "memmap-after", &sb, w, Some("after"))?);
             o.extend(outputs);
             outputs = o;
         }

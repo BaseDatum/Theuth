@@ -291,6 +291,19 @@ pub(crate) fn diff_mem(
     });
     if arg_bool(args, "visual", true) && !identical {
         let width = arg_usize(args, "width", 1600)? as u32;
+        // For the picture, fold same-kind change ranges separated by small gaps into one mark.
+        let span = a.end_addr().max(b.end_addr()).unwrap_or(0) - a.min_addr().min(b.min_addr()).unwrap_or(0);
+        let join_gap = (span / 100).max(32);
+        let mut vis: Vec<(u64, u64, Change, usize)> = Vec::new();
+        for &(s, len, c) in &changes {
+            match vis.last_mut() {
+                Some(v) if v.2 == c && s <= v.0 + v.1 + join_gap => {
+                    v.1 = s + len - v.0;
+                    v.3 += 1;
+                }
+                _ => vis.push((s, len, c, 1)),
+            }
+        }
         let lane_for = |img: &MemImage, other_kind: Change| -> Vec<Lane> {
             let data = img
                 .chunks
@@ -305,17 +318,18 @@ pub(crate) fn diff_mem(
                     stroke: mapsvg::OTHER.1,
                 })
                 .collect();
-            let marks = changes
+            let marks = vis
                 .iter()
                 .filter(|c| c.2 == Change::Changed || c.2 == other_kind)
                 .take(300)
-                .map(|&(s, len, c)| {
+                .map(|&(s, len, c, n)| {
                     let (f, st) = match c {
                         Change::Added => mapsvg::ADDED,
                         Change::Removed => mapsvg::REMOVED,
                         Change::Changed => mapsvg::CHANGED,
                     };
-                    Block { start: s, size: len, label: c.as_str().into(), sub: range_str(s, len), fill: f, stroke: st }
+                    let label = if n > 1 { format!("{} ×{n}", c.as_str()) } else { c.as_str().into() };
+                    Block { start: s, size: len, label, sub: range_str(s, len), fill: f, stroke: st }
                 })
                 .collect();
             vec![
@@ -334,8 +348,9 @@ pub(crate) fn diff_mem(
             human(counts[1]),
             human(counts[2])
         );
-        let svg_a = mapsvg::memory_map_svg(&format!("Before: {}", names.0), &sub, &lane_for(a, Change::Removed), &legend);
-        let svg_b = mapsvg::memory_map_svg(&format!("After: {}", names.1), &sub, &lane_for(b, Change::Added), &legend);
+        let (la, lb) = (lane_for(a, Change::Removed), lane_for(b, Change::Added));
+        let svg_a = mapsvg::memory_map_svg_aligned(&format!("Before: {}", names.0), &sub, &la, &legend, &lb);
+        let svg_b = mapsvg::memory_map_svg_aligned(&format!("After: {}", names.1), &sub, &lb, &legend, &la);
         let mut o = write_svg_png(ctx, "diff-before", &svg_a, width, Some("before"))?;
         o.extend(write_svg_png(ctx, "diff-after", &svg_b, width, Some("after"))?);
         o.append(&mut outputs);
