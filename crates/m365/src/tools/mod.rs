@@ -43,6 +43,26 @@ pub fn client() -> Result<Arc<GraphClient>, GraphError> {
     })
 }
 
+/// Run a tool body: fetch the engine's client, run `f` with the calling tool and session recorded
+/// for the sign-in Attention item ([`crate::alert::WAITER`]), and [`finish`] the result. Every
+/// family's `Tool::call` should be `Ok(super::run(&cx, Self::NAME, |c| async move { foo(&c,
+/// args).await }).await)`.
+pub async fn run<F, Fut>(cx: &::tools::ToolCx, tool: &str, f: F) -> ::tools::ToolOutput
+where
+    F: FnOnce(Arc<GraphClient>) -> Fut,
+    Fut: Future<Output = Result<Value, GraphError>>,
+{
+    let c = match client() {
+        Ok(c) => c,
+        Err(e) => return finish(Err(e)),
+    };
+    let waiter = crate::alert::Waiter {
+        session: Some(cx.session.to_string()),
+        tool: tool.to_owned(),
+    };
+    finish(crate::alert::WAITER.scope(waiter, f(c)).await)
+}
+
 /// The model's output for a tool result: compact JSON text plus the same value as `structured`;
 /// an error becomes [`GraphError::user_message`].
 #[must_use]

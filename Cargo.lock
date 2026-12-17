@@ -14505,6 +14505,7 @@ dependencies = [
  "kameo",
  "parking_lot 0.12.5",
  "reqwest 0.13.5",
+ "roster",
  "rpc-core",
  "rpc-core-macros",
  "runtime",

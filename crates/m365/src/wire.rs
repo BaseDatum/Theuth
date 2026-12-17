@@ -10,7 +10,9 @@ use serde::{Deserialize, Serialize};
 use crate::token::Resource;
 
 /// Correlates an [`M365TokenRequest`] with its answers.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
 #[serde(transparent)]
 pub struct M365TokenRequestId(pub uuid::Uuid);
 
@@ -33,6 +35,11 @@ pub struct M365TokenRequest {
     /// answer with that same token again.
     #[serde(default)]
     pub after_rejection: bool,
+    /// The rejection carried a CAE claims challenge (`WWW-Authenticate: … insufficient_claims`):
+    /// the token was revoked mid-life. A reload may serve the same cached token; if the next
+    /// capture is the rejected token again, show the window for an interactive sign-in.
+    #[serde(default)]
+    pub claims_challenge: bool,
 }
 
 impl wire::WireEvent for M365TokenRequest {
@@ -53,6 +60,24 @@ pub struct M365TokenInvalidate {
 
 impl wire::WireEvent for M365TokenInvalidate {
     const TOPIC: &'static str = "m365.token-invalidate";
+    /// An engine-to-shell request, not an event of the world.
+    const EXPOSURE: wire::Exposure = wire::Exposure::Internal;
+}
+
+/// Event `m365.signin-show` (engine → desktop): the user pressed "Show sign-in window" on the
+/// sign-in Attention item: raise and focus the Microsoft 365 sign-in window. `machine` is the one
+/// the item named (from `signin_required`); a desktop on another machine ignores it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(transform = wire::serde_type_tag::<Self>)]
+#[serde(tag = "type")]
+pub struct M365SigninShow {
+    /// The machine whose window to show; `None` = any.
+    #[serde(default)]
+    pub machine: Option<String>,
+}
+
+impl wire::WireEvent for M365SigninShow {
+    const TOPIC: &'static str = "m365.signin-show";
     /// An engine-to-shell request, not an event of the world.
     const EXPOSURE: wire::Exposure = wire::Exposure::Internal;
 }
@@ -81,6 +106,13 @@ pub enum M365TokenAnswer {
         /// Who answers (free text, e.g. the app's install id; logs only).
         client: String,
     },
+    /// The desktop is showing the sign-in window now (the user must act). Keeps the claim alive
+    /// (binds an unclaimed request to this connection, restarting the wait); the engine raises
+    /// the "Sign in to Microsoft 365" Attention item. Send once per request.
+    SigninRequired {
+        /// The machine showing the window (its host name), as the item names it.
+        machine: String,
+    },
     /// The captured token. Taken from the claimer, or from anyone while unclaimed.
     Token {
         /// The bearer token, without `Bearer `.
@@ -92,6 +124,10 @@ pub enum M365TokenAnswer {
         /// The origin the token was seen going to (`https://graph.microsoft.com`), for logs.
         #[serde(default)]
         origin: Option<String>,
+        /// The signed-in account, `<tid>:<oid>` (no personal data). When it changes the engine
+        /// drops every cached token. Default: read from the token's `tid`/`oid` claims.
+        #[serde(default)]
+        account: Option<String>,
     },
     /// No token. Taken from the claimer, or from anyone while unclaimed.
     Failed {
@@ -107,6 +143,10 @@ impl std::fmt::Debug for M365TokenAnswer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Claimed { client } => f.debug_struct("Claimed").field("client", client).finish(),
+            Self::SigninRequired { machine } => f
+                .debug_struct("SigninRequired")
+                .field("machine", machine)
+                .finish(),
             Self::Token {
                 expires_at_ms,
                 origin,

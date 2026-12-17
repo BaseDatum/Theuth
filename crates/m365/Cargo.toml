@@ -9,6 +9,7 @@ description = "Microsoft 365 read-only agent tools (Graph / Outlook REST) on tok
 [dependencies]
 runtime = { workspace = true }
 tools = { workspace = true }
+roster = { workspace = true }  # the sign-in Attention item (roster::attention::Source)
 wire = { workspace = true }
 rpc-core = { workspace = true }
 rpc-core-macros = { workspace = true }

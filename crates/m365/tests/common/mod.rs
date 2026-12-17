@@ -13,6 +13,7 @@ pub struct Tokens {
     pub generation: AtomicUsize,
     pub fetched: AtomicUsize,
     pub invalidated: AtomicUsize,
+    pub claims_challenges: AtomicUsize,
 }
 
 #[async_trait::async_trait]
@@ -25,6 +26,13 @@ impl TokenSource for Tokens {
     fn invalidate(&self, _: Resource) {
         self.invalidated.fetch_add(1, Ordering::SeqCst);
         self.generation.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn invalidate_after_rejection(&self, r: Resource, claims_challenge: bool) {
+        if claims_challenge {
+            self.claims_challenges.fetch_add(1, Ordering::SeqCst);
+        }
+        self.invalidate(r);
     }
 }
 

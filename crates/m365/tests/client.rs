@@ -9,7 +9,7 @@ use std::sync::atomic::Ordering;
 use common::{NoHost, Tokens, client};
 use m365::{GraphError, Resource, TokenError};
 use serde_json::json;
-use wiremock::matchers::{header, method, path, query_param};
+use wiremock::matchers::{header, headers, method, path, query_param};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
 #[tokio::test]
@@ -18,7 +18,11 @@ async fn sends_bearer_and_utc_preference_on_the_resource_root() {
     Mock::given(method("GET"))
         .and(path("/graph/me"))
         .and(header("authorization", "Bearer tok-0"))
-        .and(header("prefer", "outlook.timezone=\"UTC\""))
+        // One `Prefer` header; wiremock splits it on commas.
+        .and(headers(
+            "prefer",
+            vec!["outlook.timezone=\"UTC\"", "IdType=\"ImmutableId\""],
+        ))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": "me"})))
         .expect(1)
         .mount(&server)
@@ -259,4 +263,128 @@ async fn token_errors_tell_the_user_what_to_do() {
     assert!(matches!(err, GraphError::Token(TokenError::NoHost)));
     assert!(err.user_message().contains("Open the theuth desktop app"));
     assert!(server.received_requests().await.unwrap_or_default().is_empty());
+}
+
+#[tokio::test]
+async fn a_long_retry_after_is_returned_not_waited_out() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(429).insert_header("retry-after", "120"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let err = client(&server, Arc::new(Tokens::default()))
+        .get_json(Resource::Graph, "/me")
+        .await
+        .expect_err("throttled");
+    assert!(matches!(err, GraphError::Throttled { retry_after_s: 120 }), "{err:?}");
+    assert!(err.user_message().contains("try again in 120 s"));
+}
+
+#[tokio::test]
+async fn only_safe_requests_are_resent_after_503_or_504() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/graph/write"))
+        .respond_with(ResponseTemplate::new(503).insert_header("retry-after", "0"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/graph/search/query"))
+        .respond_with(ResponseTemplate::new(504).insert_header("retry-after", "0"))
+        .expect(3)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/graph/limited"))
+        .respond_with(ResponseTemplate::new(429).insert_header("retry-after", "0"))
+        .expect(3)
+        .mount(&server)
+        .await;
+    let c = client(&server, Arc::new(Tokens::default()));
+    let e = c.post_json(Resource::Graph, "/write", &json!({})).await.expect_err("503");
+    assert_eq!(e.status(), Some(503));
+    let e = c
+        .post_json_read_only(Resource::Graph, "/search/query", &json!({}))
+        .await
+        .expect_err("504");
+    assert_eq!(e.status(), Some(504));
+    let e = c.post_json(Resource::Graph, "/limited", &json!({})).await.expect_err("429");
+    assert_eq!(e.status(), Some(429), "a 429 is resent for any method");
+}
+
+#[tokio::test]
+async fn a_403_is_a_missing_permission_never_a_sign_in_problem() {
+    use base64::Engine as _;
+    let e = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    let tok = format!(
+        "{}.{}.sig",
+        e.encode(b"{}"),
+        e.encode(json!({"scp": "Calendars.Read Mail.Read"}).to_string())
+    );
+    struct Fixed(String);
+    #[async_trait::async_trait]
+    impl m365::TokenSource for Fixed {
+        async fn token(&self, _: Resource) -> Result<String, TokenError> {
+            Ok(self.0.clone())
+        }
+        fn invalidate(&self, _: Resource) {
+            panic!("a 403 must not invalidate the token");
+        }
+    }
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(403).set_body_json(
+            json!({"error": {"code": "ErrorAccessDenied", "message": "Access is denied."}}),
+        ))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let err = client(&server, Arc::new(Fixed(tok)))
+        .get_json(Resource::Graph, "/me/presence")
+        .await
+        .expect_err("403");
+    let msg = err.user_message();
+    assert!(msg.contains("does not carry permission"), "{msg}");
+    assert!(msg.contains("Calendars.Read Mail.Read"), "{msg}");
+    assert!(!msg.to_lowercase().contains("sign in to"), "{msg}");
+}
+
+#[tokio::test]
+async fn a_claims_challenge_is_passed_to_the_token_source() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(header("authorization", "Bearer tok-0"))
+        .respond_with(ResponseTemplate::new(401).insert_header(
+            "www-authenticate",
+            r#"Bearer authorization_uri="https://login.microsoftonline.com/common/oauth2/authorize", error="insufficient_claims", claims="eyJ4Ijp7fX0=""#,
+        ))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(header("authorization", "Bearer tok-1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .mount(&server)
+        .await;
+    let tokens = Arc::new(Tokens::default());
+    client(&server, tokens.clone())
+        .get_json(Resource::Graph, "/me")
+        .await
+        .expect("ok after a new token");
+    assert_eq!(tokens.claims_challenges.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn logged_paths_hide_addresses_and_long_ids() {
+    assert_eq!(
+        m365::client::redact_path("/v1.0/users/someone@contoso.com/calendar"),
+        "/v1.0/users/…/calendar"
+    );
+    assert_eq!(
+        m365::client::redact_path("/api/v2.0/me/events/AAMkAGI2TG93AAA0123456789012345678901234567890"),
+        "/api/v2.0/me/events/…"
+    );
+    assert_eq!(m365::client::redact_path("/users/a%40b.com"), "/users/…");
+    assert_eq!(m365::client::redact_path("/me/calendars"), "/me/calendars");
 }

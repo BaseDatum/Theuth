@@ -1,4 +1,5 @@
-//! The m365 RPC method (CONTRACT.md §4): the desktop's answer to an `m365.token-request`.
+//! The m365 RPC methods (CONTRACT.md §4): the desktop's answer to an `m365.token-request`, and
+//! the sign-in item's "Show sign-in window" action.
 //! Owner connections only. The answer's token goes to the waiting [`crate::host`] request and
 //! nowhere else; it is never logged.
 
@@ -24,6 +25,11 @@ pub trait M365Api {
         id: M365TokenRequestId,
         answer: M365TokenAnswer,
     ) -> RpcResult<bool>;
+    /// The "Show sign-in window" action of the "Sign in to Microsoft 365" Attention item:
+    /// publishes `m365.signin-show` for `machine` (the desktop raises and focuses its sign-in
+    /// window). Always `true`. Owner connections only.
+    #[method(name = "m365_signin_show", with_extensions)]
+    async fn m365_signin_show(&self, machine: Option<String>) -> RpcResult<bool>;
 }
 
 #[async_trait]
@@ -37,6 +43,15 @@ impl M365ApiServer for Server {
         let peer = owner(ext)?;
         let by = format!("conn:{}", peer.id());
         Ok(crate::host::answer(&self.rt, id, answer, &by))
+    }
+
+    async fn m365_signin_show(&self, ext: &Extensions, machine: Option<String>) -> RpcResult<bool> {
+        owner(ext)?;
+        tracing::info!(target: "m365", machine = machine.as_deref().unwrap_or("any"), "owner asked to show the sign-in window");
+        self.rt
+            .publish(crate::wire::M365SigninShow { machine })
+            .await;
+        Ok(true)
     }
 }
 

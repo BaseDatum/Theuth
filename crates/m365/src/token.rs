@@ -70,6 +70,13 @@ pub trait TokenSource: Send + Sync {
     async fn token(&self, resource: Resource) -> Result<String, TokenError>;
     /// Forget the cached token of `resource`.
     fn invalidate(&self, resource: Resource);
+    /// Microsoft rejected the token of `resource` with a 401; `claims_challenge` when the
+    /// `WWW-Authenticate` carried a CAE claims challenge (the token was revoked mid-life). The
+    /// next `token` must be a genuinely new acquisition. Default: [`Self::invalidate`].
+    fn invalidate_after_rejection(&self, resource: Resource, claims_challenge: bool) {
+        let _ = claims_challenge;
+        self.invalidate(resource);
+    }
 }
 
 /// The `exp` claim (seconds since the epoch) of a JWT, read without verifying the signature;
@@ -86,6 +93,71 @@ pub fn jwt_exp(token: &str) -> Option<u64> {
         e.as_u64()
             .or_else(|| e.as_f64().filter(|f| *f > 0.0).map(|f| f as u64))
     })
+}
+
+fn claims(token: &str) -> Option<serde_json::Value> {
+    use base64::Engine as _;
+    let payload = token.split('.').nth(1)?;
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(payload.trim_end_matches('='))
+        .ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+/// The `scp` claim (space-separated delegated scopes) of a JWT, unverified; logged on a 403 so a
+/// missing permission is told apart from a sign-in problem.
+#[must_use]
+pub fn jwt_scp(token: &str) -> Option<String> {
+    claims(token)?
+        .get("scp")
+        .and_then(|s| s.as_str())
+        .map(str::to_owned)
+}
+
+/// The account a JWT is for, `<tid>:<oid>` (directory ids, no personal data), unverified.
+#[must_use]
+pub fn jwt_account(token: &str) -> Option<String> {
+    let c = claims(token)?;
+    let tid = c.get("tid").and_then(|v| v.as_str())?;
+    let oid = c.get("oid").and_then(|v| v.as_str())?;
+    Some(format!("{tid}:{oid}"))
+}
+
+/// How a token's audience fits a resource (lesson 8 of the prior-art review): URL and
+/// first-party app-id forms both count; an audience we do not know is `Unknown`, never refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AudienceMatch {
+    /// The audience is this resource.
+    Matches,
+    /// The audience is another of our resources: the token would be replayed across services.
+    Contradicts,
+    /// Not one we know.
+    Unknown,
+}
+
+fn audience_of(aud: &str) -> Option<Resource> {
+    let a = aud.trim().trim_end_matches('/').to_ascii_lowercase();
+    match a.as_str() {
+        "https://graph.microsoft.com" | "00000003-0000-0000-c000-000000000000" => {
+            Some(Resource::Graph)
+        }
+        "https://outlook.office.com"
+        | "https://outlook.office365.com"
+        | "https://outlook.cloud.microsoft"
+        | "00000002-0000-0ff1-ce00-000000000000" => Some(Resource::Outlook),
+        "https://presence.teams.microsoft.com" => Some(Resource::Presence),
+        _ => None,
+    }
+}
+
+/// [`AudienceMatch`] of `aud` for `resource`.
+#[must_use]
+pub fn audience_match(resource: Resource, aud: &str) -> AudienceMatch {
+    match audience_of(aud) {
+        Some(r) if r == resource => AudienceMatch::Matches,
+        Some(_) => AudienceMatch::Contradicts,
+        None => AudienceMatch::Unknown,
+    }
 }
 
 /// The `aud` claim of a JWT, read without verifying (for logs: which audience a token is for).

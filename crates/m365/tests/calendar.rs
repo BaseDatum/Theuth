@@ -10,7 +10,7 @@ use m365::tools::calendar::{
     self, CalendarEventArgs, CalendarSearchArgs, CalendarViewArgs, MAX_EVENTS,
 };
 use serde_json::{Value, json};
-use wiremock::matchers::{header, method, path, query_param};
+use wiremock::matchers::{header, headers, method, path, query_param};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
 fn event(i: usize, subject: &str) -> Value {
@@ -37,6 +37,13 @@ async fn view_reads_the_range_with_the_companion_select() {
         .and(query_param("$orderby", "Start/DateTime"))
         .and(header("prefer", "outlook.timezone=\"UTC\""))
         .respond_with(|r: &Request| {
+            // Times go out as UTC `Z` instants: no `+` offset that a query would read as a space.
+            let raw = r.url.query().unwrap_or_default();
+            assert!(
+                raw.contains("startDateTime=2026-05-04T00:00:00Z&endDateTime=2026-05-05T00:00:00Z"),
+                "{raw}"
+            );
+            assert!(raw.contains("$top=250"), "explicit page size: {raw}");
             let select = r
                 .url
                 .query_pairs()
@@ -55,7 +62,7 @@ async fn view_reads_the_range_with_the_companion_select() {
     let out = calendar::calendar_view(
         &c,
         CalendarViewArgs {
-            start: "2026-05-04T00:00:00Z".into(),
+            start: "2026-05-04T02:00:00+02:00".into(),
             end: "2026-05-05T00:00:00Z".into(),
             calendar_id: None,
         },
@@ -135,7 +142,10 @@ async fn event_reads_the_text_body_and_every_attendee() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/outlook/me/events/AAMk%3D%3D"))
-        .and(header("prefer", "outlook.body-content-type=\"text\""))
+        .and(headers(
+            "prefer",
+            vec!["outlook.timezone=\"UTC\"", "outlook.body-content-type=\"text\""],
+        ))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "Id": "AAMk==",
             "Subject": "Planning",

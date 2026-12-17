@@ -1,10 +1,13 @@
 //! [`GraphClient`]: authenticated GET/POST against Microsoft Graph, Outlook REST and Teams
 //! presence with the token rules of CONTRACT.md §2: a 401 invalidates the token and retries once
-//! with a fresh one; 429/503 honour `Retry-After` (at most 2 retries, each wait capped at 30 s);
+//! with a fresh one (flagging a CAE claims challenge); 429 (any method) and 503/504 (GET and
+//! read-only POSTs) honour `Retry-After` (at most 2 retries; over 30 s is returned as
+//! [`GraphError::Throttled`]); at most 4 requests per resource run at once;
 //! `ConsistencyLevel: eventual` rides along whenever the URL uses `$search`/`$count`; absolute
 //! URLs (an `@odata.nextLink`, a caller's full URL) must stay on the resource's own origin, so a
 //! response can never point our bearer token somewhere else. Logs carry the resource, method,
-//! path, status, Graph error code and request id; never a token, never a query string.
+//! path (addresses and long ids redacted), status, Graph error code and request id; never a token,
+//! never a query string.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -26,6 +29,8 @@ pub const PRESENCE_BASE: &str = "https://presence.teams.microsoft.com";
 pub const MAX_THROTTLE_RETRIES: u32 = 2;
 /// Longest single `Retry-After` wait honoured.
 pub const MAX_RETRY_AFTER: Duration = Duration::from_secs(30);
+/// Most requests in flight per resource.
+pub const MAX_CONCURRENT: usize = 4;
 /// Overall timeout of one HTTP request.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(45);
 
@@ -63,6 +68,12 @@ pub enum GraphError {
     /// Network failure, refused URL, unreadable body.
     #[error("{0}")]
     Other(String),
+    /// Microsoft asked to wait longer than the client retries for (`Retry-After` > 30 s).
+    #[error("Microsoft 365 is throttling requests; try again in {retry_after_s} s")]
+    Throttled {
+        /// The `Retry-After` Microsoft sent, in seconds.
+        retry_after_s: u64,
+    },
 }
 
 impl GraphError {
@@ -108,8 +119,10 @@ impl GraphError {
                 message,
                 ..
             } => format!(
-                "Microsoft 365 refused access{}: {message}. The account or tenant does not allow this \
-                 through Outlook on the web; nothing to retry.",
+                "Microsoft 365 refused this request{}: {message}. The sign-in Outlook on the web \
+                 uses does not carry permission for it (this is not a sign-in problem; signing in \
+                 again will not help). Tell the user this part of Microsoft 365 is not available \
+                 to theuth for this account.",
                 code.as_deref().map(|c| format!(" ({c})")).unwrap_or_default()
             ),
             Self::Http {
@@ -134,6 +147,10 @@ impl GraphError {
                 s
             }
             Self::Other(why) => format!("Microsoft 365 request failed: {why}"),
+            Self::Throttled { retry_after_s } => format!(
+                "Microsoft is throttling this mailbox; try again in {retry_after_s} s (ideally with \
+                 a narrower request)."
+            ),
         }
     }
 }
@@ -150,6 +167,9 @@ pub struct Paged {
 /// Authenticated client for Graph, Outlook REST and presence. Cheap to share (`Arc`).
 pub struct GraphClient {
     http: reqwest::Client,
+    /// Per-resource concurrency cap ([`MAX_CONCURRENT`]): the OWA token shares Exchange's
+    /// per-mailbox budget with the user's own Outlook tab.
+    limits: [tokio::sync::Semaphore; 3],
     tokens: Arc<dyn TokenSource>,
     graph_base: Url,
     outlook_base: Url,
@@ -178,6 +198,7 @@ impl GraphClient {
             .expect("reqwest client");
         Self {
             http,
+            limits: std::array::from_fn(|_| tokio::sync::Semaphore::new(MAX_CONCURRENT)),
             tokens,
             graph_base: base_url(graph_base),
             outlook_base: base_url(outlook_base),
@@ -228,7 +249,32 @@ impl GraphClient {
         json_body(resp).await
     }
 
-    /// POST JSON (read-only query APIs such as Graph `/search/query`).
+    /// POST JSON for a request that only reads (Graph `/search/query`, `getSchedule`,
+    /// `findMeetingTimes`, a `$batch` of GETs): like [`Self::post_json`], but also resent after a
+    /// 503/504 or a transport error.
+    pub async fn post_json_read_only(
+        &self,
+        res: Resource,
+        path: &str,
+        body: &Value,
+    ) -> Result<Value, GraphError> {
+        let url = self.resolve(res, path)?;
+        let resp = self
+            .send_inner(
+                res,
+                reqwest::Method::POST,
+                url,
+                Some(body),
+                "application/json",
+                &[],
+                true,
+            )
+            .await?;
+        json_body(resp).await
+    }
+
+    /// POST JSON. Resent only after a 429 (Microsoft did not act); a 503/504 is returned, since
+    /// the POST may have taken effect. Use [`Self::post_json_read_only`] for query POSTs.
     pub async fn post_json(
         &self,
         res: Resource,
@@ -369,6 +415,7 @@ impl GraphClient {
             })
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn send(
         &self,
         res: Resource,
@@ -378,9 +425,32 @@ impl GraphClient {
         accept: &str,
         extra: &[(&str, &str)],
     ) -> Result<reqwest::Response, GraphError> {
+        // Only GET (and `post_json_read_only`) may be resent after a 503/504 or a transport error:
+        // Microsoft may already have acted on anything else. 429 means it did not.
+        let idempotent = method == reqwest::Method::GET;
+        self.send_inner(res, method, url, body, accept, extra, idempotent).await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn send_inner(
+        &self,
+        res: Resource,
+        method: reqwest::Method,
+        url: Url,
+        body: Option<&Value>,
+        accept: &str,
+        extra: &[(&str, &str)],
+        idempotent: bool,
+    ) -> Result<reqwest::Response, GraphError> {
         let mut retried_401 = false;
+        let mut retried_transport = false;
         let mut throttled = 0;
         let eventual = needs_eventual(&url);
+        let log_path = redact_path(url.path());
+        let _permit = self.limits[res_index(res)]
+            .acquire()
+            .await
+            .map_err(|_| GraphError::Other("the Microsoft 365 client is shutting down".into()))?;
         loop {
             let token = self.tokens.token(res).await?;
             let mut headers = HeaderMap::new();
@@ -394,17 +464,28 @@ impl GraphClient {
             })?;
             auth.set_sensitive(true);
             headers.insert(reqwest::header::AUTHORIZATION, auth);
-            headers.append(
-                HeaderName::from_static("prefer"),
-                HeaderValue::from_static("outlook.timezone=\"UTC\""),
+            // One `Prefer` header, preferences joined with `, ` (Graph convention): UTC times;
+            // on Graph, ids that survive folder moves between tool calls; then the caller's.
+            let mut prefer = vec!["outlook.timezone=\"UTC\""];
+            if res == Resource::Graph {
+                prefer.push("IdType=\"ImmutableId\"");
+            }
+            prefer.extend(
+                extra
+                    .iter()
+                    .filter(|(k, _)| k.eq_ignore_ascii_case("prefer"))
+                    .map(|(_, v)| *v),
             );
+            if let Ok(v) = HeaderValue::from_str(&prefer.join(", ")) {
+                headers.insert(HeaderName::from_static("prefer"), v);
+            }
             if eventual {
                 headers.insert(
                     HeaderName::from_static("consistencylevel"),
                     HeaderValue::from_static("eventual"),
                 );
             }
-            for (k, v) in extra {
+            for (k, v) in extra.iter().filter(|(k, _)| !k.eq_ignore_ascii_case("prefer")) {
                 if let (Ok(k), Ok(v)) = (HeaderName::try_from(*k), HeaderValue::from_str(v)) {
                     headers.append(k, v);
                 }
@@ -418,52 +499,138 @@ impl GraphClient {
                 Ok(r) => r,
                 Err(e) => {
                     let e = e.without_url();
-                    tracing::warn!(target: "m365", %res, %method, path = url.path(), error = %e, "request failed");
+                    if idempotent && !retried_transport && !e.is_timeout() {
+                        retried_transport = true;
+                        tracing::info!(target: "m365", %res, %method, path = %log_path, error = %e, "transport error; retrying once");
+                        continue;
+                    }
+                    tracing::warn!(target: "m365", %res, %method, path = %log_path, error = %e, "request failed");
                     return Err(GraphError::Other(format!("could not reach Microsoft 365: {e}")));
                 }
             };
             let status = resp.status().as_u16();
             if resp.status().is_success() {
-                tracing::debug!(target: "m365", %res, %method, path = url.path(), status, ms = started.elapsed().as_millis() as u64, "ok");
+                tracing::debug!(target: "m365", %res, %method, path = %log_path, status, ms = started.elapsed().as_millis() as u64, "ok");
                 return Ok(resp);
             }
             if status == 401 && !retried_401 {
-                tracing::info!(target: "m365", %res, %method, path = url.path(), "401: invalidating token and retrying once");
+                let challenge = auth_challenge(resp.headers());
+                let claims = challenge.as_ref().is_some_and(|c| c.claims);
+                tracing::info!(
+                    target: "m365",
+                    %res,
+                    %method,
+                    path = %log_path,
+                    www_authenticate_error = challenge.as_ref().and_then(|c| c.error.as_deref()).unwrap_or("-"),
+                    claims_challenge = claims,
+                    "401: invalidating token and retrying once with a new one"
+                );
                 retried_401 = true;
-                self.tokens.invalidate(res);
+                self.tokens.invalidate_after_rejection(res, claims);
                 continue;
             }
-            if matches!(status, 429 | 503) && throttled < MAX_THROTTLE_RETRIES {
-                throttled += 1;
-                let wait = retry_after(resp.headers()).unwrap_or(Duration::from_secs(2 * u64::from(throttled)));
-                let wait = wait.min(MAX_RETRY_AFTER);
-                tracing::info!(target: "m365", %res, %method, path = url.path(), status, wait_ms = wait.as_millis() as u64, attempt = throttled, "throttled; retrying");
-                tokio::time::sleep(wait).await;
-                continue;
+            let retryable = status == 429 || (matches!(status, 503 | 504) && idempotent);
+            if retryable {
+                let hinted = retry_after(resp.headers());
+                if let Some(wait) = hinted.filter(|w| *w > MAX_RETRY_AFTER) {
+                    tracing::warn!(target: "m365", %res, %method, path = %log_path, status, retry_after_s = wait.as_secs(), "throttled beyond the retry cap; not retrying");
+                    return Err(GraphError::Throttled {
+                        retry_after_s: wait.as_secs(),
+                    });
+                }
+                if throttled < MAX_THROTTLE_RETRIES {
+                    throttled += 1;
+                    let wait = hinted.unwrap_or(Duration::from_secs(2 * u64::from(throttled)));
+                    tracing::info!(target: "m365", %res, %method, path = %log_path, status, wait_ms = wait.as_millis() as u64, attempt = throttled, "throttled; retrying");
+                    tokio::time::sleep(wait).await;
+                    continue;
+                }
             }
-            let err = http_error(resp).await;
+            let mut err = http_error(resp).await;
             if let GraphError::Http {
                 status,
                 code,
                 message,
                 request_id,
-            } = &err
+            } = &mut err
             {
+                let scopes = if *status == 403 {
+                    crate::token::jwt_scp(&token).unwrap_or_default()
+                } else {
+                    String::new()
+                };
                 tracing::warn!(
                     target: "m365",
                     %res,
                     %method,
-                    path = url.path(),
-                    status,
+                    path = %log_path,
+                    status = *status,
                     code = code.as_deref().unwrap_or("-"),
                     request_id = request_id.as_deref().unwrap_or("-"),
+                    token_scopes = %scopes,
                     message = %truncate(message, 300),
                     "request failed"
                 );
+                if *status == 403 && !scopes.is_empty() {
+                    message.push_str(&format!(" (the token Outlook on the web holds for {res} carries: {scopes})"));
+                }
             }
             return Err(err);
         }
     }
+}
+
+fn res_index(res: Resource) -> usize {
+    match res {
+        Resource::Graph => 0,
+        Resource::Outlook => 1,
+        Resource::Presence => 2,
+    }
+}
+
+/// A URL path for the log: segments holding an address (`@`) or longer than 40 characters (ids,
+/// names) become `…`, so a log line never names a colleague or a subject.
+#[must_use]
+pub fn redact_path(path: &str) -> String {
+    path.split('/')
+        .map(|seg| {
+            if seg.contains('@') || seg.to_ascii_lowercase().contains("%40") || seg.len() > 40 {
+                "…"
+            } else {
+                seg
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// What a 401's `WWW-Authenticate` said.
+struct Challenge {
+    /// The `error="…"` value.
+    error: Option<String>,
+    /// A CAE claims challenge (`error="insufficient_claims"` or a `claims=` parameter).
+    claims: bool,
+}
+
+fn auth_challenge(h: &HeaderMap) -> Option<Challenge> {
+    let v = h
+        .get_all(reqwest::header::WWW_AUTHENTICATE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .collect::<Vec<_>>()
+        .join(", ");
+    if v.is_empty() {
+        return None;
+    }
+    let error = v.split(',').find_map(|part| {
+        let part = part.trim();
+        let part = part.strip_prefix("Bearer ").unwrap_or(part).trim();
+        part.strip_prefix("error=")
+            .map(|e| e.trim_matches('"').to_owned())
+    });
+    let claims = error.as_deref() == Some("insufficient_claims")
+        || v.split(',').any(|p| p.trim().starts_with("claims="));
+    Some(Challenge { error, claims })
 }
 
 fn base_url(s: &str) -> Url {

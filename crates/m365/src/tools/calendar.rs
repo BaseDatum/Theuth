@@ -11,7 +11,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use tools::{Risk, Tool, ToolCx, ToolOutput};
 
-use super::{ToolSpec, enc, finish, local_time, local_zone_name, parse_time_arg, query_time};
+use super::{ToolSpec, enc, local_time, local_zone_name, parse_time_arg, query_time};
 use crate::client::{GraphClient, GraphError};
 use crate::token::Resource;
 
@@ -93,17 +93,6 @@ pub struct CalendarsTool;
 /// `m365_calendar_search`.
 pub struct CalendarSearchTool;
 
-async fn with_client<F, Fut>(f: F) -> ToolOutput
-where
-    F: FnOnce(Arc<GraphClient>) -> Fut,
-    Fut: Future<Output = Result<Value, GraphError>>,
-{
-    match super::client() {
-        Ok(c) => finish(f(c).await),
-        Err(e) => finish(Err(e)),
-    }
-}
-
 #[async_trait::async_trait]
 impl Tool for CalendarViewTool {
     const NAME: &'static str = "m365_calendar_view";
@@ -123,8 +112,8 @@ impl Tool for CalendarViewTool {
             .into()
     }
 
-    async fn call(&self, args: CalendarViewArgs, _: ToolCx) -> anyhow::Result<ToolOutput> {
-        Ok(with_client(|c| async move { calendar_view(&c, args).await }).await)
+    async fn call(&self, args: CalendarViewArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
+        Ok(super::run(&cx, Self::NAME, |c| async move { calendar_view(&c, args).await }).await)
     }
 }
 
@@ -143,8 +132,8 @@ impl Tool for CalendarEventTool {
             .into()
     }
 
-    async fn call(&self, args: CalendarEventArgs, _: ToolCx) -> anyhow::Result<ToolOutput> {
-        Ok(with_client(|c| async move { calendar_event(&c, args).await }).await)
+    async fn call(&self, args: CalendarEventArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
+        Ok(super::run(&cx, Self::NAME, |c| async move { calendar_event(&c, args).await }).await)
     }
 }
 
@@ -163,8 +152,8 @@ impl Tool for CalendarsTool {
             .into()
     }
 
-    async fn call(&self, _: CalendarsArgs, _: ToolCx) -> anyhow::Result<ToolOutput> {
-        Ok(with_client(|c| async move { calendars(&c).await }).await)
+    async fn call(&self, _: CalendarsArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
+        Ok(super::run(&cx, Self::NAME, |c| async move { calendars(&c).await }).await)
     }
 }
 
@@ -185,8 +174,8 @@ impl Tool for CalendarSearchTool {
             .into()
     }
 
-    async fn call(&self, args: CalendarSearchArgs, _: ToolCx) -> anyhow::Result<ToolOutput> {
-        Ok(with_client(|c| async move { calendar_search(&c, args).await }).await)
+    async fn call(&self, args: CalendarSearchArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
+        Ok(super::run(&cx, Self::NAME, |c| async move { calendar_search(&c, args).await }).await)
     }
 }
 
