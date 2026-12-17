@@ -98,29 +98,40 @@ final class NotificationService: UNNotificationServiceExtension {
         return data
     }
 
+    /// Literal team-prefixed access group matching `NotificationServiceExtension.entitlements`
+    /// and `WidgetExtension.entitlements` (tauri signs raw `.entitlements` without expanding `$(AppIdentifierPrefix)`).
+    private static let literalTeamAccessGroup = "8H548FVL95.\(NotificationExtensionConstants.keychainAccessGroupSuffix)"
+
     private static func loadSharedKeys() -> NotificationCryptoKeys? {
-        let group = resolvedAccessGroup()
-        let rawData =
-            loadKeychainData(
-                service: NotificationExtensionConstants.pushKeychainService,
-                account: NotificationExtensionConstants.pushKeychainAccount,
-                accessGroup: group
-            )
-            ?? loadKeychainData(
-                service: NotificationExtensionConstants.pushKeychainService,
-                account: NotificationExtensionConstants.pushKeychainAccount,
-                accessGroup: nil
-            )
-            ?? loadKeychainData(
-                service: NotificationExtensionConstants.widgetKeychainService,
-                account: NotificationExtensionConstants.widgetKeychainAccount,
-                accessGroup: group
-            )
-            ?? loadKeychainData(
-                service: NotificationExtensionConstants.widgetKeychainService,
-                account: NotificationExtensionConstants.widgetKeychainAccount,
-                accessGroup: nil
-            )
+        var groups: [String?] = []
+        if let resolved = resolvedAccessGroup() {
+            groups.append(resolved)
+        }
+        if !groups.contains(where: { $0 == literalTeamAccessGroup }) {
+            groups.append(literalTeamAccessGroup)
+        }
+        groups.append(nil)
+
+        let services: [(String, String)] = [
+            (
+                NotificationExtensionConstants.pushKeychainService,
+                NotificationExtensionConstants.pushKeychainAccount
+            ),
+            (
+                NotificationExtensionConstants.widgetKeychainService,
+                NotificationExtensionConstants.widgetKeychainAccount
+            ),
+        ]
+
+        var rawData: Data?
+        outer: for (service, account) in services {
+            for group in groups {
+                if let found = loadKeychainData(service: service, account: account, accessGroup: group) {
+                    rawData = found
+                    break outer
+                }
+            }
+        }
 
         guard let rawData,
               let rec = try? JSONDecoder().decode(SharedKeyRecord.self, from: rawData)
