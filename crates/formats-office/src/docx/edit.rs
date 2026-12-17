@@ -261,6 +261,38 @@ fn max_attr(xml: &str, attr: &str) -> usize {
     m
 }
 
+/// Give every `<wp:docPr>` in `frag` an `id` above the largest one in `existing` (Word requires drawing ids to be
+/// unique within the document; the scratch build numbers its pictures from 1).
+fn renumber_doc_pr(existing: &str, frag: &str) -> String {
+    const TAG: &str = "<wp:docPr ";
+    let tag_id = |tag: &str| -> Option<(usize, usize)> {
+        // (offset of the value, length of the value) of ` id="…"` inside one start tag.
+        let end = tag.find('>').unwrap_or(tag.len());
+        let i = tag[..end].find(" id=\"")? + " id=\"".len();
+        Some((i, tag[i..end].find('"')?))
+    };
+    let mut next = existing
+        .match_indices(TAG)
+        .filter_map(|(i, _)| tag_id(&existing[i..]).and_then(|(v, n)| existing[i + v..i + v + n].parse::<usize>().ok()))
+        .max()
+        .unwrap_or(0);
+    let mut out = String::with_capacity(frag.len());
+    let mut rest = frag;
+    while let Some(i) = rest.find(TAG) {
+        let Some((v, n)) = tag_id(&rest[i..]) else {
+            out.push_str(&rest[..i + TAG.len()]);
+            rest = &rest[i + TAG.len()..];
+            continue;
+        };
+        next += 1;
+        out.push_str(&rest[..i + v]);
+        out.push_str(&next.to_string());
+        rest = &rest[i + v + n..];
+    }
+    out.push_str(rest);
+    out
+}
+
 const REL_NUMBERING: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering";
 const REL_STYLES: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles";
 const CT_NUMBERING: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml";
@@ -427,6 +459,7 @@ fn insert_blocks(pkg: &mut Package, after: Option<&str>, blocks: &[Value], warni
     };
     let frag = blocks_fragment(pkg, blocks, warnings)?;
     let mut xml = pkg.get_str(&name).unwrap_or_default();
+    let frag = renumber_doc_pr(&xml, &frag);
     xml.insert_str(at, &frag);
     pkg.set(&name, xml.into_bytes());
     Ok(blocks.len())
