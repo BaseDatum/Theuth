@@ -216,23 +216,8 @@ impl Router {
         host: &str,
         visitor: SocketAddr,
     ) -> Response<Body> {
-        if req.method() != Method::POST {
-            return json(StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed");
-        }
-        let h = req.headers();
-        if !same_origin_post(h, host) {
-            return json(StatusCode::FORBIDDEN, "forbidden");
-        }
-        if !is_json(h) {
-            return json(StatusCode::UNSUPPORTED_MEDIA_TYPE, "bad_request");
-        }
-        if h
-            .get(header::CONTENT_LENGTH)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.parse::<u64>().ok())
-            .is_some_and(|n| n > MAX_API_BODY as u64)
-        {
-            return json(StatusCode::PAYLOAD_TOO_LARGE, "too_large");
+        if let Some(refused) = refuse_api(req.method(), req.headers(), host) {
+            return refused;
         }
         let body = match Limited::new(req.into_body(), MAX_API_BODY).collect().await {
             Ok(b) => b.to_bytes(),
@@ -241,7 +226,9 @@ impl Router {
             }
             Err(_) => return json(StatusCode::BAD_REQUEST, "bad_request"),
         };
-        let (status, value) = self.backend.api(call, body, visitor).await;
+        // A local Arc: the backend's boxed future must not borrow `self` (rustc's HRTB `Send`).
+        let backend = self.backend.clone();
+        let (status, value) = backend.api(call, body, visitor).await;
         let mut r = Response::new(full(value.to_string()));
         *r.status_mut() = status;
         r.headers_mut().insert(
@@ -311,7 +298,8 @@ impl Router {
         if method != Method::GET && method != Method::HEAD {
             return plain(StatusCode::METHOD_NOT_ALLOWED, "method not allowed");
         }
-        self.backend.file(&handle, method == Method::HEAD).await
+        let backend = self.backend.clone();
+        backend.file(&handle, method == Method::HEAD).await
     }
 }
 
@@ -402,6 +390,27 @@ fn same_origin_ws(h: &HeaderMap, host: &str) -> bool {
         .get("sec-fetch-site")
         .is_none_or(|v| v.to_str().ok() == Some("same-origin"));
     site_ok && origin_is(h, host)
+}
+
+/// Why a `/c/api/*` request is refused before its body is read, if it is (§3, T6).
+fn refuse_api(method: &Method, h: &HeaderMap, host: &str) -> Option<Response<Body>> {
+    if method != Method::POST {
+        return Some(json(StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed"));
+    }
+    if !same_origin_post(h, host) {
+        return Some(json(StatusCode::FORBIDDEN, "forbidden"));
+    }
+    if !is_json(h) {
+        return Some(json(StatusCode::UNSUPPORTED_MEDIA_TYPE, "bad_request"));
+    }
+    let declared = h
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok());
+    if declared.is_some_and(|n| n > MAX_API_BODY as u64) {
+        return Some(json(StatusCode::PAYLOAD_TOO_LARGE, "too_large"));
+    }
+    None
 }
 
 fn is_json(h: &HeaderMap) -> bool {
