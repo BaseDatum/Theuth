@@ -1,0 +1,22 @@
+[package]
+name = "formats-sched"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Project schedule formats (MS Project MSPDI/MPX/MPP, Primavera P6 XER/PMXML): CPM, schedule-quality checks, Gantt render, convert, diff, edit"
+
+[dependencies]
+formats = { path = "../formats" }
+chrono = { workspace = true }
+regex = { workspace = true }
+roxmltree = { workspace = true }
+serde_json = { workspace = true }
+# Pure-Rust port of the MPXJ reader (LGPL-2.1-or-later); used only for binary .mpp and .mpx.
+mpxj-rs = "=0.1.1"
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true
