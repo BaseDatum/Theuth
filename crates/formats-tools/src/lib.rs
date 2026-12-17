@@ -60,6 +60,8 @@ pub fn build_registry() -> Registry {
     formats_revit::register(&mut reg);
     #[cfg(feature = "formats-iges")]
     formats_iges::register(&mut reg);
+    #[cfg(feature = "formats-image")]
+    formats_image::register(&mut reg);
     #[cfg(feature = "formats-simmesh")]
     formats_simmesh::register(&mut reg);
     #[cfg(feature = "formats-plc")]
@@ -119,6 +121,10 @@ impl runtime::Plugin for FormatsPlugin {
     }
 
     async fn start(self: Box<Self>, rt: &Runtime) -> anyhow::Result<()> {
+        let formats = registry();
+        if !formats.is_empty() {
+            tools::fs::set_binary_inspector(Arc::new(ReadFileInspector(formats)));
+        }
         let rt = rt.clone();
         tokio::spawn(async move {
             if let Some(reg) = rt.lookup_when::<ToolRegistry>(tools::REGISTRY_ACTOR).await {
@@ -126,6 +132,36 @@ impl runtime::Plugin for FormatsPlugin {
             }
         });
         Ok(())
+    }
+}
+
+/// Deadline of the inspect `read_file` runs on a binary.
+const READ_INSPECT_SECS: u64 = 30;
+
+/// `read_file` on a binary: the detected format's `inspect`, its summary as pretty JSON (capped), so a model
+/// that never calls `file_inspect` still sees what the file is.
+pub struct ReadFileInspector(pub Arc<Registry>);
+
+impl tools::fs::BinaryInspector for ReadFileInspector {
+    fn inspect(&self, path: &Path, out_dir: &Path) -> Option<Result<(String, String), String>> {
+        let f = self.0.detect(path).ok()?;
+        let info = f.info();
+        let run = || -> Result<String, FmtError> {
+            std::fs::create_dir_all(out_dir)?;
+            let ctx = Ctx {
+                out_dir: out_dir.to_path_buf(),
+                deadline: Instant::now() + Duration::from_secs(READ_INSPECT_SECS),
+                max_rows: 100,
+                max_text: 32 * 1024,
+            };
+            let r = f.inspect(&ctx, path, &json!({}))?;
+            let mut text = serde_json::to_string_pretty(&r.summary).unwrap_or_default();
+            if ctx.cap_text(&mut text) || r.truncated {
+                text.push_str("\n… (summary capped; call file_inspect for more)");
+            }
+            Ok(text)
+        };
+        Some(run().map(|t| (format!("{} ({})", info.name, info.id), t)).map_err(|e| e.to_string()))
     }
 }
 

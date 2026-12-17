@@ -452,6 +452,43 @@ async fn read_model_preview_sidecar(origin: &Path) -> Option<Vec<u8>> {
     None
 }
 
+/// Largest source file [`foreign_preview`] decodes.
+const FOREIGN_MAX_BYTES: u64 = 256 * 1024 * 1024;
+/// Long edge of a decoded raster's preview.
+const FOREIGN_PREVIEW_EDGE: u32 = 4096;
+
+/// The PNG preview of a raster no web view draws (`kind` from [`imagecodecs::detect`]) and its source size:
+/// decoded under `imagecodecs`' limits (HDR tone-mapped, first frame), scaled to [`FOREIGN_PREVIEW_EDGE`] and
+/// halved until within [`MAX_PNG_BYTES`]; an svgz is gunzipped and rasterised. Blocking.
+fn foreign_preview(path: &Path, kind: imagecodecs::Kind) -> Result<(Vec<u8>, (u32, u32)), String> {
+    use imagecodecs::image::GenericImageView as _;
+    let len = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
+    if len > FOREIGN_MAX_BYTES {
+        return Err(format!("{len} bytes is over the {} MB preview limit", FOREIGN_MAX_BYTES >> 20));
+    }
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    if kind == imagecodecs::Kind::Svgz {
+        let svg = imagecodecs::gunzip_svg(&bytes)?;
+        let r = svg::rasterize(&svg).map_err(|e| format!("{e:#}"))?;
+        return Ok((r.png, (r.width, r.height)));
+    }
+    let d = imagecodecs::decode(&bytes, kind)?;
+    let dims = (d.info.width, d.info.height);
+    let mut img = d.image;
+    let edge = FOREIGN_PREVIEW_EDGE;
+    if img.width().max(img.height()) > edge {
+        img = img.resize(edge, edge, imagecodecs::image::imageops::FilterType::Triangle);
+    }
+    loop {
+        let png = imagecodecs::to_png(&img)?;
+        if png.len() as u64 <= MAX_PNG_BYTES || img.width().min(img.height()) <= 64 {
+            return Ok((png, dims));
+        }
+        let (w, h) = img.dimensions();
+        img = img.resize(w / 2, h / 2, imagecodecs::image::imageops::FilterType::Triangle);
+    }
+}
+
 async fn read_model_source_sidecar(origin: &Path) -> Option<Vec<u8>> {
     let candidates = [
         append_suffix(origin, ".source.forma"),
@@ -1595,7 +1632,7 @@ impl State {
         // 120 §9a: a compiled `.pdf` is sniffed by its compiler; everything else by its bytes/header.
         let (kind, demoted) = match (kind::of(&name), &content) {
             (Kind::Pdf, Some(_)) => (Kind::Pdf, None),
-            (k, _) => sniff::demote(k, body.sniff_bytes()),
+            (k, _) => sniff::demote(k, body.sniff_bytes(), kind::ext(&name).as_deref()),
         };
         let is_media = matches!(kind, Kind::Video | Kind::Audio | Kind::Image);
         if !is_media {
@@ -1818,12 +1855,32 @@ impl State {
                 .await
                 .map_err(|e| format!("{name}: {e:#}"))?;
         }
+        // A raster no web view draws (TIFF, BMP, EXR, ...): the card shows its PNG preview.
+        let mut foreign_dims = None;
+        if kind == Kind::Image
+            && preview_png.is_none()
+            && let Some(fk) = imagecodecs::detect(&sniff_head, kind::ext(&name).as_deref())
+                .filter(|k| !k.web_native())
+        {
+            let src = path.clone();
+            match tokio::task::spawn_blocking(move || foreign_preview(&src, fk)).await {
+                Ok(Ok((png, dims))) => {
+                    preview_png = Some(png);
+                    foreign_dims = Some(dims);
+                }
+                Ok(Err(e)) => tracing::warn!(target: "artifact", name, "image preview: {e}"),
+                Err(e) => tracing::warn!(target: "artifact", name, "image preview join: {e}"),
+            }
+        }
+        let mut preview_path = None;
         let preview_file = match preview_png {
             Some(png) => {
                 let f = format!("{id}.preview.png");
-                self.put_blob(&f, &png)
-                    .await
-                    .map_err(|e| format!("{name}: {e:#}"))?;
+                preview_path = Some(
+                    self.put_blob(&f, &png)
+                        .await
+                        .map_err(|e| format!("{name}: {e:#}"))?,
+                );
                 Some(f)
             }
             None => None,
@@ -1862,7 +1919,11 @@ impl State {
                     .await
                     .unwrap_or_default();
 
-            if let (Some(w), Some(h)) = (probe.width, probe.height) {
+            let (probe_w, probe_h) = match foreign_dims {
+                Some((w, h)) => (Some(w), Some(h)),
+                None => (probe.width, probe.height),
+            };
+            if let (Some(w), Some(h)) = (probe_w, probe_h) {
                 receipt.dims = Some((w, h));
             }
             if let Some(ms) = probe.duration_ms {
@@ -2039,14 +2100,19 @@ impl State {
                 None
             };
 
+            // A decoded raster's card draws its PNG preview; the record keeps the source.
+            let (view_path, view_mime) = match (&foreign_dims, &preview_path) {
+                (Some(_), Some(p)) => (p.clone(), "image/png".to_owned()),
+                _ => (path.clone(), mime.clone()),
+            };
             media_meta = Some(MediaMeta {
                 kind: kind.as_str().to_owned(),
-                path: path.clone(),
-                mime: mime.clone(),
+                path: view_path,
+                mime: view_mime,
                 bytes: byte_len,
                 duration_ms: probe.duration_ms,
-                width: probe.width,
-                height: probe.height,
+                width: probe_w,
+                height: probe_h,
                 fps: probe.fps,
                 sample_rate: probe.sample_rate,
                 channels: probe.channels,
@@ -4202,6 +4268,36 @@ mod tests {
         assert_eq!(bad.artifact.kind, Kind::Archive);
         assert_eq!(bad.receipt.files, None);
         assert!(archive::read_listing(&bad.artifact.path).await.is_err());
+    }
+
+    /// A raster no web view draws (a TIFF) is an `Image` record of the source
+    /// whose card draws a decoded `<id>.preview.png`; a `.tif` that is not one
+    /// is a download.
+    #[tokio::test]
+    async fn show_tiff_draws_a_png_preview() {
+        use imagecodecs::image::{DynamicImage, ImageFormat, RgbImage};
+        let (s, d) = open().await;
+        let sess = SessionId::new();
+        let file = d.path().join("scan.tif");
+        let mut tif = std::io::Cursor::new(Vec::new());
+        DynamicImage::ImageRgb8(RgbImage::from_fn(64, 48, |x, y| imagecodecs::image::Rgb([x as u8, y as u8, 9])))
+            .write_to(&mut tif, ImageFormat::Tiff)
+            .unwrap();
+        std::fs::write(&file, tif.get_ref()).unwrap();
+        let shown = s.show(sess, "c1".into(), by_path(file)).await.unwrap();
+        assert_eq!(shown.artifact.kind, Kind::Image);
+        assert_eq!(shown.artifact.mime, "image/tiff");
+        assert_eq!(shown.receipt.dims, Some((64, 48)));
+        let preview = shown.artifact.preview.clone().expect("preview png");
+        assert_eq!(imagecodecs::image::image_dimensions(&preview).unwrap(), (64, 48));
+        let media = shown.artifact.media.clone().expect("media meta");
+        assert_eq!(media.path, preview);
+        assert_eq!(media.mime, "image/png");
+
+        let fake = d.path().join("fake.tif");
+        std::fs::write(&fake, b"not a tiff at all").unwrap();
+        let shown = s.show(sess, "c2".into(), by_path(fake)).await.unwrap();
+        assert_eq!(shown.artifact.kind, Kind::File);
     }
 
     /// One blob, one metadata sidecar, two records with their own sessions.

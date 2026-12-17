@@ -1,0 +1,18 @@
+[package]
+name = "formats-image"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Raster images for the formats registry (BMP, ICO/CUR/ANI, TIFF, TGA, DDS, HDR, EXR, PNM/PFM, QOI, farbfeld, PCX, SGI, Sun raster, XBM, XPM, WBMP, ICNS, PNG/APNG, JPEG, GIF, WebP, svgz): inspect, contact-sheet render, convert to PNG/JPEG"
+
+[dependencies]
+formats = { workspace = true }
+imagecodecs = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true
