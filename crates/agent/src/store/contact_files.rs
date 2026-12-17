@@ -951,7 +951,7 @@ impl std::error::Error for CommitUnknown {}
 /// [`CommitUnknown`] once, after its COMMIT ran (`true`) or with none run (`false`).
 #[cfg(test)]
 pub(crate) static COMMIT_UNKNOWN: parking_lot::Mutex<Vec<(String, bool)>> =
-    parking_lot::const_mutex(Vec::new());
+    parking_lot::Mutex::new(Vec::new());
 
 #[cfg(test)]
 fn commit_unknown_for_test(id: &str, committed: bool) -> bool {

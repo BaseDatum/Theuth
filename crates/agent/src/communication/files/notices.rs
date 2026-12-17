@@ -32,7 +32,7 @@ pub struct Pending {
     pub text: String,
 }
 
-static PENDING: parking_lot::Mutex<Option<HashMap<Uuid, Pending>>> = parking_lot::const_mutex(None);
+static PENDING: parking_lot::Mutex<Option<HashMap<Uuid, Pending>>> = parking_lot::Mutex::new(None);
 
 fn pending_has(id: Uuid) -> bool {
     PENDING.lock().as_ref().is_some_and(|m| m.contains_key(&id))

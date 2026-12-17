@@ -1,6 +1,7 @@
 //! Email conversion (`.eml`, `.mbox`, `.msg`) to GitHub-Flavored Markdown
 //! with extracted images and recursive attachment conversion.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::io::{Cursor, Read};
@@ -9,7 +10,7 @@ use std::path::{Path, PathBuf};
 use html_to_markdown_rs::{
     ConversionOptions, PreprocessingOptions, PreprocessingPreset, TierStrategy, convert,
 };
-use mail_parser::{Address, HeaderName, Message, MessageParser, MimeHeaders, PartType};
+use mail_parser::{AddressList, HeaderName, Headers, Message, MessageParser, MessageRef, PartKind};
 
 use crate::doc::{Converted, DocError, EmailKind, Image, Kind};
 
@@ -364,18 +365,20 @@ fn parse_valid_rfc5322<'a>(parser: &MessageParser, raw: &'a [u8]) -> Result<Mess
             "invalid email message: no RFC 5322 headers found".into(),
         ));
     }
-    for part in msg.html_bodies() {
-        if let PartType::Html(h) = &part.body
-            && looks_like_binary_text(h)
+    for part in msg.html_body() {
+        if matches!(part.kind(), PartKind::Html)
+            && let Some(h) = part.text()
+            && looks_like_binary_text(&h)
         {
             return Err(DocError::Failed(
                 "invalid email message: HTML body appears to be binary data".into(),
             ));
         }
     }
-    for part in msg.text_bodies() {
-        if let PartType::Text(t) = &part.body
-            && looks_like_binary_text(t)
+    for part in msg.text_body() {
+        if matches!(part.kind(), PartKind::Text)
+            && let Some(t) = part.text()
+            && looks_like_binary_text(&t)
         {
             return Err(DocError::Failed(
                 "invalid email message: text body appears to be binary data".into(),
@@ -391,7 +394,7 @@ fn convert_eml_sync(bytes: &[u8], depth: usize, ctx: &mut EmailCtx) -> Result<()
         return Err(DocError::Failed("empty .eml message".into()));
     }
     let msg = parse_valid_rfc5322(&MessageParser::default(), bytes)?;
-    render_rfc5322_message(&msg, depth, ctx);
+    render_rfc5322_message(msg.root(), depth, ctx);
     Ok(())
 }
 
@@ -425,7 +428,7 @@ fn convert_mbox_sync(bytes: &[u8], depth: usize, ctx: &mut EmailCtx) -> Result<(
             ctx.push_str("\n\n---\n\n");
         }
         if let Ok(msg) = parse_valid_rfc5322(&parser, raw.contents()) {
-            render_rfc5322_message(&msg, depth, ctx);
+            render_rfc5322_message(msg.root(), depth, ctx);
         } else {
             ctx.push_str("## (Unparseable Message)\n");
         }
@@ -435,7 +438,7 @@ fn convert_mbox_sync(bytes: &[u8], depth: usize, ctx: &mut EmailCtx) -> Result<(
     if total == 0 {
         // Fallback: some `.mbox` files omit the leading `From ` separator and hold one RFC 5322 message.
         if let Ok(msg) = parse_valid_rfc5322(&parser, bytes) {
-            render_rfc5322_message(&msg, depth, ctx);
+            render_rfc5322_message(msg.root(), depth, ctx);
             return Ok(());
         }
         return Err(DocError::Failed(
@@ -579,7 +582,7 @@ enum AttachmentPayload<'a> {
     OwnedBytes(Vec<u8>),
     /// Image bytes were already moved into [`EmailCtx::images`] (or dropped at the cap).
     ImageOnly,
-    NestedRfc822(&'a Message<'a>),
+    NestedRfc822(MessageRef<'a>),
     EmbeddedMsgStorage(PathBuf),
 }
 
@@ -589,7 +592,7 @@ impl AttachmentPayload<'_> {
             AttachmentPayload::Bytes(b) => Some(b.len()),
             AttachmentPayload::OwnedBytes(b) => Some(b.len()),
             AttachmentPayload::ImageOnly => None,
-            AttachmentPayload::NestedRfc822(m) => Some(m.raw_message().len()),
+            AttachmentPayload::NestedRfc822(m) => Some(m.raw().len()),
             AttachmentPayload::EmbeddedMsgStorage(_) => None,
         }
     }
@@ -599,7 +602,7 @@ impl AttachmentPayload<'_> {
             AttachmentPayload::Bytes(b) => Some(b),
             AttachmentPayload::OwnedBytes(b) => Some(b.as_slice()),
             AttachmentPayload::ImageOnly | AttachmentPayload::EmbeddedMsgStorage(_) => None,
-            AttachmentPayload::NestedRfc822(m) => Some(m.raw_message()),
+            AttachmentPayload::NestedRfc822(m) => Some(m.raw()),
         }
     }
 }
@@ -612,19 +615,17 @@ struct PreparedAttachment<'a> {
     payload: AttachmentPayload<'a>,
 }
 
-fn render_rfc5322_message(msg: &Message<'_>, depth: usize, ctx: &mut EmailCtx) {
+fn render_rfc5322_message(msg: MessageRef<'_>, depth: usize, ctx: &mut EmailCtx) {
     let headers = MessageHeaders {
         subject: msg.subject().unwrap_or_default().to_owned(),
         from: msg.from().and_then(format_address),
         to: msg.to().and_then(format_address),
         cc: msg.cc().and_then(format_address),
         bcc: msg.bcc().and_then(format_address),
-        date: msg.date().map(|d| d.to_rfc3339()).or_else(|| {
-            msg.header_raw(HeaderName::Date)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-        }),
+        date: msg
+            .date()
+            .map(|d| d.to_rfc3339())
+            .or_else(|| raw_date(msg.headers())),
         message_id: msg
             .message_id()
             .map(str::trim)
@@ -649,7 +650,7 @@ fn render_rfc5322_message(msg: &Message<'_>, depth: usize, ctx: &mut EmailCtx) {
             .filter(|s| !s.is_empty());
 
         let is_nested_msg = part.is_message() || part.is_content_type("message", "rfc822");
-        let raw_bytes = part.contents();
+        let raw_bytes = part.decoded();
 
         let mut mime = part
             .content_type()
@@ -663,7 +664,7 @@ fn render_rfc5322_message(msg: &Message<'_>, depth: usize, ctx: &mut EmailCtx) {
         if mime.is_empty() || mime == "application/octet-stream" {
             if is_nested_msg {
                 mime = "message/rfc822".to_owned();
-            } else if let Some(img_fmt) = crate::images::sniff(raw_bytes) {
+            } else if let Some(img_fmt) = crate::images::sniff(&raw_bytes) {
                 mime = img_fmt.to_mime_type().to_owned();
             } else if let Some(name) = raw_name
                 && let Some(guess) = mime_guess::from_path(name).first_raw()
@@ -681,7 +682,7 @@ fn render_rfc5322_message(msg: &Message<'_>, depth: usize, ctx: &mut EmailCtx) {
 
         let is_image = !is_nested_msg
             && !raw_bytes.is_empty()
-            && (mime.starts_with("image/") || crate::images::sniff(raw_bytes).is_some());
+            && (mime.starts_with("image/") || crate::images::sniff(&raw_bytes).is_some());
 
         let image_index = if is_image {
             let idx = ctx.add_image(name.clone(), mime.clone(), raw_bytes.to_vec());
@@ -693,9 +694,10 @@ fn render_rfc5322_message(msg: &Message<'_>, depth: usize, ctx: &mut EmailCtx) {
             None
         };
 
-        let payload = match &part.body {
-            PartType::Message(nested) => AttachmentPayload::NestedRfc822(nested),
-            _ => AttachmentPayload::Bytes(raw_bytes),
+        let payload = match (part.kind(), raw_bytes) {
+            (PartKind::Message(nested), _) => AttachmentPayload::NestedRfc822(nested),
+            (_, Cow::Borrowed(b)) => AttachmentPayload::Bytes(b),
+            (_, Cow::Owned(b)) => AttachmentPayload::OwnedBytes(b),
         };
         let size = payload.byte_len();
 
@@ -709,17 +711,17 @@ fn render_rfc5322_message(msg: &Message<'_>, depth: usize, ctx: &mut EmailCtx) {
     }
 
     // Body: prefer HTML -> Markdown, fallback to text/plain.
-    let html_parts: Vec<&str> = msg
-        .html_bodies()
-        .filter_map(|p| match &p.body {
-            PartType::Html(h) if !h.trim().is_empty() => Some(h.as_ref()),
+    let html_parts: Vec<Cow<'_, str>> = msg
+        .html_body()
+        .filter_map(|p| match p.kind() {
+            PartKind::Html => p.text().filter(|h| !h.trim().is_empty()),
             _ => None,
         })
         .collect();
-    let plain_parts: Vec<&str> = msg
-        .text_bodies()
-        .filter_map(|p| match &p.body {
-            PartType::Text(t) if !t.trim().is_empty() => Some(t.as_ref()),
+    let plain_parts: Vec<Cow<'_, str>> = msg
+        .text_body()
+        .filter_map(|p| match p.kind() {
+            PartKind::Text => p.text().filter(|t| !t.trim().is_empty()),
             _ => None,
         })
         .collect();
@@ -880,10 +882,10 @@ fn render_attachments_section(
             AttachmentPayload::NestedRfc822(nested) => {
                 ctx.push_str(&format!("\n#### {}\n\n", clean_inline(&att.name)));
                 if depth < MAX_DEPTH {
-                    if nested.headers().is_empty() || nested.raw_message().contains(&0) {
+                    if nested.headers().is_empty() || nested.raw().contains(&0) {
                         ctx.push_str("*(nested message unparseable)*\n");
                     } else {
-                        render_rfc5322_message(nested, depth + 1, ctx);
+                        render_rfc5322_message(*nested, depth + 1, ctx);
                     }
                 } else {
                     ctx.push_str("*(nested message omitted: maximum recursion depth reached)*\n");
@@ -1125,13 +1127,10 @@ fn render_msg_storage(
         && let Some(parsed) = MessageParser::default().parse(transport_headers.as_bytes())
     {
         if date.is_none() {
-            date = parsed.date().map(|d| d.to_rfc3339()).or_else(|| {
-                parsed
-                    .header_raw(HeaderName::Date)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned)
-            });
+            date = parsed
+                .date()
+                .map(|d| d.to_rfc3339())
+                .or_else(|| raw_date(parsed.headers()));
         }
         if message_id.is_none() {
             message_id = parsed
@@ -1432,12 +1431,18 @@ fn format_sender(name: Option<&str>, email: Option<&str>) -> Option<String> {
     }
 }
 
-fn format_address(addr: &Address<'_>) -> Option<String> {
+fn format_address(addr: AddressList<'_>) -> Option<String> {
     let parts: Vec<String> = addr
-        .iter()
+        .mailboxes()
         .filter_map(|a| format_sender(a.name(), a.address()))
         .collect();
     (!parts.is_empty()).then(|| parts.join(", "))
+}
+
+/// The `Date:` field as written, for a value that does not parse as a date.
+fn raw_date(headers: Headers<'_>) -> Option<String> {
+    let raw = headers.get(HeaderName::Date)?.raw_value();
+    Some(String::from_utf8_lossy(raw).trim().to_owned()).filter(|s| !s.is_empty())
 }
 
 fn default_attachment_name(index: usize, mime: &str, is_nested_msg: bool) -> String {

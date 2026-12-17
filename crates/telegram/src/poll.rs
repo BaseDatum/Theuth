@@ -426,6 +426,8 @@ fn kind_name(t: &UpdateType) -> &'static str {
         UpdateType::GuestMessage(_) => "guest_message",
         UpdateType::ManagedBot(_) => "managed_bot",
         UpdateType::Subscription(_) => "subscription",
+        UpdateType::SharedWidgetQuery(_) => "shared_widget_query",
+        UpdateType::WidgetQuery(_) => "widget_query",
         UpdateType::Unknown(_) => "unknown",
         UpdateType::Message(_)
         | UpdateType::CallbackQuery(_)
@@ -632,11 +634,11 @@ fn message(update_id: i64, m: &Message, me: &BotIdentity) -> IncomingMessage {
         )),
         MessageData::Animation(a) => media.push(media_item(
             MediaKind::Animation,
-            &a.file_id,
-            a.file_name.as_deref(),
-            a.mime_type.as_deref(),
-            size(a.file_size),
-            secs(a.duration),
+            &a.data.file_id,
+            a.data.file_name.as_deref(),
+            a.data.mime_type.as_deref(),
+            size(a.data.file_size),
+            secs(a.data.duration),
             None,
         )),
         MessageData::Sticker(s) => media.push(media_item(

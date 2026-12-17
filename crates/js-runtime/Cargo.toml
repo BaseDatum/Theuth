@@ -12,7 +12,7 @@ description = "The in-process JS runtime: the documents helper (packages/documen
 jsc = []
 
 [dependencies]
-getrandom = "0.2"
+getrandom = "0.4"
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }

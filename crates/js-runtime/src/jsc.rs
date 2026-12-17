@@ -533,7 +533,7 @@ unsafe extern "C" fn cb_random_fill(
                     base_ptr.cast::<u8>().add(byte_offset),
                     byte_len,
                 );
-                getrandom::getrandom(slice).expect("OS randomness");
+                getrandom::fill(slice).expect("OS randomness");
                 Ok(sys::JSValueMakeUndefined(ctx))
             }
         })
