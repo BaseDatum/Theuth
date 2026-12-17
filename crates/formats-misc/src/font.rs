@@ -569,4 +569,90 @@ mod tests {
             assert!(Font.inspect(&ctx, &p, &json!({})).is_err());
         }
     }
+
+    fn be16(b: &[u8], o: usize) -> u16 {
+        u16::from_be_bytes([b[o], b[o + 1]])
+    }
+    fn be32(b: &[u8], o: usize) -> u32 {
+        u32::from_be_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]])
+    }
+
+    /// `sfnt` wrapped as WOFF 1.0 with every table stored uncompressed (allowed by the spec).
+    fn woff1(sfnt: &[u8]) -> Vec<u8> {
+        let n = usize::from(be16(sfnt, 4));
+        let recs: Vec<[u32; 4]> = (0..n).map(|i| [0, 4, 8, 12].map(|k| be32(sfnt, 12 + 16 * i + k))).collect();
+        let total_sfnt: u32 = 12 + 16 * n as u32 + recs.iter().map(|r| r[3].next_multiple_of(4)).sum::<u32>();
+        let mut off = 44 + 20 * n;
+        let mut dir = Vec::new();
+        let mut body = Vec::new();
+        for [tag, sum, at, len] in &recs {
+            for v in [*tag, off as u32, *len, *len, *sum] {
+                dir.extend(v.to_be_bytes());
+            }
+            body.extend(&sfnt[*at as usize..(*at + *len) as usize]);
+            body.resize(body.len().next_multiple_of(4), 0);
+            off = 44 + 20 * n + body.len();
+        }
+        let mut out = Vec::new();
+        out.extend(b"wOFF");
+        out.extend(be32(sfnt, 0).to_be_bytes());
+        out.extend(((44 + dir.len() + body.len()) as u32).to_be_bytes());
+        out.extend((n as u16).to_be_bytes());
+        out.extend([0u8; 2]);
+        out.extend(total_sfnt.to_be_bytes());
+        out.extend([0, 1, 0, 0]);
+        out.extend([0u8; 20]);
+        out.extend(dir);
+        out.extend(body);
+        out
+    }
+
+    /// A TrueType collection of `fonts` (each font's table offsets rebased).
+    fn ttc(fonts: &[Vec<u8>]) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend(b"ttcf");
+        out.extend([0, 1, 0, 0]);
+        out.extend((fonts.len() as u32).to_be_bytes());
+        let mut base = 12 + 4 * fonts.len();
+        let mut bodies = Vec::new();
+        for f in fonts {
+            out.extend((base as u32).to_be_bytes());
+            let mut f = f.clone();
+            for i in 0..usize::from(be16(&f, 4)) {
+                let o = 12 + 16 * i + 8;
+                let v = be32(&f, o) + base as u32;
+                f[o..o + 4].copy_from_slice(&v.to_be_bytes());
+            }
+            f.resize(f.len().next_multiple_of(4), 0);
+            base += f.len();
+            bodies.push(f);
+        }
+        for b in bodies {
+            out.extend(b);
+        }
+        out
+    }
+
+    #[test]
+    fn woff_and_collections_unwrap() {
+        let p = newsreader();
+        let sfnt = std::fs::read(&p).unwrap();
+        let italic = std::fs::read(p.with_file_name("Newsreader-Italic.ttf")).unwrap();
+        let d = tempfile::tempdir().unwrap();
+        let ctx = Ctx::new(d.path().join("out"), Duration::from_secs(20)).unwrap();
+        let w = d.path().join("n.woff");
+        std::fs::write(&w, woff1(&sfnt)).unwrap();
+        assert_eq!(Font.sniff(&w, &formats::read_head(&w).unwrap()), 95);
+        let r = Font.inspect(&ctx, &w, &json!({})).unwrap();
+        assert_eq!(r.summary["container"], "woff");
+        assert!(r.summary["sfnt_bytes"].as_u64().unwrap() as usize >= sfnt.len() / 2);
+        assert!(r.summary["faces"][0]["family"].as_str().unwrap().contains("Newsreader"));
+        let c = d.path().join("n.ttc");
+        std::fs::write(&c, ttc(&[sfnt, italic])).unwrap();
+        let r = Font.inspect(&ctx, &c, &json!({})).unwrap();
+        assert_eq!(r.summary["face_count"], 2);
+        assert_eq!(r.summary["faces"][1]["style"], "Italic");
+        let q = Font.query(&ctx, &c, &json!({"face": 1, "what": "glyph", "char": "g"})).unwrap();
+        assert!(q.summary["has_outline"].as_bool().unwrap());
+    }
 }

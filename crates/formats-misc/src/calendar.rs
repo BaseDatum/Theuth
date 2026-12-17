@@ -34,6 +34,12 @@ static VCF: FormatInfo = FormatInfo {
 const MAX_FILE: u64 = 64 * 1024 * 1024;
 /// Longest cell text in a summary.
 const CELL: usize = 400;
+/// CSV column order: event / to-do fields, then contact fields.
+const COLUMNS: &[&str] = &[
+    "summary", "start", "end", "duration", "location", "status", "organizer", "attendees", "rrule", "recurrence_id", "priority", "completed",
+    "categories", "alarms", "name", "structured_name", "org", "title", "emails", "phones", "addresses", "birthday", "url", "note", "photo",
+    "uid", "version", "description",
+];
 
 pub(crate) fn register(reg: &mut Registry) {
     reg.add(Box::new(Pim(Kind::Ics)));
@@ -470,17 +476,11 @@ impl Format for Pim {
         let out = ctx.out_path(&format!("{stem}-{component}s"), to);
         match to {
             "csv" => {
-                let mut headers: Vec<String> = Vec::new();
-                for r in &all {
-                    for k in r.keys() {
-                        if !headers.contains(k) {
-                            headers.push(k.clone());
-                        }
-                    }
-                }
+                // Fixed column order (a serde_json map may sort its keys), keeping only columns some row has.
+                let headers: Vec<String> = COLUMNS.iter().filter(|c| all.iter().any(|r| r.contains_key(**c))).map(|c| (*c).to_string()).collect();
                 let cells: Vec<Vec<String>> = all
                     .iter()
-                    .map(|r| headers.iter().map(|h| r.get(h).and_then(Value::as_str).unwrap_or("").to_string()).collect())
+                    .map(|r| headers.iter().map(|h| r.get(h).map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_string)).unwrap_or_default()).collect())
                     .collect();
                 formats::table::write_csv(&headers, &cells, &out)?;
             }
