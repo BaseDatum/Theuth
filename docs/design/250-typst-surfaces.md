@@ -168,7 +168,10 @@ Wire types: any new struct crossing `crates/wire` goes through `just wire-schema
 - Saving a template = writing `<data_dir>/typst/templates/<name>.typ` (write_file) — documented in the
   skill; no new tool.
 - Examples (lane 5): `crates/typeset/examples/{report,invoice,status}.typ` + sample `*.json`, referenced
-  from the skill; NOT product chrome.
+  from the skill; NOT product chrome. `typeset::skill::TEMPLATES` embeds them and `first_run` writes each
+  to `<data_dir>/typst/templates/<name>.{typ,json}` when absent (never overwritten), so
+  `typst_render(template: "invoice", …)` works out of the box. Templates read their data with
+  `if "data" in sys.inputs { json(bytes(sys.inputs.data)) } else { json("data.json") }`.
 
 ## 7. Surface B — live document pane — lane 3
 
@@ -197,10 +200,12 @@ Wire types: any new struct crossing `crates/wire` goes through `just wire-schema
 - Lane 4 slides: `crates/typeset/packages/slides/**`, `crates/desktop/ui/src/components/typst/Present*.tsx`
   (+ `present-*.ts`), one Present-button hook-up line in `TypstDocPane.tsx` (coordinate: lane 3 exports
   a `toolbarExtra` slot; lane 4 fills it).
-- Lane 5 docs: `crates/typeset/{typst.md,examples/**,src/skill.rs}`, `crates/surface/{visualize.md,src/prompt.rs}`
-  (when to use ```typst), the `show` and `render_visual` tool description strings (text only, in
-  `crates/artifact/src/tools.rs` / `render_tool.rs` — coordinate: lane 5 edits only the description
-  string literals), `crates/theuth/harness.md` mention, skill registration line.
+- Lane 5 docs: `crates/typeset/{typst.md,examples/**,src/skill.rs,tests/examples.rs}`,
+  `crates/surface/{visualize.md,src/prompt.rs}` (when to use ```typst; `surface_error` names typst),
+  the `show` and `render_visual` tool description strings plus the `render_visual` sentence of the
+  artifact `PROMPT` (text only, in `crates/artifact/src/tools.rs` / `render_tool.rs` — coordinate:
+  lane 5 edits only those string literals), `crates/theuth/harness.md` mention, skill registration +
+  template install lines in `crates/theuth/src/main.rs` `first_run`, `typeset` dep in `crates/theuth/Cargo.toml`.
 
 ## 9. Milestones and findings
 
