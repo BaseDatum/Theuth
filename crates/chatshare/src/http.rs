@@ -3,9 +3,10 @@
 //!
 //! Five routes, nothing else (every other path is `404`):
 //! - `GET /c/`: the guest bundle, one identical page for every share (the token is in the URL
-//!   fragment and never reaches the server);
+//!   fragment and never reaches the server), gzipped when the browser accepts it;
 //! - `POST /c/api/open`, `POST /c/api/join`: same-origin JSON, at most [`MAX_API_BODY`] bytes,
-//!   handed to [`ChatBackend::api`];
+//!   handed to [`ChatBackend::api`]; an `open` answer for a share with a key is cut to
+//!   `{"key": true, "mode"}` here (`pre_auth`), so nothing about the chat leaks before the key;
 //! - `GET /c/ws`: the WebSocket upgrade (same origin), handed to [`ChatBackend::socket`] once
 //!   upgraded; it closes within [`STOP_GRACE`] of the mount's stop token;
 //! - `GET /c/f/<handle>`: one exposed file, from [`ChatBackend::file`], always under
@@ -61,7 +62,8 @@ pub enum ApiCall {
 pub trait ChatBackend: Send + Sync + 'static {
     /// A same-origin JSON `POST /c/api/*` body of at most [`MAX_API_BODY`] bytes, not parsed
     /// yet. Answers the status and the JSON body (`{"error": …}` on refusals). Per-IP limits,
-    /// the key check and the identical `404 gone` answers (T1) are the backend's.
+    /// the key check and the identical `404 gone` answers (T1) are the backend's. A `200 open`
+    /// answer for a share with a key reaches the guest cut to `{"key": true, "mode"}`.
     async fn api(
         &self,
         call: ApiCall,
@@ -86,6 +88,8 @@ pub struct Router {
     csp_head: String,
     backend: Arc<dyn ChatBackend>,
     sockets: Arc<AtomicUsize>,
+    /// The page gzipped, made once off the runtime on the first request that accepts gzip.
+    gzipped: tokio::sync::OnceCell<Bytes>,
 }
 
 /// What a chat-host path asks for; owned, so nothing borrowed from the request crosses an await.
@@ -131,6 +135,7 @@ impl Router {
             csp_head: csp_head(html),
             backend,
             sockets: Arc::new(AtomicUsize::new(0)),
+            gzipped: tokio::sync::OnceCell::new(),
         }
     }
 
@@ -146,11 +151,12 @@ impl Router {
     ) -> Pin<Box<dyn Future<Output = Response<Body>> + Send + '_>> {
         let host = request_host(req.headers(), req.uri());
         let method = req.method().clone();
+        let gzip = accepts_gzip(req.headers());
         let route = Route::of(rest);
         Box::pin(async move {
             let file = matches!(route, Route::File(_));
             let mut resp = match route {
-                Route::Page => self.page(&method),
+                Route::Page => self.page(&method, gzip).await,
                 Route::Api(call) => self.api(req, call, &host, visitor).await,
                 Route::Socket => self.upgrade(req, &host, visitor, stop),
                 Route::File(handle) => self.file(&method, handle).await,
@@ -195,23 +201,50 @@ impl Router {
         h.remove(header::SET_COOKIE);
     }
 
-    fn page(&self, method: &Method) -> Response<Body> {
+    /// The guest page; gzipped when `gzip` (the request accepts it). `Vary: Accept-Encoding` either
+    /// way, so nothing between here and the browser serves one encoding for the other.
+    async fn page(&self, method: &Method, gzip: bool) -> Response<Body> {
         if method != Method::GET && method != Method::HEAD {
             return plain(StatusCode::METHOD_NOT_ALLOWED, "method not allowed");
         }
-        let body = if method == Method::HEAD {
-            full(Bytes::new())
+        let gzipped = if gzip { self.gzipped().await } else { None };
+        let page = gzipped
+            .clone()
+            .unwrap_or_else(|| Bytes::from_static(self.html.as_bytes()));
+        let len = page.len();
+        let mut r = Response::new(full(if method == Method::HEAD {
+            Bytes::new()
         } else {
-            full(Bytes::from_static(self.html.as_bytes()))
-        };
-        let mut r = Response::new(body);
-        r.headers_mut().insert(
+            page
+        }));
+        let h = r.headers_mut();
+        h.insert(
             header::CONTENT_TYPE,
             HeaderValue::from_static("text/html; charset=utf-8"),
         );
-        r.headers_mut()
-            .insert(header::CONTENT_LENGTH, HeaderValue::from(self.html.len()));
+        h.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
+        h.insert(header::VARY, HeaderValue::from_static("accept-encoding"));
+        if gzipped.is_some() {
+            h.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+        }
         r
+    }
+
+    /// The page gzipped, compressed once on a blocking thread; `None` if that failed (the
+    /// identity page is served then).
+    async fn gzipped(&self) -> Option<Bytes> {
+        let html = self.html;
+        let gz = self
+            .gzipped
+            .get_or_init(|| async move {
+                tokio::task::spawn_blocking(move || gzip_bytes(html.as_bytes()))
+                    .await
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default()
+            })
+            .await;
+        (!gz.is_empty()).then(|| gz.clone())
     }
 
     async fn api(
@@ -229,7 +262,10 @@ impl Router {
             Err(Capped::TooLarge) => return json(StatusCode::PAYLOAD_TOO_LARGE, "too_large"),
             Err(Capped::Broken) => return json(StatusCode::BAD_REQUEST, "bad_request"),
         };
-        let (status, value) = self.backend.api(call, body, visitor).await;
+        let (status, mut value) = self.backend.api(call, body, visitor).await;
+        if call == ApiCall::Open && status == StatusCode::OK {
+            value = pre_auth(value);
+        }
         let mut r = Response::new(full(value.to_string()));
         *r.status_mut() = status;
         r.headers_mut().insert(
@@ -472,6 +508,50 @@ fn is_handle(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
+/// §6 T1: what a guest learns from `open` before its key is accepted. A share without a key
+/// (`"key": false`) answers in full: the link alone grants access. Any other answer (a key, or a
+/// backend that did not say) is cut to `{"key": true, "mode"}`: no title, id, expiry or count.
+fn pre_auth(open: serde_json::Value) -> serde_json::Value {
+    if open.get("key").and_then(serde_json::Value::as_bool) == Some(false) {
+        return open;
+    }
+    let mode = open
+        .get("mode")
+        .filter(|m| m.is_string())
+        .cloned()
+        .unwrap_or(serde_json::Value::Null);
+    serde_json::json!({ "key": true, "mode": mode })
+}
+
+/// Whether `Accept-Encoding` takes `gzip` (or `x-gzip`) with a non-zero `q`.
+fn accepts_gzip(h: &HeaderMap) -> bool {
+    h.get_all(header::ACCEPT_ENCODING)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .any(|item| {
+            let mut parts = item.split(';').map(str::trim);
+            let coding = parts.next().unwrap_or_default();
+            (coding.eq_ignore_ascii_case("gzip") || coding.eq_ignore_ascii_case("x-gzip"))
+                && parts.all(|p| {
+                    let Some((k, q)) = p.split_once('=') else {
+                        return true;
+                    };
+                    !k.trim().eq_ignore_ascii_case("q") || q.trim().parse::<f32>().is_ok_and(|q| q > 0.0)
+                })
+        })
+}
+
+fn gzip_bytes(raw: &[u8]) -> Option<Bytes> {
+    use std::io::Write as _;
+    let mut enc = flate2::write::GzEncoder::new(
+        Vec::with_capacity(raw.len() / 3),
+        flate2::Compression::default(),
+    );
+    enc.write_all(raw).ok()?;
+    enc.finish().ok().map(Bytes::from)
+}
+
 fn plain(status: StatusCode, msg: &'static str) -> Response<Body> {
     let mut r = Response::new(full(Bytes::from_static(msg.as_bytes())));
     *r.status_mut() = status;
@@ -507,6 +587,8 @@ mod tests {
     struct Fake {
         calls: std::sync::Mutex<Vec<(ApiCall, Bytes)>>,
         ignore_stop: bool,
+        /// The `200` answer to `open`; `None` answers `404 gone` to every call.
+        open: Option<serde_json::Value>,
     }
 
     #[async_trait::async_trait]
@@ -518,7 +600,10 @@ mod tests {
             _visitor: SocketAddr,
         ) -> (StatusCode, serde_json::Value) {
             self.calls.lock().unwrap().push((call, body));
-            (StatusCode::NOT_FOUND, serde_json::json!({"error": "gone"}))
+            match (&self.open, call) {
+                (Some(open), ApiCall::Open) => (StatusCode::OK, open.clone()),
+                _ => (StatusCode::NOT_FOUND, serde_json::json!({"error": "gone"})),
+            }
         }
 
         async fn socket(&self, mut ws: GuestSocket, _visitor: SocketAddr, stop: CancellationToken) {
@@ -642,6 +727,68 @@ mod tests {
             assert_eq!(h[header::STRICT_TRANSPORT_SECURITY], "max-age=31536000", "{path}");
             assert!(h.get(header::SET_COOKIE).is_none(), "{path}");
         }
+    }
+
+    /// #8: the page goes out gzipped to a browser that accepts gzip, as is otherwise, and the
+    /// gzip decodes to exactly the embedded page.
+    #[tokio::test]
+    async fn page_is_gzipped_when_accepted() {
+        use std::io::Read as _;
+        let (r, _) = router(Fake::default());
+        for ae in ["gzip, deflate, br", "br;q=1.0, gzip;q=0.8", "GZIP"] {
+            let resp = call(&r, req(Method::GET, "/c/", &[("accept-encoding", ae)], Bytes::new())).await;
+            assert_eq!(resp.status(), StatusCode::OK, "{ae}");
+            let h = resp.headers().clone();
+            assert_eq!(h[header::CONTENT_ENCODING], "gzip", "{ae}");
+            assert_eq!(h[header::VARY], "accept-encoding", "{ae}");
+            let gz = resp.into_body().collect().await.unwrap().to_bytes();
+            assert_eq!(h[header::CONTENT_LENGTH], gz.len().to_string().as_str(), "{ae}");
+            let mut page = String::new();
+            flate2::read::GzDecoder::new(&gz[..]).read_to_string(&mut page).unwrap();
+            assert_eq!(page, PAGE, "{ae}");
+        }
+        for ae in [None, Some("br"), Some("gzip;q=0"), Some("identity"), Some("gzipx")] {
+            let headers: Vec<(&str, &str)> = ae.map(|v| ("accept-encoding", v)).into_iter().collect();
+            let resp = call(&r, req(Method::GET, "/c/", &headers, Bytes::new())).await;
+            assert!(resp.headers().get(header::CONTENT_ENCODING).is_none(), "{ae:?}");
+            assert_eq!(resp.headers()[header::VARY], "accept-encoding", "{ae:?}");
+            assert_eq!(resp.into_body().collect().await.unwrap().to_bytes(), PAGE, "{ae:?}");
+        }
+    }
+
+    /// #6 (§6 T1): before its key is accepted a guest learns only that a key is needed and the
+    /// mode: the backend's title, share id, expiry and anything else never reach the page. A
+    /// share without a key answers in full.
+    #[tokio::test]
+    async fn open_before_the_key_carries_no_title() {
+        let full_answer = |key: serde_json::Value| {
+            serde_json::json!({
+                "share": "cs_1", "mode": "observe", "key": key, "title": "Payroll for Q3",
+                "expires_ms": 9, "messages": 12,
+            })
+        };
+        async fn open(r: &Router) -> (String, serde_json::Value) {
+            let rq = req(Method::POST, "/c/api/open", SAME, Bytes::from_static(br#"{"token":"t"}"#));
+            let resp = call(r, rq).await;
+            assert_eq!(resp.status(), StatusCode::OK);
+            let b = resp.into_body().collect().await.unwrap().to_bytes();
+            (String::from_utf8(b.to_vec()).unwrap(), serde_json::from_slice(&b).unwrap())
+        }
+        // A key, or an answer that does not say `"key": false`: cut to `{key, mode}`.
+        for key in [serde_json::json!(true), serde_json::Value::Null, serde_json::json!("yes")] {
+            let (r, _) = router(Fake { open: Some(full_answer(key.clone())), ..Fake::default() });
+            let (raw, v) = open(&r).await;
+            assert_eq!(v, serde_json::json!({"key": true, "mode": "observe"}), "{key}");
+            assert!(!raw.contains("Payroll") && !raw.contains("cs_1"), "{key}: {raw}");
+        }
+        let (r, _) = router(Fake {
+            open: Some(serde_json::json!({"key": true, "mode": {"x": "Payroll"}, "title": "Payroll"})),
+            ..Fake::default()
+        });
+        assert_eq!(open(&r).await.1, serde_json::json!({"key": true, "mode": null}));
+        // No key: the link alone admits, so the answer passes as is.
+        let (r, _) = router(Fake { open: Some(full_answer(serde_json::json!(false))), ..Fake::default() });
+        assert_eq!(open(&r).await.1, full_answer(serde_json::json!(false)));
     }
 
     #[tokio::test]

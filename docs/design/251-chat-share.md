@@ -343,8 +343,8 @@ returns 404.
 
 | method | path | body | answer |
 |---|---|---|---|
-| GET | `/c/` | — | The guest bundle (`crates/chatshare/assets/guest.html`, `include_str!`). One identical page for every share. The token is in the fragment, so it never reaches the server, logs, or Referer. |
-| POST | `/c/api/open` | `{"token":"<22 b64url>"}` | `200 {"share":"<id>","mode":"observe"\|"interact","key":true\|false,"title":"<session title, redacted>","expires_ms":n}` or `404 {"error":"gone"}` (unknown, ended, or expired; the answers are indistinguishable). |
+| GET | `/c/` | — | The guest bundle (`crates/chatshare/assets/guest.html`, `include_str!`). One identical page for every share. The token is in the fragment, so it never reaches the server, logs, or Referer. Sent gzipped (`Content-Encoding: gzip`, compressed once) when `Accept-Encoding` takes gzip; `Vary: Accept-Encoding`. |
+| POST | `/c/api/open` | `{"token":"<22 b64url>"}` | No key: `200 {"share":"<id>","mode":"observe"\|"interact","key":false,"title":"<session title, redacted>","expires_ms":n}`. With a key: `200 {"key":true,"mode":…}` and nothing else (no title, id, expiry or count before the key is accepted; the title arrives in `welcome`). The chat host (`http.rs` `pre_auth`) cuts every `200 open` answer that is not exactly `"key":false` to that shape, whatever the backend returned. `404 {"error":"gone"}` (unknown, ended, or expired; the answers are indistinguishable). |
 | POST | `/c/api/join` | `{"token":…, "key":"ABCD-EFGH"\|null, "name":"Ana"}` | `200 {"grant":"<43 b64url>","guest":"g_1a2b3c4d","expires_ms":n}`; `401 {"error":"bad_key","left":k}`; `429 {"error":"locked","retry_ms":n}`; `404 {"error":"gone"}` |
 | GET | `/c/ws` (Upgrade: websocket) | — | WebSocket; the first frame must be `hello` (below). |
 | GET | `/c/f/<handle>` | — | One file the projection exposed (§4). The handle is a 128-bit capability, valid while its share is live. |
