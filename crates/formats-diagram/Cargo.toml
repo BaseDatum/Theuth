@@ -28,5 +28,10 @@ merman = { version = "=0.12.5", default-features = false, features = [
   "diagram-kanban",
 ] }
 
+# D2 (MPL-2.0): the d2-rs-wasm facade runs natively and pins wasm-bindgen =0.2.128 (used only by it on native targets).
+d2-rs-wasm = "=0.1.14"
+d2-rs-language = "=0.1.14"
+d2-rs-core = "=0.1.14"
+
 [lints]
 workspace = true

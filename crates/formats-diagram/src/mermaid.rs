@@ -557,16 +557,3 @@ fn mindmap(g: &mut Graph, m: &Value) {
     }
 }
 
-#[cfg(test)]
-mod dump {
-    #[test]
-    #[ignore]
-    fn dump_models() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
-        for f in ["flowchart", "sequence", "class", "state", "er", "pie", "mindmap"] {
-            let src = std::fs::read_to_string(dir.join(format!("{f}.mmd"))).unwrap();
-            let a = super::RENDERER.parse_semantic(&src, merman::OperationControl::new()).unwrap().unwrap();
-            println!("===== {f} {}\n{}", a.diagram_type(), serde_json::to_string(&super::model_json(a.model())).unwrap());
-        }
-    }
-}

@@ -8,7 +8,7 @@ use formats::{Ctx, FmtError, Format, FormatInfo, Op, OpResult, Output, Registry}
 use serde_json::{Value, json};
 use std::path::Path;
 
-// mod d2;
+mod d2;
 mod dot;
 mod mermaid;
 mod model;
@@ -22,7 +22,7 @@ pub fn register(reg: &mut Registry) {
     reg.add(Box::new(DiagramFormat(dot::Dot)));
     reg.add(Box::new(DiagramFormat(mermaid::Mermaid)));
     reg.add(Box::new(DiagramFormat(plantuml::PlantUml)));
-    // reg.add(Box::new(DiagramFormat(d2::D2)));
+    reg.add(Box::new(DiagramFormat(d2::D2)));
 }
 
 /// Render options shared by every language.
