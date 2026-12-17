@@ -436,8 +436,6 @@ fn drawio_diagram(p: &VPage) -> String {
             "shape=cylinder3;whiteSpace=wrap;html=1;".into()
         } else if m.contains("rounded") {
             "rounded=1;whiteSpace=wrap;html=1;".into()
-        } else if s.master.is_none() && s.text.is_empty() && s.fill.is_none() {
-            "rounded=0;whiteSpace=wrap;html=1;".into()
         } else {
             "rounded=0;whiteSpace=wrap;html=1;".into()
         };
@@ -571,7 +569,7 @@ impl Format for Vsdx {
             let mut kinds: BTreeMap<&str, usize> = BTreeMap::new();
             for sh in &p.shapes {
                 *kinds.entry(sh.kind.as_str()).or_default() += 1;
-                if sh.parent.is_none() {
+                if sh.master.is_some() || sh.parent.is_none() {
                     *by_master.entry(sh.master.clone().unwrap_or_else(|| "(no master)".into())).or_default() += 1;
                 }
                 for k in sh.data.keys() {

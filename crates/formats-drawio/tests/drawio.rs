@@ -80,8 +80,9 @@ fn placeholders_and_user_objects() {
     let all = r.summary["labels"].to_string();
     assert!(all.contains("This diagram was created by John Doe"), "{all}");
     assert!(r.summary["data_fields"]["author"].as_u64().is_some());
-    let q = drawio().query(&ctx(&d), &fixture("metadata.xml"), &json!({"data": {"author": "*"}})).unwrap();
-    assert_eq!(q.summary["count"], 1);
+    let q = drawio().query(&ctx(&d), &fixture("metadata.xml"), &json!({"data": {"placeholder": "author"}})).unwrap();
+    assert_eq!(q.summary["count"], 2);
+    assert!(q.summary["rows"].as_array().unwrap().iter().all(|r| r["label"] == "John Doe"));
 }
 
 #[test]
@@ -111,7 +112,9 @@ fn query_filters_and_connectivity() {
     let q = drawio().query(&c, &f, &json!({"kind": "vertex", "csv": true})).unwrap();
     let csv = std::fs::read_to_string(&q.outputs[0].path).unwrap();
     assert!(csv.starts_with("page,id,kind,shape,label"));
-    assert_eq!(csv.lines().filter(|l| !l.is_empty()).count() >= 7, true);
+    // Header plus the 6 vertices (multi-line labels add physical lines).
+    assert!(csv.lines().filter(|l| !l.is_empty()).count() >= 7);
+    assert!(csv.contains("Replace Bulb"));
 }
 
 #[test]

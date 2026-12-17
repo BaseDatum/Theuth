@@ -43,7 +43,8 @@ fn inspect_lists_connections() {
     let r = Vsdx.inspect(&ctx(&d), &fixture("60489.vsdx"), &json!({})).unwrap();
     let conns = r.summary["pages"][0]["connections"].as_array().unwrap();
     assert!(conns.iter().any(|c| c["from_label"] == "Content Authors" && c["to_label"] == "Edit webpage"), "{conns:?}");
-    assert_eq!(r.summary["pages"][0]["by_master"]["Ellipse"], 3);
+    // Counts every master instance, nested ones included.
+    assert_eq!(r.summary["pages"][0]["by_master"]["Ellipse"], 15);
 }
 
 #[test]
@@ -52,7 +53,8 @@ fn query_filters_and_connectivity() {
     let c = ctx(&d);
     let f = fixture("60489.vsdx");
     let q = Vsdx.query(&c, &f, &json!({"master": "ellipse"})).unwrap();
-    assert_eq!(q.summary["count"], 3);
+    assert_eq!(q.summary["count"], 15);
+    assert!(q.summary["rows"].as_array().unwrap().iter().all(|r| r["master"] == "Ellipse"));
     let q = Vsdx.query(&c, &f, &json!({"text": "webpage", "kind": "shape"})).unwrap();
     assert!(q.summary["count"].as_u64().unwrap() >= 3);
     let q = Vsdx.query(&c, &f, &json!({"data": {"Department": "*"}, "csv": true})).unwrap();

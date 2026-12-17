@@ -506,7 +506,7 @@ impl Format for Drawio {
         let (_, db) = load(b)?;
         let only = args.get("page");
         let mut page_diffs = Vec::new();
-        let mut first_changed: Option<(usize, usize, HashMap<String, String>, HashMap<String, String>)> = None;
+        let mut first_changed: Option<(usize, usize, Highlights, Highlights)> = None;
         let (mut na, mut nr, mut nc) = (0, 0, 0);
         let mut pages_added = vec![];
         let mut matched_b = HashSet::new();
@@ -650,6 +650,9 @@ fn cell_changes(pa: &Page, a: &Cell, pb: &Page, b: &Cell) -> Vec<Value> {
     cmp2("visible", json!(a.visible), json!(b.visible));
     out
 }
+
+/// Cell id -> highlight colour.
+type Highlights = HashMap<String, String>;
 
 fn round(v: f64) -> f64 {
     (v * 100.0).round() / 100.0

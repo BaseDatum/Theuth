@@ -399,7 +399,7 @@ impl<'a> Ctx<'a> {
                 let _ = writeln!(o, "<polygon points=\"{}\"{}/>", poly(&pts), paint(c, "#ffffff", "#000000"));
             }
             "parallelogram" | "trapezoid" => {
-                let s = if c.flag("fixedSize") { c.num("size", 20.0) } else { w * c.num("size", if shape == "trapezoid" { 0.2 } else { 0.2 }).min(0.5) };
+                let s = if c.flag("fixedSize") { c.num("size", 20.0) } else { w * c.num("size", 0.2).min(0.5) };
                 let pts = if shape == "trapezoid" {
                     vec![(x + s, y), (x + w - s, y), (x + w, y + h), (x, y + h)]
                 } else {
@@ -594,7 +594,7 @@ impl<'a> Ctx<'a> {
         if let Some(hint) = stencil_hint
             && c.label.trim().is_empty()
         {
-            let fs = (h / 4.0).clamp(7.0, 11.0);
+            let fs = (h / 4.0).min(w * 0.95 / (hint.chars().count().max(1) as f64 * 0.55)).clamp(4.0, 11.0);
             let _ = writeln!(o, "<text x=\"{}\" y=\"{}\" text-anchor=\"middle\" dominant-baseline=\"central\" font-size=\"{}\" font-style=\"italic\" fill=\"#777777\">{}</text>", num(r.cx()), num(r.cy()), num(fs), escape(&hint));
         }
         let lr = if shape == "swimlane" || shape == "table" { label_rect } else { label_box(c, &label_rect) };
@@ -755,11 +755,18 @@ impl<'a> Ctx<'a> {
 }
 
 fn image_name(src: &str) -> String {
-    if src.starts_with("data:") {
-        let mime = src[5..].split([';', ',']).next().unwrap_or("image");
+    if let Some(data) = src.strip_prefix("data:") {
+        let mime = data.split([';', ',']).next().unwrap_or("image");
         return format!("embedded {mime}");
     }
-    src.rsplit('/').next().unwrap_or(src).chars().take(40).collect()
+    let file = src.rsplit('/').next().unwrap_or(src);
+    let stem = file.rsplit_once('.').map(|(s, _)| s).unwrap_or(file);
+    // Drop size suffixes like "_128x128" that stencil libraries append.
+    let stem = match stem.rsplit_once('_') {
+        Some((s, size)) if size.split('x').count() == 2 && size.split('x').all(|p| p.chars().all(|c| c.is_ascii_digit()) && !p.is_empty()) => s,
+        _ => stem,
+    };
+    stem.replace('_', " ").chars().take(40).collect()
 }
 
 /// Box the label is laid out in: the shape box, or beside it per labelPosition / verticalLabelPosition.
