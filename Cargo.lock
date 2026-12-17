@@ -14598,10 +14598,13 @@ version = "2.48.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "axum",
  "chrono",
+ "html-to-markdown-rs",
  "jmap-client",
  "jsonrpsee",
  "parking_lot 0.12.5",
+ "reqwest 0.13.5",
  "rpc-core",
  "rpc-core-macros",
  "runtime",
