@@ -991,7 +991,6 @@
   "widget_get",
   "widget_list",
   "widget_push_register",
-  "widget_register_push_token",
   "widget_snapshot",
   "widget_specs_sync",
   "window_close",

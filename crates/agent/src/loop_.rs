@@ -11678,7 +11678,12 @@ impl Turn {
             && input.passive
             && (input.persist_when_idle || is_stream_note(&input.text))
         {
-            Some(input.text.clone())
+            // Published as persisted below: a blank note is stored as the placeholder.
+            Some(if input.text.trim().is_empty() {
+                frame::EMPTY_PLACEHOLDER.to_owned()
+            } else {
+                input.text.clone()
+            })
         } else {
             None
         };
@@ -23850,6 +23855,58 @@ mod tests {
             .find(|(_, m)| text_of(&m.content) == mid_note)
             .expect("mid-turn note persisted");
         assert_eq!(mid_emitted, vec![(desk, *mid_seq, mid_note)]);
+    }
+
+    /// rv-932b note 3: a blank passive note persists as `(empty)`; the
+    /// `StreamNote` it publishes carries the same text, not `""`.
+    #[tokio::test]
+    async fn blank_passive_note_stream_note_matches_persisted_row() {
+        let dir = crate::test_dir("blank-passive-note");
+        let store = Store::open(&dir.path().join("sessions.sqlite"), None)
+            .await
+            .unwrap();
+        let desk = SessionId::new();
+        store
+            .create_session(desk, "fake/m", None, None, None)
+            .await
+            .unwrap();
+        let (sess, mut rx) =
+            gateway_session(dir.path(), store.clone(), desk, "http://127.0.0.1:1".into()).await;
+        let (epoch, head, history) = store.frame(desk).await.unwrap();
+        let mut turn = Turn::new(
+            sess.shared.clone(),
+            Some(TurnId::new()),
+            CancellationToken::new(),
+            SessionState::resume(epoch, head, history),
+        );
+        turn.take_input(Input {
+            text: " \n".to_owned(),
+            channel: None,
+            context: Vec::new(),
+            files: Vec::new(),
+            replay: None,
+            ticket: None,
+            scope: None,
+            peer: None,
+            defer: false,
+            advisory: None,
+            passive: true,
+            persist_when_idle: true,
+            already_persisted: false,
+            allow_paused: false,
+            origin: Some(crate::InputOrigin::Harness),
+        })
+        .await;
+        let mut notes = Vec::new();
+        while let Ok(Some(ev)) = tokio::time::timeout(Duration::from_millis(80), rx.recv()).await {
+            if let AgentEvent::StreamNote { seq, text, .. } = ev {
+                notes.push((seq, text));
+            }
+        }
+        let stored = store.messages(desk).await.unwrap();
+        let (seq, m) = stored.last().expect("blank note persisted");
+        assert_eq!(text_of(&m.content), frame::EMPTY_PLACEHOLDER);
+        assert_eq!(notes, vec![(*seq, frame::EMPTY_PLACEHOLDER.to_owned())]);
     }
 
     #[tokio::test]

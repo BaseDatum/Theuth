@@ -2114,6 +2114,9 @@ export function prepareStored(o: {
   }
   const rawLegacy = safeGetItem(STORAGE_KEY)
   if (rawLegacy !== null && parseLegacyLayout() === null) {
+    // T-768: a restore that fails says why rather than leave the space silently reset.
+    console.warn('panes.restore: the stored layout is unreadable (garbled, another version, or empty); the space starts empty')
+    trace('panes.restoreReset', { reason: 'unreadable' })
     syncLegacyStorage(null)
     saveActiveWorkspaceLayout(null, o.engine)
     return
@@ -2136,12 +2139,21 @@ export function prepareStored(o: {
     const owner = ownerOf(id, record)
     const standalone = isTile(id) && owner === ''
     const kept = Boolean(o.keep) && owner === o.keep
-    const gone =
-      record.params?.engine !== o.engine ||
-      !o.types.has(record.type) ||
-      (isWeb(id) && !useWebViews.getState().views[webId(id)]) ||
-      (!standalone && !kept && o.sessions !== null && !isDraft(owner) && !o.sessions.has(owner))
-    if (gone) delete cloned.views[id]
+    const reason =
+      record.params?.engine !== o.engine
+        ? 'another engine'
+        : !o.types.has(record.type)
+          ? `unknown view type ${record.type}`
+          : isWeb(id) && !useWebViews.getState().views[webId(id)]
+            ? 'this window no longer holds its page'
+            : !standalone && !kept && o.sessions !== null && !isDraft(owner) && !o.sessions.has(owner)
+              ? 'its session is gone'
+              : null
+    if (reason === null) continue
+    // T-768: a pane dropped from the restored layout is logged with why, never silently.
+    console.warn('panes.restore: dropped', leafLabel(id), reason)
+    trace('panes.restoreDrop', { tile: leafLabel(id), reason })
+    delete cloned.views[id]
   }
   const next = sanitize(cloned)
   const normalized = Object.keys(next.views).length === 0 ? null : next
