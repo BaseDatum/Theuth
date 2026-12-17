@@ -40,8 +40,7 @@ pub struct MailRow {
     pub created_ms: i64,
 }
 
-const COLS: &str =
-    "id, contact_id, alias, machine, message_id, text, parts, state, created_ms";
+const COLS: &str = "id, contact_id, alias, machine, message_id, text, parts, state, created_ms";
 
 impl Store {
     /// Insert `row` once per `(contact_id, message_id)`: the stored row and whether this

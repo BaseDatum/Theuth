@@ -49,7 +49,11 @@ pub struct ContactMailDismiss(pub String);
 impl Message<ContactSend> for A2aActor {
     type Reply = DelegatedReply<Result<ContactSent, String>>;
 
-    async fn handle(&mut self, m: ContactSend, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
+    async fn handle(
+        &mut self,
+        m: ContactSend,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
         let c = self.ctx.clone();
         super::off_mailbox(ctx, async move { c.contact_send(m).await })
     }

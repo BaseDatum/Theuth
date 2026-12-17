@@ -5,9 +5,9 @@
 //! export; then A's agent drops another with `send_message(to: "peer:<B>/~inbox", files)`
 //! and reads `consumed`. No chat session appears on B.
 
+use agent::PeerMessageState;
 use agent::communication::files::{self as cf, notices::AdmitNotice, service::FileService};
 use agent::communication::network::mail::INBOX_ROUTE;
-use agent::PeerMessageState;
 use kameo::actor::ActorRef;
 use runtime::SessionId;
 
@@ -106,7 +106,10 @@ async fn a_drop_with_a_file_is_held_first_then_lands_in_the_inbox_and_the_agent_
         .unwrap();
     assert_eq!(sent.state, "held", "{sent:?}");
     assert_eq!(sent.files.len(), 1);
-    assert!(b.ctx.mail_list(false).await.is_empty(), "nothing in the Inbox yet");
+    assert!(
+        b.ctx.mail_list(false).await.is_empty(),
+        "nothing in the Inbox yet"
+    );
     assert_eq!(b.ctx.mail_list(true).await.len(), 1, "one held post");
     let waiting = b.ctx.first_waiting().await;
     assert!(
@@ -136,9 +139,8 @@ async fn a_drop_with_a_file_is_held_first_then_lands_in_the_inbox_and_the_agent_
         let b = b.ctx.clone();
         async move {
             let m = b.mail_list(false).await.into_iter().next()?;
-            (m.files.len() == 1
-                && m.files[0].state == cf::FileState::In(cf::InState::Received))
-            .then_some(m)
+            (m.files.len() == 1 && m.files[0].state == cf::FileState::In(cf::InState::Received))
+                .then_some(m)
         }
     })
     .await;
@@ -150,7 +152,10 @@ async fn a_drop_with_a_file_is_held_first_then_lands_in_the_inbox_and_the_agent_
         .find(|i| i.id == format!("contact_mail:{b_alias}:{}", mail.id))
         .expect("an Inbox item for the post");
     assert_eq!(item.kind, roster::attention::AttentionKind::ContactMail);
-    assert_eq!(item.detail.as_deref(), Some("the plan, as promised · plan.pdf"));
+    assert_eq!(
+        item.detail.as_deref(),
+        Some("the plan, as promised · plan.pdf")
+    );
 
     // Save: the holder's no-clobber export.
     let store = b_agents.ask(agent::DurableStore).await.unwrap();
@@ -166,7 +171,12 @@ async fn a_drop_with_a_file_is_held_first_then_lands_in_the_inbox_and_the_agent_
     eventually("A's offer sent", || {
         let s = a_store.clone();
         let id = offer.clone();
-        async move { s.contact_file(&id).await.ok()?.filter(|f| f.state == "sent") }
+        async move {
+            s.contact_file(&id)
+                .await
+                .ok()?
+                .filter(|f| f.state == "sent")
+        }
     })
     .await;
 
@@ -184,9 +194,16 @@ async fn a_drop_with_a_file_is_held_first_then_lands_in_the_inbox_and_the_agent_
     let to = format!("peer:{a_alias}/{INBOX_ROUTE}");
     let note = dir.path().join("note.txt");
     std::fs::write(&note, b"T25 from the agent").unwrap();
-    let staged = cf::send::stage(&a_agents, chat, &[to.clone()], &[note], None, "for your inbox")
-        .await
-        .unwrap();
+    let staged = cf::send::stage(
+        &a_agents,
+        chat,
+        std::slice::from_ref(&to),
+        &[note],
+        None,
+        "for your inbox",
+    )
+    .await
+    .unwrap();
     let delivered = a_agents
         .ask(agent::supervisor::Deliver {
             from: chat,
@@ -242,7 +259,10 @@ async fn a_drop_with_a_file_is_held_first_then_lands_in_the_inbox_and_the_agent_
 
     // Dismiss: the item leaves the Inbox.
     b.ctx
-        .ask(&b_agents, agent::communication::network::mail::MailDismiss(mail.id.clone()))
+        .ask(
+            &b_agents,
+            agent::communication::network::mail::MailDismiss(mail.id.clone()),
+        )
         .await
         .unwrap();
     assert!(

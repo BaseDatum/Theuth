@@ -226,7 +226,12 @@ impl Agents {
             id: Uuid::new_v4().simple().to_string(),
             contact_id: contact,
             alias: m.alias.clone(),
-            machine: m.machine.chars().filter(|c| !c.is_control()).take(64).collect(),
+            machine: m
+                .machine
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(64)
+                .collect(),
             message_id: msg.message_id.clone(),
             text,
             parts: serde_json::to_string(&files).map_err(|e| internal(e.into()))?,
@@ -358,7 +363,8 @@ pub async fn expire_mail(store: &crate::store::Store, root: &std::path::Path) {
                     let _ = std::fs::remove_file(p);
                 }
                 let _ = std::fs::remove_file(
-                    root.join(crate::communication::files::PARTIAL_DIR).join(&r.id),
+                    root.join(crate::communication::files::PARTIAL_DIR)
+                        .join(&r.id),
                 );
             }
         }
