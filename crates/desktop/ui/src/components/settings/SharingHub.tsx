@@ -87,6 +87,7 @@ export function SharingOverviewTab() {
             </Row>
           ))}
       </Section>
+      <ChatLinksSection />
       {list.data && (
         <Section title="Last changes">
           {recent.length === 0 ? (
@@ -102,7 +103,6 @@ export function SharingOverviewTab() {
           )}
         </Section>
       )}
-      <ChatLinksSection />
       <Section title="Network">
         <Row label="Turn features on or off" description="Machines, devices, agent messaging and the relay live in Settings › Network.">
           <Button variant="outline" size="sm" onClick={() => void navigate(toTab('machine'))}>

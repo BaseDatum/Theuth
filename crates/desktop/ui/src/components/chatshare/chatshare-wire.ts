@@ -185,7 +185,7 @@ export const DEFAULT_EXPIRY: ChatShareExpiry = '24h'
 
 export const CEILING_LABEL: Record<ChatShareCeiling, string> = {
   read_only: 'Read only',
-  mutating: 'Can make changes',
+  mutating: 'Can edit',
   destructive: 'Can delete',
 }
 
