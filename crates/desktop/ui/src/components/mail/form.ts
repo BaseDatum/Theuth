@@ -5,9 +5,10 @@
 import type { Api } from '@/rpc/bindings/client'
 import type { AccountConfig } from '@/rpc/bindings/method.mail.output'
 
-export type AccountKind = AccountConfig['kind']
-export type TlsMode = NonNullable<AccountConfig['imap']>['tls']
-export type AuthKind = AccountConfig['auth']
+// `NonNullable`: serde-defaulted fields may be optional in the generated output types.
+export type AccountKind = NonNullable<AccountConfig['kind']>
+export type TlsMode = NonNullable<NonNullable<AccountConfig['imap']>['tls']>
+export type AuthKind = NonNullable<AccountConfig['auth']>
 
 /** `watch:` of an account (mail-inbound): absent = watching INBOX every 300 s. */
 export type MailWatch = { enabled: boolean; mailboxes: string[]; interval_secs: number }
@@ -213,7 +214,7 @@ export function switchPreset(f: MailForm, id: PresetId, taken: readonly string[]
 
 /** Which preset an existing account looks like. */
 export function presetFor(a: MailAccount): PresetId {
-  if (a.kind === 'jmap') return /(^|\.)fastmail\.com/i.test(a.jmap?.session_url ?? '') || /@fastmail\./i.test(a.address) ? 'fastmail' : 'jmap'
+  if ((a.kind ?? 'jmap') === 'jmap') return /(^|\.)fastmail\.com/i.test(a.jmap?.session_url ?? '') || /@fastmail\./i.test(a.address) ? 'fastmail' : 'jmap'
   const host = a.imap?.host.toLowerCase() ?? ''
   if (host === 'imap.gmail.com') return 'gmail'
   if (host === 'imap.mail.me.com') return 'icloud'
@@ -234,12 +235,12 @@ export function formFor(a: MailAccount): MailForm {
     address: a.address,
     displayName: a.display_name ?? '',
     username: a.username ?? '',
-    kind: a.kind,
+    kind: a.kind ?? 'jmap',
     sessionUrl: a.jmap?.session_url ?? '',
     jmapInsecure: a.jmap?.accept_invalid_certs ?? false,
     imap: toServerForm(a.imap, server('', 993, 'tls')),
     smtp: toServerForm(a.smtp, server('', 465, 'tls')),
-    auth: a.auth,
+    auth: a.auth ?? 'basic',
     secretName: a.password,
     password: '',
     watch: a.watch?.enabled ?? true,
