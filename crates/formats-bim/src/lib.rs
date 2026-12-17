@@ -1,11 +1,18 @@
-//! BIM family: IFC2x3 / IFC4 / IFC4.3 STEP files (`.ifc`, `.ifczip`) on ifc-lite.
+//! BIM family: IFC on ifc-lite. STEP (`.ifc`, `.ifczip`; IFC2x3, IFC4, IFC4.3),
+//! IFC5 IFCX (`.ifcx`), ifcJSON and ifcXML all load into one model, so every
+//! op runs on each.
 //!
-//! inspect, query, render, convert (glb/csv/json), diff and edit. Edits are
-//! byte splices into a copy (ifc-lite has no Rust STEP writer), see `edit`.
+//! inspect, query, render, convert (glb/csv/json/ifcjson), diff and edit. Edits are
+//! byte splices into a STEP copy (ifc-lite has no Rust STEP writer), see `edit`.
+//! ifcJSON and ifcXML carry no tessellation this crate can mesh, so they have
+//! no render/glb.
 
-mod geom;
-mod model;
 mod edit;
+mod export;
+mod geom;
+mod graph;
+mod ifcx;
+mod model;
 mod ops;
 
 use formats::{Ctx, FmtError, Format, FormatInfo, Op, OpResult, Registry};
@@ -13,10 +20,24 @@ use serde_json::{Value, json};
 use std::path::Path;
 
 pub fn register(reg: &mut Registry) {
-    reg.add(Box::new(Ifc));
+    reg.add(Box::new(Ifc { info: &INFO, kind: Kind::Step }));
+    reg.add(Box::new(Ifc { info: &INFO_IFCX, kind: Kind::Ifcx }));
+    reg.add(Box::new(Ifc { info: &INFO_IFCJSON, kind: Kind::IfcJson }));
+    reg.add(Box::new(Ifc { info: &INFO_IFCXML, kind: Kind::IfcXml }));
 }
 
-pub struct Ifc;
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Step,
+    Ifcx,
+    IfcJson,
+    IfcXml,
+}
+
+pub struct Ifc {
+    info: &'static FormatInfo,
+    kind: Kind,
+}
 
 static INFO: FormatInfo = FormatInfo {
     id: "ifc",
@@ -25,8 +46,42 @@ static INFO: FormatInfo = FormatInfo {
     extensions: &["ifc", "ifczip"],
     used_for: "openBIM building/infrastructure models (IFC2x3, IFC4, IFC4.3): spatial tree, elements, property sets, quantities, 3D geometry",
     ops: &[Op::Inspect, Op::Query, Op::Render, Op::Convert, Op::Diff, Op::Edit],
-    convert_to: &["glb", "csv", "json"],
+    convert_to: &["glb", "csv", "json", "ifcjson"],
 };
+
+static INFO_IFCX: FormatInfo = FormatInfo {
+    id: "ifcx",
+    name: "IFC5 / IFCX (JSON)",
+    family: "bim",
+    extensions: &["ifcx"],
+    used_for: "IFC5 alpha models (layered JSON with USD meshes): spatial tree, elements, properties, 3D geometry",
+    ops: &[Op::Inspect, Op::Query, Op::Render, Op::Convert, Op::Diff],
+    convert_to: &["glb", "csv", "json", "ifcjson"],
+};
+
+static INFO_IFCJSON: FormatInfo = FormatInfo {
+    id: "ifcjson",
+    name: "ifcJSON (buildingSMART IFC in JSON)",
+    family: "bim",
+    extensions: &["ifcjson"],
+    used_for: "IFC data as JSON (IFC2x3/IFC4): spatial tree, elements, property sets, quantities (no geometry rendering)",
+    ops: &[Op::Inspect, Op::Query, Op::Convert, Op::Diff],
+    convert_to: &["csv", "json", "ifcjson"],
+};
+
+static INFO_IFCXML: FormatInfo = FormatInfo {
+    id: "ifcxml",
+    name: "ifcXML (IFC4 ISO 10303-28)",
+    family: "bim",
+    extensions: &["ifcxml"],
+    used_for: "IFC data as XML (IFC4 ifcXML): spatial tree, elements, property sets, quantities (no geometry rendering)",
+    ops: &[Op::Inspect, Op::Query, Op::Convert, Op::Diff],
+    convert_to: &["csv", "json", "ifcjson"],
+};
+
+fn contains(head: &[u8], needle: &[u8]) -> bool {
+    head.windows(needle.len()).any(|w| w.eq_ignore_ascii_case(needle))
+}
 
 const FRAME_DOC: &str = "Camera framing of the PNGs. auto: the dense cluster of physical elements (annotations, grids and virtual elements never widen it; elements far from the rest, such as survey markers or north arrows, are left out and listed in summary.off_frame with their distance). all: fit every drawn element. The GLB always holds everything.";
 
@@ -75,22 +130,41 @@ fn filter_props() -> Value {
 
 impl Format for Ifc {
     fn info(&self) -> &'static FormatInfo {
-        &INFO
+        self.info
     }
 
     fn sniff(&self, path: &Path, head: &[u8]) -> u8 {
         let ext = formats::ext_of(path);
-        let step = head.windows(12).any(|w| w == b"ISO-10303-21");
-        let ifc_schema = head.windows(11).position(|w| w == b"FILE_SCHEMA").is_some_and(|p| {
-            let tail = &head[p..head.len().min(p + 64)];
-            tail.windows(5).any(|w| w.eq_ignore_ascii_case(b"('IFC"))
-        });
-        match (step, ifc_schema, ext.as_str()) {
-            (true, true, _) => 100,
-            (true, false, "ifc") => 80,
-            (false, _, "ifczip") if head.starts_with(b"PK\x03\x04") => 90,
-            (false, _, "ifc") => 20,
-            _ => 0,
+        match self.kind {
+            Kind::Step => {
+                let step = head.windows(12).any(|w| w == b"ISO-10303-21");
+                let ifc_schema = head.windows(11).position(|w| w == b"FILE_SCHEMA").is_some_and(|p| {
+                    let tail = &head[p..head.len().min(p + 64)];
+                    tail.windows(5).any(|w| w.eq_ignore_ascii_case(b"('IFC"))
+                });
+                match (step, ifc_schema, ext.as_str()) {
+                    (true, true, _) => 100,
+                    (true, false, "ifc") => 80,
+                    (false, _, "ifczip") if head.starts_with(b"PK\x03\x04") => 90,
+                    (false, _, "ifc") => 20,
+                    _ => 0,
+                }
+            }
+            Kind::Ifcx => match (contains(head, b"\"ifcxVersion\""), ext == "ifcx") {
+                (true, _) => 100,
+                (false, true) => 50,
+                _ => 0,
+            },
+            Kind::IfcJson => match (contains(head, b"\"ifcJSON\"") || contains(head, b"\"schemaIdentifier\""), ext == "ifcjson") {
+                (true, _) => 100,
+                (false, true) => 50,
+                _ => 0,
+            },
+            Kind::IfcXml => match (contains(head, b"ifcXML"), ext == "ifcxml") {
+                (true, _) => 100,
+                (false, true) => 50,
+                _ => 0,
+            },
         }
     }
 

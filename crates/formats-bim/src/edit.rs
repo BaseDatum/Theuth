@@ -82,6 +82,9 @@ pub fn edit(_ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError>
         return Err(FmtError::Args("out is the input file; pass in_place: true to overwrite it".into()));
     }
     let m = Model::load(path)?;
+    if m.source != crate::model::Source::Step {
+        return Err(FmtError::Unsupported(format!("edit writes STEP (.ifc) only; this file is {}", m.source.label())));
+    }
     let index = ifc_lite_core::build_entity_index(&raw);
 
     let mut pset_users: HashMap<u32, usize> = HashMap::new();

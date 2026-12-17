@@ -4,12 +4,13 @@ version = "0.1.0"
 edition.workspace = true
 publish.workspace = true
 license.workspace = true
-description = "IFC (IFC2x3/IFC4/IFC4.3) inspect, query, render, convert, diff and edit for the formats registry"
+description = "IFC (IFC2x3/IFC4/IFC4.3 STEP, ifczip, IFC5 IFCX, ifcJSON, ifcXML) inspect, query, render, convert, diff and edit for the formats registry"
 
 [dependencies]
 formats = { path = "../formats" }
 ifc-lite-core = "=35.0.0"
 ifc-lite-processing = "=35.0.0"
+roxmltree = "0.21"
 serde_json = { workspace = true }
 
 [dev-dependencies]
