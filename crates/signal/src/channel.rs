@@ -1926,7 +1926,11 @@ impl Channel {
             let mut suffix = "";
             if a.voice_note || mime.starts_with("audio/") {
                 // 248 §5.4: the briefing intercept may have transcribed it already.
-                let kept = if n == 0 { self.lock().heard.remove(&ts) } else { None };
+                let kept = if n == 0 {
+                    self.lock().heard.remove(&ts)
+                } else {
+                    None
+                };
                 let heard = match kept {
                     Some(r) => r,
                     None => self.speech.transcribe(&path).await,
@@ -4511,7 +4515,12 @@ mod tests {
         );
         assert_eq!(clips(&sent), vec!["1: Allowed. 2: Later."]);
         assert!(f.stub.calls().is_empty());
-        assert_eq!(f.speech.transcribed.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(
+            f.speech
+                .transcribed
+                .load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
     }
 
     #[tokio::test]
@@ -4522,7 +4531,9 @@ mod tests {
         assert!(f.brief.performed().is_empty());
         assert_eq!(
             texts(&f.transport.sent()[before..]),
-            vec!["3 \u{2014} Build fixer \u{2014} delete the target folder \u{2014} allow, right? Reply \u{201c}3 yes\u{201d} or \u{201c}3 no\u{201d}."]
+            vec![
+                "3 \u{2014} Build fixer \u{2014} delete the target folder \u{2014} allow, right? Reply \u{201c}3 yes\u{201d} or \u{201c}3 no\u{201d}."
+            ]
         );
         f.chan.handle_envelope(env(OWNER, 3, "3 yes")).await;
         assert_eq!(
@@ -4542,9 +4553,16 @@ mod tests {
             .await;
         f.chan.handle_envelope(env(FRIEND, 3, "brief me")).await;
         let calls = f.stub.calls();
-        assert!(calls.iter().any(|c| matches!(c, Call::SendInput(_, t, _) if t == "use 2 threads for the build")));
-        assert!(calls.iter().any(|c| matches!(c, Call::SendInput(_, t, _) if t == "brief me")));
+        assert!(
+            calls.iter().any(
+                |c| matches!(c, Call::SendInput(_, t, _) if t == "use 2 threads for the build")
+            )
+        );
+        assert!(
+            calls
+                .iter()
+                .any(|c| matches!(c, Call::SendInput(_, t, _) if t == "brief me"))
+        );
         assert_eq!(f.brief.log(), vec!["start surface=Signal"]);
     }
-
 }

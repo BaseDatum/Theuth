@@ -46,8 +46,7 @@ pub enum Reply {
 }
 
 /// The polite refusal of [`Reply::All`].
-pub const ONE_BY_ONE: &str =
-    "I take those one by one, so nothing is approved by accident. Reply like \u{201c}1 allow, 2 later\u{201d}.";
+pub const ONE_BY_ONE: &str = "I take those one by one, so nothing is approved by accident. Reply like \u{201c}1 allow, 2 later\u{201d}.";
 
 /// The hint for [`Reply::Unclear`] and empty clauses.
 pub const HINT: &str = "Reply with the numbers, e.g. \u{201c}1 allow, 2 later, 3 tell it to use release\u{201d} \u{2014} text or a voice note.";
@@ -122,10 +121,18 @@ pub fn normalise(text: &str) -> String {
 #[must_use]
 pub fn is_brief_me(text: &str) -> bool {
     let n = normalise(text);
-    let n = strip_words(&n, &["please", "ok", "okay", "hey", "theuth", "now", "again"]);
+    let n = strip_words(
+        &n,
+        &["please", "ok", "okay", "hey", "theuth", "now", "again"],
+    );
     matches!(
         n.as_str(),
-        "brief me" | "brief" | "briefing" | "start briefing" | "start the briefing" | "start a briefing"
+        "brief me"
+            | "brief"
+            | "briefing"
+            | "start briefing"
+            | "start the briefing"
+            | "start a briefing"
     )
 }
 
@@ -143,7 +150,12 @@ pub fn parse(text: &str, max: u32) -> Reply {
         return Reply::BriefMe;
     }
     let n = normalise(text);
-    match strip_words(&n, &["please", "ok", "okay", "that", "it", "last", "the", "now"]).as_str() {
+    match strip_words(
+        &n,
+        &["please", "ok", "okay", "that", "it", "last", "the", "now"],
+    )
+    .as_str()
+    {
         "undo" => return Reply::Undo,
         "stop" | "pause" | "stop briefing" | "pause briefing" | "end briefing" => {
             return Reply::Stop;
@@ -154,8 +166,7 @@ pub fn parse(text: &str, max: u32) -> Reply {
     if !clauses.is_empty() {
         return Reply::Clauses(clauses);
     }
-    if n
-        .split(' ')
+    if n.split(' ')
         .any(|w| matches!(w, "all" | "everything" | "both" | "every" | "everyone"))
     {
         return Reply::All;
@@ -239,7 +250,9 @@ fn split(text: &str, max: u32) -> Vec<Clause> {
             let used = out.iter().any(|(m, _)| *m == n);
             let on_list = n <= max && !used;
             let body_words = out.last().map_or(0, |(_, b)| {
-                b.iter().filter(|x| !JOIN.contains(&x.to_lowercase().as_str())).count()
+                b.iter()
+                    .filter(|x| !JOIN.contains(&x.to_lowercase().as_str()))
+                    .count()
             });
             let prev = i
                 .checked_sub(1)
@@ -266,7 +279,9 @@ fn split(text: &str, max: u32) -> Vec<Clause> {
                 out.push((n, Vec::new()));
                 // "first one allow".
                 let mut next = at + 1;
-                if ws.get(next).is_some_and(|nx| nx.core == "one" && !ws[at].stop)
+                if ws
+                    .get(next)
+                    .is_some_and(|nx| nx.core == "one" && !ws[at].stop)
                     && ORDINALS.contains(&ws[at].core.as_str())
                 {
                     next += 1;
@@ -332,16 +347,28 @@ impl ActorBriefer {
 #[async_trait::async_trait]
 impl Briefer for ActorBriefer {
     async fn start(&self, s: BriefingStart) -> Result<BriefingStep, String> {
-        Self::actor()?.ask(crate::Start(s)).await.map_err(|e| e.to_string())
+        Self::actor()?
+            .ask(crate::Start(s))
+            .await
+            .map_err(|e| e.to_string())
     }
     async fn answer(&self, a: BriefingAnswer) -> Result<BriefingStep, String> {
-        Self::actor()?.ask(crate::Answer(a)).await.map_err(|e| e.to_string())
+        Self::actor()?
+            .ask(crate::Answer(a))
+            .await
+            .map_err(|e| e.to_string())
     }
     async fn undo(&self, id: BriefingId) -> Result<BriefingStep, String> {
-        Self::actor()?.ask(crate::Undo { id }).await.map_err(|e| e.to_string())
+        Self::actor()?
+            .ask(crate::Undo { id })
+            .await
+            .map_err(|e| e.to_string())
     }
     async fn stop(&self, id: BriefingId) -> Result<BriefingState, String> {
-        Self::actor()?.ask(crate::Stop { id }).await.map_err(|e| e.to_string())
+        Self::actor()?
+            .ask(crate::Stop { id })
+            .await
+            .map_err(|e| e.to_string())
     }
 }
 
@@ -486,11 +513,15 @@ fn said(step: &BriefingStep, kind: UtteranceKind) -> Option<String> {
 pub fn outcome_line(step: &BriefingStep, outcome: &AnswerOutcome) -> String {
     let confirm = || said(step, UtteranceKind::Confirm);
     match outcome {
-        AnswerOutcome::Acted { action, .. } => confirm().unwrap_or_else(|| format!("Done: {action}.")),
+        AnswerOutcome::Acted { action, .. } => {
+            confirm().unwrap_or_else(|| format!("Done: {action}."))
+        }
         AnswerOutcome::ReadBack => {
             said(step, UtteranceKind::ReadBack).unwrap_or_else(|| "Are you sure?".to_owned())
         }
-        AnswerOutcome::Forwarded { .. } => confirm().unwrap_or_else(|| "Sent to the agent.".to_owned()),
+        AnswerOutcome::Forwarded { .. } => {
+            confirm().unwrap_or_else(|| "Sent to the agent.".to_owned())
+        }
         AnswerOutcome::Moved => confirm().unwrap_or_else(|| "Moved on.".to_owned()),
         AnswerOutcome::Undone { .. } => confirm().unwrap_or_else(|| "Undone.".to_owned()),
         AnswerOutcome::Paused => "Paused.".to_owned(),
@@ -526,7 +557,11 @@ pub async fn answer_clauses(
                 n: c.n,
                 item: None,
                 outcome: None,
-                line: format!("There is no {} \u{2014} the list stops at {}.", c.n, brief.max()),
+                line: format!(
+                    "There is no {} \u{2014} the list stops at {}.",
+                    c.n,
+                    brief.max()
+                ),
             });
             continue;
         };
@@ -661,9 +696,9 @@ pub mod fake {
 
     use super::Briefer;
     use crate::{
-        AnswerOutcome, BriefingAnswer, BriefingHeard, BriefingId, BriefingItem,
-        BriefingListEntry, BriefingRecap, BriefingSentence, BriefingStart, BriefingState,
-        BriefingStatus, BriefingStep, BriefingUtterance, ItemBriefState, UtteranceKind,
+        AnswerOutcome, BriefingAnswer, BriefingHeard, BriefingId, BriefingItem, BriefingListEntry,
+        BriefingRecap, BriefingSentence, BriefingStart, BriefingState, BriefingStatus,
+        BriefingStep, BriefingUtterance, ItemBriefState, UtteranceKind,
     };
 
     /// One attention item on the fake's list.
@@ -714,7 +749,12 @@ pub mod fake {
         inner: Mutex<Inner>,
     }
 
-    fn utterance(seq: u32, kind: UtteranceKind, item: Option<&str>, text: &str) -> BriefingUtterance {
+    fn utterance(
+        seq: u32,
+        kind: UtteranceKind,
+        item: Option<&str>,
+        text: &str,
+    ) -> BriefingUtterance {
         BriefingUtterance {
             seq,
             kind,
@@ -725,7 +765,9 @@ pub mod fake {
                 .filter(|t| !t.is_empty())
                 .map(|t| BriefingSentence {
                     text: t.to_owned(),
-                    refs: item.map(|i| vec![format!("{i}.ask_line")]).unwrap_or_default(),
+                    refs: item
+                        .map(|i| vec![format!("{i}.ask_line")])
+                        .unwrap_or_default(),
                     item: item.map(str::to_owned),
                 })
                 .collect(),
@@ -773,8 +815,10 @@ pub mod fake {
         /// (read back) and a secret (needs the screen).
         #[must_use]
         pub fn demo() -> Self {
-            let mut risky =
-                FakeItem::approval("approval:3", "Build fixer \u{2014} delete the target folder");
+            let mut risky = FakeItem::approval(
+                "approval:3",
+                "Build fixer \u{2014} delete the target folder",
+            );
             risky.read_back = true;
             let mut secret = FakeItem::approval("secret:4", "Channel setup \u{2014} a secret");
             secret.needs_screen = true;
@@ -791,7 +835,9 @@ pub mod fake {
         }
 
         fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
-            self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+            self.inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
         }
 
         /// `(item, action)` in the order the fake performed them.
@@ -917,18 +963,39 @@ pub mod fake {
                 return Err("no such item".into());
             };
             let item = &self.items[idx];
-            let said = a.label.clone().unwrap_or_else(|| a.transcript.to_lowercase());
-            let word = |w: &str| said.split_whitespace().any(|x| x.trim_matches(|c: char| !c.is_alphanumeric()) == w);
+            let said = a
+                .label
+                .clone()
+                .unwrap_or_else(|| a.transcript.to_lowercase());
+            let word = |w: &str| {
+                said.split_whitespace()
+                    .any(|x| x.trim_matches(|c: char| !c.is_alphanumeric()) == w)
+            };
             let (outcome, confirm) = if item.needs_screen {
-                (AnswerOutcome::NeedsScreen { reason: "secret".into() }, None)
+                (
+                    AnswerOutcome::NeedsScreen {
+                        reason: "secret".into(),
+                    },
+                    None,
+                )
             } else if let Some(action) = s.pending[idx].take() {
                 if word("yes") {
                     s.states[idx] = ItemBriefState::Acted;
                     s.actions[idx] = Some(action.clone());
                     s.performed.push((item.id.clone(), action.clone()));
                     s.last_acted = Some(idx);
-                    let said = if action == "deny" { "Denied." } else { "Allowed." };
-                    (AnswerOutcome::Acted { action, undo_until_ms: 0 }, Some(said))
+                    let said = if action == "deny" {
+                        "Denied."
+                    } else {
+                        "Allowed."
+                    };
+                    (
+                        AnswerOutcome::Acted {
+                            action,
+                            undo_until_ms: 0,
+                        },
+                        Some(said),
+                    )
                 } else {
                     (AnswerOutcome::Moved, Some("Left as is."))
                 }
@@ -946,8 +1013,15 @@ pub mod fake {
                         .duration_since(std::time::UNIX_EPOCH)
                         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(0));
                     (
-                        AnswerOutcome::Acted { action: action.to_owned(), undo_until_ms: now + 5_000 },
-                        Some(if action == "deny" { "Denied." } else { "Allowed." }),
+                        AnswerOutcome::Acted {
+                            action: action.to_owned(),
+                            undo_until_ms: now + 5_000,
+                        },
+                        Some(if action == "deny" {
+                            "Denied."
+                        } else {
+                            "Allowed."
+                        }),
                     )
                 }
             } else if word("later") {
@@ -956,9 +1030,12 @@ pub mod fake {
                 (AnswerOutcome::Moved, Some("Later."))
             } else {
                 s.states[idx] = ItemBriefState::Forwarded;
-                s.performed.push((item.id.clone(), format!("forward: {}", a.transcript)));
+                s.performed
+                    .push((item.id.clone(), format!("forward: {}", a.transcript)));
                 (
-                    AnswerOutcome::Forwarded { session: "ses_fake".into() },
+                    AnswerOutcome::Forwarded {
+                        session: "ses_fake".into(),
+                    },
                     Some("Sent to the agent."),
                 )
             };
@@ -977,7 +1054,12 @@ pub mod fake {
                     Some(&item.id),
                     &format!("{} \u{2014} allow, right?", item.line),
                 )],
-                (_, Some(c)) => vec![utterance(seq(&s), UtteranceKind::Confirm, Some(&item.id), c)],
+                (_, Some(c)) => vec![utterance(
+                    seq(&s),
+                    UtteranceKind::Confirm,
+                    Some(&item.id),
+                    c,
+                )],
                 (_, None) => Vec::new(),
             };
             Ok(self.step(&mut s, say, false))
@@ -991,7 +1073,8 @@ pub mod fake {
             };
             let action = s.actions[idx].take().unwrap_or_default();
             s.states[idx] = ItemBriefState::Pending;
-            s.performed.push((self.items[idx].id.clone(), format!("undo {action}")));
+            s.performed
+                .push((self.items[idx].id.clone(), format!("undo {action}")));
             s.status = BriefingStatus::Running;
             let after_seq = seq(&s).saturating_sub(1);
             s.heard.push(BriefingHeard {
@@ -1182,8 +1265,7 @@ mod tests {
         let Reply::Clauses(c) = parse("one allow two later five deny three", brief.max()) else {
             panic!()
         };
-        let (results, last) =
-            block(answer_clauses(&b, &brief, &c, AnswerSource::Voice));
+        let (results, last) = block(answer_clauses(&b, &brief, &c, AnswerSource::Voice));
         assert_eq!(
             b.performed(),
             vec![
@@ -1197,7 +1279,10 @@ mod tests {
         );
         assert!(results[0].undo_until_ms().is_some());
         assert_eq!(confirm_spoken(&results[..2]), "1: Allowed. 2: Later.");
-        assert_eq!(recap(&last.unwrap()), Some("1 done, 1 for later. 1 needs your screen.".into()));
+        assert_eq!(
+            recap(&last.unwrap()),
+            Some("1 done, 1 for later. 1 needs your screen.".into())
+        );
     }
 
     #[test]
@@ -1217,7 +1302,10 @@ mod tests {
         let (r, _) = block(answer_clauses(
             &b,
             &brief,
-            &[Clause { n: 1, text: "allow".into() }],
+            &[Clause {
+                n: 1,
+                text: "allow".into(),
+            }],
             AnswerSource::Text,
         ));
         assert!(r[0].read_back());
@@ -1225,9 +1313,15 @@ mod tests {
         assert!(b.performed().is_empty());
         let (yes, last) = block(press(&b, &brief, 1, true));
         assert_eq!(yes.line, "Allowed.");
-        assert_eq!(b.performed(), vec![("approval:9".to_owned(), "allow".to_owned())]);
+        assert_eq!(
+            b.performed(),
+            vec![("approval:9".to_owned(), "allow".to_owned())]
+        );
         assert!(recap(&last.unwrap()).is_some());
-        assert!(b.log().iter().any(|l| l.contains("source=Button label=Some(\"yes\")")));
+        assert!(
+            b.log()
+                .iter()
+                .any(|l| l.contains("source=Button label=Some(\"yes\")"))
+        );
     }
-
 }

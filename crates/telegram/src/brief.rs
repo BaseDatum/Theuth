@@ -182,7 +182,8 @@ impl Channel {
                 self.take_heard(m);
                 let (results, step) =
                     clauses::answer_clauses(self.briefer.as_ref(), &live.brief, &c, source).await;
-                self.brief_confirm(&to, &results, step.as_ref(), voice).await;
+                self.brief_confirm(&to, &results, step.as_ref(), voice)
+                    .await;
             }
             Reply::Undo => {
                 self.take_heard(m);
@@ -262,8 +263,12 @@ impl Channel {
             Ok(s) => s,
             Err(e) => {
                 tracing::warn!(error = %e, "telegram: briefing start failed");
-                self.brief_note(to, &format!("\u{26a0}\u{fe0f} Briefing unavailable: {e}"), None)
-                    .await;
+                self.brief_note(
+                    to,
+                    &format!("\u{26a0}\u{fe0f} Briefing unavailable: {e}"),
+                    None,
+                )
+                .await;
                 return;
             }
         };
@@ -365,7 +370,9 @@ impl Channel {
                         }
                     }
                     Ok(None) => {}
-                    Err(e) => tracing::debug!(error = %e, "telegram: briefing confirmation not spoken"),
+                    Err(e) => {
+                        tracing::debug!(error = %e, "telegram: briefing confirmation not spoken")
+                    }
                 }
             }
         }
@@ -451,7 +458,9 @@ impl Channel {
             .filter(|l| l.msgs.contains(&cb.message_id))
             .cloned();
         let Some(live) = live else {
-            return self.answer_press(&cb.id, Some("that briefing is over")).await;
+            return self
+                .answer_press(&cb.id, Some("that briefing is over"))
+                .await;
         };
         let to = Target {
             chat: cb.chat,
@@ -514,7 +523,9 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::api::mock::Call;
-    use crate::channel::tests::{FRIEND, GROUP, OWNER, Fixture, PortCall, fixture, group, msg, private};
+    use crate::channel::tests::{
+        FRIEND, Fixture, GROUP, OWNER, PortCall, fixture, group, msg, private,
+    };
     use crate::poll::{Media, ReplyRef};
 
     /// Scripted speech: transcripts by file bytes, clips that say what they were asked.
@@ -550,7 +561,12 @@ pub(crate) mod tests {
             }
             self.transcribed.fetch_add(1, Ordering::SeqCst);
             let bytes = tokio::fs::read(path).await.map_err(|e| e.to_string())?;
-            let text = self.by_bytes.lock().get(&bytes).cloned().unwrap_or_default();
+            let text = self
+                .by_bytes
+                .lock()
+                .get(&bytes)
+                .cloned()
+                .unwrap_or_default();
             Ok(voice::Transcript {
                 text,
                 duration_ms: 2_000,
@@ -608,8 +624,13 @@ pub(crate) mod tests {
         calls
             .iter()
             .filter_map(|c| match c {
-                Call::SendFile { name, mime, bytes, .. } => {
-                    assert_eq!((name.as_str(), mime.as_str()), ("briefing.ogg", "audio/ogg"));
+                Call::SendFile {
+                    name, mime, bytes, ..
+                } => {
+                    assert_eq!(
+                        (name.as_str(), mime.as_str()),
+                        ("briefing.ogg", "audio/ogg")
+                    );
                     Some(String::from_utf8_lossy(&bytes[5..]).into_owned())
                 }
                 _ => None,
@@ -623,7 +644,8 @@ pub(crate) mod tests {
 
     async fn started(f: &Fixture) {
         f.speech.enable();
-        f.inbound(msg(private(OWNER), OWNER, None, "Brief me")).await;
+        f.inbound(msg(private(OWNER), OWNER, None, "Brief me"))
+            .await;
         f.api.take_calls();
     }
 
@@ -631,13 +653,17 @@ pub(crate) mod tests {
     async fn brief_me_sends_one_voice_note_then_the_numbered_list() {
         let f = fixture(false);
         f.speech.enable();
-        f.inbound(msg(private(OWNER), OWNER, None, "brief me")).await;
+        f.inbound(msg(private(OWNER), OWNER, None, "brief me"))
+            .await;
         let calls = f.api.take_calls();
         let first_send = calls
             .iter()
             .position(|c| matches!(c, Call::SendFile { .. } | Call::SendRich { .. }))
             .unwrap();
-        assert!(matches!(calls[first_send], Call::SendFile { .. }), "voice note first: {calls:?}");
+        assert!(
+            matches!(calls[first_send], Call::SendFile { .. }),
+            "voice note first: {calls:?}"
+        );
         let said = voices(&calls);
         assert_eq!(said.len(), 1);
         assert!(said[0].starts_with("4 things need you."), "{said:?}");
@@ -666,7 +692,10 @@ pub(crate) mod tests {
         let sent = spoken.last().unwrap();
         let words = u64::try_from(sent.split_whitespace().count()).unwrap();
         assert!(words * 1_500 <= OVERVIEW_MAX_MS, "{sent}");
-        assert!(spoken.len() > 1, "longer versions were tried first: {spoken:?}");
+        assert!(
+            spoken.len() > 1,
+            "longer versions were tried first: {spoken:?}"
+        );
     }
 
     #[tokio::test]
@@ -674,7 +703,8 @@ pub(crate) mod tests {
         let f = fixture(false);
         started(&f).await;
         let ogg = b"OggS fixture: one allow two later".to_vec();
-        f.api.set_download("v2", ogg.clone(), Some("voice/file_2.oga"));
+        f.api
+            .set_download("v2", ogg.clone(), Some("voice/file_2.oga"));
         f.speech.hear(&ogg, "one allow two later");
         f.inbound(voice_note("v2")).await;
         assert_eq!(
@@ -687,10 +717,22 @@ pub(crate) mod tests {
         let calls = f.api.take_calls();
         let sent = rich(&calls);
         assert_eq!(sent[0].0, "1 \u{2014} Allowed.\n2 \u{2014} Later.");
-        assert_eq!(sent[0].1, Some(undo_keyboard()), "Undo while the window is open");
+        assert_eq!(
+            sent[0].1,
+            Some(undo_keyboard()),
+            "Undo while the window is open"
+        );
         assert_eq!(voices(&calls), vec!["1: Allowed. 2: Later."]);
-        assert!(f.brief.log().iter().any(|l| l.contains("item=approval:1 source=Voice")));
-        assert!(f.stub.calls().is_empty(), "the voice note did not reach an agent");
+        assert!(
+            f.brief
+                .log()
+                .iter()
+                .any(|l| l.contains("item=approval:1 source=Voice"))
+        );
+        assert!(
+            f.stub.calls().is_empty(),
+            "the voice note did not reach an agent"
+        );
         assert_eq!(f.speech.transcribed.load(Ordering::SeqCst), 1);
     }
 
@@ -704,7 +746,8 @@ pub(crate) mod tests {
         assert_eq!(
             sent,
             vec![(
-                "3 \u{2014} Build fixer \u{2014} delete the target folder \u{2014} allow, right?".to_owned(),
+                "3 \u{2014} Build fixer \u{2014} delete the target folder \u{2014} allow, right?"
+                    .to_owned(),
                 Some(read_back_keyboard(3))
             )]
         );
@@ -717,12 +760,20 @@ pub(crate) mod tests {
             vec![("approval:3".to_owned(), "allow".to_owned())]
         );
         let calls = f.api.take_calls();
-        assert!(calls.contains(&Call::EditRich {
-            at: MsgRef { chat: CHAT, id: at },
-            md: "3 \u{2014} Allowed.".into(),
-            markup: None,
-        }), "{calls:?}");
-        assert!(f.brief.log().iter().any(|l| l.contains("source=Button label=Some(\"yes\")")));
+        assert!(
+            calls.contains(&Call::EditRich {
+                at: MsgRef { chat: CHAT, id: at },
+                md: "3 \u{2014} Allowed.".into(),
+                markup: None,
+            }),
+            "{calls:?}"
+        );
+        assert!(
+            f.brief
+                .log()
+                .iter()
+                .any(|l| l.contains("source=Button label=Some(\"yes\")"))
+        );
     }
 
     #[tokio::test]
@@ -752,9 +803,16 @@ pub(crate) mod tests {
     async fn allow_all_is_refused_and_unnumbered_text_still_reaches_the_agent() {
         let f = fixture(false);
         started(&f).await;
-        f.inbound(msg(private(OWNER), OWNER, None, "allow all")).await;
+        f.inbound(msg(private(OWNER), OWNER, None, "allow all"))
+            .await;
         assert_eq!(rich(&f.api.take_calls())[0].0, clauses::ONE_BY_ONE);
-        f.inbound(msg(private(OWNER), OWNER, None, "use 2 threads for the build")).await;
+        f.inbound(msg(
+            private(OWNER),
+            OWNER,
+            None,
+            "use 2 threads for the build",
+        ))
+        .await;
         assert!(matches!(
             f.stub.calls().as_slice(),
             [PortCall::SendInput(_, t, _)] if t == "use 2 threads for the build"
@@ -782,8 +840,10 @@ pub(crate) mod tests {
     async fn only_the_owner_in_the_private_chat_is_briefed() {
         let f = fixture(false);
         f.speech.enable();
-        f.inbound(msg(private(FRIEND), FRIEND, None, "brief me")).await;
-        f.inbound(msg(group(GROUP), OWNER, None, "brief me @theuth_bot")).await;
+        f.inbound(msg(private(FRIEND), FRIEND, None, "brief me"))
+            .await;
+        f.inbound(msg(group(GROUP), OWNER, None, "brief me @theuth_bot"))
+            .await;
         assert!(f.brief.log().is_empty());
         assert_eq!(f.stub.calls().len(), 2, "both went to agents as usual");
     }
@@ -793,7 +853,8 @@ pub(crate) mod tests {
         let f = fixture(false);
         f.speech.enable();
         let ogg = b"OggS remind me".to_vec();
-        f.api.set_download("v9", ogg.clone(), Some("voice/file_9.oga"));
+        f.api
+            .set_download("v9", ogg.clone(), Some("voice/file_9.oga"));
         f.speech.hear(&ogg, "remind me to buy milk");
         f.inbound(voice_note("v9")).await;
         assert!(matches!(
@@ -810,7 +871,10 @@ pub(crate) mod tests {
         f.speech.enable();
         f.inbound(msg(private(OWNER), OWNER, None, "/brief")).await;
         f.inbound(msg(private(OWNER), OWNER, None, "stop")).await;
-        assert_eq!(f.brief.log(), vec!["start surface=Telegram", "stop brf_fake"]);
+        assert_eq!(
+            f.brief.log(),
+            vec!["start surface=Telegram", "stop brf_fake"]
+        );
         assert!(f.chan.lock().briefs.is_empty());
         assert!(f.stub.calls().is_empty());
     }
@@ -886,7 +950,11 @@ pub(crate) mod tests {
                 .unwrap_or("")
                 .to_owned();
             if req.url.path().starts_with("/file/") {
-                return format!("GET {} (file download, {} bytes)", req.url.path(), OGG.len());
+                return format!(
+                    "GET {} (file download, {} bytes)",
+                    req.url.path(),
+                    OGG.len()
+                );
             }
             if ct.starts_with("multipart/form-data") {
                 let boundary = ct.split("boundary=").nth(1).unwrap_or("").trim_matches('"');
@@ -974,8 +1042,16 @@ pub(crate) mod tests {
             .map(|r| r.url.path().rsplit('/').next().unwrap_or("").to_owned())
             .collect();
         let first_voice = methods.iter().position(|m| m == "sendVoice").unwrap();
-        assert_eq!(methods[first_voice + 1], "sendRichMessage", "voice note, then the list");
-        assert_eq!(methods.iter().filter(|m| *m == "sendVoice").count(), 2, "overview + spoken confirmation");
+        assert_eq!(
+            methods[first_voice + 1],
+            "sendRichMessage",
+            "voice note, then the list"
+        );
+        assert_eq!(
+            methods.iter().filter(|m| *m == "sendVoice").count(),
+            2,
+            "overview + spoken confirmation"
+        );
         assert!(methods.contains(&"answerCallbackQuery".to_owned()));
         assert!(methods.contains(&"editMessageText".to_owned()));
         assert!(f.stub.calls().is_empty(), "nothing reached an agent");

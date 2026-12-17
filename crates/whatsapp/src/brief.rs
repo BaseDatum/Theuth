@@ -81,9 +81,8 @@ impl Channel {
         if !self.is_owner(&sender.number) {
             return false;
         }
-        let spoken = media.filter(|m| {
-            m.voice_note || m.mime.as_deref().is_some_and(|t| t.starts_with("audio/"))
-        });
+        let spoken = media
+            .filter(|m| m.voice_note || m.mime.as_deref().is_some_and(|t| t.starts_with("audio/")));
         let (said, voice) = if let (true, Some(m)) = (body.is_empty(), spoken) {
             match self.brief_transcribe(m, ts).await {
                 Some(t) => (t, true),
