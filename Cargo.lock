@@ -9190,6 +9190,7 @@ name = "formats-msmisc"
 version = "2.49.0"
 dependencies = [
  "emf-core",
+ "flate2",
  "formats",
  "jetdb",
  "msg_parser",
