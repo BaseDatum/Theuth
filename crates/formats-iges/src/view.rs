@@ -38,11 +38,13 @@ fn hex(c: Option<[u8; 3]>) -> String {
     }
 }
 
+type EdgeKey = ([i64; 3], [i64; 3]);
+
 /// Boundary edges (used by one triangle) of each surface: face outlines for the wireframe.
 fn outline_edges(pos: &[V3], idx: &[u32]) -> Vec<[V3; 2]> {
     let key = |p: V3| [(p[0] * 1e6).round() as i64, (p[1] * 1e6).round() as i64, (p[2] * 1e6).round() as i64];
-    let mut count: HashMap<([i64; 3], [i64; 3]), (usize, [V3; 2])> = HashMap::new();
-    for t in idx.chunks_exact(3) {
+    let mut count: HashMap<EdgeKey, (usize, [V3; 2])> = HashMap::new();
+    for t in idx.as_chunks::<3>().0 {
         for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
             let (pa, pb) = (pos[a as usize], pos[b as usize]);
             let (ka, kb) = (key(pa), key(pb));
@@ -172,7 +174,7 @@ pub fn write_stl(sc: &Scene, out: &Path) -> Result<usize, FmtError> {
     buf.extend_from_slice(&header);
     buf.extend_from_slice(&u32::try_from(n).map_err(|_| FmtError::TooLarge("triangle count".into()))?.to_le_bytes());
     for (_, _, _, pos, idx) in &sc.surfaces {
-        for t in idx.chunks_exact(3) {
+        for t in idx.as_chunks::<3>().0 {
             let (a, b, c) = (pos[t[0] as usize], pos[t[1] as usize], pos[t[2] as usize]);
             let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
             let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
@@ -202,7 +204,7 @@ pub fn write_obj(sc: &Scene, out: &Path) -> Result<(), FmtError> {
         for p in pos {
             writeln!(w, "v {} {} {}", p[0], p[1], p[2])?;
         }
-        for f in idx.chunks_exact(3) {
+        for f in idx.as_chunks::<3>().0 {
             writeln!(w, "f {} {} {}", f[0] as usize + base, f[1] as usize + base, f[2] as usize + base)?;
         }
         base += pos.len();

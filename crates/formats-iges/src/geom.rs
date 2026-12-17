@@ -350,11 +350,12 @@ impl Surf {
     fn grid_res(&self, dom: &[f64; 4]) -> (usize, usize) {
         match self {
             Surf::Nurbs(s) => {
-                let a = NurbsSurf::spans(&s.ku, dom[0], dom[1]) * if s.pu > 1 { 6 } else { 1 };
-                let b = NurbsSurf::spans(&s.kv, dom[2], dom[3]) * if s.pv > 1 { 6 } else { 1 };
-                (a.clamp(1, 48), b.clamp(1, 48))
+                let n = |spans: usize, p: usize| if p > 1 { (spans * 8).clamp(20, 48) } else { spans.clamp(1, 48) };
+                let a = n(NurbsSurf::spans(&s.ku, dom[0], dom[1]), s.pu);
+                let b = n(NurbsSurf::spans(&s.kv, dom[2], dom[3]), s.pv);
+                (a, b)
             }
-            Surf::Grid { nu, nv, .. } => ((nu - 1).clamp(1, 96), (nv - 1).clamp(1, 96)),
+            Surf::Grid { nu, nv, .. } => ((nu - 1).clamp(1, 48), (nv - 1).clamp(1, 48)),
             Surf::Plane { .. } => (1, 1),
             Surf::Cyl { .. } => (48, 1),
             Surf::Sphere { .. } => (48, 24),
@@ -1073,21 +1074,35 @@ fn triangulate(
     let fwd = |p: [f64; 2]| [(p[0] - dom[0]) * sx, (p[1] - dom[2]) * sy];
     let back = |q: [f64; 2]| [q[0] / sx + dom[0], q[1] / sy + dom[2]];
 
+    let (w, h) = (du * sx, dv * sy);
     let mut all: Vec<Vec<[f64; 2]>> = loops.iter().map(|l| l.iter().map(|p| fwd(*p)).collect()).collect();
     if with_outer {
-        let w = du * sx;
-        let h = dv * sy;
         all.insert(0, vec![[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]]);
+    }
+    // Roughly square cells in 3D (a degree-1 direction spanning a long distance would otherwise give slivers that
+    // shade badly), at most ~64 per direction, and boundary segments no longer than a cell.
+    let (mut nu, mut nv) = res;
+    if res != (1, 1) {
+        let (cu, cv) = (w / nu as f64, h / nv as f64);
+        if cu > 1.5 * cv {
+            nu = ((w / cv).ceil() as usize).max(nu).min(48);
+        } else if cv > 1.5 * cu {
+            nv = ((h / cu).ceil() as usize).max(nv).min(48);
+        }
+        let cell = (w / nu as f64).max(h / nv as f64) * 1.2;
+        for l in &mut all {
+            *l = densify(l, cell);
+        }
     }
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let mut cdt: ConstrainedDelaunayTriangulation<Point2<f64>> = ConstrainedDelaunayTriangulation::new();
         for l in &all {
             let mut hs = Vec::with_capacity(l.len());
             for p in l {
-                if let Ok(h) = cdt.insert(Point2::new(p[0], p[1])) {
-                    if hs.last() != Some(&h) {
-                        hs.push(h);
-                    }
+                if let Ok(h) = cdt.insert(Point2::new(p[0], p[1]))
+                    && hs.last() != Some(&h)
+                {
+                    hs.push(h);
                 }
             }
             if hs.len() >= 2 && hs.first() == hs.last() {
@@ -1104,7 +1119,6 @@ fn triangulate(
             }
         }
         // Interior grid points.
-        let (nu, nv) = res;
         for j in 1..nv {
             for i in 1..nu {
                 let q = fwd([dom[0] + du * i as f64 / nu as f64, dom[2] + dv * j as f64 / nv as f64]);
@@ -1136,6 +1150,25 @@ fn triangulate(
         (pts, idx)
     }));
     result.ok()
+}
+
+/// Closed polygon with extra points so no edge is longer than `max`.
+fn densify(l: &[[f64; 2]], max: f64) -> Vec<[f64; 2]> {
+    if max.is_nan() || max <= 0.0 || l.len() < 2 {
+        return l.to_vec();
+    }
+    let mut out = Vec::with_capacity(l.len() * 2);
+    for i in 0..l.len() {
+        let (a, b) = (l[i], l[(i + 1) % l.len()]);
+        out.push(a);
+        let d = (b[0] - a[0]).hypot(b[1] - a[1]);
+        let k = ((d / max).ceil() as usize).min(256);
+        for j in 1..k {
+            let t = j as f64 / k as f64;
+            out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+        }
+    }
+    out
 }
 
 fn polylen(p: &[V3]) -> f64 {
@@ -1370,12 +1403,17 @@ pub fn color_rgb(g: &Iges, color: i64) -> Option<[u8; 3]> {
     })
 }
 
+/// (DE, type, colour, positions, triangle indices) of one drawn surface entity.
+pub type SurfaceMesh = (u32, i32, Option<[u8; 3]>, Vec<V3>, Vec<u32>);
+/// (DE, type, colour, polyline) of one drawn curve entity.
+pub type CurvePoly = (u32, i32, Option<[u8; 3]>, Vec<V3>);
+
 #[derive(Default)]
 pub struct Scene {
     /// (DE, type, colour, positions, indices)
-    pub surfaces: Vec<(u32, i32, Option<[u8; 3]>, Vec<V3>, Vec<u32>)>,
+    pub surfaces: Vec<SurfaceMesh>,
     /// (DE, type, colour, polyline)
-    pub curves: Vec<(u32, i32, Option<[u8; 3]>, Vec<V3>)>,
+    pub curves: Vec<CurvePoly>,
     pub points: Vec<V3>,
     /// Entity types seen at the top level but not drawn.
     pub skipped: BTreeMap<i32, usize>,

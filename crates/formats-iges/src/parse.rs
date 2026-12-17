@@ -276,7 +276,7 @@ impl Iges {
         }
         let global = tokenize(g, pd, rd);
 
-        if dlines.len() % 2 != 0 {
+        if !dlines.len().is_multiple_of(2) {
             return Err(FmtError::Parse(format!("Directory section has {} lines (must be even)", dlines.len())));
         }
         let mut entities = Vec::with_capacity(dlines.len() / 2);

@@ -118,6 +118,7 @@ fn render_brep_cube_shaded() {
     for k in 0..3 {
         assert!((size[k].as_f64().unwrap() - 10.0).abs() < 1e-3, "trimmed to the faces: {size:?}");
     }
+    keep(&r.outputs);
     let png = r.outputs.iter().find(|o| o.kind == OutputKind::Image).unwrap();
     assert_eq!(png_size(&png.path).0, 1600);
     assert!(r.outputs.iter().any(|o| o.kind == OutputKind::Model3d));
@@ -131,6 +132,7 @@ fn render_curves_wireframe() {
     assert_eq!(r.summary["mode"], "wireframe");
     assert!(r.summary["drawn"]["curves"].as_u64().unwrap() >= 3, "{}", r.summary);
     let pngs: Vec<_> = r.outputs.iter().filter(|o| o.kind == OutputKind::Image).collect();
+    keep(&r.outputs);
     assert_eq!(pngs.len(), 2);
     assert_eq!(png_size(&pngs[0].path).0, 800);
     assert!(r.outputs.iter().any(|o| o.kind == OutputKind::Svg));
@@ -211,6 +213,7 @@ fn edit_units_levels_colors_roundtrip_and_diff() {
     let ch = s["by_de"]["changed_list"].as_array().unwrap();
     let s128 = ch.iter().find(|x| x["type"] == 128).unwrap();
     assert!(s128["changes"].as_array().unwrap().iter().any(|c| c["field"] == "level" && c["after"] == 7));
+    keep(&d.outputs);
     let roles: Vec<_> = d.outputs.iter().filter_map(|o| o.role.clone()).collect();
     assert_eq!(roles, vec!["before", "after"]);
     // Identical files diff clean.
@@ -253,6 +256,7 @@ fn trimmed_surfaces_impeller_and_hammer() {
         let c = ctx(dir.path());
         let r = fmt().render(&c, &p, &json!({"width": 1200})).unwrap();
         assert_eq!(r.summary["mode"], "shaded", "{name}");
+        eprintln!("{name}: {}", r.summary["drawn"]);
         assert!(r.summary["drawn"]["surfaces"].as_u64().unwrap() >= 40, "{name}: {}", r.summary);
         if let Ok(keep) = std::env::var("IGES_KEEP") {
             for o in &r.outputs {
@@ -267,4 +271,13 @@ fn deadline_is_respected() {
     let dir = tempfile::tempdir().unwrap();
     let c = Ctx::new(dir.path().join("o"), Duration::ZERO).unwrap();
     assert!(matches!(fmt().render(&c, &fixture("cube-10x10.igs"), &json!({})), Err(formats::FmtError::Timeout)));
+}
+
+/// Copy outputs to `$IGES_KEEP` for eyeballing.
+fn keep(outputs: &[formats::Output]) {
+    if let Ok(dir) = std::env::var("IGES_KEEP") {
+        for o in outputs {
+            std::fs::copy(&o.path, Path::new(&dir).join(o.path.file_name().unwrap())).unwrap();
+        }
+    }
 }
