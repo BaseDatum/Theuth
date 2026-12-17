@@ -2577,6 +2577,7 @@ fn rpc_composition(
         autoresearch::rpc_module(server.clone()),
         cells::rpc_module(server.clone()),
         share::rpc_module(server.clone()),
+        chatshare::rpc_module(server.clone()),
         webhooks::rpc_module(server.clone()),
         cloudnodes::rpc_module(server.clone()),
         sandbox::rpc_module(server),
@@ -2814,6 +2815,8 @@ fn engine_plugins(headless: bool, serve: bool) -> Vec<Box<dyn Plugin>> {
         Box::new(cloudnodes::CloudPlugin),
         // 210: public web sharing; after mesh (identity, endpoint, vault) and replica (shares table).
         Box::new(share::SharePlugin::engine()),
+        // 251: chat shares by link; after share (the `share::chat` mount seam).
+        Box::new(chatshare::ChatSharePlugin),
         // 231: signed webhook receivers into routines; after schedule and share.
         Box::new(webhooks::WebhooksPlugin::new()),
         // 216: external plugins; after roster (attention Source), before update.

@@ -4830,6 +4830,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "chatshare"
+version = "2.25.5"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "jsonrpsee",
+ "platform",
+ "rpc-core",
+ "rpc-core-macros",
+ "runtime",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "share",
+ "sqlx",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tools",
+ "tracing",
+ "ts-rs",
+ "uuid",
+ "wire",
+]
+
+[[package]]
 name = "check_elevation"
 version = "0.2.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -30798,6 +30824,7 @@ dependencies = [
  "cad",
  "cells",
  "chat-common",
+ "chatshare",
  "chrono",
  "clap",
  "cloudnodes",
