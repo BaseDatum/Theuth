@@ -1,4 +1,5 @@
 import { expect, test } from 'vitest'
+import { MESH } from './remote-roots-fixture'
 import { type QuitEvent, type QuitSlice, type QuitState, type QuitSummary, isolate, quitSteps, quitTitle, reduce } from './quit-progress'
 
 const AT = 1_000
@@ -109,4 +110,14 @@ test('isolate: every sibling but the overlay goes inert; already-inert ones are 
   // A portal that opens later: only the newcomer changes.
   const popover = el('popover')
   expect(names(isolate([app, overlay, dialog, popover], overlay))).toEqual(['popover'])
+})
+
+test('a running remote child mirrored under its running parent counts once: the parent, not the mirrored remote root too', () => {
+  const summaries = MESH.map((s) => (s.id === 'parent' || s.id === 'proxy' ? { ...s, running: true } : s))
+  expect(summaries.find((s) => s.id === 'remote')?.running).toBe(true)
+  const s = requested({ summaries, slices: { remote: slice({ title: 'remote worker', parent: null }) } })
+  expect(quitSteps(s)[0]!.items?.map((i) => i.id)).toEqual(['parent'])
+  // A remote root whose proxy is not listed stays a top-level chat and still counts.
+  const orphan = requested({ summaries: MESH.map((s) => (s.id === 'orphan' ? { ...s, running: true } : s)) })
+  expect(orphan.turns.map((t) => t.id)).toEqual(['orphan'])
 })

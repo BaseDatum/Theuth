@@ -133,8 +133,10 @@ async fn jmap_live_send_read_reply_and_file() {
     let tag = uuid::Uuid::new_v4().simple().to_string();
     let subject = format!("live {tag}");
     let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("notes.txt");
-    std::fs::write(&file, format!("attachment {tag}\n")).unwrap();
+    // Binary, so it is base64 on the wire and must come back byte for byte (text parts get CRLF).
+    let file = dir.path().join("blob.bin");
+    let payload: Vec<u8> = (0..=255u8).chain(tag.bytes()).collect();
+    std::fs::write(&file, &payload).unwrap();
     let sent = tools::send(
         &reg,
         ComposeArgs {
@@ -182,7 +184,8 @@ async fn jmap_live_send_read_reply_and_file() {
     .await
     .unwrap();
     let bytes = std::fs::read(saved["path"].as_str().unwrap()).unwrap();
-    assert_eq!(String::from_utf8(bytes).unwrap(), format!("attachment {tag}\n"));
+    assert_eq!(bytes, payload);
+    assert_eq!(saved["name"], "blob.bin");
 
     let ch = bob.changes(Some(&base.new_state)).await.unwrap();
     assert!(ch.created.contains(&id), "changes() sees the new message");

@@ -15,25 +15,14 @@ use sqlx::sqlite::{
     SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions, SqliteSynchronous,
 };
 
-use crate::model::{DAILY_PUSH_BUDGET, WidgetSnapshot, WidgetSpec, WidgetSummary};
+use crate::model::{WidgetSnapshot, WidgetSpec, WidgetSummary};
 use crate::snapshot::PushRateState;
 
 /// SQLite filename under `<data_dir>`.
 pub const DB: &str = "widgets.sqlite";
 
 /// Replicated tables passed to `replica::attach`.
-pub const REPLICATED_TABLES: &[&str] = &["widgets", "widget_push_tokens"];
-
-/// Registered WidgetKit push token for one `(device_id, widget_id)` pair.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct WidgetPushTokenRow {
-    pub device_id: String,
-    pub widget_id: String,
-    pub push_token: String,
-    pub app_id: String,
-    pub sandbox: bool,
-    pub updated_ms: u64,
-}
+pub const REPLICATED_TABLES: &[&str] = &["widgets"];
 
 /// Local operational telemetry for one widget.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -291,7 +280,7 @@ impl WidgetStore {
         let local = self.get_push_state(&spec.id).await?;
         Ok(WidgetSummary {
             pushes_today: local.rate.pushes_for_day(now_ms),
-            daily_budget: DAILY_PUSH_BUDGET,
+            daily_budget: u32::try_from(link::widgets::DEFAULT_MAX_PER_DAY).unwrap_or(48),
             last_push_ms: local.rate.last_push_ms,
             last_snapshot_ms: local.last_snapshot_ms,
             last_error: local.last_error,
@@ -308,84 +297,5 @@ impl WidgetStore {
             out.push(self.summarize(spec, now_ms).await?);
         }
         Ok(out)
-    }
-
-    /// Upsert a WidgetKit push token for `(device_id, widget_id)` (or `widget_id = "*"`).
-    pub async fn put_push_token(&self, row: &WidgetPushTokenRow) -> anyhow::Result<()> {
-        let id = format!("{}:{}", row.device_id, row.widget_id);
-        sqlx::query(
-            "INSERT INTO widget_push_tokens (id, device_id, widget_id, push_token, app_id, sandbox, updated_ms, hlc)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL)
-             ON CONFLICT(id) DO UPDATE SET
-                push_token = excluded.push_token,
-                app_id = excluded.app_id,
-                sandbox = excluded.sandbox,
-                updated_ms = excluded.updated_ms,
-                hlc = NULL",
-        )
-        .bind(id)
-        .bind(&row.device_id)
-        .bind(&row.widget_id)
-        .bind(&row.push_token)
-        .bind(&row.app_id)
-        .bind(i64::from(row.sandbox))
-        .bind(i64::try_from(row.updated_ms).unwrap_or(i64::MAX))
-        .execute(&self.pool)
-        .await
-        .context("upsert widget push token")?;
-        Ok(())
-    }
-
-    /// List registered WidgetKit push tokens applicable to `widget_id` (exact match or `"*"`).
-    pub async fn list_push_tokens_for_widget(
-        &self,
-        widget_id: &str,
-    ) -> anyhow::Result<Vec<WidgetPushTokenRow>> {
-        let rows = sqlx::query(
-            "SELECT device_id, widget_id, push_token, app_id, sandbox, updated_ms
-             FROM widget_push_tokens
-             WHERE (widget_id = ?1 OR widget_id = '*') AND push_token IS NOT NULL",
-        )
-        .bind(widget_id)
-        .fetch_all(&self.pool)
-        .await
-        .context("list widget push tokens")?;
-        let mut out = Vec::with_capacity(rows.len());
-        for row in rows {
-            let device_id: Option<String> = row.try_get("device_id")?;
-            let wid: Option<String> = row.try_get("widget_id")?;
-            let push_token: Option<String> = row.try_get("push_token")?;
-            let app_id: Option<String> = row.try_get("app_id")?;
-            let sandbox: Option<i64> = row.try_get("sandbox")?;
-            let updated_ms: Option<i64> = row.try_get("updated_ms")?;
-            if let (Some(device_id), Some(wid), Some(push_token), Some(app_id)) =
-                (device_id, wid, push_token, app_id)
-            {
-                out.push(WidgetPushTokenRow {
-                    device_id,
-                    widget_id: wid,
-                    push_token,
-                    app_id,
-                    sandbox: sandbox.unwrap_or(0) != 0,
-                    updated_ms: updated_ms.and_then(|v| u64::try_from(v).ok()).unwrap_or(0),
-                });
-            }
-        }
-        Ok(out)
-    }
-
-    /// Remove a WidgetKit push token for `(device_id, widget_id)`.
-    pub async fn delete_push_token(
-        &self,
-        device_id: &str,
-        widget_id: &str,
-    ) -> anyhow::Result<bool> {
-        let id = format!("{device_id}:{widget_id}");
-        let res = sqlx::query("DELETE FROM widget_push_tokens WHERE id = ?1")
-            .bind(id)
-            .execute(&self.pool)
-            .await
-            .context("delete widget push token")?;
-        Ok(res.rows_affected() > 0)
     }
 }

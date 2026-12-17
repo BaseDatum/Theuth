@@ -2,9 +2,13 @@ import '../settings/test-dom'
 import { act, createElement as h, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { PeekHost } from '@/components/peek'
 import { SidebarProvider } from '@/components/ui/sidebar'
-import { usePanes, useRoutedPane } from '@/lib/panes'
-import { tiling, untile } from '@/lib/panes.testing'
+import { useEngines } from '@/link/engines'
+import { MAIN_LENS } from '@/lib/lens'
+import { prepareStored, syncActiveWorkspaceStorage, usePanes, useRoutedPane } from '@/lib/panes'
+import { tiling, TYPES, unmount, untile } from '@/lib/panes.testing'
+import { usePeek } from '@/lib/peek-store'
 import { openPopout } from '@/lib/popout'
 import { installWebViewEvents, useWebViews, webLeaf } from '@/lib/web-views'
 import { IDLE, REFUSE_MS, started, useTileAgent } from '@/lib/web-view-agent'
@@ -50,6 +54,9 @@ vi.mock('@/lib/web-view-native', () => ({
   onClosed: native.onClosed,
   viewCall: native.viewCall,
 }))
+// `PeekHost` only navigates on its buttons; the peeked chat's body is not what these tests look at.
+vi.mock('@tanstack/react-router', async (original) => ({ ...(await original<object>()), useNavigate: () => vi.fn() }))
+vi.mock('@/components/chat/LiveSession', () => ({ LiveSession: () => null }))
 vi.mock('@/lib/popout', async (original) => ({ ...(await original<object>()), canPopout: () => true, openPopout: vi.fn(async () => {}) }))
 
 const ID = '0123456789abcdef'
@@ -310,4 +317,69 @@ test('an agent call on a tile no frame shows (unmounted, or under a dialog) puts
   expect(banner()).toBeNull()
   await act(async () => tile.root.unmount())
   await act(async () => app.root.unmount())
+})
+
+const RouteChat = ({ session }: { session: string }) => {
+  useRoutedPane(session)
+  return null
+}
+
+test('T-768: a chat of another Space peeked over the workspace hides the web tile beside the chat; Back shows it again', async () => {
+  frame()
+  usePanes.getState().place('s1', W, 'right')
+  const { host, root } = await mount(h('div', null, h(WebFrame, { id: ID }), h(PeekHost)))
+  native.bounds.mockClear()
+  native.visible.mockClear()
+  // The sidebar opens a chat outside the active Space: the peek covers the pane area while the workspace stays mounted.
+  const previous = { ...MAIN_LENS, id: usePanes.getState().activeWorkspaceId, name: '4aDay' }
+  await act(async () =>
+    usePeek.getState().openPeek({ target: { kind: 'session', id: 's9', project: 'GSC-Admin-Console' }, href: '/c/s9', previousSpace: previous, matchingSpaces: [] }),
+  )
+  expect(document.querySelector('[data-testid="peek-host"]')).not.toBeNull()
+  // The native view sits above every DOM layer: left showing, it would cover the peeked chat with no frame around it.
+  await vi.waitFor(() => expect(native.visible).toHaveBeenLastCalledWith(ID, false))
+  // Under the peek the tile stays laid out and its frame (toolbar, borders) mounted; the page is kept.
+  expect(usePanes.getState().leaves).toEqual(['s1', W])
+  expect(host.querySelector('[data-web-frame]')).not.toBeNull()
+  expect(native.detach).not.toHaveBeenCalled()
+  expect(native.close).not.toHaveBeenCalled()
+
+  await act(async () => usePeek.getState().closePeek())
+  await vi.waitFor(() => expect(native.visible).toHaveBeenLastCalledWith(ID, true))
+  // Placed at the tile's rectangle before it shows again.
+  expect(native.bounds).toHaveBeenCalledWith(ID, { x: 300, y: 52, width: 640, height: 480 })
+  expect(native.bounds.mock.invocationCallOrder.at(-1)!).toBeLessThan(native.visible.mock.invocationCallOrder.at(-1)!)
+  expect(useWebViews.getState().views[ID]).toBeDefined()
+  await act(async () => root.unmount())
+})
+
+test('T-768: leaving the chat for another page and coming back keeps the web tile beside it: same split, same page', async () => {
+  frame()
+  usePanes.getState().place('s1', W, 'right')
+  const ws = usePanes.getState().ws!
+  const doc = ws.getDocument()
+  await act(async () => ws.setDocument({ ...doc, root: doc.root?.kind === 'split' ? { ...doc.root, weights: [0.35, 0.65] } : doc.root }, { animate: false }))
+  const away = await mount(h('div', null, h(RouteChat, { session: 's1' }), h(WebFrame, { id: ID })))
+  expect(native.attach).toHaveBeenCalledTimes(1)
+
+  // Another page (Settings, Tasks): the panes unmount, flushing their document; the frame goes with them and hides its view.
+  await act(async () => away.root.unmount())
+  unmount()
+  expect(native.detach).toHaveBeenCalledWith(ID)
+  expect(native.close).not.toHaveBeenCalled()
+
+  // Back on the chat: the workspace mounts on the stored layout once it is prepared (`Prepared`), the route shows its chat.
+  syncActiveWorkspaceStorage()
+  prepareStored({ engine: useEngines.getState().active, sessions: new Set(['s1']), types: new Set(TYPES), keep: 's1' })
+  const root = tiling([], { persisted: true }).getDocument().root
+  const back = await mount(h('div', null, h(RouteChat, { session: 's1' }), h(WebFrame, { id: ID })))
+  expect(usePanes.getState().leaves).toEqual(['s1', W])
+  expect(root?.kind === 'split' && root.weights[0]).toBeCloseTo(0.35)
+  // The same native view is laid over the tile again (moved and shown, never navigated): the page keeps its state.
+  expect(native.attach).toHaveBeenCalledTimes(2)
+  expect(native.attach).toHaveBeenLastCalledWith(ID, 'https://example.com/', { x: 300, y: 52, width: 640, height: 480 })
+  expect(native.navigate).not.toHaveBeenCalled()
+  expect(native.close).not.toHaveBeenCalled()
+  expect(back.host.querySelector('[data-web-frame]')).not.toBeNull()
+  await act(async () => back.root.unmount())
 })

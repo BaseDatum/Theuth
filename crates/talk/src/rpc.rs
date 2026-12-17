@@ -141,6 +141,14 @@ pub trait SpeechApi {
     /// the engine they started with.
     #[method(name = "set_stt_engine")]
     async fn set_stt_engine(&self, engine: voice::mlx::SttEngine) -> RpcResult<()>;
+    /// Persist `voice.tts_engine` and apply it at once: the next utterance or clip speaks
+    /// with Pocket TTS (`local`) or the `voice.cloud` provider (`cloud`).
+    #[method(name = "set_tts_engine")]
+    async fn set_tts_engine(&self, engine: voice::cloud::TtsEngine) -> RpcResult<()>;
+    /// Persist `voice.cloud` (provider, base URL, models, voice, key vault name) and apply it
+    /// to the next cloud request. Read back in `voice_mlx_status.cloud`.
+    #[method(name = "set_cloud_speech")]
+    async fn set_cloud_speech(&self, cloud: voice::cloud::CloudSpeech) -> RpcResult<()>;
     /// 153 §7.2: persist `voice.end_commands`.
     #[method(name = "set_end_phrases")]
     async fn set_end_phrases(&self, phrases: voice::EndPhrases) -> RpcResult<()>;
@@ -467,6 +475,7 @@ impl SpeechApiServer for Server {
             voice::mlx::SttEngine::Onnx => "onnx",
             voice::mlx::SttEngine::Mlx => "mlx",
             voice::mlx::SttEngine::Apple => "apple",
+            voice::mlx::SttEngine::Cloud => "cloud",
         };
         self.write_voice_config(&["stt_engine"], value)?;
         let data_dir = self.rt.data_dir.clone();
@@ -474,6 +483,30 @@ impl SpeechApiServer for Server {
         tokio::task::spawn_blocking(move || voice::mlx::switch(engine, &data_dir))
             .await
             .map_err(|e| failed(e.to_string()))
+    }
+
+    async fn set_tts_engine(&self, engine: voice::cloud::TtsEngine) -> RpcResult<()> {
+        let value = match engine {
+            voice::cloud::TtsEngine::Local => "local",
+            voice::cloud::TtsEngine::Cloud => "cloud",
+        };
+        self.write_voice_config(&["tts_engine"], value)?;
+        voice::cloud::set_tts_engine(engine);
+        Ok(())
+    }
+
+    async fn set_cloud_speech(&self, cloud: voice::cloud::CloudSpeech) -> RpcResult<()> {
+        let serde_json::Value::Object(fields) =
+            serde_json::to_value(&cloud).map_err(|e| failed(e.to_string()))?
+        else {
+            return Err(failed("voice.cloud is not an object"));
+        };
+        // JSON scalars are YAML flow syntax.
+        for (k, v) in &fields {
+            self.write_voice_config(&["cloud", k], &v.to_string())?;
+        }
+        voice::cloud::set_config(cloud);
+        Ok(())
     }
 
     async fn set_end_phrases(&self, phrases: voice::EndPhrases) -> RpcResult<()> {

@@ -631,7 +631,7 @@ impl Tool for TaskInboxTool {
         let actor = actor()?;
         let me = caller(&actor, &cx).await;
         let filter = TaskFilter {
-            owner: Some(me),
+            owner: Some(me.clone()),
             state: Some(
                 a.state
                     .unwrap_or_else(|| vec![TaskState::Todo, TaskState::Doing, TaskState::Blocked]),
@@ -713,7 +713,12 @@ impl Tool for TaskInboxTool {
             text.push_str("inbox empty");
         }
         // 99 D6: a capped caller sees where it stands; uncapped callers and 0 see nothing.
-        if let Ok(Some(b)) = actor.ask(WriteBudgetOf(cx.session.to_string())).await
+        if let Ok(Some(b)) = actor
+            .ask(WriteBudgetOf {
+                actor: me,
+                session: cx.session.to_string(),
+            })
+            .await
             && b.used > 0
         {
             let when = if b.window_secs == 0 {

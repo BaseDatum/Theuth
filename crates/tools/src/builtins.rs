@@ -347,6 +347,21 @@ pub const CATEGORIES: &[CategoryDef] = &[
         prefixes: &["mail_"],
     },
     CategoryDef {
+        id: "formats",
+        label: "Engineering file formats",
+        description: "Inspect, query, render, convert, diff and edit engineering and data files (BIM, CAD, point clouds, GIS, diagrams, data, firmware, captures, schedules, P&IDs, PCBs)",
+        exact: &[
+            "file_formats",
+            "file_inspect",
+            "file_query",
+            "file_render",
+            "file_convert",
+            "file_diff",
+            "file_edit",
+        ],
+        prefixes: &[],
+    },
+    CategoryDef {
         id: "subagents",
         label: "Subagents",
         description: "Spawn, stop and archive subagents and list available models",
@@ -852,6 +867,18 @@ mod tests {
                     "mail_move",
                     "mail_flag",
                     "mail_delete",
+                ],
+            ),
+            (
+                "formats",
+                &[
+                    "file_formats",
+                    "file_inspect",
+                    "file_query",
+                    "file_render",
+                    "file_convert",
+                    "file_diff",
+                    "file_edit",
                 ],
             ),
             (

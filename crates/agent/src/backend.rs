@@ -7,19 +7,23 @@
 //! Named provider targets are final: their streams use a reused genai client
 //! without auth/login resolvers; only built-in ids use the shared resolver.
 
+use std::collections::HashSet;
 use std::pin::Pin;
+use std::sync::LazyLock;
 
 use cursor::chat_stream;
 use futures::{Stream, StreamExt};
 use genai::Headers;
 use genai::adapter::AdapterKind;
 use genai::chat::{
-    ChatFrameSink, ChatOptions, ChatRequest, ChatStreamEvent, CompletionTokensDetails, FrameCtx,
-    PromptTokensDetails, RawFrameRef, StopReason, StreamEnd, Usage, UsageCost, UsageCostSource,
+    ChatFrameSink, ChatMessage, ChatOptions, ChatRequest, ChatRole, ChatStreamEvent,
+    CompletionTokensDetails, FrameCtx, PromptTokensDetails, RawFrameRef, ReasoningEffort,
+    StopReason, StreamEnd, Usage, UsageCost, UsageCostSource,
 };
 use genai::resolver::{AuthData, Endpoint};
 use genai::{Client, ModelIden, ModelSpec, ServiceTarget};
 use models::{Protocol, Resolved};
+use parking_lot::RwLock;
 use runtime::SessionId;
 
 use crate::OpenRouterConfig;
@@ -89,22 +93,189 @@ const XAI_API: &str = "https://api.x.ai/v1/";
 /// A ChatGPT subscription's Responses backend (design doc 05 §2.3).
 pub(crate) const CODEX_ENDPOINT: &str = "https://chatgpt.com/backend-api/codex/";
 
+/// Models that answered Chat Completions with a 400 instructing us to use
+/// `/v1/responses` — remembered for the process lifetime so every later call
+/// (and [`Backend::transport`]) routes straight to [`AdapterKind::OpenAIResp`].
+static RESPONSES_MODELS: LazyLock<RwLock<HashSet<String>>> =
+    LazyLock::new(|| RwLock::new(HashSet::new()));
+
+/// Models that rejected `reasoning_effort = "none"` with a 400 — remembered
+/// for the process lifetime so `"off"` omits `reasoning_effort` on later calls.
+static NO_NONE_EFFORT_MODELS: LazyLock<RwLock<HashSet<String>>> =
+    LazyLock::new(|| RwLock::new(HashSet::new()));
+
+pub(crate) fn responses_remembered(resolved: &Resolved) -> bool {
+    RESPONSES_MODELS.read().contains(&resolved.id)
+}
+
+fn remember_responses_model(resolved: &Resolved) {
+    RESPONSES_MODELS.write().insert(resolved.id.clone());
+}
+
+fn no_none_effort_remembered(resolved: &Resolved) -> bool {
+    NO_NONE_EFFORT_MODELS.read().contains(&resolved.id)
+}
+
+fn remember_no_none_effort(resolved: &Resolved) {
+    NO_NONE_EFFORT_MODELS.write().insert(resolved.id.clone());
+}
+
+/// Whether `url` is OpenAI's first-party developer API host (`api.openai.com`).
+pub(crate) fn openai_api_host(url: &str) -> bool {
+    url_host(url).is_some_and(|h| h == "api.openai.com")
+}
+
+/// Whether a first-party OpenAI (`api.openai.com`) model should route to
+/// [`AdapterKind::OpenAIResp`] (`/v1/responses`) rather than Chat Completions.
+///
+/// True for:
+/// - any model remembered after a 400 `"use /v1/responses"` fallback,
+/// - every catalog model with `reasoning: true` (o-series, GPT-5+, GPT-6+, Astra, Sol, ...),
+/// - any unlisted slug genai's [`AdapterKind::from_model`] routes to `OpenAIResp`
+///   (`gpt-5*`, `gpt-6*`, `*-codex`, `*-pro`), or o1/o3/o4 / `astra` slugs.
+pub(crate) fn openai_prefers_responses(resolved: &Resolved) -> bool {
+    if responses_remembered(resolved) {
+        return true;
+    }
+    if resolved.model.as_ref().is_some_and(|m| m.reasoning) {
+        return true;
+    }
+    let s = slug(resolved);
+    if matches!(AdapterKind::from_model(s), Ok(AdapterKind::OpenAIResp)) {
+        return true;
+    }
+    let lower = s.to_ascii_lowercase();
+    lower.starts_with("o1")
+        || lower.starts_with("o3")
+        || lower.starts_with("o4")
+        || lower.contains("astra")
+}
+
+/// Whether a provider error indicates the model requires `/v1/responses`
+/// instead of `/v1/chat/completions` (e.g. OpenAI 400 `"Function tools with
+/// reasoning_effort are not supported for ... in /v1/chat/completions. To use
+/// function tools, use /v1/responses ..."` or `"only supported in v1/responses"`).
+pub(crate) fn needs_responses_api_error(err: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    lower.contains("use /v1/responses")
+        || lower.contains("only supported in v1/responses")
+        || lower.contains("only supported in /v1/responses")
+        || (lower.contains("/v1/chat/completions") && lower.contains("/v1/responses"))
+}
+
+/// Whether a provider error indicates the model rejected `reasoning_effort = 'none'`.
+pub(crate) fn unsupported_none_effort_error(err: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    lower.contains("does not support 'none'")
+        || lower.contains("does not support \"none\"")
+        || lower.contains("'none' is not supported")
+        || lower.contains("\"none\" is not supported")
+        || ((lower.contains("reasoning_effort")
+            || lower.contains("reasoning.effort")
+            || lower.contains("supported values are"))
+            && (lower.contains("'none'") || lower.contains("\"none\""))
+            && (lower.contains("unsupported")
+                || lower.contains("invalid")
+                || lower.contains("not support")))
+}
+
+/// Normalize `effort` for the wire adapter `kind`.
+///
+/// Only OpenAI-wire adapters ([`AdapterKind::OpenAI`] and
+/// [`AdapterKind::OpenAIResp`]) serialize [`ReasoningEffort::Zero`] as
+/// `"none"`, which reasoning-only models (`gpt-6.3-astra`, `gpt-5`, `o3`, …)
+/// reject with HTTP 400. For those adapters, map `Zero` ("off") to:
+/// - `None` (omit the parameter) if the model already rejected `'none'` at
+///   runtime in this process,
+/// - `Some(ReasoningEffort::Zero)` if the catalog lists `"none"`,
+/// - the lowest listed effort keyword (`minimal`, then `low`) when the catalog
+///   does not list `"none"`,
+/// - `None` when the catalog lists only higher values (e.g. `medium`/`high`) or
+///   no effort keywords at all,
+/// - `Some(ReasoningEffort::Zero)` for unlisted models (`model: None`), leaving
+///   the 400 fallback in [`Backend::stream_with_context`] to retry with `None`
+///   and remember the model if `'none'` is rejected.
+pub(crate) fn resolve_effort_for_wire(
+    resolved: &Resolved,
+    kind: AdapterKind,
+    effort: Option<ReasoningEffort>,
+) -> Option<ReasoningEffort> {
+    if !matches!(effort, Some(ReasoningEffort::Zero)) {
+        return effort;
+    }
+    if !matches!(kind, AdapterKind::OpenAI | AdapterKind::OpenAIResp) {
+        return effort;
+    }
+    if no_none_effort_remembered(resolved) {
+        return None;
+    }
+    let Some(model) = resolved.model.as_ref() else {
+        return effort;
+    };
+    let values: Vec<&str> = model
+        .reasoning_options
+        .iter()
+        .filter_map(|o| match o {
+            models::ReasoningOption::Effort { values } => Some(values.iter().map(String::as_str)),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    if values.is_empty() {
+        return None;
+    }
+    if values.iter().any(|v| v.eq_ignore_ascii_case("none")) {
+        return Some(ReasoningEffort::Zero);
+    }
+    [
+        ("minimal", ReasoningEffort::Minimal),
+        ("low", ReasoningEffort::Low),
+    ]
+    .into_iter()
+    .find(|(name, _)| values.iter().any(|v| v.eq_ignore_ascii_case(name)))
+    .map(|(_, e)| e)
+}
+
+/// Convert a Chat Completions [`ChatRequest`] (top-level `system`, no inline
+/// system message) into the Responses shape [`crate::frame::Frame`] builds for
+/// [`Transport::OpenAiResp`]: system prompt as `messages[0]` and empty
+/// top-level `instructions` (which enables GPT-6.2+ prompt caching and keeps
+/// Codex compatible).
+fn reshape_for_responses(req: &mut ChatRequest) {
+    if let Some(sys) = req.system.take()
+        && !sys.is_empty()
+    {
+        if !req
+            .messages
+            .first()
+            .is_some_and(|m| m.role == ChatRole::System)
+        {
+            req.messages.insert(0, ChatMessage::system(sys));
+        }
+        req.system = Some(String::new());
+    }
+}
+
 /// The target for a Zen model (`opencode/*` with a key: kind from the catalog
 /// protocol, else the prefix guess), a Go model (`opencode-go/*` with a key,
 /// [`go_target`]), an account instance ([`account_target`]) or a user gateway
 /// ([`gateway_kind`]); `None` lets genai resolve the id itself.
 pub(crate) fn target_for(resolved: &Resolved, auth: &Auth) -> Option<ProtocolTarget> {
     let provider = resolved.provider.as_deref()?;
-    if provider == "opencode-go" {
-        return auth.opencode_go_key().map(|k| go_target(resolved, k));
+    let mut target = if provider == "opencode-go" {
+        auth.opencode_go_key().map(|k| go_target(resolved, k))
+    } else if let Some(kind) = auth.instance(provider) {
+        account_target(resolved, kind, auth.key(provider), auth.login(provider))
+    } else {
+        let zen = (provider == "opencode")
+            .then(|| auth.opencode_key())
+            .flatten();
+        protocol_target(resolved, zen, auth.gateway(provider))
+    }?;
+    if target.kind == AdapterKind::OpenAI && responses_remembered(resolved) {
+        target.kind = AdapterKind::OpenAIResp;
     }
-    if let Some(kind) = auth.instance(provider) {
-        return account_target(resolved, kind, auth.key(provider), auth.login(provider));
-    }
-    let zen = (provider == "opencode")
-        .then(|| auth.opencode_key())
-        .flatten();
-    protocol_target(resolved, zen, auth.gateway(provider))
+    Some(target)
 }
 
 /// An account instance's target (`anthropic-work`): its key on the kind's API (a key
@@ -148,20 +319,18 @@ fn account_target(
     })
 }
 
-/// The adapter an OpenAI key speaks for `resolved`: its catalog protocol, else genai's
-/// own pick for the slug (Responses for `gpt-5`, `o3`, `*-codex` …, else chat completions).
+/// The adapter an OpenAI key speaks for `resolved`: Responses for every
+/// reasoning / GPT-5+ / GPT-6+ / o-series / Astra / remembered model or a
+/// catalog protocol asking for Responses, else chat completions.
 fn openai_kind(resolved: &Resolved) -> AdapterKind {
+    if openai_prefers_responses(resolved) {
+        return AdapterKind::OpenAIResp;
+    }
     resolved
         .model
         .as_ref()
         .and_then(|m| m.protocol)
-        .map_or_else(
-            || match AdapterKind::from_model(slug(resolved)) {
-                Ok(AdapterKind::OpenAIResp) => AdapterKind::OpenAIResp,
-                _ => AdapterKind::OpenAI,
-            },
-            kind_of,
-        )
+        .map_or(AdapterKind::OpenAI, kind_of)
 }
 
 /// The target a subscription login speaks (design doc 05 §2.3), its token from `p`'s grant
@@ -711,10 +880,7 @@ impl Backend {
             Backend::Genai { client, auth } => match target_for(resolved, auth) {
                 Some(t) => Ok(Transport::of(t.kind, t.endpoint.base_url())),
                 None => {
-                    let target = client
-                        .resolve_service_target(resolved.genai.as_str())
-                        .await
-                        .map_err(provider_error)?;
+                    let target = resolve_genai_target(client, resolved).await?;
                     Ok(Transport::of(
                         target.model.adapter_kind,
                         target.endpoint.base_url(),
@@ -770,11 +936,12 @@ impl Backend {
             Backend::Genai { client, auth } => {
                 let GenaiCall {
                     client,
-                    spec,
-                    kind,
+                    mut target,
+                    mut kind,
                     label,
                     limit_auth: _,
                     subscription,
+                    ..
                 } = genai_request(client, resolved, auth).await?;
                 let mut req = req;
                 crate::frame::sanitize_for_wire(&mut req, kind, Some(&label));
@@ -786,12 +953,15 @@ impl Backend {
                     .await
                     .map_err(|e| format!("image downscale failed: {e}"))?;
                 }
-                let (req, _names) = if subscription {
+                let (mut req, _names) = if subscription {
                     let (req, names) = crate::claude_code::global().current().wire.outgoing(req);
                     (req, Some(names))
                 } else {
                     (req, None)
                 };
+                if kind == AdapterKind::OpenAIResp {
+                    reshape_for_responses(&mut req);
+                }
                 let go_key = (resolved.provider.as_deref() == Some("opencode-go"))
                     .then(|| auth.opencode_go_key())
                     .flatten();
@@ -802,20 +972,77 @@ impl Backend {
                 };
                 let opts = thought_connection(reply_cap(opts, resolved), &label);
                 let opts = openrouter_options(resolved, &auth.openrouter, opts);
-                let opts = match &go_key {
+                let mut opts = match &go_key {
                     Some(k) => go_headers(session, k, opts),
                     None => opts,
                 };
-                let resp = client
-                    .exec_chat(spec, req, Some(&opts))
-                    .await
-                    .map_err(|e| {
-                        let e = provider_error(e);
-                        if let Some(n) = crate::compact::overflow_numbers(&e) {
-                            crate::tokens::learn(&resolved.id, bytes, flat, u64::from(n.prompt));
+                opts.reasoning_effort =
+                    resolve_effort_for_wire(resolved, kind, opts.reasoning_effort);
+                let mut retried_responses = false;
+                let mut retried_none = false;
+                let resp = loop {
+                    let can_retry = (!retried_responses && kind == AdapterKind::OpenAI)
+                        || (!retried_none
+                            && matches!(kind, AdapterKind::OpenAI | AdapterKind::OpenAIResp)
+                            && matches!(opts.reasoning_effort, Some(ReasoningEffort::Zero)));
+                    let attempt_req = if can_retry {
+                        req.clone()
+                    } else {
+                        std::mem::take(&mut req)
+                    };
+                    match client
+                        .exec_chat(target.clone(), attempt_req, Some(&opts))
+                        .await
+                    {
+                        Ok(resp) => break resp,
+                        Err(e) => {
+                            let err = provider_error(e);
+                            if !retried_responses
+                                && kind == AdapterKind::OpenAI
+                                && needs_responses_api_error(&err)
+                            {
+                                tracing::info!(
+                                    model = %resolved.id,
+                                    "chat completions rejected with /v1/responses hint; retrying on Responses API"
+                                );
+                                remember_responses_model(resolved);
+                                kind = AdapterKind::OpenAIResp;
+                                target.model = ModelIden::new(
+                                    AdapterKind::OpenAIResp,
+                                    target_model(resolved, AdapterKind::OpenAIResp).to_owned(),
+                                );
+                                reshape_for_responses(&mut req);
+                                opts.reasoning_effort =
+                                    resolve_effort_for_wire(resolved, kind, opts.reasoning_effort);
+                                retried_responses = true;
+                                continue;
+                            }
+                            if !retried_none
+                                && matches!(kind, AdapterKind::OpenAI | AdapterKind::OpenAIResp)
+                                && matches!(opts.reasoning_effort, Some(ReasoningEffort::Zero))
+                                && unsupported_none_effort_error(&err)
+                            {
+                                tracing::info!(
+                                    model = %resolved.id,
+                                    "model rejected reasoning_effort 'none'; retrying with effort omitted"
+                                );
+                                remember_no_none_effort(resolved);
+                                opts.reasoning_effort = None;
+                                retried_none = true;
+                                continue;
+                            }
+                            if let Some(n) = crate::compact::overflow_numbers(&err) {
+                                crate::tokens::learn(
+                                    &resolved.id,
+                                    bytes,
+                                    flat,
+                                    u64::from(n.prompt),
+                                );
+                            }
+                            return Err(err);
                         }
-                        e
-                    })?;
+                    }
+                };
                 if let Some(p) = resp.usage.prompt_tokens {
                     crate::tokens::learn(&id, bytes, flat, u64::try_from(p).unwrap_or(0));
                 }
@@ -928,11 +1155,12 @@ impl Backend {
             Backend::Genai { client, auth } => {
                 let GenaiCall {
                     client,
-                    spec,
-                    kind,
+                    mut target,
+                    mut kind,
                     label,
                     limit_auth,
                     subscription,
+                    ..
                 } = genai_request(client, resolved, auth).await?;
                 let mut req = req;
                 crate::frame::sanitize_for_wire(&mut req, kind, Some(&label));
@@ -948,12 +1176,15 @@ impl Backend {
                 }
                 // An Anthropic subscription call is shaped as Claude Code's
                 // (`claude_code::wire`); the reply gets theuth's tool names back.
-                let (req, names) = if subscription {
+                let (mut req, names) = if subscription {
                     let (req, names) = crate::claude_code::global().current().wire.outgoing(req);
                     (req, Some(names))
                 } else {
                     (req, None)
                 };
+                if kind == AdapterKind::OpenAIResp {
+                    reshape_for_responses(&mut req);
+                }
                 let tap = crate::limits::HeaderTap::with_hub_and_clock(
                     &label,
                     limit_auth,
@@ -965,7 +1196,7 @@ impl Backend {
                 let go_key = (resolved.provider.as_deref() == Some("opencode-go"))
                     .then(|| auth.opencode_go_key())
                     .flatten();
-                let (sink, go_cost): (std::sync::Arc<dyn ChatFrameSink>, _) = match go_key {
+                let (base_sink, go_cost): (std::sync::Arc<dyn ChatFrameSink>, _) = match go_key {
                     Some(_) => {
                         let c = std::sync::Arc::new(GoCost {
                             tap,
@@ -984,59 +1215,172 @@ impl Backend {
                     opts.clone()
                 };
                 let capture_usage = opts.capture_usage != Some(false);
-                let (sink, openai_usage) = if capture_usage && is_openai_chat_adapter(kind) {
-                    let u = std::sync::Arc::new(OpenAiUsageTap {
-                        inner: sink,
-                        usage: parking_lot::Mutex::new(None),
-                    });
-                    (u.clone() as std::sync::Arc<dyn ChatFrameSink>, Some(u))
-                } else {
-                    (sink, None)
-                };
-                let opts = thought_connection(reply_cap(opts, resolved), &label)
-                    .with_raw_frame_sink_arc(sink);
+                let opts = thought_connection(reply_cap(opts, resolved), &label);
                 let opts = openrouter_options(resolved, &auth.openrouter, opts);
-                let opts = match &go_key {
+                let mut opts = match &go_key {
                     Some(k) => go_headers(session, k, opts),
                     None => opts,
                 };
-                client
-                    .exec_chat_stream(spec, req, Some(&opts))
-                    .await
-                    .map(|r| -> EventStream {
-                        Box::pin(r.stream.map(move |mut ev| {
-                            if let (Ok(e), Some(n)) = (&mut ev, &names) {
-                                *e = n.event(std::mem::replace(e, ChatStreamEvent::Start));
-                            }
-                            if let (Ok(ChatStreamEvent::End(end)), Some(u)) =
-                                (&mut ev, &openai_usage)
+                opts.reasoning_effort =
+                    resolve_effort_for_wire(resolved, kind, opts.reasoning_effort);
+                let mut retried_responses = false;
+                let mut retried_none = false;
+                let (buffered, stream, openai_usage) = loop {
+                    let (attempt_sink, openai_usage) =
+                        if capture_usage && is_openai_chat_adapter(kind) {
+                            let u = std::sync::Arc::new(OpenAiUsageTap {
+                                inner: base_sink.clone(),
+                                usage: parking_lot::Mutex::new(None),
+                            });
+                            (u.clone() as std::sync::Arc<dyn ChatFrameSink>, Some(u))
+                        } else {
+                            (base_sink.clone(), None)
+                        };
+                    let attempt_opts = opts.clone().with_raw_frame_sink_arc(attempt_sink);
+                    let can_retry = (!retried_responses && kind == AdapterKind::OpenAI)
+                        || (!retried_none
+                            && matches!(kind, AdapterKind::OpenAI | AdapterKind::OpenAIResp)
+                            && matches!(opts.reasoning_effort, Some(ReasoningEffort::Zero)));
+                    let attempt_req = if can_retry {
+                        req.clone()
+                    } else {
+                        std::mem::take(&mut req)
+                    };
+                    let mut resp = match client
+                        .exec_chat_stream(target.clone(), attempt_req, Some(&attempt_opts))
+                        .await
+                    {
+                        Ok(r) => r,
+                        Err(e) => {
+                            let err = provider_error(e);
+                            if !retried_responses
+                                && kind == AdapterKind::OpenAI
+                                && needs_responses_api_error(&err)
                             {
-                                u.fill(end);
+                                tracing::info!(
+                                    model = %resolved.id,
+                                    "chat completions rejected with /v1/responses hint; retrying on Responses API"
+                                );
+                                remember_responses_model(resolved);
+                                kind = AdapterKind::OpenAIResp;
+                                target.model = ModelIden::new(
+                                    AdapterKind::OpenAIResp,
+                                    target_model(resolved, AdapterKind::OpenAIResp).to_owned(),
+                                );
+                                reshape_for_responses(&mut req);
+                                opts.reasoning_effort =
+                                    resolve_effort_for_wire(resolved, kind, opts.reasoning_effort);
+                                retried_responses = true;
+                                continue;
                             }
-                            if let (Ok(ChatStreamEvent::End(end)), Some(c)) = (&mut ev, &go_cost) {
-                                c.fill(end);
-                            }
-                            if let Ok(ChatStreamEvent::End(end)) = &ev
-                                && let Some(p) =
-                                    end.captured_usage.as_ref().and_then(|u| u.prompt_tokens)
+                            if !retried_none
+                                && matches!(kind, AdapterKind::OpenAI | AdapterKind::OpenAIResp)
+                                && matches!(opts.reasoning_effort, Some(ReasoningEffort::Zero))
+                                && unsupported_none_effort_error(&err)
                             {
+                                tracing::info!(
+                                    model = %resolved.id,
+                                    "model rejected reasoning_effort 'none'; retrying with effort omitted"
+                                );
+                                remember_no_none_effort(resolved);
+                                opts.reasoning_effort = None;
+                                retried_none = true;
+                                continue;
+                            }
+                            if let Some(n) = crate::compact::overflow_numbers(&err) {
                                 crate::tokens::learn(
-                                    &id,
+                                    &resolved.id,
                                     bytes,
                                     flat,
-                                    u64::try_from(p).unwrap_or(0),
+                                    u64::from(n.prompt),
                                 );
                             }
-                            ev.map_err(provider_error)
-                        }))
-                    })
-                    .map_err(|e| {
-                        let e = provider_error(e);
-                        if let Some(n) = crate::compact::overflow_numbers(&e) {
+                            return Err(err);
+                        }
+                    };
+                    if !can_retry {
+                        break (Vec::new(), resp.stream, openai_usage);
+                    }
+                    // `EventSourceStream` emits a synthetic `ChatStreamEvent::Start` before
+                    // polling the underlying HTTP stream, so HTTP 400 errors arrive right
+                    // after `Start`. Drain past `Start` while a fallback retry is possible.
+                    let mut buffered: Vec<Result<ChatStreamEvent, String>> = Vec::new();
+                    let first_err = loop {
+                        match resp.stream.next().await {
+                            Some(Ok(ev @ ChatStreamEvent::Start)) => buffered.push(Ok(ev)),
+                            Some(Ok(ev)) => {
+                                buffered.push(Ok(ev));
+                                break None;
+                            }
+                            Some(Err(e)) => break Some(provider_error(e)),
+                            None => break None,
+                        }
+                    };
+                    if let Some(err) = first_err {
+                        if !retried_responses
+                            && kind == AdapterKind::OpenAI
+                            && needs_responses_api_error(&err)
+                        {
+                            tracing::info!(
+                                model = %resolved.id,
+                                "chat completions stream rejected with /v1/responses hint; retrying on Responses API"
+                            );
+                            remember_responses_model(resolved);
+                            kind = AdapterKind::OpenAIResp;
+                            target.model = ModelIden::new(
+                                AdapterKind::OpenAIResp,
+                                target_model(resolved, AdapterKind::OpenAIResp).to_owned(),
+                            );
+                            reshape_for_responses(&mut req);
+                            opts.reasoning_effort =
+                                resolve_effort_for_wire(resolved, kind, opts.reasoning_effort);
+                            retried_responses = true;
+                            continue;
+                        }
+                        if !retried_none
+                            && matches!(kind, AdapterKind::OpenAI | AdapterKind::OpenAIResp)
+                            && matches!(opts.reasoning_effort, Some(ReasoningEffort::Zero))
+                            && unsupported_none_effort_error(&err)
+                        {
+                            tracing::info!(
+                                model = %resolved.id,
+                                "model stream rejected reasoning_effort 'none'; retrying with effort omitted"
+                            );
+                            remember_no_none_effort(resolved);
+                            opts.reasoning_effort = None;
+                            retried_none = true;
+                            continue;
+                        }
+                        if let Some(n) = crate::compact::overflow_numbers(&err) {
                             crate::tokens::learn(&resolved.id, bytes, flat, u64::from(n.prompt));
                         }
-                        e
-                    })
+                        buffered.push(Err(err));
+                    }
+                    break (buffered, resp.stream, openai_usage);
+                };
+                let mapped = stream.map(move |ev| ev.map_err(provider_error));
+                let full: EventStream = if buffered.is_empty() {
+                    Box::pin(mapped)
+                } else {
+                    Box::pin(futures::stream::iter(buffered).chain(mapped))
+                };
+                Ok(Box::pin(full.map(move |mut ev| {
+                    if let (Ok(e), Some(n)) = (&mut ev, &names) {
+                        *e = n.event(std::mem::replace(e, ChatStreamEvent::Start));
+                    }
+                    if let (Ok(ChatStreamEvent::End(end)), Some(u)) = (&mut ev, &openai_usage) {
+                        u.fill(end);
+                    }
+                    if let (Ok(ChatStreamEvent::End(end)), Some(c)) = (&mut ev, &go_cost) {
+                        c.fill(end);
+                    }
+                    if let Ok(ChatStreamEvent::End(end)) = &ev
+                        && let Some(p) = end.captured_usage.as_ref().and_then(|u| u.prompt_tokens)
+                    {
+                        crate::tokens::learn(&id, bytes, flat, u64::try_from(p).unwrap_or(0));
+                    }
+                    ev
+                })))
             }
         }
     }
@@ -1045,7 +1389,9 @@ impl Backend {
 /// Resolved genai dispatch parameters for [`Backend::stream`].
 struct GenaiCall<'a> {
     client: &'a Client,
+    #[cfg_attr(not(test), allow(dead_code))]
     spec: ModelSpec,
+    target: ServiceTarget,
     kind: AdapterKind,
     label: String,
     limit_auth: &'static str,
@@ -1097,6 +1443,33 @@ pub(crate) fn default_keep_warm_for_auth(
     !auth.login("anthropic")
 }
 
+/// Resolve a built-in genai model through `client`, upgrading first-party
+/// OpenAI (`api.openai.com`) reasoning / GPT-5+ / GPT-6+ / o-series / Astra
+/// models (and any model remembered after a 400 `/v1/responses` hint) from
+/// Chat Completions (`AdapterKind::OpenAI`) to Responses (`AdapterKind::OpenAIResp`).
+/// ChatGPT/Codex OAuth targets are already `OpenAIResp` and stay untouched;
+/// third-party OpenAI-compatible gateways stay `OpenAI` unless remembered.
+async fn resolve_genai_target(
+    client: &Client,
+    resolved: &Resolved,
+) -> Result<ServiceTarget, String> {
+    let mut target = client
+        .resolve_service_target(resolved.genai.as_str())
+        .await
+        .map_err(provider_error)?;
+    if target.model.adapter_kind == AdapterKind::OpenAI
+        && (responses_remembered(resolved)
+            || (openai_api_host(target.endpoint.base_url())
+                && openai_prefers_responses(resolved)))
+    {
+        target.model = ModelIden::new(
+            AdapterKind::OpenAIResp,
+            target_model(resolved, AdapterKind::OpenAIResp).to_owned(),
+        );
+    }
+    Ok(target)
+}
+
 /// The client and spec `stream` sends, with the existing limits attribution,
 /// and whether the call goes out on an Anthropic subscription — the kind's own
 /// (`supervisor::client`'s resolver swaps in its bearer) or an account instance's.
@@ -1135,14 +1508,15 @@ async fn genai_request<'a>(
             let subscription = account.is_some()
                 && t.kind == AdapterKind::Anthropic
                 && matches!(t.auth, AuthData::RequestOverride { .. });
+            let target = ServiceTarget {
+                endpoint: t.endpoint,
+                auth: t.auth,
+                model: ModelIden::new(t.kind, target_model(resolved, t.kind).to_owned()),
+            };
             Ok(GenaiCall {
                 client: crate::supervisor::protocol_client()?,
-                spec: ServiceTarget {
-                    endpoint: t.endpoint,
-                    auth: t.auth,
-                    model: ModelIden::new(t.kind, target_model(resolved, t.kind).to_owned()),
-                }
-                .into(),
+                spec: target.clone().into(),
+                target,
                 kind: t.kind,
                 label,
                 limit_auth,
@@ -1150,17 +1524,15 @@ async fn genai_request<'a>(
             })
         }
         None => {
-            let target = client
-                .resolve_service_target(resolved.genai.as_str())
-                .await
-                .map_err(provider_error)?;
+            let target = resolve_genai_target(client, resolved).await?;
             let kind = target.model.adapter_kind;
             Ok(GenaiCall {
                 client,
-                spec: resolved.genai.as_str().into(),
+                spec: target.clone().into(),
+                limit_auth: crate::limits::auth_mode(kind, &target.auth, auth.login("xai")),
+                target,
                 kind,
                 label: connection_label(resolved, kind),
-                limit_auth: crate::limits::auth_mode(kind, &target.auth, auth.login("xai")),
                 subscription: kind == AdapterKind::Anthropic && auth.login("anthropic"),
             })
         }
@@ -2887,5 +3259,467 @@ mod tests {
         }
 
         shutdown.cancel();
+    }
+
+    #[tokio::test]
+    async fn openai_api_key_routes_reasoning_models_to_responses_and_chat_models_to_chat() {
+        let scratch = crate::test_dir("openai-responses-routing");
+        let vault = std::sync::Arc::new(
+            secrets::Vault::open(scratch.path(), secrets::KeyStore::File)
+                .await
+                .unwrap(),
+        );
+        vault.set("openai", "sk-test-openai", None, "test").await.unwrap();
+        let auth = Auth::stub(scratch.path());
+        auth.set_vault(Some(vault));
+        let shared = crate::supervisor::client(auth.clone()).unwrap();
+        let backend = Backend::Genai {
+            client: shared.clone(),
+            auth: auth.clone(),
+        };
+        let cat = catalog();
+
+        for (id, want_kind, want_transport) in [
+            (
+                "openai/gpt-6.3-astra",
+                AdapterKind::OpenAIResp,
+                Transport::OpenAiResp,
+            ),
+            (
+                "openai/gpt-5.4",
+                AdapterKind::OpenAIResp,
+                Transport::OpenAiResp,
+            ),
+            ("openai/o3", AdapterKind::OpenAIResp, Transport::OpenAiResp),
+            (
+                "openai/gpt-6.9-astra-preview",
+                AdapterKind::OpenAIResp,
+                Transport::OpenAiResp,
+            ),
+            (
+                "openai/gpt-4o-mini",
+                AdapterKind::OpenAI,
+                Transport::OpenAiLike,
+            ),
+        ] {
+            let resolved = cat.resolve(id, &|_| true).unwrap();
+            let call = genai_request(&shared, &resolved, &auth).await.unwrap();
+            assert_eq!(call.kind, want_kind, "{id}");
+            assert_eq!(call.target.model.adapter_kind, want_kind, "{id}");
+            assert_eq!(call.target.endpoint.base_url(), OPENAI_API, "{id}");
+            assert!(
+                matches!(&call.target.auth, AuthData::Key(k) if k == "sk-test-openai"),
+                "{id}: {:?}",
+                call.target.auth
+            );
+            assert_eq!(
+                backend.transport(&resolved).await.unwrap(),
+                want_transport,
+                "{id}"
+            );
+        }
+
+        // Explicit `openai_resp::` namespace also resolves the `openai` vault key.
+        let direct = shared
+            .resolve_service_target("openai_resp::gpt-6.3-astra")
+            .await
+            .unwrap();
+        assert_eq!(direct.model.adapter_kind, AdapterKind::OpenAIResp);
+        assert!(matches!(&direct.auth, AuthData::Key(k) if k == "sk-test-openai"));
+
+        // Third-party gateway stays Chat Completions even for a reasoning model slug.
+        let (gw_target, gw_transport) =
+            gateway_route("https://gateway.example/v1/", None, "gpt-6.3-astra", None).await;
+        assert_eq!(gw_target.model.adapter_kind, AdapterKind::OpenAI);
+        assert_eq!(gw_transport, Transport::OpenAiLike);
+    }
+
+    #[test]
+    fn effort_off_mapping_respects_catalog_and_adapters() {
+        let cat = catalog();
+        let r = |id: &str| cat.resolve(id, &|_| true).unwrap();
+
+        // Models without `"none"` clamp to lowest supported (`minimal` / `low`) or omit.
+        assert!(matches!(
+            resolve_effort_for_wire(
+                &r("openai/gpt-6.3-astra"),
+                AdapterKind::OpenAIResp,
+                Some(ReasoningEffort::Zero)
+            ),
+            Some(ReasoningEffort::Low)
+        ));
+        assert!(matches!(
+            resolve_effort_for_wire(
+                &r("openai/gpt-6.3-astra"),
+                AdapterKind::OpenAIResp,
+                Some(ReasoningEffort::High)
+            ),
+            Some(ReasoningEffort::High)
+        ));
+        assert!(matches!(
+            resolve_effort_for_wire(
+                &r("openai/gpt-5"),
+                AdapterKind::OpenAIResp,
+                Some(ReasoningEffort::Zero)
+            ),
+            Some(ReasoningEffort::Minimal)
+        ));
+        assert!(matches!(
+            resolve_effort_for_wire(
+                &r("openai/gpt-5.4"),
+                AdapterKind::OpenAIResp,
+                Some(ReasoningEffort::Zero)
+            ),
+            Some(ReasoningEffort::Zero)
+        ));
+        assert!(
+            resolve_effort_for_wire(
+                &r("openai/gpt-5.4-pro"),
+                AdapterKind::OpenAIResp,
+                Some(ReasoningEffort::Zero)
+            )
+            .is_none()
+        );
+        assert!(
+            resolve_effort_for_wire(
+                &r("openai/gpt-4o-mini"),
+                AdapterKind::OpenAI,
+                Some(ReasoningEffort::Zero)
+            )
+            .is_none()
+        );
+
+        // Unlisted model keeps Zero until a runtime 400 triggers fallback.
+        let unlisted = Resolved {
+            id: "openai/unlisted-model-effort-test".into(),
+            genai: "openai::unlisted-model-effort-test".into(),
+            provider: Some("openai".into()),
+            model: None,
+        };
+        assert!(matches!(
+            resolve_effort_for_wire(
+                &unlisted,
+                AdapterKind::OpenAIResp,
+                Some(ReasoningEffort::Zero)
+            ),
+            Some(ReasoningEffort::Zero)
+        ));
+
+        // Non-OpenAI adapters keep `Zero` untouched (Anthropic `disabled`, Ollama `think: false`).
+        assert!(matches!(
+            resolve_effort_for_wire(
+                &r("anthropic/claude-opus-5-5"),
+                AdapterKind::Anthropic,
+                Some(ReasoningEffort::Zero)
+            ),
+            Some(ReasoningEffort::Zero)
+        ));
+    }
+
+    #[tokio::test]
+    async fn chat_completions_400_use_responses_retries_on_responses_and_remembers() {
+        use wiremock::matchers::path;
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(400).set_body_json(serde_json::json!({
+                "error": {
+                    "message": "Function tools with reasoning_effort are not supported for gpt-6.3-astra in /v1/chat/completions. To use function tools, use /v1/responses or set reasoning_effort to 'none'.",
+                    "type": "invalid_request_error"
+                }
+            })))
+            .mount(&server)
+            .await;
+        let resp_sse = concat!(
+            "event: response.output_text.delta\n",
+            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\n",
+            "event: response.completed\n",
+            "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\",\"usage\":{\"input_tokens\":10,\"output_tokens\":2,\"total_tokens\":12}}}\n\n",
+        );
+        Mock::given(method("POST"))
+            .and(path("/v1/responses"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(resp_sse, "text/event-stream"))
+            .mount(&server)
+            .await;
+
+        let dir = crate::test_dir("responses-400-fallback");
+        let auth = Auth::stub(dir.path());
+        auth.gateways.write().unwrap().insert(
+            "resp-gw".into(),
+            Gateway {
+                base_url: format!("{}/v1/", server.uri()),
+                key: "gw-key".into(),
+                runtime: None,
+                protocol: None,
+            },
+        );
+        let backend = Backend::Genai {
+            client: Client::new().unwrap(),
+            auth,
+        };
+        let resolved = Resolved {
+            id: "resp-gw/gpt-6.3-astra-fallback-test".into(),
+            genai: "resp-gw::gpt-6.3-astra-fallback-test".into(),
+            provider: Some("resp-gw".into()),
+            model: None,
+        };
+        assert_eq!(
+            backend.transport(&resolved).await.unwrap(),
+            Transport::OpenAiLike
+        );
+
+        let tool = genai::chat::Tool::new("ping")
+            .with_description("Ping tool")
+            .with_schema(serde_json::json!({"type": "object", "properties": {}}));
+        let req = ChatRequest::new(vec![ChatMessage::user("hi")])
+            .with_system("be concise")
+            .with_tools(vec![tool.clone()]);
+        let opts = ChatOptions::default()
+            .with_reasoning_effort(ReasoningEffort::High)
+            .with_capture_content(true);
+
+        let mut s = backend
+            .stream(&resolved, req, &opts, SessionId::new())
+            .await
+            .expect("400 should trigger Responses fallback");
+        let mut got_end = false;
+        while let Some(ev) = s.next().await {
+            if let ChatStreamEvent::End(_) = ev.expect("stream event") {
+                got_end = true;
+            }
+        }
+        assert!(got_end, "expected StreamEnd from Responses fallback");
+
+        // Remembered for the process lifetime: transport is now OpenAiResp.
+        assert_eq!(
+            backend.transport(&resolved).await.unwrap(),
+            Transport::OpenAiResp
+        );
+
+        let reqs = server.received_requests().await.unwrap();
+        assert_eq!(reqs.len(), 2, "expected chat/completions then responses");
+        assert_eq!(reqs[0].url.path(), "/v1/chat/completions");
+        assert_eq!(reqs[1].url.path(), "/v1/responses");
+        let resp_body: serde_json::Value = serde_json::from_slice(&reqs[1].body).unwrap();
+        assert_eq!(resp_body["reasoning"]["effort"], "high", "{resp_body}");
+        assert_eq!(resp_body["instructions"], "", "{resp_body}");
+        assert_eq!(resp_body["input"][0]["role"], "system", "{resp_body}");
+        assert!(resp_body["tools"].is_array(), "{resp_body}");
+
+        // Second call goes straight to /v1/responses without touching /v1/chat/completions.
+        let req2 = ChatRequest::new(vec![ChatMessage::user("again")])
+            .with_system("be concise")
+            .with_tools(vec![tool]);
+        let mut s2 = backend
+            .stream(&resolved, req2, &opts, SessionId::new())
+            .await
+            .expect("remembered Responses route");
+        while let Some(ev) = s2.next().await {
+            ev.expect("stream2 event");
+        }
+        let reqs = server.received_requests().await.unwrap();
+        assert_eq!(reqs.len(), 3, "second call should hit /v1/responses directly");
+        assert_eq!(reqs[2].url.path(), "/v1/responses");
+    }
+
+    #[tokio::test]
+    async fn unsupported_none_effort_400_retries_with_effort_omitted_and_remembers() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use wiremock::matchers::path;
+
+        let server = MockServer::start().await;
+        let seen = std::sync::Arc::new(parking_lot::Mutex::new(Vec::<serde_json::Value>::new()));
+        let seen_clone = seen.clone();
+        let attempt = std::sync::Arc::new(AtomicUsize::new(0));
+        let attempt_clone = attempt.clone();
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(move |req: &wiremock::Request| {
+                let body: serde_json::Value = serde_json::from_slice(&req.body).unwrap();
+                seen_clone.lock().push(body.clone());
+                let n = attempt_clone.fetch_add(1, Ordering::SeqCst);
+                if body.get("reasoning_effort").and_then(|v| v.as_str()) == Some("none") {
+                    ResponseTemplate::new(400).set_body_json(serde_json::json!({
+                        "error": {
+                            "message": "'reasoning_effort' does not support 'none' with this model. Supported values are: 'low', 'medium', 'high', and 'xhigh'."
+                        }
+                    }))
+                } else {
+                    let sse = format!(
+                        "data: {{\"id\":\"c{n}\",\"choices\":[{{\"index\":0,\"delta\":{{\"content\":\"ok\"}},\"finish_reason\":\"stop\"}}]}}\n\ndata: [DONE]\n\n"
+                    );
+                    ResponseTemplate::new(200).set_body_raw(sse, "text/event-stream")
+                }
+            })
+            .mount(&server)
+            .await;
+
+        let dir = crate::test_dir("none-effort-400-fallback");
+        let auth = Auth::stub(dir.path());
+        auth.gateways.write().unwrap().insert(
+            "none-gw".into(),
+            Gateway {
+                base_url: format!("{}/v1/", server.uri()),
+                key: "gw-key".into(),
+                runtime: None,
+                protocol: None,
+            },
+        );
+        let backend = Backend::Genai {
+            client: Client::new().unwrap(),
+            auth,
+        };
+        let resolved = Resolved {
+            id: "none-gw/no-none-effort-test".into(),
+            genai: "none-gw::no-none-effort-test".into(),
+            provider: Some("none-gw".into()),
+            model: None,
+        };
+
+        let opts = ChatOptions::default().with_reasoning_effort(ReasoningEffort::Zero);
+        let mut s = backend
+            .stream(
+                &resolved,
+                ChatRequest::new(vec![ChatMessage::user("hi")]),
+                &opts,
+                SessionId::new(),
+            )
+            .await
+            .expect("400 should trigger effort-omitted retry");
+        while let Some(ev) = s.next().await {
+            ev.expect("stream event");
+        }
+        {
+            let bodies = seen.lock();
+            assert_eq!(bodies.len(), 2);
+            assert_eq!(bodies[0]["reasoning_effort"], "none");
+            assert!(
+                bodies[1].get("reasoning_effort").is_none(),
+                "retry must omit reasoning_effort: {}",
+                bodies[1]
+            );
+        }
+
+        // Second call remembers and omits `reasoning_effort` on the first try.
+        let mut s2 = backend
+            .stream(
+                &resolved,
+                ChatRequest::new(vec![ChatMessage::user("again")]),
+                &opts,
+                SessionId::new(),
+            )
+            .await
+            .expect("remembered no-none model");
+        while let Some(ev) = s2.next().await {
+            ev.expect("stream2 event");
+        }
+        let bodies = seen.lock();
+        assert_eq!(bodies.len(), 3);
+        assert!(bodies[2].get("reasoning_effort").is_none(), "{}", bodies[2]);
+    }
+
+    #[tokio::test]
+    #[ignore = "live network check against api.openai.com using local vault/env key"]
+    async fn live_probe_gpt_6_3_astra_responses_and_effort_off() {
+        use genai::chat::Tool;
+
+        let data_dir = std::env::var_os("THEUTH_DATA_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| {
+                std::env::var_os("HOME")
+                    .map(std::path::PathBuf::from)
+                    .expect("HOME")
+                    .join(".theuth")
+            });
+        let key_store = if std::env::var_os("THEUTH_PROBE_KEYCHAIN").is_some() {
+            secrets::KeyStore::Auto
+        } else {
+            secrets::KeyStore::File
+        };
+        let vault = match secrets::Vault::open(&data_dir, key_store).await {
+            Ok(v) => Some(std::sync::Arc::new(v)),
+            Err(e) => {
+                eprintln!("[astra-probe] vault not opened ({e}); falling back to env");
+                None
+            }
+        };
+        let gateways = crate::providers::load(&data_dir, vault.as_deref());
+        let mut auth = Auth::stub(&data_dir);
+        auth.oauth = oauth::Store::new(&data_dir)
+            .with_grants(vault.clone().map(|v| v as std::sync::Arc<dyn oauth::Grants>));
+        auth.set_vault(vault);
+        *auth.gateways.write().unwrap() = gateways;
+        *auth.instances.write().unwrap() = crate::providers::accounts(&data_dir);
+
+        let has_key = auth.key("openai").is_some()
+            || std::env::var_os("OPENAI_API_KEY").is_some_and(|v| !v.is_empty());
+        let has_login = auth.login("openai");
+        eprintln!("[astra-probe] openai has_key={has_key} has_login={has_login}");
+        assert!(
+            has_key || has_login,
+            "no OpenAI API key in vault/env and no OpenAI login"
+        );
+
+        let catalog = models::Catalog::load(&data_dir);
+        let configured = crate::supervisor::configured(auth.clone());
+        let resolved = catalog
+            .resolve("openai/gpt-6.3-astra", &*configured)
+            .expect("resolve openai/gpt-6.3-astra");
+        let client = crate::supervisor::client(auth.clone()).expect("build genai client");
+        let backend = Backend::for_model(&resolved, &client, &auth);
+        let transport = backend.transport(&resolved).await.expect("transport");
+        eprintln!(
+            "[astra-probe] model={} transport={:?}",
+            resolved.id, transport
+        );
+        assert_eq!(transport, Transport::OpenAiResp);
+
+        let tools = vec![
+            Tool::new("echo_probe")
+                .with_description("Echoes a short string.")
+                .with_schema(serde_json::json!({
+                    "type": "object",
+                    "properties": { "text": { "type": "string" } },
+                    "required": ["text"]
+                })),
+        ];
+
+        for (label, effort) in [
+            ("effort=high", ReasoningEffort::High),
+            ("effort=off", ReasoningEffort::Zero),
+        ] {
+            let history = vec![ChatMessage::user("Reply with the single word: OK")];
+            let frame = crate::frame::Frame {
+                tools: &tools,
+                system: "Be concise.",
+                head: None,
+                history: &history,
+                trailer: None,
+                vision: true,
+                strip_reasoning: false,
+                max_tokens: Some(1024),
+            };
+            let session = SessionId::new();
+            let (req, opts) = frame.request(transport, session, Some(effort));
+            let mut s = backend
+                .stream(&resolved, req, &opts, session)
+                .await
+                .unwrap_or_else(|e| panic!("[astra-probe] {label} failed: {e}"));
+            let mut got_end = None;
+            while let Some(ev) = s.next().await {
+                if let ChatStreamEvent::End(end) =
+                    ev.unwrap_or_else(|e| panic!("[astra-probe] {label} stream err: {e}"))
+                {
+                    got_end = Some(end);
+                }
+            }
+            let end = got_end.unwrap_or_else(|| panic!("[astra-probe] {label} ended without End"));
+            eprintln!(
+                "[astra-probe] {label} http=200 text={:?} usage={:?}",
+                end.captured_texts().map(|t| t.concat()),
+                end.captured_usage
+            );
+        }
     }
 }

@@ -10,6 +10,7 @@ import * as tilesOpen from '@/components/tiles/open'
 import { EMPTY, NO_PICK, useDraftTarget, useDrafts } from '@/lib/drafts'
 import type { Api } from '@/rpc/bindings/client'
 import { useConnection } from '@/store/connection'
+import { phone } from './test-rotate'
 import { approvalsChoice, setApprovalsLevel } from './approvals-level'
 import type { TailContextReading } from './ContextMeter'
 import {
@@ -865,5 +866,27 @@ test('ContextButtonView on mobile opens a bottom Sheet and shows touch-visible l
     expect(onAction).toHaveBeenCalledWith({ compact: 'cut' })
   } finally {
     window.matchMedia = origMatchMedia
+  }
+})
+
+test('rotating a phone portrait -> landscape -> portrait with the Context popover body open keeps ContextActions hooks stable (useTouchLayout, not the short-circuited pair)', async () => {
+  const view = phone({ w: 390, h: 844 })
+  const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+  try {
+    host = document.createElement('div')
+    document.body.append(host)
+    root = createRoot(host)
+    const reading = { used: 128_000, limit: 200_000, pct: 64, cache: null, estimated: false }
+    act(() => root!.render(h(ContextPopoverBody, { reading, onAction: () => undefined })))
+    const snap = () => host!.querySelector('[data-compact-style="snap"]')
+    expect(snap()).not.toBeNull()
+    for (const [w, h] of [[844, 390], [390, 844], [844, 390], [390, 844]] as const) {
+      await view.rotate(w, h)
+      expect(snap(), `${w}x${h}`).not.toBeNull()
+    }
+    expect(errors.mock.calls.flat().join('\n')).not.toMatch(/hooks/i)
+  } finally {
+    errors.mockRestore()
+    view.restore()
   }
 })

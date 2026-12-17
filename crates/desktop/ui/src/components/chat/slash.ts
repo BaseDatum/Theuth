@@ -7,8 +7,9 @@ import { gitUrl, mcpEntry } from '@/lib/mcpEntry'
 import { queryKeys } from '@/lib/rpc'
 import { openSearch } from '@/lib/search'
 import { LOCAL, hasLocal, useEngines } from '@/link/engines'
+import { mirroredParent } from '@/lib/remote-roots'
 import type { Api } from '@/rpc/bindings/client'
-import type { CommunicationState } from "@/rpc/bindings/method.agent.output"
+import type { CommunicationState, SessionSummary } from "@/rpc/bindings/method.agent.output"
 import type { HarnessCommand } from "@/rpc/bindings/method.agent.output"
 import type { CompactStyle } from "@/rpc/bindings/method.agent.output"
 import type { SyncResult } from "@/rpc/bindings/method.agent.output"
@@ -798,10 +799,13 @@ export async function run(line: string, ctx: Ctx): Promise<void> {
       need(session)
       toast('Subagents are listed under this chat in the sidebar')
       return
-    case '/parent':
-      if (!ctx.parent) throw new Error('this is the top-level session')
-      await navigate({ to: '/c/$session', params: { session: ctx.parent } })
+    case '/parent': {
+      // A mirrored remote root has no `parent` of its own: its parent is the chat its proxy nests under (lib/remote-roots).
+      const parent = ctx.parent || (session ? mirroredParent(session, active().qc.getQueryData<SessionSummary[]>(queryKeys.sessions) ?? []) : null)
+      if (!parent) throw new Error('this is the top-level session')
+      await navigate({ to: '/c/$session', params: { session: parent } })
       return
+    }
     case '/take': {
       const o = await api.session_take(need(session), 'user')
       toast(`session continues here (epoch ${o.epoch})`)
