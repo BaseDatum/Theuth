@@ -186,7 +186,7 @@ async fn search_refused_by_the_tenant_says_so() {
     assert_eq!(err.status(), Some(403));
     let msg = err.user_message();
     assert!(
-        msg.contains("refused access")
+        msg.contains("refused this request")
             && msg.contains("Forbidden")
             && msg.contains("file search is not permitted"),
         "{msg}"

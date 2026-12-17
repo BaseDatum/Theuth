@@ -727,7 +727,7 @@ async fn org_403_on_direct_reports_tells_the_user() {
     assert_eq!(err.status(), Some(403));
     let msg = err.user_message();
     assert!(
-        msg.contains("Authorization_RequestDenied") && msg.contains("refused access"),
+        msg.contains("Authorization_RequestDenied") && msg.contains("refused this request"),
         "{msg}"
     );
 }

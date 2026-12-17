@@ -291,7 +291,7 @@ async fn search_403_says_access_is_refused() {
         }
         other => panic!("expected Http, got {other:?}"),
     }
-    assert!(err.user_message().contains("refused access"));
+    assert!(err.user_message().contains("refused this request"));
 }
 
 #[tokio::test]
@@ -306,7 +306,11 @@ async fn read_returns_plain_text_body_and_attachments() {
                 .iter()
                 .map(|v| v.to_str().unwrap().to_owned())
                 .collect();
-            assert!(prefer.iter().any(|p| p == "outlook.body-content-type=\"text\""), "{prefer:?}");
+            // One joined `Prefer` header (CONTRACT.md §2): look for the preference among its values.
+            assert!(
+                prefer.iter().flat_map(|p| p.split(", ")).any(|p| p == "outlook.body-content-type=\"text\""),
+                "{prefer:?}"
+            );
             for f in ["Body", "CcRecipients", "SentDateTime", "Importance"] {
                 assert!(select_of(r).contains(f), "$select lacks {f}");
             }
