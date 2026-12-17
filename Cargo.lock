@@ -9222,6 +9222,8 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "tokio",
+ "tools",
  "umya-spreadsheet",
  "zip 9.9.0",
 ]
