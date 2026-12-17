@@ -26,6 +26,10 @@ pub enum ExportFormat {
     Pdf,
     /// `.zip` bundle with PDF, rewritten Markdown, original images, rendered diagrams & tables, and a manifest.
     Bundle,
+    /// Word `.docx`: headings, lists, tables, code and links kept; diagrams and images as pictures.
+    Docx,
+    /// PowerPoint `.pptx`: a title slide, then one slide per `#`/`##` section.
+    Pptx,
 }
 
 /// A diagram the client rendered: the SVG of the `json-render` fence in block `id`.
@@ -978,10 +982,13 @@ impl State {
                 .export_bundle(m, scratch, snapshot_live, crate::MAX_BYTES)
                 .await;
         }
+        if matches!(m.format, ExportFormat::Docx | ExportFormat::Pptx) {
+            return self.export_office(m, scratch, snapshot_live).await;
+        }
         let (ext, content) = match m.format {
             ExportFormat::Markdown => ("md", m.markdown.clone()),
             ExportFormat::Pdf => ("pdf", self.print_source(&m, scratch, snapshot_live).await?),
-            ExportFormat::Bundle => unreachable!(),
+            ExportFormat::Bundle | ExportFormat::Docx | ExportFormat::Pptx => unreachable!(),
         };
         let Some(dest) = m.dest else {
             let args = ShowArgs {
@@ -1018,7 +1025,7 @@ impl State {
                     .map_err(|d| format!("compile failed\n{}", pdf::format_diags(&d)))?;
                 (out.pdf, Some(out.pages), out.warnings)
             }
-            ExportFormat::Bundle => unreachable!(),
+            ExportFormat::Bundle | ExportFormat::Docx | ExportFormat::Pptx => unreachable!(),
         };
         if let Some(parent) = dest.parent() {
             tokio::fs::create_dir_all(parent)
@@ -1034,6 +1041,105 @@ impl State {
             ..ExportResult::default()
         })
     }
+
+    /// Word / PowerPoint: the PDF print source (diagrams as pictures, note images resolved into
+    /// `scratch`), its pictures read back as PNG/JPEG (SVG rasterised) and handed to
+    /// [`office_export`] by the path the markdown names.
+    async fn export_office(
+        &self,
+        m: ExportDoc,
+        scratch: &Path,
+        snapshot_live: bool,
+    ) -> Result<ExportResult, String> {
+        let source = self.print_source(&m, scratch, snapshot_live).await?;
+        let md = strip_front_matter(&source).to_owned();
+        let pictures = office_pictures(&md, scratch).await;
+        let (format, title) = (m.format, m.title.clone());
+        let bytes = tokio::task::spawn_blocking(move || {
+            let assets: Vec<_> = pictures
+                .iter()
+                .map(|(name, bytes)| office_export::Asset { name, bytes })
+                .collect();
+            if format == ExportFormat::Docx {
+                office_export::markdown_to_docx(&title, &md, &assets)
+            } else {
+                office_export::markdown_to_pptx(&title, &md, &assets)
+            }
+        })
+        .await
+        .map_err(|e| format!("export task: {e}"))??;
+        let ext = if m.format == ExportFormat::Docx { "docx" } else { "pptx" };
+        let Some(dest) = m.dest else {
+            create_dir(scratch).await?;
+            let name = format!("{}.{ext}", file_stem(&m.title));
+            let path = scratch.join(&name);
+            write(&path, &bytes).await?;
+            let args = ShowArgs {
+                path: Some(path),
+                name: Some(name),
+                title: Some(m.title),
+                ..ShowArgs::default()
+            };
+            let (session, call_id) = m
+                .record
+                .unwrap_or_else(|| (EXPORT_SESSION, format!("export-{}", uuid::Uuid::now_v7())));
+            let prov = crate::store::Provenance {
+                source_doc: m.doc,
+                notebook: None,
+            };
+            let s = self
+                .show_with_provenance(session, call_id, args, false, prov)
+                .await?;
+            return Ok(ExportResult {
+                artifact_id: Some(s.artifact.id),
+                call_id: Some(s.artifact.call_id),
+                warnings: s.receipt.warnings,
+                ..ExportResult::default()
+            });
+        };
+        if let Some(parent) = dest.parent() {
+            tokio::fs::create_dir_all(parent)
+                .await
+                .map_err(|e| format!("{}: {e}", parent.display()))?;
+        }
+        platform::files::write_private(&dest, &bytes)
+            .map_err(|e| format!("{}: {e}", dest.display()))?;
+        Ok(ExportResult {
+            path: Some(dest),
+            ..ExportResult::default()
+        })
+    }
+}
+
+/// The pictures `md` (a print source) embeds from `scratch`, keyed by the destination as written:
+/// PNG and JPEG as they are, SVG rasterised to PNG. Anything else, or outside `scratch`, is left
+/// out and prints as `[image: …]`.
+async fn office_pictures(md: &str, scratch: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut out: Vec<(String, Vec<u8>)> = Vec::new();
+    for img in find_markdown_images(md) {
+        let url = img.dest_url;
+        let path = Path::new(&url);
+        if out.iter().any(|(n, _)| *n == url)
+            || !path.is_absolute()
+            || !path.starts_with(scratch)
+            || path.components().any(|c| matches!(c, Component::ParentDir))
+        {
+            continue;
+        }
+        let Ok(bytes) = tokio::fs::read(path).await else {
+            continue;
+        };
+        let bytes = if inline::has_svg_root(&bytes) {
+            match tokio::task::spawn_blocking(move || crate::svg::rasterize(&bytes)).await {
+                Ok(Ok(r)) => r.png,
+                _ => continue,
+            }
+        } else {
+            bytes
+        };
+        out.push((url, bytes));
+    }
+    out
 }
 
 #[cfg(test)]

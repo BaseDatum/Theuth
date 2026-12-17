@@ -12,6 +12,15 @@ description = "Markdown (theuth notes and boards) to Word .docx and PowerPoint .
 pulldown-cmark = { workspace = true }
 docx-rs = "0.4.22"
 ppt-rs = { version = "0.2.39", default-features = false, features = ["pdf-native"] }  # 0.2.39 does not build without pdf-native (pdfrs used unconditionally)
+# Picture dimensions and JPEG → PNG for docx (docx-rs names every image part .png); already
+# in the lockfile through docx-rs and the workspace (MIT OR Apache-2.0).
+image = { workspace = true, features = ["jpeg"] }
+
+[dev-dependencies]
+tools = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+zip = { workspace = true, features = ["deflate"] }
+quick-xml = "0.42"
 
 [lints]
 workspace = true
