@@ -174,3 +174,59 @@ message), timeouts. Never the token.
   (`desktop/src/ios_engine.rs`) does not include it.
 - Config section `m365:` (all optional): `enabled` (default `true`), `graph_base`,
   `outlook_base`.
+
+## 6. Desktop side (`crates/desktop/src/m365`)
+
+- Served by the desktop **shell in Rust**, not the UI: it opens its own owner WebSocket to the
+  **local engine only** (`launch::Launch::peek`, the engine this app launched or found on this
+  machine), `subscribe_topics(["m365.token-request", "m365.token-invalidate", "m365.signin-show"])`,
+  and answers `m365_token_answer` on that socket. Reconnects with backoff (1 s doubling to 30 s) and
+  subscribes again after an engine restart. An engine the UI is linked to on another machine gets no
+  answer from this app (→ `NoHost` there). Tokens never pass through the UI's JavaScript.
+- Answers: a usable cached token of its page's current load → `token` at once. Otherwise `claimed`
+  (within 3 s), then the pinned Outlook URL is reloaded in the hidden `m365` window (never while a
+  sign-in is on screen or in progress: the request joins it) and only a token captured **after** the
+  request began answers it. While a claimed request waits, every time the sign-in window comes on
+  screen the desktop sends `{ "kind": "signin_required", "machine": "<hostname>" }` for it (the claim
+  stays). The wait is the request's `timeout_ms`: no token 20 s after the load, or a sign-in page that
+  needs the user, shows the window; a load that captured other tokens but none for this resource (and
+  nobody signing in) answers `unavailable` at 45 s. Closing the window answers `not_signed_in`.
+- **Additive answer field** `token.account`: `"<tid>:<oid>"` of the token's account (ids, no names),
+  when readable. The desktop pins tenant **and** `oid` from the first token and refuses others until
+  Switch account / Sign out (which clear the window's data store).
+- `m365.signin-show` (any payload): the desktop shows, raises and focuses the sign-in window.
+- `after_rejection`, `claims_challenge` (additive request flag, read if present) and
+  `m365.token-invalidate`: the desktop drops its token for the resource and refuses that same token
+  string if OWA sends it again; if OWA does resend it while a request waits, the sign-in window is
+  shown (only an interactive sign-in replaces a revoked token).
+- `expires_at_ms` is the JWT `exp` × 1000 (45 min from capture when the JWT has no `exp`); `origin`
+  is the request origin the token was captured from. Non-JWT (opaque, personal-account) tokens are
+  never answered.
+- Fails fast with `other` and a sentence for the user (until the next explicit sign-in) when the
+  window's top-level page lands on: a Defender for Cloud Apps proxy (`*.mcas.ms`), a US Government
+  cloud (`*.office365.us`, `login.microsoftonline.us`, `webmail.apps.mil`), 21Vianet
+  (`*.outlook.cn`, `login.partner.microsoftonline.cn`), or a personal account (`outlook.live.com`).
+- Capture per platform: every platform injects a document-start script in the main frame that wraps
+  `fetch` / `XMLHttpRequest` on Outlook pages, logs a probe for requests without `Authorization`,
+  and makes `window.close()` a no-op (Microsoft sign-in calls it at MFA). A `window.open` to a
+  Microsoft sign-in or Outlook page loads in place; anything else opens in the system browser.
+  - Windows (WebView2): additionally `WebResourceRequested` with source kinds `ALL`, which sees
+    dedicated/shared workers and service workers. Service workers stay on.
+  - macOS (WKWebView) and Linux (WebKitGTK): wry exposes no request interception, and page hooks do
+    not see worker or service-worker fetches, so the script refuses service-worker registration in
+    this window (and removes existing ones): OWA then calls its APIs from the page. A token OWA sends
+    only from a dedicated Worker is not seen there (`unavailable`).
+- Non-goals: no MSAL localStorage scraping, no refresh-token replay, nothing written to disk but the
+  window's cookies (its own data store).
+- Config: none needed. `THEUTH_M365_OWA_URL` (environment of the desktop app) may pick another Outlook
+  on the web URL of the commercial cloud (`outlook.office365.com`, `outlook.cloud.microsoft`);
+  anything else falls back to `https://outlook.office.com/mail/`.
+- `teams` (TEAMS-TOKENS.md §3): a second hidden window `m365-teams` loads
+  `https://teams.cloud.microsoft/` only when a `teams` token is requested; its pinned pages are
+  `teams.cloud.microsoft` and `teams.microsoft.com`. The token is the `Authorization: Bearer` header
+  that page sends to `substrate.office.com` (chosen by request host; audience not checked). A token
+  whose `scp` names `SubstrateSearch` is preferred: once one is cached for the load, others do not
+  replace it. Both windows share one data store, so one Microsoft sign-in serves Outlook and Teams;
+  each window has its own load epoch, prompt, give-up and idle unload. `m365.signin-show` shows the
+  window(s) a request waits on (Outlook when none). OWA's own search token is **not** offered as
+  `teams` (unverified inference in TEAMS-TOKENS.md §2).

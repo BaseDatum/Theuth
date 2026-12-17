@@ -60,6 +60,11 @@ tauri-plugin-deep-link = "2"
 # 205 §5 (`src/asset.rs`): Tauri's `asset` scheme handler, copied with a `web-*` check; same crates tauri uses.
 http-range = "0.1"
 percent-encoding = "2"
+# Microsoft 365 token capture (`src/m365`): JWT claims, and the shell's own owner WebSocket to the local engine
+# for the `m365.token-request` round trip (crates/m365/CONTRACT.md §4).
+base64 = { workspace = true }
+tokio-tungstenite = { workspace = true }
+futures = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["net", "time", "macros", "rt-multi-thread"] }
@@ -125,6 +130,10 @@ winstream = { workspace = true, features = ["linux-gst"] }
 raw-window-handle = "0.6"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_System_Threading"] }
 tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
+# `src/m365/windows.rs`: WebView2 `WebResourceRequested` with all source kinds (workers, service workers); the
+# lines wry 0.57 resolves.
+webview2-com = "0.39"
+windows-core = "0.62"
 
 # iOS only: `UIApplication.beginBackgroundTask` so the relay socket outlives
 # backgrounding for the grace period iOS grants (31 §8), the scene-configuration /

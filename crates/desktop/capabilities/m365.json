@@ -1,0 +1,31 @@
+{
+  "$schema": "https://schema.tauri.app/acl/capability/2",
+  "identifier": "m365",
+  "description": "The Microsoft 365 sign-in windows (src/m365): pages of the m365 (Outlook) and m365-teams (Teams) windows on their own sites may call plugin:m365|capture and nothing else. Keep the hosts in step with src/m365/origins.rs (a test checks).",
+  "windows": [
+    "m365",
+    "m365-teams"
+  ],
+  "platforms": [
+    "macOS",
+    "windows",
+    "linux"
+  ],
+  "remote": {
+    "urls": [
+      "https://outlook.office.com/*",
+      "https://*.outlook.office.com/*",
+      "https://outlook.office365.com/*",
+      "https://*.outlook.office365.com/*",
+      "https://outlook.cloud.microsoft/*",
+      "https://*.outlook.cloud.microsoft/*",
+      "https://teams.cloud.microsoft/*",
+      "https://*.teams.cloud.microsoft/*",
+      "https://teams.microsoft.com/*",
+      "https://*.teams.microsoft.com/*"
+    ]
+  },
+  "permissions": [
+    "m365:allow-capture"
+  ]
+}

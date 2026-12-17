@@ -116,6 +116,24 @@ export const onDesktopViewingStop = (cb: () => void) => on<null>('desktop-viewin
 /** The tray's "Stop public sharing" ran in the shell (`crates/desktop/src/share.rs`): its `share_stop("all")` result. */
 export const onShareStoppedAll = (cb: (stopped: { stopped: number; edge_pending: string | null }) => void) =>
   on<{ stopped: number; edge_pending: string | null }>('share-stopped-all', cb)
+/** Settings › Tools › Browser › Microsoft 365 (`crates/desktop/src/m365`): the shell's Outlook on the web sign-in that the agents'
+ * Microsoft 365 tools take their tokens from. Never carries a token. */
+export type M365Status = {
+  /** The signed-in account (`upn` / `preferred_username` of the last token), when one was read since the app started. */
+  user: string | null
+  tenant: string | null
+  /** Resources with a usable token now. */
+  resources: ('graph' | 'outlook' | 'presence' | 'teams')[]
+  /** The sign-in window is on screen. */
+  signing_in: boolean
+  /** The Outlook on the web origin in use. */
+  outlook: string
+}
+export const m365Status = (): Promise<M365Status | null> => (isDesktop() ? invoke<M365Status>('m365_status') : Promise.resolve(null))
+export const m365SignIn = (): Promise<void> => (isDesktop() ? invoke<void>('m365_sign_in') : Promise.resolve())
+export const m365SwitchAccount = (): Promise<void> => (isDesktop() ? invoke<void>('m365_switch_account') : Promise.resolve())
+export const m365SignOut = (): Promise<void> => (isDesktop() ? invoke<void>('m365_sign_out') : Promise.resolve())
+export const onM365Status = (cb: (s: M365Status) => void) => on<M365Status>('m365-status', cb)
 /** 210 §7.4 item 6: the island's LIVE badge Stop — the tray's native Stop all (`share::stop_all`), same outcome. */
 export const shareStopAll = (): Promise<void> => (isTauri() ? invoke<void>('share_stop_all') : Promise.resolve())
 /** Whether the main window is shown (`isVisible`; closing it only hides it → `false`). Off Tauri: `true`. */
