@@ -366,6 +366,7 @@ fn get(a: GetArgs) -> Command {
     Command::Get(get::GetArgs {
         ref_id: a.ref_id,
         property,
+        timeout_ms: None,
     })
 }
 
@@ -418,6 +419,7 @@ fn act(a: ActArgs) -> Result<Command, AppError> {
             ref_id: a.ref_id,
             timeout_ms: Some(type_text::default_timeout_ms(&value)),
             text: value,
+            interval_ms: None,
         }),
         RefAction::Select => Command::Select(select::SelectArgs {
             ref_id: a.ref_id,
