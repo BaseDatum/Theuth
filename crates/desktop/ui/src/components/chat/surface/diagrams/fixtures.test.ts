@@ -1,6 +1,7 @@
 // 123 §5.3/§5.4 #13, §9 (closer) — the render proof: every `valid-*` fixture of the surface crate mounts through
 // the real path (parse → registry → markup) without a React error, every drawn diagram sits in a `DiagramFrame`,
-// every svg carries the a11y contract (`role="img"`, `<title>` first, `<desc>`, every `data-unit` a focusable
+// every svg carries the a11y contract (`role="img"`, `<title>` first — for a chart (`data-chart`) `<desc>` first and the
+// drawn title as the name, no root `<title>` to shadow the datum tooltip —, `<desc>`, every `data-unit` a focusable
 // button) and has units. The ELK family lays out in a worker (no effect runs in static markup), so its pure
 // `<NameSvg>` is checked at the deterministic `fixedLayout` with the kernel's `useUnits`; the fence still has to
 // yield its frame.
@@ -106,11 +107,19 @@ function svgs(html: string): string[] {
 /** §5.4 #13 + §5.3 #1 on one svg's markup. */
 function expectAccessible(svg: string, where: string) {
   const open = /^<svg[^>]*>/.exec(svg)![0]
-  const ids = /aria-labelledby="([^" ]+) ([^" ]+)"/.exec(open)
-  expect(ids, `${where}: aria-labelledby title desc`).not.toBeNull()
   const body = svg.slice(open.length)
-  expect(body.startsWith(`<title id="${ids![1]}">`), `${where}: <title> first`).toBe(true)
-  expect(body, `${where}: <desc>`).toContain(`<desc id="${ids![2]}">`)
+  if (open.includes('data-chart=')) {
+    const ids = /aria-labelledby="(?:([^" ]+) )?([^" ]+)"/.exec(open)
+    expect(ids, `${where}: aria-labelledby [title] desc`).not.toBeNull()
+    expect(body.startsWith(`<desc id="${ids![2]}">`), `${where}: <desc> first`).toBe(true)
+    if (ids![1]) expect(body, `${where}: drawn title`).toMatch(new RegExp(`<text id="${ids![1]}"`))
+    expect(body, `${where}: no root <title>`).not.toMatch(/^<desc[^>]*>[^<]*<\/desc><title/)
+  } else {
+    const ids = /aria-labelledby="([^" ]+) ([^" ]+)"/.exec(open)
+    expect(ids, `${where}: aria-labelledby title desc`).not.toBeNull()
+    expect(body.startsWith(`<title id="${ids![1]}">`), `${where}: <title> first`).toBe(true)
+    expect(body, `${where}: <desc>`).toContain(`<desc id="${ids![2]}">`)
+  }
   const units = body.match(/<(?:g|div)\b[^>]*\bdata-unit="[^"]*"[^>]*>/g) ?? []
   expect(units.length, `${where}: units`).toBeGreaterThan(0)
   for (const u of units) {

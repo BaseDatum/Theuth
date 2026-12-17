@@ -6,6 +6,7 @@ import { useCallback, useMemo } from 'react'
 import type { z } from 'zod'
 import type { DiagramTokens } from '@/lib/diagram-theme'
 import { Axis, AXIS_INSET, Gridlines, MONO, type Tick, TICK_PX } from '@/lib/diagram/axes'
+import { BottomAxis, type BottomLabels, layoutBottomLabels } from '@/lib/diagram/chart/category-axis'
 import { CHART_W, ChartHost, ChartSvg, HIT, ownState, PAD, titleH, useChart } from '@/lib/diagram/chart/frame'
 import { beeswarm, bubbleRadius, extent, type Rect } from '@/lib/diagram/chart/geometry'
 import { seriesColor, unitPaint } from '@/lib/diagram/chart/series'
@@ -33,7 +34,7 @@ export interface ScatterChartLayout {
   plot: Rect
   variant: NonNullable<ScatterChartData['variant']>
   dots: Dot[]
-  xTicks: Tick[]
+  xAxis: BottomLabels
   yTicks: Tick[]
   showLabels: boolean
   legend: LegendItem[]
@@ -67,7 +68,6 @@ export function layoutScatterChart(p: ScatterChartData, hidden: readonly string[
   const top = PAD + titleH(p.title) + 12
   const W = CHART_W
   const plotH = swarm ? 120 : PLOT_H
-  const H = top + plotH + bottom
   const plot: Rect = { x: left, y: top, w: W - left - PAD, h: plotH }
   const inset = bubble ? BUBBLE_R : DOT_R + 2
   const xd = niceDomain(...extent(pts.map(({ pt }) => pt.x), false))
@@ -86,6 +86,8 @@ export function layoutScatterChart(p: ScatterChartData, hidden: readonly string[
     group: groupIndex(pt.group),
   }))
   const xTicks: Tick[] = xs.ticks(6).map((v) => ({ at: xs(v), label: num(v) }))
+  const xAxis = layoutBottomLabels(xTicks, xTicks.length > 1 ? xTicks[1]!.at - xTicks[0]!.at : plot.w)
+  const H = top + plotH + bottom + xAxis.extra
   const yTicks: Tick[] = swarm ? [] : ys.ticks(5).map((v) => ({ at: ys(v), label: num(v) }))
   const legend: LegendItem[] = groups.map((g, i) => ({ id: g.id, label: g.label, color: tokens ? seriesColor(i, null, tokens) : '', shape: 'swatch' as const }))
   const sizes = bubble && maxSize > 0 ? [maxSize, maxSize / 2].map((size) => ({ r: bubbleRadius(size, maxSize, BUBBLE_R), size })) : []
@@ -95,7 +97,7 @@ export function layoutScatterChart(p: ScatterChartData, hidden: readonly string[
     plot,
     variant,
     dots,
-    xTicks,
+    xAxis,
     yTicks,
     showLabels: pts.length <= LABEL_MAX,
     legend,
@@ -129,9 +131,9 @@ export function ScatterChartSvg({
   return (
     <ChartSvg name="ScatterChart" id={id} title={p.title} desc={desc} W={l.W} H={l.H} tokens={t} interactive root={units.root}>
       {!swarm && <Gridlines orient="horizontal" at={l.yTicks.map((k) => k.at)} span={[l.plot.x, l.plot.x + l.plot.w]} tokens={t} />}
-      <Gridlines orient="vertical" at={l.xTicks.map((k) => k.at)} span={[l.plot.y, l.plot.y + l.plot.h]} tokens={t} />
+      <Gridlines orient="vertical" at={l.xAxis.labels.map((k) => k.at)} span={[l.plot.y, l.plot.y + l.plot.h]} tokens={t} />
       {!swarm && <Axis orient="left" at={l.plot.x} span={[l.plot.y, l.plot.y + l.plot.h]} ticks={l.yTicks} tokens={t} title={p.yLabel} />}
-      <Axis orient="bottom" at={l.plot.y + l.plot.h} span={[l.plot.x, l.plot.x + l.plot.w]} ticks={l.xTicks} tokens={t} title={p.xLabel} />
+      <BottomAxis at={l.plot.y + l.plot.h} span={[l.plot.x, l.plot.x + l.plot.w]} labels={l.xAxis} tokens={t} title={p.xLabel} />
       {[...l.dots]
         .sort((a, b) => b.r - a.r)
         .map((d) => {

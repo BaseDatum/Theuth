@@ -5,7 +5,8 @@ import { useCallback, useMemo } from 'react'
 import type { z } from 'zod'
 import type { DiagramTokens } from '@/lib/diagram-theme'
 import { Axis, AXIS_INSET, Gridlines, MONO, type Tick, TICK_PX } from '@/lib/diagram/axes'
-import { CHART_W, ChartHost, ChartSvg, HIT, ownState, PAD, titleH, useChart } from '@/lib/diagram/chart/frame'
+import { BottomAxis, type BottomLabels, labelWidth, layoutBottomLabels } from '@/lib/diagram/chart/category-axis'
+import { CHART_W, ChartHost, ChartSvg, HIT, ownState, PAD, type Tip, titleH, useChart } from '@/lib/diagram/chart/frame'
 import { areaPath, extent, linePath, type Rect } from '@/lib/diagram/chart/geometry'
 import { NAME_PX, seriesColor, unitPaint } from '@/lib/diagram/chart/series'
 import { describe, num, withUnit } from '@/lib/diagram/chart/text'
@@ -41,7 +42,7 @@ export interface LineChartLayout {
   variant: NonNullable<LineChartData['variant']>
   series: LineSeries[]
   valueTicks: Tick[]
-  catTicks: Tick[]
+  catAxis: BottomLabels
   legend: LegendItem[]
   legendX: number
   legendY: number
@@ -61,14 +62,23 @@ export function layoutLineChart(p: LineChartData, hidden: readonly string[] = []
   const bump = variant === 'bump'
   const [lo, hi] = bump ? [1, Math.max(1, ...values)] : niceDomain(...extent(values, variant === 'area'))
   const slope = variant === 'slope'
-  const left = slope ? 48 : p.yLabel || p.unit ? AXIS_INSET.left : AXIS_INSET.leftNoTitle
-  const right = slope ? 48 : PAD
-  const bottom = (p.xLabel ? AXIS_INSET.bottom : AXIS_INSET.bottomNoTitle) + 8 + LEGEND_H
+  const left0 = slope ? 48 : p.yLabel || p.unit ? AXIS_INSET.left : AXIS_INSET.leftNoTitle
+  // `bump` writes each series' name right of its last point.
+  const right0 = slope ? 48 : bump ? PAD + 10 + Math.ceil(Math.max(0, ...shown.map(({ s }) => labelWidth(s.name, { px: NAME_PX - 2, family: MONO })))) : PAD
   const top = PAD + titleH(p.title) + 12
-  const W = Math.max(CHART_W, left + right + labels.length * 24)
+  const plotW = Math.max(CHART_W, left0 + right0 + labels.length * 24) - left0 - right0
+  // Labels sit on the points, the end ones centred on the plot's edges: what hangs past the chart widens it.
+  const at = (left: number) => {
+    const xs = linear([0, Math.max(1, labels.length - 1)], [left, left + plotW])
+    return { xs, catAxis: layoutBottomLabels(labels.map((l, i) => ({ at: xs(i), label: l })), labels.length > 1 ? plotW / (labels.length - 1) : plotW) }
+  }
+  const first = at(left0)
+  const left = left0 + Math.max(0, Math.ceil(4 - first.catAxis.minX))
+  const { xs, catAxis } = left === left0 ? first : at(left)
+  const W = left + plotW + right0 + Math.max(0, Math.ceil(catAxis.maxX - (left + plotW + right0 - 4)))
+  const bottom = (p.xLabel ? AXIS_INSET.bottom : AXIS_INSET.bottomNoTitle) + catAxis.extra + 8 + LEGEND_H
   const H = top + PLOT_H + bottom
-  const plot: Rect = { x: left, y: top, w: W - left - right, h: PLOT_H }
-  const xs = linear([0, Math.max(1, labels.length - 1)], [plot.x, plot.x + plot.w])
+  const plot: Rect = { x: left, y: top, w: plotW, h: PLOT_H }
   const ys = bump ? linear([lo, hi], [plot.y, plot.y + plot.h]) : linear([lo, hi], [plot.y + plot.h, plot.y])
   const series: LineSeries[] = shown.map(({ s, i }) => {
     const points: LinePoint[] = []
@@ -90,9 +100,8 @@ export function layoutLineChart(p: LineChartData, hidden: readonly string[] = []
   const valueTicks: Tick[] = bump
     ? Array.from({ length: Math.min(hi, 12) }, (_, k) => k + 1).map((v) => ({ at: ys(v), label: `#${v}` }))
     : ys.ticks(5).map((v) => ({ at: ys(v), label: num(v) }))
-  const catTicks: Tick[] = labels.map((l, i) => ({ at: xs(i), label: l }))
   const legend: LegendItem[] = all.map((s, i) => ({ id: s.name, label: s.name, color: tokens ? seriesColor(i, ownState(s.state), tokens) : '', shape: 'line' as const }))
-  return { W, H, plot, variant, series, valueTicks, catTicks, legend, legendX: Math.max(PAD, (W - legendWidth(legend)) / 2), legendY: H - LEGEND_H - 4 }
+  return { W, H, plot, variant, series, valueTicks, catAxis, legend, legendX: Math.max(PAD, (W - legendWidth(legend)) / 2), legendY: H - LEGEND_H - 4 }
 }
 
 export function lineIds(l: LineChartLayout): string[] {
@@ -126,7 +135,7 @@ export function LineChartSvg({
     <ChartSvg name="LineChart" id={id} title={p.title} desc={desc} W={l.W} H={l.H} tokens={t} interactive root={units.root}>
       {!slope && <Gridlines orient="horizontal" at={l.valueTicks.map((k) => k.at)} span={[l.plot.x, l.plot.x + l.plot.w]} tokens={t} />}
       {!slope && <Axis orient="left" at={l.plot.x} span={[l.plot.y, l.plot.y + l.plot.h]} ticks={l.valueTicks} tokens={t} title={p.yLabel ?? unit} />}
-      <Axis orient="bottom" at={l.plot.y + l.plot.h} span={[l.plot.x, l.plot.x + l.plot.w]} ticks={l.catTicks} tokens={t} title={p.xLabel} />
+      <BottomAxis at={l.plot.y + l.plot.h} span={[l.plot.x, l.plot.x + l.plot.w]} labels={l.catAxis} tokens={t} title={p.xLabel} />
       {slope && <line x1={l.plot.x + l.plot.w} y1={l.plot.y} x2={l.plot.x + l.plot.w} y2={l.plot.y + l.plot.h} stroke={t.border} shapeRendering="crispEdges" />}
       {l.series.map((s) => {
         const c = colour(s.index)
@@ -167,6 +176,15 @@ export function LineChartSvg({
   )
 }
 
+/** The hovered point's tooltip: its label, then its series and value (with the unit; a rank in `bump`). */
+export function lineTip(l: LineChartLayout, p: LineChartData, id: string): Tip | null {
+  for (const s of l.series) {
+    const pt = s.points.find((x) => x.id === id)
+    if (pt) return { title: pt.label, rows: [{ label: s.name, value: l.variant === 'bump' ? `#${num(pt.value)}` : withUnit(pt.value, p.unit ?? undefined) }] }
+  }
+  return null
+}
+
 export function LineChartView({ props, highlight, onSelect }: DiagramHostProps<LineChartData>) {
   const base = useMemo(() => layoutLineChart(props), [props])
   const ids = useMemo(() => lineIds(base), [base])
@@ -174,16 +192,7 @@ export function LineChartView({ props, highlight, onSelect }: DiagramHostProps<L
   const lit = useMemo(() => expandHighlight(highlight, ids), [highlight, ids])
   const c = useChart({ ids, incident, highlight: lit, onSelect })
   const layout = useMemo(() => (c.legend.hidden.length ? layoutLineChart(props, c.legend.hidden, c.tokens) : base), [props, c.legend.hidden, c.tokens, base])
-  const tip = useCallback(
-    (id: string) => {
-      for (const s of layout.series) {
-        const pt = s.points.find((x) => x.id === id)
-        if (pt) return { title: pt.label, rows: [{ label: s.name, value: layout.variant === 'bump' ? `#${num(pt.value)}` : withUnit(pt.value, props.unit ?? undefined) }] }
-      }
-      return null
-    },
-    [layout, props.unit],
-  )
+  const tip = useCallback((id: string) => lineTip(layout, props, id), [layout, props])
   return (
     <ChartHost name="LineChart" id={c.id} units={c.units} tip={tip}>
       <LineChartSvg props={props} layout={layout} tokens={c.tokens} units={c.units} id={c.id} legend={{ hidden: c.legend.hidden, onToggle: c.legend.toggle }} />
