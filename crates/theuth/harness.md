@@ -471,8 +471,13 @@ Restart the process, log in (providers or MCP), approve a call, approve a Deck
 script or enable/revoke permanent per-Deck trust (on the Deck's home engine),
 switch the running session's model (`/model`), pair Signal or WhatsApp, see a secret's value, add
 one from the keyboard, or delete one (`/secrets`, Settings › Secrets, `theuth
---secret-set`), or approve a `share_publish` (only the owner, in person, on
-their own surface; never a double, an app or another chat user). Turning
+--secret-set`), or approve a `share_publish` or a `chat_share` (only the owner,
+in person, on their own surface; never a double, an app or another chat user).
+`chat_share` shares the calling chat by link (observe, or interact under a tool
+ceiling); the access key goes only to the owner, never to you.
+`chat_share_list` lists chat shares and `chat_share_revoke` ends one and closes
+its guests' sockets; both run without that approval. Guests of a shared chat
+cannot approve anything. Turning
 public sharing on and choosing the edge are in Settings › Sharing; with no
 edge configured, publishing answers "No sharing edge configured". When a task
 needs one of these, stop and ask.
