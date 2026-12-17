@@ -167,7 +167,12 @@ fn render_views_and_glb() {
     let r = reg();
     let d = tempfile::tempdir().unwrap();
     let c = ctx(&d);
-    for (f, tag) in [("ifc2x3-building-architecture.ifc", "ifc2x3"), ("ifc4-building-hvac.ifc", "ifc4-hvac"), ("ifc43-building-architecture.ifc", "ifc43")] {
+    for (f, tag) in [
+        ("ifc2x3-building-architecture.ifc", "ifc2x3"),
+        ("ifc4-building-architecture.ifc", "ifc4"),
+        ("ifc4-building-hvac.ifc", "ifc4-hvac"),
+        ("ifc43-building-architecture.ifc", "ifc43"),
+    ] {
         let res = ifc(&r).render(&c, &fixture(f), &json!({"views": ["iso", "top"]})).unwrap();
         keep_pngs(&res, tag);
         let pngs: Vec<_> = res.outputs.iter().filter(|o| o.kind == OutputKind::Image).collect();
@@ -179,7 +184,17 @@ fn render_views_and_glb() {
         // spaces and openings hidden by default
         assert!(res.summary["classes"].get("IfcSpace").is_none());
         assert!(res.summary["classes"].get("IfcOpeningElement").is_none());
+        // the samples' far-off "geo-reference" marker proxy leaves the frame, and is reported
+        let off = res.summary["off_frame"].as_array().unwrap();
+        let names: Vec<&str> = off.iter().filter_map(|o| o["name"].as_str()).collect();
+        assert!(names.contains(&"geo-reference"), "{tag}: {off:?}");
+        assert!(off.iter().all(|o| o["distance_m"].as_f64().unwrap() > 5.0 && o["global_id"].is_string()));
+        // walls, slabs, ducts stay in
+        assert!(off.iter().all(|o| !o["class"].as_str().unwrap().starts_with("IfcWall") && o["class"] != "IfcDuctSegment"));
     }
+    let all = ifc(&r).render(&c, &fixture("ifc4-building-hvac.ifc"), &json!({"frame": "all", "views": ["iso"], "width": 400})).unwrap();
+    assert_eq!(all.summary["off_frame"].as_array().unwrap().len(), 0);
+    assert!(ifc(&r).render(&c, &fixture("ifc4-building-hvac.ifc"), &json!({"frame": "tight"})).is_err());
     let spaces = ifc(&r).render(&c, &fixture("ifc4-building-architecture.ifc"), &json!({"include_spaces": true, "views": ["right"], "width": 400})).unwrap();
     assert!(spaces.summary["classes"].get("IfcSpace").is_some(), "{}", spaces.summary);
     let walls = ifc(&r).render(&c, &fixture("ifc4-building-architecture.ifc"), &json!({"classes": ["IfcWall"], "views": ["front"], "width": 400})).unwrap();

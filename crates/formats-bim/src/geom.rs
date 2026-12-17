@@ -75,16 +75,6 @@ impl Geometry {
         }
         out
     }
-
-    pub fn bounds(&self) -> Bbox {
-        let mut b = Bbox::empty();
-        for m in &self.meshes {
-            for p in &m.positions {
-                b.add(*p);
-            }
-        }
-        b
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -211,20 +201,6 @@ fn hsv(h: f32, s: f32, v: f32) -> [f32; 3] {
 
 pub fn hex(c: [f32; 4]) -> String {
     format!("#{:02x}{:02x}{:02x}", (c[0] * 255.0) as u8, (c[1] * 255.0) as u8, (c[2] * 255.0) as u8)
-}
-
-/// Zero-area triangles at both corners of `b`: they draw nothing but pin the
-/// renderer's auto-framing to `b`, so before/after renders share one camera.
-pub fn frame_pin(b: &Bbox, origin: [f64; 3]) -> Mesh {
-    let lo = [0, 1, 2].map(|i| (b.min[i] - origin[i]) as f32);
-    let hi = [0, 1, 2].map(|i| (b.max[i] - origin[i]) as f32);
-    Mesh {
-        name: "frame".into(),
-        positions: vec![lo, lo, lo, hi, hi, hi],
-        normals: None,
-        indices: vec![0, 1, 2, 3, 4, 5],
-        color: Some([1.0, 1.0, 1.0, 0.0]),
-    }
 }
 
 /// One element offered to the camera framing.

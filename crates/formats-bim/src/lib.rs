@@ -28,6 +28,8 @@ static INFO: FormatInfo = FormatInfo {
     convert_to: &["glb", "csv", "json"],
 };
 
+const FRAME_DOC: &str = "Camera framing of the PNGs. auto: the dense cluster of physical elements (annotations, grids and virtual elements never widen it; elements far from the rest, such as survey markers or north arrows, are left out and listed in summary.off_frame with their distance). all: fit every drawn element. The GLB always holds everything.";
+
 fn str_array(desc: &str) -> Value {
     json!({"type": "array", "items": {"type": "string"}, "description": desc})
 }
@@ -43,7 +45,8 @@ fn render_props() -> Value {
         "global_ids": str_array("Only these elements by GlobalId."),
         "include_spaces": {"type": "boolean", "default": false, "description": "Draw IfcSpace and IfcSpatialZone volumes (hidden by default; they enclose and hide the elements)."},
         "include_openings": {"type": "boolean", "default": false, "description": "Draw IfcOpeningElement voids (hidden by default)."},
-        "color_by": {"type": "string", "enum": ["class", "style"], "default": "class", "description": "class: fixed palette per IFC class (legend in summary); style: the file's own surface colours."}
+        "color_by": {"type": "string", "enum": ["class", "style"], "default": "class", "description": "class: fixed palette per IFC class (legend in summary); style: the file's own surface colours."},
+        "frame": {"type": "string", "enum": ["auto", "all"], "default": "auto", "description": FRAME_DOC}
     })
 }
 
@@ -133,7 +136,8 @@ impl Format for Ifc {
                     "geometry": {"type": "boolean", "default": true, "description": "Tessellate both files, compare element bboxes and render before/after images."},
                     "view": {"type": "string", "enum": ["iso", "top", "front", "right"], "default": "iso", "description": "Camera for the before/after images."},
                     "width": {"type": "integer", "minimum": 64, "maximum": 8192, "default": 1600, "description": "PNG width in pixels."},
-                    "include_spaces": {"type": "boolean", "default": false, "description": "Draw IfcSpace and IfcSpatialZone volumes in the images."}
+                    "include_spaces": {"type": "boolean", "default": false, "description": "Draw IfcSpace and IfcSpatialZone volumes in the images."},
+                    "frame": {"type": "string", "enum": ["auto", "all"], "default": "auto", "description": FRAME_DOC}
                 }
             }),
             Op::Edit => edit::schema(),

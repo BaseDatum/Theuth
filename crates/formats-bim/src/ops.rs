@@ -2,7 +2,7 @@
 
 use crate::geom::{self, Bbox, Geometry, class_color, hex, round3};
 use crate::model::{Element, Model, is_spatial_container};
-use formats::mesh::{Mesh, render_png, write_glb};
+use formats::mesh::{Mesh, render_png, render_png_framed, write_glb};
 use formats::{Ctx, FmtError, OpResult, Output};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -760,6 +760,7 @@ pub fn diff(ctx: &Ctx, a: &Path, b: &Path, args: &Value) -> Result<OpResult, Fmt
     check_view(&view)?;
     let w = width(args)?;
     let include_spaces = flag(args, "include_spaces", false);
+    let frame_all_mode = frame_all(args)?;
 
     let ma = Model::load(a)?;
     ctx.check_deadline()?;
@@ -906,16 +907,17 @@ pub fn diff(ctx: &Ctx, a: &Path, b: &Path, args: &Value) -> Result<OpResult, Fmt
         }
         if !frame.is_empty() {
             let origin = frame.min;
+            // Shared extent: both images use the same box, so they overlay 1:1.
+            let shifted = ([0, 1, 2].map(|i| (frame.min[i] - origin[i]) as f32), [0, 1, 2].map(|i| (frame.max[i] - origin[i]) as f32));
             for (role, m, g, st, drawn) in [("before", &ma, ga, &status_a, &drawn_a), ("after", &mb, gb, &status_b, &drawn_b)] {
-                let mut meshes: Vec<Mesh> = g
+                let meshes: Vec<Mesh> = g
                     .meshes
                     .iter()
                     .filter(|wm| !skip(m, &wm.class) && drawn.contains(&wm.express_id))
                     .map(|wm| geom::to_render_mesh(wm, origin, status_color(*st.get(&wm.express_id).unwrap_or(&Status::Same))))
                     .collect();
-                meshes.push(geom::frame_pin(&frame, origin));
                 let out = ctx.out_path(&format!("ifc-diff-{role}"), "png");
-                render_png(&meshes, &out, &view, w)?;
+                render_png_framed(&meshes, &out, &view, w, Some(shifted))?;
                 outputs.push(Output::file(out).with_role(role));
             }
         }
