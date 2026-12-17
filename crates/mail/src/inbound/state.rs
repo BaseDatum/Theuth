@@ -1,7 +1,8 @@
 //! What survives a restart, per account: the backend's change state (so the next run asks
-//! "what is new since then" instead of re-alerting), recently handled message ids (dedupe across
-//! push, poll and re-baselines) and the pending Attention items. One private JSON file,
-//! `<data_dir>/mail/inbound.json`, rewritten atomically.
+//! "what is new since then" instead of replaying) and recently handled message ids (dedupe across
+//! push, poll and re-baselines). One private JSON file, `<data_dir>/mail/inbound.json`, rewritten
+//! atomically. Old state files that still contain legacy pending Attention `items` are tolerated
+//! on load and stripped on the next save.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io;
@@ -14,51 +15,6 @@ use crate::config::{AccountConfig, AccountKind};
 /// Recently handled message ids kept per account.
 pub const SEEN_CAP: usize = 2000;
 
-/// One new message as the inbox shows it. Every text field is cleaned untrusted text.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Brief {
-    /// Backend message id (for `mail_read`).
-    pub id: String,
-    /// Mailbox label (`inbox`, or the path).
-    pub mailbox: String,
-    /// Sender, `Name <addr>`.
-    pub from: String,
-    /// Subject.
-    pub subject: String,
-    /// A short preview of the body.
-    pub preview: String,
-    /// Server receive time, ms since epoch.
-    pub received_ms: u64,
-    /// When the watcher saw it, ms since epoch (burst windows count these).
-    pub arrived_ms: u64,
-}
-
-/// One Attention item: a single message (`mail:<account>:<id>`) or a collapsed burst
-/// (`mail-burst:<account>:<start ms>`).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Pending {
-    /// The Attention item id.
-    pub key: String,
-    /// The account's `name`.
-    pub account: String,
-    /// The message (single) or the first [`crate::inbound::inbox::BURST_KEEP`] of a burst.
-    pub messages: Vec<Brief>,
-    /// Messages it stands for (> `messages.len()` for a long burst).
-    pub count: u32,
-    /// Arrival of the first message, ms.
-    pub start_ms: u64,
-    /// Arrival of the latest message, ms (the item's `at_ms`).
-    pub at_ms: u64,
-}
-
-impl Pending {
-    /// Whether this is a collapsed burst.
-    #[must_use]
-    pub fn is_burst(&self) -> bool {
-        self.key.starts_with("mail-burst:")
-    }
-}
-
 /// Persisted per-account state.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -69,8 +25,6 @@ pub struct AccountState {
     pub state: Option<String>,
     /// Recently handled message ids, oldest first.
     pub seen: VecDeque<String>,
-    /// Pending Attention items, oldest first.
-    pub items: Vec<Pending>,
 }
 
 impl AccountState {
@@ -101,10 +55,25 @@ pub fn identity(a: &AccountConfig) -> String {
     format!("{}|{server}|{}", a.kind.as_str(), a.login())
 }
 
-#[derive(Default, Serialize, Deserialize)]
-#[serde(default)]
+#[derive(Default, Serialize)]
 struct File {
     accounts: BTreeMap<String, AccountState>,
+}
+
+/// Deserialization shape that tolerates and detects legacy `items` from pre-removal state files.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RawAccountState {
+    identity: String,
+    state: Option<String>,
+    seen: VecDeque<String>,
+    items: Option<serde_json::Value>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RawFile {
+    accounts: BTreeMap<String, RawAccountState>,
 }
 
 /// The whole file in memory.
@@ -112,15 +81,27 @@ struct File {
 pub struct Store {
     path: Option<PathBuf>,
     accounts: BTreeMap<String, AccountState>,
+    had_legacy_items: bool,
 }
 
 impl Store {
     /// Read `path` (`None` = memory only). A missing file is empty; an unreadable one is kept
-    /// aside as `<name>.bad` and the store starts empty (watchers re-baseline, nothing re-alerts).
+    /// aside as `<name>.bad` and the store starts empty (watchers re-baseline, nothing replays).
+    /// Old files that still contain `items` load cleanly and drop them.
     #[must_use]
     pub fn load(path: Option<PathBuf>) -> Self {
-        let accounts = path.as_deref().map(read).unwrap_or_default();
-        Self { path, accounts }
+        let (accounts, had_legacy_items) = path.as_deref().map(read).unwrap_or_default();
+        Self {
+            path,
+            accounts,
+            had_legacy_items,
+        }
+    }
+
+    /// Whether the loaded state file contained legacy pending Attention `items` that were dropped.
+    #[must_use]
+    pub fn had_legacy_items(&self) -> bool {
+        self.had_legacy_items
     }
 
     /// Write the file (owner-only, atomic).
@@ -144,8 +125,7 @@ impl Store {
     }
 
     /// The change state to resume from for `name`, or `None` (baseline) when there is none or
-    /// it belongs to another server/login (then the old state and dedupe set are dropped;
-    /// pending items stay).
+    /// it belongs to another server/login (then the old state and dedupe set are dropped).
     pub fn resume_state(&mut self, name: &str, identity: &str) -> Option<String> {
         let a = self.account(name);
         if a.identity != identity {
@@ -162,44 +142,43 @@ impl Store {
         self.accounts.retain(|k, _| keep.contains(k));
         before != self.accounts.len()
     }
-
-    /// Every pending item, all accounts.
-    pub fn items(&self) -> impl Iterator<Item = &Pending> {
-        self.accounts.values().flat_map(|a| a.items.iter())
-    }
-
-    /// The pending item `key`.
-    #[must_use]
-    pub fn item(&self, key: &str) -> Option<&Pending> {
-        self.items().find(|p| p.key == key)
-    }
-
-    /// Remove and return the pending item `key`.
-    pub fn take_item(&mut self, key: &str) -> Option<Pending> {
-        for a in self.accounts.values_mut() {
-            if let Some(i) = a.items.iter().position(|p| p.key == key) {
-                return Some(a.items.remove(i));
-            }
-        }
-        None
-    }
 }
 
-fn read(path: &Path) -> BTreeMap<String, AccountState> {
+fn read(path: &Path) -> (BTreeMap<String, AccountState>, bool) {
     let bytes = match std::fs::read(path) {
         Ok(b) => b,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return BTreeMap::new(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return (BTreeMap::new(), false),
         Err(e) => {
             tracing::warn!(target: "mail", path = %path.display(), "inbound state unreadable: {e}");
-            return BTreeMap::new();
+            return (BTreeMap::new(), false);
         }
     };
-    match serde_json::from_slice::<File>(&bytes) {
-        Ok(f) => f.accounts,
+    match serde_json::from_slice::<RawFile>(&bytes) {
+        Ok(f) => {
+            let mut had_legacy = false;
+            let accounts = f
+                .accounts
+                .into_iter()
+                .map(|(k, v)| {
+                    if v.items.is_some() {
+                        had_legacy = true;
+                    }
+                    (
+                        k,
+                        AccountState {
+                            identity: v.identity,
+                            state: v.state,
+                            seen: v.seen,
+                        },
+                    )
+                })
+                .collect();
+            (accounts, had_legacy)
+        }
         Err(e) => {
             tracing::warn!(target: "mail", path = %path.display(), "inbound state corrupt, starting over: {e}");
             let _ = std::fs::rename(path, path.with_extension("json.bad"));
-            BTreeMap::new()
+            (BTreeMap::new(), false)
         }
     }
 }
@@ -208,35 +187,16 @@ fn read(path: &Path) -> BTreeMap<String, AccountState> {
 mod tests {
     use super::*;
 
-    fn brief(id: &str) -> Brief {
-        Brief {
-            id: id.into(),
-            mailbox: "inbox".into(),
-            from: "A <a@x.y>".into(),
-            subject: "s".into(),
-            preview: "p".into(),
-            received_ms: 1,
-            arrived_ms: 2,
-        }
-    }
-
     #[test]
     fn state_survives_a_restart_and_resets_on_a_new_server() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("mail/inbound.json");
         let mut s = Store::load(Some(path.clone()));
+        assert!(!s.had_legacy_items());
         assert_eq!(s.resume_state("me", "jmap|https://a|me"), None);
         let a = s.account("me");
         a.state = Some("st-7".into());
         assert!(a.first_sight("m1"));
-        a.items.push(Pending {
-            key: "mail:me:m1".into(),
-            account: "me".into(),
-            messages: vec![brief("m1")],
-            count: 1,
-            start_ms: 2,
-            at_ms: 2,
-        });
         s.save().unwrap();
         #[cfg(unix)]
         {
@@ -246,22 +206,78 @@ mod tests {
         }
 
         let mut s = Store::load(Some(path.clone()));
+        assert!(!s.had_legacy_items());
         assert_eq!(
             s.resume_state("me", "jmap|https://a|me").as_deref(),
             Some("st-7")
         );
         assert!(!s.account("me").first_sight("m1"), "dedupe set persisted");
-        assert!(s.item("mail:me:m1").is_some());
 
-        // Same name, other server: baseline again, drop the dedupe set, keep the items.
+        // Same name, other server: baseline again and drop the dedupe set.
         assert_eq!(s.resume_state("me", "jmap|https://b|me"), None);
         assert!(s.account("me").first_sight("m1"));
-        assert!(s.item("mail:me:m1").is_some());
-        assert_eq!(s.take_item("mail:me:m1").unwrap().count, 1);
-        assert!(s.item("mail:me:m1").is_none());
 
         assert!(s.retain_accounts(&[]));
-        assert_eq!(s.items().count(), 0);
+    }
+
+    #[test]
+    fn old_inbound_json_with_pending_items_loads_and_strips_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mail/inbound.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let legacy = serde_json::json!({
+            "accounts": {
+                "me": {
+                    "identity": "jmap|https://a|me",
+                    "state": "st-9",
+                    "seen": ["m1", "m2"],
+                    "items": [
+                        {
+                            "key": "mail:me:m1",
+                            "account": "me",
+                            "messages": [{
+                                "id": "m1",
+                                "mailbox": "inbox",
+                                "from": "A <a@x.y>",
+                                "subject": "s",
+                                "preview": "p",
+                                "received_ms": 1,
+                                "arrived_ms": 2
+                            }],
+                            "count": 1,
+                            "start_ms": 2,
+                            "at_ms": 2
+                        },
+                        {
+                            "key": "mail-burst:me:5",
+                            "account": "me",
+                            "messages": [],
+                            "count": 12,
+                            "start_ms": 5,
+                            "at_ms": 10
+                        }
+                    ]
+                }
+            }
+        });
+        std::fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+
+        let mut s = Store::load(Some(path.clone()));
+        assert!(s.had_legacy_items());
+        assert_eq!(
+            s.resume_state("me", "jmap|https://a|me").as_deref(),
+            Some("st-9")
+        );
+        assert!(!s.account("me").first_sight("m1"), "dedupe set preserved");
+        assert!(!s.account("me").first_sight("m2"), "dedupe set preserved");
+
+        // Saving strips the legacy items field.
+        s.save().unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert!(saved["accounts"]["me"].get("items").is_none());
+        let s2 = Store::load(Some(path));
+        assert!(!s2.had_legacy_items());
     }
 
     #[test]
@@ -283,20 +299,5 @@ mod tests {
         assert_eq!(a.seen.len(), SEEN_CAP);
         assert!(a.first_sight("0"), "the oldest ids fall off");
         assert!(!a.first_sight(&(SEEN_CAP + 4).to_string()));
-    }
-
-    #[test]
-    fn burst_keys() {
-        let mut p = Pending {
-            key: "mail-burst:me:5".into(),
-            account: "me".into(),
-            messages: vec![],
-            count: 0,
-            start_ms: 0,
-            at_ms: 0,
-        };
-        assert!(p.is_burst());
-        p.key = "mail:me:burst:1:2".into();
-        assert!(!p.is_burst());
     }
 }

@@ -10,7 +10,7 @@ export type AccountKind = NonNullable<AccountConfig['kind']>
 export type TlsMode = NonNullable<NonNullable<AccountConfig['imap']>['tls']>
 export type AuthKind = NonNullable<AccountConfig['auth']>
 
-/** `watch:` of an account (mail-inbound): absent = watching INBOX every 300 s. */
+/** `watch:` of an account (mail-inbound): absent = watching INBOX every 300 s for `mail.new` routines (no Inbox alerts). */
 export type MailWatch = { enabled: boolean; mailboxes: string[]; interval_secs: number }
 /** An account as `mail_account_list` returns it, with the inbound lane's `watch` (absent = on). */
 export type MailAccount = AccountConfig & { watch?: MailWatch | null }

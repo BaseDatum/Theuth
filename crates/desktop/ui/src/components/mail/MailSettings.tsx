@@ -160,7 +160,7 @@ export function MailSettings() {
       >
         <p className="mb-2 max-w-prose text-[13px] text-fg-secondary">
           Your own mailboxes, for agents to read, search, draft and send from (sending asks you first). Passwords and tokens live in this machine’s vault; the
-          account only names the secret. Watching an account alerts you on new mail.
+          account only names the secret. Watching an account lets routines react to incoming mail (no Inbox alerts).
         </p>
         {list.isPending ? (
           <p role="status" className="py-4 text-sm text-fg-tertiary">
@@ -542,7 +542,7 @@ export function MailAccountEditor({
         <div className="flex items-center justify-between gap-4 self-end rounded-md border border-border-subtle px-3 py-2">
           <label htmlFor={`${id}-watch`} className="min-w-0 text-[13px]">
             <span className="font-medium">Watch for new mail</span>
-            <span className="block text-xs text-fg-tertiary">Alerts you when mail arrives in the inbox</span>
+            <span className="block text-xs text-fg-tertiary">Lets routines react to incoming mail (no Inbox alerts)</span>
           </label>
           <Switch id={`${id}-watch`} checked={f.watch} onCheckedChange={(watch) => set({ watch })} />
         </div>

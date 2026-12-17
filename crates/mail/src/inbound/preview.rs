@@ -1,4 +1,4 @@
-//! Untrusted header and body text made safe to show on one line of the inbox: no control,
+//! Untrusted header text made safe to carry on one line in `mail.new`: no control,
 //! bidi-override or zero-width characters, whitespace collapsed, length capped.
 
 /// Characters that reorder or hide text (Trojan-Source style spoofing) or carry nothing visible.

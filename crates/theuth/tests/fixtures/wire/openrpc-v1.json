@@ -34331,7 +34331,7 @@
           },
           {
             "const": "mail",
-            "description": "New mail in a watched mailbox (mail crate, inbound): `mail:<account>:<message id>`, or\n`mail-burst:<account>:<ms>` when more than ten arrived within a minute. Actions open the\nmessage or hand it to an agent; it leaves after three days. Subject, sender and preview\nare the sender's untrusted text.",
+            "description": "Deprecated: inbound mail no longer raises Inbox (Attention) items. Retained in the wire\nschema so older clients still decode `mail`.",
             "type": "string"
           }
         ]
@@ -35468,7 +35468,7 @@
           },
           {
             "const": "mail",
-            "description": "New mail in a watched mailbox (mail crate, inbound): `mail:<account>:<message id>`, or\n`mail-burst:<account>:<ms>` when more than ten arrived within a minute. Actions open the\nmessage or hand it to an agent; it leaves after three days. Subject, sender and preview\nare the sender's untrusted text.",
+            "description": "Deprecated: inbound mail no longer raises Inbox (Attention) items. Retained in the wire\nschema so older clients still decode `mail`.",
             "type": "string"
           }
         ]
@@ -137707,7 +137707,7 @@
         "type": "object"
       },
       "method.mail.output.MailOpened": {
-        "description": "`mail_inbound_message` result.",
+        "description": "Deprecated: `mail_inbound_message` result (retained for wire compatibility).",
         "properties": {
           "account": {
             "description": "The account's `name`.",
@@ -138300,7 +138300,7 @@
         "type": "object"
       },
       "method.mail.receiver.MailOpened": {
-        "description": "`mail_inbound_message` result.",
+        "description": "Deprecated: `mail_inbound_message` result (retained for wire compatibility).",
         "properties": {
           "account": {
             "description": "The account's `name`.",
@@ -152613,7 +152613,7 @@
           },
           {
             "const": "mail",
-            "description": "New mail in a watched mailbox (mail crate, inbound): `mail:<account>:<message id>`, or\n`mail-burst:<account>:<ms>` when more than ten arrived within a minute. Actions open the\nmessage or hand it to an agent; it leaves after three days. Subject, sender and preview\nare the sender's untrusted text.",
+            "description": "Deprecated: inbound mail no longer raises Inbox (Attention) items. Retained in the wire\nschema so older clients still decode `mail`.",
             "type": "string"
           }
         ]
@@ -155214,7 +155214,7 @@
           },
           {
             "const": "mail",
-            "description": "New mail in a watched mailbox (mail crate, inbound): `mail:<account>:<message id>`, or\n`mail-burst:<account>:<ms>` when more than ten arrived within a minute. Actions open the\nmessage or hand it to an agent; it leaves after three days. Subject, sender and preview\nare the sender's untrusted text.",
+            "description": "Deprecated: inbound mail no longer raises Inbox (Attention) items. Retained in the wire\nschema so older clients still decode `mail`.",
             "type": "string"
           }
         ]
@@ -158890,7 +158890,7 @@
           },
           {
             "const": "mail",
-            "description": "New mail in a watched mailbox (mail crate, inbound): `mail:<account>:<message id>`, or\n`mail-burst:<account>:<ms>` when more than ten arrived within a minute. Actions open the\nmessage or hand it to an agent; it leaves after three days. Subject, sender and preview\nare the sender's untrusted text.",
+            "description": "Deprecated: inbound mail no longer raises Inbox (Attention) items. Retained in the wire\nschema so older clients still decode `mail`.",
             "type": "string"
           }
         ]
