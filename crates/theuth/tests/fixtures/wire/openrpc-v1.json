@@ -136836,7 +136836,7 @@
             "type": "array"
           },
           "html_as_text": {
-            "description": "The `text/html` body converted to plain text, when there is one.",
+            "description": "The `text/html` body converted to plain text, when there is no `text/plain` body.",
             "type": [
               "string",
               "null"
@@ -137429,7 +137429,7 @@
             "type": "array"
           },
           "html_as_text": {
-            "description": "The `text/html` body converted to plain text, when there is one.",
+            "description": "The `text/html` body converted to plain text, when there is no `text/plain` body.",
             "type": [
               "string",
               "null"

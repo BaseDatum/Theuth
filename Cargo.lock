@@ -7882,7 +7882,7 @@ version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ab7f638cb35e10aa08efd439d11ddcbeef7d52dd987c4956a6ff2cc1061020f3"
 dependencies = [
- "memchr",
+ "memchr 2.8.3",
  "simdutf8",
 ]
 
