@@ -10,6 +10,8 @@
 
 pub(crate) mod cache;
 mod extract;
+#[cfg(any(test, feature = "test-support"))]
+pub mod fixtures;
 #[cfg(test)]
 mod tests;
 
@@ -197,6 +199,25 @@ pub(crate) struct Stats {
     pub cache_hits: std::sync::atomic::AtomicUsize,
 }
 
+/// Archive and size guards of one call (the `MAX_*` constants; tests shrink them).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Bounds {
+    /// Deepest archive nesting walked.
+    pub depth: usize,
+    /// Largest document or member read into memory.
+    pub doc_bytes: usize,
+    /// Most bytes the archive members of one top-level file may unpack to.
+    pub unpacked: u64,
+    /// Most archive members read for one top-level file.
+    pub members: usize,
+}
+
+impl Default for Bounds {
+    fn default() -> Self {
+        Self { depth: MAX_DEPTH, doc_bytes: MAX_DOC_BYTES, unpacked: MAX_UNPACKED, members: MAX_MEMBERS }
+    }
+}
+
 /// Everything one `grep` call needs to extract documents.
 pub struct Extractor {
     pub(crate) sources: Vec<Arc<dyn TextSource>>,
@@ -204,6 +225,7 @@ pub struct Extractor {
     pub(crate) deadline: Instant,
     gate: Gate,
     pub(crate) stats: Stats,
+    pub(crate) bounds: Bounds,
 }
 
 impl Extractor {
@@ -216,6 +238,7 @@ impl Extractor {
             deadline: Instant::now() + BUDGET,
             gate: Gate::new(),
             stats: Stats::default(),
+            bounds: Bounds::default(),
         }
     }
 

@@ -2243,6 +2243,7 @@ mod tests {
             path: Some(path),
             glob: None,
             limit: None,
+            documents: None,
         };
         assert!(refused(
             Tool::call(&Grep, grep_in(run.clone()), cx.clone()).await

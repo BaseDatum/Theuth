@@ -42,7 +42,7 @@ impl Cache {
         }
     }
 
-    fn path(&self, key: &str) -> PathBuf {
+    pub(super) fn path(&self, key: &str) -> PathBuf {
         let mut h = Sha256::new();
         h.update(VERSION.as_bytes());
         h.update([0]);

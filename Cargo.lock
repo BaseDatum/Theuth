@@ -31590,6 +31590,7 @@ dependencies = [
  "notify",
  "oauth",
  "parking_lot 0.12.5",
+ "pdf-inspector",
  "percent-encoding",
  "photocodecs",
  "platform",

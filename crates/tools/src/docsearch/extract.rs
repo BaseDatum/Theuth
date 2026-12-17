@@ -14,8 +14,8 @@ use regex::Regex;
 use serde_json::Value;
 
 use super::{
-    Doc, Extracted, Extractor, MAX_ARCHIVE_BYTES, MAX_DEPTH, MAX_DOC_BYTES, MAX_MEMBERS, MAX_TEXT,
-    MAX_UNPACKED, Skip, TextSource, Unit,
+    Doc, Extracted, Extractor, MAX_ARCHIVE_BYTES, MAX_DOC_BYTES, MAX_TEXT, MAX_UNPACKED, Skip,
+    TextSource, Unit,
 };
 use crate::doc::{DocError, EmailKind};
 
@@ -165,7 +165,7 @@ pub(super) fn file(x: &Extractor, path: &Path, claim: Claim) -> Extracted {
             }
             return out;
         }
-        Claim::Zip if len > MAX_DOC_BYTES as u64 && len <= MAX_ARCHIVE_BYTES => {
+        Claim::Zip if len > x.bounds.doc_bytes as u64 && len <= MAX_ARCHIVE_BYTES => {
             // Too big to be read whole: walked as an archive straight from the file.
             let mut out = Extracted::default();
             match std::fs::File::open(path) {
@@ -176,7 +176,7 @@ pub(super) fn file(x: &Extractor, path: &Path, claim: Claim) -> Extracted {
         }
         _ => {}
     }
-    if len > MAX_DOC_BYTES as u64 {
+    if len > x.bounds.doc_bytes as u64 {
         return skipped(Skip::TooLarge);
     }
     let Ok(bytes) = std::fs::read(path) else {
@@ -203,7 +203,7 @@ pub(super) fn file(x: &Extractor, path: &Path, claim: Claim) -> Extracted {
 fn content(x: &Extractor, name: &str, bytes: &[u8], claim: Claim, depth: usize, budget: &mut Budget) -> Extracted {
     let archive = |kind: Kind, budget: &mut Budget| {
         let mut out = Extracted::default();
-        if depth >= MAX_DEPTH {
+        if depth >= x.bounds.depth {
             out.skips.push(Skip::Limits);
         } else {
             walk(x, &mut Cursor::new(bytes), kind, depth, budget, &mut out);
@@ -215,7 +215,7 @@ fn content(x: &Extractor, name: &str, bytes: &[u8], claim: Claim, depth: usize, 
             Some(Detected::Container(kind)) => archive(kind, budget),
             Some(Detected::Stream(codec)) => {
                 let mut out = Extracted::default();
-                if depth >= MAX_DEPTH {
+                if depth >= x.bounds.depth {
                     out.skips.push(Skip::Limits);
                 } else {
                     unstream(x, &mut Cursor::new(bytes), bytes.len() as u64, codec, name, depth, budget, &mut out);
@@ -631,10 +631,10 @@ fn unstream(
 ) {
     let limits = Limits {
         deadline: Some(x.deadline),
-        max_unpacked: MAX_UNPACKED.saturating_sub(budget.unpacked),
+        max_unpacked: x.bounds.unpacked.saturating_sub(budget.unpacked),
         ..Limits::default()
     };
-    let decoded = match archives::decompress(src, codec, len, MAX_DOC_BYTES, &limits) {
+    let decoded = match archives::decompress(src, codec, len, x.bounds.doc_bytes, &limits) {
         Ok(d) => d,
         Err(e) => {
             out.skips.push(if Instant::now() >= x.deadline {
@@ -684,7 +684,7 @@ fn walk(x: &Extractor, src: &mut dyn archives::ReadSeek, kind: Kind, depth: usiz
                 return Ok(Step::Skip);
             }
             self.budget.members += 1;
-            if self.budget.members > MAX_MEMBERS {
+            if self.budget.members > self.x.bounds.members {
                 self.out.skips.push(Skip::Limits);
                 self.stopped = true;
                 return Ok(Step::Stop);
@@ -693,13 +693,13 @@ fn walk(x: &Extractor, src: &mut dyn archives::ReadSeek, kind: Kind, depth: usiz
                 self.out.skips.push(Skip::Encrypted);
                 return Ok(Step::Skip);
             }
-            if e.size > MAX_DOC_BYTES as u64 {
+            if e.size > self.x.bounds.doc_bytes as u64 {
                 if classify_core(&e.path, &ext_of(&e.path), b"").is_some() {
                     self.out.skips.push(Skip::TooLarge);
                 }
                 return Ok(Step::Skip);
             }
-            if self.budget.unpacked.saturating_add(e.size) > MAX_UNPACKED {
+            if self.budget.unpacked.saturating_add(e.size) > self.x.bounds.unpacked {
                 self.out.skips.push(Skip::Limits);
                 self.stopped = true;
                 return Ok(Step::Stop);
@@ -708,20 +708,20 @@ fn walk(x: &Extractor, src: &mut dyn archives::ReadSeek, kind: Kind, depth: usiz
         }
 
         fn body(&mut self, e: &Entry, copy: &mut archives::CopyBody<'_>) -> anyhow::Result<Step> {
-            let mut w = CappedBuf::new(MAX_DOC_BYTES);
+            let mut w = CappedBuf::new(self.x.bounds.doc_bytes);
             match copy(&mut w) {
                 Ok(_) => {}
                 Err(err) if archives::is_cap_reached(&err) => {}
                 Err(err) => return Err(err.into()),
             }
             self.budget.unpacked += w.seen;
-            if w.seen > MAX_DOC_BYTES as u64 {
+            if w.seen > self.x.bounds.doc_bytes as u64 {
                 if classify_core(&e.path, &ext_of(&e.path), &w.buf[..w.buf.len().min(HEAD)]).is_some() {
                     self.out.skips.push(Skip::TooLarge);
                 }
                 return Ok(Step::Skip);
             }
-            if self.budget.unpacked > MAX_UNPACKED {
+            if self.budget.unpacked > self.x.bounds.unpacked {
                 self.out.skips.push(Skip::Limits);
                 self.stopped = true;
                 return Ok(Step::Stop);
@@ -733,7 +733,7 @@ fn walk(x: &Extractor, src: &mut dyn archives::ReadSeek, kind: Kind, depth: usiz
     }
     let limits = Limits {
         deadline: Some(x.deadline),
-        max_unpacked: MAX_UNPACKED.saturating_sub(budget.unpacked),
+        max_unpacked: x.bounds.unpacked.saturating_sub(budget.unpacked),
         ..Limits::default()
     };
     let mut v = Members { x, depth, budget, out, stopped: false };
