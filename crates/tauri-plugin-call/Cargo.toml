@@ -8,7 +8,7 @@ description = "CallKit system call + continuous voice-processing AVAudioEngine +
 links = "tauri-plugin-call"
 
 [build-dependencies]
-tauri-plugin = { version = "2.7.2", features = ["build"] }
+tauri-plugin = { version = "2.8.1", features = ["build"] }
 
 [dependencies]
 serde = { workspace = true }
