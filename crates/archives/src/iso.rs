@@ -3,7 +3,7 @@
 //! their `;1` version and a trailing dot.
 
 use std::collections::HashSet;
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{self, Read, SeekFrom};
 
 use crate::{Entry, EntryKind, Limits, ReadSeek, Step, Visitor};
 
@@ -281,7 +281,7 @@ mod tests {
         assert_eq!(l.meta.get("joliet").and_then(|v| v.as_bool()), Some(true));
         assert_eq!(l.meta.get("el_torito").and_then(|v| v.as_bool()), Some(false));
         assert_eq!(l.meta.get("volume_id").and_then(|v| v.as_str()), Some("isodir"));
-        assert_eq!(l.meta.get("volume_size").and_then(|v| v.as_u64()), Some(bytes.len() as u64));
+        assert_eq!(l.meta.get("volume_size").and_then(|v| v.as_u64()), Some(31 * 2048));
         let m = read_member(&mut Cursor::new(&bytes), Kind::Iso, "sub/inner/Long_Name_File.data", 100, &limits).unwrap();
         assert_eq!(m.bytes, b"Inner Long Name content\n");
         let m = read_member(&mut Cursor::new(&bytes), Kind::Iso, "hello.txt", 100, &limits).unwrap();

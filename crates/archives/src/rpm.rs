@@ -2,7 +2,7 @@
 //! cpio payload. Only the header index and the handful of tags shown as metadata are read; the payload is
 //! streamed through a guarded decoder into the cpio walker.
 
-use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Read, SeekFrom};
 
 use crate::{Codec, Limits, ReadSeek, Visitor};
 

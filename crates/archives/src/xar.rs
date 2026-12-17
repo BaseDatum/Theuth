@@ -1,7 +1,7 @@
 //! XAR (`.xar`, flat macOS `.pkg`): a binary header, a zlib-compressed XML table of contents describing
 //! nested `<file>` elements, and a heap of member bodies each encoded on its own.
 
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{self, Read, SeekFrom};
 
 use flate2::read::ZlibDecoder;
 use roxmltree::{Document, Node};
@@ -146,7 +146,8 @@ pub(crate) fn walk(src: &mut dyn ReadSeek, limits: &Limits, v: &mut dyn Visitor)
     let heap = h.size + h.toc_len;
     let toc = toc_node(&doc)?;
     let mut stack: Vec<(Node<'_, '_>, String, usize)> =
-        toc.children().filter(|c| c.has_tag_name("file")).rev().map(|c| (c, String::new(), 0)).collect();
+        toc.children().filter(|c| c.has_tag_name("file")).map(|c| (c, String::new(), 0)).collect();
+    stack.reverse();
     while let Some((file, parent, depth)) = stack.pop() {
         limits.check()?;
         if depth >= MAX_DEPTH {
@@ -154,7 +155,9 @@ pub(crate) fn walk(src: &mut dyn ReadSeek, limits: &Limits, v: &mut dyn Visitor)
         }
         let name = text(file, "name").unwrap_or("");
         let path = if parent.is_empty() { name.to_string() } else { format!("{parent}/{name}") };
-        stack.extend(file.children().filter(|c| c.has_tag_name("file")).rev().map(|c| (c, path.clone(), depth + 1)));
+        let at = stack.len();
+        stack.extend(file.children().filter(|c| c.has_tag_name("file")).map(|c| (c, path.clone(), depth + 1)));
+        stack[at..].reverse();
         let (e, data) = entry(file, path);
         let mut step = v.entry(&e)?;
         if step == Step::Read && e.kind == EntryKind::File {

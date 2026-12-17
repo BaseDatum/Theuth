@@ -2,7 +2,7 @@
 //! Layout: `[u32 4][u32 header_size][u32 pickle payload size][u32 json_len][json …]`, bodies from
 //! `8 + header_size`. Files marked `unpacked` live beside the archive (`app.asar.unpacked/`): listed, not read.
 
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{self, Read, SeekFrom};
 
 use serde_json::{Map, Value};
 
@@ -127,7 +127,7 @@ mod tests {
     }
 
     fn sample() -> Vec<u8> {
-        let header = r#"{"files":{"package.json":{"size":17,"offset":"0"},"lib":{"files":{"main.js":{"size":12,"offset":"17","executable":true},"native.node":{"size":4096,"offset":"0","unpacked":true}}},"current":{"link":"lib/main.js"}}}"#;
+        let header = r#"{"files":{"package.json":{"size":16,"offset":"0"},"lib":{"files":{"main.js":{"size":12,"offset":"16","executable":true},"native.node":{"size":4096,"offset":"0","unpacked":true}}},"current":{"link":"lib/main.js"}}}"#;
         build(header, b"{\"name\":\"demo\"}\nconsole.log()")
     }
 
@@ -138,19 +138,21 @@ mod tests {
         assert_eq!(detect(&bytes, "app.asar"), Some(Detected::Container(Kind::Asar)));
         let limits = Limits::default();
         let l = list(&mut Cursor::new(&bytes), Kind::Asar, 100, &limits).unwrap();
-        let got: Vec<_> = l.entries.iter().map(|e| (e.path.as_str(), e.kind, e.size)).collect();
+        // Sibling order follows the JSON map (sorted, or insertion order with `preserve_order`).
+        let mut got: Vec<_> = l.entries.iter().map(|e| (e.path.as_str(), e.kind, e.size, e.mode)).collect();
+        got.sort_by_key(|g| g.0);
         assert_eq!(
             got,
             [
-                ("current", EntryKind::Symlink, 0),
-                ("lib", EntryKind::Dir, 0),
-                ("package.json", EntryKind::File, 17),
-                ("lib/main.js", EntryKind::File, 12),
-                ("lib/native.node", EntryKind::Other, 4096),
+                ("current", EntryKind::Symlink, 0, None),
+                ("lib", EntryKind::Dir, 0, None),
+                ("lib/main.js", EntryKind::File, 12, Some(0o755)),
+                ("lib/native.node", EntryKind::Other, 4096, None),
+                ("package.json", EntryKind::File, 16, None),
             ]
         );
-        assert_eq!(l.entries[0].link.as_deref(), Some("lib/main.js"));
-        assert_eq!(l.entries[3].mode, Some(0o755));
+        let link = l.entries.iter().find(|e| e.path == "current").unwrap();
+        assert_eq!(link.link.as_deref(), Some("lib/main.js"));
         let m = read_member(&mut Cursor::new(&bytes), Kind::Asar, "lib/main.js", 100, &limits).unwrap();
         assert_eq!(m.bytes, b"console.log()"[..12]);
         let m = read_member(&mut Cursor::new(&bytes), Kind::Asar, "package.json", 100, &limits).unwrap();

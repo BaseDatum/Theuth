@@ -66,7 +66,8 @@ fn wraps_tar(head: &[u8], codec: Codec) -> bool {
 /// or ambiguous archive extensions [`named`] leaves to the magic. Documents
 /// that are zips underneath (`.docx`, `.epub`, …) keep their own kind.
 pub fn by_content(name: &str, bytes: &[u8]) -> bool {
-    let archive_ext = crate::kind::ext(name).is_some_and(|e| archives::EXTENSIONS.contains(&e.as_str()));
+    let archive_ext =
+        crate::kind::ext(name).is_some_and(|e| archives::EXTENSIONS.contains(&e.as_str()));
     let vague = matches!(
         mime_guess::from_path(name).first_raw(),
         None | Some("application/octet-stream")
