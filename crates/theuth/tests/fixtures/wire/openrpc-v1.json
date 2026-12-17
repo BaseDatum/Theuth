@@ -33973,7 +33973,7 @@
             ]
           },
           "id": {
-            "description": "`approval:<id>` · `ask:<id>` · `decision:<task>:<decision>` · `hire:<agent>` · `blocked:<task>` · `review:<task>` · `budget:<agent>` · `node:<engine>` (kind node or home) · `misplaced:<task>` · `handoff:<id>` · `secret:<id>` · `show:<call_id>` · `web_view:<tile id>` · `resume:<session>:<turn>` · `resume:boot:<ms>` · `finished:<session>:<turn>` · `double:<question>` · `contact_first:<contact>:<export>` · `contact_roster:<record>` · `autoresearch:{finished,paused,reverted,pair,launch}:…` · `plugin:<name>:<m8>:<c8>:<seq>`.",
+            "description": "`approval:<id>` · `ask:<id>` · `decision:<task>:<decision>` · `hire:<agent>` · `blocked:<task>` · `review:<task>` · `budget:<agent>` · `node:<engine>` (kind node or home) · `misplaced:<task>` · `handoff:<id>` · `secret:<id>` · `show:<call_id>` · `web_view:<tile id>` · `resume:<session>:<turn>` · `resume:boot:<ms>` · `finished:<session>:<turn>` · `double:<question>` · `contact_first:<contact>:<export>` · `contact_roster:<record>` · `autoresearch:{finished,paused,reverted,pair,launch}:…` · `plugin:<name>:<m8>:<c8>:<seq>` · `mail:<account>:<message>` · `mail-burst:<account>:<ms>`.",
             "type": "string"
           },
           "kind": {
@@ -34322,6 +34322,11 @@
           {
             "const": "plugin",
             "description": "216 §10.2: an external plugin waits for a human press — install, widened manifest, or changed\ncode. Id `plugin:<name>:<m8>:<c8>:<seq>`. No timeout; Dismiss leaves it awaiting approval.",
+            "type": "string"
+          },
+          {
+            "const": "mail",
+            "description": "New mail in a watched mailbox (mail crate, inbound): `mail:<account>:<message id>`, or\n`mail-burst:<account>:<ms>` when more than ten arrived within a minute. Actions open the\nmessage or hand it to an agent; it leaves after three days. Subject, sender and preview\nare the sender's untrusted text.",
             "type": "string"
           }
         ]
@@ -35130,7 +35135,7 @@
             ]
           },
           "id": {
-            "description": "`approval:<id>` · `ask:<id>` · `decision:<task>:<decision>` · `hire:<agent>` · `blocked:<task>` · `review:<task>` · `budget:<agent>` · `node:<engine>` (kind node or home) · `misplaced:<task>` · `handoff:<id>` · `secret:<id>` · `show:<call_id>` · `web_view:<tile id>` · `resume:<session>:<turn>` · `resume:boot:<ms>` · `finished:<session>:<turn>` · `double:<question>` · `contact_first:<contact>:<export>` · `contact_roster:<record>` · `autoresearch:{finished,paused,reverted,pair,launch}:…` · `plugin:<name>:<m8>:<c8>:<seq>`.",
+            "description": "`approval:<id>` · `ask:<id>` · `decision:<task>:<decision>` · `hire:<agent>` · `blocked:<task>` · `review:<task>` · `budget:<agent>` · `node:<engine>` (kind node or home) · `misplaced:<task>` · `handoff:<id>` · `secret:<id>` · `show:<call_id>` · `web_view:<tile id>` · `resume:<session>:<turn>` · `resume:boot:<ms>` · `finished:<session>:<turn>` · `double:<question>` · `contact_first:<contact>:<export>` · `contact_roster:<record>` · `autoresearch:{finished,paused,reverted,pair,launch}:…` · `plugin:<name>:<m8>:<c8>:<seq>` · `mail:<account>:<message>` · `mail-burst:<account>:<ms>`.",
             "type": "string"
           },
           "kind": {
@@ -35449,6 +35454,11 @@
           {
             "const": "plugin",
             "description": "216 §10.2: an external plugin waits for a human press — install, widened manifest, or changed\ncode. Id `plugin:<name>:<m8>:<c8>:<seq>`. No timeout; Dismiss leaves it awaiting approval.",
+            "type": "string"
+          },
+          {
+            "const": "mail",
+            "description": "New mail in a watched mailbox (mail crate, inbound): `mail:<account>:<message id>`, or\n`mail-burst:<account>:<ms>` when more than ten arrived within a minute. Actions open the\nmessage or hand it to an agent; it leaves after three days. Subject, sender and preview\nare the sender's untrusted text.",
             "type": "string"
           }
         ]
@@ -136685,6 +136695,17 @@
               "string",
               "null"
             ]
+          },
+          "watch": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.mail.input.WatchConfig"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Inbound watching (Attention items, `mail.new`, `on: event` routines). Absent = on,\n`INBOX`, poll fallback every 300 s ([`crate::inbound::WatchConfig`])."
           }
         },
         "required": [
@@ -136833,6 +136854,34 @@
           }
         ]
       },
+      "method.mail.input.WatchConfig": {
+        "description": "`mail.accounts[].watch`: what the inbound watcher does for one account.",
+        "properties": {
+          "enabled": {
+            "default": true,
+            "description": "Watch the account for new mail. Default `true`.",
+            "type": "boolean"
+          },
+          "interval_secs": {
+            "default": 300,
+            "description": "Seconds between fallback polls (push wakes the watcher sooner when the server has it).\nClamped to 60..=86400; default 300.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "mailboxes": {
+            "default": [
+              "INBOX"
+            ],
+            "description": "Mailboxes to watch: id, path, name or role, case-insensitive. Default `[\"INBOX\"]`; an\nempty list means the same. IMAP accounts only report new mail in `INBOX`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
       "method.mail.output.AccountConfig": {
         "description": "One account in `mail.accounts`.\n\nIn `config.yaml` `password` is a vault reference `{{secret:NAME}}`, never a literal. Over the\n`mail_account_*` RPCs it is the bare secret `NAME` (see [`AccountConfig::secret_name`]).",
         "properties": {
@@ -136912,6 +136961,17 @@
               "string",
               "null"
             ]
+          },
+          "watch": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.mail.output.WatchConfig"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Inbound watching (Attention items, `mail.new`, `on: event` routines). Absent = on,\n`INBOX`, poll fallback every 300 s ([`crate::inbound::WatchConfig`])."
           }
         },
         "required": [
@@ -136979,6 +137039,65 @@
             "type": "string"
           }
         ]
+      },
+      "method.mail.output.Address": {
+        "description": "A mailbox address.",
+        "properties": {
+          "email": {
+            "description": "`local@domain`.",
+            "type": "string"
+          },
+          "name": {
+            "description": "Display name.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "email"
+        ],
+        "type": "object"
+      },
+      "method.mail.output.AttachmentMeta": {
+        "description": "Attachment metadata on a [`Message`]; bytes come from [`MailBackend::attachment`].",
+        "properties": {
+          "inline": {
+            "default": false,
+            "description": "`Content-Disposition: inline` (images in the HTML).",
+            "type": "boolean"
+          },
+          "mime": {
+            "description": "MIME type.",
+            "type": "string"
+          },
+          "name": {
+            "description": "File name, when the sender gave one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "part": {
+            "description": "Pass to [`MailBackend::attachment`]: the JMAP blob id, or the IMAP MIME part number.",
+            "type": "string"
+          },
+          "size": {
+            "default": 0,
+            "description": "Size in bytes (encoded size when the server knows nothing better).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "part",
+          "mime",
+          "size",
+          "inline"
+        ],
+        "type": "object"
       },
       "method.mail.output.AuthKind": {
         "description": "How the password secret is presented.",
@@ -137055,6 +137174,228 @@
         ],
         "type": "object"
       },
+      "method.mail.output.MailOpened": {
+        "description": "`mail_inbound_message` result.",
+        "properties": {
+          "account": {
+            "description": "The account's `name`.",
+            "type": "string"
+          },
+          "item": {
+            "description": "The Attention item id.",
+            "type": "string"
+          },
+          "message": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.mail.output.Message"
+              }
+            ],
+            "description": "The whole message (never marked read by opening). Untrusted content: show it as text."
+          }
+        },
+        "required": [
+          "item",
+          "account",
+          "message"
+        ],
+        "type": "object"
+      },
+      "method.mail.output.Message": {
+        "description": "A full message.",
+        "properties": {
+          "attachments": {
+            "default": [],
+            "description": "Attachments (inline images included, flagged `inline`).",
+            "items": {
+              "$ref": "#/components/schemas/method.mail.output.AttachmentMeta"
+            },
+            "type": "array"
+          },
+          "bcc": {
+            "default": [],
+            "description": "Blind copy (only on messages this account sent or drafted).",
+            "items": {
+              "$ref": "#/components/schemas/method.mail.output.Address"
+            },
+            "type": "array"
+          },
+          "cc": {
+            "default": [],
+            "description": "Carbon copy.",
+            "items": {
+              "$ref": "#/components/schemas/method.mail.output.Address"
+            },
+            "type": "array"
+          },
+          "flagged": {
+            "default": false,
+            "description": "`$flagged`.",
+            "type": "boolean"
+          },
+          "from": {
+            "default": [],
+            "description": "Sender(s).",
+            "items": {
+              "$ref": "#/components/schemas/method.mail.output.Address"
+            },
+            "type": "array"
+          },
+          "has_attachment": {
+            "default": false,
+            "description": "Has a non-inline attachment.",
+            "type": "boolean"
+          },
+          "headers": {
+            "default": [],
+            "description": "Other headers worth showing (`List-Unsubscribe`, `Authentication-Results`, ...), name/value.",
+            "items": {
+              "items": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "string"
+                }
+              ],
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            },
+            "type": "array"
+          },
+          "html_as_text": {
+            "description": "The `text/html` body converted to plain text, when there is no `text/plain` body.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "Backend message id (JMAP email id; IMAP `<mailbox>:<uidvalidity>:<uid>`), stable for\n[`MailBackend::get`] and the mutating calls.",
+            "type": "string"
+          },
+          "in_reply_to": {
+            "default": [],
+            "description": "`In-Reply-To` values without angle brackets.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "mailbox_ids": {
+            "default": [],
+            "description": "Mailboxes holding it (ids).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "message_id": {
+            "default": [],
+            "description": "`Message-ID` values without angle brackets.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "preview": {
+            "default": "",
+            "description": "Up to ~256 chars of body text.",
+            "type": "string"
+          },
+          "received_at": {
+            "description": "When the server received it.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "references": {
+            "default": [],
+            "description": "`References` values without angle brackets.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "reply_to": {
+            "default": [],
+            "description": "`Reply-To`.",
+            "items": {
+              "$ref": "#/components/schemas/method.mail.output.Address"
+            },
+            "type": "array"
+          },
+          "seen": {
+            "default": false,
+            "description": "`$seen`.",
+            "type": "boolean"
+          },
+          "sent_at": {
+            "description": "`Date:` header (the sender's clock).",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "size": {
+            "default": 0,
+            "description": "Size in bytes.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "subject": {
+            "default": "",
+            "description": "Subject, decoded.",
+            "type": "string"
+          },
+          "text": {
+            "description": "The `text/plain` body, when there is one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "thread_id": {
+            "description": "Conversation id when the backend has one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "to": {
+            "default": [],
+            "description": "Primary recipients.",
+            "items": {
+              "$ref": "#/components/schemas/method.mail.output.Address"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "mailbox_ids",
+          "from",
+          "to",
+          "subject",
+          "received_at",
+          "preview",
+          "seen",
+          "flagged",
+          "has_attachment",
+          "size",
+          "cc",
+          "bcc",
+          "reply_to",
+          "message_id",
+          "in_reply_to",
+          "references",
+          "headers",
+          "attachments"
+        ],
+        "type": "object"
+      },
       "method.mail.output.SmtpConfig": {
         "description": "`smtp:` block of an IMAP account.",
         "properties": {
@@ -137111,6 +137452,39 @@
             "type": "string"
           }
         ]
+      },
+      "method.mail.output.WatchConfig": {
+        "description": "`mail.accounts[].watch`: what the inbound watcher does for one account.",
+        "properties": {
+          "enabled": {
+            "default": true,
+            "description": "Watch the account for new mail. Default `true`.",
+            "type": "boolean"
+          },
+          "interval_secs": {
+            "default": 300,
+            "description": "Seconds between fallback polls (push wakes the watcher sooner when the server has it).\nClamped to 60..=86400; default 300.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "mailboxes": {
+            "default": [
+              "INBOX"
+            ],
+            "description": "Mailboxes to watch: id, path, name or role, case-insensitive. Default `[\"INBOX\"]`; an\nempty list means the same. IMAP accounts only report new mail in `INBOX`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "enabled",
+          "mailboxes",
+          "interval_secs"
+        ],
+        "type": "object"
       },
       "method.mail.receiver.AccountConfig": {
         "description": "One account in `mail.accounts`.\n\nIn `config.yaml` `password` is a vault reference `{{secret:NAME}}`, never a literal. Over the\n`mail_account_*` RPCs it is the bare secret `NAME` (see [`AccountConfig::secret_name`]).",
@@ -137191,6 +137565,17 @@
               "string",
               "null"
             ]
+          },
+          "watch": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.mail.receiver.WatchConfig"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Inbound watching (Attention items, `mail.new`, `on: event` routines). Absent = on,\n`INBOX`, poll fallback every 300 s ([`crate::inbound::WatchConfig`])."
           }
         },
         "required": [
@@ -137255,6 +137640,63 @@
             "type": "string"
           }
         ]
+      },
+      "method.mail.receiver.Address": {
+        "description": "A mailbox address.",
+        "properties": {
+          "email": {
+            "description": "`local@domain`.",
+            "type": "string"
+          },
+          "name": {
+            "description": "Display name.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "email"
+        ],
+        "type": "object"
+      },
+      "method.mail.receiver.AttachmentMeta": {
+        "description": "Attachment metadata on a [`Message`]; bytes come from [`MailBackend::attachment`].",
+        "properties": {
+          "inline": {
+            "default": false,
+            "description": "`Content-Disposition: inline` (images in the HTML).",
+            "type": "boolean"
+          },
+          "mime": {
+            "description": "MIME type.",
+            "type": "string"
+          },
+          "name": {
+            "description": "File name, when the sender gave one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "part": {
+            "description": "Pass to [`MailBackend::attachment`]: the JMAP blob id, or the IMAP MIME part number.",
+            "type": "string"
+          },
+          "size": {
+            "default": 0,
+            "description": "Size in bytes (encoded size when the server knows nothing better).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "part",
+          "mime"
+        ],
+        "type": "object"
       },
       "method.mail.receiver.AuthKind": {
         "description": "How the password secret is presented.",
@@ -137325,6 +137767,211 @@
         },
         "type": "object"
       },
+      "method.mail.receiver.MailOpened": {
+        "description": "`mail_inbound_message` result.",
+        "properties": {
+          "account": {
+            "description": "The account's `name`.",
+            "type": "string"
+          },
+          "item": {
+            "description": "The Attention item id.",
+            "type": "string"
+          },
+          "message": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.mail.receiver.Message"
+              }
+            ],
+            "description": "The whole message (never marked read by opening). Untrusted content: show it as text."
+          }
+        },
+        "required": [
+          "item",
+          "account",
+          "message"
+        ],
+        "type": "object"
+      },
+      "method.mail.receiver.Message": {
+        "description": "A full message.",
+        "properties": {
+          "attachments": {
+            "default": [],
+            "description": "Attachments (inline images included, flagged `inline`).",
+            "items": {
+              "$ref": "#/components/schemas/method.mail.receiver.AttachmentMeta"
+            },
+            "type": "array"
+          },
+          "bcc": {
+            "default": [],
+            "description": "Blind copy (only on messages this account sent or drafted).",
+            "items": {
+              "$ref": "#/components/schemas/method.mail.receiver.Address"
+            },
+            "type": "array"
+          },
+          "cc": {
+            "default": [],
+            "description": "Carbon copy.",
+            "items": {
+              "$ref": "#/components/schemas/method.mail.receiver.Address"
+            },
+            "type": "array"
+          },
+          "flagged": {
+            "default": false,
+            "description": "`$flagged`.",
+            "type": "boolean"
+          },
+          "from": {
+            "default": [],
+            "description": "Sender(s).",
+            "items": {
+              "$ref": "#/components/schemas/method.mail.receiver.Address"
+            },
+            "type": "array"
+          },
+          "has_attachment": {
+            "default": false,
+            "description": "Has a non-inline attachment.",
+            "type": "boolean"
+          },
+          "headers": {
+            "default": [],
+            "description": "Other headers worth showing (`List-Unsubscribe`, `Authentication-Results`, ...), name/value.",
+            "items": {
+              "items": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "string"
+                }
+              ],
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            },
+            "type": "array"
+          },
+          "html_as_text": {
+            "description": "The `text/html` body converted to plain text, when there is no `text/plain` body.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "Backend message id (JMAP email id; IMAP `<mailbox>:<uidvalidity>:<uid>`), stable for\n[`MailBackend::get`] and the mutating calls.",
+            "type": "string"
+          },
+          "in_reply_to": {
+            "default": [],
+            "description": "`In-Reply-To` values without angle brackets.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "mailbox_ids": {
+            "default": [],
+            "description": "Mailboxes holding it (ids).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "message_id": {
+            "default": [],
+            "description": "`Message-ID` values without angle brackets.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "preview": {
+            "default": "",
+            "description": "Up to ~256 chars of body text.",
+            "type": "string"
+          },
+          "received_at": {
+            "description": "When the server received it.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "references": {
+            "default": [],
+            "description": "`References` values without angle brackets.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "reply_to": {
+            "default": [],
+            "description": "`Reply-To`.",
+            "items": {
+              "$ref": "#/components/schemas/method.mail.receiver.Address"
+            },
+            "type": "array"
+          },
+          "seen": {
+            "default": false,
+            "description": "`$seen`.",
+            "type": "boolean"
+          },
+          "sent_at": {
+            "description": "`Date:` header (the sender's clock).",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "size": {
+            "default": 0,
+            "description": "Size in bytes.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "subject": {
+            "default": "",
+            "description": "Subject, decoded.",
+            "type": "string"
+          },
+          "text": {
+            "description": "The `text/plain` body, when there is one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "thread_id": {
+            "description": "Conversation id when the backend has one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "to": {
+            "default": [],
+            "description": "Primary recipients.",
+            "items": {
+              "$ref": "#/components/schemas/method.mail.receiver.Address"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "received_at"
+        ],
+        "type": "object"
+      },
       "method.mail.receiver.SmtpConfig": {
         "description": "`smtp:` block of an IMAP account.",
         "properties": {
@@ -137379,6 +138026,34 @@
             "type": "string"
           }
         ]
+      },
+      "method.mail.receiver.WatchConfig": {
+        "description": "`mail.accounts[].watch`: what the inbound watcher does for one account.",
+        "properties": {
+          "enabled": {
+            "default": true,
+            "description": "Watch the account for new mail. Default `true`.",
+            "type": "boolean"
+          },
+          "interval_secs": {
+            "default": 300,
+            "description": "Seconds between fallback polls (push wakes the watcher sooner when the server has it).\nClamped to 60..=86400; default 300.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "mailboxes": {
+            "default": [
+              "INBOX"
+            ],
+            "description": "Mailboxes to watch: id, path, name or role, case-insensitive. Default `[\"INBOX\"]`; an\nempty list means the same. IMAP accounts only report new mail in `INBOX`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
       },
       "method.mcp_2dserver.input.Expiry": {
         "description": "A share's lifetime, counted from going live (§7.1).",
@@ -151398,6 +152073,11 @@
             "const": "plugin",
             "description": "216 §10.2: an external plugin waits for a human press — install, widened manifest, or changed\ncode. Id `plugin:<name>:<m8>:<c8>:<seq>`. No timeout; Dismiss leaves it awaiting approval.",
             "type": "string"
+          },
+          {
+            "const": "mail",
+            "description": "New mail in a watched mailbox (mail crate, inbound): `mail:<account>:<message id>`, or\n`mail-burst:<account>:<ms>` when more than ten arrived within a minute. Actions open the\nmessage or hand it to an agent; it leaves after three days. Subject, sender and preview\nare the sender's untrusted text.",
+            "type": "string"
           }
         ]
       },
@@ -153639,7 +154319,7 @@
             ]
           },
           "id": {
-            "description": "`approval:<id>` · `ask:<id>` · `decision:<task>:<decision>` · `hire:<agent>` · `blocked:<task>` · `review:<task>` · `budget:<agent>` · `node:<engine>` (kind node or home) · `misplaced:<task>` · `handoff:<id>` · `secret:<id>` · `show:<call_id>` · `web_view:<tile id>` · `resume:<session>:<turn>` · `resume:boot:<ms>` · `finished:<session>:<turn>` · `double:<question>` · `contact_first:<contact>:<export>` · `contact_roster:<record>` · `autoresearch:{finished,paused,reverted,pair,launch}:…` · `plugin:<name>:<m8>:<c8>:<seq>`.",
+            "description": "`approval:<id>` · `ask:<id>` · `decision:<task>:<decision>` · `hire:<agent>` · `blocked:<task>` · `review:<task>` · `budget:<agent>` · `node:<engine>` (kind node or home) · `misplaced:<task>` · `handoff:<id>` · `secret:<id>` · `show:<call_id>` · `web_view:<tile id>` · `resume:<session>:<turn>` · `resume:boot:<ms>` · `finished:<session>:<turn>` · `double:<question>` · `contact_first:<contact>:<export>` · `contact_roster:<record>` · `autoresearch:{finished,paused,reverted,pair,launch}:…` · `plugin:<name>:<m8>:<c8>:<seq>` · `mail:<account>:<message>` · `mail-burst:<account>:<ms>`.",
             "type": "string"
           },
           "kind": {
@@ -153988,6 +154668,11 @@
           {
             "const": "plugin",
             "description": "216 §10.2: an external plugin waits for a human press — install, widened manifest, or changed\ncode. Id `plugin:<name>:<m8>:<c8>:<seq>`. No timeout; Dismiss leaves it awaiting approval.",
+            "type": "string"
+          },
+          {
+            "const": "mail",
+            "description": "New mail in a watched mailbox (mail crate, inbound): `mail:<account>:<message id>`, or\n`mail-burst:<account>:<ms>` when more than ten arrived within a minute. Actions open the\nmessage or hand it to an agent; it leaves after three days. Subject, sender and preview\nare the sender's untrusted text.",
             "type": "string"
           }
         ]
@@ -157335,7 +158020,7 @@
             ]
           },
           "id": {
-            "description": "`approval:<id>` · `ask:<id>` · `decision:<task>:<decision>` · `hire:<agent>` · `blocked:<task>` · `review:<task>` · `budget:<agent>` · `node:<engine>` (kind node or home) · `misplaced:<task>` · `handoff:<id>` · `secret:<id>` · `show:<call_id>` · `web_view:<tile id>` · `resume:<session>:<turn>` · `resume:boot:<ms>` · `finished:<session>:<turn>` · `double:<question>` · `contact_first:<contact>:<export>` · `contact_roster:<record>` · `autoresearch:{finished,paused,reverted,pair,launch}:…` · `plugin:<name>:<m8>:<c8>:<seq>`.",
+            "description": "`approval:<id>` · `ask:<id>` · `decision:<task>:<decision>` · `hire:<agent>` · `blocked:<task>` · `review:<task>` · `budget:<agent>` · `node:<engine>` (kind node or home) · `misplaced:<task>` · `handoff:<id>` · `secret:<id>` · `show:<call_id>` · `web_view:<tile id>` · `resume:<session>:<turn>` · `resume:boot:<ms>` · `finished:<session>:<turn>` · `double:<question>` · `contact_first:<contact>:<export>` · `contact_roster:<record>` · `autoresearch:{finished,paused,reverted,pair,launch}:…` · `plugin:<name>:<m8>:<c8>:<seq>` · `mail:<account>:<message>` · `mail-burst:<account>:<ms>`.",
             "type": "string"
           },
           "kind": {
@@ -157654,6 +158339,11 @@
           {
             "const": "plugin",
             "description": "216 §10.2: an external plugin waits for a human press — install, widened manifest, or changed\ncode. Id `plugin:<name>:<m8>:<c8>:<seq>`. No timeout; Dismiss leaves it awaiting approval.",
+            "type": "string"
+          },
+          {
+            "const": "mail",
+            "description": "New mail in a watched mailbox (mail crate, inbound): `mail:<account>:<message id>`, or\n`mail-burst:<account>:<ms>` when more than ten arrived within a minute. Actions open the\nmessage or hand it to an agent; it leaves after three days. Subject, sender and preview\nare the sender's untrusted text.",
             "type": "string"
           }
         ]
@@ -210271,6 +210961,69 @@
         },
         "x-theuth-receiverSchema": {
           "$ref": "#/components/schemas/method.mail.receiver.AccountHealth"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "mail"
+    },
+    {
+      "name": "mail_inbound_handoff",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "item",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "intent",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "string"
+        },
+        "x-theuth-receiverSchema": {
+          "type": "string"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "mail"
+    },
+    {
+      "name": "mail_inbound_message",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "item",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.mail.output.MailOpened"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.mail.receiver.MailOpened"
         }
       },
       "x-theuth-audience": "owner",

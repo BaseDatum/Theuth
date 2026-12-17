@@ -53,6 +53,7 @@ fn account(name: &str, address: String, login: Option<String>) -> AccountConfig 
         username: login,
         password: format!("{{{{secret:live_{name}}}}}"),
         auth: AuthKind::Basic,
+        watch: None,
     }
 }
 

@@ -69,9 +69,13 @@ impl MailApiServer for Server {
     }
 }
 
-/// Build this plugin's RPC module.
+/// Build this plugin's RPC module (account management and the inbound item actions).
 #[must_use]
 pub fn rpc_module(server: rpc_core::Server) -> rpc_core::DescribedModule {
-    rpc_core::DescribedModule::new(MailApiServer::into_rpc(server), rpc_descriptors())
-        .expect("mail RPC descriptors")
+    rpc_core::merge_described([
+        rpc_core::DescribedModule::new(MailApiServer::into_rpc(server.clone()), rpc_descriptors())
+            .expect("mail RPC descriptors"),
+        crate::inbound::rpc::rpc_module(server),
+    ])
+    .expect("mail RPC modules")
 }

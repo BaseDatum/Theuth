@@ -10,6 +10,7 @@ pub mod backend;
 pub mod config;
 pub mod fence;
 pub mod imap;
+pub mod inbound;
 pub mod jmap;
 pub mod registry;
 pub mod rpc;
@@ -90,7 +91,8 @@ impl runtime::Plugin for MailPlugin {
             Arc::new(VaultSecrets(rt.clone())),
             Some(rt.data_dir.join("config.yaml")),
         ));
-        install(registry);
+        install(registry.clone());
+        inbound::start(rt, registry);
         let rt = rt.clone();
         tokio::spawn(async move {
             let Some(reg) = rt

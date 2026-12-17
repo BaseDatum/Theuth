@@ -416,6 +416,7 @@ pub fn account(uri: &str) -> AccountConfig {
         username: None,
         password: "{{secret:work_pw}}".into(),
         auth: AuthKind::Basic,
+        watch: None,
     }
 }
 

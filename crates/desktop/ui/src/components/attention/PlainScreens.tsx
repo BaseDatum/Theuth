@@ -1,5 +1,7 @@
 // 104 A6: the kinds whose screen is the row's facts laid out large — hand-off, secret, hire, budget, node, blocked.
 import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { errorText } from '@/components/settings/shared'
+import { isMailBurst } from './actions'
 import { isGuardrailItem, isLimitItem } from '@/lib/attention-actions'
 import { useApi } from '@/lib/rpc'
 import { useQuerySupport } from '@/rpc/capabilities'
@@ -306,6 +308,43 @@ export function FinishedScreen({ item }: { item: AttentionItem }) {
       <Fact label="Reply">
         <Reply item={item} size="sm" />
       </Fact>
+    </Plain>
+  )
+}
+
+const mailAddress = (a: { name?: string | null; email: string }) => (a.name ? `${a.name} <${a.email}>` : a.email)
+
+/**
+ * New mail: the message as plain text (never HTML — it is the sender's untrusted content), fetched on open and never
+ * marked read; Reply · Hand to agent in the bar. A burst (`mail-burst:`) lists its senders and subjects.
+ */
+export function MailScreen({ item }: { item: AttentionItem }) {
+  const api = useApi()
+  const burst = isMailBurst(item)
+  const opened = useQuery({ queryKey: ['mail_inbound_message', item.id], queryFn: () => api.mail_inbound_message(item.id), enabled: !burst, staleTime: 60_000, retry: false })
+  const m = opened.data?.message
+  if (burst || !m) {
+    return (
+      <Plain item={item}>
+        <p className="text-sm whitespace-pre-wrap break-words text-fg-secondary">{item.detail}</p>
+        {opened.isPending && !burst && <p className="text-xs text-fg-tertiary">loading the message…</p>}
+        {opened.isError && <p className="text-xs text-danger">{errorText(opened.error)}</p>}
+      </Plain>
+    )
+  }
+  const body = m.text ?? m.html_as_text ?? m.preview
+  return (
+    <Plain item={item}>
+      <div className="grid gap-4 sm:grid-cols-2">
+        <Fact label="From">{m.from.map(mailAddress).join(', ')}</Fact>
+        <Fact label="To">{m.to.map(mailAddress).join(', ') || '—'}</Fact>
+        <Fact label="Account">{opened.data?.account}</Fact>
+        <Fact label="Received">{new Date(m.received_at).toLocaleString()}</Fact>
+      </div>
+      <Fact label="Message">
+        <p className="whitespace-pre-wrap break-words">{body.length > 20_000 ? `${body.slice(0, 20_000)}…` : body}</p>
+      </Fact>
+      {m.attachments.length > 0 && <Fact label="Attachments">{m.attachments.map((a) => a.name ?? a.mime).join(', ')}</Fact>}
     </Plain>
   )
 }
