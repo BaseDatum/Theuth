@@ -355,6 +355,13 @@ impl Model {
                     cur = p.clone();
                 }
                 path.reverse();
+                // Start and end at the equipment itself, not one of its nozzles.
+                for (end, at_front) in [(self.owner(from), true), (self.owner(to), false)] {
+                    let edge = if at_front { path.first() } else { path.last() };
+                    if edge.is_some_and(|e| *e != end) {
+                        if at_front { path.insert(0, end) } else { path.push(end) }
+                    }
+                }
                 return Some(path);
             }
             for (m, _) in adj.get(&n).into_iter().flatten() {

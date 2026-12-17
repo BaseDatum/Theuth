@@ -127,6 +127,9 @@ fn rows_to_csv(rows: &[Value], out: &Path) -> Result<(), FmtError> {
             }
         }
     }
+    // JSON objects come back key-sorted; put identifying columns first.
+    const FIRST: &[&str] = &["id", "tag", "line_number", "nozzle", "kind", "class", "set", "name", "value", "units", "size", "spec", "fluid", "from", "to"];
+    headers.sort_by_key(|h| FIRST.iter().position(|f| f == h).unwrap_or(FIRST.len()));
     let cell = |v: Option<&Value>| match v {
         None | Some(Value::Null) => String::new(),
         Some(Value::String(s)) => s.clone(),
@@ -156,6 +159,7 @@ fn graphics_for(m: &Model, mode: &str) -> Graphics {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn write_visual(
     ctx: &Ctx,
     m: &Model,

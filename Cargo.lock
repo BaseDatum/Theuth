@@ -6415,6 +6415,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "dexpi"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3f82683e0ede3de5f06860b5f56aed6d735a3afa3ab0762c3d0f8f12e5056be8"
+dependencies = [
+ "indexmap 2.14.2",
+ "quick-xml 0.42.0",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "diatomic-waker"
 version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8176,6 +8187,20 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "formats-plant"
+version = "0.1.0"
+dependencies = [
+ "dexpi",
+ "flate2",
+ "formats",
+ "regex",
+ "roxmltree 0.21.2",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -30159,7 +30184,7 @@ dependencies = [
  "objc2-foundation",
  "objc2-metal",
  "objc2-quartz-core",
- "ordered-float 4.6.0",
+ "ordered-float 5.5.1",
  "parking_lot 0.12.5",
  "portable-atomic",
  "portable-atomic-util",

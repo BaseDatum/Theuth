@@ -91,7 +91,7 @@ fn coords(n: Node) -> Vec<[f64; 2]> {
 }
 
 fn style(n: Node) -> ([u8; 3], f64, bool) {
-    let Some(p) = child(n, "Presentation") else { return ([0, 0, 0], 0.25, false) };
+    let Some(p) = child(n, "Presentation") else { return ([0, 0, 0], 0.0, false) };
     let (r, g, b) = (f(p, "R"), f(p, "G"), f(p, "B"));
     let scale = if r <= 1.0 && g <= 1.0 && b <= 1.0 { 255.0 } else { 1.0 };
     let mut c = [(r * scale).clamp(0.0, 255.0) as u8, (g * scale).clamp(0.0, 255.0) as u8, (b * scale).clamp(0.0, 255.0) as u8];
@@ -101,7 +101,8 @@ fn style(n: Node) -> ([u8; 3], f64, bool) {
     let w = f(p, "LineWeight");
     let lt = p.attribute("LineType").unwrap_or("").trim();
     let dashed = !(lt.is_empty() || lt == "0" || lt.eq_ignore_ascii_case("solid") || lt.eq_ignore_ascii_case("continuous") || lt.eq_ignore_ascii_case("bylayer"));
-    (c, if w > 0.0 { w } else { 0.25 }, dashed)
+    // 0 = "default weight" (drawn at 1 px); real weights are in drawing units.
+    (c, w.max(0.0), dashed)
 }
 
 fn justification(j: &str) -> (i8, i8) {
@@ -160,7 +161,7 @@ fn geometry(n: Node, fr: &Frame, owner: Option<&str>, force_dash: bool, out: &mu
             let (h, v) = justification(n.attribute("Justification").unwrap_or("CenterCenter"));
             let owner = n.attribute("ItemID").or(owner);
             out.push(Shape {
-                prim: Prim::Text { p: fr.apply(p), s, size: f(n, "Height").max(0.5) * fr.scale(), angle: f(n, "TextAngle") + fr.rot_deg(), h, v },
+                prim: Prim::Text { p: fr.apply(p), s, size: f(n, "Height").max(0.0) * fr.scale(), angle: f(n, "TextAngle") + fr.rot_deg(), h, v },
                 color,
                 width,
                 dashed: false,

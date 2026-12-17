@@ -60,10 +60,11 @@ impl Graphics {
                     add([c[0] - r, c[1] - r]);
                     add([c[0] + r, c[1] + r]);
                 }
-                Prim::Text { p, s, size, .. } => {
+                Prim::Text { p, s, size, angle, .. } => {
                     let w = s.lines().map(|l| l.chars().count()).max().unwrap_or(0) as f64 * size * 0.6;
-                    add([p[0] - w, p[1] - size]);
-                    add([p[0] + w, p[1] + size]);
+                    let (sn, cs) = angle.to_radians().sin_cos();
+                    add([p[0] - w * cs, p[1] - w * sn]);
+                    add([p[0] + w * cs, p[1] + w * sn]);
                 }
             }
         }
@@ -165,7 +166,7 @@ pub fn to_svg(model: &Model, g: &Graphics, o: &SvgOpts) -> String {
     for sh in order {
         let hc = sh.owner.as_ref().and_then(|w| hl.get(w)).copied();
         let color = rgb(hc.unwrap_or(sh.color));
-        let mut wpx = (sh.width * k).clamp(0.7, 6.0);
+        let mut wpx = if sh.width > 0.0 { (sh.width * k).clamp(0.7, 6.0) } else { 1.0 };
         if hc.is_some() {
             wpx = (wpx * 2.2).max(2.2);
         }
@@ -367,8 +368,8 @@ pub fn schematic(model: &Model) -> Graphics {
         layers[layer[u]].push(u);
     }
     let mut row = vec![0f64; n];
-    for l in 0..nl {
-        let mut keyed: Vec<(f64, usize)> = layers[l]
+    for (l, members) in layers.iter().enumerate() {
+        let mut keyed: Vec<(f64, usize)> = members
             .iter()
             .map(|&u| {
                 let preds: Vec<f64> = edges.iter().filter(|e| e.1 == u && layer[e.0] < l).map(|e| row[e.0]).collect();
@@ -420,9 +421,9 @@ pub fn schematic(model: &Model) -> Graphics {
             }
         }
     }
-    for u in 0..n {
+    for (u, node) in nodes.iter().enumerate() {
         let p = pos(u);
-        let Some(it) = model.get(&nodes[u]) else { continue };
+        let Some(it) = model.get(node) else { continue };
         let id = Some(it.id.as_str());
         let short_class = it.class.rsplit('.').next().unwrap_or("").to_string();
         match it.kind {

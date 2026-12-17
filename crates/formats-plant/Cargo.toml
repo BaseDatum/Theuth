@@ -16,3 +16,4 @@ dexpi = { version = "=0.1.1", default-features = false }
 
 [dev-dependencies]
 tempfile = "3"
+flate2 = "1"
