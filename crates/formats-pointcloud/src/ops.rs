@@ -58,8 +58,9 @@ pub fn class_name(c: u8) -> &'static str {
 
 pub fn class_color(c: u8) -> [u8; 3] {
     match c {
-        0 => [150, 150, 150],
-        1 => [200, 200, 200],
+        // Dark enough to read on the renderer's white background.
+        0 => [105, 105, 110],
+        1 => [140, 140, 150],
         2 => [170, 120, 60],
         3 => [150, 230, 120],
         4 => [60, 180, 60],
@@ -1032,7 +1033,7 @@ pub fn decimate(cloud: &Cloud, ctx: &Ctx, filter: &Filter, max_points: u64) -> R
 pub struct View<'a> {
     pub by: ColorBy,
     pub range: (f64, f64),
-    /// Fixed extent (for comparable before/after images): its corners are drawn as faint markers.
+    /// Fixed world box to frame (comparable before/after images); `None` frames the sample itself.
     pub extent: Option<([f64; 3], [f64; 3])>,
     pub origin: [f64; 3],
     pub views: &'a [String],
@@ -1040,25 +1041,15 @@ pub struct View<'a> {
 }
 
 pub fn draw(ctx: &Ctx, sample: &[P], v: &View, stem: &str, role: Option<&str>) -> Result<Vec<Output>, FmtError> {
-    let mut pts: Vec<[f32; 3]> =
-        sample.iter().map(|p| [(p.x - v.origin[0]) as f32, (p.y - v.origin[1]) as f32, (p.z - v.origin[2]) as f32]).collect();
-    let mut cols = colors(sample, v.by, v.range);
-    if let Some((lo, hi)) = v.extent {
-        for i in 0..8 {
-            let c = [
-                if i & 1 == 0 { lo[0] } else { hi[0] },
-                if i & 2 == 0 { lo[1] } else { hi[1] },
-                if i & 4 == 0 { lo[2] } else { hi[2] },
-            ];
-            pts.push([(c[0] - v.origin[0]) as f32, (c[1] - v.origin[1]) as f32, (c[2] - v.origin[2]) as f32]);
-            cols.push([128, 128, 128]);
-        }
-    }
+    let rel = |x: f64, y: f64, z: f64| [(x - v.origin[0]) as f32, (y - v.origin[1]) as f32, (z - v.origin[2]) as f32];
+    let pts: Vec<[f32; 3]> = sample.iter().map(|p| rel(p.x, p.y, p.z)).collect();
+    let cols = colors(sample, v.by, v.range);
+    let frame = v.extent.map(|(lo, hi)| (rel(lo[0], lo[1], lo[2]), rel(hi[0], hi[1], hi[2])));
     let mut outs = Vec::new();
     for view in v.views {
         ctx.check_deadline()?;
         let p = ctx.out_path(&format!("{stem}-{view}"), "png");
-        formats::mesh::render_points_png(&pts, Some(&cols), &p, view, v.width)?;
+        formats::mesh::render_points_png_framed(&pts, Some(&cols), &p, view, v.width, frame)?;
         let role = match role {
             Some(r) => r.to_string(),
             None => view.clone(),
@@ -1066,6 +1057,46 @@ pub fn draw(ctx: &Ctx, sample: &[P], v: &View, stem: &str, role: Option<&str>) -
         outs.push(Output::file(p).with_role(role));
     }
     Ok(outs)
+}
+
+/// Which source axis points up. Renders are drawn Z-up, so Y-up clouds are rotated (+90° about X).
+fn resolve_up(cloud: &Cloud, args: &Value, lo: [f64; 3], hi: [f64; 3]) -> Result<(bool, &'static str), FmtError> {
+    match arg_str(args, "up_axis").unwrap_or("auto") {
+        "z" => return Ok((false, "z (requested)")),
+        "y" => return Ok((true, "y (requested)")),
+        "auto" => {}
+        o => return Err(FmtError::Args(format!("up_axis `{o}`: expected z | y | auto"))),
+    }
+    match cloud.kind {
+        Kind::Las => return Ok((false, "z (LAS is Z-up)")),
+        Kind::E57 => {
+            let posed = cloud.info["scans"].as_array().is_some_and(|s| s.iter().any(|s| !s["pose"].is_null()));
+            if posed {
+                return Ok((false, "z (E57 scan pose places points in the Z-up world frame)"));
+            }
+        }
+        Kind::Ply | Kind::Pcd => {}
+    }
+    let e = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
+    let horiz = e[0].max(e[1]);
+    let georef = lo.iter().chain(hi.iter()).any(|v| v.abs() > 1e4);
+    // Object-like (vertical comparable to the footprint), local coordinates, and Y clearly taller than Z.
+    if !georef && e[2] > 0.5 * horiz && e[1] > 1.15 * e[2] {
+        Ok((true, "y (auto: unposed object scan whose Y extent dominates Z)"))
+    } else {
+        Ok((false, "z (auto)"))
+    }
+}
+
+/// Rotate a Y-up point into the Z-up render frame.
+fn y_to_z_up(p: &mut P) {
+    let (y, z) = (p.y, p.z);
+    p.y = -z;
+    p.z = y;
+}
+
+fn y_to_z_up_box(lo: [f64; 3], hi: [f64; 3]) -> ([f64; 3], [f64; 3]) {
+    ([lo[0], -hi[2], lo[1]], [hi[0], -lo[2], hi[1]])
 }
 
 fn parse_views(args: &Value, default: &[&str]) -> Result<Vec<String>, FmtError> {
@@ -1136,14 +1167,19 @@ pub fn render(kind: Kind, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResu
     let views = parse_views(args, &["top", "iso"])?;
     let width = arg_u64(args, "width").unwrap_or(DEFAULT_WIDTH as u64).clamp(200, 8000) as u32;
     let max_points = arg_u64(args, "max_points").unwrap_or(DEFAULT_RENDER_POINTS).clamp(1, 20_000_000);
-    let (sample, stride) = decimate(&cloud, ctx, &filter, max_points)?;
+    let (mut sample, stride) = decimate(&cloud, ctx, &filter, max_points)?;
     if sample.is_empty() {
         return Err(FmtError::Args("no points to render (empty cloud or filter matched nothing)".into()));
     }
+    let (lo, hi) = sample_bounds(&sample);
+    let (y_up, up_reason) = resolve_up(&cloud, args, lo, hi)?;
+    if y_up {
+        sample.iter_mut().for_each(y_to_z_up);
+    }
     let by = pick_color(&cloud.schema, &sample, arg_str(args, "color_by").unwrap_or("auto"))?;
     let range = range_for(&sample, by);
-    let (lo, hi) = sample_bounds(&sample);
-    let v = View { by, range, extent: None, origin: center(lo, hi), views: &views, width };
+    let (rlo, rhi) = sample_bounds(&sample);
+    let v = View { by, range, extent: None, origin: center(rlo, rhi), views: &views, width };
     let outputs = draw(ctx, &sample, &v, &stem_of(path), None)?;
     let summary = json!({
         "total_points": cloud.count,
@@ -1152,6 +1188,7 @@ pub fn render(kind: Kind, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResu
         "color_by": by.name(),
         "legend": legend(&sample, by, range),
         "extent": bounds_json(lo, hi),
+        "up_axis": up_reason,
         "views": views,
         "width": width,
     });
@@ -1381,6 +1418,13 @@ pub fn diff(kind: Kind, kind_b: Kind, ctx: &Ctx, a: &Path, b: &Path, args: &Valu
 
         let views = parse_views(args, &["top"])?;
         let width = arg_u64(args, "width").unwrap_or(DEFAULT_WIDTH as u64).clamp(200, 8000) as u32;
+        let (y_up, up_reason) = resolve_up(&ca, args, lo, hi)?;
+        let (flo, fhi) = if y_up {
+            samples.iter_mut().for_each(|s| s.iter_mut().for_each(y_to_z_up));
+            y_to_z_up_box(lo, hi)
+        } else {
+            (lo, hi)
+        };
         let both: Vec<P> = samples.concat();
         if !both.is_empty() {
             let schema = if ca.schema.rgb && cb.schema.rgb { ca.schema.clone() } else { Schema { rgb: false, ..ca.schema.clone() } };
@@ -1388,7 +1432,8 @@ pub fn diff(kind: Kind, kind_b: Kind, ctx: &Ctx, a: &Path, b: &Path, args: &Valu
                 pick_color(&cb.schema, &both, arg_str(args, "color_by").unwrap_or("auto"))
             })?;
             let range = range_for(&both, by);
-            let v = View { by, range, extent: Some((lo, hi)), origin: center(lo, hi), views: &views, width };
+            s.insert("up_axis".into(), json!(up_reason));
+            let v = View { by, range, extent: Some((flo, fhi)), origin: center(flo, fhi), views: &views, width };
             for (sample, role) in samples.iter().zip(["before", "after"]) {
                 let role_name = if views.len() == 1 { role.to_string() } else { String::new() };
                 for out in draw(ctx, sample, &v, &format!("{}-{role}", stem_of(if role == "before" { a } else { b })), None)? {

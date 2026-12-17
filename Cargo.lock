@@ -6986,6 +6986,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e1d926b4d407d372f141f93bb444696142c29d32962ccbd3531117cf3aa0bfa9"
 
 [[package]]
+name = "e57"
+version = "0.11.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "57c2a99f740b1debac0d82d9072062660665b1fc066f5971e454f2a4e7db5893"
+dependencies = [
+ "roxmltree 0.21.2",
+]
+
+[[package]]
 name = "earcut"
 version = "0.4.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8176,6 +8185,20 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "formats-pointcloud"
+version = "2.48.0"
+dependencies = [
+ "e57",
+ "formats",
+ "las",
+ "laz",
+ "pcd-rs",
+ "ply-rs-bw",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -13558,6 +13581,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "las"
+version = "0.11.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "799974195021201c8f42115f128c15aa59ea1c18d094528a304e0069adfbdc94"
+dependencies = [
+ "byteorder",
+ "chrono",
+ "laz",
+ "log",
+ "num-traits",
+ "thiserror 2.0.21",
+ "uuid",
+]
+
+[[package]]
+name = "laz"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0dccd63a9175618371557b3e92b61ab4e7cffb459d8d2d32ec4e39feaddc61b2"
+dependencies = [
+ "byteorder",
+ "num-traits",
+]
+
+[[package]]
 name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -18525,6 +18573,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "pcd-rs"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d4ed911416cc7a2548600b6bd3a9c5b6413a779e37fe564c541d2f586fccf9a5"
+dependencies = [
+ "byteorder",
+ "itertools 0.13.0",
+ "num-traits",
+ "regex",
+ "thiserror 1.0.69",
+]
+
+[[package]]
 name = "pdf-inspector"
 version = "1.25.2"
 source = "git+https://github.com/firecrawl/pdf-inspector?tag=v1.25.2#ef52f77850b29189048797a48b24862251f54fe7"
@@ -19275,6 +19336,17 @@ checksum = "4b3eba432a00a1f6c16f39147847a870e94e2e9b992759b503e330efec778cbe"
 dependencies = [
  "once_cell",
  "regex",
+]
+
+[[package]]
+name = "ply-rs-bw"
+version = "4.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "65841c1e3a10c38a78ae2cb2bf14f21832e3b0895680361675745749bfb2578e"
+dependencies = [
+ "byteorder",
+ "indexmap 2.14.2",
+ "peg",
 ]
 
 [[package]]
@@ -30159,7 +30231,7 @@ dependencies = [
  "objc2-foundation",
  "objc2-metal",
  "objc2-quartz-core",
- "ordered-float 4.6.0",
+ "ordered-float 5.5.1",
  "parking_lot 0.12.5",
  "portable-atomic",
  "portable-atomic-util",

@@ -289,6 +289,14 @@ fn render_every_format() {
         }
         assert!(res.summary["rendered_points"].as_u64().unwrap() > 0);
     }
+    // The Stanford bunny is stored Y-up with no pose: auto renders it upright; LAS stays Z-up.
+    let res = fmt(&r, "e57").render(&c, &fx("bunnyFloat.e57"), &json!({"views": ["front"]})).unwrap();
+    assert!(res.summary["up_axis"].as_str().unwrap().starts_with('y'), "{}", res.summary["up_axis"]);
+    let res = fmt(&r, "e57").render(&c, &fx("bunnyFloat.e57"), &json!({"views": ["front"], "up_axis": "z"})).unwrap();
+    assert!(res.summary["up_axis"].as_str().unwrap().starts_with('z'));
+    let res = fmt(&r, "las").render(&c, &fx("simple.las"), &json!({"views": ["top"]})).unwrap();
+    assert!(res.summary["up_axis"].as_str().unwrap().starts_with('z'));
+    assert!(fmt(&r, "las").render(&c, &fx("simple.las"), &json!({"up_axis": "x"})).is_err());
     let res = fmt(&r, "las").render(&c, &fx("simple.las"), &json!({"color_by": "auto"})).unwrap();
     assert_eq!(res.summary["color_by"], "rgb");
     let res = fmt(&r, "las").render(&c, &fx("simple.las"), &json!({"views": ["front"], "max_points": 100})).unwrap();

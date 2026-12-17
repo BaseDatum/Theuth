@@ -125,6 +125,11 @@ fn filter_schema() -> Value {
     })
 }
 
+fn up_schema() -> Value {
+    json!({"type": "string", "enum": ["auto", "z", "y"], "default": "auto",
+           "description": "Which source axis points up; renders are drawn Z-up. auto: LAS and posed E57 scans are Z-up; unposed E57/PLY/PCD object scans in local coordinates whose Y extent clearly exceeds Z are treated as Y-up"})
+}
+
 fn color_schema() -> Value {
     json!({"type": "string", "enum": ["auto", "rgb", "intensity", "height", "classification"], "default": "auto",
            "description": "Point colouring. auto = rgb when stored, else classification when there are several classes, else height"})
@@ -200,6 +205,7 @@ impl Format for PointCloudFormat {
                 "properties": {
                     "views": views_schema(&["top", "iso"]),
                     "color_by": color_schema(),
+                    "up_axis": up_schema(),
                     "width": {"type": "integer", "minimum": 200, "maximum": 8000, "default": 1600, "description": "PNG width in pixels"},
                     "max_points": {"type": "integer", "minimum": 1, "default": ops::DEFAULT_RENDER_POINTS, "description": "Decimate (uniform stride while streaming) to about this many points"},
                     "filter": filter_schema()
@@ -224,6 +230,7 @@ impl Format for PointCloudFormat {
                     "filter": filter_schema(),
                     "views": views_schema(&["top"]),
                     "color_by": color_schema(),
+                    "up_axis": up_schema(),
                     "width": {"type": "integer", "minimum": 200, "maximum": 8000, "default": 1600},
                     "grid": {"type": "integer", "minimum": 4, "maximum": 256, "default": 64, "description": "Cells per side of the XY density-change grid"},
                     "max_points": {"type": "integer", "minimum": 1, "default": ops::DEFAULT_RENDER_POINTS / 2, "description": "Points rendered per side"},
