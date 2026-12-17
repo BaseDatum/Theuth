@@ -318,3 +318,11 @@ See `248-briefme-lanes/README.md`.
   buttons — read-back answered "3 yes"/"3 no", undo as text; WhatsApp sends PTT Ogg Opus, Signal MP3 like its clips.
   Slack (`brief.rs`): owner DM; MP3 clip upload + list; read-back / Undo as Block Kit buttons (`brf:y|n` value n, `brf:u`).
 - Channels never call `Heard` / `Next`: every item is answered by number, so there is no cursor to advance.
+
+### Lane 5 — proof (`th/briefme-proof`)
+
+- Merges engine → desktop → channels (+ bd/main): desktop's stand-in `crates/briefing` replaced by the engine's; Cargo.lock gains `talk → briefing`.
+- `crates/briefing/tests/e2e_scripted.rs`: fake attention world (approval paths resolve items, sessions that can take a turn record owner turns, snooze hides), fake TTS (1 s per utterance, then `heard(seq)` like Talk), fake STT (scripted transcripts), fake polisher (accepted for approvals, `rejected:invented:Marvin` for the ask). Queue: mutating approval, ask, approval from a session that takes turns, secret.
+  - Brief order: allow → skip → talk to it → undo → talk to it again → recap. Only one action is held at a time (the next answer commits it), so the undo after item 3 reverts item 3's forward; the owner then says it again. A second run says "undo" on the approval inside its window (never resolved).
+  - `BRIEFME_PROOF_OUT=<file.md>` writes the readable transcript (spoken script with refs, heard label / confidence / outcome, undo, recap, before/after attention, owner turns, action-path calls, log verdicts).
+- `scripts/briefme-proof/briefme-live-proof.sh` (+ `briefme-fake-model.py`, `briefme-live-drive.py`): isolated `t --headless --data-dir /tmp/briefme-dev`, fake OpenAI-compatible model making real `shell` / `ask_user` calls, drives `briefing_*` over HTTP JSON-RPC, PASS/FAIL lines, report `/tmp/briefme-live-proof.md`. Shell approvals are `destructive`, so the live allow is read back and answered "yes".
