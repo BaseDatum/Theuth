@@ -8,27 +8,24 @@
 //! The phase-2 helper's `etw_dns` stream (251 C4 `kind 3` Records of the same provider) goes through the same
 //! parser ([`etw::DnsClientParser`]).
 
-use crate::observe::Observers;
-
 #[path = "windows_cache.rs"]
 mod cache;
 #[path = "windows_etw.rs"]
 mod etw;
 #[path = "windows_evtlog.rs"]
 mod evtlog;
-// The process lookups are shared with `observe::windows`, which is private to `observe`.
-// TODO(int): make `observe::windows` (and its `proc`) `pub(crate)` and `use` it here instead of loading it twice.
-#[allow(clippy::duplicate_mod, reason = "observe::windows is private to observe; see the TODO above")]
-#[path = "../observe/windows/proc.rs"]
-mod proc;
 
-/// Add the Windows DNS sources to `o`.
-pub(super) fn add(o: &mut Observers) {
+use crate::observe::DnsSource;
+use crate::observe::windows::proc;
+
+/// The Windows DNS sources: the DNS-Client Operational log always, the DNS client cache only when elevated.
+pub(super) fn sources() -> Vec<Box<dyn DnsSource>> {
     let elevated = proc::is_elevated();
-    o.dns.push(Box::new(evtlog::DnsClientLog::new(!elevated)));
+    let mut v: Vec<Box<dyn DnsSource>> = vec![Box::new(evtlog::DnsClientLog::new(!elevated))];
     if elevated {
-        o.dns.push(Box::new(cache::DnsClientCache::new()));
+        v.push(Box::new(cache::DnsClientCache::new()));
     }
+    v
 }
 
 /// Now, unix ms.
@@ -38,7 +35,7 @@ fn now_ms() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
-/// P50 proof run: the last 15 minutes from every Windows DNS source (`read_window`, what one-shot `net_dns` reads).
+/// P50 proof run: the last 15 minutes from every Windows DNS source (`history`, what one-shot `net_dns` reads).
 #[cfg(test)]
 #[test]
 #[ignore = "proof run on a real Windows machine; prints live data"]
@@ -46,12 +43,11 @@ fn windows_dns_proof() {
     let window = std::time::Duration::from_secs(900);
     let mut log = evtlog::DnsClientLog::new(!proc::is_elevated());
     println!("channel enabled: {:?}", evtlog::DnsClientLog::channel_enabled());
-    let evs = log.read_window(window).unwrap();
+    let evs = log.history(window).unwrap();
     println!("dns_client_log events (15m): {}", serde_json::to_string_pretty(&evs).unwrap());
     if proc::is_elevated() {
-        let evs = cache::DnsClientCache::new().read_window(window).unwrap();
+        let evs = cache::DnsClientCache::new().history(window).unwrap();
         println!("dns_client_cache events: {}", serde_json::to_string_pretty(&evs).unwrap());
     }
-    use crate::observe::DnsSource;
     println!("blind_spots: {}", serde_json::to_string_pretty(&log.blind_spots()).unwrap());
 }

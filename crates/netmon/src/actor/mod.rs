@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use crate::dns::{Analyzer, DomainHistory};
 use crate::enrich::{Enrich, NullEnrich};
 use crate::observe::{MAX_DNS_EVENTS_MEM, MAX_SOCKETS, Observers};
 use crate::store::{Rollup, SeenKind, Store};
@@ -59,25 +60,22 @@ pub fn now_ms() -> i64 {
         .unwrap_or_default()
 }
 
-/// The DNS analyzer the actor feeds (`dns::Analyzer` of the dns lane).
-// TODO(int): replace with `dns::Analyzer::new(history, enrich)` (history = the store as `dns::DomainHistory`).
-pub trait DnsAnalyzer: Send {
-    /// Findings an event triggers, given the current sockets.
-    fn ingest(&mut self, ev: &DnsEvent, sockets: &[SocketRow]) -> Vec<Finding>;
-    /// Findings due by time (bursts, windows closing).
-    fn tick(&mut self, now_ms: i64) -> Vec<Finding>;
-}
+/// Domains seen this long after history starts are not "newly seen" findings yet: the seen-set is learning.
+pub const LEARN_MS: i64 = 24 * 3_600_000;
 
-/// Finds nothing (until the dns lane's analyzer is wired).
-#[derive(Debug, Default)]
-pub struct NoAnalyzer;
+/// The store's domain seen-set as the analyzer's [`DomainHistory`] (without a store the analyzer never leaves
+/// its learning window, see [`NetmonActor::with_data_dir`]).
+struct StoreHistory(Arc<Shared>);
 
-impl DnsAnalyzer for NoAnalyzer {
-    fn ingest(&mut self, _: &DnsEvent, _: &[SocketRow]) -> Vec<Finding> {
-        Vec::new()
+impl DomainHistory for StoreHistory {
+    fn first_seen(&self, registrable: &str) -> Option<i64> {
+        lock(&self.0.store).as_ref().and_then(|s| s.domain_first_seen(registrable))
     }
-    fn tick(&mut self, _: i64) -> Vec<Finding> {
-        Vec::new()
+
+    fn record(&self, registrable: &str, ts: i64) {
+        if let Some(s) = lock(&self.0.store).as_mut() {
+            s.record_domain(registrable, ts);
+        }
     }
 }
 
@@ -210,7 +208,7 @@ struct SockKey {
 /// The engine-side monitor: observers, counters and the shared state the handle reads.
 pub struct NetmonActor {
     observers: Observers,
-    analyzer: Box<dyn DnsAnalyzer>,
+    analyzer: Analyzer,
     proc_counters: Vec<Counters<ProcKey, 2>>,
     iface_counters: Counters<String, 4>,
     sock_counters: Counters<SockKey, 2>,
@@ -235,16 +233,18 @@ impl NetStatus {
 }
 
 impl NetmonActor {
-    /// An actor over `observers`, in-memory store, no enrichment; nothing runs until [`NetmonActor::spawn`]
-    /// or [`NetmonActor::tick`].
+    /// An actor over `observers`, in-memory store, no enrichment, no configured resolvers; nothing runs until
+    /// [`NetmonActor::spawn`] or [`NetmonActor::tick`].
     pub fn new(observers: Observers) -> Self {
         Self::build(observers, Store::in_memory().map_err(|e| format!("{e:#}")), Arc::new(NullEnrich))
     }
 
     /// An actor storing into `<data_dir>/netmon/netmon.sqlite` (memory only, reported in `net_status`, when it
-    /// cannot be opened) and enriching with `enrich`.
+    /// cannot be opened), enriching with `enrich` and judging resolver bypass against this machine's resolvers.
     pub fn with_data_dir(observers: Observers, data_dir: &Path, enrich: Arc<dyn Enrich>) -> Self {
-        Self::build(observers, Store::open_in(data_dir).map_err(|e| format!("{e:#}")), enrich)
+        let mut actor = Self::build(observers, Store::open_in(data_dir).map_err(|e| format!("{e:#}")), enrich);
+        actor.analyzer.set_resolvers(crate::dns::system_resolvers());
+        actor
     }
 
     fn build(observers: Observers, store: Result<Store, String>, enrich: Arc<dyn Enrich>) -> Self {
@@ -262,22 +262,25 @@ impl NetmonActor {
             status,
             flushed_until: window::minute(now),
         };
+        // "Newly seen domain" is judged once the stored seen-set has had [`LEARN_MS`] to fill; never without a
+        // store.
+        let learning_until = match &store {
+            Ok(s) => history_since(s).unwrap_or(now).saturating_add(LEARN_MS),
+            Err(_) => i64::MAX,
+        };
+        let shared = Arc::new(Shared { state: Mutex::new(state), store: Mutex::new(store.ok()), enrich: enrich.clone() });
+        let mut analyzer = Analyzer::new(Arc::new(StoreHistory(shared.clone())), enrich);
+        analyzer.learning_until(learning_until);
         Self {
             observers,
-            analyzer: Box::new(NoAnalyzer),
+            analyzer,
             proc_counters,
             iface_counters: Counters::new(PROC_TTL_MS, MAX_COUNTERS),
             sock_counters: Counters::new(SOCKET_TTL_MS, MAX_COUNTERS),
             seen_cache: HashMap::new(),
             last_prune: 0,
-            shared: Arc::new(Shared { state: Mutex::new(state), store: Mutex::new(store.ok()), enrich }),
+            shared,
         }
-    }
-
-    /// Feed DNS events through `analyzer` instead of [`NoAnalyzer`].
-    pub fn with_analyzer(mut self, analyzer: Box<dyn DnsAnalyzer>) -> Self {
-        self.analyzer = analyzer;
-        self
     }
 
     /// The handle tools read through.
@@ -363,9 +366,10 @@ impl NetmonActor {
         for e in &errors {
             tracing::debug!("netmon source failed: {e}");
         }
-        let mut findings = Vec::new();
+        // Sockets are checked once a tick (each socket once over its life), events as they arrive.
+        let mut findings = self.analyzer.check_sockets(&sockets, now);
         for ev in &events {
-            findings.extend(self.analyzer.ingest(ev, &sockets));
+            findings.extend(self.analyzer.ingest(ev, &[]));
         }
         findings.extend(self.analyzer.tick(now));
 
@@ -390,7 +394,13 @@ impl NetmonActor {
             st.dns.extend(events.iter().cloned());
             let over = st.dns.len().saturating_sub(MAX_DNS_EVENTS_MEM);
             st.dns.drain(..over);
-            st.findings.extend(findings.iter().cloned());
+            // An escalated finding comes back under its id: the newest version replaces the old one.
+            for f in &findings {
+                if let Some(i) = st.findings.iter().rposition(|x| x.id == f.id) {
+                    st.findings.remove(i);
+                }
+                st.findings.push_back(f.clone());
+            }
             let over = st.findings.len().saturating_sub(MAX_FINDINGS_MEM);
             st.findings.drain(..over);
 
@@ -583,6 +593,17 @@ impl NetmonHandle {
     /// The latest socket snapshot.
     pub fn sockets(&self) -> Vec<SocketRow> {
         lock(&self.shared.state).sockets.clone()
+    }
+
+    /// Ticks run so far (0: no snapshot yet).
+    pub fn ticks(&self) -> u64 {
+        lock(&self.shared.state).status.ticks
+    }
+
+    /// When the actor's first tick ran (unix ms; 0 before it).
+    pub fn started_at(&self) -> i64 {
+        let st = lock(&self.shared.state);
+        if st.status.ticks == 0 { 0 } else { st.status.started_at }
     }
 
     /// The enricher the actor joins with.

@@ -167,13 +167,6 @@ impl DnsClientCache {
     pub(super) fn new() -> Self {
         Self { seen: SeenEntries::default(), last: None }
     }
-
-    /// Everything in the cache now, timed now (entries are at most their TTL old; the cache keeps no query time).
-    // TODO(int): call from `DnsSource::history` once lane `dns` adds it to the trait, then drop the allow.
-    #[allow(dead_code)]
-    pub(super) fn read_window(&mut self, _window: Duration) -> anyhow::Result<Vec<DnsEvent>> {
-        Ok(cache_events(&snapshot()?, super::now_ms()))
-    }
 }
 
 impl DnsSource for DnsClientCache {
@@ -188,6 +181,11 @@ impl DnsSource for DnsClientCache {
         self.last = Some(Instant::now());
         let now = super::now_ms();
         Ok(self.seen.fresh(cache_events(&snapshot()?, now), now))
+    }
+
+    /// Everything in the cache now, timed now (entries are at most their TTL old; the cache keeps no query time).
+    fn history(&mut self, _window: Duration) -> anyhow::Result<Vec<DnsEvent>> {
+        Ok(cache_events(&snapshot()?, super::now_ms()))
     }
 
     fn blind_spots(&self) -> Vec<String> {

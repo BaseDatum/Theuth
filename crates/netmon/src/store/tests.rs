@@ -161,3 +161,23 @@ fn disk_used_counts_the_netmon_dir() {
     std::fs::write(dir.path().join("other"), [0u8; 50]).unwrap();
     assert_eq!(disk_used(dir.path()), 100);
 }
+
+#[test]
+fn seen_summary_lists_the_processes_of_a_domain_only() {
+    let mut s = Store::in_memory().unwrap();
+    s.see(&[
+        (SeenKind::Domain, "example.com".into(), NOW, Some("curl".into())),
+        (SeenKind::Domain, "example.com".into(), NOW + 5_000, None),
+        (SeenKind::ProcessDomain, "curl → example.com".into(), NOW, Some("curl".into())),
+        (SeenKind::ProcessDomain, "Google Chrome Helper → example.com".into(), NOW + 1_000, None),
+        (SeenKind::ProcessDomain, "curl → notexample.com".into(), NOW, None),
+        (SeenKind::Ip, "93.184.215.14".into(), NOW, Some("curl".into())),
+    ])
+    .unwrap();
+    let d = s.seen_summary(SeenKind::Domain, "example.com").unwrap().unwrap();
+    assert_eq!((d.first_seen, d.last_seen, d.first_process.as_deref()), (NOW, NOW + 5_000, Some("curl")));
+    assert_eq!(d.processes, ["Google Chrome Helper", "curl"]);
+    let ip = s.seen_summary(SeenKind::Ip, "93.184.215.14").unwrap().unwrap();
+    assert!(ip.processes.is_empty());
+    assert_eq!(s.seen_summary(SeenKind::Domain, "other.org").unwrap(), None);
+}

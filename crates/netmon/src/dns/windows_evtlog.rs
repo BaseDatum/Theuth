@@ -129,19 +129,6 @@ impl DnsClientLog {
         }
         out
     }
-
-    /// Completed queries of the last `window` still in the log (it is circular, 1 MiB by default).
-    // TODO(int): call from `DnsSource::history` once lane `dns` adds it to the trait, then drop the allow.
-    #[allow(dead_code)]
-    pub(super) fn read_window(&mut self, window: Duration) -> anyhow::Result<Vec<DnsEvent>> {
-        let ms = window.as_millis().min(u128::from(u32::MAX));
-        let q = format!(
-            "*[System[(EventID={EV_QUERY_COMPLETED} or EventID={EV_SERVER_RESPONSE}) and \
-             TimeCreated[timediff(@SystemTime) <= {ms}]]]"
-        );
-        let evs = query(&q, false, usize::MAX)?;
-        Ok(Self::to_events(&mut self.procs, &mut DnsClientParser::default(), evs))
-    }
 }
 
 impl DnsSource for DnsClientLog {
@@ -158,7 +145,7 @@ impl DnsSource for DnsClientLog {
             Some(c) => c,
             None => match newest_record_id() {
                 Ok(newest) => {
-                    // Start at the end: older events are `read_window`'s business, not news.
+                    // Start at the end: older events are `history`'s business, not news.
                     self.cursor = Some(newest.unwrap_or(0));
                     return Ok(Vec::new());
                 }
@@ -182,6 +169,17 @@ impl DnsSource for DnsClientLog {
             self.cursor = Some(max.max(cursor));
         }
         Ok(Self::to_events(&mut self.procs, &mut self.parser, evs))
+    }
+
+    /// Completed queries of the last `window` still in the log (it is circular, 1 MiB by default).
+    fn history(&mut self, window: Duration) -> anyhow::Result<Vec<DnsEvent>> {
+        let ms = window.as_millis().min(u128::from(u32::MAX));
+        let q = format!(
+            "*[System[(EventID={EV_QUERY_COMPLETED} or EventID={EV_SERVER_RESPONSE}) and \
+             TimeCreated[timediff(@SystemTime) <= {ms}]]]"
+        );
+        let evs = query(&q, false, usize::MAX)?;
+        Ok(Self::to_events(&mut self.procs, &mut DnsClientParser::default(), evs))
     }
 
     fn blind_spots(&self) -> Vec<String> {
@@ -316,6 +314,6 @@ mod tests {
         }
         assert!(spots.iter().any(|s| s.contains("elevated")), "{spots:?}");
         // A window read works whether or not the channel is on.
-        src.read_window(Duration::from_secs(900)).unwrap();
+        src.history(Duration::from_secs(900)).unwrap();
     }
 }

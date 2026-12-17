@@ -196,7 +196,7 @@ fn socket_bytes_join_dns_and_enrichment_and_flush_minutes() {
     assert_eq!(keys(&u(UsageGroup::Domain))[0], ("example.com", 1_500, 150));
     assert_eq!(keys(&u(UsageGroup::Country)), [("US", 1_505, 155)]);
     assert_eq!(keys(&u(UsageGroup::Asn)), [("AS13335 CF", 1_505, 155)]);
-    assert_eq!(keys(&u(UsageGroup::Service)), [("https", 1_500, 150), ("dns", 5, 5)]);
+    assert_eq!(keys(&u(UsageGroup::Service)), [("https", 1_500, 150), ("domain", 5, 5)]);
     assert_eq!(keys(&u(UsageGroup::Interface)), [("en0", 4_000, 400)]);
     assert_eq!(h.dns_name(&"104.16.1.1".parse().unwrap()).as_deref(), Some("api.example.com"));
 

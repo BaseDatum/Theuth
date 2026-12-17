@@ -91,9 +91,10 @@ pub const REGISTRY: &[ListDef] = &[
         licence: "CC0-1.0",
         licence_url: "https://abuse.ch/terms-of-use/",
         attribution: "abuse.ch SSLBL",
-        default_enabled: true,
+        // Off by default: an empty list would only cost a daily download.
+        default_enabled: false,
         key_secret: None,
-        note: Some("upstream marked this list deprecated on 2025-01-03; it currently has no entries"),
+        note: Some("upstream marked this list deprecated on 2025-01-03; it currently has no entries (off by default)"),
     },
     ListDef {
         id: "hagezi-tif",
@@ -220,23 +221,6 @@ pub const USER_LICENCE: &str = "user's own list";
 const INDEX: &str = "index.json";
 
 // ----- registrable domain -----
-
-/// Second-level labels that act as public suffixes under two-letter country TLDs (`co.uk`, `com.au`).
-const CC_SLDS: &[&str] = &["ac", "co", "com", "edu", "gov", "net", "org", "or", "ne", "go", "gob", "nic", "mil"];
-
-/// Registrable domain of `name` (`a.b.example.co.uk` → `example.co.uk`): a local fallback (last two labels, or
-/// three under a ccTLD second-level suffix) until the public-suffix helper exists.
-// TODO(int): use dns::psl::registrable_domain.
-pub fn registrable_domain(name: &str) -> String {
-    let name = name.trim_end_matches('.').to_ascii_lowercase();
-    let labels: Vec<&str> = name.split('.').collect();
-    let n = labels.len();
-    if n <= 2 {
-        return name;
-    }
-    let take = if labels[n - 1].len() == 2 && CC_SLDS.contains(&labels[n - 2]) { 3 } else { 2 };
-    labels[n - take.min(n)..].join(".")
-}
 
 // ----- sets -----
 
@@ -386,7 +370,7 @@ impl DomainSet {
             return None;
         }
         let host = host.trim_end_matches('.').to_ascii_lowercase();
-        let floor = registrable_domain(&host);
+        let floor = crate::dns::psl::registrable_domain(&host);
         let mut cand = host.as_str();
         loop {
             if self.contains(cand) {
@@ -1145,15 +1129,6 @@ mod tests {
     }
 
     #[test]
-    fn registrable_domain_fallback() {
-        assert_eq!(registrable_domain("a.b.example.com"), "example.com");
-        assert_eq!(registrable_domain("www.bbc.co.uk."), "bbc.co.uk");
-        assert_eq!(registrable_domain("Example.COM"), "example.com");
-        assert_eq!(registrable_domain("localhost"), "localhost");
-        assert_eq!(registrable_domain("x.github.io"), "github.io");
-    }
-
-    #[test]
     fn ip_list_with_comments_ranges_and_v6() {
         let text = "# Feodo Tracker\n\
                     # DstIP\n\
@@ -1317,7 +1292,7 @@ mod tests {
     #[test]
     fn registry_defaults_and_keyed_lists() {
         let on: Vec<&str> = REGISTRY.iter().filter(|d| d.default_enabled).map(|d| d.id).collect();
-        assert_eq!(on, ["feodo", "sslbl", "hagezi-tif", "doh"]);
+        assert_eq!(on, ["feodo", "hagezi-tif", "doh"]);
         for d in REGISTRY.iter().filter(|d| d.default_enabled) {
             assert!(["CC0-1.0", "MIT", "GPL-3.0"].contains(&d.licence), "{}", d.id);
             assert!(d.key_secret.is_none());

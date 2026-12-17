@@ -10,6 +10,7 @@ use serde_json::json;
 use super::NetmonCtx;
 use crate::actor::NetStatus;
 use crate::cards;
+use crate::enrich::EnrichStatus;
 use crate::types::{HelperState, SourceReport};
 
 /// `net_status` arguments.
@@ -74,23 +75,11 @@ pub struct Tier {
     pub fix: Option<&'static str>,
 }
 
-/// A data file (geo database, list).
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct DataFile {
-    /// File name.
-    pub name: String,
-    /// Bytes.
-    pub bytes: u64,
-    /// Days since it was written.
-    pub age_days: u64,
-}
-
 struct Report {
     status: NetStatus,
     tiers: Vec<Tier>,
     helper: HelperState,
-    geo: Vec<DataFile>,
-    lists: Vec<DataFile>,
+    enrich: EnrichStatus,
     disk: u64,
     rows: Vec<(&'static str, u64)>,
     store: String,
@@ -160,8 +149,15 @@ fn tiers(st: &NetStatus, helper: HelperState) -> Vec<Tier> {
         "windows" => (
             None,
             Some("per-process bytes come from ETW Kernel-Network, which needs admin: enable packet capture to install the TheuthNetcap service"),
-            Some("without the helper only the DNS client cache is visible"),
-            Some("enable packet capture (one UAC prompt) so the TheuthNetcap service streams DNS-Client ETW"),
+            Some(
+                "the DNS client cache needs admin; the DNS-Client Operational event log is the unelevated per-process \
+                 source once it is enabled",
+            ),
+            Some(
+                "enable the DNS-Client Operational log once from an admin prompt: `wevtutil sl \
+                 Microsoft-Windows-DNS-Client/Operational /e:true` (or enable packet capture so the TheuthNetcap \
+                 service streams DNS-Client ETW)",
+            ),
             "per-flow process ids need the optional WinDivert add-on of the helper",
         ),
         _ => (
@@ -222,34 +218,12 @@ fn tiers(st: &NetStatus, helper: HelperState) -> Vec<Tier> {
     ]
 }
 
-fn files(dir: &std::path::Path, ext: &str) -> Vec<DataFile> {
-    let now = std::time::SystemTime::now();
-    let mut out: Vec<DataFile> = std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|e| e.path().extension().is_some_and(|x| x == ext))
-        .filter_map(|e| {
-            let m = e.metadata().ok()?;
-            let age = m.modified().ok().and_then(|t| now.duration_since(t).ok()).unwrap_or_default();
-            Some(DataFile {
-                name: e.file_name().to_string_lossy().into_owned(),
-                bytes: m.len(),
-                age_days: age.as_secs() / 86_400,
-            })
-        })
-        .collect();
-    out.sort_by(|a, b| a.name.cmp(&b.name));
-    out
-}
-
 fn gather(ctx: &NetmonCtx) -> Report {
     let helper = helper_state();
     let mut status = match &ctx.handle {
         Some(h) => h.status(),
         None => NetStatus::of(&crate::observe::platform()),
     };
-    let dir = crate::netmon_dir(&ctx.data_dir);
     let path = crate::store::db_path(&ctx.data_dir);
     let rows = match &ctx.handle {
         Some(h) => h.with_store(|s| s.counts().unwrap_or_default()).unwrap_or_default(),
@@ -265,13 +239,11 @@ fn gather(ctx: &NetmonCtx) -> Report {
         },
         None => Vec::new(),
     };
-    // TODO(int): geo/list versions from the enrich lane (via `Enrich`) instead of the files' names and ages.
     Report {
         tiers: tiers(&status, helper),
         status,
         helper,
-        geo: files(&dir.join("geo"), "mmdb"),
-        lists: files(&dir.join("lists"), "txt"),
+        enrich: ctx.enrich.status(),
         disk: crate::store::disk_used(&ctx.data_dir),
         rows,
         store: path.display().to_string(),
@@ -285,6 +257,11 @@ fn when(ms: i64) -> String {
         .single()
         .map(|t| t.format("%Y-%m-%d %H:%M").to_string())
         .unwrap_or_else(|| ms.to_string())
+}
+
+/// A unit enum's serde name (`dbip`, `country`).
+fn label(v: impl Serialize) -> String {
+    serde_json::to_value(v).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default()
 }
 
 fn render(r: Report) -> ToolOutput {
@@ -321,15 +298,44 @@ fn render(r: Report) -> ToolOutput {
     if let Some(e) = &st.store_error {
         text.push_str(&format!("\n- store unavailable (memory only): {e}"));
     }
-    if r.geo.is_empty() {
-        text.push_str("\nGeo/ASN: no DB-IP database yet (downloaded on first use).");
+    let geo = &r.enrich.geo;
+    let provider = label(geo.provider);
+    if geo.databases.is_empty() {
+        text.push_str(&format!("\nGeo/ASN ({provider}): no database yet"));
+        text.push_str(match (geo.downloading, &geo.last_error) {
+            (true, _) => " (downloading now).",
+            (false, Some(_)) => " (the last download failed, see geo.last_error).",
+            (false, None) => " (downloaded on first use, or `net_lists action=update list=geo`).",
+        });
     } else {
-        for g in &r.geo {
-            text.push_str(&format!("\nGeo: {} ({}, {} days old)", g.name, b(g.bytes), g.age_days));
-        }
+        let dbs: Vec<String> = geo
+            .databases
+            .iter()
+            .map(|d| format!("{} {} ({}, built {})", label(d.edition), d.version, b(d.size), when(d.build_epoch as i64 * 1000)))
+            .collect();
+        text.push_str(&format!("\nGeo/ASN ({provider}): {}.", dbs.join(", ")));
     }
-    for l in &r.lists {
-        text.push_str(&format!("\nList: {} ({}, {} days old)", l.name, b(l.bytes), l.age_days));
+    text.push_str(&format!(" {} ({}).", geo.attribution, geo.licence));
+    let on: Vec<String> = r
+        .enrich
+        .lists
+        .iter()
+        .filter(|l| l.enabled)
+        .map(|l| match (l.entries, l.fetched) {
+            (Some(n), Some(t)) => format!("{} ({n} entries, {})", l.id, when(t)),
+            (Some(n), None) => format!("{} ({n} entries)", l.id),
+            _ => format!("{} (not downloaded yet)", l.id),
+        })
+        .collect();
+    text.push_str(&format!("\nThreat lists on: {}", if on.is_empty() { "none".to_owned() } else { on.join(", ") }));
+    if r.enrich.lists_updating {
+        text.push_str(" (updating now)");
+    }
+    text.push('.');
+    for l in r.enrich.lists.iter().filter(|l| l.enabled) {
+        if let Some(e) = &l.error {
+            text.push_str(&format!("\n- list {}: {e}", l.id));
+        }
     }
     text.push_str(&format!("\nDisk used under netmon/: {}.", b(r.disk)));
 
@@ -352,19 +358,23 @@ fn render(r: Report) -> ToolOutput {
             }),
         ),
     ];
-    let data: Vec<Vec<String>> = r
-        .geo
+    let mut data: Vec<Vec<String>> = geo
+        .databases
         .iter()
-        .map(|g| ("geo", g))
-        .chain(r.lists.iter().map(|l| ("list", l)))
-        .map(|(k, f)| vec![k.to_owned(), f.name.clone(), b(f.bytes), format!("{} d", f.age_days)])
+        .map(|d| vec![format!("geo {}", label(d.edition)), d.file.clone(), d.version.clone(), b(d.size)])
         .collect();
+    data.extend(r.enrich.lists.iter().filter(|l| l.enabled).map(|l| {
+        vec![
+            "list".to_owned(),
+            l.id.clone(),
+            l.fetched.map(when).unwrap_or_else(|| "not downloaded".into()),
+            l.entries.map(|n| format!("{n} entries")).unwrap_or_default(),
+        ]
+    }));
     if !data.is_empty() {
-        parts.push(cards::table(&["kind", "file", "size", "age"], data));
+        parts.push(cards::table(&["kind", "name", "version / updated", "size"], data));
     }
-    if !r.geo.is_empty() {
-        parts.push(cards::attribution());
-    }
+    parts.push(json!({"type": "Text", "props": {"text": format!("{} ({})", geo.attribution, geo.licence)}}));
     let card = cards::card("Network monitoring status", parts);
     let src = SourceReport { sources: st.sources.clone(), blind_spots: st.blind_spots.clone() };
     super::output(
@@ -374,8 +384,7 @@ fn render(r: Report) -> ToolOutput {
             "monitor": st,
             "helper": r.helper,
             "tiers": r.tiers,
-            "geo": r.geo,
-            "lists": r.lists,
+            "enrich": r.enrich,
             "disk_bytes": r.disk,
             "store": {"path": r.store, "rows": r.rows.iter().map(|(t, n)| json!({"table": t, "rows": n})).collect::<Vec<_>>()},
         }),
@@ -409,15 +418,16 @@ mod tests {
     #[test]
     fn status_renders_and_validates() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(dir.path().join("netmon/geo")).unwrap();
-        std::fs::write(dir.path().join("netmon/geo/dbip-country-lite-2026-12.mmdb"), [0u8; 10]).unwrap();
-        let ctx = NetmonCtx::new(dir.path().to_path_buf());
+        let enrich = Arc::new(crate::enrich::tests::fixture(&crate::netmon_dir(dir.path())));
+        let ctx = NetmonCtx { enrich, ..NetmonCtx::offline(dir.path().to_path_buf()) };
         let out = render(gather(&ctx));
         let v = out.structured.unwrap();
         assert_eq!(v["available"], true);
         assert!(v["helper"].is_string());
-        assert_eq!(v["geo"][0]["name"], "dbip-country-lite-2026-12.mmdb");
-        assert_eq!(v["disk_bytes"], 10);
+        assert_eq!(v["enrich"]["geo"]["databases"][0]["edition"], "country");
+        assert_eq!(v["enrich"]["geo"]["licence"], "CC BY 4.0");
+        assert!(v["disk_bytes"].as_u64().unwrap() > 0);
+        assert!(out.content.contains("feodo (2 entries"), "{}", out.content);
         let card = v["card"].to_string();
         assert!(card.contains(cards::DBIP_ATTRIBUTION));
         surface::parse(&card).unwrap();

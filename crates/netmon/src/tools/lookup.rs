@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use super::NetmonCtx;
 use crate::cards::{self, Tone};
 use crate::enrich::{Enricher, LookupOpts, LookupResult, Target, rdap};
+use crate::store::{SeenKind, Store};
 use crate::types::SourceReport;
 
 /// Most targets per call.
@@ -59,15 +60,48 @@ impl Tool for NetLookupTool {
 
     async fn call(&self, a: NetLookupArgs, _cx: ToolCx) -> anyhow::Result<ToolOutput> {
         super::run(Self::NAME, a.engine.as_deref(), async || {
-            // TODO(int): take the enricher from NetmonCtx once the plugin creates it.
-            Ok(run_lookup(crate::enrich::shared(&self.ctx.data_dir), &a).await)
+            let ctx = self.ctx.clone();
+            Ok(run_lookup(self.ctx.enrich.clone(), &a, move |rs| seen_here(&ctx, rs)).await)
         })
         .await
     }
 }
 
-/// The body of `net_lookup` over `en`.
-pub async fn run_lookup(en: Arc<Enricher>, a: &NetLookupArgs) -> ToolOutput {
+/// Fill `seen_here` of IP and domain results from the netmon store (the running actor's, else the file);
+/// `false` when this engine has no store yet.
+fn seen_here(ctx: &NetmonCtx, results: &mut [LookupResult]) -> bool {
+    let fill = |s: &Store, results: &mut [LookupResult]| {
+        for r in results.iter_mut().filter(|r| r.error.is_none()) {
+            let key = match r.kind.as_str() {
+                "ip" => r.addresses.first().map(|a| (SeenKind::Ip, a.ip.to_string())),
+                "domain" => r.registrable_domain.clone().map(|d| (SeenKind::Domain, d)),
+                _ => None,
+            };
+            if let Some((kind, key)) = key {
+                r.seen_here = s.seen_summary(kind, &key).ok().flatten();
+            }
+        }
+    };
+    if let Some(h) = &ctx.handle {
+        return h.with_store(|s| fill(s, results)).is_some();
+    }
+    let path = crate::store::db_path(&ctx.data_dir);
+    match path.exists().then(|| Store::open(&path)) {
+        Some(Ok(s)) => {
+            fill(&s, results);
+            true
+        }
+        _ => false,
+    }
+}
+
+/// The body of `net_lookup` over `en`; `seen` fills [`LookupResult::seen_here`] and says whether a store was
+/// there to ask.
+pub async fn run_lookup(
+    en: Arc<Enricher>,
+    a: &NetLookupArgs,
+    seen: impl FnOnce(&mut [LookupResult]) -> bool + Send + 'static,
+) -> ToolOutput {
     let mut targets: Vec<String> = Vec::new();
     for t in &a.targets {
         let t = t.trim().to_owned();
@@ -105,7 +139,16 @@ pub async fn run_lookup(en: Arc<Enricher>, a: &NetLookupArgs) -> ToolOutput {
             }
         }
     }
-    render(&en, &results, opts, whois, dropped)
+    let history = tokio::task::spawn_blocking(move || {
+        let ok = seen(&mut results);
+        (results, ok)
+    })
+    .await;
+    let (results, history) = match history {
+        Ok(v) => v,
+        Err(e) => return ToolOutput::err(format!("lookup failed: {e}")),
+    };
+    render(&en, &results, opts, whois, dropped, history)
 }
 
 fn hits_text(r: &LookupResult) -> String {
@@ -139,7 +182,37 @@ fn addr_line(a: &crate::enrich::AddrReport) -> String {
     format!("{} ({})", a.ip, parts.join(", "))
 }
 
-fn render(en: &Enricher, results: &[LookupResult], opts: LookupOpts, whois: bool, dropped: usize) -> ToolOutput {
+fn when(ms: i64) -> String {
+    use chrono::TimeZone;
+    chrono::Local
+        .timestamp_millis_opt(ms)
+        .single()
+        .map_or_else(|| ms.to_string(), |t| t.format("%Y-%m-%d %H:%M").to_string())
+}
+
+fn seen_text(r: &LookupResult, history: bool) -> Option<String> {
+    if !history || r.error.is_some() || !matches!(r.kind.as_str(), "ip" | "domain") {
+        return None;
+    }
+    let Some(s) = &r.seen_here else { return Some("never seen on this engine".into()) };
+    let mut t = format!("seen here {} … {}", when(s.first_seen), when(s.last_seen));
+    if let Some(p) = &s.first_process {
+        t.push_str(&format!(", first by {p}"));
+    }
+    if !s.processes.is_empty() {
+        t.push_str(&format!(", contacted by {}", s.processes.join(", ")));
+    }
+    Some(t)
+}
+
+fn render(
+    en: &Enricher,
+    results: &[LookupResult],
+    opts: LookupOpts,
+    whois: bool,
+    dropped: usize,
+    history: bool,
+) -> ToolOutput {
     let geo = en.geo().status();
     let provider = en.geo().provider();
     let mut lines = Vec::new();
@@ -186,6 +259,9 @@ fn render(en: &Enricher, results: &[LookupResult], opts: LookupOpts, whois: bool
             _ => r.addresses.first().map(addr_line).unwrap_or_else(|| r.target.clone()),
         };
         let mut line = format!("- {head}; {}", hits_text(r));
+        if let Some(s) = seen_text(r, history) {
+            line.push_str(&format!("; {s}"));
+        }
         for n in &r.notes {
             line.push_str(&format!(" [{n}]"));
         }
@@ -278,10 +354,12 @@ fn render(en: &Enricher, results: &[LookupResult], opts: LookupOpts, whois: bool
     if whois {
         sources.push("rdap");
     }
-    let mut blind = vec![
-        // TODO(int): first/last seen and contacting processes from the actor's store.
-        "first/last seen here and the processes that contacted a target are not wired into net_lookup yet".to_owned(),
-    ];
+    let mut blind = Vec::new();
+    if history {
+        sources.push("netmon_store");
+    } else {
+        blind.push("no netmon history on this engine yet: first/last seen here and contacting processes unknown".to_owned());
+    }
     if !en.geo().ready() {
         blind.push("no geo database loaded: country/ASN unknown".into());
     }
@@ -325,7 +403,7 @@ mod tests {
             rdns: Some(false),
             ..NetLookupArgs::default()
         };
-        let out = run_lookup(en, &a).await;
+        let out = run_lookup(en, &a, |_| false).await;
         assert!(!out.is_error);
         let v = out.structured.unwrap();
         assert_eq!(v["available"], true);
@@ -349,7 +427,7 @@ mod tests {
     async fn empty_targets_are_refused() {
         let dir = tempfile::tempdir().unwrap();
         let en = Arc::new(crate::enrich::tests::fixture(dir.path()));
-        let out = run_lookup(en, &NetLookupArgs::default()).await;
+        let out = run_lookup(en, &NetLookupArgs::default(), |_| false).await;
         assert_eq!(out.structured.unwrap()["available"], false);
     }
 }

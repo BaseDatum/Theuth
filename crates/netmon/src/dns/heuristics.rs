@@ -81,12 +81,11 @@ pub const MAX_TRACKED: usize = 20_000;
 /// Most findings kept in memory (oldest dropped first; core's store keeps the full record).
 pub const MAX_FINDINGS: usize = 10_000;
 
-/// Prefix of the enrich lane's DoH lists (dibdot/DoH-IP-blocklists).
-pub const DOH_LIST_PREFIX: &str = "dibdot-doh";
+/// Id of the enrich lane's DoH list (dibdot/DoH-IP-blocklists: domains and addresses).
+pub const DOH_LIST: &str = "doh";
 
-/// Well-known public DoH endpoints, used until the enrich lane's DoH list is wired and for matching hashed names.
-// TODO(int): prefer `Enrich::lookup_domain` hits of the `dibdot-doh-*` lists once the enrich lane ships them; this
-// built-in set stays for hashed names (the lists cannot be searched by hash through `Enrich`).
+/// Well-known public DoH endpoints. Names are also checked against the [`DOH_LIST`] (`Enrich::lookup_domain`); this
+/// built-in set covers hashed names (the list cannot be searched by hash) and machines without the list.
 pub const DOH_HOSTS: &[&str] = &[
     "dns.google",
     "dns.google.com",
@@ -229,7 +228,8 @@ pub fn entropy(s: &str) -> f64 {
         .sum()
 }
 
-/// Share of `label`'s letter bigrams that are in the common set (1.0 for labels without letter bigrams).
+/// Share of `label`'s letter bigrams that are in the common set. A label without letter bigrams scores 0.0 when
+/// it still has at least 4 letters (letters and digits interleaved, `x7k2q9z4`) and 1.0 otherwise (numbers).
 pub fn common_bigram_share(label: &str) -> f64 {
     let b: Vec<char> = label.chars().collect();
     let pairs: Vec<String> = b
@@ -238,7 +238,8 @@ pub fn common_bigram_share(label: &str) -> f64 {
         .map(|w| w.iter().collect())
         .collect();
     if pairs.is_empty() {
-        return 1.0;
+        let letters = b.iter().filter(|c| c.is_ascii_alphabetic()).count();
+        return if letters >= 4 { 0.0 } else { 1.0 };
     }
     pairs
         .iter()
@@ -324,14 +325,57 @@ fn is_resolver_process(process: &str) -> bool {
     RESOLVER_PROCESSES.contains(&p.as_str())
 }
 
+/// Most entries a per-process window keeps (far above the spike thresholds): a query flood costs bounded
+/// memory, and every per-query statistic below is O(log n) or bounded.
+pub const MAX_WINDOW_ENTRIES: usize = 5_000;
+/// Most queries a parent domain's tunnel window keeps.
+pub const MAX_PARENT_ENTRIES: usize = 1_000;
+
 #[derive(Default)]
 struct ProcWin {
-    /// (ts, name key) of every query.
+    /// (ts, name key) of every query, oldest first.
     queries: VecDeque<(i64, String)>,
+    /// How often each name key is in `queries` (its length is the distinct-name count).
+    names: HashMap<String, usize>,
     /// (ts, name key) of NXDOMAIN answers.
     nx: VecDeque<(i64, String)>,
     /// (ts, registrable) of DGA-looking names.
     dga: VecDeque<(i64, String)>,
+}
+
+impl ProcWin {
+    fn push_query(&mut self, ts: i64, key: String) {
+        *self.names.entry(key.clone()).or_default() += 1;
+        self.queries.push_back((ts, key));
+        while self.queries.len() > MAX_WINDOW_ENTRIES {
+            self.pop_query();
+        }
+    }
+
+    fn pop_query(&mut self) {
+        if let Some((_, k)) = self.queries.pop_front()
+            && let Some(n) = self.names.get_mut(&k)
+        {
+            *n -= 1;
+            if *n == 0 {
+                self.names.remove(&k);
+            }
+        }
+    }
+
+    /// Drop everything older than `from`.
+    fn prune(&mut self, from: i64) {
+        while self.queries.front().is_some_and(|(t, _)| *t < from) {
+            self.pop_query();
+        }
+        prune(&mut self.nx, from);
+        prune(&mut self.dga, from);
+    }
+
+    /// Queries at or after `from` (the window is in arrival order, which is time order per source).
+    fn queries_since(&self, from: i64) -> usize {
+        self.queries.len() - self.queries.partition_point(|(t, _)| *t < from)
+    }
 }
 
 #[derive(Default)]
@@ -448,24 +492,27 @@ impl Analyzer {
             self.procs.clear();
         }
         let w = self.procs.entry(pkey.clone()).or_default();
-        w.queries.push_back((ts, key.clone()));
-        prune(&mut w.queries, ts - WINDOW_5M_MS);
+        w.push_query(ts, key.clone());
         if nx {
             w.nx.push_back((ts, key.clone()));
+            if w.nx.len() > MAX_WINDOW_ENTRIES {
+                w.nx.pop_front();
+            }
         }
-        prune(&mut w.nx, ts - WINDOW_5M_MS);
-        let per_min = w.queries.iter().filter(|(t, _)| *t >= ts - 60_000).count();
-        let unique_5m = distinct(w.queries.iter().map(|(_, k)| k));
-        let nx_1m = distinct(
-            w.nx.iter()
-                .filter(|(t, _)| *t >= ts - NX_WINDOW_MS)
-                .map(|(_, k)| k),
-        );
-        let nx_5m = distinct(w.nx.iter().map(|(_, k)| k));
+        w.prune(ts - WINDOW_5M_MS);
+        let per_min = w.queries_since(ts - 60_000);
+        let unique_5m = w.names.len();
+        // NXDOMAIN statistics only move on an NXDOMAIN answer.
+        let (nx_1m, nx_5m) = if nx {
+            let nx_1m = distinct(w.nx.iter().filter(|(t, _)| *t >= ts - NX_WINDOW_MS).map(|(_, k)| k));
+            (nx_1m, distinct(w.nx.iter().map(|(_, k)| k)))
+        } else {
+            (0, 0)
+        };
         let first_nx = w.nx.front().map_or(ts, |(t, _)| *t);
         let first_q = w.queries.front().map_or(ts, |(t, _)| *t);
 
-        if nx_1m >= NX_BURST_MEDIUM {
+        if nx && nx_1m >= NX_BURST_MEDIUM {
             let sev = if nx_1m >= NX_BURST_HIGH {
                 Severity::High
             } else {
@@ -486,7 +533,7 @@ impl Analyzer {
                 process.clone(),
                 None,
             ));
-        } else if unique_5m >= NX_RATIO_MIN_NAMES && nx_5m as f64 / unique_5m as f64 >= NX_RATIO {
+        } else if nx && unique_5m >= NX_RATIO_MIN_NAMES && nx_5m as f64 / unique_5m as f64 >= NX_RATIO {
             let reason = format!(
                 "{nx_5m} of the {unique_5m} different names {who} asked for in 5 minutes do not exist (≥ {:.0}%)",
                 NX_RATIO * 100.0
@@ -530,7 +577,7 @@ impl Analyzer {
                     self.enrich
                         .lookup_domain(n)
                         .iter()
-                        .any(|h| h.list.starts_with(DOH_LIST_PREFIX))
+                        .any(|h| h.list == DOH_LIST)
                         .then(|| n.clone())
                 }),
             None => ev
@@ -579,7 +626,7 @@ impl Analyzer {
             .enrich
             .lookup_domain(&name)
             .into_iter()
-            .filter(|h| !h.list.starts_with(DOH_LIST_PREFIX))
+            .filter(|h| h.list != DOH_LIST)
             .collect();
         if let Some(h) = hits.first() {
             let reason = format!(
@@ -603,6 +650,9 @@ impl Analyzer {
         if let Some(why) = dga_reason(&name) {
             let w = self.procs.entry(pkey.clone()).or_default();
             w.dga.push_back((ts, reg.clone()));
+            if w.dga.len() > MAX_WINDOW_ENTRIES {
+                w.dga.pop_front();
+            }
             prune(&mut w.dga, ts - WINDOW_5M_MS);
             let n = distinct(w.dga.iter().map(|(_, r)| r));
             let first = w.dga.front().map_or(ts, |(t, _)| *t);
@@ -667,6 +717,10 @@ impl Analyzer {
             let txt = matches!(ev.qtype.as_deref(), Some("TXT" | "NULL"));
             let pw = self.parents.entry(reg.clone()).or_default();
             pw.q.push_back((ts, name.clone(), txt, name.len()));
+            // Bounded per-query work under a flood: a thousand names is far past every tunnel threshold.
+            if pw.q.len() > MAX_PARENT_ENTRIES {
+                pw.q.pop_front();
+            }
             while pw.q.front().is_some_and(|(t, ..)| *t < ts - WINDOW_5M_MS) {
                 pw.q.pop_front();
             }
@@ -749,7 +803,11 @@ impl Analyzer {
         let public = has_public_suffix(&name) && !is_local(&name);
         for ip in &addrs {
             let scope = AddrScope::of(*ip);
+            // Shared address space (100.64.0.0/10, CGNAT) counts as private in `AddrScope`, but it is what VPN
+            // overlays and fake-IP proxies answer with, not a LAN device: no rebinding finding for it.
+            let cgnat = matches!(ip, IpAddr::V4(v4) if v4.octets()[0] == 100 && (v4.octets()[1] & 0xc0) == 64);
             if public
+                && !cgnat
                 && matches!(
                     scope,
                     AddrScope::Private | AddrScope::Loopback | AddrScope::LinkLocal
@@ -775,7 +833,7 @@ impl Analyzer {
             if let Some(h) = e
                 .list_hits
                 .iter()
-                .find(|h| !h.list.starts_with(DOH_LIST_PREFIX))
+                .find(|h| h.list != DOH_LIST)
             {
                 let reason = format!(
                     "{name} resolved to {ip}, which is on the threat list {} (entry {}, licence {})",
@@ -893,7 +951,7 @@ impl Analyzer {
                 if let Some(h) = e
                     .list_hits
                     .iter()
-                    .find(|h| h.list.starts_with(DOH_LIST_PREFIX))
+                    .find(|h| h.list == DOH_LIST)
                 {
                     let browser = process.as_deref().is_some_and(is_browser);
                     let sev = if browser {
@@ -934,9 +992,7 @@ impl Analyzer {
     pub fn tick(&mut self, now_ms: i64) -> Vec<Finding> {
         let from = now_ms - FLUX_WINDOW_MS;
         self.procs.retain(|_, w| {
-            prune(&mut w.queries, now_ms - WINDOW_5M_MS);
-            prune(&mut w.nx, now_ms - WINDOW_5M_MS);
-            prune(&mut w.dga, now_ms - WINDOW_5M_MS);
+            w.prune(now_ms - WINDOW_5M_MS);
             !(w.queries.is_empty() && w.nx.is_empty() && w.dga.is_empty())
         });
         self.parents.retain(|_, p| {

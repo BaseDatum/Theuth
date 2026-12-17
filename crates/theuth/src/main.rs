@@ -2581,6 +2581,8 @@ fn rpc_composition(
         share::rpc_module(server.clone()),
         webhooks::rpc_module(server.clone()),
         cloudnodes::rpc_module(server.clone()),
+        #[cfg(feature = "netmon")]
+        netmon::rpc_module(server.clone()),
         sandbox::rpc_module(server),
     ])
     .expect("production RPC descriptors");

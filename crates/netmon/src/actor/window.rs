@@ -174,8 +174,9 @@ mod tests {
             w.add(s * 1_000, p("a"), 1, 1);
         }
         w.evict(699_000);
+        // The 600 buckets of the last 10 minutes: 100 s … 699 s.
         assert_eq!(w.len(), 600);
-        assert_eq!(w.first_ts(), Some(99_000));
+        assert_eq!(w.first_ts(), Some(100_000));
         assert!(w.len() <= MAX_BUCKETS);
     }
 

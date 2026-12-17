@@ -18,7 +18,7 @@ fn cx(dir: &std::path::Path) -> ToolCx {
 }
 
 fn tools(dir: &std::path::Path) -> Vec<DynTool> {
-    all(Arc::new(NetmonCtx::new(dir.to_path_buf())))
+    all(Arc::new(NetmonCtx::offline(dir.to_path_buf())))
 }
 
 /// Records forwarded calls; answers as engine `p50`, treats `me` as this engine, cannot reach anything else.
@@ -41,6 +41,8 @@ impl Forward for MockForward {
 
 /// Tools implemented by lane core (the rest are other lanes' stubs until they land).
 const CORE: [&str; 3] = ["net_status", "net_usage", "net_new"];
+/// Tools still answering "not implemented yet" (phases 2 and 3).
+const STUBS: [&str; 3] = ["net_capture", "net_flows", "net_watch"];
 
 /// Smallest valid arguments of each tool (its required fields).
 fn minimal(name: &str) -> Value {
@@ -101,10 +103,11 @@ fn enum_arguments_list_their_values() {
 }
 
 #[tokio::test]
-async fn every_tool_answers_with_sources() {
+async fn core_tools_and_stubs_answer_with_sources() {
     let dir = tempfile::tempdir().unwrap();
-    // Implemented tools leave this set (they have their own tests; net_lookup/net_lists would download data).
-    for t in tools(dir.path()).into_iter().filter(|t| !["net_lookup", "net_lists", "net_dns"].contains(&t.spec().name.as_str())) {
+    // Core's tools and the phase-2/3 stubs; the lanes' tools (net_connections, net_dns, net_lookup, net_lists) have
+    // their own tests.
+    for t in tools(dir.path()).into_iter().filter(|t| CORE.contains(&t.spec().name.as_str()) || STUBS.contains(&t.spec().name.as_str())) {
         let name = t.spec().name;
         let out = ErasedTool::call(&*t, minimal(&name), cx(dir.path())).await.unwrap();
         assert!(!out.is_error, "{name}: {}", out.content);
@@ -116,6 +119,7 @@ async fn every_tool_answers_with_sources() {
             assert_eq!(v["available"], true, "{name}: {v}");
             assert!(v["card"]["root"].is_string(), "{name} has no card: {v}");
         } else {
+            assert!(STUBS.contains(&name.as_str()));
             assert_eq!(v["available"], false, "{name}: {v}");
             assert_eq!(v["reason"], "not implemented yet", "{name}: {v}");
             assert_eq!(out.content, v["reason"].as_str().unwrap());
@@ -127,7 +131,7 @@ async fn every_tool_answers_with_sources() {
 async fn engine_argument_is_forwarded_without_engine() {
     let dir = tempfile::tempdir().unwrap();
     let fwd = Arc::new(MockForward::default());
-    let ctx = NetmonCtx { forward: fwd.clone(), ..NetmonCtx::new(dir.path().to_path_buf()) };
+    let ctx = NetmonCtx { forward: fwd.clone(), ..NetmonCtx::offline(dir.path().to_path_buf()) };
     let tools = all(Arc::new(ctx));
     let usage = tools.iter().find(|t| t.spec().name == "net_usage").unwrap();
     let out = ErasedTool::call(&**usage, json!({"engine": "p50", "window": "1h"}), cx(dir.path())).await.unwrap();

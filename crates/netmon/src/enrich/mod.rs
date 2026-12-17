@@ -238,6 +238,10 @@ pub struct LookupResult {
     /// RDAP answer when `whois: true` (filled by the tool).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rdap: Option<rdap::RdapReport>,
+    /// First/last seen on this engine and the processes that contacted it (IP and domain targets; filled by
+    /// the tool from the netmon store).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seen_here: Option<crate::store::SeenSummary>,
     /// Remarks (downloads in progress, resolver errors).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
@@ -255,6 +259,7 @@ impl LookupResult {
             network: None,
             asn: None,
             rdap: None,
+            seen_here: None,
             notes: Vec::new(),
         }
     }
@@ -309,8 +314,8 @@ impl std::fmt::Debug for Enricher {
 
 static SHARED: LazyLock<Mutex<HashMap<PathBuf, Arc<Enricher>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
-/// The process-wide [`Enricher`] of `data_dir` (one per data dir, created on first use).
-// TODO(int): NetmonCtx should carry the enricher the plugin creates; the tools call this until then.
+/// The process-wide [`Enricher`] of `data_dir` (one per data dir, created on first use): what
+/// [`crate::tools::NetmonCtx::new`] hands the actor, the DNS analyzer and the tools.
 pub fn shared(data_dir: &Path) -> Arc<Enricher> {
     let dir = crate::netmon_dir(data_dir);
     let mut m = SHARED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -422,7 +427,7 @@ impl Enricher {
         match &parsed {
             Target::Ip(ip) => ips.push(*ip),
             Target::Domain(name) => {
-                r.registrable_domain = Some(lists::registrable_domain(name));
+                r.registrable_domain = Some(crate::dns::psl::registrable_domain(name));
                 r.domain_hits = self.lists.match_domain(name);
                 match rdns::forward(name, FORWARD_DEADLINE) {
                     Ok(a) => ips.extend(a.into_iter().take(MAX_ANSWERS)),

@@ -36,7 +36,7 @@ impl Enrich for TestEnrich {
         };
         match ip.to_string().as_str() {
             "203.0.113.66" => e.list_hits.push(hit("feodo")),
-            "9.9.9.9" => e.list_hits.push(hit("dibdot-doh-ipv4")),
+            "9.9.9.9" => e.list_hits.push(hit(DOH_LIST)),
             _ => {}
         }
         e

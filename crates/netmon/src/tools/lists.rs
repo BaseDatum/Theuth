@@ -76,8 +76,7 @@ impl Tool for NetListsTool {
 
     async fn call(&self, a: NetListsArgs, _cx: ToolCx) -> anyhow::Result<ToolOutput> {
         super::run(Self::NAME, a.engine.as_deref(), async || {
-            // TODO(int): take the enricher from NetmonCtx once the plugin creates it.
-            Ok(run_lists(&crate::enrich::shared(&self.ctx.data_dir), &a).await)
+            Ok(run_lists(&self.ctx.enrich, &a).await)
         })
         .await
     }

@@ -29,7 +29,6 @@ pub trait DomainHistory: Send + Sync {
 }
 
 /// This OS's DNS sources (empty where none exists, and on iOS).
-// TODO(int): the Windows arm — lane `win` adds its sources here (today `add_sources` calls `windows::add`).
 pub fn platform_sources() -> Vec<Box<dyn DnsSource>> {
     #[allow(unused_mut)]
     let mut v: Vec<Box<dyn DnsSource>> = Vec::new();
@@ -37,13 +36,13 @@ pub fn platform_sources() -> Vec<Box<dyn DnsSource>> {
     v.push(Box::new(macos::MacLogSource::new()));
     #[cfg(target_os = "linux")]
     v.push(Box::new(linux::ResolvedSource::new()));
+    #[cfg(target_os = "windows")]
+    v.extend(windows::sources());
     v
 }
 
 /// Add this OS's DNS sources to `o` (called by [`crate::observe::platform`]).
 pub(crate) fn add_sources(o: &mut Observers) {
-    #[cfg(target_os = "windows")]
-    windows::add(o);
     o.dns.extend(platform_sources());
 }
 

@@ -160,7 +160,7 @@ mod tests {
         let err = ask(&a, "net_status", serde_json::json!({})).await.unwrap_err().unwrap_err();
         assert!(err.message().contains("not running"), "{err:?}");
 
-        rt.extension(Published::default).0.set(Arc::new(NetmonCtx::new(dir.path().to_path_buf()))).unwrap();
+        rt.extension(Published::default).0.set(Arc::new(NetmonCtx::offline(dir.path().to_path_buf()))).unwrap();
         let out = ask(&a, "net_status", serde_json::json!({"engine": "c"})).await.unwrap();
         let v = out.structured.unwrap();
         if cfg!(target_os = "ios") {

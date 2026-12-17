@@ -13,7 +13,7 @@
 use super::Observers;
 
 mod ifaces;
-mod proc;
+pub(crate) mod proc;
 mod sockets;
 
 /// Add this OS's socket, per-process byte and interface sources to `o`.

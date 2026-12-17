@@ -55,51 +55,28 @@ impl DnsMap {
     }
 }
 
-/// Second-level labels under which registrations sit one level deeper (`example.co.uk`).
-const SECOND_LEVEL: &[&str] = &["co", "com", "net", "org", "gov", "edu", "ac", "ne", "or", "go", "gv"];
-
-/// The registrable domain of `name` (`a.b.example.co.uk` → `example.co.uk`).
-// TODO(int): use dns::psl::registrable_domain (dns lane) instead of this two/three-label fallback.
+/// The registrable domain of `name` from the Public Suffix List (`a.b.example.co.uk` → `example.co.uk`); an IP
+/// address stays itself.
 pub fn registrable(name: &str) -> String {
     let name = name.trim_end_matches('.').to_ascii_lowercase();
     if name.parse::<IpAddr>().is_ok() {
         return name;
     }
-    let labels: Vec<&str> = name.split('.').filter(|l| !l.is_empty()).collect();
-    let n = labels.len();
-    let keep = if n >= 3 && labels[n - 1].len() == 2 && SECOND_LEVEL.contains(&labels[n - 2]) { 3 } else { 2 };
-    labels[n.saturating_sub(keep)..].join(".")
+    crate::dns::psl::registrable_domain(&name)
 }
 
-/// Service name of a remote port.
-// TODO(int): use the enrich lane's IANA service table.
+/// Service name of a remote port: its IANA registration, else `<proto>/<port>`.
 pub fn service(proto: Proto, port: u16) -> String {
-    let name = match (proto, port) {
-        (_, 53) => "dns",
-        (Proto::Tcp, 80) | (Proto::Tcp, 8080) => "http",
-        (Proto::Tcp, 443) | (Proto::Tcp, 8443) => "https",
-        (Proto::Udp, 443) => "quic",
-        (_, 853) => "dns-over-tls",
-        (Proto::Tcp, 22) => "ssh",
-        (Proto::Tcp, 25) | (Proto::Tcp, 587) | (Proto::Tcp, 465) => "smtp",
-        (Proto::Tcp, 993) => "imaps",
-        (Proto::Tcp, 143) => "imap",
-        (Proto::Udp, 123) => "ntp",
-        (Proto::Udp, 5353) => "mdns",
-        (Proto::Tcp, 5223) => "apple-push",
-        (_, 3478) | (_, 19302) => "stun",
-        (Proto::Udp, 51820) => "wireguard",
-        _ => {
-            let p = match proto {
-                Proto::Tcp => "tcp".to_owned(),
-                Proto::Udp => "udp".to_owned(),
-                Proto::Icmp => "icmp".to_owned(),
-                Proto::Other(n) => format!("ip{n}"),
-            };
-            return format!("{p}/{port}");
-        }
+    if let Some(n) = crate::enrich::services::name(port, proto) {
+        return n.to_owned();
+    }
+    let p = match proto {
+        Proto::Tcp => "tcp".to_owned(),
+        Proto::Udp => "udp".to_owned(),
+        Proto::Icmp => "icmp".to_owned(),
+        Proto::Other(n) => format!("ip{n}"),
     };
-    name.to_owned()
+    format!("{p}/{port}")
 }
 
 /// Every group key of one endpoint.
@@ -215,10 +192,10 @@ mod tests {
         assert_eq!(j.asn, "AS13335 CLOUDFLARENET");
         assert_eq!(j.service, "https");
         // Without a name, geo DB or a public address.
-        let ep = Endpoint { ip: "192.168.1.9".parse().unwrap(), port: 8009, proto: Proto::Tcp };
+        let ep = Endpoint { ip: "192.168.1.9".parse().unwrap(), port: 65000, proto: Proto::Tcp };
         let j = join(&ep, &m, &NullEnrich);
         assert_eq!((j.host.as_str(), j.domain.as_str()), ("192.168.1.9", "192.168.1.9"));
-        assert_eq!((j.country.as_str(), j.asn.as_str(), j.service.as_str()), ("private", "private", "tcp/8009"));
+        assert_eq!((j.country.as_str(), j.asn.as_str(), j.service.as_str()), ("private", "private", "tcp/65000"));
         let ep = Endpoint { ip: "9.9.9.9".parse().unwrap(), port: 53, proto: Proto::Udp };
         assert_eq!(join(&ep, &m, &NullEnrich).country, "unknown");
     }

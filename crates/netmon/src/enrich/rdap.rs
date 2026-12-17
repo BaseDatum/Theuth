@@ -32,7 +32,7 @@ pub fn url(target: &Target) -> String {
     let path = match target {
         Target::Ip(ip) => format!("ip/{ip}"),
         Target::Cidr(net) => format!("ip/{net}"),
-        Target::Domain(d) => format!("domain/{}", super::lists::registrable_domain(d)),
+        Target::Domain(d) => format!("domain/{}", crate::dns::psl::registrable_domain(d)),
         Target::Asn(n) => format!("autnum/{n}"),
     };
     format!("https://rdap.org/{path}")

@@ -12,7 +12,7 @@ mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "windows")]
-mod windows;
+pub(crate) mod windows;
 
 /// Most socket rows kept per snapshot.
 pub const MAX_SOCKETS: usize = 50_000;

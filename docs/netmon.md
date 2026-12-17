@@ -51,7 +51,7 @@ Country and ASN come from the **DB-IP Lite** country and ASN databases, download
 
 ## Lists and licences
 
-Lists are downloaded when you enable them, cached under `<data_dir>/netmon/lists/`, and shown with their source, licence and attribution.
+Lists are downloaded when you enable them, cached under `<data_dir>/netmon/lists/`, and shown with their source, licence and attribution. On by default: Feodo Tracker, hagezi TIF and the DoH list. SSLBL is off by default: abuse.ch deprecated it on 2025-01-03 and it has no entries.
 
 | List | Content | Licence / terms |
 |---|---|---|

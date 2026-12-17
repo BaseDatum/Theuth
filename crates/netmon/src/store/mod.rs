@@ -121,6 +121,24 @@ pub struct Seen {
     pub first_process: Option<String>,
 }
 
+/// What the store knows about one destination (`net_lookup`'s "seen here").
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeenSummary {
+    /// First seen on this engine, unix ms.
+    pub first_seen: i64,
+    /// Last seen on this engine, unix ms.
+    pub last_seen: i64,
+    /// The process that first contacted it, when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_process: Option<String>,
+    /// Processes seen contacting it (registrable domains only; at most [`MAX_SUMMARY_PROCESSES`]).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub processes: Vec<String>,
+}
+
+/// Most processes in a [`SeenSummary`].
+pub const MAX_SUMMARY_PROCESSES: usize = 20;
+
 /// What [`Store::prune`] removed.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Pruned {
@@ -313,12 +331,48 @@ impl Store {
         Ok(self.conn.query_row("SELECT min(first_seen) FROM seen", [], |r| r.get(0))?)
     }
 
-    /// `dns::DomainHistory::first_seen` (TODO(int): `impl dns::DomainHistory` once the dns lane's trait lands).
+    /// First/last seen of `key` of `kind`, with the processes seen contacting it when `kind` is
+    /// [`SeenKind::Domain`].
+    pub fn seen_summary(&self, kind: SeenKind, key: &str) -> anyhow::Result<Option<SeenSummary>> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT first_seen, last_seen, first_process FROM seen WHERE kind = ?1 AND key = ?2",
+                params![kind.as_str(), key],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let Some((first_seen, last_seen, first_process)) = row else { return Ok(None) };
+        let mut processes = Vec::new();
+        if kind == SeenKind::Domain {
+            let suffix = format!(" → {key}");
+            let mut st = self.conn.prepare_cached(
+                "SELECT key FROM seen WHERE kind = ?1 AND substr(key, -?2) = ?3 ORDER BY last_seen DESC LIMIT ?4",
+            )?;
+            let rows = st.query_map(
+                params![
+                    SeenKind::ProcessDomain.as_str(),
+                    suffix.chars().count() as i64,
+                    suffix,
+                    MAX_SUMMARY_PROCESSES as i64
+                ],
+                |r| r.get::<_, String>(0),
+            )?;
+            for k in rows {
+                let k = k?;
+                processes.push(k[..k.len() - suffix.len()].to_owned());
+            }
+        }
+        Ok(Some(SeenSummary { first_seen, last_seen, first_process, processes }))
+    }
+
+    /// When registrable domain `registrable` was first seen (the DNS analyzer's [`crate::dns::DomainHistory`]).
     pub fn domain_first_seen(&self, registrable: &str) -> Option<i64> {
         self.first_seen(SeenKind::Domain, registrable).ok().flatten()
     }
 
-    /// `dns::DomainHistory::record` (TODO(int): see [`Store::domain_first_seen`]).
+    /// Note that registrable domain `registrable` was seen at `ts` (the DNS analyzer's
+    /// [`crate::dns::DomainHistory`]).
     pub fn record_domain(&mut self, registrable: &str, ts: i64) {
         if let Err(e) = self.see(&[(SeenKind::Domain, registrable.to_owned(), ts, None)]) {
             tracing::debug!("netmon store: record domain failed: {e:#}");

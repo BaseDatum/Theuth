@@ -21,8 +21,8 @@ fn event_log_xml_becomes_records() {
     assert_eq!(first.record_id, Some(10));
     // 2026-12-17T17:25:52.4476293Z
     assert_eq!(first.record.ts_unix_ns, 1_797_528_352_447_629_300);
-    assert_eq!(first.record.props["QueryName"], serde_json::json!("example.com"));
-    assert_eq!(first.record.props["ServerList"], serde_json::json!(""));
+    assert_eq!(first.record.props["QueryName"], PropValue::Str("example.com".into()));
+    assert_eq!(first.record.props["ServerList"], PropValue::Str("".into()));
 }
 
 #[test]
@@ -91,11 +91,12 @@ fn helper_records_parse_like_the_event_log() {
 fn other_providers_and_ids_are_ignored() {
     let mut p = DnsClientParser::default();
     let mut r = EtwRecord {
+        capture_id: 0,
         provider: "Microsoft-Windows-Kernel-Network".into(),
         event_id: 3008,
         ts_unix_ns: 0,
         pid: 1,
-        props: BTreeMap::from([("QueryName".into(), serde_json::json!("x.example"))]),
+        props: BTreeMap::from([("QueryName".into(), PropValue::Str("x.example".into()))]),
     };
     assert!(p.ingest(&r, "t").is_none());
     r.provider = PROVIDER.into();
@@ -132,8 +133,8 @@ fn xml_details() {
     assert_eq!(e.record.provider, "P & Q");
     assert_eq!((e.record.event_id, e.record.pid, e.record_id), (7, 9, Some(42)));
     assert_eq!(e.record.ts_unix_ns, 1_000_000_000);
-    assert_eq!(e.record.props["A"], serde_json::json!("x<yA"));
-    assert_eq!(e.record.props["B"], serde_json::json!(""));
+    assert_eq!(e.record.props["A"], PropValue::Str("x<yA".into()));
+    assert_eq!(e.record.props["B"], PropValue::Str("".into()));
 }
 
 #[test]

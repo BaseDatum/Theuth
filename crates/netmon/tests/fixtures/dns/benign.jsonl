@@ -13,7 +13,7 @@
 {"ts":1797555487000,"process":{"pid":402,"name":"nsurlsessiond"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"pypi.org","ttl":30}
 {"ts":1797555487500,"process":{"pid":7001,"name":"cargo"},"qtype":"A","rcode":"noerror","answers":["164.211.137.87"],"transport":"udp","source":"fixture","name":"slack.com","ttl":3600}
 {"ts":1797555488000,"process":{"pid":95901,"name":"git-remote-http"},"qtype":"A","rcode":"noerror","answers":["200.13.62.52"],"transport":"udp","source":"fixture","name":"o450123.ingest.sentry.io","ttl":30}
-{"ts":1797555488500,"process":{"pid":95901,"name":"git-remote-http"},"qtype":"A","rcode":"noerror","answers":["116.21.61.10"],"transport":"udp","source":"fixture","name":"o450123.ingest.sentry.io","ttl":300}
+{"ts":1797555488500,"process":{"pid":95901,"name":"git-remote-http"},"qtype":"A","rcode":"noerror","answers":["200.13.62.52"],"transport":"udp","source":"fixture","name":"o450123.ingest.sentry.io","ttl":300}
 {"ts":1797555489000,"process":{"pid":1360,"name":"WhatsApp"},"qtype":"A","rcode":"noerror","answers":["71.108.30.140"],"transport":"udp","source":"fixture","name":"mmg.whatsapp.net","ttl":30}
 {"ts":1797555489500,"process":{"pid":74836,"name":"firefox"},"qtype":"A","rcode":"noerror","answers":["12.109.144.234"],"transport":"udp","source":"fixture","name":"spclient.wg.spotify.com","ttl":3600}
 {"ts":1797555490000,"process":{"pid":900,"name":"Google Chrome H"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"www.google.com","ttl":3600}
@@ -49,18 +49,18 @@
 {"ts":1797555505000,"process":{"pid":95901,"name":"git-remote-http"},"qtype":"A","rcode":"noerror","answers":["204.128.53.202"],"transport":"udp","source":"fixture","name":"pagead2.googlesyndication.com","ttl":30}
 {"ts":1797555505500,"process":{"pid":402,"name":"nsurlsessiond"},"qtype":"A","rcode":"noerror","answers":["5.137.159.134"],"transport":"udp","source":"fixture","name":"news.ycombinator.com","ttl":30}
 {"ts":1797555506000,"process":{"pid":5000,"name":"curl"},"qtype":"A","rcode":"nxdomain","answers":[],"transport":"udp","source":"fixture","name":"_dns.resolver.arpa","ttl":3600}
-{"ts":1797555506500,"process":{"pid":1360,"name":"WhatsApp"},"qtype":"A","rcode":"noerror","answers":["22.209.23.56"],"transport":"udp","source":"fixture","name":"cdn.segment.com","ttl":60}
+{"ts":1797555506500,"process":{"pid":1360,"name":"WhatsApp"},"qtype":"A","rcode":"noerror","answers":["140.78.224.189"],"transport":"udp","source":"fixture","name":"cdn.segment.com","ttl":60}
 {"ts":1797555507000,"process":{"pid":5000,"name":"curl"},"qtype":"A","rcode":"noerror","answers":["160.167.82.40"],"transport":"udp","source":"fixture","name":"stats.g.doubleclick.net","ttl":3600}
 {"ts":1797555507500,"process":{"pid":95901,"name":"git-remote-http"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"beacons.gcp.gvt2.com","ttl":30}
-{"ts":1797555508000,"process":{"pid":900,"name":"Google Chrome H"},"qtype":"A","rcode":"noerror","answers":["78.223.51.237"],"transport":"udp","source":"fixture","name":"cdn.segment.com","ttl":60}
+{"ts":1797555508000,"process":{"pid":900,"name":"Google Chrome H"},"qtype":"A","rcode":"noerror","answers":["140.78.224.189"],"transport":"udp","source":"fixture","name":"cdn.segment.com","ttl":60}
 {"ts":1797555508500,"process":{"pid":74836,"name":"firefox"},"qtype":"A","rcode":"noerror","answers":["2.101.23.100"],"transport":"udp","source":"fixture","name":"api.github.com","ttl":30}
-{"ts":1797555509000,"process":{"pid":20948,"name":"omp"},"qtype":"A","rcode":"noerror","answers":["1.131.134.132"],"transport":"udp","source":"fixture","name":"stats.g.doubleclick.net","ttl":30}
+{"ts":1797555509000,"process":{"pid":20948,"name":"omp"},"qtype":"A","rcode":"noerror","answers":["160.167.82.40"],"transport":"udp","source":"fixture","name":"stats.g.doubleclick.net","ttl":30}
 {"ts":1797555509500,"process":{"pid":402,"name":"nsurlsessiond"},"qtype":"A","rcode":"noerror","answers":["10.96.0.1"],"transport":"udp","source":"fixture","name":"kubernetes.default.svc.cluster.local","ttl":3600}
 {"ts":1797555510000,"process":{"pid":20948,"name":"omp"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"api.openai.com","ttl":60}
-{"ts":1797555510500,"process":{"pid":74836,"name":"firefox"},"qtype":"A","rcode":"noerror","answers":["54.175.202.205"],"transport":"udp","source":"fixture","name":"gateway.discord.gg","ttl":3600}
+{"ts":1797555510500,"process":{"pid":74836,"name":"firefox"},"qtype":"A","rcode":"noerror","answers":["37.125.182.166"],"transport":"udp","source":"fixture","name":"gateway.discord.gg","ttl":3600}
 {"ts":1797555511000,"process":{"pid":5000,"name":"curl"},"qtype":"A","rcode":"noerror","answers":["92.187.202.91"],"transport":"udp","source":"fixture","name":"s3.us-west-2.amazonaws.com","ttl":30}
 {"ts":1797555511500,"process":{"pid":812,"name":"Slack Helper"},"qtype":"A","rcode":"noerror","answers":["159.241.15.34"],"transport":"udp","source":"fixture","name":"configuration.ls.apple.com","ttl":300}
-{"ts":1797555512000,"process":{"pid":95901,"name":"git-remote-http"},"qtype":"A","rcode":"noerror","answers":["33.200.201.195"],"transport":"udp","source":"fixture","name":"edgeapi.slack.com","ttl":30}
+{"ts":1797555512000,"process":{"pid":95901,"name":"git-remote-http"},"qtype":"A","rcode":"noerror","answers":["198.27.172.113"],"transport":"udp","source":"fixture","name":"edgeapi.slack.com","ttl":30}
 {"ts":1797555512500,"process":{"pid":812,"name":"Slack Helper"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"rr3---sn-4g5e6nsz.googlevideo.com","ttl":3600}
 {"ts":1797555513000,"process":{"pid":1717,"name":"com.docker.back"},"qtype":"A","rcode":"noerror","answers":["104.231.46.209"],"transport":"udp","source":"fixture","name":"pypi.org","ttl":30}
 {"ts":1797555513500,"process":{"pid":5000,"name":"curl"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"api.github.com","ttl":30}
@@ -77,17 +77,17 @@
 {"ts":1797555519000,"process":{"pid":900,"name":"Google Chrome H"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"discord.com","ttl":30}
 {"ts":1797555519500,"process":{"pid":812,"name":"Slack Helper"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"stats.g.doubleclick.net","ttl":300}
 {"ts":1797555520000,"process":{"pid":5000,"name":"curl"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"spclient.wg.spotify.com","ttl":60}
-{"ts":1797555520500,"process":{"pid":1360,"name":"WhatsApp"},"qtype":"A","rcode":"noerror","answers":["215.191.55.115"],"transport":"udp","source":"fixture","name":"mmg.whatsapp.net","ttl":60}
+{"ts":1797555520500,"process":{"pid":1360,"name":"WhatsApp"},"qtype":"A","rcode":"noerror","answers":["71.108.30.140"],"transport":"udp","source":"fixture","name":"mmg.whatsapp.net","ttl":60}
 {"ts":1797555521000,"process":{"pid":95901,"name":"git-remote-http"},"qtype":"A","rcode":"noerror","answers":["121.135.69.204"],"transport":"udp","source":"fixture","name":"ocsp.apple.com","ttl":60}
 {"ts":1797555521500,"process":{"pid":1360,"name":"WhatsApp"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"ocsp.apple.com","ttl":300}
 {"ts":1797555522000,"process":{"pid":402,"name":"nsurlsessiond"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"web.whatsapp.com","ttl":300}
-{"ts":1797555522500,"process":{"pid":402,"name":"nsurlsessiond"},"qtype":"A","rcode":"noerror","answers":["182.111.93.138"],"transport":"udp","source":"fixture","name":"d2c8v52ll5s99u.cloudfront.net","ttl":60}
+{"ts":1797555522500,"process":{"pid":402,"name":"nsurlsessiond"},"qtype":"A","rcode":"noerror","answers":["126.3.230.210"],"transport":"udp","source":"fixture","name":"d2c8v52ll5s99u.cloudfront.net","ttl":60}
 {"ts":1797555523000,"process":{"pid":1717,"name":"com.docker.back"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"dualstack.osff.map.fastly.net","ttl":300}
 {"ts":1797555523500,"process":{"pid":74836,"name":"firefox"},"qtype":"HTTPS","rcode":"nxdomain","answers":[],"transport":"udp","source":"fixture","name":"_dns.resolver.arpa","ttl":60}
 {"ts":1797555524000,"process":{"pid":900,"name":"Google Chrome H"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"xn--80ak6aa92e.com","ttl":60}
 {"ts":1797555524500,"process":{"pid":1360,"name":"WhatsApp"},"qtype":"AAAA","rcode":"nxdomain","answers":[],"transport":"udp","source":"fixture","name":"wpad.lan","ttl":300}
 {"ts":1797555525000,"process":{"pid":812,"name":"Slack Helper"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"stats.g.doubleclick.net","ttl":300}
-{"ts":1797555525500,"process":{"pid":74836,"name":"firefox"},"qtype":"A","rcode":"noerror","answers":["165.191.178.220"],"transport":"udp","source":"fixture","name":"api.openai.com","ttl":60}
+{"ts":1797555525500,"process":{"pid":74836,"name":"firefox"},"qtype":"A","rcode":"noerror","answers":["53.70.154.19"],"transport":"udp","source":"fixture","name":"api.openai.com","ttl":60}
 {"ts":1797555526000,"process":{"pid":7001,"name":"cargo"},"qtype":"A","rcode":"noerror","answers":["135.65.8.144"],"transport":"udp","source":"fixture","name":"time.apple.com","ttl":60}
 {"ts":1797555526500,"process":{"pid":1717,"name":"com.docker.back"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"i.ytimg.com","ttl":300}
 {"ts":1797555527000,"process":{"pid":1717,"name":"com.docker.back"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"mesu.apple.com","ttl":3600}
@@ -98,7 +98,7 @@
 {"ts":1797555529500,"process":{"pid":7001,"name":"cargo"},"qtype":"HTTPS","rcode":"nxdomain","answers":[],"transport":"udp","source":"fixture","name":"configuration.ls.apple.com","ttl":300}
 {"ts":1797555530000,"process":{"pid":1717,"name":"com.docker.back"},"qtype":"HTTPS","rcode":"nxdomain","answers":[],"transport":"udp","source":"fixture","name":"wpad.lan","ttl":30}
 {"ts":1797555530500,"process":{"pid":1360,"name":"WhatsApp"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"api.openai.com","ttl":30}
-{"ts":1797555531000,"process":{"pid":5000,"name":"curl"},"qtype":"A","rcode":"noerror","answers":["209.20.172.53"],"transport":"udp","source":"fixture","name":"pagead2.googlesyndication.com","ttl":300}
+{"ts":1797555531000,"process":{"pid":5000,"name":"curl"},"qtype":"A","rcode":"noerror","answers":["204.128.53.202"],"transport":"udp","source":"fixture","name":"pagead2.googlesyndication.com","ttl":300}
 {"ts":1797555531500,"process":{"pid":5000,"name":"curl"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"edgeapi.slack.com","ttl":30}
 {"ts":1797555532000,"process":{"pid":7001,"name":"cargo"},"qtype":"A","rcode":"noerror","answers":["194.131.167.126"],"transport":"udp","source":"fixture","name":"1.0.168.192.in-addr.arpa","ttl":300}
 {"ts":1797555532500,"process":{"pid":74836,"name":"firefox"},"qtype":"HTTPS","rcode":"nxdomain","answers":[],"transport":"udp","source":"fixture","name":"_dns.resolver.arpa","ttl":60}
@@ -109,12 +109,12 @@
 {"ts":1797555535000,"process":{"pid":5000,"name":"curl"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"unpkg.com","ttl":60}
 {"ts":1797555535500,"process":{"pid":20948,"name":"omp"},"qtype":"A","rcode":"noerror","answers":["165.2.121.206"],"transport":"udp","source":"fixture","name":"connectivitycheck.gstatic.com","ttl":60}
 {"ts":1797555536000,"process":{"pid":812,"name":"Slack Helper"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"msftconnecttest.com","ttl":60}
-{"ts":1797555536500,"process":{"pid":20948,"name":"omp"},"qtype":"A","rcode":"noerror","answers":["142.14.112.44"],"transport":"udp","source":"fixture","name":"lh3.googleusercontent.com","ttl":30}
-{"ts":1797555537000,"process":{"pid":402,"name":"nsurlsessiond"},"qtype":"A","rcode":"noerror","answers":["204.177.237.205"],"transport":"udp","source":"fixture","name":"pagead2.googlesyndication.com","ttl":3600}
+{"ts":1797555536500,"process":{"pid":20948,"name":"omp"},"qtype":"A","rcode":"noerror","answers":["97.137.106.63"],"transport":"udp","source":"fixture","name":"lh3.googleusercontent.com","ttl":30}
+{"ts":1797555537000,"process":{"pid":402,"name":"nsurlsessiond"},"qtype":"A","rcode":"noerror","answers":["204.128.53.202"],"transport":"udp","source":"fixture","name":"pagead2.googlesyndication.com","ttl":3600}
 {"ts":1797555537500,"process":{"pid":1717,"name":"com.docker.back"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"login.microsoftonline.com","ttl":60}
 {"ts":1797555538000,"process":{"pid":5000,"name":"curl"},"qtype":"A","rcode":"noerror","answers":["59.189.202.213"],"transport":"udp","source":"fixture","name":"rum.hlx.page","ttl":300}
-{"ts":1797555538500,"process":{"pid":7001,"name":"cargo"},"qtype":"A","rcode":"noerror","answers":["100.99.72.212"],"transport":"udp","source":"fixture","name":"api.segment.io","ttl":3600}
-{"ts":1797555539000,"process":{"pid":7001,"name":"cargo"},"qtype":"A","rcode":"noerror","answers":["122.34.80.209"],"transport":"udp","source":"fixture","name":"o450123.ingest.sentry.io","ttl":30}
+{"ts":1797555538500,"process":{"pid":7001,"name":"cargo"},"qtype":"A","rcode":"noerror","answers":["13.138.152.132"],"transport":"udp","source":"fixture","name":"api.segment.io","ttl":3600}
+{"ts":1797555539000,"process":{"pid":7001,"name":"cargo"},"qtype":"A","rcode":"noerror","answers":["200.13.62.52"],"transport":"udp","source":"fixture","name":"o450123.ingest.sentry.io","ttl":30}
 {"ts":1797555539500,"process":{"pid":1360,"name":"WhatsApp"},"qtype":"A","rcode":"noerror","answers":["30.235.141.93"],"transport":"udp","source":"fixture","name":"www.google.com","ttl":300}
 {"ts":1797555540000,"process":{"pid":5000,"name":"curl"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"a1887.dscq.akamai.net","ttl":300}
 {"ts":1797555540500,"process":{"pid":1717,"name":"com.docker.back"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"zoom.us","ttl":30}
@@ -126,10 +126,10 @@
 {"ts":1797555543500,"process":{"pid":95901,"name":"git-remote-http"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"files.pythonhosted.org","ttl":60}
 {"ts":1797555544000,"process":{"pid":812,"name":"Slack Helper"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"i.scdn.co","ttl":3600}
 {"ts":1797555544500,"process":{"pid":900,"name":"Google Chrome H"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"rr3---sn-4g5e6nsz.googlevideo.com","ttl":300}
-{"ts":1797555545000,"process":{"pid":95901,"name":"git-remote-http"},"qtype":"A","rcode":"noerror","answers":["212.58.230.70"],"transport":"udp","source":"fixture","name":"lh3.googleusercontent.com","ttl":30}
+{"ts":1797555545000,"process":{"pid":95901,"name":"git-remote-http"},"qtype":"A","rcode":"noerror","answers":["97.137.106.63"],"transport":"udp","source":"fixture","name":"lh3.googleusercontent.com","ttl":30}
 {"ts":1797555545500,"process":{"pid":1360,"name":"WhatsApp"},"qtype":"A","rcode":"noerror","answers":["78.93.193.202"],"transport":"udp","source":"fixture","name":"www.bbc.co.uk","ttl":300}
 {"ts":1797555546000,"process":{"pid":5000,"name":"curl"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"lh3.googleusercontent.com","ttl":300}
-{"ts":1797555546500,"process":{"pid":20948,"name":"omp"},"qtype":"A","rcode":"noerror","answers":["188.89.158.246"],"transport":"udp","source":"fixture","name":"pagead2.googlesyndication.com","ttl":60}
+{"ts":1797555546500,"process":{"pid":20948,"name":"omp"},"qtype":"A","rcode":"noerror","answers":["204.128.53.202"],"transport":"udp","source":"fixture","name":"pagead2.googlesyndication.com","ttl":60}
 {"ts":1797555547000,"process":{"pid":402,"name":"nsurlsessiond"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"registry.npmjs.org","ttl":30}
 {"ts":1797555547500,"process":{"pid":7001,"name":"cargo"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"app-measurement.com","ttl":300}
 {"ts":1797555548000,"process":{"pid":74836,"name":"firefox"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"configuration.ls.apple.com","ttl":60}
@@ -151,19 +151,19 @@
 {"ts":1797555556000,"process":{"pid":5000,"name":"curl"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"api.segment.io","ttl":60}
 {"ts":1797555556500,"process":{"pid":20948,"name":"omp"},"qtype":"A","rcode":"noerror","answers":["15.128.84.112"],"transport":"udp","source":"fixture","name":"browser-intake-datadoghq.com","ttl":300}
 {"ts":1797555557000,"process":{"pid":95901,"name":"git-remote-http"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"cdn.segment.com","ttl":30}
-{"ts":1797555557500,"process":{"pid":95901,"name":"git-remote-http"},"qtype":"A","rcode":"noerror","answers":["76.17.211.177"],"transport":"udp","source":"fixture","name":"stats.g.doubleclick.net","ttl":3600}
-{"ts":1797555558000,"process":{"pid":1360,"name":"WhatsApp"},"qtype":"A","rcode":"noerror","answers":["51.155.214.56"],"transport":"udp","source":"fixture","name":"api.segment.io","ttl":60}
+{"ts":1797555557500,"process":{"pid":95901,"name":"git-remote-http"},"qtype":"A","rcode":"noerror","answers":["160.167.82.40"],"transport":"udp","source":"fixture","name":"stats.g.doubleclick.net","ttl":3600}
+{"ts":1797555558000,"process":{"pid":1360,"name":"WhatsApp"},"qtype":"A","rcode":"noerror","answers":["13.138.152.132"],"transport":"udp","source":"fixture","name":"api.segment.io","ttl":60}
 {"ts":1797555558500,"process":{"pid":812,"name":"Slack Helper"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"e6858.dsce9.akamaiedge.net","ttl":300}
-{"ts":1797555559000,"process":{"pid":7001,"name":"cargo"},"qtype":"A","rcode":"noerror","answers":["96.39.236.205"],"transport":"udp","source":"fixture","name":"app-measurement.com","ttl":300}
+{"ts":1797555559000,"process":{"pid":7001,"name":"cargo"},"qtype":"A","rcode":"noerror","answers":["104.80.31.166"],"transport":"udp","source":"fixture","name":"app-measurement.com","ttl":300}
 {"ts":1797555559500,"process":{"pid":1360,"name":"WhatsApp"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"lh3.googleusercontent.com","ttl":3600}
-{"ts":1797555560000,"process":{"pid":900,"name":"Google Chrome H"},"qtype":"A","rcode":"noerror","answers":["146.184.157.57"],"transport":"udp","source":"fixture","name":"o450123.ingest.sentry.io","ttl":300}
+{"ts":1797555560000,"process":{"pid":900,"name":"Google Chrome H"},"qtype":"A","rcode":"noerror","answers":["200.13.62.52"],"transport":"udp","source":"fixture","name":"o450123.ingest.sentry.io","ttl":300}
 {"ts":1797555560500,"process":{"pid":402,"name":"nsurlsessiond"},"qtype":"A","rcode":"noerror","answers":["65.138.215.196"],"transport":"udp","source":"fixture","name":"files.pythonhosted.org","ttl":300}
 {"ts":1797555561000,"process":{"pid":95901,"name":"git-remote-http"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"xn--80ak6aa92e.com","ttl":300}
 {"ts":1797555561500,"process":{"pid":812,"name":"Slack Helper"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"beacons.gcp.gvt2.com","ttl":3600}
 {"ts":1797555562000,"process":{"pid":1360,"name":"WhatsApp"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"scontent.cdninstagram.com","ttl":30}
 {"ts":1797555562500,"process":{"pid":1717,"name":"com.docker.back"},"qtype":"A","rcode":"noerror","answers":["10.96.0.1"],"transport":"udp","source":"fixture","name":"host.docker.internal","ttl":30}
-{"ts":1797555563000,"process":{"pid":5000,"name":"curl"},"qtype":"A","rcode":"noerror","answers":["84.137.106.112"],"transport":"udp","source":"fixture","name":"e6858.dsce9.akamaiedge.net","ttl":60}
-{"ts":1797555563500,"process":{"pid":74836,"name":"firefox"},"qtype":"A","rcode":"noerror","answers":["181.175.51.118"],"transport":"udp","source":"fixture","name":"stats.g.doubleclick.net","ttl":3600}
+{"ts":1797555563000,"process":{"pid":5000,"name":"curl"},"qtype":"A","rcode":"noerror","answers":["60.19.159.126"],"transport":"udp","source":"fixture","name":"e6858.dsce9.akamaiedge.net","ttl":60}
+{"ts":1797555563500,"process":{"pid":74836,"name":"firefox"},"qtype":"A","rcode":"noerror","answers":["160.167.82.40"],"transport":"udp","source":"fixture","name":"stats.g.doubleclick.net","ttl":3600}
 {"ts":1797555564000,"process":{"pid":95901,"name":"git-remote-http"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"news.ycombinator.com","ttl":3600}
 {"ts":1797555564500,"process":{"pid":900,"name":"Google Chrome H"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"production.cloudflare.docker.com","ttl":300}
 {"ts":1797555565000,"process":{"pid":1360,"name":"WhatsApp"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"push.services.mozilla.com","ttl":3600}
@@ -175,9 +175,9 @@
 {"ts":1797555568000,"process":{"pid":1360,"name":"WhatsApp"},"qtype":"A","rcode":"noerror","answers":["145.66.95.125"],"transport":"udp","source":"fixture","name":"unpkg.com","ttl":3600}
 {"ts":1797555568500,"process":{"pid":402,"name":"nsurlsessiond"},"qtype":"A","rcode":"noerror","answers":["10.96.0.1"],"transport":"udp","source":"fixture","name":"host.docker.internal","ttl":300}
 {"ts":1797555569000,"process":{"pid":20948,"name":"omp"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"connectivitycheck.gstatic.com","ttl":60}
-{"ts":1797555569500,"process":{"pid":812,"name":"Slack Helper"},"qtype":"A","rcode":"noerror","answers":["207.6.215.108"],"transport":"udp","source":"fixture","name":"news.ycombinator.com","ttl":30}
+{"ts":1797555569500,"process":{"pid":812,"name":"Slack Helper"},"qtype":"A","rcode":"noerror","answers":["5.137.159.134"],"transport":"udp","source":"fixture","name":"news.ycombinator.com","ttl":30}
 {"ts":1797555570000,"process":{"pid":900,"name":"Google Chrome H"},"qtype":"A","rcode":"noerror","answers":["176.216.114.143"],"transport":"udp","source":"fixture","name":"login.microsoftonline.com","ttl":60}
-{"ts":1797555570500,"process":{"pid":812,"name":"Slack Helper"},"qtype":"A","rcode":"noerror","answers":["115.5.66.2"],"transport":"udp","source":"fixture","name":"pagead2.googlesyndication.com","ttl":300}
+{"ts":1797555570500,"process":{"pid":812,"name":"Slack Helper"},"qtype":"A","rcode":"noerror","answers":["204.128.53.202"],"transport":"udp","source":"fixture","name":"pagead2.googlesyndication.com","ttl":300}
 {"ts":1797555571000,"process":{"pid":812,"name":"Slack Helper"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"zoom.us","ttl":60}
 {"ts":1797555571500,"process":{"pid":1360,"name":"WhatsApp"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"news.ycombinator.com","ttl":300}
 {"ts":1797555572000,"process":{"pid":74836,"name":"firefox"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"registry.npmjs.org","ttl":60}
@@ -189,35 +189,35 @@
 {"ts":1797555575000,"process":{"pid":74836,"name":"firefox"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"spclient.wg.spotify.com","ttl":60}
 {"ts":1797555575500,"process":{"pid":900,"name":"Google Chrome H"},"qtype":"A","rcode":"noerror","answers":["184.169.238.107"],"transport":"udp","source":"fixture","name":"i.ytimg.com","ttl":30}
 {"ts":1797555576000,"process":{"pid":1360,"name":"WhatsApp"},"qtype":"A","rcode":"nxdomain","answers":[],"transport":"udp","source":"fixture","name":"wpad.lan","ttl":300}
-{"ts":1797555576500,"process":{"pid":900,"name":"Google Chrome H"},"qtype":"A","rcode":"noerror","answers":["91.129.191.1"],"transport":"udp","source":"fixture","name":"pagead2.googlesyndication.com","ttl":30}
+{"ts":1797555576500,"process":{"pid":900,"name":"Google Chrome H"},"qtype":"A","rcode":"noerror","answers":["204.128.53.202"],"transport":"udp","source":"fixture","name":"pagead2.googlesyndication.com","ttl":30}
 {"ts":1797555577000,"process":{"pid":7001,"name":"cargo"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"o450123.ingest.sentry.io","ttl":60}
 {"ts":1797555577500,"process":{"pid":20948,"name":"omp"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"api.segment.io","ttl":30}
 {"ts":1797555578000,"process":{"pid":812,"name":"Slack Helper"},"qtype":"AAAA","rcode":"nxdomain","answers":[],"transport":"udp","source":"fixture","name":"_dns.resolver.arpa","ttl":300}
-{"ts":1797555578500,"process":{"pid":7001,"name":"cargo"},"qtype":"A","rcode":"noerror","answers":["77.166.28.102"],"transport":"udp","source":"fixture","name":"app-measurement.com","ttl":30}
+{"ts":1797555578500,"process":{"pid":7001,"name":"cargo"},"qtype":"A","rcode":"noerror","answers":["104.80.31.166"],"transport":"udp","source":"fixture","name":"app-measurement.com","ttl":30}
 {"ts":1797555579000,"process":{"pid":812,"name":"Slack Helper"},"qtype":"A","rcode":"noerror","answers":["27.176.80.217"],"transport":"udp","source":"fixture","name":"scontent.cdninstagram.com","ttl":60}
 {"ts":1797555579500,"process":{"pid":1360,"name":"WhatsApp"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"login.microsoftonline.com","ttl":30}
-{"ts":1797555580000,"process":{"pid":402,"name":"nsurlsessiond"},"qtype":"A","rcode":"noerror","answers":["56.114.106.50"],"transport":"udp","source":"fixture","name":"www.wikipedia.org","ttl":30}
+{"ts":1797555580000,"process":{"pid":402,"name":"nsurlsessiond"},"qtype":"A","rcode":"noerror","answers":["200.103.62.39"],"transport":"udp","source":"fixture","name":"www.wikipedia.org","ttl":30}
 {"ts":1797555580500,"process":{"pid":812,"name":"Slack Helper"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"objects.githubusercontent.com","ttl":300}
 {"ts":1797555581000,"process":{"pid":20948,"name":"omp"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"unpkg.com","ttl":60}
 {"ts":1797555581500,"process":{"pid":900,"name":"Google Chrome H"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"spclient.wg.spotify.com","ttl":300}
 {"ts":1797555582000,"process":{"pid":74836,"name":"firefox"},"qtype":"A","rcode":"noerror","answers":["88.77.12.46"],"transport":"udp","source":"fixture","name":"index.crates.io","ttl":60}
 {"ts":1797555582500,"process":{"pid":20948,"name":"omp"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"news.ycombinator.com","ttl":60}
 {"ts":1797555583000,"process":{"pid":900,"name":"Google Chrome H"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"www.wikipedia.org","ttl":30}
-{"ts":1797555583500,"process":{"pid":900,"name":"Google Chrome H"},"qtype":"A","rcode":"noerror","answers":["71.176.77.254"],"transport":"udp","source":"fixture","name":"xn--80ak6aa92e.com","ttl":300}
-{"ts":1797555584000,"process":{"pid":812,"name":"Slack Helper"},"qtype":"A","rcode":"noerror","answers":["5.196.104.207"],"transport":"udp","source":"fixture","name":"configuration.ls.apple.com","ttl":3600}
-{"ts":1797555584500,"process":{"pid":20948,"name":"omp"},"qtype":"A","rcode":"noerror","answers":["150.66.45.63"],"transport":"udp","source":"fixture","name":"i.ytimg.com","ttl":60}
-{"ts":1797555585000,"process":{"pid":402,"name":"nsurlsessiond"},"qtype":"A","rcode":"noerror","answers":["129.253.175.63"],"transport":"udp","source":"fixture","name":"connectivitycheck.gstatic.com","ttl":30}
+{"ts":1797555583500,"process":{"pid":900,"name":"Google Chrome H"},"qtype":"A","rcode":"noerror","answers":["120.144.127.105"],"transport":"udp","source":"fixture","name":"xn--80ak6aa92e.com","ttl":300}
+{"ts":1797555584000,"process":{"pid":812,"name":"Slack Helper"},"qtype":"A","rcode":"noerror","answers":["159.241.15.34"],"transport":"udp","source":"fixture","name":"configuration.ls.apple.com","ttl":3600}
+{"ts":1797555584500,"process":{"pid":20948,"name":"omp"},"qtype":"A","rcode":"noerror","answers":["184.169.238.107"],"transport":"udp","source":"fixture","name":"i.ytimg.com","ttl":60}
+{"ts":1797555585000,"process":{"pid":402,"name":"nsurlsessiond"},"qtype":"A","rcode":"noerror","answers":["165.2.121.206"],"transport":"udp","source":"fixture","name":"connectivitycheck.gstatic.com","ttl":30}
 {"ts":1797555585500,"process":{"pid":1717,"name":"com.docker.back"},"qtype":"HTTPS","rcode":"nxdomain","answers":[],"transport":"udp","source":"fixture","name":"wpad.lan","ttl":60}
 {"ts":1797555586000,"process":{"pid":812,"name":"Slack Helper"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"api.github.com","ttl":3600}
 {"ts":1797555586500,"process":{"pid":5000,"name":"curl"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"api.segment.io","ttl":60}
 {"ts":1797555587000,"process":{"pid":1717,"name":"com.docker.back"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"gateway.discord.gg","ttl":30}
-{"ts":1797555587500,"process":{"pid":7001,"name":"cargo"},"qtype":"A","rcode":"noerror","answers":["62.233.236.220"],"transport":"udp","source":"fixture","name":"registry-1.docker.io","ttl":60}
+{"ts":1797555587500,"process":{"pid":7001,"name":"cargo"},"qtype":"A","rcode":"noerror","answers":["161.252.169.40"],"transport":"udp","source":"fixture","name":"registry-1.docker.io","ttl":60}
 {"ts":1797555588000,"process":{"pid":5000,"name":"curl"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"edgeapi.slack.com","ttl":300}
 {"ts":1797555588500,"process":{"pid":74836,"name":"firefox"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"dualstack.osff.map.fastly.net","ttl":30}
 {"ts":1797555589000,"process":{"pid":5000,"name":"curl"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"d2c8v52ll5s99u.cloudfront.net","ttl":3600}
-{"ts":1797555589500,"process":{"pid":74836,"name":"firefox"},"qtype":"A","rcode":"noerror","answers":["170.79.79.145"],"transport":"udp","source":"fixture","name":"o450123.ingest.sentry.io","ttl":30}
+{"ts":1797555589500,"process":{"pid":74836,"name":"firefox"},"qtype":"A","rcode":"noerror","answers":["200.13.62.52"],"transport":"udp","source":"fixture","name":"o450123.ingest.sentry.io","ttl":30}
 {"ts":1797555590000,"process":{"pid":900,"name":"Google Chrome H"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"configuration.ls.apple.com","ttl":3600}
-{"ts":1797555590500,"process":{"pid":1360,"name":"WhatsApp"},"qtype":"A","rcode":"noerror","answers":["205.94.152.21"],"transport":"udp","source":"fixture","name":"e6858.dsce9.akamaiedge.net","ttl":30}
+{"ts":1797555590500,"process":{"pid":1360,"name":"WhatsApp"},"qtype":"A","rcode":"noerror","answers":["60.19.159.126"],"transport":"udp","source":"fixture","name":"e6858.dsce9.akamaiedge.net","ttl":30}
 {"ts":1797555591000,"process":{"pid":1360,"name":"WhatsApp"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"s3.us-west-2.amazonaws.com","ttl":3600}
 {"ts":1797555591500,"process":{"pid":74836,"name":"firefox"},"qtype":"A","rcode":"nxdomain","answers":[],"transport":"udp","source":"fixture","name":"wpad.lan","ttl":60}
 {"ts":1797555592000,"process":{"pid":1717,"name":"com.docker.back"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"i.ytimg.com","ttl":300}
@@ -225,33 +225,33 @@
 {"ts":1797555593000,"process":{"pid":812,"name":"Slack Helper"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"api.openai.com","ttl":3600}
 {"ts":1797555593500,"process":{"pid":812,"name":"Slack Helper"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"pagead2.googlesyndication.com","ttl":3600}
 {"ts":1797555594000,"process":{"pid":20948,"name":"omp"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"files.pythonhosted.org","ttl":30}
-{"ts":1797555594500,"process":{"pid":5000,"name":"curl"},"qtype":"A","rcode":"noerror","answers":["151.85.178.67"],"transport":"udp","source":"fixture","name":"i.ytimg.com","ttl":300}
+{"ts":1797555594500,"process":{"pid":5000,"name":"curl"},"qtype":"A","rcode":"noerror","answers":["184.169.238.107"],"transport":"udp","source":"fixture","name":"i.ytimg.com","ttl":300}
 {"ts":1797555595000,"process":{"pid":95901,"name":"git-remote-http"},"qtype":"A","rcode":"noerror","answers":["18.183.2.251"],"transport":"udp","source":"fixture","name":"ssl.gstatic.com","ttl":30}
 {"ts":1797555595500,"process":{"pid":812,"name":"Slack Helper"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"host.docker.internal","ttl":30}
 {"ts":1797555596000,"process":{"pid":20948,"name":"omp"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"unpkg.com","ttl":60}
-{"ts":1797555596500,"process":{"pid":812,"name":"Slack Helper"},"qtype":"A","rcode":"noerror","answers":["132.55.4.233"],"transport":"udp","source":"fixture","name":"ssl.gstatic.com","ttl":60}
+{"ts":1797555596500,"process":{"pid":812,"name":"Slack Helper"},"qtype":"A","rcode":"noerror","answers":["18.183.2.251"],"transport":"udp","source":"fixture","name":"ssl.gstatic.com","ttl":60}
 {"ts":1797555597000,"process":{"pid":74836,"name":"firefox"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"discord.com","ttl":60}
 {"ts":1797555597500,"process":{"pid":95901,"name":"git-remote-http"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"rum.hlx.page","ttl":30}
 {"ts":1797555598000,"process":{"pid":95901,"name":"git-remote-http"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"api.segment.io","ttl":3600}
-{"ts":1797555598500,"process":{"pid":95901,"name":"git-remote-http"},"qtype":"A","rcode":"noerror","answers":["118.38.78.49"],"transport":"udp","source":"fixture","name":"index.crates.io","ttl":30}
+{"ts":1797555598500,"process":{"pid":95901,"name":"git-remote-http"},"qtype":"A","rcode":"noerror","answers":["88.77.12.46"],"transport":"udp","source":"fixture","name":"index.crates.io","ttl":30}
 {"ts":1797555599000,"process":{"pid":5000,"name":"curl"},"qtype":"A","rcode":"noerror","answers":["181.99.111.135"],"transport":"udp","source":"fixture","name":"googlesyndication.com","ttl":3600}
 {"ts":1797555599500,"process":{"pid":900,"name":"Google Chrome H"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"connectivitycheck.gstatic.com","ttl":60}
-{"ts":1797555600000,"process":{"pid":812,"name":"Slack Helper"},"qtype":"A","rcode":"noerror","answers":["108.222.76.66"],"transport":"udp","source":"fixture","name":"api.segment.io","ttl":300}
+{"ts":1797555600000,"process":{"pid":812,"name":"Slack Helper"},"qtype":"A","rcode":"noerror","answers":["13.138.152.132"],"transport":"udp","source":"fixture","name":"api.segment.io","ttl":300}
 {"ts":1797555600500,"process":{"pid":900,"name":"Google Chrome H"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"i.scdn.co","ttl":300}
 {"ts":1797555601000,"process":{"pid":1360,"name":"WhatsApp"},"qtype":"A","rcode":"noerror","answers":["222.115.31.194"],"transport":"udp","source":"fixture","name":"production.cloudflare.docker.com","ttl":300}
 {"ts":1797555601500,"process":{"pid":402,"name":"nsurlsessiond"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"incoming.telemetry.mozilla.org","ttl":30}
-{"ts":1797555602000,"process":{"pid":1717,"name":"com.docker.back"},"qtype":"A","rcode":"noerror","answers":["169.58.143.240"],"transport":"udp","source":"fixture","name":"static.crates.io","ttl":3600}
+{"ts":1797555602000,"process":{"pid":1717,"name":"com.docker.back"},"qtype":"A","rcode":"noerror","answers":["54.162.240.205"],"transport":"udp","source":"fixture","name":"static.crates.io","ttl":3600}
 {"ts":1797555602500,"process":{"pid":1360,"name":"WhatsApp"},"qtype":"A","rcode":"noerror","answers":["143.64.218.185"],"transport":"udp","source":"fixture","name":"mesu.apple.com","ttl":30}
 {"ts":1797555603000,"process":{"pid":95901,"name":"git-remote-http"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"lh3.googleusercontent.com","ttl":300}
 {"ts":1797555603500,"process":{"pid":95901,"name":"git-remote-http"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"stats.g.doubleclick.net","ttl":30}
-{"ts":1797555604000,"process":{"pid":74836,"name":"firefox"},"qtype":"A","rcode":"noerror","answers":["107.81.195.52"],"transport":"udp","source":"fixture","name":"edgeapi.slack.com","ttl":3600}
+{"ts":1797555604000,"process":{"pid":74836,"name":"firefox"},"qtype":"A","rcode":"noerror","answers":["198.27.172.113"],"transport":"udp","source":"fixture","name":"edgeapi.slack.com","ttl":3600}
 {"ts":1797555604500,"process":{"pid":74836,"name":"firefox"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"objects.githubusercontent.com","ttl":300}
 {"ts":1797555605000,"process":{"pid":402,"name":"nsurlsessiond"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"incoming.telemetry.mozilla.org","ttl":60}
 {"ts":1797555605500,"process":{"pid":95901,"name":"git-remote-http"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"d2c8v52ll5s99u.cloudfront.net","ttl":30}
 {"ts":1797555606000,"process":{"pid":20948,"name":"omp"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"s3.us-west-2.amazonaws.com","ttl":3600}
 {"ts":1797555606500,"process":{"pid":402,"name":"nsurlsessiond"},"qtype":"A","rcode":"noerror","answers":["211.49.252.189"],"transport":"udp","source":"fixture","name":"beacons.gcp.gvt2.com","ttl":60}
 {"ts":1797555607000,"process":{"pid":1717,"name":"com.docker.back"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"mmg.whatsapp.net","ttl":3600}
-{"ts":1797555607500,"process":{"pid":5000,"name":"curl"},"qtype":"A","rcode":"noerror","answers":["4.181.234.76"],"transport":"udp","source":"fixture","name":"stats.g.doubleclick.net","ttl":30}
+{"ts":1797555607500,"process":{"pid":5000,"name":"curl"},"qtype":"A","rcode":"noerror","answers":["160.167.82.40"],"transport":"udp","source":"fixture","name":"stats.g.doubleclick.net","ttl":30}
 {"ts":1797555608000,"process":{"pid":812,"name":"Slack Helper"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"1.0.168.192.in-addr.arpa","ttl":300}
 {"ts":1797555608500,"process":{"pid":7001,"name":"cargo"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"mesu.apple.com","ttl":30}
 {"ts":1797555609000,"process":{"pid":900,"name":"Google Chrome H"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"registry-1.docker.io","ttl":3600}
@@ -261,62 +261,62 @@
 {"ts":1797555611000,"process":{"pid":1717,"name":"com.docker.back"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"o450123.ingest.sentry.io","ttl":60}
 {"ts":1797555611500,"process":{"pid":20948,"name":"omp"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"www.wikipedia.org","ttl":3600}
 {"ts":1797555612000,"process":{"pid":1360,"name":"WhatsApp"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"ocsp.apple.com","ttl":60}
-{"ts":1797555612500,"process":{"pid":812,"name":"Slack Helper"},"qtype":"A","rcode":"noerror","answers":["109.18.231.10"],"transport":"udp","source":"fixture","name":"beacons.gcp.gvt2.com","ttl":60}
+{"ts":1797555612500,"process":{"pid":812,"name":"Slack Helper"},"qtype":"A","rcode":"noerror","answers":["211.49.252.189"],"transport":"udp","source":"fixture","name":"beacons.gcp.gvt2.com","ttl":60}
 {"ts":1797555613000,"process":{"pid":900,"name":"Google Chrome H"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"msftconnecttest.com","ttl":60}
 {"ts":1797555613500,"process":{"pid":95901,"name":"git-remote-http"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"o450123.ingest.sentry.io","ttl":3600}
 {"ts":1797555614000,"process":{"pid":7001,"name":"cargo"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"cdn.segment.com","ttl":3600}
-{"ts":1797555614500,"process":{"pid":95901,"name":"git-remote-http"},"qtype":"A","rcode":"noerror","answers":["7.69.222.207"],"transport":"udp","source":"fixture","name":"pypi.org","ttl":60}
+{"ts":1797555614500,"process":{"pid":95901,"name":"git-remote-http"},"qtype":"A","rcode":"noerror","answers":["104.231.46.209"],"transport":"udp","source":"fixture","name":"pypi.org","ttl":60}
 {"ts":1797555615000,"process":{"pid":5000,"name":"curl"},"qtype":"A","rcode":"noerror","answers":["107.19.165.194"],"transport":"udp","source":"fixture","name":"push.services.mozilla.com","ttl":60}
-{"ts":1797555615500,"process":{"pid":812,"name":"Slack Helper"},"qtype":"A","rcode":"noerror","answers":["213.68.161.241"],"transport":"udp","source":"fixture","name":"graph.facebook.com","ttl":3600}
-{"ts":1797555616000,"process":{"pid":900,"name":"Google Chrome H"},"qtype":"A","rcode":"noerror","answers":["149.79.230.97"],"transport":"udp","source":"fixture","name":"pypi.org","ttl":60}
-{"ts":1797555616500,"process":{"pid":1360,"name":"WhatsApp"},"qtype":"A","rcode":"noerror","answers":["67.1.125.14"],"transport":"udp","source":"fixture","name":"d2c8v52ll5s99u.cloudfront.net","ttl":30}
-{"ts":1797555617000,"process":{"pid":812,"name":"Slack Helper"},"qtype":"A","rcode":"noerror","answers":["60.144.182.54"],"transport":"udp","source":"fixture","name":"incoming.telemetry.mozilla.org","ttl":300}
-{"ts":1797555617500,"process":{"pid":95901,"name":"git-remote-http"},"qtype":"A","rcode":"noerror","answers":["164.36.186.103"],"transport":"udp","source":"fixture","name":"unpkg.com","ttl":60}
+{"ts":1797555615500,"process":{"pid":812,"name":"Slack Helper"},"qtype":"A","rcode":"noerror","answers":["73.49.147.212"],"transport":"udp","source":"fixture","name":"graph.facebook.com","ttl":3600}
+{"ts":1797555616000,"process":{"pid":900,"name":"Google Chrome H"},"qtype":"A","rcode":"noerror","answers":["104.231.46.209"],"transport":"udp","source":"fixture","name":"pypi.org","ttl":60}
+{"ts":1797555616500,"process":{"pid":1360,"name":"WhatsApp"},"qtype":"A","rcode":"noerror","answers":["126.3.230.210"],"transport":"udp","source":"fixture","name":"d2c8v52ll5s99u.cloudfront.net","ttl":30}
+{"ts":1797555617000,"process":{"pid":812,"name":"Slack Helper"},"qtype":"A","rcode":"noerror","answers":["204.76.57.30"],"transport":"udp","source":"fixture","name":"incoming.telemetry.mozilla.org","ttl":300}
+{"ts":1797555617500,"process":{"pid":95901,"name":"git-remote-http"},"qtype":"A","rcode":"noerror","answers":["145.66.95.125"],"transport":"udp","source":"fixture","name":"unpkg.com","ttl":60}
 {"ts":1797555618000,"process":{"pid":1360,"name":"WhatsApp"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"clients4.google.com","ttl":30}
-{"ts":1797555618500,"process":{"pid":7001,"name":"cargo"},"qtype":"A","rcode":"noerror","answers":["52.7.145.161"],"transport":"udp","source":"fixture","name":"api.github.com","ttl":3600}
+{"ts":1797555618500,"process":{"pid":7001,"name":"cargo"},"qtype":"A","rcode":"noerror","answers":["2.101.23.100"],"transport":"udp","source":"fixture","name":"api.github.com","ttl":3600}
 {"ts":1797555619000,"process":{"pid":900,"name":"Google Chrome H"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"unpkg.com","ttl":3600}
 {"ts":1797555619500,"process":{"pid":900,"name":"Google Chrome H"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"my.1password.com","ttl":300}
 {"ts":1797555620000,"process":{"pid":900,"name":"Google Chrome H"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"edgeapi.slack.com","ttl":3600}
-{"ts":1797555620500,"process":{"pid":1717,"name":"com.docker.back"},"qtype":"A","rcode":"noerror","answers":["202.89.56.97"],"transport":"udp","source":"fixture","name":"zoom.us","ttl":30}
-{"ts":1797555621000,"process":{"pid":1717,"name":"com.docker.back"},"qtype":"A","rcode":"noerror","answers":["23.63.217.85"],"transport":"udp","source":"fixture","name":"cdn.segment.com","ttl":30}
-{"ts":1797555621500,"process":{"pid":812,"name":"Slack Helper"},"qtype":"A","rcode":"noerror","answers":["36.246.10.104"],"transport":"udp","source":"fixture","name":"i.ytimg.com","ttl":30}
+{"ts":1797555620500,"process":{"pid":1717,"name":"com.docker.back"},"qtype":"A","rcode":"noerror","answers":["143.226.17.155"],"transport":"udp","source":"fixture","name":"zoom.us","ttl":30}
+{"ts":1797555621000,"process":{"pid":1717,"name":"com.docker.back"},"qtype":"A","rcode":"noerror","answers":["140.78.224.189"],"transport":"udp","source":"fixture","name":"cdn.segment.com","ttl":30}
+{"ts":1797555621500,"process":{"pid":812,"name":"Slack Helper"},"qtype":"A","rcode":"noerror","answers":["184.169.238.107"],"transport":"udp","source":"fixture","name":"i.ytimg.com","ttl":30}
 {"ts":1797555622000,"process":{"pid":95901,"name":"git-remote-http"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"registry.npmjs.org","ttl":30}
 {"ts":1797555622500,"process":{"pid":1360,"name":"WhatsApp"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"graph.facebook.com","ttl":3600}
 {"ts":1797555623000,"process":{"pid":900,"name":"Google Chrome H"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"login.microsoftonline.com","ttl":30}
 {"ts":1797555623500,"process":{"pid":20948,"name":"omp"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"slack.com","ttl":300}
-{"ts":1797555624000,"process":{"pid":20948,"name":"omp"},"qtype":"A","rcode":"noerror","answers":["5.124.232.26"],"transport":"udp","source":"fixture","name":"api.segment.io","ttl":60}
+{"ts":1797555624000,"process":{"pid":20948,"name":"omp"},"qtype":"A","rcode":"noerror","answers":["13.138.152.132"],"transport":"udp","source":"fixture","name":"api.segment.io","ttl":60}
 {"ts":1797555624500,"process":{"pid":7001,"name":"cargo"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"msftconnecttest.com","ttl":30}
 {"ts":1797555625000,"process":{"pid":95901,"name":"git-remote-http"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"discord.com","ttl":60}
 {"ts":1797555625500,"process":{"pid":74836,"name":"firefox"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"ssl.gstatic.com","ttl":60}
 {"ts":1797555626000,"process":{"pid":20948,"name":"omp"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"rum.hlx.page","ttl":300}
 {"ts":1797555626500,"process":{"pid":402,"name":"nsurlsessiond"},"qtype":"HTTPS","rcode":"nxdomain","answers":[],"transport":"udp","source":"fixture","name":"dualstack.osff.map.fastly.net","ttl":30}
-{"ts":1797555627000,"process":{"pid":20948,"name":"omp"},"qtype":"A","rcode":"noerror","answers":["109.3.149.5"],"transport":"udp","source":"fixture","name":"discord.com","ttl":300}
-{"ts":1797555627500,"process":{"pid":1360,"name":"WhatsApp"},"qtype":"A","rcode":"noerror","answers":["142.36.156.231"],"transport":"udp","source":"fixture","name":"fonts.gstatic.com","ttl":3600}
-{"ts":1797555628000,"process":{"pid":95901,"name":"git-remote-http"},"qtype":"A","rcode":"noerror","answers":["1.201.246.231"],"transport":"udp","source":"fixture","name":"www.google.com","ttl":300}
+{"ts":1797555627000,"process":{"pid":20948,"name":"omp"},"qtype":"A","rcode":"noerror","answers":["113.149.22.184"],"transport":"udp","source":"fixture","name":"discord.com","ttl":300}
+{"ts":1797555627500,"process":{"pid":1360,"name":"WhatsApp"},"qtype":"A","rcode":"noerror","answers":["205.117.147.36"],"transport":"udp","source":"fixture","name":"fonts.gstatic.com","ttl":3600}
+{"ts":1797555628000,"process":{"pid":95901,"name":"git-remote-http"},"qtype":"A","rcode":"noerror","answers":["30.235.141.93"],"transport":"udp","source":"fixture","name":"www.google.com","ttl":300}
 {"ts":1797555628500,"process":{"pid":7001,"name":"cargo"},"qtype":"A","rcode":"noerror","answers":["8.134.80.54"],"transport":"udp","source":"fixture","name":"cdn.jsdelivr.net","ttl":60}
 {"ts":1797555629000,"process":{"pid":5000,"name":"curl"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"api.segment.io","ttl":300}
 {"ts":1797555629500,"process":{"pid":5000,"name":"curl"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"ssl.gstatic.com","ttl":300}
 {"ts":1797555630000,"process":{"pid":1717,"name":"com.docker.back"},"qtype":"A","rcode":"noerror","answers":["197.168.39.76"],"transport":"udp","source":"fixture","name":"clients4.google.com","ttl":300}
-{"ts":1797555630500,"process":{"pid":812,"name":"Slack Helper"},"qtype":"A","rcode":"noerror","answers":["89.91.176.162"],"transport":"udp","source":"fixture","name":"www.wikipedia.org","ttl":60}
+{"ts":1797555630500,"process":{"pid":812,"name":"Slack Helper"},"qtype":"A","rcode":"noerror","answers":["200.103.62.39"],"transport":"udp","source":"fixture","name":"www.wikipedia.org","ttl":60}
 {"ts":1797555631000,"process":{"pid":74836,"name":"firefox"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"graph.facebook.com","ttl":30}
-{"ts":1797555631500,"process":{"pid":74836,"name":"firefox"},"qtype":"A","rcode":"noerror","answers":["206.165.147.54"],"transport":"udp","source":"fixture","name":"files.pythonhosted.org","ttl":300}
+{"ts":1797555631500,"process":{"pid":74836,"name":"firefox"},"qtype":"A","rcode":"noerror","answers":["65.138.215.196"],"transport":"udp","source":"fixture","name":"files.pythonhosted.org","ttl":300}
 {"ts":1797555632000,"process":{"pid":95901,"name":"git-remote-http"},"qtype":"AAAA","rcode":"nxdomain","answers":[],"transport":"udp","source":"fixture","name":"wpad.lan","ttl":300}
-{"ts":1797555632500,"process":{"pid":402,"name":"nsurlsessiond"},"qtype":"A","rcode":"noerror","answers":["13.57.27.207"],"transport":"udp","source":"fixture","name":"fonts.gstatic.com","ttl":30}
-{"ts":1797555633000,"process":{"pid":812,"name":"Slack Helper"},"qtype":"A","rcode":"noerror","answers":["148.166.170.131"],"transport":"udp","source":"fixture","name":"clients4.google.com","ttl":300}
+{"ts":1797555632500,"process":{"pid":402,"name":"nsurlsessiond"},"qtype":"A","rcode":"noerror","answers":["205.117.147.36"],"transport":"udp","source":"fixture","name":"fonts.gstatic.com","ttl":30}
+{"ts":1797555633000,"process":{"pid":812,"name":"Slack Helper"},"qtype":"A","rcode":"noerror","answers":["197.168.39.76"],"transport":"udp","source":"fixture","name":"clients4.google.com","ttl":300}
 {"ts":1797555633500,"process":{"pid":7001,"name":"cargo"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"dualstack.osff.map.fastly.net","ttl":30}
 {"ts":1797555634000,"process":{"pid":1717,"name":"com.docker.back"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"host.docker.internal","ttl":30}
 {"ts":1797555634500,"process":{"pid":74836,"name":"firefox"},"qtype":"A","rcode":"noerror","answers":["10.96.0.1"],"transport":"udp","source":"fixture","name":"host.docker.internal","ttl":60}
 {"ts":1797555635000,"process":{"pid":95901,"name":"git-remote-http"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"s3.us-west-2.amazonaws.com","ttl":3600}
 {"ts":1797555635500,"process":{"pid":20948,"name":"omp"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"github.com","ttl":60}
-{"ts":1797555636000,"process":{"pid":1717,"name":"com.docker.back"},"qtype":"A","rcode":"noerror","answers":["68.243.28.116"],"transport":"udp","source":"fixture","name":"api.openai.com","ttl":60}
+{"ts":1797555636000,"process":{"pid":1717,"name":"com.docker.back"},"qtype":"A","rcode":"noerror","answers":["53.70.154.19"],"transport":"udp","source":"fixture","name":"api.openai.com","ttl":60}
 {"ts":1797555636500,"process":{"pid":900,"name":"Google Chrome H"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"zoom.us","ttl":3600}
 {"ts":1797555637000,"process":{"pid":1360,"name":"WhatsApp"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"www.bbc.co.uk","ttl":3600}
 {"ts":1797555637500,"process":{"pid":1717,"name":"com.docker.back"},"qtype":"A","rcode":"noerror","answers":["10.96.0.1"],"transport":"udp","source":"fixture","name":"kubernetes.default.svc.cluster.local","ttl":3600}
 {"ts":1797555638000,"process":{"pid":74836,"name":"firefox"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"news.ycombinator.com","ttl":3600}
-{"ts":1797555638500,"process":{"pid":900,"name":"Google Chrome H"},"qtype":"A","rcode":"noerror","answers":["188.94.137.144"],"transport":"udp","source":"fixture","name":"time.apple.com","ttl":3600}
+{"ts":1797555638500,"process":{"pid":900,"name":"Google Chrome H"},"qtype":"A","rcode":"noerror","answers":["135.65.8.144"],"transport":"udp","source":"fixture","name":"time.apple.com","ttl":3600}
 {"ts":1797555639000,"process":{"pid":95901,"name":"git-remote-http"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"connectivitycheck.gstatic.com","ttl":300}
-{"ts":1797555639500,"process":{"pid":95901,"name":"git-remote-http"},"qtype":"A","rcode":"noerror","answers":["222.58.108.184"],"transport":"udp","source":"fixture","name":"browser-intake-datadoghq.com","ttl":3600}
-{"ts":1797555640000,"process":{"pid":1360,"name":"WhatsApp"},"qtype":"A","rcode":"noerror","answers":["77.124.122.200"],"transport":"udp","source":"fixture","name":"cdn.jsdelivr.net","ttl":60}
+{"ts":1797555639500,"process":{"pid":95901,"name":"git-remote-http"},"qtype":"A","rcode":"noerror","answers":["15.128.84.112"],"transport":"udp","source":"fixture","name":"browser-intake-datadoghq.com","ttl":3600}
+{"ts":1797555640000,"process":{"pid":1360,"name":"WhatsApp"},"qtype":"A","rcode":"noerror","answers":["8.134.80.54"],"transport":"udp","source":"fixture","name":"cdn.jsdelivr.net","ttl":60}
 {"ts":1797555640500,"process":{"pid":5000,"name":"curl"},"qtype":"A","rcode":"noerror","answers":["44.122.68.73"],"transport":"udp","source":"fixture","name":"gateway.icloud.com","ttl":300}
 {"ts":1797555641000,"process":{"pid":95901,"name":"git-remote-http"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"i.scdn.co","ttl":30}
 {"ts":1797555641500,"process":{"pid":20948,"name":"omp"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"gateway.discord.gg","ttl":60}
@@ -324,28 +324,28 @@
 {"ts":1797555642500,"process":{"pid":5000,"name":"curl"},"qtype":"AAAA","rcode":"nxdomain","answers":[],"transport":"udp","source":"fixture","name":"wpad.lan","ttl":300}
 {"ts":1797555643000,"process":{"pid":812,"name":"Slack Helper"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"registry-1.docker.io","ttl":30}
 {"ts":1797555643500,"process":{"pid":5000,"name":"curl"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"discord.com","ttl":3600}
-{"ts":1797555644000,"process":{"pid":7001,"name":"cargo"},"qtype":"A","rcode":"noerror","answers":["113.67.120.156"],"transport":"udp","source":"fixture","name":"www.wikipedia.org","ttl":3600}
+{"ts":1797555644000,"process":{"pid":7001,"name":"cargo"},"qtype":"A","rcode":"noerror","answers":["200.103.62.39"],"transport":"udp","source":"fixture","name":"www.wikipedia.org","ttl":3600}
 {"ts":1797555644500,"process":{"pid":95901,"name":"git-remote-http"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"lh3.googleusercontent.com","ttl":300}
 {"ts":1797555645000,"process":{"pid":402,"name":"nsurlsessiond"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"lh3.googleusercontent.com","ttl":60}
 {"ts":1797555645500,"process":{"pid":7001,"name":"cargo"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"s3.us-west-2.amazonaws.com","ttl":300}
 {"ts":1797555646000,"process":{"pid":20948,"name":"omp"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"graph.facebook.com","ttl":60}
-{"ts":1797555646500,"process":{"pid":20948,"name":"omp"},"qtype":"A","rcode":"noerror","answers":["208.78.206.163"],"transport":"udp","source":"fixture","name":"cdn.jsdelivr.net","ttl":30}
+{"ts":1797555646500,"process":{"pid":20948,"name":"omp"},"qtype":"A","rcode":"noerror","answers":["8.134.80.54"],"transport":"udp","source":"fixture","name":"cdn.jsdelivr.net","ttl":30}
 {"ts":1797555647000,"process":{"pid":1717,"name":"com.docker.back"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"api.openai.com","ttl":60}
 {"ts":1797555647500,"process":{"pid":74836,"name":"firefox"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"app-measurement.com","ttl":300}
 {"ts":1797555648000,"process":{"pid":402,"name":"nsurlsessiond"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"gateway.icloud.com","ttl":300}
 {"ts":1797555648500,"process":{"pid":900,"name":"Google Chrome H"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"upload.wikimedia.org","ttl":30}
 {"ts":1797555649000,"process":{"pid":812,"name":"Slack Helper"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"stats.g.doubleclick.net","ttl":60}
-{"ts":1797555649500,"process":{"pid":7001,"name":"cargo"},"qtype":"A","rcode":"noerror","answers":["5.48.252.104"],"transport":"udp","source":"fixture","name":"api.github.com","ttl":3600}
+{"ts":1797555649500,"process":{"pid":7001,"name":"cargo"},"qtype":"A","rcode":"noerror","answers":["2.101.23.100"],"transport":"udp","source":"fixture","name":"api.github.com","ttl":3600}
 {"ts":1797555650000,"process":{"pid":402,"name":"nsurlsessiond"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"time.apple.com","ttl":30}
 {"ts":1797555650500,"process":{"pid":900,"name":"Google Chrome H"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"cdn.jsdelivr.net","ttl":3600}
-{"ts":1797555651000,"process":{"pid":5000,"name":"curl"},"qtype":"A","rcode":"noerror","answers":["216.224.151.134"],"transport":"udp","source":"fixture","name":"login.microsoftonline.com","ttl":30}
+{"ts":1797555651000,"process":{"pid":5000,"name":"curl"},"qtype":"A","rcode":"noerror","answers":["176.216.114.143"],"transport":"udp","source":"fixture","name":"login.microsoftonline.com","ttl":30}
 {"ts":1797555651500,"process":{"pid":402,"name":"nsurlsessiond"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"1.0.168.192.in-addr.arpa","ttl":60}
-{"ts":1797555652000,"process":{"pid":1717,"name":"com.docker.back"},"qtype":"A","rcode":"noerror","answers":["70.111.223.15"],"transport":"udp","source":"fixture","name":"clients4.google.com","ttl":3600}
-{"ts":1797555652500,"process":{"pid":20948,"name":"omp"},"qtype":"A","rcode":"noerror","answers":["84.92.220.208"],"transport":"udp","source":"fixture","name":"index.crates.io","ttl":300}
+{"ts":1797555652000,"process":{"pid":1717,"name":"com.docker.back"},"qtype":"A","rcode":"noerror","answers":["197.168.39.76"],"transport":"udp","source":"fixture","name":"clients4.google.com","ttl":3600}
+{"ts":1797555652500,"process":{"pid":20948,"name":"omp"},"qtype":"A","rcode":"noerror","answers":["88.77.12.46"],"transport":"udp","source":"fixture","name":"index.crates.io","ttl":300}
 {"ts":1797555653000,"process":{"pid":900,"name":"Google Chrome H"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"fonts.gstatic.com","ttl":3600}
 {"ts":1797555653500,"process":{"pid":7001,"name":"cargo"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"static.xx.fbcdn.net","ttl":30}
 {"ts":1797555654000,"process":{"pid":1717,"name":"com.docker.back"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"www.bbc.co.uk","ttl":30}
-{"ts":1797555654500,"process":{"pid":74836,"name":"firefox"},"qtype":"A","rcode":"noerror","answers":["66.202.17.31"],"transport":"udp","source":"fixture","name":"api.github.com","ttl":60}
+{"ts":1797555654500,"process":{"pid":74836,"name":"firefox"},"qtype":"A","rcode":"noerror","answers":["2.101.23.100"],"transport":"udp","source":"fixture","name":"api.github.com","ttl":60}
 {"ts":1797555655000,"process":{"pid":1717,"name":"com.docker.back"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"push.services.mozilla.com","ttl":300}
 {"ts":1797555655500,"process":{"pid":812,"name":"Slack Helper"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"unpkg.com","ttl":3600}
 {"ts":1797555656000,"process":{"pid":5000,"name":"curl"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"web.whatsapp.com","ttl":60}
@@ -353,33 +353,33 @@
 {"ts":1797555657000,"process":{"pid":7001,"name":"cargo"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"login.microsoftonline.com","ttl":30}
 {"ts":1797555657500,"process":{"pid":95901,"name":"git-remote-http"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"rum.hlx.page","ttl":3600}
 {"ts":1797555658000,"process":{"pid":7001,"name":"cargo"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"ocsp.apple.com","ttl":300}
-{"ts":1797555658500,"process":{"pid":95901,"name":"git-remote-http"},"qtype":"A","rcode":"noerror","answers":["32.124.126.169"],"transport":"udp","source":"fixture","name":"1.0.168.192.in-addr.arpa","ttl":3600}
+{"ts":1797555658500,"process":{"pid":95901,"name":"git-remote-http"},"qtype":"A","rcode":"noerror","answers":["194.131.167.126"],"transport":"udp","source":"fixture","name":"1.0.168.192.in-addr.arpa","ttl":3600}
 {"ts":1797555659000,"process":{"pid":20948,"name":"omp"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"edgeapi.slack.com","ttl":300}
-{"ts":1797555659500,"process":{"pid":812,"name":"Slack Helper"},"qtype":"A","rcode":"noerror","answers":["170.133.197.20"],"transport":"udp","source":"fixture","name":"mmg.whatsapp.net","ttl":300}
-{"ts":1797555660000,"process":{"pid":5000,"name":"curl"},"qtype":"A","rcode":"noerror","answers":["45.164.88.207"],"transport":"udp","source":"fixture","name":"app-measurement.com","ttl":300}
-{"ts":1797555660500,"process":{"pid":74836,"name":"firefox"},"qtype":"A","rcode":"noerror","answers":["94.106.67.114"],"transport":"udp","source":"fixture","name":"xn--80ak6aa92e.com","ttl":300}
-{"ts":1797555661000,"process":{"pid":1360,"name":"WhatsApp"},"qtype":"A","rcode":"noerror","answers":["204.148.144.16"],"transport":"udp","source":"fixture","name":"incoming.telemetry.mozilla.org","ttl":300}
+{"ts":1797555659500,"process":{"pid":812,"name":"Slack Helper"},"qtype":"A","rcode":"noerror","answers":["71.108.30.140"],"transport":"udp","source":"fixture","name":"mmg.whatsapp.net","ttl":300}
+{"ts":1797555660000,"process":{"pid":5000,"name":"curl"},"qtype":"A","rcode":"noerror","answers":["104.80.31.166"],"transport":"udp","source":"fixture","name":"app-measurement.com","ttl":300}
+{"ts":1797555660500,"process":{"pid":74836,"name":"firefox"},"qtype":"A","rcode":"noerror","answers":["120.144.127.105"],"transport":"udp","source":"fixture","name":"xn--80ak6aa92e.com","ttl":300}
+{"ts":1797555661000,"process":{"pid":1360,"name":"WhatsApp"},"qtype":"A","rcode":"noerror","answers":["204.76.57.30"],"transport":"udp","source":"fixture","name":"incoming.telemetry.mozilla.org","ttl":300}
 {"ts":1797555661500,"process":{"pid":74836,"name":"firefox"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"mesu.apple.com","ttl":3600}
 {"ts":1797555662000,"process":{"pid":95901,"name":"git-remote-http"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"i.scdn.co","ttl":30}
 {"ts":1797555662500,"process":{"pid":402,"name":"nsurlsessiond"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"api.segment.io","ttl":30}
-{"ts":1797555663000,"process":{"pid":1360,"name":"WhatsApp"},"qtype":"A","rcode":"noerror","answers":["183.185.11.138"],"transport":"udp","source":"fixture","name":"clients4.google.com","ttl":30}
+{"ts":1797555663000,"process":{"pid":1360,"name":"WhatsApp"},"qtype":"A","rcode":"noerror","answers":["197.168.39.76"],"transport":"udp","source":"fixture","name":"clients4.google.com","ttl":30}
 {"ts":1797555663500,"process":{"pid":402,"name":"nsurlsessiond"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"pagead2.googlesyndication.com","ttl":300}
 {"ts":1797555664000,"process":{"pid":812,"name":"Slack Helper"},"qtype":"A","rcode":"noerror","answers":["158.151.176.87"],"transport":"udp","source":"fixture","name":"api.anthropic.com","ttl":3600}
 {"ts":1797555664500,"process":{"pid":20948,"name":"omp"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"cdn.segment.com","ttl":300}
 {"ts":1797555665000,"process":{"pid":7001,"name":"cargo"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"ocsp.apple.com","ttl":60}
 {"ts":1797555665500,"process":{"pid":74836,"name":"firefox"},"qtype":"A","rcode":"noerror","answers":["219.156.98.92"],"transport":"udp","source":"fixture","name":"web.whatsapp.com","ttl":60}
-{"ts":1797555666000,"process":{"pid":95901,"name":"git-remote-http"},"qtype":"A","rcode":"noerror","answers":["36.10.221.15"],"transport":"udp","source":"fixture","name":"registry.npmjs.org","ttl":300}
+{"ts":1797555666000,"process":{"pid":95901,"name":"git-remote-http"},"qtype":"A","rcode":"noerror","answers":["129.221.69.151"],"transport":"udp","source":"fixture","name":"registry.npmjs.org","ttl":300}
 {"ts":1797555666500,"process":{"pid":7001,"name":"cargo"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"spclient.wg.spotify.com","ttl":30}
 {"ts":1797555667000,"process":{"pid":7001,"name":"cargo"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"github.com","ttl":3600}
-{"ts":1797555667500,"process":{"pid":402,"name":"nsurlsessiond"},"qtype":"A","rcode":"noerror","answers":["66.52.120.106"],"transport":"udp","source":"fixture","name":"fonts.gstatic.com","ttl":60}
-{"ts":1797555668000,"process":{"pid":7001,"name":"cargo"},"qtype":"A","rcode":"noerror","answers":["95.107.155.54"],"transport":"udp","source":"fixture","name":"news.ycombinator.com","ttl":3600}
+{"ts":1797555667500,"process":{"pid":402,"name":"nsurlsessiond"},"qtype":"A","rcode":"noerror","answers":["205.117.147.36"],"transport":"udp","source":"fixture","name":"fonts.gstatic.com","ttl":60}
+{"ts":1797555668000,"process":{"pid":7001,"name":"cargo"},"qtype":"A","rcode":"noerror","answers":["5.137.159.134"],"transport":"udp","source":"fixture","name":"news.ycombinator.com","ttl":3600}
 {"ts":1797555668500,"process":{"pid":95901,"name":"git-remote-http"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"kubernetes.default.svc.cluster.local","ttl":3600}
 {"ts":1797555669000,"process":{"pid":7001,"name":"cargo"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"spclient.wg.spotify.com","ttl":60}
 {"ts":1797555669500,"process":{"pid":900,"name":"Google Chrome H"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"mmg.whatsapp.net","ttl":60}
 {"ts":1797555670000,"process":{"pid":5000,"name":"curl"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"incoming.telemetry.mozilla.org","ttl":60}
 {"ts":1797555670500,"process":{"pid":812,"name":"Slack Helper"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"incoming.telemetry.mozilla.org","ttl":300}
-{"ts":1797555671000,"process":{"pid":1360,"name":"WhatsApp"},"qtype":"A","rcode":"noerror","answers":["2.77.74.160"],"transport":"udp","source":"fixture","name":"stats.g.doubleclick.net","ttl":300}
-{"ts":1797555671500,"process":{"pid":95901,"name":"git-remote-http"},"qtype":"A","rcode":"noerror","answers":["1.245.182.38"],"transport":"udp","source":"fixture","name":"clients4.google.com","ttl":300}
+{"ts":1797555671000,"process":{"pid":1360,"name":"WhatsApp"},"qtype":"A","rcode":"noerror","answers":["160.167.82.40"],"transport":"udp","source":"fixture","name":"stats.g.doubleclick.net","ttl":300}
+{"ts":1797555671500,"process":{"pid":95901,"name":"git-remote-http"},"qtype":"A","rcode":"noerror","answers":["197.168.39.76"],"transport":"udp","source":"fixture","name":"clients4.google.com","ttl":300}
 {"ts":1797555672000,"process":{"pid":1360,"name":"WhatsApp"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"ocsp.apple.com","ttl":300}
 {"ts":1797555672500,"process":{"pid":812,"name":"Slack Helper"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"spclient.wg.spotify.com","ttl":3600}
 {"ts":1797555673000,"process":{"pid":1360,"name":"WhatsApp"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"zoom.us","ttl":30}
@@ -395,71 +395,71 @@
 {"ts":1797555678000,"process":{"pid":402,"name":"nsurlsessiond"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"index.crates.io","ttl":60}
 {"ts":1797555678500,"process":{"pid":1360,"name":"WhatsApp"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"my.1password.com","ttl":30}
 {"ts":1797555679000,"process":{"pid":1360,"name":"WhatsApp"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"zoom.us","ttl":60}
-{"ts":1797555679500,"process":{"pid":1717,"name":"com.docker.back"},"qtype":"A","rcode":"noerror","answers":["176.169.93.236"],"transport":"udp","source":"fixture","name":"clients4.google.com","ttl":300}
+{"ts":1797555679500,"process":{"pid":1717,"name":"com.docker.back"},"qtype":"A","rcode":"noerror","answers":["197.168.39.76"],"transport":"udp","source":"fixture","name":"clients4.google.com","ttl":300}
 {"ts":1797555680000,"process":{"pid":812,"name":"Slack Helper"},"qtype":"A","rcode":"noerror","answers":["17.55.156.81"],"transport":"udp","source":"fixture","name":"dualstack.osff.map.fastly.net","ttl":3600}
 {"ts":1797555680500,"process":{"pid":20948,"name":"omp"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"incoming.telemetry.mozilla.org","ttl":30}
 {"ts":1797555681000,"process":{"pid":1717,"name":"com.docker.back"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"kubernetes.default.svc.cluster.local","ttl":300}
 {"ts":1797555681500,"process":{"pid":812,"name":"Slack Helper"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"beacons.gcp.gvt2.com","ttl":30}
 {"ts":1797555682000,"process":{"pid":5000,"name":"curl"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"cdn.segment.com","ttl":300}
 {"ts":1797555682500,"process":{"pid":812,"name":"Slack Helper"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"rum.hlx.page","ttl":300}
-{"ts":1797555683000,"process":{"pid":7001,"name":"cargo"},"qtype":"A","rcode":"noerror","answers":["1.49.73.15"],"transport":"udp","source":"fixture","name":"ocsp.apple.com","ttl":30}
+{"ts":1797555683000,"process":{"pid":7001,"name":"cargo"},"qtype":"A","rcode":"noerror","answers":["121.135.69.204"],"transport":"udp","source":"fixture","name":"ocsp.apple.com","ttl":30}
 {"ts":1797555683500,"process":{"pid":20948,"name":"omp"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"upload.wikimedia.org","ttl":60}
 {"ts":1797555684000,"process":{"pid":402,"name":"nsurlsessiond"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"registry-1.docker.io","ttl":60}
 {"ts":1797555684500,"process":{"pid":7001,"name":"cargo"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"gateway.icloud.com","ttl":30}
 {"ts":1797555685000,"process":{"pid":900,"name":"Google Chrome H"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"stats.g.doubleclick.net","ttl":300}
 {"ts":1797555685500,"process":{"pid":1717,"name":"com.docker.back"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"upload.wikimedia.org","ttl":3600}
-{"ts":1797555686000,"process":{"pid":95901,"name":"git-remote-http"},"qtype":"A","rcode":"noerror","answers":["192.11.167.142"],"transport":"udp","source":"fixture","name":"upload.wikimedia.org","ttl":60}
+{"ts":1797555686000,"process":{"pid":95901,"name":"git-remote-http"},"qtype":"A","rcode":"noerror","answers":["43.192.236.174"],"transport":"udp","source":"fixture","name":"upload.wikimedia.org","ttl":60}
 {"ts":1797555686500,"process":{"pid":74836,"name":"firefox"},"qtype":"A","rcode":"noerror","answers":["30.52.111.170"],"transport":"udp","source":"fixture","name":"objects.githubusercontent.com","ttl":60}
 {"ts":1797555687000,"process":{"pid":20948,"name":"omp"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"lh3.googleusercontent.com","ttl":30}
 {"ts":1797555687500,"process":{"pid":5000,"name":"curl"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"googlesyndication.com","ttl":3600}
 {"ts":1797555688000,"process":{"pid":402,"name":"nsurlsessiond"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"host.docker.internal","ttl":30}
-{"ts":1797555688500,"process":{"pid":7001,"name":"cargo"},"qtype":"A","rcode":"noerror","answers":["33.103.23.61"],"transport":"udp","source":"fixture","name":"api.segment.io","ttl":60}
+{"ts":1797555688500,"process":{"pid":7001,"name":"cargo"},"qtype":"A","rcode":"noerror","answers":["13.138.152.132"],"transport":"udp","source":"fixture","name":"api.segment.io","ttl":60}
 {"ts":1797555689000,"process":{"pid":5000,"name":"curl"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"i.ytimg.com","ttl":300}
-{"ts":1797555689500,"process":{"pid":1717,"name":"com.docker.back"},"qtype":"A","rcode":"noerror","answers":["189.121.9.69"],"transport":"udp","source":"fixture","name":"static.crates.io","ttl":60}
+{"ts":1797555689500,"process":{"pid":1717,"name":"com.docker.back"},"qtype":"A","rcode":"noerror","answers":["54.162.240.205"],"transport":"udp","source":"fixture","name":"static.crates.io","ttl":60}
 {"ts":1797555690000,"process":{"pid":95901,"name":"git-remote-http"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"github.com","ttl":300}
-{"ts":1797555690500,"process":{"pid":20948,"name":"omp"},"qtype":"A","rcode":"noerror","answers":["212.126.124.96"],"transport":"udp","source":"fixture","name":"fonts.gstatic.com","ttl":3600}
+{"ts":1797555690500,"process":{"pid":20948,"name":"omp"},"qtype":"A","rcode":"noerror","answers":["205.117.147.36"],"transport":"udp","source":"fixture","name":"fonts.gstatic.com","ttl":3600}
 {"ts":1797555691000,"process":{"pid":5000,"name":"curl"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"www.wikipedia.org","ttl":300}
 {"ts":1797555691500,"process":{"pid":402,"name":"nsurlsessiond"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"e6858.dsce9.akamaiedge.net","ttl":30}
 {"ts":1797555692000,"process":{"pid":402,"name":"nsurlsessiond"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"xn--80ak6aa92e.com","ttl":3600}
 {"ts":1797555692500,"process":{"pid":1360,"name":"WhatsApp"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"index.crates.io","ttl":3600}
 {"ts":1797555693000,"process":{"pid":20948,"name":"omp"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"pagead2.googlesyndication.com","ttl":300}
-{"ts":1797555693500,"process":{"pid":74836,"name":"firefox"},"qtype":"A","rcode":"noerror","answers":["38.250.11.106"],"transport":"udp","source":"fixture","name":"www.wikipedia.org","ttl":3600}
+{"ts":1797555693500,"process":{"pid":74836,"name":"firefox"},"qtype":"A","rcode":"noerror","answers":["200.103.62.39"],"transport":"udp","source":"fixture","name":"www.wikipedia.org","ttl":3600}
 {"ts":1797555694000,"process":{"pid":900,"name":"Google Chrome H"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"pypi.org","ttl":300}
-{"ts":1797555694500,"process":{"pid":20948,"name":"omp"},"qtype":"A","rcode":"noerror","answers":["102.179.242.3"],"transport":"udp","source":"fixture","name":"ocsp.apple.com","ttl":300}
+{"ts":1797555694500,"process":{"pid":20948,"name":"omp"},"qtype":"A","rcode":"noerror","answers":["121.135.69.204"],"transport":"udp","source":"fixture","name":"ocsp.apple.com","ttl":300}
 {"ts":1797555695000,"process":{"pid":900,"name":"Google Chrome H"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"spclient.wg.spotify.com","ttl":30}
 {"ts":1797555695500,"process":{"pid":1717,"name":"com.docker.back"},"qtype":"A","rcode":"noerror","answers":["10.96.0.1"],"transport":"udp","source":"fixture","name":"host.docker.internal","ttl":300}
-{"ts":1797555696000,"process":{"pid":1360,"name":"WhatsApp"},"qtype":"A","rcode":"noerror","answers":["48.181.64.11"],"transport":"udp","source":"fixture","name":"app-measurement.com","ttl":30}
-{"ts":1797555696500,"process":{"pid":900,"name":"Google Chrome H"},"qtype":"A","rcode":"noerror","answers":["215.71.61.131"],"transport":"udp","source":"fixture","name":"ssl.gstatic.com","ttl":300}
-{"ts":1797555697000,"process":{"pid":900,"name":"Google Chrome H"},"qtype":"A","rcode":"noerror","answers":["15.2.63.223"],"transport":"udp","source":"fixture","name":"api.segment.io","ttl":60}
-{"ts":1797555697500,"process":{"pid":7001,"name":"cargo"},"qtype":"A","rcode":"noerror","answers":["171.195.63.163"],"transport":"udp","source":"fixture","name":"index.crates.io","ttl":30}
+{"ts":1797555696000,"process":{"pid":1360,"name":"WhatsApp"},"qtype":"A","rcode":"noerror","answers":["104.80.31.166"],"transport":"udp","source":"fixture","name":"app-measurement.com","ttl":30}
+{"ts":1797555696500,"process":{"pid":900,"name":"Google Chrome H"},"qtype":"A","rcode":"noerror","answers":["18.183.2.251"],"transport":"udp","source":"fixture","name":"ssl.gstatic.com","ttl":300}
+{"ts":1797555697000,"process":{"pid":900,"name":"Google Chrome H"},"qtype":"A","rcode":"noerror","answers":["13.138.152.132"],"transport":"udp","source":"fixture","name":"api.segment.io","ttl":60}
+{"ts":1797555697500,"process":{"pid":7001,"name":"cargo"},"qtype":"A","rcode":"noerror","answers":["88.77.12.46"],"transport":"udp","source":"fixture","name":"index.crates.io","ttl":30}
 {"ts":1797555698000,"process":{"pid":1717,"name":"com.docker.back"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"api.github.com","ttl":30}
 {"ts":1797555698500,"process":{"pid":7001,"name":"cargo"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"ssl.gstatic.com","ttl":3600}
-{"ts":1797555699000,"process":{"pid":402,"name":"nsurlsessiond"},"qtype":"A","rcode":"noerror","answers":["80.67.112.15"],"transport":"udp","source":"fixture","name":"spclient.wg.spotify.com","ttl":30}
-{"ts":1797555699500,"process":{"pid":812,"name":"Slack Helper"},"qtype":"A","rcode":"noerror","answers":["175.166.189.221"],"transport":"udp","source":"fixture","name":"api.anthropic.com","ttl":60}
+{"ts":1797555699000,"process":{"pid":402,"name":"nsurlsessiond"},"qtype":"A","rcode":"noerror","answers":["12.109.144.234"],"transport":"udp","source":"fixture","name":"spclient.wg.spotify.com","ttl":30}
+{"ts":1797555699500,"process":{"pid":812,"name":"Slack Helper"},"qtype":"A","rcode":"noerror","answers":["158.151.176.87"],"transport":"udp","source":"fixture","name":"api.anthropic.com","ttl":60}
 {"ts":1797555700000,"process":{"pid":1717,"name":"com.docker.back"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"api.openai.com","ttl":30}
-{"ts":1797555700500,"process":{"pid":1360,"name":"WhatsApp"},"qtype":"A","rcode":"noerror","answers":["200.7.224.125"],"transport":"udp","source":"fixture","name":"1.0.168.192.in-addr.arpa","ttl":300}
-{"ts":1797555701000,"process":{"pid":1717,"name":"com.docker.back"},"qtype":"A","rcode":"noerror","answers":["183.219.78.9"],"transport":"udp","source":"fixture","name":"spclient.wg.spotify.com","ttl":300}
-{"ts":1797555701500,"process":{"pid":74836,"name":"firefox"},"qtype":"A","rcode":"noerror","answers":["93.184.215.14"],"transport":"udp","source":"fixture","name":"time.apple.com","ttl":300}
+{"ts":1797555700500,"process":{"pid":1360,"name":"WhatsApp"},"qtype":"A","rcode":"noerror","answers":["194.131.167.126"],"transport":"udp","source":"fixture","name":"1.0.168.192.in-addr.arpa","ttl":300}
+{"ts":1797555701000,"process":{"pid":1717,"name":"com.docker.back"},"qtype":"A","rcode":"noerror","answers":["12.109.144.234"],"transport":"udp","source":"fixture","name":"spclient.wg.spotify.com","ttl":300}
+{"ts":1797555701500,"process":{"pid":74836,"name":"firefox"},"qtype":"A","rcode":"noerror","answers":["135.65.8.144"],"transport":"udp","source":"fixture","name":"time.apple.com","ttl":300}
 {"ts":1797555702000,"process":{"pid":812,"name":"Slack Helper"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"i.scdn.co","ttl":300}
 {"ts":1797555702500,"process":{"pid":1360,"name":"WhatsApp"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"1.0.168.192.in-addr.arpa","ttl":3600}
-{"ts":1797555703000,"process":{"pid":1717,"name":"com.docker.back"},"qtype":"A","rcode":"noerror","answers":["50.38.219.226"],"transport":"udp","source":"fixture","name":"registry-1.docker.io","ttl":3600}
+{"ts":1797555703000,"process":{"pid":1717,"name":"com.docker.back"},"qtype":"A","rcode":"noerror","answers":["161.252.169.40"],"transport":"udp","source":"fixture","name":"registry-1.docker.io","ttl":3600}
 {"ts":1797555703500,"process":{"pid":95901,"name":"git-remote-http"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"www.google.com","ttl":60}
 {"ts":1797555704000,"process":{"pid":402,"name":"nsurlsessiond"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"cdn.segment.com","ttl":3600}
 {"ts":1797555704500,"process":{"pid":20948,"name":"omp"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"time.apple.com","ttl":60}
-{"ts":1797555705000,"process":{"pid":1360,"name":"WhatsApp"},"qtype":"A","rcode":"noerror","answers":["45.50.143.226"],"transport":"udp","source":"fixture","name":"o450123.ingest.sentry.io","ttl":300}
+{"ts":1797555705000,"process":{"pid":1360,"name":"WhatsApp"},"qtype":"A","rcode":"noerror","answers":["200.13.62.52"],"transport":"udp","source":"fixture","name":"o450123.ingest.sentry.io","ttl":300}
 {"ts":1797555705500,"process":{"pid":1717,"name":"com.docker.back"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"e6858.dsce9.akamaiedge.net","ttl":300}
 {"ts":1797555706000,"process":{"pid":20948,"name":"omp"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"spclient.wg.spotify.com","ttl":3600}
 {"ts":1797555706500,"process":{"pid":900,"name":"Google Chrome H"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"objects.githubusercontent.com","ttl":3600}
 {"ts":1797555707000,"process":{"pid":5000,"name":"curl"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"ssl.gstatic.com","ttl":300}
-{"ts":1797555707500,"process":{"pid":812,"name":"Slack Helper"},"qtype":"A","rcode":"noerror","answers":["3.184.40.22"],"transport":"udp","source":"fixture","name":"api.github.com","ttl":300}
+{"ts":1797555707500,"process":{"pid":812,"name":"Slack Helper"},"qtype":"A","rcode":"noerror","answers":["2.101.23.100"],"transport":"udp","source":"fixture","name":"api.github.com","ttl":300}
 {"ts":1797555708000,"process":{"pid":1360,"name":"WhatsApp"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"edgeapi.slack.com","ttl":60}
 {"ts":1797555708500,"process":{"pid":900,"name":"Google Chrome H"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"api.segment.io","ttl":30}
 {"ts":1797555709000,"process":{"pid":1717,"name":"com.docker.back"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"static.xx.fbcdn.net","ttl":30}
 {"ts":1797555709500,"process":{"pid":1360,"name":"WhatsApp"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"production.cloudflare.docker.com","ttl":60}
 {"ts":1797555710000,"process":{"pid":95901,"name":"git-remote-http"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"stats.g.doubleclick.net","ttl":30}
 {"ts":1797555710500,"process":{"pid":7001,"name":"cargo"},"qtype":"A","rcode":"noerror","answers":["36.181.175.194"],"transport":"udp","source":"fixture","name":"my.1password.com","ttl":3600}
-{"ts":1797555711000,"process":{"pid":812,"name":"Slack Helper"},"qtype":"A","rcode":"noerror","answers":["165.242.237.114"],"transport":"udp","source":"fixture","name":"api.openai.com","ttl":60}
-{"ts":1797555711500,"process":{"pid":20948,"name":"omp"},"qtype":"A","rcode":"noerror","answers":["102.65.213.136"],"transport":"udp","source":"fixture","name":"unpkg.com","ttl":300}
+{"ts":1797555711000,"process":{"pid":812,"name":"Slack Helper"},"qtype":"A","rcode":"noerror","answers":["53.70.154.19"],"transport":"udp","source":"fixture","name":"api.openai.com","ttl":60}
+{"ts":1797555711500,"process":{"pid":20948,"name":"omp"},"qtype":"A","rcode":"noerror","answers":["145.66.95.125"],"transport":"udp","source":"fixture","name":"unpkg.com","ttl":300}
 {"ts":1797555712000,"process":{"pid":402,"name":"nsurlsessiond"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"beacons.gcp.gvt2.com","ttl":60}
 {"ts":1797555712500,"process":{"pid":5000,"name":"curl"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"github.com","ttl":30}
 {"ts":1797555713000,"process":{"pid":402,"name":"nsurlsessiond"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"beacons.gcp.gvt2.com","ttl":30}
@@ -474,12 +474,12 @@
 {"ts":1797555717500,"process":{"pid":1360,"name":"WhatsApp"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"browser-intake-datadoghq.com","ttl":3600}
 {"ts":1797555718000,"process":{"pid":7001,"name":"cargo"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"github.com","ttl":3600}
 {"ts":1797555718500,"process":{"pid":402,"name":"nsurlsessiond"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"ocsp.apple.com","ttl":300}
-{"ts":1797555719000,"process":{"pid":95901,"name":"git-remote-http"},"qtype":"A","rcode":"noerror","answers":["93.184.215.14"],"transport":"udp","source":"fixture","name":"graph.facebook.com","ttl":300}
+{"ts":1797555719000,"process":{"pid":95901,"name":"git-remote-http"},"qtype":"A","rcode":"noerror","answers":["73.49.147.212"],"transport":"udp","source":"fixture","name":"graph.facebook.com","ttl":300}
 {"ts":1797555719500,"process":{"pid":812,"name":"Slack Helper"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"o450123.ingest.sentry.io","ttl":60}
 {"ts":1797555720000,"process":{"pid":402,"name":"nsurlsessiond"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"fonts.gstatic.com","ttl":30}
 {"ts":1797555720500,"process":{"pid":74836,"name":"firefox"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"cdn.segment.com","ttl":3600}
-{"ts":1797555721000,"process":{"pid":95901,"name":"git-remote-http"},"qtype":"A","rcode":"noerror","answers":["156.16.103.202"],"transport":"udp","source":"fixture","name":"browser-intake-datadoghq.com","ttl":3600}
-{"ts":1797555721500,"process":{"pid":74836,"name":"firefox"},"qtype":"A","rcode":"noerror","answers":["53.150.70.175"],"transport":"udp","source":"fixture","name":"index.crates.io","ttl":3600}
+{"ts":1797555721000,"process":{"pid":95901,"name":"git-remote-http"},"qtype":"A","rcode":"noerror","answers":["15.128.84.112"],"transport":"udp","source":"fixture","name":"browser-intake-datadoghq.com","ttl":3600}
+{"ts":1797555721500,"process":{"pid":74836,"name":"firefox"},"qtype":"A","rcode":"noerror","answers":["88.77.12.46"],"transport":"udp","source":"fixture","name":"index.crates.io","ttl":3600}
 {"ts":1797555722000,"process":{"pid":95901,"name":"git-remote-http"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"api.openai.com","ttl":300}
 {"ts":1797555722500,"process":{"pid":74836,"name":"firefox"},"qtype":"HTTPS","rcode":"nxdomain","answers":[],"transport":"udp","source":"fixture","name":"wpad.lan","ttl":3600}
 {"ts":1797555723000,"process":{"pid":20948,"name":"omp"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"browser-intake-datadoghq.com","ttl":3600}
@@ -492,27 +492,27 @@
 {"ts":1797555726500,"process":{"pid":20948,"name":"omp"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"s3.us-west-2.amazonaws.com","ttl":3600}
 {"ts":1797555727000,"process":{"pid":402,"name":"nsurlsessiond"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"beacons.gcp.gvt2.com","ttl":3600}
 {"ts":1797555727500,"process":{"pid":7001,"name":"cargo"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"files.pythonhosted.org","ttl":3600}
-{"ts":1797555728000,"process":{"pid":7001,"name":"cargo"},"qtype":"A","rcode":"noerror","answers":["18.22.125.205"],"transport":"udp","source":"fixture","name":"dualstack.osff.map.fastly.net","ttl":300}
+{"ts":1797555728000,"process":{"pid":7001,"name":"cargo"},"qtype":"A","rcode":"noerror","answers":["17.55.156.81"],"transport":"udp","source":"fixture","name":"dualstack.osff.map.fastly.net","ttl":300}
 {"ts":1797555728500,"process":{"pid":812,"name":"Slack Helper"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"time.apple.com","ttl":3600}
 {"ts":1797555729000,"process":{"pid":7001,"name":"cargo"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"www.wikipedia.org","ttl":3600}
-{"ts":1797555729500,"process":{"pid":1360,"name":"WhatsApp"},"qtype":"A","rcode":"noerror","answers":["156.15.152.94"],"transport":"udp","source":"fixture","name":"o450123.ingest.sentry.io","ttl":60}
+{"ts":1797555729500,"process":{"pid":1360,"name":"WhatsApp"},"qtype":"A","rcode":"noerror","answers":["200.13.62.52"],"transport":"udp","source":"fixture","name":"o450123.ingest.sentry.io","ttl":60}
 {"ts":1797555730000,"process":{"pid":900,"name":"Google Chrome H"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"www.bbc.co.uk","ttl":30}
-{"ts":1797555730500,"process":{"pid":812,"name":"Slack Helper"},"qtype":"A","rcode":"noerror","answers":["14.0.65.30"],"transport":"udp","source":"fixture","name":"mesu.apple.com","ttl":60}
-{"ts":1797555731000,"process":{"pid":1360,"name":"WhatsApp"},"qtype":"A","rcode":"noerror","answers":["32.53.28.148"],"transport":"udp","source":"fixture","name":"clients4.google.com","ttl":300}
+{"ts":1797555730500,"process":{"pid":812,"name":"Slack Helper"},"qtype":"A","rcode":"noerror","answers":["143.64.218.185"],"transport":"udp","source":"fixture","name":"mesu.apple.com","ttl":60}
+{"ts":1797555731000,"process":{"pid":1360,"name":"WhatsApp"},"qtype":"A","rcode":"noerror","answers":["197.168.39.76"],"transport":"udp","source":"fixture","name":"clients4.google.com","ttl":300}
 {"ts":1797555731500,"process":{"pid":7001,"name":"cargo"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"graph.facebook.com","ttl":3600}
 {"ts":1797555732000,"process":{"pid":7001,"name":"cargo"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"beacons.gcp.gvt2.com","ttl":30}
 {"ts":1797555732500,"process":{"pid":5000,"name":"curl"},"qtype":"A","rcode":"noerror","answers":["59.240.234.5"],"transport":"udp","source":"fixture","name":"static.xx.fbcdn.net","ttl":30}
 {"ts":1797555733000,"process":{"pid":1360,"name":"WhatsApp"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"mesu.apple.com","ttl":30}
 {"ts":1797555733500,"process":{"pid":20948,"name":"omp"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"edgeapi.slack.com","ttl":30}
 {"ts":1797555734000,"process":{"pid":7001,"name":"cargo"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"host.docker.internal","ttl":60}
-{"ts":1797555734500,"process":{"pid":5000,"name":"curl"},"qtype":"A","rcode":"noerror","answers":["77.31.179.215"],"transport":"udp","source":"fixture","name":"googlesyndication.com","ttl":300}
+{"ts":1797555734500,"process":{"pid":5000,"name":"curl"},"qtype":"A","rcode":"noerror","answers":["181.99.111.135"],"transport":"udp","source":"fixture","name":"googlesyndication.com","ttl":300}
 {"ts":1797555735000,"process":{"pid":900,"name":"Google Chrome H"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"graph.facebook.com","ttl":3600}
 {"ts":1797555735500,"process":{"pid":5000,"name":"curl"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"app-measurement.com","ttl":300}
-{"ts":1797555736000,"process":{"pid":402,"name":"nsurlsessiond"},"qtype":"A","rcode":"noerror","answers":["91.223.233.179"],"transport":"udp","source":"fixture","name":"connectivitycheck.gstatic.com","ttl":60}
+{"ts":1797555736000,"process":{"pid":402,"name":"nsurlsessiond"},"qtype":"A","rcode":"noerror","answers":["165.2.121.206"],"transport":"udp","source":"fixture","name":"connectivitycheck.gstatic.com","ttl":60}
 {"ts":1797555736500,"process":{"pid":74836,"name":"firefox"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"files.pythonhosted.org","ttl":3600}
 {"ts":1797555737000,"process":{"pid":812,"name":"Slack Helper"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"mmg.whatsapp.net","ttl":30}
-{"ts":1797555737500,"process":{"pid":7001,"name":"cargo"},"qtype":"A","rcode":"noerror","answers":["83.75.169.185"],"transport":"udp","source":"fixture","name":"spclient.wg.spotify.com","ttl":60}
-{"ts":1797555738000,"process":{"pid":5000,"name":"curl"},"qtype":"A","rcode":"noerror","answers":["70.206.46.175"],"transport":"udp","source":"fixture","name":"lh3.googleusercontent.com","ttl":300}
+{"ts":1797555737500,"process":{"pid":7001,"name":"cargo"},"qtype":"A","rcode":"noerror","answers":["12.109.144.234"],"transport":"udp","source":"fixture","name":"spclient.wg.spotify.com","ttl":60}
+{"ts":1797555738000,"process":{"pid":5000,"name":"curl"},"qtype":"A","rcode":"noerror","answers":["97.137.106.63"],"transport":"udp","source":"fixture","name":"lh3.googleusercontent.com","ttl":300}
 {"ts":1797555738500,"process":{"pid":74836,"name":"firefox"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"push.services.mozilla.com","ttl":300}
 {"ts":1797555739000,"process":{"pid":1717,"name":"com.docker.back"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"time.apple.com","ttl":60}
 {"ts":1797555739500,"process":{"pid":1717,"name":"com.docker.back"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"scontent.cdninstagram.com","ttl":3600}
@@ -523,48 +523,48 @@
 {"ts":1797555742000,"process":{"pid":1360,"name":"WhatsApp"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"objects.githubusercontent.com","ttl":60}
 {"ts":1797555742500,"process":{"pid":95901,"name":"git-remote-http"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"d2c8v52ll5s99u.cloudfront.net","ttl":300}
 {"ts":1797555743000,"process":{"pid":1717,"name":"com.docker.back"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"cdn.segment.com","ttl":300}
-{"ts":1797555743500,"process":{"pid":95901,"name":"git-remote-http"},"qtype":"A","rcode":"noerror","answers":["186.115.52.85"],"transport":"udp","source":"fixture","name":"browser-intake-datadoghq.com","ttl":3600}
+{"ts":1797555743500,"process":{"pid":95901,"name":"git-remote-http"},"qtype":"A","rcode":"noerror","answers":["15.128.84.112"],"transport":"udp","source":"fixture","name":"browser-intake-datadoghq.com","ttl":3600}
 {"ts":1797555744000,"process":{"pid":20948,"name":"omp"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"production.cloudflare.docker.com","ttl":60}
 {"ts":1797555744500,"process":{"pid":900,"name":"Google Chrome H"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"beacons.gcp.gvt2.com","ttl":60}
 {"ts":1797555745000,"process":{"pid":812,"name":"Slack Helper"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"unpkg.com","ttl":3600}
-{"ts":1797555745500,"process":{"pid":7001,"name":"cargo"},"qtype":"A","rcode":"noerror","answers":["149.116.234.101"],"transport":"udp","source":"fixture","name":"incoming.telemetry.mozilla.org","ttl":3600}
+{"ts":1797555745500,"process":{"pid":7001,"name":"cargo"},"qtype":"A","rcode":"noerror","answers":["204.76.57.30"],"transport":"udp","source":"fixture","name":"incoming.telemetry.mozilla.org","ttl":3600}
 {"ts":1797555746000,"process":{"pid":20948,"name":"omp"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"graph.facebook.com","ttl":30}
 {"ts":1797555746500,"process":{"pid":812,"name":"Slack Helper"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"ssl.gstatic.com","ttl":60}
 {"ts":1797555747000,"process":{"pid":95901,"name":"git-remote-http"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"ssl.gstatic.com","ttl":300}
 {"ts":1797555747500,"process":{"pid":95901,"name":"git-remote-http"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"e6858.dsce9.akamaiedge.net","ttl":60}
 {"ts":1797555748000,"process":{"pid":20948,"name":"omp"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"app-measurement.com","ttl":60}
-{"ts":1797555748500,"process":{"pid":900,"name":"Google Chrome H"},"qtype":"A","rcode":"noerror","answers":["141.212.73.86"],"transport":"udp","source":"fixture","name":"e6858.dsce9.akamaiedge.net","ttl":30}
+{"ts":1797555748500,"process":{"pid":900,"name":"Google Chrome H"},"qtype":"A","rcode":"noerror","answers":["60.19.159.126"],"transport":"udp","source":"fixture","name":"e6858.dsce9.akamaiedge.net","ttl":30}
 {"ts":1797555749000,"process":{"pid":812,"name":"Slack Helper"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"gateway.discord.gg","ttl":3600}
 {"ts":1797555749500,"process":{"pid":74836,"name":"firefox"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"registry.npmjs.org","ttl":60}
 {"ts":1797555750000,"process":{"pid":1360,"name":"WhatsApp"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"incoming.telemetry.mozilla.org","ttl":300}
 {"ts":1797555750500,"process":{"pid":1360,"name":"WhatsApp"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"xn--80ak6aa92e.com","ttl":300}
-{"ts":1797555751000,"process":{"pid":7001,"name":"cargo"},"qtype":"A","rcode":"noerror","answers":["190.143.56.223"],"transport":"udp","source":"fixture","name":"static.crates.io","ttl":3600}
+{"ts":1797555751000,"process":{"pid":7001,"name":"cargo"},"qtype":"A","rcode":"noerror","answers":["54.162.240.205"],"transport":"udp","source":"fixture","name":"static.crates.io","ttl":3600}
 {"ts":1797555751500,"process":{"pid":812,"name":"Slack Helper"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"upload.wikimedia.org","ttl":60}
 {"ts":1797555752000,"process":{"pid":20948,"name":"omp"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"news.ycombinator.com","ttl":60}
-{"ts":1797555752500,"process":{"pid":20948,"name":"omp"},"qtype":"A","rcode":"noerror","answers":["122.26.104.50"],"transport":"udp","source":"fixture","name":"objects.githubusercontent.com","ttl":30}
-{"ts":1797555753000,"process":{"pid":1360,"name":"WhatsApp"},"qtype":"A","rcode":"noerror","answers":["70.61.220.81"],"transport":"udp","source":"fixture","name":"app-measurement.com","ttl":30}
-{"ts":1797555753500,"process":{"pid":402,"name":"nsurlsessiond"},"qtype":"A","rcode":"noerror","answers":["201.199.43.38"],"transport":"udp","source":"fixture","name":"edgeapi.slack.com","ttl":30}
+{"ts":1797555752500,"process":{"pid":20948,"name":"omp"},"qtype":"A","rcode":"noerror","answers":["30.52.111.170"],"transport":"udp","source":"fixture","name":"objects.githubusercontent.com","ttl":30}
+{"ts":1797555753000,"process":{"pid":1360,"name":"WhatsApp"},"qtype":"A","rcode":"noerror","answers":["104.80.31.166"],"transport":"udp","source":"fixture","name":"app-measurement.com","ttl":30}
+{"ts":1797555753500,"process":{"pid":402,"name":"nsurlsessiond"},"qtype":"A","rcode":"noerror","answers":["198.27.172.113"],"transport":"udp","source":"fixture","name":"edgeapi.slack.com","ttl":30}
 {"ts":1797555754000,"process":{"pid":20948,"name":"omp"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"cdn.segment.com","ttl":3600}
-{"ts":1797555754500,"process":{"pid":95901,"name":"git-remote-http"},"qtype":"A","rcode":"noerror","answers":["212.29.180.69"],"transport":"udp","source":"fixture","name":"googlesyndication.com","ttl":3600}
+{"ts":1797555754500,"process":{"pid":95901,"name":"git-remote-http"},"qtype":"A","rcode":"noerror","answers":["181.99.111.135"],"transport":"udp","source":"fixture","name":"googlesyndication.com","ttl":3600}
 {"ts":1797555755000,"process":{"pid":900,"name":"Google Chrome H"},"qtype":"AAAA","rcode":"nxdomain","answers":[],"transport":"udp","source":"fixture","name":"wpad.lan","ttl":3600}
-{"ts":1797555755500,"process":{"pid":812,"name":"Slack Helper"},"qtype":"A","rcode":"noerror","answers":["121.51.113.129"],"transport":"udp","source":"fixture","name":"edgeapi.slack.com","ttl":300}
+{"ts":1797555755500,"process":{"pid":812,"name":"Slack Helper"},"qtype":"A","rcode":"noerror","answers":["198.27.172.113"],"transport":"udp","source":"fixture","name":"edgeapi.slack.com","ttl":300}
 {"ts":1797555756000,"process":{"pid":20948,"name":"omp"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"scontent.cdninstagram.com","ttl":3600}
-{"ts":1797555756500,"process":{"pid":1717,"name":"com.docker.back"},"qtype":"A","rcode":"noerror","answers":["27.146.167.225"],"transport":"udp","source":"fixture","name":"scontent.cdninstagram.com","ttl":30}
+{"ts":1797555756500,"process":{"pid":1717,"name":"com.docker.back"},"qtype":"A","rcode":"noerror","answers":["27.176.80.217"],"transport":"udp","source":"fixture","name":"scontent.cdninstagram.com","ttl":30}
 {"ts":1797555757000,"process":{"pid":402,"name":"nsurlsessiond"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"app-measurement.com","ttl":30}
-{"ts":1797555757500,"process":{"pid":900,"name":"Google Chrome H"},"qtype":"A","rcode":"noerror","answers":["149.219.57.181"],"transport":"udp","source":"fixture","name":"discord.com","ttl":300}
+{"ts":1797555757500,"process":{"pid":900,"name":"Google Chrome H"},"qtype":"A","rcode":"noerror","answers":["113.149.22.184"],"transport":"udp","source":"fixture","name":"discord.com","ttl":300}
 {"ts":1797555758000,"process":{"pid":1360,"name":"WhatsApp"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"ocsp.apple.com","ttl":60}
-{"ts":1797555758500,"process":{"pid":7001,"name":"cargo"},"qtype":"A","rcode":"noerror","answers":["47.30.165.246"],"transport":"udp","source":"fixture","name":"scontent.cdninstagram.com","ttl":60}
-{"ts":1797555759000,"process":{"pid":812,"name":"Slack Helper"},"qtype":"A","rcode":"noerror","answers":["109.208.244.5"],"transport":"udp","source":"fixture","name":"connectivitycheck.gstatic.com","ttl":3600}
-{"ts":1797555759500,"process":{"pid":900,"name":"Google Chrome H"},"qtype":"A","rcode":"noerror","answers":["89.92.241.48"],"transport":"udp","source":"fixture","name":"api.openai.com","ttl":300}
+{"ts":1797555758500,"process":{"pid":7001,"name":"cargo"},"qtype":"A","rcode":"noerror","answers":["27.176.80.217"],"transport":"udp","source":"fixture","name":"scontent.cdninstagram.com","ttl":60}
+{"ts":1797555759000,"process":{"pid":812,"name":"Slack Helper"},"qtype":"A","rcode":"noerror","answers":["165.2.121.206"],"transport":"udp","source":"fixture","name":"connectivitycheck.gstatic.com","ttl":3600}
+{"ts":1797555759500,"process":{"pid":900,"name":"Google Chrome H"},"qtype":"A","rcode":"noerror","answers":["53.70.154.19"],"transport":"udp","source":"fixture","name":"api.openai.com","ttl":300}
 {"ts":1797555760000,"process":{"pid":812,"name":"Slack Helper"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"1.0.168.192.in-addr.arpa","ttl":300}
-{"ts":1797555760500,"process":{"pid":1717,"name":"com.docker.back"},"qtype":"A","rcode":"noerror","answers":["116.96.176.251"],"transport":"udp","source":"fixture","name":"static.crates.io","ttl":300}
-{"ts":1797555761000,"process":{"pid":20948,"name":"omp"},"qtype":"A","rcode":"noerror","answers":["150.202.147.196"],"transport":"udp","source":"fixture","name":"i.ytimg.com","ttl":3600}
+{"ts":1797555760500,"process":{"pid":1717,"name":"com.docker.back"},"qtype":"A","rcode":"noerror","answers":["54.162.240.205"],"transport":"udp","source":"fixture","name":"static.crates.io","ttl":300}
+{"ts":1797555761000,"process":{"pid":20948,"name":"omp"},"qtype":"A","rcode":"noerror","answers":["184.169.238.107"],"transport":"udp","source":"fixture","name":"i.ytimg.com","ttl":3600}
 {"ts":1797555761500,"process":{"pid":900,"name":"Google Chrome H"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"rum.hlx.page","ttl":30}
 {"ts":1797555762000,"process":{"pid":900,"name":"Google Chrome H"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"spclient.wg.spotify.com","ttl":3600}
 {"ts":1797555762500,"process":{"pid":402,"name":"nsurlsessiond"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"clients4.google.com","ttl":60}
-{"ts":1797555763000,"process":{"pid":20948,"name":"omp"},"qtype":"A","rcode":"noerror","answers":["222.203.254.203"],"transport":"udp","source":"fixture","name":"push.services.mozilla.com","ttl":300}
+{"ts":1797555763000,"process":{"pid":20948,"name":"omp"},"qtype":"A","rcode":"noerror","answers":["107.19.165.194"],"transport":"udp","source":"fixture","name":"push.services.mozilla.com","ttl":300}
 {"ts":1797555763500,"process":{"pid":95901,"name":"git-remote-http"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"edgeapi.slack.com","ttl":30}
-{"ts":1797555764000,"process":{"pid":812,"name":"Slack Helper"},"qtype":"A","rcode":"noerror","answers":["175.189.23.94"],"transport":"udp","source":"fixture","name":"pypi.org","ttl":300}
+{"ts":1797555764000,"process":{"pid":812,"name":"Slack Helper"},"qtype":"A","rcode":"noerror","answers":["104.231.46.209"],"transport":"udp","source":"fixture","name":"pypi.org","ttl":300}
 {"ts":1797555764500,"process":{"pid":5000,"name":"curl"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"graph.facebook.com","ttl":30}
 {"ts":1797555765000,"process":{"pid":900,"name":"Google Chrome H"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"cdn.jsdelivr.net","ttl":3600}
 {"ts":1797555765500,"process":{"pid":74836,"name":"firefox"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"github.com","ttl":60}
@@ -572,20 +572,20 @@
 {"ts":1797555766500,"process":{"pid":1717,"name":"com.docker.back"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"spclient.wg.spotify.com","ttl":300}
 {"ts":1797555767000,"process":{"pid":5000,"name":"curl"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"i.scdn.co","ttl":30}
 {"ts":1797555767500,"process":{"pid":7001,"name":"cargo"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"www.wikipedia.org","ttl":3600}
-{"ts":1797555768000,"process":{"pid":95901,"name":"git-remote-http"},"qtype":"A","rcode":"noerror","answers":["76.244.130.160"],"transport":"udp","source":"fixture","name":"pypi.org","ttl":60}
+{"ts":1797555768000,"process":{"pid":95901,"name":"git-remote-http"},"qtype":"A","rcode":"noerror","answers":["104.231.46.209"],"transport":"udp","source":"fixture","name":"pypi.org","ttl":60}
 {"ts":1797555768500,"process":{"pid":1360,"name":"WhatsApp"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"upload.wikimedia.org","ttl":3600}
 {"ts":1797555769000,"process":{"pid":812,"name":"Slack Helper"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"graph.facebook.com","ttl":3600}
 {"ts":1797555769500,"process":{"pid":95901,"name":"git-remote-http"},"qtype":"A","rcode":"noerror","answers":["132.233.126.82"],"transport":"udp","source":"fixture","name":"rr3---sn-4g5e6nsz.googlevideo.com","ttl":3600}
-{"ts":1797555770000,"process":{"pid":95901,"name":"git-remote-http"},"qtype":"A","rcode":"noerror","answers":["65.125.146.227"],"transport":"udp","source":"fixture","name":"api.github.com","ttl":300}
+{"ts":1797555770000,"process":{"pid":95901,"name":"git-remote-http"},"qtype":"A","rcode":"noerror","answers":["2.101.23.100"],"transport":"udp","source":"fixture","name":"api.github.com","ttl":300}
 {"ts":1797555770500,"process":{"pid":1717,"name":"com.docker.back"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"mesu.apple.com","ttl":3600}
-{"ts":1797555771000,"process":{"pid":20948,"name":"omp"},"qtype":"A","rcode":"noerror","answers":["146.62.77.169"],"transport":"udp","source":"fixture","name":"upload.wikimedia.org","ttl":60}
+{"ts":1797555771000,"process":{"pid":20948,"name":"omp"},"qtype":"A","rcode":"noerror","answers":["43.192.236.174"],"transport":"udp","source":"fixture","name":"upload.wikimedia.org","ttl":60}
 {"ts":1797555771500,"process":{"pid":402,"name":"nsurlsessiond"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"graph.facebook.com","ttl":300}
 {"ts":1797555772000,"process":{"pid":402,"name":"nsurlsessiond"},"qtype":"HTTPS","rcode":"nxdomain","answers":[],"transport":"udp","source":"fixture","name":"1.0.168.192.in-addr.arpa","ttl":30}
 {"ts":1797555772500,"process":{"pid":20948,"name":"omp"},"qtype":"A","rcode":"noerror","answers":["194.113.183.87"],"transport":"udp","source":"fixture","name":"github.com","ttl":3600}
 {"ts":1797555773000,"process":{"pid":900,"name":"Google Chrome H"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"e6858.dsce9.akamaiedge.net","ttl":300}
-{"ts":1797555773500,"process":{"pid":20948,"name":"omp"},"qtype":"A","rcode":"noerror","answers":["64.100.100.133"],"transport":"udp","source":"fixture","name":"browser-intake-datadoghq.com","ttl":60}
+{"ts":1797555773500,"process":{"pid":20948,"name":"omp"},"qtype":"A","rcode":"noerror","answers":["15.128.84.112"],"transport":"udp","source":"fixture","name":"browser-intake-datadoghq.com","ttl":60}
 {"ts":1797555774000,"process":{"pid":74836,"name":"firefox"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"scontent.cdninstagram.com","ttl":3600}
-{"ts":1797555774500,"process":{"pid":5000,"name":"curl"},"qtype":"A","rcode":"noerror","answers":["122.41.185.192"],"transport":"udp","source":"fixture","name":"dualstack.osff.map.fastly.net","ttl":300}
+{"ts":1797555774500,"process":{"pid":5000,"name":"curl"},"qtype":"A","rcode":"noerror","answers":["17.55.156.81"],"transport":"udp","source":"fixture","name":"dualstack.osff.map.fastly.net","ttl":300}
 {"ts":1797555775000,"process":{"pid":1360,"name":"WhatsApp"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"browser-intake-datadoghq.com","ttl":300}
 {"ts":1797555775500,"process":{"pid":402,"name":"nsurlsessiond"},"qtype":"HTTPS","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"s3.us-west-2.amazonaws.com","ttl":3600}
 {"ts":1797555776000,"process":{"pid":20948,"name":"omp"},"qtype":"AAAA","rcode":"noerror","answers":[],"transport":"udp","source":"fixture","name":"app-measurement.com","ttl":3600}

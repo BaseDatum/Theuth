@@ -1,7 +1,7 @@
 //! `net_connections` (lane `observe`): the OS connection table with processes and enrichment.
 //!
-//! One-shot: every call takes its own snapshot from [`crate::observe::platform`]'s socket sources, so the tool
-//! answers without a running actor. Rows are filtered (process name/pid/glob/app, state, protocol, remote only),
+//! Rows come from the running actor's latest snapshot when the engine runs one, else from a snapshot of
+//! [`crate::observe::platform`]'s socket sources, so the tool also answers without an actor. Rows are filtered (process name/pid/glob/app, state, protocol, remote only),
 //! enriched through [`Enrich`] (rDNS, last DNS name, country, ASN, service, list hits), optionally grouped, and
 //! paged at 200 with `next_offset`.
 
@@ -16,7 +16,8 @@ use serde_json::json;
 
 use super::NetmonCtx;
 use crate::cards;
-use crate::enrich::{Enrich, NullEnrich};
+use crate::actor::NetmonHandle;
+use crate::enrich::Enrich;
 use crate::types::{AddrScope, Enrichment, ListHit, ProcRef, Proto, SocketRow, SourceReport};
 
 /// Most rows (or groups) per page.
@@ -268,8 +269,7 @@ pub(crate) fn enrich_rows(rows: Vec<SocketRow>, e: &dyn Enrich, resolve: bool) -
         .map(|r| {
             let en = r.remote.map(|a| cache.entry(a.ip()).or_insert_with(|| e.enrich(a.ip())).clone());
             let en = en.as_ref();
-            // TODO(int): the last DNS answer for this IP comes from the actor's DNS map when it runs; until then
-            // only what the enricher puts in `Enrichment::domain`.
+            // The enricher's `domain` is the last DNS answer for this IP (the running actor's DNS map, [`WithDns`]).
             let domain = en.and_then(|x| x.domain.clone()).filter(|_| resolve);
             let rdns = en.and_then(|x| x.rdns.clone()).filter(|_| resolve);
             let mut threat_hits = en.map(|x| x.list_hits.clone()).unwrap_or_default();
@@ -295,8 +295,10 @@ pub(crate) fn enrich_rows(rows: Vec<SocketRow>, e: &dyn Enrich, resolve: bool) -
                 country: en.and_then(|x| x.country.clone()),
                 asn: en.and_then(|x| x.asn),
                 as_name: en.and_then(|x| x.as_name.clone()),
-                // TODO(int): port → service from the enrich lane's IANA table when `Enrich` exposes it.
-                service: en.and_then(|x| x.service.clone()),
+                service: en.and_then(|x| x.service.clone()).or_else(|| {
+                    let remote = r.remote?;
+                    crate::enrich::services::guess(r.local.port(), remote.port(), r.proto, None).map(str::to_owned)
+                }),
                 scope: en.map(|x| x.scope),
                 threat_hits,
                 bytes_in: r.bytes_in,
@@ -511,15 +513,22 @@ pub(crate) fn answer(rows: Vec<SocketRow>, report: SourceReport, a: &NetConnecti
     super::output(text.trim_end().to_owned(), fields, Some(card), &report)
 }
 
-/// One snapshot of every socket source of this OS, or `None` where there is none.
-fn snapshot() -> Option<(Vec<SocketRow>, SourceReport)> {
-    // TODO(int): when the actor runs, read its latest snapshot (`NetmonHandle::sockets()`) instead.
+/// The socket table of this OS — the running actor's snapshot (at most a tick old) when there is one, else a
+/// fresh one — or `None` where there is no socket source.
+fn snapshot(handle: Option<NetmonHandle>) -> Option<(Vec<SocketRow>, SourceReport)> {
     let mut sources = crate::observe::platform().sockets;
     if sources.is_empty() {
         return None;
     }
-    let mut rows = Vec::new();
     let mut report = SourceReport::default();
+    if let Some(h) = handle.filter(|h| h.ticks() > 0) {
+        for s in &sources {
+            report.sources.push(s.name().to_owned());
+            report.blind_spots.extend(s.blind_spots());
+        }
+        return Some((h.sockets(), report));
+    }
+    let mut rows = Vec::new();
     for s in &mut sources {
         match s.snapshot() {
             Ok(r) => {
@@ -531,6 +540,26 @@ fn snapshot() -> Option<(Vec<SocketRow>, SourceReport)> {
         report.blind_spots.extend(s.blind_spots());
     }
     Some((rows, report))
+}
+
+/// `inner`, with the running actor's last DNS answer for an address as [`Enrichment::domain`].
+struct WithDns<'a> {
+    inner: &'a dyn Enrich,
+    handle: &'a NetmonHandle,
+}
+
+impl Enrich for WithDns<'_> {
+    fn enrich(&self, ip: IpAddr) -> Enrichment {
+        let mut e = self.inner.enrich(ip);
+        if let Some(name) = self.handle.dns_name(&ip) {
+            e.domain = Some(name);
+        }
+        e
+    }
+
+    fn lookup_domain(&self, name: &str) -> Vec<ListHit> {
+        self.inner.lookup_domain(name)
+    }
 }
 
 /// The `net_connections` tool.
@@ -561,16 +590,19 @@ impl Tool for NetConnectionsTool {
 
     async fn call(&self, a: NetConnectionsArgs, _cx: ToolCx) -> anyhow::Result<ToolOutput> {
         super::run(Self::NAME, a.engine.as_deref(), async || {
-            let Some((rows, report)) = tokio::task::spawn_blocking(snapshot).await? else {
+            let handle = self.ctx.handle.clone();
+            let Some((rows, report)) = tokio::task::spawn_blocking(move || snapshot(handle)).await? else {
                 return Ok(super::unavailable(
                     "no socket table on this OS yet",
                     None,
                     json!({"tool": Self::NAME, "os": std::env::consts::OS}),
                 ));
             };
-            // TODO(int): the engine's enricher (`enrich::default_enricher(&self.ctx.data_dir)` on `NetmonCtx`);
-            // until the enrich lane lands every row gets the address scope only.
-            Ok(answer(rows, report, &a, &NullEnrich))
+            let enrich = self.ctx.enrich.as_ref();
+            Ok(match &self.ctx.handle {
+                Some(handle) => answer(rows, report, &a, &WithDns { inner: enrich, handle }),
+                None => answer(rows, report, &a, enrich),
+            })
         })
         .await
     }
@@ -579,6 +611,8 @@ impl Tool for NetConnectionsTool {
 #[cfg(test)]
 mod tests {
     use std::net::IpAddr;
+
+    use crate::enrich::NullEnrich;
 
     use ::tools::{ErasedTool, SessionResources};
     use serde_json::Value;
@@ -800,7 +834,7 @@ mod tests {
         let _s = l.accept().unwrap();
         let dir = tempfile::tempdir().unwrap();
         let tool: Arc<dyn ErasedTool> =
-            Arc::new(NetConnectionsTool { ctx: Arc::new(NetmonCtx { data_dir: dir.path().to_path_buf() }) });
+            Arc::new(NetConnectionsTool { ctx: Arc::new(NetmonCtx::offline(dir.path().to_path_buf())) });
         let cx = ::tools::ToolCx {
             session: runtime::SessionId::new(),
             call_id: "c".into(),

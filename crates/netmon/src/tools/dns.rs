@@ -1,8 +1,9 @@
 //! `net_dns` (lane `dns`): resolver events per process and the DNS findings.
 //!
-//! One-shot today: the OS history of the window (`DnsSource::history`, e.g. `log show --last`) replayed through
-//! a fresh [`Analyzer`] with the current socket table. // TODO(int): when `NetmonCtx` holds the actor handle,
-//! answer from `NetmonHandle::dns(window, filter)` and fall back to history only when the actor has nothing.
+//! With the engine's monitor running, the answer is its events and findings ([`crate::NetmonHandle::dns`]); the
+//! part of the window before the monitor's first tick (all of it without a monitor) is the OS's own history
+//! (`DnsSource::history`, e.g. `log show --last`) replayed through a fresh [`Analyzer`] with the current socket
+//! table.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -14,6 +15,7 @@ use serde_json::{Value, json};
 
 use super::NetmonCtx;
 use crate::cards::{self, Tone};
+use crate::actor::DnsFilter;
 use crate::dns::{self, Analyzer, MemoryHistory};
 use crate::types::{DnsEvent, Finding, Severity, SocketRow, SourceReport};
 
@@ -85,7 +87,8 @@ impl Tool for NetDnsTool {
                 Ok(w) => w,
                 Err(e) => return Ok(ToolOutput::err(e)),
             };
-            tokio::task::spawn_blocking(move || one_shot(&a, window)).await?
+            let ctx = self.ctx.clone();
+            tokio::task::spawn_blocking(move || gather(&ctx, &a, window)).await?
         })
         .await
     }
@@ -110,51 +113,72 @@ pub fn parse_window(s: &str) -> Result<Duration, String> {
     Ok(Duration::from_secs(secs))
 }
 
-/// Read the window from the OS, analyse it and answer.
-fn one_shot(a: &NetDnsArgs, window: Duration) -> anyhow::Result<ToolOutput> {
+/// Answer from the running actor (its events and findings since its first tick) plus the OS's own history for the
+/// part of the window before that; without an actor, from the OS history alone.
+fn gather(ctx: &NetmonCtx, a: &NetDnsArgs, window: Duration) -> anyhow::Result<ToolOutput> {
+    let now = dns::now_ms();
+    let window_ms = i64::try_from(window.as_millis()).unwrap_or(i64::MAX);
+    let from = now.saturating_sub(window_ms);
+    let actor = ctx.handle.as_ref().filter(|h| h.ticks() > 0);
     let mut sources = dns::platform_sources();
-    if sources.is_empty() {
+    if sources.is_empty() && actor.is_none() {
         return Ok(super::unavailable(
-            "no DNS source on this operating system yet",
+            "no DNS source on this operating system",
             Some("packet capture (net_capture) sees DNS on any OS"),
             json!({"tool": "net_dns"}),
         ));
     }
-    let now = dns::now_ms();
-    let from = now - i64::try_from(window.as_millis()).unwrap_or(i64::MAX);
     let mut report = SourceReport::default();
     let mut events: Vec<DnsEvent> = Vec::new();
-    for s in &mut sources {
-        match s.history(window) {
-            Ok(ev) => events.extend(ev),
-            Err(e) => report
-                .blind_spots
-                .push(format!("{} history could not be read: {e:#}", s.name())),
+    let mut findings: Vec<Finding> = Vec::new();
+    let history_until = actor.map_or(i64::MAX, |h| h.started_at());
+    if history_until > from {
+        for s in &mut sources {
+            match s.history(window) {
+                Ok(ev) => events.extend(ev),
+                Err(e) => report.blind_spots.push(format!("{} history could not be read: {e:#}", s.name())),
+            }
         }
+        events.retain(|e| e.ts >= from && e.ts < history_until);
+        events.sort_by_key(|e| e.ts);
+        events.truncate(crate::observe::MAX_DNS_EVENTS_MEM);
+        let sockets = match actor {
+            Some(h) => h.sockets(),
+            None => socket_snapshot(&mut report),
+        };
+        // The replay has no seen-domain history of its own: "newly seen" is judged by the actor only.
+        let mut an = Analyzer::new(Arc::new(MemoryHistory::default()), ctx.enrich.clone());
+        an.set_resolvers(dns::system_resolvers());
+        an.learning_until(i64::MAX);
+        an.check_sockets(&sockets, now);
+        for e in &events {
+            an.ingest(e, &[]);
+        }
+        findings = an.findings();
+        report.blind_spots.push(match actor {
+            Some(_) => "the part of the window before the monitor started comes from the OS's own history, where \
+                        'newly seen domain' is not judged"
+                .to_owned(),
+            None => "one-shot answer from the OS's own history (the monitor is not running in this process): \
+                     'newly seen domain' is not judged"
+                .to_owned(),
+        });
+    }
+    for s in &sources {
         report.sources.push(s.name().to_owned());
         report.blind_spots.extend(s.blind_spots());
     }
-    events.retain(|e| e.ts >= from);
-    events.sort_by_key(|e| e.ts);
-    events.truncate(crate::observe::MAX_DNS_EVENTS_MEM);
-
-    // TODO(int): `NetmonHandle::sockets()` once the actor runs; a direct snapshot until then.
-    let sockets = socket_snapshot(&mut report);
-    // TODO(int): `enrich::default_enricher(&ctx.data_dir)` (threat lists, DoH list, ASNs) and core's seen-store.
-    let enrich: Arc<dyn crate::enrich::Enrich> = Arc::new(crate::enrich::NullEnrich);
-    let mut an = Analyzer::new(Arc::new(MemoryHistory::default()), enrich);
-    an.set_resolvers(dns::system_resolvers());
-    an.learning_until(i64::MAX);
-    an.check_sockets(&sockets, now);
-    for e in &events {
-        an.ingest(e, &[]);
+    if let Some(h) = actor {
+        let (mut live, live_findings) = h.dns(window_ms, &DnsFilter::default());
+        live.reverse(); // oldest first, after the history part
+        events.extend(live);
+        // The actor's version of a finding (more evidence, newer last_seen) wins.
+        let ids: std::collections::HashSet<&str> = live_findings.iter().map(|f| f.id.as_str()).collect();
+        findings.retain(|f| !ids.contains(f.id.as_str()));
+        findings.extend(live_findings);
+        report.sources.push("netmon_monitor".to_owned());
     }
-    report.blind_spots.push(
-        "one-shot answer from the OS's own history: no seen-domain history, so 'newly seen domain' is not judged; \
-         threat lists, the DoH address list and ASNs come from net_lists/geo data once enabled"
-            .to_owned(),
-    );
-    Ok(answer(a, window, events, an.findings(), report))
+    Ok(answer(a, window, events, findings, report))
 }
 
 fn socket_snapshot(report: &mut SourceReport) -> Vec<SocketRow> {

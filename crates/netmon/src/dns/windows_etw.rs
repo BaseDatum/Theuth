@@ -29,8 +29,6 @@
 use std::collections::{BTreeMap, HashMap};
 use std::net::{IpAddr, Ipv6Addr};
 
-use serde::Deserialize;
-
 use crate::types::{DnsEvent, DnsTransport};
 
 /// The DNS-Client ETW provider name (GUID `{1c95126e-7eea-49a9-a3fe-a378b03ddb4d}`).
@@ -43,40 +41,34 @@ pub(crate) const EV_SERVER_RESPONSE: u16 = 3011;
 /// Resolver addresses remembered per (client pid, name) between a 3011 and its 3008.
 const MAX_PENDING: usize = 4096;
 
-/// One decoded ETW event, shaped as the helper's 251 C4 `kind 3` Record (the JSON deserialises directly).
-// TODO(int): use `netcap_proto::Record` once netmon depends on netcap-proto (lane `live`); `props` values here are
-// `serde_json::Value` (string or number), the same JSON as `PropValue`.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-pub(crate) struct EtwRecord {
-    /// Provider name.
-    pub provider: String,
-    /// Event id.
-    pub event_id: u16,
-    /// Event time, unix ns.
-    pub ts_unix_ns: u64,
-    /// Process id from the event header.
-    pub pid: u32,
-    /// Properties by name.
-    #[serde(default)]
-    pub props: BTreeMap<String, serde_json::Value>,
+/// One decoded ETW event: the helper's 251 C4 `kind 3` Record (`capture_id` 0 for event-log records).
+pub(crate) use netcap_proto::Record as EtwRecord;
+use netcap_proto::PropValue;
+
+/// Typed access to a record's properties.
+trait Props {
+    /// Property as text (numbers are formatted).
+    fn text(&self, key: &str) -> Option<String>;
+    /// Property as an unsigned number (numeric strings too: the event log renders everything as text).
+    fn num(&self, key: &str) -> Option<u64>;
 }
 
-impl EtwRecord {
-    /// Property as text (numbers are formatted).
+impl Props for EtwRecord {
     fn text(&self, key: &str) -> Option<String> {
-        match self.props.get(key)? {
-            serde_json::Value::String(s) => Some(s.clone()),
-            serde_json::Value::Number(n) => Some(n.to_string()),
-            _ => None,
-        }
+        Some(match self.props.get(key)? {
+            PropValue::Str(s) => s.clone(),
+            PropValue::UInt(n) => n.to_string(),
+            PropValue::Int(n) => n.to_string(),
+            PropValue::Float(n) => n.to_string(),
+        })
     }
 
-    /// Property as an unsigned number (numeric strings too: the event log renders everything as text).
     fn num(&self, key: &str) -> Option<u64> {
         match self.props.get(key)? {
-            serde_json::Value::Number(n) => n.as_u64(),
-            serde_json::Value::String(s) => s.trim().parse().ok(),
-            _ => None,
+            PropValue::UInt(n) => Some(*n),
+            PropValue::Int(n) => u64::try_from(*n).ok(),
+            PropValue::Str(s) => s.trim().parse().ok(),
+            PropValue::Float(_) => None,
         }
     }
 }
@@ -243,16 +235,16 @@ fn parse_event(ev: &str) -> Option<XmlEvent> {
         let open = &tag[..close];
         let name = quoted(&open["<Data Name=".len()..]).unwrap_or_default();
         if open.ends_with('/') {
-            props.insert(name, serde_json::Value::String(String::new()));
+            props.insert(name, PropValue::Str(String::new()));
             rest = &tag[close + 1..];
             continue;
         }
         let after = &tag[close + 1..];
         let Some(end) = after.find("</Data>") else { break };
-        props.insert(name, serde_json::Value::String(unescape(&after[..end])));
+        props.insert(name, PropValue::Str(unescape(&after[..end])));
         rest = &after[end..];
     }
-    Some(XmlEvent { record_id, record: EtwRecord { provider, event_id, ts_unix_ns, pid, props } })
+    Some(XmlEvent { record_id, record: EtwRecord { capture_id: 0, provider, event_id, ts_unix_ns, pid, props } })
 }
 
 /// Text of the first `<tag>…</tag>`.

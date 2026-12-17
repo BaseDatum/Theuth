@@ -16,7 +16,7 @@ use runtime::SessionId;
 use serde_json::{Value, json};
 
 use crate::actor::NetmonHandle;
-use crate::enrich::{Enrich, NullEnrich};
+use crate::enrich::Enricher;
 use crate::types::SourceReport;
 
 pub mod capture;
@@ -52,17 +52,25 @@ pub struct NetmonCtx {
     pub data_dir: PathBuf,
     /// The running [`crate::NetmonActor`]'s handle; `None` for one-shot use (tools then read `netmon.sqlite`).
     pub handle: Option<NetmonHandle>,
-    /// Geo/ASN, lists, services.
-    // TODO(int): `enrich::default_enricher(data_dir)` (enrich lane) instead of `NullEnrich`.
-    pub enrich: Arc<dyn Enrich>,
+    /// Geo/ASN, lists, rDNS ([`crate::enrich::shared`] of the data dir: the actor, the DNS analyzer and every
+    /// tool share its caches and memory-mapped databases).
+    pub enrich: Arc<Enricher>,
     /// Forwarding of calls that name another engine.
     pub forward: Arc<dyn Forward>,
 }
 
 impl NetmonCtx {
-    /// One-shot context over `data_dir`: no actor, no enrichment databases, mesh forwarding.
+    /// Context over `data_dir`: no actor, the data dir's shared enricher (downloads geo databases and lists in
+    /// the background on first use), mesh forwarding.
     pub fn new(data_dir: PathBuf) -> Self {
-        Self { data_dir, handle: None, enrich: Arc::new(NullEnrich), forward: Arc::new(MeshForward) }
+        let enrich = crate::enrich::shared(&data_dir);
+        Self { data_dir, handle: None, enrich, forward: Arc::new(MeshForward) }
+    }
+
+    /// [`NetmonCtx::new`] with an enricher that never downloads (tests): only what is already on disk.
+    pub fn offline(data_dir: PathBuf) -> Self {
+        let enrich = Arc::new(Enricher::new(&crate::netmon_dir(&data_dir), false));
+        Self { data_dir, handle: None, enrich, forward: Arc::new(MeshForward) }
     }
 }
 
