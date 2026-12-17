@@ -3,7 +3,7 @@
 //! Owns our scene interchange (`Scene3d`), internal `Model` types, bounded
 //! modeling kernel seam (`Kernel` / `FormaKernel`), offscreen picture paths,
 //! and runtime tools (`model_eval`, `model_render`, `model_export`).
-//! No `forma-core` or `forma-lang` type is exposed in this crate's public API.
+//! No `sculta-core` or `sculta-lang` type is exposed in this crate's public API.
 
 pub mod backend;
 pub mod eval;

@@ -480,7 +480,7 @@ pub(crate) fn write_model_glb(model: &Model) -> Result<Vec<u8>, KernelError> {
     let mut doc = serde_json::json!({
         "asset": {
             "version": "2.0",
-            "generator": "theuth-3d (forma-core 0.4.6)",
+            "generator": "theuth-3d (sculta-core 0.4.7)",
             "extras": { "forma_yup": true }
         },
         "scene": 0,
@@ -568,7 +568,7 @@ pub(crate) fn write_model_obj(model: &Model) -> Result<Vec<u8>, KernelError> {
             .map(|p| p.verts.len() * 48 + p.indices.len() * 12)
             .sum(),
     );
-    writeln!(out, "# Exported by forma-core 0.4")
+    writeln!(out, "# Exported by sculta-core 0.4")
         .map_err(|e| KernelError::Failed(format!("write OBJ header: {e}")))?;
 
     let mut v_off = 0usize;

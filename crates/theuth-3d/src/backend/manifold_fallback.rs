@@ -2,23 +2,23 @@
 //!
 //! `forma` remains the primary kernel so analytic B-Rep surfaces, UVs, and materials are
 //! preserved on every case `forma` handles cleanly. This module runs **only** when
-//! `forma_lang::eval_script` fails on a boolean or produces a non-manifold / non-watertight /
+//! `sculta_lang::eval_script` fails on a boolean or produces a non-manifold / non-watertight /
 //! self-intersecting result, converting only the failing boolean's operands to `manifold-csg`
 //! (`MeshGL64`, f64 precision), executing the op in Manifold, and converting the result back
-//! to `forma_core::PolyMesh`.
+//! to `sculta_core::PolyMesh`.
 
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
-use forma_core::Scene;
-use forma_core::boolean::{
+use sculta_core::Scene;
+use sculta_core::boolean::{
     BoolOp, OverlapCheck, SELF_INTERSECTION_BUDGET, check_overlapping_components,
     check_self_intersections_with_witness,
 };
-use forma_core::invariants::MeshInvariants;
-use forma_core::math::Vec3;
-use forma_core::mesh::PolyMesh;
-use forma_lang::Dialect as FormaDialect;
+use sculta_core::invariants::MeshInvariants;
+use sculta_core::math::Vec3;
+use sculta_core::mesh::PolyMesh;
+use sculta_lang::Dialect as FormaDialect;
 use manifold_csg::{Manifold, MeshGL64, OpType};
 
 use crate::backend::{Dialect, EvalOpts, KernelError};
@@ -102,7 +102,7 @@ pub(crate) fn is_valid_solid(mesh: &PolyMesh) -> bool {
     check_self_intersections_with_witness(mesh, SELF_INTERSECTION_BUDGET).0 == OverlapCheck::Clear
 }
 
-/// Convert a `forma_core::PolyMesh` into a `manifold_csg::Manifold` using full f64 precision.
+/// Convert a `sculta_core::PolyMesh` into a `manifold_csg::Manifold` using full f64 precision.
 pub(crate) fn polymesh_to_manifold(mesh: &PolyMesh) -> Result<Manifold, String> {
     if mesh.faces.is_empty() || mesh.verts.is_empty() {
         return Ok(Manifold::empty());
@@ -188,7 +188,7 @@ fn canon_f64_bits(x: f64) -> u64 {
     }
 }
 
-/// Convert a `manifold_csg::Manifold` back into a `forma_core::PolyMesh`.
+/// Convert a `manifold_csg::Manifold` back into a `sculta_core::PolyMesh`.
 ///
 /// Preserves Manifold's distinct vertex indices (avoiding re-welding pinched vertices so
 /// `MeshInvariants::non_manifold_verts` stays zero) and copies material/smoothing metadata
@@ -459,7 +459,7 @@ impl<'a> ReplayCtx<'a> {
         // are caught even when the caller passed strict_manifold = false.
         let prev_strict = self.scene.strict_manifold;
         self.scene.strict_manifold = true;
-        let res = forma_lang::eval_script(&mut self.scene, dialect, code);
+        let res = sculta_lang::eval_script(&mut self.scene, dialect, code);
         self.scene.strict_manifold = prev_strict;
         match res {
             Ok(obs) => Ok(obs.ok),
@@ -486,7 +486,7 @@ impl<'a> ReplayCtx<'a> {
             if trimmed.starts_with("def ") || trimmed.starts_with("def\t") {
                 // Validate macro definition syntax in forma and retain it in preamble.
                 let code = self.with_defs(trimmed);
-                let _ = forma_lang::eval_script(&mut self.scene, FormaDialect::Pipe, &code)
+                let _ = sculta_lang::eval_script(&mut self.scene, FormaDialect::Pipe, &code)
                     .map_err(KernelError::Failed)?;
                 self.defs.push(trimmed.to_owned());
                 continue;
@@ -526,14 +526,14 @@ impl<'a> ReplayCtx<'a> {
                         // If fallback couldn't rescue (e.g., legitimate empty result or scalar/non-boolean),
                         // replay under caller's strictness.
                         self.scene.strict_manifold = self.opts.strict_manifold;
-                        forma_lang::eval_script(&mut self.scene, FormaDialect::Pipe, &code)
+                        sculta_lang::eval_script(&mut self.scene, FormaDialect::Pipe, &code)
                             .map_err(KernelError::Failed)?;
                     }
                 }
             } else {
                 let code = self.with_defs(trimmed);
                 self.scene.strict_manifold = self.opts.strict_manifold;
-                forma_lang::eval_script(&mut self.scene, FormaDialect::Pipe, &code)
+                sculta_lang::eval_script(&mut self.scene, FormaDialect::Pipe, &code)
                     .map_err(KernelError::Failed)?;
             }
         }
@@ -596,7 +596,7 @@ impl<'a> ReplayCtx<'a> {
                         // Rescued recursively.
                     } else {
                         self.scene.strict_manifold = self.opts.strict_manifold;
-                        forma_lang::eval_script(&mut self.scene, FormaDialect::Pipe, &code0)
+                        sculta_lang::eval_script(&mut self.scene, FormaDialect::Pipe, &code0)
                             .map_err(KernelError::Failed)?;
                     }
                 }
@@ -613,7 +613,7 @@ impl<'a> ReplayCtx<'a> {
                 Ok(false) | Err(_) => {
                     let Some(bool_stage) = parse_pipe_boolean_stage(stage) else {
                         self.scene.strict_manifold = self.opts.strict_manifold;
-                        forma_lang::eval_script(&mut self.scene, FormaDialect::Pipe, &step_code)
+                        sculta_lang::eval_script(&mut self.scene, FormaDialect::Pipe, &step_code)
                             .map_err(KernelError::Failed)?;
                         continue;
                     };
@@ -673,7 +673,7 @@ impl<'a> ReplayCtx<'a> {
                 if !self.eval_pipe_assignment_with_fallback(&tmp, strip_outer_parens(expr))? {
                     let prev_strict = self.scene.strict_manifold;
                     self.scene.strict_manifold = false;
-                    let res = forma_lang::eval_script(&mut self.scene, FormaDialect::Pipe, &code);
+                    let res = sculta_lang::eval_script(&mut self.scene, FormaDialect::Pipe, &code);
                     self.scene.strict_manifold = prev_strict;
                     res.map_err(KernelError::Failed)?;
                 }
@@ -741,7 +741,7 @@ impl<'a> ReplayCtx<'a> {
         let code = self.with_defs(&format!("{probe} = box(1, 1, 1, at={pt_expr})"));
         let prev_strict = self.scene.strict_manifold;
         self.scene.strict_manifold = false;
-        let res = forma_lang::eval_script(&mut self.scene, FormaDialect::Pipe, &code);
+        let res = sculta_lang::eval_script(&mut self.scene, FormaDialect::Pipe, &code);
         self.scene.strict_manifold = prev_strict;
         res.map_err(KernelError::Failed)?;
         let center = self
@@ -769,7 +769,7 @@ impl<'a> ReplayCtx<'a> {
                         continue;
                     }
                     self.scene.strict_manifold = self.opts.strict_manifold;
-                    forma_lang::eval_script(&mut self.scene, FormaDialect::Compact, line)
+                    sculta_lang::eval_script(&mut self.scene, FormaDialect::Compact, line)
                         .map_err(KernelError::Failed)?;
                 }
             }
@@ -806,7 +806,7 @@ impl<'a> ReplayCtx<'a> {
                 let tmp = self.fresh_temp("ctool");
                 let prev_strict = self.scene.strict_manifold;
                 self.scene.strict_manifold = false;
-                let eval_res = forma_lang::eval_script(
+                let eval_res = sculta_lang::eval_script(
                     &mut self.scene,
                     FormaDialect::Compact,
                     &format!("new {tmp} {rest}"),

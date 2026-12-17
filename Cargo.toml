@@ -205,7 +205,7 @@ bollard = "0.22"
 # preview; `csv` parses table artifacts; `resvg` (already transitive via typst) rasterises SVG artifacts.
 # typst-as-lib's kit features = embedded fonts + system font scan through typst-kit; `typst-layout`
 # owns `PagedDocument` (not re-exported by `typst` 0.15).
-typst-as-lib = { version = "0.17", features = ["typst-kit-fonts", "typst-kit-embed-fonts"] }
+typst-as-lib = { version = "0.18", features = ["typst-kit-fonts", "typst-kit-embed-fonts"] }
 typst = "0.15"
 typst-layout = "0.15"
 # 35 §3.2 Archive kind: `zip` reads the central directory only (no compression features: nothing
@@ -505,18 +505,18 @@ zeroize = "1"  # secrets vault (37)
 aho-corasick = "1"  # secrets vault (37)
 rpassword = "7"  # secrets vault (37)
 argon2 = { version = "0.6", default-features = false, features = ["alloc"] }  # 225: master-password KEK (Argon2id)
-# 236: Native 3D layer (models + 3D data viz): facade crate + BaseDatum forma fork (raised segment caps, `tol=`, pole-fan BVH fix, based on upstream v0.4.6 48d3a987, GPL-3.0-or-later) + offscreen wgpu.
+# 236: Native 3D layer (models + 3D data viz): facade crate + BaseDatum fork of sculta (upstream wrong-nebula/sculta, formerly forma; branch `theuth-sculta-v0.4.7` = tag v0.4.7 + raised segment caps, `tol=`, pole-fan BVH pruning; GPL-3.0-or-later) + offscreen wgpu.
 theuth-3d = { path = "crates/theuth-3d" }
 theuth-3d-spec = { path = "crates/theuth-3d-spec" }
-forma-core = { git = "https://github.com/BaseDatum/forma", rev = "3e52b67fb604d74bd4ea6c296be1233a2a15940d" }
-forma-lang = { git = "https://github.com/BaseDatum/forma", rev = "3e52b67fb604d74bd4ea6c296be1233a2a15940d" }
-forma-cad = { git = "https://github.com/BaseDatum/forma", rev = "3e52b67fb604d74bd4ea6c296be1233a2a15940d" }
+sculta-core = { git = "https://github.com/BaseDatum/forma", rev = "2f6b217a76a00e6715652b66ec449be8285d14c4" }
+sculta-lang = { git = "https://github.com/BaseDatum/forma", rev = "2f6b217a76a00e6715652b66ec449be8285d14c4" }
+sculta-cad = { git = "https://github.com/BaseDatum/forma", rev = "2f6b217a76a00e6715652b66ec449be8285d14c4" }
 manifold-csg = { version = "0.4.2", default-features = false }
 wgpu = { version = "30.0.1", default-features = false, features = ["std", "parking_lot", "metal", "vulkan", "wgsl"] }
 bytemuck = { version = "1.25", features = ["derive"] }
 gltf = { version = "1.4", default-features = false }
-# Native CAD (DWG/DXF) tools (T-824): in-process maiyulao-cad fork (`feat/public-tool-dispatcher`
-# on v11.4.0 exposing transport-free `call_tool` / `tool_schemas`; MIT; acadrust is MPL-2.0),
+# Native CAD (DWG/DXF) tools (T-824): in-process maiyulao-cad fork (`theuth/public-tool-dispatcher-v11.4.1`
+# = v11.4.1 + one commit exposing transport-free `call_tool` / `tool_schemas`; MIT; acadrust is MPL-2.0),
 # gated behind the `cad` feature on `theuth` (default ON for desktop/CLI, OFF for iOS / lightweight).
 cad = { path = "crates/cad" }
 # Email accounts for agents (crates/mail/CONTRACT.md): JMAP via Stalwart's jmap-client (Apache-2.0 OR MIT),
@@ -533,7 +533,7 @@ webpki-roots = "1"
 # Microsoft 365 read-only agent tools (Graph / Outlook REST on tokens captured from Outlook on the web by
 # the desktop app), gated behind the `m365` feature on `theuth` (default ON for desktop/CLI, OFF for iOS).
 m365 = { path = "crates/m365" }
-maiyulao-cad = { git = "https://github.com/skymoore/maiyulao-cad", rev = "0abc651d2c3d9ccdde52e712f2e8849c4b98acef", default-features = false }
+maiyulao-cad = { git = "https://github.com/skymoore/maiyulao-cad", rev = "8a6294ffe7f85c4d0195c5be148ff4dbc243d5c8", default-features = false }
 # SVG & image toolkit (in-process vector/raster creation, verification, export, tracing, animation).
 svg-toolkit = { path = "crates/svg-toolkit" }
 # Engineering file formats: the `Format` trait/registry/helpers, and the `file_*` tools plugin over it.
@@ -597,8 +597,8 @@ krilla-svg = "0.8"
 vtracer = "1.0"
 gif = "0.14"
 peniko = "0.6"
-velato = { version = "0.12", default-features = false }
-vello_cpu = { version = "0.0.8", default-features = false, features = ["std", "png", "u8_pipeline"] }
+velato = { version = "0.13", default-features = false }
+vello_cpu = { version = "0.5", default-features = false, features = ["std", "png", "u8_pipeline"] }
 
 [workspace.lints.rust]
 missing_docs = "warn"
@@ -628,11 +628,12 @@ brush-parser = { git = "https://github.com/skymoore/brush", branch = "on-spawn-0
 # Branch `mask-0.9.7` = tag iocraft-v0.9.7 + the same three commits (also derives `Default`
 # for `KeyModifiers`; the mask maps the cursor through 0.9.7's `CursorPosition`).
 iocraft = { git = "https://github.com/skymoore/iocraft", branch = "mask-0.9.7" }
-# anydoc / pdf-inspector: identical to crates.io 0.2.4 / 1.25.2; the tags are
-# used because some networks' proxies refuse static.crates.io downloads of these
-# crates. Drop when that clears. (lopdf 0.45's `aes 0.9` is already in the graph.)
-anydoc = { git = "https://github.com/firecrawl/anydoc", tag = "v0.2.4" }
-pdf-inspector = { git = "https://github.com/firecrawl/pdf-inspector", tag = "v1.25.2" }
+# anydoc / pdf-inspector: identical to crates.io 0.2.5 / 1.27.2 (pdf-inspector has no v1.27.2
+# tag; the rev is the release merge, upstream PR #697); git is used because some networks'
+# proxies refuse static.crates.io downloads of these crates. Drop when that clears.
+# (lopdf 0.45's `aes 0.9` is already in the graph.)
+anydoc = { git = "https://github.com/firecrawl/anydoc", tag = "v0.2.5" }
+pdf-inspector = { git = "https://github.com/firecrawl/pdf-inspector", rev = "72a3cdf9f2cc4f419ee5e9f8ccce806e92c30e2d" }
 # obscura vendors corrected taffy/cosmic-text under `vendor/` and patches them in its own
 # workspace; a git dependency's patches do not propagate, so we point at the same copies (23 §2).
 # Since v0.2.6 obscura-net takes wreq-util from `vendor/` too; patching it keeps crates/web on
@@ -707,7 +708,7 @@ ptts = { path = "vendor/ptts" }
 # maiyulao-cad's geo-polygonize-core 1.3 requests geo 0.32, whose i_overlay range clashes with
 # curvo's; git dependency patches do not propagate, so point crates.io `geo` 0.32 at maiyulao-cad's
 # `geo-compat` facade (same pattern as obscura's taffy/cosmic-text above).
-geo = { git = "https://github.com/skymoore/maiyulao-cad", rev = "0abc651d2c3d9ccdde52e712f2e8849c4b98acef" }
+geo = { git = "https://github.com/skymoore/maiyulao-cad", rev = "8a6294ffe7f85c4d0195c5be148ff4dbc243d5c8" }
 # boring-sys (libsignal's BoringSSL, also the crypto behind vendor/libsqlite3-sys): upstream emits
 # no `cargo:include`, so dependents cannot compile C against its headers. Branch
 # `theuth/cargo-include-v5.4.0` = tag signal-v5.4.0 + one `println!("cargo:include=…")`. Drop when

@@ -1,7 +1,7 @@
 //! Scene interchange (`.scene3d`) and internal 3D model types (contract §2).
 //!
 //! Pure `.scene3d` types and validation live in the leaf crate [`theuth_3d_spec`] and are
-//! re-exported here unchanged. No `forma-core` or `forma-lang` type appears anywhere in this module.
+//! re-exported here unchanged. No `sculta-core` or `sculta-lang` type appears anywhere in this module.
 
 pub mod camera_math;
 pub mod ramps;

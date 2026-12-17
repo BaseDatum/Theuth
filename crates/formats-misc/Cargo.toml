@@ -11,7 +11,7 @@ formats = { path = "../formats" }
 serde_json = { workspace = true }
 # Read-only, immutable, defensive; `hooks` for the progress-handler deadline, `limits` for length caps.
 rusqlite = { version = "0.38", features = ["hooks", "limits"] }
-skrifa = "0.47"
+skrifa = "0.50"
 wuff = "0.2"
 bson = "3"
 rmpv = "1"

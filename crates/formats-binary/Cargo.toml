@@ -18,7 +18,7 @@ yaxpeax-arm = { version = "0.5", default-features = false, features = ["std", "a
 wasmparser = { version = "0.264", default-features = false, features = ["std", "validate", "features", "component-model", "simd"] }
 wasmprinter = { version = "0.264", default-features = false, features = ["component-model"] }
 rustc-demangle = "0.1"
-cpp_demangle = "0.5"
+cpp_demangle = "0.6"
 msvc-demangler = "0.11"
 plist = "1"
 

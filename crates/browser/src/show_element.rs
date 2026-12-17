@@ -680,16 +680,16 @@ fn stamps(html: &str) -> Result<Vec<u32>, String> {
     let found = RefCell::new(Vec::new());
     rewrite_str(
         html,
-        RewriteStrSettings {
-            element_content_handlers: vec![element!("[data-theuth-field]", |el| {
+        RewriteStrSettings::new().append_element_content_handler(element!(
+            "[data-theuth-field]",
+            |el| {
                 let n = el
                     .get_attribute("data-theuth-field")
                     .and_then(|v| v.parse::<u32>().ok());
                 found.borrow_mut().push(n);
                 Ok(())
-            })],
-            ..RewriteStrSettings::new()
-        },
+            }
+        )),
     )
     .map_err(|e| format!("the element's snapshot is not valid HTML: {e}"))?;
     found
@@ -707,56 +707,52 @@ pub fn sanitize(html: &str) -> Result<String, String> {
     use lol_html::{RewriteStrSettings, comments, doc_comments, element, rewrite_str};
     rewrite_str(
         html,
-        RewriteStrSettings {
-            element_content_handlers: vec![
-                element!("*", |el| {
-                    let tag = el.tag_name();
-                    if DROPPED.contains(&tag.as_str()) {
-                        el.remove();
-                        return Ok(());
-                    }
-                    if !TAGS.contains(&tag.as_str()) {
-                        el.remove_and_keep_content();
-                        return Ok(());
-                    }
-                    let names: Vec<String> = el.attributes().iter().map(|a| a.name()).collect();
-                    for name in names {
-                        let value = el.get_attribute(&name).unwrap_or_default();
-                        let keep = match name.as_str() {
-                            "style" => clean_style(&value),
-                            "data-theuth-field" => (!value.is_empty()
-                                && value.bytes().all(|b| b.is_ascii_digit()))
-                            .then_some(value),
-                            "src" | "alt" if tag == "img" => {
-                                (name == "alt" || inline_image(&value)).then_some(value)
-                            }
-                            n if ATTRS.contains(&n) => Some(value),
-                            _ => None,
-                        };
-                        // Twice-written attributes: remove until none is left.
-                        for _ in 0..8 {
-                            if !el.has_attribute(&name) {
-                                break;
-                            }
-                            el.remove_attribute(&name);
+        RewriteStrSettings::new()
+            .append_element_content_handler(element!("*", |el| {
+                let tag = el.tag_name();
+                if DROPPED.contains(&tag.as_str()) {
+                    el.remove();
+                    return Ok(());
+                }
+                if !TAGS.contains(&tag.as_str()) {
+                    el.remove_and_keep_content();
+                    return Ok(());
+                }
+                let names: Vec<String> = el.attributes().iter().map(|a| a.name()).collect();
+                for name in names {
+                    let value = el.get_attribute(&name).unwrap_or_default();
+                    let keep = match name.as_str() {
+                        "style" => clean_style(&value),
+                        "data-theuth-field" => (!value.is_empty()
+                            && value.bytes().all(|b| b.is_ascii_digit()))
+                        .then_some(value),
+                        "src" | "alt" if tag == "img" => {
+                            (name == "alt" || inline_image(&value)).then_some(value)
                         }
-                        if let Some(v) = keep {
-                            el.set_attribute(&name, &v)?;
+                        n if ATTRS.contains(&n) => Some(value),
+                        _ => None,
+                    };
+                    // Twice-written attributes: remove until none is left.
+                    for _ in 0..8 {
+                        if !el.has_attribute(&name) {
+                            break;
                         }
+                        el.remove_attribute(&name);
                     }
-                    Ok(())
-                }),
-                comments!("*", |c| {
-                    c.remove();
-                    Ok(())
-                }),
-            ],
-            document_content_handlers: vec![doc_comments!(|c| {
+                    if let Some(v) = keep {
+                        el.set_attribute(&name, &v)?;
+                    }
+                }
+                Ok(())
+            }))
+            .append_element_content_handler(comments!("*", |c| {
                 c.remove();
                 Ok(())
-            })],
-            ..RewriteStrSettings::new()
-        },
+            }))
+            .append_document_content_handler(doc_comments!(|c| {
+                c.remove();
+                Ok(())
+            })),
     )
     .map_err(|e| format!("the element's snapshot is not valid HTML: {e}"))
 }
