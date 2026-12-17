@@ -178918,6 +178918,55 @@
         ],
         "type": "object"
       },
+      "method.talk.input.CloudSpeech": {
+        "description": "`voice.cloud`: the provider and what to ask it for.",
+        "properties": {
+          "api_key_secret": {
+            "default": "openai.api_key",
+            "description": "Vault secret name holding the API key; empty sends no key.",
+            "type": "string"
+          },
+          "base_url": {
+            "default": "",
+            "description": "API root up to the version segment (`https://api.groq.com/openai/v1`,\n`http://localhost:8080/v1`); empty = the provider's own.",
+            "type": "string"
+          },
+          "provider": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.talk.input.Provider"
+              }
+            ],
+            "default": "openai",
+            "description": "Which provider."
+          },
+          "stt_model": {
+            "default": "gpt-4o-mini-transcribe",
+            "description": "Transcription model.",
+            "type": "string"
+          },
+          "tts_format": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.talk.input.TtsFormat"
+              }
+            ],
+            "default": "pcm",
+            "description": "Audio format asked of the speech endpoint."
+          },
+          "tts_model": {
+            "default": "gpt-4o-mini-tts",
+            "description": "Speech model.",
+            "type": "string"
+          },
+          "tts_voice": {
+            "default": "alloy",
+            "description": "Provider voice; every reply and clip speaks in it.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "method.talk.input.Destination": {
         "description": "Who reads the dictated text (153 §9.1); decides whether polish may run.",
         "oneOf": [
@@ -179213,6 +179262,36 @@
           }
         ]
       },
+      "method.talk.input.Provider": {
+        "description": "`voice.cloud.provider`: which [`Backend`] serves cloud speech.",
+        "oneOf": [
+          {
+            "const": "openai",
+            "description": "Any OpenAI-compatible API: OpenAI, Groq, local servers (oMLX).",
+            "type": "string"
+          },
+          {
+            "const": "elevenlabs",
+            "description": "ElevenLabs: streamed TTS, Scribe STT.",
+            "type": "string"
+          },
+          {
+            "const": "fish",
+            "description": "Fish Audio: TTS.",
+            "type": "string"
+          },
+          {
+            "const": "deepgram",
+            "description": "Deepgram: Nova STT, Aura TTS.",
+            "type": "string"
+          },
+          {
+            "const": "cartesia",
+            "description": "Cartesia: Sonic TTS.",
+            "type": "string"
+          }
+        ]
+      },
       "method.talk.input.Scope": {
         "description": "Per-term scope; an any-app term can be limited to one app.",
         "oneOf": [
@@ -179333,6 +179412,11 @@
             "const": "apple",
             "description": "Apple on-device SpeechAnalyzer / SpeechTranscriber (macOS 26+ / iOS 26+, default on iOS).",
             "type": "string"
+          },
+          {
+            "const": "cloud",
+            "description": "The `voice.cloud` provider (OpenAI-compatible `/audio/transcriptions`); audio leaves the\nmachine. Streaming partials stay local; a failure keeps the local text.",
+            "type": "string"
           }
         ]
       },
@@ -179395,6 +179479,36 @@
         "description": "One talk (start → stop). Time-ordered like [`SpeechId`].",
         "format": "uuid",
         "type": "string"
+      },
+      "method.talk.input.TtsEngine": {
+        "description": "`voice.tts_engine`: who speaks replies and renders clips.",
+        "oneOf": [
+          {
+            "const": "local",
+            "description": "Pocket TTS in-process.",
+            "type": "string"
+          },
+          {
+            "const": "cloud",
+            "description": "The `voice.cloud` provider's `/audio/speech`.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.talk.input.TtsFormat": {
+        "description": "What `/audio/speech` is asked to return. Either way a WAV answer (`RIFF`) is recognized.",
+        "oneOf": [
+          {
+            "const": "pcm",
+            "description": "Raw 16-bit little-endian mono at 24 kHz (OpenAI's `pcm`): streams straight to the speaker.",
+            "type": "string"
+          },
+          {
+            "const": "wav",
+            "description": "16-bit mono WAV at any rate (Groq and servers without `pcm`); resampled to 24 kHz.",
+            "type": "string"
+          }
+        ]
       },
       "method.talk.input.Variant": {
         "description": "One heard form of an entry, with its phonetic codes and usage counts.",
@@ -179577,6 +179691,104 @@
         "required": [
           "available",
           "state"
+        ],
+        "type": "object"
+      },
+      "method.talk.output.CloudSpeech": {
+        "description": "`voice.cloud`: the provider and what to ask it for.",
+        "properties": {
+          "api_key_secret": {
+            "default": "openai.api_key",
+            "description": "Vault secret name holding the API key; empty sends no key.",
+            "type": "string"
+          },
+          "base_url": {
+            "default": "",
+            "description": "API root up to the version segment (`https://api.groq.com/openai/v1`,\n`http://localhost:8080/v1`); empty = the provider's own.",
+            "type": "string"
+          },
+          "provider": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.talk.output.Provider"
+              }
+            ],
+            "default": "openai",
+            "description": "Which provider."
+          },
+          "stt_model": {
+            "default": "gpt-4o-mini-transcribe",
+            "description": "Transcription model.",
+            "type": "string"
+          },
+          "tts_format": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.talk.output.TtsFormat"
+              }
+            ],
+            "default": "pcm",
+            "description": "Audio format asked of the speech endpoint."
+          },
+          "tts_model": {
+            "default": "gpt-4o-mini-tts",
+            "description": "Speech model.",
+            "type": "string"
+          },
+          "tts_voice": {
+            "default": "alloy",
+            "description": "Provider voice; every reply and clip speaks in it.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "base_url",
+          "stt_model",
+          "tts_model",
+          "tts_voice",
+          "tts_format",
+          "api_key_secret"
+        ],
+        "type": "object"
+      },
+      "method.talk.output.CloudStatus": {
+        "description": "Cloud speech as Settings › Voice shows it (`voice_mlx_status.cloud`).",
+        "properties": {
+          "config": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.talk.output.CloudSpeech"
+              }
+            ],
+            "description": "`voice.cloud` in effect."
+          },
+          "host": {
+            "description": "Host audio goes to (`api.openai.com`), for the \"audio leaves this machine\" line.",
+            "type": "string"
+          },
+          "key": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.talk.output.KeyState"
+              }
+            ],
+            "description": "The key's state."
+          },
+          "tts_engine": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.talk.output.TtsEngine"
+              }
+            ],
+            "description": "`voice.tts_engine` in effect."
+          }
+        },
+        "required": [
+          "tts_engine",
+          "config",
+          "host",
+          "key"
         ],
         "type": "object"
       },
@@ -180089,6 +180301,31 @@
         ],
         "type": "object"
       },
+      "method.talk.output.KeyState": {
+        "description": "Whether the configured key can be read (never its value).",
+        "oneOf": [
+          {
+            "const": "not_needed",
+            "description": "`api_key_secret` is empty: requests carry no key.",
+            "type": "string"
+          },
+          {
+            "const": "present",
+            "description": "The vault holds the name.",
+            "type": "string"
+          },
+          {
+            "const": "missing",
+            "description": "The vault does not hold the name: cloud requests fall back to local.",
+            "type": "string"
+          },
+          {
+            "const": "unknown",
+            "description": "No vault in this process to ask.",
+            "type": "string"
+          }
+        ]
+      },
       "method.talk.output.Kind": {
         "description": "What kind of thing an entry's canonical is.",
         "oneOf": [
@@ -180245,6 +180482,17 @@
             "description": "MLX can run in this process; when not, `state` is `unavailable` with the reason.",
             "type": "boolean"
           },
+          "cloud": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.talk.output.CloudStatus"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Cloud speech (`voice.cloud`, `voice.tts_engine`); absent from engines without it (iOS)."
+          },
           "engine": {
             "allOf": [
               {
@@ -180387,6 +180635,36 @@
           {
             "const": "off",
             "description": "Raw model text.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.talk.output.Provider": {
+        "description": "`voice.cloud.provider`: which [`Backend`] serves cloud speech.",
+        "oneOf": [
+          {
+            "const": "openai",
+            "description": "Any OpenAI-compatible API: OpenAI, Groq, local servers (oMLX).",
+            "type": "string"
+          },
+          {
+            "const": "elevenlabs",
+            "description": "ElevenLabs: streamed TTS, Scribe STT.",
+            "type": "string"
+          },
+          {
+            "const": "fish",
+            "description": "Fish Audio: TTS.",
+            "type": "string"
+          },
+          {
+            "const": "deepgram",
+            "description": "Deepgram: Nova STT, Aura TTS.",
+            "type": "string"
+          },
+          {
+            "const": "cartesia",
+            "description": "Cartesia: Sonic TTS.",
             "type": "string"
           }
         ]
@@ -180600,6 +180878,11 @@
             "const": "apple",
             "description": "Apple on-device SpeechAnalyzer / SpeechTranscriber (macOS 26+ / iOS 26+, default on iOS).",
             "type": "string"
+          },
+          {
+            "const": "cloud",
+            "description": "The `voice.cloud` provider (OpenAI-compatible `/audio/transcriptions`); audio leaves the\nmachine. Streaming partials stay local; a failure keeps the local text.",
+            "type": "string"
           }
         ]
       },
@@ -180686,6 +180969,36 @@
           "duration_ms"
         ],
         "type": "object"
+      },
+      "method.talk.output.TtsEngine": {
+        "description": "`voice.tts_engine`: who speaks replies and renders clips.",
+        "oneOf": [
+          {
+            "const": "local",
+            "description": "Pocket TTS in-process.",
+            "type": "string"
+          },
+          {
+            "const": "cloud",
+            "description": "The `voice.cloud` provider's `/audio/speech`.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.talk.output.TtsFormat": {
+        "description": "What `/audio/speech` is asked to return. Either way a WAV answer (`RIFF`) is recognized.",
+        "oneOf": [
+          {
+            "const": "pcm",
+            "description": "Raw 16-bit little-endian mono at 24 kHz (OpenAI's `pcm`): streams straight to the speaker.",
+            "type": "string"
+          },
+          {
+            "const": "wav",
+            "description": "16-bit mono WAV at any rate (Groq and servers without `pcm`); resampled to 24 kHz.",
+            "type": "string"
+          }
+        ]
       },
       "method.talk.output.Variant": {
         "description": "One heard form of an entry, with its phonetic codes and usage counts.",
@@ -181249,6 +181562,95 @@
         ],
         "type": "object"
       },
+      "method.talk.receiver.CloudSpeech": {
+        "description": "`voice.cloud`: the provider and what to ask it for.",
+        "properties": {
+          "api_key_secret": {
+            "default": "openai.api_key",
+            "description": "Vault secret name holding the API key; empty sends no key.",
+            "type": "string"
+          },
+          "base_url": {
+            "default": "",
+            "description": "API root up to the version segment (`https://api.groq.com/openai/v1`,\n`http://localhost:8080/v1`); empty = the provider's own.",
+            "type": "string"
+          },
+          "provider": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.talk.receiver.Provider"
+              }
+            ],
+            "default": "openai",
+            "description": "Which provider."
+          },
+          "stt_model": {
+            "default": "gpt-4o-mini-transcribe",
+            "description": "Transcription model.",
+            "type": "string"
+          },
+          "tts_format": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.talk.receiver.TtsFormat"
+              }
+            ],
+            "default": "pcm",
+            "description": "Audio format asked of the speech endpoint."
+          },
+          "tts_model": {
+            "default": "gpt-4o-mini-tts",
+            "description": "Speech model.",
+            "type": "string"
+          },
+          "tts_voice": {
+            "default": "alloy",
+            "description": "Provider voice; every reply and clip speaks in it.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "method.talk.receiver.CloudStatus": {
+        "description": "Cloud speech as Settings › Voice shows it (`voice_mlx_status.cloud`).",
+        "properties": {
+          "config": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.talk.receiver.CloudSpeech"
+              }
+            ],
+            "description": "`voice.cloud` in effect."
+          },
+          "host": {
+            "description": "Host audio goes to (`api.openai.com`), for the \"audio leaves this machine\" line.",
+            "type": "string"
+          },
+          "key": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.talk.receiver.KeyState"
+              }
+            ],
+            "description": "The key's state."
+          },
+          "tts_engine": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.talk.receiver.TtsEngine"
+              }
+            ],
+            "description": "`voice.tts_engine` in effect."
+          }
+        },
+        "required": [
+          "tts_engine",
+          "config",
+          "host",
+          "key"
+        ],
+        "type": "object"
+      },
       "method.talk.receiver.DictationId": {
         "description": "One dictation (mic open → mic closed). Time-ordered like [`SpeechId`].",
         "format": "uuid",
@@ -181730,6 +182132,31 @@
         ],
         "type": "object"
       },
+      "method.talk.receiver.KeyState": {
+        "description": "Whether the configured key can be read (never its value).",
+        "oneOf": [
+          {
+            "const": "not_needed",
+            "description": "`api_key_secret` is empty: requests carry no key.",
+            "type": "string"
+          },
+          {
+            "const": "present",
+            "description": "The vault holds the name.",
+            "type": "string"
+          },
+          {
+            "const": "missing",
+            "description": "The vault does not hold the name: cloud requests fall back to local.",
+            "type": "string"
+          },
+          {
+            "const": "unknown",
+            "description": "No vault in this process to ask.",
+            "type": "string"
+          }
+        ]
+      },
       "method.talk.receiver.Kind": {
         "description": "What kind of thing an entry's canonical is.",
         "oneOf": [
@@ -181886,6 +182313,17 @@
             "description": "MLX can run in this process; when not, `state` is `unavailable` with the reason.",
             "type": "boolean"
           },
+          "cloud": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.talk.receiver.CloudStatus"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Cloud speech (`voice.cloud`, `voice.tts_engine`); absent from engines without it (iOS)."
+          },
           "engine": {
             "allOf": [
               {
@@ -182024,6 +182462,36 @@
           {
             "const": "off",
             "description": "Raw model text.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.talk.receiver.Provider": {
+        "description": "`voice.cloud.provider`: which [`Backend`] serves cloud speech.",
+        "oneOf": [
+          {
+            "const": "openai",
+            "description": "Any OpenAI-compatible API: OpenAI, Groq, local servers (oMLX).",
+            "type": "string"
+          },
+          {
+            "const": "elevenlabs",
+            "description": "ElevenLabs: streamed TTS, Scribe STT.",
+            "type": "string"
+          },
+          {
+            "const": "fish",
+            "description": "Fish Audio: TTS.",
+            "type": "string"
+          },
+          {
+            "const": "deepgram",
+            "description": "Deepgram: Nova STT, Aura TTS.",
+            "type": "string"
+          },
+          {
+            "const": "cartesia",
+            "description": "Cartesia: Sonic TTS.",
             "type": "string"
           }
         ]
@@ -182229,6 +182697,11 @@
             "const": "apple",
             "description": "Apple on-device SpeechAnalyzer / SpeechTranscriber (macOS 26+ / iOS 26+, default on iOS).",
             "type": "string"
+          },
+          {
+            "const": "cloud",
+            "description": "The `voice.cloud` provider (OpenAI-compatible `/audio/transcriptions`); audio leaves the\nmachine. Streaming partials stay local; a failure keeps the local text.",
+            "type": "string"
           }
         ]
       },
@@ -182314,6 +182787,36 @@
           "duration_ms"
         ],
         "type": "object"
+      },
+      "method.talk.receiver.TtsEngine": {
+        "description": "`voice.tts_engine`: who speaks replies and renders clips.",
+        "oneOf": [
+          {
+            "const": "local",
+            "description": "Pocket TTS in-process.",
+            "type": "string"
+          },
+          {
+            "const": "cloud",
+            "description": "The `voice.cloud` provider's `/audio/speech`.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.talk.receiver.TtsFormat": {
+        "description": "What `/audio/speech` is asked to return. Either way a WAV answer (`RIFF`) is recognized.",
+        "oneOf": [
+          {
+            "const": "pcm",
+            "description": "Raw 16-bit little-endian mono at 24 kHz (OpenAI's `pcm`): streams straight to the speaker.",
+            "type": "string"
+          },
+          {
+            "const": "wav",
+            "description": "16-bit mono WAV at any rate (Groq and servers without `pcm`); resampled to 24 kHz.",
+            "type": "string"
+          }
+        ]
       },
       "method.talk.receiver.Variant": {
         "description": "One heard form of an entry, with its phonetic codes and usage counts.",
@@ -191449,6 +191952,7 @@
         "description": "Payload sent by the iOS app (`ios-widgets.ts`) when registering a WidgetKit push token.",
         "properties": {
           "app": {
+            "default": "",
             "description": "iOS app bundle identifier (e.g. `\"io.theuth.ios\"`).",
             "type": "string"
           },
@@ -191458,7 +191962,7 @@
             "type": "boolean"
           },
           "token": {
-            "description": "64 lowercase hex APNs WidgetKit push token.",
+            "description": "Hex APNs WidgetKit push token (2..=512 hex chars / 1..=256 raw bytes).",
             "type": "string"
           },
           "topic": {
@@ -191468,7 +191972,7 @@
           },
           "widget_ids": {
             "default": [],
-            "description": "Widget IDs currently configured on the device (empty registers wildcard `\"*\"`).",
+            "description": "Widget IDs currently configured on the device.",
             "items": {
               "type": "string"
             },
@@ -191476,8 +191980,7 @@
           }
         },
         "required": [
-          "token",
-          "app"
+          "token"
         ],
         "type": "object"
       },
@@ -219262,6 +219765,32 @@
       "x-theuth-owner": "agent"
     },
     {
+      "name": "set_cloud_speech",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "cloud",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.talk.input.CloudSpeech"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "null"
+        },
+        "x-theuth-receiverSchema": {
+          "type": "null"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "talk"
+    },
+    {
       "name": "set_communication",
       "paramStructure": "by-position",
       "params": [
@@ -221703,6 +222232,32 @@
       "x-theuth-audience": "owner",
       "x-theuth-namedParams": true,
       "x-theuth-owner": "agent"
+    },
+    {
+      "name": "set_tts_engine",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "engine",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.talk.input.TtsEngine"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "null"
+        },
+        "x-theuth-receiverSchema": {
+          "type": "null"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "talk"
     },
     {
       "name": "set_vision_effort",
@@ -227788,78 +228343,6 @@
       "x-theuth-owner": "widgets"
     },
     {
-      "name": "widget_register_push_token",
-      "paramStructure": "by-position",
-      "params": [
-        {
-          "name": "device_id",
-          "required": true,
-          "schema": {
-            "type": "string"
-          },
-          "x-theuth-aliases": [
-            "deviceId"
-          ]
-        },
-        {
-          "name": "widget_id",
-          "required": true,
-          "schema": {
-            "type": "string"
-          },
-          "x-theuth-aliases": [
-            "widgetId"
-          ]
-        },
-        {
-          "name": "push_token",
-          "required": true,
-          "schema": {
-            "type": "string"
-          },
-          "x-theuth-aliases": [
-            "pushToken"
-          ]
-        },
-        {
-          "name": "app_id",
-          "required": false,
-          "schema": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "x-theuth-aliases": [
-            "appId"
-          ]
-        },
-        {
-          "name": "sandbox",
-          "required": false,
-          "schema": {
-            "type": [
-              "boolean",
-              "null"
-            ]
-          },
-          "x-theuth-aliases": []
-        }
-      ],
-      "result": {
-        "name": "result",
-        "schema": {
-          "type": "boolean"
-        },
-        "x-theuth-receiverSchema": {
-          "type": "boolean"
-        }
-      },
-      "x-theuth-audience": "owner",
-      "x-theuth-namedParams": true,
-      "x-theuth-owner": "widgets"
-    },
-    {
       "name": "widget_snapshot",
       "paramStructure": "by-position",
       "params": [
@@ -229845,6 +230328,7 @@
       "dreaming",
       "environments",
       "external-backends",
+      "formats",
       "guard",
       "knowledge",
       "link",

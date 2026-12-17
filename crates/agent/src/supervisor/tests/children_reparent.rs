@@ -270,8 +270,12 @@ use super::*;
     /// N3 (unclaimed fallback): when no task claims a child of an archived
     /// stream, `DeliverParkedChildResult` flushes its durably parked result
     /// once to the stream's owner desk (`desk`), NEVER reopening archived `s1`.
-    #[tokio::test]
-    async fn archived_stream_unclaimed_child_result_delivers_on_flush() {
+    #[test]
+    fn archived_stream_unclaimed_child_result_delivers_on_flush() {
+        crate::with_test_registry(archived_stream_unclaimed_child_result_delivers_on_flush_body());
+    }
+
+    async fn archived_stream_unclaimed_child_result_delivers_on_flush_body() {
         let (_scratch, mut a) = agents_with(true).await;
         let store = a.store.clone();
         let (desk, _) = a.session(None, None, None, (None, None)).await.unwrap();
@@ -429,8 +433,12 @@ use super::*;
     /// engine restart + `fail_interrupted` + `deliver_spared_results` without
     /// waking archived `s1`, and is delivered exactly once to `s2` when a new
     /// `Agents` on the same store handles `ReparentChild`.
-    #[tokio::test]
-    async fn archived_stream_parked_child_result_survives_restart_and_delivers_on_reparent() {
+    #[test]
+    fn archived_stream_parked_child_result_survives_restart_and_delivers_on_reparent() {
+        crate::with_test_registry(archived_stream_parked_child_result_survives_restart_and_delivers_on_reparent_body());
+    }
+
+    async fn archived_stream_parked_child_result_survives_restart_and_delivers_on_reparent_body() {
         let (scratch, mut a1) = agents_with(true).await;
         let dir = scratch.path().to_path_buf();
         let store1 = a1.store.clone();

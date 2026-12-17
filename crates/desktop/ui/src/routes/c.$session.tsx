@@ -32,7 +32,7 @@ export type SessionRouteResolution =
   | { kind: 'cross-space'; project: string | null }
 
 /**
- * 233 m12b: decide whether `/c/$session` may mount `RoutedSessionPanes` (mutating the active Space)
+ * 233 m12b: decide whether `/c/$session` may mount `RoutedPane` (mutating the active Space)
  * or must wait / route via `openAcrossLenses`.
  *
  * When `sessions` are loaded but `session` is absent from cache, never fall through to `useRoutedPane`:
@@ -144,19 +144,25 @@ function SessionRoute() {
     void navigate({ to: '/c/$session', params: { session }, search: withoutMessaging, replace: true })
   }, [session, messaging, peer, navigate])
   if (seq !== undefined) return <SearchSession key={`${session}:${seq}`} session={session} seq={seq} />
-  if (resolution.kind !== 'mount') {
-    // Keep the active Space's panes mounted untouched while waiting or while PeekHost / Space switch handles the cross-Space target.
-    return <Panes session={focused ?? leaves[0] ?? null} kinds={paneKinds()} icons={paneIcons()} render={renderPaneLeaf} />
-  }
-  return <RoutedSessionPanes session={session} />
+  // One `Panes` in the same place whatever the resolution: waiting (a lookup, a Space switch landing) or a cross-Space
+  // target (PeekHost, a Space switch) keeps the active Space's panes mounted untouched. A different element there would
+  // remount the workspace, and every pane in it (a running chat, a web tile's frame) with it (T-768).
+  const routed = resolution.kind === 'mount'
+  return (
+    <>
+      {/* A draft leaf (a dropped New chat) has no session yet; it renders the `/` body until its first send. */}
+      <Panes session={routed ? session : (focused ?? leaves[0] ?? null)} kinds={paneKinds()} icons={paneIcons()} render={renderPaneLeaf} />
+      {routed && <RoutedPane session={session} />}
+    </>
+  )
 }
 
-/** Mounted only when `session` belongs to the active Space so `useRoutedPane` never mutates another Space's layout. */
-function RoutedSessionPanes({ session }: { session: string }) {
+/** Mounted only when `session` belongs to the active Space so `useRoutedPane` never mutates another Space's layout. After
+ * `Panes`, so its effects run after the panes' own, as they did when it wrapped them. */
+function RoutedPane({ session }: { session: string }) {
   // The URL names the focused pane: a sidebar click lands in it, a pane press moves the URL to it.
   useRoutedPane(session)
-  // A draft leaf (a dropped New chat) has no session yet; it renders the `/` body until its first send.
-  return <Panes session={session} kinds={paneKinds()} icons={paneIcons()} render={renderPaneLeaf} />
+  return null
 }
 
 /** 171 §14.3: scroll to and focus the newest cell named `cell` (or with that ordinal) once the transcript has mounted it; gives up after 10 s. */

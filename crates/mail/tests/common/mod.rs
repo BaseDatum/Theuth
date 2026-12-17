@@ -65,7 +65,7 @@ pub fn seed(store: &mut Store) {
         "textBody": [{"partId": "1", "blobId": "b-t1", "size": 40, "type": "text/plain", "charset": "utf-8"}],
         "htmlBody": [{"partId": "1", "blobId": "b-t1", "size": 40, "type": "text/plain", "charset": "utf-8"}],
         "attachments": [{"partId": "2", "blobId": "b-att1", "size": 5, "name": "q4.csv", "type": "text/csv", "disposition": "attachment"}],
-        "header:List-Unsubscribe:asText": "<mailto:unsub@example.com>"
+        "header:List-Unsubscribe": " <mailto:unsub@example.com>\r\n  "
     }));
     store.emails.push(json!({
         "id": "e2", "blobId": "b-e2", "threadId": "t2", "mailboxIds": {"mb-in": true},

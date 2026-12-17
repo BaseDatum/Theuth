@@ -1,0 +1,28 @@
+[package]
+name = "formats-data"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Scientific and tabular data formats for the formats registry: Parquet, Arrow IPC/Feather, CSV/TSV, HDF5, NetCDF 3/4, MATLAB .mat"
+
+[dependencies]
+formats = { path = "../formats" }
+serde_json = "1"
+# Same arrow major as the rest of the workspace (sea-orm-arrow locks arrow 60.x).
+arrow = { version = "60.1", default-features = false, features = ["csv", "ipc", "json"] }
+parquet = { version = "60.1", default-features = false, features = ["arrow", "snap", "flate2", "flate2-rust_backend", "lz4", "zstd", "brotli"] }
+hdf5-pure = "=0.48.0"
+netcdf-reader = { version = "=0.13.0", features = ["netcdf4"] }
+matio-rs = { version = "=2.0.0", default-features = false, features = ["v73"] }
+# Zarr v2/v3. No blosc (C library); gzip, zlib, zstd, crc32c, sharding and transpose codecs.
+zarrs = { version = "=0.23.14", default-features = false, features = ["filesystem", "gzip", "zlib", "zstd", "crc32c", "sharding", "transpose", "adler32", "fletcher32"] }
+zarrs_zip = "=0.5.2"
+png = "0.18"
+base64 = "0.22"
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

@@ -281,7 +281,7 @@ struct WidgetExtensionTests {
         // Credentials resolution path
         let creds = WidgetMailboxCredentials(
             engineId: WidgetMailboxCrypto.base64URLEncode(enginePriv.publicKey.rawRepresentation),
-            deviceId: String(WidgetMailboxCrypto.base64URLEncode(devicePriv.publicKey.rawRepresentation).prefix(8)),
+            deviceId: WidgetMailboxCrypto.deviceId(devicePublicRaw: devicePriv.publicKey.rawRepresentation),
             devicePubB64: WidgetMailboxCrypto.base64URLEncode(devicePriv.publicKey.rawRepresentation),
             devicePrivB64: WidgetMailboxCrypto.base64URLEncode(devicePriv.rawRepresentation),
             relayUrl: "wss://relay.theuth.io"
@@ -290,12 +290,117 @@ struct WidgetExtensionTests {
         expect(resolved.authToken == engineKeys.authToken, "resolveKeys matches ECDH derivation")
     }
 
+    static func hexEncode(_ data: Data) -> String {
+        data.map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func hexDecode(_ hex: String) -> Data {
+        var bytes = [UInt8]()
+        bytes.reserveCapacity(hex.count / 2)
+        var idx = hex.startIndex
+        while idx < hex.endIndex {
+            let next = hex.index(idx, offsetBy: 2)
+            bytes.append(UInt8(hex[idx..<next], radix: 16)!)
+            idx = next
+        }
+        return Data(bytes)
+    }
+
+    /// Pinned cross-language test vector matching `crates/link/src/widgets.rs`
+    /// (`matches_apple_swift_cryptokit_test_vector`) bit-for-bit:
+    /// - engine_priv = [0x11; 32]
+    /// - device_priv = [0x22; 32]
+    /// - nonce       = [0x33; 12]
+    /// - widget_id   = "w_01JTESTVECTOR"
+    /// - plaintext   = {"widget_id":"w_01JTESTVECTOR","rev":1}
+    static func testCrossLanguageVectorMatchesRustLink() {
+        let enginePrivRaw = Data(repeating: 0x11, count: 32)
+        let devicePrivRaw = Data(repeating: 0x22, count: 32)
+        let nonceRaw = Data(repeating: 0x33, count: 12)
+
+        let enginePriv = try! Curve25519.KeyAgreement.PrivateKey(rawRepresentation: enginePrivRaw)
+        let devicePriv = try! Curve25519.KeyAgreement.PrivateKey(rawRepresentation: devicePrivRaw)
+
+        let engineId = WidgetMailboxCrypto.base64URLEncode(enginePriv.publicKey.rawRepresentation)
+        let deviceId = WidgetMailboxCrypto.deviceId(devicePublicRaw: devicePriv.publicKey.rawRepresentation)
+
+        expect(engineId == "e06Qm75__kTEZaIgA31gjuNYl9Me-XLwf3SJLLD3PxM", "pinned engine_id matches Rust link: got \(engineId)")
+        expect(deviceId == "D6poTtKI", "pinned device_id matches Rust link: got \(deviceId)")
+
+        // Device side: derive from (device_priv, engine_pub)
+        let devKeys = try! WidgetMailboxCrypto.deriveKeys(
+            devicePrivateRaw: devicePrivRaw,
+            enginePublicRaw: enginePriv.publicKey.rawRepresentation
+        )
+        let encKeyB64 = WidgetMailboxCrypto.base64URLEncode(devKeys.symmetricKey.withUnsafeBytes { Data($0) })
+        expect(encKeyB64 == "XZ6rR9PdyHPlOJTpWDlNHX1eQzPArRI0Aacs4a2e1PI", "pinned enc_key matches Rust link: got \(encKeyB64)")
+        expect(devKeys.authToken == "mLn97cVGX9l5MCcL6whuo-5VwTbjUt-OaWyaW0zXwXQ", "pinned auth_token matches Rust link: got \(devKeys.authToken)")
+
+        // Engine side: derive from (engine_priv, device_pub) and seal with fixed nonce
+        let engKeys = try! WidgetMailboxCrypto.deriveKeys(
+            devicePrivateRaw: enginePrivRaw,
+            enginePublicRaw: devicePriv.publicKey.rawRepresentation
+        )
+        let widgetId = "w_01JTESTVECTOR"
+        let plaintext = Data("{\"widget_id\":\"w_01JTESTVECTOR\",\"rev\":1}".utf8)
+        let nonce = try! ChaChaPoly.Nonce(data: nonceRaw)
+        let sealed = try! WidgetMailboxCrypto.sealBinary(
+            plaintext: plaintext,
+            key: engKeys.symmetricKey,
+            aad: Data(widgetId.utf8),
+            nonce: nonce
+        )
+        let expectedBlobHex = "0133333333333333333333333338b73a29f9e10a2833fd39fce5850594c0bc665e0430996d044943bf815972fd57565e6de79cf8b992bed67bcf5a2db4e30e6145ad06dd"
+        expect(hexEncode(sealed) == expectedBlobHex, "pinned sealed blob matches Rust link: got \(hexEncode(sealed))")
+
+        // Decrypt pinned Rust-produced blob via openEnvelope with device-side key and widget_id AAD
+        let rustBlob = hexDecode(expectedBlobHex)
+        let opened = try! WidgetMailboxCrypto.openEnvelope(rustBlob, key: devKeys.symmetricKey, expectedAAD: Data(widgetId.utf8))
+        expect(opened == plaintext, "device decrypts Rust-sealed blob to exact plaintext")
+
+        // Wrong AAD must fail (not fallback when AAD does not match empty either)
+        do {
+            _ = try WidgetMailboxCrypto.openEnvelope(rustBlob, key: devKeys.symmetricKey, expectedAAD: Data("w_WRONG".utf8))
+            expect(false, "wrong widget_id AAD must fail decryption")
+        } catch {
+            passed += 1
+        }
+
+        // Credentials resolution path produces identical keys & deviceId
+        let creds = WidgetMailboxCredentials(
+            engineId: engineId,
+            deviceId: deviceId,
+            devicePubB64: WidgetMailboxCrypto.base64URLEncode(devicePriv.publicKey.rawRepresentation),
+            devicePrivB64: WidgetMailboxCrypto.base64URLEncode(devicePrivRaw),
+            relayUrl: "wss://relay.theuth.io"
+        )
+        let resolved = try! WidgetMailboxCrypto.resolveKeys(from: creds)
+        expect(resolved.authToken == "mLn97cVGX9l5MCcL6whuo-5VwTbjUt-OaWyaW0zXwXQ", "resolveKeys pinned auth_token matches")
+        let resolvedEncB64 = WidgetMailboxCrypto.base64URLEncode(resolved.symmetricKey.withUnsafeBytes { Data($0) })
+        expect(resolvedEncB64 == "XZ6rR9PdyHPlOJTpWDlNHX1eQzPArRI0Aacs4a2e1PI", "resolveKeys pinned enc_key matches")
+
+        // Also verify decoding a Rust-shaped [WidgetSpec] specs index payload sealed under AAD "specs"
+        let specsPlain = Data("""
+        [{"id":"w_01JTESTVECTOR","name":"CI Health","rev":1,"families":["small","medium"],"layout":{"type":"Text","text":"{{pct}}%","style":"headline"},"data":{"deck":"theuth-ci","key":"summary"},"refresh":{"min_interval_secs":900},"tap":{"open":"theuth://decks/theuth-ci"},"created_by":"sess-1","updated_ms":1765927600000}]
+        """.utf8)
+        let specsBlob = try! WidgetMailboxCrypto.sealBinary(
+            plaintext: specsPlain,
+            key: engKeys.symmetricKey,
+            aad: Data("specs".utf8),
+            nonce: nonce
+        )
+        let specsOpened = try! WidgetMailboxCrypto.openEnvelope(specsBlob, key: devKeys.symmetricKey, expectedAAD: Data("specs".utf8))
+        let specsDecoded = try! JSONDecoder().decode([WidgetSpec].self, from: specsOpened)
+        expect(specsDecoded.count == 1 && specsDecoded[0].id == "w_01JTESTVECTOR" && specsDecoded[0].name == "CI Health", "specs index round-trip decodes [WidgetSpec]")
+    }
+
     static func main() {
         testAllElevenNodesAndUnknownSafety()
         testTemplatePathResolution()
         testSpecAndSnapshotStaleness()
         testAppGroupStorePersistenceAndSecurity()
         testMailboxCryptoECDHAndEnvelopes()
+        testCrossLanguageVectorMatchesRustLink()
 
         if failed > 0 {
             fputs("WidgetExtensionTests: \(passed) passed, \(failed) failed\n", stderr)

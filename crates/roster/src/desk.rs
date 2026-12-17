@@ -51,6 +51,10 @@ Rebuild the journal from what is on record rather than from the previous journal
 /// How long a desk must have been quiet before its journal is refreshed (30 minutes).
 pub const REFRESH_QUIET_MS: u64 = 30 * 60 * 1000;
 
+/// How long after a refresh attempt the next may start (6 hours): a refresh that failed or gave
+/// an empty journal is not retried sooner, however much activity follows it.
+pub const REFRESH_RETRY_FLOOR_MS: u64 = 6 * 60 * 60 * 1000;
+
 /// The journal-refresh prompt: the closing turn's, extended to name the ledger and the board rows
 /// as sources (the reply is written to the journal file as is, like a closing turn's).
 pub fn refresh_prompt(isolated: bool) -> String {
@@ -1160,7 +1164,8 @@ impl Desk {
     /// idle — no turn, no live stream, no wake in service, no child or job at work (`live_work`),
     /// quiet for [`REFRESH_QUIET_MS`] — whose journal (`journal_ms`, `None` = none yet) is older
     /// than `refresh_secs` (`0` = off) and which has been active since the journal was written
-    /// and since the last attempt (`attempted_ms`, so a failed refresh is not retried every tick).
+    /// and since the last attempt (`attempted_ms`, so a failed refresh is not retried every tick),
+    /// and the last attempt is more than [`REFRESH_RETRY_FLOOR_MS`] ago.
     pub fn journal_refresh_due(
         &self,
         now_ms: u64,
@@ -1184,6 +1189,7 @@ impl Desk {
                 now_ms.saturating_sub(j) > refresh_secs * 1000 && self.last_active_ms > j
             })
             && self.last_active_ms > attempted_ms
+            && now_ms.saturating_sub(attempted_ms) > REFRESH_RETRY_FLOOR_MS
     }
 }
 
@@ -2594,6 +2600,39 @@ chose with task_note, then remove the `left:decision:d7` blocker with task_updat
         };
         assert!(d.idle_due(u64::MAX / 2, 1, false));
         assert!(!d.idle_due(u64::MAX / 2, 1, true));
+    }
+
+    /// A failed or empty refresh is not retried within [`REFRESH_RETRY_FLOOR_MS`] of the
+    /// attempt, even when the desk was active and has been quiet again since.
+    #[test]
+    fn failed_refresh_is_not_retried_within_the_floor() {
+        let attempted = 100 * 3_600_000;
+        let mut d = Desk {
+            session: SessionId::new(),
+            episode: "e".into(),
+            last_active_ms: attempted + 60_000,
+            working: false,
+            primed: true,
+            model: None,
+            serving: None,
+            memory: agent::MemoryMode::Log,
+            pending_memory: None,
+            streams: HashMap::new(),
+            next_stream_n: 1,
+            pending_notes: Vec::new(),
+            file_touches: HashMap::new(),
+            active_calls: HashMap::new(),
+        };
+        let journal = Some(0);
+        let quiet = d.last_active_ms + REFRESH_QUIET_MS + 1;
+        assert!(
+            !d.journal_refresh_due(quiet, journal, attempted, 86_400, false),
+            "active, then quiet 30 min: still within the floor"
+        );
+        let floor = attempted + REFRESH_RETRY_FLOOR_MS;
+        d.last_active_ms = floor - REFRESH_QUIET_MS - 2;
+        assert!(!d.journal_refresh_due(floor, journal, attempted, 86_400, false));
+        assert!(d.journal_refresh_due(floor + 1, journal, attempted, 86_400, false));
     }
 
     #[test]

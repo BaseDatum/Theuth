@@ -259,8 +259,12 @@ use super::*;
     }
 
 
-    #[tokio::test]
-    async fn limit_live_children_ignores_stale_wait_after_restart_resume_off() {
+    #[test]
+    fn limit_live_children_ignores_stale_wait_after_restart_resume_off() {
+        crate::with_test_registry(limit_live_children_ignores_stale_wait_after_restart_resume_off_body());
+    }
+
+    async fn limit_live_children_ignores_stale_wait_after_restart_resume_off_body() {
         let scratch = crate::test_dir("limit-stale-resume-off");
         let dir = scratch.path().to_path_buf();
         let parent = SessionId::new();
@@ -338,8 +342,12 @@ use super::*;
     }
 
 
-    #[tokio::test]
-    async fn limit_live_children_ignores_stale_wait_after_restart_skipped_queued_child() {
+    #[test]
+    fn limit_live_children_ignores_stale_wait_after_restart_skipped_queued_child() {
+        crate::with_test_registry(limit_live_children_ignores_stale_wait_after_restart_skipped_queued_child_body());
+    }
+
+    async fn limit_live_children_ignores_stale_wait_after_restart_skipped_queued_child_body() {
         let scratch = crate::test_dir("limit-stale-skipped-queued");
         let dir = scratch.path().to_path_buf();
         let parent = SessionId::new();
@@ -416,8 +424,12 @@ use super::*;
     }
 
 
-    #[tokio::test]
-    async fn limit_live_children_clears_and_ignores_stale_wait_after_spared_delivery() {
+    #[test]
+    fn limit_live_children_clears_and_ignores_stale_wait_after_spared_delivery() {
+        crate::with_test_registry(limit_live_children_clears_and_ignores_stale_wait_after_spared_delivery_body());
+    }
+
+    async fn limit_live_children_clears_and_ignores_stale_wait_after_spared_delivery_body() {
         use crate::store::communication::AcceptExchange;
 
         let scratch = crate::test_dir("limit-stale-spared");
