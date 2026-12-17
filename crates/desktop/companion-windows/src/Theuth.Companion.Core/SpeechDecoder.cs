@@ -17,8 +17,8 @@ public sealed class SpeechDecoder : IDisposable
     /// <summary>
     /// The rate this decodes at. Opus packets carry no rate; a decoder may pick any of 8/12/16/24/48 kHz. Concentus 2.2.2's 24 kHz
     /// path returned near-silence for packets its own 24 kHz encoder made (max |s| ≈ 9 of 32767; the same packets decoded at
-    /// 48 kHz gave 7 944), so the companion decodes at Opus's native 48 kHz and hands NAudio 48 kHz PCM — the device mixes at 48
-    /// kHz on build-B anyway.
+    /// 48 kHz gave 7 944; fixed in 2.2.3), so the companion decodes at Opus's native 48 kHz and hands NAudio 48 kHz PCM — the
+    /// device mixes at 48 kHz on build-B anyway.
     /// </summary>
     public const int OutputRate = 48_000;
 

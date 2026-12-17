@@ -10,7 +10,7 @@
 # theuth-install.sh (shared with the native VM install, 224 §9) copies the newest signed `t` into
 # /data/bin on every start and the entrypoint runs that one, so the engine's own updater can
 # replace it in place (uid 1000 owns /data) and a recreated container keeps the newer version.
-FROM ubuntu:24.04
+FROM ubuntu:26.04
 
 ARG THEUTH_VERSION
 # crates/update/pubkey.txt: Tauri's base64 of the minisign public key file.

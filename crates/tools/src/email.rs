@@ -457,6 +457,46 @@ fn convert_mbox_sync(bytes: &[u8], depth: usize, ctx: &mut EmailCtx) -> Result<(
     Ok(())
 }
 
+/// Each message of an `.mbox` as `(subject, markdown)` in mailbox order, for `grep`'s per-message
+/// locations. [`DocError::TimedOut`] once `deadline` passes; an unparseable message yields an empty body.
+pub(crate) fn mbox_messages(
+    bytes: &[u8],
+    deadline: std::time::Instant,
+) -> Result<Vec<(String, String)>, DocError> {
+    let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    let parser = MessageParser::default();
+    let mut out = Vec::new();
+    for raw in mail_parser::mailbox::mbox::MessageIterator::new(Cursor::new(bytes)) {
+        let raw = match raw {
+            Ok(m) => m,
+            Err(e) if out.is_empty() => {
+                return Err(DocError::Failed(format!("failed to read .mbox: {e}")));
+            }
+            Err(_) => break,
+        };
+        if std::time::Instant::now() >= deadline {
+            return Err(DocError::TimedOut);
+        }
+        let mut ctx = EmailCtx::default();
+        let subject = match parse_valid_rfc5322(&parser, raw.contents()) {
+            Ok(msg) => {
+                render_rfc5322_message(&msg, 0, &mut ctx);
+                clean_inline(msg.subject().unwrap_or_default())
+            }
+            Err(_) => String::new(),
+        };
+        out.push((subject, ctx.out));
+    }
+    if out.is_empty() {
+        // Like `convert_mbox_sync`: a mailbox without `From ` separators holding one message.
+        let msg = parse_valid_rfc5322(&parser, bytes)?;
+        let mut ctx = EmailCtx::default();
+        render_rfc5322_message(&msg, 0, &mut ctx);
+        out.push((clean_inline(msg.subject().unwrap_or_default()), ctx.out));
+    }
+    Ok(out)
+}
+
 struct MessageHeaders {
     subject: String,
     from: Option<String>,
@@ -729,8 +769,8 @@ fn render_email_body(
         .unwrap_or_default()
 }
 
-/// Convert email HTML to GitHub-Flavored Markdown via `html-to-markdown-rs`.
-fn html_to_markdown(html: &str) -> String {
+/// Convert email HTML to GitHub-Flavored Markdown via `html-to-markdown-rs` (also EPUB chapters for `grep`).
+pub(crate) fn html_to_markdown(html: &str) -> String {
     let options = ConversionOptions {
         extract_metadata: false,
         skip_images: false,

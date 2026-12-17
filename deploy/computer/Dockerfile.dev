@@ -5,7 +5,7 @@
 #   docker build -f deploy/computer/Dockerfile.dev -t theuth-engine:dev <dir with t>
 #
 # `t mesh add --docker --local-t PATH` builds it.
-FROM ubuntu:24.04
+FROM ubuntu:26.04
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl git python3 ripgrep tar zstd \

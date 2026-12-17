@@ -21,11 +21,95 @@ export type BoardSearch = {
   states?: TaskState[]
   owners?: string[]
   projects?: string[]
+  /** Item scope/filter (item UUID or key, e.g. from `theuth://items/<id>` or `?item=<id>`). */
+  item?: string
+  /** Show only blocked tasks (state `blocked` or waiting on an open blocker). */
+  blocked?: true
   /** 242 filters, all dropped when empty: hide tasks with open blockers, title text, priorities to keep, what the queue counts. */
   unblocked?: true
   q?: string
   prio?: Priority[]
   needsYou?: true
+}
+
+const CANONICAL_BOARD_KEYS = new Set<string>([
+  'project',
+  'engine',
+  'machine',
+  'cancelled',
+  'view',
+  'states',
+  'owners',
+  'projects',
+  'item',
+  'blocked',
+  'unblocked',
+  'q',
+  'prio',
+  'needsYou',
+])
+
+const ALIAS_BOARD_KEYS = new Set<string>([
+  'state',
+  'hide',
+  'owner',
+  'agent',
+  'include-done',
+  'include_done',
+  'includeDone',
+  'include-cancelled',
+  'include_cancelled',
+  'includeCancelled',
+])
+
+const OPEN_STATES: readonly TaskState[] = ['backlog', 'todo', 'doing', 'review', 'blocked']
+
+/** Parse a boolean query flag (`true`/`false`/`1`/`0`, or their string forms). */
+function parseBoolFlag(v: unknown): boolean | undefined {
+  if (v === true || v === 1) return true
+  if (v === false || v === 0) return false
+  if (typeof v === 'string') {
+    const lower = v.trim().toLowerCase()
+    if (lower === 'true' || lower === '1') return true
+    if (lower === 'false' || lower === '0') return false
+  }
+  return undefined
+}
+
+/** Split a string or string array (with optional comma-separated entries) into trimmed non-empty tokens. */
+function splitList(v: unknown): string[] {
+  if (typeof v === 'string') {
+    return v
+      .split(',')
+      .map((x) => x.trim())
+      .filter((x) => x !== '')
+  }
+  if (Array.isArray(v)) {
+    const out: string[] = []
+    for (const entry of v) {
+      if (typeof entry !== 'string') continue
+      for (const part of entry.split(',')) {
+        const trimmed = part.trim()
+        if (trimmed !== '') out.push(trimmed)
+      }
+    }
+    return out
+  }
+  return []
+}
+
+/** Normalize an `owner` deep-link value into `ownerText` format (`user`, `system`, `agent:<name>`). */
+function normalizeOwner(raw: string): string | null {
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  const lower = trimmed.toLowerCase()
+  if (lower === 'user' || lower === 'you' || lower === 'me') return 'user'
+  if (lower === 'system') return 'system'
+  if (trimmed.startsWith('agent:')) {
+    const name = trimmed.slice(6).trim()
+    return name ? `agent:${name}` : null
+  }
+  return `agent:${trimmed}`
 }
 
 /** The members of `all` named in `v` (an array), once each, in `all`'s order; undefined when none, so the key is dropped. */
@@ -40,48 +124,115 @@ const text = (v: unknown): string | undefined => {
   return t === '' ? undefined : t
 }
 
-/** Non-empty strings of `v` (an array) followed by `extra`, once each, in order; undefined when none, so the key is dropped. */
+/** Non-empty strings of `v` (an array) followed by `extra` (string) and normalized `owner` deep-link values, once each. */
+const ownerNames = (v: unknown, extra: unknown, ownerParam: unknown): string[] | undefined => {
+  const explicit = [
+    ...(Array.isArray(v) ? v : []),
+    ...(typeof extra === 'string' ? [extra] : []),
+  ].filter((x): x is string => typeof x === 'string' && x !== '')
+  const normalized = splitList(ownerParam)
+    .map(normalizeOwner)
+    .filter((x): x is string => x !== null)
+  const all = [...explicit, ...normalized]
+  return all.length > 0 ? [...new Set(all)] : undefined
+}
+
+/** Non-empty strings of `v` (an array), once each, in order; undefined when none, so the key is dropped. */
 const names = (v: unknown, extra: unknown): string[] | undefined => {
   const all = [...(Array.isArray(v) ? v : []), ...(typeof extra === 'string' ? [extra] : [])].filter((x): x is string => typeof x === 'string' && x !== '')
   return all.length > 0 ? [...new Set(all)] : undefined
 }
 
 /**
- * The states to show. `states` and the old single `state=` merge; the old `hide=` reads as every state but those
- * (intersected with the list when both are present). A `hide` of every state drops the filter (nothing impossible
- * to show), and so does an empty result.
+ * The states to show. `states`, repeated/comma-separated `state=`, legacy `hide=`, and `include-done`/`include-cancelled`
+ * all compose into the single canonical `states` list in column order.
  */
-function shownStates(s: Record<string, unknown>): TaskState[] | undefined {
-  const shown = known([...(Array.isArray(s.states) ? s.states : []), ...(typeof s.state === 'string' ? [s.state] : [])], STATES)
+function shownStates(
+  s: Record<string, unknown>,
+  includeDone: boolean | undefined,
+  includeCancelled: boolean | undefined,
+  cancelledOn: boolean,
+): TaskState[] | undefined {
+  const fromStates = Array.isArray(s.states) ? s.states : []
+  const fromState = splitList(s.state).map((x) => x.toLowerCase())
+  const shown = known([...fromStates, ...fromState], STATES)
   const hidden = known(s.hide, STATES)
   const rest = hidden && hidden.length < STATES.length ? STATES.filter((x) => !hidden.includes(x)) : undefined
-  const result = shown && rest ? shown.filter((x) => rest.includes(x)) : (shown ?? rest)
+  let result = shown && rest ? shown.filter((x) => rest.includes(x)) : (shown ?? rest)
+
+  if (includeDone === false) {
+    result = result
+      ? result.filter((x) => x !== 'done')
+      : [...OPEN_STATES, ...(cancelledOn ? (['cancelled'] as const) : [])]
+  } else if (includeDone === true && result && !result.includes('done')) {
+    result = STATES.filter((x) => result!.includes(x) || x === 'done')
+  }
+
+  if (includeCancelled === true && result && !result.includes('cancelled')) {
+    result = STATES.filter((x) => result!.includes(x) || x === 'cancelled')
+  } else if (includeCancelled === false && result) {
+    result = result.filter((x) => x !== 'cancelled')
+  }
+
   return result && result.length > 0 ? result : undefined
+}
+
+export type ParseBoardSearchOptions = {
+  /** Keep unknown query params in the returned search (and warn via `console.warn`). Defaults to `true` for route URLs. */
+  preserveUnknown?: boolean
 }
 
 /**
  * The one set of rules behind the route's `validateSearch` and `recallBoard`: known keys, no empty node/owner/project,
- * real states. The old `state`, `agent` and `hide` are read (as one-element lists / the complement) and never written back.
+ * real states. Deep-link aliases (`state`, `owner`, `blocked`, `include-done`, `include-cancelled`, plus legacy `agent`
+ * and `hide`) map into the canonical filter model. Unknown query params are warned and preserved in the URL unless
+ * `preserveUnknown: false` (storage recall).
  */
-export function parseBoardSearch(s: Record<string, unknown>): BoardSearch {
-  return {
+export function parseBoardSearch(s: Record<string, unknown>, opts: ParseBoardSearchOptions = {}): BoardSearch {
+  const preserveUnknown = opts.preserveUnknown ?? true
+  const includeDone = parseBoolFlag(s['include-done'] ?? s.include_done ?? s.includeDone)
+  const includeCancelled = parseBoolFlag(s['include-cancelled'] ?? s.include_cancelled ?? s.includeCancelled)
+  const cancelledOn = includeCancelled !== undefined ? includeCancelled : s.cancelled === true
+  const states = shownStates(s, includeDone, includeCancelled, cancelledOn)
+  const owners = ownerNames(s.owners, s.agent, s.owner)
+  const projects = names(s.projects, undefined)
+  const item = text(s.item)
+  const blockedParam = parseBoolFlag(s.blocked)
+  const blocked = blockedParam === true ? (true as const) : undefined
+  const unblocked = blockedParam === false ? (true as const) : blocked ? undefined : s.unblocked === true ? (true as const) : undefined
+  const q = text(s.q)
+  const prio = known(s.prio, PRIORITIES)
+
+  const out: Record<string, unknown> = {
     ...(typeof s.project === 'string' && { project: s.project }),
     ...(typeof s.engine === 'string' && s.engine !== '' && { engine: s.engine }),
     ...(typeof s.machine === 'string' && s.machine !== '' && { machine: s.machine }),
-    ...(s.cancelled === true && { cancelled: true }),
+    ...(cancelledOn && { cancelled: true }),
     ...((s.view === 'items' || s.view === 'board' || s.view === 'list') && { view: s.view }),
-    ...(shownStates(s) && { states: shownStates(s) }),
-    ...(names(s.owners, s.agent) && { owners: names(s.owners, s.agent) }),
-    ...(names(s.projects, undefined) && { projects: names(s.projects, undefined) }),
-    ...(s.unblocked === true && { unblocked: true as const }),
-    ...(text(s.q) && { q: text(s.q) }),
-    ...(known(s.prio, PRIORITIES) && { prio: known(s.prio, PRIORITIES) }),
+    ...(states && { states }),
+    ...(owners && { owners }),
+    ...(projects && { projects }),
+    ...(item && { item }),
+    ...(blocked && { blocked }),
+    ...(unblocked && { unblocked }),
+    ...(q && { q }),
+    ...(prio && { prio }),
     ...(s.needsYou === true && { needsYou: true as const }),
   }
+
+  if (preserveUnknown) {
+    for (const [k, v] of Object.entries(s)) {
+      if (v === undefined || CANONICAL_BOARD_KEYS.has(k) || ALIAS_BOARD_KEYS.has(k)) continue
+      console.warn(`[tasks] Unknown query param "${k}" on /tasks; keeping it in the URL.`, v)
+      out[k] = v
+    }
+  }
+
+  return out as BoardSearch
 }
 
-/** The filter fields a preset owns; `q` is the search box, not a preset. */
-type FilterFields = Pick<BoardSearch, 'states' | 'unblocked' | 'prio' | 'needsYou'>
+/** The filter fields a preset owns; `q` and `item` are not presets. */
+type FilterFields = Pick<BoardSearch, 'states' | 'blocked' | 'unblocked' | 'prio' | 'needsYou'>
 export type PresetId = 'active' | 'not-blocked' | 'needs-you'
 export const PRESETS: readonly { id: PresetId; label: string; fields: FilterFields }[] = [
   // todo, doing, review: everything that is neither parked, finished nor stuck.
@@ -91,20 +242,29 @@ export const PRESETS: readonly { id: PresetId; label: string; fields: FilterFiel
   { id: 'needs-you', label: 'Needs you', fields: { needsYou: true } },
 ]
 
-const key = (f: FilterFields) => JSON.stringify([[...(f.states ?? [])].sort(), !!f.unblocked, [...(f.prio ?? [])].sort(), !!f.needsYou])
+const key = (f: FilterFields) => JSON.stringify([[...(f.states ?? [])].sort(), !!f.blocked, !!f.unblocked, [...(f.prio ?? [])].sort(), !!f.needsYou])
 const sameFields = (a: FilterFields, b: FilterFields): boolean => key(a) === key(b)
 
 /** `search` with the preset's filter fields in place of its own (the other filters, `q` included, stay). */
 export function applyPreset(search: BoardSearch, id: PresetId): BoardSearch {
-  const { states: _s, unblocked: _u, prio: _p, needsYou: _n, ...rest } = search
+  const { states: _s, blocked: _b, unblocked: _u, prio: _p, needsYou: _n, ...rest } = search
   return { ...rest, ...PRESETS.find((p) => p.id === id)?.fields }
 }
 
 /** The preset whose fields the search carries exactly (and no other filter field), else null. */
 export const activePreset = (search: BoardSearch): PresetId | null => PRESETS.find((p) => sameFields(p.fields, search))?.id ?? null
 
-/** How many chips the filters make: one each for the states, owners and projects lists, unblocked, text, priorities, needs-you. */
-export const filterCount = (s: BoardSearch): number => (s.states ? 1 : 0) + (s.owners ? 1 : 0) + (s.projects ? 1 : 0) + (s.unblocked ? 1 : 0) + (s.q ? 1 : 0) + (s.prio ? 1 : 0) + (s.needsYou ? 1 : 0)
+/** How many chips the filters make: one each for the states, owners, projects, item, blocked, unblocked, text, priorities, needs-you. */
+export const filterCount = (s: BoardSearch): number =>
+  (s.states ? 1 : 0) +
+  (s.owners ? 1 : 0) +
+  (s.projects ? 1 : 0) +
+  (s.item ? 1 : 0) +
+  (s.blocked ? 1 : 0) +
+  (s.unblocked ? 1 : 0) +
+  (s.q ? 1 : 0) +
+  (s.prio ? 1 : 0) +
+  (s.needsYou ? 1 : 0)
 
 /**
  * The tasks the bar's scope lets through (machine, the Cancelled switch): the "M" of "N of M". The engine already
@@ -141,14 +301,21 @@ export function hasOpenBlocker(t: Task, byId: ReadonlyMap<string, Task>): boolea
   })
 }
 
-/** The filters on top of `applyBaseFilters`: the states, owners and projects to show, then the 242 ones. `byId`: every task, for `hasOpenBlocker`. */
-export function applyFilters(tasks: readonly Task[], s: BoardSearch, byId: ReadonlyMap<string, Task>): Task[] {
+/** Whether `t` is blocked: either in state `blocked`, or an open task waiting on an open blocker. */
+export function isBlockedTask(t: Task, byId: ReadonlyMap<string, Task>): boolean {
+  return t.state === 'blocked' || (t.state !== 'done' && t.state !== 'cancelled' && hasOpenBlocker(t, byId))
+}
+
+/** The filters on top of `applyBaseFilters`: the states, owners, projects, item, blocked, then the 242 ones. `byId`: every task, for `hasOpenBlocker`. */
+export function applyFilters(tasks: readonly Task[], s: BoardSearch, byId: ReadonlyMap<string, Task>, resolvedItemId?: string): Task[] {
   const q = s.q?.trim().toLowerCase()
   return applyBaseFilters(tasks, s).filter(
     (t) =>
       (!s.states || s.states.includes(t.state)) &&
       (!s.owners || s.owners.includes(ownerText(t.owner))) &&
       (!s.projects || s.projects.includes(t.project ?? '')) &&
+      (!s.item || t.item === s.item || (resolvedItemId !== undefined && t.item === resolvedItemId)) &&
+      (!s.blocked || isBlockedTask(t, byId)) &&
       !(s.unblocked && hasOpenBlocker(t, byId)) &&
       (!q || t.title.toLowerCase().includes(q) || (t.key !== null && t.key !== undefined && t.key.toLowerCase().includes(q))) &&
       (!s.prio || s.prio.includes(t.priority)) &&
@@ -180,10 +347,19 @@ const device = (): BoardStore | null => {
   }
 }
 
+/** Keep only canonical `BoardSearch` fields when persisting to localStorage (unknown URL params stay in the URL, not storage). */
+function canonicalOnly(search: BoardSearch): BoardSearch {
+  const clean: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(search)) {
+    if (CANONICAL_BOARD_KEYS.has(k) && v !== undefined) clean[k] = v
+  }
+  return clean as BoardSearch
+}
+
 /** Keep the board's RAW URL search per Space: `{}` is a legitimate "no filters" and a never-picked project stays "first project". */
 export function rememberBoard(search: BoardSearch, storage = device(), spaceId?: string | null): void {
   try {
-    storage?.setItem(boardStorageKey(spaceId), JSON.stringify(search))
+    storage?.setItem(boardStorageKey(spaceId), JSON.stringify(canonicalOnly(search)))
   } catch {
     // Private mode or a full quota: the board simply forgets.
   }
@@ -195,7 +371,9 @@ export function recallBoard(storage = device(), spaceId?: string | null): BoardS
     const raw = storage?.getItem(boardStorageKey(spaceId))
     if (!raw) return {}
     const parsed: unknown = JSON.parse(raw)
-    return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) ? parseBoardSearch(parsed as Record<string, unknown>) : {}
+    return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? parseBoardSearch(parsed as Record<string, unknown>, { preserveUnknown: false })
+      : {}
   } catch {
     return {}
   }

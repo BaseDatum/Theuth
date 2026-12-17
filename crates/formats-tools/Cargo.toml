@@ -127,6 +127,7 @@ all = [
 [dev-dependencies]
 tempfile = "3"
 tokio-util = { workspace = true }
+tools = { workspace = true, features = ["test-support"] }  # grep_documents + docsearch fixtures
 
 [lints]
 workspace = true

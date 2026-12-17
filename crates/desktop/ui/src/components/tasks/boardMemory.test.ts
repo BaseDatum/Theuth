@@ -1,4 +1,4 @@
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 import type { Task, TaskState } from '@/rpc/bindings/method.roster.output'
 import { receiveComponent } from '@/rpc/bindings/receive'
 import { STATES, needsYou } from './helpers'
@@ -21,7 +21,7 @@ test('parseBoardSearch keeps the known keys and drops the rest', () => {
   expect(parseBoardSearch({ state: 'nope' })).toEqual({})
   expect(parseBoardSearch({ cancelled: 'true' })).toEqual({})
   expect(parseBoardSearch({ cancelled: false })).toEqual({})
-  expect(parseBoardSearch({ project: 1, agent: ['x'], engine: {}, state: 2, owners: 'x', projects: [1, ''], mock: '1' })).toEqual({})
+  expect(parseBoardSearch({ project: 1, agent: ['x'], engine: {}, state: 2, owners: 'x', projects: [1, ''] })).toEqual({})
   expect(parseBoardSearch({})).toEqual({})
 })
 
@@ -442,4 +442,77 @@ test('byId built from the filtered rows loses a hidden blocker: the failure mode
   const filtered = applyBaseFilters(rows, {}).filter((t) => t.owner.type === 'user')
   expect(applyFilters(filtered, { unblocked: true }, byId(rows))).toEqual([])
   expect(applyFilters(filtered, { unblocked: true }, byId(filtered)).map((t) => t.id)).toEqual(['mine'])
+})
+
+// ---- T-858: deep-link board filter params -----------------------------------------------------------------------------
+
+test('parseBoardSearch parses repeated and comma-separated `state` values into `states`', () => {
+  expect(parseBoardSearch({ state: ['doing', 'blocked'] })).toEqual({ states: ['doing', 'blocked'] })
+  expect(parseBoardSearch({ state: 'doing,blocked' })).toEqual({ states: ['doing', 'blocked'] })
+  expect(parseBoardSearch({ state: ['doing,review', 'blocked'] })).toEqual({ states: ['doing', 'review', 'blocked'] })
+})
+
+test('parseBoardSearch parses `owner` (single, repeated, comma-separated) and normalizes bare agent names', () => {
+  expect(parseBoardSearch({ owner: 'frontend' })).toEqual({ owners: ['agent:frontend'] })
+  expect(parseBoardSearch({ owner: 'agent:frontend' })).toEqual({ owners: ['agent:frontend'] })
+  expect(parseBoardSearch({ owner: 'user' })).toEqual({ owners: ['user'] })
+  expect(parseBoardSearch({ owner: 'you' })).toEqual({ owners: ['user'] })
+  expect(parseBoardSearch({ owner: ['frontend', 'user'] })).toEqual({ owners: ['agent:frontend', 'user'] })
+  expect(parseBoardSearch({ owner: 'frontend,qa' })).toEqual({ owners: ['agent:frontend', 'agent:qa'] })
+})
+
+test('parseBoardSearch parses `item` and applyFilters narrows tasks to that item', () => {
+  expect(parseBoardSearch({ item: '01a27758-e599-70f1-a9d3-a2985edf273d' })).toEqual({
+    item: '01a27758-e599-70f1-a9d3-a2985edf273d',
+  })
+  const rows = [
+    task({ id: 'i1', item: 'item-a' }),
+    task({ id: 'i2', item: 'item-b' }),
+    task({ id: 'i3', item: null }),
+  ]
+  expect(applyFilters(rows, { item: 'item-a' }, byId(rows)).map((t) => t.id)).toEqual(['i1'])
+  expect(filterCount({ item: 'item-a' })).toBe(1)
+})
+
+test('parseBoardSearch parses `blocked` (true -> blocked: true, false -> unblocked: true) and applyFilters matches blocked tasks', () => {
+  expect(parseBoardSearch({ blocked: true })).toEqual({ blocked: true })
+  expect(parseBoardSearch({ blocked: 'true' })).toEqual({ blocked: true })
+  expect(parseBoardSearch({ blocked: false })).toEqual({ unblocked: true })
+  expect(parseBoardSearch({ blocked: 'false' })).toEqual({ unblocked: true })
+  expect(ids({ blocked: true })).toEqual(['blocked-person', 'blocked-task', 'todo-open'])
+  expect(filterCount({ blocked: true })).toBe(1)
+})
+
+test('parseBoardSearch parses `include-done` and `include-cancelled` into states and cancelled', () => {
+  expect(parseBoardSearch({ 'include-done': false })).toEqual({
+    states: ['backlog', 'todo', 'doing', 'review', 'blocked'],
+  })
+  expect(parseBoardSearch({ 'include-done': true })).toEqual({})
+  expect(parseBoardSearch({ state: ['doing', 'blocked'], 'include-done': true })).toEqual({
+    states: ['doing', 'blocked', 'done'],
+  })
+  expect(parseBoardSearch({ state: ['doing', 'done'], 'include-done': false })).toEqual({
+    states: ['doing'],
+  })
+  expect(parseBoardSearch({ 'include-cancelled': true })).toEqual({ cancelled: true })
+  expect(parseBoardSearch({ state: ['doing'], 'include-cancelled': true })).toEqual({
+    cancelled: true,
+    states: ['doing', 'cancelled'],
+  })
+  expect(parseBoardSearch({ 'include-cancelled': false, cancelled: true })).toEqual({})
+})
+
+test('parseBoardSearch warns on unknown params and keeps them in the returned search without persisting them to storage', () => {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  try {
+    const parsed = parseBoardSearch({ project: 'Theuth', mystery: 'abc', mock: '1' })
+    expect(parsed).toEqual({ project: 'Theuth', mystery: 'abc', mock: '1' })
+    expect(warn).toHaveBeenCalled()
+
+    const s = store()
+    rememberBoard(parsed, s)
+    expect(JSON.parse(s.map.get(BOARD_KEY) ?? '{}')).toEqual({ project: 'Theuth' })
+  } finally {
+    warn.mockRestore()
+  }
 })

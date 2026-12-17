@@ -5,10 +5,8 @@
  *   globalThis.theuthMermaid.call(line: string) → Promise<string>
  *
  * `line` is a `MermaidRequest` JSON line (protocol.ts); the result is the `MermaidResponse` line, or a
- * `ParserErrorResponse` line for a malformed request. Only `mermaid.parse` runs. mermaid's module body is
- * DOM-free (every DOM touch is `typeof document`-guarded); the one DOM user on the parse path, DOMPurify
- * (`sanitizeText`), is aliased to an identity shim at bundle time (`src/inproc/dompurify-shim.ts`) — nothing
- * is rendered, so nothing needs sanitising.
+ * `ParserErrorResponse` line for a malformed request. Only `mermaid.parse` runs; mermaid 13's parse path is
+ * DOM-free (no DOMPurify, no layout engine), and nothing is rendered.
  */
 import mermaid from "mermaid";
 import { answer, MERMAID_CONFIG } from "./mermaid-core.ts";

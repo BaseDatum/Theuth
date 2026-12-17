@@ -19,6 +19,7 @@ import {
   useDictionary,
   useExtension,
   useExtensionState,
+  usePortalElement,
 } from '@blocknote/react'
 import { BlockNoteView } from '@blocknote/shadcn'
 import '@blocknote/shadcn/style.css'
@@ -147,15 +148,20 @@ function DragHandle() {
   const Components = useComponentsContext()!
   const dict = useDictionary()
   const sideMenu = useExtension(SideMenuExtension)
-  const block = useExtensionState(SideMenuExtension, { selector: (s) => s?.block })
-  if (!block) return null
+  const portalElement = usePortalElement()
+  const blockId = useExtensionState(SideMenuExtension, { selector: (s) => s?.blockId })
+  if (blockId === undefined) return null
   return (
-    <Components.Generic.Menu.Root onOpenChange={(open: boolean) => (open ? sideMenu.freezeMenu() : sideMenu.unfreezeMenu())} position="left">
+    <Components.Generic.Menu.Root
+      onOpenChange={(open: boolean) => (open ? sideMenu.freezeMenu() : sideMenu.unfreezeMenu())}
+      position="left"
+      portalElement={portalElement}
+    >
       <Components.Generic.Menu.Trigger>
         <Components.SideMenu.Button
           label={dict.side_menu.drag_handle_label}
           draggable
-          onDragStart={(e) => sideMenu.blockDragStart(e, block)}
+          onDragStart={(e) => sideMenu.blockDragStart(e, blockId)}
           onDragEnd={sideMenu.blockDragEnd}
           className="bn-button"
           icon={<GripVertical className="size-5" data-test="dragHandle" />}
@@ -180,7 +186,7 @@ function DragHandle() {
 function CellItems() {
   const Components = useComponentsContext()!
   const editor = useBlockNoteEditor()
-  const block = useExtensionState(SideMenuExtension, { selector: (s) => s?.block })
+  const block = useExtensionState(SideMenuExtension, { editor, selector: (s) => (s ? editor.getBlock(s.blockId) : undefined) })
   if (!block || block.type !== 'codeBlock' || !editor.isEditable) return null
   const code = { id: block.id, props: { language: String(block.props.language ?? '') }, content: block.content }
   const text = Array.isArray(block.content) ? block.content.map((c) => ('text' in c ? c.text : '')).join('') : ''
@@ -200,7 +206,8 @@ function CellItems() {
 
 /** The default side menu, except on the frontmatter block: no drag handle, no block menu, no "+" (59 §4.5). The block menu adds the cell toggle (171 §4.2). */
 function DocSideMenu(props: SideMenuProps) {
-  const type = useExtensionState(SideMenuExtension, { selector: (s) => s?.block?.type })
+  const editor = useBlockNoteEditor()
+  const type: string | undefined = useExtensionState(SideMenuExtension, { editor, selector: (s) => (s ? editor.getBlock(s.blockId)?.type : undefined) })
   return type === 'frontmatter' ? null : (
     <SideMenu {...props}>
       <AddBlockButton />

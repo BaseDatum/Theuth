@@ -127,24 +127,35 @@ test('one row per node: every state of the list, each with only the controls it 
     'phone:store',
     'lab:offline',
   ])
-  // The local row leads, says so, and has the version, the chip and a real, named button.
+  // The latest release heads the table; the local row leads, says so, and has the version and a real, named button.
+  expect(document.querySelector('[data-latest-release]')?.textContent).toBe('Latest release: v2.44.2')
   expect(rowOf('self').textContent).toContain('this machine')
-  expect(rowOf('self').textContent).toContain('v2.44.1')
-  expect(rowOf('self').textContent).toContain('v2.44.2 available')
+  expect(rowOf('self').querySelector('[data-node-version]')?.textContent).toBe('v2.44.1')
   const update = document.querySelector<HTMLButtonElement>('button[aria-label="Update mac-studio"]')!
   expect(update.tagName).toBe('BUTTON')
-  expect(update.textContent).toBe('Update')
+  expect(update.textContent).toBe('Update to v2.44.2')
   expect(update.className).toContain('pointer-coarse:min-h-11')
-  expect(rowOf('self').textContent).toContain('Installs v2.44.2 and restarts the node.')
-  // Peers: a button each for the updatable ones, none for the rest.
-  expect([...document.querySelectorAll('button')].map((b) => b.getAttribute('aria-label'))).toEqual(['Update mac-studio', 'Update edge-1'])
+  expect(update.title).toBe('Installs v2.44.2 and restarts the node.')
+  // Peers: a button each for the updatable ones, the container's pull command, none for the rest; one "all" for the two.
+  expect([...document.querySelectorAll('button')].map((b) => b.getAttribute('aria-label'))).toEqual([
+    'Update all that can',
+    'Update mac-studio',
+    'Update edge-1',
+    'Copy pull command for edge-2',
+  ])
   expect(rowOf('box').textContent).toContain('Up to date')
-  expect(rowOf('ct').textContent).toContain(REASON)
-  expect(rowOf('lab').textContent).toContain('Offline')
+  // "How it updates" in plain words; the engine's own reason is the tooltip.
+  const how = (peer: string) => rowOf(peer).querySelector<HTMLElement>('[data-how]')!
+  expect(how('self').textContent).toBe('Updates from here, then restarts')
+  expect(how('ct').textContent).toBe('Container image: redeploy it')
+  expect(how('ct').title).toBe(REASON)
+  expect(how('lab').textContent).toBe("Checks when it's back")
+  expect(rowOf('lab').textContent).toContain('offline')
+  expect(rowOf('lab').className).toContain('opacity-60')
   expect(rowOf('lab').querySelector('[role="alert"]')).toBeNull()
-  expect(rowOf('phone').textContent).toContain(STORE_TEXT)
-  // A node's text wraps instead of widening the row (390 px): every flex child that carries text may shrink.
-  for (const col of document.querySelectorAll('[data-node-update] > div')) expect(col.className).toContain('min-w-0')
+  expect(how('phone').textContent).toBe(STORE_TEXT)
+  // A node's text truncates instead of widening the row (390 px): the grid's text columns may shrink to nothing.
+  for (const row of document.querySelectorAll('[data-node-update] > div:first-child')) expect(row.className).toContain('minmax(0,1fr)')
   expect(api.node_update_status_all).toHaveBeenCalledOnce()
 })
 
@@ -242,7 +253,8 @@ test('a refusal from a viewer who is not the owner hides every control and says 
   expect(document.body.textContent).not.toContain(OWNER_ONLY)
   await press('Update edge-1')
   await flush(0)
-  expect(document.querySelectorAll('button')).toHaveLength(0)
+  // Only the clipboard helper for the container is left: it changes nothing on any node.
+  expect([...document.querySelectorAll('button')].map((b) => b.getAttribute('aria-label'))).toEqual(['Copy pull command for edge-2'])
   expect(document.body.textContent).toContain(OWNER_ONLY)
   // Version and badge stay; the refused call left no window and no error row behind.
   expect(rowOf('edge').textContent).toContain('v2.44.1')
@@ -315,7 +327,7 @@ test('a node that is applied and waiting offers Restart now: the same verb, once
   const applied = node({ peer: 'edge', name: 'edge-1', state: 'applied', applied: true })
   api.node_update_status_all.mockImplementation(async () => [SELF, applied])
   await mount()
-  expect(rowOf('edge').textContent).toContain('v2.44.2')
+  expect(document.querySelector('button[aria-label="Restart now edge-1"]')?.getAttribute('title')).toBe('v2.44.2 is installed; restarting the node finishes the update.')
   expect(document.querySelector('button[aria-label="Update edge-1"]')).toBeNull()
   await press('Restart now edge-1')
   expect(api.engine_call).toHaveBeenCalledWith('edge', 'update_apply', {})
@@ -331,4 +343,35 @@ test('an engine without node_update_status_all shows no section', async () => {
   } finally {
     useConnection.getState().setDiscovery({ ...disconnected(), phase: 'legacy' })
   }
+})
+
+test('a mesh that agrees with itself but is behind the latest release is not green; Update all that can presses each Update, this node last', async () => {
+  const tauri = 'update_apply is disabled in the desktop app bundle (Tauri owns updates)'
+  api.node_update_status_all.mockImplementation(async () => [
+    node({ peer: 'self', name: 'mac-studio', current_version: '2.48.0', latest_version: null, can_update: true, install_kind: 'homebrew_cli' }),
+    node({ peer: 'edge', name: 'edge-1', current_version: '2.48.0', latest_version: '2.49.1', state: 'available' }),
+    node({ peer: 'box', name: 'build-box', current_version: '2.48.0', latest_version: null }),
+    node({ peer: 'p50', name: 'P50', current_version: '2.48.0', latest_version: null, can_update: false, reason: tauri, install_kind: 'windows' }),
+  ])
+  await mount()
+  expect(document.querySelector('[data-latest-release]')?.textContent).toBe('Latest release: v2.49.1')
+  // Nobody is "Up to date": the three that can update say so with a button, the desktop app on P50 says where it updates.
+  expect(document.querySelector('[data-node-updates]')!.textContent).not.toContain('Up to date')
+  expect(['self', 'edge', 'box'].map(kind)).toEqual(['available', 'available', 'available'])
+  expect(rowOf('p50').querySelector('[data-how]')?.textContent).toBe('The desktop app updates itself on P50')
+  expect(rowOf('p50').textContent).toContain('Update on P50')
+
+  const order: string[] = []
+  api.engine_call.mockImplementation(async (peer: string) => {
+    order.push(peer)
+    return APPLIED
+  })
+  api.update_apply.mockImplementation(async () => {
+    order.push('self')
+    return APPLIED
+  })
+  await press('Update all that can')
+  await flush(0)
+  expect(order).toEqual(['box', 'edge', 'self'])
+  expect(api.engine_call).not.toHaveBeenCalledWith('p50', expect.anything(), expect.anything())
 })

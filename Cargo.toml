@@ -245,8 +245,8 @@ hmac = "0.13"
 hex = "0.4"  # digest 0.11 outputs (hybrid-array) have no `LowerHex`
 blake3 = "1.8.7"  # 199 (D9): contact-file digests; already built for iroh
 # Documents (design doc 59): `yrs` = the Yjs-compatible CRDT the harness holds as authority; `sync` = y-protocols
-# awareness. Pinned exactly: the desktop and helper pin `yjs` 13.6.32, and the two must agree on the wire.
-yrs = { version = "=0.28.0", features = ["sync"] }
+# awareness. Pinned exactly: the desktop and helper pin `yjs` 13.6.33, and the two must agree on the wire.
+yrs = { version = "=0.28.2", features = ["sync"] }
 nucleo = "0.5"  # fzf/helix fuzzy scoring for session search (design doc 26)
 base64 = "0.23"
 serde = { version = "1", features = ["derive", "rc"] }
@@ -341,6 +341,7 @@ flate2 = "1"  # 38: gzip sitemaps
 encoding_rs = "0.8"  # 122 D3: charset decoding of legacy-encoded pages (already transitive via reqwest/anydoc)
 # Documents as Markdown (design doc 20): PDF/Office/ODF/RTF/EPUB, pure Rust, no external binaries.
 anydoc = "0.2"
+pdf-inspector = "1.25"  # grep's document mode: per-page PDF text (the same reader anydoc uses)
 # Email conversion (doc-convert): MIME/.eml/.mbox via mail-parser, Outlook .msg OLE2/MAPI via cfb.
 mail-parser = { version = "0.11", features = ["full_encoding"] }
 cfb = "0.14"

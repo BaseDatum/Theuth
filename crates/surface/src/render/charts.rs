@@ -5,7 +5,7 @@
 use std::fmt::Write as _;
 
 use markdown::Line;
-use unicode_width::UnicodeWidthStr;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::{BOLD, DIM, PLAIN, bar, span, sparkline};
 use crate::spec::*;
@@ -14,10 +14,22 @@ use crate::validate::iso_datetime;
 /// One glyph run per series (`▓ ▒ ░ …`), cycling past eight.
 const SERIES_GLYPHS: [char; 8] = ['▓', '▒', '░', '█', '▚', '▞', '▙', '▟'];
 const UNBOUNDED_CELLS: usize = 30;
+/// Fewest bar cells a bounded row keeps.
+const MIN_CELLS: usize = 10;
 
-/// `Name: title — 2 series` / `Name: 6 tasks` (dim).
-fn header(name: &str, title: Option<&str>, n: usize, one: &str, many: &str) -> Line {
-    vec![span(describe(name, title, n, one, many), DIM)]
+/// `Name: title — 2 series` / `Name: 6 tasks` (dim), wrapped at `width` (0 = one line).
+fn header(
+    name: &str,
+    title: Option<&str>,
+    n: usize,
+    one: &str,
+    many: &str,
+    width: usize,
+) -> Vec<Line> {
+    super::wrap(&describe(name, title, n, one, many), width)
+        .into_iter()
+        .map(|l| vec![span(l, DIM)])
+        .collect()
 }
 
 /// The header text, shared with the markdown form and mirrored by `lib/diagram/chart/text.ts`.
@@ -51,12 +63,29 @@ fn cells(width: usize, fixed: usize) -> usize {
     if width == 0 {
         UNBOUNDED_CELLS
     } else {
-        width.saturating_sub(fixed).max(10)
+        width.saturating_sub(fixed).max(MIN_CELLS)
     }
 }
 
 fn padded(s: &str, to: usize) -> String {
     format!("{s}{}", " ".repeat(to.saturating_sub(s.width())))
+}
+
+/// Width of a label column: the widest label, narrowed so `rest` more columns still fit
+/// `width` (0 = unbounded). Labels wider than it are cut with `…` (`fitted`), so a narrow
+/// terminal keeps the chart instead of falling back to the source.
+fn label_cols(labels: impl Iterator<Item = usize>, width: usize, rest: usize) -> usize {
+    let widest = labels.max().unwrap_or(0);
+    if width == 0 {
+        widest
+    } else {
+        widest.min(width.saturating_sub(rest).max(3))
+    }
+}
+
+/// `s` cut to `to` columns with `…` and padded to them.
+fn fitted(s: &str, to: usize) -> String {
+    padded(&truncate(s, to), to)
 }
 
 fn cell(s: impl Into<String>, style: markdown::Style) -> Line {
@@ -67,22 +96,36 @@ fn cell(s: impl Into<String>, style: markdown::Style) -> Line {
 
 /// Rows per label, one glyph run per series, a legend line.
 pub(super) fn bar_chart(p: &BarChartProps, width: usize) -> Vec<Line> {
-    let mut out = vec![header(
+    let mut out = header(
         "BarChart",
         p.title.as_deref(),
         p.series.len(),
         "series",
         "series",
-    )];
+        width,
+    );
     let unit = p.unit.as_deref();
-    let lw = p.labels.iter().map(|l| l.width()).max().unwrap_or(0);
     if p.variant == Some(BarVariant::Dumbbell) && p.series.len() == 2 {
-        for (i, label) in p.labels.iter().enumerate() {
-            let (a, b) = (p.series[0].values[i], p.series[1].values[i]);
+        let rows: Vec<(String, String)> = (0..p.labels.len())
+            .map(|i| {
+                let (a, b) = (p.series[0].values[i], p.series[1].values[i]);
+                (
+                    format!("{} → {}", num(a), with_unit(b, unit)),
+                    format!("  ({:+})", num_signed(b - a)),
+                )
+            })
+            .collect();
+        let rw = rows.iter().map(|(v, d)| v.width() + d.width()).max();
+        let lw = label_cols(
+            p.labels.iter().map(|l| l.width()),
+            width,
+            rw.unwrap_or(0) + 2,
+        );
+        for (label, (v, d)) in p.labels.iter().zip(rows) {
             out.push(vec![
-                span(format!("{}  ", padded(label, lw)), PLAIN),
-                span(format!("{} → {}", num(a), with_unit(b, unit)), PLAIN),
-                span(format!("  ({:+})", num_signed(b - a)), DIM),
+                span(format!("{}  ", fitted(label, lw)), PLAIN),
+                span(v, PLAIN),
+                span(d, DIM),
             ]);
         }
     } else {
@@ -99,9 +142,14 @@ pub(super) fn bar_chart(p: &BarChartProps, width: usize) -> Vec<Line> {
         let scale = (0..p.labels.len())
             .map(|i| p.series.iter().map(|s| s.values[i].abs()).sum::<f64>())
             .fold(0.0, f64::max);
+        let lw = label_cols(
+            p.labels.iter().map(|l| l.width()),
+            width,
+            vw + 4 + MIN_CELLS,
+        );
         let n = cells(width, lw + vw + 4);
         for (i, label) in p.labels.iter().enumerate() {
-            let mut line = vec![span(format!("{}  ", padded(label, lw)), PLAIN)];
+            let mut line = vec![span(format!("{}  ", fitted(label, lw)), PLAIN)];
             let mut cum = 0.0;
             let mut drawn = 0;
             for (k, s) in p.series.iter().enumerate() {
@@ -153,13 +201,14 @@ fn legend(series: &[Series]) -> Line {
 
 /// Sparkline per series with first/last values; `slope` as `a  12 → 18  b`; `bump` as rank columns.
 pub(super) fn line_chart(p: &LineChartProps, width: usize) -> Vec<Line> {
-    let mut out = vec![header(
+    let mut out = header(
         "LineChart",
         p.title.as_deref(),
         p.series.len(),
         "series",
         "series",
-    )];
+        width,
+    );
     let unit = p.unit.as_deref();
     let nw = p.series.iter().map(|s| s.name.width()).max().unwrap_or(0);
     match p.variant {
@@ -204,12 +253,18 @@ pub(super) fn line_chart(p: &LineChartProps, width: usize) -> Vec<Line> {
                 })
                 .collect();
             let ew = ends.iter().map(|e| e.width()).max().unwrap_or(0);
+            let spark = p.labels.len().min(MIN_CELLS);
+            let nw = label_cols(
+                p.series.iter().map(|s| s.name.width()),
+                width,
+                ew + 4 + spark,
+            );
             let avail = cells(width, nw + ew + 4).max(2);
             let step = p.labels.len().div_ceil(avail).max(1);
             for (s, end) in p.series.iter().zip(&ends) {
                 let sampled: Vec<f64> = s.values.iter().copied().step_by(step).collect();
                 out.push(vec![
-                    span(format!("{}  ", padded(&s.name, nw)), PLAIN),
+                    span(format!("{}  ", fitted(&s.name, nw)), PLAIN),
                     span(sparkline(&sampled), PLAIN),
                     span(format!("  {end}"), PLAIN),
                 ]);
@@ -219,6 +274,11 @@ pub(super) fn line_chart(p: &LineChartProps, width: usize) -> Vec<Line> {
                     format!("{a} … {b}")
                 } else {
                     a.clone()
+                };
+                let caption = if width == 0 {
+                    caption
+                } else {
+                    truncate(&caption, width.saturating_sub(nw + 2).max(3))
                 };
                 out.push(vec![span(" ".repeat(nw + 2), PLAIN), span(caption, DIM)]);
             }
@@ -230,14 +290,15 @@ pub(super) fn line_chart(p: &LineChartProps, width: usize) -> Vec<Line> {
 // ------------------------------------------------------------ ScatterChart
 
 /// Table `label  x  y [size] [group]`.
-pub(super) fn scatter_chart(p: &ScatterChartProps) -> Vec<Line> {
-    let mut out = vec![header(
+pub(super) fn scatter_chart(p: &ScatterChartProps, width: usize) -> Vec<Line> {
+    let mut out = header(
         "ScatterChart",
         p.title.as_deref(),
         p.points.len(),
         "point",
         "points",
-    )];
+        width,
+    );
     let sized = p.points.iter().any(|pt| pt.size.is_some());
     let groups = p.groups.as_deref().filter(|g| !g.is_empty());
     let group_label = |id: &str| -> String {
@@ -283,14 +344,15 @@ pub(super) fn scatter_chart(p: &ScatterChartProps) -> Vec<Line> {
 // -------------------------------------------------------------- RadarChart
 
 /// Table `axis  s1  s2`, `max` in the header.
-pub(super) fn radar_chart(p: &RadarChartProps) -> Vec<Line> {
-    let mut out = vec![header(
+pub(super) fn radar_chart(p: &RadarChartProps, width: usize) -> Vec<Line> {
+    let mut out = header(
         "RadarChart",
         p.title.as_deref(),
         p.series.len(),
         "series",
         "series",
-    )];
+        width,
+    );
     let axis_head = match p.max {
         Some(m) => format!("axis (max {})", num(m)),
         None => "axis".to_owned(),
@@ -331,14 +393,15 @@ fn is_total(s: &WaterfallStep) -> bool {
 }
 
 /// Table `step  Δ  running total`, totals bold.
-pub(super) fn waterfall(p: &WaterfallProps) -> Vec<Line> {
-    let mut out = vec![header(
+pub(super) fn waterfall(p: &WaterfallProps, width: usize) -> Vec<Line> {
+    let mut out = header(
         "Waterfall",
         p.title.as_deref(),
         p.steps.len(),
         "step",
         "steps",
-    )];
+        width,
+    );
     let unit = p.unit.as_deref();
     let totals = running_total(&p.steps);
     let head = vec![cell("step", BOLD), cell("Δ", BOLD), cell("total", BOLD)];
@@ -372,15 +435,15 @@ fn conversion(stages: &[FunnelStage], i: usize) -> Option<String> {
 
 /// Rows `label  value  ████░░  25%`, bars proportional to the largest value (equal without values).
 pub(super) fn funnel(p: &FunnelProps, width: usize) -> Vec<Line> {
-    let mut out = vec![header(
+    let mut out = header(
         "Funnel",
         p.title.as_deref(),
         p.stages.len(),
         "stage",
         "stages",
-    )];
+        width,
+    );
     let unit = p.unit.as_deref();
-    let lw = p.stages.iter().map(|s| s.label.width()).max().unwrap_or(0);
     let values: Vec<String> = p
         .stages
         .iter()
@@ -399,13 +462,19 @@ pub(super) fn funnel(p: &FunnelProps, width: usize) -> Vec<Line> {
         .map(|n| n.width() + 2)
         .max()
         .unwrap_or(0);
-    let n = cells(width, lw + vw + pw + nw + if vw > 0 { 6 } else { 4 });
+    let gaps = if vw > 0 { 6 } else { 4 };
+    let lw = label_cols(
+        p.stages.iter().map(|s| s.label.width()),
+        width,
+        vw + pw + nw + gaps + MIN_CELLS,
+    );
+    let n = cells(width, lw + vw + pw + nw + gaps);
     for (i, s) in p.stages.iter().enumerate() {
         let frac = match s.value {
             Some(v) if max > 0.0 => (v / max).clamp(0.0, 1.0),
             _ => 1.0,
         };
-        let mut line = vec![span(format!("{}  ", padded(&s.label, lw)), PLAIN)];
+        let mut line = vec![span(format!("{}  ", fitted(&s.label, lw)), PLAIN)];
         if vw > 0 {
             line.push(span(format!("{}  ", padded(&values[i], vw)), PLAIN));
         }
@@ -467,13 +536,14 @@ fn end_of(end: &str) -> Option<f64> {
 
 /// `label  2026-10-01 → 10-14  ▓▓▓▓░░░░` on one scale fitted to the width; `│` the today column.
 pub(super) fn gantt(p: &GanttProps, width: usize) -> Vec<Line> {
-    let mut out = vec![header(
+    let mut out = header(
         "Gantt",
         p.title.as_deref(),
         p.tasks.len(),
         "task",
         "tasks",
-    )];
+        width,
+    );
     let starts: Vec<f64> = p.tasks.iter().filter_map(|t| day_of(&t.start)).collect();
     let ends: Vec<f64> = p.tasks.iter().filter_map(|t| end_of(&t.end)).collect();
     let lo = starts.iter().copied().fold(f64::INFINITY, f64::min);
@@ -481,13 +551,18 @@ pub(super) fn gantt(p: &GanttProps, width: usize) -> Vec<Line> {
     let span_days = (hi - lo).max(1.0);
     let grouped = p.tasks.iter().any(|t| t.group.is_some());
     let indent = if grouped { 2 } else { 0 };
-    let lw = p.tasks.iter().map(|t| t.label.width()).max().unwrap_or(0);
     let dates: Vec<String> = p
         .tasks
         .iter()
         .map(|t| date_span(&t.start, &t.end))
         .collect();
     let dw = dates.iter().map(|d| d.width()).max().unwrap_or(0);
+    let lw = label_cols(
+        p.tasks.iter().map(|t| t.label.width()),
+        width,
+        // The two `  ` separators; `cells` reserves a spare two that the trimmed bar row never uses.
+        indent + dw + 4 + MIN_CELLS,
+    );
     let n = cells(width, indent + lw + dw + 6);
     let col = |day: f64| -> usize { (((day - lo) / span_days) * n as f64).floor() as usize };
     let today = p.today.as_deref().and_then(day_of).map(col);
@@ -525,7 +600,7 @@ pub(super) fn gantt(p: &GanttProps, width: usize) -> Vec<Line> {
         let text: String = cells.into_iter().collect::<String>().trim_end().to_owned();
         out.push(vec![
             span(
-                format!("{}{}  ", " ".repeat(indent), padded(&t.label, lw)),
+                format!("{}{}  ", " ".repeat(indent), fitted(&t.label, lw)),
                 PLAIN,
             ),
             span(format!("{}  ", padded(date, dw)), DIM),
@@ -555,16 +630,20 @@ pub(crate) fn quadrant_of(x: f64, y: f64) -> usize {
     usize::from(x >= 0.5) + 2 * usize::from(y < 0.5)
 }
 
+/// `s` cut to at most `to` columns, ending in `…` when cut.
 fn truncate(s: &str, to: usize) -> String {
     if s.width() <= to {
         return s.to_owned();
     }
     let mut out = String::new();
+    let mut w = 0;
     for c in s.chars() {
-        if out.width() + 2 > to {
+        let cw = c.width().unwrap_or(0);
+        if w + cw + 1 > to {
             break;
         }
         out.push(c);
+        w += cw;
     }
     out.push('…');
     out
@@ -572,13 +651,14 @@ fn truncate(s: &str, to: usize) -> String {
 
 /// A 2×2 box-drawing grid listing the items of each quadrant; the axis labels as the caption.
 pub(super) fn quadrant(p: &QuadrantProps, width: usize) -> Vec<Line> {
-    let mut out = vec![header(
+    let mut out = header(
         "Quadrant",
         p.title.as_deref(),
         p.items.len(),
         "item",
         "items",
-    )];
+        width,
+    );
     const NAMES: [&str; 4] = ["top-left", "top-right", "bottom-left", "bottom-right"];
     let names: Vec<&str> = match p.quadrants.as_deref() {
         Some(q) if q.len() == 4 => q.iter().map(String::as_str).collect(),
@@ -907,7 +987,7 @@ mod tests {
             running_total(&p.steps),
             [100.0, 112.0, 107.0, 107.0, 111.0, 111.0]
         );
-        let lines = waterfall(&p);
+        let lines = waterfall(&p, 0);
         assert_eq!(
             plain_text(&lines[..1]),
             "Waterfall: Headcount 2026 — 6 steps"
@@ -978,6 +1058,33 @@ mod tests {
                 .iter()
                 .all(|l| l.iter().map(|s| s.text.width()).sum::<usize>() <= 60)
         );
+    }
+
+    /// 12 long category labels (the 2026-12-17 report): at any terminal width the chart is
+    /// drawn, never the source fallback — labels and the title give way, the bars stay.
+    #[test]
+    fn long_labels_give_way_on_narrow_terminals() {
+        let body = r#"{"root":"b","elements":{"b":{"type":"BarChart","props":{"title":"File types by category (top 12 of 26)","labels":["Office & docs","3D meshes","Data & DBs","Images","Electronics/EDA","Firmware","Diagrams","Simulation","Point clouds","ML models","Mail/calendar","Audio/video"],"series":[{"name":"Formats","values":[19,14,12,11,10,8,7,7,7,7,6,6]}]}}}}"#;
+        let spec = parse(body).expect("valid").spec;
+        for width in [24, 28, 40, 60, 100] {
+            let lines = crate::render::spec_lines(&spec, width)
+                .unwrap_or_else(|| panic!("falls back to the source at {width} columns"));
+            let text = plain_text(&lines);
+            assert!(text.contains("Electro"), "{width}: {text}");
+            assert!(text.contains('▓'), "{width}: {text}");
+            assert_eq!(
+                lines
+                    .iter()
+                    .filter(|l| plain_text(std::slice::from_ref(*l)).ends_with("  19"))
+                    .count(),
+                1,
+                "{width}: {text}"
+            );
+        }
+        let wide = plain_text(&crate::render::spec_lines(&spec, 100).unwrap());
+        assert!(wide.contains("Electronics/EDA  ▓"), "{wide}");
+        let narrow = plain_text(&crate::render::spec_lines(&spec, 28).unwrap());
+        assert!(narrow.contains("Electronics…  ▓"), "{narrow}");
     }
 
     #[test]
