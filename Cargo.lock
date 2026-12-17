@@ -684,7 +684,7 @@ version = "1.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "40c48f72fd53cd289104fc64099abca73db4166ad86ea0b4341abe65af83dadc"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -695,7 +695,7 @@ checksum = "291e6a250ff86cd4a820112fb8898808a366d8f9f58ce16d1f538353ad55747d"
 dependencies = [
  "anstyle",
  "once_cell_polyfill",
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -827,7 +827,7 @@ dependencies = [
  "objc2-foundation",
  "parking_lot 0.12.5",
  "percent-encoding",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
  "x11rb 0.13.2",
 ]
 
@@ -1138,7 +1138,7 @@ dependencies = [
  "url",
  "uuid",
  "wire",
- "zip 9.2.2",
+ "zip 9.5.1",
 ]
 
 [[package]]
@@ -3833,7 +3833,7 @@ dependencies = [
  "tokenizers",
  "yoke",
  "zerocopy",
- "zip 9.2.2",
+ "zip 9.5.1",
 ]
 
 [[package]]
@@ -3914,7 +3914,7 @@ dependencies = [
  "maybe-owned",
  "rustix 1.1.5",
  "rustix-linux-procfs",
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
  "winx",
 ]
 
@@ -4592,7 +4592,7 @@ version = "3.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "faf9468729b8cbcea668e36183cb69d317348c2e08e994829fb56ebfdfbaac34"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -4831,6 +4831,15 @@ name = "constant_time_eq"
 version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3d52eff69cd5e647efe296129160853a42795992097e8af39800e1060caeea9b"
+
+[[package]]
+name = "constant_time_eq"
+version = "0.6.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "144e7f1de087984240b7816d47f698b414979faa6f40839c5b86d6bd47db57b7"
+dependencies = [
+ "rustversion",
+]
 
 [[package]]
 name = "convert_case"
@@ -5609,7 +5618,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c54e03a951783e8b327515db3f2a2fd0e3bed362a96b066f341ce66ed49b4ead"
 dependencies = [
  "data-encoding",
- "syn 3.0.9",
+ "syn 1.0.109",
 ]
 
 [[package]]
@@ -6333,7 +6342,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users 0.5.3",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -7169,7 +7178,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -7763,6 +7772,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "font-types"
+version = "0.12.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "835ae9d781464a79026cde387f9cbc650c9a4909d7cf7e658b127e3c35d2f35d"
+dependencies = [
+ "bytemuck",
+]
+
+[[package]]
 name = "fontconfig-parser"
 version = "0.5.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7892,6 +7910,22 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "formats-drawio"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "flate2",
+ "formats",
+ "misterdiagram-engine",
+ "misterdiagram-model",
+ "percent-encoding",
+ "regex",
+ "roxmltree 0.21.2",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -8464,7 +8498,7 @@ dependencies = [
  "libc",
  "log",
  "rustversion",
- "windows-link 0.2.1",
+ "windows-link 0.1.3",
  "windows-result 0.4.1",
 ]
 
@@ -8679,7 +8713,7 @@ dependencies = [
  "gobject-sys 0.22.9",
  "libc",
  "system-deps 9.0.1",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -8991,7 +9025,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7518b930f6aeb75e871d32ce873c2ae46e35cef19b5a0b039d4337f651d897cd"
 dependencies = [
  "bstr 1.13.1",
- "hashbrown 0.17.1",
+ "hashbrown 0.15.5",
 ]
 
 [[package]]
@@ -9613,6 +9647,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "glifo"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "282a26c1e23de04bdab3e34a21b6f877a479b96737792516b9b8b8f69b6661be"
+dependencies = [
+ "bytemuck",
+ "foldhash 0.2.0",
+ "hashbrown 0.17.1",
+ "log",
+ "peniko",
+ "png",
+ "skrifa 0.44.0",
+ "smallvec",
+ "vello_common 0.2.0",
+]
+
+[[package]]
 name = "glob"
 version = "0.3.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10111,6 +10162,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "harfrust"
+version = "0.13.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "948d0741125ba89cd3e1c23e5642415b6ade7e1d29d67ba25fb925b533e989d6"
+dependencies = [
+ "bitflags 2.13.2",
+ "bytemuck",
+ "once_cell",
+ "read-fonts 0.43.3",
+ "smallvec",
+]
+
+[[package]]
 name = "hash32"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10284,7 +10348,7 @@ dependencies = [
  "image",
  "kurbo",
  "pic-scale",
- "vello_cpu",
+ "vello_cpu 0.0.8",
 ]
 
 [[package]]
@@ -14896,6 +14960,183 @@ dependencies = [
 ]
 
 [[package]]
+name = "misterdiagram-color"
+version = "0.1.0-beta.9"
+source = "git+https://github.com/MisterDiagram/MisterDiagram?rev=cb880975059ceb4fde8cff76ff775035fcdb59c9#cb880975059ceb4fde8cff76ff775035fcdb59c9"
+dependencies = [
+ "serde",
+]
+
+[[package]]
+name = "misterdiagram-engine"
+version = "0.1.0-beta.9"
+source = "git+https://github.com/MisterDiagram/MisterDiagram?rev=cb880975059ceb4fde8cff76ff775035fcdb59c9#cb880975059ceb4fde8cff76ff775035fcdb59c9"
+dependencies = [
+ "image",
+ "kurbo",
+ "log",
+ "misterdiagram-export",
+ "misterdiagram-geom",
+ "misterdiagram-model",
+ "misterdiagram-opc",
+ "misterdiagram-render",
+ "misterdiagram-route",
+ "misterdiagram-sheet",
+ "misterdiagram-text",
+ "misterdiagram-theme",
+ "misterdiagram-vsdx",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "zip 9.5.1",
+]
+
+[[package]]
+name = "misterdiagram-export"
+version = "0.1.0-beta.9"
+source = "git+https://github.com/MisterDiagram/MisterDiagram?rev=cb880975059ceb4fde8cff76ff775035fcdb59c9#cb880975059ceb4fde8cff76ff775035fcdb59c9"
+dependencies = [
+ "image",
+ "kurbo",
+ "misterdiagram-color",
+ "misterdiagram-geom",
+ "misterdiagram-model",
+ "misterdiagram-opc",
+ "misterdiagram-render",
+ "misterdiagram-sheet",
+ "misterdiagram-theme",
+ "misterdiagram-vsdx",
+ "sha2 0.10.9",
+]
+
+[[package]]
+name = "misterdiagram-fonts"
+version = "0.1.0-beta.9"
+source = "git+https://github.com/MisterDiagram/MisterDiagram?rev=cb880975059ceb4fde8cff76ff775035fcdb59c9#cb880975059ceb4fde8cff76ff775035fcdb59c9"
+dependencies = [
+ "harfrust",
+ "kurbo",
+ "log",
+ "skrifa 0.47.0",
+ "unicode-bidi",
+]
+
+[[package]]
+name = "misterdiagram-geom"
+version = "0.1.0-beta.9"
+source = "git+https://github.com/MisterDiagram/MisterDiagram?rev=cb880975059ceb4fde8cff76ff775035fcdb59c9#cb880975059ceb4fde8cff76ff775035fcdb59c9"
+dependencies = [
+ "kurbo",
+ "serde",
+]
+
+[[package]]
+name = "misterdiagram-model"
+version = "0.1.0-beta.9"
+source = "git+https://github.com/MisterDiagram/MisterDiagram?rev=cb880975059ceb4fde8cff76ff775035fcdb59c9#cb880975059ceb4fde8cff76ff775035fcdb59c9"
+dependencies = [
+ "chrono",
+ "misterdiagram-color",
+ "misterdiagram-geom",
+ "serde",
+ "uuid",
+]
+
+[[package]]
+name = "misterdiagram-opc"
+version = "0.1.0-beta.9"
+source = "git+https://github.com/MisterDiagram/MisterDiagram?rev=cb880975059ceb4fde8cff76ff775035fcdb59c9#cb880975059ceb4fde8cff76ff775035fcdb59c9"
+dependencies = [
+ "log",
+ "quick-xml 0.41.0",
+ "thiserror 2.0.21",
+ "zip 9.5.1",
+]
+
+[[package]]
+name = "misterdiagram-render"
+version = "0.1.0-beta.9"
+source = "git+https://github.com/MisterDiagram/MisterDiagram?rev=cb880975059ceb4fde8cff76ff775035fcdb59c9#cb880975059ceb4fde8cff76ff775035fcdb59c9"
+dependencies = [
+ "base64 0.22.1",
+ "image",
+ "krilla",
+ "kurbo",
+ "misterdiagram-color",
+ "misterdiagram-fonts",
+ "misterdiagram-geom",
+ "misterdiagram-model",
+ "misterdiagram-sheet",
+ "misterdiagram-text",
+ "misterdiagram-theme",
+ "misterdiagram-vsdx",
+ "vello_common 0.2.0",
+ "vello_cpu 0.2.0",
+]
+
+[[package]]
+name = "misterdiagram-route"
+version = "0.1.0-beta.9"
+source = "git+https://github.com/MisterDiagram/MisterDiagram?rev=cb880975059ceb4fde8cff76ff775035fcdb59c9#cb880975059ceb4fde8cff76ff775035fcdb59c9"
+dependencies = [
+ "misterdiagram-geom",
+ "misterdiagram-model",
+ "misterdiagram-sheet",
+ "misterdiagram-text",
+ "misterdiagram-theme",
+ "misterdiagram-vsdx",
+]
+
+[[package]]
+name = "misterdiagram-sheet"
+version = "0.1.0-beta.9"
+source = "git+https://github.com/MisterDiagram/MisterDiagram?rev=cb880975059ceb4fde8cff76ff775035fcdb59c9#cb880975059ceb4fde8cff76ff775035fcdb59c9"
+dependencies = [
+ "misterdiagram-color",
+ "misterdiagram-geom",
+]
+
+[[package]]
+name = "misterdiagram-text"
+version = "0.1.0-beta.9"
+source = "git+https://github.com/MisterDiagram/MisterDiagram?rev=cb880975059ceb4fde8cff76ff775035fcdb59c9#cb880975059ceb4fde8cff76ff775035fcdb59c9"
+dependencies = [
+ "misterdiagram-color",
+ "misterdiagram-fonts",
+ "misterdiagram-geom",
+ "misterdiagram-model",
+ "unicode-bidi",
+ "unicode-linebreak",
+ "unicode-segmentation",
+]
+
+[[package]]
+name = "misterdiagram-theme"
+version = "0.1.0-beta.9"
+source = "git+https://github.com/MisterDiagram/MisterDiagram?rev=cb880975059ceb4fde8cff76ff775035fcdb59c9#cb880975059ceb4fde8cff76ff775035fcdb59c9"
+dependencies = [
+ "misterdiagram-color",
+ "misterdiagram-model",
+ "misterdiagram-opc",
+ "misterdiagram-sheet",
+]
+
+[[package]]
+name = "misterdiagram-vsdx"
+version = "0.1.0-beta.9"
+source = "git+https://github.com/MisterDiagram/MisterDiagram?rev=cb880975059ceb4fde8cff76ff775035fcdb59c9#cb880975059ceb4fde8cff76ff775035fcdb59c9"
+dependencies = [
+ "misterdiagram-color",
+ "misterdiagram-geom",
+ "misterdiagram-model",
+ "misterdiagram-opc",
+ "misterdiagram-sheet",
+ "quick-xml 0.41.0",
+ "thiserror 2.0.21",
+ "zip 9.5.1",
+]
+
+[[package]]
 name = "ml-dsa"
 version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -15493,7 +15734,7 @@ dependencies = [
  "png",
  "serde",
  "thiserror 2.0.21",
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -16226,7 +16467,7 @@ version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -19623,7 +19864,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -19947,6 +20188,39 @@ checksum = "c4ed38b89c2c77ff968c524145ad65fb010f38af5c7a224b53b81d47ac2daa81"
 dependencies = [
  "bytemuck",
  "font-types 0.11.3",
+]
+
+[[package]]
+name = "read-fonts"
+version = "0.41.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "046a7d674daf459825b32f5062056d6882db0d2f5a479fbd76ccfc870ac18709"
+dependencies = [
+ "bytemuck",
+ "font-types 0.12.7",
+ "once_cell",
+]
+
+[[package]]
+name = "read-fonts"
+version = "0.43.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "005c8acf251756c478b0bf402885bfd88a1476020c4c7e6060edc1aa68da38ea"
+dependencies = [
+ "bytemuck",
+ "font-types 0.12.7",
+ "once_cell",
+]
+
+[[package]]
+name = "read-fonts"
+version = "0.44.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d5a0cf4bb6cbce4c29756270d189a5e400ac05e91192161d83a0bcb6e68492e8"
+dependencies = [
+ "bytemuck",
+ "font-types 0.12.7",
+ "once_cell",
 ]
 
 [[package]]
@@ -21358,7 +21632,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -21448,7 +21722,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs 1.0.11",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -21676,7 +21950,7 @@ dependencies = [
  "update",
  "wire",
  "zeroize",
- "zip 9.2.2",
+ "zip 9.5.1",
 ]
 
 [[package]]
@@ -22369,7 +22643,7 @@ checksum = "609c5606d9d357b26e4ee1a7a01beac396628d0fa01ebbade2a09cefb88e65af"
 dependencies = [
  "fastrand",
  "tempfile",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -23438,6 +23712,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "skrifa"
+version = "0.44.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "819ab7d62b1d3e72d9d9dea5650bac30424f9111364bb94928dbf5ecad1baa68"
+dependencies = [
+ "bytemuck",
+ "read-fonts 0.41.0",
+]
+
+[[package]]
+name = "skrifa"
+version = "0.47.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "526e654b303ff4ad73a5a40b25de2b3ce3d039c5e3b6da5f89ae6e57004cb40f"
+dependencies = [
+ "bytemuck",
+ "read-fonts 0.44.0",
+]
+
+[[package]]
 name = "slab"
 version = "0.4.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -23610,7 +23904,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -24129,7 +24423,7 @@ dependencies = [
  "cfg-if",
  "libc",
  "psm",
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -24404,7 +24698,7 @@ dependencies = [
  "tools",
  "tracing",
  "velato",
- "vello_cpu",
+ "vello_cpu 0.0.8",
  "vtracer",
 ]
 
@@ -25419,7 +25713,7 @@ dependencies = [
  "tokio",
  "url",
  "windows-sys 0.61.2",
- "zip 9.2.2",
+ "zip 9.5.1",
 ]
 
 [[package]]
@@ -25602,10 +25896,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix 1.1.5",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -25689,7 +25983,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "230a1b821ccbd75b185820a1f1ff7b14d21da1e442e22c0863ea5f08771a8874"
 dependencies = [
  "rustix 1.1.5",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -26686,7 +26980,7 @@ dependencies = [
  "png",
  "serde",
  "thiserror 2.0.21",
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -27618,7 +27912,7 @@ checksum = "f2f6fb2847f6742cd76af783a2a2c49e9375d0a111c7bef6f71cd9e738c72d6e"
 dependencies = [
  "memoffset",
  "tempfile",
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -27957,7 +28251,7 @@ dependencies = [
  "ts-rs",
  "url",
  "wire",
- "zip 9.2.2",
+ "zip 9.5.1",
 ]
 
 [[package]]
@@ -28322,16 +28616,45 @@ dependencies = [
 ]
 
 [[package]]
+name = "vello_common"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bbb2141a2bca6e6d598e471fd4d1d7eed8e020aad6a28187edda07f091a325dd"
+dependencies = [
+ "bytemuck",
+ "fearless_simd 0.4.1",
+ "guillotiere",
+ "log",
+ "peniko",
+ "png",
+ "smallvec",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "vello_cpu"
 version = "0.0.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6d8ded630e8316bb94a55881256506d1f3b9947b5f66db8a7d32ca7ba02decd0"
 dependencies = [
  "bytemuck",
- "glifo",
+ "glifo 0.1.1",
  "hashbrown 0.17.1",
  "png",
  "vello_common 0.0.8",
+]
+
+[[package]]
+name = "vello_cpu"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ace506ca414548966fcf3c283be94eb1cad8254de488791ee698bf438b0890a9"
+dependencies = [
+ "bytemuck",
+ "glifo 0.3.0",
+ "hashbrown 0.17.1",
+ "png",
+ "vello_common 0.2.0",
 ]
 
 [[package]]
@@ -29671,7 +29994,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -29692,7 +30015,7 @@ dependencies = [
  "objc2-foundation",
  "objc2-quartz-core",
  "raw-window-handle",
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
  "windows-version",
 ]
 
@@ -30331,7 +30654,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d6f32a0ff4a9f6f01231eb2059cc85479330739333e0e58cadf03b6af2cca10"
 dependencies = [
  "cfg-if",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -31319,10 +31642,11 @@ dependencies = [
 
 [[package]]
 name = "zip"
-version = "9.2.2"
+version = "9.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e408c6cc4699dd017d53dc080cd51c2cea2b5354af57a1479bd265ed42911487"
+checksum = "e3476fd497ac8af5b1ec7b51acab7bef380f7e8dd8e0487595bafd839417a302"
 dependencies = [
+ "constant_time_eq 0.6.2",
  "crc32fast",
  "flate2",
  "getrandom 0.4.3",
@@ -31332,6 +31656,7 @@ dependencies = [
  "nix 0.31.3",
  "typed-path 0.13.0",
  "windows-sys 0.61.2",
+ "zeroize",
  "zopfli",
 ]
 
