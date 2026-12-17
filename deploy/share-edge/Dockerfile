@@ -17,7 +17,7 @@
 # `cargo update --precise` pins that to 0.36.0, the version the vendored copy forks, with its `bundled`
 # SQLite (sqlx's feature). The edge does not use SQLCipher. The build then runs `--locked`.
 
-FROM --platform=$BUILDPLATFORM rust:1-bookworm AS build
+FROM --platform=$BUILDPLATFORM rust:1-trixie AS build
 ARG TARGETARCH
 # Cargo features of share-edge, e.g. `--build-arg FEATURES=k8s` (the edge manages its Ingresses; rwx-dev overlay).
 ARG FEATURES=""

@@ -15,7 +15,7 @@ extension KeyboardShortcuts.Name {
     static let voiceKey = Self("voiceKey")
     static let pointEscapeHeld = Self("pointEscapeHeld")
     /// ⎋ between press and send only — enabled/disabled per gesture.
-    static let pointEscape = Self("pointEscape", default: .init(.escape))
+    static let pointEscape = Self("pointEscape", initial: .init(.escape))
 }
 
 @MainActor private var pointAndSay: PointController?
