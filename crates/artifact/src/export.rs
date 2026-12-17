@@ -26,6 +26,10 @@ pub enum ExportFormat {
     Pdf,
     /// `.zip` bundle with PDF, rewritten Markdown, original images, rendered diagrams & tables, and a manifest.
     Bundle,
+    /// Word `.docx`: headings, lists, tables, code and links kept; diagrams and images as pictures.
+    Docx,
+    /// PowerPoint `.pptx`: a title slide, then one slide per `#`/`##` section.
+    Pptx,
 }
 
 /// A diagram the client rendered: the SVG of the `json-render` fence in block `id`.
@@ -978,10 +982,13 @@ impl State {
                 .export_bundle(m, scratch, snapshot_live, crate::MAX_BYTES)
                 .await;
         }
+        if matches!(m.format, ExportFormat::Docx | ExportFormat::Pptx) {
+            return self.export_office(m, scratch, snapshot_live).await;
+        }
         let (ext, content) = match m.format {
             ExportFormat::Markdown => ("md", m.markdown.clone()),
             ExportFormat::Pdf => ("pdf", self.print_source(&m, scratch, snapshot_live).await?),
-            ExportFormat::Bundle => unreachable!(),
+            ExportFormat::Bundle | ExportFormat::Docx | ExportFormat::Pptx => unreachable!(),
         };
         let Some(dest) = m.dest else {
             let args = ShowArgs {
@@ -1018,7 +1025,7 @@ impl State {
                     .map_err(|d| format!("compile failed\n{}", pdf::format_diags(&d)))?;
                 (out.pdf, Some(out.pages), out.warnings)
             }
-            ExportFormat::Bundle => unreachable!(),
+            ExportFormat::Bundle | ExportFormat::Docx | ExportFormat::Pptx => unreachable!(),
         };
         if let Some(parent) = dest.parent() {
             tokio::fs::create_dir_all(parent)
@@ -1034,6 +1041,105 @@ impl State {
             ..ExportResult::default()
         })
     }
+
+    /// Word / PowerPoint: the PDF print source (diagrams as pictures, note images resolved into
+    /// `scratch`), its pictures read back as PNG/JPEG (SVG rasterised) and handed to
+    /// [`office_export`] by the path the markdown names.
+    async fn export_office(
+        &self,
+        m: ExportDoc,
+        scratch: &Path,
+        snapshot_live: bool,
+    ) -> Result<ExportResult, String> {
+        let source = self.print_source(&m, scratch, snapshot_live).await?;
+        let md = strip_front_matter(&source).to_owned();
+        let pictures = office_pictures(&md, scratch).await;
+        let (format, title) = (m.format, m.title.clone());
+        let bytes = tokio::task::spawn_blocking(move || {
+            let assets: Vec<_> = pictures
+                .iter()
+                .map(|(name, bytes)| office_export::Asset { name, bytes })
+                .collect();
+            if format == ExportFormat::Docx {
+                office_export::markdown_to_docx(&title, &md, &assets)
+            } else {
+                office_export::markdown_to_pptx(&title, &md, &assets)
+            }
+        })
+        .await
+        .map_err(|e| format!("export task: {e}"))??;
+        let ext = if m.format == ExportFormat::Docx { "docx" } else { "pptx" };
+        let Some(dest) = m.dest else {
+            create_dir(scratch).await?;
+            let name = format!("{}.{ext}", file_stem(&m.title));
+            let path = scratch.join(&name);
+            write(&path, &bytes).await?;
+            let args = ShowArgs {
+                path: Some(path),
+                name: Some(name),
+                title: Some(m.title),
+                ..ShowArgs::default()
+            };
+            let (session, call_id) = m
+                .record
+                .unwrap_or_else(|| (EXPORT_SESSION, format!("export-{}", uuid::Uuid::now_v7())));
+            let prov = crate::store::Provenance {
+                source_doc: m.doc,
+                notebook: None,
+            };
+            let s = self
+                .show_with_provenance(session, call_id, args, false, prov)
+                .await?;
+            return Ok(ExportResult {
+                artifact_id: Some(s.artifact.id),
+                call_id: Some(s.artifact.call_id),
+                warnings: s.receipt.warnings,
+                ..ExportResult::default()
+            });
+        };
+        if let Some(parent) = dest.parent() {
+            tokio::fs::create_dir_all(parent)
+                .await
+                .map_err(|e| format!("{}: {e}", parent.display()))?;
+        }
+        platform::files::write_private(&dest, &bytes)
+            .map_err(|e| format!("{}: {e}", dest.display()))?;
+        Ok(ExportResult {
+            path: Some(dest),
+            ..ExportResult::default()
+        })
+    }
+}
+
+/// The pictures `md` (a print source) embeds from `scratch`, keyed by the destination as written:
+/// PNG and JPEG as they are, SVG rasterised to PNG. Anything else, or outside `scratch`, is left
+/// out and prints as `[image: …]`.
+async fn office_pictures(md: &str, scratch: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut out: Vec<(String, Vec<u8>)> = Vec::new();
+    for img in find_markdown_images(md) {
+        let url = img.dest_url;
+        let path = Path::new(&url);
+        if out.iter().any(|(n, _)| *n == url)
+            || !path.is_absolute()
+            || !path.starts_with(scratch)
+            || path.components().any(|c| matches!(c, Component::ParentDir))
+        {
+            continue;
+        }
+        let Ok(bytes) = tokio::fs::read(path).await else {
+            continue;
+        };
+        let bytes = if inline::has_svg_root(&bytes) {
+            match tokio::task::spawn_blocking(move || crate::svg::rasterize(&bytes)).await {
+                Ok(Ok(r)) => r.png,
+                _ => continue,
+            }
+        } else {
+            bytes
+        };
+        out.push((url, bytes));
+    }
+    out
 }
 
 #[cfg(test)]
@@ -1319,6 +1425,95 @@ mod pipeline_tests {
         assert_eq!(a.name, "Surface fence render.pdf");
         assert!(a.preview.as_ref().is_some_and(|p| p.is_file()));
         assert_eq!(a.pages, r.pages);
+    }
+
+    /// `bytes` through theuth's own document reader (what `file_read` shows the model).
+    async fn read_back(bytes: &[u8], format: tools::doc::Format) -> tools::doc::Converted {
+        tools::doc::convert_any(bytes.to_vec(), tools::doc::Kind::Doc(format))
+            .await
+            .unwrap()
+    }
+
+    /// Copy an export to `$OFFICE_EVIDENCE_DIR/<name>` when set (manual Quick Look evidence).
+    fn evidence(name: &str, bytes: &[u8]) {
+        if let Some(dir) = std::env::var_os("OFFICE_EVIDENCE_DIR") {
+            let dir = PathBuf::from(dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(name), bytes).unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn board_exports_to_docx_and_pptx_keeping_sections_excerpts_and_the_diagram() {
+        let (state, dir) = open().await;
+        let (_, ids) = annotated(BOARD);
+        let assets = vec![ExportAsset {
+            id: ids[0].clone(),
+            svg: SVG.into(),
+        }];
+        for (format, ext, reader) in [
+            (ExportFormat::Docx, "docx", tools::doc::Format::Docx),
+            (ExportFormat::Pptx, "pptx", tools::doc::Format::Pptx),
+        ] {
+            let dest = dir.path().join("out").join(format!("board.{ext}"));
+            let mut d = doc(format, Some(dest.clone()), assets.clone());
+            d.markdown = annotated(BOARD).0;
+            let r = state.export_doc(d).await.unwrap();
+            assert_eq!(r.path.as_deref(), Some(dest.as_path()));
+            let bytes = std::fs::read(&dest).unwrap();
+            assert!(bytes.starts_with(b"PK"), "{ext}");
+            evidence(&format!("board.{ext}"), &bytes);
+            let back = read_back(&bytes, reader).await;
+            let md = &back.markdown;
+            for section in ["What and why", "Map", "How it works", "Decisions and trade-offs", "Checks"] {
+                assert!(
+                    md.lines().any(|l| l.starts_with('#') && l.contains(section)),
+                    "{ext}: section {section:?} is a heading:\n{md}"
+                );
+            }
+            // The rust excerpt survives as monospace text; the diagram with an asset as a picture.
+            assert!(md.contains("// crates/surface/src/"), "{ext}:\n{md}");
+            assert!(!md.contains("```json-render"), "{ext}:\n{md}");
+            assert!(!back.images.is_empty(), "{ext}: the f1 diagram is a picture:\n{md}");
+            assert!(
+                std::fs::read_dir(state.dir.join("export"))
+                    .map(|d| d.count() == 0)
+                    .unwrap_or(true),
+                "{ext}: scratch is cleaned up"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn note_exports_to_docx_and_pptx_artifacts_with_its_attachment_image() {
+        let (state, dir) = open().await;
+        let att_dir = dir.path().join("attachments");
+        std::fs::create_dir_all(&att_dir).unwrap();
+        std::fs::write(att_dir.join("deadbeef12345678.png"), sample_png()).unwrap();
+        let md = "<!-- t -->\n# Flow\n\n<!-- p -->\nSome **bold** text and a [link](https://example.com).\n\n\
+                  <!-- l -->\n- one\n- two\n  - two.a\n\n<!-- tb -->\n| Name | Qty |\n|---|---|\n| Apples | 3 |\n\n\
+                  <!-- i1 -->\n![Architecture](attachments/deadbeef12345678.png)\n\n<!-- h -->\n## Next\n\nAfter.\n";
+        for (format, ext, reader) in [
+            (ExportFormat::Docx, "docx", tools::doc::Format::Docx),
+            (ExportFormat::Pptx, "pptx", tools::doc::Format::Pptx),
+        ] {
+            let mut d = note(md.into(), None, Vec::new());
+            d.format = format;
+            let r = state.export_doc(d).await.unwrap();
+            let call_id = r.call_id.expect("an artifact");
+            let a = state.record(&call_id).await.unwrap();
+            assert_eq!(a.name, format!("Flow.{ext}"));
+            let bytes = std::fs::read(&a.path).unwrap();
+            if ext == "docx" {
+                evidence("note.docx", &bytes);
+            }
+            let back = read_back(&bytes, reader).await;
+            let text = &back.markdown;
+            for want in ["Flow", "Next", "one", "two.a", "Apples", "Qty"] {
+                assert!(text.contains(want), "{ext}: {want:?} missing:\n{text}");
+            }
+            assert_eq!(back.images.len(), 1, "{ext}: the attachment is embedded:\n{text}");
+        }
     }
 
     #[tokio::test]

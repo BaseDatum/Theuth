@@ -15,6 +15,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tools::{RegisterPrompt, RegisterTool, Risk, Tool, ToolCx, ToolOutput, ToolRegistry};
 
+#[cfg(feature = "formats-office")]
+pub mod office;
+
 /// Default per-call deadline.
 pub const DEFAULT_TIMEOUT_SECS: u64 = 120;
 /// Largest `timeout_secs` a call may ask for.
@@ -70,6 +73,10 @@ pub fn build_registry() -> Registry {
     formats_syseng::register(&mut reg);
     #[cfg(feature = "formats-simres")]
     formats_simres::register(&mut reg);
+    #[cfg(feature = "formats-office")]
+    formats_office::register(&mut reg);
+    #[cfg(feature = "formats-msmisc")]
+    formats_msmisc::register(&mut reg);
     reg
 }
 
@@ -82,14 +89,27 @@ pub fn registry() -> Arc<Registry> {
 fn prompt(reg: &Registry) -> String {
     let mut ids: Vec<&str> = reg.list().iter().map(|i| i.id).collect();
     ids.sort_unstable();
-    format!(
+    #[allow(unused_mut)]
+    let mut text = format!(
         "Engineering and data files ({}) are read natively with file_inspect (structure, counts, metadata), \
          file_query (rows/elements matching args), file_render (PNG/SVG views), file_convert (to another format), \
          file_diff (two versions: summary plus before/after visuals) and file_edit (writes an edited copy). \
          Call file_formats with `format` for an op's args schema before passing `args`. Show rendered images to the \
          user with show{{path}}; for a diff, show{{path: <after>, compare_to: <before>}}.",
         ids.join(", ")
-    )
+    );
+    #[cfg(feature = "formats-office")]
+    text.push_str(
+        " New Excel/Word/PowerPoint files: office_create{kind: xlsx|docx|pptx, spec} (an empty spec returns its \
+         schema; output lands under the session's artifacts unless `path` is given); change existing ones with \
+         file_edit{args: {ops: [...]}} (replace, fill {{key}}, append, set cells, add/remove slides).",
+    );
+    #[cfg(feature = "formats-msmisc")]
+    text.push_str(
+        " Outlook .msg converts to .eml/md (attachments are written next to the output); a password-protected \
+         Access database takes args.password.",
+    );
+    text
 }
 
 /// Register the tools and the prompt paragraph on `reg` (nothing when no format is compiled in).
@@ -106,6 +126,8 @@ pub async fn register_on(reg: &ActorRef<ToolRegistry>, formats: Arc<Registry>) {
     let _ = reg.ask(RegisterTool(Arc::new(FileConvertTool { reg: formats.clone() }))).await;
     let _ = reg.ask(RegisterTool(Arc::new(FileDiffTool { reg: formats.clone() }))).await;
     let _ = reg.ask(RegisterTool(Arc::new(FileEditTool { reg: formats }))).await;
+    #[cfg(feature = "formats-office")]
+    let _ = reg.ask(RegisterTool(Arc::new(office::OfficeCreateTool))).await;
     let _ = reg.ask(RegisterPrompt { plugin: "formats", text }).await;
 }
 
@@ -139,7 +161,7 @@ pub struct FileFormatsArgs {
     #[serde(default)]
     pub format: Option<String>,
     /// Only formats of this family ("bim", "piping", "mech", "pointcloud", "gis", "diagram", "data", "firmware",
-    /// "network", "vehicle", "test", "plant", "electronics", "simulation", "industrial", "systems").
+    /// "network", "vehicle", "test", "plant", "electronics", "simulation", "industrial", "systems", "office").
     #[serde(default)]
     pub family: Option<String>,
 }
@@ -245,7 +267,8 @@ impl Tool for FileFormatsTool {
         "List the engineering/data file formats the file_* tools read natively: id, name, family, extensions, \
          what each is used for, the ops it supports (inspect, query, render, convert, diff, edit) and its convert \
          targets. Pass `format` to get the JSON Schema of each op's `args` for that format before calling \
-         file_query/file_render/file_convert/file_diff/file_edit with `args`."
+         file_query/file_render/file_convert/file_diff/file_edit with `args`. New Word/Excel/PowerPoint files are \
+         made with office_create (when registered), not with file_edit."
             .to_owned()
     }
 

@@ -489,7 +489,7 @@ async fn session_title(session: runtime::SessionId) -> Option<String> {
 pub struct DocExportArgs {
     /// Document id (from `doc_create` / `doc_read`).
     pub doc: String,
-    /// `markdown`, `pdf` (default), or `bundle` (`.zip` archive).
+    /// `markdown`, `pdf` (default), `bundle` (`.zip` archive), `docx` (Word), or `pptx` (PowerPoint).
     #[serde(default)]
     pub format: Option<ExportFormat>,
     /// Absolute path under the user's home to write; omitted = an artifact card in this chat.
@@ -497,7 +497,7 @@ pub struct DocExportArgs {
     pub dest: Option<PathBuf>,
 }
 
-/// `doc_export`: a note or board as a `.md`, `.pdf`, or `.zip` bundle file — a card in the chat, or a file at `dest`.
+/// `doc_export`: a note or board as a `.md`, `.pdf`, `.zip` bundle, `.docx`, or `.pptx` file — a card in the chat, or a file at `dest`.
 /// Lives here rather than with the other `doc_*` tools because `document` cannot depend on this crate.
 pub struct DocExportTool {
     /// The durable store (exports are copies of persistent documents).
@@ -515,9 +515,12 @@ impl Tool for DocExportTool {
         "Export a note or board (`doc` from doc_create / doc_read) as a file: `pdf` (default; A4, \
          excerpts as numbered code; mermaid, json-render and openui diagrams drawn as figures when a \
          desktop/web client is connected to render them, else json-render as text and the others as \
-         code), `markdown`, or `bundle` (`.zip` with the PDF, rewritten Markdown, original images, \
-         rendered diagrams & tables plus sources, and a manifest). Without `dest` the file becomes an \
-         artifact card in this chat; with `dest` (absolute, under the user's home) it is written there. \
+         code), `markdown`, `bundle` (`.zip` with the PDF, rewritten Markdown, original images, \
+         rendered diagrams & tables plus sources, and a manifest), `docx` (Word: headings, lists, \
+         tables, code, links, images and the same diagram figures as PDF) or `pptx` (PowerPoint: a \
+         title slide, then one slide per `#`/`##` section; tables, code and pictures on their own \
+         slides). Without `dest` the file becomes an artifact card in this chat; with `dest` \
+         (absolute, under the user's home) it is written there. \
          Returns {path | artifact_id, call_id, pages, warnings}."
             .into()
     }
@@ -559,7 +562,10 @@ impl Tool for DocExportTool {
             .await
             .map_err(anyhow::Error::msg)?;
         // 171 §4.4 (171F4 N4): each cell's last output and run line, as `doc_read` and the app's export.
-        let annotate = matches!(format, ExportFormat::Pdf | ExportFormat::Bundle);
+        let annotate = matches!(
+            format,
+            ExportFormat::Pdf | ExportFormat::Bundle | ExportFormat::Docx | ExportFormat::Pptx
+        );
         let doc_str = doc.to_string();
         let markdown = document::reader_markdown(docs.actor(), doc.clone(), None, annotate).await?;
         let clean_markdown = if format == ExportFormat::Bundle {

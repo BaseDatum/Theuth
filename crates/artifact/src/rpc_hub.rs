@@ -66,7 +66,10 @@ impl ArtifactHubApiServer for Server {
         let meta = meta?;
         let annotate = matches!(
             format,
-            artifact::ExportFormat::Pdf | artifact::ExportFormat::Bundle
+            artifact::ExportFormat::Pdf
+                | artifact::ExportFormat::Bundle
+                | artifact::ExportFormat::Docx
+                | artifact::ExportFormat::Pptx
         );
         let doc_str = doc.to_string();
         // 171 §4.4: the user's export carries each cell's last output and run line.

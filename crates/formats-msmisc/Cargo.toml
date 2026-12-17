@@ -1,0 +1,24 @@
+[package]
+name = "formats-msmisc"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Other Microsoft formats, read side: Outlook .msg and .pst, Access .mdb/.accdb, EMF/WMF metafiles"
+
+# Contract: docs/design/office-formats-contract.md. Lane ms-misc owns this crate.
+
+[dependencies]
+formats = { path = "../formats" }
+serde_json = { workspace = true }
+msg_parser = "0.3.6"     # MIT: Outlook .msg
+outlook-pst = "1.2"      # MIT (Microsoft): Outlook .pst/.ost
+jetdb = "0.4"            # MIT OR Apache-2.0: Access .mdb/.accdb
+emf-core = "0.1.2"       # MIT: EMF (and WMF via its re-exported wmf-core) to SVG
+
+[dev-dependencies]
+tempfile = "3"
+flate2 = "1"            # MIT OR Apache-2.0: gunzips the .accdb/.mdb/.pst fixtures (tests only)
+
+[lints]
+workspace = true

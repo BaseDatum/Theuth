@@ -8715,4 +8715,181 @@ mod tests {
         p.start();
         assert!(status(&mut p, "Reading the policy", t0).is_empty());
     }
+
+    const SEQ_BROKEN: &str = r#"```json-render
+{
+  "root": "s",
+  "elements": {
+    "s": {
+      "type": "Sequence",
+      "props": {
+        "title": "Talk flow",
+        "actors": [
+          {"id": "a", "label": "Client"},
+          {"id": "b", "label": "Engine"}
+        ],
+        "steps": [
+          {"from": "a", "to": "b", "label": "Step \"one\"", "note": "First note. Extra detail."},
+          {"from": "b", "to": "a", "label": "Step {two}", "note": "Second note!"},
+          {"from": "a", "to": "b", "label": "Step three", "note": "Third note?"}
+        ]
+      }
+    }
+  }
+}
+```"#;
+
+    const SEQ_FIXED: &str = r#"```json-render
+{
+  "root": "s",
+  "elements": {
+    "s": {
+      "type": "Sequence",
+      "props": {
+        "title": "Talk flow",
+        "actors": [
+          {"id": "a", "label": "Client"},
+          {"id": "b", "label": "Engine"}
+        ],
+        "steps": [
+          {"from": "a", "to": "b", "label": "Step \"one\"", "note": "First note. Extra detail."},
+          {"from": "b", "to": "a", "label": "Step {two}", "note": "Second note!"},
+          {"from": "a", "to": "b", "label": "Step three"}
+        ]
+      }
+    }
+  }
+}
+```"#;
+
+    fn speak_all(md: &str, chunk: usize) -> Vec<String> {
+        let (mut p, t0) = thinking();
+        let mut out: Vec<String> = stream(&mut p, t0, md, chunk)
+            .into_iter()
+            .flatten()
+            .collect();
+        out.extend(said(&p.step(
+            Input::TurnFinished("end_turn".into()),
+            ms(t0, 5000),
+        )));
+        out
+    }
+
+    #[test]
+    fn visual_fence_only_reply_produces_zero_speech() {
+        for chunk in [1, 2, 3, 5, 7, 13, SEQ_FIXED.len()] {
+            let spoken = speak_all(SEQ_FIXED, chunk);
+            assert!(
+                spoken.is_empty(),
+                "chunk={chunk}: expected zero speech, got {spoken:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn visual_fences_split_over_streaming_chunks_produce_zero_speech() {
+        let fences = [
+            SEQ_FIXED,
+            "```mermaid\nsequenceDiagram\n  A->>B: Hello. World.\n```",
+            "```openui\nroot = Card([Text(\"Hello. World.\")])\n```",
+            "```model3d\nbox(10, 10, 10)\n```",
+        ];
+        for fence in fences {
+            for chunk in [1, 2, 3, 5, 7] {
+                let spoken = speak_all(fence, chunk);
+                assert!(
+                    spoken.is_empty(),
+                    "fence={fence:?} chunk={chunk}: got {spoken:?}"
+                );
+            }
+        }
+        // Explicit awkward chunk splits right across opening backticks and language tag.
+        let (mut p, t0) = thinking();
+        let mut out = Vec::new();
+        for (i, d) in [
+            "`",
+            "``",
+            "json",
+            "-ren",
+            "der\n{\"",
+            "root\": \"s\", \"note\": \"First. Second. ",
+            "Third.\"\n}",
+            "\n``",
+            "`",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            out.extend(said(&p.step(Input::Delta(d.into()), ms(t0, 1000 + i as u64))));
+        }
+        out.extend(said(&p.step(
+            Input::TurnFinished("end_turn".into()),
+            ms(t0, 2000),
+        )));
+        assert!(out.is_empty(), "awkward splits spoke: {out:?}");
+    }
+
+    #[test]
+    fn prose_around_visual_fence_speaks_only_prose() {
+        let with_blanks = format!("First sentence. Second sentence.\n\n{SEQ_FIXED}\n\nAfter the diagram.");
+        let single_nl = format!("First sentence. Second sentence.\n{SEQ_FIXED}\nAfter the diagram.");
+        for md in [&with_blanks, &single_nl] {
+            for chunk in [1, 3, 7, md.len()] {
+                let spoken = speak_all(md, chunk);
+                assert_eq!(
+                    spoken,
+                    vec!["First sentence.", "Second sentence.", "After the diagram."],
+                    "chunk={chunk} md={md:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn unterminated_visual_fence_at_stream_end_speaks_nothing_of_it() {
+        let unterminated = "```json-render\n{\n  \"root\": \"s\",\n  \"elements\": {\"s\": {\"type\": \"Sequence\", \"props\": {\"steps\": [{\"note\": \"One. Two. \"}]}}";
+        for chunk in [1, 3, 7, unterminated.len()] {
+            let spoken = speak_all(unterminated, chunk);
+            assert!(
+                spoken.is_empty(),
+                "unterminated standalone chunk={chunk}: got {spoken:?}"
+            );
+        }
+        let after_prose = format!("Here is the diagram.\n\n{unterminated}");
+        for chunk in [1, 3, 7, after_prose.len()] {
+            let spoken = speak_all(&after_prose, chunk);
+            assert_eq!(
+                spoken,
+                vec!["Here is the diagram."],
+                "unterminated after prose chunk={chunk}: got {spoken:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn surface_error_correction_round_speaks_only_prose() {
+        for (reply1, expected) in [
+            (
+                format!("First sentence. Second sentence.\n\n{SEQ_BROKEN}"),
+                vec!["First sentence.", "Second sentence."],
+            ),
+            (
+                format!("First sentence. Second sentence.\n\n{SEQ_BROKEN}\n\nTake a look."),
+                vec!["First sentence.", "Second sentence.", "Take a look."],
+            ),
+        ] {
+            let (mut p, t0) = thinking();
+            let mut out: Vec<String> = stream(&mut p, t0, &reply1, 7)
+                .into_iter()
+                .flatten()
+                .collect();
+            out.extend(said(&p.step(Input::BlockEnd, ms(t0, 3000))));
+            out.extend(stream(&mut p, ms(t0, 3100), SEQ_FIXED, 7).into_iter().flatten());
+            out.extend(said(&p.step(
+                Input::TurnFinished("end_turn".into()),
+                ms(t0, 6000),
+            )));
+            assert_eq!(out, expected);
+        }
+    }
 }
