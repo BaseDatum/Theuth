@@ -70,7 +70,7 @@ pub fn load(path: &Path, ctx: &Ctx) -> Result<(Scene, Map<String, Value>), FmtEr
     let mut positions = Vec::with_capacity(nv);
     let mut vcols = Vec::new();
     for i in 0..nv {
-        if i % 65536 == 0 {
+        if i.is_multiple_of(65536) {
             ctx.check_deadline()?;
         }
         let l = lines.next().ok_or_else(|| FmtError::Parse(format!("OFF: file ends at vertex {i} of {nv}")))?;
@@ -88,7 +88,7 @@ pub fn load(path: &Path, ctx: &Ctx) -> Result<(Scene, Map<String, Value>), FmtEr
     let mut polygons = 0usize;
     let mut read_faces = 0usize;
     for i in 0..nf {
-        if i % 65536 == 0 {
+        if i.is_multiple_of(65536) {
             ctx.check_deadline()?;
         }
         let Some(l) = lines.next() else { break };

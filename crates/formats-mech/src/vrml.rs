@@ -143,7 +143,7 @@ fn tokenize(src: &str, ctx: &Ctx) -> Result<Vec<Tok>, FmtError> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < b.len() {
-        if out.len() % 1_000_000 == 0 {
+        if out.len().is_multiple_of(1_000_000) {
             ctx.check_deadline()?;
         }
         let c = b[i];
@@ -563,7 +563,7 @@ impl Walk<'_> {
             *self.notes.entry("instance graph truncated (depth or visit cap)".into()).or_default() += 1;
             return Ok(());
         }
-        if self.visits % 4096 == 0 {
+        if self.visits.is_multiple_of(4096) {
             self.ctx.check_deadline()?;
         }
         let a = self.a;
@@ -622,6 +622,14 @@ impl Walk<'_> {
             }
             "Inline" => {
                 *self.notes.entry("Inline (external URLs are not fetched)".into()).or_default() += 1;
+                let url = match a.field(n, "url") {
+                    Some(Val::Strs(u)) => u.first().cloned(),
+                    Some(Val::Text(t)) => Some(t.trim().trim_matches('"').split('"').next().unwrap_or("").to_string()),
+                    _ => None,
+                };
+                if self.hierarchy.len() < self.max_rows {
+                    self.hierarchy.push(json!({"name": self.name_of(n, "Inline"), "type": "Inline", "parent": parent, "url": url}));
+                }
             }
             _ => {}
         }
@@ -671,7 +679,7 @@ impl Walk<'_> {
                         fan(&r, p.len(), &mut t);
                     } else {
                         for k in 2..r.len() {
-                            let tri = if k % 2 == 0 { [r[k - 2], r[k - 1], r[k]] } else { [r[k - 1], r[k - 2], r[k]] };
+                            let tri = if k.is_multiple_of(2) { [r[k - 2], r[k - 1], r[k]] } else { [r[k - 1], r[k - 2], r[k]] };
                             if tri.iter().all(|&i| (i as usize) < p.len()) {
                                 t.push(tri);
                             }
@@ -718,6 +726,9 @@ impl Walk<'_> {
 
     /// VRML 1.0 Separator: a state machine over its children (Coordinate3, Material, transforms, shapes).
     fn vrml1(&mut self, n: usize, m: &Mat4, name: &str, depth: usize) -> Result<(), FmtError> {
+        if depth > MAX_DEPTH {
+            return Ok(());
+        }
         let a = self.a;
         let mut cur = *m;
         let mut coords: Vec<[f64; 3]> = Vec::new();

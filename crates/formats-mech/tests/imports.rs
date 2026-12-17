@@ -273,6 +273,7 @@ DEF Root Transform {
       }
     }
     Shape { appearance Appearance { material USE Red } geometry Sphere { radius 1 } }
+    Inline { url [ "parts/wheel.wrl" "http://example.invalid/wheel.wrl" ] }
   ]
 }
 ROUTE Root.translation TO Root.translation
@@ -301,6 +302,7 @@ fn vrml97_hierarchy_primitives_and_gzip() {
     let notes = s["notes"].to_string();
     assert!(notes.contains("PROTO") && notes.contains("ROUTE") && notes.contains("Script"), "{notes}");
     assert!(s["hierarchy"].as_array().unwrap().iter().any(|h| h["name"] == "Root"));
+    assert!(s["hierarchy"].as_array().unwrap().iter().any(|h| h["url"] == "parts/wheel.wrl"), "{}", s["hierarchy"]);
 
     // Gzipped (.wrz) and X3D classic (.x3dvz) variants.
     let p = t.write("scene.wrz", &gz(WRL.as_bytes()));

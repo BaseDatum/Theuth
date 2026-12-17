@@ -62,16 +62,19 @@ fn metres(unit: &str) -> f64 {
         "inch" => 0.0254,
         "feet" | "foot" => 0.3048,
         "meter" | "metre" => 1.0,
+        "centimeter" | "centimetre" => 0.01,
         "micron" | "micrometer" => 1e-6,
         _ => 0.001,
     }
 }
 
+/// (volume label, material id, colour, triangles)
+type Volume = (String, Option<String>, Option<[f32; 4]>, Vec<[u32; 3]>);
+
 struct Obj {
     name: String,
     positions: Vec<[f64; 3]>,
-    /// (volume label, material id, colour, triangles)
-    volumes: Vec<(String, Option<String>, Option<[f32; 4]>, Vec<[u32; 3]>)>,
+    volumes: Vec<Volume>,
     color: Option<[f32; 4]>,
 }
 
@@ -111,7 +114,7 @@ pub fn load(path: &Path, ctx: &Ctx) -> Result<(Scene, Map<String, Value>), FmtEr
                 if let Some(mesh) = child(n, "mesh") {
                     if let Some(vs) = child(mesh, "vertices") {
                         for (i, v) in vs.children().filter(|c| c.has_tag_name("vertex")).enumerate() {
-                            if i % 65536 == 0 {
+                            if i.is_multiple_of(65536) {
                                 ctx.check_deadline()?;
                             }
                             let c = child(v, "coordinates");

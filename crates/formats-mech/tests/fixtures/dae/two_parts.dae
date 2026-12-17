@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="utf-8"?>
+<COLLADA xmlns="http://www.collada.org/2005/11/COLLADASchema" version="1.4.1">
+  <asset>
+    <contributor><authoring_tool>theuth hand-written</authoring_tool></contributor>
+    <created>2026-01-01T00:00:00Z</created>
+    <modified>2026-01-01T00:00:00Z</modified>
+    <unit name="centimeter" meter="0.01"/>
+    <up_axis>Y_UP</up_axis>
+  </asset>
+  <library_effects>
+    <effect id="red-fx"><profile_COMMON><technique sid="common"><phong>
+      <diffuse><color>1 0 0 1</color></diffuse>
+    </phong></technique></profile_COMMON></effect>
+    <effect id="blue-fx"><profile_COMMON><technique sid="common"><lambert>
+      <diffuse><color>0 0 1 1</color></diffuse>
+    </lambert></technique></profile_COMMON></effect>
+  </library_effects>
+  <library_materials>
+    <material id="red-mat" name="Red"><instance_effect url="#red-fx"/></material>
+    <material id="blue-mat" name="Blue"><instance_effect url="#blue-fx"/></material>
+  </library_materials>
+  <library_geometries>
+    <geometry id="cube" name="Cube">
+      <mesh>
+        <source id="cube-pos">
+          <float_array id="cube-pos-arr" count="24">0 0 0 1 0 0 1 1 0 0 1 0 0 0 1 1 0 1 1 1 1 0 1 1</float_array>
+          <technique_common><accessor source="#cube-pos-arr" count="8" stride="3">
+            <param name="X" type="float"/><param name="Y" type="float"/><param name="Z" type="float"/>
+          </accessor></technique_common>
+        </source>
+        <source id="cube-nrm">
+          <float_array id="cube-nrm-arr" count="3">0 0 1</float_array>
+          <technique_common><accessor source="#cube-nrm-arr" count="1" stride="3">
+            <param name="X" type="float"/><param name="Y" type="float"/><param name="Z" type="float"/>
+          </accessor></technique_common>
+        </source>
+        <vertices id="cube-vtx"><input semantic="POSITION" source="#cube-pos"/></vertices>
+        <triangles material="redsym" count="12">
+          <input semantic="VERTEX" source="#cube-vtx" offset="0"/>
+          <input semantic="NORMAL" source="#cube-nrm" offset="1"/>
+          <p>0 0 2 0 1 0  0 0 3 0 2 0  4 0 5 0 6 0  4 0 6 0 7 0  0 0 1 0 5 0  0 0 5 0 4 0  1 0 2 0 6 0  1 0 6 0 5 0  2 0 3 0 7 0  2 0 7 0 6 0  3 0 0 0 4 0  3 0 4 0 7 0</p>
+        </triangles>
+      </mesh>
+    </geometry>
+    <geometry id="box" name="Box">
+      <mesh>
+        <source id="box-pos">
+          <float_array id="box-pos-arr" count="24">0 0 0 2 0 0 2 2 0 0 2 0 0 0 2 2 0 2 2 2 2 0 2 2</float_array>
+          <technique_common><accessor source="#box-pos-arr" count="8" stride="3">
+            <param name="X" type="float"/><param name="Y" type="float"/><param name="Z" type="float"/>
+          </accessor></technique_common>
+        </source>
+        <vertices id="box-vtx"><input semantic="POSITION" source="#box-pos"/></vertices>
+        <polylist material="bluesym" count="6">
+          <input semantic="VERTEX" source="#box-vtx" offset="0"/>
+          <vcount>4 4 4 4 4 4</vcount>
+          <p>0 3 2 1  4 5 6 7  0 1 5 4  1 2 6 5  2 3 7 6  3 0 4 7</p>
+        </polylist>
+      </mesh>
+    </geometry>
+  </library_geometries>
+  <library_visual_scenes>
+    <visual_scene id="Scene" name="Scene">
+      <node id="parent" name="Parent">
+        <translate>10 0 0</translate>
+        <node id="child" name="Child">
+          <instance_geometry url="#cube">
+            <bind_material><technique_common>
+              <instance_material symbol="redsym" target="#red-mat"/>
+            </technique_common></bind_material>
+          </instance_geometry>
+        </node>
+      </node>
+      <node id="boxnode" name="BoxNode">
+        <matrix>1 0 0 0 0 1 0 5 0 0 1 0 0 0 0 1</matrix>
+        <instance_geometry url="#box">
+          <bind_material><technique_common>
+            <instance_material symbol="bluesym" target="#blue-mat"/>
+          </technique_common></bind_material>
+        </instance_geometry>
+      </node>
+    </visual_scene>
+  </library_visual_scenes>
+  <scene><instance_visual_scene url="#Scene"/></scene>
+</COLLADA>
