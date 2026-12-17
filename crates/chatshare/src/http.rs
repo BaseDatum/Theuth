@@ -17,6 +17,7 @@
 //! grants and keys must never reach a log (T7).
 
 use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -24,7 +25,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use http::header::{self, HeaderMap, HeaderName, HeaderValue};
 use http::{Method, Request, Response, StatusCode};
-use http_body_util::{BodyExt as _, Limited};
+use http_body_util::BodyExt as _;
 use hyper_util::rt::TokioIo;
 use share::proxy::{Body, full};
 use tokio_tungstenite::WebSocketStream;
@@ -133,27 +134,31 @@ impl Router {
         }
     }
 
-    /// Answer one request; `rest` is the path plus `?query` as `share::chat` passes it.
-    pub async fn handle(
+    /// Answer one request; `rest` is the path plus `?query` as `share::chat` passes it. The
+    /// future is boxed `Send` here, with concrete lifetimes, so callers that spawn it (hyper,
+    /// `async_trait`) never meet rustc's higher-ranked `Send` inference on `&Router`.
+    pub fn handle(
         &self,
         req: Request<Body>,
         rest: &str,
         visitor: SocketAddr,
         stop: CancellationToken,
-    ) -> Response<Body> {
+    ) -> Pin<Box<dyn Future<Output = Response<Body>> + Send + '_>> {
         let host = request_host(req.headers(), req.uri());
         let method = req.method().clone();
         let route = Route::of(rest);
-        let file = matches!(route, Route::File(_));
-        let mut resp = match route {
-            Route::Page => self.page(&method),
-            Route::Api(call) => self.api(req, call, &host, visitor).await,
-            Route::Socket => self.upgrade(req, &host, visitor, stop),
-            Route::File(handle) => self.file(&method, handle).await,
-            Route::NotFound => plain(StatusCode::NOT_FOUND, "not found"),
-        };
-        self.secure(resp.headers_mut(), &host, file);
-        resp
+        Box::pin(async move {
+            let file = matches!(route, Route::File(_));
+            let mut resp = match route {
+                Route::Page => self.page(&method),
+                Route::Api(call) => self.api(req, call, &host, visitor).await,
+                Route::Socket => self.upgrade(req, &host, visitor, stop),
+                Route::File(handle) => self.file(&method, handle).await,
+                Route::NotFound => plain(StatusCode::NOT_FOUND, "not found"),
+            };
+            self.secure(resp.headers_mut(), &host, file);
+            resp
+        })
     }
 
     /// The §6 headers, forced on every response. A `/c/f/<handle>` answer gets the sandbox CSP.
@@ -219,16 +224,12 @@ impl Router {
         if let Some(refused) = refuse_api(req.method(), req.headers(), host) {
             return refused;
         }
-        let body = match Limited::new(req.into_body(), MAX_API_BODY).collect().await {
-            Ok(b) => b.to_bytes(),
-            Err(e) if e.is::<http_body_util::LengthLimitError>() => {
-                return json(StatusCode::PAYLOAD_TOO_LARGE, "too_large");
-            }
-            Err(_) => return json(StatusCode::BAD_REQUEST, "bad_request"),
+        let body = match read_capped(req.into_body(), MAX_API_BODY).await {
+            Ok(b) => b,
+            Err(Capped::TooLarge) => return json(StatusCode::PAYLOAD_TOO_LARGE, "too_large"),
+            Err(Capped::Broken) => return json(StatusCode::BAD_REQUEST, "bad_request"),
         };
-        // A local Arc: the backend's boxed future must not borrow `self` (rustc's HRTB `Send`).
-        let backend = self.backend.clone();
-        let (status, value) = backend.api(call, body, visitor).await;
+        let (status, value) = self.backend.api(call, body, visitor).await;
         let mut r = Response::new(full(value.to_string()));
         *r.status_mut() = status;
         r.headers_mut().insert(
@@ -390,6 +391,27 @@ fn same_origin_ws(h: &HeaderMap, host: &str) -> bool {
         .get("sec-fetch-site")
         .is_none_or(|v| v.to_str().ok() == Some("same-origin"));
     site_ok && origin_is(h, host)
+}
+
+/// Why [`read_capped`] gave up.
+enum Capped {
+    TooLarge,
+    Broken,
+}
+
+/// The whole body, or [`Capped::TooLarge`] as soon as it passes `max` bytes.
+async fn read_capped(mut body: Body, max: usize) -> Result<Bytes, Capped> {
+    let mut buf = bytes::BytesMut::new();
+    while let Some(frame) = body.frame().await {
+        let frame = frame.map_err(|_| Capped::Broken)?;
+        if let Ok(data) = frame.into_data() {
+            if buf.len() + data.len() > max {
+                return Err(Capped::TooLarge);
+            }
+            buf.extend_from_slice(&data);
+        }
+    }
+    Ok(buf.freeze())
 }
 
 /// Why a `/c/api/*` request is refused before its body is read, if it is (§3, T6).
@@ -631,13 +653,10 @@ mod tests {
         assert_eq!(resp.into_body().collect().await.unwrap().to_bytes(), PAGE);
         for p in ["/", "/c", "/c/index.html", "/c/api/", "/c/api/other", "/c/assets/a.js", "/c/f/", "/c/f/a/b", "/x/c/"] {
             let resp = call(&r, req(Method::GET, p, &[], Bytes::new())).await;
-            let want = if p.starts_with("/c/api/") && p != "/c/api/" && p != "/c/api/other" {
-                StatusCode::METHOD_NOT_ALLOWED
-            } else {
-                StatusCode::NOT_FOUND
-            };
-            assert_eq!(resp.status(), want, "{p}");
+            assert_eq!(resp.status(), StatusCode::NOT_FOUND, "{p}");
         }
+        let resp = call(&r, req(Method::GET, "/c/api/open", &[], Bytes::new())).await;
+        assert_eq!(resp.status(), StatusCode::METHOD_NOT_ALLOWED);
         let resp = call(&r, req(Method::POST, "/c/", SAME, Bytes::new())).await;
         assert_eq!(resp.status(), StatusCode::METHOD_NOT_ALLOWED);
     }
