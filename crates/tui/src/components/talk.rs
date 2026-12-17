@@ -37,7 +37,7 @@ fn send(cx: &mut Cx<'_, '_, Msg>, request: Request) {
                 Ok(open) => Msg::Created(open), Err(error) => Msg::Failed(crate::reason(error)),
             },
             Request::TalkStart { session: Some(session), .. } if simulated() => Msg::SimStarting(TalkId::new(), session),
-            Request::TalkStart { session: Some(session), .. } => match api.talk_start(session, ::talk::Sink::Device, None).await {
+            Request::TalkStart { session: Some(session), .. } => match api.talk_start(session, ::talk::Sink::Device, None, None).await {
                 Ok(id) => Msg::Starting(id), Err(error) => Msg::Failed(crate::reason(error)),
             },
             Request::TalkStop(id) if simulated() => Msg::Talk(TalkEvent::TalkFinished { id, reason: EndReason::Stopped }),
