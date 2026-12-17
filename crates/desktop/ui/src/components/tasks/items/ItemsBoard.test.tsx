@@ -448,3 +448,25 @@ test("item card shows 'Waiting on <item> · N' link when depends_on is non-empty
   expect(depsDetail?.textContent).toContain('Tool profiles · 6')
   expect(depsDetail?.textContent).toContain('Usage limits · 2')
 })
+
+// ---- T-858: ?item=<id|key> deep-link targeting ---------------------------------------------------------------------------
+
+test('?item=<id> scopes to that item, marks it selected, and auto-expands it (even for done items)', async () => {
+  const host = await mount({ item: 'i-tools' })
+  expect(names(host)).toEqual(['Tool profiles'])
+  expect(row(host, 'i-tools').dataset.selected).toBe('true')
+  expect(toggle(host, 'i-tools').getAttribute('aria-expanded')).toBe('true')
+  await unmount()
+
+  // Done item auto-unfolds the Done section and expands.
+  const doneHost = await mount({ item: 'i-old' })
+  expect(doneHost.querySelector('[data-section="done"] button')?.getAttribute('aria-expanded')).toBe('true')
+  expect(toggle(doneHost, 'i-old').getAttribute('aria-expanded')).toBe('true')
+  expect(row(doneHost, 'i-old').dataset.selected).toBe('true')
+})
+
+test('?item=<missing> shows a clear item-not-found state instead of an empty filter message', async () => {
+  const host = await mount({ item: '01a27758-0000-0000-0000-000000000404' })
+  expect(host.querySelector('[data-slot="item-not-found"]')?.textContent).toContain('was not found')
+  expect(host.textContent).not.toContain('No item has a task matching these filters')
+})

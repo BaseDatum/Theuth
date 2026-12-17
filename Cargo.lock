@@ -31593,6 +31593,7 @@ dependencies = [
  "notify",
  "oauth",
  "parking_lot 0.12.5",
+ "pdf-inspector",
  "percent-encoding",
  "photocodecs",
  "platform",
@@ -36593,9 +36594,9 @@ dependencies = [
 
 [[package]]
 name = "yrs"
-version = "0.28.0"
+version = "0.28.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "52c70dc8beca8666c77612a96889106ca3cd65318609721f464624ff79685da9"
+checksum = "66d201de14c6b37b866118d07877abb471f07959c2c6a5cfb0f94235944804d3"
 dependencies = [
  "arc-swap",
  "async-lock",

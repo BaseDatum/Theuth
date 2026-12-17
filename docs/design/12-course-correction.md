@@ -242,6 +242,30 @@ As-built 2026-09-22 (tier-0 tools): `glob` (`glob.rs`, ReadOnly) joins the file 
 `edit` moved to `edit.rs` and grew a matching ladder over whole lines — exact → line-trimmed (trailing whitespace ignored, one uniform indentation offset re-applied to `new`) → whitespace-normalised (`new` re-indented to the first matched line) — never falling through past an ambiguous tier; a miss names the closest window (word-level `similar` ratio, 2 s budget) with its line numbers and an `old` → candidate diff. `edits: [{old,new,all?}]` applies in order, all-or-nothing, errors prefixed `edit i of n`. CRLF files are matched as LF and written back as CRLF; BOM and final-newline presence are kept. Results carry a unified diff (`similar`, 3 lines of context, capped at 200 lines) and `structured = {path, replacements, added, removed, tier, diff, truncated}`.
 `write_file` is atomic (`<path>.tmp-<uuid>` + rename, permissions kept, tmp removed on error) and returns the same diff when it replaces a UTF-8 file; identical content skips the write.
 
+### 10.1 Searching inside documents (as-built 2026-12-17)
+
+`grep` takes `documents: "auto" | "only" | "off"` (default `auto`). `off` is the plain-text search above, byte for byte; `auto` adds documents and archives; `only` skips plain-text files. A file is a document when a registered text source claims it or grep's own readers recognise its extension or magic bytes (`docsearch::classify`); everything else is searched exactly as before, so plain-text output does not change.
+
+Readers, all in-process (no `rga`, pandoc, poppler or ffmpeg), in `crates/tools/src/docsearch`:
+
+| Input | Reader | Location |
+|---|---|---|
+| PDF | `pdf-inspector` (per-page Markdown, the reader under anydoc) | `report.pdf:page 2, line 5: …` |
+| `.pptx`/`.pptm`/`.ppsx`/`.potx` | package parts + DrawingML text, speaker notes included | `deck.pptx:slide 3, line 1: …` |
+| EPUB | OPF spine order, XHTML via `html-to-markdown-rs` | `book.epub:chapter 4, line 9: …` |
+| `.mbox` | `mail-parser`, one unit per message | `inbox.mbox:message 4 "Subject", line 7: …` |
+| `.ipynb` | cell source plus text outputs | `nb.ipynb:cell 3, line 2: …` |
+| Word/ODF/RTF/`.doc`/`.ppt`/`.odp`, Excel without the office family, `.eml`, `.msg` | anydoc / `email.rs` Markdown | plain line numbers: `memo.docx:12: …` |
+| zip family, tar.*, 7z, rar, cab, ar/deb, rpm, cpio, xar, iso, asar, lzh, arj, single `.gz`/`.bz2`/`.xz`/`.zst` | `archives` crate, member by member | members joined with `!`: `a.zip!dir/b.tar.gz!c.pdf:page 2, line 1: …` |
+
+Formats with a `file_*` family implement `formats::Format::text` (`has_text` + `TextUnit { loc, text, numbered }`); `formats-tools` registers them as one `docsearch::TextSource` at plugin start, consulted before grep's own readers: Excel `.xlsx/.xlsm/.xls/.xlsb` cells (`book.xlsx:Sheet1!B3: …`, formats-office/calamine), SQLite rows (`app.db:table users, row 12: …`, formats-misc), iCalendar/vCard (`event 2 "Standup"`, `card 1 "Ada"`), SRT/WebVTT cues (`movie.srt:00:01:02.500: …`) and text subtitle tracks in MKV/WebM/MP4 (`movie.mkv:track 3 00:01:02.500: …`, formats-media), Outlook `.pst` (`folder Inbox, message 4 "Subject"`) and Access rows (formats-msmisc). Builds without a family (lite, iOS) fall back to grep's own readers where one exists (Excel as lines) and count SQLite/PST/Access files as `unsupported in this build`; SRT/VTT/ICS/VCF stay searchable as text.
+
+Guards: documents and archive members over 32 MiB are skipped (`too large`); one top-level file's members may unpack at most 512 MiB and 10 000 members, nested at most 3 archives deep, with `archives`' ratio guard on every decoder (`over archive limits`); encrypted members and password-protected documents are `encrypted`; a scanned PDF is `scanned (no text layer)`; no extraction starts after 60 s in one call (`timed out`). At most half the cores (1–4) extract at once. Every skip is counted in a last line, `[skipped: 3 encrypted, 2 too large]`. A misnamed text file (`notes.doc` holding Markdown) that no reader can parse is searched as text.
+
+Cache: `<data>/cache/grep-docs/<sha256>.zst`, zstd JSON of the extracted units, keyed by (absolute path, size, mtime ns) for files and by content hash for document members of archives; a hit touches the entry's mtime and a call that wrote entries evicts least recently used ones past 1 GiB. A changed file has a new key and is extracted again. `glob` filters files on disk, not archive members; `limit` counts document matches like any other.
+
+Tests: `crates/tools/src/docsearch/tests.rs` (exact locations over a corpus built at test time by `docsearch::fixtures`, plain output unchanged, cache hit/invalidation via per-call counters, LRU eviction, depth/member/unpacked/size guards, encrypted/unsupported counts, registered sources on files and members, `limit`); `crates/formats-tools/tests/grep_documents.rs` (spreadsheet cell, SQLite row, subtitle cue through the registry).
+
 ## 11. Not doing
 
 - Splitting `agent` further. It is the loop plus what the loop must own; 00 §10 now says so (step 1).

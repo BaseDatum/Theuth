@@ -1,7 +1,7 @@
-// 123 W2 — what every chart component shares: the `<svg>` shell (a11y title/desc first, the drawn title, inline
-// token colours, `min-width` = viewBox width inside an `overflow-x: auto` wrapper), the hooks a `<NameView>` needs
-// (theme tokens, the unit contract, the legend toggle) and the `DiagramFrame` + tooltip host. The pure `<NameSvg>`s
-// take a `Units` so a test renders them with `staticUnits()` and no hooks.
+// 123 W2 — what every chart component shares: the `<svg>` shell (`<desc>` first, the drawn title as the accessible
+// name, inline token colours, `min-width` = viewBox width inside an `overflow-x: auto` wrapper), the hooks a
+// `<NameView>` needs (theme tokens, the unit contract, the legend toggle) and the `DiagramFrame` + tooltip host. The
+// pure `<NameSvg>`s take a `Units` so a test renders them with `staticUnits()` and no hooks.
 import { type KeyboardEvent, type ReactNode, useId, useRef } from 'react'
 import type { DiagramTokens } from '../../diagram-theme'
 import { useThemeTokens } from '../../snapshot-mode'
@@ -67,16 +67,30 @@ export interface ChartSvgProps {
   children: ReactNode
 }
 
-/** The svg shell: `<title>` first, `<desc>` second, the drawn title, then the drawing. */
+/**
+ * The svg shell: `<desc>` first, the drawn title, then the drawing. No root `<title>`: a browser shows an inline svg's
+ * `<title>` as the native tooltip of everything inside it, over the hovered datum's own tooltip. The drawn title text
+ * is the accessible name instead (`aria-labelledby` → it and the `<desc>`; the `<desc>` alone when untitled).
+ */
 export function ChartSvg({ name, id, title, desc, W, H, tokens: t, interactive, root, children }: ChartSvgProps) {
   const a = svgA11y(`${name.toLowerCase()}-${id}`, interactive)
   return (
-    <div style={{ overflowX: 'auto' }}>
-      <svg xmlns="http://www.w3.org/2000/svg" viewBox={`0 0 ${W} ${H}`} width={W} height={H} style={{ minWidth: W, height: 'auto', display: 'block' }} {...a.svg} {...root} data-chart={name}>
-        <title id={a.titleId}>{title ?? name}</title>
+    // `max-width` lets the wrapper scroll a chart wider than its column instead of overflowing (and being clipped by) it.
+    <div style={{ overflowX: 'auto', maxWidth: '100%' }}>
+      <svg
+        xmlns="http://www.w3.org/2000/svg"
+        viewBox={`0 0 ${W} ${H}`}
+        width={W}
+        height={H}
+        style={{ minWidth: W, height: 'auto', display: 'block' }}
+        {...a.svg}
+        aria-labelledby={title ? a.svg['aria-labelledby'] : a.descId}
+        {...root}
+        data-chart={name}
+      >
         <desc id={a.descId}>{desc}</desc>
         {title && (
-          <text x={PAD} y={PAD + NAME_PX} fontFamily={t.font} fontSize={NAME_PX} fontWeight={600} fill={t.foreground}>
+          <text id={a.titleId} x={PAD} y={PAD + NAME_PX} fontFamily={t.font} fontSize={NAME_PX} fontWeight={600} fill={t.foreground}>
             {title}
           </text>
         )}
@@ -122,7 +136,9 @@ export function ChartHost({ name, id, units, tip, children }: { name: string; id
   const t = hover === null ? null : tip(hover)
   return (
     <DiagramFrame name={`${kind}-${id}`} label={kind} kind={`${kind}-block`}>
-      <div ref={ref}>{children}</div>
+      <div ref={ref} style={{ maxWidth: '100%' }}>
+        {children}
+      </div>
       {t && <DiagramTooltip hover={hover} root={ref.current} title={t.title} rows={t.rows} />}
     </DiagramFrame>
   )

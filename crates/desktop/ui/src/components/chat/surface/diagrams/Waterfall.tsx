@@ -6,6 +6,7 @@ import { useCallback, useMemo } from 'react'
 import type { z } from 'zod'
 import type { DiagramTokens } from '@/lib/diagram-theme'
 import { Axis, AXIS_INSET, Gridlines, MONO, type Tick, TICK_PX } from '@/lib/diagram/axes'
+import { BottomAxis, type BottomLabels, layoutBottomLabels } from '@/lib/diagram/chart/category-axis'
 import { CHART_W, ChartHost, ChartSvg, HIT, ownState, PAD, titleH, useChart } from '@/lib/diagram/chart/frame'
 import { extent, type Rect, runningTotal } from '@/lib/diagram/chart/geometry'
 import { unitPaint } from '@/lib/diagram/chart/series'
@@ -35,7 +36,7 @@ export interface WaterfallLayout {
   /** Connectors at the running total from one bar's end to the next bar's start. */
   connectors: { x1: number; x2: number; y: number }[]
   valueTicks: Tick[]
-  catTicks: Tick[]
+  catAxis: BottomLabels
   zero: number
   showValues: boolean
 }
@@ -47,17 +48,21 @@ export function layoutWaterfall(p: WaterfallData): WaterfallLayout {
   const totals = runningTotal(steps)
   const levels = [0, ...totals]
   const [lo, hi] = niceDomain(...extent(levels))
-  const left = AXIS_INSET.left
-  const bottom = AXIS_INSET.bottomNoTitle + 8
+  const left0 = AXIS_INSET.left
   const top = PAD + titleH(p.title) + 16
-  const W = Math.max(CHART_W, left + PAD + steps.length * 56)
-  const H = top + PLOT_H + bottom
-  const plot: Rect = { x: left, y: top, w: W - left - PAD, h: PLOT_H }
-  const cats = band(
-    steps.map((_, i) => String(i)),
-    [plot.x, plot.x + plot.w],
-    0.3,
-  )
+  const plotW = Math.max(CHART_W, left0 + PAD + steps.length * 56) - left0 - PAD
+  const ids = steps.map((_, i) => String(i))
+  // Step labels go flat, wrapped or rotated under their bars; rotated ones hanging left of the chart widen it.
+  const at = (left: number) => {
+    const cats = band(ids, [left, left + plotW], 0.3)
+    return { cats, catAxis: layoutBottomLabels(steps.map((s, i) => ({ at: cats(String(i)) + cats.bandwidth / 2, label: s.label })), cats.step) }
+  }
+  const first = at(left0)
+  const left = left0 + Math.max(0, Math.ceil(4 - first.catAxis.minX))
+  const { cats, catAxis } = left === left0 ? first : at(left)
+  const W = left + plotW + PAD + Math.max(0, Math.ceil(catAxis.maxX - (left + plotW + PAD - 4)))
+  const H = top + PLOT_H + AXIS_INSET.bottomNoTitle + catAxis.extra + 8
+  const plot: Rect = { x: left, y: top, w: plotW, h: PLOT_H }
   const ys = linear([lo, hi], [plot.y + plot.h, plot.y])
   const bars: WaterfallBar[] = steps.map((s, i) => {
     const kind = s.kind ?? 'delta'
@@ -74,7 +79,7 @@ export function layoutWaterfall(p: WaterfallData): WaterfallLayout {
     bars,
     connectors,
     valueTicks: ys.ticks(5).map((v) => ({ at: ys(v), label: withUnit(v) })),
-    catTicks: steps.map((s, i) => ({ at: cats(String(i)) + cats.bandwidth / 2, label: s.label })),
+    catAxis,
     zero: ys(Math.min(Math.max(0, lo), hi)),
     showValues: steps.length <= 12,
   }
@@ -87,7 +92,7 @@ export function WaterfallSvg({ props: p, layout: l, tokens: t, units, id }: { pr
     <ChartSvg name="Waterfall" id={id} title={p.title} desc={desc} W={l.W} H={l.H} tokens={t} interactive root={units.root}>
       <Gridlines orient="horizontal" at={l.valueTicks.map((k) => k.at)} span={[l.plot.x, l.plot.x + l.plot.w]} tokens={t} />
       <Axis orient="left" at={l.plot.x} span={[l.plot.y, l.plot.y + l.plot.h]} ticks={l.valueTicks} tokens={t} title={unit} />
-      <Axis orient="bottom" at={l.plot.y + l.plot.h} span={[l.plot.x, l.plot.x + l.plot.w]} ticks={l.catTicks} tokens={t} />
+      <BottomAxis at={l.plot.y + l.plot.h} span={[l.plot.x, l.plot.x + l.plot.w]} labels={l.catAxis} tokens={t} />
       <g aria-hidden>
         {l.connectors.map((c, i) => (
           <line key={i} x1={c.x1} y1={c.y} x2={c.x2} y2={c.y} stroke={t.mutedForeground} strokeWidth={1} strokeDasharray="3 2" />
@@ -105,7 +110,7 @@ export function WaterfallSvg({ props: p, layout: l, tokens: t, units, id }: { pr
             <rect x={b.rect.x} y={b.rect.y - padY} width={b.rect.w} height={b.rect.h + 2 * padY} fill="transparent" />
             <rect x={b.rect.x} y={b.rect.y} width={b.rect.w} height={b.rect.h} rx={2} fill={s.fill} fillOpacity={total ? 0.25 : s.fillOpacity} stroke={s.stroke} strokeWidth={total ? Math.max(1.5, s.strokeWidth) : s.strokeWidth} />
             {l.showValues && (
-              <text x={b.rect.x + b.rect.w / 2} y={b.value >= 0 || total ? b.rect.y - 4 : b.rect.y + b.rect.h + TICK_PX} textAnchor="middle" fontFamily={MONO} fontSize={TICK_PX} fontWeight={total ? 600 : undefined} fill={total ? t.foreground : t.mutedForeground}>
+              <text x={b.rect.x + b.rect.w / 2} y={b.value >= 0 || total || b.rect.y + b.rect.h + TICK_PX > l.plot.y + l.plot.h - 2 ? b.rect.y - 4 : b.rect.y + b.rect.h + TICK_PX} textAnchor="middle" fontFamily={MONO} fontSize={TICK_PX} fontWeight={total ? 600 : undefined} fill={total ? t.foreground : t.mutedForeground}>
                 {total ? withUnit(b.total, unit) : signed(b.value)}
               </text>
             )}
@@ -126,7 +131,7 @@ export function WaterfallView({ props, highlight, onSelect }: DiagramHostProps<W
       const b = layout.bars.find((x) => x.id === id)
       if (!b) return null
       const unit = props.unit ?? undefined
-      return { title: b.label, rows: [{ label: b.kind === 'delta' ? 'Δ' : b.kind, value: b.kind === 'delta' ? signed(b.value) : withUnit(b.value, unit) }, { label: 'running total', value: withUnit(b.total, unit) }] }
+      return { title: b.label, rows: [{ label: b.kind === 'delta' ? 'Δ' : b.kind, value: b.kind === 'delta' ? `${signed(b.value)}${unit ? ` ${unit}` : ''}` : withUnit(b.value, unit) }, { label: 'running total', value: withUnit(b.total, unit) }] }
     },
     [layout, props.unit],
   )

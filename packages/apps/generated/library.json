@@ -1,13 +1,13 @@
 {
-  "hash": "5dfe88ce20deddc6b84bdc54ff30cf06a411bafaf9b4be575714c5497d43881e",
+  "hash": "999952b695f1f16ce26efb75b47e9af6bc127c73cb24a387fd85a8f617796ba8",
   "pins": {
-    "@openuidev/lang-core": "1.1.1",
-    "@openuidev/react-headless": "0.18.10",
-    "@openuidev/react-lang": "1.1.1",
-    "@openuidev/react-ui": "0.18.10"
+    "@openuidev/lang-core": "1.3.1",
+    "@openuidev/react-headless": "0.20.6",
+    "@openuidev/react-lang": "1.3.1",
+    "@openuidev/react-ui": "0.20.6"
   },
   "patches": {
-    "@openuidev%2Freact-lang@1.1.1.patch": "ff1b15303454da970e70b08f1e30e03968e314411f04dcbe18330899dc070046"
+    "@openuidev%2Freact-lang@1.3.1.patch": "1140c51b0103f0b4583cd728f6b3e34cab9e50f00033b04a64698fea0830d241"
   },
   "root": "Card",
   "components": [
@@ -394,7 +394,7 @@
       "description": "Spreadsheet-like table whose cells the user can edit inline (text, number, url, date, select columns); edits are saved back as a form field"
     },
     "BarChart": {
-      "signature": "BarChart(labels: string[], series: Series[], variant?: \"grouped\" | \"stacked\", xLabel?: string, yLabel?: string, height?: number)",
+      "signature": "BarChart(labels: string[], series: Series[], variant?: \"grouped\" | \"stacked\", xLabel?: string, yLabel?: string, height?: number, stackGroups?: Record<string, string>)",
       "description": "Vertical bars; use for comparing values across categories with one or more series"
     },
     "LineChart": {
@@ -415,7 +415,7 @@
     },
     "Series": {
       "signature": "Series(category: string, values: number[])",
-      "description": "One data series"
+      "description": "One data series; use null for a missing value"
     },
     "PieChart": {
       "signature": "PieChart(labels: string[], values: number[], variant?: \"pie\" | \"donut\", appearance?: \"circular\" | \"semiCircular\")",
@@ -1686,7 +1686,10 @@
           "values": {
             "type": "array",
             "items": {
-              "type": "number"
+              "type": [
+                "number",
+                "null"
+              ]
             }
           }
         },
@@ -1695,7 +1698,7 @@
           "values"
         ],
         "additionalProperties": false,
-        "description": "One data series"
+        "description": "One data series; use null for a missing value"
       },
       "RadarChart": {
         "type": "object",
@@ -1912,6 +1915,15 @@
           },
           "height": {
             "type": "number"
+          },
+          "stackGroups": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {
+              "type": "string"
+            }
           }
         },
         "required": [

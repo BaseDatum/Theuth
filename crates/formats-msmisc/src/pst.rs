@@ -2,7 +2,7 @@
 //! inspect the folder tree, query messages, convert the message list to CSV/JSON.
 
 use crate::{arg_str, arg_usize, contains_ci, filetime_iso, guarded, stem, write_json};
-use formats::{Ctx, FmtError, Format, FormatInfo, Op, OpResult, Output};
+use formats::{Ctx, FmtError, Format, FormatInfo, Op, OpResult, Output, TextUnit};
 use outlook_pst::ltp::prop_context::PropertyValue;
 use outlook_pst::ltp::table_context::{TableContext, TableRowData};
 use outlook_pst::messaging::folder::Folder;
@@ -41,6 +41,8 @@ const PR_MESSAGE_FLAGS: u16 = 0x0E07;
 const PR_MESSAGE_SIZE: u16 = 0x0E08;
 const PR_HASATTACH: u16 = 0x0E1B;
 const MSGFLAG_HASATTACH: i32 = 0x10;
+const PR_BODY: u16 = 0x1000;
+const PR_HTML: u16 = 0x1013;
 const MESSAGE_PROPS: &[u16] = &[
     PR_SUBJECT,
     PR_CLIENT_SUBMIT_TIME,
@@ -314,6 +316,49 @@ fn collect(
     Ok((rows, more))
 }
 
+/// The plain-text body of message node `id`: PR_BODY, else PR_HTML with tags stripped; empty when unreadable.
+fn body(store: &Rc<dyn Store>, id: u32) -> String {
+    let Ok(entry) = store.properties().make_entry_id(NodeId::from(id)) else { return String::new() };
+    let Ok(msg) = store.open_message(&entry, Some(&[PR_BODY, PR_HTML])) else { return String::new() };
+    let props = msg.properties();
+    if let Some(b) = props.get(PR_BODY).and_then(text).filter(|b| !b.trim().is_empty()) {
+        return b.replace("\r\n", "\n").trim_end_matches('\0').to_string();
+    }
+    let html = match props.get(PR_HTML) {
+        Some(PropertyValue::Binary(b)) => String::from_utf8_lossy(b.buffer()).into_owned(),
+        Some(v) => text(v).unwrap_or_default(),
+        None => String::new(),
+    };
+    crate::msg::strip_html(&html)
+}
+
+/// One `folder <path>, message N "Subject"` unit per message: From/To/Date/Subject lines, then the plain body.
+fn text_units(ctx: &Ctx, store: &Rc<dyn Store>) -> Result<Vec<TextUnit>, FmtError> {
+    let (_, folders) = folders(ctx, store)?;
+    let mut out = Vec::new();
+    let (mut n, mut bytes) = (0usize, 0usize);
+    for f in &folders {
+        let Some(table) = f.folder.contents_table() else { continue };
+        for row in table.rows_matrix() {
+            ctx.check_deadline()?;
+            if bytes > ctx.max_text {
+                return Ok(out);
+            }
+            n += 1;
+            let m = read_row(store, table.as_ref(), row);
+            let mut t = format!("From: {}\nTo: {}\nDate: {}\nSubject: {}\n", m.from, m.to, m.date, m.subject);
+            let b = body(store, u32::from(row.id()));
+            if !b.is_empty() {
+                t.push('\n');
+                t.push_str(b.trim_end());
+            }
+            bytes += t.len();
+            out.push(TextUnit::lines(format!("folder {}, message {n} \"{}\"", f.path, m.subject), t));
+        }
+    }
+    Ok(out)
+}
+
 impl Format for Pst {
     fn info(&self) -> &'static FormatInfo {
         &INFO
@@ -321,6 +366,15 @@ impl Format for Pst {
 
     fn sniff(&self, _path: &Path, head: &[u8]) -> u8 {
         if head.starts_with(MAGIC) { 95 } else { 0 }
+    }
+
+    fn has_text(&self) -> bool {
+        true
+    }
+
+    fn text(&self, ctx: &Ctx, path: &Path) -> Result<Vec<TextUnit>, FmtError> {
+        let store = open(path)?;
+        guarded("pst", || text_units(ctx, &store))
     }
 
     fn args_schema(&self, op: Op) -> Value {
@@ -414,5 +468,28 @@ impl Format for Pst {
             let summary = json!({"to": to, "path": out.display().to_string(), "messages": rows.len(), "more": more});
             Ok(OpResult { summary, outputs: vec![Output::file(&out)], truncated: false })
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pst_text_units_per_message() {
+        let dir = tempfile::tempdir().unwrap();
+        let gz = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/dist-list.pst.gz");
+        let p = dir.path().join("dist-list.pst");
+        let mut d = flate2::read::GzDecoder::new(std::fs::File::open(gz).unwrap());
+        std::io::copy(&mut d, &mut std::fs::File::create(&p).unwrap()).unwrap();
+        let c = Ctx::new(dir.path().join("out"), std::time::Duration::from_secs(60)).unwrap();
+        let units = Pst.text(&c, &p).unwrap();
+        assert_eq!(units.len(), 3);
+        assert_eq!(units[0].loc.as_deref(), Some("folder Calendar, message 1 \"Test appointment\""));
+        assert!(units[0].numbered);
+        assert!(units[0].text.contains("Subject: Test appointment\n"), "{}", units[0].text);
+        assert!(units[0].text.starts_with("From: "));
+        assert!(units[0].text.ends_with("\n\nThis is a complete test"), "{}", units[0].text);
+        assert_eq!(units[2].loc.as_deref(), Some("folder Contacts, message 3 \"test dist list\""));
     }
 }

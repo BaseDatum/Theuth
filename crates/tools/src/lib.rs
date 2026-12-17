@@ -46,6 +46,7 @@ pub mod builtins;
 pub mod categories;
 pub mod communication;
 pub mod doc;
+pub mod docsearch;
 pub mod edit;
 pub mod effective_tools;
 pub mod egress;

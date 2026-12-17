@@ -28,7 +28,7 @@ export function TaskKeyText({
             <Link
               key={i}
               to="/tasks"
-              search={{ view: 'items', q: seg.token }}
+              search={{ view: 'items', item: seg.token }}
               title={label}
               data-task-key-link={seg.token}
               className={LINK_CLASS}
