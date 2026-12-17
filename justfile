@@ -249,6 +249,11 @@ package-update-macos:
 stage-linux:
     ./scripts/stage-linux.sh
 
+# The lite headless `t` (desktop-only subsystems compiled out, stripped, thin LTO) as a CLI tarball for this
+# host → target/release/dist/theuth_<ver>_lite-<os>-<arch>.tar.gz (manifest key cli-lite-<os>-<arch>).
+package-lite:
+    ./scripts/package-lite.sh
+
 # Linux desktop bundles (.deb, .rpm, .AppImage) with the `t` sidecar, staged at s3://theuth/staging/<ver>/
 # beside the CLI tarball (scripts/package-linux.sh). Native only: run on a Linux box of the target arch.
 # THEUTH_SKIP_UPLOAD=1 stops after target/release/dist.
