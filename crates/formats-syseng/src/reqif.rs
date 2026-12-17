@@ -401,7 +401,7 @@ fn load_doc(m: &mut Model, doc: &Document, entry: &str, multi: bool, ctx: &Ctx) 
         }
     }
     // Spec relations: elements (they carry attributes) and trace relations between objects.
-    let mut rel_list: Vec<(String, Option<String>, String, String, BTreeMap<String, String>)> = Vec::new();
+    let mut rel_list: Vec<(String, Option<String>, String, String)> = Vec::new(); // (id, type, source, target)
     if let Some(srs) = child(content, "SPEC-RELATIONS") {
         let g = group(m, "spec-relations", "Spec relations");
         for sr in kids(srs, "SPEC-RELATION") {
@@ -430,7 +430,7 @@ fn load_doc(m: &mut Model, doc: &Document, entry: &str, multi: bool, ctx: &Ctx) 
             if let Some(t) = &ty {
                 refs.push((ri, "typed_by".into(), t.clone()));
             }
-            rel_list.push((id, ty, src, tgt, attrs));
+            rel_list.push((id, ty, src, tgt));
         }
     }
     if let Some(rgs) = child(content, "SPEC-RELATION-GROUPS") {
@@ -466,7 +466,7 @@ fn load_doc(m: &mut Model, doc: &Document, entry: &str, multi: bool, ctx: &Ctx) 
             None => m.unresolved.push(Unresolved { from: m.elements[from].id.clone(), role, reference: target }),
         }
     }
-    for (id, ty, src, tgt, _) in rel_list {
+    for (id, ty, src, tgt) in rel_list {
         let kind = ty
             .as_ref()
             .and_then(|t| m.index.get(t))
@@ -853,7 +853,7 @@ fn edit_doc(text: &str, id: &str, attribute: &str, value: &str, raw_xhtml: bool)
     if let Some(a) = obj.attributes().find(|a| a.name() == "LAST-CHANGE") {
         edits.push((a.range_value(), now.clone()));
     }
-    edits.sort_by(|a, b| b.0.start.cmp(&a.0.start));
+    edits.sort_by_key(|e| std::cmp::Reverse(e.0.start));
     let mut out = text.to_string();
     for (r, s) in edits {
         out.replace_range(r, &s);

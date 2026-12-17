@@ -124,7 +124,7 @@ fn load_capella(m: &mut Model, text: &str, ctx: &Ctx) -> Result<(), FmtError> {
     let mut n_visited = 0usize;
     while let Some((n, parent, layer)) = stack.pop() {
         n_visited += 1;
-        if n_visited % 4096 == 0 {
+        if n_visited.is_multiple_of(4096) {
             ctx.check_deadline()?;
         }
         let mut here = parent;

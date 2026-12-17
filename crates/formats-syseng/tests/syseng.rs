@@ -111,7 +111,7 @@ fn reqif_polarion_export() {
     let q = f.query(&c, &fx("polarion.reqif"), &json!({"kind": "spec-object", "csv": true})).unwrap();
     assert_eq!(q.summary["count"].as_u64().unwrap(), n);
     let csv = std::fs::read_to_string(&q.outputs[0].path).unwrap();
-    assert_eq!(csv.lines().filter(|l| !l.is_empty()).count() as u64 > n, true);
+    assert!(csv.lines().filter(|l| !l.is_empty()).count() as u64 > n);
     let md = f.convert(&c, &fx("polarion.reqif"), "md", &json!({})).unwrap();
     let text = std::fs::read_to_string(&md.outputs[0].path).unwrap();
     assert!(text.matches("\n### ").count() >= 1, "{}", &text[..text.len().min(800)]);
@@ -255,7 +255,7 @@ fn sysml_vehicle_model_resolves() {
     assert!(s["kinds"]["part def"].as_u64().unwrap() >= 35);
     assert!(s["kinds"]["requirement def"].as_u64().unwrap() >= 4);
     let unresolved = s["unresolved_count"].as_u64().unwrap();
-    assert!(unresolved < 40, "unresolved {unresolved}: {}", s["unresolved"]);
+    assert!(unresolved <= 5, "unresolved {unresolved}: {}", s["unresolved"]);
     assert!(s["diagnostics_count"].as_u64().unwrap_or(0) < 5, "{}", s["diagnostics"]);
     // Traceability: satisfy relations from the model.
     let t = f.query(&c, &p, &json!({"mode": "trace"})).unwrap();

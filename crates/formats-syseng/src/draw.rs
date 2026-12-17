@@ -85,6 +85,20 @@ pub struct TreeOpts<'a> {
     pub title: String,
 }
 
+/// Number of descendants of `i` (restricted to `include` when set).
+fn descendants(m: &Model, i: usize, include: Option<&HashSet<usize>>) -> usize {
+    let mut n = 0;
+    let mut stack: Vec<usize> = m.elements[i].children.clone();
+    while let Some(c) = stack.pop() {
+        if include.is_some_and(|s| !s.contains(&c)) {
+            continue;
+        }
+        n += 1;
+        stack.extend(&m.elements[c].children);
+    }
+    n
+}
+
 /// Indented containment tree laid out in newspaper columns.
 pub fn tree_svg(m: &Model, o: &TreeOpts) -> (String, usize) {
     // Flatten depth-first.
@@ -96,7 +110,7 @@ pub fn tree_svg(m: &Model, o: &TreeOpts) -> (String, usize) {
             continue;
         }
         if rows.len() >= o.max_nodes {
-            hidden += 1;
+            hidden += 1 + descendants(m, i, o.include);
             continue;
         }
         rows.push((i, d));
@@ -105,7 +119,7 @@ pub fn tree_svg(m: &Model, o: &TreeOpts) -> (String, usize) {
                 stack.push((c, d + 1));
             }
         } else {
-            hidden += m.elements[i].children.len();
+            hidden += descendants(m, i, o.include);
         }
     }
     let row_h = 26.0f32;
@@ -131,7 +145,7 @@ pub fn tree_svg(m: &Model, o: &TreeOpts) -> (String, usize) {
     );
     let mut x0 = 20.0;
     let mut pos: HashMap<usize, (f32, f32, usize)> = HashMap::new(); // elem -> (x, y, col)
-    for c in 0..ncols {
+    for (c, cw) in col_w.iter().enumerate() {
         if c > 0 {
             let _ = writeln!(s, "<line x1=\"{:.1}\" y1=\"{top}\" x2=\"{:.1}\" y2=\"{:.1}\" stroke=\"#e5e7eb\"/>", x0 - 12.0, x0 - 12.0, height - 10.0);
         }
@@ -182,7 +196,7 @@ pub fn tree_svg(m: &Model, o: &TreeOpts) -> (String, usize) {
                 esc(&more)
             );
         }
-        x0 += col_w[c] + 24.0;
+        x0 += cw + 24.0;
     }
     if hidden > 0 {
         let _ = writeln!(
@@ -268,27 +282,41 @@ pub fn block_svg(m: &Model, owner: usize, blocks: &[usize], title: &str) -> (Str
             }
         }
     }
-    // Ports per block.
-    let mut ports: HashMap<usize, Vec<String>> = HashMap::new();
+    let n = order.len().max(1);
+    let cols = ((n as f32 * 1.6).sqrt().ceil() as usize).clamp(1, 6);
+    let grid: HashMap<usize, (usize, usize)> = order.iter().enumerate().map(|(k, &b)| (b, (k / cols, k % cols))).collect();
+    // Ports per block, placed on the side facing the blocks they connect to.
+    let mut votes: HashMap<(usize, String), i32> = HashMap::new();
+    let mut seq: Vec<(usize, String)> = Vec::new();
     for e in &edges {
-        for (b, p) in [(e.a, &e.pa), (e.b, &e.pb)] {
+        for (b, p, other) in [(e.a, &e.pa, e.b), (e.b, &e.pb, e.a)] {
             if let Some(p) = p {
-                let v = ports.entry(b).or_default();
-                if !v.contains(p) {
-                    v.push(p.clone());
+                let key = (b, p.clone());
+                if !votes.contains_key(&key) {
+                    seq.push(key.clone());
                 }
+                let (cb, co) = (grid[&b].1, grid[&other].1);
+                *votes.entry(key).or_default() += (co as i32 - cb as i32).signum();
             }
         }
     }
-    let n = order.len().max(1);
-    let cols = ((n as f32 * 1.6).sqrt().ceil() as usize).clamp(1, 6);
-    let bw = 230.0f32;
+    let mut ports: HashMap<usize, (Vec<String>, Vec<String>)> = HashMap::new();
+    for (b, p) in seq {
+        let v = votes[&(b, p.clone())];
+        let entry = ports.entry(b).or_default();
+        if v > 0 || (v == 0 && entry.1.len() < entry.0.len()) {
+            entry.1.push(p);
+        } else {
+            entry.0.push(p);
+        }
+    }
+    let bw = 250.0f32;
     let gx = 170.0f32;
     let gy = 110.0f32;
     let mut rows_h: Vec<f32> = Vec::new();
     for (k, b) in order.iter().enumerate() {
-        let np = ports.get(b).map_or(0, Vec::len);
-        let h = 64.0f32.max(46.0 + (np as f32 / 2.0).ceil() * 22.0);
+        let np = ports.get(b).map_or(0, |(l, r)| l.len().max(r.len()));
+        let h = 64.0f32.max(50.0 + np as f32 * 22.0);
         let r = k / cols;
         if rows_h.len() <= r {
             rows_h.push(0.0);
@@ -327,31 +355,33 @@ pub fn block_svg(m: &Model, owner: usize, blocks: &[usize], title: &str) -> (Str
         esc(&oe.kind),
         esc(&fit(&oe.name, 80))
     );
-    // Port anchor positions: left/right side alternating.
-    let mut port_xy: HashMap<(usize, String), (f32, f32)> = HashMap::new();
-    for (&b, ps) in &ports {
+    // Port anchors: (x, y, outward direction x).
+    let mut port_xy: HashMap<(usize, String), (f32, f32, f32)> = HashMap::new();
+    for (&b, (left, right)) in &ports {
         let p = &pos[&b];
-        for (k, name) in ps.iter().enumerate() {
-            let side_right = k % 2 == 1;
-            let slot = (k / 2) as f32;
-            let y = p.y + 46.0 + slot * 22.0;
-            let x = if side_right { p.x + p.w } else { p.x };
-            port_xy.insert((b, name.clone()), (x, y));
+        for (k, name) in left.iter().enumerate() {
+            port_xy.insert((b, name.clone()), (p.x, p.y + 50.0 + k as f32 * 22.0, -1.0));
+        }
+        for (k, name) in right.iter().enumerate() {
+            port_xy.insert((b, name.clone()), (p.x + p.w, p.y + 50.0 + k as f32 * 22.0, 1.0));
         }
     }
-    let anchor = |b: usize, port: &Option<String>, toward: (f32, f32)| -> (f32, f32) {
+    // Anchor on the box border (or its port) with the outward direction (dx, dy).
+    let anchor = |b: usize, port: &Option<String>, toward: (f32, f32)| -> (f32, f32, f32, f32) {
         if let Some(p) = port {
-            if let Some(&xy) = port_xy.get(&(b, p.clone())) {
-                return xy;
+            if let Some(&(x, y, d)) = port_xy.get(&(b, p.clone())) {
+                return (x, y, d, 0.0);
             }
         }
         let p = &pos[&b];
         let (cx, cy) = (p.x + p.w / 2.0, p.y + p.h / 2.0);
         let (dx, dy) = (toward.0 - cx, toward.1 - cy);
         if dx.abs() * p.h > dy.abs() * p.w {
-            (if dx > 0.0 { p.x + p.w } else { p.x }, cy)
+            if dx > 0.0 { (p.x + p.w, cy, 1.0, 0.0) } else { (p.x, cy, -1.0, 0.0) }
+        } else if dy > 0.0 {
+            (cx, p.y + p.h, 0.0, 1.0)
         } else {
-            (cx, if dy > 0.0 { p.y + p.h } else { p.y })
+            (cx, p.y, 0.0, -1.0)
         }
     };
     let mut labels = String::new();
@@ -362,20 +392,30 @@ pub fn block_svg(m: &Model, owner: usize, blocks: &[usize], title: &str) -> (Str
         let pb = &pos[&e.b];
         let ca = (pa.x + pa.w / 2.0, pa.y + pa.h / 2.0);
         let cb = (pb.x + pb.w / 2.0, pb.y + pb.h / 2.0);
-        let (x1, y1) = anchor(e.a, &e.pa, cb);
-        let (x2, y2) = anchor(e.b, &e.pb, ca);
+        let (x1, y1, dx1, dy1) = anchor(e.a, &e.pa, cb);
+        let (x2, y2, dx2, dy2) = anchor(e.b, &e.pb, ca);
         let key = (e.a.min(e.b), e.a.max(e.b));
         let k = *pair_n.entry(key).and_modify(|v| *v += 1).or_insert(0);
-        let off = if k == 0 { 0.0 } else { (k as f32).copysign(if k % 2 == 0 { 1.0 } else { -1.0 }) * 18.0 };
+        let off = if k == 0 { 0.0 } else { (k as f32).copysign(if k.is_multiple_of(2) { 1.0 } else { -1.0 }) * 18.0 };
         let col = edge_color(&e.kind);
-        let mx = (x1 + x2) / 2.0;
-        let my = (y1 + y2) / 2.0 + off;
+        let reach = ((x2 - x1).abs() / 2.0).clamp(50.0, 220.0);
+        let (mut c1, mut c2) = ((x1 + dx1 * reach, y1 + dy1 * reach), (x2 + dx2 * reach, y2 + dy2 * reach));
+        // Same row, not neighbours: arc over the boxes in between.
+        let (ga, gb) = (grid[&e.a], grid[&e.b]);
+        let skip_row = ga.0 == gb.0 && ga.1.abs_diff(gb.1) > 1;
+        if skip_row {
+            let lift = pa.y.min(pb.y) - 40.0 - 14.0 * k as f32;
+            c1 = (x1 + dx1 * 60.0, lift);
+            c2 = (x2 + dx2 * 60.0, lift);
+        }
         let _ = writeln!(
             s,
-            "<path d=\"M{x1:.1} {y1:.1} C{:.1} {y1:.1} {:.1} {y2:.1} {x2:.1} {y2:.1}\" fill=\"none\" stroke=\"{col}\" stroke-width=\"2\" opacity=\"0.85\"/>",
-            mx,
-            mx
+            "<path d=\"M{x1:.1} {y1:.1} C{:.1} {:.1} {:.1} {:.1} {x2:.1} {y2:.1}\" fill=\"none\" stroke=\"{col}\" stroke-width=\"2\" opacity=\"0.85\"/>",
+            c1.0, c1.1, c2.0, c2.1
         );
+        // Label at the curve midpoint (cubic at t = 0.5).
+        let mx = 0.125 * x1 + 0.375 * c1.0 + 0.375 * c2.0 + 0.125 * x2;
+        let my = 0.125 * y1 + 0.375 * c1.1 + 0.375 * c2.1 + 0.125 * y2 + off;
         if !e.label.is_empty() {
             let t = fit(&e.label, 28);
             let tw = text_w(&t, 11.0) + 8.0;
@@ -411,10 +451,10 @@ pub fn block_svg(m: &Model, owner: usize, blocks: &[usize], title: &str) -> (Str
             esc(&fit(&e.name, 28))
         );
     }
-    for ((b, name), (x, y)) in &port_xy {
+    for ((b, name), (x, y, _)) in &port_xy {
         let p = &pos[b];
         let right = (*x - (p.x + p.w)).abs() < 0.5;
-        let t = fit(name, 16);
+        let t = fit(name, 22);
         let (tx, anchor) = if right { (x - 9.0, "end") } else { (x + 9.0, "start") };
         let _ = writeln!(
             s,

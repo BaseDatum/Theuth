@@ -216,7 +216,8 @@ pub fn default_block_owner(m: &Model) -> Option<usize> {
         }
         while let Some(x) = c {
             if anc.contains(&x) && x != l.a.block && x != l.b.block {
-                *score.entry(x).or_default() += 1;
+                // Structural connections (component exchanges, physical links, connections) outrank dataflow.
+                *score.entry(x).or_default() += if l.kind.contains("functional") || l.kind == "flow" { 1 } else { 3 };
                 break;
             }
             c = m.elements[x].parent;

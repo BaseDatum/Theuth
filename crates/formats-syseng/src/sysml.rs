@@ -288,8 +288,7 @@ impl<'s> Parser<'s> {
         let mut doc: Option<String> = None;
         let mut exprs: Vec<String> = Vec::new();
         let mut prev: Option<RefT> = None;
-        loop {
-            let Some(t) = self.peek() else { break };
+        while let Some(t) = self.peek() {
             if t.k == TK::Sym && t.s == "}" {
                 break;
             }
@@ -506,8 +505,23 @@ impl<'s> Parser<'s> {
             d.attrs.insert("modifiers".into(), mods.join(" "));
         }
         self.header(&mut d);
+        // The payload type of `accept x : T` / `of x : T` types the payload parameter, not the element.
+        let payload_types: Vec<RefT> = d.refs.iter().filter(|r| r.0 == "payload_type").map(|r| r.1.clone()).collect();
+        if !payload_types.is_empty() {
+            d.refs.retain(|r| r.0 != "payload_type");
+            if let Some(c) = d.children.iter_mut().rev().find(|c| c.attrs.contains_key("payload")) {
+                c.refs.extend(payload_types.into_iter().map(|r| ("typed_by".to_string(), r)));
+            }
+        }
         if d.name.is_none() {
             if let Some((_, RefT::Path { segs, .. })) = d.refs.iter().find(|(r, _)| r == "redefines") {
+                d.name = segs.last().map(|s| s.name.clone());
+                d.implicit_name = true;
+            }
+        }
+        // `perform a.b;` is named after the performed feature (its effective name).
+        if d.name.is_none() && matches!(d.kind.as_str(), "perform" | "exhibit" | "include") {
+            if let Some((_, RefT::Path { segs, .. })) = d.refs.iter().find(|(r, _)| r == "ref") {
                 d.name = segs.last().map(|s| s.name.clone());
                 d.implicit_name = true;
             }
@@ -516,7 +530,8 @@ impl<'s> Parser<'s> {
             let open = self.t[self.p].a;
             self.p += 1;
             let (children, doc, exprs) = self.body(&d.kind.clone());
-            d.children = children;
+            // Header-declared members (payload parameters, named connection ends) come first.
+            d.children.extend(children);
             if let Some(doc) = doc {
                 d.doc = Some(doc);
             }
@@ -694,19 +709,22 @@ impl<'s> Parser<'s> {
                     }
                 }
                 (TK::Sym, ":") => {
-                    if role == "trigger" && d.name.is_none() {
-                        // `accept sig : Sig` — the bare name was the payload name.
-                        if let Some(pos) = d.refs.iter().rposition(|r| r.0 == "trigger") {
+                    // `accept sig : Sig`, `of payload : T`, `send x : T`: the bare name was the payload parameter.
+                    let mut payload = false;
+                    if matches!(role.as_str(), "trigger" | "of" | "payload") {
+                        if let Some(pos) = d.refs.iter().rposition(|r| r.0 == role) {
                             if let (_, RefT::Path { segs, .. }) = &d.refs[pos] {
                                 if segs.len() == 1 {
-                                    d.name = Some(segs[0].name.clone());
-                                    d.name_span = Some(segs[0].span);
+                                    let mut c = Decl { kind: "parameter".into(), name: Some(segs[0].name.clone()), name_span: Some(segs[0].span), header_end: t.a, ..Default::default() };
+                                    c.attrs.insert("payload".into(), "true".into());
+                                    d.children.push(c);
                                     d.refs.remove(pos);
+                                    payload = true;
                                 }
                             }
                         }
                     }
-                    role = "typed_by".into();
+                    role = if payload { "payload_type".into() } else { "typed_by".into() };
                     self.p += 1;
                 }
                 (TK::Sym, ":>") => {
@@ -718,9 +736,14 @@ impl<'s> Parser<'s> {
                     self.p += 1;
                 }
                 (TK::Sym, "::>") | (TK::Sym, "=>") => {
-                    if role == "end" && d.refs.last().is_some_and(|r| r.0 == "end") {
-                        d.refs.pop();
-                        role = "end".into();
+                    // `connect lug ::> wheel.lug to …`: `lug` is an end feature referencing `wheel.lug`.
+                    let named_end = role == "end"
+                        && matches!(d.refs.last(), Some((r, RefT::Path { segs, .. })) if r == "end" && segs.len() == 1);
+                    if named_end {
+                        if let Some((_, RefT::Path { segs, .. })) = d.refs.pop() {
+                            d.children.push(Decl { kind: "end".into(), name: Some(segs[0].name.clone()), name_span: Some(segs[0].span), header_end: t.a, ..Default::default() });
+                        }
+                        role = "end_ref".into();
                     } else {
                         role = "references".into();
                     }
@@ -834,6 +857,7 @@ impl<'s> Parser<'s> {
                         "then" | "else" => role = "target".into(),
                         "accept" => role = "trigger".into(),
                         "via" => role = "via".into(),
+                        "send" => role = "payload".into(),
                         "if" => guard_from = Some(self.p),
                         "do" => role = "effect".into(),
                         "by" => role = "by".into(),
@@ -874,6 +898,14 @@ impl<'s> Parser<'s> {
                             }
                         }
                     } else if let Some(r) = self.qname() {
+                        if role == "end_ref" {
+                            if let Some(c) = d.children.last_mut() {
+                                c.refs.push(("references".into(), r.clone()));
+                            }
+                            d.refs.push(("end".into(), r));
+                            role = "end".into();
+                            continue;
+                        }
                         let rl = if role == "name" {
                             "ref".to_string()
                         } else if role == "typed_by" && (d.kind.contains("satisfy") || d.kind.starts_with("verify")) {
@@ -911,11 +943,13 @@ pub struct Spans {
     body: Option<(usize, usize)>,
 }
 
+/// (reference segment span, element it resolved to)
+type Hits = Vec<((usize, usize), usize)>;
+
 pub struct SysmlDoc {
     pub model: Model,
     pub spans: Vec<Spans>,
-    /// (reference segment span, element it resolved to)
-    pub hits: Vec<((usize, usize), usize)>,
+    pub hits: Hits,
 }
 
 const LIBRARY: &[&str] = &[
@@ -933,6 +967,12 @@ const LIBRARY: &[&str] = &[
     "NaturalFunctions", "RationalFunctions", "BooleanFunctions", "DataFunctions", "OccurrenceFunctions", "Real", "Integer",
     "Natural", "Positive", "Rational", "Number", "Complex", "String", "Boolean", "ScalarValue", "NumericalValue", "Anything",
     "DataValue", "Occurrence", "Object", "Item", "Part", "Port", "Action", "State", "Performance",
+];
+
+/// Features every occurrence, action or message inherits from the standard library (Occurrences, Actions, Transfers).
+const LIB_FEATURES: &[&str] = &[
+    "sourceEvent", "targetEvent", "start", "done", "startShot", "endShot", "self", "that", "this", "snapshots", "timeSlices",
+    "portionOfLife", "incomingTransfers", "outgoingTransfers", "subactions", "subparts", "entry", "exit", "payload",
 ];
 
 fn block_kind(k: &str) -> bool {
@@ -1081,6 +1121,8 @@ struct Resolver<'a> {
     imports: HashMap<usize, Vec<(usize, String)>>,
     /// namespaces with an import of something not in this file
     lib_import: HashSet<usize>,
+    /// The element whose reference is being resolved: never its own target (`perform x;`, `attribute :>> m`).
+    exclude: std::cell::Cell<Option<usize>>,
     root_imports: Vec<(usize, String)>,
     root_lib_import: bool,
     by_name: HashMap<usize, HashMap<&'a str, Vec<usize>>>,
@@ -1105,7 +1147,17 @@ impl<'a> Resolver<'a> {
                 }
             }
         }
-        Resolver { m, types: HashMap::new(), imports: HashMap::new(), lib_import: HashSet::new(), root_imports: vec![], root_lib_import: false, by_name, roots }
+        Resolver {
+            m,
+            types: HashMap::new(),
+            imports: HashMap::new(),
+            lib_import: HashSet::new(),
+            exclude: std::cell::Cell::new(None),
+            root_imports: vec![],
+            root_lib_import: false,
+            by_name,
+            roots,
+        }
     }
 
     /// Member `name` of `ns`: owned, imported into it, or inherited through its types.
@@ -1114,7 +1166,9 @@ impl<'a> Resolver<'a> {
             return None;
         }
         if let Some(v) = self.by_name.get(&ns).and_then(|m| m.get(name)) {
-            return v.first().copied();
+            if let Some(&x) = v.iter().find(|&&x| Some(x) != self.exclude.get()) {
+                return Some(x);
+            }
         }
         // Alias members point at their target.
         for t in self.types.get(&ns).into_iter().flatten() {
@@ -1123,12 +1177,36 @@ impl<'a> Resolver<'a> {
             }
         }
         for (imp, w) in self.imports.get(&ns).into_iter().flatten() {
-            if w.is_empty() {
-                if self.m.elements[*imp].name == name {
-                    return Some(*imp);
+            match w.as_str() {
+                "" => {
+                    if self.m.elements[*imp].name == name {
+                        return Some(*imp);
+                    }
                 }
-            } else if let Some(x) = self.member(*imp, name, depth + 1, seen) {
-                return Some(x);
+                "::**" => {
+                    if let Some(x) = self.deep_member(*imp, name) {
+                        return Some(x);
+                    }
+                }
+                _ => {
+                    if let Some(x) = self.member(*imp, name, depth + 1, seen) {
+                        return Some(x);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// `import P::**`: the nearest descendant of `ns` named `name` (breadth-first).
+    fn deep_member(&self, ns: usize, name: &str) -> Option<usize> {
+        let mut q = std::collections::VecDeque::from([ns]);
+        while let Some(n) = q.pop_front() {
+            for &c in &self.m.elements[n].children {
+                if self.m.elements[c].name == name {
+                    return Some(c);
+                }
+                q.push_back(c);
             }
         }
         None
@@ -1161,7 +1239,7 @@ impl<'a> Resolver<'a> {
     }
 
     /// Resolve a path; returns per-segment hits (span, element) and the final element.
-    fn resolve(&self, scope: Option<usize>, segs: &[Seg]) -> (Vec<((usize, usize), usize)>, Option<usize>) {
+    fn resolve(&self, scope: Option<usize>, segs: &[Seg]) -> (Hits, Option<usize>) {
         let mut hits = Vec::new();
         let Some(first) = segs.first() else { return (hits, None) };
         let Some(mut cur) = self.lookup_first(scope, &first.name) else { return (hits, None) };
@@ -1179,6 +1257,10 @@ impl<'a> Resolver<'a> {
     }
 
     fn is_external(&self, scope: Option<usize>, first: &str) -> bool {
+        // A name declared somewhere in this file is a resolution miss, not a library reference.
+        if self.m.elements.iter().any(|e| e.name == first) {
+            return false;
+        }
         if LIBRARY.contains(&first) || self.root_lib_import {
             return true;
         }
@@ -1196,7 +1278,7 @@ impl<'a> Resolver<'a> {
 fn resolve(doc: &mut SysmlDoc, pending: &[Pending], locals: &[Vec<usize>]) {
     let m = &doc.model;
     let mut rz = Resolver::new(m);
-    let mut hits: Vec<((usize, usize), usize)> = Vec::new();
+    let mut hits: Hits = Vec::new();
     let mut rels: Vec<(String, usize, usize)> = Vec::new();
     let mut unresolved: Vec<Unresolved> = Vec::new();
     let mut external: BTreeMap<String, usize> = BTreeMap::new();
@@ -1204,10 +1286,10 @@ fn resolve(doc: &mut SysmlDoc, pending: &[Pending], locals: &[Vec<usize>]) {
         if p.owner == usize::MAX {
             return None;
         }
-        // Imports and the element's own typing resolve from the enclosing namespace.
+        // Typing resolves from the enclosing namespace; every other reference also sees the element's own members.
         match role {
-            "imports" => Some(p.owner),
-            _ => m.elements[p.owner].parent.or(Some(p.owner)),
+            "typed_by" | "specializes" | "redefines" | "references" => m.elements[p.owner].parent.or(Some(p.owner)),
+            _ => Some(p.owner),
         }
     };
     // Pass 1: imports (twice, so imports of imported packages settle).
@@ -1236,10 +1318,14 @@ fn resolve(doc: &mut SysmlDoc, pending: &[Pending], locals: &[Vec<usize>]) {
         }
     }
     // Pass 2: typing, specialization, redefinition (document order, twice).
-    let typing = |r: &str| matches!(r, "typed_by" | "specializes" | "redefines" | "references");
+    let typing = |p: &Pending| {
+        matches!(p.role.as_str(), "typed_by" | "specializes" | "redefines" | "references")
+            || (p.role == "ref" && p.owner != usize::MAX && matches!(m.elements[p.owner].kind.as_str(), "perform" | "exhibit" | "include"))
+    };
     for _ in 0..2 {
-        for p in pending.iter().filter(|p| typing(&p.role)) {
+        for p in pending.iter().filter(|p| typing(p)) {
             if let RefT::Path { segs, .. } = &p.r {
+                rz.exclude.set(Some(p.owner));
                 // Redefinitions name a feature of the owner's own types: search there first.
                 let mut t = None;
                 if p.role == "redefines" || p.role == "specializes" {
@@ -1261,22 +1347,30 @@ fn resolve(doc: &mut SysmlDoc, pending: &[Pending], locals: &[Vec<usize>]) {
     }
     // Pass 3: everything, recording hits and relations.
     for p in pending {
-        let (target, h): (Option<usize>, Vec<((usize, usize), usize)>) = match &p.r {
+        let (target, h): (Option<usize>, Hits) = match &p.r {
             RefT::Owner => (if p.owner == usize::MAX { None } else { m.elements[p.owner].parent }, vec![]),
             RefT::Local(n) => (locals.get(p.locals).and_then(|t| t.get(*n)).copied().filter(|&x| x != usize::MAX), vec![]),
             RefT::Path { segs, .. } => {
-                let scope = scope_of(p, &p.role);
-                let mut res = rz.resolve(scope, segs);
-                if res.1.is_none() && (p.role == "redefines" || p.role == "specializes") && segs.len() == 1 {
+                rz.exclude.set(Some(p.owner));
+                // A single-name redefinition/subsetting names a feature of the owner's container types first.
+                let mut res = (Vec::new(), None);
+                if (p.role == "redefines" || p.role == "specializes") && segs.len() == 1 {
                     if let Some(parent) = m.elements.get(p.owner).and_then(|e| e.parent) {
                         if let Some(x) = rz.types.get(&parent).into_iter().flatten().find_map(|ty| rz.member(*ty, &segs[0].name, 0, &mut HashSet::new())) {
                             res = (vec![(segs[0].span, x)], Some(x));
                         }
                     }
                 }
+                if res.1.is_none() {
+                    res = rz.resolve(scope_of(p, &p.role), segs);
+                }
                 (res.1, res.0)
             }
         };
+        // A path whose head resolved but whose tail did not is a real miss, never a library reference, unless the
+        // missing member is a standard-library feature every occurrence/message inherits.
+        let resolved_segs = h.len();
+        let partial = resolved_segs > 0;
         hits.extend(h);
         // Local/Owner refs are body-relative: their "owner" is the enclosing element of the declaration.
         let owner = p.owner;
@@ -1287,7 +1381,8 @@ fn resolve(doc: &mut SysmlDoc, pending: &[Pending], locals: &[Vec<usize>]) {
                 if let RefT::Path { segs, .. } = &p.r {
                     let first = segs.first().map(|s| s.name.as_str()).unwrap_or("");
                     let scope = scope_of(p, &p.role);
-                    if rz.is_external(scope, first) || (p.role == "redefines" && segs.len() == 1) || (p.role == "imports") {
+                    let lib_tail = partial && segs.get(resolved_segs).is_some_and(|s| LIB_FEATURES.contains(&s.name.as_str()));
+                    if lib_tail || (!partial && (rz.is_external(scope, first) || (p.role == "redefines" && segs.len() == 1) || p.role == "imports")) {
                         *external.entry(segs.first().map(|s| s.name.clone()).unwrap_or_default()).or_default() += 1;
                     } else {
                         unresolved.push(Unresolved {
@@ -1627,7 +1722,7 @@ fn edit(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
         }
         other => return Err(FmtError::Args(format!("action must be rename or set_value, got {other:?}"))),
     }
-    edits.sort_by(|a, b| b.0 .0.cmp(&a.0 .0));
+    edits.sort_by_key(|e| std::cmp::Reverse(e.0 .0));
     let mut out = src.clone();
     for ((a, b), s) in &edits {
         out.replace_range(*a..*b, s);
