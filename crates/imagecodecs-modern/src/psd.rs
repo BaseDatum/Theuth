@@ -283,7 +283,7 @@ fn layer_info(r: &mut Rd, psb: bool, base: usize, doc: &mut Doc) -> Result<()> {
                 b"luni" => {
                     let n = d.u32()? as usize;
                     let raw = d.take(n.min(d.rest() / 2) * 2)?;
-                    let units: Vec<u16> = raw.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+                    let units: Vec<u16> = raw.as_chunks::<2>().0.iter().map(|c| u16::from_be_bytes(*c)).collect();
                     let s = String::from_utf16_lossy(&units);
                     let s = s.trim_end_matches('\0');
                     if !s.is_empty() {
@@ -300,10 +300,10 @@ fn layer_info(r: &mut Rd, psb: bool, base: usize, doc: &mut Doc) -> Result<()> {
                 b"SoLd" | b"PlLd" | b"SoLE" | b"plLd" => kind = "smart_object",
                 b"SoCo" | b"GdFl" | b"PtFl" => kind = "fill",
                 b"levl" | b"curv" | b"brit" | b"blnc" | b"hue " | b"hue2" | b"selc" | b"mixr" | b"grdm" | b"thrs"
-                | b"nvrt" | b"post" | b"vibA" | b"expA" | b"phfl" | b"clrL" | b"blwh" => {
-                    if kind == "pixel" {
-                        kind = "adjustment";
-                    }
+                | b"nvrt" | b"post" | b"vibA" | b"expA" | b"phfl" | b"clrL" | b"blwh"
+                    if kind == "pixel" =>
+                {
+                    kind = "adjustment";
                 }
                 _ => {}
             }

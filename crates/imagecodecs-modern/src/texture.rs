@@ -114,6 +114,9 @@ fn mask_val(px: u32, mask: u32) -> u8 {
     ((u64::from(v) * 255 + max / 2) / max) as u8
 }
 
+/// A whole-image `texture2ddecoder` entry point (data, width, height, BGRA u32 out).
+type BlockFn = fn(&[u8], usize, usize, &mut [u32]) -> std::result::Result<(), &'static str>;
+
 /// Decode one image of `fmt` to RGBA8.
 fn pixels(fmt: Pix, w: u32, h: u32, data: &[u8]) -> Result<RgbaImage> {
     check_size(w, h)?;
@@ -124,7 +127,7 @@ fn pixels(fmt: Pix, w: u32, h: u32, data: &[u8]) -> Result<RgbaImage> {
     let (wu, hu) = (w as usize, h as usize);
     let n = wu * hu;
     let mut out = RgbaImage::new(w, h);
-    let mut block = |f: fn(&[u8], usize, usize, &mut [u32]) -> std::result::Result<(), &'static str>| -> Result<()> {
+    let mut block = |f: BlockFn| -> Result<()> {
         let mut buf = vec![0u32; n];
         f(data, wu, hu, &mut buf).map_err(|e| terr(format!("{}: {e}", fmt.name())))?;
         for (p, v) in out.pixels_mut().zip(buf) {

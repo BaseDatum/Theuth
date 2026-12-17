@@ -79,7 +79,7 @@ pub fn sniff(b: &[u8]) -> Option<Kind> {
     if b.len() >= 12 && &b[4..8] == b"ftyp" {
         let brands = &b[8..b.len().min(64)];
         let major = &b[8..12];
-        let compat = |want: &[u8]| brands.chunks_exact(4).any(|c| c == want);
+        let compat = |want: &[u8]| brands.as_chunks::<4>().0.iter().any(|c| c == want);
         // A HEIC with an AVIF compatible brand stays HEIC; only the major brand or an AVIF-only file counts.
         if major == b"avif" || major == b"avis" || (compat(b"avif") && !compat(b"heic") && !compat(b"heix")) {
             return Some(Kind::Avif);
