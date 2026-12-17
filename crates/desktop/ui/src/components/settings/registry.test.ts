@@ -123,7 +123,7 @@ test('S4: a hidden tab leaves its band and lands on its category’s first shown
   expect(shownTab('contacts')).toBe('contacts')
 })
 
-test('213: Sharing holds the shared items in contract order; Network keeps the switches; Compute holds Sandbox VMs and Cloud nodes', () => {
+test('213: Sharing holds the shared items in contract order; Network keeps the switches; Compute holds Sandbox VMs, Cloud nodes, Nodes and Updates', () => {
   const tabsOf = (id: string) => categories().find((category) => category.id === id)?.tabs.map((tab) => [tab.id, tab.label])
   expect(tabsOf('sharing')).toEqual([
     ['shared', 'Overview'],
@@ -139,6 +139,8 @@ test('213: Sharing holds the shared items in contract order; Network keeps the s
   expect(tabsOf('compute')).toEqual([
     ['vms', 'Sandbox VMs'],
     ['cloud-nodes', 'Cloud nodes'],
+    ['nodes', 'Nodes'],
+    ['updates', 'Updates'],
   ])
 })
 
@@ -196,7 +198,7 @@ test('ratchet: every tab declares a scope, copyable, and only a machine tab copi
 test('the scope of every tab, as the settings recon placed it', () => {
   const by = (scope: string, copyable?: boolean) => tabs.filter((t) => t.scope === scope && (copyable === undefined || t.copyable === copyable)).map((t) => t.id)
   expect(by('device')).toEqual(['appearance', 'shortcuts', 'notifications'])
-  expect(by('everywhere')).toEqual(['widgets', 'prompts', 'mesh', 'devices', 'cloud-nodes', 'shared', 'contacts', 'shared-chats', 'shared-notes', 'sharing', 'domains', 'tools', 'browser'])
+  expect(by('everywhere')).toEqual(['widgets', 'prompts', 'mesh', 'devices', 'cloud-nodes', 'nodes', 'updates', 'shared', 'contacts', 'shared-chats', 'shared-notes', 'sharing', 'domains', 'tools', 'browser'])
   expect(by('hub')).toEqual(['dreaming', 'double', 'signal', 'slack', 'telegram', 'whatsapp'])
   expect(by('machine', true)).toEqual(['models', 'helpers', 'providers', 'loop', 'memory', 'approvals', 'advisor', 'autoresearch', 'system', 'voice-dictionary', 'templates', 'briefs', 'categories', 'builtins', 'search', 'plugins'])
   expect(by('machine', false)).toEqual(['app', 'harnesses', 'profiles', 'decision', 'voice', 'dictation', 'voice-key', 'voice-history', 'meetings', 'detection', 'live', 'speakers', 'calendar', 'upcoming', 'machine', 'messaging', 'vms', 'events', 'vault', 'external-secrets', 'environment-settings', 'mail', 'mcp', 'computer'])
@@ -284,7 +286,7 @@ test('Network and Compute: hub discovery shows all tabs without a desktop-local 
   const iosLocalDiscovery = discoveryWith([])
 
   expect(shownTabs(network, hubDiscovery).map((tab) => tab.id)).toEqual(['machine', 'mesh', 'devices', 'messaging'])
-  expect(shownTabs(compute, hubDiscovery).map((tab) => tab.id)).toEqual(['vms', 'cloud-nodes'])
+  expect(shownTabs(compute, hubDiscovery).map((tab) => tab.id)).toEqual(['vms', 'cloud-nodes', 'nodes', 'updates'])
   expect(shownTabs(network, iosLocalDiscovery).map((tab) => tab.id)).toEqual(['devices'])
   expect(shownTabs(compute, iosLocalDiscovery)).toEqual([])
   expect(shownTab('machine', iosLocalDiscovery)).toBe('devices')
@@ -300,8 +302,13 @@ test('Network and Compute paired-hub discovery: shows hub-supported Network and 
   const hubTopics = [...new Set([...network.tabs, ...compute.tabs, ...sharing.tabs].flatMap((tab) => tab.required?.topics ?? []))]
   const hubDiscovery = discoveryWith(hubMethods, hubTopics)
   const hubWithoutVms = discoveryWith(hubMethods.filter((m) => !m.startsWith('sandbox')), hubTopics)
-  const hubWithoutCompute = discoveryWith(
+  const hubWithoutVmsOrCloud = discoveryWith(
     hubMethods.filter((m) => !m.startsWith('sandbox') && !m.startsWith('cloud_')),
+    hubTopics.filter((t) => !t.startsWith('cloudnodes.')),
+  )
+  // `mesh_status` is the Nodes and Updates tabs' and Sandbox VMs'; without it and the node/update calls nothing of Compute works.
+  const hubWithoutCompute = discoveryWith(
+    hubMethods.filter((m) => !m.startsWith('sandbox') && !m.startsWith('cloud_') && !['mesh_status', 'node_update_status_all', 'mesh_confirm_peer'].includes(m)),
     hubTopics.filter((t) => !t.startsWith('cloudnodes.')),
   )
   const hubConnecting = discoveryWith([], [], 'connecting')
@@ -309,28 +316,30 @@ test('Network and Compute paired-hub discovery: shows hub-supported Network and 
   const hubFailed = discoveryWith([], [], 'failed')
   const iosLocalDiscovery = discoveryWith([])
 
-  // Paired phone with active = LOCAL and ready hub: all 4 Network tabs and Compute (Sandbox VMs + Cloud nodes) show; Sharing stays filtered on active discovery.
+  // Paired phone with active = LOCAL and ready hub: all 4 Network tabs and Compute (Sandbox VMs, Cloud nodes, Nodes, Updates) show; Sharing stays filtered on active discovery.
   expect(navTabs(network, iosLocalDiscovery, hubDiscovery).map((t) => t.id)).toEqual(['machine', 'mesh', 'devices', 'messaging'])
   expect(bandTabs(placeOf('machine')!, iosLocalDiscovery, hubDiscovery).map((t) => t.id)).toEqual(['machine', 'mesh', 'devices', 'messaging'])
-  expect(navTabs(compute, iosLocalDiscovery, hubDiscovery).map((t) => t.id)).toEqual(['vms', 'cloud-nodes'])
-  expect(bandTabs(placeOf('vms')!, iosLocalDiscovery, hubDiscovery).map((t) => t.id)).toEqual(['vms', 'cloud-nodes'])
-  expect(bandTabs(placeOf('cloud-nodes')!, iosLocalDiscovery, hubDiscovery).map((t) => t.id)).toEqual(['vms', 'cloud-nodes'])
+  expect(navTabs(compute, iosLocalDiscovery, hubDiscovery).map((t) => t.id)).toEqual(['vms', 'cloud-nodes', 'nodes', 'updates'])
+  expect(bandTabs(placeOf('vms')!, iosLocalDiscovery, hubDiscovery).map((t) => t.id)).toEqual(['vms', 'cloud-nodes', 'nodes', 'updates'])
+  expect(bandTabs(placeOf('updates')!, iosLocalDiscovery, hubDiscovery).map((t) => t.id)).toEqual(['vms', 'cloud-nodes', 'nodes', 'updates'])
   expect(navCategories(iosLocalDiscovery, hubDiscovery).map((c) => c.id)).toContain('compute')
   expect(navTabs(sharing, iosLocalDiscovery, hubDiscovery)).toEqual([])
   expect(deviceTabs(iosLocalDiscovery).map((t) => t.id)).toEqual(['appearance', 'shortcuts'])
 
-  // Hub without sandbox_* keeps Compute visible for Cloud nodes; hub without sandbox_* or cloud_* hides Compute while showing Network.
+  // Hub without sandbox_* keeps Compute visible for Cloud nodes, Nodes and Updates; a hub without sandbox_*, cloud_* or
+  // the mesh's node and update calls hides Compute while showing what Network it can.
   expect(navTabs(network, iosLocalDiscovery, hubWithoutVms).map((t) => t.id)).toEqual(['machine', 'mesh', 'devices', 'messaging'])
-  expect(navTabs(compute, iosLocalDiscovery, hubWithoutVms).map((t) => t.id)).toEqual(['cloud-nodes'])
+  expect(navTabs(compute, iosLocalDiscovery, hubWithoutVms).map((t) => t.id)).toEqual(['cloud-nodes', 'nodes', 'updates'])
   expect(navCategories(iosLocalDiscovery, hubWithoutVms).map((c) => c.id)).toContain('compute')
+  expect(navTabs(compute, iosLocalDiscovery, hubWithoutVmsOrCloud).map((t) => t.id)).toEqual(['nodes', 'updates'])
   expect(navTabs(compute, iosLocalDiscovery, hubWithoutCompute)).toEqual([])
   expect(navCategories(iosLocalDiscovery, hubWithoutCompute).map((c) => c.id)).not.toContain('compute')
 
   // While hub discovery is connecting or discovering, keep Network and Compute tabs visible so the body can show loading.
   expect(navTabs(network, iosLocalDiscovery, hubConnecting).map((t) => t.id)).toEqual(['machine', 'mesh', 'devices', 'messaging'])
   expect(navTabs(network, iosLocalDiscovery, hubDiscovering).map((t) => t.id)).toEqual(['machine', 'mesh', 'devices', 'messaging'])
-  expect(navTabs(compute, iosLocalDiscovery, hubConnecting).map((t) => t.id)).toEqual(['vms', 'cloud-nodes'])
-  expect(navTabs(compute, iosLocalDiscovery, hubDiscovering).map((t) => t.id)).toEqual(['vms', 'cloud-nodes'])
+  expect(navTabs(compute, iosLocalDiscovery, hubConnecting).map((t) => t.id)).toEqual(['vms', 'cloud-nodes', 'nodes', 'updates'])
+  expect(navTabs(compute, iosLocalDiscovery, hubDiscovering).map((t) => t.id)).toEqual(['vms', 'cloud-nodes', 'nodes', 'updates'])
   expect(tabShown(sharing, sharing.tabs[0]!, iosLocalDiscovery, hubConnecting)).toBe(false)
 
   // Failed hub discovery falls back to active discovery (devices only on iOS-LOCAL; Compute hidden).

@@ -88,7 +88,7 @@ test('3: old ids land on the tab that holds their settings, keeping focus; witho
   hide()
   expect(routeTarget('communication', { peer: 'm9' })).toEqual({ kind: 'tab', tab: 'messaging', search: {} })
   expect(routeTarget('general', {})).toEqual({ kind: 'tab', tab: 'appearance', search: {} })
-  expect(routeTarget('machines', {})).toEqual({ kind: 'tab', tab: 'mesh', search: {} })
+  expect(routeTarget('machines', {})).toEqual({ kind: 'tab', tab: 'nodes', search: {} })
   expect(routeTarget('network', { focus: 'f' })).toEqual({ kind: 'tab', tab: 'machine', search: { focus: 'f' } })
   expect(routeTarget('labs', {})).toEqual({ kind: 'tab', tab: 'decision', search: {} })
 })
@@ -120,7 +120,9 @@ test('Network and Compute tabs have no desktop-local visible gate: routeTarget w
   // Runs against the real registry (no `hide()`), matching `beforeLoad` in `routes/settings.$tab.tsx` even on non-desktop clients.
   expect(routeTarget('machine', {})).toEqual({ kind: 'render' })
   expect(routeTarget('mesh', {})).toEqual({ kind: 'render' })
-  expect(routeTarget('machines', {})).toEqual({ kind: 'tab', tab: 'mesh', search: {} })
+  expect(routeTarget('machines', {})).toEqual({ kind: 'tab', tab: 'nodes', search: {} })
+  expect(routeTarget('nodes', {})).toEqual({ kind: 'render' })
+  expect(routeTarget('updates', {})).toEqual({ kind: 'render' })
   expect(routeTarget('messaging', {})).toEqual({ kind: 'render' })
   expect(routeTarget('vms', {})).toEqual({ kind: 'render' })
   expect(routeTarget('cloud-nodes', {})).toEqual({ kind: 'render' })
@@ -131,4 +133,17 @@ test('Network and Compute tabs have no desktop-local visible gate: routeTarget w
   expect(routeTarget('external-secrets', {})).toEqual({ kind: 'render' })
   expect(routeTarget('environment-settings', {})).toEqual({ kind: 'render' })
   expect(routeTarget('network', {})).toEqual({ kind: 'tab', tab: 'machine', search: {} })
+})
+
+test('2026-12-17: the Mesh tab’s machine list and Updates moved to Compute › Nodes and Updates; old section links follow, the Mesh tab still renders', () => {
+  hide()
+  expect(routeTarget('mesh', {})).toEqual({ kind: 'render' })
+  expect(routeTarget('mesh', { focus: 'updates' })).toEqual({ kind: 'tab', tab: 'updates', search: {} })
+  expect(routeTarget('mesh', { focus: 'machines' })).toEqual({ kind: 'tab', tab: 'nodes', search: {} })
+  expect(routeTarget('mesh', { focus: 'nodes' })).toEqual({ kind: 'tab', tab: 'nodes', search: {} })
+  expect(routeTarget('mesh', { focus: 'constructor' })).toEqual({ kind: 'render' })
+  expect(routeTarget('machines', { focus: 'f' })).toEqual({ kind: 'tab', tab: 'nodes', search: { focus: 'f' } })
+  // A hidden Nodes tab gives way to the next shown Compute tab, as every moved id does.
+  hide('nodes')
+  expect(routeTarget('mesh', { focus: 'machines' })).toEqual({ kind: 'tab', tab: 'vms', search: {} })
 })

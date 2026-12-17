@@ -20,7 +20,9 @@ import type { ConfigFlag } from "@/rpc/bindings/method.rpc_2dcompose.output"
 import type { ConfigFlagKey } from '@/rpc/bindings/method.rpc_2dcompose.input'
 import type { PeerSync, SnapshotProgress } from '@/rpc/bindings/method.sessionsync.receiver'
 import { MachineRow, machineTag, presenceOf } from './MachineRow'
-import { MachineTab, MeshTab, pathChip, relayChip } from './Network'
+import { NodesTab, pathChip } from './ComputeNodes'
+import { MachineTab, MeshTab, relayChip } from './Network'
+import { UpdatesTab } from './NodeUpdates'
 import { PairBody, type PairView, pairView, usePairFlow } from './PairDialog'
 import { RotationProgress, UnpairBody, UnpairDialog, useRotation } from './UnpairDialog'
 
@@ -238,6 +240,9 @@ async function render(el: ReactNode, qc = new QueryClient({ defaultOptions: { qu
   return { html: paint(), qc, paint }
 }
 
+/** Compute › Nodes with every row open, so each row's form and actions render. */
+const NODES = () => createElement(NodesTab, { focus: null, defaultOpen: 'all' })
+
 test('188 This machine: this-machine-only controls (name, short id, LAN/mDNS and relay chips, Nearby switch, Local network access, local sessions)', async () => {
   const { html } = await render(createElement(MachineTab))
   const at = (s: string) => html.indexOf(s)
@@ -256,35 +261,47 @@ test('188 This machine: this-machine-only controls (name, short id, LAN/mDNS and
   expect(html).not.toContain('Agents can message')
 })
 
-test('188 Mesh: overview (mesh name, hub lease, vault rotation), Topology, Machines in this mesh, Nearby, then pairing by string; Nearby switch stays on This machine', async () => {
+test('188 Mesh: overview (mesh name, hub lease, vault rotation), Topology, Nearby, then pairing by string; nodes and updates live in Compute', async () => {
   const { html } = await render(createElement(MeshTab))
   const at = (s: string) => html.indexOf(s)
-  const order = ['>Mesh<', '>Rotate vault key<', '>Topology<', '>Machines in this mesh<', '>Nearby<', '>Pair with a string<', 'Paste another node&#x27;s pairing string']
+  const order = ['>Mesh<', '>Rotate vault key<', '>Topology<', '>Nearby<', '>Pair with a string<', 'Paste another node&#x27;s pairing string']
   expect(order.map(at).every((i, n, a) => i >= 0 && (n === 0 || i > a[n - 1]!))).toBe(true)
   expect(html).toContain('>home<')
   expect(html).toContain('hub: xeus · prefer')
   expect(html).toContain('Only shown while this page is open.')
   expect(html).not.toContain('aria-label="Let nearby machines find this one while pairing"')
-  // Machines: class line, capability chips, path chips, hub badge; this machine has no messaging switch, each peer has one labelled local to this machine.
-  expect(html).toContain('Arch Linux · desktop')
-  expect(html).toContain('aarch64')
+  expect(html).not.toContain('Machines in this mesh')
+  expect(html).not.toContain('Agents can message')
+  expect(html).not.toContain('data-mesh-node')
+})
+
+test('Compute › Nodes: one summary row per machine (name, pills, one capability line, role, reachability), the open row holds the form', async () => {
+  const { html } = await render(NODES())
+  // Summary line: OS · class · arch · GPU · harness count; chips for hardware and every harness in the open row.
+  expect(html).toContain('macOS · laptop · aarch64 · GPU · metal · 1 harness')
+  expect(html).toContain('Arch Linux · desktop · x86_64')
+  expect(html).toContain('>Hub: Eligible<')
+  expect(html).toContain('>Hub: Prefer<')
+  expect(html).toContain('Class: Auto (laptop)')
   expect(html).toContain('GPU · metal')
-  expect(html).toContain('claude')
+  expect(html).toContain('>claude<')
   expect(html).toContain('LAN 2 ms')
   expect(html).toContain('Relay 41 ms')
   expect(html).toContain('offline 3h')
-  expect(html).toMatch(/>xeus<\/span><span[^>]*>hub<\/span>/)
-  expect(html).toContain('(on Sky&#x27;s MacBook)')
+  expect(html).toMatch(/title="xeus">xeus<\/span><span[^>]*><span[^>]*>hub<\/span>/)
+  // This machine has no messaging switch; each peer has one, labelled as applying from this machine.
+  expect(html).toContain('(from Sky&#x27;s MacBook)')
   expect(html).not.toContain("Agents can message Sky&#x27;s MacBook")
   for (const p of ['xeus', 'cloud-1', 'studio']) expect(html).toContain(`aria-label="Agents can message ${p}"`)
-  // cloud is on this machine's deny list: switch off, the refusal names both machines.
+  // cloud is on this machine's deny list: switch off, the summary says so, the refusal names both machines.
   expect(html).toMatch(/aria-checked="false" aria-label="Agents can message cloud-1"/)
   expect(html).toMatch(/aria-checked="true" aria-label="Agents can message xeus"/)
+  expect(html).toContain('Messaging off')
   expect(html).toContain('agent messaging between Sky&#x27;s MacBook and cloud-1 is off on Sky&#x27;s MacBook')
 })
 
 test('switches call their RPCs: Agents can message → mesh_set_messaging(id, on); the Nearby switch → mesh_set_nearby', async () => {
-  await render(createElement(MeshTab))
+  await render(NODES())
   await render(createElement(MachineTab))
   handlers['Agents can message xeus']!(false as never)
   handlers['Agents can message cloud-1']!(true as never)
@@ -347,10 +364,10 @@ test('Nearby off: the section points at the switch on This machine instead of "N
 })
 
 test('183 R1/R5 quarantine: a row with the warning; Remove is the primary → mesh_confirm_peer(id, false), Keep paired… only opens a confirm; an empty list adds nothing', async () => {
-  const none = await render(createElement(MeshTab))
+  const none = await render(NODES())
   expect(none.html).not.toContain('not paired with this machine')
   api.mesh_status.mockResolvedValueOnce({ ...MESH, quarantined: [{ id: 'ghost', name: 'ghost-pc', added_by: 'old', added_by_name: 'old-laptop' }] })
-  const { html } = await render(createElement(MeshTab))
+  const { html } = await render(NODES())
   expect(html).toContain('Added by old-laptop after it was unpaired — not paired with this machine until you remove or keep it')
   expect(html).toMatch(/<button aria-label="Keep ghost-pc paired">Keep paired…<\/button><button aria-label="Remove ghost-pc">Remove<\/button>/)
   handlers['Keep ghost-pc paired']!({} as never)
@@ -367,7 +384,7 @@ test('path and relay words', () => {
   expect(relayChip(undefined).ok).toBe(false)
 })
 
-test('bootstrapping peer shows Syncing mesh history in pathChip, MeshTab, and MachineRow until acked > 0', async () => {
+test('bootstrapping peer shows Syncing mesh history in pathChip, Nodes, and MachineRow until acked > 0', async () => {
   const peer = { reachable: true, path: 'relay' as const, rtt_ms: 41, last_seen_ms: NOW }
   const syncing: PeerSync = { peer: 'cloud', up: true, head: 1000, acked: 0, behind_out: 1000, held: false, held_by_peer: false, last_error: null }
   expect(pathChip(peer, NOW, syncing)).toEqual({ text: 'Syncing mesh history…', dot: 'sync' })
@@ -375,15 +392,15 @@ test('bootstrapping peer shows Syncing mesh history in pathChip, MeshTab, and Ma
   expect(pathChip(peer, NOW, { ...syncing, held: true })).toEqual({ text: 'Relay 41 ms', dot: 'relay' })
   expect(pathChip(peer, NOW, { ...syncing, acked: 1000, behind_out: 0 })).toEqual({ text: 'Relay 41 ms', dot: 'relay' })
 
-  // MeshTab reflects bootstrapping state from sessions_sync and flips back once acked > 0.
+  // Nodes reflects bootstrapping state from sessions_sync and flips back once acked > 0.
   api.sessions_sync.mockResolvedValueOnce([syncing])
-  const syncingView = await render(createElement(MeshTab))
+  const syncingView = await render(NODES())
   expect(syncingView.html).toContain('Syncing mesh history…')
   expect(syncingView.html).not.toContain('Relay 41 ms')
   expect(syncingView.html).toContain('LAN 2 ms')
 
   api.sessions_sync.mockResolvedValueOnce([{ ...syncing, acked: 1000, behind_out: 0 }])
-  const readyView = await render(createElement(MeshTab))
+  const readyView = await render(NODES())
   expect(readyView.html).not.toContain('Syncing mesh history…')
   expect(readyView.html).toContain('Relay 41 ms')
 
@@ -437,12 +454,12 @@ test('pathChip: a failed copy says Snapshot failed (danger) even while acked is 
   expect(pathChip(peer, NOW, syncOf('cloud', { acked: 1000, behind_out: 0, snapshot: null, upgrade_required: null }))).toEqual({ text: 'Relay 41 ms', dot: 'relay' })
 })
 
-test('MeshTab peer rows: running copy shows the bar with aria-valuenow, an indeterminate bar without a total, numbers, rate and last ack', async () => {
+test('Nodes peer rows: running copy shows the bar with aria-valuenow, an indeterminate bar without a total, numbers, rate and last ack', async () => {
   api.sessions_sync.mockResolvedValueOnce([
     syncOf('cloud', { acked: 5, snapshot: copy() }),
     syncOf('xeus', { acked: 5, snapshot: copy({ rows_total_est: null, rows_acked: 85_000, chunks_acked: 21, rows_per_sec: 3_300 }) }),
   ])
-  const { html } = await render(createElement(MeshTab))
+  const { html } = await render(NODES())
   expect(html).toContain('Copying history… 62%')
   const bar = /<div[^>]*role="progressbar"[^>]*aria-label="Snapshot copy to cloud-1"[^>]*>|<div[^>]*aria-label="Snapshot copy to cloud-1"[^>]*role="progressbar"[^>]*>/.exec(html)?.[0]
   expect(bar).toBeDefined()
@@ -460,9 +477,9 @@ test('MeshTab peer rows: running copy shows the bar with aria-valuenow, an indet
   expect(html).toContain('motion-reduce:animate-none')
 })
 
-test('MeshTab peer rows: Upgrade required badge with the engine text verbatim, instead of Syncing mesh history and instead of the bar', async () => {
+test('Nodes peer rows: Upgrade required badge with the engine text verbatim, instead of Syncing mesh history and instead of the bar', async () => {
   api.sessions_sync.mockResolvedValueOnce([syncOf('cloud', { upgrade_required: UPGRADE_TEXT, snapshot: copy() })])
-  const { html } = await render(createElement(MeshTab))
+  const { html } = await render(NODES())
   expect(html).toContain('Upgrade required')
   expect(html).toContain(UPGRADE_TEXT)
   expect(html).not.toContain('Syncing mesh history…')
@@ -470,14 +487,14 @@ test('MeshTab peer rows: Upgrade required badge with the engine text verbatim, i
   expect(html).not.toContain('role="progressbar"')
 })
 
-test('MeshTab peer rows: failed line with where it stopped, done line is quiet with no bar, unreachable peer stays offline with no bar', async () => {
+test('Nodes peer rows: failed strip with where it stopped, done line is quiet with no bar, unreachable peer stays offline with no bar', async () => {
   const failedAt = NOW - 3_600_000
   api.sessions_sync.mockResolvedValueOnce([
     syncOf('xeus', { acked: 5, snapshot: copy({ state: 'failed', rows_acked: 410_000, started: new Date(failedAt).toISOString(), last_ack: new Date(NOW - 180_000).toISOString() }) }),
     syncOf('cloud', { acked: 1000, behind_out: 0, snapshot: copy({ state: 'done', rows_acked: 2_000_000 }) }),
     syncOf('studio', { acked: 5, snapshot: copy() }),
   ])
-  const { html } = await render(createElement(MeshTab))
+  const { html } = await render(NODES())
   expect(html).toContain('Snapshot failed')
   const hhmm = `${String(new Date(failedAt).getHours()).padStart(2, '0')}:${String(new Date(failedAt).getMinutes()).padStart(2, '0')}`
   expect(html).toContain(`Stopped at ${(410_000).toLocaleString()} of ~${(2_000_000).toLocaleString()} rows · started ${hhmm}`)
@@ -487,22 +504,31 @@ test('MeshTab peer rows: failed line with where it stopped, done line is quiet w
   expect(html).toContain('Relay 41 ms')
   expect(html).toContain('offline 3h')
   expect(html).not.toContain('Copying history')
-  expect(html).not.toContain('role="progressbar"')
+  // The stopped copy is an alert strip in xeus's own row, its bar filled to where it stopped; it says it retries by itself
+  // (there is no retry call) and the running copy to the unreachable studio shows nothing.
+  const strip = /<div[^>]*data-snapshot="xeus"[^>]*>/.exec(html)?.[0]
+  expect(strip).toContain('role="alert"')
+  expect(strip).toContain('data-snapshot-state="failed"')
+  expect(html.match(/role="progressbar"/g)).toHaveLength(1)
+  expect(html).toMatch(/aria-label="Snapshot copy to xeus"[^>]*aria-valuenow="20"|aria-valuenow="20"[^>]*aria-label="Snapshot copy to xeus"/)
+  expect(html).toContain('retries by itself')
+  expect(html).not.toContain('>Retry<')
+  expect(html).not.toContain('data-snapshot="studio"')
 })
 
-test('MeshTab peer rows: rows without the snapshot fields render exactly as before', async () => {
+test('Nodes peer rows: rows without the snapshot fields render exactly as before', async () => {
   api.sessions_sync.mockResolvedValueOnce([syncOf('cloud', { acked: 1000, behind_out: 0 })])
-  const { html } = await render(createElement(MeshTab))
+  const { html } = await render(NODES())
   expect(html).not.toContain('role="progressbar"')
   expect(html).not.toContain('data-snapshot')
   expect(html).not.toContain('Upgrade required')
   expect(html).toContain('Relay 41 ms')
 })
 
-test('MeshTab peer rows (DOM): the bar follows the next poll and goes away with the copy', async () => {
+test('Nodes peer rows (DOM): the bar follows the next poll and goes away with the copy', async () => {
   api.sessions_sync.mockResolvedValue([syncOf('cloud', { acked: 5, snapshot: copy({ rows_acked: 500_000 }) })])
   useConnection.setState({ state: 'open' })
-  const { qc } = await mount(createElement(MeshTab))
+  const { qc } = await mount(NODES())
   await settle()
   const bar = () => document.querySelector<HTMLElement>('[data-snapshot="cloud"] [role="progressbar"]')
   await vi.waitFor(() => expect(bar()?.getAttribute('aria-valuenow')).toBe('25'))
@@ -853,7 +879,7 @@ test('183 R5 a11y: the pair dialog is described by the vault warning; the code i
 test('183 R5 Keep paired…: a confirm with the name, short id, who added it and the vault warning; Cancel keeps nothing', async () => {
   useConnection.setState({ state: 'open' })
   api.mesh_status.mockResolvedValue({ ...MESH, quarantined: [{ id: 'ghost0123456789', name: 'ghost-pc', added_by: 'old', added_by_name: 'old-laptop' }] })
-  await mount(createElement(MeshTab))
+  await mount(NODES())
   await settle()
   await run(async () => document.querySelector<HTMLButtonElement>('[aria-label="Keep ghost-pc paired"]')!.click())
   const dialog = document.querySelector('[role=alertdialog]')!
@@ -954,7 +980,7 @@ test('Link / Devices row labels relay failures as "relay disconnected" or "not c
   }
 })
 
-test('MeshTab lists every node under Updates (node_update_status_all) and keeps the update controls out of the per-node table', async () => {
+test('Updates moved: MeshTab has no Updates section; Compute › Updates lists every node (node_update_status_all) against the latest release', async () => {
   const rows = [
     { peer: 'mac7f3a9c21aaaa', name: "Sky's MacBook", state: 'up_to_date', current_version: '2.34.0', applied: false, can_update: true },
     { peer: 'xeus', name: 'xeus', state: 'available', current_version: '2.34.0', latest_version: '2.35.0', applied: false, can_update: true },
@@ -964,13 +990,21 @@ test('MeshTab lists every node under Updates (node_update_status_all) and keeps 
   try {
     useConnection.setState({ state: 'open' })
     await mount(createElement(MeshTab))
+    await settle()
+    expect(document.querySelector('[data-node-updates]')).toBeNull()
+    expect(document.querySelector('[data-mesh-node]')).toBeNull()
+    expect(document.body.textContent).not.toContain('Machines in this mesh')
+
+    await mount(createElement(UpdatesTab))
     await vi.waitFor(() => expect(document.querySelector('[data-node-updates]')).not.toBeNull())
     const list = document.querySelector('[data-node-updates]')!
-    expect([...list.querySelectorAll('[data-node-update]')].map((r) => (r as HTMLElement).dataset.kind)).toEqual(['up_to_date', 'offline', 'available'])
-    expect(list.textContent).toContain('v2.35.0 available')
+    // This machine said "up to date" by its own check, but it is behind the mesh's latest release (xeus saw 2.35.0).
+    expect([...list.querySelectorAll('[data-node-update]')].map((r) => (r as HTMLElement).dataset.kind)).toEqual(['available', 'offline', 'available'])
+    expect(document.querySelector('[data-latest-release]')?.textContent).toBe('Latest release: v2.35.0')
     expect(document.querySelectorAll('button[aria-label="Update xeus"]')).toHaveLength(1)
-    expect(document.querySelector('[data-update-peer]')).toBeNull()
-    // The per-node table no longer asks every peer for update_status.
+    expect(document.querySelector('button[aria-label="Update xeus"]')?.textContent).toBe('Update to v2.35.0')
+    expect(document.querySelector('[data-node-update="studio"] [data-how]')?.textContent).toBe("Checks when it's back")
+    expect(document.querySelector('button[aria-label="Update all that can"]')?.textContent).toBe('Update all that can (2)')
     expect(api.engine_call).not.toHaveBeenCalledWith(expect.anything(), 'update_status', expect.anything())
   } finally {
     delete (api as Record<string, unknown>).node_update_status_all
@@ -978,23 +1012,22 @@ test('MeshTab lists every node under Updates (node_update_status_all) and keeps 
 })
 
 async function openPeerMenu(name: string) {
-  const trigger = document.querySelector<HTMLButtonElement>(`button[aria-label="${name}: Open terminal · Rename · Unpair"]`)
+  const trigger = document.querySelector<HTMLButtonElement>(`button[aria-label="${name}: Rename · Unpair"]`)
   expect(trigger).not.toBeNull()
   await run(async () => trigger!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })))
   return [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
 }
 
-test('reachable peer Open terminal calls engine_shell with peer id and opens a node-terminal popout without navigating or calling engine_terminal', async () => {
+test('reachable peer Open terminal calls engine_shell with peer id and opens a node-terminal popout without navigating or calling engine_terminal; ⋯ holds Rename and Unpair', async () => {
   useConnection.setState({ state: 'open' })
-  await mount(createElement(MeshTab))
+  await mount(NODES())
   await settle()
 
   const items = await openPeerMenu('xeus')
-  expect(items.map((el) => el.textContent?.trim())).toEqual(['Open terminal', 'Rename', 'Unpair…'])
-  const openItem = items[0]!
-  expect(openItem.getAttribute('aria-disabled')).not.toBe('true')
+  expect(items.map((el) => el.textContent?.trim())).toEqual(['Rename', 'Unpair…'])
+  await run(async () => document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })))
 
-  await run(async () => openItem.click())
+  await run(async () => document.querySelector<HTMLButtonElement>('[data-terminal-peer="xeus"]')!.click())
   await vi.waitFor(() => expect(api.engine_shell).toHaveBeenCalledWith('xeus'))
   await vi.waitFor(() =>
     expect(mockOpenPopout).toHaveBeenCalledWith({
@@ -1012,15 +1045,14 @@ test('reachable peer Open terminal calls engine_shell with peer id and opens a n
 
 test('unreachable peer Open terminal is visible but disabled and does not call engine_shell', async () => {
   useConnection.setState({ state: 'open' })
-  await mount(createElement(MeshTab))
+  await mount(NODES())
   await settle()
 
-  const items = await openPeerMenu('studio')
-  expect(items.map((el) => el.textContent?.trim())).toEqual(['Open terminal', 'Rename', 'Unpair…'])
-  const openItem = items[0]!
-  expect(openItem.getAttribute('aria-disabled')).toBe('true')
+  const btn = document.querySelector<HTMLButtonElement>('[data-terminal-peer="studio"]')!
+  expect(btn.textContent?.trim()).toBe('Open terminal')
+  expect(btn.disabled).toBe(true)
 
-  await run(async () => openItem.click())
+  await run(async () => btn.click())
   await settle()
   expect(api.engine_shell).not.toHaveBeenCalled()
   expect(mockOpenPopout).not.toHaveBeenCalled()
@@ -1029,7 +1061,7 @@ test('unreachable peer Open terminal is visible but disabled and does not call e
 
 test('this machine Open terminal calls engine_shell with self_id and opens a node-terminal popout', async () => {
   useConnection.setState({ state: 'open' })
-  await mount(createElement(MeshTab))
+  await mount(NODES())
   await settle()
 
   const btn = document.querySelector<HTMLButtonElement>(`[data-terminal-peer="${MESH.self_id}"]`)
@@ -1054,11 +1086,10 @@ test('rejected engine_shell renders the error inline in role="alert" without not
   api.engine_shell.mockRejectedValueOnce(new Error('peer refused shell'))
   api.engine_shell.mockRejectedValueOnce(new Error('pty allocation failed'))
   useConnection.setState({ state: 'open' })
-  await mount(createElement(MeshTab))
+  await mount(NODES())
   await settle()
 
-  const items = await openPeerMenu('xeus')
-  await run(async () => items[0]!.click())
+  await run(async () => document.querySelector<HTMLButtonElement>('[data-terminal-peer="xeus"]')!.click())
   await vi.waitFor(() => {
     const err = document.querySelector('[data-terminal-error="xeus"]')
     expect(err?.getAttribute('role')).toBe('alert')
@@ -1086,11 +1117,10 @@ test('rejected engine_shell renders the error inline in role="alert" without not
 test('iOS (!canPopout) Open terminal opens a bottom sheet without popout or session navigation', async () => {
   mockCanPopout.mockReturnValue(false)
   useConnection.setState({ state: 'open' })
-  const { unmount } = await mount(createElement(MeshTab))
+  const { unmount } = await mount(NODES())
   await settle()
 
-  const items = await openPeerMenu('xeus')
-  await run(async () => items[0]!.click())
+  await run(async () => document.querySelector<HTMLButtonElement>('[data-terminal-peer="xeus"]')!.click())
   await vi.waitFor(() => {
     const term = document.querySelector('[data-node-terminal="xeus:main"]')
     expect(term).not.toBeNull()
@@ -1119,9 +1149,9 @@ function discoveryWith(methods: readonly string[]): Discovery {
   }
 }
 
-test('MeshTab hub eligibility select: self calls mesh_set_hub, reachable peer calls engine_call, >1 prefer warns inline', async () => {
+test('Nodes hub eligibility select: self calls mesh_set_hub, reachable peer calls engine_call, >1 prefer warns inline', async () => {
   useConnection.setState({ state: 'open' })
-  await mount(createElement(MeshTab))
+  await mount(NODES())
   await settle()
 
   // Initial values: self eligible, xeus prefer, cloud-1 eligible, studio eligible.
@@ -1148,14 +1178,14 @@ test('MeshTab hub eligibility select: self calls mesh_set_hub, reachable peer ca
       stat('cloud', 'linux', 'Ubuntu', 'server'),
     ],
   })
-  const warnView = await render(createElement(MeshTab))
+  const warnView = await render(NODES())
   expect(warnView.html).toContain('data-prefer-warning')
   expect(warnView.html).toContain("Sky&#x27;s MacBook, xeus")
 })
 
-test('MeshTab class select: self calls mesh_set_class (auto→null, server→"server"); reachable peer calls engine_call', async () => {
+test('Nodes class select: self calls mesh_set_class (auto→null, server→"server"); reachable peer calls engine_call', async () => {
   useConnection.setState({ state: 'open' })
-  await mount(createElement(MeshTab))
+  await mount(NODES())
   await settle()
 
   expect(document.querySelector(`[data-class-select="${MESH.self_id}"]`)?.getAttribute('data-value')).toBe('auto')
@@ -1172,7 +1202,7 @@ test('MeshTab class select: self calls mesh_set_class (auto→null, server→"se
   await vi.waitFor(() => expect(api.engine_call).toHaveBeenCalledWith('cloud', 'mesh_set_class', { class: null }))
 })
 
-test('MeshTab "Make hub now": shown on reachable non-hub nodes with pref != never, hidden on hub/offline/never, calls mesh_force_hub(id)', async () => {
+test('Nodes "Make hub now": shown on non-hub nodes with pref != never (disabled while offline), hidden on hub/never, calls mesh_force_hub(id)', async () => {
   api.mesh_status.mockResolvedValue({
     ...MESH,
     peers: [
@@ -1189,7 +1219,7 @@ test('MeshTab "Make hub now": shown on reachable non-hub nodes with pref != neve
     ],
   })
   useConnection.setState({ state: 'open' })
-  await mount(createElement(MeshTab))
+  await mount(NODES())
   await settle()
 
   // Shown on self (eligible, not hub) and cloud (reachable, eligible, not hub).
@@ -1200,10 +1230,10 @@ test('MeshTab "Make hub now": shown on reachable non-hub nodes with pref != neve
   expect(cloudBtn?.getAttribute('aria-label')).toContain('promotes to prefer')
   expect(cloudBtn?.getAttribute('title')).toContain('hands over the hub lease')
 
-  // Hidden on current hub (xeus), offline peer (studio), and pref='never' peer (never-box).
+  // Hidden on the current hub (xeus) and the pref='never' peer (never-box); the offline peer (studio) shows it disabled.
   expect(document.querySelector('[data-force-hub="xeus"]')).toBeNull()
-  expect(document.querySelector('[data-force-hub="studio"]')).toBeNull()
   expect(document.querySelector('[data-force-hub="never-box"]')).toBeNull()
+  expect(document.querySelector<HTMLButtonElement>('[data-force-hub="studio"]')!.disabled).toBe(true)
 
   // Clicking calls mesh_force_hub('cloud') and notifies via notify.success.
   await run(async () => cloudBtn!.click())
@@ -1211,9 +1241,9 @@ test('MeshTab "Make hub now": shown on reachable non-hub nodes with pref != neve
   expect(mockNotify.success).toHaveBeenCalledWith('cloud-1 is taking over as hub')
 })
 
-test('MeshTab offline peer controls are disabled with "Machine is offline"', async () => {
+test('Nodes: an offline peer is dimmed, its controls are disabled with "Machine is offline" as the reason', async () => {
   useConnection.setState({ state: 'open' })
-  await mount(createElement(MeshTab))
+  await mount(NODES())
   await settle()
 
   const hubSelect = document.querySelector<HTMLButtonElement>('[data-hub-select="studio"]')!
@@ -1223,8 +1253,15 @@ test('MeshTab offline peer controls are disabled with "Machine is offline"', asy
   expect(hubSelect.title).toBe('Machine is offline')
   expect(classSelect.disabled).toBe(true)
   expect(classSelect.title).toBe('Machine is offline')
-  expect(note.textContent).toBe('Machine is offline')
-  expect(document.querySelector('[data-force-hub="studio"]')).toBeNull()
+  expect(note.textContent).toContain('Machine is offline · last seen 3h ago')
+  const row = document.querySelector<HTMLElement>('[data-mesh-node="studio"]')!
+  expect(row.dataset.offline).toBe('true')
+  expect(row.querySelector('[data-node-summary]')!.className).toContain('opacity-60')
+  for (const sel of ['[data-force-hub="studio"]', '[data-terminal-peer="studio"]']) {
+    const b = document.querySelector<HTMLButtonElement>(sel)!
+    expect(b.disabled).toBe(true)
+    expect(b.closest('[title]')?.getAttribute('title')).toBe('Machine is offline')
+  }
 
   // Invoking the select handler for an offline peer is a no-op and never calls engine_call.
   await run(async () => selects['Hub eligibility for studio']!('prefer'))
@@ -1259,11 +1296,12 @@ test('MeshTab gates new controls per-control on older engines lacking new RPC me
     state: 'open',
     discovery: discoveryWith(['mesh_add', 'mesh_rename', 'mesh_set_hub', 'mesh_set_messaging', 'mesh_status', 'vault_rotate', 'vault_rotation']),
   })
+  await mount(NODES())
   await mount(createElement(MeshTab))
   await settle()
 
-  // Tab still renders cleanly.
-  expect(document.body.textContent).toContain('Machines in this mesh')
+  // Both tabs still render cleanly.
+  expect(document.body.textContent).toContain('Nodes')
   expect(document.body.textContent).toContain('xeus')
 
   // Mesh name edit button disabled with upgrade tip.
@@ -1292,12 +1330,12 @@ test('MeshTab gates new controls per-control on older engines lacking new RPC me
 test('MeshTab does not render the Cloud nodes section (moved to Settings › Compute › Cloud nodes)', async () => {
   await mount(createElement(MeshTab))
   await settle()
-  expect(document.body.textContent).toContain('Machines in this mesh')
+  expect(document.body.textContent).toContain('Nearby')
   expect(document.body.textContent).not.toContain('Cloud nodes')
   expect(document.body.textContent).not.toContain('Add cloud node')
 })
 
-test('MeshTab shows View desktop on row and menu for display=true nodes, reason for display=false or missing permission, and keeps RFB for cloud/VM nodes', async () => {
+test('Nodes shows View desktop for display=true nodes, reason for display=false or missing permission, and keeps RFB for cloud/VM nodes', async () => {
   const meshWithDisplays: MeshStatus = {
     ...MESH,
     stats: [
@@ -1383,7 +1421,7 @@ test('MeshTab shows View desktop on row and menu for display=true nodes, reason 
   })
   try {
     useConnection.setState({ state: 'open' })
-    await mount(createElement(MeshTab))
+    await mount(NODES())
     await settle()
 
     // Self Mac (display=true, capture_permission=true) -> View desktop button opens native window tile popout.
@@ -1426,5 +1464,78 @@ test('MeshTab shows View desktop on row and menu for display=true nodes, reason 
   }
 })
 
+// --- Compute › Nodes rows: expand in place, focus from a link, no wrapping ---------------------------------------
 
+test('Nodes rows start collapsed; clicking a row opens its form and actions in place, the chevron closes it; ?focus opens that node', async () => {
+  useConnection.setState({ state: 'open' })
+  await mount(createElement(NodesTab, { focus: null }))
+  await settle()
+  const detail = (id: string) => document.querySelector(`[data-node-detail="${id}"]`)
+  const chevron = (name: string) => document.querySelector<HTMLButtonElement>(`button[aria-controls][aria-label$="settings for ${name}"]`)!
+  expect(document.querySelectorAll('[data-mesh-node]')).toHaveLength(4)
+  expect(document.querySelector('[data-node-detail]')).toBeNull()
+  expect(document.querySelector('[data-hub-select]')).toBeNull()
+  expect(chevron('cloud-1').getAttribute('aria-expanded')).toBe('false')
 
+  // A click anywhere on the summary row opens it: the form (hub preference, class, hardware, harnesses) and the actions bar.
+  await run(async () => document.querySelector<HTMLElement>('[data-node-summary="cloud"] [data-node-summary-line]')!.click())
+  expect(detail('cloud')).not.toBeNull()
+  expect(detail('cloud')!.textContent).toContain('Hub preference')
+  expect(detail('cloud')!.textContent).toContain('Machine class')
+  expect(detail('cloud')!.querySelector('[data-hub-select="cloud"]')).not.toBeNull()
+  expect(detail('cloud')!.querySelector('[data-node-actions="cloud"]')!.textContent).toContain('Open terminal')
+  expect(chevron('cloud-1').getAttribute('aria-expanded')).toBe('true')
+  expect(chevron('cloud-1').getAttribute('aria-label')).toBe('Hide settings for cloud-1')
+  expect(document.querySelector<HTMLElement>('[data-mesh-node="cloud"]')!.dataset.expanded).toBe('true')
+  // Other rows stay closed; a second row opens alongside.
+  expect(detail('xeus')).toBeNull()
+  await run(async () => chevron('xeus').click())
+  expect(detail('xeus')).not.toBeNull()
+  expect(detail('cloud')).not.toBeNull()
+
+  // Clicking a control in the open row does not close it; the chevron does.
+  await run(async () => document.querySelector<HTMLButtonElement>('[data-hub-select="cloud"]')!.click())
+  expect(detail('cloud')).not.toBeNull()
+  await run(async () => chevron('cloud-1').click())
+  expect(detail('cloud')).toBeNull()
+  expect(chevron('cloud-1').getAttribute('aria-expanded')).toBe('false')
+})
+
+test('Nodes ?focus=<id or name> (the Mesh topology, old links) opens that row on arrival', async () => {
+  useConnection.setState({ state: 'open' })
+  await mount(createElement(NodesTab, { focus: 'cloud-1' }))
+  await settle()
+  expect([...document.querySelectorAll<HTMLElement>('[data-node-detail]')].map((d) => d.dataset.nodeDetail)).toEqual(['cloud'])
+})
+
+test('Nodes summary never wraps: a long name and many harnesses stay on one truncated line, their chips only in the open row', async () => {
+  const LONG = 'build-server-with-an-extremely-long-hostname-in-the-rack-01'
+  const HARNESSES = ['native', 'agy', 'antigravity-acp', 'claude-acp', 'codex', 'omp', 'opencode', 'gemini-cli', 'aider', 'goose', 'qwen-code', 'cursor-agent']
+  api.mesh_status.mockResolvedValue({
+    ...MESH,
+    peers: [...MESH.peers, { id: 'long', name: LONG, addrs: [], reachable: true, last_seen_ms: NOW, hub_pref: 'eligible', path: 'lan', rtt_ms: 2 }],
+    stats: [...MESH.stats, stat('long', 'linux', 'Debian GNU/Linux 13 (trixie)', 'server', { arch: 'x86_64', gpu: true, accelerator: 'cuda', harnesses: HARNESSES })],
+  })
+  try {
+    useConnection.setState({ state: 'open' })
+    await mount(createElement(NodesTab, { focus: null }))
+    await settle()
+    const summary = document.querySelector<HTMLElement>('[data-node-summary="long"]')!
+    // One line of text per cell: the name and the capability line truncate (full text in their title), pills never shrink.
+    const name = summary.querySelector<HTMLElement>(`[title="${LONG}"]`)!
+    expect(name.className).toMatch(/\btruncate\b/)
+    expect(name.className).toMatch(/\bmin-w-0\b/)
+    const line = summary.querySelector<HTMLElement>('[data-node-summary-line]')!
+    expect(line.textContent).toBe('Debian GNU/Linux 13 (trixie) · server · x86_64 · GPU · cuda · 12 harnesses')
+    expect(line.className).toMatch(/\btruncate\b/)
+    // The summary is a fixed grid whose text column may shrink to zero; no harness is a chip until the row opens.
+    expect(summary.className).toContain('grid-cols-[2rem_minmax(0,1fr)_8.5rem_9.5rem_2rem]')
+    expect(summary.className).toContain('@max-[600px]/settings:grid-cols-[2rem_minmax(0,1fr)_2rem]')
+    expect(document.querySelector('[data-mesh-node="long"]')!.textContent).not.toContain('cursor-agent')
+    await run(async () => line.click())
+    const chips = document.querySelector('[data-node-detail="long"]')!.textContent!
+    for (const h of HARNESSES) expect(chips).toContain(h)
+  } finally {
+    api.mesh_status.mockImplementation(async () => MESH)
+  }
+})

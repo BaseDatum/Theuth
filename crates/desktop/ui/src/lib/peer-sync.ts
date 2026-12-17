@@ -58,6 +58,14 @@ export function snapshotPercent(sync: PeerSync | undefined): number | null {
   return total === null ? null : Math.min(99, Math.max(0, Math.floor((snap.rows_acked / total) * 100)))
 }
 
+/** How far a running or failed copy got (0–99), to fill its bar; `null` when done, absent, or the total is unknown, zero, or already passed. */
+export function snapshotFillPercent(sync: PeerSync | undefined): number | null {
+  const snap = sync?.snapshot
+  if (snap?.state !== 'running' && snap?.state !== 'failed') return null
+  const total = usableTotal(snap)
+  return total === null ? null : Math.min(99, Math.max(0, Math.floor((snap.rows_acked / total) * 100)))
+}
+
 export type PeerSyncBadge = { kind: 'upgrade' | 'copying' | 'failed'; text: string; tone: 'bad' | 'warn' }
 
 /**
