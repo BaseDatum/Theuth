@@ -26,6 +26,8 @@ ppt-rs = { version = "0.2.39", default-features = false, features = ["pdf-native
 
 [dev-dependencies]
 tempfile = "3"
+tools = { workspace = true }
+tokio = { workspace = true }  # lane docx: tools::doc::to_markdown is async
 
 [lints]
 workspace = true
