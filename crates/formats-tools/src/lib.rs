@@ -28,6 +28,8 @@ pub fn build_registry() -> Registry {
     let mut reg = Registry::new();
     #[cfg(feature = "formats-bim")]
     formats_bim::register(&mut reg);
+    #[cfg(feature = "formats-crypto")]
+    formats_crypto::register(&mut reg);
     #[cfg(feature = "formats-pcf")]
     formats_pcf::register(&mut reg);
     #[cfg(feature = "formats-mech")]
@@ -483,7 +485,12 @@ async fn run(reg: Arc<Registry>, req: Request, cx: &ToolCx) -> ToolOutput {
             }
         };
         let id = fmt.info().id;
-        let args = req.common.args.clone().unwrap_or_else(|| json!({}));
+        let mut args = req.common.args.clone().unwrap_or_else(|| json!({}));
+        // `{{secret:NAME}}` placeholders (a PFX password) expand only here, inside the worker; the call itself was
+        // already raised to Ask by the gate, and no format echoes its args.
+        if tools::secrets::mentions(&args) {
+            tools::secrets::expand(&mut args).map_err(|e| (None, FmtError::Args(format!("secret placeholder: {e}"))))?;
+        }
         let p = req.common.path.as_path();
         let before = (req.op == Op::Edit && args.get("in_place").and_then(Value::as_bool) != Some(true))
             .then(|| stamp(p))
