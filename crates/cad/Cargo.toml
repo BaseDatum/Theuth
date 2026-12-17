@@ -1,0 +1,29 @@
+[package]
+name = "cad"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Native in-process CAD (DWG/DXF) tools backed by maiyulao-cad"
+
+[dependencies]
+maiyulao-cad = { workspace = true }
+runtime = { workspace = true }
+tools = { workspace = true }
+anyhow = { workspace = true }
+async-trait = { workspace = true }
+dirs = { workspace = true }
+futures = { workspace = true }
+kameo = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+figment = { workspace = true }
+tempfile = "3"
+
+[lints]
+workspace = true

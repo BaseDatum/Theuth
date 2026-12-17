@@ -212,7 +212,7 @@ impl Upstream {
     }
 
     fn check_discovery_route(&self, rec: &Record) {
-        let key = (rec.family, rec.app.clone());
+        let key = (rec.family, rec.route_app().to_owned());
         let missing = {
             let g = self
                 .discovered_routes
@@ -248,7 +248,7 @@ impl Upstream {
             return UpstreamOutcome::Paused;
         }
 
-        let route_key = (rec.family, rec.app.clone());
+        let route_key = (rec.family, rec.route_app().to_owned());
         if let Some(until) = self.no_route_until.get(&route_key) {
             if now < *until {
                 return UpstreamOutcome::NoRoute;

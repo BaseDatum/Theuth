@@ -25,8 +25,8 @@ use crate::push::auth::{
 use crate::push::fcm::tests::gen_test_rsa_sa_json;
 use crate::push::{Push, PushConfig, SendArgs, ServeMode, execute_send};
 use crate::record::{
-    EVENT_NEEDS_YOU, EVENT_RESPONSE_READY, FAMILY_APNS, FAMILY_FCM, FLAG_APNS_SANDBOX,
-    MAX_RECORD_LEN, Record,
+    EVENT_NEEDS_YOU, EVENT_RESPONSE_READY, EVENT_WIDGET_RELOAD, FAMILY_APNS, FAMILY_FCM,
+    FLAG_APNS_SANDBOX, MAX_RECORD_LEN, Record,
 };
 use crate::relay::{PROTOCOL, Relay};
 use crate::{App, Cli, Cmd, PushCmd, build_router, client_ip};
@@ -41,6 +41,7 @@ async fn spawn_relay(cfg: PushConfig, proxy_hops: usize) -> (SocketAddr, Arc<Rel
         web: None,
         oauth: Arc::new(crate::oauth_do::DoOauth::new(None)),
         claims: Arc::default(),
+        widgets: Arc::default(),
         proxy_hops,
         tls: false,
     };
@@ -145,6 +146,9 @@ fn droplet_empty_env_defaults_start_cleanly() {
         apns_key_id: Some(String::new()),
         apns_team: Some(String::new()),
         apns_topics: vec!["io.theuth.ios".into()],
+        apns_sandbox_key: Some("/nonexistent/apns-sandbox.p8".into()),
+        apns_sandbox_key_id: Some(String::new()),
+        apns_sandbox_team: Some(String::new()),
         fcm_credentials: Some("/nonexistent/fcm.json".into()),
         fcm_packages: vec!["io.theuth.android".into()],
         push_upstream: "none".into(),
@@ -153,6 +157,23 @@ fn droplet_empty_env_defaults_start_cleanly() {
     };
     let push = Push::from_config(cfg).expect("droplet defaults must boot cleanly");
     assert!(!push.can_push());
+
+    // Primary APNs key present with absent optional sandbox key file also boots cleanly.
+    let (pem, _) = gen_test_p256_pem();
+    let cfg_with_prod = PushConfig {
+        apns_key: Some(pem),
+        apns_key_id: Some("KEY1234567".into()),
+        apns_team: Some("8H548FVL95".into()),
+        apns_topics: vec!["io.theuth.ios".into()],
+        apns_sandbox_key: Some("/nonexistent/apns-sandbox.p8".into()),
+        apns_sandbox_key_id: Some(String::new()),
+        apns_sandbox_team: Some(String::new()),
+        push_upstream: "none".into(),
+        push_serve: ServeMode::Open,
+        ..Default::default()
+    };
+    let push_prod = Push::from_config(cfg_with_prod).expect("prod key + absent sandbox key must boot cleanly");
+    assert!(push_prod.can_push());
 }
 
 #[test]
@@ -764,6 +785,23 @@ async fn push_send_cli_parse_and_execute() {
     let (status, body) = execute_send(&args_hex, None).await.unwrap();
     assert_eq!(status, StatusCode::GONE);
     assert!(body.contains("wrong_app"), "body={body}");
+
+    // Test `--event 4` (WidgetKit reload) with variable-length APNs token via CLI
+    *apns_state.lock().await = (StatusCode::OK, String::new());
+    let widget_args = SendArgs {
+        to: format!("http://{addr}"),
+        record: None,
+        family: Some(1),
+        app: Some("io.theuth.ios".into()),
+        token: Some("cc".repeat(48)),
+        event: Some(EVENT_WIDGET_RELOAD),
+        sandbox: true,
+        push_key: None,
+        hops: 1,
+    };
+    let (status, body) = execute_send(&widget_args, None).await.unwrap();
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert!(body.is_empty());
 }
 
 #[tokio::test]
@@ -872,4 +910,218 @@ async fn proxy_hops_http_bucket_and_cli_flags() {
     assert_eq!(parsed.fcm_package, vec!["io.theuth.android"]);
     assert_eq!(parsed.apns_host.as_deref(), Some("http://127.0.0.1:9999"));
     assert_eq!(parsed.fcm_host.as_deref(), Some("http://127.0.0.1:9998"));
+}
+
+#[tokio::test]
+async fn widget_push_uplink_coalesce_budget_gone_and_http() {
+    #[derive(Default)]
+    struct ApnsCapture {
+        next: (StatusCode, String),
+        requests: Vec<(String, String, String, Value)>,
+    }
+
+    let cap = Arc::new(AsyncMutex::new(ApnsCapture {
+        next: (StatusCode::OK, String::new()),
+        requests: Vec::new(),
+    }));
+    let cap_r = cap.clone();
+    let router = Router::new().route(
+        "/3/device/{tok}",
+        post(
+            move |Path(tok): Path<String>, headers: HeaderMap, body: axum::body::Bytes| {
+                let cap = cap_r.clone();
+                async move {
+                    let mut g = cap.lock().await;
+                    let push_type = headers
+                        .get("apns-push-type")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("")
+                        .to_owned();
+                    let topic = headers
+                        .get("apns-topic")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("")
+                        .to_owned();
+                    let json: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                    g.requests.push((tok, push_type, topic, json));
+                    g.next.clone()
+                }
+            },
+        ),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let apns_addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+
+    let (pem, _) = gen_test_p256_pem();
+    let (relay_addr, relay) = spawn_relay(
+        PushConfig {
+            apns_key: Some(pem),
+            apns_key_id: Some("KEY1234567".into()),
+            apns_team: Some("8H548FVL95".into()),
+            apns_topics: vec!["io.theuth.ios".into()],
+            push_upstream: "none".into(),
+            push_serve: ServeMode::Open,
+            widget_coalesce_secs: 60,
+            widget_max_per_day: 2,
+            apns_host: Some(format!("http://{apns_addr}")),
+            ..Default::default()
+        },
+        0,
+    )
+    .await;
+
+    // 1. Discovery advertises widget_push: true
+    let disc: Value = reqwest::Client::new()
+        .get(format!("http://{relay_addr}/push/v1"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(disc["widget_push"], json!(true));
+
+    // 2. Uplink widget push sends apns-push-type=widgets, topic=io.theuth.ios.push-type.widgets
+    let keys = snow::Builder::new(NOISE.parse().unwrap())
+        .generate_keypair()
+        .unwrap();
+    let (mut ws, caps) = connect_uplink(relay_addr, &keys, &[frame::CAP_PUSH_GONE]).await;
+    assert_eq!(caps, frame::CAP_PUSH);
+
+    let widget_rec = Record {
+        event: EVENT_WIDGET_RELOAD,
+        family: FAMILY_APNS,
+        flags: FLAG_APNS_SANDBOX,
+        app: "io.theuth.ios".into(),
+        token: vec![0x5a; 64],
+    };
+    let raw = widget_rec.encode().unwrap();
+    let mut payload = b"wtag0001".to_vec();
+    payload.extend_from_slice(&raw);
+    ws.send(WsMessage::Binary(frame::encode_uplink(
+        frame::PUSH,
+        0,
+        &payload,
+    )))
+    .await
+    .unwrap();
+    // Immediate second push for same token must be coalesced on the relay.
+    ws.send(WsMessage::Binary(frame::encode_uplink(
+        frame::PUSH,
+        0,
+        &payload,
+    )))
+    .await
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(150)).await;
+
+    {
+        let g = cap.lock().await;
+        assert_eq!(g.requests.len(), 1, "second push coalesced");
+        assert_eq!(g.requests[0].0, "5a".repeat(64));
+        assert_eq!(g.requests[0].1, "widgets");
+        assert_eq!(g.requests[0].2, "io.theuth.ios.push-type.widgets");
+        assert_eq!(g.requests[0].3, json!({ "aps": { "content-changed": true } }));
+    }
+    assert_eq!(
+        relay
+            .metrics
+            .push
+            .sent_apns_widgets
+            .load(std::sync::atomic::Ordering::Relaxed),
+        1
+    );
+    assert_eq!(
+        relay
+            .metrics
+            .push
+            .widget_coalesced
+            .load(std::sync::atomic::Ordering::Relaxed),
+        1
+    );
+
+    // 3. APNs 410 Unregistered on a widget token returns 0x06 PUSH_GONE
+    *cap.lock().await = ApnsCapture {
+        next: (StatusCode::GONE, r#"{"reason":"Unregistered"}"#.into()),
+        requests: Vec::new(),
+    };
+    let dead_rec = Record {
+        event: EVENT_WIDGET_RELOAD,
+        family: FAMILY_APNS,
+        flags: 0,
+        app: "io.theuth.ios.push-type.widgets".into(),
+        token: vec![0x7c; 48],
+    }
+    .encode()
+    .unwrap();
+    let mut dead_payload = b"wdead001".to_vec();
+    dead_payload.extend_from_slice(&dead_rec);
+    ws.send(WsMessage::Binary(frame::encode_uplink(
+        frame::PUSH,
+        0,
+        &dead_payload,
+    )))
+    .await
+    .unwrap();
+    let gone_msg = tokio::time::timeout(Duration::from_secs(2), ws.next())
+        .await
+        .expect("expected PUSH_GONE for dead widget token")
+        .unwrap()
+        .unwrap();
+    let WsMessage::Binary(gb) = gone_msg else {
+        panic!("expected binary PUSH_GONE");
+    };
+    let gf = frame::decode_uplink(&gb).unwrap();
+    assert_eq!(gf.op, frame::PUSH_GONE);
+    assert_eq!(&gf.payload[..8], b"wdead001");
+    assert_eq!(gf.payload[8], gone::UNREGISTERED);
+
+    // 4. HTTP POST /push/v1 with widget record returns 204 first, then 429 widget_coalesced
+    *cap.lock().await = ApnsCapture {
+        next: (StatusCode::OK, String::new()),
+        requests: Vec::new(),
+    };
+    let caller = CallerIdentity::random();
+    let http_rec = Record {
+        event: EVENT_WIDGET_RELOAD,
+        family: FAMILY_APNS,
+        flags: 0,
+        app: "io.theuth.ios".into(),
+        token: vec![0x9e; 40],
+    }
+    .encode()
+    .unwrap();
+    let (st, _, _) = post_signed(relay_addr, &caller, &http_rec, unix_now(), 1, None).await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    let (st, hdrs, j) = post_signed(relay_addr, &caller, &http_rec, unix_now(), 1, None).await;
+    assert_eq!(st, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(j["reason"], "widget_coalesced");
+    assert!(hdrs.get("retry-after").is_some());
+
+    // 5. /metrics exposes widget push + mailbox counters
+    let metrics_text = reqwest::Client::new()
+        .get(format!("http://{relay_addr}/metrics"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    for name in [
+        "push_sent_apns_widgets",
+        "push_widget_coalesced",
+        "push_widget_budget_dropped",
+        "widget_mailbox_mailboxes",
+        "widget_mailbox_snapshots",
+        "widget_mailbox_puts",
+        "widget_mailbox_gets",
+    ] {
+        assert!(
+            metrics_text.lines().any(|l| l.starts_with(&format!("{name} "))),
+            "missing metric {name}"
+        );
+    }
+
+    relay.stop();
 }

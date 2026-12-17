@@ -15,7 +15,7 @@ use sqlx::sqlite::{
 };
 use tokio::sync::mpsc;
 
-use crate::devices::{PushReg, Row};
+use crate::devices::{PushReg, Row, WidgetPushReg};
 use crate::identity::{b64, unb64};
 
 /// Sqlite file under `data_dir`.
@@ -43,7 +43,7 @@ pub struct PendingRow {
 #[derive(Clone, Debug)]
 pub enum Op {
     /// Upsert a device row (including optional PQ keys and confirmation timestamps).
-    PutDevice(Row),
+    PutDevice(Box<Row>),
     /// Set `v2_confirmed_ms = at_ms` if not already set (first v2 session completed).
     ConfirmV2 {
         /// `Device.id`.
@@ -88,6 +88,13 @@ pub enum Op {
         id: String,
         /// Registration payload, or `None` to clear push columns (resetting `push_turns` to 1).
         push: Option<PushReg>,
+    },
+    /// Set (`Some`) or clear (`None`) WidgetKit APNs push registration columns (T-822).
+    SetWidgetPush {
+        /// `Device.id`.
+        id: String,
+        /// WidgetKit push registration, or `None` to clear widget push columns.
+        widget_push: Option<WidgetPushReg>,
     },
     /// Insert a pending row.
     PutPending(PendingRow),
@@ -166,6 +173,7 @@ impl Store {
         let rows = sqlx::query(
             "SELECT id, name, platform, static_pub, paired_ms, last_seen_ms, revoked_ms,
                     push_family, push_token, push_app, push_flags, push_keys, push_via, push_at_ms, push_turns,
+                    widget_push_token, widget_push_app, widget_push_flags, widget_push_via, widget_push_at_ms,
                     mlkem_pub, v2_confirmed_ms, mldsa_pub, v3_confirmed_ms
              FROM devices
              ORDER BY paired_ms, id",
@@ -205,6 +213,25 @@ impl Store {
                 }),
                 _ => None,
             };
+            let widget_push = match (
+                r.get::<Option<String>, _>("widget_push_token"),
+                r.get::<Option<String>, _>("widget_push_app"),
+                r.get::<Option<String>, _>("widget_push_via"),
+            ) {
+                (Some(token), Some(app), Some(via)) => Some(WidgetPushReg {
+                    token,
+                    app,
+                    flags: r
+                        .get::<Option<i64>, _>("widget_push_flags")
+                        .and_then(|v| u8::try_from(v).ok())
+                        .unwrap_or(0),
+                    via,
+                    at_ms: r
+                        .get::<Option<i64>, _>("widget_push_at_ms")
+                        .unwrap_or_default() as u64,
+                }),
+                _ => None,
+            };
             out.push(Row {
                 id: r.get("id"),
                 key,
@@ -214,6 +241,7 @@ impl Store {
                 last_seen_ms: r.get::<Option<i64>, _>("last_seen_ms").unwrap_or_default() as u64,
                 revoked_ms: r.get::<Option<i64>, _>("revoked_ms").map(|v| v as u64),
                 push,
+                widget_push,
                 mlkem_pub: r.get("mlkem_pub"),
                 v2_confirmed_ms: r.get::<Option<i64>, _>("v2_confirmed_ms").map(|v| v as u64),
                 mldsa_pub: r.get("mldsa_pub"),
@@ -250,8 +278,9 @@ async fn apply(pool: &SqlitePool, op: &Op) -> anyhow::Result<()> {
             sqlx::query(
                 "INSERT INTO devices (id, name, platform, static_pub, paired_ms, last_seen_ms, revoked_ms,
                                       push_family, push_token, push_app, push_flags, push_keys, push_via, push_at_ms, push_turns,
+                                      widget_push_token, widget_push_app, widget_push_flags, widget_push_via, widget_push_at_ms,
                                       mlkem_pub, v2_confirmed_ms, mldsa_pub, v3_confirmed_ms)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                  ON CONFLICT(id) DO UPDATE SET name = excluded.name, platform = excluded.platform,
                  static_pub = excluded.static_pub, paired_ms = excluded.paired_ms,
                  last_seen_ms = excluded.last_seen_ms, revoked_ms = excluded.revoked_ms,
@@ -259,6 +288,9 @@ async fn apply(pool: &SqlitePool, op: &Op) -> anyhow::Result<()> {
                  push_app = excluded.push_app, push_flags = excluded.push_flags,
                  push_keys = excluded.push_keys, push_via = excluded.push_via,
                  push_at_ms = excluded.push_at_ms, push_turns = excluded.push_turns,
+                 widget_push_token = excluded.widget_push_token, widget_push_app = excluded.widget_push_app,
+                 widget_push_flags = excluded.widget_push_flags, widget_push_via = excluded.widget_push_via,
+                 widget_push_at_ms = excluded.widget_push_at_ms,
                  mlkem_pub = excluded.mlkem_pub, v2_confirmed_ms = excluded.v2_confirmed_ms,
                  mldsa_pub = excluded.mldsa_pub, v3_confirmed_ms = excluded.v3_confirmed_ms",
             )
@@ -277,6 +309,11 @@ async fn apply(pool: &SqlitePool, op: &Op) -> anyhow::Result<()> {
             .bind(d.push.as_ref().map(|p| p.via.as_str()))
             .bind(d.push.as_ref().map(|p| p.at_ms as i64))
             .bind(i64::from(d.push.as_ref().is_none_or(|p| p.turns)))
+            .bind(d.widget_push.as_ref().map(|w| w.token.as_str()))
+            .bind(d.widget_push.as_ref().map(|w| w.app.as_str()))
+            .bind(d.widget_push.as_ref().map(|w| i64::from(w.flags)))
+            .bind(d.widget_push.as_ref().map(|w| w.via.as_str()))
+            .bind(d.widget_push.as_ref().map(|w| w.at_ms as i64))
             .bind(d.mlkem_pub.as_deref())
             .bind(d.v2_confirmed_ms.map(|v| v as i64))
             .bind(d.mldsa_pub.as_deref())
@@ -316,7 +353,9 @@ async fn apply(pool: &SqlitePool, op: &Op) -> anyhow::Result<()> {
             sqlx::query(
                 "UPDATE devices SET revoked_ms = ?, push_family = NULL, push_token = NULL,
                  push_app = NULL, push_flags = NULL, push_keys = NULL, push_via = NULL,
-                 push_at_ms = NULL, push_turns = 1 WHERE id = ?",
+                 push_at_ms = NULL, push_turns = 1,
+                 widget_push_token = NULL, widget_push_app = NULL, widget_push_flags = NULL,
+                 widget_push_via = NULL, widget_push_at_ms = NULL WHERE id = ?",
             )
             .bind(*at_ms as i64)
             .bind(id)
@@ -360,6 +399,31 @@ async fn apply(pool: &SqlitePool, op: &Op) -> anyhow::Result<()> {
                     "UPDATE devices SET push_family = NULL, push_token = NULL, push_app = NULL,
                      push_flags = NULL, push_keys = NULL, push_via = NULL, push_at_ms = NULL,
                      push_turns = 1 WHERE id = ?",
+                )
+                .bind(id)
+                .execute(pool)
+                .await?;
+            }
+        },
+        Op::SetWidgetPush { id, widget_push } => match widget_push {
+            Some(w) => {
+                sqlx::query(
+                    "UPDATE devices SET widget_push_token = ?, widget_push_app = ?,
+                     widget_push_flags = ?, widget_push_via = ?, widget_push_at_ms = ? WHERE id = ?",
+                )
+                .bind(&w.token)
+                .bind(&w.app)
+                .bind(i64::from(w.flags))
+                .bind(&w.via)
+                .bind(w.at_ms as i64)
+                .bind(id)
+                .execute(pool)
+                .await?;
+            }
+            None => {
+                sqlx::query(
+                    "UPDATE devices SET widget_push_token = NULL, widget_push_app = NULL,
+                     widget_push_flags = NULL, widget_push_via = NULL, widget_push_at_ms = NULL WHERE id = ?",
                 )
                 .bind(id)
                 .execute(pool)
@@ -433,12 +497,13 @@ mod tests {
             last_seen_ms: 0,
             revoked_ms: None,
             push: None,
+            widget_push: None,
             mlkem_pub: None,
             v2_confirmed_ms: None,
             mldsa_pub: None,
             v3_confirmed_ms: None,
         };
-        store.apply(&Op::PutDevice(row.clone())).await.unwrap();
+        store.apply(&Op::PutDevice(Box::new(row.clone()))).await.unwrap();
         assert_eq!(store.devices().await.unwrap(), std::slice::from_ref(&row));
         store
             .apply(&Op::Rename {
@@ -499,12 +564,13 @@ mod tests {
             last_seen_ms: 0,
             revoked_ms: None,
             push: None,
+            widget_push: None,
             mlkem_pub: None,
             v2_confirmed_ms: None,
             mldsa_pub: None,
             v3_confirmed_ms: None,
         };
-        store.apply(&Op::PutDevice(row.clone())).await.unwrap();
+        store.apply(&Op::PutDevice(Box::new(row.clone()))).await.unwrap();
 
         let reg = PushReg {
             family: 1,
@@ -553,11 +619,11 @@ mod tests {
             turns: true,
         };
         store
-            .apply(&Op::PutDevice(Row {
+            .apply(&Op::PutDevice(Box::new(Row {
                 revoked_ms: None,
                 push: Some(reg2.clone()),
                 ..row.clone()
-            }))
+            })))
             .await
             .unwrap();
         assert_eq!(store.devices().await.unwrap()[0].push, Some(reg2));
@@ -665,5 +731,57 @@ mod tests {
                 .turns,
             "push_turns = 0 persisted and loaded on startup"
         );
+    }
+
+    #[tokio::test]
+    async fn set_widget_push_round_trips_and_revoke_clears_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join(DB)).await.unwrap();
+        let key = [0x42u8; 32];
+        let row = Row {
+            id: device_id(&key),
+            key,
+            name: "Sky iPhone".into(),
+            platform: "ios".into(),
+            paired_at_ms: 10,
+            last_seen_ms: 0,
+            revoked_ms: None,
+            push: None,
+            widget_push: None,
+            mlkem_pub: None,
+            v2_confirmed_ms: None,
+            mldsa_pub: None,
+            v3_confirmed_ms: None,
+        };
+        store.apply(&Op::PutDevice(Box::new(row.clone()))).await.unwrap();
+
+        let wreg = WidgetPushReg {
+            token: "ab".repeat(64),
+            app: "io.theuth.ios".into(),
+            flags: 1,
+            via: "mesh-1".into(),
+            at_ms: 99,
+        };
+        store
+            .apply(&Op::SetWidgetPush {
+                id: row.id.clone(),
+                widget_push: Some(wreg.clone()),
+            })
+            .await
+            .unwrap();
+        let got = store.devices().await.unwrap();
+        assert_eq!(got[0].widget_push, Some(wreg));
+        assert!(got[0].widget_push.as_ref().unwrap().sandbox());
+
+        // Revoking device clears widget_push columns as well as alert push columns.
+        store
+            .apply(&Op::Revoke {
+                id: row.id.clone(),
+                at_ms: 200,
+            })
+            .await
+            .unwrap();
+        let got = store.devices().await.unwrap();
+        assert_eq!(got[0].widget_push, None);
     }
 }
