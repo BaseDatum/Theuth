@@ -21,6 +21,7 @@ use crate::config::{FirstContact, PeersFile};
 
 pub mod ceremony;
 pub mod discovery;
+pub mod drops;
 #[cfg(test)]
 pub(crate) mod e2e_tests;
 pub mod files;
@@ -2946,14 +2947,19 @@ impl crate::Ctx {
         let r = self.records().await?;
         let a = records::analyze(&r);
         let members = Self::targets(&a, &r, contact, false)?;
-        let xid = self
-            .shared
-            .read()
-            .staged
-            .export_ids
-            .get(export)
-            .cloned()
-            .ok_or_else(|| format!("no export named {export}"))?;
+        // T-25: `~inbox` has no export row; its grant row is keyed by the route itself.
+        let inbox = agent::communication::network::mail::INBOX_ROUTE;
+        let xid = match export {
+            e if e == inbox => inbox.to_owned(),
+            e => self
+                .shared
+                .read()
+                .staged
+                .export_ids
+                .get(e)
+                .cloned()
+                .ok_or_else(|| format!("no export named {e}"))?,
+        };
         let w = grant_writes(&r, &members, &xid, None, |_| Some(answer));
         self.commit_records(w).await
     }
@@ -3443,14 +3449,16 @@ impl roster::attention::Source for FirstContactItems {
             } else {
                 format!("{} ({})", w.contact, w.machine)
             };
+            // T-25: a held `~inbox` post names no chat.
+            let inbox = w.export == agent::communication::network::mail::INBOX_ROUTE;
             roster::attention::AttentionItem {
-                session: Some(w.session.to_string()),
+                session: (!inbox).then(|| w.session.to_string()),
                 ..roster::attention::AttentionItem::new(
                     format!("contact_first:{}:{}", w.contact, w.export),
                     roster::attention::AttentionKind::ContactFirst,
                     format!(
                         "{who} wants to reach {} — {}",
-                        w.export,
+                        if inbox { "your Inbox" } else { w.export.as_str() },
                         if w.elsewhere {
                             "Always · Block"
                         } else {
@@ -3465,7 +3473,58 @@ impl roster::attention::Source for FirstContactItems {
                 )
             }
         }));
+        // T-25: every open `~inbox` post is one item (`contact_mail:<contact>:<id>`).
+        items.extend(c.mail_list(false).await.into_iter().map(mail_item));
         items
+    }
+}
+
+/// T-25: the Attention item of an open `~inbox` post: title who sent what, the detail its
+/// text's first line (cut), `params` what the item's actions need (holder, files).
+pub(crate) fn mail_item(
+    m: agent::communication::network::mail::ContactMail,
+) -> roster::attention::AttentionItem {
+    let who = if m.machine.is_empty() {
+        m.contact.clone()
+    } else {
+        format!("{} ({})", m.contact, m.machine)
+    };
+    let what = match (m.text.trim().is_empty(), m.files.len()) {
+        (_, 0) => "a message".to_owned(),
+        (true, 1) => "a file".to_owned(),
+        (true, n) => format!("{n} files"),
+        (false, 1) => "a message and a file".to_owned(),
+        (false, n) => format!("a message and {n} files"),
+    };
+    let line: String = m
+        .text
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(160)
+        .collect();
+    let names: Vec<&str> = m.files.iter().map(|f| f.name.as_str()).collect();
+    let detail = match (line.is_empty(), names.is_empty()) {
+        (true, true) => None,
+        (false, true) => Some(line),
+        (true, false) => Some(names.join(", ")),
+        (false, false) => Some(format!("{line} · {}", names.join(", "))),
+    };
+    let mut params = std::collections::BTreeMap::new();
+    params.insert("contact".to_owned(), m.contact.clone());
+    params.insert("holder".to_owned(), m.holder.clone());
+    params.insert("mail".to_owned(), m.id.clone());
+    roster::attention::AttentionItem {
+        params,
+        ..roster::attention::AttentionItem::new(
+            format!("contact_mail:{}:{}", m.contact, m.id),
+            roster::attention::AttentionKind::ContactMail,
+            format!("{who} sent you {what}"),
+            detail,
+            m.created_ms.max(0) as u64,
+        )
     }
 }
 

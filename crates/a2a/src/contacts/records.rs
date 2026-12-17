@@ -11,6 +11,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use agent::communication::network::InboxHome;
+use agent::communication::network::mail::INBOX_ROUTE;
 use agent::store::contacts::{
     Cell, ContactRow, EndpointRow, GrantRow, RecordTable, RecordWrite, Records,
 };
@@ -1030,7 +1031,9 @@ pub fn stage_records(r: &Records, family: &BTreeSet<String>, expired: &BTreeSet<
         // A grant naming an export row this machine lacks (yet) is skipped, never a reason
         // to drop the contact.
         let mut grants = g.grants(r);
-        grants.retain(|x, _| export_rows.contains(x));
+        // T-25: the built-in `~inbox` has no export row; its grant row (keyed `~inbox`) holds
+        // only the contact's first-contact answer.
+        grants.retain(|x, _| export_rows.contains(x) || *x == INBOX_ROUTE);
         let binding = c.binding.as_deref().and_then(binding_id);
         let problem = if c.alias.as_deref().is_none_or(|a| check_alias(a).is_err()) {
             Some(("its name is malformed", Kind::Hard))
@@ -1079,7 +1082,9 @@ pub fn stage_records(r: &Records, family: &BTreeSet<String>, expired: &BTreeSet<
         let mut exports = Vec::new();
         let mut first_contact = BTreeMap::new();
         for (id, rows) in &grants {
-            let Some(name) = export_names.get(id) else {
+            let inbox = INBOX_ROUTE.to_owned();
+            let Some(name) = export_names.get(id).or((*id == INBOX_ROUTE).then_some(&inbox))
+            else {
                 continue;
             };
             let (granted, ans) = effective(rows);

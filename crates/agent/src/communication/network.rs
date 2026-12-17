@@ -53,6 +53,7 @@ use crate::supervisor::Agents;
 
 pub mod access;
 mod full;
+pub mod mail;
 pub use full::{
     A2aReturn, FullWire, InboxPersonasChanged, META, RETURN_ROUTE, THREAD_TTL, is_receipt,
     receipt_metadata,
@@ -1072,6 +1073,7 @@ impl NetworkState {
             .split_once('/')
             .filter(|(_, e)| {
                 access::session_route(e).is_some()
+                    || e == mail::INBOX_ROUTE
                     || (!e.is_empty()
                         && e.bytes().all(|b| {
                             b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_'
@@ -4215,6 +4217,10 @@ impl Agents {
                 }
             }
         }
+        // T-25: a contact's held `~inbox` posts.
+        if m.export.as_deref().is_none_or(|e| e == mail::INBOX_ROUTE) {
+            n += self.mail_release(&m.contact, m.allow).await;
+        }
         if n > 0 {
             self.held_changed().await;
         }
@@ -4356,6 +4362,7 @@ impl Message<ContactsHeld> for Agents {
                 })
             })
             .collect();
+        out.extend(self.mail_held().await);
         out.sort_by(|a, b| (&a.contact, &a.export).cmp(&(&b.contact, &b.export)));
         out
     }

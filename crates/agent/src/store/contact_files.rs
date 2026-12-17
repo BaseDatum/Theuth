@@ -529,7 +529,10 @@ impl Store {
         row.blake3 = Some(blake3.to_owned());
         row.done = size as i64;
         let ex = exchange_state_in(&mut tx, &row.exchange).await?;
-        if read(ex.as_deref()) {
+        if super::contact_mail::is_mail_exchange(&row.exchange) {
+            // T-25: a mail's file has no chat to tell: received once saved, no notice.
+            row.state = "received".into();
+        } else if read(ex.as_deref()) {
             row.state = "received".into();
             let alias = alias_in(&mut tx, &row.contact_id).await?;
             row.notice = row.notice_text(r, &alias);

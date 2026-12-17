@@ -797,6 +797,63 @@ impl PeerClient {
         task.status.state.is_terminal()
     }
 
+    /// T-25 `contact_send`: one drop into this contact's built-in `~inbox`, with no session
+    /// and no exchange: the text and the reference parts of `files` (offers already adopted),
+    /// under `message_id`. The contact's answer as it came: a receipt (`Message`), or an
+    /// `AUTH_REQUIRED` task while its owner has not allowed us yet (not followed: nothing on
+    /// this side waits for it). An older contact has no `~inbox`: its refusal as it reads.
+    pub(crate) async fn send_drop(
+        &self,
+        message_id: &str,
+        text: &str,
+        files: &[agent::communication::files::ContactFile],
+    ) -> Result<SendMessageResponse, RemoteSendError> {
+        let inbox = agent::communication::network::mail::INBOX_ROUTE;
+        let mut message =
+            contact_message(&self.name, self.redact(text), files, self.takes_files())?;
+        message.message_id = message_id.to_owned();
+        let connected = self.connect(Some(inbox)).await.map_err(|e| {
+            RemoteSendError::Refused(format!(
+                "peer {}: {}",
+                self.name,
+                self.remote_text(&e.to_string())
+            ))
+        })?;
+        let request = outbound_request(message);
+        let sent = tokio::select! {
+            () = self.generation.cancelled() => {
+                return Err(RemoteSendError::Unknown("route revoked while the request was in flight".into()));
+            }
+            r = tokio::time::timeout(REQUEST_TIMEOUT, connected.client.send_message(&request)) => r,
+        };
+        match sent {
+            Err(_) => Err(RemoteSendError::Unknown(format!(
+                "no response from peer {} within {}s; the drop may have arrived",
+                self.name,
+                REQUEST_TIMEOUT.as_secs()
+            ))),
+            Ok(Err(e)) if !files.is_empty() && e.code == error_code::EXTENSION_SUPPORT_REQUIRED => {
+                Err(RemoteSendError::Refused(format!(
+                    "{} cannot receive files: their theuth needs updating",
+                    self.name
+                )))
+            }
+            Ok(Err(e)) if e.message == crate::contacts::reach::NOT_ACCEPTED => {
+                Err(RemoteSendError::Refused(format!(
+                    "{} has not accepted this machine yet",
+                    self.name
+                )))
+            }
+            Ok(Err(e)) => Err(RemoteSendError::Refused(format!(
+                "peer {} refused: {} ({})",
+                self.name,
+                self.remote_text(&e.message),
+                error_reason(e.code)
+            ))),
+            Ok(Ok(r)) => Ok(r),
+        }
+    }
+
     async fn send_outbound(
         self: Arc<Self>,
         outbound: OutboundPeerMessage,

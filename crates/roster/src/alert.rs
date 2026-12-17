@@ -62,6 +62,7 @@ pub fn class_of(item: &AttentionItem) -> Option<AlertClass> {
         K::Ask => own("ask:"),
         K::Home => own("node:") || own("misplaced:") || own("routine_unpinned:"),
         K::ContactFirst => own("contact_first:"),
+        K::ContactMail => own("contact_mail:"),
         K::Resume => own("resume:") && !own("resume:boot:"),
         K::Budget => {
             (own("budget:")
@@ -123,6 +124,7 @@ pub fn why_of(item: &AttentionItem) -> String {
         K::Resume => "an interrupted turn needs the Resume button".into(),
         K::Home => "a machine is offline with tasks waiting on it".into(),
         K::ContactFirst => "a contact waits for you to allow it".into(),
+        K::ContactMail => "a contact dropped something in your Inbox".into(),
         K::Budget if item.id.starts_with("limit:") => {
             if item
                 .detail

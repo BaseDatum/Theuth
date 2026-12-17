@@ -10,6 +10,7 @@ import { Fragment, type ReactNode, type Ref, useCallback, useEffect, useRef, use
 import { notify as toast } from '@/lib/notify'
 import { type PairView, pairView, spaced } from '@/components/settings/PairDialog'
 import { Empty, RenameInput, Section, errorText, useAction } from '@/components/settings/shared'
+import { ContactCompose } from '@/components/attention/ContactCompose'
 import { CameraOff, ScanningView, scannerAvailable, useQrScan } from '@/components/link/QrScan'
 import type { TabProps } from '@/components/settings/types'
 import { useAgents, useMesh } from '@/components/tasks/queries'
@@ -242,6 +243,8 @@ export function Contacts({ adding: initial = false }: { adding?: boolean }) {
   const machineOf = useChatMachine()
   const [adding, setAdding] = useState(initial)
   const [renaming, setRenaming] = useState<string | null>(null)
+  // T-25: the contact whose card shows the compose (a drop into their Inbox, no chat).
+  const [composing, setComposing] = useState<string | null>(null)
   const [confirm, setConfirm] = useState<{ c: Contact; block: boolean } | null>(null)
   const keys = [queryKeys.contacts]
   const update = useAction((v: { name: string; patch: Partial<ContactPatch> }) => api.contact_update(v.name, { ...NO_PATCH, ...v.patch }), { keys })
@@ -301,6 +304,11 @@ export function Contacts({ adding: initial = false }: { adding?: boolean }) {
                   <WaitingRow w={w} />
                 </div>
               ))}
+            {composing === c.name && (
+              <div className="mt-2">
+                <ContactCompose contact={c.name} onSent={() => setComposing(null)} />
+              </div>
+            )}
           </div>
           <div className="ml-auto flex items-center gap-2">
             <PathChip path={c.path} />
@@ -312,6 +320,7 @@ export function Contacts({ adding: initial = false }: { adding?: boolean }) {
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
+                  {!c.blocked && <DropdownMenuItem onSelect={() => setComposing(composing === c.name ? null : c.name)}>Send to {c.name}'s Inbox…</DropdownMenuItem>}
                   <DropdownMenuItem onSelect={() => setRenaming(c.name)}>Rename</DropdownMenuItem>
                   <DropdownMenuItem onSelect={() => void navigate(toContacts(c.name))}>Choose what {c.name} may reach…</DropdownMenuItem>
                   {c.blocked ? (

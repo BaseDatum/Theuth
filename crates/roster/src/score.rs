@@ -41,6 +41,8 @@ pub fn base_class(item: &AttentionItem) -> BaseClass {
     let id = item.id.as_str();
     match item.kind {
         K::Approval | K::Ask | K::Secret | K::Handoff | K::Decision | K::ContactFirst => StopsAgent,
+        // T-25: a contact's drop is yours to read; nobody waits behind it.
+        K::ContactMail => Yours,
         K::Resume => {
             if id.starts_with("resume:boot:") || id.starts_with("watchdog:") {
                 Notice
@@ -177,6 +179,7 @@ pub fn base_text(item: &AttentionItem) -> &'static str {
         K::Decision => "decision",
         K::Resume => "interrupted turn",
         K::ContactFirst => "first contact",
+        K::ContactMail => "contact drop",
         K::Node => "engine unreachable",
         K::Review => "review",
         K::Hire => "hire",

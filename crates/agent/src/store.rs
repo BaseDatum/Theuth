@@ -62,6 +62,7 @@ pub mod advisor;
 mod capture;
 pub mod communication;
 pub mod contact_files;
+pub mod contact_mail;
 pub mod contacts;
 pub mod context_marks;
 pub mod dreaming;
