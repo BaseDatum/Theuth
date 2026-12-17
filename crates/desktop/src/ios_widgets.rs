@@ -719,7 +719,7 @@ mod tests {
             created_by: Some("sess-1".into()),
             updated_ms: Some(1_765_920_000_000),
         };
-        store.write_specs(&[spec.clone()]).unwrap();
+        store.write_specs(std::slice::from_ref(&spec)).unwrap();
         assert_eq!(store.read_specs().unwrap(), vec![spec]);
 
         let snap = WidgetSnapshot {

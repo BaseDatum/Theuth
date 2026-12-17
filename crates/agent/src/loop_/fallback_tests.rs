@@ -355,7 +355,9 @@ async fn child_case(tag: &str, named: bool) {
         .ask(crate::supervisor::SpawnChild {
             parent: r.sid,
             name: Some("worker".into()),
-            role: None,
+            // An explicit role: no background role-refine side call
+            // (`ExplainSideCall`) takes one of the scripted replies.
+            role: Some("worker".into()),
             task: "go".into(),
             agent: None,
             cwd: None,
