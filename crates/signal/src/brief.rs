@@ -58,7 +58,7 @@ impl Speech for ActorSpeech {
     }
 }
 
-/// The read-back question, answered by number since Signal has no buttons.
+/// The read-back question, answered by number (the channel sends no buttons).
 fn read_back_line(r: &ClauseResult) -> String {
     format!(
         "{n} \u{2014} {q} Reply \u{201c}{n} yes\u{201d} or \u{201c}{n} no\u{201d}.",
