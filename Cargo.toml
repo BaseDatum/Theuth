@@ -616,9 +616,9 @@ brush-parser = { git = "https://github.com/skymoore/brush", branch = "on-spawn-0
 # only on Shift+Enter and leaves plain Enter to the parent (submit),
 # `TextInput.ignore_paste` so the owner, not the input, handles upstream's
 # `TerminalEvent::BracketedPaste`, and `TextInput.mask` for password fields (37 §5).
-# Branch `mask-0.9.3` = tag iocraft-v0.9.3 + three commits (also derives `Default`
-# for `KeyModifiers`).
-iocraft = { git = "https://github.com/skymoore/iocraft", branch = "mask-0.9.3" }
+# Branch `mask-0.9.7` = tag iocraft-v0.9.7 + the same three commits (also derives `Default`
+# for `KeyModifiers`; the mask maps the cursor through 0.9.7's `CursorPosition`).
+iocraft = { git = "https://github.com/skymoore/iocraft", branch = "mask-0.9.7" }
 # anydoc / pdf-inspector: identical to crates.io 0.2.4 / 1.25.2; the tags are
 # used because some networks' proxies refuse static.crates.io downloads of these
 # crates. Drop when that clears. (lopdf 0.45's `aes 0.9` is already in the graph.)
