@@ -317,6 +317,34 @@ pub trait Briefer: Send + Sync + 'static {
     async fn stop(&self, id: BriefingId) -> Result<BriefingState, String>;
 }
 
+/// The [`crate::BRIEFING_ACTOR`] actor; `Err` when it is not running.
+pub struct ActorBriefer;
+
+impl ActorBriefer {
+    fn actor() -> Result<kameo::actor::ActorRef<crate::Briefing>, String> {
+        kameo::actor::ActorRef::<crate::Briefing>::lookup(crate::BRIEFING_ACTOR)
+            .ok()
+            .flatten()
+            .ok_or_else(|| "the briefing engine is not running".to_owned())
+    }
+}
+
+#[async_trait::async_trait]
+impl Briefer for ActorBriefer {
+    async fn start(&self, s: BriefingStart) -> Result<BriefingStep, String> {
+        Self::actor()?.ask(crate::Start(s)).await.map_err(|e| e.to_string())
+    }
+    async fn answer(&self, a: BriefingAnswer) -> Result<BriefingStep, String> {
+        Self::actor()?.ask(crate::Answer(a)).await.map_err(|e| e.to_string())
+    }
+    async fn undo(&self, id: BriefingId) -> Result<BriefingStep, String> {
+        Self::actor()?.ask(crate::Undo { id }).await.map_err(|e| e.to_string())
+    }
+    async fn stop(&self, id: BriefingId) -> Result<BriefingState, String> {
+        Self::actor()?.ask(crate::Stop { id }).await.map_err(|e| e.to_string())
+    }
+}
+
 /// One briefing as a channel holds it: the id and the numbered list it sent.
 #[derive(Clone, Debug)]
 pub struct ChannelBrief {
@@ -520,7 +548,7 @@ pub async fn answer_clauses(
             .answer(BriefingAnswer {
                 briefing: brief.id.clone(),
                 transcript: c.text.clone(),
-                source: source.clone(),
+                source,
                 item: Some(entry.item.clone()),
                 label: None,
             })
@@ -622,6 +650,347 @@ pub fn recap(step: &BriefingStep) -> Option<String> {
             .filter(|t| !t.trim().is_empty())
             .unwrap_or_else(|| "That's everything.".to_owned())
     })
+}
+
+/// A scripted engine for channel tests: a fixed list, keyword answers, read-back for
+/// the items marked so, and a log of what it "performed" on the attention items.
+pub mod fake {
+    use std::sync::Mutex;
+
+    use roster::attention::AttentionLane;
+
+    use super::Briefer;
+    use crate::{
+        AnswerOutcome, BriefingAnswer, BriefingHeard, BriefingId, BriefingItem,
+        BriefingListEntry, BriefingRecap, BriefingSentence, BriefingStart, BriefingState,
+        BriefingStatus, BriefingStep, BriefingUtterance, ItemBriefState, UtteranceKind,
+    };
+
+    /// One attention item on the fake's list.
+    #[derive(Clone, Debug)]
+    pub struct FakeItem {
+        /// `AttentionItem.id`.
+        pub id: String,
+        /// The list line.
+        pub line: String,
+        /// Its answer labels.
+        pub labels: Vec<String>,
+        /// `allow` / `deny` are read back first (destructive).
+        pub read_back: bool,
+        /// Never by voice.
+        pub needs_screen: bool,
+    }
+
+    impl FakeItem {
+        /// An approval.
+        #[must_use]
+        pub fn approval(id: &str, line: &str) -> Self {
+            Self {
+                id: id.to_owned(),
+                line: line.to_owned(),
+                labels: vec!["allow".into(), "deny".into()],
+                read_back: false,
+                needs_screen: false,
+            }
+        }
+    }
+
+    struct Inner {
+        id: BriefingId,
+        status: BriefingStatus,
+        states: Vec<ItemBriefState>,
+        actions: Vec<Option<String>>,
+        pending: Vec<Option<String>>,
+        heard: Vec<BriefingHeard>,
+        said: Vec<BriefingUtterance>,
+        last_acted: Option<usize>,
+        performed: Vec<(String, String)>,
+        log: Vec<String>,
+    }
+
+    /// The fake engine.
+    pub struct FakeBriefer {
+        items: Vec<FakeItem>,
+        inner: Mutex<Inner>,
+    }
+
+    fn utterance(seq: u32, kind: UtteranceKind, item: Option<&str>, text: &str) -> BriefingUtterance {
+        BriefingUtterance {
+            seq,
+            kind,
+            item: item.map(str::to_owned),
+            sentences: text
+                .split_inclusive(['.', '?'])
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .map(|t| BriefingSentence {
+                    text: t.to_owned(),
+                    refs: item.map(|i| vec![format!("{i}.ask_line")]).unwrap_or_default(),
+                    item: item.map(str::to_owned),
+                })
+                .collect(),
+            earcon: None,
+            expects_answer: kind == UtteranceKind::ReadBack,
+            labels: Vec::new(),
+            words: u32::try_from(text.split_whitespace().count()).unwrap_or(u32::MAX),
+            polished: false,
+        }
+    }
+
+    impl FakeBriefer {
+        /// A fake over `items`.
+        #[must_use]
+        pub fn new(items: Vec<FakeItem>) -> Self {
+            let n = items.len();
+            let states = items
+                .iter()
+                .map(|i| {
+                    if i.needs_screen {
+                        ItemBriefState::NeedsScreen
+                    } else {
+                        ItemBriefState::Pending
+                    }
+                })
+                .collect();
+            Self {
+                items,
+                inner: Mutex::new(Inner {
+                    id: BriefingId("brf_fake".into()),
+                    status: BriefingStatus::Running,
+                    states,
+                    actions: vec![None; n],
+                    pending: vec![None; n],
+                    heard: Vec::new(),
+                    said: Vec::new(),
+                    last_acted: None,
+                    performed: Vec::new(),
+                    log: Vec::new(),
+                }),
+            }
+        }
+
+        fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
+            self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        }
+
+        /// `(item, action)` in the order the fake performed them.
+        #[must_use]
+        pub fn performed(&self) -> Vec<(String, String)> {
+            self.lock().performed.clone()
+        }
+
+        /// Every call, one line each.
+        #[must_use]
+        pub fn log(&self) -> Vec<String> {
+            self.lock().log.clone()
+        }
+
+        fn step(&self, s: &mut Inner, say: Vec<BriefingUtterance>, list: bool) -> BriefingStep {
+            let open = s.states.iter().any(|st| *st == ItemBriefState::Pending)
+                || s.pending.iter().any(Option::is_some);
+            if !open && s.status == BriefingStatus::Running {
+                s.status = BriefingStatus::Done;
+            }
+            s.said.extend(say.iter().cloned());
+            let count = |st: ItemBriefState| {
+                u32::try_from(s.states.iter().filter(|x| **x == st).count()).unwrap_or(0)
+            };
+            let recap = (s.status == BriefingStatus::Done).then(|| {
+                let (acted, later, ns) = (
+                    count(ItemBriefState::Acted),
+                    count(ItemBriefState::Later),
+                    count(ItemBriefState::NeedsScreen),
+                );
+                BriefingRecap {
+                    acted,
+                    forwarded: count(ItemBriefState::Forwarded),
+                    later,
+                    skipped: count(ItemBriefState::Skipped),
+                    needs_screen: ns,
+                    answered_elsewhere: 0,
+                    failed: 0,
+                    text: format!("{acted} done, {later} for later. {ns} needs your screen."),
+                }
+            });
+            BriefingStep {
+                state: BriefingState {
+                    id: s.id.clone(),
+                    surface: crate::BriefingSurface::Test,
+                    status: s.status,
+                    started_ms: 0,
+                    cursor: 0,
+                    items: self
+                        .items
+                        .iter()
+                        .zip(&s.states)
+                        .zip(&s.actions)
+                        .map(|((i, st), a)| BriefingItem {
+                            item: i.id.clone(),
+                            lane: AttentionLane::Stopped,
+                            state: *st,
+                            action: a.clone(),
+                        })
+                        .collect(),
+                    said: s.said.clone(),
+                    heard: s.heard.clone(),
+                    undo_until_ms: None,
+                    recap,
+                    push_to_talk: false,
+                },
+                say,
+                list: if list {
+                    self.items
+                        .iter()
+                        .enumerate()
+                        .map(|(n, i)| BriefingListEntry {
+                            n: u32::try_from(n + 1).unwrap_or(u32::MAX),
+                            item: i.id.clone(),
+                            line: i.line.clone(),
+                            labels: i.labels.clone(),
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                },
+            }
+        }
+    }
+
+    fn seq(s: &Inner) -> u32 {
+        u32::try_from(s.said.len()).unwrap_or(u32::MAX)
+    }
+
+    #[async_trait::async_trait]
+    impl Briefer for FakeBriefer {
+        async fn start(&self, st: BriefingStart) -> Result<BriefingStep, String> {
+            let mut s = self.lock();
+            s.log.push(format!("start surface={:?}", st.surface));
+            s.status = BriefingStatus::Running;
+            let n = self.items.len();
+            let text = format!(
+                "{n} things need you. {} Start with the first?",
+                self.items
+                    .iter()
+                    .map(|i| format!("{}.", i.line))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            );
+            let say = vec![utterance(seq(&s), UtteranceKind::Overview, None, &text)];
+            Ok(self.step(&mut s, say, true))
+        }
+
+        async fn answer(&self, a: BriefingAnswer) -> Result<BriefingStep, String> {
+            let mut s = self.lock();
+            s.log.push(format!(
+                "answer item={} source={:?} label={:?} transcript={:?}",
+                a.item.as_deref().unwrap_or("-"),
+                a.source,
+                a.label,
+                a.transcript
+            ));
+            let Some(idx) = a
+                .item
+                .as_deref()
+                .and_then(|id| self.items.iter().position(|i| i.id == id))
+            else {
+                return Err("no such item".into());
+            };
+            let item = &self.items[idx];
+            let said = a.label.clone().unwrap_or_else(|| a.transcript.to_lowercase());
+            let word = |w: &str| said.split_whitespace().any(|x| x.trim_matches(|c: char| !c.is_alphanumeric()) == w);
+            let (outcome, confirm) = if item.needs_screen {
+                (AnswerOutcome::NeedsScreen { reason: "secret".into() }, None)
+            } else if let Some(action) = s.pending[idx].take() {
+                if word("yes") {
+                    s.states[idx] = ItemBriefState::Acted;
+                    s.actions[idx] = Some(action.clone());
+                    s.performed.push((item.id.clone(), action.clone()));
+                    s.last_acted = Some(idx);
+                    let said = if action == "deny" { "Denied." } else { "Allowed." };
+                    (AnswerOutcome::Acted { action, undo_until_ms: 0 }, Some(said))
+                } else {
+                    (AnswerOutcome::Moved, Some("Left as is."))
+                }
+            } else if word("allow") || word("approve") || word("deny") {
+                let action = if word("deny") { "deny" } else { "allow" };
+                if item.read_back {
+                    s.pending[idx] = Some(action.to_owned());
+                    (AnswerOutcome::ReadBack, None)
+                } else {
+                    s.states[idx] = ItemBriefState::Acted;
+                    s.actions[idx] = Some(action.to_owned());
+                    s.performed.push((item.id.clone(), action.to_owned()));
+                    s.last_acted = Some(idx);
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(0));
+                    (
+                        AnswerOutcome::Acted { action: action.to_owned(), undo_until_ms: now + 5_000 },
+                        Some(if action == "deny" { "Denied." } else { "Allowed." }),
+                    )
+                }
+            } else if word("later") {
+                s.states[idx] = ItemBriefState::Later;
+                s.performed.push((item.id.clone(), "later".into()));
+                (AnswerOutcome::Moved, Some("Later."))
+            } else {
+                s.states[idx] = ItemBriefState::Forwarded;
+                s.performed.push((item.id.clone(), format!("forward: {}", a.transcript)));
+                (
+                    AnswerOutcome::Forwarded { session: "ses_fake".into() },
+                    Some("Sent to the agent."),
+                )
+            };
+            let after_seq = seq(&s).saturating_sub(1);
+            s.heard.push(BriefingHeard {
+                after_seq,
+                transcript: a.transcript.clone(),
+                answer: None,
+                outcome: outcome.clone(),
+                at_ms: 0,
+            });
+            let say = match (&outcome, confirm) {
+                (AnswerOutcome::ReadBack, _) => vec![utterance(
+                    seq(&s),
+                    UtteranceKind::ReadBack,
+                    Some(&item.id),
+                    &format!("{} \u{2014} allow, right?", item.line),
+                )],
+                (_, Some(c)) => vec![utterance(seq(&s), UtteranceKind::Confirm, Some(&item.id), c)],
+                (_, None) => Vec::new(),
+            };
+            Ok(self.step(&mut s, say, false))
+        }
+
+        async fn undo(&self, id: BriefingId) -> Result<BriefingStep, String> {
+            let mut s = self.lock();
+            s.log.push(format!("undo {}", id.0));
+            let Some(idx) = s.last_acted.take() else {
+                return Err("nothing to undo".into());
+            };
+            let action = s.actions[idx].take().unwrap_or_default();
+            s.states[idx] = ItemBriefState::Pending;
+            s.performed.push((self.items[idx].id.clone(), format!("undo {action}")));
+            s.status = BriefingStatus::Running;
+            let after_seq = seq(&s).saturating_sub(1);
+            s.heard.push(BriefingHeard {
+                after_seq,
+                transcript: "undo".into(),
+                answer: None,
+                outcome: AnswerOutcome::Undone { action },
+                at_ms: 0,
+            });
+            let say = vec![utterance(seq(&s), UtteranceKind::Confirm, None, "Undone.")];
+            Ok(self.step(&mut s, say, false))
+        }
+
+        async fn stop(&self, id: BriefingId) -> Result<BriefingState, String> {
+            let mut s = self.lock();
+            s.log.push(format!("stop {}", id.0));
+            s.status = BriefingStatus::Paused;
+            Ok(self.step(&mut s, Vec::new(), false).state)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -747,4 +1116,97 @@ mod tests {
         assert_eq!(parse("🤷 ???", 3), Reply::Unclear);
         assert_eq!(parse("asdf qwer", 3), Reply::Unclear);
     }
+    fn fake() -> (fake::FakeBriefer, BriefingStep) {
+        let mut secret = fake::FakeItem::approval("secret:1", "Channel setup needs a secret");
+        secret.needs_screen = true;
+        secret.labels.clear();
+        let b = fake::FakeBriefer::new(vec![
+            fake::FakeItem::approval("approval:1", "Build fixer \u{2014} delete target"),
+            fake::FakeItem::approval("approval:2", "Release captain \u{2014} push the tag"),
+            secret,
+        ]);
+        let step = block(b.start(BriefingStart {
+            surface: crate::BriefingSurface::Test,
+            resume: true,
+            skip_overview: None,
+            aec: None,
+            talk: None,
+        }))
+        .unwrap();
+        (b, step)
+    }
+
+    fn block<F: std::future::Future>(f: F) -> F::Output {
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(f)
+    }
+
+    #[test]
+    fn the_list_numbers_items_and_marks_the_screen_only_ones() {
+        let (_, step) = fake();
+        let text = list_text(&step);
+        assert!(text.starts_with(
+            "1. Build fixer \u{2014} delete target (allow / deny)\n2. Release captain \u{2014} push the tag (allow / deny)\n3. Channel setup needs a secret \u{2014} needs your screen\n"
+        ), "{text}");
+        assert!(text.ends_with(HINT));
+        assert_eq!(overview_sentences(&step)[0], "3 things need you.");
+    }
+
+    #[test]
+    fn each_clause_answers_its_own_item() {
+        let (b, step) = fake();
+        let brief = ChannelBrief::new(&step);
+        let Reply::Clauses(c) = parse("one allow two later five deny three", brief.max()) else {
+            panic!()
+        };
+        let (results, last) =
+            block(answer_clauses(&b, &brief, &c, AnswerSource::Voice));
+        assert_eq!(
+            b.performed(),
+            vec![
+                ("approval:1".to_owned(), "allow".to_owned()),
+                ("approval:2".to_owned(), "later".to_owned())
+            ]
+        );
+        assert_eq!(
+            confirm_text(&results),
+            "1 \u{2014} Allowed.\n2 \u{2014} Later.\n5 \u{2014} There is no 5 \u{2014} the list stops at 3.\n3 \u{2014} What about 3"
+        );
+        assert!(results[0].undo_until_ms().is_some());
+        assert_eq!(confirm_spoken(&results[..2]), "1: Allowed. 2: Later.");
+        assert_eq!(recap(&last.unwrap()), Some("1 done, 1 for later. 1 needs your screen.".into()));
+    }
+
+    #[test]
+    fn a_read_back_waits_for_the_button() {
+        let mut risky = fake::FakeItem::approval("approval:9", "Delete the target folder");
+        risky.read_back = true;
+        let b = fake::FakeBriefer::new(vec![risky]);
+        let step = block(b.start(BriefingStart {
+            surface: crate::BriefingSurface::Telegram,
+            resume: true,
+            skip_overview: None,
+            aec: None,
+            talk: None,
+        }))
+        .unwrap();
+        let brief = ChannelBrief::new(&step);
+        let (r, _) = block(answer_clauses(
+            &b,
+            &brief,
+            &[Clause { n: 1, text: "allow".into() }],
+            AnswerSource::Text,
+        ));
+        assert!(r[0].read_back());
+        assert_eq!(r[0].line, "Delete the target folder \u{2014} allow, right?");
+        assert!(b.performed().is_empty());
+        let (yes, last) = block(press(&b, &brief, 1, true));
+        assert_eq!(yes.line, "Allowed.");
+        assert_eq!(b.performed(), vec![("approval:9".to_owned(), "allow".to_owned())]);
+        assert!(recap(&last.unwrap()).is_some());
+        assert!(b.log().iter().any(|l| l.contains("source=Button label=Some(\"yes\")")));
+    }
+
 }

@@ -505,8 +505,511 @@ fn ogg(c: voice::Clip) -> OutFile {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    use briefing::clauses::fake::{FakeBriefer, FakeItem};
+    use parking_lot::Mutex;
+
     use super::*;
+    use crate::api::mock::Call;
+    use crate::channel::tests::{FRIEND, GROUP, OWNER, Fixture, PortCall, fixture, group, msg, private};
+    use crate::poll::{Media, ReplyRef};
+
+    /// Scripted speech: transcripts by file bytes, clips that say what they were asked.
+    #[derive(Default)]
+    pub(crate) struct FakeSpeech {
+        on: AtomicBool,
+        by_bytes: Mutex<HashMap<Vec<u8>, String>>,
+        spoken: Mutex<Vec<String>>,
+        pub(crate) transcribed: AtomicUsize,
+        /// Clip length per word (default 400 ms).
+        pub(crate) ms_per_word: Mutex<Option<u64>>,
+    }
+
+    impl FakeSpeech {
+        /// The voice plugin is "running" (off by default, like the other channel tests).
+        pub(crate) fn enable(&self) {
+            self.on.store(true, Ordering::SeqCst);
+        }
+        /// A file with exactly `bytes` transcribes to `text`.
+        pub(crate) fn hear(&self, bytes: &[u8], text: &str) {
+            self.by_bytes.lock().insert(bytes.to_vec(), text.to_owned());
+        }
+        pub(crate) fn spoken(&self) -> Vec<String> {
+            self.spoken.lock().clone()
+        }
+    }
+
+    #[async_trait]
+    impl Speech for FakeSpeech {
+        async fn transcribe(&self, path: &Path) -> Result<voice::Transcript, String> {
+            if !self.on.load(Ordering::SeqCst) {
+                return Err("voice plugin not running".into());
+            }
+            self.transcribed.fetch_add(1, Ordering::SeqCst);
+            let bytes = tokio::fs::read(path).await.map_err(|e| e.to_string())?;
+            let text = self.by_bytes.lock().get(&bytes).cloned().unwrap_or_default();
+            Ok(voice::Transcript {
+                text,
+                duration_ms: 2_000,
+            })
+        }
+
+        async fn speak_ogg(&self, text: &str) -> Result<Option<voice::Clip>, String> {
+            if !self.on.load(Ordering::SeqCst) {
+                return Err("voice plugin not running".into());
+            }
+            self.spoken.lock().push(text.to_owned());
+            let per = self.ms_per_word.lock().unwrap_or(400);
+            let words = u64::try_from(text.split_whitespace().count()).unwrap_or(0);
+            Ok(Some(voice::Clip {
+                bytes: [b"OggS ".as_slice(), text.as_bytes()].concat(),
+                mime: "audio/ogg; codecs=opus",
+                duration_ms: words * per,
+                waveform: None,
+            }))
+        }
+    }
+
+    /// Four items: a plain approval, an ask, a destructive approval (read back), a secret.
+    pub(crate) fn fake_briefer() -> FakeBriefer {
+        let mut risky = FakeItem::approval("approval:3", "Build fixer \u{2014} delete the target folder");
+        risky.read_back = true;
+        let mut secret = FakeItem::approval("secret:4", "Channel setup \u{2014} a secret");
+        secret.needs_screen = true;
+        secret.labels.clear();
+        FakeBriefer::new(vec![
+            FakeItem::approval("approval:1", "Build fixer \u{2014} run cargo clean"),
+            FakeItem {
+                labels: vec!["release".into(), "debug".into(), "later".into()],
+                ..FakeItem::approval("ask:2", "Migration writer \u{2014} which profile?")
+            },
+            risky,
+            secret,
+        ])
+    }
+
+    const CHAT: i64 = OWNER as i64;
+
+    fn voice_note(file_id: &str) -> IncomingMessage {
+        let mut m = msg(private(OWNER), OWNER, None, "");
+        m.text = None;
+        m.media = vec![Media {
+            kind: MediaKind::Voice,
+            file_id: file_id.into(),
+            file_name: None,
+            mime: Some("audio/ogg".into()),
+            size: Some(32),
+            duration_ms: Some(2_000),
+            emoji: None,
+        }];
+        m
+    }
+
+    fn rich(calls: &[Call]) -> Vec<(String, Option<Keyboard>)> {
+        calls
+            .iter()
+            .filter_map(|c| match c {
+                Call::SendRich { md, markup, .. } => Some((md.clone(), markup.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn voices(calls: &[Call]) -> Vec<String> {
+        calls
+            .iter()
+            .filter_map(|c| match c {
+                Call::SendFile { name, mime, bytes, .. } => {
+                    assert_eq!((name.as_str(), mime.as_str()), ("briefing.ogg", "audio/ogg"));
+                    Some(String::from_utf8_lossy(&bytes[5..]).into_owned())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn newest_msg(f: &Fixture) -> i64 {
+        *f.chan.lock().briefs[&CHAT].msgs.iter().max().unwrap()
+    }
+
+    async fn started(f: &Fixture) {
+        f.speech.enable();
+        f.inbound(msg(private(OWNER), OWNER, None, "Brief me")).await;
+        f.api.take_calls();
+    }
+
+    #[tokio::test]
+    async fn brief_me_sends_one_voice_note_then_the_numbered_list() {
+        let f = fixture(false);
+        f.speech.enable();
+        f.inbound(msg(private(OWNER), OWNER, None, "brief me")).await;
+        let calls = f.api.take_calls();
+        let first_send = calls
+            .iter()
+            .position(|c| matches!(c, Call::SendFile { .. } | Call::SendRich { .. }))
+            .unwrap();
+        assert!(matches!(calls[first_send], Call::SendFile { .. }), "voice note first: {calls:?}");
+        let said = voices(&calls);
+        assert_eq!(said.len(), 1);
+        assert!(said[0].starts_with("4 things need you."), "{said:?}");
+        let list = rich(&calls);
+        assert_eq!(list.len(), 1);
+        assert!(
+            list[0].0.starts_with(
+                "1. Build fixer \u{2014} run cargo clean (allow / deny)\n\
+                 2. Migration writer \u{2014} which profile? (release / debug / later)\n\
+                 3. Build fixer \u{2014} delete the target folder (allow / deny)\n\
+                 4. Channel setup \u{2014} a secret \u{2014} needs your screen\n"
+            ),
+            "{}",
+            list[0].0
+        );
+        assert_eq!(f.brief.log(), vec!["start surface=Telegram"]);
+        assert!(f.stub.calls().is_empty(), "nothing reached an agent");
+    }
+
+    #[tokio::test]
+    async fn the_overview_voice_note_is_cut_to_30_seconds() {
+        let f = fixture(false);
+        *f.speech.ms_per_word.lock() = Some(1_500);
+        started(&f).await;
+        let spoken = f.speech.spoken();
+        let sent = spoken.last().unwrap();
+        let words = u64::try_from(sent.split_whitespace().count()).unwrap();
+        assert!(words * 1_500 <= OVERVIEW_MAX_MS, "{sent}");
+        assert!(spoken.len() > 1, "longer versions were tried first: {spoken:?}");
+    }
+
+    #[tokio::test]
+    async fn a_voice_reply_answers_each_numbered_item_and_confirms_in_text_and_voice() {
+        let f = fixture(false);
+        started(&f).await;
+        let ogg = b"OggS fixture: one allow two later".to_vec();
+        f.api.set_download("v2", ogg.clone(), Some("voice/file_2.oga"));
+        f.speech.hear(&ogg, "one allow two later");
+        f.inbound(voice_note("v2")).await;
+        assert_eq!(
+            f.brief.performed(),
+            vec![
+                ("approval:1".to_owned(), "allow".to_owned()),
+                ("ask:2".to_owned(), "later".to_owned())
+            ]
+        );
+        let calls = f.api.take_calls();
+        let sent = rich(&calls);
+        assert_eq!(sent[0].0, "1 \u{2014} Allowed.\n2 \u{2014} Later.");
+        assert_eq!(sent[0].1, Some(undo_keyboard()), "Undo while the window is open");
+        assert_eq!(voices(&calls), vec!["1: Allowed. 2: Later."]);
+        assert!(f.brief.log().iter().any(|l| l.contains("item=approval:1 source=Voice")));
+        assert!(f.stub.calls().is_empty(), "the voice note did not reach an agent");
+        assert_eq!(f.speech.transcribed.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_read_back_arrives_as_buttons_and_yes_acts() {
+        let f = fixture(false);
+        started(&f).await;
+        f.inbound(msg(private(OWNER), OWNER, None, "3 allow")).await;
+        assert!(f.brief.performed().is_empty(), "nothing before the yes");
+        let sent = rich(&f.api.take_calls());
+        assert_eq!(
+            sent,
+            vec![(
+                "3 \u{2014} Build fixer \u{2014} delete the target folder \u{2014} allow, right?".to_owned(),
+                Some(read_back_keyboard(3))
+            )]
+        );
+        let at = newest_msg(&f);
+        f.press(FRIEND, CHAT, None, at, "brf:y:3").await;
+        assert!(f.brief.performed().is_empty(), "only the owner presses");
+        f.press(OWNER, CHAT, None, at, "brf:y:3").await;
+        assert_eq!(
+            f.brief.performed(),
+            vec![("approval:3".to_owned(), "allow".to_owned())]
+        );
+        let calls = f.api.take_calls();
+        assert!(calls.contains(&Call::EditRich {
+            at: MsgRef { chat: CHAT, id: at },
+            md: "3 \u{2014} Allowed.".into(),
+            markup: None,
+        }), "{calls:?}");
+        assert!(f.brief.log().iter().any(|l| l.contains("source=Button label=Some(\"yes\")")));
+    }
+
+    #[tokio::test]
+    async fn undo_button_reverts_the_last_action() {
+        let f = fixture(false);
+        started(&f).await;
+        f.inbound(msg(private(OWNER), OWNER, None, "1 allow")).await;
+        f.api.take_calls();
+        let at = newest_msg(&f);
+        f.press(OWNER, CHAT, None, at, "brf:u").await;
+        assert_eq!(
+            f.brief.performed(),
+            vec![
+                ("approval:1".to_owned(), "allow".to_owned()),
+                ("approval:1".to_owned(), "undo allow".to_owned())
+            ]
+        );
+        let calls = f.api.take_calls();
+        assert!(calls.contains(&Call::EditMarkup {
+            at: MsgRef { chat: CHAT, id: at },
+            markup: None
+        }));
+        assert_eq!(rich(&calls)[0].0, "Undone.");
+    }
+
+    #[tokio::test]
+    async fn allow_all_is_refused_and_unnumbered_text_still_reaches_the_agent() {
+        let f = fixture(false);
+        started(&f).await;
+        f.inbound(msg(private(OWNER), OWNER, None, "allow all")).await;
+        assert_eq!(rich(&f.api.take_calls())[0].0, clauses::ONE_BY_ONE);
+        f.inbound(msg(private(OWNER), OWNER, None, "use 2 threads for the build")).await;
+        assert!(matches!(
+            f.stub.calls().as_slice(),
+            [PortCall::SendInput(_, t, _)] if t == "use 2 threads for the build"
+        ));
+        assert!(f.brief.performed().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_reply_to_the_list_that_is_not_numbered_gets_the_hint() {
+        let f = fixture(false);
+        started(&f).await;
+        let list = newest_msg(&f);
+        let mut m = msg(private(OWNER), OWNER, None, "hmm not sure");
+        m.reply_to = Some(ReplyRef {
+            message_id: list,
+            from_bot: true,
+            text: None,
+        });
+        f.inbound(m).await;
+        assert_eq!(rich(&f.api.take_calls())[0].0, clauses::HINT);
+        assert!(f.stub.calls().is_empty());
+    }
+
+    #[tokio::test]
+    async fn only_the_owner_in_the_private_chat_is_briefed() {
+        let f = fixture(false);
+        f.speech.enable();
+        f.inbound(msg(private(FRIEND), FRIEND, None, "brief me")).await;
+        f.inbound(msg(group(GROUP), OWNER, None, "brief me @theuth_bot")).await;
+        assert!(f.brief.log().is_empty());
+        assert_eq!(f.stub.calls().len(), 2, "both went to agents as usual");
+    }
+
+    #[tokio::test]
+    async fn a_voice_note_not_for_the_briefing_is_transcribed_once_and_reaches_the_agent() {
+        let f = fixture(false);
+        f.speech.enable();
+        let ogg = b"OggS remind me".to_vec();
+        f.api.set_download("v9", ogg.clone(), Some("voice/file_9.oga"));
+        f.speech.hear(&ogg, "remind me to buy milk");
+        f.inbound(voice_note("v9")).await;
+        assert!(matches!(
+            f.stub.calls().as_slice(),
+            [PortCall::SendInput(_, t, _)] if t == "[voice note, 2 s] remind me to buy milk"
+        ));
+        assert_eq!(f.speech.transcribed.load(Ordering::SeqCst), 1);
+        assert!(f.brief.log().is_empty());
+    }
+
+    #[tokio::test]
+    async fn slash_brief_starts_and_stop_pauses() {
+        let f = fixture(false);
+        f.speech.enable();
+        f.inbound(msg(private(OWNER), OWNER, None, "/brief")).await;
+        f.inbound(msg(private(OWNER), OWNER, None, "stop")).await;
+        assert_eq!(f.brief.log(), vec!["start surface=Telegram", "stop brf_fake"]);
+        assert!(f.chan.lock().briefs.is_empty());
+        assert!(f.stub.calls().is_empty());
+    }
+
+    /// 248 P4 proof: a Telegram voice-note round trip against a fake Bot API (wiremock):
+    /// real `getUpdates` JSON in through `poll::classify`, real HTTP out through `Api`.
+    /// With `BRIEFME_PROOF_OUT=<file>` the request/response sequence is written there.
+    #[tokio::test]
+    async fn proof_voice_note_round_trip_against_a_fake_bot_api() {
+        use std::fmt::Write as _;
+        use std::sync::atomic::AtomicI64;
+
+        use serde_json::{Value, json};
+        use wiremock::matchers::{path, path_regex};
+        use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
+
+        use crate::TelegramConfig;
+        use crate::api::Api;
+        use crate::channel::tests::fixture_on;
+        use crate::poll::{self, Incoming};
+
+        const TOKEN: &str = "123:TEST";
+        const OGG: &[u8] = b"OggS\0fixture voice note: one allow two later";
+
+        struct Bot {
+            next: AtomicI64,
+        }
+        impl Respond for Bot {
+            fn respond(&self, req: &Request) -> ResponseTemplate {
+                let method = req.url.path().rsplit('/').next().unwrap_or("");
+                let result = match method {
+                    "getFile" => json!({
+                        "file_id": "voice-1", "file_unique_id": "vu1",
+                        "file_size": OGG.len(), "file_path": "voice/file_1.oga"
+                    }),
+                    "sendVoice" | "sendRichMessage" | "sendMessage" | "editMessageText" => json!({
+                        "message_id": self.next.fetch_add(1, Ordering::SeqCst), "date": 1_700_000_000,
+                        "chat": { "id": CHAT, "type": "private", "first_name": "Owner" }
+                    }),
+                    _ => json!(true),
+                };
+                ResponseTemplate::new(200).set_body_json(json!({ "ok": true, "result": result }))
+            }
+        }
+
+        let server = MockServer::start().await;
+        Mock::given(path_regex(r"^/bot[^/]+/[A-Za-z]+$"))
+            .respond_with(Bot {
+                next: AtomicI64::new(500),
+            })
+            .mount(&server)
+            .await;
+        Mock::given(path(format!("/file/bot{TOKEN}/voice/file_1.oga")))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(OGG.to_vec()))
+            .mount(&server)
+            .await;
+        let api = Arc::new(Api::new(TOKEN, Some(&server.uri())).unwrap());
+        let f = fixture_on(TelegramConfig::default(), false, Some(api));
+        f.speech.enable();
+        f.speech.hear(OGG, "one allow two later");
+        let me = f.chan.identity.get().unwrap().clone();
+
+        let owner = json!({ "id": OWNER, "is_bot": false, "first_name": "Owner" });
+        let chat = json!({ "id": CHAT, "type": "private", "first_name": "Owner" });
+        let mut log = String::new();
+        let mut seen = 0;
+        let describe = |req: &Request| -> String {
+            let method = req.url.path().rsplit('/').next().unwrap_or("").to_owned();
+            let ct = req
+                .headers
+                .get("content-type")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_owned();
+            if req.url.path().starts_with("/file/") {
+                return format!("GET {} (file download, {} bytes)", req.url.path(), OGG.len());
+            }
+            if ct.starts_with("multipart/form-data") {
+                let boundary = ct.split("boundary=").nth(1).unwrap_or("").trim_matches('"');
+                let text = String::from_utf8_lossy(&req.body);
+                let parts: Vec<String> = text
+                    .split(&format!("--{boundary}"))
+                    .filter_map(|part| {
+                        let (head, val) = part.split_once("\r\n\r\n")?;
+                        let name = head.split("name=\"").nth(1)?.split('"').next()?;
+                        let val = val.trim_end_matches("\r\n");
+                        Some(if head.contains("filename=") {
+                            format!("{name}=<file {} bytes: {:?}>", val.len(), val)
+                        } else {
+                            format!("{name}={val}")
+                        })
+                    })
+                    .collect();
+                return format!("POST {method} multipart {{ {} }}", parts.join(", "));
+            }
+            let body: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
+            format!("POST {method} {body}")
+        };
+        let mut step = async |log: &mut String, title: &str, update: Value| {
+            let u: tgbot::types::Update = serde_json::from_value(update.clone()).unwrap();
+            writeln!(log, "\n== {title}\n<- update {update}").unwrap();
+            f.incoming(poll::classify(&u, &me)).await;
+            let reqs = server.received_requests().await.unwrap();
+            for r in &reqs[seen..] {
+                writeln!(log, "-> {}", describe(r)).unwrap();
+            }
+            seen = reqs.len();
+        };
+
+        step(
+            &mut log,
+            "owner sends \"brief me\"",
+            json!({ "update_id": 1, "message": {
+                "message_id": 1, "date": 1_700_000_000, "chat": chat, "from": owner, "text": "brief me"
+            }}),
+        )
+        .await;
+        step(
+            &mut log,
+            "owner replies with a voice note (fake transcript: \"one allow two later\")",
+            json!({ "update_id": 2, "message": {
+                "message_id": 2, "date": 1_700_000_001, "chat": chat, "from": owner,
+                "voice": { "file_id": "voice-1", "file_unique_id": "vu1", "duration": 2,
+                           "mime_type": "audio/ogg", "file_size": OGG.len() }
+            }}),
+        )
+        .await;
+        assert_eq!(
+            f.brief.performed(),
+            vec![
+                ("approval:1".to_owned(), "allow".to_owned()),
+                ("ask:2".to_owned(), "later".to_owned())
+            ]
+        );
+        step(
+            &mut log,
+            "owner texts \"3 allow\" (destructive: read back)",
+            json!({ "update_id": 3, "message": {
+                "message_id": 3, "date": 1_700_000_002, "chat": chat, "from": owner, "text": "3 allow"
+            }}),
+        )
+        .await;
+        assert_eq!(f.brief.performed().len(), 2, "nothing before the yes");
+        let read_back = newest_msg(&f);
+        step(
+            &mut log,
+            "owner presses Yes on the read-back",
+            json!({ "update_id": 4, "callback_query": {
+                "id": "cq-1", "from": owner, "chat_instance": "ci", "data": "brf:y:3",
+                "message": { "message_id": read_back, "date": 1_700_000_003, "chat": chat, "text": "3 — …" }
+            }}),
+        )
+        .await;
+        assert_eq!(
+            f.brief.performed()[2],
+            ("approval:3".to_owned(), "allow".to_owned())
+        );
+        let reqs = server.received_requests().await.unwrap();
+        let methods: Vec<String> = reqs
+            .iter()
+            .map(|r| r.url.path().rsplit('/').next().unwrap_or("").to_owned())
+            .collect();
+        let first_voice = methods.iter().position(|m| m == "sendVoice").unwrap();
+        assert_eq!(methods[first_voice + 1], "sendRichMessage", "voice note, then the list");
+        assert_eq!(methods.iter().filter(|m| *m == "sendVoice").count(), 2, "overview + spoken confirmation");
+        assert!(methods.contains(&"answerCallbackQuery".to_owned()));
+        assert!(methods.contains(&"editMessageText".to_owned()));
+        assert!(f.stub.calls().is_empty(), "nothing reached an agent");
+
+        writeln!(log, "\n== fake briefing engine calls").unwrap();
+        for l in f.brief.log() {
+            writeln!(log, "{l}").unwrap();
+        }
+        writeln!(log, "\n== performed on the fake attention backend").unwrap();
+        for (item, action) in f.brief.performed() {
+            writeln!(log, "{item}: {action}").unwrap();
+        }
+        writeln!(log, "\n== spoken (TTS input, Ogg Opus out)").unwrap();
+        for s in f.speech.spoken() {
+            writeln!(log, "{s}").unwrap();
+        }
+        if let Ok(out) = std::env::var("BRIEFME_PROOF_OUT") {
+            std::fs::write(out, format!("# 248 P4 — Telegram voice-note briefing against a fake Bot API (wiremock)\n{log}")).unwrap();
+        }
+    }
 
     #[test]
     fn presses_round_trip_their_data() {

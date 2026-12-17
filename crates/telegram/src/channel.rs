@@ -3089,9 +3089,9 @@ pub(crate) mod tests {
     use crate::poll::{Command, ReplyRef};
 
     pub(crate) const OWNER: u64 = 1001;
-    const FRIEND: u64 = 1002;
+    pub(crate) const FRIEND: u64 = 1002;
     const STRANGER: u64 = 1003;
-    const GROUP: i64 = -100_200;
+    pub(crate) const GROUP: i64 = -100_200;
     const OTHER_GROUP: i64 = -100_999;
     const BOT: &str = "theuth_bot";
 
@@ -3205,6 +3205,9 @@ pub(crate) mod tests {
     pub(crate) struct Fixture {
         pub(crate) api: Arc<MockSender>,
         pub(crate) stub: Arc<Stub>,
+        /// 248 §5.4: the scripted briefing engine and speech.
+        pub(crate) brief: Arc<briefing::clauses::fake::FakeBriefer>,
+        pub(crate) speech: Arc<crate::brief::tests::FakeSpeech>,
         pub(crate) chan: Arc<Channel>,
         pub(crate) rt: Runtime,
         /// The poller side of the inbound channel; `start_dispatch` takes it.
@@ -3217,9 +3220,21 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn fixture_with(cfg: TelegramConfig, topics: bool) -> Fixture {
+        fixture_on(cfg, topics, None)
+    }
+
+    /// [`fixture_with`] whose channel talks to `sender` (a real `Api` on a fake Bot API)
+    /// instead of the [`MockSender`].
+    pub(crate) fn fixture_on(
+        cfg: TelegramConfig,
+        topics: bool,
+        sender: Option<Arc<dyn Sender>>,
+    ) -> Fixture {
         let dir = tempfile::tempdir().unwrap();
         let rt = Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
         let api = MockSender::new();
+        let brief = Arc::new(crate::brief::tests::fake_briefer());
+        let speech = Arc::new(crate::brief::tests::FakeSpeech::default());
         let stub = Arc::new(Stub {
             session: SessionId::new(),
             calls: Mutex::new(Vec::new()),
@@ -3235,14 +3250,16 @@ pub(crate) mod tests {
             ..cfg
         };
         let (tx, rx) = mpsc::unbounded_channel();
-        let (chan, _notes) = Channel::new(
-            Arc::clone(&api) as Arc<dyn Sender>,
+        let (mut chan, _notes) = Channel::new(
+            sender.unwrap_or_else(|| Arc::clone(&api) as Arc<dyn Sender>),
             None,
             cfg,
             rt.clone(),
             Arc::clone(&stub) as Arc<dyn Port>,
             tx,
         );
+        chan.briefer = Arc::clone(&brief) as Arc<dyn briefing::clauses::Briefer>;
+        chan.speech = Arc::clone(&speech) as Arc<dyn crate::brief::Speech>;
         let chan = Arc::new(chan);
         let _ = chan.identity.set(BotIdentity {
             id: 42,
@@ -3253,6 +3270,8 @@ pub(crate) mod tests {
         Fixture {
             api,
             stub,
+            brief,
+            speech,
             chan,
             rt,
             inbound_rx: Mutex::new(Some(rx)),
@@ -3289,13 +3308,18 @@ pub(crate) mod tests {
                 .collect()
         }
 
-        async fn inbound(&self, m: IncomingMessage) {
+        /// One classified update, as the poller hands it over.
+        pub(crate) async fn incoming(&self, inc: Incoming) {
+            self.chan.handle_inbound(inc).await;
+        }
+
+        pub(crate) async fn inbound(&self, m: IncomingMessage) {
             self.chan
                 .handle_inbound(Incoming::Message(Box::new(m)))
                 .await;
         }
 
-        async fn press(
+        pub(crate) async fn press(
             &self,
             user: u64,
             chat: i64,
@@ -3317,7 +3341,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn sender(id: u64) -> SenderRef {
+    pub(crate) fn sender(id: u64) -> SenderRef {
         SenderRef {
             id,
             is_bot: false,
@@ -3326,7 +3350,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn private(user: u64) -> ChatRef {
+    pub(crate) fn private(user: u64) -> ChatRef {
         ChatRef {
             id: i64::try_from(user).unwrap(),
             kind: ChatKind::Private,
@@ -3334,7 +3358,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn group(id: i64) -> ChatRef {
+    pub(crate) fn group(id: i64) -> ChatRef {
         ChatRef {
             id,
             kind: ChatKind::Supergroup { forum: false },
@@ -3342,7 +3366,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn msg(chat: ChatRef, from: u64, thread: Option<i64>, text: &str) -> IncomingMessage {
+    pub(crate) fn msg(chat: ChatRef, from: u64, thread: Option<i64>, text: &str) -> IncomingMessage {
         let id = NEXT_ID.fetch_add(1, Ordering::SeqCst);
         let command = text.strip_prefix('/').map(|rest| {
             let (name, arg) = rest.split_once(' ').unwrap_or((rest, ""));
