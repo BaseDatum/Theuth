@@ -13,6 +13,8 @@ export const GUEST_SHIMS: Readonly<Record<string, string>> = {
   'lib/open-link.ts': 'chat-guest/shims/open-link.ts',
   // OpenUI fence without `Open as app` (publish_app is owner RPC).
   'components/chat/surface/OpenUIFenceImpl.tsx': 'chat-guest/shims/OpenUIFenceImpl.tsx',
+  // Plain code excerpts: the owner's highlights through the full shiki bundle (every grammar).
+  'components/chat/surface/Excerpt.tsx': 'chat-guest/shims/Excerpt.tsx',
   // 3D views read files through owner RPC; guests get a placeholder.
   'components/model3d/Model3DView.tsx': 'chat-guest/shims/Model3DView.tsx',
   'components/model3d/Scene3DView.tsx': 'chat-guest/shims/Model3DView.tsx',

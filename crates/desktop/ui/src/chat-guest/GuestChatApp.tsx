@@ -61,6 +61,16 @@ export function GuestChatApp() {
 
   useEffect(() => {
     void begin()
+    // Pasting another share link into this tab only changes the fragment (no reload): start over with the new token.
+    const onHash = () => {
+      const t = tokenFromHash(location.hash)
+      if (t && t !== token.current) {
+        token.current = t
+        void begin()
+      }
+    }
+    window.addEventListener('hashchange', onHash)
+    return () => window.removeEventListener('hashchange', onHash)
   }, [begin])
 
   const join = async (open: OpenOk, key: string | null, who: string) => {
@@ -216,7 +226,7 @@ function KeyEntry({ open, error, onKey }: { open: OpenOk; error?: string; onKey:
           maxLength={9}
           aria-invalid={error ? true : undefined}
           aria-describedby="key-help"
-          className={cn(FIELD, 'text-center font-mono text-2xl tracking-[0.3em] uppercase', error && 'border-danger-border')}
+          className={cn(FIELD, 'text-center font-mono text-2xl tracking-[0.3em] uppercase placeholder:text-fg-tertiary/45', error && 'border-danger-border')}
         />
         <p id="key-help" className={cn('text-sm', error ? 'text-danger' : 'text-fg-secondary')} role={error ? 'alert' : undefined}>
           {error ?? 'The owner gave you an 8-character key with this link.'}
@@ -375,6 +385,9 @@ function LiveChat({ grant, onEnded, onRejected }: { grant: StoredGrant; onEnded:
   const [people, setPeople] = useState(false)
   const notice = useGuestNotice()
   const mode = s.mode ?? grant.mode
+  // The parent's callbacks change identity on its renders; the socket must live as long as the grant, not a render.
+  const ended = useRef({ onEnded, onRejected })
+  ended.current = { onEnded, onRejected }
 
   useEffect(() => {
     const socket = new GuestSocket({
@@ -392,9 +405,9 @@ function LiveChat({ grant, onEnded, onRejected }: { grant: StoredGrant; onEnded:
         status: setStatus,
         closed: (reason) => {
           if (reason === 'revoked' || reason === 'locked') dropGrant()
-          onEnded(reason)
+          ended.current.onEnded(reason)
         },
-        rejected: onRejected,
+        rejected: () => ended.current.onRejected(),
       },
     })
     sock.current = socket
@@ -407,7 +420,7 @@ function LiveChat({ grant, onEnded, onRejected }: { grant: StoredGrant; onEnded:
       document.removeEventListener('visibilitychange', nudge)
       socket.stop()
     }
-  }, [grant.grant, onEnded, onRejected])
+  }, [grant.grant])
 
   useEffect(() => {
     document.title = s.title ? `${s.title} · shared chat` : document.title
@@ -449,28 +462,30 @@ function LiveChat({ grant, onEnded, onRejected }: { grant: StoredGrant; onEnded:
 
   return (
     <div className="flex h-full flex-col">
-      <header className="z-10 flex shrink-0 items-center gap-3 border-b border-border-subtle bg-background/95 px-4 pt-[env(safe-area-inset-top)] backdrop-blur supports-[backdrop-filter]:bg-background/80">
-        <div className="flex h-14 min-w-0 flex-1 items-center gap-3">
-          <span className="inline-block size-2.5 shrink-0 rounded-sm bg-danger" aria-hidden />
-          <div className="min-w-0 flex-1">
-            <div className="truncate text-[15px] leading-5 font-semibold">{s.title || grant.title || 'Shared chat'}</div>
-            <div className="flex items-center gap-1.5 truncate text-xs text-fg-tertiary">
-              {mode === 'interact' ? <MessageSquare className="size-3" aria-hidden /> : <Eye className="size-3" aria-hidden />}
-              {mode === 'interact' ? 'Shared · you can write' : 'Shared · view only'}
-              {s.expires > 0 && <span className="hidden sm:inline">· link expires {expiresIn(s.expires - Date.now())}</span>}
+      <header className="z-10 shrink-0 border-b border-border-subtle bg-background/95 px-4 pt-[env(safe-area-inset-top)] backdrop-blur supports-[backdrop-filter]:bg-background/80 sm:px-6">
+        <div className="mx-auto flex max-w-3xl items-center gap-3">
+          <div className="flex h-14 min-w-0 flex-1 items-center gap-3">
+            <span className="inline-block size-2.5 shrink-0 rounded-sm bg-danger" aria-hidden />
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-[15px] leading-5 font-semibold">{s.title || grant.title || 'Shared chat'}</div>
+              <div className="flex items-center gap-1.5 truncate text-xs text-fg-tertiary">
+                {mode === 'interact' ? <MessageSquare className="size-3" aria-hidden /> : <Eye className="size-3" aria-hidden />}
+                {mode === 'interact' ? 'Shared · you can write' : 'Shared · view only'}
+                {s.expires > 0 && <span className="hidden sm:inline">· link expires {expiresIn(s.expires - Date.now())}</span>}
+              </div>
             </div>
           </div>
+          <Button
+            variant="ghost"
+            className="h-9 shrink-0 gap-1.5 rounded-full px-3 text-fg-secondary"
+            aria-expanded={people}
+            aria-label={`${s.count || 1} viewing`}
+            onClick={() => setPeople((p) => !p)}
+          >
+            <Users className="size-4" aria-hidden />
+            {s.count || 1}
+          </Button>
         </div>
-        <Button
-          variant="ghost"
-          className="h-9 shrink-0 gap-1.5 rounded-full px-3 text-fg-secondary"
-          aria-expanded={people}
-          aria-label={`${s.count || 1} viewing`}
-          onClick={() => setPeople((p) => !p)}
-        >
-          <Users className="size-4" aria-hidden />
-          {s.count || 1}
-        </Button>
       </header>
 
       {people && <PeopleSheet viewers={s.viewers} me={me} expires={s.expires} onRename={rename} onClose={() => setPeople(false)} />}
