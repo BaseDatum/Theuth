@@ -509,9 +509,10 @@ its seal.
 frame addresses and image base from the report:
 
 ```sh
-# macOS: atos takes the image base as the load address
+# macOS: atos takes the image base as the load address; it prints Rust v0 names mangled (_RNv…),
+# `rustfilt` (cargo install rustfilt) demangles them
 tar -xzf theuth_<ver>_macos-aarch64-debug.tar.gz
-atos -arch arm64 -o t.dSYM -l <image base> <address>...
+atos -arch arm64 -o t.dSYM -l <image base> <address>... | rustfilt
 
 # Linux: the binary is position-independent, so subtract the image base
 tar -xzf theuth_<ver>_linux-<arch>-debug.tar.gz
