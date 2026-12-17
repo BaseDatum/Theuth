@@ -40,7 +40,10 @@ use crate::push::auth::{
     resolve_push_v1_url, unix_now, verify_signature,
 };
 use crate::push::fcm::Fcm;
-use crate::push::limits::{LimitRejection, Limits, load_callers_file};
+use crate::push::limits::{
+    DEFAULT_WIDGET_COALESCE_SECS, DEFAULT_WIDGET_MAX_PER_DAY, LimitRejection, Limits,
+    WIDGET_PROVIDER_429_COOLDOWN_SECS, WidgetBudget, WidgetBudgetDrop, load_callers_file,
+};
 use crate::push::upstream::{Upstream, UpstreamOutcome};
 use crate::record::{self, DecodeError, FAMILY_APNS, FAMILY_FCM, FLAG_APNS_SANDBOX, MAX_RECORD_LEN, Record};
 use crate::relay::{Metrics, UpOut};
@@ -101,6 +104,12 @@ pub struct PushMetrics {
     pub frames: AtomicU64,
     /// Pushes accepted by local APNs sender.
     pub sent_apns: AtomicU64,
+    /// WidgetKit pushes (`apns-push-type: widgets`) accepted by local APNs sender.
+    pub sent_apns_widgets: AtomicU64,
+    /// WidgetKit pushes coalesced within the per-token coalesce window.
+    pub widget_coalesced: AtomicU64,
+    /// WidgetKit pushes dropped because the per-token Apple budget or 429 cooldown was exceeded.
+    pub widget_budget_dropped: AtomicU64,
     /// Pushes accepted by local FCM sender.
     pub sent_fcm: AtomicU64,
     /// Pushes whose token was reported permanently gone (local or upstream `410`).
@@ -172,6 +181,12 @@ pub struct PushConfig {
     pub apns_team: Option<String>,
     /// `--apns-topic` / `THEUTH_RELAY_APNS_TOPICS`
     pub apns_topics: Vec<String>,
+    /// Optional separate sandbox APNs `.p8` key (`--apns-sandbox-key` / `THEUTH_RELAY_APNS_SANDBOX_KEY`).
+    pub apns_sandbox_key: Option<String>,
+    /// Optional separate sandbox APNs Key ID (`--apns-sandbox-key-id` / `THEUTH_RELAY_APNS_SANDBOX_KEY_ID`).
+    pub apns_sandbox_key_id: Option<String>,
+    /// Optional separate sandbox APNs Team ID (`--apns-sandbox-team` / `THEUTH_RELAY_APNS_SANDBOX_TEAM`).
+    pub apns_sandbox_team: Option<String>,
     /// `--fcm-credentials` / `THEUTH_RELAY_FCM_CREDENTIALS`
     pub fcm_credentials: Option<String>,
     /// `--fcm-package` / `THEUTH_RELAY_FCM_PACKAGES`
@@ -186,6 +201,10 @@ pub struct PushConfig {
     pub push_key: Option<String>,
     /// `--push-max-per-sec` / `THEUTH_RELAY_PUSH_MAX_PER_SEC`
     pub push_max_per_sec: u32,
+    /// Minimum spacing between WidgetKit pushes to the same token (coalescing, seconds).
+    pub widget_coalesce_secs: u64,
+    /// Rolling 24-hour WidgetKit push cap per device token.
+    pub widget_max_per_day: usize,
     /// Decoded `--cookie-secret` bytes (fallback seed for caller identity).
     pub cookie_secret: Option<Vec<u8>>,
     /// Debug-only `--apns-host` override.
@@ -201,6 +220,9 @@ impl Default for PushConfig {
             apns_key_id: None,
             apns_team: None,
             apns_topics: Vec::new(),
+            apns_sandbox_key: None,
+            apns_sandbox_key_id: None,
+            apns_sandbox_team: None,
             fcm_credentials: None,
             fcm_packages: Vec::new(),
             push_upstream: "none".into(),
@@ -208,6 +230,8 @@ impl Default for PushConfig {
             push_callers: None,
             push_key: None,
             push_max_per_sec: 200,
+            widget_coalesce_secs: DEFAULT_WIDGET_COALESCE_SECS,
+            widget_max_per_day: DEFAULT_WIDGET_MAX_PER_DAY,
             cookie_secret: None,
             apns_host: None,
             fcm_host: None,
@@ -222,6 +246,7 @@ pub struct Push {
     serve: ServeMode,
     identity: Arc<CallerIdentity>,
     limits: Arc<Limits>,
+    widget_budget: Arc<WidgetBudget>,
     callers_path: Option<PathBuf>,
     inflight: Arc<Semaphore>,
 }
@@ -231,6 +256,7 @@ struct DiscoveryOut {
     versions: [u8; 1],
     serve: &'static str,
     max_hops: u8,
+    widget_push: bool,
     routes: Vec<DiscoveryRouteOut>,
 }
 
@@ -306,6 +332,9 @@ impl Push {
         let apns_team = non_empty(cfg.apns_team);
         let apns_topics = clean_list(cfg.apns_topics);
         let apns_host = non_empty(cfg.apns_host);
+        let apns_sandbox_key = non_empty(cfg.apns_sandbox_key);
+        let apns_sandbox_key_id = non_empty(cfg.apns_sandbox_key_id);
+        let apns_sandbox_team = non_empty(cfg.apns_sandbox_team);
 
         if let Some(raw_key) = apns_key {
             if let Some(pem) = load_inline_or_optional_file(
@@ -322,7 +351,21 @@ impl Push {
                 if apns_topics.is_empty() {
                     bail!("--apns-key requires --apns-key-id, --apns-team, and --apns-topic");
                 }
-                let sender = Arc::new(Apns::new(&pem, kid, team, apns_host)?);
+                let mut apns = Apns::new(&pem, kid, team.clone(), apns_host)?;
+                if let Some(raw_sand_key) = apns_sandbox_key
+                    && let Some(sand_pem) = load_inline_or_optional_file(
+                        &raw_sand_key,
+                        |s| s.contains("-----BEGIN "),
+                        "APNs sandbox key",
+                    )?
+                {
+                    let Some(sand_kid) = apns_sandbox_key_id else {
+                        bail!("--apns-sandbox-key requires --apns-sandbox-key-id");
+                    };
+                    let sand_team = apns_sandbox_team.unwrap_or(team);
+                    apns = apns.with_sandbox_credentials(&sand_pem, sand_kid, sand_team)?;
+                }
+                let sender = Arc::new(apns);
                 for topic in apns_topics {
                     if !record::is_valid_app(topic.as_bytes()) {
                         bail!("invalid --apns-topic {topic:?}");
@@ -379,6 +422,11 @@ impl Push {
             None => HashMap::new(),
         };
         let limits = Arc::new(Limits::new(cfg.push_max_per_sec, callers));
+        let widget_budget = Arc::new(WidgetBudget::new(
+            std::time::Duration::from_secs(cfg.widget_coalesce_secs),
+            cfg.widget_max_per_day,
+            std::time::Duration::from_secs(WIDGET_PROVIDER_429_COOLDOWN_SECS),
+        ));
 
         Ok(Self {
             routes,
@@ -386,9 +434,21 @@ impl Push {
             serve: cfg.push_serve,
             identity,
             limits,
+            widget_budget,
             callers_path,
             inflight: Arc::new(Semaphore::new(MAX_INFLIGHT_UPLINK_PUSHES)),
         })
+    }
+
+    fn route_for(&self, rec: &Record) -> Option<Sender> {
+        self.routes
+            .get(&(rec.family, rec.app.clone()))
+            .or_else(|| {
+                rec.is_widget()
+                    .then(|| self.routes.get(&(rec.family, rec.route_app().to_owned())))
+                    .flatten()
+            })
+            .cloned()
     }
 
     /// Whether this relay can handle `0x05 PUSH` frames (local route or upstream configured).
@@ -501,12 +561,26 @@ impl Push {
             return;
         };
 
-        let route = self.routes.get(&(rec.family, rec.app.clone())).cloned();
+        let route = self.route_for(&rec);
         let upstream = self.upstream.clone();
+        let widget_budget = Arc::clone(&self.widget_budget);
 
         tokio::spawn(async move {
             let _permit = permit;
             let pm = &metrics.push;
+            if rec.is_widget() {
+                match widget_budget.check_and_record(rec.token_hash(), Instant::now()) {
+                    Ok(()) => {}
+                    Err(WidgetBudgetDrop::Coalesced(_)) => {
+                        pm.widget_coalesced.fetch_add(1, Ordering::Relaxed);
+                        return;
+                    }
+                    Err(WidgetBudgetDrop::BudgetExceeded(_)) => {
+                        pm.widget_budget_dropped.fetch_add(1, Ordering::Relaxed);
+                        return;
+                    }
+                }
+            }
             if let Some(sender) = route {
                 let outcome = match &sender {
                     Sender::Apns(a) => a.send(&rec).await,
@@ -516,6 +590,9 @@ impl Push {
                     SendOutcome::Sent => match sender {
                         Sender::Apns(_) => {
                             pm.sent_apns.fetch_add(1, Ordering::Relaxed);
+                            if rec.is_widget() {
+                                pm.sent_apns_widgets.fetch_add(1, Ordering::Relaxed);
+                            }
                         }
                         Sender::Fcm(_) => {
                             pm.sent_fcm.fetch_add(1, Ordering::Relaxed);
@@ -529,6 +606,9 @@ impl Push {
                     }
                     SendOutcome::RateLimited => {
                         pm.rate_limited.fetch_add(1, Ordering::Relaxed);
+                        if rec.is_widget() {
+                            widget_budget.record_provider_429(rec.token_hash(), Instant::now());
+                        }
                     }
                     SendOutcome::ProviderError => {
                         pm.failed.fetch_add(1, Ordering::Relaxed);
@@ -550,6 +630,9 @@ impl Push {
                     }
                     UpstreamOutcome::RateLimited { .. } => {
                         pm.rate_limited.fetch_add(1, Ordering::Relaxed);
+                        if rec.is_widget() {
+                            widget_budget.record_provider_429(rec.token_hash(), Instant::now());
+                        }
                     }
                     UpstreamOutcome::Rejected | UpstreamOutcome::Loop => {
                         pm.rejected.fetch_add(1, Ordering::Relaxed);
@@ -579,10 +662,12 @@ impl Push {
             })
             .collect();
         routes.sort_by(|a, b| (a.family, &a.app).cmp(&(b.family, &b.app)));
+        let widget_push = self.routes.keys().any(|(f, _)| *f == FAMILY_APNS);
         DiscoveryOut {
             versions: [1],
             serve: self.serve.as_str(),
             max_hops: MAX_HOPS,
+            widget_push,
             routes,
         }
     }
@@ -753,8 +838,29 @@ impl Push {
         }
 
         // 8. Route lookup: local sender -> chained upstream -> 404 no_route
-        if let Some(sender) = self.routes.get(&(rec.family, rec.app.clone())) {
-            let outcome = match sender {
+        if let Some(sender) = self.route_for(&rec) {
+            if rec.is_widget() {
+                match self.widget_budget.check_and_record(rec.token_hash(), now) {
+                    Ok(()) => {}
+                    Err(WidgetBudgetDrop::Coalesced(ra)) => {
+                        pm.widget_coalesced.fetch_add(1, Ordering::Relaxed);
+                        pm.rate_limited.fetch_add(1, Ordering::Relaxed);
+                        return finish_served(
+                            pm,
+                            json_reason_retry(StatusCode::TOO_MANY_REQUESTS, "widget_coalesced", ra),
+                        );
+                    }
+                    Err(WidgetBudgetDrop::BudgetExceeded(ra)) => {
+                        pm.widget_budget_dropped.fetch_add(1, Ordering::Relaxed);
+                        pm.rate_limited.fetch_add(1, Ordering::Relaxed);
+                        return finish_served(
+                            pm,
+                            json_reason_retry(StatusCode::TOO_MANY_REQUESTS, "widget_budget", ra),
+                        );
+                    }
+                }
+            }
+            let outcome = match &sender {
                 Sender::Apns(a) => a.send(&rec).await,
                 Sender::Fcm(f) => f.send(&rec).await,
             };
@@ -763,6 +869,9 @@ impl Push {
                     match sender {
                         Sender::Apns(_) => {
                             pm.sent_apns.fetch_add(1, Ordering::Relaxed);
+                            if rec.is_widget() {
+                                pm.sent_apns_widgets.fetch_add(1, Ordering::Relaxed);
+                            }
                         }
                         Sender::Fcm(_) => {
                             pm.sent_fcm.fetch_add(1, Ordering::Relaxed);
@@ -778,6 +887,10 @@ impl Push {
                 }
                 SendOutcome::RateLimited => {
                     pm.rate_limited.fetch_add(1, Ordering::Relaxed);
+                    if rec.is_widget() {
+                        self.widget_budget
+                            .record_provider_429(rec.token_hash(), Instant::now());
+                    }
                     json_reason_retry(StatusCode::TOO_MANY_REQUESTS, "provider", 60)
                 }
                 SendOutcome::ProviderError => {
@@ -922,10 +1035,10 @@ pub struct SendArgs {
     /// Bundle ID (APNs) or Android package name (FCM).
     #[arg(long, required_unless_present = "record")]
     pub app: Option<String>,
-    /// Target token (64 hex chars for APNs, printable ASCII FID for FCM).
+    /// Target token (64 hex chars for APNs alerts, 2..=512 hex chars for APNs widgets, printable ASCII FID for FCM).
     #[arg(long, required_unless_present = "record")]
     pub token: Option<String>,
-    /// Notification event: `1` = Response ready, `2` = Needs you, `3` = Turn failed.
+    /// Notification event: `1` = Response ready, `2` = Needs you, `3` = Turn failed, `4` = Widget reload.
     #[arg(long, required_unless_present = "record")]
     pub event: Option<u8>,
     /// APNs sandbox flag (`family = 1` only).
@@ -951,7 +1064,7 @@ pub fn build_send_record(args: &SendArgs) -> anyhow::Result<Vec<u8>> {
 
     let token = match family {
         FAMILY_APNS => hex::decode(token_str.trim())
-            .context("--token must be 64 hex characters for family 1 (APNs)")?,
+            .context("--token must be valid hex for family 1 (APNs)")?,
         FAMILY_FCM => token_str.as_bytes().to_vec(),
         _ => bail!("--family must be 1 (APNs) or 2 (FCM)"),
     };
@@ -1081,6 +1194,7 @@ mod unit_tests {
                 web: None,
                 oauth: Arc::new(crate::oauth_do::DoOauth::new(None)),
                 claims: Arc::default(),
+                widgets: Arc::default(),
                 proxy_hops,
                 tls: false,
             };
