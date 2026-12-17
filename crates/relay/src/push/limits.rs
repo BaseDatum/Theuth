@@ -12,6 +12,7 @@ use dashmap::DashMap;
 use serde::Deserialize;
 
 const HOUR: Duration = Duration::from_secs(3600);
+const DAY: Duration = Duration::from_secs(24 * 3600);
 const IP_PER_HOUR: f64 = 1800.0;
 const IP_BURST: f64 = 120.0;
 const DEFAULT_CALLER_PER_HOUR: f64 = 600.0;
@@ -20,6 +21,13 @@ const TOKEN_PER_HOUR: f64 = 60.0;
 const TOKEN_BURST: f64 = 10.0;
 const ERROR_BUDGET_MIN_SENDS: usize = 20;
 const PRUNE_THRESHOLD: usize = 4096;
+
+/// Default relay-side minimum spacing between WidgetKit pushes to the same token (coalescing).
+pub const DEFAULT_WIDGET_COALESCE_SECS: u64 = 15;
+/// Default relay-side daily WidgetKit push ceiling per device token (Apple budgets ~40–70/day).
+pub const DEFAULT_WIDGET_MAX_PER_DAY: usize = 60;
+/// Cooldown applied to a widget push token after APNs responds with `429 TooManyRequests`.
+pub const WIDGET_PROVIDER_429_COOLDOWN_SECS: u64 = 300;
 
 /// One entry in the `--push-callers` YAML sequence.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -300,6 +308,128 @@ impl Limits {
     }
 }
 
+/// Reason a WidgetKit push was coalesced or dropped by the relay-side budget gate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WidgetBudgetDrop {
+    /// Another WidgetKit push for this token was sent within the coalesce window.
+    Coalesced(u64),
+    /// Per-token 24-hour Apple budget (or APNs 429 cooldown) was exceeded.
+    BudgetExceeded(u64),
+}
+
+struct WidgetTokenState {
+    sent: VecDeque<Instant>,
+    last_sent: Option<Instant>,
+    cooldown_until: Option<Instant>,
+}
+
+/// Per-token WidgetKit push coalesce & daily-budget gate on the relay (T-822).
+/// Prevents chatty engines or multi-engine bursts from exhausting Apple's ~40–70/day WidgetKit
+/// budget while the encrypted snapshot mailbox keeps the latest snapshot.
+pub struct WidgetBudget {
+    min_interval: Duration,
+    max_per_day: usize,
+    provider_cooldown: Duration,
+    tokens: DashMap<[u8; 32], WidgetTokenState>,
+}
+
+impl Default for WidgetBudget {
+    fn default() -> Self {
+        Self::new(
+            Duration::from_secs(DEFAULT_WIDGET_COALESCE_SECS),
+            DEFAULT_WIDGET_MAX_PER_DAY,
+            Duration::from_secs(WIDGET_PROVIDER_429_COOLDOWN_SECS),
+        )
+    }
+}
+
+impl WidgetBudget {
+    /// Construct a WidgetKit push budget with explicit coalesce interval, 24h cap, and 429 cooldown.
+    pub fn new(min_interval: Duration, max_per_day: usize, provider_cooldown: Duration) -> Self {
+        Self {
+            min_interval,
+            max_per_day,
+            provider_cooldown,
+            tokens: DashMap::new(),
+        }
+    }
+
+    /// Check whether a WidgetKit push for `token_hash` is permitted at `now`; records the send
+    /// when allowed.
+    pub fn check_and_record(
+        &self,
+        token_hash: [u8; 32],
+        now: Instant,
+    ) -> Result<(), WidgetBudgetDrop> {
+        if self.tokens.len() > PRUNE_THRESHOLD {
+            self.tokens.retain(|_, st| {
+                st.last_sent
+                    .is_some_and(|at| now.saturating_duration_since(at) < DAY)
+                    || st.cooldown_until.is_some_and(|u| now < u)
+            });
+        }
+        let mut st = self
+            .tokens
+            .entry(token_hash)
+            .or_insert_with(|| WidgetTokenState {
+                sent: VecDeque::new(),
+                last_sent: None,
+                cooldown_until: None,
+            });
+        while let Some(&oldest) = st.sent.front() {
+            if now.saturating_duration_since(oldest) >= DAY {
+                st.sent.pop_front();
+            } else {
+                break;
+            }
+        }
+        if let Some(until) = st.cooldown_until {
+            if now < until {
+                let rem = until.duration_since(now).as_secs().max(1);
+                return Err(WidgetBudgetDrop::BudgetExceeded(rem));
+            }
+            st.cooldown_until = None;
+        }
+        if let Some(last) = st.last_sent
+            && !self.min_interval.is_zero()
+        {
+            let elapsed = now.saturating_duration_since(last);
+            if elapsed < self.min_interval {
+                let rem = (self.min_interval - elapsed).as_secs().max(1);
+                return Err(WidgetBudgetDrop::Coalesced(rem));
+            }
+        }
+        if st.sent.len() >= self.max_per_day {
+            let rem = st
+                .sent
+                .front()
+                .map(|oldest| {
+                    let unlock = *oldest + DAY;
+                    unlock.saturating_duration_since(now).as_secs().max(1)
+                })
+                .unwrap_or(60);
+            return Err(WidgetBudgetDrop::BudgetExceeded(rem));
+        }
+        st.sent.push_back(now);
+        st.last_sent = Some(now);
+        Ok(())
+    }
+
+    /// Put `token_hash` into cooldown after APNs responds with `429 TooManyRequests`.
+    pub fn record_provider_429(&self, token_hash: [u8; 32], now: Instant) {
+        let mut st = self
+            .tokens
+            .entry(token_hash)
+            .or_insert_with(|| WidgetTokenState {
+                sent: VecDeque::new(),
+                last_sent: None,
+                cooldown_until: None,
+            });
+        let until = now + self.provider_cooldown;
+        st.cooldown_until = Some(st.cooldown_until.map_or(until, |cur| cur.max(until)));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::net::Ipv4Addr;
@@ -407,5 +537,42 @@ mod tests {
         // After 1 h, suspension expires
         let later = now + HOUR + Duration::from_secs(1);
         assert!(lim.is_suspended("callerA", later).is_none());
+    }
+
+    #[test]
+    fn widget_budget_coalesces_caps_daily_and_respects_429_cooldown() {
+        let b = WidgetBudget::new(Duration::from_secs(15), 3, Duration::from_secs(120));
+        let tok = [0xaa; 32];
+        let t0 = Instant::now();
+
+        // First push succeeds; rapid second push within 15s is coalesced.
+        assert_eq!(b.check_and_record(tok, t0), Ok(()));
+        assert!(matches!(
+            b.check_and_record(tok, t0 + Duration::from_secs(5)),
+            Err(WidgetBudgetDrop::Coalesced(r)) if r >= 1
+        ));
+
+        // 2nd and 3rd pushes spaced >= 15s succeed, exhausting daily cap of 3.
+        assert_eq!(b.check_and_record(tok, t0 + Duration::from_secs(15)), Ok(()));
+        assert_eq!(b.check_and_record(tok, t0 + Duration::from_secs(30)), Ok(()));
+        assert!(matches!(
+            b.check_and_record(tok, t0 + Duration::from_secs(60)),
+            Err(WidgetBudgetDrop::BudgetExceeded(r)) if r >= 1
+        ));
+
+        // After 24h window rolls over, budget opens again.
+        let next_day = t0 + DAY + Duration::from_secs(1);
+        assert_eq!(b.check_and_record(tok, next_day), Ok(()));
+
+        // APNs 429 imposes provider cooldown.
+        b.record_provider_429(tok, next_day);
+        assert!(matches!(
+            b.check_and_record(tok, next_day + Duration::from_secs(30)),
+            Err(WidgetBudgetDrop::BudgetExceeded(r)) if r >= 1
+        ));
+        assert_eq!(
+            b.check_and_record(tok, next_day + Duration::from_secs(121)),
+            Ok(())
+        );
     }
 }

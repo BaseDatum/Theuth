@@ -191,6 +191,7 @@ pub const PLUGIN_PROMPT_GROUPS: &[(&str, &[&str])] = &[
         ],
     ),
     ("autoresearch", &["autoresearch"]),
+    ("cad", &["cad"]),
     ("cells", &["shell"]),
     ("codeindex", &["code"]),
     ("computer", &["computer"]),
@@ -200,6 +201,7 @@ pub const PLUGIN_PROMPT_GROUPS: &[(&str, &[&str])] = &[
     ("double", &["decisions"]),
     ("dreaming", &["dreaming"]),
     ("environments", &["environments"]),
+    ("formats", &["formats"]),
     ("knowledge", &["knowledge"]),
     ("meeting", &["meetings"]),
     ("plugins", &["plugins"]),
@@ -279,6 +281,10 @@ pub fn plugin_meta(plugin: &str) -> (String, String) {
             "Autoresearch",
             "Setting up, monitoring, and controlling unattended measured experiment studies.",
         ),
+        "cad" => (
+            "CAD drawings",
+            "Inspecting, querying, measuring, rendering, auditing, diffing, and annotating DWG/DXF drawings.",
+        ),
         "cells" => (
             "User cells",
             "Writing runnable command cells and runbooks executed directly by the user.",
@@ -306,6 +312,10 @@ pub fn plugin_meta(plugin: &str) -> (String, String) {
         "dreaming" => (
             "Standing preferences",
             "Learned standing preferences distilled by the nightly dreaming routine.",
+        ),
+        "formats" => (
+            "Engineering file formats",
+            "Inspecting, querying, rendering, converting, diffing, and editing engineering and data files (BIM, piping, CAD, point clouds, GIS, diagrams, data, firmware).",
         ),
         "knowledge" => (
             "Knowledge base",

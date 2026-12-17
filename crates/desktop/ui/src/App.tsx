@@ -892,6 +892,7 @@ function Main({ initialConnection }: { initialConnection?: Promise<Connection> }
     mount(import('@/lib/page-preview').then((m) => m.installPagePreview()))
     mount(import('@/lib/fence-snapshot').then((m) => m.installFenceSnapshot()))
     mount(import('@/components/decks/deck-render-client').then((m) => m.installDeckRender()))
+    mount(import('@/components/widgets/widget-render-client').then((m) => m.installWidgetRender()))
     mount(
       import('@/lib/layout-agent').then((m) =>
         m.installLayoutAgent((href) => router.navigate({ href }), () => router.state.location.href),

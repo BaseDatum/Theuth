@@ -12,14 +12,21 @@ mod raster;
 pub mod render;
 pub mod table;
 
+/// An operation a format may implement.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Op {
+    /// Structure, counts, metadata.
     Inspect,
+    /// Elements/rows matching args.
     Query,
+    /// Images of the file.
     Render,
+    /// Another file format.
     Convert,
+    /// Two versions compared.
     Diff,
+    /// An edited copy.
     Edit,
 }
 
@@ -40,6 +47,7 @@ impl Op {
     }
 }
 
+/// Static description of a format.
 pub struct FormatInfo {
     /// "ifc", "las", "drawio", "vsdx", "parquet", ...
     pub id: &'static str,
@@ -57,6 +65,7 @@ pub struct FormatInfo {
     pub convert_to: &'static [&'static str],
 }
 
+/// Per-call context handed to every op.
 pub struct Ctx {
     /// Write every output file here (exists already).
     pub out_dir: PathBuf,
@@ -134,20 +143,32 @@ impl Ctx {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
+/// What an output file is.
 pub enum OutputKind {
+    /// Raster image (PNG, JPEG, …).
     Image,
+    /// SVG.
     Svg,
+    /// PDF.
     Pdf,
+    /// 3D model (GLB, STL, …).
     Model3d,
+    /// CSV/TSV.
     Table,
+    /// Structured data (JSON, GeoJSON, parquet, …).
     Data,
+    /// Plain or marked-up text.
     Text,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
+/// A file an op wrote.
 pub struct Output {
+    /// Where it was written.
     pub path: PathBuf,
+    /// What it is.
     pub kind: OutputKind,
+    /// Its MIME type.
     pub mime: String,
     /// "before" / "after" for diff visuals (the agent shows them as a compare pair), "page-1", "top", ...
     pub role: Option<String>,
@@ -197,31 +218,45 @@ pub fn kind_mime(ext: &str) -> (OutputKind, &'static str) {
 }
 
 #[derive(Debug, Default, serde::Serialize)]
+/// What an op returns.
 pub struct OpResult {
+    /// JSON summary shown to the agent (capped by `Ctx::max_rows` / `max_text`).
     pub summary: Value,
+    /// Files written (into `Ctx::out_dir`, or the edit target).
     pub outputs: Vec<Output>,
+    /// The summary was capped.
     pub truncated: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
+/// Errors an op returns.
 pub enum FmtError {
+    /// Op, target or feature not supported.
     #[error("unsupported: {0}")]
     Unsupported(String),
+    /// The file is malformed.
     #[error("parse error: {0}")]
     Parse(String),
+    /// Bad op arguments.
     #[error("bad arguments: {0}")]
     Args(String),
+    /// Over a size limit.
     #[error("too large: {0}")]
     TooLarge(String),
+    /// Past `Ctx::deadline`.
     #[error("timed out")]
     Timeout,
+    /// I/O failure.
     #[error(transparent)]
     Io(#[from] std::io::Error),
+    /// Anything else.
     #[error("{0}")]
     Other(String),
 }
 
+/// One file format. Implementations must not panic on malformed input.
 pub trait Format: Send + Sync + 'static {
+    /// Static description.
     fn info(&self) -> &'static FormatInfo;
     /// 0 = not this format, 100 = certain. `head` is the first 8 KiB of the file.
     fn sniff(&self, path: &Path, head: &[u8]) -> u8;
@@ -229,13 +264,17 @@ pub trait Format: Send + Sync + 'static {
     fn args_schema(&self, _op: Op) -> Value {
         serde_json::json!({"type": "object"})
     }
+    /// Structure, counts, metadata.
     fn inspect(&self, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError>;
+    /// Elements/rows matching `args`.
     fn query(&self, _c: &Ctx, _p: &Path, _a: &Value) -> Result<OpResult, FmtError> {
         Err(FmtError::Unsupported("query".into()))
     }
+    /// Images of the file (into `ctx.out_dir`).
     fn render(&self, _c: &Ctx, _p: &Path, _a: &Value) -> Result<OpResult, FmtError> {
         Err(FmtError::Unsupported("render".into()))
     }
+    /// Convert to `to` (an entry of `convert_to`), into `ctx.out_dir`.
     fn convert(&self, _c: &Ctx, _p: &Path, _to: &str, _a: &Value) -> Result<OpResult, FmtError> {
         Err(FmtError::Unsupported("convert".into()))
     }
@@ -291,6 +330,7 @@ pub struct Registry {
 }
 
 impl Registry {
+    /// An empty registry.
     pub fn new() -> Self {
         Self { formats: Vec::new() }
     }
@@ -302,6 +342,7 @@ impl Registry {
         self.formats.push(f);
     }
 
+    /// The format with this id (case-insensitive).
     pub fn get(&self, id: &str) -> Option<&dyn Format> {
         let id = id.trim().to_ascii_lowercase();
         self.formats.iter().find(|f| f.info().id == id).map(|f| f.as_ref())
@@ -335,6 +376,7 @@ impl Registry {
         })
     }
 
+    /// Every registered format's info, in registration order.
     pub fn list(&self) -> Vec<&'static FormatInfo> {
         self.formats.iter().map(|f| f.info()).collect()
     }
@@ -344,10 +386,12 @@ impl Registry {
         self.formats.iter().map(|f| f.as_ref())
     }
 
+    /// Number of formats.
     pub fn len(&self) -> usize {
         self.formats.len()
     }
 
+    /// No formats registered.
     pub fn is_empty(&self) -> bool {
         self.formats.is_empty()
     }
