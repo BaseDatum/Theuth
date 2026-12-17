@@ -210,6 +210,7 @@ describe('handlePushTapAction', () => {
     return {
       navigateChat: vi.fn(),
       navigateTalk: vi.fn(),
+      navigateAttention: vi.fn(),
       startCall: vi.fn(async () => undefined),
       playAudioB64: vi.fn(async () => undefined),
       fetchAudioUrl: vi.fn(async () => ({ bytes: new Uint8Array([1, 2, 3]), mime: 'audio/mpeg' })),
@@ -368,5 +369,76 @@ describe('handlePushTapAction', () => {
     expect(useEngines.getState().active).toBe('eng-b')
     expect(deps.navigateChat).toHaveBeenCalledWith('sess-open-1')
     expect(deps.startCall).not.toHaveBeenCalled()
+  })
+
+  test('attention-only needs_you tap (no chat) opens that Inbox item on its engine', async () => {
+    const deps = makeDeps()
+    await handlePushTapAction(
+      {
+        action: PUSH_ACTION_DEFAULT,
+        category: PUSH_CATEGORY_NEEDS_YOU,
+        attention: 'decision:task-7:k1',
+        engine: 'eng-b',
+      },
+      deps,
+    )
+
+    expect(useEngines.getState().active).toBe('eng-b')
+    expect(deps.navigateAttention).toHaveBeenCalledWith('decision:task-7:k1')
+    expect(deps.navigateChat).not.toHaveBeenCalled()
+  })
+
+  test('needs_you tap with both a session and an attention id opens the chat', async () => {
+    const deps = makeDeps()
+    await handlePushTapAction(
+      {
+        action: PUSH_ACTION_DEFAULT,
+        category: PUSH_CATEGORY_NEEDS_YOU,
+        session: 'sess-ask-1',
+        attention: 'ask:sess-ask-1:q1',
+        engine: 'eng-a',
+      },
+      deps,
+    )
+
+    expect(deps.navigateChat).toHaveBeenCalledWith('sess-ask-1')
+    expect(deps.navigateAttention).not.toHaveBeenCalled()
+  })
+
+  test('Android-shaped push-tapped payloads (FCM string extras) route like iOS', async () => {
+    // `PushPlugin.kt` emits the tap intent extras verbatim: every value a string, `action` always set.
+    const bodyTap = parsePushTapPayload({
+      action: 'default',
+      category: 'theuth.response_ready',
+      session: 'sess-droid-1',
+      turn: '12',
+      engine: 'eng-b',
+    })
+    const deps = makeDeps()
+    await handlePushTapAction(bodyTap, deps)
+    expect(useEngines.getState().active).toBe('eng-b')
+    expect(deps.navigateChat).toHaveBeenCalledWith('sess-droid-1')
+
+    const callMe = parsePushTapPayload({
+      action: 'theuth.call_me',
+      category: 'theuth.needs_you',
+      session: 'sess-droid-2',
+      attention: 'approval:5',
+      engine: 'eng-a',
+    })
+    const deps2 = makeDeps()
+    await handlePushTapAction(callMe, deps2)
+    expect(deps2.navigateTalk).toHaveBeenCalledWith('sess-droid-2')
+    expect(deps2.startCall).toHaveBeenCalledWith('eng-a', 'sess-droid-2', { kind: 'needs_you', attention: 'approval:5' })
+
+    const attentionOnly = parsePushTapPayload({
+      action: 'default',
+      category: 'theuth.needs_you',
+      attention: 'review:task-3',
+      engine: 'eng-a',
+    })
+    const deps3 = makeDeps()
+    await handlePushTapAction(attentionOnly, deps3)
+    expect(deps3.navigateAttention).toHaveBeenCalledWith('review:task-3')
   })
 })

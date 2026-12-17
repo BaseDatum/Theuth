@@ -6,7 +6,7 @@ import { register, unregister } from '@tauri-apps/plugin-global-shortcut'
 import { bindLinkSettings } from '@/lib/link-settings'
 import { bindOauthTileSettings } from '@/lib/oauth-tile-settings'
 import { bindOauthTileConnection, handleOauthTileEvent, isOauthWebView, resetOauthTiles } from '@/lib/oauth-tile'
-import { parseDeepLink } from '@/lib/deep-links'
+import { attentionDeepLink, parseDeepLink } from '@/lib/deep-links'
 import { openDeepLink, registerDeepLinkNavigator } from '@/lib/open-deep-link'
 import { installLinks } from '@/lib/open-link'
 import { openTile } from '@/lib/open-link-tile'
@@ -869,6 +869,10 @@ function Main({ initialConnection }: { initialConnection?: Promise<Connection> }
         },
         navigateTalk: (sessionId) => {
           void router.navigate({ to: '/talk/$session', params: { session: sessionId } })
+        },
+        // The same opener `theuth://attention/<id>` links use (navigates on phones, a pane on iPad).
+        navigateAttention: (attentionId) => {
+          openDeepLink(attentionDeepLink(attentionId))
         },
         startCall: async (engineId, sessionId, openWith) => {
           if (useEngines.getState().active !== engineId) useEngines.getState().setActive(engineId)

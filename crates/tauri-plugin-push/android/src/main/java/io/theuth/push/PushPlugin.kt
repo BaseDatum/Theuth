@@ -2,8 +2,6 @@ package io.theuth.push
 
 import android.Manifest
 import android.app.Activity
-import android.app.NotificationChannel
-import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -31,8 +29,6 @@ private const val KEY_FID = "fcm_fid"
 private const val NOTIFICATIONS_ALIAS = "notifications"
 private const val EVENT_PUSH_TOKEN = "push-token"
 private const val EVENT_PUSH_TAPPED = "push-tapped"
-private const val CHANNEL_NEEDS_YOU = "needs_you"
-private const val CHANNEL_TURNS = "turns"
 private const val FAMILY_FCM = 2
 private const val EXTRA_PUSH_TAP_CONSUMED = "io.theuth.push.tap_consumed"
 
@@ -46,7 +42,7 @@ private const val EXTRA_PUSH_TAP_CONSUMED = "io.theuth.push.tap_consumed"
 )
 class PushPlugin(private val activity: Activity) : Plugin(activity) {
     private val eventLock = Any()
-    private var pendingTap: Boolean = false
+    private var pendingTap: JSObject? = null
     private var pendingToken: JSObject? = null
 
     companion object {
@@ -108,7 +104,7 @@ class PushPlugin(private val activity: Activity) : Plugin(activity) {
             earlyToken = null
             tok
         }
-        ensureNotificationChannels()
+        PushNotifications.ensureChannels(activity)
         queuedEarlyToken?.let { emitToken(it) }
         activity.intent?.let { handlePushIntent(it) }
     }
@@ -120,7 +116,7 @@ class PushPlugin(private val activity: Activity) : Plugin(activity) {
 
     @Command
     override fun registerListener(invoke: Invoke) {
-        val (queuedToken, shouldTap) = synchronized(eventLock) {
+        val (queuedToken, queuedTap) = synchronized(eventLock) {
             super.registerListener(invoke)
             val tok = if (hasListener(EVENT_PUSH_TOKEN)) {
                 val t = pendingToken
@@ -129,19 +125,20 @@ class PushPlugin(private val activity: Activity) : Plugin(activity) {
             } else {
                 null
             }
-            val tap = if (pendingTap && hasListener(EVENT_PUSH_TAPPED)) {
-                pendingTap = false
-                true
+            val tap = if (hasListener(EVENT_PUSH_TAPPED)) {
+                val t = pendingTap
+                pendingTap = null
+                t
             } else {
-                false
+                null
             }
             tok to tap
         }
         if (queuedToken != null) {
             trigger(EVENT_PUSH_TOKEN, queuedToken)
         }
-        if (shouldTap) {
-            trigger(EVENT_PUSH_TAPPED, JSObject())
+        if (queuedTap != null) {
+            trigger(EVENT_PUSH_TAPPED, queuedTap)
         }
     }
 
@@ -293,42 +290,31 @@ class PushPlugin(private val activity: Activity) : Plugin(activity) {
 
     private fun handlePushIntent(intent: Intent) {
         val extras = intent.extras ?: return
-        val isPushTap = extras.containsKey("google.message_id") || extras.containsKey("from")
-        if (!isPushTap || extras.getBoolean(EXTRA_PUSH_TAP_CONSUMED, false)) {
+        if (!PushTap.isPushTap { extras.containsKey(it) } ||
+            extras.getBoolean(EXTRA_PUSH_TAP_CONSUMED, false)
+        ) {
             return
         }
         intent.putExtra(EXTRA_PUSH_TAP_CONSUMED, true)
+        // An action button tap does not auto-cancel its notification.
+        extras.getString(PushTap.EXTRA_NOTIFICATION_TAG)?.let { PushNotifications.cancel(activity, it) }
+        // FCM data values (system-built legacy taps) and our own extras are both strings.
+        val payload = JSObject()
+        for ((key, value) in PushTap.payload { extras.getString(it) }) {
+            payload.put(key, value)
+        }
         val deliverNow = synchronized(eventLock) {
             if (hasListener(EVENT_PUSH_TAPPED)) {
                 true
             } else {
-                pendingTap = true
+                // Keep the full payload across cold launch: the latest tap wins.
+                pendingTap = payload
                 false
             }
         }
         if (deliverNow) {
-            trigger(EVENT_PUSH_TAPPED, JSObject())
+            trigger(EVENT_PUSH_TAPPED, payload)
         }
-    }
-
-    private fun ensureNotificationChannels() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
-            return
-        }
-        val manager = activity.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-            ?: return
-        val needsYou = NotificationChannel(
-            CHANNEL_NEEDS_YOU,
-            "Needs you",
-            NotificationManager.IMPORTANCE_HIGH
-        )
-        val turns = NotificationChannel(
-            CHANNEL_TURNS,
-            "Finished",
-            NotificationManager.IMPORTANCE_DEFAULT
-        )
-        manager.createNotificationChannel(needsYou)
-        manager.createNotificationChannel(turns)
     }
 
     private fun isFirebaseAvailable(): Boolean {

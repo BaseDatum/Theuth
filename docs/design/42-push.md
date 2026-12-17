@@ -112,10 +112,14 @@ Owner ruling (supersedes the per-engine mobile local-notification fallback in §
    when offline" loses exactly the events that matter.
    - iOS does not show a remote notification while its app is in the foreground
      unless a `willPresent` delegate says so; we install none.
-   - Android delivers an FCM *notification message* to `onMessageReceived` when the
-     app is in the foreground and shows it from the system tray only when the app is
-     in the background ([Receive messages](https://firebase.google.com/docs/cloud-messaging/android/receive-messages)).
-     We do not override `onMessageReceived`, so a foreground push is silent.
+   - Android gets an FCM *data* message (2026-12: was a notification message).
+     `TheuthMessagingService.onMessageReceived` posts the notification itself with
+     the fixed title and body, the `needs_you` / `turns` channel, a tap intent that
+     carries `session` / `turn` / `attention` / `engine` / `category`, and the same
+     "Call me" (`needs_you`) and "Read aloud" (`response_ready`) actions as iOS.
+     It posts nothing while the app is in the foreground, so a foreground push is
+     silent. Risk: FCM may deprioritize high-priority messages that end without a
+     notification; only foreground arrivals do.
    - Local `os-notify.ts` `notifyIfHidden` (`notify.ts` is now the 217 status-bar notice helper)
      retires **per active engine** (`isMobile && active !== LOCAL &&
      pushState[active]?.relay_push === true` with `reg` set), NOT globally on iOS.
@@ -1623,11 +1627,10 @@ and self-hosted relays. Phases 6–8 add Android. Phase 9 is the de-Googled path
   ask/secret/decision coverage, and a hand-kept subagent set.
 - **The relay sending UnifiedPush.** No credential to add, an SSRF surface on a
   public server, and the engine already makes outbound HTTPS.
-- **FCM data messages + a local notification for FCM.** It needs an
-  `onMessageReceived` override that posts notifications itself. A high-priority
-  message that ends in no notification gets deprioritized, and it buys nothing
-  while the content is fixed. It is only worth it for §13 open 1, where
-  `AndroidConfigV2` `mutable_content` is the better path once it is GA.
+- **FCM notification messages (the first build).** The system builds the
+  notification, so it can carry no action buttons and a tap only foregrounds the
+  app with the data map as launch extras. Replaced by data messages so Android
+  gets "Call me" / "Read aloud" and tap routing like iOS (§0.5).
 - **FCM for iOS too (one provider).** It routes Apple tokens through Google and
   adds the Firebase iOS SDK (Swift/CocoaPods). Apple tokens straight to APNs is
   what the batch-import deprecation itself recommends ([FCM deprecations](https://firebase.google.com/docs/cloud-messaging/troubleshooting#fcm-legacy-api-deprecations)).

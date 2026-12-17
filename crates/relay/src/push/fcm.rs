@@ -194,32 +194,26 @@ impl Fcm {
         let mut message = serde_json::Map::new();
         message.insert("fid".into(), json!(rec.fcm_fid()));
         message.insert(
-            "notification".into(),
-            json!({
-                "title": NOTIFICATION_TITLE,
-                "body": rec.body_text(),
-            }),
-        );
-        message.insert(
             "android".into(),
             json!({
                 "priority": "HIGH",
                 "ttl": "3600s",
                 "collapse_key": collapse,
                 "restricted_package_name": rec.app,
-                "notification": {
-                    "channel_id": rec.fcm_channel(),
-                    "tag": collapse,
-                    "icon": "ic_stat_theuth",
-                    "sound": "default",
-                }
             }),
         );
-        if let Some(meta) = rec.meta.as_ref().filter(|m| !m.is_empty()) {
-            let mut data = serde_json::Map::new();
-            if let Some(cat) = rec.apns_category() {
-                data.insert("category".into(), json!(cat));
-            }
+        // Data-only message: `TheuthMessagingService.onMessageReceived` posts the notification itself
+        // so it can carry the "Call me" / "Read aloud" actions and a tap intent with the routing
+        // metadata. Title and body stay the fixed generic strings (never plaintext content).
+        let mut data = serde_json::Map::new();
+        data.insert("title".into(), json!(NOTIFICATION_TITLE));
+        data.insert("body".into(), json!(rec.body_text()));
+        data.insert("channel".into(), json!(rec.fcm_channel()));
+        data.insert("tag".into(), json!(collapse));
+        if let Some(cat) = rec.apns_category() {
+            data.insert("category".into(), json!(cat));
+        }
+        if let Some(meta) = rec.meta.as_ref() {
             if let Some(s) = &meta.session {
                 data.insert("session".into(), json!(s));
             }
@@ -235,8 +229,8 @@ impl Fcm {
             if let Some(enc) = &meta.enc {
                 data.insert("enc".into(), json!(enc));
             }
-            message.insert("data".into(), Value::Object(data));
         }
+        message.insert("data".into(), Value::Object(data));
         let payload = json!({ "message": Value::Object(message) });
 
         let res = self
@@ -484,10 +478,17 @@ pub(crate) mod tests {
             flags: 0,
             app: "io.theuth.android".into(),
             token: b"fcm-fid-abc123".to_vec(),
-            meta: None,
+            meta: Some(crate::record::PushMeta {
+                session: Some("sess-1".into()),
+                turn: None,
+                attention: Some("ask:sess-1:q1".into()),
+                engine: Some("eng-a".into()),
+                enc: Some("AQID".into()),
+            }),
         };
 
-        // First send exchanges token and sends exact FCM v1 fid payload
+        // First send exchanges token and sends an exact FCM v1 data-only fid payload: the app's
+        // messaging service posts the notification (with actions) from these fields.
         assert_eq!(fcm.send(&rec).await, SendOutcome::Sent);
         assert_eq!(token_hits.load(Ordering::SeqCst), 1);
         {
@@ -495,8 +496,12 @@ pub(crate) mod tests {
             assert_eq!(g.last_auth, "Bearer ya29.tok-1");
             assert_eq!(g.last_body["message"]["fid"], "fcm-fid-abc123");
             assert!(g.last_body["message"].get("token").is_none());
-            assert_eq!(g.last_body["message"]["notification"]["title"], "theuth");
-            assert_eq!(g.last_body["message"]["notification"]["body"], "Needs you");
+            assert!(g.last_body["message"].get("notification").is_none());
+            assert!(
+                g.last_body["message"]["android"]
+                    .get("notification")
+                    .is_none()
+            );
             assert_eq!(g.last_body["message"]["android"]["priority"], "HIGH");
             assert_eq!(g.last_body["message"]["android"]["ttl"], "3600s");
             assert_eq!(g.last_body["message"]["android"]["collapse_key"], "e2");
@@ -505,20 +510,18 @@ pub(crate) mod tests {
                 "io.theuth.android"
             );
             assert_eq!(
-                g.last_body["message"]["android"]["notification"]["channel_id"],
-                "needs_you"
-            );
-            assert_eq!(
-                g.last_body["message"]["android"]["notification"]["tag"],
-                "e2"
-            );
-            assert_eq!(
-                g.last_body["message"]["android"]["notification"]["icon"],
-                "ic_stat_theuth"
-            );
-            assert_eq!(
-                g.last_body["message"]["android"]["notification"]["sound"],
-                "default"
+                g.last_body["message"]["data"],
+                json!({
+                    "title": "theuth",
+                    "body": "Needs you",
+                    "channel": "needs_you",
+                    "tag": "e2",
+                    "category": "theuth.needs_you",
+                    "session": "sess-1",
+                    "attention": "ask:sess-1:q1",
+                    "engine": "eng-a",
+                    "enc": "AQID",
+                })
             );
         }
 
@@ -534,8 +537,14 @@ pub(crate) mod tests {
         assert_eq!(fcm.send(&rec3).await, SendOutcome::Sent);
         assert_eq!(token_hits.load(Ordering::SeqCst), 1);
         assert_eq!(
-            cap.lock().await.last_body["message"]["android"]["notification"]["channel_id"],
-            "turns"
+            cap.lock().await.last_body["message"]["data"],
+            json!({
+                "title": "theuth",
+                "body": "Turn failed",
+                "channel": "turns",
+                "tag": "e3",
+                "category": "theuth.turn_failed",
+            })
         );
 
         // Full contract §3.4 FCM error mapping table

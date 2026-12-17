@@ -35,4 +35,5 @@ dependencies {
     implementation("com.google.firebase:firebase-messaging")
     implementation("com.google.firebase:firebase-installations")
     implementation(project(":tauri-android"))
+    testImplementation("junit:junit:4.13.2")
 }
