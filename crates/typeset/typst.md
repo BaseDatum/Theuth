@@ -197,9 +197,11 @@ as the `status` template's JSON, call `typst_render{template: "status", data: �
 `@theuth/theme:0.1.0` and `@theuth/slides:0.1.0` are built in. A Typst Universe import
 (`#import "@preview/cetz:0.4.2"`) is served from the package cache under
 `<data_dir>/typst/packages` and downloaded into it once, on first use, where the engine is allowed
-to fetch; offline, or where downloads are off, it fails with a diagnostic naming the package. So
-prefer writing the helper yourself — a table style, a badge, a number format is a few lines (see
-the templates) — and reach for a package only for what is genuinely large (a plotting or diagram
+to fetch; offline, or where downloads are off, it fails with a diagnostic naming the package. Any
+other namespace is read from that cache only, so a local package dropped at
+`<data_dir>/typst/packages/local/<name>/<version>/` imports as `@local/<name>:<version>`. Prefer
+writing the helper yourself — a table style, a badge, a number format is a few lines (see the
+templates) — and reach for a package only for what is genuinely large (a plotting or diagram
 library) and only after checking the import compiles.
 
 ## 7. Typst 0.15 mistakes that fail a compile
