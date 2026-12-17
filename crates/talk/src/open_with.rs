@@ -610,7 +610,7 @@ mod tests {
             &format!("approval:{}", app.id.0),
             session,
             &[],
-            &[app.clone()],
+            std::slice::from_ref(&app),
         ));
 
         // 1. First "yes" asks for confirmation rather than approving immediately.
@@ -650,7 +650,7 @@ mod tests {
             &format!("approval:{}", app.id.0),
             session,
             &[],
-            &[app.clone()],
+            std::slice::from_ref(&app),
         ));
 
         // Unclear speech forwards as normal message and does NOT approve.
@@ -705,7 +705,7 @@ mod tests {
         let mut need = Some(resolve_need(
             &format!("ask:{}", ask.id.0),
             session,
-            &[ask.clone()],
+            std::slice::from_ref(&ask),
             &[],
         ));
         assert_eq!(
@@ -719,7 +719,7 @@ mod tests {
         let mut need2 = Some(resolve_need(
             &format!("ask:{}", ask.id.0),
             session,
-            &[ask.clone()],
+            std::slice::from_ref(&ask),
             &[],
         ));
         assert_eq!(
@@ -733,7 +733,7 @@ mod tests {
         let mut need3 = Some(resolve_need(
             &format!("ask:{}", ask.id.0),
             session,
-            &[ask.clone()],
+            std::slice::from_ref(&ask),
             &[],
         ));
         assert_eq!(

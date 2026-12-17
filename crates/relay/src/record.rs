@@ -110,10 +110,10 @@ impl PushMeta {
             return Err(DecodeError::Malformed("empty v2 push meta"));
         }
         let check_id = |val: &Option<String>, max: usize, msg: &'static str| {
-            if let Some(s) = val {
-                if s.is_empty() || s.len() > max || s.bytes().any(|b| b < 0x20 || b == 0x7f) {
-                    return Err(DecodeError::Malformed(msg));
-                }
+            if let Some(s) = val
+                && (s.is_empty() || s.len() > max || s.bytes().any(|b| b < 0x20 || b == 0x7f))
+            {
+                return Err(DecodeError::Malformed(msg));
             }
             Ok(())
         };
@@ -121,15 +121,14 @@ impl PushMeta {
         check_id(&self.turn, 64, "invalid meta.turn")?;
         check_id(&self.attention, 128, "invalid meta.attention")?;
         check_id(&self.engine, 64, "invalid meta.engine")?;
-        if let Some(enc) = &self.enc {
-            if enc.is_empty()
+        if let Some(enc) = &self.enc
+            && (enc.is_empty()
                 || enc.len() > 1600
                 || !enc
                     .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-            {
-                return Err(DecodeError::Malformed("invalid meta.enc"));
-            }
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')))
+        {
+            return Err(DecodeError::Malformed("invalid meta.enc"));
         }
         Ok(())
     }
