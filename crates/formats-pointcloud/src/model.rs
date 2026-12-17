@@ -30,11 +30,14 @@ pub struct P {
     pub src: u16,
     pub user: u8,
     pub angle: f32,
+    /// LAS flag bits ([`flag`]): synthetic, key-point, withheld, overlap, edge, scan direction.
+    pub flags: u8,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Las,
+    Copc,
     E57,
     Ply,
     Pcd,
@@ -44,6 +47,7 @@ impl Kind {
     pub fn id(self) -> &'static str {
         match self {
             Kind::Las => "las",
+            Kind::Copc => "copc",
             Kind::E57 => "e57",
             Kind::Ply => "ply",
             Kind::Pcd => "pcd",
@@ -155,6 +159,7 @@ fn perr<E: std::fmt::Display>(e: E) -> FmtError {
 pub fn open(kind: Kind, path: &Path) -> Result<Cloud, FmtError> {
     match kind {
         Kind::Las => open_las(path),
+        Kind::Copc => crate::copc::open(path),
         Kind::E57 => open_e57(path),
         Kind::Ply => open_ply(path),
         Kind::Pcd => open_pcd(path),
@@ -165,6 +170,7 @@ pub fn open(kind: Kind, path: &Path) -> Result<Cloud, FmtError> {
 pub fn scan(cloud: &Cloud, ctx: &Ctx, f: &mut dyn FnMut(&[P]) -> Result<bool, FmtError>) -> Result<(), FmtError> {
     match cloud.kind {
         Kind::Las => scan_las(&cloud.path, ctx, &mut |pts, _| f(pts)),
+        Kind::Copc => crate::copc::scan(&cloud.path, ctx, None, None, f).map(|_| ()),
         Kind::E57 => scan_e57(&cloud.path, ctx, f),
         Kind::Ply => scan_ply(&cloud.path, ctx, f),
         Kind::Pcd => scan_pcd(cloud, ctx, f),
@@ -174,6 +180,19 @@ pub fn scan(cloud: &Cloud, ctx: &Ctx, f: &mut dyn FnMut(&[P]) -> Result<bool, Fm
 // ---------------------------------------------------------------- LAS / LAZ
 
 pub fn las_point(p: &las::Point) -> P {
+    let mut flags = 0u8;
+    for (on, bit) in [
+        (p.is_synthetic, flag::SYNTHETIC),
+        (p.is_key_point, flag::KEY_POINT),
+        (p.is_withheld, flag::WITHHELD),
+        (p.is_overlap, flag::OVERLAP),
+        (p.is_edge_of_flight_line, flag::EDGE),
+        (p.scan_direction == las::point::ScanDirection::LeftToRight, flag::LEFT_TO_RIGHT),
+    ] {
+        if on {
+            flags |= bit;
+        }
+    }
     P {
         x: p.x,
         y: p.y,
@@ -187,7 +206,18 @@ pub fn las_point(p: &las::Point) -> P {
         src: p.point_source_id,
         user: p.user_data,
         angle: p.scan_angle,
+        flags,
     }
+}
+
+/// Bits of [`P::flags`].
+pub mod flag {
+    pub const SYNTHETIC: u8 = 1;
+    pub const KEY_POINT: u8 = 2;
+    pub const WITHHELD: u8 = 4;
+    pub const OVERLAP: u8 = 8;
+    pub const EDGE: u8 = 16;
+    pub const LEFT_TO_RIGHT: u8 = 32;
 }
 
 /// Chunk callback for [`scan_las`]: converted points plus the original records; `false` stops.
@@ -294,7 +324,7 @@ fn wkt_name(wkt: &str) -> Option<String> {
     Some(wkt[start..end].to_string())
 }
 
-fn open_las(path: &Path) -> Result<Cloud, FmtError> {
+pub fn open_las(path: &Path) -> Result<Cloud, FmtError> {
     let reader = las::Reader::from_path(path).map_err(perr)?;
     let h = reader.header();
     let pf = h.point_format();
