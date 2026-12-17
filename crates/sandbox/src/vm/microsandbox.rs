@@ -302,8 +302,8 @@ impl Microsandbox {
         if let Some(p) = &ports {
             b = with_ports(b, p);
         }
-        Self::boot(&name, b, out, "start").await?;
-        Ok(())
+        // Booted detached: the returned resource owns no run, dropping it leaves the VM up.
+        Self::boot(&name, b, out, "start").await.map(drop)
     }
 }
 
@@ -542,6 +542,7 @@ impl VmRuntime for Microsandbox {
                     sandboxes()
                         .start_detached(name)
                         .await
+                        .map(drop)
                         .with_context(|| ctx(name, "start"))?;
                 }
                 return Ok(VmHandle {
