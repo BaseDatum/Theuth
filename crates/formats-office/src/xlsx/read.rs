@@ -332,14 +332,17 @@ fn svg_width(svg: &str) -> f64 {
     svg.split("width=\"").nth(1).and_then(|s| s.split('"').next()).and_then(|s| s.parse().ok()).unwrap_or(800.0)
 }
 
+/// One sheet's non-empty cells: (row, col) → (shown value, formula or "").
+type SheetCells = HashMap<(u32, u16), (String, String)>;
+
 /// Every non-empty cell of every sheet as text: sheet → (row, col) → text. Formulas are included as `=…` for xlsx.
-fn cell_map(kind: Kind, path: &Path, ctx: &Ctx) -> Result<BTreeMap<String, HashMap<(u32, u16), (String, String)>>, FmtError> {
+fn cell_map(kind: Kind, path: &Path, ctx: &Ctx) -> Result<BTreeMap<String, SheetCells>, FmtError> {
     let mut l = load(kind, path)?;
     let mut out = BTreeMap::new();
     for name in sheet_names(&l.book) {
         ctx.check_deadline()?;
         let r = range_of(&mut l.book, &name)?;
-        let mut m: HashMap<(u32, u16), (String, String)> = HashMap::new();
+        let mut m: SheetCells = HashMap::new();
         let (r0, c0) = r.start().unwrap_or((0, 0));
         for (row, col, d) in r.used_cells() {
             m.insert((r0 + row as u32, (c0 as usize + col) as u16), (cell_text(d), String::new()));
@@ -628,8 +631,11 @@ fn xml_text(xml: &str, tag: &str) -> Option<String> {
     (!v.is_empty()).then_some(v)
 }
 
+/// A sheet to write: name, the range it came from (if any), its rows.
+type SheetValues = (String, Option<a1::Rect>, Vec<Vec<Data>>);
+
 /// Write sheets of plain values as a new .xlsx (dates keep a date format).
-fn values_xlsx(sheets: &[(String, Option<a1::Rect>, Vec<Vec<Data>>)], out: &Path) -> Result<(), FmtError> {
+fn values_xlsx(sheets: &[SheetValues], out: &Path) -> Result<(), FmtError> {
     use rust_xlsxwriter::{Format as XFormat, Workbook};
     let xe = |e: rust_xlsxwriter::XlsxError| FmtError::Other(format!("xlsx write: {e}"));
     let mut wb = Workbook::new();
