@@ -506,24 +506,31 @@ Do this for a CLI install (`command -v t`), not inside `theuth.app`: a file adde
 its seal.
 
 **Offline, from a report.** Use the archive of the version and platform the report line names, and the
-frame addresses and image base from the report:
+frame addresses and image base from the report. A frame address is a return address (the instruction
+after the call), so look up `<address> - 1`: as is, the frame of a call that never returns (every panic
+path) resolves to whatever function the linker placed next.
 
 ```sh
 # macOS: atos takes the image base as the load address; it prints Rust v0 names mangled (_RNv…),
 # `rustfilt` (cargo install rustfilt) demangles them
 tar -xzf theuth_<ver>_macos-aarch64-debug.tar.gz
-atos -arch arm64 -o t.dSYM -l <image base> <address>... | rustfilt
+atos -arch arm64 -o t.dSYM -l <image base> <address - 1>... | rustfilt
 
-# Linux: the binary is position-independent, so subtract the image base
+# Linux: the binary is position-independent, so subtract the image base too
 tar -xzf theuth_<ver>_linux-<arch>-debug.tar.gz
-addr2line -f -C -i -e t.debug "$(printf '%#x' $(( <address> - <image base> )))"
-#   or: llvm-symbolizer --obj=t.debug <address - image base>
+addr2line -f -C -i -e t.debug "$(printf '%#x' $(( <address> - 1 - <image base> )))"
+#   or: llvm-symbolizer --obj=t.debug <address - 1 - image base>
 
 # Windows: relative to the image base, with the shipped t.exe (from the CLI zip) and its PDB
-llvm-symbolizer --obj=t.exe --pdb=t.pdb --relative-address <address - image base>
+llvm-symbolizer --obj=t.exe --pdb=t.pdb --relative-address <address - 1 - image base>
 ```
 
-Check that the files belong to the binary first: `dwarfdump --uuid t t.dSYM` (macOS) or
+Check that the files belong to the binary first: `xcrun dwarfdump --uuid t t.dSYM` (macOS) or
 `readelf -n t t.debug | grep 'Build ID'` (Linux) print the same id for both. The report line comes from
 `t`; a panic in `theuth-desktop` itself prints none, so symbolicate those with the files beside a copy of
 the binary taken out of the app.
+
+The iOS app is not covered here: its Rust code links into the app as a static library with its symbols,
+the job builds it without line tables (`CARGO_PROFILE_RELEASE_DEBUG=0` on `build-ios`), and Xcode's archive
+makes the app's dSYM, which the App Store Connect export uploads, so TestFlight and App Store crash reports
+arrive symbolicated with function names.
