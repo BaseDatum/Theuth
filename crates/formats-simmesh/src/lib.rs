@@ -2,6 +2,9 @@
 //! and Nastran bulk data (`.bdf`, `.dat`, `.nas`, `.fem`). All three read into one finite-element model, so inspect,
 //! query, render, convert and diff behave the same; edits are format-specific and preserve the source text.
 
+// Index loops over parallel field arrays read clearer than iterator chains here; the summary tuples are local.
+#![allow(clippy::needless_range_loop, clippy::type_complexity)]
+
 use std::path::Path;
 
 use formats::{Ctx, FmtError, Format, FormatInfo, Op, OpResult, Output, Registry};

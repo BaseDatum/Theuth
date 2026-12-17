@@ -35,6 +35,8 @@ pub struct Card {
     pub lines: std::ops::Range<usize>,
     /// Some field was wider than 8 characters (large-field or free-field source).
     pub wide: bool,
+    /// Data fields per physical line (8 small/free, 4 large): continuations start on the next block.
+    pub per: usize,
 }
 
 impl Card {
@@ -169,6 +171,9 @@ pub fn cards(lines: &[String]) -> (usize, Vec<Card>) {
         let is_cont = head.is_empty() || head.starts_with('+') || head.starts_with('*');
         if is_cont {
             if let Some(c) = out.last_mut() {
+                while !(c.fields.len() - 1).is_multiple_of(c.per) {
+                    c.fields.push(String::new());
+                }
                 c.fields.extend(data);
                 c.lines.end = ln + 1;
                 c.wide |= wide;
@@ -181,7 +186,8 @@ pub fn cards(lines: &[String]) -> (usize, Vec<Card>) {
         let name = head.trim_end_matches('*').to_ascii_uppercase();
         let mut fields = vec![name.clone()];
         fields.extend(data);
-        out.push(Card { name, fields, lines: ln..ln + 1, wide });
+        let per = if head.ends_with('*') { 4 } else { 8 };
+        out.push(Card { name, fields, lines: ln..ln + 1, wide, per });
     }
     for c in &mut out {
         while c.fields.len() > 1 && c.fields.last().is_some_and(|f| f.is_empty()) {
@@ -249,7 +255,7 @@ fn elem_layout(name: &str) -> Option<(&'static str, usize, usize, bool)> {
         "CTETRA" => ("tet", 3, 10, true),
         "CHEXA" => ("hex", 3, 20, true),
         "CPENTA" => ("wedge", 3, 15, true),
-        "CPYRAM" => ("pyr", 3, 13, true),
+        "CPYRAM" | "CPYRA" => ("pyr", 3, 13, true),
         "CBAR" | "CBEAM" | "CROD" | "CBUSH" | "CTUBE" | "CVISC" | "CGAP" | "CBEND" => ("line", 3, 2, true),
         "CONROD" => ("line", 2, 2, false),
         _ => return None,
@@ -353,7 +359,8 @@ pub fn parse(ctx: &Ctx, path: &Path) -> Result<Model, FmtError> {
             "PSHELL" | "PSOLID" | "PBAR" | "PBARL" | "PBEAM" | "PBEAML" | "PROD" | "PTUBE" | "PSHEAR" | "PCOMP" | "PCOMPG" | "PBUSH" | "PELAS" | "PGAP" => {
                 let Some(pid) = c.int(1) else { continue };
                 let mid = match name {
-                    "PCOMP" | "PCOMPG" => c.int(9),
+                    "PCOMP" => c.int(9),
+                    "PCOMPG" => c.int(10),
                     "PBUSH" | "PELAS" | "PGAP" => None,
                     _ => c.int(2),
                 };
@@ -365,7 +372,10 @@ pub fn parse(ctx: &Ctx, path: &Path) -> Result<Model, FmtError> {
                         v["group"] = json!(c.f(3));
                         v["type"] = json!(c.f(4));
                     }
-                    "PCOMP" | "PCOMPG" => v["plies"] = json!((c.fields.len().saturating_sub(9)).div_ceil(4)),
+                    // PCOMP: ply slots of 4 fields (MID T THETA SOUT) from field 9, unused when MID and T are blank.
+                    "PCOMP" => v["plies"] = json!((9..c.fields.len()).step_by(4).filter(|&k| !c.f(k).is_empty() || !c.f(k + 1).is_empty()).count()),
+                    // PCOMPG: one 8-field line per ply (GPLYID MID T THETA SOUT).
+                    "PCOMPG" => v["plies"] = json!((9..c.fields.len()).step_by(8).filter(|&k| !c.f(k).is_empty()).count()),
                     _ => {}
                 }
                 if let Some(mid) = mid {
@@ -445,10 +455,10 @@ pub fn parse(ctx: &Ctx, path: &Path) -> Result<Model, FmtError> {
             m.elements.push(Element { id: eid, part: 0, kind, raw: name.to_string(), nodes, group, prop });
         } else if let Some(nodes) = rigid_nodes(c) {
             m.elements.push(Element { id: eid, part: 0, kind: Kind::Rigid, raw: name.to_string(), nodes, group: name.to_string(), prop: None });
-        } else if name == "CONM2" || name == "CONM1" || name == "CMASS1" {
-            if let Some(g) = c.int(if name == "CMASS1" { 3 } else { 2 }) {
-                m.elements.push(Element { id: eid, part: 0, kind: Kind::Point1, raw: name.to_string(), nodes: vec![g as u64], group: name.to_string(), prop: None });
-            }
+        } else if matches!(name, "CONM2" | "CONM1" | "CMASS1")
+            && let Some(g) = c.int(if name == "CMASS1" { 3 } else { 2 })
+        {
+            m.elements.push(Element { id: eid, part: 0, kind: Kind::Point1, raw: name.to_string(), nodes: vec![g as u64], group: name.to_string(), prop: None });
         }
     }
     for (pid, ids) in pid_sets {
@@ -813,10 +823,10 @@ pub fn edit_lines(lines: &[String], ed: &Edit) -> Result<(Vec<String>, Vec<Value
                         for k in first..(first + max).min(f.len()) {
                             shift(&mut f[k], ed.node_offset);
                         }
-                    } else if name.starts_with('C') || name.starts_with('R') || name.starts_with('M') || name.starts_with("PLOAD") || name == "TEMP" {
-                        if !matches!(name, "CORD2R" | "CORD2C" | "CORD2S" | "CORD1R" | "CORD1C" | "CORD1S" | "MAT1" | "MAT2" | "MAT8" | "MAT9" | "MAT4" | "MAT5" | "MDLPRM") {
-                            *not_renumbered.entry(name.to_string()).or_insert(0) += 1;
-                        }
+                    } else if (name.starts_with('C') || name.starts_with('R') || name.starts_with('M') || name.starts_with("PLOAD") || name == "TEMP")
+                        && !matches!(name, "CORD2R" | "CORD2C" | "CORD2S" | "CORD1R" | "CORD1C" | "CORD1S" | "MAT1" | "MAT2" | "MAT8" | "MAT9" | "MAT4" | "MAT5" | "MDLPRM")
+                    {
+                        *not_renumbered.entry(name.to_string()).or_insert(0) += 1;
                     }
                 }
             }
@@ -826,7 +836,11 @@ pub fn edit_lines(lines: &[String], ed: &Edit) -> Result<(Vec<String>, Vec<Value
         if is_prop {
             let pid = c.int(1).unwrap_or(0);
             if let Some(&(_, mid)) = ed.prop_material.iter().find(|(p, _)| *p == pid) {
-                let k = if matches!(name, "PCOMP" | "PCOMPG") { 9 } else { 2 };
+                let k = match name {
+                    "PCOMP" => 9,
+                    "PCOMPG" => 10,
+                    _ => 2,
+                };
                 if matches!(name, "PBUSH" | "PELAS" | "PGAP") {
                     return Err(FmtError::Args(format!("{name} {pid} has no material field")));
                 }
@@ -858,6 +872,17 @@ pub fn edit_lines(lines: &[String], ed: &Edit) -> Result<(Vec<String>, Vec<Value
         {
             f[1] = new.to_string();
             *hits.entry(format!("{} {sid}", if name == "SET1" { "SET1" } else { "SPC" })).or_insert(0) += 1;
+        }
+        if name == "SPCADD" {
+            // SPCADD SID S1 S2 ...: the combined set and its members are all SPC set ids.
+            for k in 1..f.len() {
+                if let Ok(sid) = f[k].trim().parse::<i64>()
+                    && let Some(new) = rename_of("SPC", sid)
+                {
+                    f[k] = new.to_string();
+                    *hits.entry(format!("SPC {sid}")).or_insert(0) += 1;
+                }
+            }
         }
         if f != before {
             changed = true;

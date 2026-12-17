@@ -8,6 +8,7 @@
 | `element_elset.inp`, `wInclude_main.inp`, `wInclude_bulk.inp` | meshio `tests/meshes/abaqus/` | MIT |
 | `cylinder.fem` | meshio `tests/meshes/nastran/` (HyperMesh 2017 Optistruct deck) | MIT |
 | `static_solid_shell_bar.bdf`, `geom.inc` | pyNastran `models/sol_101_elements/` — https://github.com/SteveDoyle2/pyNastran | BSD-3-Clause |
+| `elements/static_elements.bdf`, `elements/geom.inc` | pyNastran `models/elements/` (tabs, free-field continuations, variable-length solids, CONROD/CBEAM/CBAR) | BSD-3-Clause |
 | `solid_bending.bdf` | pyNastran `models/solid_bending/` | BSD-3-Clause |
 | `plate.bdf` | pyNastran `models/plate/` | BSD-3-Clause |
 | `rigid_rbe2.bdf` | pyNastran `models/bugs/msc_RBE_tests/` (MSC Apex 2021 export) | BSD-3-Clause |

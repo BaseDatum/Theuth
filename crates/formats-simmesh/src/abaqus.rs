@@ -76,11 +76,15 @@ fn split_params(s: &str) -> Vec<String> {
         match ch {
             '"' => {
                 q = !q;
-                out.last_mut().map(|l| l.push(ch));
+                if let Some(l) = out.last_mut() {
+                    l.push(ch);
+                }
             }
             ',' if !q => out.push(String::new()),
             _ => {
-                out.last_mut().map(|l| l.push(ch));
+                if let Some(l) = out.last_mut() {
+                    l.push(ch);
+                }
             }
         }
     }

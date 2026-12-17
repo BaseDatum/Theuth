@@ -152,8 +152,9 @@ fn gmsh_query_by_set_box_and_id() {
     assert!(q.summary["rows"].as_array().unwrap().iter().all(|r| r["kind"] == "line2"));
     let q = f.query(&t.ctx, &p, &json!({"target": "nodes", "set": "convection"})).unwrap();
     assert!(q.summary["matched"].as_u64().unwrap() >= 21);
-    let q = f.query(&t.ctx, &p, &json!({"target": "nodes", "box": {"min": [-0.1, -0.1, -1], "max": [0.1, 0.1, 1]}})).unwrap();
-    assert_eq!(q.summary["matched"], 1, "only the centre node");
+    let q = f.query(&t.ctx, &p, &json!({"target": "nodes", "box": {"min": [1.9, -0.1, -1], "max": [2.1, 0.1, 1]}})).unwrap();
+    assert_eq!(q.summary["matched"], 1, "only the node at (2, 0, 0)");
+    assert_eq!(q.summary["rows"][0]["id"], 1);
     let q = f.query(&t.ctx, &p, &json!({"ids": [1, 2, 3], "kind": "tri3"})).unwrap();
     assert!(q.summary["matched"].as_u64().unwrap() <= 3);
     let big = f.query(&t.ctx, &fx("bracket-4.1.msh"), &json!({"kind": "tet4"})).unwrap();
@@ -339,7 +340,7 @@ fn abaqus_edit_and_diff() {
     let out2 = t.ctx.out_dir.join("winc.inp");
     let o = f.edit(&t.ctx, &fx("wInclude_main.inp"), &json!({"renumber": {"node_offset": 10}, "out": out2})).unwrap();
     assert_eq!(o.summary["includes_inlined"][0], "wInclude_bulk.inp");
-    assert!(!std::fs::read_to_string(&out2).unwrap().to_ascii_uppercase().contains("*INCLUDE,"));
+    assert!(!std::fs::read_to_string(&out2).unwrap().lines().any(|l| l.to_ascii_uppercase().starts_with("*INCLUDE")));
     assert!(f.edit(&t.ctx, &p, &json!({"assign": [{"elset": "missing", "material": "x"}], "out": t.ctx.out_dir.join("y.inp")})).is_err());
 }
 
@@ -370,7 +371,9 @@ fn nastran_inspect_cards_include_coords() {
     assert!(solid_volume(&s) > 0.0);
 
     let s = inspect(&r, &t, &fx("cylinder.fem"));
-    assert!(s["counts"]["nodes"].as_u64().unwrap() > 50);
+    assert_eq!(s["counts"]["nodes"], 33);
+    assert_eq!(s["elements_by_type"]["CPYRA"], 18);
+    assert_eq!(s["counts"]["elements"], 17 + 18 + 18 + 63 + 4);
     assert!(s.get("dangling_node_references").is_none());
     // "2.06-15" style exponents parse.
     let b = &s["bounds"];
@@ -439,6 +442,35 @@ fn nastran_edit_and_diff() {
     assert_eq!(d.summary["elements"]["removed_ids"][0], quad_id);
     assert_png(&d, Some("before"));
     assert!(f.edit(&t.ctx, &p, &json!({"assign": [{"property": 999, "to_property": 1}], "out": t.ctx.out_dir.join("z.bdf")})).is_err());
+}
+
+#[test]
+fn nastran_tabs_free_field_and_variable_cards() {
+    let r = reg();
+    let t = ctx();
+    let s = inspect(&r, &t, &fx("elements/static_elements.bdf"));
+    for (card, n) in [("CHEXA", 1), ("CQUAD8", 1), ("CTRIA6", 1), ("CONROD", 1), ("CBEAM", 1), ("CBAR", 1), ("CTETRA", 2), ("CPENTA", 2)] {
+        assert_eq!(s["elements_by_type"][card], n, "{card}: {}", s["elements_by_type"]);
+    }
+    assert!(s.get("dangling_node_references").is_none(), "{s}");
+    // Free-field PCOMP with ",..." continuations: the first ply's material lands in field 9.
+    let pcomp = s["sections_or_properties"].as_array().unwrap().iter().find(|p| p["card"] == "PCOMP" && p["pid"] == 6).unwrap();
+    assert_eq!(pcomp["mid"], 1);
+    assert_eq!(pcomp["plies"], 4);
+    // CQUAD8/CTRIA6 with blank mid-side grids fall back to their corner kinds.
+    assert_eq!(kind_count(&s, "quad8"), 0);
+
+    // RBE3 and RBE2 (with an ALPHA real) in free field.
+    let deck = t.ctx.out_dir.join("rbe3.bdf");
+    std::fs::write(
+        &deck,
+        "BEGIN BULK\nGRID,1,,0.,0.,0.\nGRID,2,,1.,0.,0.\nGRID,3,,1.,1.,0.\nGRID,4,,0.,1.,0.\nGRID,5,,.5,.5,1.\nRBE3,10,,5,123456,1.0,123,1,2,+\n+,3,4\nRBE2,11,5,123,1,2,1.-5\nENDDATA\n",
+    )
+    .unwrap();
+    let f = r.get("nastran_bdf").unwrap();
+    let q = f.query(&t.ctx, &deck, &json!({"kind": "rigid"})).unwrap();
+    assert_eq!(q.summary["rows"][0]["nodes"], json!([5, 1, 2, 3, 4]));
+    assert_eq!(q.summary["rows"][1]["nodes"], json!([5, 1, 2]));
 }
 
 #[test]

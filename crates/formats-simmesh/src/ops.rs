@@ -257,7 +257,7 @@ pub fn query(ctx: &Ctx, m: &Model, args: &Value, stem: &str) -> Result<OpResult,
 
 // ---------------------------------------------------------------- surface extraction
 
-const PALETTE: [[u8; 3]; 12] = [
+const PALETTE: [[u8; 3]; 20] = [
     [31, 119, 180],
     [255, 127, 14],
     [44, 160, 44],
@@ -270,10 +270,19 @@ const PALETTE: [[u8; 3]; 12] = [
     [23, 190, 207],
     [174, 199, 232],
     [255, 187, 120],
+    [152, 223, 138],
+    [255, 152, 150],
+    [197, 176, 213],
+    [196, 156, 148],
+    [247, 182, 210],
+    [199, 199, 199],
+    [219, 219, 141],
+    [158, 218, 229],
 ];
 
+/// Display colour: the rasteriser shades the given values directly, so pass sRGB fractions.
 fn lin(c: [u8; 3]) -> [f32; 4] {
-    let f = |v: u8| (v as f32 / 255.0).powf(2.2);
+    let f = |v: u8| v as f32 / 255.0;
     [f(c[0]), f(c[1]), f(c[2]), 1.0]
 }
 
@@ -344,16 +353,33 @@ impl Placed {
 pub struct Surface {
     /// color key → (triangles as placed-vertex triples)
     pub tris: BTreeMap<String, Vec<[u32; 3]>>,
-    /// color key → line segments (beams, rigid spokes, wireframe edges)
+    /// color key → line segments (beams, rigid spokes)
     pub lines: BTreeMap<String, Vec<[u32; 2]>>,
+    /// color key → element edges of the drawn faces (no triangulation diagonals)
+    pub edges: BTreeMap<String, BTreeSet<(u32, u32)>>,
     /// key → element count
     pub elems: BTreeMap<String, usize>,
+}
+
+impl Surface {
+    fn polygon(&mut self, key: &str, vs: &[u32]) {
+        let t = self.tris.entry(key.to_string()).or_default();
+        for j in 1..vs.len() - 1 {
+            t.push([vs[0], vs[j], vs[j + 1]]);
+        }
+        let e = self.edges.entry(key.to_string()).or_default();
+        for j in 0..vs.len() {
+            let (a, b) = (vs[j], vs[(j + 1) % vs.len()]);
+            e.insert((a.min(b), a.max(b)));
+        }
+    }
 }
 
 /// Boundary faces of solids + all shell faces + line elements, keyed by `key(element)`.
 pub fn surface(ctx: &Ctx, m: &Model, pl: &Placed, key: &dyn Fn(&Element) -> Option<String>) -> Result<Surface, FmtError> {
     let mut face_count: HashMap<[u32; 4], (u32, usize, usize, usize)> = HashMap::new();
-    let mut s = Surface { tris: BTreeMap::new(), lines: BTreeMap::new(), elems: BTreeMap::new() };
+    let mut shell_faces: std::collections::HashSet<[u32; 4]> = std::collections::HashSet::new();
+    let mut s = Surface { tris: BTreeMap::new(), lines: BTreeMap::new(), edges: BTreeMap::new(), elems: BTreeMap::new() };
     let mut keys: Vec<String> = Vec::new();
     let mut key_of: HashMap<String, usize> = HashMap::new();
     let mut elem_key: Vec<Option<usize>> = Vec::with_capacity(m.elements.len());
@@ -399,10 +425,13 @@ pub fn surface(ctx: &Ctx, m: &Model, pl: &Placed, key: &dyn Fn(&Element) -> Opti
                     let f = e.kind.faces()[0];
                     let vs: Option<Vec<u32>> = f.iter().map(|&c| v.get(c).copied().flatten()).collect();
                     if let Some(vs) = vs {
-                        let t = s.tris.entry(keys[k].clone()).or_default();
-                        for j in 1..vs.len() - 1 {
-                            t.push([vs[0], vs[j], vs[j + 1]]);
+                        let mut kk = [u32::MAX; 4];
+                        for (j, &x) in vs.iter().take(4).enumerate() {
+                            kk[j] = x;
                         }
+                        kk.sort_unstable();
+                        shell_faces.insert(kk);
+                        s.polygon(&keys[k], &vs);
                     }
                 }
                 1 => {
@@ -423,8 +452,9 @@ pub fn surface(ctx: &Ctx, m: &Model, pl: &Placed, key: &dyn Fn(&Element) -> Opti
             }
         }
     }
-    for (_, (count, ei, fi, b)) in face_count {
-        if count != 1 {
+    for (kk, (count, ei, fi, b)) in face_count {
+        // Interior faces, and boundary faces already drawn by a coincident shell/surface element, are skipped.
+        if count != 1 || shell_faces.contains(&kk) {
             continue;
         }
         let e = &m.elements[ei];
@@ -432,10 +462,7 @@ pub fn surface(ctx: &Ctx, m: &Model, pl: &Placed, key: &dyn Fn(&Element) -> Opti
         let f = e.kind.faces()[fi];
         let vs: Option<Vec<u32>> = f.iter().map(|&c| pl.vertex(b, e.part, e.nodes[c])).collect();
         if let Some(vs) = vs {
-            let t = s.tris.entry(keys[k].clone()).or_default();
-            for j in 1..vs.len() - 1 {
-                t.push([vs[0], vs[j], vs[j + 1]]);
-            }
+            s.polygon(&keys[k], &vs);
         }
     }
     // Deterministic triangle order (HashMap iteration above is not).
@@ -470,8 +497,12 @@ fn tube(a: [f32; 3], b: [f32; 3], r: f32, pos: &mut Vec<[f32; 3]>, idx: &mut Vec
     }
 }
 
-/// Build render meshes: one per key, with colours, plus tubes for line segments.
-pub fn build_meshes(pl: &Placed, s: &Surface, colors: &HashMap<String, [f32; 4]>, wireframe: bool) -> Result<Vec<Mesh>, FmtError> {
+/// Most element edges drawn as an overlay on shaded faces; above this the overlay is dropped (it would be noise).
+const EDGE_OVERLAY_MAX: usize = 150_000;
+
+/// Build render meshes: one per key with its colour, tubes for line elements, and optionally the element edges
+/// (a dark overlay on shaded faces, or the only geometry in wireframe mode). Returns whether edges were drawn.
+pub fn build_meshes(pl: &Placed, s: &Surface, colors: &HashMap<String, [f32; 4]>, wireframe: bool, edges: bool) -> Result<(Vec<Mesh>, bool), FmtError> {
     let (lo, hi) = pl.bounds();
     let diag = ((hi[0] - lo[0]).powi(2) + (hi[1] - lo[1]).powi(2) + (hi[2] - lo[2]).powi(2)).sqrt().max(1e-9);
     let r = diag * 0.0012;
@@ -479,6 +510,10 @@ pub fn build_meshes(pl: &Placed, s: &Surface, colors: &HashMap<String, [f32; 4]>
         let p = pl.verts[i as usize];
         [p[0] as f32, p[1] as f32, p[2] as f32]
     };
+    let total_edges: usize = s.edges.values().map(BTreeSet::len).sum();
+    if wireframe && total_edges > 400_000 {
+        return Err(FmtError::TooLarge(format!("{total_edges} wireframe edges; render shaded or filter groups")));
+    }
     let mut meshes = Vec::new();
     let keys: BTreeSet<&String> = s.tris.keys().chain(s.lines.keys()).collect();
     for key in keys {
@@ -486,9 +521,8 @@ pub fn build_meshes(pl: &Placed, s: &Surface, colors: &HashMap<String, [f32; 4]>
         let mut pos = Vec::new();
         let mut idx = Vec::new();
         let mut local: HashMap<u32, u32> = HashMap::new();
-        let tris = s.tris.get(key).map(Vec::as_slice).unwrap_or(&[]);
         if !wireframe {
-            for t in tris {
+            for t in s.tris.get(key).into_iter().flatten() {
                 for &v in t {
                     let li = *local.entry(v).or_insert_with(|| {
                         pos.push(p32(v));
@@ -500,17 +534,7 @@ pub fn build_meshes(pl: &Placed, s: &Surface, colors: &HashMap<String, [f32; 4]>
         }
         let mut segs: Vec<[u32; 2]> = s.lines.get(key).cloned().unwrap_or_default();
         if wireframe {
-            let mut edges: BTreeSet<(u32, u32)> = BTreeSet::new();
-            for t in tris {
-                for j in 0..3 {
-                    let (a, b) = (t[j], t[(j + 1) % 3]);
-                    edges.insert((a.min(b), a.max(b)));
-                }
-            }
-            if edges.len() + segs.len() > 400_000 {
-                return Err(FmtError::TooLarge(format!("{} wireframe edges in group {key}; render without wireframe or filter groups", edges.len())));
-            }
-            segs.extend(edges.into_iter().map(|(a, b)| [a, b]));
+            segs.extend(s.edges.get(key).into_iter().flatten().map(|&(a, b)| [a, b]));
         }
         for sg in &segs {
             tube(p32(sg[0]), p32(sg[1]), r, &mut pos, &mut idx);
@@ -519,7 +543,19 @@ pub fn build_meshes(pl: &Placed, s: &Surface, colors: &HashMap<String, [f32; 4]>
             meshes.push(Mesh { name: key.clone(), positions: pos, normals: None, indices: idx, color: Some(color) });
         }
     }
-    Ok(meshes)
+    let overlay = !wireframe && edges && total_edges > 0 && total_edges <= EDGE_OVERLAY_MAX;
+    if overlay {
+        let mut all: BTreeSet<(u32, u32)> = BTreeSet::new();
+        for e in s.edges.values() {
+            all.extend(e.iter().copied());
+        }
+        let (mut pos, mut idx) = (Vec::new(), Vec::new());
+        for (a, b) in all {
+            tube(p32(a), p32(b), diag * 0.0005, &mut pos, &mut idx);
+        }
+        meshes.push(Mesh { name: "element edges".into(), positions: pos, normals: None, indices: idx, color: Some([0.12, 0.13, 0.15, 1.0]) });
+    }
+    Ok((meshes, overlay))
 }
 
 fn color_key(by: &str) -> Result<Box<dyn Fn(&Model, &Element) -> String>, FmtError> {
@@ -542,7 +578,8 @@ pub fn render_schema() -> Value {
             "view": {"type": "string", "enum": ["iso", "top", "bottom", "front", "back", "right", "left"], "default": "iso", "description": "Orthographic camera (Z-up)."},
             "width": {"type": "integer", "minimum": 200, "maximum": 8000, "default": 1600, "description": "PNG width in pixels."},
             "color_by": {"type": "string", "enum": ["group", "part", "property", "type"], "default": "group", "description": "Colour surfaces by element group (Gmsh physical group / Abaqus ELSET / Nastran PID), Abaqus part, material/property, or element type."},
-            "wireframe": {"type": "boolean", "default": false, "description": "Draw the edges of the outer surface instead of shaded faces."},
+            "wireframe": {"type": "boolean", "default": false, "description": "Draw only the element edges of the outer surface (coloured by key) instead of shaded faces."},
+            "edges": {"type": "boolean", "default": true, "description": "Overlay dark element edges on shaded faces (skipped above 150k edges)."},
             "groups": {"type": "array", "items": {"type": "string"}, "description": "Only these colour keys (e.g. group names)."},
             "glb": {"type": "boolean", "default": true, "description": "Also write the surface mesh as GLB."}
         }
@@ -575,7 +612,7 @@ pub fn render(ctx: &Ctx, m: &Model, args: &Value, stem: &str) -> Result<OpResult
         colors.insert(k.clone(), lin(c));
         legend.push((k.clone(), c, *n));
     }
-    let meshes = build_meshes(&pl, &surf, &colors, wire)?;
+    let (meshes, edges_drawn) = build_meshes(&pl, &surf, &colors, wire, args["edges"].as_bool().unwrap_or(true))?;
     if meshes.is_empty() {
         return Err(FmtError::Args("the selection has no drawable faces or lines (point/unknown elements only)".into()));
     }
@@ -588,7 +625,8 @@ pub fn render(ctx: &Ctx, m: &Model, args: &Value, stem: &str) -> Result<OpResult
     let mut outputs = vec![Output::file(&png).with_role(view)];
     if args["glb"].as_bool().unwrap_or(true) && !wire {
         let glb = ctx.out_path(stem, "glb");
-        formats::mesh::write_glb(&meshes, &glb)?;
+        let faces: Vec<Mesh> = meshes.iter().filter(|m| m.name != "element edges").cloned().collect();
+        formats::mesh::write_glb(&faces, &glb)?;
         outputs.push(Output::file(glb));
     }
     let tris: usize = surf.tris.values().map(Vec::len).sum();
@@ -598,6 +636,7 @@ pub fn render(ctx: &Ctx, m: &Model, args: &Value, stem: &str) -> Result<OpResult
             "view": view,
             "color_by": by,
             "wireframe": wire,
+            "edges": edges_drawn,
             "surface_triangles": tris,
             "line_segments": segs,
             "legend": legend.iter().map(|(k, c, n)| json!({"key": k, "color": hex(*c), "elements": n})).collect::<Vec<_>>(),
@@ -793,7 +832,7 @@ pub fn convert(ctx: &Ctx, m: &Model, to: &str, args: &Value, stem: &str) -> Resu
             let pl = Placed::new(m);
             let surf = surface(ctx, m, &pl, &|e| Some(e.group.clone()))?;
             let colors: HashMap<String, [f32; 4]> = surf.elems.keys().enumerate().map(|(i, k)| (k.clone(), lin(PALETTE[i % PALETTE.len()]))).collect();
-            let meshes = build_meshes(&pl, &surf, &colors, false)?;
+            let (meshes, _) = build_meshes(&pl, &surf, &colors, false, false)?;
             let p = ctx.out_path(stem, "glb");
             formats::mesh::write_glb(&meshes, &p)?;
             summary["meshes"] = json!(meshes.len());
@@ -1096,7 +1135,7 @@ pub fn diff(ctx: &Ctx, a: &Model, b: &Model, args: &Value, stems: (&str, &str)) 
                 )
             };
             let surf = surface(ctx, m, pl, &key)?;
-            let meshes = build_meshes(pl, &surf, &colors, false)?;
+            let (meshes, _) = build_meshes(pl, &surf, &colors, false, true)?;
             if meshes.is_empty() {
                 continue;
             }

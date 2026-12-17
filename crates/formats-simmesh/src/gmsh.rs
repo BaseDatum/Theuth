@@ -244,7 +244,7 @@ pub fn parse(ctx: &Ctx, bytes: &[u8]) -> Result<Model, FmtError> {
                 if version >= 5.0 || version < 2.0 {
                     return Err(FmtError::Unsupported(format!("MSH version {version}")));
                 }
-                m.version = Some(format!("{f}"));
+                m.version = Some(f);
                 c.skip_to_end(&name)?;
             }
             "PhysicalNames" => {
