@@ -1856,6 +1856,7 @@ impl State {
         let mut media_meta: Option<MediaMeta> = None;
         if matches!(kind, Kind::Video | Kind::Audio | Kind::Image) {
             let ext = kind::ext(&name).unwrap_or_default();
+            let no_play = media::no_inline_playback(&ext);
             let probe_path = path.clone();
             let probe =
                 tokio::task::spawn_blocking(move || media::probe_media_file(kind, &probe_path, &ext))
@@ -2056,6 +2057,8 @@ impl State {
                 group,
                 compare_to: compare_to_blob,
                 items,
+                inline_playback: no_play.map(|_| false),
+                playback_note: no_play.map(str::to_owned),
             });
         }
         let media_meta_json = media_meta

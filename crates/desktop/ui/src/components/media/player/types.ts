@@ -23,6 +23,10 @@ export interface MediaMeta {
   captions?: MediaCaptionTrack[]
   poster?: string
   group?: string
+  /** `false` when the web view cannot play this container (MKV, AVI, ASF/WMV/WMA): show metadata only. */
+  inline_playback?: boolean
+  /** Why there is no inline playback. */
+  playback_note?: string
 }
 
 /** Pre-computed waveform peaks JSON served from MediaMeta.peaks_url (contract §1). */
@@ -127,8 +131,8 @@ export interface AgentHighlight {
   at: number
 }
 
-const VIDEO_EXTS = new Set(['mp4', 'webm', 'mov', 'm4v'])
-const AUDIO_EXTS = new Set(['mp3', 'wav', 'ogg', 'm4a', 'flac', 'aac'])
+const VIDEO_EXTS = new Set(['mp4', 'webm', 'mov', 'm4v', 'mkv', 'avi', 'wmv', 'asf'])
+const AUDIO_EXTS = new Set(['mp3', 'wav', 'ogg', 'm4a', 'flac', 'aac', 'm4b', 'oga', 'opus', 'aiff', 'aif', 'aifc', 'caf', 'wma'])
 
 function extOfPath(path: string): string {
   const base = path.slice(Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1)
@@ -178,6 +182,8 @@ export function extractMediaMeta(artifact: Artifact, explicit?: Partial<MediaMet
     captions: extra.captions,
     poster: extra.poster ?? artifact.preview ?? undefined,
     group: extra.group,
+    inline_playback: extra.inline_playback,
+    playback_note: extra.playback_note,
   }
 }
 

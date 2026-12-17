@@ -25,8 +25,11 @@ pub fn of(name: &str) -> Kind {
         Some("md" | "markdown") => Kind::Markdown,
         Some("csv" | "tsv") => Kind::Csv,
         Some("png" | "jpg" | "jpeg" | "gif" | "webp") => Kind::Image,
-        Some("mp4" | "webm" | "mov" | "m4v") => Kind::Video,
-        Some("mp3" | "wav" | "ogg" | "m4a" | "flac" | "aac") => Kind::Audio,
+        Some("mp4" | "webm" | "mov" | "m4v" | "mkv" | "avi" | "wmv" | "asf") => Kind::Video,
+        Some(
+            "mp3" | "wav" | "ogg" | "m4a" | "flac" | "aac" | "m4b" | "oga" | "opus" | "aiff" | "aif" | "aifc"
+            | "caf" | "wma",
+        ) => Kind::Audio,
         Some("svg") => Kind::Svg,
         Some("pdf") => Kind::Pdf,
         Some("html" | "htm") => Kind::Html,
@@ -86,6 +89,10 @@ pub fn mime(kind: Kind, name: &str) -> String {
                 Some("mp4" | "m4v") => "video/mp4",
                 Some("webm") => "video/webm",
                 Some("mov") => "video/quicktime",
+                Some("mkv") => "video/x-matroska",
+                Some("avi") => "video/x-msvideo",
+                Some("wmv") => "video/x-ms-wmv",
+                Some("asf") => "video/x-ms-asf",
                 _ => "video/mp4",
             }
             .to_owned();
@@ -98,6 +105,11 @@ pub fn mime(kind: Kind, name: &str) -> String {
                 Some("m4a") => "audio/mp4",
                 Some("flac") => "audio/flac",
                 Some("aac") => "audio/aac",
+                Some("m4b") => "audio/mp4",
+                Some("oga" | "opus") => "audio/ogg",
+                Some("aiff" | "aif" | "aifc") => "audio/aiff",
+                Some("caf") => "audio/x-caf",
+                Some("wma") => "audio/x-ms-wma",
                 _ => "audio/mpeg",
             }
             .to_owned();
