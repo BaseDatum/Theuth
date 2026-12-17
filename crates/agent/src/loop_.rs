@@ -6739,8 +6739,8 @@ fn est_reply(end: &StreamEnd) -> u32 {
         .saturating_add(reasoning)
 }
 
-/// Fences per reply the registered checkers are asked about (30 §5 as-built); the rest
-/// count as valid. `json-render` is checked natively and not counted.
+/// Fences per reply the registered checkers and the typst compiler are asked about (30 §5
+/// as-built, 250 §4); the rest count as valid. `json-render` is checked natively and not counted.
 const MAX_CHECKED_FENCES: usize = 8;
 /// Largest fence body sent to a checker; larger ones count as valid.
 const MAX_CHECKED_FENCE_BYTES: usize = 32 * 1024;
@@ -6748,9 +6748,10 @@ const MAX_CHECKED_FENCE_BYTES: usize = 32 * 1024;
 const CHECKED_LANGS: [&str; 2] = ["mermaid", "openui"];
 
 /// Design doc 30 §5 as-built: every reply fence that would not render — `json-render`
-/// natively, `mermaid` and `openui` through the registry's fence checkers. A missing or
-/// failing checker means the fence counts as valid (fail-open; `warned` makes that one
-/// `warn` per session). Mermaid errors with a `line:N` path quote the offending line.
+/// natively, `mermaid` and `openui` through the registry's fence checkers, `typst` natively
+/// through `typeset::check` (250 §4). A missing or failing checker means the fence counts as
+/// valid (fail-open; `warned` makes that one `warn` per session). Mermaid errors with a
+/// `line:N` path and typst errors (`line:L:C`) quote the offending line.
 async fn check_fences(
     registry: Option<&ActorRef<ToolRegistry>>,
     text: &str,
@@ -6827,7 +6828,70 @@ async fn check_fences(
             });
         }
     }
+    for (ordinal, body) in surface::fences_of(text, "typst") {
+        let Some(body) = body else {
+            out.push(surface::FailedFence {
+                lang: "typst".into(),
+                ordinal,
+                errors: vec![surface::SpecError {
+                    path: String::new(),
+                    message: "fence not closed".into(),
+                }],
+            });
+            continue;
+        };
+        if checked >= MAX_CHECKED_FENCES || body.len() > MAX_CHECKED_FENCE_BYTES {
+            continue;
+        }
+        checked += 1;
+        let source = body.to_owned();
+        let diags = match tokio::task::spawn_blocking(move || typeset::check(&source)).await {
+            Ok(diags) => diags,
+            Err(e) => {
+                if !*warned {
+                    *warned = true;
+                    tracing::warn!(target: "surface", lang = "typst", "typst check failed, fences count as valid: {e}");
+                }
+                continue;
+            }
+        };
+        if diags.is_empty() {
+            continue;
+        }
+        out.push(surface::FailedFence {
+            lang: "typst".into(),
+            ordinal,
+            errors: diags.into_iter().map(|d| typst_error(body, d)).collect(),
+        });
+    }
     out
+}
+
+/// One typst diagnostic as a fence error (250 §4): path `line:L:C`, the message, its hints,
+/// and the offending line quoted when the error is in the fence itself (not an imported file).
+fn typst_error(body: &str, d: typeset::Diag) -> surface::SpecError {
+    let mut message = d.message;
+    let quoted = d
+        .file
+        .is_none()
+        .then(|| surface::quote_line(body, &format!("line:{}", d.line)))
+        .flatten();
+    if let Some(quoted) = quoted {
+        message.push_str("\n  ");
+        message.push_str(&quoted);
+    }
+    for hint in &d.hints {
+        message.push_str("\n  hint: ");
+        message.push_str(hint);
+    }
+    surface::SpecError {
+        path: if d.line == 0 {
+            String::new()
+        } else {
+            format!("line:{}:{}", d.line, d.col)
+        },
+        message,
+    }
 }
 
 /// Whether this reply's fences are checked at all: correction on and this turn has not
@@ -19003,6 +19067,36 @@ mod tests {
     }
 
     const BROKEN_FENCE: &str = "Here:\n```json-render\n{\"root\": \"r\", \"elements\": {\"r\": {\"type\": \"DataTable\", \"props\": {}}}}\n```\n";
+
+    #[tokio::test]
+    async fn typst_fences_are_checked_natively() {
+        let mut warned = false;
+        let formula = "The roots:\n```typst\n$ x = (-b plus.minus sqrt(b^2 - 4 a c)) / (2 a) $\n```\n";
+        let ok = check_fences(None, formula, &mut warned).await;
+        assert!(ok.is_empty(), "{ok:?}");
+
+        let broken = "Here:\n```typst\n= Title\n#frobnicate(1)\n```\nand\n```typst\n$ x^ $\n```\n";
+        let failing = check_fences(None, broken, &mut warned).await;
+        let ordinals: Vec<(&str, usize)> = failing.iter().map(|f| (f.lang.as_str(), f.ordinal)).collect();
+        assert_eq!(ordinals, [("typst", 1), ("typst", 2)], "{failing:?}");
+        let e = &failing[0].errors[0];
+        assert!(e.path.starts_with("line:2:"), "{e:?}");
+        assert!(e.message.contains("unknown variable: frobnicate"), "{e:?}");
+        assert!(e.message.contains("\n  line 2: #frobnicate(1)"), "{e:?}");
+        assert!(failing[1].errors[0].path.starts_with("line:1:"), "{failing:?}");
+        let msg = surface::surface_error(&failing);
+        assert!(msg.contains("Block 1 (typst), errors:\n- line:2:"), "{msg}");
+        assert!(msg.contains("Block 2 (typst), errors:\n- line:1:"), "{msg}");
+
+        let unclosed = check_fences(None, "```typst\n$ a $\n", &mut warned).await;
+        assert_eq!(unclosed[0].errors[0].message, "fence not closed");
+        // json-render beside a typst fence: unchanged.
+        let mixed = format!("{BROKEN_FENCE}{formula}");
+        let failing = check_fences(None, &mixed, &mut warned).await;
+        assert_eq!(failing.len(), 1);
+        assert_eq!(failing[0].lang, "json-render");
+        assert!(!warned);
+    }
 
     #[tokio::test]
     async fn correction_rounds_count_to_the_limit_then_send_the_final_note() {
