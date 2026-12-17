@@ -1042,7 +1042,7 @@ impl InProcCheckout {
 fn request(kind: pb::client_request::Kind) -> pb::ClientRequest {
     pb::ClientRequest {
         kind: Some(kind),
-        trace_parent: None,
+        traceparent: None,
     }
 }
 
