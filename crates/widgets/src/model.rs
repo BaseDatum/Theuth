@@ -16,9 +16,6 @@ pub const MIN_ALLOWED_INTERVAL_SECS: u64 = 60;
 /// Maximum allowed `refresh.min_interval_secs` (24 hours).
 pub const MAX_ALLOWED_INTERVAL_SECS: u64 = 86_400;
 
-/// Overall daily push budget per widget (Apple WidgetKit allows ~40–70/day).
-pub const DAILY_PUSH_BUDGET: u32 = 60;
-
 /// Supported iOS / iPadOS WidgetKit size families.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]

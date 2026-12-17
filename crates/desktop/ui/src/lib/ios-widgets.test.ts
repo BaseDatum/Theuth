@@ -13,6 +13,7 @@ import type {
   IosWidgetSpec,
 } from './tauri'
 import type { Engine } from '@/link/engines'
+import { b64url, deviceId, unb64url } from '@/link/keys'
 import type { RpcClient } from '@/rpc/client'
 import type { Discovery } from '@/rpc/discovery'
 
@@ -165,7 +166,7 @@ describe('ios-widgets bridge', () => {
     expect(syncSpecs).toHaveBeenCalledWith([spec], [snap])
   })
 
-  test('drains queued deck_action button taps via deck_interact, acks, and reloads widgets', async () => {
+  test('drains queued deck_action button taps via widget_action, acks, and reloads widgets', async () => {
     const queued: IosQueuedWidgetAction = {
       id: 'wa_abc123',
       request_id: 'widget-wa_abc123',
@@ -192,21 +193,29 @@ describe('ios-widgets bridge', () => {
         id: PAIRED_ENGINE.id,
         open: true,
         client: { call } as unknown as RpcClient,
-        discovery: discoveryWith(['deck_interact']),
+        discovery: discoveryWith(['widget_action']),
       }),
       exportCredentials: vi.fn().mockResolvedValue(null),
     })
 
     await bridge.drainActions()
-    expect(call).toHaveBeenCalledWith('deck_interact', [
+    expect(call).toHaveBeenCalledWith('widget_action', [
+      'w_tasks',
       'tasks-board',
       'triage',
       { scope: 'urgent' },
-      'widget-wa_abc123',
-      null,
-      null,
     ])
     expect(ackAction).toHaveBeenCalledWith('wa_abc123')
     expect(reloadWidgets).toHaveBeenCalledTimes(1)
+  })
+
+  test('deviceId matches Rust link::devices::device_id and Swift WidgetMailboxCrypto for pinned X25519 keypair', () => {
+    // Exact X25519 public key for device_priv = [0x22; 32] (cross-language vector with link::widgets::tests & WidgetExtensionTests).
+    const devPubB64 = 'D6poTtKIZ7l_Smot7l34zpdOdrcBjj8iocTPJnhXDyA'
+    const devPub = unb64url(devPubB64)
+    expect(devPub).not.toBeNull()
+    expect(devPub!.byteLength).toBe(32)
+    expect(deviceId(devPub!)).toBe('D6poTtKI')
+    expect(b64url(devPub!)).toBe(devPubB64)
   })
 })

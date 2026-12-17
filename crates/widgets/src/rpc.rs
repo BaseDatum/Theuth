@@ -7,7 +7,7 @@
 //! - `widget_snapshot`: build and return a fresh materialized `WidgetSnapshot` (iOS foreground sync).
 //! - `widget_delete`: delete a widget by id.
 //! - `widget_action`: execute a widget's `deck_action` intent via `deck_interact`.
-//! - `widget_register_push_token`: register an iOS `WidgetPushHandler` APNs token.
+//! - `widget_push_register`: register an iOS `WidgetPushHandler` APNs token on `LinkActor`.
 //! - `answer_widget_render`: desktop/web client reply to `WidgetRenderRequested`.
 
 #![allow(clippy::too_many_arguments)]
@@ -18,7 +18,7 @@ use jsonrpsee::core::{RpcResult, async_trait};
 use jsonrpsee::proc_macros::rpc;
 use jsonrpsee::types::ErrorObjectOwned;
 use kameo::actor::ActorRef;
-use rpc_core::{NOT_RUNNING, Server, UNAUTHORIZED, failed, lookup, owner};
+use rpc_core::{ASK_FAILED, NOT_RUNNING, Server, UNAUTHORIZED, failed, lookup, owner};
 use runtime::SessionId;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -27,9 +27,10 @@ use serde_json::Value;
 /// Payload sent by the iOS app (`ios-widgets.ts`) when registering a WidgetKit push token.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct WidgetPushRegisterParams {
-    /// 64 lowercase hex APNs WidgetKit push token.
+    /// Hex APNs WidgetKit push token (2..=512 hex chars / 1..=256 raw bytes).
     pub token: String,
     /// iOS app bundle identifier (e.g. `"io.theuth.ios"`).
+    #[serde(default)]
     pub app: String,
     /// APNs topic (e.g. `"io.theuth.ios.push-type.widgets"`).
     #[serde(default)]
@@ -37,14 +38,27 @@ pub struct WidgetPushRegisterParams {
     /// True when the token was minted against APNs sandbox.
     #[serde(default)]
     pub sandbox: bool,
-    /// Widget IDs currently configured on the device (empty registers wildcard `"*"`).
+    /// Widget IDs currently configured on the device.
     #[serde(default)]
     pub widget_ids: Vec<String>,
 }
 
+impl From<WidgetPushRegisterParams> for link::WidgetPushRegistration {
+    fn from(params: WidgetPushRegisterParams) -> Self {
+        let topic = (!params.topic.trim().is_empty()).then_some(params.topic);
+        Self {
+            token: params.token,
+            app: params.app,
+            topic,
+            sandbox: params.sandbox,
+            widget_ids: params.widget_ids,
+        }
+    }
+}
+
 use crate::actor::{
     BuildSnapshotMsg, DeleteWidgetMsg, GetWidgetMsg, InvokeDeckActionMsg, ListWidgetSpecsMsg,
-    ListWidgetsMsg, RegisterPushTokenMsg, WIDGETS_ACTOR, WidgetsActor,
+    ListWidgetsMsg, WIDGETS_ACTOR, WidgetsActor,
 };
 use crate::model::{WidgetSnapshot, WidgetSpec, WidgetSummary};
 use crate::render::{WidgetRenderAnswer, WidgetRenderId};
@@ -101,17 +115,6 @@ pub trait WidgetsApi {
         action: String,
         args: Option<Value>,
     ) -> RpcResult<InteractResponse>;
-
-    /// Register an iOS `WidgetPushHandler` APNs token for a device and widget (`"*"` for all).
-    #[method(name = "widget_register_push_token", with_extensions)]
-    async fn widget_register_push_token(
-        &self,
-        device_id: String,
-        widget_id: String,
-        push_token: String,
-        app_id: Option<String>,
-        sandbox: Option<bool>,
-    ) -> RpcResult<bool>;
 
     /// Register an iOS `WidgetPushHandler` APNs token from the connected paired device (`ios-widgets.ts`).
     #[method(name = "widget_push_register", with_extensions)]
@@ -205,31 +208,6 @@ impl WidgetsApiServer for Server {
             .map_err(|e| failed(e.to_string()))
     }
 
-    async fn widget_register_push_token(
-        &self,
-        ext: &Extensions,
-        device_id: String,
-        widget_id: String,
-        push_token: String,
-        app_id: Option<String>,
-        sandbox: Option<bool>,
-    ) -> RpcResult<bool> {
-        let _ = owner_only(ext)?;
-        let actor = widgets_actor()?;
-        actor
-            .ask(RegisterPushTokenMsg {
-                device_id,
-                widget_id,
-                push_token,
-                app_id,
-                sandbox: sandbox.unwrap_or(false),
-            })
-            .send()
-            .await
-            .map_err(|e| failed(e.to_string()))?;
-        Ok(true)
-    }
-
     async fn widget_push_register(
         &self,
         ext: &Extensions,
@@ -237,34 +215,32 @@ impl WidgetsApiServer for Server {
     ) -> RpcResult<bool> {
         let _ = owner_only(ext)?;
         let p = owner(ext)?;
-        let device_id = match p.device() {
-            Some(pub_key) => {
-                use base64::Engine as _;
-                let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(pub_key);
-                b64[..8.min(b64.len())].to_owned()
-            }
-            None => format!("local-{}", p.id()),
+        let Some(caller_device_pub) = (!p.is_internal() && p.guest().is_none())
+            .then(|| p.device())
+            .flatten()
+        else {
+            return Err(ErrorObjectOwned::owned(
+                UNAUTHORIZED,
+                "widget_push_register requires a paired device session",
+                None::<()>,
+            ));
         };
-        let actor = widgets_actor()?;
-        let ids: Vec<String> = if params.widget_ids.is_empty() {
-            vec!["*".into()]
-        } else {
-            params.widget_ids
-        };
-        let app_id = (!params.app.trim().is_empty()).then_some(params.app);
-        for widget_id in ids {
-            actor
-                .ask(RegisterPushTokenMsg {
-                    device_id: device_id.clone(),
-                    widget_id,
-                    push_token: params.token.clone(),
-                    app_id: app_id.clone(),
-                    sandbox: params.sandbox,
-                })
-                .send()
-                .await
-                .map_err(|e| failed(e.to_string()))?;
-        }
+        let link_actor = lookup::<link::LinkActor>(link::LINK_ACTOR).map_err(|e| match e.code() {
+            NOT_RUNNING => ErrorObjectOwned::owned(NOT_RUNNING, "link is not running", None::<()>),
+            _ => e,
+        })?;
+        link_actor
+            .ask(link::SetWidgetPush {
+                key: caller_device_pub,
+                reg: Some(params.into()),
+            })
+            .await
+            .map_err(|e| match e {
+                kameo::error::SendError::HandlerError(err) => {
+                    ErrorObjectOwned::owned(err.code, err.message, None::<()>)
+                }
+                other => ErrorObjectOwned::owned(ASK_FAILED, other.to_string(), None::<()>),
+            })?;
         Ok(true)
     }
 

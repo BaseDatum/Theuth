@@ -1,16 +1,17 @@
-//! Deck-bound snapshot builder, `{{path}}` binding resolver, and push rate limiter.
+//! Deck-bound snapshot builder, `{{path}}` binding resolver, and snapshot-rebuild throttle.
 //!
 //! Resolves `WidgetSpec.data` against the bound Deck's latest frame (or static payload),
 //! interpolates every `{{path}}` / `{{path|default}}` template inside `Node`, computes a
-//! deterministic content hash, and enforces both `refresh.min_interval_secs` and the
-//! per-widget daily push budget (`DAILY_PUSH_BUDGET = 60`).
+//! deterministic content hash, and throttles snapshot rebuilds using `refresh.min_interval_secs`
+//! and content-hash deduplication. Apple WidgetKit push budgeting (60s coalesce, 6/hr, 48/day)
+//! is enforced downstream by `link::widgets::WidgetPushBudget` and the relay.
 
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::model::{
-    ButtonIntent, DAILY_PUSH_BUDGET, ItemsOrBind, ListItem, MIN_ALLOWED_INTERVAL_SECS, Node,
-    NumberOrBind, Tone, ValuesOrBind, WidgetDataSource, WidgetSnapshot, WidgetSpec,
+    ButtonIntent, ItemsOrBind, ListItem, MIN_ALLOWED_INTERVAL_SECS, Node, NumberOrBind, Tone,
+    ValuesOrBind, WidgetDataSource, WidgetSnapshot, WidgetSpec,
 };
 use crate::validate::validate_resolved_url;
 
@@ -388,65 +389,62 @@ impl PushRateState {
         }
     }
 
-    /// Record a successful push at `now_ms` with `content_hash`.
-    pub fn record_push(&mut self, now_ms: u64, content_hash: String) {
+    /// Record a relay upload / WidgetKit push at `now_ms` with `content_hash`.
+    /// `pushed_count` is the number of WidgetKit APNs pushes dispatched immediately.
+    pub fn record_upload(&mut self, now_ms: u64, content_hash: String, pushed_count: u32) {
         let day = utc_day_key(now_ms);
-        if self.push_day_key == day {
-            self.pushes_today = self.pushes_today.saturating_add(1);
-        } else {
+        if self.push_day_key != day {
             self.push_day_key = day;
-            self.pushes_today = 1;
+            self.pushes_today = 0;
+        }
+        if pushed_count > 0 {
+            self.pushes_today = self.pushes_today.saturating_add(pushed_count);
         }
         self.last_push_ms = Some(now_ms);
         self.last_content_hash = Some(content_hash);
     }
+
+    /// Record a single push at `now_ms` with `content_hash`.
+    pub fn record_push(&mut self, now_ms: u64, content_hash: String) {
+        self.record_upload(now_ms, content_hash, 1);
+    }
 }
 
-/// Outcome of checking whether a widget snapshot may trigger a WidgetKit push now.
+/// Outcome of checking whether a widget snapshot should be rebuilt and pushed now.
+///
+/// Apple WidgetKit push budgeting (60s coalesce, 6/hr, 48/day) is enforced by
+/// `link::widgets::WidgetPushBudget` and the relay; this gate is strictly a
+/// snapshot-rebuild throttle (`min_interval_secs` and content-hash deduplication).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PushGateDecision {
-    /// Allowed to push to the relay mailbox and trigger a WidgetKit push.
+    /// Allowed to rebuild and push the snapshot to the relay mailbox.
     Allow,
-    /// Content hash matches the last pushed snapshot (no visual/data change).
+    /// Content hash matches the last rebuilt/pushed snapshot (no visual/data change).
     Unchanged,
-    /// Rejected because `refresh.min_interval_secs` has not elapsed yet.
+    /// Throttled because `refresh.min_interval_secs` has not elapsed yet.
     MinInterval { retry_after_ms: u64 },
-    /// Rejected because the per-widget daily budget (`60/day`) is exhausted.
-    DailyBudgetExhausted { pushes_today: u32, budget: u32 },
 }
 
-/// Evaluate whether a push is permitted at `now_ms`.
+/// Evaluate whether a snapshot rebuild and relay upload is permitted at `now_ms`.
 ///
-/// - `force`: bypasses `min_interval_secs` and content-hash deduplication (used when
-///   a widget is newly created or its spec revision is updated by an agent), while
-///   still respecting the overall daily push budget (`DAILY_PUSH_BUDGET = 60`).
+/// - `last_rebuild_ms`: timestamp of the previous allowed rebuild (fallback when `state.last_push_ms`
+///   is `None`, e.g. when `link` is unavailable).
+/// - `force`: bypasses `min_interval_secs` and content-hash deduplication (used on create,
+///   update, and interactive `widget_action` triggers).
 #[must_use]
 pub fn evaluate_push_gate(
     state: &PushRateState,
+    last_rebuild_ms: Option<u64>,
     min_interval_secs: u64,
-    daily_budget: u32,
     content_hash: &str,
     now_ms: u64,
     force: bool,
 ) -> PushGateDecision {
-    let budget = if daily_budget == 0 {
-        DAILY_PUSH_BUDGET
-    } else {
-        daily_budget
-    };
-    let pushes_today = state.pushes_for_day(now_ms);
-    if pushes_today >= budget {
-        return PushGateDecision::DailyBudgetExhausted {
-            pushes_today,
-            budget,
-        };
-    }
-
     if !force {
         if state.last_content_hash.as_deref() == Some(content_hash) {
             return PushGateDecision::Unchanged;
         }
-        if let Some(last_ms) = state.last_push_ms {
+        if let Some(last_ms) = state.last_push_ms.or(last_rebuild_ms) {
             let min_ms = min_interval_secs
                 .max(MIN_ALLOWED_INTERVAL_SECS)
                 .saturating_mul(1000);
