@@ -167,6 +167,8 @@ const LOCAL_SUFFIXES: &[&str] = &[
     "private",
     "test",
     "invalid",
+    // Windows Internet Connection Sharing / Hyper-V / WSL host names (`<host>.mshome.net` → the virtual switch).
+    "mshome.net",
 ];
 
 /// CDN parents whose generated-looking labels are normal.

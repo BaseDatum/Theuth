@@ -612,12 +612,11 @@ impl Tool for NetConnectionsTool {
 mod tests {
     use std::net::IpAddr;
 
-    use crate::enrich::NullEnrich;
-
     use ::tools::{ErasedTool, SessionResources};
     use serde_json::Value;
 
     use super::*;
+    use crate::enrich::NullEnrich;
     use crate::types::Enrichment;
 
     const CHROME_HELPER: &str = "/Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/143.0.7499.170/Helpers/Google Chrome Helper.app/Contents/MacOS/Google Chrome Helper";
@@ -825,7 +824,6 @@ mod tests {
         assert!(grouped.content.contains("Google Chrome Helper"), "{}", grouped.content);
     }
 
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[tokio::test]
     async fn tool_snapshot_finds_this_process_connection() {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

@@ -306,6 +306,7 @@ mod tests {
             ("cad", "cad_inspect", "engineering"),
             ("mail", "mail_read", "comms"),
             ("formats", "file_inspect", "engineering"),
+            ("network", "net_connections", "engineering"),
             ("m365", "m365_calendar_view", "comms"),
             ("subagents", "spawn_subagent", "agents"),
             ("peers", "send_message", "agents"),
