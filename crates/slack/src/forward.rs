@@ -44,11 +44,11 @@ fn shared(a: &SlackMessageAttachment) -> String {
     let channel = a
         .channel_id
         .as_ref()
-        .or_else(|| origin.and_then(|o| o.channel.as_ref()))
+        .or_else(|| origin.and_then(|o| o.origin.channel.as_ref()))
         .map(|c| c.0.as_str());
     let ts =
         a.ts.as_ref()
-            .or_else(|| origin.and_then(|o| o.ts.as_ref()))
+            .or_else(|| origin.map(|o| &o.origin.ts))
             .map(|t| t.0.as_str());
 
     let mut head = vec![format!("{kind} from {author}")];
@@ -58,8 +58,8 @@ fn shared(a: &SlackMessageAttachment) -> String {
     if let Some(when) = ts.and_then(when) {
         head.push(when);
     }
-    if let Some(url) = &a.from_url {
-        head.push(url.to_string());
+    if let Some(url) = a.from_url.as_ref().filter(|u| !u.0.trim().is_empty()) {
+        head.push(url.0.clone());
     }
     let mut out = format!("[{}]", head.join(" · "));
 
@@ -94,7 +94,7 @@ fn shared(a: &SlackMessageAttachment) -> String {
     if let Some(t) = ts {
         source.push(format!("ts {t}"));
     }
-    if let Some(t) = a.from_url.as_ref().and_then(|u| {
+    if let Some(t) = a.from_url.as_ref().and_then(|u| u.to_url().ok()).and_then(|u| {
         u.query_pairs()
             .find(|(k, _)| k == "thread_ts")
             .map(|(_, v)| v.into_owned())
@@ -126,12 +126,8 @@ fn other(a: &SlackMessageAttachment) -> String {
         out.push(' ');
         out.push_str(&clip(b.trim(), OTHER_MAX));
     }
-    if let Some(url) = a
-        .original_url
-        .as_ref()
-        .map(ToString::to_string)
-        .or_else(|| nonempty(&a.title_link))
-    {
+    let relaxed = |u: &Option<SlackRelaxedUrl>| u.as_ref().map(|u| u.0.clone()).filter(|s| !s.trim().is_empty());
+    if let Some(url) = relaxed(&a.original_url).or_else(|| relaxed(&a.title_link)) {
         out.push_str(&format!(" ({url})"));
     }
     out

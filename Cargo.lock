@@ -476,7 +476,7 @@ dependencies = [
  "futures",
  "futures-concurrency",
  "rustc-hash 2.1.5",
- "rustix 1.1.5",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
  "shell-words",
@@ -512,8 +512,8 @@ dependencies = [
 
 [[package]]
 name = "agent-desktop-core"
-version = "1.0.2"
-source = "git+https://github.com/vercel-labs/agent-desktop?rev=a47ed664e0db00d1d4df364eb3fe8a5599882f3c#a47ed664e0db00d1d4df364eb3fe8a5599882f3c"
+version = "1.4.1"
+source = "git+https://github.com/vercel-labs/agent-desktop?rev=e00ed7ab4b53e5dbbe2a01600783b33ca97fbd29#e00ed7ab4b53e5dbbe2a01600783b33ca97fbd29"
 dependencies = [
  "base64 0.23.1",
  "libc",
@@ -527,8 +527,8 @@ dependencies = [
 
 [[package]]
 name = "agent-desktop-linux"
-version = "1.0.2"
-source = "git+https://github.com/vercel-labs/agent-desktop?rev=a47ed664e0db00d1d4df364eb3fe8a5599882f3c#a47ed664e0db00d1d4df364eb3fe8a5599882f3c"
+version = "1.4.1"
+source = "git+https://github.com/vercel-labs/agent-desktop?rev=e00ed7ab4b53e5dbbe2a01600783b33ca97fbd29#e00ed7ab4b53e5dbbe2a01600783b33ca97fbd29"
 dependencies = [
  "agent-desktop-core",
  "async-io",
@@ -536,17 +536,22 @@ dependencies = [
  "futures-util",
  "libc",
  "png",
- "rustix 1.1.5",
+ "reis",
+ "rustix 1.1.6",
  "serde_json",
  "thiserror 2.0.21",
+ "wayland-client",
+ "wayland-protocols",
+ "wayland-protocols-misc",
+ "wayland-protocols-wlr",
  "x11rb 0.14.0",
  "zbus 5.19.0",
 ]
 
 [[package]]
 name = "agent-desktop-macos"
-version = "1.0.2"
-source = "git+https://github.com/vercel-labs/agent-desktop?rev=a47ed664e0db00d1d4df364eb3fe8a5599882f3c#a47ed664e0db00d1d4df364eb3fe8a5599882f3c"
+version = "1.4.1"
+source = "git+https://github.com/vercel-labs/agent-desktop?rev=e00ed7ab4b53e5dbbe2a01600783b33ca97fbd29#e00ed7ab4b53e5dbbe2a01600783b33ca97fbd29"
 dependencies = [
  "accessibility-sys",
  "agent-desktop-core",
@@ -554,6 +559,7 @@ dependencies = [
  "core-foundation",
  "core-foundation-sys",
  "core-graphics",
+ "foreign-types 0.5.0",
  "libc",
  "rustc-hash 2.1.5",
  "serde",
@@ -565,10 +571,11 @@ dependencies = [
 
 [[package]]
 name = "agent-desktop-windows"
-version = "1.0.2"
-source = "git+https://github.com/vercel-labs/agent-desktop?rev=a47ed664e0db00d1d4df364eb3fe8a5599882f3c#a47ed664e0db00d1d4df364eb3fe8a5599882f3c"
+version = "1.4.1"
+source = "git+https://github.com/vercel-labs/agent-desktop?rev=e00ed7ab4b53e5dbbe2a01600783b33ca97fbd29#e00ed7ab4b53e5dbbe2a01600783b33ca97fbd29"
 dependencies = [
  "agent-desktop-core",
+ "png",
  "serde_json",
  "thiserror 2.0.21",
  "tracing",
@@ -737,7 +744,7 @@ version = "1.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "76a5cf9d05ffa9c878c447b33b069605e890ebcd36d2761f86367873c2ecaa7f"
 dependencies = [
- "windows-sys 0.59.0",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -748,7 +755,7 @@ checksum = "2c2d00c1b2d84cef823d89d4da02ad8ff1e76c969e029da990b40f16dc834221"
 dependencies = [
  "anstyle",
  "once_cell_polyfill",
- "windows-sys 0.59.0",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -919,7 +926,7 @@ dependencies = [
  "objc2-foundation",
  "parking_lot 0.12.5",
  "percent-encoding",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
  "x11rb 0.13.2",
 ]
 
@@ -1008,9 +1015,9 @@ dependencies = [
 
 [[package]]
 name = "argon2"
-version = "0.6.0-rc.8"
+version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7af50940b73bf4e16c15c448a2b121c63f2d68e3e54b6a8731673cb4aa0cdff5"
+checksum = "134c52ddac6d63c576bef8168db10c83c49c26444ecbc68060fef078925a901c"
 dependencies = [
  "base64ct",
  "blake2 0.11.0",
@@ -1497,7 +1504,7 @@ dependencies = [
  "libc",
  "portable-atomic",
  "rustc-hash 2.1.5",
- "rustix 1.1.5",
+ "rustix 1.1.6",
  "tokio",
  "tokio-stream",
  "xattr",
@@ -1600,7 +1607,7 @@ dependencies = [
  "futures-lite",
  "parking",
  "polling",
- "rustix 1.1.5",
+ "rustix 1.1.6",
  "slab",
  "windows-sys 0.61.2",
 ]
@@ -1641,7 +1648,7 @@ dependencies = [
  "cfg-if",
  "event-listener 5.4.2",
  "futures-lite",
- "rustix 1.1.5",
+ "rustix 1.1.6",
 ]
 
 [[package]]
@@ -1667,7 +1674,7 @@ dependencies = [
  "cfg-if",
  "futures-core",
  "futures-io",
- "rustix 1.1.5",
+ "rustix 1.1.6",
  "signal-hook-registry",
  "slab",
  "windows-sys 0.101.0",
@@ -2850,7 +2857,7 @@ dependencies = [
  "bitflags 2.13.2",
  "cexpr",
  "clang-sys",
- "itertools 0.11.0",
+ "itertools 0.13.0",
  "log",
  "prettyplease 0.2.37",
  "proc-macro2",
@@ -2871,7 +2878,7 @@ dependencies = [
  "bitflags 2.13.2",
  "cexpr",
  "clang-sys",
- "itertools 0.11.0",
+ "itertools 0.13.0",
  "log",
  "prettyplease 0.2.37",
  "proc-macro2",
@@ -3005,7 +3012,7 @@ dependencies = [
 [[package]]
 name = "bitwarden-api-api"
 version = "4.0.0"
-source = "git+https://github.com/bitwarden/sdk-internal?rev=2b06afa3b3579af116cd60f83d65b9e411fd2a56#2b06afa3b3579af116cd60f83d65b9e411fd2a56"
+source = "git+https://github.com/bitwarden/sdk-internal?rev=4dc0f9cf5b4c6793ae193fd4317dcdd32905e24c#4dc0f9cf5b4c6793ae193fd4317dcdd32905e24c"
 dependencies = [
  "async-trait",
  "bitwarden-api-base",
@@ -3021,22 +3028,26 @@ dependencies = [
 [[package]]
 name = "bitwarden-api-base"
 version = "4.0.0"
-source = "git+https://github.com/bitwarden/sdk-internal?rev=2b06afa3b3579af116cd60f83d65b9e411fd2a56#2b06afa3b3579af116cd60f83d65b9e411fd2a56"
+source = "git+https://github.com/bitwarden/sdk-internal?rev=4dc0f9cf5b4c6793ae193fd4317dcdd32905e24c#4dc0f9cf5b4c6793ae193fd4317dcdd32905e24c"
 dependencies = [
  "http",
  "reqwest 0.13.5",
  "reqwest-middleware",
  "rustls",
  "rustls-platform-verifier 0.7.1",
+ "rustls-webpki",
  "serde",
  "serde_json",
+ "thiserror 2.0.21",
+ "tracing",
  "url",
+ "uuid",
 ]
 
 [[package]]
 name = "bitwarden-api-identity"
 version = "4.0.0"
-source = "git+https://github.com/bitwarden/sdk-internal?rev=2b06afa3b3579af116cd60f83d65b9e411fd2a56#2b06afa3b3579af116cd60f83d65b9e411fd2a56"
+source = "git+https://github.com/bitwarden/sdk-internal?rev=4dc0f9cf5b4c6793ae193fd4317dcdd32905e24c#4dc0f9cf5b4c6793ae193fd4317dcdd32905e24c"
 dependencies = [
  "async-trait",
  "bitwarden-api-base",
@@ -3052,7 +3063,7 @@ dependencies = [
 [[package]]
 name = "bitwarden-api-key-connector"
 version = "4.0.0"
-source = "git+https://github.com/bitwarden/sdk-internal?rev=2b06afa3b3579af116cd60f83d65b9e411fd2a56#2b06afa3b3579af116cd60f83d65b9e411fd2a56"
+source = "git+https://github.com/bitwarden/sdk-internal?rev=4dc0f9cf5b4c6793ae193fd4317dcdd32905e24c#4dc0f9cf5b4c6793ae193fd4317dcdd32905e24c"
 dependencies = [
  "async-trait",
  "bitwarden-api-base",
@@ -3067,7 +3078,7 @@ dependencies = [
 [[package]]
 name = "bitwarden-auth"
 version = "4.0.0"
-source = "git+https://github.com/bitwarden/sdk-internal?rev=2b06afa3b3579af116cd60f83d65b9e411fd2a56#2b06afa3b3579af116cd60f83d65b9e411fd2a56"
+source = "git+https://github.com/bitwarden/sdk-internal?rev=4dc0f9cf5b4c6793ae193fd4317dcdd32905e24c#4dc0f9cf5b4c6793ae193fd4317dcdd32905e24c"
 dependencies = [
  "async-trait",
  "bitwarden-api-api",
@@ -3097,7 +3108,7 @@ dependencies = [
 [[package]]
 name = "bitwarden-collections"
 version = "4.0.0"
-source = "git+https://github.com/bitwarden/sdk-internal?rev=2b06afa3b3579af116cd60f83d65b9e411fd2a56#2b06afa3b3579af116cd60f83d65b9e411fd2a56"
+source = "git+https://github.com/bitwarden/sdk-internal?rev=4dc0f9cf5b4c6793ae193fd4317dcdd32905e24c#4dc0f9cf5b4c6793ae193fd4317dcdd32905e24c"
 dependencies = [
  "bitwarden-api-api",
  "bitwarden-core",
@@ -3114,7 +3125,7 @@ dependencies = [
 [[package]]
 name = "bitwarden-core"
 version = "4.0.0"
-source = "git+https://github.com/bitwarden/sdk-internal?rev=2b06afa3b3579af116cd60f83d65b9e411fd2a56#2b06afa3b3579af116cd60f83d65b9e411fd2a56"
+source = "git+https://github.com/bitwarden/sdk-internal?rev=4dc0f9cf5b4c6793ae193fd4317dcdd32905e24c#4dc0f9cf5b4c6793ae193fd4317dcdd32905e24c"
 dependencies = [
  "async-trait",
  "bitwarden-api-api",
@@ -3155,7 +3166,7 @@ dependencies = [
 [[package]]
 name = "bitwarden-core-macro"
 version = "4.0.0"
-source = "git+https://github.com/bitwarden/sdk-internal?rev=2b06afa3b3579af116cd60f83d65b9e411fd2a56#2b06afa3b3579af116cd60f83d65b9e411fd2a56"
+source = "git+https://github.com/bitwarden/sdk-internal?rev=4dc0f9cf5b4c6793ae193fd4317dcdd32905e24c#4dc0f9cf5b4c6793ae193fd4317dcdd32905e24c"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3165,55 +3176,76 @@ dependencies = [
 [[package]]
 name = "bitwarden-crypto"
 version = "4.0.0"
-source = "git+https://github.com/bitwarden/sdk-internal?rev=2b06afa3b3579af116cd60f83d65b9e411fd2a56#2b06afa3b3579af116cd60f83d65b9e411fd2a56"
+source = "git+https://github.com/bitwarden/sdk-internal?rev=4dc0f9cf5b4c6793ae193fd4317dcdd32905e24c#4dc0f9cf5b4c6793ae193fd4317dcdd32905e24c"
 dependencies = [
- "aes 0.9.4",
- "aes-gcm 0.11.1",
- "argon2 0.6.0-rc.8",
  "bitwarden-api-key-connector",
+ "bitwarden-crypto-primitives",
  "bitwarden-encoding",
  "bitwarden-error",
  "bitwarden-ffi",
  "bitwarden-logging",
  "bitwarden-random",
  "bitwarden-sensitive-value",
- "cbc 0.2.1",
- "chacha20poly1305",
+ "bitwarden-uuid",
  "ciborium",
  "coset",
- "ed25519-dalek",
  "hex",
- "hkdf 0.13.0",
- "hmac 0.13.0",
  "hybrid-array",
- "ml-dsa",
  "num-bigint 0.4.8",
  "num-traits",
- "pbkdf2 0.13.0",
  "rand 0.10.5",
  "rayon",
- "rsa",
  "schemars 1.2.3",
  "serde",
  "serde_bytes",
  "serde_repr",
- "sha1 0.11.0",
- "sha2 0.11.3",
  "subtle",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
  "typenum",
  "uuid",
- "xaes-256-gcm",
  "zeroize",
  "zeroizing-alloc",
 ]
 
 [[package]]
+name = "bitwarden-crypto-primitives"
+version = "4.0.0"
+source = "git+https://github.com/bitwarden/sdk-internal?rev=4dc0f9cf5b4c6793ae193fd4317dcdd32905e24c#4dc0f9cf5b4c6793ae193fd4317dcdd32905e24c"
+dependencies = [
+ "aes 0.9.4",
+ "aes-gcm 0.11.1",
+ "argon2 0.6.0",
+ "cbc 0.2.1",
+ "chacha20poly1305",
+ "curve25519-dalek",
+ "ed25519-dalek",
+ "getrandom 0.4.4",
+ "hkdf 0.13.0",
+ "hmac 0.13.0",
+ "ml-dsa",
+ "ml-kem",
+ "p256",
+ "p384",
+ "p521",
+ "pbkdf2 0.13.0",
+ "rand 0.10.5",
+ "rsa",
+ "sec1",
+ "sha1 0.11.0",
+ "sha2 0.11.3",
+ "sha3",
+ "subtle",
+ "thiserror 2.0.21",
+ "xaes-256-gcm",
+ "zeroize",
+]
+
+[[package]]
 name = "bitwarden-encoding"
 version = "4.0.0"
-source = "git+https://github.com/bitwarden/sdk-internal?rev=2b06afa3b3579af116cd60f83d65b9e411fd2a56#2b06afa3b3579af116cd60f83d65b9e411fd2a56"
+source = "git+https://github.com/bitwarden/sdk-internal?rev=4dc0f9cf5b4c6793ae193fd4317dcdd32905e24c#4dc0f9cf5b4c6793ae193fd4317dcdd32905e24c"
 dependencies = [
  "bitwarden-ffi",
  "data-encoding",
@@ -3225,7 +3257,7 @@ dependencies = [
 [[package]]
 name = "bitwarden-error"
 version = "4.0.0"
-source = "git+https://github.com/bitwarden/sdk-internal?rev=2b06afa3b3579af116cd60f83d65b9e411fd2a56#2b06afa3b3579af116cd60f83d65b9e411fd2a56"
+source = "git+https://github.com/bitwarden/sdk-internal?rev=4dc0f9cf5b4c6793ae193fd4317dcdd32905e24c#4dc0f9cf5b4c6793ae193fd4317dcdd32905e24c"
 dependencies = [
  "bitwarden-error-macro",
 ]
@@ -3233,7 +3265,7 @@ dependencies = [
 [[package]]
 name = "bitwarden-error-macro"
 version = "4.0.0"
-source = "git+https://github.com/bitwarden/sdk-internal?rev=2b06afa3b3579af116cd60f83d65b9e411fd2a56#2b06afa3b3579af116cd60f83d65b9e411fd2a56"
+source = "git+https://github.com/bitwarden/sdk-internal?rev=4dc0f9cf5b4c6793ae193fd4317dcdd32905e24c#4dc0f9cf5b4c6793ae193fd4317dcdd32905e24c"
 dependencies = [
  "darling 0.24.1",
  "proc-macro2",
@@ -3244,7 +3276,7 @@ dependencies = [
 [[package]]
 name = "bitwarden-ffi"
 version = "4.0.0"
-source = "git+https://github.com/bitwarden/sdk-internal?rev=2b06afa3b3579af116cd60f83d65b9e411fd2a56#2b06afa3b3579af116cd60f83d65b9e411fd2a56"
+source = "git+https://github.com/bitwarden/sdk-internal?rev=4dc0f9cf5b4c6793ae193fd4317dcdd32905e24c#4dc0f9cf5b4c6793ae193fd4317dcdd32905e24c"
 dependencies = [
  "bitwarden-ffi-macro",
 ]
@@ -3252,7 +3284,7 @@ dependencies = [
 [[package]]
 name = "bitwarden-ffi-macro"
 version = "4.0.0"
-source = "git+https://github.com/bitwarden/sdk-internal?rev=2b06afa3b3579af116cd60f83d65b9e411fd2a56#2b06afa3b3579af116cd60f83d65b9e411fd2a56"
+source = "git+https://github.com/bitwarden/sdk-internal?rev=4dc0f9cf5b4c6793ae193fd4317dcdd32905e24c#4dc0f9cf5b4c6793ae193fd4317dcdd32905e24c"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3262,7 +3294,7 @@ dependencies = [
 [[package]]
 name = "bitwarden-logging"
 version = "4.0.0"
-source = "git+https://github.com/bitwarden/sdk-internal?rev=2b06afa3b3579af116cd60f83d65b9e411fd2a56#2b06afa3b3579af116cd60f83d65b9e411fd2a56"
+source = "git+https://github.com/bitwarden/sdk-internal?rev=4dc0f9cf5b4c6793ae193fd4317dcdd32905e24c#4dc0f9cf5b4c6793ae193fd4317dcdd32905e24c"
 dependencies = [
  "bitwarden-ffi",
  "bitwarden-logging-macro",
@@ -3276,7 +3308,7 @@ dependencies = [
 [[package]]
 name = "bitwarden-logging-macro"
 version = "4.0.0"
-source = "git+https://github.com/bitwarden/sdk-internal?rev=2b06afa3b3579af116cd60f83d65b9e411fd2a56#2b06afa3b3579af116cd60f83d65b9e411fd2a56"
+source = "git+https://github.com/bitwarden/sdk-internal?rev=4dc0f9cf5b4c6793ae193fd4317dcdd32905e24c#4dc0f9cf5b4c6793ae193fd4317dcdd32905e24c"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3286,7 +3318,7 @@ dependencies = [
 [[package]]
 name = "bitwarden-managed-settings-types"
 version = "4.0.0"
-source = "git+https://github.com/bitwarden/sdk-internal?rev=2b06afa3b3579af116cd60f83d65b9e411fd2a56#2b06afa3b3579af116cd60f83d65b9e411fd2a56"
+source = "git+https://github.com/bitwarden/sdk-internal?rev=4dc0f9cf5b4c6793ae193fd4317dcdd32905e24c#4dc0f9cf5b4c6793ae193fd4317dcdd32905e24c"
 dependencies = [
  "bitwarden-error",
  "bitwarden-ffi",
@@ -3298,7 +3330,7 @@ dependencies = [
 [[package]]
 name = "bitwarden-organizations"
 version = "4.0.0"
-source = "git+https://github.com/bitwarden/sdk-internal?rev=2b06afa3b3579af116cd60f83d65b9e411fd2a56#2b06afa3b3579af116cd60f83d65b9e411fd2a56"
+source = "git+https://github.com/bitwarden/sdk-internal?rev=4dc0f9cf5b4c6793ae193fd4317dcdd32905e24c#4dc0f9cf5b4c6793ae193fd4317dcdd32905e24c"
 dependencies = [
  "bitwarden-core",
  "bitwarden-crypto",
@@ -3314,7 +3346,7 @@ dependencies = [
 [[package]]
 name = "bitwarden-policies"
 version = "4.0.0"
-source = "git+https://github.com/bitwarden/sdk-internal?rev=2b06afa3b3579af116cd60f83d65b9e411fd2a56#2b06afa3b3579af116cd60f83d65b9e411fd2a56"
+source = "git+https://github.com/bitwarden/sdk-internal?rev=4dc0f9cf5b4c6793ae193fd4317dcdd32905e24c#4dc0f9cf5b4c6793ae193fd4317dcdd32905e24c"
 dependencies = [
  "async-trait",
  "bitwarden-api-api",
@@ -3336,8 +3368,9 @@ dependencies = [
 [[package]]
 name = "bitwarden-random"
 version = "4.0.0"
-source = "git+https://github.com/bitwarden/sdk-internal?rev=2b06afa3b3579af116cd60f83d65b9e411fd2a56#2b06afa3b3579af116cd60f83d65b9e411fd2a56"
+source = "git+https://github.com/bitwarden/sdk-internal?rev=4dc0f9cf5b4c6793ae193fd4317dcdd32905e24c#4dc0f9cf5b4c6793ae193fd4317dcdd32905e24c"
 dependencies = [
+ "bitwarden-crypto-primitives",
  "bitwarden-error",
  "bitwarden-ffi",
  "rand 0.10.5",
@@ -3348,7 +3381,7 @@ dependencies = [
 [[package]]
 name = "bitwarden-send"
 version = "4.0.0"
-source = "git+https://github.com/bitwarden/sdk-internal?rev=2b06afa3b3579af116cd60f83d65b9e411fd2a56#2b06afa3b3579af116cd60f83d65b9e411fd2a56"
+source = "git+https://github.com/bitwarden/sdk-internal?rev=4dc0f9cf5b4c6793ae193fd4317dcdd32905e24c#4dc0f9cf5b4c6793ae193fd4317dcdd32905e24c"
 dependencies = [
  "async-trait",
  "bitwarden-api-api",
@@ -3356,6 +3389,7 @@ dependencies = [
  "bitwarden-auth",
  "bitwarden-core",
  "bitwarden-crypto",
+ "bitwarden-crypto-primitives",
  "bitwarden-encoding",
  "bitwarden-error",
  "bitwarden-ffi",
@@ -3369,7 +3403,6 @@ dependencies = [
  "serde_bytes",
  "serde_json",
  "serde_repr",
- "sha2 0.11.3",
  "thiserror 2.0.21",
  "tracing",
  "uuid",
@@ -3379,7 +3412,7 @@ dependencies = [
 [[package]]
 name = "bitwarden-sensitive-value"
 version = "4.0.0"
-source = "git+https://github.com/bitwarden/sdk-internal?rev=2b06afa3b3579af116cd60f83d65b9e411fd2a56#2b06afa3b3579af116cd60f83d65b9e411fd2a56"
+source = "git+https://github.com/bitwarden/sdk-internal?rev=4dc0f9cf5b4c6793ae193fd4317dcdd32905e24c#4dc0f9cf5b4c6793ae193fd4317dcdd32905e24c"
 dependencies = [
  "bitwarden-ffi",
  "serde",
@@ -3388,21 +3421,19 @@ dependencies = [
 [[package]]
 name = "bitwarden-ssh"
 version = "4.0.0"
-source = "git+https://github.com/bitwarden/sdk-internal?rev=2b06afa3b3579af116cd60f83d65b9e411fd2a56#2b06afa3b3579af116cd60f83d65b9e411fd2a56"
+source = "git+https://github.com/bitwarden/sdk-internal?rev=4dc0f9cf5b4c6793ae193fd4317dcdd32905e24c#4dc0f9cf5b4c6793ae193fd4317dcdd32905e24c"
 dependencies = [
+ "bitwarden-crypto-primitives",
  "bitwarden-error",
  "bitwarden-ffi",
  "bitwarden-random",
  "block-padding 0.4.2",
  "ed25519",
- "ed25519-dalek",
- "p256",
  "p384",
  "p521",
  "pem-rfc7468 1.0.0",
  "pkcs8",
  "rand 0.10.5",
- "rsa",
  "serde",
  "ssh-cipher",
  "ssh-key",
@@ -3412,7 +3443,7 @@ dependencies = [
 [[package]]
 name = "bitwarden-state"
 version = "4.0.0"
-source = "git+https://github.com/bitwarden/sdk-internal?rev=2b06afa3b3579af116cd60f83d65b9e411fd2a56#2b06afa3b3579af116cd60f83d65b9e411fd2a56"
+source = "git+https://github.com/bitwarden/sdk-internal?rev=4dc0f9cf5b4c6793ae193fd4317dcdd32905e24c#4dc0f9cf5b4c6793ae193fd4317dcdd32905e24c"
 dependencies = [
  "async-trait",
  "bitwarden-error",
@@ -3432,7 +3463,7 @@ dependencies = [
 [[package]]
 name = "bitwarden-state-bridge-macro"
 version = "4.0.0"
-source = "git+https://github.com/bitwarden/sdk-internal?rev=2b06afa3b3579af116cd60f83d65b9e411fd2a56#2b06afa3b3579af116cd60f83d65b9e411fd2a56"
+source = "git+https://github.com/bitwarden/sdk-internal?rev=4dc0f9cf5b4c6793ae193fd4317dcdd32905e24c#4dc0f9cf5b4c6793ae193fd4317dcdd32905e24c"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3442,7 +3473,7 @@ dependencies = [
 [[package]]
 name = "bitwarden-sync"
 version = "4.0.0"
-source = "git+https://github.com/bitwarden/sdk-internal?rev=2b06afa3b3579af116cd60f83d65b9e411fd2a56#2b06afa3b3579af116cd60f83d65b9e411fd2a56"
+source = "git+https://github.com/bitwarden/sdk-internal?rev=4dc0f9cf5b4c6793ae193fd4317dcdd32905e24c#4dc0f9cf5b4c6793ae193fd4317dcdd32905e24c"
 dependencies = [
  "async-trait",
  "bitwarden-api-api",
@@ -3458,7 +3489,7 @@ dependencies = [
 [[package]]
 name = "bitwarden-threading"
 version = "4.0.0"
-source = "git+https://github.com/bitwarden/sdk-internal?rev=2b06afa3b3579af116cd60f83d65b9e411fd2a56#2b06afa3b3579af116cd60f83d65b9e411fd2a56"
+source = "git+https://github.com/bitwarden/sdk-internal?rev=4dc0f9cf5b4c6793ae193fd4317dcdd32905e24c#4dc0f9cf5b4c6793ae193fd4317dcdd32905e24c"
 dependencies = [
  "bitwarden-error",
  "bitwarden-ffi",
@@ -3472,15 +3503,18 @@ dependencies = [
 [[package]]
 name = "bitwarden-uuid"
 version = "4.0.0"
-source = "git+https://github.com/bitwarden/sdk-internal?rev=2b06afa3b3579af116cd60f83d65b9e411fd2a56#2b06afa3b3579af116cd60f83d65b9e411fd2a56"
+source = "git+https://github.com/bitwarden/sdk-internal?rev=4dc0f9cf5b4c6793ae193fd4317dcdd32905e24c#4dc0f9cf5b4c6793ae193fd4317dcdd32905e24c"
 dependencies = [
+ "bitwarden-ffi",
  "bitwarden-uuid-macro",
+ "serde",
+ "uuid",
 ]
 
 [[package]]
 name = "bitwarden-uuid-macro"
 version = "4.0.0"
-source = "git+https://github.com/bitwarden/sdk-internal?rev=2b06afa3b3579af116cd60f83d65b9e411fd2a56#2b06afa3b3579af116cd60f83d65b9e411fd2a56"
+source = "git+https://github.com/bitwarden/sdk-internal?rev=4dc0f9cf5b4c6793ae193fd4317dcdd32905e24c#4dc0f9cf5b4c6793ae193fd4317dcdd32905e24c"
 dependencies = [
  "quote",
  "syn 2.0.119",
@@ -3489,7 +3523,7 @@ dependencies = [
 [[package]]
 name = "bitwarden-vault"
 version = "4.0.0"
-source = "git+https://github.com/bitwarden/sdk-internal?rev=2b06afa3b3579af116cd60f83d65b9e411fd2a56#2b06afa3b3579af116cd60f83d65b9e411fd2a56"
+source = "git+https://github.com/bitwarden/sdk-internal?rev=4dc0f9cf5b4c6793ae193fd4317dcdd32905e24c#4dc0f9cf5b4c6793ae193fd4317dcdd32905e24c"
 dependencies = [
  "async-trait",
  "bitwarden-api-api",
@@ -3497,6 +3531,7 @@ dependencies = [
  "bitwarden-collections",
  "bitwarden-core",
  "bitwarden-crypto",
+ "bitwarden-crypto-primitives",
  "bitwarden-encoding",
  "bitwarden-error",
  "bitwarden-ffi",
@@ -3508,15 +3543,12 @@ dependencies = [
  "chrono",
  "data-encoding",
  "futures",
- "hmac 0.13.0",
  "percent-encoding",
  "reqwest 0.13.5",
  "serde",
  "serde_json",
  "serde_repr",
  "serde_with",
- "sha1 0.11.0",
- "sha2 0.11.3",
  "subtle",
  "thiserror 2.0.21",
  "tokio",
@@ -4250,7 +4282,7 @@ dependencies = [
  "cad-kernel",
  "regex",
  "rstar 0.14.0",
- "rustix 1.1.5",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
  "walkdir",
@@ -4475,7 +4507,7 @@ dependencies = [
  "io-lifetimes 3.0.2",
  "ipnet",
  "maybe-owned",
- "rustix 1.1.5",
+ "rustix 1.1.6",
  "rustix-linux-procfs",
  "windows-sys 0.61.2",
  "winx",
@@ -4490,7 +4522,7 @@ dependencies = [
  "cap-primitives",
  "io-extras",
  "io-lifetimes 3.0.2",
- "rustix 1.1.5",
+ "rustix 1.1.6",
 ]
 
 [[package]]
@@ -5151,7 +5183,7 @@ version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "af491d569909a7e4dee0ad7db7f5341fef5c614d5b8ec8cf765732aba3cff681"
 dependencies = [
- "unicode-width 0.1.14",
+ "unicode-width 0.2.3",
 ]
 
 [[package]]
@@ -5217,7 +5249,7 @@ version = "3.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "faf9468729b8cbcea668e36183cb69d317348c2e08e994829fb56ebfdfbaac34"
 dependencies = [
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5825,7 +5857,7 @@ dependencies = [
  "futures-core",
  "mio",
  "parking_lot 0.12.5",
- "rustix 1.1.5",
+ "rustix 1.1.6",
  "signal-hook 0.3.18",
  "signal-hook-mio",
  "winapi",
@@ -6671,7 +6703,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c54e03a951783e8b327515db3f2a2fd0e3bed362a96b066f341ce66ed49b4ead"
 dependencies = [
  "data-encoding",
- "syn 1.0.109",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -7482,7 +7514,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users 0.5.3",
- "windows-sys 0.59.0",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -7836,7 +7868,7 @@ dependencies = [
  "drm-ffi",
  "drm-fourcc",
  "libc",
- "rustix 1.1.5",
+ "rustix 1.1.6",
 ]
 
 [[package]]
@@ -7846,7 +7878,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "51a91c9b32ac4e8105dec255e849e0d66e27d7c34d184364fb93e469db08f690"
 dependencies = [
  "drm-sys",
- "rustix 1.1.5",
+ "rustix 1.1.6",
 ]
 
 [[package]]
@@ -8437,7 +8469,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -9873,8 +9905,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7faf4684e58845f735514afb09ff7404ab7c26faf9f4d84dbc783a691256ee07"
 dependencies = [
  "io-lifetimes 2.0.4",
- "rustix 1.1.5",
- "windows-sys 0.59.0",
+ "rustix 1.1.6",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -10459,16 +10491,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "generic-array"
-version = "1.4.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "337d46834ee672ab3e48caca2cb0c78cc174fb12b3a68d0d88f99a0519a5e36e"
-dependencies = [
- "rustversion",
- "typenum",
-]
-
-[[package]]
 name = "generic_singleton"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10639,7 +10661,7 @@ version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1bd49230192a3797a9a4d6abe9b3eed6f7fa4c8a8a4947977c6f80025f92cbd8"
 dependencies = [
- "rustix 1.1.5",
+ "rustix 1.1.6",
  "windows-link 0.2.1",
 ]
 
@@ -10806,7 +10828,7 @@ dependencies = [
  "gobject-sys 0.22.9",
  "libc",
  "system-deps 9.0.1",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -11118,7 +11140,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "23347fa4a29a440eebf045d0bc21da465c0dc70434c2a4bcdfcc658f16c9e27e"
 dependencies = [
  "bstr 1.14.0",
- "hashbrown 0.15.5",
+ "hashbrown 0.17.2",
 ]
 
 [[package]]
@@ -11146,7 +11168,7 @@ dependencies = [
  "itoa 1.0.19",
  "libc",
  "memmap2",
- "rustix 1.1.5",
+ "rustix 1.1.6",
  "smallvec",
 ]
 
@@ -13353,7 +13375,7 @@ dependencies = [
  "js-sys",
  "log",
  "wasm-bindgen",
- "windows-core 0.61.2",
+ "windows-core 0.62.2",
 ]
 
 [[package]]
@@ -14122,7 +14144,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "174362052ac8354d7e0c8be593872c476f204f83e6c4987d9ba760a3d801de26"
 dependencies = [
  "io-lifetimes 3.0.2",
- "windows-sys 0.59.0",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -16536,7 +16558,7 @@ dependencies = [
  "libc",
  "libspa-sys",
  "nom 8.0.0",
- "rustix 1.1.5",
+ "rustix 1.1.6",
  "system-deps 7.0.8",
 ]
 
@@ -16574,7 +16596,7 @@ dependencies = [
  "image",
  "khronos-egl",
  "memmap2",
- "rustix 1.1.5",
+ "rustix 1.1.6",
  "thiserror 2.0.21",
  "tracing",
  "wayland-backend",
@@ -16720,7 +16742,7 @@ dependencies = [
  "byteorder",
  "cc",
  "libc",
- "rustix 1.1.5",
+ "rustix 1.1.6",
  "windows 0.62.2",
 ]
 
@@ -17244,7 +17266,7 @@ dependencies = [
  "robust",
  "rstar 0.14.0",
  "rustc-hash 2.1.5",
- "rustix 1.1.5",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -19033,7 +19055,7 @@ dependencies = [
  "ahash",
  "cap-std",
  "monty-types",
- "rustix 1.1.5",
+ "rustix 1.1.6",
 ]
 
 [[package]]
@@ -20024,7 +20046,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b577e2d69827c4740cba2b52efaad1c4cc7c73042860b199710b3575c68438d"
 dependencies = [
  "bytecount",
- "memchr 1.0.2",
+ "memchr 2.8.4",
  "nom 8.0.0",
 ]
 
@@ -20198,7 +20220,7 @@ version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -20399,7 +20421,7 @@ version = "5.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "51e219e79014df21a225b1860a479e2dcd7cbd9130f4defd4bd0e191ea31d67d"
 dependencies = [
- "base64 0.21.7",
+ "base64 0.22.1",
  "chrono",
  "getrandom 0.2.17",
  "http",
@@ -21558,7 +21580,7 @@ dependencies = [
  "once_cell",
  "percent-encoding",
  "rustc-hash 2.1.5",
- "rustix 1.1.5",
+ "rustix 1.1.6",
  "self_cell",
  "serde",
  "serde_json",
@@ -22550,12 +22572,12 @@ dependencies = [
  "nom 7.1.3",
  "once_cell",
  "postcard",
- "quick-xml 0.36.2",
+ "quick-xml 0.41.0",
  "regex",
  "regex-cache",
  "serde",
  "serde_derive",
- "strum 0.26.3",
+ "strum 0.27.2",
  "thiserror 2.0.21",
 ]
 
@@ -22645,7 +22667,7 @@ dependencies = [
  "libspa",
  "libspa-sys",
  "pipewire-sys",
- "rustix 1.1.5",
+ "rustix 1.1.6",
 ]
 
 [[package]]
@@ -22670,9 +22692,9 @@ dependencies = [
 
 [[package]]
 name = "pkcs1"
-version = "0.8.0-rc.4"
+version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "986d2e952779af96ea048f160fd9194e1751b4faea78bcf3ceb456efe008088e"
+checksum = "6250dd7321adbe93d12b750aee0ced159fd13e77f625edcdf1cb6f83cd99f650"
 dependencies = [
  "der 0.8.3",
  "spki 0.8.1",
@@ -22864,7 +22886,7 @@ dependencies = [
  "concurrent-queue",
  "hermit-abi",
  "pin-project-lite",
- "rustix 1.1.5",
+ "rustix 1.1.6",
  "windows-sys 0.101.0",
 ]
 
@@ -23387,7 +23409,7 @@ dependencies = [
  "chrono",
  "flate2",
  "procfs-core",
- "rustix 1.1.5",
+ "rustix 1.1.6",
 ]
 
 [[package]]
@@ -23426,7 +23448,7 @@ dependencies = [
  "geographiclib-rs",
  "proj-epsg-format",
  "rayon",
- "rustix 1.1.5",
+ "rustix 1.1.6",
  "sha2 0.10.9",
  "smallvec",
  "thiserror 2.0.21",
@@ -23467,7 +23489,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "03da047801ff44bb6a4d407d4860c05fd70bb81714e6b2f3812603d5b145b042"
 dependencies = [
  "heck 0.5.0",
- "itertools 0.11.0",
+ "itertools 0.14.0",
  "log",
  "multimap",
  "petgraph 0.8.3",
@@ -23488,7 +23510,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ad9c5423459fa2f729b8d9235fab810aa29628b171467744fc86d21460ad70d"
 dependencies = [
  "anyhow",
- "itertools 0.11.0",
+ "itertools 0.15.0",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
@@ -23974,7 +23996,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -24514,8 +24536,8 @@ checksum = "667833429ba2d8b9127d5055883ca41a217bf65e23defcd552e33919919f3af6"
 dependencies = [
  "cfg-if",
  "libc",
- "rustix 1.1.5",
- "windows-sys 0.59.0",
+ "rustix 1.1.6",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -24594,7 +24616,7 @@ checksum = "4b967ec6489a42067a20724f11987bb96178ea796873cbe1afd25fb93ee6f85f"
 dependencies = [
  "enumflags2",
  "log",
- "rustix 1.1.5",
+ "rustix 1.1.6",
 ]
 
 [[package]]
@@ -25274,14 +25296,16 @@ dependencies = [
 
 [[package]]
 name = "rsa"
-version = "0.10.0-rc.18"
+version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "30b2aa4ba0d89f73d1e332df05be0eeab8840351c36ca5654341dfdb57bb3caf"
+checksum = "23e77fd77e0dea28b3011fd62d15445b7de7959333b0276d930e03be0f755699"
 dependencies = [
  "const-oid 0.10.3",
  "crypto-bigint",
+ "crypto-common 0.2.2",
  "crypto-primes",
  "digest 0.11.3",
+ "hmac 0.13.0",
  "pkcs1",
  "pkcs8",
  "rand_core 0.10.1",
@@ -25765,9 +25789,9 @@ dependencies = [
 
 [[package]]
 name = "russh"
-version = "0.65.1"
+version = "0.66.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "94be3d86c71b9ed220a675c405e35c7a02565a009bf8da2e9cc13a700320a5c5"
+checksum = "25af06e8bdcf60aef54e1aae1f26aa586eabdd7692c5167e15f7d5906c9963ec"
 dependencies = [
  "aes 0.9.4",
  "aws-lc-rs",
@@ -25790,7 +25814,6 @@ dependencies = [
  "enum_dispatch",
  "flate2",
  "futures",
- "generic-array 1.4.5",
  "getrandom 0.4.4",
  "ghash 0.6.0",
  "hex-literal",
@@ -25836,9 +25859,9 @@ dependencies = [
 
 [[package]]
 name = "russh-cryptovec"
-version = "0.62.0"
+version = "0.66.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3aec6cb630dbe85d72ffd7bcd95f07e1bd69f9f270ee8adfa1afe443a6331438"
+checksum = "d5f36f9894959e0e6a49b09c20acbb77edcf651d34640925c934bd21ff1b13d6"
 dependencies = [
  "log",
  "nix 0.31.4",
@@ -25848,14 +25871,14 @@ dependencies = [
 
 [[package]]
 name = "russh-util"
-version = "0.52.0"
+version = "0.66.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "668424a5dde0bcb45b55ba7de8476b93831b4aa2fa6947e145f3b053e22c60b6"
+checksum = "39f57502a1b07a682f5591d8b3d89cccbd88c7d0984cc777d5f12295cad55603"
 dependencies = [
- "chrono",
  "tokio",
  "wasm-bindgen",
  "wasm-bindgen-futures",
+ "web-time",
 ]
 
 [[package]]
@@ -25959,15 +25982,15 @@ dependencies = [
 
 [[package]]
 name = "rustix"
-version = "1.1.5"
+version = "1.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "891efababe418670775f199f0d233d84843c227a0949a883ce15b37c78d6629d"
+checksum = "e5e76742e5294153d4dde1207dbec5bdd81eef6fabdc0d2118babadabfd858aa"
 dependencies = [
  "bitflags 2.13.2",
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -25977,7 +26000,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2fc84bf7e9aa16c4f2c758f27412dc9841341e16aa682d9c7ac308fe3ee12056"
 dependencies = [
  "once_cell",
- "rustix 1.1.5",
+ "rustix 1.1.6",
 ]
 
 [[package]]
@@ -26057,7 +26080,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs 1.0.12",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -27047,7 +27070,7 @@ checksum = "609c5606d9d357b26e4ee1a7a01beac396628d0fa01ebbade2a09cefb88e65af"
 dependencies = [
  "fastrand",
  "tempfile",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -27113,7 +27136,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "969cde0349344dbbf58b5f9badbfb8f806db13969364eb8007c057ef687007d9"
 dependencies = [
  "annotate-snippets 0.12.18",
- "base64 0.21.7",
+ "base64 0.23.1",
  "encoding_rs_io",
  "granit-parser",
  "nohash-hasher",
@@ -27622,7 +27645,7 @@ version = "2.25.5"
 dependencies = [
  "anyhow",
  "arc-swap",
- "argon2 0.6.0-rc.8",
+ "argon2 0.6.0",
  "async-trait",
  "axum",
  "bytes",
@@ -28232,8 +28255,9 @@ dependencies = [
 
 [[package]]
 name = "slack-morphism"
-version = "2.31.1"
-source = "git+https://github.com/skymoore/slack-morphism-rust?rev=d207bb5b9db990a611b1552242c1be48ef0cf76a#d207bb5b9db990a611b1552242c1be48ef0cf76a"
+version = "2.35.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dcc01498cfef53e348d81ec44459e4ec4a94445809255efd7bb0b9bb2fd368b6"
 dependencies = [
  "async-recursion",
  "async-trait",
@@ -28249,7 +28273,7 @@ dependencies = [
  "hyper",
  "hyper-rustls",
  "hyper-util",
- "jiff 0.2.46",
+ "jiff 1.1.1",
  "lazy_static",
  "mime",
  "mime_guess",
@@ -28838,9 +28862,9 @@ dependencies = [
 
 [[package]]
 name = "ssh-cipher"
-version = "0.3.0"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d801accda99469cde6d73da741422610fdf6508a72d9a69d1b55cb241c720597"
+checksum = "42f7ada35b05fb4161cf275217828f28a54a3969e6b9abcac53a7d2c3c2a3e19"
 dependencies = [
  "aead 0.6.1",
  "aes 0.9.4",
@@ -28855,10 +28879,21 @@ dependencies = [
 ]
 
 [[package]]
-name = "ssh-encoding"
-version = "0.3.0"
+name = "ssh-derive"
+version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7b54d0ed0498daf3f78d82e00e28c8eec9d75a067c4cfbcc7a0f7d0f4077749e"
+checksum = "1f3ee6c86c2c0ca12fb0d6e0ab534b17fb477ea4a9c80444b5c029f801b925fe"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
+name = "ssh-encoding"
+version = "0.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9e3fce4dfaa4d4a2ea59d9d7deb463460fb8c0419acd0ca8614578c737fd219f"
 dependencies = [
  "base64ct",
  "bytes",
@@ -28866,21 +28901,24 @@ dependencies = [
  "ctutils",
  "digest 0.11.3",
  "pem-rfc7468 1.0.0",
+ "ssh-derive",
  "zeroize",
 ]
 
 [[package]]
 name = "ssh-key"
-version = "0.7.0-rc.11"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f9a32fae177b74a22aa9c5b01bf7e68b33545be32d9e381e248058d2adc15ce3"
+checksum = "f6bea0e1abf950d9a4512167530a3610fedd97c2c818ef5e14063ee2a4655a27"
 dependencies = [
- "argon2 0.6.0-rc.8",
+ "argon2 0.6.0",
  "bcrypt-pbkdf",
  "ctutils",
+ "curve25519-dalek",
  "ed25519-dalek",
  "hex",
  "hmac 0.13.0",
+ "ml-dsa",
  "p256",
  "p384",
  "p521",
@@ -30511,8 +30549,8 @@ dependencies = [
  "fastrand",
  "getrandom 0.4.4",
  "once_cell",
- "rustix 1.1.5",
- "windows-sys 0.59.0",
+ "rustix 1.1.6",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -30595,8 +30633,8 @@ version = "0.4.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "230a1b821ccbd75b185820a1f1ff7b14d21da1e442e22c0863ea5f08771a8874"
 dependencies = [
- "rustix 1.1.5",
- "windows-sys 0.59.0",
+ "rustix 1.1.6",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -33265,7 +33303,7 @@ dependencies = [
  "num-traits",
  "os_display",
  "rustc-hash 2.1.5",
- "rustix 1.1.5",
+ "rustix 1.1.6",
  "thiserror 2.0.21",
  "unic-langid",
  "unit-prefix",
@@ -34061,7 +34099,7 @@ checksum = "38a91b4eaddff87b1cd1074985e3713da4af2c49742d1b356b2c01670a67a078"
 dependencies = [
  "cc",
  "downcast-rs 1.2.1",
- "rustix 1.1.5",
+ "rustix 1.1.6",
  "scoped-tls",
  "smallvec",
  "wayland-sys",
@@ -34074,7 +34112,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3c36a0f861ad76d0901f2800b46321410d9f73f2ea88aac0650d86c32688073"
 dependencies = [
  "bitflags 2.13.2",
- "rustix 1.1.5",
+ "rustix 1.1.6",
  "wayland-backend",
  "wayland-scanner",
 ]
@@ -34136,7 +34174,7 @@ checksum = "0dde9c29be0f723a573977de51ee455bf3dfa03652730a74f9dd3b337e374d75"
 dependencies = [
  "bitflags 2.13.2",
  "downcast-rs 1.2.1",
- "rustix 1.1.5",
+ "rustix 1.1.6",
  "wayland-backend",
  "wayland-scanner",
 ]
@@ -34808,7 +34846,7 @@ checksum = "24d643ce3fd3e5b54854602a080f34fb10ab75e0b813ee32d00ca2b44fa74762"
 dependencies = [
  "either",
  "env_home",
- "rustix 1.1.5",
+ "rustix 1.1.6",
  "winsafe",
 ]
 
@@ -34944,7 +34982,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -35760,7 +35798,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d6f32a0ff4a9f6f01231eb2059cc85479330739333e0e58cadf03b6af2cca10"
 dependencies = [
  "cfg-if",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -35823,7 +35861,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "18e241e21bf0690cf99541caedf959c02c24f36f0bafec8f142ed4e6505ba774"
 dependencies = [
  "bitflags 2.13.2",
- "windows-sys 0.59.0",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -35899,8 +35937,8 @@ dependencies = [
  "log",
  "serde",
  "thiserror 2.0.21",
- "windows 0.61.3",
- "windows-core 0.61.2",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
 ]
 
 [[package]]
@@ -36127,7 +36165,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9993aa5be5a26815fe2c3eacfc1fde061fc1a1f094bf1ad2a18bf9c495dd7414"
 dependencies = [
  "gethostname",
- "rustix 1.1.5",
+ "rustix 1.1.6",
  "x11rb-protocol 0.13.2",
 ]
 
@@ -36138,7 +36176,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5a8885a854a8bfdf87a301e53e41b17c5f8f33639903131338b997b1eb614f44"
 dependencies = [
  "gethostname",
- "rustix 1.1.5",
+ "rustix 1.1.6",
  "x11rb-protocol 0.14.0",
 ]
 
@@ -36208,9 +36246,9 @@ dependencies = [
 
 [[package]]
 name = "xaes-256-gcm"
-version = "0.1.0-rc.3"
+version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0efddf28e82b0708d683ea8383665f65d5de10b758cefedc238a4f9a89a33ae9"
+checksum = "bc0e35bc669c7ce781caf52f51a1e672237825014c7a8cbb1292e194800d97fe"
 dependencies = [
  "aead 0.6.1",
  "aead-stream",
@@ -36226,7 +36264,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32e45ad4206f6d2479085147f02bc2ef834ac85886624a23575ae137c8aa8156"
 dependencies = [
  "libc",
- "rustix 1.1.5",
+ "rustix 1.1.6",
 ]
 
 [[package]]
@@ -36814,7 +36852,7 @@ dependencies = [
  "hex",
  "libc",
  "ordered-stream",
- "rustix 1.1.5",
+ "rustix 1.1.6",
  "serde",
  "serde_repr",
  "tracing",
