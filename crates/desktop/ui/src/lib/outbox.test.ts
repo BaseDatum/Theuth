@@ -12,12 +12,25 @@ const connected = (state: 'open' | 'reconnecting') => {
 beforeEach(() => useOutbox.setState({ held: [] }))
 afterEach(() => vi.restoreAllMocks())
 
-test('nothing is held while the connection is open, on a cold start, or on a closed client', () => {
+test('nothing is held while the connection is open or closed; connecting on cold launch holds until open', async () => {
   expect(hold(connected('open'), { key: 'a', text: 'x' })).toBeNull()
-  expect(hold(createConnection(), { key: 'a', text: 'x' })).toBeNull()
   const closed = connected('open')
   closed.getState().setConnState('closed')
   expect(hold(closed, { key: 'a', text: 'x' })).toBeNull()
+  expect(useOutbox.getState().held).toEqual([])
+
+  // Cold launch (`info: null`, `state: 'connecting'`): writes queue and flush once open.
+  const cold = createConnection()
+  const held = hold(cold, { key: 's1', text: 'hello on cold launch' })!
+  expect(held).not.toBeNull()
+  expect(useOutbox.getState().held.map((h) => h.text)).toEqual(['hello on cold launch'])
+  let released = false
+  void held.ready.then(() => { released = true })
+  await Promise.resolve()
+  expect(released).toBe(false)
+  cold.getState().setConnState('open')
+  await held.ready
+  expect(released).toBe(true)
   expect(useOutbox.getState().held).toEqual([])
 })
 
