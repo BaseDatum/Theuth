@@ -1,0 +1,267 @@
+/* Design 251 §7 lane 3: the guest page's own stylesheet. The theuth palette and shadcn aliases are the app's
+   (`src/styles.css`, copied as the MCP App sheet does); Tailwind scans only what the guest bundle renders. No external
+   URL anywhere: the chat host's CSP allows `self` and `data:` only. */
+@layer theme, base, openui, components, utilities;
+@import "tailwindcss" source(none);
+@source ".";
+@source "../mcp-app/shims";
+@source "../components/chat/surface";
+@source "../components/chat/Mermaid.tsx";
+@source "../components/chat/disclosure.tsx";
+@source "../components/apps";
+@source "../components/ui/badge.tsx";
+@source "../components/ui/button.tsx";
+@source "../components/ui/collapsible.tsx";
+@source "../components/ui/separator.tsx";
+@source "../components/ui/tabs.tsx";
+@source "../lib/diagram";
+@source "../../node_modules/streamdown/dist/*.js";
+
+@custom-variant dark (&:is(.dark *));
+@custom-variant outside-openui (&:not([data-streamdown="openui"], [data-streamdown="openui"] *));
+
+/* theuth palette: warm ink on bone (docs/design/25-desktop.md §2.4). No pure #000/#FFF; accents are
+   mineral (Egyptian blue, malachite, faience, carnelian). Status washes are the status colour at low alpha. */
+:root {
+  color-scheme: light;
+  --bg-page: #e8dcc8; /* bone */
+  --bg-layer-1: #f3eadf; /* bone-2: raised surface */
+  --bg-layer-2: #d4c4a8; /* limestone: hover wash */
+  --bg-layer-3: #c9b48a; /* papyrus: secondary fills, code well */
+  --bg-elevated: #f3eadf;
+  --fg-primary: #1a1612; /* soot */
+  --fg-secondary: #6b5e4f; /* ash */
+  --fg-tertiary: #8f7f6a; /* dust */
+  --fg-inverse: #e8dcc8;
+  --fg-accent: #1d5f82; /* Egyptian blue */
+  --fg-accent-hover: #154863; /* Egyptian blue, dim */
+  --border-subtle: #d4c4a880;
+  --border-default: #d4c4a8; /* limestone */
+  --border-strong: #c9b48a; /* papyrus */
+  --status-danger-bg: #8f2f1f1f;
+  --status-danger-border: #8f2f1f;
+  --status-danger-fg: #8f2f1f; /* carnelian: the logo's pen bar */
+  --status-info-bg: #3d6b661f;
+  --status-info-border: #3d6b66;
+  --status-info-fg: #3d6b66; /* faience */
+  --status-success-bg: #265c471f;
+  --status-success-border: #265c47;
+  --status-success-fg: #265c47; /* malachite */
+  --status-warning-bg: #1d5f821f;
+  --status-warning-border: #1d5f82;
+  --status-warning-fg: #1d5f82; /* Egyptian blue: soft, informational cautions; risk is carnelian */
+  --share-amber: #a86b14; /* warm amber for public-share pill & pending webhook approvals */
+  --sidebar: #f3eadf;
+  /* project icon palette (25 §2.4 as-built): mineral hues, ≥3:1 on --sidebar. `ochre` is a legacy key: Egyptian blue. */
+  --project-ochre: #1d5f82;
+  --project-carnelian: #8f2f1f;
+  --project-malachite: #265c47;
+  --project-faience: #3d6b66;
+  --project-lapis: #3c5a86;
+  --project-nile: #6b7a24;
+  --project-umber: #7a4a2a;
+  --project-slate: #566472;
+  --project-sand: #8a6f42;
+  --project-plum: #7d3f5c;
+  /* The links dash (chain link) on the bar above the composer: a darker gold, ≥3:1 on the light page. */
+  --dash-link: #8a7338;
+  /* 160 D2: chart series (shadcn `--chart-N`), the project minerals in this order; never the accent or carnelian (warning / danger). */
+  --chart-1: #3d6b66; /* faience */
+  --chart-2: #8a6f42; /* sand */
+  --chart-3: #3c5a86; /* lapis */
+  --chart-4: #265c47; /* malachite */
+  --chart-5: #7d3f5c; /* plum */
+  --chart-6: #566472; /* slate */
+  --chart-7: #6b7a24; /* nile */
+  --chart-8: #7a4a2a; /* umber */
+}
+
+.dark {
+  color-scheme: dark;
+  --bg-page: #12100e; /* soot */
+  --bg-layer-1: #1c1915; /* soot-2: raised surface */
+  --bg-layer-2: #2a241c; /* basalt: input wells */
+  --bg-layer-3: #3a3228; /* char: hover, code well */
+  --bg-elevated: #1c1915;
+  --fg-primary: #e8dcc8; /* bone */
+  --fg-secondary: #c9b89a; /* bone-dim */
+  --fg-tertiary: #9a8b72; /* sand */
+  --fg-inverse: #12100e;
+  --fg-accent: #52a2cc; /* Egyptian blue */
+  --fg-accent-hover: #408cb5; /* Egyptian blue, dim */
+  --border-subtle: #2a241c99;
+  --border-default: #2a241c; /* basalt */
+  --border-strong: #3a3228; /* char */
+  --status-danger-bg: #d9503826;
+  --status-danger-border: #d95038;
+  --status-danger-fg: #d95038; /* carnelian lifted for soot: 4.66 : 1 on #12100e, 4.30 : 1 on #1c1915 */
+  --status-info-bg: #5b8f8a26;
+  --status-info-border: #5b8f8a;
+  --status-info-fg: #5b8f8a; /* faience-bright */
+  --status-success-bg: #4f9c7c26;
+  --status-success-border: #4f9c7c;
+  --status-success-fg: #4f9c7c; /* malachite-bright */
+  --status-warning-bg: #52a2cc26;
+  --status-warning-border: #52a2cc;
+  --status-warning-fg: #52a2cc; /* Egyptian blue */
+  --share-amber: #d99a2b; /* warm amber for public-share pill & pending webhook approvals */
+  --sidebar: #1c1915;
+  --project-ochre: #52a2cc;
+  --project-carnelian: #d95038;
+  --project-malachite: #4f9c7c;
+  --project-faience: #5b8f8a;
+  --project-lapis: #6f8fc0;
+  --project-nile: #98a145;
+  --project-umber: #b07a55;
+  --project-slate: #8a9aaa;
+  --project-sand: #b89a63;
+  --project-plum: #b0708f;
+  --dash-link: #c9b37a;
+  --chart-1: #5b8f8a; /* faience */
+  --chart-2: #b89a63; /* sand */
+  --chart-3: #6f8fc0; /* lapis */
+  --chart-4: #4f9c7c; /* malachite */
+  --chart-5: #b0708f; /* plum */
+  --chart-6: #8a9aaa; /* slate */
+  --chart-7: #98a145; /* nile */
+  --chart-8: #b07a55; /* umber */
+}
+/* shadcn variables, aliased onto the tokens; no component hard-codes a colour. */
+:root {
+  --radius: 0.75rem;
+  --background: var(--bg-page);
+  --foreground: var(--fg-primary);
+  --card: var(--bg-elevated);
+  --card-foreground: var(--fg-primary);
+  --popover: var(--bg-elevated);
+  --popover-foreground: var(--fg-primary);
+  --primary: var(--fg-primary);
+  --primary-foreground: var(--fg-inverse);
+  --secondary: var(--bg-layer-2);
+  --secondary-foreground: var(--fg-primary);
+  --muted: var(--bg-layer-2);
+  --muted-foreground: var(--fg-secondary);
+  --accent: var(--bg-layer-2);
+  --accent-foreground: var(--fg-primary);
+  --destructive: var(--status-danger-fg);
+  --border: var(--border-default);
+  --input: var(--border-default);
+  --ring: var(--fg-accent);
+  --sidebar-foreground: var(--fg-primary);
+  --sidebar-primary: var(--fg-primary);
+  --sidebar-primary-foreground: var(--fg-inverse);
+  --sidebar-accent: var(--bg-layer-3);
+  --sidebar-accent-foreground: var(--fg-primary);
+  --sidebar-border: var(--border-subtle);
+  --sidebar-ring: var(--fg-accent);
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
+  --color-layer-1: var(--bg-layer-1);
+  --color-layer-2: var(--bg-layer-2);
+  --color-layer-3: var(--bg-layer-3);
+  --color-elevated: var(--bg-elevated);
+  --color-fg-secondary: var(--fg-secondary);
+  --color-fg-tertiary: var(--fg-tertiary);
+  --color-fg-accent: var(--fg-accent);
+  --color-fg-accent-hover: var(--fg-accent-hover);
+  --color-border-subtle: var(--border-subtle);
+  --color-border-strong: var(--border-strong);
+  --color-danger: var(--status-danger-fg);
+  --color-danger-bg: var(--status-danger-bg);
+  --color-danger-border: var(--status-danger-border);
+  --color-info: var(--status-info-fg);
+  --color-info-bg: var(--status-info-bg);
+  --color-info-border: var(--status-info-border);
+  --color-success: var(--status-success-fg);
+  --color-success-bg: var(--status-success-bg);
+  --color-success-border: var(--status-success-border);
+  --color-warning: var(--status-warning-fg);
+  --color-warning-bg: var(--status-warning-bg);
+  --color-warning-border: var(--status-warning-border);
+  --color-project-ochre: var(--project-ochre);
+  --color-project-carnelian: var(--project-carnelian);
+  --color-project-malachite: var(--project-malachite);
+  --color-project-faience: var(--project-faience);
+  --color-project-lapis: var(--project-lapis);
+  --color-project-nile: var(--project-nile);
+  --color-project-umber: var(--project-umber);
+  --color-project-slate: var(--project-slate);
+  --color-project-sand: var(--project-sand);
+  --color-project-plum: var(--project-plum);
+  --color-dash-link: var(--dash-link);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --font-sans: -apple-system-body, ui-sans-serif, -apple-system, system-ui, "Segoe UI", Helvetica, Arial, sans-serif;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  html,
+  body,
+  #root {
+    height: 100dvh;
+    margin: 0;
+    overflow: hidden;
+  }
+  body {
+    font-family: var(--font-sans);
+    font-size: 16px;
+    line-height: 24px;
+    -webkit-font-smoothing: antialiased;
+    -webkit-tap-highlight-color: transparent;
+    overscroll-behavior: none;
+    @apply bg-background text-foreground;
+  }
+  #root {
+    position: relative;
+  }
+}
+
+/* Before the bundle runs (no `.dark` yet), a dark system still gets a dark page instead of a bone flash. */
+@media (prefers-color-scheme: dark) {
+  html:not(.dark) body {
+    background: #12100e;
+  }
+}
+
+/* streamdown code blocks, as in the owner's transcript (`src/styles.css`, design 30 §8). */
+[data-streamdown="code-block"] {
+  position: relative;
+}
+[data-streamdown="code-block"] > div:has(> [data-streamdown="code-block-actions"]) {
+  position: absolute;
+  top: 0.5rem;
+  right: 0.5rem;
+  margin-top: 0;
+}
