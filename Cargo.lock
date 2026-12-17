@@ -19915,9 +19915,18 @@ dependencies = [
 name = "netmon"
 version = "2.49.1"
 dependencies = [
+ "agent",
  "anyhow",
  "async-trait",
+ "chrono",
+ "figment",
+ "jsonrpsee",
+ "platform",
+ "replica",
+ "rpc-core",
+ "rpc-core-macros",
  "runtime",
+ "rusqlite",
  "schemars 1.2.3",
  "serde",
  "serde_json",

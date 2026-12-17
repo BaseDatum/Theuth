@@ -1,5 +1,6 @@
-//! [`NetmonPlugin`]: starts the [`crate::NetmonActor`] (not on iOS) and registers the `net_*` tools and the
-//! prompt paragraph on the tool registry, the way `formats_tools::FormatsPlugin` registers `file_*`.
+//! [`NetmonPlugin`]: starts the [`crate::NetmonActor`] (not on iOS) storing into `<data_dir>/netmon/`, publishes
+//! the tool context for `netmon_call` ([`crate::rpc`]) and registers the `net_*` tools and the prompt paragraph
+//! on the tool registry, the way `formats_tools::FormatsPlugin` registers `file_*`.
 
 use std::sync::Arc;
 
@@ -28,12 +29,17 @@ impl runtime::Plugin for NetmonPlugin {
     }
 
     async fn start(self: Box<Self>, rt: &Runtime) -> anyhow::Result<()> {
-        let ctx = Arc::new(NetmonCtx { data_dir: rt.data_dir.clone() });
+        let mut ctx = NetmonCtx::new(rt.data_dir.clone());
         if !cfg!(target_os = "ios") {
             // On the engine's own runtime the hook is dropped and the actor runs for the process lifetime.
-            let handle = crate::NetmonActor::new(crate::observe::platform()).spawn()?;
+            let actor = crate::NetmonActor::with_data_dir(crate::observe::platform(), &rt.data_dir, ctx.enrich.clone());
+            let handle = actor.spawn()?;
+            ctx.handle = Some(handle.handle());
             rt.on_scope_stop(async move { handle.stop() });
         }
+        let ctx = Arc::new(ctx);
+        // What `netmon_call` runs forwarded calls with.
+        let _ = rt.extension(crate::rpc::Published::default).0.set(ctx.clone());
         let rt = rt.clone();
         tokio::spawn(async move {
             if let Some(reg) = rt.lookup_when::<ToolRegistry>(::tools::REGISTRY_ACTOR).await {
