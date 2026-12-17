@@ -127,7 +127,9 @@ fn one_shot(a: &NetDnsArgs, window: Duration) -> anyhow::Result<ToolOutput> {
     for s in &mut sources {
         match s.history(window) {
             Ok(ev) => events.extend(ev),
-            Err(e) => report.blind_spots.push(format!("{} history could not be read: {e:#}", s.name())),
+            Err(e) => report
+                .blind_spots
+                .push(format!("{} history could not be read: {e:#}", s.name())),
         }
         report.sources.push(s.name().to_owned());
         report.blind_spots.extend(s.blind_spots());
@@ -211,13 +213,19 @@ fn glob(p: &str, s: &str) -> bool {
 
 fn finding_keep(f: &Finding, process: Option<&str>, domain: Option<&str>) -> bool {
     if let Some(p) = process
-        && !f.process.as_deref().is_some_and(|n| glob(&p.to_ascii_lowercase(), &n.to_ascii_lowercase()))
+        && !f
+            .process
+            .as_deref()
+            .is_some_and(|n| glob(&p.to_ascii_lowercase(), &n.to_ascii_lowercase()))
     {
         return false;
     }
     if let Some(d) = domain {
         let d = d.trim().trim_end_matches('.').to_ascii_lowercase();
-        return f.domain.as_deref().is_some_and(|n| n == d || n.ends_with(&format!(".{d}")));
+        return f
+            .domain
+            .as_deref()
+            .is_some_and(|n| n == d || n.ends_with(&format!(".{d}")));
     }
     true
 }
@@ -234,29 +242,56 @@ pub fn answer(
     let domain = a.domain.as_deref().filter(|s| !s.trim().is_empty());
     let only_findings = a.only_findings.unwrap_or(false);
     let include_answers = a.include_answers.unwrap_or(true);
-    let mut findings: Vec<Finding> = findings.into_iter().filter(|f| finding_keep(f, process, domain)).collect();
-    findings.sort_by(|x, y| y.severity.cmp(&x.severity).then(y.last_seen.cmp(&x.last_seen)));
-    let mut rows: Vec<DnsEvent> = events.into_iter().filter(|e| keep(e, process, domain)).collect();
+    let mut findings: Vec<Finding> = findings
+        .into_iter()
+        .filter(|f| finding_keep(f, process, domain))
+        .collect();
+    findings.sort_by(|x, y| {
+        y.severity
+            .cmp(&x.severity)
+            .then(y.last_seen.cmp(&x.last_seen))
+    });
+    let mut rows: Vec<DnsEvent> = events
+        .into_iter()
+        .filter(|e| keep(e, process, domain))
+        .collect();
     rows.reverse(); // newest first
 
     let total = rows.len();
-    let nx = rows.iter().filter(|e| e.rcode.as_deref() == Some("nxdomain")).count();
-    let mut per_proc: std::collections::BTreeMap<String, (usize, usize)> = std::collections::BTreeMap::new();
+    let nx = rows
+        .iter()
+        .filter(|e| e.rcode.as_deref() == Some("nxdomain"))
+        .count();
+    let mut per_proc: std::collections::BTreeMap<String, (usize, usize)> =
+        std::collections::BTreeMap::new();
     for e in &rows {
-        let k = e.proc_.as_ref().map_or_else(|| "?".to_owned(), |p| p.name.clone());
+        let k = e
+            .proc_
+            .as_ref()
+            .map_or_else(|| "?".to_owned(), |p| p.name.clone());
         let c = per_proc.entry(k).or_default();
         c.0 += 1;
         c.1 += usize::from(e.rcode.as_deref() == Some("nxdomain"));
     }
     let mut top: Vec<(String, (usize, usize))> = per_proc.into_iter().collect();
     top.sort_by(|x, y| y.1.0.cmp(&x.1.0).then(x.0.cmp(&y.0)));
-    let hashed = rows.iter().filter(|e| e.name.is_none() && e.name_hash.is_some()).count();
+    let hashed = rows
+        .iter()
+        .filter(|e| e.name.is_none() && e.name_hash.is_some())
+        .count();
     let count = |s: Severity| findings.iter().filter(|f| f.severity == s).count();
-    let (hi, me, lo, inf) = (count(Severity::High), count(Severity::Medium), count(Severity::Low), count(Severity::Info));
+    let (hi, me, lo, inf) = (
+        count(Severity::High),
+        count(Severity::Medium),
+        count(Severity::Low),
+        count(Severity::Info),
+    );
 
     // Page.
     let offset = a.offset.unwrap_or(0) as usize;
-    let limit = a.limit.map_or(MAX_ROWS, |l| (l as usize).clamp(1, MAX_ROWS));
+    let limit = a
+        .limit
+        .map_or(MAX_ROWS, |l| (l as usize).clamp(1, MAX_ROWS));
     let page: Vec<DnsEvent> = if only_findings {
         Vec::new()
     } else {
@@ -272,13 +307,16 @@ pub fn answer(
             })
             .collect()
     };
-    let next_offset = (!only_findings && offset + page.len() < total).then_some(offset + page.len());
+    let next_offset =
+        (!only_findings && offset + page.len() < total).then_some(offset + page.len());
 
     // Content.
     let win = fmt_window(window);
     let mut c = String::new();
     if findings.is_empty() {
-        c.push_str(&format!("Nothing fishy found in the last {win}: {total} DNS queries"));
+        c.push_str(&format!(
+            "Nothing fishy found in the last {win}: {total} DNS queries"
+        ));
     } else {
         c.push_str(&format!(
             "{} finding(s) in the last {win} ({hi} high, {me} medium, {lo} low, {inf} info) over {total} DNS queries",
@@ -287,7 +325,9 @@ pub fn answer(
     }
     c.push_str(&format!(" from {} processes, {nx} NXDOMAIN", top.len()));
     if hashed > 0 {
-        c.push_str(&format!("; {hashed} names are hashed by the OS (see blind_spots)"));
+        c.push_str(&format!(
+            "; {hashed} names are hashed by the OS (see blind_spots)"
+        ));
     }
     c.push_str(&format!(". Sources: {}.\n", report.sources.join(", ")));
     for f in findings.iter().take(CONTENT_FINDINGS) {
@@ -296,25 +336,41 @@ pub fn answer(
             sev_word(f.severity),
             f.kind,
             f.reason,
-            f.process.as_deref().map(|p| format!(" (process {p:?})")).unwrap_or_default()
+            f.process
+                .as_deref()
+                .map(|p| format!(" (process {p:?})"))
+                .unwrap_or_default()
         ));
     }
     if findings.len() > CONTENT_FINDINGS {
-        c.push_str(&format!("- … {} more in `findings`\n", findings.len() - CONTENT_FINDINGS));
+        c.push_str(&format!(
+            "- … {} more in `findings`\n",
+            findings.len() - CONTENT_FINDINGS
+        ));
     }
     if !top.is_empty() {
         let list: Vec<String> = top
             .iter()
             .take(CONTENT_PROCESSES)
-            .map(|(p, (q, n))| if *n > 0 { format!("{p:?} {q} ({n} NXDOMAIN)") } else { format!("{p:?} {q}") })
+            .map(|(p, (q, n))| {
+                if *n > 0 {
+                    format!("{p:?} {q} ({n} NXDOMAIN)")
+                } else {
+                    format!("{p:?} {q}")
+                }
+            })
             .collect();
         c.push_str(&format!("Queries by process: {}.\n", list.join(", ")));
     }
     if !only_findings {
-        c.push_str(&format!("{} query rows in `queries` (newest first){}.", page.len(), match next_offset {
-            Some(n) => format!(", more from offset {n}"),
-            None => String::new(),
-        }));
+        c.push_str(&format!(
+            "{} query rows in `queries` (newest first){}.",
+            page.len(),
+            match next_offset {
+                Some(n) => format!(", more from offset {n}"),
+                None => String::new(),
+            }
+        ));
     }
 
     // Card.
@@ -330,15 +386,29 @@ pub fn answer(
             Severity::Medium => Tone::Warning,
             _ => Tone::Info,
         };
-        parts.push(cards::alert(tone, &format!("{} — {}", sev_word(worst.severity), worst.kind), &worst.reason));
+        parts.push(cards::alert(
+            tone,
+            &format!("{} — {}", sev_word(worst.severity), worst.kind),
+            &worst.reason,
+        ));
     } else {
-        parts.push(cards::alert(Tone::Success, "Nothing fishy", &format!("No DNS findings in the last {win}.")));
+        parts.push(cards::alert(
+            Tone::Success,
+            "Nothing fishy",
+            &format!("No DNS findings in the last {win}."),
+        ));
     }
     if !findings.is_empty() {
         let items: Vec<(String, String, Option<String>)> = findings
             .iter()
             .take(cards::MAX_TABLE_ROWS)
-            .map(|f| (fmt_time(f.last_seen), format!("{} · {}", sev_word(f.severity), f.kind), Some(f.reason.clone())))
+            .map(|f| {
+                (
+                    fmt_time(f.last_seen),
+                    format!("{} · {}", sev_word(f.severity), f.kind),
+                    Some(f.reason.clone()),
+                )
+            })
             .collect();
         parts.push(cards::timeline("Findings", &items));
     }
@@ -354,15 +424,32 @@ pub fn answer(
         let rows = page.iter().map(|e| {
             vec![
                 fmt_time(e.ts),
-                e.proc_.as_ref().map(|p| format!("{} ({})", p.name, p.pid)).unwrap_or_default(),
-                e.name.clone().or_else(|| e.name_hash.as_ref().map(|h| format!("#{h}"))).unwrap_or_default(),
+                e.proc_
+                    .as_ref()
+                    .map(|p| format!("{} ({})", p.name, p.pid))
+                    .unwrap_or_default(),
+                e.name
+                    .clone()
+                    .or_else(|| e.name_hash.as_ref().map(|h| format!("#{h}")))
+                    .unwrap_or_default(),
                 e.qtype.clone().unwrap_or_default(),
                 e.rcode.clone().unwrap_or_default(),
                 e.answers.join(" "),
                 flag(e),
             ]
         });
-        parts.push(cards::table(&["time (UTC)", "process", "name", "type", "rcode", "answers", "finding"], rows));
+        parts.push(cards::table(
+            &[
+                "time (UTC)",
+                "process",
+                "name",
+                "type",
+                "rcode",
+                "answers",
+                "finding",
+            ],
+            rows,
+        ));
     }
     let card = cards::card(&format!("DNS — last {win}"), parts);
 
@@ -412,7 +499,12 @@ pub fn fmt_time(ms: i64) -> String {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = yoe + era * 400 + i64::from(m <= 2);
-    format!("{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02}", rem / 3600, rem % 3600 / 60, rem % 60)
+    format!(
+        "{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02}",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60
+    )
 }
 
 #[cfg(test)]
@@ -437,7 +529,12 @@ mod tests {
         assert!(!glob("fire", "firefox"));
         let e = DnsEvent {
             ts: 1,
-            proc_: Some(crate::types::ProcRef { pid: 7, name: "curl".into(), path: None, user: None }),
+            proc_: Some(crate::types::ProcRef {
+                pid: 7,
+                name: "curl".into(),
+                path: None,
+                user: None,
+            }),
             name: None,
             name_hash: Some(dns::macos::fnv1a_name("www.wikipedia.org")),
             qtype: None,
@@ -450,21 +547,41 @@ mod tests {
         };
         assert!(keep(&e, Some("7"), Some("WWW.wikipedia.org.")));
         assert!(keep(&e, Some("cu*"), None));
-        assert!(!keep(&e, None, Some("wikipedia.org")), "a hash matches only the exact name");
+        assert!(
+            !keep(&e, None, Some("wikipedia.org")),
+            "a hash matches only the exact name"
+        );
     }
 
     fn fixture_answer(args: NetDnsArgs) -> Value {
         let text = include_str!("../../tests/fixtures/dns/dga_burst.jsonl");
-        let mut events: Vec<DnsEvent> = text.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
-        events.extend(dns::macos::parse_ndjson(include_str!("../../tests/fixtures/dns/macos_mdns_sample.ndjson")));
+        let mut events: Vec<DnsEvent> = text
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        events.extend(dns::macos::parse_ndjson(include_str!(
+            "../../tests/fixtures/dns/macos_mdns_sample.ndjson"
+        )));
         events.sort_by_key(|e| e.ts);
-        let mut an = Analyzer::new(Arc::new(MemoryHistory::default()), Arc::new(crate::enrich::NullEnrich));
+        let mut an = Analyzer::new(
+            Arc::new(MemoryHistory::default()),
+            Arc::new(crate::enrich::NullEnrich),
+        );
         an.learning_until(i64::MAX);
         for e in &events {
             an.ingest(e, &[]);
         }
-        let report = SourceReport { sources: vec!["fixture".into()], blind_spots: vec!["names hashed".into()] };
-        let out = answer(&args, Duration::from_secs(3600), events, an.findings(), report);
+        let report = SourceReport {
+            sources: vec!["fixture".into()],
+            blind_spots: vec!["names hashed".into()],
+        };
+        let out = answer(
+            &args,
+            Duration::from_secs(3600),
+            events,
+            an.findings(),
+            report,
+        );
         assert!(!out.is_error);
         let mut v = out.structured.unwrap();
         v["content"] = json!(out.content);
@@ -473,27 +590,67 @@ mod tests {
 
     #[test]
     fn answer_pages_filters_and_renders_a_valid_card() {
-        let v = fixture_answer(NetDnsArgs { limit: Some(10), ..Default::default() });
+        let v = fixture_answer(NetDnsArgs {
+            limit: Some(10),
+            ..Default::default()
+        });
         if let Err(e) = surface::parse(&v["card"].to_string()) {
             panic!("invalid card: {e:?}\n{:#}", v["card"]);
         }
         assert_eq!(v["available"], true);
         assert_eq!(v["queries"].as_array().unwrap().len(), 10);
         assert_eq!(v["next_offset"], 10);
-        assert_eq!(v["findings"][0]["severity"], "high", "worst first: {:#}", v["findings"]);
+        assert_eq!(
+            v["findings"][0]["severity"], "high",
+            "worst first: {:#}",
+            v["findings"]
+        );
         assert!(v["totals"]["hashed_names"].as_u64().unwrap() > 0);
-        assert!(v["content"].as_str().unwrap().contains("finding(s) in the last 1h"), "{}", v["content"]);
+        assert!(
+            v["content"]
+                .as_str()
+                .unwrap()
+                .contains("finding(s) in the last 1h"),
+            "{}",
+            v["content"]
+        );
         assert_eq!(v["sources"], json!(["fixture"]));
         let card = v["card"].to_string();
-        assert!(card.contains("Alert") && card.contains("Timeline") && card.contains("Table"), "{card}");
+        assert!(
+            card.contains("Alert") && card.contains("Timeline") && card.contains("Table"),
+            "{card}"
+        );
 
-        let only = fixture_answer(NetDnsArgs { only_findings: Some(true), ..Default::default() });
+        let only = fixture_answer(NetDnsArgs {
+            only_findings: Some(true),
+            ..Default::default()
+        });
         assert!(only.get("queries").is_none());
-        let curl = fixture_answer(NetDnsArgs { process: Some("curl".into()), ..Default::default() });
-        assert!(curl["queries"].as_array().unwrap().iter().all(|q| q["process"]["name"] == "curl"));
+        let curl = fixture_answer(NetDnsArgs {
+            process: Some("curl".into()),
+            ..Default::default()
+        });
+        assert!(
+            curl["queries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|q| q["process"]["name"] == "curl")
+        );
         assert!(curl["findings"].as_array().unwrap().is_empty());
-        assert!(curl["content"].as_str().unwrap().starts_with("Nothing fishy found in the last 1h"), "{}", curl["content"]);
-        let wiki = fixture_answer(NetDnsArgs { domain: Some("www.wikipedia.org".into()), include_answers: Some(false), ..Default::default() });
+        assert!(
+            curl["content"]
+                .as_str()
+                .unwrap()
+                .starts_with("Nothing fishy found in the last 1h"),
+            "{}",
+            curl["content"]
+        );
+        let wiki = fixture_answer(NetDnsArgs {
+            domain: Some("www.wikipedia.org".into()),
+            include_answers: Some(false),
+            ..Default::default()
+        });
         let rows = wiki["queries"].as_array().unwrap();
         assert!(!rows.is_empty() && rows.iter().all(|q| q["answers"] == json!([])));
     }

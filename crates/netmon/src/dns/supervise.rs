@@ -66,7 +66,11 @@ impl Supervised {
         std::thread::Builder::new()
             .name(format!("netmon-{program}"))
             .spawn(move || supervise(&program, &args, &tx, &s, &*give_up))?;
-        Ok(Self { rx, shared, watchdog: Watchdog::default() })
+        Ok(Self {
+            rx,
+            shared,
+            watchdog: Watchdog::default(),
+        })
     }
 
     /// Every line received since the last drain (also runs the CPU watchdog).
@@ -96,11 +100,21 @@ impl Supervised {
     }
 
     fn watch_cpu(&mut self) {
-        let Some(pid) = self.shared.child.lock().ok().and_then(|c| c.as_ref().map(Child::id)) else {
+        let Some(pid) = self
+            .shared
+            .child
+            .lock()
+            .ok()
+            .and_then(|c| c.as_ref().map(Child::id))
+        else {
             return;
         };
         let now = Instant::now();
-        if self.watchdog.last.is_some_and(|(t, _, _)| now.duration_since(t) < WATCHDOG_EVERY) {
+        if self
+            .watchdog
+            .last
+            .is_some_and(|(t, _, _)| now.duration_since(t) < WATCHDOG_EVERY)
+        {
             return;
         }
         let Some(cpu) = cpu_seconds(pid) else { return };
@@ -108,9 +122,17 @@ impl Supervised {
             && prev_pid == pid
         {
             let cores = (cpu - prev) / now.duration_since(t).as_secs_f64().max(1.0);
-            self.watchdog.strikes = if cores > WATCHDOG_MAX_CORES { self.watchdog.strikes + 1 } else { 0 };
+            self.watchdog.strikes = if cores > WATCHDOG_MAX_CORES {
+                self.watchdog.strikes + 1
+            } else {
+                0
+            };
             if self.watchdog.strikes >= WATCHDOG_STRIKES {
-                tracing::warn!(pid, cores, "netmon: killing a spinning DNS log child; it restarts with backoff");
+                tracing::warn!(
+                    pid,
+                    cores,
+                    "netmon: killing a spinning DNS log child; it restarts with backoff"
+                );
                 if let Ok(mut c) = self.shared.child.lock()
                     && let Some(c) = c.as_mut()
                 {
@@ -134,7 +156,13 @@ impl Drop for Supervised {
     }
 }
 
-fn supervise(program: &str, args: &[String], tx: &SyncSender<String>, s: &Shared, give_up: &dyn Fn(&str) -> bool) {
+fn supervise(
+    program: &str,
+    args: &[String],
+    tx: &SyncSender<String>,
+    s: &Shared,
+    give_up: &dyn Fn(&str) -> bool,
+) {
     let mut backoff = BACKOFF_START;
     while !s.stop.load(Ordering::Relaxed) {
         let started = Instant::now();
@@ -165,7 +193,10 @@ fn supervise(program: &str, args: &[String], tx: &SyncSender<String>, s: &Shared
             std::thread::spawn(move || {
                 let mut buf = String::new();
                 let _ = BufReader::new(e).take(64 * 1024).read_to_string(&mut buf);
-                buf.lines().rev().find(|l| !l.trim().is_empty()).map(str::to_owned)
+                buf.lines()
+                    .rev()
+                    .find(|l| !l.trim().is_empty())
+                    .map(str::to_owned)
             })
         });
         if let Some(out) = stdout {
@@ -209,7 +240,10 @@ fn supervise(program: &str, args: &[String], tx: &SyncSender<String>, s: &Shared
 
 /// CPU seconds `pid` used so far, from `ps -o time=` (`[[DD-]HH:]MM:SS[.ss]`).
 fn cpu_seconds(pid: u32) -> Option<f64> {
-    let out = Command::new("ps").args(["-o", "time=", "-p", &pid.to_string()]).output().ok()?;
+    let out = Command::new("ps")
+        .args(["-o", "time=", "-p", &pid.to_string()])
+        .output()
+        .ok()?;
     parse_cpu_time(String::from_utf8_lossy(&out.stdout).trim())
 }
 
@@ -228,14 +262,21 @@ pub fn parse_cpu_time(s: &str) -> Option<f64> {
 
 /// Run `program args…` to completion with a deadline, returning stdout (killed and cut at the deadline; the
 /// bool says whether it was cut).
-pub fn run_bounded(program: &str, args: &[&str], deadline: Duration) -> std::io::Result<(String, bool)> {
+pub fn run_bounded(
+    program: &str,
+    args: &[&str],
+    deadline: Duration,
+) -> std::io::Result<(String, bool)> {
     let mut child = Command::new(program)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()?;
-    let mut out = child.stdout.take().ok_or_else(|| std::io::Error::other("no stdout"))?;
+    let mut out = child
+        .stdout
+        .take()
+        .ok_or_else(|| std::io::Error::other("no stdout"))?;
     let reader = std::thread::spawn(move || {
         let mut buf = String::new();
         let _ = out.read_to_string(&mut buf);
@@ -255,7 +296,9 @@ pub fn run_bounded(program: &str, args: &[&str], deadline: Duration) -> std::io:
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    let text = reader.join().map_err(|_| std::io::Error::other("reader panicked"))?;
+    let text = reader
+        .join()
+        .map_err(|_| std::io::Error::other("reader panicked"))?;
     Ok((text, cut))
 }
 
@@ -284,8 +327,10 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert_eq!(got[..2], ["one".to_owned(), "two".to_owned()]);
-        let f = Supervised::spawn("sh", &["-c", "echo 'Permission denied' >&2; exit 1"], |e| e.contains("denied"))
-            .unwrap();
+        let f = Supervised::spawn("sh", &["-c", "echo 'Permission denied' >&2; exit 1"], |e| {
+            e.contains("denied")
+        })
+        .unwrap();
         for _ in 0..100 {
             if f.gave_up() {
                 break;

@@ -142,11 +142,31 @@ pub const BROWSERS: &[&str] = &[
 ];
 
 /// The OS resolvers themselves (their traffic to upstreams is not a bypass).
-pub const RESOLVER_PROCESSES: &[&str] =
-    &["mdnsresponder", "systemd-resolved", "systemd-resolve", "dnsmasq", "unbound", "named", "svchost.exe", "dnscache"];
+pub const RESOLVER_PROCESSES: &[&str] = &[
+    "mdnsresponder",
+    "systemd-resolved",
+    "systemd-resolve",
+    "dnsmasq",
+    "unbound",
+    "named",
+    "svchost.exe",
+    "dnscache",
+];
 
 /// Suffixes that are never public, whatever the PSL wildcard says.
-const LOCAL_SUFFIXES: &[&str] = &["local", "lan", "home", "internal", "home.arpa", "localhost", "corp", "intranet", "private", "test", "invalid"];
+const LOCAL_SUFFIXES: &[&str] = &[
+    "local",
+    "lan",
+    "home",
+    "internal",
+    "home.arpa",
+    "localhost",
+    "corp",
+    "intranet",
+    "private",
+    "test",
+    "invalid",
+];
 
 /// CDN parents whose generated-looking labels are normal.
 const DGA_SUPPRESS: &[&str] = &[
@@ -173,18 +193,19 @@ const DGA_SUPPRESS: &[&str] = &[
 
 /// Common English and tech-word letter bigrams (what real names are made of; generated names rarely hit them).
 const COMMON_BIGRAMS: &[&str] = &[
-    "th", "he", "in", "er", "an", "re", "on", "at", "en", "nd", "ti", "es", "or", "te", "of", "ed", "is", "it",
-    "al", "ar", "st", "to", "nt", "ng", "se", "ha", "as", "ou", "io", "le", "ve", "co", "me", "de", "hi", "ri",
-    "ro", "ic", "ne", "ea", "ra", "ce", "li", "ch", "ll", "be", "ma", "si", "om", "ur", "ca", "el", "ta", "la",
-    "ns", "ge", "ly", "ei", "os", "no", "pe", "do", "su", "pa", "ec", "ac", "ot", "di", "ol", "tr", "sh", "ad",
-    "us", "il", "ap", "pp", "ie", "ud", "lo", "oo", "og", "gl", "ob", "ub", "am", "ex", "et", "ts", "ck", "ok",
-    "bo", "ai", "ay", "ia", "na", "ni", "mo", "mi", "ki", "ke", "po", "pi", "pl", "pr", "ss", "ee", "ft", "fi",
-    "fo", "fa", "ga", "go", "gi", "id", "im", "ip", "iv", "ow", "wa", "we", "wi", "wo", "ww", "ys", "yo", "zo",
-    "ab", "ag", "ak", "av", "aw", "ba", "bi", "bu", "cl", "cr", "cu", "da", "dr", "du", "ef", "em", "ep", "ev",
-    "fl", "fr", "gr", "gu", "ho", "hu", "ir", "ja", "ju", "ka", "ld", "lu", "mp", "mu", "nc", "nk", "ny", "oc",
-    "od", "oi", "ol", "op", "oa", "ph", "pu", "qu", "rd", "rk", "rm", "rn", "rs", "rt", "ru", "ry", "sa", "sc",
-    "sk", "sl", "sm", "sn", "so", "sp", "ty", "ua", "ue", "ui", "um", "un", "up", "ut", "va", "vi", "vo", "wh",
-    "xp", "ye", "ze",
+    "th", "he", "in", "er", "an", "re", "on", "at", "en", "nd", "ti", "es", "or", "te", "of", "ed",
+    "is", "it", "al", "ar", "st", "to", "nt", "ng", "se", "ha", "as", "ou", "io", "le", "ve", "co",
+    "me", "de", "hi", "ri", "ro", "ic", "ne", "ea", "ra", "ce", "li", "ch", "ll", "be", "ma", "si",
+    "om", "ur", "ca", "el", "ta", "la", "ns", "ge", "ly", "ei", "os", "no", "pe", "do", "su", "pa",
+    "ec", "ac", "ot", "di", "ol", "tr", "sh", "ad", "us", "il", "ap", "pp", "ie", "ud", "lo", "oo",
+    "og", "gl", "ob", "ub", "am", "ex", "et", "ts", "ck", "ok", "bo", "ai", "ay", "ia", "na", "ni",
+    "mo", "mi", "ki", "ke", "po", "pi", "pl", "pr", "ss", "ee", "ft", "fi", "fo", "fa", "ga", "go",
+    "gi", "id", "im", "ip", "iv", "ow", "wa", "we", "wi", "wo", "ww", "ys", "yo", "zo", "ab", "ag",
+    "ak", "av", "aw", "ba", "bi", "bu", "cl", "cr", "cu", "da", "dr", "du", "ef", "em", "ep", "ev",
+    "fl", "fr", "gr", "gu", "ho", "hu", "ir", "ja", "ju", "ka", "ld", "lu", "mp", "mu", "nc", "nk",
+    "ny", "oc", "od", "oi", "ol", "op", "oa", "ph", "pu", "qu", "rd", "rk", "rm", "rn", "rs", "rt",
+    "ru", "ry", "sa", "sc", "sk", "sl", "sm", "sn", "so", "sp", "ty", "ua", "ue", "ui", "um", "un",
+    "up", "ut", "va", "vi", "vo", "wh", "xp", "ye", "ze",
 ];
 
 /// Shannon entropy of `s` in bits per char.
@@ -197,10 +218,13 @@ pub fn entropy(s: &str) -> f64 {
     for c in s.chars() {
         *counts.entry(c).or_default() += 1;
     }
-    counts.values().map(|&c| {
-        let p = c as f64 / n as f64;
-        -p * p.log2()
-    }).sum()
+    counts
+        .values()
+        .map(|&c| {
+            let p = c as f64 / n as f64;
+            -p * p.log2()
+        })
+        .sum()
 }
 
 /// Share of `label`'s letter bigrams that are in the common set (1.0 for labels without letter bigrams).
@@ -214,7 +238,11 @@ pub fn common_bigram_share(label: &str) -> f64 {
     if pairs.is_empty() {
         return 1.0;
     }
-    pairs.iter().filter(|p| COMMON_BIGRAMS.contains(&p.as_str())).count() as f64 / pairs.len() as f64
+    pairs
+        .iter()
+        .filter(|p| COMMON_BIGRAMS.contains(&p.as_str()))
+        .count() as f64
+        / pairs.len() as f64
 }
 
 fn longest_consonant_run(label: &str) -> usize {
@@ -233,7 +261,11 @@ fn longest_consonant_run(label: &str) -> usize {
 /// Why `name`'s registrable label looks machine-generated, or `None`.
 pub fn dga_reason(name: &str) -> Option<String> {
     let reg = registrable_domain(name);
-    if DGA_SUPPRESS.iter().any(|s| reg == *s || reg.ends_with(&format!(".{s}"))) || is_local(name) {
+    if DGA_SUPPRESS
+        .iter()
+        .any(|s| reg == *s || reg.ends_with(&format!(".{s}")))
+        || is_local(name)
+    {
         return None;
     }
     let label = registrable_label(name);
@@ -267,14 +299,21 @@ pub fn dga_reason(name: &str) -> Option<String> {
 
 fn is_local(name: &str) -> bool {
     let n = name.trim_end_matches('.').to_ascii_lowercase();
-    !n.contains('.') || LOCAL_SUFFIXES.iter().any(|s| n == *s || n.ends_with(&format!(".{s}")))
+    !n.contains('.')
+        || LOCAL_SUFFIXES
+            .iter()
+            .any(|s| n == *s || n.ends_with(&format!(".{s}")))
 }
 
 /// Whether `process` is a browser (allowed to use DoH).
 pub fn is_browser(process: &str) -> bool {
     let p = process.trim().to_ascii_lowercase();
-    BROWSERS.iter().any(|b| p == *b || p.starts_with(&format!("{b} ")) || p.starts_with(&format!("{b}.")) || p.starts_with(&format!("{b}-")))
-        || p.starts_with("google chrome")
+    BROWSERS.iter().any(|b| {
+        p == *b
+            || p.starts_with(&format!("{b} "))
+            || p.starts_with(&format!("{b}."))
+            || p.starts_with(&format!("{b}-"))
+    }) || p.starts_with("google chrome")
         || p.starts_with("microsoft edge")
 }
 
@@ -351,7 +390,10 @@ impl Analyzer {
             enrich,
             resolvers: HashSet::new(),
             learning_until: i64::MIN,
-            doh_hashes: DOH_HOSTS.iter().map(|h| (super::macos::fnv1a_name(h), *h)).collect(),
+            doh_hashes: DOH_HOSTS
+                .iter()
+                .map(|h| (super::macos::fnv1a_name(h), *h))
+                .collect(),
             findings: HashMap::new(),
             order: Vec::new(),
             procs: HashMap::new(),
@@ -374,7 +416,10 @@ impl Analyzer {
 
     /// Every finding so far, oldest first, with its latest `last_seen` and evidence.
     pub fn findings(&self) -> Vec<Finding> {
-        self.order.iter().filter_map(|id| self.findings.get(id).cloned()).collect()
+        self.order
+            .iter()
+            .filter_map(|id| self.findings.get(id).cloned())
+            .collect()
     }
 
     /// Look at one event (and the current socket table); new or escalated findings come back.
@@ -382,10 +427,17 @@ impl Analyzer {
         let mut out = self.check_sockets(sockets, ev.ts);
         let ts = ev.ts;
         let process = ev.proc_.as_ref().map(|p| p.name.clone());
-        let who = process.clone().unwrap_or_else(|| "an unknown process".to_owned());
+        let who = process
+            .clone()
+            .unwrap_or_else(|| "an unknown process".to_owned());
         let pkey = process.clone().unwrap_or_else(|| "?".to_owned());
-        let name = ev.name.as_deref().map(|n| n.trim_end_matches('.').to_ascii_lowercase());
-        let Some(key) = name.clone().or_else(|| ev.name_hash.clone()) else { return out };
+        let name = ev
+            .name
+            .as_deref()
+            .map(|n| n.trim_end_matches('.').to_ascii_lowercase());
+        let Some(key) = name.clone().or_else(|| ev.name_hash.clone()) else {
+            return out;
+        };
         let shown = name.clone().unwrap_or_else(|| format!("hash {key}"));
         let nx = ev.rcode.as_deref() == Some("nxdomain");
 
@@ -402,61 +454,147 @@ impl Analyzer {
         prune(&mut w.nx, ts - WINDOW_5M_MS);
         let per_min = w.queries.iter().filter(|(t, _)| *t >= ts - 60_000).count();
         let unique_5m = distinct(w.queries.iter().map(|(_, k)| k));
-        let nx_1m = distinct(w.nx.iter().filter(|(t, _)| *t >= ts - NX_WINDOW_MS).map(|(_, k)| k));
+        let nx_1m = distinct(
+            w.nx.iter()
+                .filter(|(t, _)| *t >= ts - NX_WINDOW_MS)
+                .map(|(_, k)| k),
+        );
         let nx_5m = distinct(w.nx.iter().map(|(_, k)| k));
         let first_nx = w.nx.front().map_or(ts, |(t, _)| *t);
         let first_q = w.queries.front().map_or(ts, |(t, _)| *t);
 
         if nx_1m >= NX_BURST_MEDIUM {
-            let sev = if nx_1m >= NX_BURST_HIGH { Severity::High } else { Severity::Medium };
+            let sev = if nx_1m >= NX_BURST_HIGH {
+                Severity::High
+            } else {
+                Severity::Medium
+            };
             let reason = format!(
                 "{who} got NXDOMAIN for {nx_1m} different names within a minute (≥ {NX_BURST_MEDIUM}), the pattern of \
                  malware trying generated domains"
             );
-            out.extend(self.upsert("nxdomain_burst", &pkey, sev, reason, format!("NXDOMAIN {shown}"), first_nx, ts, process.clone(), None));
+            out.extend(self.upsert(
+                "nxdomain_burst",
+                &pkey,
+                sev,
+                reason,
+                format!("NXDOMAIN {shown}"),
+                first_nx,
+                ts,
+                process.clone(),
+                None,
+            ));
         } else if unique_5m >= NX_RATIO_MIN_NAMES && nx_5m as f64 / unique_5m as f64 >= NX_RATIO {
             let reason = format!(
                 "{nx_5m} of the {unique_5m} different names {who} asked for in 5 minutes do not exist (≥ {:.0}%)",
                 NX_RATIO * 100.0
             );
-            out.extend(self.upsert("nxdomain_burst", &pkey, Severity::Medium, reason, format!("NXDOMAIN {shown}"), first_nx, ts, process.clone(), None));
+            out.extend(self.upsert(
+                "nxdomain_burst",
+                &pkey,
+                Severity::Medium,
+                reason,
+                format!("NXDOMAIN {shown}"),
+                first_nx,
+                ts,
+                process.clone(),
+                None,
+            ));
         }
         if per_min >= SPIKE_QUERIES_PER_MIN || unique_5m >= SPIKE_UNIQUE_NAMES_5M {
             let reason = format!(
                 "{who} made {per_min} DNS queries in a minute and asked for {unique_5m} different names in 5 minutes \
                  (≥ {SPIKE_QUERIES_PER_MIN}/min or ≥ {SPIKE_UNIQUE_NAMES_5M} names)"
             );
-            out.extend(self.upsert("query_spike", &pkey, Severity::Low, reason, shown.clone(), first_q, ts, process.clone(), None));
+            out.extend(self.upsert(
+                "query_spike",
+                &pkey,
+                Severity::Low,
+                reason,
+                shown.clone(),
+                first_q,
+                ts,
+                process.clone(),
+                None,
+            ));
         }
 
         // DoH endpoint asked for by name or by name hash.
         let doh_host = match &name {
-            Some(n) => DOH_HOSTS.contains(&n.as_str()).then(|| n.clone()).or_else(|| {
-                self.enrich.lookup_domain(n).iter().any(|h| h.list.starts_with(DOH_LIST_PREFIX)).then(|| n.clone())
-            }),
-            None => ev.name_hash.as_ref().and_then(|h| self.doh_hashes.get(h)).map(|h| (*h).to_owned()),
+            Some(n) => DOH_HOSTS
+                .contains(&n.as_str())
+                .then(|| n.clone())
+                .or_else(|| {
+                    self.enrich
+                        .lookup_domain(n)
+                        .iter()
+                        .any(|h| h.list.starts_with(DOH_LIST_PREFIX))
+                        .then(|| n.clone())
+                }),
+            None => ev
+                .name_hash
+                .as_ref()
+                .and_then(|h| self.doh_hashes.get(h))
+                .map(|h| (*h).to_owned()),
         };
         if let Some(host) = doh_host
             && !process.as_deref().is_some_and(is_resolver_process)
         {
             let browser = process.as_deref().is_some_and(is_browser);
             let (sev, reason) = if browser {
-                (Severity::Info, format!("{who} looked up the public DNS-over-HTTPS server {host}: the browser may resolve names itself, out of the OS resolver's sight"))
+                (
+                    Severity::Info,
+                    format!(
+                        "{who} looked up the public DNS-over-HTTPS server {host}: the browser may resolve names itself, out of the OS resolver's sight"
+                    ),
+                )
             } else {
-                (Severity::Medium, format!("{who}, which is not a browser, looked up the public DNS-over-HTTPS server {host}: it may resolve names itself and bypass the OS resolver"))
+                (
+                    Severity::Medium,
+                    format!(
+                        "{who}, which is not a browser, looked up the public DNS-over-HTTPS server {host}: it may resolve names itself and bypass the OS resolver"
+                    ),
+                )
             };
-            out.extend(self.upsert("bypass", &format!("doh:{pkey}:{host}"), sev, reason, format!("lookup {host} ({})", ev.qtype.as_deref().unwrap_or("?")), ts, ts, process.clone(), Some(host.clone())));
+            out.extend(self.upsert(
+                "bypass",
+                &format!("doh:{pkey}:{host}"),
+                sev,
+                reason,
+                format!("lookup {host} ({})", ev.qtype.as_deref().unwrap_or("?")),
+                ts,
+                ts,
+                process.clone(),
+                Some(host.clone()),
+            ));
         }
 
         let Some(name) = name else { return out };
         let reg = registrable_domain(&name);
 
         // Known-bad domain.
-        let hits: Vec<ListHit> =
-            self.enrich.lookup_domain(&name).into_iter().filter(|h| !h.list.starts_with(DOH_LIST_PREFIX)).collect();
+        let hits: Vec<ListHit> = self
+            .enrich
+            .lookup_domain(&name)
+            .into_iter()
+            .filter(|h| !h.list.starts_with(DOH_LIST_PREFIX))
+            .collect();
         if let Some(h) = hits.first() {
-            let reason = format!("{name} is on the threat list {} (entry {}, licence {})", h.list, h.entry, h.licence);
-            out.extend(self.upsert("known_bad", &format!("{pkey}:{reg}"), Severity::High, reason, format!("{who} asked for {name}"), ts, ts, process.clone(), Some(name.clone())));
+            let reason = format!(
+                "{name} is on the threat list {} (entry {}, licence {})",
+                h.list, h.entry, h.licence
+            );
+            out.extend(self.upsert(
+                "known_bad",
+                &format!("{pkey}:{reg}"),
+                Severity::High,
+                reason,
+                format!("{who} asked for {name}"),
+                ts,
+                ts,
+                process.clone(),
+                Some(name.clone()),
+            ));
         }
 
         // DGA.
@@ -467,12 +605,37 @@ impl Analyzer {
             let n = distinct(w.dga.iter().map(|(_, r)| r));
             let first = w.dga.front().map_or(ts, |(t, _)| *t);
             if n >= DGA_BURST {
-                let reason = format!("{who} asked for {n} machine-generated-looking domains within 5 minutes (≥ {DGA_BURST}), like a DGA bot looking for its server");
-                out.extend(self.upsert("dga", &format!("burst:{pkey}"), Severity::High, reason, format!("{name}: {why}"), first, ts, process.clone(), None));
+                let reason = format!(
+                    "{who} asked for {n} machine-generated-looking domains within 5 minutes (≥ {DGA_BURST}), like a DGA bot looking for its server"
+                );
+                out.extend(self.upsert(
+                    "dga",
+                    &format!("burst:{pkey}"),
+                    Severity::High,
+                    reason,
+                    format!("{name}: {why}"),
+                    first,
+                    ts,
+                    process.clone(),
+                    None,
+                ));
             } else {
                 let sev = if nx { Severity::Medium } else { Severity::Low };
-                let reason = format!("{name} looks machine-generated: {why}{}", if nx { ", and it does not exist" } else { "" });
-                out.extend(self.upsert("dga", &format!("{pkey}:{reg}"), sev, reason, format!("{who} asked for {name}"), ts, ts, process.clone(), Some(reg.clone())));
+                let reason = format!(
+                    "{name} looks machine-generated: {why}{}",
+                    if nx { ", and it does not exist" } else { "" }
+                );
+                out.extend(self.upsert(
+                    "dga",
+                    &format!("{pkey}:{reg}"),
+                    sev,
+                    reason,
+                    format!("{who} asked for {name}"),
+                    ts,
+                    ts,
+                    process.clone(),
+                    Some(reg.clone()),
+                ));
             }
         }
 
@@ -483,7 +646,17 @@ impl Analyzer {
                 "{name} has a {longest}-char label and is {} chars long (≥ {TUNNEL_LABEL_LEN} or ≥ {TUNNEL_NAME_LEN}): data may be encoded in the name",
                 name.len()
             );
-            out.extend(self.upsert("tunnel", &format!("long:{pkey}:{reg}"), Severity::Medium, reason, format!("{who} asked for {name}"), ts, ts, process.clone(), Some(reg.clone())));
+            out.extend(self.upsert(
+                "tunnel",
+                &format!("long:{pkey}:{reg}"),
+                Severity::Medium,
+                reason,
+                format!("{who} asked for {name}"),
+                ts,
+                ts,
+                process.clone(),
+                Some(reg.clone()),
+            ));
         }
         if reg != name && !is_local(&name) {
             if self.parents.len() >= MAX_TRACKED && !self.parents.contains_key(&reg) {
@@ -497,25 +670,56 @@ impl Analyzer {
             }
             let subs = distinct(pw.q.iter().map(|(_, s, ..)| s));
             let total = pw.q.len();
-            let txt_share = pw.q.iter().filter(|(_, _, t, _)| *t).count() as f64 / total.max(1) as f64;
+            let txt_share =
+                pw.q.iter().filter(|(_, _, t, _)| *t).count() as f64 / total.max(1) as f64;
             let bytes: usize = pw.q.iter().map(|(.., b)| *b).sum();
             let first = pw.q.front().map_or(ts, |(t, ..)| *t);
             let heavy_txt = total >= TUNNEL_TXT_MIN_QUERIES && txt_share > TUNNEL_TXT_SHARE;
             if subs > TUNNEL_UNIQUE_SUBDOMAINS {
                 let extra = heavy_txt || bytes >= TUNNEL_BYTES_5M;
-                let sev = if extra { Severity::High } else { Severity::Medium };
+                let sev = if extra {
+                    Severity::High
+                } else {
+                    Severity::Medium
+                };
                 let reason = format!(
                     "{subs} different subdomains of {reg} were asked for within 5 minutes (> {TUNNEL_UNIQUE_SUBDOMAINS}), {:.0}% TXT/NULL, {bytes} bytes of names: the pattern of a DNS tunnel",
                     txt_share * 100.0
                 );
-                out.extend(self.upsert("tunnel", &format!("subs:{reg}"), sev, reason, format!("{who} asked for {name} ({})", ev.qtype.as_deref().unwrap_or("?")), first, ts, process.clone(), Some(reg.clone())));
+                out.extend(self.upsert(
+                    "tunnel",
+                    &format!("subs:{reg}"),
+                    sev,
+                    reason,
+                    format!(
+                        "{who} asked for {name} ({})",
+                        ev.qtype.as_deref().unwrap_or("?")
+                    ),
+                    first,
+                    ts,
+                    process.clone(),
+                    Some(reg.clone()),
+                ));
             } else if heavy_txt {
                 let reason = format!(
                     "{:.0}% of {total} queries under {reg} in 5 minutes are TXT/NULL (> {:.0}%): records that carry data in tunnels",
                     txt_share * 100.0,
                     TUNNEL_TXT_SHARE * 100.0
                 );
-                out.extend(self.upsert("tunnel", &format!("txt:{reg}"), Severity::Low, reason, format!("{who} asked for {name} ({})", ev.qtype.as_deref().unwrap_or("?")), first, ts, process.clone(), Some(reg.clone())));
+                out.extend(self.upsert(
+                    "tunnel",
+                    &format!("txt:{reg}"),
+                    Severity::Low,
+                    reason,
+                    format!(
+                        "{who} asked for {name} ({})",
+                        ev.qtype.as_deref().unwrap_or("?")
+                    ),
+                    first,
+                    ts,
+                    process.clone(),
+                    Some(reg.clone()),
+                ));
             }
         }
 
@@ -523,7 +727,17 @@ impl Analyzer {
         if !is_local(&name) {
             if ts >= self.learning_until && self.history.first_seen(&reg).is_none() {
                 let reason = format!("{reg} was never seen on this machine before");
-                out.extend(self.upsert("newly_seen", &reg, Severity::Info, reason, format!("{who} asked for {name}"), ts, ts, process.clone(), Some(reg.clone())));
+                out.extend(self.upsert(
+                    "newly_seen",
+                    &reg,
+                    Severity::Info,
+                    reason,
+                    format!("{who} asked for {name}"),
+                    ts,
+                    ts,
+                    process.clone(),
+                    Some(reg.clone()),
+                ));
             }
             self.history.record(&reg, ts);
         }
@@ -533,17 +747,49 @@ impl Analyzer {
         let public = has_public_suffix(&name) && !is_local(&name);
         for ip in &addrs {
             let scope = AddrScope::of(*ip);
-            if public && matches!(scope, AddrScope::Private | AddrScope::Loopback | AddrScope::LinkLocal) {
+            if public
+                && matches!(
+                    scope,
+                    AddrScope::Private | AddrScope::Loopback | AddrScope::LinkLocal
+                )
+            {
                 let reason = format!(
                     "the public name {name} resolved to the {} address {ip}: DNS rebinding lets a web page reach devices on this network",
                     scope_word(scope)
                 );
-                out.extend(self.upsert("rebinding", &format!("{name}:{ip}"), Severity::Medium, reason, format!("{who}: {name} → {ip}"), ts, ts, process.clone(), Some(name.clone())));
+                out.extend(self.upsert(
+                    "rebinding",
+                    &format!("{name}:{ip}"),
+                    Severity::Medium,
+                    reason,
+                    format!("{who}: {name} → {ip}"),
+                    ts,
+                    ts,
+                    process.clone(),
+                    Some(name.clone()),
+                ));
             }
             let e = self.enrich.enrich(*ip);
-            if let Some(h) = e.list_hits.iter().find(|h| !h.list.starts_with(DOH_LIST_PREFIX)) {
-                let reason = format!("{name} resolved to {ip}, which is on the threat list {} (entry {}, licence {})", h.list, h.entry, h.licence);
-                out.extend(self.upsert("known_bad", &format!("ip:{ip}"), Severity::High, reason, format!("{who}: {name} → {ip}"), ts, ts, process.clone(), Some(name.clone())));
+            if let Some(h) = e
+                .list_hits
+                .iter()
+                .find(|h| !h.list.starts_with(DOH_LIST_PREFIX))
+            {
+                let reason = format!(
+                    "{name} resolved to {ip}, which is on the threat list {} (entry {}, licence {})",
+                    h.list, h.entry, h.licence
+                );
+                out.extend(self.upsert(
+                    "known_bad",
+                    &format!("ip:{ip}"),
+                    Severity::High,
+                    reason,
+                    format!("{who}: {name} → {ip}"),
+                    ts,
+                    ts,
+                    process.clone(),
+                    Some(name.clone()),
+                ));
             }
         }
         let v4: Vec<IpAddr> = addrs.iter().copied().filter(IpAddr::is_ipv4).collect();
@@ -557,7 +803,10 @@ impl Analyzer {
             let ips: HashSet<IpAddr> = f.iter().map(|(_, ip)| *ip).collect();
             let first = f.front().map_or(ts, |(t, _)| *t);
             if ips.len() >= FLUX_MIN_ADDRS {
-                let asns: HashSet<u32> = ips.iter().filter_map(|ip| self.enrich.enrich(*ip).asn).collect();
+                let asns: HashSet<u32> = ips
+                    .iter()
+                    .filter_map(|ip| self.enrich.enrich(*ip).asn)
+                    .collect();
                 if asns.len() >= FLUX_MIN_ASNS {
                     let mut list: Vec<String> = ips.iter().map(ToString::to_string).collect();
                     list.sort();
@@ -566,7 +815,17 @@ impl Analyzer {
                         ips.len(),
                         asns.len()
                     );
-                    out.extend(self.upsert("fast_flux", &name, Severity::Medium, reason, list.join(", "), first, ts, process.clone(), Some(name.clone())));
+                    out.extend(self.upsert(
+                        "fast_flux",
+                        &name,
+                        Severity::Medium,
+                        reason,
+                        list.join(", "),
+                        first,
+                        ts,
+                        process.clone(),
+                        Some(name.clone()),
+                    ));
                 }
             }
         }
@@ -593,28 +852,75 @@ impl Analyzer {
             if process.as_deref().is_some_and(is_resolver_process) {
                 continue;
             }
-            let who = process.clone().unwrap_or_else(|| "an unknown process".to_owned());
+            let who = process
+                .clone()
+                .unwrap_or_else(|| "an unknown process".to_owned());
             let ip = remote.ip();
             let scope = AddrScope::of(ip);
             let port = remote.port();
-            if (port == 53 || port == 853) && scope != AddrScope::Loopback && !self.resolvers.contains(&ip) {
-                let kind = if port == 853 { "DNS-over-TLS" } else { "plain DNS" };
-                let sev = if scope == AddrScope::Public { Severity::Medium } else { Severity::Low };
+            if (port == 53 || port == 853)
+                && scope != AddrScope::Loopback
+                && !self.resolvers.contains(&ip)
+            {
+                let kind = if port == 853 {
+                    "DNS-over-TLS"
+                } else {
+                    "plain DNS"
+                };
+                let sev = if scope == AddrScope::Public {
+                    Severity::Medium
+                } else {
+                    Severity::Low
+                };
                 let reason = format!(
                     "{who} talks {kind} straight to {ip}, which is not one of this machine's configured resolvers: its lookups bypass the OS resolver"
                 );
-                out.extend(self.upsert("bypass", &format!("dns:{pkey}:{ip}"), sev, reason, format!("{:?} {} → {remote}", s.proto, s.local), now, now, process.clone(), None));
+                out.extend(self.upsert(
+                    "bypass",
+                    &format!("dns:{pkey}:{ip}"),
+                    sev,
+                    reason,
+                    format!("{:?} {} → {remote}", s.proto, s.local),
+                    now,
+                    now,
+                    process.clone(),
+                    None,
+                ));
             } else if port == 443 || port == 853 {
                 let e = self.enrich.enrich(ip);
-                if let Some(h) = e.list_hits.iter().find(|h| h.list.starts_with(DOH_LIST_PREFIX)) {
+                if let Some(h) = e
+                    .list_hits
+                    .iter()
+                    .find(|h| h.list.starts_with(DOH_LIST_PREFIX))
+                {
                     let browser = process.as_deref().is_some_and(is_browser);
-                    let sev = if browser { Severity::Info } else { Severity::Medium };
-                    let reason = if browser {
-                        format!("{who} is connected to the public DNS-over-HTTPS server {ip} ({}): the browser resolves names itself", h.list)
+                    let sev = if browser {
+                        Severity::Info
                     } else {
-                        format!("{who}, which is not a browser, is connected to the public DNS-over-HTTPS server {ip} ({}): its lookups bypass the OS resolver", h.list)
+                        Severity::Medium
                     };
-                    out.extend(self.upsert("bypass", &format!("doh:{pkey}:{ip}"), sev, reason, format!("{:?} {} → {remote}", s.proto, s.local), now, now, process.clone(), None));
+                    let reason = if browser {
+                        format!(
+                            "{who} is connected to the public DNS-over-HTTPS server {ip} ({}): the browser resolves names itself",
+                            h.list
+                        )
+                    } else {
+                        format!(
+                            "{who}, which is not a browser, is connected to the public DNS-over-HTTPS server {ip} ({}): its lookups bypass the OS resolver",
+                            h.list
+                        )
+                    };
+                    out.extend(self.upsert(
+                        "bypass",
+                        &format!("doh:{pkey}:{ip}"),
+                        sev,
+                        reason,
+                        format!("{:?} {} → {remote}", s.proto, s.local),
+                        now,
+                        now,
+                        process.clone(),
+                        None,
+                    ));
                 }
             }
         }
@@ -632,7 +938,11 @@ impl Analyzer {
             !(w.queries.is_empty() && w.nx.is_empty() && w.dga.is_empty())
         });
         self.parents.retain(|_, p| {
-            while p.q.front().is_some_and(|(t, ..)| *t < now_ms - WINDOW_5M_MS) {
+            while p
+                .q
+                .front()
+                .is_some_and(|(t, ..)| *t < now_ms - WINDOW_5M_MS)
+            {
                 p.q.pop_front();
             }
             !p.q.is_empty()

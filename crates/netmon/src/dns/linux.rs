@@ -110,18 +110,25 @@ pub fn parse_monitor_line(line: &str, ts: i64) -> Option<DnsEvent> {
 /// An RR's data as text: addresses for A/AAAA (byte arrays), names for CNAME/PTR/NS.
 fn rr_text(rr: &Value) -> Option<String> {
     if let Some(bytes) = rr["address"].as_array() {
-        let b: Vec<u8> = bytes.iter().filter_map(|x| x.as_u64().and_then(|n| u8::try_from(n).ok())).collect();
+        let b: Vec<u8> = bytes
+            .iter()
+            .filter_map(|x| x.as_u64().and_then(|n| u8::try_from(n).ok()))
+            .collect();
         return match b.len() {
             4 => Some(IpAddr::from(<[u8; 4]>::try_from(b.as_slice()).ok()?).to_string()),
             16 => Some(IpAddr::from(<[u8; 16]>::try_from(b.as_slice()).ok()?).to_string()),
             _ => None,
         };
     }
-    rr["name"].as_str().map(|n| n.trim_end_matches('.').to_owned())
+    rr["name"]
+        .as_str()
+        .map(|n| n.trim_end_matches('.').to_owned())
 }
 
 fn comm(pid: u32) -> Option<String> {
-    std::fs::read_to_string(format!("/proc/{pid}/comm")).ok().map(|s| s.trim().to_owned())
+    std::fs::read_to_string(format!("/proc/{pid}/comm"))
+        .ok()
+        .map(|s| s.trim().to_owned())
 }
 
 /// Nameservers in a `resolv.conf` text.
@@ -163,7 +170,9 @@ pub fn resolvectl_present() -> bool {
 /// Whether a stderr line says the monitor needs more privilege.
 pub fn is_permission_error(stderr: &str) -> bool {
     let s = stderr.to_ascii_lowercase();
-    s.contains("permission denied") || s.contains("access denied") || s.contains("not permitted")
+    s.contains("permission denied")
+        || s.contains("access denied")
+        || s.contains("not permitted")
         || s.contains("interactive authentication required")
 }
 
@@ -220,8 +229,15 @@ pub struct ResolvedSource {
 impl ResolvedSource {
     /// A source; the monitor starts on the first poll.
     pub fn new() -> Self {
-        let state = if resolvectl_present() { MonitorState::Starting } else { MonitorState::Absent };
-        Self { monitor: None, state }
+        let state = if resolvectl_present() {
+            MonitorState::Starting
+        } else {
+            MonitorState::Absent
+        };
+        Self {
+            monitor: None,
+            state,
+        }
     }
 }
 
@@ -239,7 +255,10 @@ impl crate::observe::DnsSource for ResolvedSource {
     }
 
     fn poll(&mut self) -> anyhow::Result<Vec<DnsEvent>> {
-        if matches!(self.state, MonitorState::Absent | MonitorState::Unprivileged) {
+        if matches!(
+            self.state,
+            MonitorState::Absent | MonitorState::Unprivileged
+        ) {
             return Ok(Vec::new());
         }
         if self.monitor.is_none() {
@@ -249,7 +268,9 @@ impl crate::observe::DnsSource for ResolvedSource {
                 is_permission_error,
             )?);
         }
-        let Some(m) = self.monitor.as_mut() else { return Ok(Vec::new()) };
+        let Some(m) = self.monitor.as_mut() else {
+            return Ok(Vec::new());
+        };
         let lines = m.drain();
         if m.gave_up() {
             self.state = if m.last_stderr().as_deref().is_some_and(is_permission_error) {
@@ -264,7 +285,10 @@ impl crate::observe::DnsSource for ResolvedSource {
             self.state = MonitorState::Failed;
         }
         let now = super::now_ms();
-        Ok(lines.iter().filter_map(|l| parse_monitor_line(l, now)).collect())
+        Ok(lines
+            .iter()
+            .filter_map(|l| parse_monitor_line(l, now))
+            .collect())
     }
 
     fn blind_spots(&self) -> Vec<String> {
@@ -279,7 +303,15 @@ impl crate::observe::DnsSource for ResolvedSource {
         let since = format!("-{}s", window.as_secs().max(1));
         let Ok((text, _)) = super::supervise::run_bounded(
             "journalctl",
-            &["-u", "systemd-resolved", "--since", &since, "-o", "json", "--no-pager"],
+            &[
+                "-u",
+                "systemd-resolved",
+                "--since",
+                &since,
+                "-o",
+                "json",
+                "--no-pager",
+            ],
             HISTORY_DEADLINE,
         ) else {
             return Ok(Vec::new());
@@ -299,7 +331,10 @@ impl crate::observe::DnsSource for ResolvedSource {
 #[cfg(target_os = "linux")]
 fn probe_unprivileged() -> bool {
     let out = std::process::Command::new("sh")
-        .args(["-c", "timeout 2 resolvectl monitor --json=short 2>&1 >/dev/null | head -c 2000"])
+        .args([
+            "-c",
+            "timeout 2 resolvectl monitor --json=short 2>&1 >/dev/null | head -c 2000",
+        ])
         .output();
     out.is_ok_and(|o| is_permission_error(&String::from_utf8_lossy(&o.stdout)))
 }
@@ -309,8 +344,12 @@ pub fn resolved_statistics() -> Option<Value> {
     if !resolvectl_present() {
         return None;
     }
-    let (text, _) =
-        super::supervise::run_bounded("resolvectl", &["statistics", "--json=short"], Duration::from_secs(5)).ok()?;
+    let (text, _) = super::supervise::run_bounded(
+        "resolvectl",
+        &["statistics", "--json=short"],
+        Duration::from_secs(5),
+    )
+    .ok()?;
     serde_json::from_str(text.trim()).ok()
 }
 
@@ -322,7 +361,10 @@ mod tests {
 
     #[test]
     fn monitor_lines_become_events() {
-        let events: Vec<DnsEvent> = MONITOR.lines().filter_map(|l| parse_monitor_line(l, 1000)).collect();
+        let events: Vec<DnsEvent> = MONITOR
+            .lines()
+            .filter_map(|l| parse_monitor_line(l, 1000))
+            .collect();
         assert_eq!(events.len(), 3, "{events:#?}");
         let a = &events[0];
         assert_eq!(a.name.as_deref(), Some("example.com"));
@@ -330,7 +372,10 @@ mod tests {
         assert_eq!(a.rcode.as_deref(), Some("noerror"));
         assert_eq!(a.answers, ["93.184.215.14"]);
         let p = a.proc_.as_ref().unwrap();
-        assert_eq!((p.pid, p.name.as_str(), p.user.as_deref()), (4242, "curl", Some("1000")));
+        assert_eq!(
+            (p.pid, p.name.as_str(), p.user.as_deref()),
+            (4242, "curl", Some("1000"))
+        );
         let nx = &events[1];
         assert_eq!(nx.rcode.as_deref(), Some("nxdomain"));
         assert_eq!(nx.transport, DnsTransport::Udp);
@@ -341,19 +386,34 @@ mod tests {
     #[test]
     fn resolv_conf_and_journal_parse() {
         let rc = "# x\nnameserver 127.0.0.53\nnameserver fe80::1%eth0\noptions edns0\n";
-        assert_eq!(resolv_conf_servers(rc), ["127.0.0.53".parse::<IpAddr>().unwrap(), "fe80::1".parse().unwrap()]);
+        assert_eq!(
+            resolv_conf_servers(rc),
+            [
+                "127.0.0.53".parse::<IpAddr>().unwrap(),
+                "fe80::1".parse().unwrap()
+            ]
+        );
         let e = parse_journal_message("Looking up RR for example.org IN AAAA.", 5).unwrap();
-        assert_eq!((e.name.as_deref(), e.qtype.as_deref()), (Some("example.org"), Some("AAAA")));
+        assert_eq!(
+            (e.name.as_deref(), e.qtype.as_deref()),
+            (Some("example.org"), Some("AAAA"))
+        );
         assert!(parse_journal_message("Cache miss", 5).is_none());
     }
 
     #[test]
     fn unprivileged_and_absent_say_why_there_is_no_log() {
-        assert!(is_permission_error("Failed to subscribe: Permission denied"));
+        assert!(is_permission_error(
+            "Failed to subscribe: Permission denied"
+        ));
         let u = blind_spots_for(MonitorState::Unprivileged).join(" ");
         assert!(u.contains("needs root"), "{u}");
         let a = blind_spots_for(MonitorState::Absent).join(" ");
         assert!(a.contains("not available"), "{a}");
-        assert!(!blind_spots_for(MonitorState::Running).join(" ").contains("needs root"));
+        assert!(
+            !blind_spots_for(MonitorState::Running)
+                .join(" ")
+                .contains("needs root")
+        );
     }
 }

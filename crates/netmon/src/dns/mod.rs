@@ -53,7 +53,11 @@ pub fn system_resolvers() -> Vec<IpAddr> {
     #[allow(unused_mut)]
     let mut v: Vec<IpAddr> = Vec::new();
     #[cfg(target_os = "macos")]
-    if let Ok((text, _)) = supervise::run_bounded("/usr/sbin/scutil", &["--dns"], std::time::Duration::from_secs(5)) {
+    if let Ok((text, _)) = supervise::run_bounded(
+        "/usr/sbin/scutil",
+        &["--dns"],
+        std::time::Duration::from_secs(5),
+    ) {
         v.extend(scutil_servers(&text));
     }
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -92,6 +96,12 @@ mod tests {
     #[test]
     fn scutil_nameservers_parse() {
         let t = "resolver #1\n  search domain[0] : lan\n  nameserver[0] : 192.168.8.53\n  nameserver[1] : fe80::1%en0\n";
-        assert_eq!(scutil_servers(t), ["192.168.8.53".parse::<IpAddr>().unwrap(), "fe80::1".parse().unwrap()]);
+        assert_eq!(
+            scutil_servers(t),
+            [
+                "192.168.8.53".parse::<IpAddr>().unwrap(),
+                "fe80::1".parse().unwrap()
+            ]
+        );
     }
 }

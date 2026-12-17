@@ -62,7 +62,11 @@ pub fn fnv1a_name(name: &str) -> String {
         h ^= u32::from(b.to_ascii_lowercase());
         h = h.wrapping_mul(0x0100_0193);
     };
-    for label in name.trim_end_matches('.').split('.').filter(|l| !l.is_empty()) {
+    for label in name
+        .trim_end_matches('.')
+        .split('.')
+        .filter(|l| !l.is_empty())
+    {
         eat(label.len().min(63) as u8);
         label.bytes().for_each(&mut eat);
     }
@@ -123,9 +127,13 @@ impl MdnsLogParser {
         if !line.starts_with('{') {
             return Vec::new();
         }
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { return Vec::new() };
-        let (Some(msg), Some(ts)) = (v["eventMessage"].as_str(), v["timestamp"].as_str().and_then(parse_log_ts))
-        else {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
+            return Vec::new();
+        };
+        let (Some(msg), Some(ts)) = (
+            v["eventMessage"].as_str(),
+            v["timestamp"].as_str().and_then(parse_log_ts),
+        ) else {
             return Vec::new();
         };
         self.feed_message(ts, msg)
@@ -134,46 +142,61 @@ impl MdnsLogParser {
     /// Feed one message logged at `ts` (unix ms).
     pub fn feed_message(&mut self, ts: i64, msg: &str) -> Vec<DnsEvent> {
         self.last_ts = self.last_ts.max(ts);
-        let Some((tag, body)) = split_tag(msg) else { return Vec::new() };
+        let Some((tag, body)) = split_tag(msg) else {
+            return Vec::new();
+        };
         let mut out = Vec::new();
         match tag {
             Tag::R(r) if body.starts_with("DNSServiceQueryRecord START") => {
-                if let (Some(hash), Some((pid, process))) = (field(body, "name hash: "), client(body)) {
-                    self.open_request(r, Request {
-                        ts,
-                        api: Api::QueryRecord,
-                        pid,
-                        process,
-                        name_hash: hash.to_owned(),
-                        qtype: field(body, "qtype: ").map(str::to_owned),
-                        results: BTreeMap::new(),
-                        questions: Vec::new(),
-                        mdns: false,
-                    });
+                if let (Some(hash), Some((pid, process))) =
+                    (field(body, "name hash: "), client(body))
+                {
+                    self.open_request(
+                        r,
+                        Request {
+                            ts,
+                            api: Api::QueryRecord,
+                            pid,
+                            process,
+                            name_hash: hash.to_owned(),
+                            qtype: field(body, "qtype: ").map(str::to_owned),
+                            results: BTreeMap::new(),
+                            questions: Vec::new(),
+                            mdns: false,
+                        },
+                    );
                 }
             }
             Tag::R(r) if body.starts_with("getaddrinfo start") => {
                 if let (Some(hash), Some((pid, process))) = (mask_hash(body), client(body)) {
-                    self.open_request(r, Request {
-                        ts,
-                        api: Api::GetAddrInfo,
-                        pid,
-                        process,
-                        name_hash: format!("m:{hash}"),
-                        qtype: None,
-                        results: BTreeMap::new(),
-                        questions: Vec::new(),
-                        mdns: false,
-                    });
+                    self.open_request(
+                        r,
+                        Request {
+                            ts,
+                            api: Api::GetAddrInfo,
+                            pid,
+                            process,
+                            name_hash: format!("m:{hash}"),
+                            qtype: None,
+                            results: BTreeMap::new(),
+                            questions: Vec::new(),
+                            mdns: false,
+                        },
+                    );
                 }
             }
-            Tag::R(r) if body.starts_with("DNSServiceQueryRecord STOP") || body.starts_with("getaddrinfo stop") => {
+            Tag::R(r)
+                if body.starts_with("DNSServiceQueryRecord STOP")
+                    || body.starts_with("getaddrinfo stop") =>
+            {
                 if let Some(req) = self.open.remove(&r) {
                     out.extend(self.emit(req));
                 }
             }
             Tag::RQ(r, q) => {
-                let Some(req) = self.open.get_mut(&r) else { return out };
+                let Some(req) = self.open.get_mut(&r) else {
+                    return out;
+                };
                 match q {
                     Some(q) if !req.questions.contains(&q) => req.questions.push(q),
                     None => req.mdns = true,
@@ -202,8 +225,12 @@ impl MdnsLogParser {
             Tag::Q(q) if body.starts_with("Received acceptable") => {
                 let resp = self.responses.entry(q).or_default();
                 resp.rcode = flags_rcode(body);
-                resp.resolver = after(body, "response from <").and_then(|s| s.split('>').next()).map(redacted_addr);
-                resp.transport = after(body, "> over ").and_then(|s| s.split(' ').next()).map(transport);
+                resp.resolver = after(body, "response from <")
+                    .and_then(|s| s.split('>').next())
+                    .map(redacted_addr);
+                resp.transport = after(body, "> over ")
+                    .and_then(|s| s.split(' ').next())
+                    .map(transport);
             }
             _ => {}
         }
@@ -232,22 +259,37 @@ impl MdnsLogParser {
             return;
         }
         self.open.retain(|_, r| now - r.ts < OPEN_REQUEST_TTL_MS);
-        let live: std::collections::HashSet<u32> = self.open.values().flat_map(|r| r.questions.iter().copied()).collect();
+        let live: std::collections::HashSet<u32> = self
+            .open
+            .values()
+            .flat_map(|r| r.questions.iter().copied())
+            .collect();
         self.responses.retain(|q, _| live.contains(q));
     }
 
     fn emit(&mut self, req: Request) -> Vec<DnsEvent> {
-        let resp = req.questions.iter().filter_map(|q| self.responses.remove(q)).fold(Response::default(), |a, b| {
-            Response {
+        let resp = req
+            .questions
+            .iter()
+            .filter_map(|q| self.responses.remove(q))
+            .fold(Response::default(), |a, b| Response {
                 rcode: pick_rcode(a.rcode, b.rcode),
                 resolver: a.resolver.or(b.resolver),
                 transport: a.transport.or(b.transport),
-            }
-        });
-        let transport = if req.mdns { DnsTransport::Mdns } else { resp.transport.unwrap_or(DnsTransport::Unknown) };
+            });
+        let transport = if req.mdns {
+            DnsTransport::Mdns
+        } else {
+            resp.transport.unwrap_or(DnsTransport::Unknown)
+        };
         let event = |qtype: Option<String>, answers: Vec<String>, rcode: Option<String>| DnsEvent {
             ts: req.ts,
-            proc_: Some(ProcRef { pid: req.pid, name: req.process.clone(), path: None, user: None }),
+            proc_: Some(ProcRef {
+                pid: req.pid,
+                name: req.process.clone(),
+                path: None,
+                user: None,
+            }),
             name: None,
             name_hash: Some(req.name_hash.clone()),
             qtype,
@@ -358,10 +400,17 @@ fn answer(rdata: &str) -> Option<String> {
     if r.is_empty() || r == "<none>" {
         return None;
     }
-    if let Some(h) = r.strip_prefix("<mask.hash: '").and_then(|s| s.split('\'').next()) {
+    if let Some(h) = r
+        .strip_prefix("<mask.hash: '")
+        .and_then(|s| s.split('\'').next())
+    {
         return Some(format!("redacted:{h}"));
     }
-    if r.len() == 8 && r.starts_with("BB") && r.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/') {
+    if r.len() == 8
+        && r.starts_with("BB")
+        && r.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/')
+    {
         return Some(format!("redacted:{r}"));
     }
     Some(r.chars().take(200).collect())
@@ -370,7 +419,9 @@ fn answer(rdata: &str) -> Option<String> {
 /// `IPv4:BBeWggpH` → `redacted:BBeWggpH`; a clear address stays as it is.
 fn redacted_addr(s: &str) -> String {
     match s.split_once(':') {
-        Some((fam, tok)) if fam.starts_with("IPv") && tok.starts_with("BB") => format!("redacted:{tok}"),
+        Some((fam, tok)) if fam.starts_with("IPv") && tok.starts_with("BB") => {
+            format!("redacted:{tok}")
+        }
         Some((fam, addr)) if fam.starts_with("IPv") => addr.to_owned(),
         _ => s.to_owned(),
     }
@@ -388,7 +439,11 @@ fn transport(s: &str) -> DnsTransport {
 
 /// The rcode named last in `flags: 0x8103 (R/Query, RD, NXDomain)`.
 fn flags_rcode(body: &str) -> Option<String> {
-    let inner = after(body, "flags: ")?.split_once('(')?.1.split(')').next()?;
+    let inner = after(body, "flags: ")?
+        .split_once('(')?
+        .1
+        .split(')')
+        .next()?;
     let last = inner.rsplit(", ").next()?.trim();
     Some(match last {
         "NoError" => "noerror".to_owned(),
@@ -408,14 +463,23 @@ pub fn parse_log_ts(s: &str) -> Option<i64> {
     let split = rest.rfind(['+', '-'])?;
     let (time, tz) = rest.split_at(split);
     let mut t = time.split(':');
-    let (h, mi, sec) = (t.next()?.parse::<i64>().ok()?, t.next()?.parse::<i64>().ok()?, t.next()?);
+    let (h, mi, sec) = (
+        t.next()?.parse::<i64>().ok()?,
+        t.next()?.parse::<i64>().ok()?,
+        t.next()?,
+    );
     let (s_whole, frac) = sec.split_once('.').unwrap_or((sec, "0"));
     let ms = format!("{frac:0<3}")[..3].parse::<i64>().ok()?;
     let sign = if tz.starts_with('-') { -1 } else { 1 };
     let tz = tz[1..].replace(':', "");
-    let off = sign * (tz.get(..2)?.parse::<i64>().ok()? * 60 + tz.get(2..4).unwrap_or("0").parse::<i64>().ok()?);
+    let off = sign
+        * (tz.get(..2)?.parse::<i64>().ok()? * 60
+            + tz.get(2..4).unwrap_or("0").parse::<i64>().ok()?);
     let days = days_from_civil(y, mo, da);
-    Some(((days * 86_400 + h * 3600 + mi * 60 + s_whole.parse::<i64>().ok()?) - off * 60) * 1000 + ms)
+    Some(
+        ((days * 86_400 + h * 3600 + mi * 60 + s_whole.parse::<i64>().ok()?) - off * 60) * 1000
+            + ms,
+    )
 }
 
 /// Days since 1970-01-01 of a proleptic Gregorian date (Howard Hinnant's algorithm).
@@ -450,7 +514,11 @@ pub struct MacLogSource {
 impl MacLogSource {
     /// A source; the `log stream` child starts on the first poll.
     pub fn new() -> Self {
-        Self { stream: None, parser: MdnsLogParser::new(), error: None }
+        Self {
+            stream: None,
+            parser: MdnsLogParser::new(),
+            error: None,
+        }
     }
 }
 
@@ -481,8 +549,15 @@ impl crate::observe::DnsSource for MacLogSource {
                 }
             }
         }
-        let lines = self.stream.as_mut().map(super::supervise::Supervised::drain).unwrap_or_default();
-        Ok(lines.iter().flat_map(|l| self.parser.feed_line(l)).collect())
+        let lines = self
+            .stream
+            .as_mut()
+            .map(super::supervise::Supervised::drain)
+            .unwrap_or_default();
+        Ok(lines
+            .iter()
+            .flat_map(|l| self.parser.feed_line(l))
+            .collect())
     }
 
     fn blind_spots(&self) -> Vec<String> {
@@ -498,7 +573,15 @@ impl crate::observe::DnsSource for MacLogSource {
         let last = format!("{secs}s");
         let (text, cut) = super::supervise::run_bounded(
             "/usr/bin/log",
-            &["show", "--last", &last, "--style", "ndjson", "--predicate", LOG_PREDICATE],
+            &[
+                "show",
+                "--last",
+                &last,
+                "--style",
+                "ndjson",
+                "--predicate",
+                LOG_PREDICATE,
+            ],
             HISTORY_DEADLINE,
         )?;
         if cut {
@@ -527,7 +610,10 @@ mod tests {
     #[test]
     fn timestamps_parse_with_offsets() {
         assert_eq!(parse_log_ts("1970-01-01 00:00:01.500000+0000"), Some(1500));
-        assert_eq!(parse_log_ts("2026-12-17 16:58:01.000000-0800"), Some(1_797_555_481_000));
+        assert_eq!(
+            parse_log_ts("2026-12-17 16:58:01.000000-0800"),
+            Some(1_797_555_481_000)
+        );
         assert_eq!(parse_log_ts("garbage"), None);
     }
 
@@ -539,14 +625,21 @@ mod tests {
             assert_eq!(e.source, SOURCE);
             assert!(e.name.is_none(), "names are redacted on stock macOS");
             assert!(e.name_hash.is_some());
-            assert!(e.proc_.as_ref().is_some_and(|p| p.pid > 0 && !p.name.is_empty()));
+            assert!(
+                e.proc_
+                    .as_ref()
+                    .is_some_and(|p| p.pid > 0 && !p.name.is_empty())
+            );
         }
         // Recorded with `log stream` while running `dscacheutil -q host -a name netmon-fixture-dscache3.example.com`
         // (no data: example.com answers SOA), `… www.wikipedia.org` (answers) and `curl https://netmon-fixture-curl3
         // .example.com/`, plus one real WhatsApp getaddrinfo that came back NXDOMAIN.
         let by = |name: &str| -> Vec<&DnsEvent> {
             let h = fnv1a_name(name);
-            events.iter().filter(|e| e.name_hash.as_deref() == Some(h.as_str())).collect()
+            events
+                .iter()
+                .filter(|e| e.name_hash.as_deref() == Some(h.as_str()))
+                .collect()
         };
         let nodata = by("netmon-fixture-dscache3.example.com");
         assert_eq!(nodata.len(), 2, "{events:#?}");
@@ -561,22 +654,49 @@ mod tests {
         types.sort_unstable();
         assert_eq!(types, ["A", "AAAA"]);
         let ok = by("www.wikipedia.org");
-        assert!(ok.iter().any(|e| e.rcode.as_deref() == Some("noerror") && !e.answers.is_empty()), "{ok:#?}");
-        assert!(ok.iter().flat_map(|e| &e.answers).all(|a| a.starts_with("redacted:")));
-        assert!(by("netmon-fixture-curl3.example.com").iter().all(|e| e.proc_.as_ref().unwrap().name == "curl"));
+        assert!(
+            ok.iter()
+                .any(|e| e.rcode.as_deref() == Some("noerror") && !e.answers.is_empty()),
+            "{ok:#?}"
+        );
+        assert!(
+            ok.iter()
+                .flat_map(|e| &e.answers)
+                .all(|a| a.starts_with("redacted:"))
+        );
+        assert!(
+            by("netmon-fixture-curl3.example.com")
+                .iter()
+                .all(|e| e.proc_.as_ref().unwrap().name == "curl")
+        );
         // getaddrinfo: hashed by the log's mask; one event per query type, the suppressed AAAA left out.
-        let gai: Vec<_> = events.iter().filter(|e| e.name_hash.as_deref().is_some_and(|h| h.starts_with("m:"))).collect();
+        let gai: Vec<_> = events
+            .iter()
+            .filter(|e| e.name_hash.as_deref().is_some_and(|h| h.starts_with("m:")))
+            .collect();
         assert_eq!(gai.len(), 2, "{gai:#?}");
-        assert!(gai.iter().all(|e| e.proc_.as_ref().unwrap().name == "WhatsApp"
-            && e.proc_.as_ref().unwrap().pid == 1360
-            && e.rcode.as_deref() == Some("nxdomain")));
+        assert!(
+            gai.iter()
+                .all(|e| e.proc_.as_ref().unwrap().name == "WhatsApp"
+                    && e.proc_.as_ref().unwrap().pid == 1360
+                    && e.rcode.as_deref() == Some("nxdomain"))
+        );
     }
 
     #[test]
     fn stream_header_and_junk_are_ignored() {
         let mut p = MdnsLogParser::new();
-        assert!(p.feed_line("Filtering the log data using \"subsystem == …\"").is_empty());
+        assert!(
+            p.feed_line("Filtering the log data using \"subsystem == …\"")
+                .is_empty()
+        );
         assert!(p.feed_line("{not json").is_empty());
-        assert!(p.feed_message(1, "[R1] DNSServiceQueryRecord STOP -- name hash: 1, duration: 0s").is_empty());
+        assert!(
+            p.feed_message(
+                1,
+                "[R1] DNSServiceQueryRecord STOP -- name hash: 1, duration: 0s"
+            )
+            .is_empty()
+        );
     }
 }

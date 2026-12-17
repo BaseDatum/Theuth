@@ -13,7 +13,10 @@ macro_rules! fixture {
 }
 
 fn events(text: &str) -> Vec<DnsEvent> {
-    text.lines().filter(|l| !l.trim().is_empty()).map(|l| serde_json::from_str(l).unwrap()).collect()
+    text.lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
 }
 
 /// Threat/DoH lists and ASNs for the tests: `bad-domain.example` and `203.0.113.66` are listed, `9.9.9.9` is on
@@ -26,7 +29,11 @@ impl Enrich for TestEnrich {
         if let IpAddr::V4(v4) = ip {
             e.asn = Some(u32::from(v4.octets()[0]));
         }
-        let hit = |list: &str| ListHit { list: list.into(), entry: ip.to_string(), licence: "test".into() };
+        let hit = |list: &str| ListHit {
+            list: list.into(),
+            entry: ip.to_string(),
+            licence: "test".into(),
+        };
         match ip.to_string().as_str() {
             "203.0.113.66" => e.list_hits.push(hit("feodo")),
             "9.9.9.9" => e.list_hits.push(hit("dibdot-doh-ipv4")),
@@ -37,7 +44,11 @@ impl Enrich for TestEnrich {
 
     fn lookup_domain(&self, name: &str) -> Vec<ListHit> {
         if name.ends_with("bad-domain.example") {
-            vec![ListHit { list: "urlhaus".into(), entry: "bad-domain.example".into(), licence: "test".into() }]
+            vec![ListHit {
+                list: "urlhaus".into(),
+                entry: "bad-domain.example".into(),
+                licence: "test".into(),
+            }]
         } else {
             Vec::new()
         }
@@ -66,21 +77,36 @@ fn kinds(f: &[Finding]) -> Vec<(String, Severity)> {
 #[test]
 fn dga_burst_is_high_and_names_the_process() {
     let f = run(fixture!("dga_burst.jsonl"));
-    let dga = f.iter().find(|f| f.kind == "dga" && f.severity == Severity::High).unwrap_or_else(|| panic!("{f:#?}"));
+    let dga = f
+        .iter()
+        .find(|f| f.kind == "dga" && f.severity == Severity::High)
+        .unwrap_or_else(|| panic!("{f:#?}"));
     assert_eq!(dga.process.as_deref(), Some("updaterd"));
     assert!(dga.reason.contains("machine-generated"), "{}", dga.reason);
     assert!(dga.evidence.len() >= DGA_BURST);
     assert!(dga.first_seen < dga.last_seen);
-    assert!(f.iter().any(|f| f.kind == "nxdomain_burst" && f.severity >= Severity::Medium), "{:?}", kinds(&f));
+    assert!(
+        f.iter()
+            .any(|f| f.kind == "nxdomain_burst" && f.severity >= Severity::Medium),
+        "{:?}",
+        kinds(&f)
+    );
 }
 
 #[test]
 fn tunnel_is_high() {
     let f = run(fixture!("tunnel.jsonl"));
-    let t = f.iter().find(|f| f.kind == "tunnel" && f.severity == Severity::High).unwrap_or_else(|| panic!("{:?}", kinds(&f)));
+    let t = f
+        .iter()
+        .find(|f| f.kind == "tunnel" && f.severity == Severity::High)
+        .unwrap_or_else(|| panic!("{:?}", kinds(&f)));
     assert_eq!(t.domain.as_deref(), Some("exfil-tunnel.com"));
     assert!(t.reason.contains("TXT"), "{}", t.reason);
-    assert!(f.iter().any(|f| f.id.starts_with("tunnel:long:")), "long labels flagged: {:?}", kinds(&f));
+    assert!(
+        f.iter().any(|f| f.id.starts_with("tunnel:long:")),
+        "long labels flagged: {:?}",
+        kinds(&f)
+    );
     // Hex chunks are not DGA-scored: their registrable label is `exfil-tunnel`.
     assert!(!f.iter().any(|f| f.kind == "dga"), "{:?}", kinds(&f));
 }
@@ -90,28 +116,53 @@ fn nxdomain_burst_works_on_hashed_names() {
     let f = run(fixture!("nxdomain_burst_hashed.jsonl"));
     assert_eq!(kinds(&f), [("nxdomain_burst".to_owned(), Severity::Medium)]);
     assert_eq!(f[0].process.as_deref(), Some("helperd"));
-    assert!(f[0].evidence.iter().all(|e| e.starts_with("NXDOMAIN hash ")), "{:?}", f[0].evidence);
+    assert!(
+        f[0].evidence
+            .iter()
+            .all(|e| e.starts_with("NXDOMAIN hash ")),
+        "{:?}",
+        f[0].evidence
+    );
 }
 
 #[test]
 fn doh_bypass_by_name_hash_and_socket() {
     let mut a = analyzer(Arc::new(TestEnrich));
-    let sockets: Vec<SocketRow> = serde_json::from_str(fixture!("doh_bypass_sockets.json")).unwrap();
+    let sockets: Vec<SocketRow> =
+        serde_json::from_str(fixture!("doh_bypass_sockets.json")).unwrap();
     for e in events(fixture!("doh_bypass.jsonl")) {
         a.ingest(&e, &sockets);
     }
     let f = a.findings();
-    let by = |p: &str| f.iter().filter(|x| x.kind == "bypass" && x.process.as_deref() == Some(p)).collect::<Vec<_>>();
+    let by = |p: &str| {
+        f.iter()
+            .filter(|x| x.kind == "bypass" && x.process.as_deref() == Some(p))
+            .collect::<Vec<_>>()
+    };
     assert_eq!(by("sketchy-agent")[0].severity, Severity::Medium, "{f:#?}");
     assert_eq!(by("sketchy-agent")[0].domain.as_deref(), Some("dns.google"));
-    assert_eq!(by("firefox").iter().map(|x| x.severity).max(), Some(Severity::Info), "browsers may use DoH");
+    assert_eq!(
+        by("firefox").iter().map(|x| x.severity).max(),
+        Some(Severity::Info),
+        "browsers may use DoH"
+    );
     let py = by("Python");
-    assert_eq!(py[0].domain.as_deref(), Some("cloudflare-dns.com"), "matched by name hash: {f:#?}");
+    assert_eq!(
+        py[0].domain.as_deref(),
+        Some("cloudflare-dns.com"),
+        "matched by name hash: {f:#?}"
+    );
     assert_eq!(py[0].severity, Severity::Medium);
     assert!(by("miner")[0].reason.contains("8.8.8.8"));
     assert_eq!(by("agentd")[0].severity, Severity::Medium);
-    assert!(by("mDNSResponder").is_empty(), "the OS resolver is not a bypass");
-    assert!(by("curl").is_empty(), "the configured resolver is not a bypass");
+    assert!(
+        by("mDNSResponder").is_empty(),
+        "the OS resolver is not a bypass"
+    );
+    assert!(
+        by("curl").is_empty(),
+        "the configured resolver is not a bypass"
+    );
     assert!(by("git-remote-http").is_empty());
     // Each socket is judged once, however many events arrive.
     let before = a.findings();
@@ -123,14 +174,21 @@ fn doh_bypass_by_name_hash_and_socket() {
 #[test]
 fn rebinding_only_for_public_names() {
     let f = run(fixture!("rebinding.jsonl"));
-    assert_eq!(kinds(&f), [("rebinding".to_owned(), Severity::Medium)], "{f:#?}");
+    assert_eq!(
+        kinds(&f),
+        [("rebinding".to_owned(), Severity::Medium)],
+        "{f:#?}"
+    );
     assert_eq!(f[0].domain.as_deref(), Some("attacker-rebind.com"));
 }
 
 #[test]
 fn fast_flux_needs_addresses_ttl_and_asns() {
     let f = run(fixture!("fast_flux.jsonl"));
-    let ff = f.iter().find(|f| f.kind == "fast_flux").unwrap_or_else(|| panic!("{f:#?}"));
+    let ff = f
+        .iter()
+        .find(|f| f.kind == "fast_flux")
+        .unwrap_or_else(|| panic!("{f:#?}"));
     assert_eq!(ff.domain.as_deref(), Some("flux.bad-flux.net"));
     assert!(ff.reason.contains("3 networks"), "{}", ff.reason);
     // Without ASN data there is no fast-flux finding.
@@ -151,7 +209,12 @@ fn benign_traffic_produces_no_findings() {
 fn known_bad_domain_and_answer() {
     let ev = |name: &str, answers: &[&str]| DnsEvent {
         ts: 10,
-        proc_: Some(ProcRef { pid: 1, name: "app".into(), path: None, user: None }),
+        proc_: Some(ProcRef {
+            pid: 1,
+            name: "app".into(),
+            path: None,
+            user: None,
+        }),
         name: Some(name.into()),
         name_hash: None,
         qtype: Some("A".into()),
@@ -194,21 +257,42 @@ fn newly_seen_after_learning() {
         transport: crate::types::DnsTransport::Udp,
         source: "t".into(),
     };
-    assert!(a.ingest(&ev(50, "www.known.com"), &[]).is_empty(), "learning");
-    assert!(a.ingest(&ev(150, "api.known.com"), &[]).is_empty(), "same registrable domain");
+    assert!(
+        a.ingest(&ev(50, "www.known.com"), &[]).is_empty(),
+        "learning"
+    );
+    assert!(
+        a.ingest(&ev(150, "api.known.com"), &[]).is_empty(),
+        "same registrable domain"
+    );
     let new = a.ingest(&ev(200, "brand-new.org"), &[]);
     assert_eq!(kinds(&new), [("newly_seen".to_owned(), Severity::Info)]);
 }
 
 #[test]
 fn dga_scoring_separates_words_from_noise() {
-    for n in ["googlesyndication.com", "msftconnecttest.com", "microsoftonline.com", "githubusercontent.com",
-        "cloudflare-dns.com", "wikipedia.org", "doubleclick.net", "whatsapp.net", "browser-intake-datadoghq.com",
-        "app-measurement.com", "d2c8v52ll5s99u.cloudfront.net", "xn--80ak6aa92e.com", "1password.com"]
-    {
+    for n in [
+        "googlesyndication.com",
+        "msftconnecttest.com",
+        "microsoftonline.com",
+        "githubusercontent.com",
+        "cloudflare-dns.com",
+        "wikipedia.org",
+        "doubleclick.net",
+        "whatsapp.net",
+        "browser-intake-datadoghq.com",
+        "app-measurement.com",
+        "d2c8v52ll5s99u.cloudfront.net",
+        "xn--80ak6aa92e.com",
+        "1password.com",
+    ] {
         assert!(dga_reason(n).is_none(), "{n}: {:?}", dga_reason(n));
     }
-    for n in ["kxjwqpzrtmvbnc.com", "qwhfbsnlkdmrtz.net", "x7k2q9z4w8p3.biz"] {
+    for n in [
+        "kxjwqpzrtmvbnc.com",
+        "qwhfbsnlkdmrtz.net",
+        "x7k2q9z4w8p3.biz",
+    ] {
         assert!(dga_reason(n).is_some(), "{n} should look generated");
     }
 }
