@@ -108,7 +108,7 @@ pub struct MediaMeta {
     /// Gallery items when `show{paths: [...]}` creates a single multi-image gallery card.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub items: Option<Vec<MediaGalleryItem>>,
-    /// `false` when the web view cannot play this container (MKV, AVI, ASF/WMV/WMA): the card shows the probed
+    /// `false` when the web view cannot play this container (MKV, AVI, ASF/WMV/WMA, Ogg/Opus): the card shows the probed
     /// metadata instead of a player. Absent means playable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inline_playback: Option<bool>,

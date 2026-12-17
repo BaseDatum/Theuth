@@ -105,6 +105,8 @@ fn registry_detects_archives_not_text() {
     }
     assert!(reg.detect(&f.file("notes.txt", b"just some text\n")).is_err());
     assert_eq!(Archive.sniff(Path::new("x.zip"), &jar()), 90);
+    // A zip named for another format (an office document, a 3MF part) leaves it to that format.
+    assert_eq!(Archive.sniff(Path::new("book.xlsx"), &jar()), 45);
     assert_eq!(Archive.sniff(Path::new("x.gz"), &gz(b"x")), 70);
     assert_eq!(Archive.sniff(Path::new("x.step.gz"), &gz(b"x")), 55);
     assert_eq!(Archive.sniff(Path::new("x.zip"), b"PKnot really"), 0);

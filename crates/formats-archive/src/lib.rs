@@ -33,6 +33,9 @@ pub fn register(reg: &mut Registry) {
 
 /// Sniff score for a magic container match.
 const SCORE_CONTAINER: u8 = 90;
+/// Sniff score for a container whose extension is not an archive's (`book.xlsx`, `part.3mf`, `w.npz`): a zip/ar-based
+/// format that knows the extension (office, mesh, ML, ...) wins over the generic member view.
+const SCORE_CONTAINER_FOREIGN_EXT: u8 = 45;
 /// Sniff score for a single compressed stream.
 const SCORE_STREAM: u8 = 70;
 /// Sniff score for a stream whose name carries an inner extension (`model.step.gz`, `data.csv.gz`): a format that
@@ -65,7 +68,14 @@ impl Format for Archive {
 
     fn sniff(&self, path: &Path, head: &[u8]) -> u8 {
         match detect(path, head) {
-            Some(Detected::Container(_)) => SCORE_CONTAINER,
+            Some(Detected::Container(_)) => {
+                let ext = formats::ext_of(path);
+                if ext.is_empty() || archives::EXTENSIONS.contains(&ext.as_str()) {
+                    SCORE_CONTAINER
+                } else {
+                    SCORE_CONTAINER_FOREIGN_EXT
+                }
+            }
             Some(Detected::Stream(_)) if has_inner_ext(path) => SCORE_STREAM_NAMED,
             Some(Detected::Stream(_)) => SCORE_STREAM,
             None => 0,

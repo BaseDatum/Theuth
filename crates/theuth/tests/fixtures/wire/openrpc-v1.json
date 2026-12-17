@@ -14609,6 +14609,13 @@
               "null"
             ]
           },
+          "inline_playback": {
+            "description": "`false` when the web view cannot play this container (MKV, AVI, ASF/WMV/WMA, Ogg/Opus): the card shows the probed\nmetadata instead of a player. Absent means playable.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "items": {
             "description": "Gallery items when `show{paths: [...]}` creates a single multi-image gallery card.",
             "items": {
@@ -14633,6 +14640,13 @@
           },
           "peaks_url": {
             "description": "Path to pre-computed waveform peaks JSON sidecar (`{\"peaks\":[[min,max],...],\"per_second\":N}`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "playback_note": {
+            "description": "Why there is no inline playback (shown on the card).",
             "type": [
               "string",
               "null"
@@ -15066,6 +15080,13 @@
               "null"
             ]
           },
+          "inline_playback": {
+            "description": "`false` when the web view cannot play this container (MKV, AVI, ASF/WMV/WMA, Ogg/Opus): the card shows the probed\nmetadata instead of a player. Absent means playable.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "items": {
             "description": "Gallery items when `show{paths: [...]}` creates a single multi-image gallery card.",
             "items": {
@@ -15090,6 +15111,13 @@
           },
           "peaks_url": {
             "description": "Path to pre-computed waveform peaks JSON sidecar (`{\"peaks\":[[min,max],...],\"per_second\":N}`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "playback_note": {
+            "description": "Why there is no inline playback (shown on the card).",
             "type": [
               "string",
               "null"
@@ -87134,6 +87162,13 @@
               "null"
             ]
           },
+          "inline_playback": {
+            "description": "`false` when the web view cannot play this container (MKV, AVI, ASF/WMV/WMA, Ogg/Opus): the card shows the probed\nmetadata instead of a player. Absent means playable.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "items": {
             "description": "Gallery items when `show{paths: [...]}` creates a single multi-image gallery card.",
             "items": {
@@ -87158,6 +87193,13 @@
           },
           "peaks_url": {
             "description": "Path to pre-computed waveform peaks JSON sidecar (`{\"peaks\":[[min,max],...],\"per_second\":N}`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "playback_note": {
+            "description": "Why there is no inline playback (shown on the card).",
             "type": [
               "string",
               "null"
@@ -87815,6 +87857,13 @@
               "null"
             ]
           },
+          "inline_playback": {
+            "description": "`false` when the web view cannot play this container (MKV, AVI, ASF/WMV/WMA, Ogg/Opus): the card shows the probed\nmetadata instead of a player. Absent means playable.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "items": {
             "description": "Gallery items when `show{paths: [...]}` creates a single multi-image gallery card.",
             "items": {
@@ -87839,6 +87888,13 @@
           },
           "peaks_url": {
             "description": "Path to pre-computed waveform peaks JSON sidecar (`{\"peaks\":[[min,max],...],\"per_second\":N}`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "playback_note": {
+            "description": "Why there is no inline playback (shown on the card).",
             "type": [
               "string",
               "null"
@@ -88770,7 +88826,7 @@
         "description": "One member, as its header describes it. `path` is display data: never a\nlink target or a filesystem path (28).",
         "properties": {
           "compressed": {
-            "description": "Stored size inside the archive (zip only).",
+            "description": "Stored size inside the archive, when the format records it per member.",
             "format": "uint64",
             "minimum": 0,
             "type": [
@@ -88823,12 +88879,33 @@
       "method.artifact.output.ArchiveListing": {
         "description": "The sidecar: up to [`MAX_ENTRIES`] entries and the totals over all of them.",
         "properties": {
+          "encrypted": {
+            "default": 0,
+            "description": "Members whose bodies are encrypted.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
           "entries": {
             "description": "The first [`MAX_ENTRIES`] members, in archive order.",
             "items": {
               "$ref": "#/components/schemas/method.artifact.output.ArchiveEntry"
             },
             "type": "array"
+          },
+          "format": {
+            "description": "Container format (`zip`, `tar.gz`, `7z`, …); absent in sidecars written before it was recorded.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "manifest": {
+            "description": "The package manifest member (`META-INF/MANIFEST.MF`, `AndroidManifest.xml`, …), when recognised.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "total_entries": {
             "description": "Members in the archive, listed or not.",
@@ -88851,7 +88928,8 @@
           "entries",
           "total_entries",
           "total_size",
-          "truncated"
+          "truncated",
+          "encrypted"
         ],
         "type": "object"
       },
@@ -89680,6 +89758,13 @@
               "null"
             ]
           },
+          "inline_playback": {
+            "description": "`false` when the web view cannot play this container (MKV, AVI, ASF/WMV/WMA, Ogg/Opus): the card shows the probed\nmetadata instead of a player. Absent means playable.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "items": {
             "description": "Gallery items when `show{paths: [...]}` creates a single multi-image gallery card.",
             "items": {
@@ -89704,6 +89789,13 @@
           },
           "peaks_url": {
             "description": "Path to pre-computed waveform peaks JSON sidecar (`{\"peaks\":[[min,max],...],\"per_second\":N}`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "playback_note": {
+            "description": "Why there is no inline playback (shown on the card).",
             "type": [
               "string",
               "null"
@@ -89901,7 +89993,7 @@
         "description": "One member, as its header describes it. `path` is display data: never a\nlink target or a filesystem path (28).",
         "properties": {
           "compressed": {
-            "description": "Stored size inside the archive (zip only).",
+            "description": "Stored size inside the archive, when the format records it per member.",
             "format": "uint64",
             "minimum": 0,
             "type": [
@@ -89951,12 +90043,33 @@
       "method.artifact.receiver.ArchiveListing": {
         "description": "The sidecar: up to [`MAX_ENTRIES`] entries and the totals over all of them.",
         "properties": {
+          "encrypted": {
+            "default": 0,
+            "description": "Members whose bodies are encrypted.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
           "entries": {
             "description": "The first [`MAX_ENTRIES`] members, in archive order.",
             "items": {
               "$ref": "#/components/schemas/method.artifact.receiver.ArchiveEntry"
             },
             "type": "array"
+          },
+          "format": {
+            "description": "Container format (`zip`, `tar.gz`, `7z`, …); absent in sidecars written before it was recorded.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "manifest": {
+            "description": "The package manifest member (`META-INF/MANIFEST.MF`, `AndroidManifest.xml`, …), when recognised.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "total_entries": {
             "description": "Members in the archive, listed or not.",
@@ -90794,6 +90907,13 @@
               "null"
             ]
           },
+          "inline_playback": {
+            "description": "`false` when the web view cannot play this container (MKV, AVI, ASF/WMV/WMA, Ogg/Opus): the card shows the probed\nmetadata instead of a player. Absent means playable.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "items": {
             "description": "Gallery items when `show{paths: [...]}` creates a single multi-image gallery card.",
             "items": {
@@ -90818,6 +90938,13 @@
           },
           "peaks_url": {
             "description": "Path to pre-computed waveform peaks JSON sidecar (`{\"peaks\":[[min,max],...],\"per_second\":N}`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "playback_note": {
+            "description": "Why there is no inline playback (shown on the card).",
             "type": [
               "string",
               "null"
@@ -162917,6 +163044,13 @@
               "null"
             ]
           },
+          "inline_playback": {
+            "description": "`false` when the web view cannot play this container (MKV, AVI, ASF/WMV/WMA, Ogg/Opus): the card shows the probed\nmetadata instead of a player. Absent means playable.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "items": {
             "description": "Gallery items when `show{paths: [...]}` creates a single multi-image gallery card.",
             "items": {
@@ -162941,6 +163075,13 @@
           },
           "peaks_url": {
             "description": "Path to pre-computed waveform peaks JSON sidecar (`{\"peaks\":[[min,max],...],\"per_second\":N}`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "playback_note": {
+            "description": "Why there is no inline playback (shown on the card).",
             "type": [
               "string",
               "null"
@@ -166131,6 +166272,13 @@
               "null"
             ]
           },
+          "inline_playback": {
+            "description": "`false` when the web view cannot play this container (MKV, AVI, ASF/WMV/WMA, Ogg/Opus): the card shows the probed\nmetadata instead of a player. Absent means playable.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "items": {
             "description": "Gallery items when `show{paths: [...]}` creates a single multi-image gallery card.",
             "items": {
@@ -166155,6 +166303,13 @@
           },
           "peaks_url": {
             "description": "Path to pre-computed waveform peaks JSON sidecar (`{\"peaks\":[[min,max],...],\"per_second\":N}`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "playback_note": {
+            "description": "Why there is no inline playback (shown on the card).",
             "type": [
               "string",
               "null"
