@@ -476,10 +476,12 @@ just dev-manifest
 ## 10. Debug files and symbolicating a panic
 
 Release binaries (`t`, `theuth-desktop`, the app parser stub) ship stripped (root `Cargo.toml`
-`[profile.release]`). Their symbols and line tables (`debug = "line-tables-only"`: function, file and line
-per frame, inlined frames included, no variables) are attached to each GitHub Release, and only there
-(not S3, not Wasabi; in the workflow they are the `debug-<platform>` artifacts). Windows gets function
-names only: with line tables `t.pdb` outgrows the MSVC linker's PDB limit. The lite `t` has none.
+`[profile.release]`). Their symbols and line tables are attached to each GitHub Release, and only there
+(not S3, not Wasabi; in the workflow they are the `debug-<platform>` artifacts): function, file and line
+for frames in theuth's own crates (`debug = "line-tables-only"`, inlined frames included, no variables),
+the function name for frames in dependencies (their line tables would multiply the files' size). Windows
+gets function names only: with line tables `t.pdb` outgrew the MSVC linker's PDB limit. The lite `t` has
+none.
 
 | Asset | Contents | Made by |
 |---|---|---|

@@ -722,17 +722,23 @@ debug = false
 inherits = "dev"
 debug = true
 
-# Release binaries ship stripped; their line tables (file:line for a backtrace) go to a separate file per
-# platform that the release workflow attaches to the GitHub Release as `theuth_<ver>_<platform>-debug.*`
-# (docs/update-setup.md §10). macOS: rustc runs dsymutil (`packed` → `<bin>.dSYM`) and then strips.
-# Linux: rustc's strip would take the DWARF with the symbols, so scripts/lib/split-debug.sh builds with
-# strip off and splits with objcopy. Windows: on MSVC strip means no PDB at all, so
-# scripts/package-windows.ps1 builds with strip off and without line tables (the exe carries no symbols
-# anyway; the PDB keeps the names; with line tables t.pdb outgrows the linker's PDB limit, LNK1140).
+# Release binaries ship stripped; their symbols and line tables (file:line for a backtrace) go to a separate
+# file per platform that the release workflow attaches to the GitHub Release as
+# `theuth_<ver>_<platform>-debug.*` (docs/update-setup.md §10). Line tables for the workspace's own crates
+# only: with them for every dependency too the x86_64 Linux `t` linked to 7.4 GB and its debug file
+# gzipped to 1.3 GB; dependencies' frames still resolve to function names through the symbol table.
+# macOS: rustc runs dsymutil (`packed` → `<bin>.dSYM`) and then strips. Linux: rustc's strip would take
+# the DWARF with the symbols, so scripts/lib/split-debug.sh builds with strip off and splits with objcopy.
+# Windows: on MSVC strip means no PDB at all, so scripts/package-windows.ps1 builds with strip off and
+# without line tables (the exe carries no symbols anyway; the PDB keeps the names; with line tables
+# t.pdb outgrew the linker's PDB limit, LNK1140).
 [profile.release]
 debug = "line-tables-only"
 split-debuginfo = "packed"
 strip = "symbols"
+
+[profile.release.package."*"]
+debug = false
 
 # The microsandbox SDK embeds its 28.5 MB runtime archive as a `const` (`include_bytes!`), which
 # rustc materialises once per codegen unit that touches it: with the default 16 units the release
