@@ -8179,6 +8179,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "formats-simres"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "flate2",
+ "formats",
+ "hdf5-pure",
+ "netcdf-reader",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "formats-tools"
 version = "2.48.0"
 dependencies = [
@@ -10802,6 +10815,81 @@ dependencies = [
  "flate2",
  "hayro-syntax",
  "pdf-writer",
+]
+
+[[package]]
+name = "hdf5-core"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8677f7e6cdd34853d824de6d4394395aff5f4d00e388e75b7366e08fefe91236"
+dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "hdf5-pure"
+version = "0.48.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "70485cc6c7ae0829c1b702454c1159b887fa36324cc728b5a950cba4039ee2d6"
+dependencies = [
+ "hdf5-pure-core",
+ "hdf5-pure-filter",
+ "hdf5-pure-format",
+ "hdf5-pure-space",
+]
+
+[[package]]
+name = "hdf5-pure-core"
+version = "0.48.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2be8b744ebcbbb06399f515fd545bfda0befdc84d7aa8191403868126b02156c"
+
+[[package]]
+name = "hdf5-pure-filter"
+version = "0.48.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "356a1b586a0af9acbf57ddfde1907c83a16adb053a258d165d4632e6d4029ac5"
+dependencies = [
+ "flate2",
+ "hdf5-pure-core",
+]
+
+[[package]]
+name = "hdf5-pure-format"
+version = "0.48.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "92c76b7b4f591755c8b87911f48ba5fe32014739f309ea4d599857639f662083"
+dependencies = [
+ "byteorder",
+ "hdf5-pure-core",
+]
+
+[[package]]
+name = "hdf5-pure-space"
+version = "0.48.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "72ecfd5315cd3f684fb3714353b8e4c0fa7ac0d97b098f00c8622733f5e5f643"
+dependencies = [
+ "hdf5-pure-core",
+]
+
+[[package]]
+name = "hdf5-reader"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a34ef20fa8f104da38fbc79438b31d18c790e5f65d7200021987f974d69e7462"
+dependencies = [
+ "flate2",
+ "hdf5-core",
+ "libc",
+ "lru 0.19.0",
+ "lz4_flex",
+ "memmap2",
+ "ndarray 0.17.2",
+ "parking_lot 0.12.5",
+ "rayon",
+ "smallvec",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -14519,6 +14607,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 
 [[package]]
+name = "lz4_flex"
+version = "0.14.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f56455fff36934a9500d69062aec1c77037179b6f0669e4d5d6b72b84722d6a3"
+dependencies = [
+ "twox-hash",
+]
+
+[[package]]
 name = "lzma-rust2"
 version = "0.15.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -16419,6 +16516,29 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "netcdf-core"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e0c8352e5715be57c27c37152188eed61fd9402c869b71a23d981e8e19685638"
+dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "netcdf-reader"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "511aa141b4ac02fc0c40ffe3282f296eaba60a73696f9b66abbe1f26bddc8e0d"
+dependencies = [
+ "hdf5-reader",
+ "memmap2",
+ "ndarray 0.17.2",
+ "netcdf-core",
+ "rayon",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -27744,6 +27864,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "twox-hash"
+version = "2.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "86a801b3cea342a06d468c8710662aa29e5e05e4f5c0d62f00bbb7f2ad7941c2"
+
+[[package]]
 name = "ty_combine"
 version = "0.0.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -30159,7 +30285,7 @@ dependencies = [
  "objc2-foundation",
  "objc2-metal",
  "objc2-quartz-core",
- "ordered-float 4.6.0",
+ "ordered-float 5.5.1",
  "parking_lot 0.12.5",
  "portable-atomic",
  "portable-atomic-util",
