@@ -9,3 +9,4 @@ description = "PCF (Alias/Hexagon ISOGEN piping component file) parser, lossless
 [dependencies]
 formats = { path = "../formats" }
 serde_json = { workspace = true }
+png = { workspace = true }

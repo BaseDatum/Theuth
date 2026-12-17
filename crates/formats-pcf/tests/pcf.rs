@@ -147,6 +147,8 @@ fn render_writes_model_views_and_schematic() {
     assert!(is_png(&iso.path));
     let svg = std::fs::read_to_string(&role("isometric-svg").path).unwrap();
     assert!(svg.contains("BILL OF MATERIALS") && svg.contains("VLV-GATE-100") && svg.contains("100-P-2001-A1A") && svg.contains("DN100"));
+    // END-POSITION-NULL is a bare marker; OPEN gets a readable label.
+    assert!(!svg.contains(">NULL<") && svg.contains(">OPEN END<") && svg.contains(">CONT. ON 80-P-2002-A1A<"));
     let glb = std::fs::read(&role("model").path).unwrap();
     assert_eq!(&glb[..4], b"glTF");
     // Every displayed group present as a mesh.
@@ -221,6 +223,9 @@ fn diff_reports_component_changes_with_images() {
     };
     assert_eq!(dims(&r.outputs[0].path), dims(&r.outputs[1].path));
     assert_eq!(dims(&r.outputs[2].path), dims(&r.outputs[3].path));
+    // 3D pair is cropped to its shared content box (core's corner framing leaves wide margins).
+    let (w3, h3) = dims(&r.outputs[2].path);
+    assert!(w3 < 1600 || h3 < 1500, "3D diff image not cropped: {w3}x{h3}");
     assert!(is_png(&r.outputs[0].path) && is_png(&r.outputs[1].path));
 
     let same = fmt().diff(&c, &fixture("all-records.pcf"), &fixture("all-records.pcf"), &json!({"images": false})).unwrap();

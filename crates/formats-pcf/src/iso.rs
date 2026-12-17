@@ -220,15 +220,24 @@ pub fn draw(pcf: &Pcf, marks: &HashMap<usize, Mark>, title_suffix: &str, extent:
         let Some(p) = r.get("CO-ORDS").or(r.get("END-POINT")).and_then(crate::model::parse_num_triple) else { continue };
         let at = v.pt(p);
         let kw = r.keyword().to_ascii_uppercase();
+        let real = |k: &str| r.get(k).map(str::trim).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("NULL"));
+        // END-POSITION-NULL (and value NULL) is a plain end of the drawing: marker only, no text.
+        let position = |p: &str| match p.trim().to_ascii_uppercase().as_str() {
+            "" | "NULL" => None,
+            "OPEN" => Some("OPEN END".to_string()),
+            other => Some(other.replace('-', " ")),
+        };
         let text = match kw.as_str() {
-            "END-CONNECTION-PIPELINE" => format!("CONT. ON {}", r.get("CONNECTION-REFERENCE").or(r.get("PIPELINE-REFERENCE")).unwrap_or("?")),
-            "END-CONNECTION-EQUIPMENT" => format!("CONN. TO {}", r.get("CONNECTION-REFERENCE").unwrap_or("EQUIPMENT")),
-            "END-POSITION" => r.head.value.clone(),
-            k if k.starts_with("END-POSITION") => k.trim_start_matches("END-POSITION").trim_start_matches('-').replace('-', " "),
-            _ => kw.clone(),
+            "END-CONNECTION-PIPELINE" => Some(format!("CONT. ON {}", real("CONNECTION-REFERENCE").or(real("PIPELINE-REFERENCE")).unwrap_or("?"))),
+            "END-CONNECTION-EQUIPMENT" => Some(format!("CONN. TO {}", real("CONNECTION-REFERENCE").unwrap_or("EQUIPMENT"))),
+            "END-CONNECTION-NULL" => None,
+            "END-POSITION" => position(&r.head.value),
+            k if k.starts_with("END-POSITION") => position(k.trim_start_matches("END-POSITION").trim_start_matches('-')),
+            k if k.starts_with("END-CONNECTION") => position(k.trim_start_matches("END-CONNECTION").trim_start_matches('-')),
+            _ => None,
         };
         let _ = writeln!(cv.s, r##"<circle cx="{:.1}" cy="{:.1}" r="4" fill="none" stroke="#2563eb" stroke-width="1.5"/>"##, at.0, at.1);
-        let text = if text.trim().is_empty() { "END".to_string() } else { trunc(&text, 40) };
+        let Some(text) = text.map(|t| trunc(&t, 40)) else { continue };
         let w = text.chars().count() as f64 * 11.0 * 0.58 + 4.0;
         for (dx, dy) in [(0.0, -10.0), (0.0, 22.0), (-(w / 2.0 + 10.0), 4.0), (w / 2.0 + 10.0, 4.0)] {
             if cv.label(at.0 + dx, at.1 + dy, 11.0, "#2563eb", &text) {

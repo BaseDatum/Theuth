@@ -2,6 +2,7 @@
 //! query/BOM, 3D GLB + PNG views, schematic isometric SVG, component-level diff, and attribute edits.
 
 mod bom;
+mod crop;
 mod diff;
 mod geom;
 mod iso;

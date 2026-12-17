@@ -221,6 +221,8 @@ pub fn diff(ctx: &Ctx, pa: &Path, pb: &Path, args: &Value) -> Result<OpResult, F
         let pb3 = ctx.out_path(&format!("{stem_b}-3d"), "png");
         formats::mesh::render_png_framed(&ma, &pa3, "iso", 1600, frame_bounds)?;
         formats::mesh::render_png_framed(&mb, &pb3, "iso", 1600, frame_bounds)?;
+        // Core frames the bounds' eight corners, which leaves wide margins: crop both to their shared content box.
+        crate::crop::crop_shared(&[&pa3, &pb3], 0.05)?;
         // PNG compare pairs first (schematic, then 3D), SVGs after.
         outputs.push(oa[0].clone());
         outputs.push(ob[0].clone());

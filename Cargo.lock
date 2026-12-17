@@ -8183,6 +8183,7 @@ name = "formats-pcf"
 version = "2.48.0"
 dependencies = [
  "formats",
+ "png",
  "serde_json",
 ]
 
