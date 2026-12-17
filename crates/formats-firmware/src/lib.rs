@@ -17,7 +17,7 @@ pub use dtb::DtbFormat;
 pub use elf::ElfFormat;
 pub use hexfmt::{BinFormat, IhexFormat, SrecFormat};
 pub use svd::SvdFormat;
-pub use wave::{FstFormat, VcdFormat};
+pub use wave::{FstFormat, GhwFormat, VcdFormat};
 
 /// Register every firmware format.
 pub fn register(reg: &mut Registry) {
@@ -29,6 +29,7 @@ pub fn register(reg: &mut Registry) {
     reg.add(Box::new(DtbFormat));
     reg.add(Box::new(VcdFormat));
     reg.add(Box::new(FstFormat));
+    reg.add(Box::new(GhwFormat));
 }
 
 /// `0x0800_0000`-style hex with a width that fits the address space.

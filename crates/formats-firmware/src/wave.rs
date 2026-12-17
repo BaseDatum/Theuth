@@ -11,6 +11,17 @@ use wellen::{Hierarchy, ScopeRef, SignalRef, SignalValueRef, VarRef};
 
 pub struct VcdFormat;
 pub struct FstFormat;
+pub struct GhwFormat;
+
+static GHW_INFO: FormatInfo = FormatInfo {
+    id: "ghw",
+    name: "GHW (GHDL waveform)",
+    family: "firmware",
+    extensions: &["ghw"],
+    used_for: "VHDL simulation waveforms from GHDL (records, enums, std_logic): scope tree, values at a time, transitions, waveform image, VCD export, run-to-run divergence",
+    ops: &[Op::Inspect, Op::Query, Op::Render, Op::Convert, Op::Diff],
+    convert_to: &["csv", "vcd"],
+};
 
 static VCD_INFO: FormatInfo = FormatInfo {
     id: "vcd",
@@ -77,23 +88,35 @@ fn timescale_str(h: &Hierarchy) -> Option<String> {
     })
 }
 
-/// One time-unit factor and suffix for axis labels.
-fn time_unit(h: &Hierarchy) -> (u32, &'static str) {
+/// Timescale factor and base-10 exponent (None when the file has no timescale).
+fn time_unit(h: &Hierarchy) -> (u32, Option<i8>) {
     match h.timescale() {
-        Some(t) => (
-            t.factor,
-            match t.unit.to_exponent() {
-                Some(0) => "s",
-                Some(-3) => "ms",
-                Some(-6) => "µs",
-                Some(-9) => "ns",
-                Some(-12) => "ps",
-                Some(-15) => "fs",
-                _ => "",
-            },
-        ),
-        None => (1, ""),
+        Some(t) => (t.factor, t.unit.to_exponent()),
+        None => (1, None),
     }
+}
+
+/// Axis label for tick `t` (file units): scaled to the SI unit that keeps the tick step under 1000.
+fn tick_label(t: u64, step: f64, unit: (u32, Option<i8>)) -> String {
+    let Some(exp) = unit.1 else { return t.to_string() };
+    let step_val = step * unit.0 as f64;
+    let mut k = 0i32;
+    while step_val / 10f64.powi(3 * (k + 1)) >= 1.0 && exp as i32 + 3 * (k + 1) <= 0 {
+        k += 1;
+    }
+    let v = t as f64 * unit.0 as f64 / 10f64.powi(3 * k);
+    let suffix = match exp as i32 + 3 * k {
+        0 => "s",
+        -3 => "ms",
+        -6 => "µs",
+        -9 => "ns",
+        -12 => "ps",
+        -15 => "fs",
+        -18 => "as",
+        _ => "",
+    };
+    let num = format!("{v:.3}");
+    format!("{}{suffix}", num.trim_end_matches('0').trim_end_matches('.'))
 }
 
 fn var_kind(h: &Hierarchy, v: VarRef) -> String {
@@ -386,7 +409,23 @@ impl View {
     }
 }
 
-fn wave_svg(title: &str, subtitle: &str, sigs: &[&Sig], view: &View, unit: (u32, &str), marker: Option<(u64, &str)>) -> String {
+/// Highlight for a diff row: background tint, a tag, and whether the signal is missing from this file.
+struct RowTint {
+    fill: &'static str,
+    color: &'static str,
+    tag: &'static str,
+    absent: bool,
+}
+
+fn wave_svg(
+    title: &str,
+    subtitle: &str,
+    sigs: &[&Sig],
+    tints: &[Option<RowTint>],
+    view: &View,
+    unit: (u32, Option<i8>),
+    marker: Option<(u64, &str)>,
+) -> String {
     let height = TOP + sigs.len() as f32 * ROW_H + 30.0;
     let mut s = String::new();
     let _ = writeln!(
@@ -406,8 +445,8 @@ fn wave_svg(title: &str, subtitle: &str, sigs: &[&Sig], view: &View, unit: (u32,
         let x = view.x(t as u64);
         let _ = writeln!(s, "<line x1=\"{x:.1}\" y1=\"{:.1}\" x2=\"{x:.1}\" y2=\"{bottom:.1}\" stroke=\"#ececec\"/>", TOP - 12.0);
         let _ = writeln!(s, "<line x1=\"{x:.1}\" y1=\"{:.1}\" x2=\"{x:.1}\" y2=\"{:.1}\" stroke=\"#999\"/>", TOP - 16.0, TOP - 12.0);
-        let label = (t as u64).saturating_mul(unit.0 as u64);
-        let _ = writeln!(s, "<text x=\"{x:.1}\" y=\"{:.1}\" font-size=\"11\" fill=\"#555\" text-anchor=\"middle\">{label}{}</text>", TOP - 20.0, unit.1);
+        let label = tick_label(t as u64, step, unit);
+        let _ = writeln!(s, "<text x=\"{x:.1}\" y=\"{:.1}\" font-size=\"11\" fill=\"#555\" text-anchor=\"middle\">{label}</text>", TOP - 20.0);
         t += step;
     }
     let mono = "font-family=\"Menlo, SF Mono, DejaVu Sans Mono, monospace\"";
@@ -417,9 +456,26 @@ fn wave_svg(title: &str, subtitle: &str, sigs: &[&Sig], view: &View, unit: (u32,
         if i % 2 == 1 {
             let _ = writeln!(s, "<rect x=\"0\" y=\"{y:.1}\" width=\"{W}\" height=\"{ROW_H}\" fill=\"#f7f8fa\"/>");
         }
+        let tint = tints.get(i).and_then(Option::as_ref);
+        if let Some(t) = tint {
+            let _ = writeln!(s, "<rect x=\"0\" y=\"{y:.1}\" width=\"{W}\" height=\"{ROW_H}\" fill=\"{}\"/>", t.fill);
+            let _ = writeln!(
+                s,
+                "<rect x=\"{:.1}\" y=\"{:.1}\" width=\"{:.1}\" height=\"14\" rx=\"7\" fill=\"#ffffff\" stroke=\"{}\"/><text x=\"{:.1}\" y=\"{:.1}\" font-size=\"10\" font-weight=\"700\" fill=\"{}\" text-anchor=\"middle\">{}</text>",
+                6.0,
+                mid - 6.0,
+                t.tag.len() as f32 * 6.2 + 10.0,
+                t.color,
+                6.0 + (t.tag.len() as f32 * 6.2 + 10.0) / 2.0,
+                mid + 4.0,
+                t.color,
+                t.tag
+            );
+        }
         // Menlo 12px is ~7.2px per char; keep the tail of long paths inside the label column.
         let n = sig.path.chars().count();
-        let keep = 26usize.saturating_sub(sig.width.filter(|w| *w > 1).map(|w| format!("[{}:0]", w - 1).len()).unwrap_or(0));
+        let budget = if tint.is_some() { 18usize } else { 26 };
+        let keep = budget.saturating_sub(sig.width.filter(|w| *w > 1).map(|w| format!("[{}:0]", w - 1).len()).unwrap_or(0));
         let name = if n > keep { format!("…{}", sig.path.chars().skip(n - keep + 1).collect::<String>()) } else { sig.path.clone() };
         let width_txt = match sig.width {
             Some(w) if w > 1 => format!("[{}:0]", w - 1),
@@ -433,6 +489,15 @@ fn wave_svg(title: &str, subtitle: &str, sigs: &[&Sig], view: &View, unit: (u32,
             xml_esc(&name),
             xml_esc(&width_txt)
         );
+        if tint.is_some_and(|t| t.absent) {
+            let _ = writeln!(
+                s,
+                "<text x=\"{:.1}\" y=\"{:.1}\" font-size=\"12\" font-style=\"italic\" fill=\"#777\" text-anchor=\"middle\">not in this file</text>",
+                (X0 + X1) / 2.0,
+                mid + 4.0
+            );
+            continue;
+        }
         // Segments within the view: (start, end, value).
         let mut segs: Vec<(u64, u64, &str)> = Vec::new();
         let start_val = sig.value_at(view.from);
@@ -566,7 +631,7 @@ fn render(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
         view.to,
         timescale_str(&w.hier).unwrap_or_else(|| "unknown".into())
     );
-    let svg = wave_svg(name, &sub, &sigs, &view, time_unit(&w.hier), None);
+    let svg = wave_svg(name, &sub, &sigs, &[], &view, time_unit(&w.hier), None);
     let outputs = write_svg_png(ctx, &format!("{}-wave", file_stem(path)), &svg, arg_usize(args, "width", 1600)? as u32, None)?;
     Ok(OpResult {
         summary: json!({"signals_drawn": sigs.len(), "signal_count": w.all.len(), "from": view.from, "to": view.to}),
@@ -783,20 +848,43 @@ fn diff(ctx: &Ctx, pa: &Path, pb: &Path, args: &Value) -> Result<OpResult, FmtEr
         let mut pick: Vec<&str> = diverged.iter().map(|d| d.1).collect();
         let rest: Vec<&str> = ma.keys().filter(|k| mb.contains_key(*k) && !pick.contains(k)).copied().collect();
         pick.extend(rest);
-        pick.truncate(max);
+        pick.truncate(max - (added.len() + removed.len()).min(max / 2));
         let (sa, sb) = (span(&wa), span(&wb));
         let full = (sa.0.min(sb.0), sa.1.max(sb.1));
         let view = window(args, full)?;
-        let sigs_a: Vec<&Sig> = pick.iter().map(|p| ma[p]).collect();
-        let sigs_b: Vec<&Sig> = pick.iter().map(|p| mb[p]).collect();
+        // Same rows in both images: common signals, then added ones, then removed ones.
+        let room = max.saturating_sub(pick.len());
+        let added_show: Vec<&str> = added.iter().copied().take(room.div_ceil(2).max(room.saturating_sub(removed.len()))).collect();
+        let removed_show: Vec<&str> = removed.iter().copied().take(room - added_show.len()).collect();
+        let empty = |s: &Sig| Sig { changes: vec![], ..s.clone() };
+        let ghosts_a: Vec<Sig> = added_show.iter().map(|p| empty(mb[p])).collect();
+        let ghosts_b: Vec<Sig> = removed_show.iter().map(|p| empty(ma[p])).collect();
+        let mut sigs_a: Vec<&Sig> = pick.iter().map(|p| ma[p]).collect();
+        let mut sigs_b: Vec<&Sig> = pick.iter().map(|p| mb[p]).collect();
+        let mut tints_a: Vec<Option<RowTint>> = pick.iter().map(|_| None).collect();
+        let mut tints_b: Vec<Option<RowTint>> = pick.iter().map(|_| None).collect();
+        let green = |absent| Some(RowTint { fill: "#e6f4ea", color: "#1b7f3b", tag: "added", absent });
+        let red = |absent| Some(RowTint { fill: "#fbe7e7", color: "#c0392b", tag: "removed", absent });
+        for (i, p) in added_show.iter().enumerate() {
+            sigs_a.push(&ghosts_a[i]);
+            tints_a.push(green(true));
+            sigs_b.push(mb[p]);
+            tints_b.push(green(false));
+        }
+        for (i, p) in removed_show.iter().enumerate() {
+            sigs_a.push(ma[p]);
+            tints_a.push(red(false));
+            sigs_b.push(&ghosts_b[i]);
+            tints_b.push(red(true));
+        }
         let label = first.map(|(t, _)| (t, format!("first divergence @ {t}")));
         let marker = label.as_ref().map(|(t, l)| (*t, l.as_str()));
         let na = pa.file_name().and_then(|s| s.to_str()).unwrap_or("before");
         let nb = pb.file_name().and_then(|s| s.to_str()).unwrap_or("after");
         let sub = format!("{} diverged · {} added · {} removed · time {}–{}", n_div, added.len(), removed.len(), view.from, view.to);
         let unit = time_unit(&wa.hier);
-        let svg_a = wave_svg(&format!("Before: {na}"), &sub, &sigs_a, &view, unit, marker);
-        let svg_b = wave_svg(&format!("After: {nb}"), &sub, &sigs_b, &view, unit, marker);
+        let svg_a = wave_svg(&format!("Before: {na}"), &sub, &sigs_a, &tints_a, &view, unit, marker);
+        let svg_b = wave_svg(&format!("After: {nb}"), &sub, &sigs_b, &tints_b, &view, unit, marker);
         let w = arg_usize(args, "width", 1600)? as u32;
         let mut o = write_svg_png(ctx, "wave-before", &svg_a, w, Some("before"))?;
         o.extend(write_svg_png(ctx, "wave-after", &svg_b, w, Some("after"))?);
@@ -899,9 +987,17 @@ wave_format!(FstFormat, FST_INFO, |path, head| {
     }
 });
 
+wave_format!(GhwFormat, GHW_INFO, |path, head| {
+    match (crate::lower_ext(path) == "ghw", head.starts_with(b"GHDLwave\n")) {
+        (_, true) => 100,
+        (true, false) => 30,
+        _ => 0,
+    }
+});
+
 #[cfg(test)]
 mod tests {
-    use super::to_hex;
+    use super::{tick_label, to_hex};
 
     #[test]
     fn hex_of_bits() {
@@ -910,5 +1006,14 @@ mod tests {
         assert_eq!(to_hex("xxxx0001"), "x1");
         assert_eq!(to_hex("zzzzzzzz"), "zz");
         assert_eq!(to_hex("10x1"), "X");
+    }
+
+    #[test]
+    fn axis_labels_pick_readable_units() {
+        assert_eq!(tick_label(20_000_000, 20_000_000.0, (1, Some(-15))), "20ns");
+        assert_eq!(tick_label(40, 20.0, (1, Some(-9))), "40ns");
+        assert_eq!(tick_label(2500, 500.0, (1, Some(-12))), "2500ps");
+        assert_eq!(tick_label(15_000, 5_000.0, (1, Some(-12))), "15ns");
+        assert_eq!(tick_label(7, 1.0, (1, None)), "7");
     }
 }

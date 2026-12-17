@@ -1,5 +1,5 @@
 use formats::{Ctx, Format, OutputKind, Registry};
-use formats_firmware::{FstFormat, VcdFormat};
+use formats_firmware::{FstFormat, GhwFormat, VcdFormat};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -32,7 +32,8 @@ fn detects_vcd_and_fst() {
     let mut r = Registry::new();
     formats_firmware::register(&mut r);
     assert_eq!(r.detect(&fx("uart.vcd")).unwrap().info().id, "vcd");
-    assert_eq!(r.detect(&fx("wikipedia_example.vcd")).unwrap().info().id, "vcd");
+    assert_eq!(r.detect(&fx("adc_capture.vcd")).unwrap().info().id, "vcd");
+    assert_eq!(r.detect(&fx("ghdl_record.ghw")).unwrap().info().id, "ghw");
     assert_eq!(r.detect(&fx("counter.fst")).unwrap().info().id, "fst");
     assert_eq!(r.detect(&fx("verilator_basic.fst")).unwrap().info().id, "fst");
 }
@@ -83,9 +84,16 @@ fn vcd_render() {
     assert_png(&r.outputs[0]);
     let svg = std::fs::read_to_string(&r.outputs[1].path).unwrap();
     assert!(svg.contains("top.uart.data") && svg.contains(">41<") && svg.contains(">0a<"));
-    let r = VcdFormat.render(&c, &fx("wikipedia_example.vcd"), &json!({"from": 2200, "to": 2310})).unwrap();
+    let r = VcdFormat.render(&c, &fx("adc_capture.vcd"), &json!({"from": 1800, "to": 2800})).unwrap();
     assert_png(&r.outputs[0]);
-    assert_eq!(r.summary["from"], 2200);
+    assert_eq!(r.summary["from"], 1800);
+    let svg = std::fs::read_to_string(&r.outputs[1].path).unwrap();
+    assert!(svg.contains(">3.3<") && svg.contains(">fff<"), "real and bus labels drawn");
+    let q = VcdFormat.query(&c, &fx("adc_capture.vcd"), &json!({"time": 2650, "signals": ["volts", "frames", "sample"]})).unwrap();
+    let rs = rows(&q.summary["rows"]);
+    assert_eq!(rs[0]["value"], "3.3");
+    assert_eq!(rs[1]["display"], "00000002");
+    assert_eq!(rs[2]["display"], "fff");
 }
 
 #[test]
@@ -143,4 +151,34 @@ fn vcd_diff_first_divergence() {
     let after = r.outputs.iter().find(|o| o.role.as_deref() == Some("after")).unwrap();
     assert_png(before);
     assert_png(after);
+    let svg = |role: &str| std::fs::read_to_string(&r.outputs.iter().find(|o| o.role.as_deref() == Some(role)).unwrap().path).unwrap();
+    // The added signal is drawn in the after image and marked absent in the before image, on the same row.
+    assert!(svg("after-svg").contains("uart.state") && svg("after-svg").contains(">added<"));
+    assert!(svg("before-svg").contains("uart.state") && svg("before-svg").contains("not in this file"));
+    let r = VcdFormat.diff(&c, &fx("uart_v2.vcd"), &fx("uart.vcd"), &json!({})).unwrap();
+    assert_eq!(r.summary["removed"], json!(["top.uart.state"]));
+    let before = r.outputs.iter().find(|o| o.role.as_deref() == Some("before-svg")).unwrap();
+    assert!(std::fs::read_to_string(&before.path).unwrap().contains(">removed<"));
+}
+
+#[test]
+fn ghw_inspect_query_render_convert() {
+    let (_d, c) = ctx();
+    let p = fx("ghdl_record.ghw");
+    let r = GhwFormat.inspect(&c, &p, &json!({})).unwrap();
+    assert_eq!(r.summary["file_format"], "ghw");
+    let sigs = rows(&r.summary["signals"]);
+    let paths: Vec<&str> = sigs.iter().filter_map(|s| s["path"].as_str()).collect();
+    let b = paths.iter().find(|p| p.ends_with("rr.b")).unwrap_or_else(|| panic!("{paths:?}"));
+    // rr.b <= "1010" at 100 ns; GHW times are in fs.
+    let q = GhwFormat.query(&c, &p, &json!({"time": 120_000_000u64, "signals": [b]})).unwrap();
+    assert_eq!(q.summary["rows"][0]["value"], "1010");
+    assert_eq!(q.summary["rows"][0]["display"], "a");
+    let q = GhwFormat.query(&c, &p, &json!({"time": 60_000_000u64, "signals": [b]})).unwrap();
+    assert_eq!(q.summary["rows"][0]["value"], "hlz-");
+    let r = GhwFormat.render(&c, &p, &json!({})).unwrap();
+    assert_png(&r.outputs[0]);
+    let v = GhwFormat.convert(&c, &p, "vcd", &json!({})).unwrap();
+    let back = VcdFormat.query(&c, &v.outputs[0].path, &json!({"time": 120_000_000u64, "signals": [b]})).unwrap();
+    assert_eq!(back.summary["rows"][0]["value"], "1010");
 }
