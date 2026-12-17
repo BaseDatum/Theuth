@@ -17,6 +17,15 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
+# Lane enrich (251 L3): HTTP for DB-IP / list downloads, mmdb reader, CIDR parsing, OS resolver.
+chrono = { workspace = true }
+dns-lookup = "=4.0.2"
+flate2 = { workspace = true }
+hex = { workspace = true }
+ipnet = "=2.12.2"
+maxminddb = { version = "=0.34.0", features = ["mmap"] }
+reqwest = { workspace = true }
+sha2 = { workspace = true }
 
 [dev-dependencies]
 surface = { workspace = true }
