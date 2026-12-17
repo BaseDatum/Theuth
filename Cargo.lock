@@ -8179,6 +8179,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "formats-syseng"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "formats",
+ "roxmltree 0.21.2",
+ "serde_json",
+ "tempfile",
+ "zip 9.2.2",
+]
+
+[[package]]
 name = "formats-tools"
 version = "2.48.0"
 dependencies = [
