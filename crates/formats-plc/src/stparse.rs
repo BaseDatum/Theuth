@@ -165,8 +165,7 @@ impl<'a> P<'a> {
             return self.unary();
         }
         let mut l = self.bin(level + 1)?;
-        loop {
-            let Some(t) = self.peek() else { break };
+        while let Some(t) = self.peek() {
             let hit = LEVELS[level].iter().find(|op| if op.chars().all(|c| c.is_ascii_alphabetic() || c == '_') { t.is(op) } else { t.op(op) });
             let Some(op) = hit else { break };
             let op = op.to_string();
@@ -539,9 +538,7 @@ impl<'a> P<'a> {
     fn simple_type(&mut self) -> String {
         let a = self.i;
         loop {
-            if self.eat("REF_TO") || self.eat("REFERENCE") {
-                self.eat("TO");
-            } else if self.eat("POINTER") {
+            if self.eat("REF_TO") || self.eat("REFERENCE") || self.eat("POINTER") {
                 self.eat("TO");
             } else if self.eat("ARRAY") {
                 self.balanced("[", "]");
@@ -652,11 +649,11 @@ impl<'a> P<'a> {
                 continue;
             }
             let mut address = None;
-            if self.eat("AT") {
-                if let Some(t) = self.peek() {
-                    address = Some(t.text.clone());
-                    self.i += 1;
-                }
+            if self.eat("AT")
+                && let Some(t) = self.peek()
+            {
+                address = Some(t.text.clone());
+                self.i += 1;
             }
             if !self.eat_op(":") {
                 self.diags.push(format!("line {line}: expected `:` after {}", names.join(", ")));

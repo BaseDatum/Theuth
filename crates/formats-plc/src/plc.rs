@@ -324,7 +324,7 @@ fn call_graph(proj: &Project, include_lib: bool) -> (Vec<GNode>, Vec<(String, St
         for r in &c.resources {
             for t in &r.tasks {
                 let id = format!("task:{}.{}", r.name, t.name);
-                nodes.push(GNode { id: id.clone(), title: format!("⏱ {}", t.name), subtitle: format!("{} · {}", r.name, t.interval.clone().unwrap_or_else(|| "event".into())), kind: "task".into() });
+                nodes.push(GNode { id: id.clone(), title: format!("task {}", t.name), subtitle: format!("{} · {}", r.name, t.interval.clone().unwrap_or_else(|| "event".into())), kind: "task".into() });
                 for i in r.instances.iter().filter(|i| i.task.as_deref().is_some_and(|x| x.eq_ignore_ascii_case(&t.name))) {
                     if let Some(p) = proj.pou(&i.type_name) {
                         es.push((id.clone(), p.name.clone(), i.name.clone()));
@@ -747,10 +747,14 @@ fn diff(ctx: &Ctx, a: &Project, b: &Project, args: &Value) -> Result<OpResult, F
     let (ka, kb) = (tk(a), tk(b));
     let mut task_changed = Vec::new();
     for (k, t) in &ka {
-        if let Some(u) = kb.get(k) {
-            if t.interval != u.interval || t.priority != u.priority || t.single != u.single {
-                task_changed.push(json!({"task": k, "interval": [t.interval, u.interval], "priority": [t.priority, u.priority]}));
-            }
+        if let Some(u) = kb.get(k)
+            && (t.interval != u.interval || t.priority != u.priority || t.single != u.single)
+        {
+            task_changed.push(json!({"task": k, "interval": [t.interval, u.interval], "priority": [t.priority, u.priority]}));
+            let (_, rest) = k.split_once('/').unwrap_or(("", k));
+            let id = format!("task:{}", rest.replacen('/', ".", 1));
+            marks_a.insert(id.clone(), Mark::Changed);
+            marks_b.insert(id, Mark::Changed);
         }
     }
     let inst = |p: &Project| p.configurations.iter().flat_map(|c| c.resources.iter().flat_map(move |r| r.instances.iter().map(move |i| format!("{}/{}/{} : {} @ {}", c.name, r.name, i.name, i.type_name, i.task.clone().unwrap_or_default())))).collect::<BTreeSet<_>>();

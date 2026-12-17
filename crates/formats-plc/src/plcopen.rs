@@ -431,11 +431,11 @@ pub fn rename_var(src: &str, pou: Option<&str>, from: &str, to: &str) -> Result<
                 edits.push(Splice { start: r.start, end: r.end, text: xml_attr_escape(to) });
                 declared = true;
             }
-            if tag == "block" {
-                if let Some(a) = n.attribute_node("instanceName").filter(|a| a.value().eq_ignore_ascii_case(from)) {
-                    let r = a.range_value();
-                    edits.push(Splice { start: r.start, end: r.end, text: xml_attr_escape(to) });
-                }
+            if tag == "block"
+                && let Some(a) = n.attribute_node("instanceName").filter(|a| a.value().eq_ignore_ascii_case(from))
+            {
+                let r = a.range_value();
+                edits.push(Splice { start: r.start, end: r.end, text: xml_attr_escape(to) });
             }
             let is_code = matches!(tag, "ST" | "IL") || (tag == "expression") || (tag == "variable" && matches!(parent_tag, "contact" | "coil"));
             if is_code {

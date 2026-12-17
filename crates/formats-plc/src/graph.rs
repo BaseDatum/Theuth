@@ -34,9 +34,6 @@ fn colors(kind: &str) -> (&'static str, &'static str) {
     }
 }
 
-fn text_w(s: &str, size: f64) -> f64 {
-    s.chars().count() as f64 * size * 0.58
-}
 
 /// Draw `nodes` and `edges` (from id, to id, label) as SVG.
 pub fn layered_svg(title: &str, nodes: &[GNode], edges: &[(String, String, String)], marks: &HashMap<String, Mark>) -> String {
@@ -106,7 +103,7 @@ pub fn layered_svg(title: &str, nodes: &[GNode], edges: &[(String, String, Strin
         }
     }
     let (nh, vgap, hgap, pad, top) = (46.0, 18.0, 90.0, 30.0, 60.0);
-    let widths: Vec<f64> = nodes.iter().map(|d| (text_w(&d.title, 14.0).max(text_w(&d.subtitle, 11.0)) + 28.0).clamp(110.0, 420.0)).collect();
+    let widths: Vec<f64> = nodes.iter().map(|d| (crate::text_width(&d.title, 14.0, true).max(crate::text_width(&d.subtitle, 11.0, false)) + 28.0).clamp(110.0, 420.0)).collect();
     let mut x = pad;
     let mut xy = vec![(0.0, 0.0); n];
     let max_rows = cols.iter().map(Vec::len).max().unwrap_or(1);
@@ -142,7 +139,8 @@ pub fn layered_svg(title: &str, nodes: &[GNode], edges: &[(String, String, Strin
         let dash = if nodes[b].kind == "library" { r#" stroke-dasharray="5 4""# } else { "" };
         let _ = write!(s, r##"<path d="{path}" fill="none" stroke="#4b5563" stroke-width="1.5"{dash} marker-end="url(#arr)"/>"##);
         if !label.is_empty() {
-            let _ = write!(s, r##"<text x="{:.1}" y="{:.1}" font-size="11" fill="#6b7280" text-anchor="middle">{}</text>"##, (ax + bx) / 2.0, (ay + by) / 2.0 - 4.0, esc(label));
+            // Label just after the source, where edges have not fanned in yet.
+            let _ = write!(s, r##"<text x="{:.1}" y="{:.1}" font-size="11" fill="#6b7280">{}</text>"##, ax + 6.0, ay - 6.0, esc(label));
         }
     }
     for (i, d) in nodes.iter().enumerate() {
@@ -167,7 +165,13 @@ pub fn layered_svg(title: &str, nodes: &[GNode], edges: &[(String, String, Strin
     for k in kinds.keys() {
         let (fill, stroke) = colors(k);
         let _ = write!(s, r##"<rect x="{lx}" y="{}" width="14" height="14" rx="3" fill="{fill}" stroke="{stroke}"/><text x="{}" y="{ly}" font-size="12" fill="#374151">{}</text>"##, ly - 11.0, lx + 19.0, esc(&k.replace('_', " ")));
-        lx += 30.0 + text_w(k, 12.0);
+        lx += 30.0 + crate::text_width(k, 12.0, false);
+    }
+    if !marks.is_empty() {
+        for (label, fill, stroke) in [("added", "#bbf7d0", "#15803d"), ("removed", "#fecaca", "#b91c1c"), ("changed", "#fde68a", "#b45309")] {
+            let _ = write!(s, r##"<rect x="{lx}" y="{}" width="14" height="14" rx="3" fill="{fill}" stroke="{stroke}" stroke-width="2"/><text x="{}" y="{ly}" font-size="12" fill="#374151">{label}</text>"##, ly - 11.0, lx + 19.0);
+            lx += 30.0 + crate::text_width(label, 12.0, false);
+        }
     }
     s.push_str("</svg>");
     s

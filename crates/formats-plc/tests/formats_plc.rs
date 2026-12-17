@@ -323,6 +323,29 @@ fn aml_inspect_query() {
 }
 
 #[test]
+fn aml_caex3_collada_connectors() {
+    let (d, ctx) = out_dir("aml-caex3");
+    let f = formats_plc::AmlFormat;
+    let r = f.inspect(&ctx, &fx("Robots.aml"), &json!({})).unwrap();
+    let s = &r.summary;
+    assert_eq!(s["schema_version"], "3.0");
+    assert_eq!(s["header"]["SuperiorStandardVersion"], "AutomationML 2.10");
+    let conns = s["external_data_connectors"].as_array().unwrap();
+    assert_eq!(conns.len(), 2);
+    assert_eq!(conns[0]["kind"], "COLLADA");
+    assert_eq!(conns[0]["ref_uri"], "kr360.dae");
+    assert_eq!(conns[0]["scope"], "library");
+    let q = f.query(&ctx, &fx("Robots.aml"), &json!({"what": "interfaces", "class": "*COLLADA*"})).unwrap();
+    assert_eq!(q.summary["count"], 2);
+    assert_eq!(conns[0]["element"], "RobotLib/KR360/Robot");
+    // Edit inside the default CAEX 3.0 namespace.
+    let src = copy_tmp(d.path(), "Robots.aml");
+    let r = f.edit(&ctx, &src, &json!({"element": "6208b2e0-4c1e-4585-8c9c-ca530ea4fc12", "attribute": "Payload", "value": "12", "unit": "kg", "data_type": "xs:double"})).unwrap();
+    let i = f.inspect(&ctx, &r.outputs[0].path, &json!({"element": "6208b2e0-4c1e-4585-8c9c-ca530ea4fc12"})).unwrap();
+    assert!(i.summary["attributes"].as_array().unwrap().iter().any(|a| a["path"] == "Payload" && a["unit"] == "kg"));
+}
+
+#[test]
 fn aml_render_convert() {
     let (_d, ctx) = out_dir("aml-render");
     let f = formats_plc::AmlFormat;

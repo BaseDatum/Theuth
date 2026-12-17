@@ -246,10 +246,12 @@ impl Caex {
         let p = ids.get(&norm_id(el)).map(|e| e.path.clone()).or_else(|| self.nodes().iter().find(|(_, e)| e.path == el).map(|(_, e)| e.path.clone()));
         (p, iface)
     }
-    /// Interfaces that point at external documents (COLLADA, PLCopen XML, …).
+    /// Interfaces that point at external documents (COLLADA, PLCopen XML, …), in the hierarchy and in
+    /// SystemUnitClass libraries.
     fn external_connectors(&self) -> Vec<Value> {
         let mut v = Vec::new();
-        for (_, e) in self.nodes() {
+        let all = self.nodes().into_iter().map(|(_, e)| ("instance", e)).chain(self.classes().into_iter().map(|(_, _, e)| ("library", e)));
+        for (scope, e) in all {
             for i in &e.interfaces {
                 let class = i.class.clone().unwrap_or_default();
                 let uri = i.attributes.iter().find(|a| a.name.eq_ignore_ascii_case("refURI")).and_then(|a| a.value.clone());
@@ -262,7 +264,7 @@ impl Caex {
                     } else {
                         "external"
                     };
-                    v.push(json!({"element": e.path, "element_id": e.id, "interface": i.name, "class": class, "kind": kind, "ref_uri": uri}));
+                    v.push(json!({"scope": scope, "element": e.path, "element_id": e.id, "interface": i.name, "class": class, "kind": kind, "ref_uri": uri}));
                 }
             }
         }
@@ -405,8 +407,10 @@ fn inspect(ctx: &Ctx, c: &Caex, args: &Value) -> Result<OpResult, FmtError> {
     Ok(OpResult { summary: s, outputs: vec![], truncated: budget == 0 })
 }
 
+/// Element by ID, path or unique name: instance hierarchy first, then library classes and their InternalElements.
 fn find_elem<'a>(c: &'a Caex, sel: &str) -> Result<&'a Elem, FmtError> {
-    let nodes = c.nodes();
+    let mut nodes = c.nodes();
+    nodes.extend(c.classes().into_iter().map(|(_, d, e)| (d, e)));
     if let Some((_, e)) = nodes.iter().find(|(_, e)| e.id.as_deref().is_some_and(|i| norm_id(i) == norm_id(sel))) {
         return Ok(e);
     }
@@ -479,7 +483,8 @@ fn query(ctx: &Ctx, c: &Caex, args: &Value) -> Result<OpResult, FmtError> {
         }
         "interfaces" => {
             let mut rows = Vec::new();
-            for (_, e) in c.nodes().into_iter().filter(|(_, e)| in_scope(e)) {
+            let all = c.nodes().into_iter().map(|(_, e)| e).chain(c.classes().into_iter().map(|(_, _, e)| e));
+            for e in all.filter(|e| in_scope(e)) {
                 for i in e.interfaces.iter().filter(|i| matches(name, &i.name) && class.is_none_or(|k| i.class.as_deref().is_some_and(|b| matches(Some(k), b)))) {
                     let uri = i.attributes.iter().find(|a| a.name.eq_ignore_ascii_case("refURI")).and_then(|a| a.value.clone()).unwrap_or_default();
                     rows.push(vec![e.path.clone(), i.name.clone(), i.id.clone().unwrap_or_default(), i.class.clone().unwrap_or_default(), uri]);
@@ -533,14 +538,13 @@ fn tree_svg(title: &str, c: &Caex, root: Option<&Elem>, max_nodes: usize, marks:
         let x = pad + *d as f64 * indent;
         let y = top + i as f64 * rh;
         // Elbow from parent.
-        if *d > 0 {
-            if let Some(pp) = e.path.rsplit_once('/').map(|(p, _)| p) {
-                if let Some(&pi) = row_of.get(pp) {
-                    let px = pad + (*d - 1) as f64 * indent + 6.0;
-                    let py = top + pi as f64 * rh + 6.0;
-                    let _ = write!(body, r##"<path d="M{px},{py} L{px},{y} L{},{y}" fill="none" stroke="#9ca3af" stroke-width="1"/>"##, x - 2.0);
-                }
-            }
+        if *d > 0
+            && let Some(pp) = e.path.rsplit_once('/').map(|(p, _)| p)
+            && let Some(&pi) = row_of.get(pp)
+        {
+            let px = pad + (*d - 1) as f64 * indent + 6.0;
+            let py = top + pi as f64 * rh + 6.0;
+            let _ = write!(body, r##"<path d="M{px},{py} L{px},{y} L{},{y}" fill="none" stroke="#9ca3af" stroke-width="1"/>"##, x - 2.0);
         }
         let (fill, stroke) = match (e.tag.as_str(), marks.get(e.id.as_deref().map(norm_id).unwrap_or_default().as_str())) {
             (_, Some(Mark::Added)) => ("#22c55e", "#15803d"),
@@ -554,23 +558,30 @@ fn tree_svg(title: &str, c: &Caex, root: Option<&Elem>, max_nodes: usize, marks:
         let mut tx = x + 18.0;
         let weight = if e.tag == "InstanceHierarchy" || !e.children.is_empty() { "bold" } else { "normal" };
         let _ = write!(body, r##"<text x="{tx}" y="{}" font-size="13" font-weight="{weight}" fill="#111827">{}</text>"##, y + 10.5, esc(&e.name));
-        tx += e.name.chars().count() as f64 * 7.6 + 8.0;
+        tx += crate::text_width(&e.name, 13.0, weight == "bold") + 10.0;
         if let Some(b) = &e.base {
             let t = format!(": {}", last_seg(b));
             let _ = write!(body, r##"<text x="{tx}" y="{}" font-size="11.5" fill="#6b7280">{}</text>"##, y + 10.5, esc(&t));
-            tx += t.chars().count() as f64 * 6.3 + 8.0;
+            tx += crate::text_width(&t, 11.5, false) + 10.0;
         }
         for r in e.roles.iter().take(3) {
             let t = last_seg(r);
-            let w = t.chars().count() as f64 * 6.0 + 10.0;
+            let w = crate::text_width(t, 10.0, false) + 12.0;
             let _ = write!(body, r##"<rect x="{tx}" y="{}" width="{w}" height="15" rx="7" fill="#ede9fe" stroke="#7c3aed" stroke-width="0.8"/><text x="{}" y="{}" font-size="10" fill="#5b21b6">{}</text>"##, y - 1.5, tx + 5.0, y + 9.5, esc(t));
             tx += w + 5.0;
         }
         let na = count_attrs(&e.attributes);
         if na > 0 || !e.interfaces.is_empty() {
-            let t = format!("{na} attr · {} if", e.interfaces.len());
+            let mut parts = Vec::new();
+            if na > 0 {
+                parts.push(format!("{na} attr"));
+            }
+            if !e.interfaces.is_empty() {
+                parts.push(format!("{} interface{}", e.interfaces.len(), if e.interfaces.len() == 1 { "" } else { "s" }));
+            }
+            let t = parts.join(" · ");
             let _ = write!(body, r##"<text x="{tx}" y="{}" font-size="10.5" fill="#0f766e">{t}</text>"##, y + 10.0);
-            tx += t.len() as f64 * 6.0;
+            tx += crate::text_width(&t, 10.5, false);
         }
         max_x = max_x.max(tx + 10.0);
     }
@@ -813,7 +824,7 @@ fn set_attribute(src: &str, el: Node, attr_path: &str, value: &str, unit: Option
                 let later = ["ExternalInterface", "InternalElement", "SupportedRoleClass", "RoleRequirements", "InternalLink", "MappingObject", "Value", "Constraint", "RefSemantic"];
                 let indent = {
                     let ls = src[..cur.range().start].rfind('\n').map(|i| i + 1).unwrap_or(0);
-                    format!("{}\t", &src[ls..cur.range().start].chars().take_while(|c| c.is_whitespace()).collect::<String>())
+                    format!("{}\t", src[ls..cur.range().start].chars().take_while(|c| c.is_whitespace()).collect::<String>())
                 };
                 let (st_end, self_closing) = start_tag_end(src, cur);
                 if self_closing {
@@ -822,7 +833,7 @@ fn set_attribute(src: &str, el: Node, attr_path: &str, value: &str, unit: Option
                     let text = format!("{}>\n{indent}{inner}\n{}</{tag}>", start_tag.trim_end(), &indent[..indent.len() - 1]);
                     return Ok((vec![Splice { start: cur.range().start, end: cur.range().end, text }], true));
                 }
-                let pos = if let Some(la) = cur.children().filter(|c| c.is_element() && c.tag_name().name() == "Attribute").next_back() {
+                let pos = if let Some(la) = cur.children().rfind(|c| c.is_element() && c.tag_name().name() == "Attribute") {
                     la.range().end
                 } else if let Some(f) = cur.children().find(|c| c.is_element() && later.contains(&c.tag_name().name())) {
                     // Insert before it, keeping its indentation.
@@ -862,7 +873,7 @@ fn set_attribute(src: &str, el: Node, attr_path: &str, value: &str, unit: Option
         // start tag, which this splice replaces, so fold them in by rebuilding the start tag text.
         let mut start_tag = src[a.range().start..st_end - 2].trim_end().to_string();
         let base = a.range().start;
-        let mut inner_edits: Vec<Splice> = edits.drain(..).collect();
+        let mut inner_edits: Vec<Splice> = std::mem::take(&mut edits);
         inner_edits.sort_by_key(|e| std::cmp::Reverse(e.start));
         for e in inner_edits {
             if e.end - base <= start_tag.len() {

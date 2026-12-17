@@ -40,6 +40,23 @@ pub(crate) fn esc(s: &str) -> String {
     o
 }
 
+/// Approximate rendered width of `s` in a Helvetica-like font at `size` px.
+pub(crate) fn text_width(s: &str, size: f64, bold: bool) -> f64 {
+    let w: f64 = s
+        .chars()
+        .map(|c| match c {
+            'i' | 'l' | 'j' | 't' | 'f' | 'I' | '.' | ',' | ':' | ';' | '\'' | '|' | '!' => 0.3,
+            ' ' | 'r' | '(' | ')' | '[' | ']' | '-' => 0.36,
+            'm' | 'w' | 'M' | 'W' => 0.85,
+            c if c.is_ascii_uppercase() => 0.68,
+            c if c.is_ascii_digit() => 0.56,
+            '_' => 0.56,
+            _ => 0.55,
+        })
+        .sum();
+    w * size * if bold { 1.08 } else { 1.0 }
+}
+
 pub(crate) fn arg_str<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
     args.get(key).and_then(Value::as_str).filter(|s| !s.is_empty())
 }
