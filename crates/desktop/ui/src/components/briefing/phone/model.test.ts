@@ -14,6 +14,8 @@ const u = (seq: number, kind: BriefingUtterance['kind'], item: string | null, te
   expects_answer: false,
   labels: [],
   words: texts.join(' ').split(' ').length,
+  earcon: null,
+  polished: false,
   ...extra,
 })
 
@@ -33,8 +35,8 @@ const state = (over: Partial<BriefingState> = {}): BriefingState => ({
   cursor: 1,
   items: [
     { item: A, lane: 'stopped', state: 'acted', action: 'allow' },
-    { item: B, lane: 'stopped', state: 'current' },
-    { item: C, lane: 'stopped', state: 'needs_screen' },
+    { item: B, lane: 'stopped', state: 'current', action: null },
+    { item: C, lane: 'stopped', state: 'needs_screen', action: null },
   ],
   said: [
     u(0, 'overview', null, ['Three things have agents stopped on you.']),
@@ -44,6 +46,7 @@ const state = (over: Partial<BriefingState> = {}): BriefingState => ({
   ],
   heard: [heard(1, 'allow', { kind: 'acted', action: 'allow', undo_until_ms: 9_000 })],
   undo_until_ms: 9_000,
+  recap: null,
   push_to_talk: false,
   ...over,
 })

@@ -35,6 +35,8 @@ const u = (seq: number, kind: BriefingUtterance['kind'], item: string | null, se
   expects_answer: false,
   labels: [],
   words: 0,
+  earcon: null,
+  polished: false,
   ...extra,
 })
 
@@ -71,8 +73,8 @@ const running: BriefingState = {
   items: [
     { item: RM, lane: 'stopped', state: 'acted', action: 'allow' },
     { item: ASK, lane: 'stopped', state: 'acted', action: 'keep one release' },
-    { item: TAG, lane: 'stopped', state: 'current' },
-    { item: SECRET, lane: 'stopped', state: 'needs_screen' },
+    { item: TAG, lane: 'stopped', state: 'current', action: null },
+    { item: SECRET, lane: 'stopped', state: 'needs_screen', action: null },
   ],
   said,
   heard: [
@@ -81,6 +83,7 @@ const running: BriefingState = {
     { after_seq: 5, transcript: 'yeah go ahead', answer: null, outcome: { kind: 'read_back' }, at_ms: NOW - 1_000 },
   ],
   undo_until_ms: NOW + 3000,
+  recap: null,
   push_to_talk: false,
 }
 

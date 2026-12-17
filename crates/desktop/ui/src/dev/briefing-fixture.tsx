@@ -26,7 +26,10 @@ const ITEMS: Record<string, BriefItemInfo> = {
 }
 
 const s = (text: string, refs: string[], item: string | null = null) => ({ text, refs, item })
-const said: BriefingUtterance[] = [
+/** An utterance with the engine's defaults for the fields a fixture leaves out. */
+type Said = Omit<BriefingUtterance, 'item' | 'earcon' | 'labels' | 'polished'> & Partial<BriefingUtterance>
+const full = (u: Said): BriefingUtterance => ({ item: null, earcon: null, labels: [], polished: false, ...u })
+const said: BriefingUtterance[] = ([
   {
     seq: 0,
     kind: 'overview',
@@ -89,7 +92,7 @@ const said: BriefingUtterance[] = [
     labels: ['yes', 'no'],
     words: 7,
   },
-]
+] satisfies Said[]).map(full)
 
 const STATE: BriefingState = {
   id: 'brf_01JFX7Q2M8Y4V6T0B3N5K9H2D1',
@@ -99,8 +102,8 @@ const STATE: BriefingState = {
   cursor: 1,
   items: [
     { item: ASK, lane: 'stopped', state: 'acted', action: 'kept one release + note' },
-    { item: RM, lane: 'stopped', state: 'current' },
-    { item: TAG, lane: 'stopped', state: 'pending' },
+    { item: RM, lane: 'stopped', state: 'current', action: null },
+    { item: TAG, lane: 'stopped', state: 'pending', action: null },
   ],
   said,
   heard: [
@@ -120,7 +123,7 @@ const STATE: BriefingState = {
     {
       after_seq: 3,
       transcript: 'allow',
-      answer: { label: 'allow', action: 'allow', confidence: 0.97, classifier: 'decision:brief-v1' },
+      answer: { label: 'allow', action: 'allow', confidence: 0.97, note: null, classifier: 'decision:brief-v1' },
       outcome: { kind: 'read_back' },
       at_ms: NOW - 2_000,
     },

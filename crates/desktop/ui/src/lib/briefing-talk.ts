@@ -1,19 +1,16 @@
 // 248 §5.4 / briefme contract §7: a desktop briefing rides a Talk in responder mode. `briefMe` (the Inbox's Brief me)
 // makes sure a talk runs, starts or resumes the briefing on it and hands the talk to it (`talk_set_responder`);
 // `endBriefing` hands it back. Push-to-talk (the voice key) lives in `briefing-ptt.ts`.
-//
-// `talk_set_responder` is not in the generated bindings yet; it goes through the raw JSON-RPC client.
 
 import { type BriefingCaller, type BriefingState, type BriefingStep, type BriefingSurface, briefingApi, ingestState, ingestStep } from '@/lib/briefing'
 import * as talk from '@/lib/talk'
-import type { Api } from '@/rpc/bindings/client'
+import { type Api, makeApi } from '@/rpc/bindings/client'
+import type { TalkResponder } from '@/rpc/bindings/method.talk.input'
 import type { Aec } from '@/rpc/bindings/method.talk.output'
 import { useConnection } from '@/store/connection'
 
 /** The talk a briefing runs on. */
 export type TalkHandle = { id: string; aec: Aec | null }
-
-export type TalkResponder = { kind: 'briefing'; id: string }
 
 /** How long `briefMe` waits for a fresh talk's id. */
 export const TALK_START_MS = 20_000
@@ -31,7 +28,7 @@ export async function runBriefMe(
   const step = await briefingApi(deps).start({ surface, resume: true, aec, talk: t.id })
   ingestStep(step)
   const responder: TalkResponder = { kind: 'briefing', id: step.state.id }
-  await deps.call<null>('talk_set_responder', [t.id, responder])
+  await makeApi(deps).talk_set_responder(t.id, responder)
   return step
 }
 
@@ -107,6 +104,6 @@ export async function endBriefing(api: Api, st: BriefingState): Promise<void> {
     ownTalk = null
     await talk.stop(api)
   } else if (t.id) {
-    await c.call<null>('talk_set_responder', [t.id, null])
+    await makeApi(c).talk_set_responder(t.id, null)
   }
 }

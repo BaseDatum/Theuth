@@ -3,154 +3,47 @@
 // every briefing this client has seen — from each RPC's `BriefingStep` and from the `briefing` wire events (a
 // second screen watching a phone briefing) — and exposes the typed RPCs and `useBriefing()`.
 //
-// The wire types below mirror contract §2 by hand until the generated bindings carry them; names and shapes are
-// the contract's (snake_case on the wire).
+// The wire types are the generated bindings' (`just ts-desktop`, from the engine's OpenRPC schema).
 
 import { useEffect, useSyncExternalStore } from 'react'
+import { makeApi } from '@/rpc/bindings/client'
+import type * as Ev from '@/rpc/bindings/event.briefing_2eevents.output'
+import type * as In from '@/rpc/bindings/method.briefing.input'
+import type * as Out from '@/rpc/bindings/method.briefing.output'
 import { useConnection } from '@/store/connection'
 import { onTopic } from '@/store/sessions'
 
-// ---- wire types (contract §2) ------------------------------------------------------------------------------
+// ---- wire types (contract §2, generated) -------------------------------------------------------------------
 
-export type BriefingId = string
-export type BriefingSurface = 'desktop' | 'phone' | 'telegram' | 'signal' | 'whatsapp' | 'slack' | 'test'
-export type UtteranceKind = 'overview' | 'item' | 'more' | 'read_back' | 'confirm' | 'boundary' | 'recap' | 'notice'
-export type Earcon = 'done' | 'declined' | 'error'
-export type AttentionLane = 'stopped' | 'when_you_can' | 'digest'
-
+export type BriefingId = Out.BriefingId
+export type BriefingSurface = Out.BriefingSurface
+export type UtteranceKind = Out.UtteranceKind
+export type Earcon = Out.Earcon
+export type AttentionLane = Out.AttentionLane
 /** One spoken sentence and where every word of it came from: `refs` are `"<item_id>.<field>"`. */
-export type BriefingSentence = { text: string; refs: string[]; item?: string | null }
-
-export type BriefingUtterance = {
-  seq: number
-  kind: UtteranceKind
-  item?: string | null
-  sentences: BriefingSentence[]
-  earcon?: Earcon | null
-  expects_answer: boolean
-  /** Answer chips; clicking one is `AnswerSource` `button` with `label`. */
-  labels?: string[]
-  words: number
-  polished?: boolean
-}
-
-export type BriefingListEntry = { n: number; item: string; line: string; labels: string[] }
-export type AnswerSource = 'voice' | 'text' | 'button'
-
-export type BriefingAnswer = {
-  briefing: BriefingId
-  transcript: string
-  source: AnswerSource
-  item?: string | null
-  label?: string | null
-}
-
-export type MappedAnswer = {
-  label: string
-  action?: string | null
-  /** The decision model's raw margin. */
-  confidence: number
-  note?: string | null
-  /** `"decision:<checkpoint>" | "keywords" | "button"`. */
-  classifier: string
-}
-
-export type AnswerOutcome =
-  | { kind: 'acted'; action: string; undo_until_ms: number }
-  | { kind: 'read_back' }
-  | { kind: 'forwarded'; session: string }
-  | { kind: 'moved' }
-  | { kind: 'undone'; action: string }
-  | { kind: 'paused' }
-  | { kind: 'ignored'; reason: string }
-  | { kind: 'needs_screen'; reason: string }
-  | { kind: 'failed'; error: string }
-
-export type BriefingStatus = 'running' | 'awaiting_read_back' | 'paused' | 'done'
-export type ItemBriefState =
-  | 'pending'
-  | 'current'
-  | 'acted'
-  | 'skipped'
-  | 'later'
-  | 'forwarded'
-  | 'needs_screen'
-  | 'answered_elsewhere'
-  | 'failed'
-
-export type BriefingItem = { item: string; lane: AttentionLane; state: ItemBriefState; action?: string | null }
-
-export type BriefingRecap = {
-  acted: number
-  forwarded: number
-  later: number
-  skipped: number
-  needs_screen: number
-  answered_elsewhere: number
-  failed: number
-  text: string
-}
-
-export type BriefingHeard = {
-  after_seq: number
-  transcript: string
-  answer: MappedAnswer | null
-  outcome: AnswerOutcome
-  at_ms: number
-}
-
-export type BriefingState = {
-  id: BriefingId
-  surface: BriefingSurface
-  status: BriefingStatus
-  started_ms: number
-  cursor: number
-  items: BriefingItem[]
-  said: BriefingUtterance[]
-  heard: BriefingHeard[]
-  undo_until_ms?: number | null
-  recap?: BriefingRecap | null
-  push_to_talk: boolean
-}
-
+export type BriefingSentence = Out.BriefingSentence
+export type BriefingUtterance = Out.BriefingUtterance
+export type BriefingListEntry = Out.BriefingListEntry
+export type AnswerSource = In.AnswerSource
+export type BriefingAnswer = In.BriefingAnswer
+export type MappedAnswer = Out.MappedAnswer
+export type AnswerOutcome = Out.AnswerOutcome
+export type BriefingStatus = Out.BriefingStatus
+export type ItemBriefState = Out.ItemBriefState
+export type BriefingItem = Out.BriefingItem
+export type BriefingRecap = Out.BriefingRecap
+export type BriefingHeard = Out.BriefingHeard
+export type BriefingState = Out.BriefingState
 /** What every call returns: the new state and what to say now, in order. */
-export type BriefingStep = { state: BriefingState; say: BriefingUtterance[]; list?: BriefingListEntry[] }
-
-export type BriefingStart = {
-  surface: BriefingSurface
-  /** Resume a paused briefing < 30 min old (engine default `true`). */
-  resume?: boolean
-  skip_overview?: boolean | null
-  /** The surface reports echo cancellation; `false` → `push_to_talk`. */
-  aec?: boolean | null
-  /** The `TalkId` driving it, if any. */
-  talk?: string | null
-}
-
+export type BriefingStep = Out.BriefingStep
+export type BriefingStart = In.BriefingStart
 /** One row of the briefing log; `validator` is `"template" | "accepted" | "rejected:<reason>"`. */
-export type BriefingLogRow = {
-  seq: number
-  item: string | null
-  text: string
-  refs: string[]
-  model: string | null
-  validator: string
-  at_ms: number
-}
+export type BriefingLogRow = Out.BriefingLogRow
+export type BriefingEventKind = Ev.BriefingEventKind
+export type BriefingEvent = Ev.BriefingEvent
 
-export type BriefingEventKind =
-  | { kind: 'started' }
-  | { kind: 'said'; utterance: BriefingUtterance }
-  | { kind: 'answered'; heard: BriefingHeard }
-  | { kind: 'undone'; action: string }
-  | { kind: 'paused' }
-  | { kind: 'resumed' }
-  | { kind: 'ended'; recap: BriefingRecap }
-
-export type BriefingEvent = { briefing: BriefingId; surface: BriefingSurface; event: BriefingEventKind }
-
-/** The wire topic `WireEvent::Briefing` rides (lane 1 names it; `briefing.events@1` until bindings say otherwise). */
-export const BRIEFING_TOPIC = 'briefing.events@1'
+/** The wire topic `WireEvent::Briefing` rides. */
+export const BRIEFING_TOPIC = 'briefing.events@1' as const
 
 // ---- RPCs (contract §4) ------------------------------------------------------------------------------------
 
@@ -170,17 +63,18 @@ export type BriefingApi = {
 /** Anything with the generic JSON-RPC `call` (`RpcClient`, a test double). */
 export type BriefingCaller = { call<T>(method: string, params: unknown[]): Promise<T> }
 
-/** The `briefing_*` methods over `c`, positional params as the engine declares them. */
+/** The `briefing_*` methods over `c`, through the generated client. */
 export function briefingApi(c: BriefingCaller): BriefingApi {
+  const api = makeApi(c)
   return {
-    start: (start) => c.call('briefing_start', [start]),
-    next: (id) => c.call('briefing_next', [id]),
-    answer: (answer) => c.call('briefing_answer', [answer]),
-    undo: (id) => c.call('briefing_undo', [id]),
-    stop: (id) => c.call('briefing_stop', [id]),
-    state: (id) => c.call('briefing_state', [id ?? null]),
-    heard: (id, seq) => c.call('briefing_heard', [id, seq]),
-    log: (id) => c.call('briefing_log', [id]),
+    start: (start) => api.briefing_start(start),
+    next: (id) => api.briefing_next(id),
+    answer: (answer) => api.briefing_answer(answer),
+    undo: (id) => api.briefing_undo(id),
+    stop: (id) => api.briefing_stop(id),
+    state: (id) => api.briefing_state(id ?? null),
+    heard: async (id, seq) => void (await api.briefing_heard(id, seq)),
+    log: (id) => api.briefing_log(id),
   }
 }
 
@@ -289,7 +183,7 @@ const snapshot = () => store
 
 /** Subscribe the store to the wire events; once per app boot. Returns the unsubscribe. */
 export function installBriefingListeners(): () => void {
-  return onTopic(BRIEFING_TOPIC as unknown as Parameters<typeof onTopic>[0], (e) => ingestEvent(e as unknown as BriefingEvent))
+  return onTopic(BRIEFING_TOPIC, ingestEvent)
 }
 
 export type UseBriefing = {

@@ -3,10 +3,9 @@
 // briefing runs, holds `talk_push_to_talk` instead of dictating to the desk. The main window's talk/briefing stores
 // are not shared with the island, so `installBriefingPtt` keeps the target from `briefing_state` + `talk_status`.
 // Kept apart from `briefing-talk.ts` so the island never loads the talk module.
-//
-// `talk_push_to_talk` is not in the generated bindings yet; it goes through the raw JSON-RPC client.
 
 import { type BriefingState, BRIEFING_TOPIC, briefingApi } from '@/lib/briefing'
+import { makeApi } from '@/rpc/bindings/client'
 import { useConnection } from '@/store/connection'
 import { on, onTopic } from '@/store/sessions'
 
@@ -19,7 +18,7 @@ export function pttTarget(st: BriefingState | null, talkId: string | null): stri
 export function pushToTalk(talkId: string, down: boolean): Promise<void> {
   const c = useConnection.getState().client
   if (!c) return Promise.reject(new Error('Not connected'))
-  return c.call<null>('talk_push_to_talk', [talkId, down]).then(() => undefined)
+  return makeApi(c).talk_push_to_talk(talkId, down).then(() => undefined)
 }
 
 let ptt: string | null = null
@@ -50,7 +49,7 @@ export function installBriefingPtt(): () => void {
     )
   }
   const offs = [
-    onTopic(BRIEFING_TOPIC as unknown as Parameters<typeof onTopic>[0], refresh),
+    onTopic(BRIEFING_TOPIC, refresh),
     on('talk.events@1', 'TalkStarted', refresh),
     on('talk.events@1', 'Degraded', refresh),
     on('talk.events@1', 'TalkFinished', refresh),

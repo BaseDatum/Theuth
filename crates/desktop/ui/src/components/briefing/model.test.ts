@@ -32,13 +32,15 @@ const utt = (seq: number, item: string | null, over: Partial<BriefingUtterance> 
   expects_answer: true,
   labels: [],
   words: 1,
+  earcon: null,
+  polished: false,
   ...over,
 })
 
 const heard = (after_seq: number, over: Partial<BriefingHeard> = {}): BriefingHeard => ({
   after_seq,
   transcript: 'allow',
-  answer: { label: 'allow', confidence: 0.97, classifier: 'decision:v3' },
+  answer: { label: 'allow', action: 'allow', confidence: 0.97, note: null, classifier: 'decision:v3' },
   outcome: { kind: 'acted', action: 'allow', undo_until_ms: 10_000 },
   at_ms: 1,
   ...over,
@@ -52,11 +54,13 @@ const state = (over: Partial<BriefingState> = {}): BriefingState => ({
   cursor: 1,
   items: [
     { item: 'approval:7f2', lane: 'stopped', state: 'acted', action: 'allow' },
-    { item: 'ask:91c', lane: 'stopped', state: 'current' },
-    { item: 'approval:7f9', lane: 'stopped', state: 'pending' },
+    { item: 'ask:91c', lane: 'stopped', state: 'current', action: null },
+    { item: 'approval:7f9', lane: 'stopped', state: 'pending', action: null },
   ],
   said: [utt(0, null), utt(1, 'approval:7f2', { labels: ['allow', 'deny'] })],
   heard: [],
+  undo_until_ms: null,
+  recap: null,
   push_to_talk: false,
   ...over,
 })

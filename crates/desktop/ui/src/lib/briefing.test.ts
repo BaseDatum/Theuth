@@ -53,6 +53,7 @@ describe('briefing store', () => {
   test('Said events append once per seq (a step and its event may both arrive)', () => {
     const s0 = applyStep(EMPTY, { state: state(), say: [], list: [] })
     const said: BriefingEvent = {
+      type: 'BriefingEvent',
       briefing: 'brf_1',
       surface: 'desktop',
       event: { kind: 'said', utterance: utt(1, 'Build fixer wants to delete target.', 'approval:1') },
@@ -64,6 +65,7 @@ describe('briefing store', () => {
   test('an Acted answer opens the undo window; Undone and Ended close the briefing state', () => {
     const s0 = applyStep(EMPTY, { state: state(), say: [], list: [] })
     const s1 = applyEvent(s0, {
+      type: 'BriefingEvent',
       briefing: 'brf_1',
       surface: 'desktop',
       event: {
@@ -81,21 +83,21 @@ describe('briefing store', () => {
     expect(s1.byId.brf_1?.undo_until_ms).toBe(6000)
     expect(undoLeftMs(s1.byId.brf_1!, 2000)).toBe(4000)
     expect(undoLeftMs(s1.byId.brf_1!, 7000)).toBe(0)
-    const s2 = applyEvent(s1, { briefing: 'brf_1', surface: 'desktop', event: { kind: 'undone', action: 'allow' } })
+    const s2 = applyEvent(s1, { type: 'BriefingEvent', briefing: 'brf_1', surface: 'desktop', event: { kind: 'undone', action: 'allow' } })
     expect(s2.byId.brf_1?.undo_until_ms).toBeNull()
     const recap = { acted: 1, forwarded: 0, later: 0, skipped: 0, needs_screen: 0, answered_elsewhere: 0, failed: 0, text: 'One allowed.' }
-    const s3 = applyEvent(s2, { briefing: 'brf_1', surface: 'desktop', event: { kind: 'ended', recap } })
+    const s3 = applyEvent(s2, { type: 'BriefingEvent', briefing: 'brf_1', surface: 'desktop', event: { kind: 'ended', recap } })
     expect(s3.byId.brf_1?.status).toBe('done')
     expect(s3.byId.brf_1?.recap?.text).toBe('One allowed.')
   })
 
   test('paused / resumed flip the status; events of an unknown briefing are kept for a later fetch', () => {
     const s0 = applyStep(EMPTY, { state: state(), say: [], list: [] })
-    const s1 = applyEvent(s0, { briefing: 'brf_1', surface: 'desktop', event: { kind: 'paused' } })
+    const s1 = applyEvent(s0, { type: 'BriefingEvent', briefing: 'brf_1', surface: 'desktop', event: { kind: 'paused' } })
     expect(s1.byId.brf_1?.status).toBe('paused')
-    const s2 = applyEvent(s1, { briefing: 'brf_1', surface: 'desktop', event: { kind: 'resumed' } })
+    const s2 = applyEvent(s1, { type: 'BriefingEvent', briefing: 'brf_1', surface: 'desktop', event: { kind: 'resumed' } })
     expect(s2.byId.brf_1?.status).toBe('running')
-    const s3 = applyEvent(s2, { briefing: 'brf_2', surface: 'phone', event: { kind: 'started' } })
+    const s3 = applyEvent(s2, { type: 'BriefingEvent', briefing: 'brf_2', surface: 'phone', event: { kind: 'started' } })
     expect(s3.byId.brf_2).toBeUndefined()
     expect(s3.stale).toContain('brf_2')
   })

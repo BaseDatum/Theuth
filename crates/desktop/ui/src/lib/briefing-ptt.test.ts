@@ -14,6 +14,8 @@ const state = (over: Partial<BriefingState> = {}): BriefingState => ({
   items: [],
   said: [],
   heard: [],
+  undo_until_ms: null,
+  recap: null,
   push_to_talk: true,
   ...over,
 })

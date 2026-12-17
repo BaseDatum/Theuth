@@ -108,9 +108,8 @@ def cmd_ping(a):
 def find_items(items, sids):
     """{label: item} for the three items the proof needs, by kind + session."""
     # Item kinds are snake_case (crates/roster/src/attention.rs:186-194, 212); approval/ask items carry
-    # `session` (attention.rs:1261, 1311).
-    # TODO(int): `session` is assumed to be the same string `new_session` returns (SessionId as a bare
-    # uuid); if no item matches, compare against attention-before.json.
+    # `session` = `SessionId.to_string()` (attention.rs:1256, 1311), the hyphenated uuid — the same
+    # string `new_session` returns (`SessionId` is `#[serde(transparent)]` over `Uuid`, runtime/src/lib.rs:600).
     want = {"A": "approval", "B": "ask", "C": "approval"}
     out = {}
     for label, kind in want.items():
@@ -132,14 +131,15 @@ def replies_in(view):
     found = []
     hist = ((view.get("load_session") or {}).get("history")) or []
     for e in hist:
-        # TODO(int): HistoryEntry is `#[serde(tag = "role")]` (crates/agent/src/lib.rs:4480); a delivered
-        # steer is assumed to be a `role: user` row with `text` — check a forwarded row in the dump.
+        # HistoryEntry is `#[serde(tag = "role", rename_all = "snake_case")]` (crates/agent/src/lib.rs:4480):
+        # a delivered steer is a `{"role": "user", "text": …}` row.
         if isinstance(e, dict) and e.get("role") == "user" and "[briefing reply]" in str(e.get("text", "")):
             found.append({"where": "history", "text": e.get("text")})
-    # TODO(int): the forward is `OwnerSendInput` with the default `Delivery::Steer` (crates/briefing/src/
-    # live.rs:230-243, crates/agent/src/lib.rs:484-490) and C's turn is parked on its own pending
-    # approval, so the reply may stay queued until that batch ends; the check counts a queued steer as
-    # received. Confirm in session-c.json which it was and whether that is the intended behaviour.
+    # The forward is `OwnerSendInput` with the default `Delivery::Steer` (crates/briefing/src/live.rs,
+    # crates/agent/src/lib.rs:484-490): injected after the current tool batch. C's turn is parked on its
+    # own pending approval, so the reply waits in the queue until that batch ends — the same as a steer
+    # typed on the screen (D10: the briefing moves on; the agent's reply comes back as a new item). A
+    # queued steer therefore counts as received.
     for q in (view.get("list_queued") or []) + ((view.get("load_session") or {}).get("queued") or []):
         if isinstance(q, dict) and "[briefing reply]" in str(q.get("text", "")):
             found.append({"where": "queued", "id": q.get("id"), "text": q.get("text")})

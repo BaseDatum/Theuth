@@ -16,6 +16,8 @@ const state = (over: Partial<BriefingState> = {}): BriefingState => ({
   items: [],
   said: [],
   heard: [],
+  undo_until_ms: null,
+  recap: null,
   push_to_talk: true,
   ...over,
 })
@@ -24,7 +26,7 @@ describe('runBriefMe', () => {
   test('starts the briefing on the talk, then hands the talk to it', async () => {
     resetBriefings()
     const calls: [string, unknown[]][] = []
-    const step: BriefingStep = { state: state({ push_to_talk: false }), say: [] }
+    const step: BriefingStep = { state: state({ push_to_talk: false }), say: [], list: [] }
     const call = async <T,>(method: string, params: unknown[]): Promise<T> => {
       calls.push([method, params])
       return (method === 'briefing_start' ? step : null) as T
