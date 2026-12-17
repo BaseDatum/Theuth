@@ -53,8 +53,12 @@ use super::*;
     /// `paused: true` are held — held from the file at construction, not
     /// resumed by the scan, not by a Resume press, not offered as a Resume
     /// item — while another agent's resume.
-    #[tokio::test]
-    async fn resume_scan_skips_a_paused_agents_sessions() {
+    #[test]
+    fn resume_scan_skips_a_paused_agents_sessions() {
+        crate::with_test_registry(resume_scan_skips_a_paused_agents_sessions_body());
+    }
+
+    async fn resume_scan_skips_a_paused_agents_sessions_body() {
         let scratch = crate::test_dir("179-scan");
         let dir = scratch.path().to_path_buf();
         std::fs::create_dir_all(dir.join("agents")).unwrap();
@@ -112,8 +116,12 @@ use super::*;
     /// 182 M2a: with paired mesh peers a desk tree's open turn is held at
     /// boot — not resumed by the scan — until the roster lifts the hold after
     /// the first sync; without peers it resumes as before.
-    #[tokio::test]
-    async fn boot_resume_waits_for_first_sync() {
+    #[test]
+    fn boot_resume_waits_for_first_sync() {
+        crate::with_test_registry(boot_resume_waits_for_first_sync_body());
+    }
+
+    async fn boot_resume_waits_for_first_sync_body() {
         for peers in [true, false] {
             let scratch = crate::test_dir("182-sync-hold");
             let dir = scratch.path().to_path_buf();

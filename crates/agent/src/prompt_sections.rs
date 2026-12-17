@@ -201,6 +201,7 @@ pub const PLUGIN_PROMPT_GROUPS: &[(&str, &[&str])] = &[
     ("double", &["decisions"]),
     ("dreaming", &["dreaming"]),
     ("environments", &["environments"]),
+    ("formats", &["formats"]),
     ("knowledge", &["knowledge"]),
     ("meeting", &["meetings"]),
     ("plugins", &["plugins"]),
@@ -312,6 +313,10 @@ pub fn plugin_meta(plugin: &str) -> (String, String) {
         "dreaming" => (
             "Standing preferences",
             "Learned standing preferences distilled by the nightly dreaming routine.",
+        ),
+        "formats" => (
+            "Engineering file formats",
+            "Inspecting, querying, rendering, converting, diffing, and editing engineering and data files (BIM, piping, CAD, point clouds, GIS, diagrams, data, firmware, network and CAN captures, test data, schedules, P&IDs, electronics).",
         ),
         "knowledge" => (
             "Knowledge base",

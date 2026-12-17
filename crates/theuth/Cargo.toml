@@ -51,6 +51,8 @@ a2a = { workspace = true }
 update = { workspace = true }
 artifact = { workspace = true }
 svg-toolkit = { workspace = true, optional = true }
+# Engineering file formats (`file_*` tools); feature `formats`.
+formats-tools = { workspace = true, optional = true }
 theuth-3d = { workspace = true, optional = true }
 cad = { workspace = true, optional = true }
 app = { workspace = true }
@@ -113,10 +115,30 @@ tempfile = "3"
 # `update`'s `lite` feature (manifest keys `cli-lite-<os>-<arch>`).
 [features]
 default = ["full"]
-full = ["bitwarden", "cad", "browser", "computer", "meeting", "talk", "3d", "svg"]
+full = ["bitwarden", "cad", "formats-all", "browser", "computer", "meeting", "talk", "3d", "svg"]
 lite = ["bitwarden", "update/lite"]
 bitwarden = ["dep:secrets-bitwarden", "dep:zeroize"]
 cad = ["dep:cad"]
+# Engineering file formats: the `file_*` tools (`formats-tools::FormatsPlugin`). Each family is its own
+# feature (`formats-<family>`); `formats-all` (default) turns every family on.
+formats = ["dep:formats-tools"]
+formats-all = ["formats", "formats-tools/all"]
+formats-bim = ["formats", "formats-tools/formats-bim"]
+formats-pcf = ["formats", "formats-tools/formats-pcf"]
+formats-mech = ["formats", "formats-tools/formats-mech"]
+formats-pointcloud = ["formats", "formats-tools/formats-pointcloud"]
+formats-gis = ["formats", "formats-tools/formats-gis"]
+formats-diagram = ["formats", "formats-tools/formats-diagram"]
+formats-drawio = ["formats", "formats-tools/formats-drawio"]
+formats-data = ["formats", "formats-tools/formats-data"]
+formats-firmware = ["formats", "formats-tools/formats-firmware"]
+formats-netcap = ["formats", "formats-tools/formats-netcap"]
+formats-can = ["formats", "formats-tools/formats-can"]
+formats-testdata = ["formats", "formats-tools/formats-testdata"]
+formats-sched = ["formats", "formats-tools/formats-sched"]
+formats-plant = ["formats", "formats-tools/formats-plant"]
+formats-electronics = ["formats", "formats-tools/formats-electronics"]
+formats-revit = ["formats", "formats-tools/formats-revit"]
 # The embedded browser (obscura) and what rides on it: `routes` (site_learn) and scrape's render tier.
 browser = ["dep:browser", "dep:routes", "rpc-compose/browser", "scrape/browser"]
 # Computer use: screens, input, native windows.

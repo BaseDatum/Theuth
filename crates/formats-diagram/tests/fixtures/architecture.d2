@@ -1,0 +1,22 @@
+# A web app: users reach the load balancer, which fans out to the API tier.
+direction: right
+users: Users {shape: person}
+
+cloud: AWS {
+  lb: Load balancer {shape: hexagon}
+  api: API servers {
+    a: api-1
+    b: api-2
+  }
+  db: Postgres {shape: cylinder}
+  cache: Redis {shape: queue}
+
+  lb -> api.a
+  lb -> api.b
+  api.a -> db: reads/writes
+  api.b -> db: reads/writes
+  api.a -> cache
+  api.b -> cache
+}
+
+users -> cloud.lb: HTTPS

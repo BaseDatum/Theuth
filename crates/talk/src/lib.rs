@@ -473,6 +473,8 @@ write it. Write for the ear: short spoken sentences, short paragraphs, the answe
 markdown, lists, headings, tables, code blocks, URLs or file paths; say names the way you would \
 say them aloud. Before a batch of tool calls say one short sentence about what you are about to \
 do — that sentence is what the user hears while the tools run, and their chance to stop you. \
+Each set_status line is spoken aloud too, the moment you set it: write it as plain spoken words, \
+and do not say the same thing again in your reply. \
 The user can cut you off at any time. When that happens, your history keeps only the sentences \
 they actually heard — your own message is truncated to them — and the next user message starts \
 with `[spoken, N s, interrupted]`; carry on from what they heard, do not repeat the rest. Keep \
@@ -1360,6 +1362,11 @@ impl Message<AgentEvent> for Talk {
                 live.tools = 0;
                 Input::TurnFinished(stop_reason)
             }
+            // Talk-status: the agent's `set_status` line is heard as it is set (the
+            // title never is).
+            AgentEvent::StatusChanged {
+                session, status, ..
+            } if session == live.session => Input::Status(status),
             _ => return,
         };
         let me = ctx.actor_ref().clone();
@@ -1986,5 +1993,46 @@ mod tests {
         let (peer2, _guard2) = rpc_core::RpcPeer::open_remote();
         let err = actor.ask(ReattachTalk { id, peer: peer2 }).await.unwrap_err();
         assert!(err.to_string().contains("not talking"), "got: {err}");
+    }
+
+    /// Talk mode is per session: the live session's `StatusChanged` is spoken (and
+    /// announced) at once, its title never; another session's is not.
+    #[tokio::test]
+    async fn status_of_the_talk_session_is_spoken_and_no_other() {
+        let (actor, _id, session, cancel, mut ev_rx) =
+            spawn_live_for_test(Sink::Device, Duration::from_millis(200)).await;
+        actor
+            .tell(AgentEvent::TurnStarted {
+                session,
+                turn: runtime::TurnId::new(),
+                text: String::new(),
+                model: "m".into(),
+                turn_seq: 7,
+                channel: None,
+            })
+            .await
+            .unwrap();
+        let status = |session| AgentEvent::StatusChanged {
+            session,
+            status: "Checking the build".into(),
+            title: Some("Ship the release build".into()),
+        };
+        actor.tell(status(SessionId::new())).await.unwrap();
+        actor.tell(status(session)).await.unwrap();
+        let said = tokio::time::timeout(Duration::from_millis(300), async {
+            loop {
+                if let Some(TalkEvent::Announced { text, .. }) = ev_rx.recv().await {
+                    break text;
+                }
+            }
+        })
+        .await
+        .expect("the talk session's status is announced");
+        assert_eq!(said, "Checking the build.");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        while let Ok(ev) = ev_rx.try_recv() {
+            assert!(!matches!(ev, TalkEvent::Announced { .. }), "{ev:?}");
+        }
+        cancel.store(true, Ordering::Relaxed);
     }
 }

@@ -213,6 +213,12 @@ pub mod workspaces;
 #[cfg(test)]
 pub(crate) static REGISTRY_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// Held by tests that install `tools::spawn_wrap`'s process-wide `EnvOverlay`
+/// or need none installed: one test's overlay otherwise changes whether
+/// another's environment activation pauses its session.
+#[cfg(test)]
+pub(crate) static ENV_OVERLAY_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[cfg(test)]
 thread_local! {
     /// This thread runs a [`with_test_registry`] body (its current-thread runtime): the
@@ -225,6 +231,12 @@ thread_local! {
 /// registered are dead — not merely about to be — when the next test's
 /// `tools::registry::start` evicts them. A `#[tokio::test]` releases a guard
 /// declared in its body *before* its runtime drops, which lost that race.
+///
+/// Supervisor boot/restart tests (`ActivityRegistered`, `rearm_reminders_for`,
+/// `deliver_spared_results`, `resume_scan`) run under it too, though they start
+/// no registry: their boot pass looks up the process-wide `tools` registry and
+/// `JOBS_ACTOR` by name, so a concurrent registry test's live actors would arm
+/// their reminders and serve their tool lists (T-769).
 #[cfg(test)]
 pub(crate) fn with_test_registry<F: Future>(body: F) -> F::Output {
     let _lock = REGISTRY_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());

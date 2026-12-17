@@ -5,8 +5,9 @@
 //   2. Reads the WidgetKit push token written by `TheuthWidgetPushHandler` / `WidgetCenter.currentPushInfo`
 //      and sends it to every open paired engine over the existing pairing channel (`widget_push_register`).
 //   3. Syncs `WidgetSpec`s (and optional snapshots) from engines advertising `widget_list` into the App Group.
-//   4. Drains queued `deck_action` widget button taps by calling `deck_interact` on the paired engine,
-//      acknowledging the queued record, and reloading WidgetKit timelines.
+//   4. Drains queued `deck_action` widget button taps by calling `widget_action` on the paired engine
+//      (which verifies the Button intent before running `deck_interact`), acknowledging the queued
+//      record, and reloading WidgetKit timelines.
 
 import { isIos } from '@/lib/platform'
 import {
@@ -27,7 +28,7 @@ import {
 import { type Engine, LOCAL, useEngines } from '@/link/engines'
 import { b64url, deviceId, exportIdentitySecrets, getIdentity } from '@/link/keys'
 import { type RpcClient, RpcError, isTransportError } from '@/rpc/client'
-import { type Discovery, ready, supports } from '@/rpc/discovery'
+import { type Discovery, ready } from '@/rpc/discovery'
 import { scope } from '@/store/engine-scope'
 
 export type WidgetEngineHandle = {
@@ -184,7 +185,7 @@ export function createIosWidgetBridge(deps: WidgetBridgeDeps) {
     }
   }
 
-  /** Drain queued `deck_action` widget button taps via `deck_interact` on an open engine. */
+  /** Drain queued `deck_action` widget button taps via `widget_action` on an open engine. */
   async function drainActions(): Promise<void> {
     if (draining) {
       redrain = true
@@ -208,20 +209,18 @@ export function createIosWidgetBridge(deps: WidgetBridgeDeps) {
         const target = candidateIds
           .map((id) => deps.getEngineHandle(id))
           .find((h): h is WidgetEngineHandle =>
-            Boolean(h && h.open && h.client && ready(h.discovery) && supports(h.discovery, { methods: ['deck_interact'] })),
+            Boolean(h && h.open && h.client && ready(h.discovery) && supportsWidgetMethod(h.discovery, 'widget_action')),
           )
         if (!target || !target.client) break
 
         let deliveredAny = false
         for (const item of actions) {
           try {
-            await target.client.call('deck_interact', [
+            await target.client.call('widget_action', [
+              item.widget_id,
               item.deck,
               item.action,
-              item.args ?? {},
-              item.request_id,
-              null,
-              null,
+              item.args ?? null,
             ])
             await deps.ackAction(item.id)
             deliveredAny = true
@@ -230,8 +229,8 @@ export function createIosWidgetBridge(deps: WidgetBridgeDeps) {
               // Keep queued until the engine is reachable again.
               break
             }
-            // Permanent RPC error (unknown deck/action, unauthorized): ack so it does not block the queue.
-            console.warn('[ios-widgets] deck_interact rejected', item.id, err)
+            // Permanent RPC error (undeclared intent, unknown deck/action, unauthorized): ack so it does not block the queue.
+            console.warn('[ios-widgets] widget_action rejected', item.id, err)
             await deps.ackAction(item.id).catch(() => undefined)
           }
         }
