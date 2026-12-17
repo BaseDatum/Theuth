@@ -24,6 +24,7 @@ rustls = { workspace = true }
 webpki-roots = { workspace = true }
 futures = { workspace = true }
 mime_guess = { workspace = true }
+html-to-markdown-rs = { workspace = true }
 anyhow = { workspace = true }
 async-trait = { workspace = true }
 chrono = { workspace = true }
@@ -38,6 +39,8 @@ url = { workspace = true }
 uuid = { workspace = true }
 
 [dev-dependencies]
+axum = { workspace = true }
+reqwest = { workspace = true }
 serde_yaml = { workspace = true }
 tempfile = "3"
 tokio = { workspace = true, features = ["test-util"] }

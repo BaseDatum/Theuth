@@ -407,7 +407,7 @@ pub(crate) fn message(f: &Fetched<'_>) -> MailResult<Message> {
         sent_at: m.date().and_then(to_utc),
         headers,
         text: (!text.is_empty()).then(|| text.join("\n\n")),
-        html_as_text: (!html.is_empty()).then(|| html.join("\n\n")),
+        html_as_text: (text.is_empty() && !html.is_empty()).then(|| html.join("\n\n")),
         attachments,
     })
 }
@@ -547,7 +547,11 @@ JVBERi0xLjQK\r\n\
         assert_eq!(m.in_reply_to, vec!["m0@example.com"]);
         assert_eq!(m.references, vec!["a@x", "m0@example.com"]);
         assert_eq!(m.text.as_deref().map(str::trim), Some("Hello Bob,\r\nsee attached.".trim()));
-        assert!(m.html_as_text.as_deref().unwrap().contains("Hello Bob"));
+        assert_eq!(m.html_as_text, None, "only when there is no text/plain body");
+        let html_only = "From: x@y.z\r\nSubject: H\r\nContent-Type: text/html\r\n\r\n<p>Only <b>HTML</b></p>";
+        let h = message(&fetched(html_only.as_bytes())).unwrap();
+        assert_eq!(h.text, None);
+        assert!(h.html_as_text.as_deref().unwrap().contains("Only HTML"));
         assert!(m.summary.preview.starts_with("Hello Bob, see attached."));
         assert_eq!(m.headers, vec![("List-Unsubscribe".into(), "<mailto:unsub@example.com>".into())]);
         assert_eq!(m.attachments.len(), 1);
