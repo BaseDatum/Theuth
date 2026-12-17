@@ -198,8 +198,9 @@ impl DnsSource for DnsClientLog {
             State::Unknown | State::Enabled => {}
         }
         v.push(
-            "DNS resolved inside an application (browser DNS-over-HTTPS such as Firefox or Chrome secure DNS) \
-             bypasses the Windows DNS client and is not seen"
+            "DNS resolved inside an application bypasses the Windows DNS client and is not seen: Chromium \
+             browsers' built-in resolver (Edge, Chrome: measured, a headless Edge showed only its `wpad` lookup, not \
+             the page's host) and DNS-over-HTTPS (Firefox, Chrome secure DNS)"
                 .to_owned(),
         );
         v.push("DNS record TTLs (the Windows DNS-Client log does not carry them)".to_owned());
