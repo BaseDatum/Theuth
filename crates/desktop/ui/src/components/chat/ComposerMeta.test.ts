@@ -890,3 +890,52 @@ test('rotating a phone portrait -> landscape -> portrait with the Context popove
     view.restore()
   }
 })
+
+test('ComposerMeta pace bar: vertical tick height is strictly <= bar height and sits inside the bar', () => {
+  host = document.createElement('div')
+  document.body.append(host)
+  root = createRoot(host)
+  act(() =>
+    root!.render(
+      h(ComposerMeta, {
+        session: 's1',
+        meta: {
+          limit: {
+            text: '7d 60% · Mon 09:00',
+            tone: 'ok',
+            title: 'Weekly limit · 60% used · day 4 of 7 · resets Mon 09:00',
+            ariaLabel: 'Claude · subscription · Weekly limit · 60% used · day 4 of 7 · resets Mon 09:00',
+            windowId: 'seven_day',
+            rowId: 'anthropic:oauth',
+            pace: {
+              used: 0.6,
+              elapsed: 0.5,
+              tone: 'amber',
+              pctText: '60%',
+            },
+          },
+        },
+      }),
+    ),
+  )
+
+  const bar = host.querySelector<HTMLElement>('[data-pace-bar]')!
+  const fill = host.querySelector<HTMLElement>('[data-pace-fill]')!
+  const tick = host.querySelector<HTMLElement>('[data-pace-tick]')!
+  const pct = host.querySelector<HTMLElement>('[data-pace-pct]')!
+
+  expect(bar).not.toBeNull()
+  expect(fill).not.toBeNull()
+  expect(tick).not.toBeNull()
+  expect(pct.textContent).toBe('60%')
+
+  const barHeight = Number.parseFloat(bar.style.height)
+  const tickHeight = Number.parseFloat(tick.style.height)
+  expect(barHeight).toBeGreaterThan(0)
+  expect(tickHeight).toBeGreaterThan(0)
+  // Owner constraint: tick must never be taller than the bar it crosses.
+  expect(tickHeight).toBeLessThanOrEqual(barHeight)
+  expect(bar.className).toContain('overflow-hidden')
+  expect(tick.style.top === '0px' || tick.className.includes('top-0')).toBe(true)
+  expect(fill.style.width).toBe('60%')
+})
