@@ -55,6 +55,7 @@ svg-toolkit = { workspace = true }
 formats-tools = { workspace = true, optional = true }
 theuth-3d = { workspace = true }
 cad = { workspace = true, optional = true }
+mail = { workspace = true }
 app = { workspace = true }
 js-runtime = { workspace = true }  # V8 platform init on the main thread for the in-process JS bundles
 voice = { workspace = true }
