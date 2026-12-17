@@ -258,8 +258,9 @@ fn summary_props() -> Vec<Property> {
     ]
 }
 
+/// `header:List-Unsubscribe` (raw form: servers refuse `asText` on `List-*` headers).
 fn list_unsubscribe() -> Header {
-    Header::as_text("List-Unsubscribe", false)
+    Header::as_raw("List-Unsubscribe", false)
 }
 
 fn summary_of(e: &Email<Get>) -> Summary {
@@ -312,7 +313,10 @@ pub fn message_of(e: &Email<Get>) -> Message {
     };
     let mut headers = Vec::new();
     if let Some(HeaderValue::AsText(v)) = e.header(&list_unsubscribe()) {
-        headers.push(("List-Unsubscribe".to_owned(), v.trim().to_owned()));
+        let v = v.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !v.is_empty() {
+            headers.push(("List-Unsubscribe".to_owned(), v));
+        }
     }
     let attachments = e
         .attachments()
