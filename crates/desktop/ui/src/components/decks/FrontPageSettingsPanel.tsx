@@ -3,7 +3,7 @@
 // declared actions (`add_feed`, `set_feed`, `remove_feed`, `import_opml`, `set_model`, `set_brief`,
 // `set_limits`, `write_now`, `retry_feed`) — never creating a new script revision.
 
-import { MoreHorizontal, RefreshCw, Trash2 } from 'lucide-react'
+import { Lock, MoreHorizontal, RefreshCw, Trash2 } from 'lucide-react'
 import { type ChangeEvent, useEffect, useMemo, useRef, useState } from 'react'
 import type { InvokeActionOptions } from '@/components/chat/surface/deck-context'
 import { Button } from '@/components/ui/button'
@@ -110,7 +110,7 @@ function formatShortDate(iso?: string | null): string {
   return `${months[d.getMonth()]} ${d.getDate()}`
 }
 
-function feedStatusBadge(feed: FrontPageFeedRow): { label: string; tone: 'ok' | 'soft' | 'warn' | 'danger' } {
+function feedStatusBadge(feed: FrontPageFeedRow): { label: string; tone: 'ok' | 'soft' | 'warn' | 'danger'; locked?: boolean } {
   const outcome = (feed.outcome ?? 'ok').toLowerCase()
   if (feed.dead_since || outcome === 'gone') {
     const since = feed.dead_since ? ` since ${formatShortDate(feed.dead_since)}` : ''
@@ -135,7 +135,7 @@ function feedStatusBadge(feed: FrontPageFeedRow): { label: string; tone: 'ok' | 
     return { label: outcome.replaceAll('_', ' '), tone: 'danger' }
   }
   if (feed.summary_only) {
-    return { label: 'ok · 🔒 summary only', tone: 'ok' }
+    return { label: 'ok · summary only', tone: 'ok', locked: true }
   }
   return { label: 'ok', tone: 'ok' }
 }
@@ -549,10 +549,11 @@ export function FrontPageSettingsPanel({
                         <div className="flex flex-wrap items-center gap-2">
                           <span
                             className={cn(
-                              'inline-flex h-4.5 items-center rounded px-1.5 text-[10px] font-semibold tracking-wider uppercase whitespace-nowrap',
+                              'inline-flex h-4.5 items-center gap-1 rounded px-1.5 text-[10px] font-semibold tracking-wider uppercase whitespace-nowrap',
                               BADGE_TONE_CLASS[badge.tone],
                             )}
                           >
+                            {badge.locked && <Lock className="size-2.5 shrink-0" aria-hidden="true" />}
                             {badge.label}
                           </span>
                           <div className="min-w-0 flex-1" />
@@ -658,10 +659,11 @@ export function FrontPageSettingsPanel({
                             <td className="px-2 py-2">
                               <span
                                 className={cn(
-                                  'inline-flex h-4.5 items-center rounded px-1.5 text-[10px] font-semibold tracking-wider uppercase whitespace-nowrap',
+                                  'inline-flex h-4.5 items-center gap-1 rounded px-1.5 text-[10px] font-semibold tracking-wider uppercase whitespace-nowrap',
                                   BADGE_TONE_CLASS[badge.tone],
                                 )}
                               >
+                                {badge.locked && <Lock className="size-2.5 shrink-0" aria-hidden="true" />}
                                 {badge.label}
                               </span>
                             </td>

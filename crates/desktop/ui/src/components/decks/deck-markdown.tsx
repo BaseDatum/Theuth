@@ -1,5 +1,5 @@
 import { code } from '@streamdown/code'
-import { ExternalLink, Link2, MessageSquare } from 'lucide-react'
+import { ExternalLink, Link2, Lock, MessageSquare } from 'lucide-react'
 import {
   type ComponentProps,
   type DragEvent,
@@ -617,8 +617,8 @@ function FrontpageSourceChip({
         </span>
         <span>{children}</span>
         {itemMeta?.summaryOnly && (
-          <span title="summary only" aria-label="summary only" className="text-[10px]">
-            🔒
+          <span title="summary only" aria-label="summary only" className="inline-flex items-center">
+            <Lock className="size-2.5 shrink-0 text-fg-tertiary" aria-hidden="true" />
           </span>
         )}
       </a>
