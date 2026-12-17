@@ -524,6 +524,13 @@ formats-diagram = { path = "crates/formats-diagram" }
 formats-drawio = { path = "crates/formats-drawio" }
 formats-data = { path = "crates/formats-data" }
 formats-firmware = { path = "crates/formats-firmware" }
+formats-netcap = { path = "crates/formats-netcap" }
+formats-can = { path = "crates/formats-can" }
+formats-testdata = { path = "crates/formats-testdata" }
+formats-sched = { path = "crates/formats-sched" }
+formats-plant = { path = "crates/formats-plant" }
+formats-electronics = { path = "crates/formats-electronics" }
+formats-revit = { path = "crates/formats-revit" }
 kurbo = "0.13"
 palette = "0.7"
 roxmltree = "0.21"

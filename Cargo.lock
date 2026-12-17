@@ -3350,6 +3350,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "blf_asc"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6025dfd29c56e3d0f782d94e494f0cba824f337546bd6f4063a7df5bdbd2cb33"
+dependencies = [
+ "chrono",
+ "flate2",
+]
+
+[[package]]
 name = "block"
 version = "0.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3838,6 +3848,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8f1fe948ff07f4bd06c30984e69f5b4899c516a3ef74f34df92a2df2ab535495"
 
 [[package]]
+name = "byteorder_slice"
+version = "3.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0b294e30387378958e8bf8f4242131b930ea615ff81e8cac2440cea0a6013190"
+dependencies = [
+ "byteorder",
+]
+
+[[package]]
 name = "bytes"
 version = "1.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4093,6 +4112,27 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bbbad30e4b4c14a39e3cc8aed085a12a327257c316619c93581e017bc52be591"
 dependencies = [
  "serde_core",
+]
+
+[[package]]
+name = "can-dbc"
+version = "10.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e39bde77280df32da397aaabc992cd252639af9cec2dff19f293668a9c0c162f"
+dependencies = [
+ "can-dbc-pest",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "can-dbc-pest"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3345d10c9b3676319c8865ce7622d03fff3c75fc21e1f7156afa629006618cf5"
+dependencies = [
+ "encoding_rs",
+ "pest",
+ "pest_derive",
 ]
 
 [[package]]
@@ -4399,6 +4439,28 @@ name = "cfb"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a347dcabdae9c31b0825fd6a8bed285ec9c2acb89c47827126d52fa4f59cece3"
+dependencies = [
+ "fnv",
+ "uuid",
+ "web-time",
+]
+
+[[package]]
+name = "cfb"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0f13298d9178622b7916ec5d01d470425c04273c8ed07e87b1c38b34c4f4612b"
+dependencies = [
+ "fnv",
+ "uuid",
+ "web-time",
+]
+
+[[package]]
+name = "cfb"
+version = "0.16.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fef29b910ef2b9dbecc60168d1568d643c633b0518af970c17e83bd5f6e2c94f"
 dependencies = [
  "fnv",
  "uuid",
@@ -6384,7 +6446,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c54e03a951783e8b327515db3f2a2fd0e3bed362a96b066f341ce66ed49b4ead"
 dependencies = [
  "data-encoding",
- "syn 1.0.109",
+ "syn 3.0.9",
 ]
 
 [[package]]
@@ -6778,6 +6840,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "derive-into-owned"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2c9d94d81e3819a7b06a8638f448bc6339371ca9b6076a99d4a43eece3c4c923"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 1.0.109",
+]
+
+[[package]]
 name = "derive-where"
 version = "1.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6979,6 +7052,17 @@ dependencies = [
  "windows-sys 0.61.2",
  "winstream",
  "wire",
+]
+
+[[package]]
+name = "dexpi"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3f82683e0ede3de5f06860b5f56aed6d735a3afa3ab0762c3d0f8f12e5056be8"
+dependencies = [
+ "indexmap 2.14.2",
+ "quick-xml 0.42.0",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -8057,6 +8141,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "etherparse"
+version = "0.21.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c78ea1640fbca18d7d2c7459be6db63705ca8cce8a18be4045f4ad7a1e7c4311"
+dependencies = [
+ "arrayvec",
+]
+
+[[package]]
 name = "euclid"
 version = "0.22.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8115,6 +8208,21 @@ dependencies = [
  "autocfg",
  "indenter",
  "once_cell",
+]
+
+[[package]]
+name = "falcon_mdf"
+version = "0.7.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "09358113e48debb209912b5b14b0fedc15112649cbdfb1fee8d2f25cab1053a5"
+dependencies = [
+ "byteorder",
+ "flate2",
+ "log",
+ "memmap2",
+ "quick-xml 0.37.5",
+ "rayon",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -8817,6 +8925,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "formats-can"
+version = "0.1.0"
+dependencies = [
+ "blf_asc",
+ "can-dbc",
+ "chrono",
+ "formats",
+ "regex",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "formats-data"
 version = "0.1.0"
 dependencies = [
@@ -8865,6 +8986,16 @@ dependencies = [
  "serde_json",
  "tempfile",
  "unfair-codec-visio",
+]
+
+[[package]]
+name = "formats-electronics"
+version = "0.1.0"
+dependencies = [
+ "formats",
+ "resvg",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -8923,12 +9054,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "formats-netcap"
+version = "0.1.0"
+dependencies = [
+ "etherparse",
+ "formats",
+ "pcap-file",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "formats-pcf"
 version = "2.48.0"
 dependencies = [
  "formats",
  "png",
  "serde_json",
+]
+
+[[package]]
+name = "formats-plant"
+version = "0.1.0"
+dependencies = [
+ "dexpi",
+ "flate2",
+ "formats",
+ "regex",
+ "roxmltree 0.21.2",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -8946,6 +9102,44 @@ dependencies = [
 ]
 
 [[package]]
+name = "formats-revit"
+version = "0.1.0"
+dependencies = [
+ "formats",
+ "png",
+ "rvt",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "formats-sched"
+version = "2.48.0"
+dependencies = [
+ "chrono",
+ "formats",
+ "mpxj-rs",
+ "regex",
+ "roxmltree 0.21.2",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "formats-testdata"
+version = "0.1.0"
+dependencies = [
+ "arrow-array",
+ "arrow-schema",
+ "falcon_mdf",
+ "formats",
+ "parquet",
+ "regex",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "formats-tools"
 version = "2.48.0"
 dependencies = [
@@ -8953,14 +9147,21 @@ dependencies = [
  "async-trait",
  "formats",
  "formats-bim",
+ "formats-can",
  "formats-data",
  "formats-diagram",
  "formats-drawio",
+ "formats-electronics",
  "formats-firmware",
  "formats-gis",
  "formats-mech",
+ "formats-netcap",
  "formats-pcf",
+ "formats-plant",
  "formats-pointcloud",
+ "formats-revit",
+ "formats-sched",
+ "formats-testdata",
  "kameo",
  "runtime",
  "schemars 1.2.3",
@@ -17748,6 +17949,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "mpxj-rs"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fb3edccf1d43bda1c50d87280c5ac88fd891f1869bd2a53ba08a5b76e9256df2"
+dependencies = [
+ "byteorder",
+ "cfb 0.15.0",
+ "chrono",
+ "encoding_rs",
+ "roxmltree 0.21.2",
+ "thiserror 2.0.21",
+ "uuid",
+]
+
+[[package]]
 name = "msb-imago"
 version = "0.1.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -18602,7 +18818,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b577e2d69827c4740cba2b52efaad1c4cc7c73042860b199710b3575c68438d"
 dependencies = [
  "bytecount",
- "memchr 1.0.2",
+ "memchr 2.8.3",
  "nom 8.0.0",
 ]
 
@@ -20484,6 +20700,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "pcap-file"
+version = "3.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3900579bc38e335a54d52a21470bb62bf59609cd9dd45306573a3598320c0429"
+dependencies = [
+ "byteorder_slice",
+ "derive-into-owned",
+ "once_cell",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "pcd-rs"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -22286,6 +22514,15 @@ dependencies = [
 
 [[package]]
 name = "quick-xml"
+version = "0.37.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "331e97a1af0bf59823e6eadffe373d7b27f485be8748f71471c662c1f269b7fb"
+dependencies = [
+ "memchr 2.8.3",
+]
+
+[[package]]
+name = "quick-xml"
 version = "0.38.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b66c2058c55a409d601666cffe35f04333cf1013010882cec174a7467cd4e21c"
@@ -22311,6 +22548,7 @@ checksum = "41b1177fdf999d2321d3fb46ff47159d9c1fb9ad66a4879f8c50a0b504615e9b"
 dependencies = [
  "encoding_rs",
  "memchr 2.8.3",
+ "serde",
 ]
 
 [[package]]
@@ -24461,6 +24699,29 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "74210d04e936dd1f3e4d842cf7e3fb2edbeff74505a27ca23aafa60f4a1933de"
 dependencies = [
  "rvs_derive",
+]
+
+[[package]]
+name = "rvt"
+version = "0.29.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "148012711d125822d951f56467b6af836e233821b779c73a741fa06cb4f4ebd7"
+dependencies = [
+ "anyhow",
+ "cfb 0.16.0",
+ "clap",
+ "earcut",
+ "encoding_rs",
+ "flate2",
+ "js-sys",
+ "md-5 0.11.0",
+ "memchr 2.8.3",
+ "quick-xml 0.42.0",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "simd-adler32",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -28663,7 +28924,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix 1.1.5",
  "windows-sys 0.61.2",

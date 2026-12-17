@@ -85,6 +85,13 @@ async fn every_family_inspects_and_renders() {
         ("drawio", "data_flow_1.xml", "drawio"),
         ("data", "alltypes_plain.parquet", "parquet"),
         ("firmware", "blinky.elf", "elf"),
+        ("netcap", "dhcp.pcap", "pcap"),
+        ("can", "motohawk.dbc", "dbc"),
+        ("testdata", "engine_a.mf4", "mdf"),
+        ("sched", "sample.mpx", "mpx"),
+        ("plant", "E01V01-AUD.EX01.xml", "dexpi"),
+        ("electronics", "ecc83-pp.kicad_pcb", "kicad_pcb"),
+        ("revit", "synthetic-architectural-2024.rvt", "rvt"),
     ];
     let mut rendered = 0;
     for (family, name, want) in cases {
@@ -106,7 +113,7 @@ async fn every_family_inspects_and_renders() {
         }
         rendered += 1;
     }
-    assert!(rendered >= 10, "only {rendered} renders");
+    assert!(rendered >= 16, "only {rendered} renders");
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -328,7 +328,7 @@ pub const CATEGORIES: &[CategoryDef] = &[
     CategoryDef {
         id: "formats",
         label: "Engineering file formats",
-        description: "Inspect, query, render, convert, diff and edit engineering and data files (IFC, point clouds, CAD, GIS, diagrams, parquet, firmware)",
+        description: "Inspect, query, render, convert, diff and edit engineering and data files (BIM, CAD, point clouds, GIS, diagrams, data, firmware, captures, schedules, P&IDs, PCBs)",
         exact: &[
             "file_formats",
             "file_inspect",

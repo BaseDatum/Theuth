@@ -122,6 +122,13 @@ formats-diagram = ["formats", "formats-tools/formats-diagram"]
 formats-drawio = ["formats", "formats-tools/formats-drawio"]
 formats-data = ["formats", "formats-tools/formats-data"]
 formats-firmware = ["formats", "formats-tools/formats-firmware"]
+formats-netcap = ["formats", "formats-tools/formats-netcap"]
+formats-can = ["formats", "formats-tools/formats-can"]
+formats-testdata = ["formats", "formats-tools/formats-testdata"]
+formats-sched = ["formats", "formats-tools/formats-sched"]
+formats-plant = ["formats", "formats-tools/formats-plant"]
+formats-electronics = ["formats", "formats-tools/formats-electronics"]
+formats-revit = ["formats", "formats-tools/formats-revit"]
 
 [lints]
 workspace = true

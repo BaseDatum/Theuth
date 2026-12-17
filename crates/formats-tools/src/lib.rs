@@ -44,6 +44,20 @@ pub fn build_registry() -> Registry {
     formats_data::register(&mut reg);
     #[cfg(feature = "formats-firmware")]
     formats_firmware::register(&mut reg);
+    #[cfg(feature = "formats-netcap")]
+    formats_netcap::register(&mut reg);
+    #[cfg(feature = "formats-can")]
+    formats_can::register(&mut reg);
+    #[cfg(feature = "formats-testdata")]
+    formats_testdata::register(&mut reg);
+    #[cfg(feature = "formats-sched")]
+    formats_sched::register(&mut reg);
+    #[cfg(feature = "formats-plant")]
+    formats_plant::register(&mut reg);
+    #[cfg(feature = "formats-electronics")]
+    formats_electronics::register(&mut reg);
+    #[cfg(feature = "formats-revit")]
+    formats_revit::register(&mut reg);
     reg
 }
 
@@ -112,7 +126,8 @@ pub struct FileFormatsArgs {
     /// A format id (e.g. "ifc", "las", "drawio"): returns that format with the JSON Schema of each op's `args`.
     #[serde(default)]
     pub format: Option<String>,
-    /// Only formats of this family ("bim", "piping", "mech", "pointcloud", "gis", "diagram", "data", "firmware").
+    /// Only formats of this family ("bim", "piping", "mech", "pointcloud", "gis", "diagram", "data", "firmware",
+    /// "network", "vehicle", "test", "plant", "electronics").
     #[serde(default)]
     pub family: Option<String>,
 }
@@ -300,8 +315,9 @@ op_tool!(
     Risk::ReadOnly,
     FileOpArgs,
     format!(
-        "Inspect an engineering or data file natively (IFC, LAS/LAZ, STEP, DXF, shapefile/GeoPackage, drawio, Visio, \
-         parquet, firmware images, …; file_formats lists them): structure, schema, counts, units, bounds, metadata.{COMMON_DESC}"
+        "Inspect an engineering or data file natively (IFC, Revit, STEP, glTF, LAS/LAZ, E57, shapefile/GeoPackage, \
+         drawio, Visio, parquet, HDF5, Zarr directories, ELF/HEX, pcap, CAN DBC/BLF, MDF/TDMS, MS Project/P6, DEXPI, \
+         KiCad/Gerber, …; file_formats lists them): structure, schema, counts, units, bounds, metadata.{COMMON_DESC}"
     ),
     |a| Request { op: Op::Inspect, tool: "file_inspect", common: a, to: None, b: None }
 );
