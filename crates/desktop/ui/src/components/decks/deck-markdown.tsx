@@ -16,6 +16,7 @@ import {
 import { type Components, type PluginConfig, Streamdown, defaultRehypePlugins } from 'streamdown'
 import type { PluggableList } from 'unified'
 import { MermaidFence } from '@/components/chat/Mermaid'
+import { TypstFence } from '@/components/chat/TypstBlock'
 import { rehypePlugins } from '@/components/chat/MessageAssistant'
 import { JsonRenderFence } from '@/components/chat/surface/JsonRenderFence'
 import { MarkdownTd } from '@/components/chat/surface/registry'
@@ -812,13 +813,14 @@ export const deckMarkdownComponents: Components = {
 
 /**
  * Module-scoped Streamdown plugins for Deck notes: renders fenced `json-render` and `mermaid`
- * blocks as diagrams (after `{{a.b}}` interpolation has been applied).
+ * blocks as diagrams and `typst` blocks typeset by the engine (after `{{a.b}}` interpolation has been applied).
  */
 export const deckMarkdownPlugins: PluginConfig = {
   code,
   renderers: [
     { language: 'json-render', component: JsonRenderFence },
     { language: 'mermaid', component: MermaidFence },
+    { language: 'typst', component: TypstFence },
   ],
 }
 
