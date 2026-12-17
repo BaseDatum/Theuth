@@ -18,6 +18,21 @@ serde_json = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 
+# Lane `win`: connection table, interface counters, process names, DNS-Client event log (windows-sys, the
+# workspace's version) and the DNS client cache through WMI (`wmi`, already in the lockfile via netwatch).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinSock",
+    "Win32_Security",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_EventLog",
+    "Win32_System_Threading",
+] }
+wmi = { version = "=0.18.4", default-features = false }
+
 [dev-dependencies]
 surface = { workspace = true }
 tempfile = "3"

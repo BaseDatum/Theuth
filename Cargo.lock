@@ -19927,6 +19927,8 @@ dependencies = [
  "tokio-util",
  "tools",
  "tracing",
+ "windows-sys 0.61.2",
+ "wmi",
 ]
 
 [[package]]
