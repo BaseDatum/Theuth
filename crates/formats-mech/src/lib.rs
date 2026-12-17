@@ -102,10 +102,11 @@ impl Mech {
                 let bytes = step::read_bytes(path)?;
                 let x = step::parse(&bytes)?;
                 let (mut meta, truncated) = step::overview(&bytes, &x, ctx.max_rows);
+                let size = step::size_mm(&x);
                 drop(x);
                 let mut scene = Scene { parts: Vec::new(), units: "mm" };
                 if tessellate {
-                    let opts = step::MeshOpts::from_args(args)?;
+                    let opts = step::MeshOpts::from_args(args, size)?;
                     match step::mesh(&bytes, &opts, ctx) {
                         Ok(s) => scene = s,
                         Err(e) if !require_mesh && !matches!(e, FmtError::Timeout | FmtError::Args(_)) => {
@@ -249,11 +250,12 @@ fn views(args: &Value) -> Result<Vec<String>, FmtError> {
     Ok(v)
 }
 
-/// Zero-area triangles spanning `lo..hi`, so two renders share one camera framing.
+/// Invisible zero-area triangles at the eight corners of `lo..hi`, so two renders share one camera framing.
 fn frame_mesh(lo: [f32; 3], hi: [f32; 3]) -> formats::mesh::Mesh {
+    let corners = (0..8).map(|i| [0, 1, 2].map(|k| if i >> k & 1 == 1 { hi[k] } else { lo[k] }));
     formats::mesh::Mesh {
         name: "frame".into(),
-        positions: vec![lo, hi, lo, hi, hi, lo],
+        positions: corners.flat_map(|c| [c, c, c]).collect(),
         normals: None,
         indices: Vec::new(),
         color: Some([1.0, 1.0, 1.0, 0.0]),
@@ -342,10 +344,8 @@ fn rows(sel: &[(String, &Part)], group_by_name: bool, ctx: &Ctx) -> Result<Vec<V
 
 fn props(extra: Value, step_mesh: bool) -> Value {
     let mut p = Map::new();
-    if step_mesh {
-        if let Value::Object(m) = step::mesh_schema() {
-            p.extend(m);
-        }
+    if step_mesh && let Value::Object(m) = step::mesh_schema() {
+        p.extend(m);
     }
     p.insert("y_up".into(), json!({"type": "boolean", "default": true,
         "description": "OBJ only: the file is Y-up (the OBJ convention) and is rotated to Z-up. false = use coordinates as stored."}));
@@ -692,15 +692,27 @@ impl Format for Mech {
 
         let map_b: BTreeMap<&str, &Part> = kb.iter().map(String::as_str).zip(lb.scene.parts.iter()).collect();
         let set_a: BTreeSet<&str> = ka.iter().map(String::as_str).collect();
-        let removed: Vec<&str> = ka.iter().map(String::as_str).filter(|k| !map_b.contains_key(k)).collect();
-        let added: Vec<&str> = kb.iter().map(String::as_str).filter(|k| !set_a.contains(k)).collect();
+        let map_a: BTreeMap<&str, &Part> = ka.iter().map(String::as_str).zip(la.scene.parts.iter()).collect();
+        let mut removed: Vec<&str> = ka.iter().map(String::as_str).filter(|k| !map_b.contains_key(k)).collect();
+        let mut added: Vec<&str> = kb.iter().map(String::as_str).filter(|k| !set_a.contains(k)).collect();
+        // Matched by key; leftovers of equal count are paired in file order as renames.
+        let mut pairs: Vec<(&str, &str)> = ka.iter().map(String::as_str).filter(|k| map_b.contains_key(k)).map(|k| (k, k)).collect();
+        let renamed = !removed.is_empty() && removed.len() == added.len();
+        if renamed {
+            pairs.extend(removed.iter().copied().zip(added.iter().copied()));
+        }
         let mut changed = Vec::new();
+        let mut renames = Vec::new();
         let mut unchanged = 0usize;
-        for (k, pa) in ka.iter().zip(la.scene.parts.iter()) {
+        for &(k, kb_) in &pairs {
             ctx.check_deadline()?;
-            let Some(pb) = map_b.get(k.as_str()) else { continue };
+            let (pa, pb) = (map_a[k], map_b[kb_]);
             let (sa, sb) = (stats(&[pa]), stats(&[pb]));
             let mut d = Map::new();
+            if k != kb_ {
+                renames.push(json!({"before": k, "after": kb_}));
+                d.insert("renamed_to".into(), json!(kb_));
+            }
             if sa.triangles != sb.triangles {
                 d.insert("triangles".into(), json!({"before": sa.triangles, "after": sb.triangles, "delta": sb.triangles as i64 - sa.triangles as i64}));
             }
@@ -725,15 +737,20 @@ impl Format for Mech {
             if rel(sa.area, sb.area) {
                 d.insert("surface_area".into(), json!({"before": r(sa.area), "after": r(sb.area), "delta": r(sb.area - sa.area)}));
             }
-            if d.is_empty() {
+            if d.is_empty() || (d.len() == 1 && d.contains_key("renamed_to")) {
                 unchanged += 1;
             } else {
                 d.insert("key".into(), json!(k));
                 changed.push(Value::Object(d));
             }
         }
+        if renamed {
+            removed.clear();
+            added.clear();
+        }
         let mut summary = Map::new();
         summary.insert("units".into(), json!({"before": units_label(la.scene.units), "after": units_label(lb.scene.units)}));
+        summary.insert("renamed".into(), Value::Array(renames));
         summary.insert("parts".into(), json!({"before": la.scene.parts.len(), "after": lb.scene.parts.len(),
             "added": added.len(), "removed": removed.len(), "changed": changed.len(), "unchanged": unchanged}));
         summary.insert("totals".into(), json!({
@@ -817,7 +834,7 @@ fn mech_for(path: &Path) -> Result<Mech, FmtError> {
     let head = formats::read_head(path)?;
     [Kind::Step, Kind::Gltf, Kind::Obj, Kind::Stl, Kind::ThreeMf]
         .into_iter()
-        .map(|k| Mech(k))
+        .map(Mech)
         .map(|m| (m.sniff(path, &head), m))
         .filter(|(s, _)| *s > 0)
         .max_by_key(|(s, _)| *s)

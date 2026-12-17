@@ -11,13 +11,11 @@ formats = { path = "../formats" }
 serde_json = { workspace = true }
 stepmesh = "=0.2.0"
 flate2 = { workspace = true }
-gltf = { version = "1.4", default-features = false, features = ["import", "utils", "names", "KHR_materials_pbrSpecularGlossiness"] }
+gltf = { version = "1.4", default-features = false, features = ["utils", "names"] }
 tobj = "4.0"
 stl_io = "0.11"
 threemf2 = { version = "=0.6.0", default-features = false, features = ["package-read", "package-write"] }
 base64 = { workspace = true }
-zip = { workspace = true, features = ["deflate"] }
-roxmltree = { workspace = true }
 
 [dev-dependencies]
 tempfile = "3"

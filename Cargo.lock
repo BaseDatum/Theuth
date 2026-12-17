@@ -1138,7 +1138,7 @@ dependencies = [
  "url",
  "uuid",
  "wire",
- "zip 9.2.2",
+ "zip 9.9.0",
 ]
 
 [[package]]
@@ -3833,7 +3833,7 @@ dependencies = [
  "tokenizers",
  "yoke",
  "zerocopy",
- "zip 9.2.2",
+ "zip 9.9.0",
 ]
 
 [[package]]
@@ -4831,6 +4831,15 @@ name = "constant_time_eq"
 version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3d52eff69cd5e647efe296129160853a42795992097e8af39800e1060caeea9b"
+
+[[package]]
+name = "constant_time_eq"
+version = "0.6.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "144e7f1de087984240b7816d47f698b414979faa6f40839c5b86d6bd47db57b7"
+dependencies = [
+ "rustversion",
+]
 
 [[package]]
 name = "convert_case"
@@ -7892,6 +7901,22 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "formats-mech"
+version = "2.48.0"
+dependencies = [
+ "base64 0.23.1",
+ "flate2",
+ "formats",
+ "gltf",
+ "serde_json",
+ "stepmesh",
+ "stl_io",
+ "tempfile",
+ "threemf2",
+ "tobj",
 ]
 
 [[package]]
@@ -11492,6 +11517,27 @@ dependencies = [
  "time",
  "tokio",
  "x509-parser",
+]
+
+[[package]]
+name = "instant-xml"
+version = "0.7.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e0201956651e8e4b5a78978dd2840bbb3797227a262a74f47b3576ef053b53bb"
+dependencies = [
+ "instant-xml-macros",
+ "xmlparser",
+]
+
+[[package]]
+name = "instant-xml-macros"
+version = "0.7.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0f38f6d268cc5e23813c7b2b5bae70317626bf4a95c6de1136b96a221c45148f"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.9",
 ]
 
 [[package]]
@@ -20480,6 +20526,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "robust"
+version = "1.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4e27ee8bb91ca0adcf0ecb116293afa12d393f9c2b9b9cd54d33e8078fe19839"
+
+[[package]]
 name = "roman-numerals-rs"
 version = "3.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -21676,7 +21728,7 @@ dependencies = [
  "update",
  "wire",
  "zeroize",
- "zip 9.2.2",
+ "zip 9.9.0",
 ]
 
 [[package]]
@@ -23708,6 +23760,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "spade"
+version = "2.15.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9699399fd9349b00b184f5635b074f9ec93afffef30c853f8c875b32c0f8c7fa"
+dependencies = [
+ "hashbrown 0.16.1",
+ "num-traits",
+ "robust",
+ "smallvec",
+]
+
+[[package]]
 name = "speedate"
 version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -24156,6 +24220,21 @@ dependencies = [
  "rand 0.10.3",
  "thiserror 2.0.21",
 ]
+
+[[package]]
+name = "stepmesh"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "478179b26ba80f14aa80b18cdffb65625b8880f15d55b262fff513f32f631c46"
+dependencies = [
+ "spade",
+]
+
+[[package]]
+name = "stl_io"
+version = "0.11.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "05905e001779cc299172fcb914c579135dbeb7f17730db539262d3ff1df823ef"
 
 [[package]]
 name = "strck"
@@ -25419,7 +25498,7 @@ dependencies = [
  "tokio",
  "url",
  "windows-sys 0.61.2",
- "zip 9.2.2",
+ "zip 9.9.0",
 ]
 
 [[package]]
@@ -25944,6 +26023,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "threemf2"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ded7b266abd2b2a3c2b9f14393775b2bed8bf5516b8f64039aac6503ea769382"
+dependencies = [
+ "compact_str 0.10.0",
+ "instant-xml",
+ "lexical-core",
+ "thiserror 2.0.21",
+ "zip 9.9.0",
+]
+
+[[package]]
 name = "tiff"
 version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -26071,6 +26163,15 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "tobj"
+version = "4.0.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6eb8e04167c1c0c76b5de63226fd733485ad63ef71e40de31e16272f47b099e2"
+dependencies = [
+ "ahash",
 ]
 
 [[package]]
@@ -27957,7 +28058,7 @@ dependencies = [
  "ts-rs",
  "url",
  "wire",
- "zip 9.2.2",
+ "zip 9.9.0",
 ]
 
 [[package]]
@@ -31319,10 +31420,11 @@ dependencies = [
 
 [[package]]
 name = "zip"
-version = "9.2.2"
+version = "9.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e408c6cc4699dd017d53dc080cd51c2cea2b5354af57a1479bd265ed42911487"
+checksum = "07db37dec4a7c468df4723fba4cadb4822d1d0f10dbea367100b6a6881b2a9c9"
 dependencies = [
+ "constant_time_eq 0.6.2",
  "crc32fast",
  "flate2",
  "getrandom 0.4.3",
@@ -31332,6 +31434,7 @@ dependencies = [
  "nix 0.31.3",
  "typed-path 0.13.0",
  "windows-sys 0.61.2",
+ "zeroize",
  "zopfli",
 ]
 

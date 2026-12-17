@@ -362,10 +362,11 @@ impl Structure {
             let p = s.product(pd);
             let mut o = Map::new();
             o.insert("name".into(), json!(p.map(|p| p.name.as_str()).unwrap_or("?")));
-            if let Some(p) = p {
-                if !p.id.is_empty() && p.id != p.name {
-                    o.insert("id".into(), json!(p.id));
-                }
+            if let Some(p) = p
+                && !p.id.is_empty()
+                && p.id != p.name
+            {
+                o.insert("id".into(), json!(p.id));
             }
             if count > 1 {
                 o.insert("count".into(), json!(count));
@@ -415,10 +416,11 @@ pub struct MeshOpts {
 }
 
 impl MeshOpts {
-    pub fn from_args(args: &Value) -> Result<Self, FmtError> {
+    /// `size_mm`: the model's bounding-box diagonal (see [`size_mm`]), for the default deflection.
+    pub fn from_args(args: &Value, size_mm: Option<f64>) -> Result<Self, FmtError> {
         let num = |k: &str| args.get(k).and_then(Value::as_f64);
         let o = MeshOpts {
-            linear_deflection: num("linear_deflection").unwrap_or(0.01),
+            linear_deflection: num("linear_deflection").unwrap_or_else(|| default_deflection(size_mm)),
             angular_deflection: num("angular_deflection").unwrap_or(0.35),
             max_triangles: args.get("max_triangles").and_then(Value::as_u64).unwrap_or(5_000_000) as usize,
             max_boundary_gap: match args.get("max_boundary_gap") {
@@ -427,21 +429,60 @@ impl MeshOpts {
                 None => Some(0.5),
             },
         };
-        if !(o.linear_deflection > 0.0) {
+        if o.linear_deflection.is_nan() || o.linear_deflection <= 0.0 {
             return Err(FmtError::Args("linear_deflection must be > 0 (mm)".into()));
         }
-        if !(o.angular_deflection > 0.0 && o.angular_deflection <= std::f64::consts::PI) {
+        if o.angular_deflection.is_nan() || o.angular_deflection <= 0.0 || o.angular_deflection > std::f64::consts::PI {
             return Err(FmtError::Args("angular_deflection must be in (0, pi] radians".into()));
         }
         Ok(o)
     }
 }
 
+/// 1/5000 of the model diagonal, between 0.01 mm and 2 mm.
+fn default_deflection(size_mm: Option<f64>) -> f64 {
+    size_mm.map(|d| (d / 5000.0).clamp(0.01, 2.0)).unwrap_or(0.05)
+}
+
+/// Bounding-box diagonal of every CARTESIAN_POINT, in mm (scaled by the file's dominant length unit).
+pub fn size_mm(x: &Exchange) -> Option<f64> {
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    for e in x.entities.values() {
+        let Some(r) = e.records.first().filter(|r| r.name == "CARTESIAN_POINT") else { continue };
+        let Some(PV::List(c)) = r.params.get(1) else { continue };
+        for (i, v) in c.iter().take(3).enumerate() {
+            let v = match v {
+                PV::Real(f) => *f,
+                PV::Int(n) => *n as f64,
+                _ => continue,
+            };
+            lo[i] = lo[i].min(v);
+            hi[i] = hi[i].max(v);
+        }
+    }
+    let d: f64 = (0..3).filter(|&i| hi[i] >= lo[i]).map(|i| (hi[i] - lo[i]).powi(2)).sum::<f64>().sqrt();
+    if !(d > 0.0 && d.is_finite()) {
+        return None;
+    }
+    let u = units(x);
+    let first = u["length"].get(0).and_then(Value::as_str).unwrap_or("mm");
+    let f = match first {
+        "inch" => 25.4,
+        "foot" => 304.8,
+        "m" => 1000.0,
+        "cm" => 10.0,
+        "µm" => 0.001,
+        _ => 1.0,
+    };
+    Some(d * f)
+}
+
 pub fn mesh_schema() -> Value {
     json!({
-        "linear_deflection": {"type": "number", "exclusiveMinimum": 0, "default": 0.01,
-            "description": "STEP only: largest distance between mesh and exact surface, in mm. Smaller = finer, more triangles."},
-        "angular_deflection": {"type": "number", "exclusiveMinimum": 0, "maximum": 3.14159, "default": 0.35,
+        "linear_deflection": {"type": "number", "exclusiveMinimum": 0,
+            "description": "STEP only: largest distance between mesh and exact surface, in mm. Smaller = finer, more triangles. Default: 1/5000 of the model's diagonal, clamped to 0.01..2 mm."},
+        "angular_deflection": {"type": "number", "exclusiveMinimum": 0, "maximum": std::f64::consts::PI, "default": 0.35,
             "description": "STEP only: largest angle between neighbouring mesh edges along a curve, radians."},
         "max_triangles": {"type": "integer", "minimum": 1, "default": 5000000,
             "description": "STEP only: fail instead of producing more triangles than this."},
@@ -451,6 +492,8 @@ pub fn mesh_schema() -> Value {
 }
 
 /// Meshes every placed solid (assembly placements applied), in millimetres.
+/// Runs on a worker thread so `ctx.deadline` holds even though stepmesh cannot be interrupted (a timed-out
+/// worker finishes in the background, bounded by `max_triangles`).
 pub fn mesh(bytes: &[u8], opts: &MeshOpts, ctx: &Ctx) -> Result<Scene, FmtError> {
     ctx.check_deadline()?;
     let o = stepmesh::Options {
@@ -459,7 +502,23 @@ pub fn mesh(bytes: &[u8], opts: &MeshOpts, ctx: &Ctx) -> Result<Scene, FmtError>
         max_triangles: Some(opts.max_triangles),
         max_boundary_gap: opts.max_boundary_gap,
     };
-    let m = stepmesh::read_step(bytes, &o).map_err(|e| match e {
+    let owned = bytes.to_vec();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("stepmesh".into())
+        .spawn(move || {
+            let _ = tx.send(stepmesh::read_step(&owned, &o));
+        })
+        .map_err(FmtError::Io)?;
+    let wait = ctx.deadline.saturating_duration_since(std::time::Instant::now());
+    let result = match rx.recv_timeout(wait) {
+        Ok(r) => r,
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => return Err(FmtError::Timeout),
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            return Err(FmtError::Other("STEP tessellation worker panicked".into()));
+        }
+    };
+    let m = result.map_err(|e| match e {
         stepmesh::Error::TriangleLimit { count, limit } => FmtError::TooLarge(format!(
             "tessellation needs {count}+ triangles (limit {limit}); raise linear_deflection or max_triangles"
         )),
@@ -488,7 +547,7 @@ pub fn overview(bytes: &[u8], x: &Exchange, max_nodes: usize) -> (Map<String, Va
     out.insert("header".into(), header(bytes));
     out.insert("schema".into(), json!(x.schemas));
     out.insert("application_protocol".into(), json!(application_protocol(&x.schemas)));
-    out.insert("units".into(), units(x));
+    out.insert("declared_units".into(), units(x));
     out.insert("entity_count".into(), json!(x.entities.len()));
     let mut census: HashMap<&str, usize> = HashMap::new();
     for e in x.entities.values() {

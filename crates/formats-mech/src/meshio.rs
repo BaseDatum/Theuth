@@ -135,7 +135,7 @@ pub fn load_gltf(path: &Path, ctx: &Ctx) -> Result<(Scene, GltfInfo), FmtError> 
                     None => (0..positions.len() as u32).collect(),
                 };
                 let mut tris: Vec<[u32; 3]> = match mode {
-                    gltf::mesh::Mode::Triangles => idx.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect(),
+                    gltf::mesh::Mode::Triangles => idx.as_chunks::<3>().0.to_vec(),
                     gltf::mesh::Mode::TriangleStrip => (2..idx.len())
                         .map(|i| if i % 2 == 0 { [idx[i - 2], idx[i - 1], idx[i]] } else { [idx[i - 1], idx[i - 2], idx[i]] })
                         .collect(),
@@ -236,13 +236,15 @@ pub fn load_obj(path: &Path, ctx: &Ctx, y_up: bool) -> Result<(Scene, Map<String
         let mesh = &m.mesh;
         let positions: Vec<[f64; 3]> = mesh
             .positions
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .map(|c| {
                 let p = [c[0] as f64, c[1] as f64, c[2] as f64];
                 if y_up { y_up_to_z_up(p) } else { p }
             })
             .collect();
-        let triangles: Vec<[u32; 3]> = mesh.indices.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
+        let triangles: Vec<[u32; 3]> = mesh.indices.as_chunks::<3>().0.to_vec();
         let mat = mesh.material_id.and_then(|i| mats.get(i));
         parts.push(Part {
             name: if m.name.is_empty() { format!("object {}", parts.len() + 1) } else { m.name.clone() },
@@ -532,10 +534,10 @@ impl<'a> Walk<'a> {
 
     fn material(&self, model: &TModel, pid: Option<u32>, pindex: Option<u32>) -> (Option<[f32; 4]>, Option<String>) {
         let Some(pid) = pid else { return (None, None) };
-        if let Some(bm) = model.resources.basematerials.iter().find(|b| b.id == pid) {
-            if let Some(base) = bm.base.get(pindex.unwrap_or(0) as usize) {
-                return (hex_color(&base.displaycolor), Some(base.name.to_string()));
-            }
+        if let Some(bm) = model.resources.basematerials.iter().find(|b| b.id == pid)
+            && let Some(base) = bm.base.get(pindex.unwrap_or(0) as usize)
+        {
+            return (hex_color(&base.displaycolor), Some(base.name.to_string()));
         }
         (None, None)
     }

@@ -7,7 +7,7 @@
 | `nist_ftc_09_asme1_rd.stpz` | NIST MBE PMI Fully-toleranced Test Case 9 (AP203, inch), same source; gzip-compressed here to exercise `.stpz` | Public domain (17 U.S.C. §105, NIST) |
 | `Box.glb` | Khronos glTF-Sample-Assets, <https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/Box> | CC-BY-4.0 (© 2017 Cesium) |
 | `TriangleWithoutIndices.gltf` | Khronos glTF-Sample-Assets, <https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/TriangleWithoutIndices> | CC0-1.0 |
-| `cornell_box.obj`, `cornell_box.mtl` | tobj test data, <https://github.com/Twinklebear/tobj/tree/master/obj> | MIT |
+| `cornell_box.obj`, `cornell_box.mtl`, `cornell_box2.mtl` | tobj test data, <https://github.com/Twinklebear/tobj/tree/master/obj> | MIT |
 | `bunny_99.stl` (binary), `bunny_99_ascii.stl` | stl_io 0.11.1 test data, <https://github.com/hmeyer/stl_io/tree/master/src/testdata> | MIT |
 | `P_XPX_0702_02.3mf`, `mesh-composedpart.3mf`, `mesh_vertexcolor-material.3mf` | threemf2 0.6.0 test data (3MF Consortium sample/test-suite files), <https://github.com/vshashi01/threemf2/tree/main/threemf2/tests/data> | MIT (threemf2 repository); 3MF Consortium test suites are BSD-2-Clause |
 
