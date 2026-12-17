@@ -18,6 +18,10 @@ serde_json = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 
+# Lane observe: libproc / sysctl (macOS) and /proc + sock_diag netlink (Linux) syscalls.
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
 [dev-dependencies]
 surface = { workspace = true }
 tempfile = "3"
