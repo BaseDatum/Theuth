@@ -16,6 +16,7 @@ formats-binary = { workspace = true, optional = true }
 formats-pcf = { workspace = true, optional = true }
 formats-photo = { workspace = true, optional = true }
 formats-mech = { workspace = true, optional = true }
+formats-media = { workspace = true, optional = true }
 formats-misc = { workspace = true, optional = true }
 formats-ml = { workspace = true, optional = true }
 formats-pointcloud = { workspace = true, optional = true }
@@ -59,6 +60,7 @@ formats-binary = ["dep:formats-binary"]
 formats-pcf = ["dep:formats-pcf"]
 formats-photo = ["dep:formats-photo"]
 formats-mech = ["dep:formats-mech"]
+formats-media = ["dep:formats-media"]
 formats-misc = ["dep:formats-misc"]
 formats-ml = ["dep:formats-ml"]
 formats-pointcloud = ["dep:formats-pointcloud"]
@@ -90,6 +92,7 @@ all = [
     "formats-pcf",
     "formats-photo",
     "formats-mech",
+    "formats-media",
     "formats-misc",
     "formats-ml",
     "formats-pointcloud",

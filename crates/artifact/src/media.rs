@@ -108,6 +108,23 @@ pub struct MediaMeta {
     /// Gallery items when `show{paths: [...]}` creates a single multi-image gallery card.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub items: Option<Vec<MediaGalleryItem>>,
+    /// `false` when the web view cannot play this container (MKV, AVI, ASF/WMV/WMA): the card shows the probed
+    /// metadata instead of a player. Absent means playable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inline_playback: Option<bool>,
+    /// Why there is no inline playback (shown on the card).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub playback_note: Option<String>,
+}
+
+/// Why the card cannot play a file with lowercase extension `ext` inline, or `None` when it can.
+pub fn no_inline_playback(ext: &str) -> Option<&'static str> {
+    match ext {
+        "mkv" => Some("Matroska is not played inline by the app's web view; metadata only."),
+        "avi" => Some("AVI is not played inline by the app's web view; metadata only, no poster frame."),
+        "wmv" | "asf" | "wma" => Some("Windows Media (ASF) is not played inline by the app's web view; metadata only."),
+        _ => None,
+    }
 }
 
 /// Pre-computed waveform peaks sidecar JSON format (media-kit contract §1).
@@ -163,6 +180,9 @@ pub fn probe_media(kind: crate::Kind, bytes: &[u8], ext: &str) -> ProbeResult {
             }
             out
         }
+        crate::Kind::Audio | crate::Kind::Video if matches!(ext, "avi" | "wmv" | "asf" | "wma") => {
+            probe_avi_asf(bytes)
+        }
         crate::Kind::Audio => probe_audio(bytes, ext, true),
         crate::Kind::Video => probe_video(bytes, ext),
         _ => ProbeResult::default(),
@@ -184,10 +204,106 @@ pub fn probe_media_file(kind: crate::Kind, path: &Path, ext: &str) -> ProbeResul
             }
             out
         }
+        crate::Kind::Audio | crate::Kind::Video if matches!(ext, "avi" | "wmv" | "asf" | "wma") => {
+            probe_avi_asf_file(path)
+        }
         crate::Kind::Audio => probe_audio_file(path, ext, true),
         crate::Kind::Video => probe_video_file(path, ext),
         _ => ProbeResult::default(),
     }
+}
+
+/// AVI (`avih` + first audio `strf`) and ASF (File/Stream Properties) header probe from the first 256 KiB:
+/// duration, frame size, fps, sample rate and channels without a demuxer.
+pub fn probe_avi_asf_file(path: &Path) -> ProbeResult {
+    let Ok(file) = std::fs::File::open(path) else {
+        return ProbeResult::default();
+    };
+    let mut head = Vec::with_capacity(256 * 1024);
+    if file.take(256 * 1024).read_to_end(&mut head).is_err() {
+        return ProbeResult::default();
+    }
+    probe_avi_asf(&head)
+}
+
+/// [`probe_avi_asf_file`] over bytes already read.
+pub fn probe_avi_asf(head: &[u8]) -> ProbeResult {
+    let u16le = |o: usize| head.get(o..o + 2).map(|b| u16::from_le_bytes([b[0], b[1]]));
+    let u32le = |o: usize| head.get(o..o + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    let u64le = |o: usize| {
+        head.get(o..o + 8)
+            .map(|b| u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]))
+    };
+    let find = |pat: &[u8], from: usize| {
+        head.get(from..)
+            .and_then(|h| h.windows(pat.len()).position(|w| w == pat))
+            .map(|p| p + from)
+    };
+    let mut out = ProbeResult::default();
+    if head.len() >= 12 && &head[0..4] == b"RIFF" && &head[8..12] == b"AVI " {
+        if let Some(p) = find(b"avih", 12) {
+            let o = p + 8;
+            let usec = u32le(o).unwrap_or(0);
+            let frames = u32le(o + 16).unwrap_or(0);
+            if usec > 0 {
+                out.fps = Some(round_fps(1e6 / f64::from(usec)));
+                out.duration_ms = Some(u64::from(frames) * u64::from(usec) / 1_000);
+            }
+            out.width = u32le(o + 32).filter(|&w| w > 0);
+            out.height = u32le(o + 36).filter(|&h| h > 0);
+        }
+        if let Some(p) = find(b"auds", 12)
+            && let Some(f) = find(b"strf", p)
+        {
+            out.channels = u16le(f + 10).filter(|&c| c > 0);
+            out.sample_rate = u32le(f + 12).filter(|&r| r > 0);
+        }
+        return out;
+    }
+    const ASF_HEADER: [u8; 16] = [
+        0x30, 0x26, 0xB2, 0x75, 0x8E, 0x66, 0xCF, 0x11, 0xA6, 0xD9, 0x00, 0xAA, 0x00, 0x62, 0xCE, 0x6C,
+    ];
+    const FILE_PROPS: [u8; 16] = [
+        0xA1, 0xDC, 0xAB, 0x8C, 0x47, 0xA9, 0xCF, 0x11, 0x8E, 0xE4, 0x00, 0xC0, 0x0C, 0x20, 0x53, 0x65,
+    ];
+    const STREAM_PROPS: [u8; 16] = [
+        0x91, 0x07, 0xDC, 0xB7, 0xB7, 0xA9, 0xCF, 0x11, 0x8E, 0xE6, 0x00, 0xC0, 0x0C, 0x20, 0x53, 0x65,
+    ];
+    const AUDIO: [u8; 16] = [
+        0x40, 0x9E, 0x69, 0xF8, 0x4D, 0x5B, 0xCF, 0x11, 0xA8, 0xFD, 0x00, 0x80, 0x5F, 0x5C, 0x44, 0x2B,
+    ];
+    const VIDEO: [u8; 16] = [
+        0xC0, 0xEF, 0x19, 0xBC, 0x4D, 0x5B, 0xCF, 0x11, 0xA8, 0xFD, 0x00, 0x80, 0x5F, 0x5C, 0x44, 0x2B,
+    ];
+    if head.len() < 30 || head[0..16] != ASF_HEADER {
+        return out;
+    }
+    if let Some(p) = find(&FILE_PROPS, 30) {
+        let d = p + 24;
+        let play = u64le(d + 40).unwrap_or(0);
+        let preroll = u64le(d + 56).unwrap_or(0);
+        if play > 0 {
+            out.duration_ms = Some((play / 10_000).saturating_sub(preroll));
+        }
+    }
+    let mut from = 30;
+    while let Some(p) = find(&STREAM_PROPS, from) {
+        from = p + 16;
+        let d = p + 24;
+        let ts = d + 54;
+        match head.get(d..d + 16) {
+            Some(t) if t == AUDIO && out.sample_rate.is_none() => {
+                out.channels = u16le(ts + 2).filter(|&c| c > 0);
+                out.sample_rate = u32le(ts + 4).filter(|&r| r > 0);
+            }
+            Some(t) if t == VIDEO && out.width.is_none() => {
+                out.width = u32le(ts).filter(|&w| w > 0);
+                out.height = u32le(ts + 4).filter(|&h| h > 0);
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 /// Probe raster image pixel dimensions from disk by reading only header bytes (and seeking
@@ -1739,5 +1855,36 @@ mod tests {
         assert_eq!(vres.height, Some(1080));
         assert_eq!(vres.duration_ms, Some(4_000));
         assert_eq!(vres.fps, Some(24.0));
+    }
+
+    /// ffmpeg-written AVI/WMV/WMA shared with `formats-media`'s fixtures (generated from synthetic sources).
+    fn media_fixture(name: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../formats-media/tests/fixtures").join(name)
+    }
+
+    #[test]
+    fn avi_and_asf_headers_give_card_metadata() {
+        let avi = probe_media_file(crate::Kind::Video, &media_fixture("clip.avi"), "avi");
+        assert_eq!((avi.width, avi.height, avi.fps), (Some(64), Some(48), Some(10.0)));
+        assert_eq!(avi.duration_ms, Some(1_000));
+        assert_eq!((avi.sample_rate, avi.channels), (Some(8_000), Some(1)));
+        let wmv = probe_media_file(crate::Kind::Video, &media_fixture("clip.wmv"), "wmv");
+        assert_eq!((wmv.width, wmv.height), (Some(64), Some(48)));
+        assert!(wmv.duration_ms.is_some_and(|d| (900..=1_200).contains(&d)), "{wmv:?}");
+        let wma = probe_media_file(crate::Kind::Audio, &media_fixture("tone.wma"), "wma");
+        assert_eq!(wma.sample_rate, Some(8_000));
+        assert!(wma.width.is_none());
+        assert!(no_inline_playback("wma").is_some() && no_inline_playback("m4b").is_none());
+    }
+
+    #[test]
+    fn aiff_and_caf_probe_with_peaks() {
+        for name in ["tone.aiff", "tone.caf"] {
+            let ext = name.rsplit('.').next().unwrap();
+            let r = probe_media_file(crate::Kind::Audio, &media_fixture(name), ext);
+            assert_eq!(r.sample_rate, Some(8_000), "{name}");
+            assert_eq!(r.duration_ms, Some(1_000), "{name}");
+            assert!(r.peaks.is_some(), "{name}");
+        }
     }
 }

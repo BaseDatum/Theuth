@@ -964,6 +964,12 @@ pub(crate) fn mime_for_artifact_bytes(path: &std::path::Path) -> String {
         Some("m4a") => "audio/mp4".to_string(),
         Some("flac") => "audio/flac".to_string(),
         Some("aac") => "audio/aac".to_string(),
+        Some(
+            "mkv" | "avi" | "wmv" | "asf" | "m4b" | "oga" | "opus" | "aiff" | "aif" | "aifc" | "caf" | "wma",
+        ) => {
+            let kind = crate::kind::of(&path.to_string_lossy());
+            crate::kind::mime(kind, &path.to_string_lossy())
+        }
         _ => mime_guess::from_path(path)
             .first_or_octet_stream()
             .essence_str()
