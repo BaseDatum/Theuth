@@ -18,7 +18,7 @@ export function Orb({ state, size, onClick, label }: { state: OrbState; size: nu
       aria-label={label}
       title={label}
       onClick={onClick}
-      className="group relative shrink-0 rounded-full outline-none focus-visible:ring-2 focus-visible:ring-fg-accent/60"
+      className="group relative z-10 shrink-0 rounded-full outline-none focus-visible:ring-2 focus-visible:ring-fg-accent/60"
       style={{ width: size, height: size }}
     >
       {gpu ? (
@@ -27,6 +27,7 @@ export function Orb({ state, size, onClick, label }: { state: OrbState; size: nu
         <span
           aria-hidden
           data-state={state}
+          data-size={size <= 48 ? 'sm' : undefined}
           className={cn(
             'talk-orb block size-full rounded-full',
             state === 'thinking' && 'talk-orb-thinking',

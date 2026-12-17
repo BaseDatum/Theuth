@@ -9,11 +9,13 @@ vi.stubGlobal('localStorage', {
 })
 
 import {
+  COMPOSER_COLLAPSED_KEY,
   DEFAULT_CUE_MODE,
   DEFAULT_CUE_VOLUME_DB,
   MAX_CUE_VOLUME_DB,
   MIN_CUE_VOLUME_DB,
   clampCueVolumeDb,
+  parseComposerCollapsed,
   parseCueMode,
   useTalkSettings,
 } from './talk-settings'
@@ -58,5 +60,32 @@ describe('talk-settings', () => {
 
     useTalkSettings.getState().setCueMode('full')
     useTalkSettings.getState().setCueVolumeDb(0)
+  })
+
+  test('parseComposerCollapsed defaults to false and only accepts literal true', () => {
+    expect(parseComposerCollapsed(null)).toBe(false)
+    expect(parseComposerCollapsed(undefined)).toBe(false)
+    expect(parseComposerCollapsed('')).toBe(false)
+    expect(parseComposerCollapsed('false')).toBe(false)
+    expect(parseComposerCollapsed('1')).toBe(false)
+    expect(parseComposerCollapsed('true')).toBe(true)
+  })
+
+  test('useTalkSettings persists composerCollapsed via setComposerCollapsed and toggleComposerCollapsed', () => {
+    expect(useTalkSettings.getState().composerCollapsed).toBe(false)
+
+    useTalkSettings.getState().setComposerCollapsed(true)
+    expect(useTalkSettings.getState().composerCollapsed).toBe(true)
+    expect(storage.get(COMPOSER_COLLAPSED_KEY)).toBe('true')
+
+    useTalkSettings.getState().toggleComposerCollapsed()
+    expect(useTalkSettings.getState().composerCollapsed).toBe(false)
+    expect(storage.get(COMPOSER_COLLAPSED_KEY)).toBe('false')
+
+    useTalkSettings.getState().toggleComposerCollapsed()
+    expect(useTalkSettings.getState().composerCollapsed).toBe(true)
+    expect(storage.get(COMPOSER_COLLAPSED_KEY)).toBe('true')
+
+    useTalkSettings.getState().setComposerCollapsed(false)
   })
 })

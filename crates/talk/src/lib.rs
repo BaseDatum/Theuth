@@ -1467,7 +1467,13 @@ impl Message<AgentEvent> for Talk {
             AgentEvent::TextDelta { session, text, .. } if session == live.session => {
                 Input::Delta(text.to_string())
             }
-            AgentEvent::ToolCallPending { session, .. } if session == live.session => {
+            // A tool call or injected message (including `<surface_error>` correction
+            // rounds) closes the open markdown block so the next assistant reply starts
+            // fresh rather than gluing onto the previous one.
+            AgentEvent::ToolCallPending { session, .. }
+            | AgentEvent::InputInjected { session, .. }
+                if session == live.session =>
+            {
                 Input::BlockEnd
             }
             // 145 §0.2: outstanding calls of the turn, as a running count — a
@@ -2172,6 +2178,28 @@ mod tests {
         }
     }
 
+    struct TestLedgerSentences;
+    impl Message<TestLedgerSentences> for Talk {
+        type Reply = Vec<String>;
+        async fn handle(
+            &mut self,
+            _: TestLedgerSentences,
+            _: &mut Context<Self, Self::Reply>,
+        ) -> Vec<String> {
+            self.active
+                .as_ref()
+                .map(|l| {
+                    l.policy
+                        .ledger
+                        .sentences
+                        .iter()
+                        .map(|s| s.text.clone())
+                        .collect()
+                })
+                .unwrap_or_default()
+        }
+    }
+
     fn drain_events(rx: &mut tokio::sync::mpsc::UnboundedReceiver<TalkEvent>) -> Vec<TalkEvent> {
         let mut out = Vec::new();
         while let Ok(ev) = rx.try_recv() {
@@ -2447,5 +2475,83 @@ mod tests {
             assert!(!matches!(ev, TalkEvent::Announced { .. }), "{ev:?}");
         }
         cancel.store(true, Ordering::Relaxed);
+    }
+
+    #[tokio::test]
+    async fn surface_error_input_injected_speaks_no_json_or_omitted_notice() {
+        let broken_fence = "```json-render\n{\"root\":\"s\",\"elements\":{\"s\":{\"type\":\"Sequence\",\"props\":{\"steps\":[{\"from\":\"a\",\"to\":\"b\",\"label\":\"one\",\"note\":\"Note one.\"},{\"from\":\"b\",\"to\":\"c\",\"label\":\"two\",\"note\":\"Note two.\"},{\"from\":\"c\",\"to\":\"a\",\"label\":\"three\",\"note\":\"Note three.\"}]}}}}\n```";
+        let fixed_fence = "```json-render\n{\"root\":\"s\",\"elements\":{\"s\":{\"type\":\"Sequence\",\"props\":{\"steps\":[{\"from\":\"a\",\"to\":\"b\",\"label\":\"one\",\"note\":\"Note one.\"},{\"from\":\"b\",\"to\":\"c\",\"label\":\"two\",\"note\":\"Note two.\"},{\"from\":\"c\",\"to\":\"a\",\"label\":\"three\"}]}}}}\n```";
+
+        for (label, reply1, expected) in [
+            (
+                "ends_with_prose",
+                format!("First sentence. Second sentence.\n\n{broken_fence}\n\nLet me know."),
+                vec!["First sentence.", "Second sentence.", "Let me know."],
+            ),
+            (
+                "ends_with_fence",
+                format!("First sentence. Second sentence.\n\n{broken_fence}"),
+                vec!["First sentence.", "Second sentence."],
+            ),
+        ] {
+            let (actor, id, session, cancel, _ev_rx) =
+                spawn_live_for_test(Sink::Device, Duration::from_secs(5)).await;
+            let turn = runtime::TurnId::new();
+            actor
+                .tell(AgentEvent::TurnStarted {
+                    session,
+                    turn,
+                    text: String::new(),
+                    model: "m".into(),
+                    turn_seq: 7,
+                    channel: None,
+                })
+                .await
+                .unwrap();
+            actor
+                .tell(AgentEvent::TextDelta {
+                    session,
+                    turn,
+                    text: reply1.into(),
+                })
+                .await
+                .unwrap();
+            actor
+                .tell(AgentEvent::InputInjected {
+                    session,
+                    id: runtime::InputId::new(),
+                    turn,
+                })
+                .await
+                .unwrap();
+            for chunk in fixed_fence.as_bytes().chunks(11) {
+                let s = std::str::from_utf8(chunk).unwrap().to_owned();
+                actor
+                    .tell(AgentEvent::TextDelta {
+                        session,
+                        turn,
+                        text: s.into(),
+                    })
+                    .await
+                    .unwrap();
+            }
+            actor
+                .tell(AgentEvent::TurnFinished {
+                    session,
+                    turn,
+                    stop_reason: "end_turn".into(),
+                    usage: Default::default(),
+                    context: 0,
+                })
+                .await
+                .unwrap();
+            let sentences = actor.ask(TestLedgerSentences).await.unwrap();
+            assert_eq!(
+                sentences, expected,
+                "{label}: spoken sentences should contain only prose"
+            );
+            cancel.store(true, Ordering::Relaxed);
+            actor.ask(StopTalk { id }).await.unwrap();
+        }
     }
 }

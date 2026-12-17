@@ -144,11 +144,35 @@ pub fn urls(text: &str) -> Vec<std::ops::Range<usize>> {
     out
 }
 
+/// Fenced visual/surface blocks rendered on screen and omitted silently from
+/// speech (never announced as `Code block omitted.`).
+fn is_visual_fence(kind: &CodeBlockKind<'_>) -> bool {
+    let CodeBlockKind::Fenced(info) = kind else {
+        return false;
+    };
+    let Some(lang) = info.split_whitespace().next() else {
+        return false;
+    };
+    [
+        "json-render",
+        "jsonrender",
+        "mermaid",
+        "mmd",
+        "openui",
+        "model3d",
+        "scene3d",
+    ]
+    .iter()
+    .any(|tag| lang.eq_ignore_ascii_case(tag))
+}
+
 /// Markdown as text to be read aloud (43): what a listener needs, nothing
 /// they cannot hear. Emphasis and links keep their text, bare URLs become
-/// `link`, images their alt text, code blocks the sentence `Code block
-/// omitted.`, tables read cell by cell; every block ends a sentence (terminal
-/// punctuation added if missing) on its own line. Empty ⇒ nothing to say.
+/// `link`, images their alt text, visual fences (`json-render`, `mermaid`,
+/// `openui`, `model3d`, `scene3d`) are omitted silently, other code blocks
+/// become `Code block omitted.`, tables read cell by cell; every block ends a
+/// sentence (terminal punctuation added if missing) on its own line. Empty ⇒
+/// nothing to say.
 pub fn spoken(md: &str) -> String {
     use pulldown_cmark::Options as O;
     let po = O::ENABLE_STRIKETHROUGH | O::ENABLE_TABLES | O::ENABLE_TASKLISTS | O::ENABLE_FOOTNOTES;
@@ -179,9 +203,13 @@ pub fn spoken(md: &str) -> String {
     let mut skip = 0usize;
     for ev in Parser::new_ext(md, po) {
         match ev {
-            Event::Start(Tag::CodeBlock(_)) => {
-                close(&mut line, &mut out);
-                out.push_str("Code block omitted.\n");
+            Event::Start(Tag::CodeBlock(kind)) => {
+                if skip == 0 {
+                    close(&mut line, &mut out);
+                    if !is_visual_fence(&kind) {
+                        out.push_str("Code block omitted.\n");
+                    }
+                }
                 skip += 1;
             }
             Event::Start(Tag::FootnoteDefinition(_) | Tag::MetadataBlock(_)) => skip += 1,
@@ -1158,5 +1186,70 @@ Math $x$ and $$y$$ done!
              Math $x$ and $$y$$ done!"
         );
         assert_eq!(spoken("  \n"), "");
+    }
+
+    #[test]
+    fn spoken_omits_visual_fences_silently() {
+        let seq = r#"```json-render
+{
+  "root": "s",
+  "elements": {
+    "s": {
+      "type": "Sequence",
+      "props": {
+        "title": "Talk flow: user to engine",
+        "actors": [
+          {"id": "user", "label": "User"},
+          {"id": "engine", "label": "Engine"}
+        ],
+        "steps": [
+          {"from": "user", "to": "engine", "label": "Ask "how?"", "note": "First note. Second sentence."},
+          {"from": "engine", "to": "user", "label": "Reply {ok: true}", "note": "Another note!"}
+        ]
+      }
+    }
+  }
+}
+```"#;
+        // Reply that is only a fenced json-render block produces zero spoken text.
+        assert_eq!(spoken(seq), "");
+
+        // All visual / surface fence languages (case-insensitive, metadata, tilde, 4-backtick).
+        for fence in [
+            "```jsonrender\n{\"root\": \"r\"}\n```",
+            "```JSON-RENDER\n{\"root\": \"r\"}\n```",
+            "```json-render title=\"demo\"\n{\"root\": \"r\"}\n```",
+            "~~~json-render\n{\"root\": \"r\"}\n~~~",
+            "````json-render\n{\"root\": \"r\"}\n````",
+            "```mermaid\ngraph LR\n  A --> B\n```",
+            "```mmd\nsequenceDiagram\n  A->>B: Hello. World.\n```",
+            "```openui\nroot = Card([Text(\"Hello. World.\")])\n```",
+            "```model3d\nbox(10, 10, 10)\n```",
+            "```scene3d\n{\"layers\": []}\n```",
+            "   ```json-render\n{\"root\": \"r\"}\n   ```",
+        ] {
+            assert_eq!(spoken(fence), "", "fence should be silent: {fence:?}");
+        }
+
+        // Prose + visual fence + prose speaks only the prose.
+        let surrounded = format!("First sentence. Second sentence.\n\n{seq}\n\nClosing thought.");
+        assert_eq!(
+            spoken(&surrounded),
+            "First sentence. Second sentence.\nClosing thought."
+        );
+
+        // Unterminated visual fence at stream end speaks nothing of it.
+        let unterminated = r#"```json-render
+{
+  "root": "s",
+  "elements": {
+    "s": {
+      "type": "Sequence",
+      "props": {"steps": [{"from": "a", "to": "b", "label": "hi", "note": "Sentence one. Sentence two."}]}"#;
+        assert_eq!(spoken(unterminated), "");
+        assert_eq!(
+            spoken(&format!("Before the diagram.\n\n{unterminated}")),
+            "Before the diagram."
+        );
     }
 }
