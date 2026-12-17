@@ -18,6 +18,7 @@ emf-core = "0.1.2"       # MIT: EMF (and WMF via its re-exported wmf-core) to SV
 
 [dev-dependencies]
 tempfile = "3"
+flate2 = "1"            # MIT OR Apache-2.0: gunzips the .accdb/.mdb/.pst fixtures (tests only)
 
 [lints]
 workspace = true
