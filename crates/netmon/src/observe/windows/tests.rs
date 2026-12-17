@@ -156,3 +156,36 @@ fn platform_has_the_windows_sources() {
     assert!(names.iter().any(|n| n == "dns_client_log"), "{names:?}");
     assert_eq!(o.ifaces.len(), 1);
 }
+
+/// P50 proof run (`cargo test -p netmon --lib windows_proof -- --ignored --nocapture`): what the Windows sources
+/// see right now, as JSON, until the `net_*` tools of the other lanes are merged.
+#[test]
+#[ignore = "proof run on a real Windows machine; prints live data"]
+fn windows_proof() {
+    let mut o = crate::observe::platform();
+    println!("sources: {}", serde_json::to_string(&o.names()).unwrap());
+    let rows = o.sockets[0].snapshot().unwrap();
+    let mut by_proc: std::collections::BTreeMap<String, (usize, usize)> = Default::default();
+    for r in &rows {
+        let name = r.proc_.as_ref().map_or("(none)".to_owned(), |p| p.name.clone());
+        let e = by_proc.entry(name).or_default();
+        e.0 += 1;
+        if r.remote.is_some() {
+            e.1 += 1;
+        }
+    }
+    println!("sockets: {} rows; per process (sockets, with remote): {}", rows.len(), serde_json::to_string(&by_proc).unwrap());
+    let browser: Vec<_> = rows
+        .iter()
+        .filter(|r| r.proc_.as_ref().is_some_and(|p| p.name.starts_with("firefox") || p.name.starts_with("msedge")))
+        .take(15)
+        .collect();
+    println!("browser rows (first 15): {}", serde_json::to_string_pretty(&browser).unwrap());
+    let ifaces = o.ifaces[0].poll().unwrap();
+    println!("interfaces: {}", serde_json::to_string_pretty(&ifaces).unwrap());
+    for d in &mut o.dns {
+        let first = d.poll();
+        println!("dns source {}: first poll {:?}", d.name(), first.map(|v| v.len()));
+    }
+    println!("blind_spots: {}", serde_json::to_string_pretty(&o.blind_spots()).unwrap());
+}

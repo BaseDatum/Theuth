@@ -34,3 +34,21 @@ fn now_ms() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
+
+/// P50 proof run: the last 15 minutes from every Windows DNS source (`read_window`, what one-shot `net_dns` reads).
+#[cfg(test)]
+#[test]
+#[ignore = "proof run on a real Windows machine; prints live data"]
+fn windows_dns_proof() {
+    let window = std::time::Duration::from_secs(900);
+    let mut log = evtlog::DnsClientLog::new(!proc::is_elevated());
+    println!("channel enabled: {:?}", evtlog::DnsClientLog::channel_enabled());
+    let evs = log.read_window(window).unwrap();
+    println!("dns_client_log events (15m): {}", serde_json::to_string_pretty(&evs).unwrap());
+    if proc::is_elevated() {
+        let evs = cache::DnsClientCache::new().read_window(window).unwrap();
+        println!("dns_client_cache events: {}", serde_json::to_string_pretty(&evs).unwrap());
+    }
+    use crate::observe::DnsSource;
+    println!("blind_spots: {}", serde_json::to_string_pretty(&log.blind_spots()).unwrap());
+}
