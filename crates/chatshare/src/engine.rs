@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::net::IpAddr;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
@@ -252,11 +252,17 @@ impl ApiAnswer {
 
     fn refused(r: Refusal) -> Self {
         match r {
-            Refusal::RateLimited(d) | Refusal::Locked(d) => Self {
-                status: 429,
-                body: json!({"error": if matches!(r, Refusal::Locked(_)) { "locked" } else { "rate_limited" },
-                             "retry_ms": d.as_millis() as u64}),
-            },
+            Refusal::RateLimited(d) | Refusal::Locked(d) => {
+                let error = if matches!(r, Refusal::Locked(_)) {
+                    "locked"
+                } else {
+                    "rate_limited"
+                };
+                Self {
+                    status: 429,
+                    body: json!({"error": error, "retry_ms": d.as_millis() as u64}),
+                }
+            }
             Refusal::Busy => Self {
                 status: 429,
                 body: json!({"error": "busy", "retry_ms": 1000}),
@@ -557,7 +563,11 @@ impl Engine {
         if ended && let Some(r) = &row {
             self.emit(r).await;
         }
-        if ended && self.live.read().is_empty() && by != ChatShareEndedBy::SwitchOff && by != ChatShareEndedBy::StopAll
+        let last = self.live.read().is_empty();
+        let mount_kept = matches!(by, ChatShareEndedBy::SwitchOff | ChatShareEndedBy::StopAll);
+        if ended
+            && last
+            && !mount_kept
             && let Err(e) = self.mount.release().await
         {
             tracing::warn!("chatshare: mount release: {e:#}");

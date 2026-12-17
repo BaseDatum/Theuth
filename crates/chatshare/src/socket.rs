@@ -416,11 +416,11 @@ impl Session<'_> {
                 }
             }
             Signal::ApprovalRequested(r) => {
-                self.approvals.insert(r.id.to_string());
+                self.approvals.insert(r.id.0.to_string());
                 evs.push(self.proj.approval_requested(&r));
             }
             Signal::ApprovalResolved(r) => {
-                if self.approvals.remove(&r.id.to_string()) {
+                if self.approvals.remove(&r.id.0.to_string()) {
                     evs.push(Projector::approval_resolved(&r));
                 }
             }
@@ -627,7 +627,7 @@ mod tests {
         assert_eq!(c.next_json().await["code"], "not_allowed");
         c.say(json!({"t": "share_list"})).await;
         assert_eq!(c.next_json().await["code"], "bad_frame");
-        c.say(json!({"t": "ping", "extra": 1})).await;
+        c.say(json!({"t": "hello", "grant": "again"})).await;
         assert_eq!(c.next_json().await["code"], "bad_frame");
         assert_eq!(c.close_code().await, 4400);
     }

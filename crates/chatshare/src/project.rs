@@ -596,7 +596,7 @@ impl Projector {
                         files: Vec::new(),
                     }));
                 } else {
-                    out.push(self.card(call_id, &name, &args, Some((output, *is_error)), files, expose));
+                    out.push(self.card(call_id, &name, &args, Some((output.as_str(), *is_error)), files, expose));
                 }
             }
             AgentEvent::TurnFinished { .. } => {
@@ -717,7 +717,7 @@ impl Projector {
             self.sc.scrub(&r.tool)
         };
         GuestEvent::ApprovalWait {
-            call_id: r.id.to_string(),
+            call_id: r.id.0.to_string(),
             tool,
         }
     }
@@ -725,7 +725,7 @@ impl Projector {
     /// `tools.approval-resolved`.
     pub fn approval_resolved(r: &tools::approval::ApprovalResolved) -> GuestEvent {
         GuestEvent::ApprovalDone {
-            call_id: r.id.to_string(),
+            call_id: r.id.0.to_string(),
             allowed: matches!(r.decision, tools::approval::Decision::Allow),
         }
     }
@@ -734,7 +734,7 @@ impl Projector {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use agent::TurnId;
+    use runtime::TurnId;
     use std::sync::Arc;
 
     fn sc() -> Scrubber {
@@ -910,7 +910,7 @@ mod tests {
     fn approvals_carry_no_args() {
         let p = Projector::new(sc());
         let r = tools::approval::ApprovalRequested {
-            id: tools::approval::ApprovalId::new(),
+            id: tools::approval::ApprovalId(uuid::Uuid::now_v7()),
             session: SessionId::new(),
             tool: "shell".into(),
             args: serde_json::json!({"cmd": "cat ~/.ssh/id_ed25519"}),
