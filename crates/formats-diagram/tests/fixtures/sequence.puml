@@ -1,0 +1,18 @@
+@startuml
+title Authentication
+actor User
+participant "Web Server" as Web
+database "User DB" as DB
+
+User -> Web: Authentication Request
+activate Web
+Web -> DB: lookup(user)
+DB --> Web: record
+alt successful case
+    Web --> User: Authentication Accepted
+else some kind of failure
+    Web --> User: Authentication Rejected
+end
+note right of Web: logs every attempt
+deactivate Web
+@enduml

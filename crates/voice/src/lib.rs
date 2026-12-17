@@ -27,6 +27,7 @@ use tools::{CloseAck, CloseTree, RegisterLifecycle};
 pub mod apple;
 pub mod bench;
 mod clip;
+pub mod cloud;
 mod dictation;
 pub mod dictionary;
 pub mod history;
@@ -692,6 +693,11 @@ pub struct VoiceConfig {
     /// or `apple` (Apple on-device SpeechAnalyzer, macOS 26+ / iOS 26+, default on iOS).
     /// See `docs/design/202-stt-mlx-engine.md` and `docs/design/247-apple-speech-stt.md`.
     pub stt_engine: mlx::SttEngine,
+    /// Who speaks replies and renders clips: `local` (Pocket TTS, default) or `cloud`
+    /// (`voice.cloud`; audio leaves the machine).
+    pub tts_engine: cloud::TtsEngine,
+    /// The cloud speech provider `stt_engine: cloud` and `tts_engine: cloud` use.
+    pub cloud: cloud::CloudSpeech,
     /// A local Nemotron streaming ONNX checkpoint (encoder.onnx, decoder_joint.onnx,
     /// tokenizer.model); `None` → `<data_dir>/models/nemotron-streaming-en` (54 §9).
     pub dictation_model_dir: Option<PathBuf>,
@@ -736,6 +742,8 @@ impl Default for VoiceConfig {
             stt_model_dir: None,
             stt_idle_secs: 600,
             stt_engine: mlx::SttEngine::default(),
+            tts_engine: cloud::TtsEngine::default(),
+            cloud: cloud::CloudSpeech::default(),
             dictation_model_dir: None,
             dictation_max_secs: 300,
             player_buffer_ms: 200,
@@ -913,7 +921,7 @@ impl Voice {
             let Some(q) = self.queue.pop_front() else {
                 return;
             };
-            match self.model.clone() {
+            match cloud::tts(self.model.clone()).or_else(|| self.model.clone()) {
                 Some(synth) => {
                     self.start(synth, q.id, q.session, q.text, q.sink, me.clone())
                         .await;
@@ -962,7 +970,7 @@ impl Voice {
         tx: ClipReply,
         me: ActorRef<Voice>,
     ) {
-        match self.model.clone() {
+        match cloud::tts(self.model.clone()).or_else(|| self.model.clone()) {
             Some(synth) => self.clip(synth, turns, format, tx),
             None => {
                 self.pending_clips.push(PendingClip { turns, format, tx });
@@ -1369,6 +1377,7 @@ impl runtime::Plugin for VoicePlugin {
             .stt_model_dir
             .clone()
             .unwrap_or_else(|| rt.data_dir.join("models").join(TDT_MODEL_SUBDIR));
+        cloud::configure(cfg.cloud.clone(), cfg.tts_engine);
         mlx::select(
             cfg.stt_engine,
             &rt.data_dir,
@@ -1555,6 +1564,68 @@ mod tests {
         });
         let actor = Voice::spawn(Voice::new(rt, VoiceConfig::default(), Some(synth)));
         (actor, rx)
+    }
+
+    /// `voice.tts_engine: cloud` on a stub provider: `speak` streams the provider's PCM as Opus
+    /// packets and finishes `Done`; a clip renders from the same audio.
+    #[tokio::test]
+    async fn speak_and_clip_on_a_stub_cloud_provider() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        // 0.2 s of 24 kHz PCM per request.
+        let pcm: Vec<u8> = std::iter::repeat_n(1000i16.to_le_bytes(), 4800)
+            .flatten()
+            .collect();
+        Mock::given(method("POST"))
+            .and(path("/v1/audio/speech"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(pcm))
+            .mount(&server)
+            .await;
+        let rt = Runtime::new(figment::Figment::new(), std::env::temp_dir());
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let sink = Events::spawn_with_mailbox(Events(tx), runtime::subscriber_mailbox());
+        rt.subscribe::<Events, VoiceEvent>(&sink).await;
+        let cfg = cloud::CloudSpeech {
+            base_url: format!("{}/v1", server.uri()),
+            api_key_secret: String::new(),
+            ..cloud::CloudSpeech::default()
+        };
+        let synth: Arc<dyn Synthesizer> = Arc::new(cloud::CloudSynth::with(cfg, None));
+        let actor = Voice::spawn(Voice::new(rt, VoiceConfig::default(), Some(synth)));
+        let id = actor
+            .ask(speak(SessionId::new(), false))
+            .await
+            .expect("speak");
+        let mut packets = 0;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let e = tokio::time::timeout_at(deadline.into(), rx.recv())
+                .await
+                .expect("events within 5 s")
+                .expect("bus open");
+            match e {
+                VoiceEvent::SpeechAudio { id: got, .. } if got == id => packets += 1,
+                VoiceEvent::SpeechFinished {
+                    id: got, reason, ..
+                } if got == id => {
+                    assert_eq!(reason, FinishReason::Done);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        // 4800 samples = 2.5 Mimi frames → 3 packets (the tail padded).
+        assert_eq!(packets, 3);
+        let clip = actor
+            .ask(SynthesizeAs {
+                text: "Hello.".into(),
+                format: ClipFormat::Mp3,
+            })
+            .await
+            .unwrap()
+            .expect("clip");
+        assert_eq!(clip.duration_ms, 200);
     }
 
     /// Next `SpeechStarted`/`SpeechFinished` (audio packets skipped), within a second.

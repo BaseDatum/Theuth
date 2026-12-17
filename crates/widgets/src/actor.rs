@@ -1,185 +1,47 @@
 //! `WidgetsActor` (`WIDGETS_ACTOR = "widgets"`): manages widget lifecycle, Deck frame
-//! subscriptions, snapshot building, rate-limited relay pushes, and `deck_action` dispatch.
+//! subscriptions, snapshot building, relay mailbox handoff via `link::widgets`, and
+//! `deck_action` dispatch.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::Duration;
 
-use async_trait::async_trait;
-use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use decks::{DeckRuntimeEvent, DeckSupervisor, InteractResponse};
 use document::Principal;
 use kameo::actor::ActorRef;
 use kameo::message::{Context, Message};
+use link::widgets::{PutSnapshotReport, WidgetMailboxError};
 use platform::time::now_ms;
 use runtime::{Runtime, SessionId};
 use serde_json::Value;
-use sqlx::Row as _;
-use sqlx::sqlite::SqliteConnectOptions;
 use tokio::task::JoinHandle;
 
 use crate::model::{
-    DAILY_PUSH_BUDGET, Node, WidgetChanged, WidgetDataSource, WidgetFamily, WidgetRefresh,
-    WidgetSnapshot, WidgetSpec, WidgetSummary, WidgetTap, clean_deck_id, generate_widget_id,
+    Node, WidgetChanged, WidgetDataSource, WidgetFamily, WidgetRefresh, WidgetSnapshot, WidgetSpec,
+    WidgetSummary, WidgetTap, clean_deck_id, generate_widget_id,
 };
-use crate::relay_client::{WidgetPushTarget, WidgetRelayClient};
 use crate::render::{Appearance, Outcome, RenderRequest, WidgetPreviewResult, save_preview_png};
 use crate::snapshot::{
     PushGateDecision, build_snapshot, evaluate_push_gate, snapshot_content_hash,
 };
-use crate::store::{LocalPushState, WidgetPushTokenRow, WidgetStore};
+use crate::store::{LocalPushState, WidgetStore};
 use crate::validate::{parse_and_validate_layout, validate_families, validate_spec};
 
 /// Registry name of [`WidgetsActor`].
 pub const WIDGETS_ACTOR: &str = "widgets";
 
-/// Default iOS app bundle ID for WidgetKit pushes (`<app_id>.push-type.widgets`).
-pub const DEFAULT_IOS_APP_ID: &str = "io.theuth.ios";
+/// Reserved mailbox entry storing the synced `[WidgetSpec]` index for iOS WidgetKit pickers.
+pub const SPECS_MAILBOX_ID: &str = "specs";
 
-/// Resolves which paired devices should receive encrypted snapshots for a widget.
-#[async_trait]
-pub trait WidgetTargetProvider: Send + Sync {
-    async fn targets_for(&self, widget_id: &str) -> Vec<WidgetPushTarget>;
-}
-
-/// Default target provider: combines paired non-revoked iOS/iPadOS devices from
-/// `<data_dir>/link.sqlite` with any per-widget WidgetKit push tokens stored in `WidgetStore`.
-pub struct LinkStoreTargetProvider {
-    data_dir: PathBuf,
-    store: WidgetStore,
-}
-
-impl LinkStoreTargetProvider {
-    #[must_use]
-    pub fn new(data_dir: PathBuf, store: WidgetStore) -> Self {
-        Self { data_dir, store }
-    }
-}
-
-#[async_trait]
-impl WidgetTargetProvider for LinkStoreTargetProvider {
-    async fn targets_for(&self, widget_id: &str) -> Vec<WidgetPushTarget> {
-        let tokens = self
-            .store
-            .list_push_tokens_for_widget(widget_id)
-            .await
-            .unwrap_or_default();
-        let mut token_by_device: HashMap<String, WidgetPushTokenRow> = HashMap::new();
-        for tok in tokens {
-            // Prefer exact widget_id match over wildcard "*".
-            match token_by_device.get(&tok.device_id) {
-                Some(existing) if existing.widget_id == widget_id && tok.widget_id != widget_id => {
-                }
-                _ => {
-                    token_by_device.insert(tok.device_id.clone(), tok);
-                }
-            }
-        }
-
-        let link_db = self.data_dir.join(link::store::DB);
-        if !link_db.exists() {
-            return Vec::new();
-        }
-        let opts = SqliteConnectOptions::new()
-            .filename(&link_db)
-            .read_only(true)
-            .busy_timeout(Duration::from_secs(2));
-        let Ok(pool) = sqlx::SqlitePool::connect_with(opts).await else {
-            return Vec::new();
-        };
-        let rows = sqlx::query(
-            "SELECT id, platform, static_pub, push_app, push_flags
-             FROM devices
-             WHERE revoked_ms IS NULL AND static_pub IS NOT NULL",
-        )
-        .fetch_all(&pool)
-        .await
-        .unwrap_or_default();
-        pool.close().await;
-
-        let engine_private: Option<[u8; 32]> = std::fs::read(self.data_dir.join("link/identity"))
-            .ok()
-            .and_then(|bytes| bytes.try_into().ok());
-
-        let mut targets = Vec::new();
-        for row in rows {
-            let id: String = match row.try_get("id") {
-                Ok(v) => v,
-                Err(_) => continue,
-            };
-            let platform: String = row.try_get("platform").unwrap_or_default();
-            let plat_lower = platform.to_ascii_lowercase();
-            // WidgetKit targets iOS and iPadOS devices (plus any device that registered a widget token).
-            let tok = token_by_device.get(&id);
-            if tok.is_none() && plat_lower != "ios" && plat_lower != "ipados" {
-                continue;
-            }
-            let static_pub: String = match row.try_get("static_pub") {
-                Ok(v) => v,
-                Err(_) => continue,
-            };
-            let Ok(raw_key) = URL_SAFE_NO_PAD.decode(static_pub.trim()) else {
-                continue;
-            };
-            let Ok(device_pub): Result<[u8; 32], _> = raw_key.try_into() else {
-                continue;
-            };
-            // Compute X25519(engine_priv, device_pub) when the engine's link identity is present
-            // so the derived HKDF mailbox key & Bearer auth token match `WidgetMailboxCrypto.swift`.
-            let pairing_key = match &engine_private {
-                Some(priv_key) => match crate::relay_client::x25519_shared_secret(priv_key, &device_pub) {
-                    Ok(shared) => shared,
-                    Err(e) => {
-                        tracing::warn!(device = %id, "skipping widget target: {e}");
-                        continue;
-                    }
-                },
-                None => device_pub,
-            };
-            let fallback_app: Option<String> = row.try_get("push_app").ok().flatten();
-            let fallback_flags: Option<i64> = row.try_get("push_flags").ok().flatten();
-            targets.push(WidgetPushTarget {
-                device_id: id,
-                pairing_key,
-                push_token: tok.map(|t| t.push_token.clone()),
-                app_id: tok
-                    .map(|t| t.app_id.clone())
-                    .or(fallback_app)
-                    .unwrap_or_else(|| DEFAULT_IOS_APP_ID.to_owned()),
-                sandbox: tok
-                    .map(|t| t.sandbox)
-                    .unwrap_or_else(|| (fallback_flags.unwrap_or(0) & 0x01) != 0),
-            });
-        }
-        targets
-    }
-}
-
-/// Static/mock target provider for tests.
-#[derive(Default)]
-pub struct StaticTargetProvider(pub parking_lot::Mutex<Vec<WidgetPushTarget>>);
-
-#[async_trait]
-impl WidgetTargetProvider for StaticTargetProvider {
-    async fn targets_for(&self, _widget_id: &str) -> Vec<WidgetPushTarget> {
-        self.0.lock().clone()
-    }
-}
-
-/// Actor owning the widget store, Deck frame watchers, snapshot builder, and relay handoff.
+/// Actor owning the widget store, Deck frame watchers, snapshot builder, and `link::widgets` handoff.
 #[derive(kameo::Actor)]
 pub struct WidgetsActor {
     store: WidgetStore,
     rt: Runtime,
     decks: Option<ActorRef<DeckSupervisor>>,
-    relay: Arc<dyn WidgetRelayClient>,
-    targets: Arc<dyn WidgetTargetProvider>,
+    link: Option<ActorRef<link::LinkActor>>,
     /// Active background watcher task per bound `deck_id`.
     watchers: HashMap<String, JoinHandle<()>>,
-    /// Daily push budget per widget (defaults to `DAILY_PUSH_BUDGET = 60`; configurable in tests).
-    daily_budget: u32,
 }
 
 impl WidgetsActor {
@@ -188,24 +50,58 @@ impl WidgetsActor {
         store: WidgetStore,
         rt: Runtime,
         decks: Option<ActorRef<DeckSupervisor>>,
-        relay: Arc<dyn WidgetRelayClient>,
-        targets: Arc<dyn WidgetTargetProvider>,
+        link: Option<ActorRef<link::LinkActor>>,
     ) -> Self {
         Self {
             store,
             rt,
             decks,
-            relay,
-            targets,
+            link,
             watchers: HashMap::new(),
-            daily_budget: DAILY_PUSH_BUDGET,
         }
     }
 
-    #[must_use]
-    pub fn with_daily_budget(mut self, budget: u32) -> Self {
-        self.daily_budget = budget.max(1);
-        self
+    async fn put_mailbox_snapshot(
+        &self,
+        widget_id: &str,
+        bytes: Vec<u8>,
+    ) -> Result<PutSnapshotReport, WidgetMailboxError> {
+        match &self.link {
+            Some(actor) => link::widgets::put_snapshot_via(actor, widget_id, bytes).await,
+            None => link::widgets::put_snapshot(widget_id, bytes).await,
+        }
+    }
+
+    async fn delete_mailbox_snapshot(&self, widget_id: &str) -> Result<usize, WidgetMailboxError> {
+        match &self.link {
+            Some(actor) => link::widgets::delete_snapshot_via(actor, widget_id).await,
+            None => link::widgets::delete_snapshot(widget_id).await,
+        }
+    }
+
+    /// Push the full `[WidgetSpec]` JSON index to the reserved `"specs"` relay mailbox slot
+    /// so iOS WidgetKit pickers stay in sync even when the main app is suspended.
+    async fn push_specs_index(&self) {
+        let specs = match self.store.list_specs().await {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::warn!("widgets: failed to load specs for mailbox index sync: {e:#}");
+                return;
+            }
+        };
+        let bytes = match serde_json::to_vec(&specs) {
+            Ok(b) => b,
+            Err(e) => {
+                tracing::warn!("widgets: failed to serialize specs index: {e}");
+                return;
+            }
+        };
+        match self.put_mailbox_snapshot(SPECS_MAILBOX_ID, bytes).await {
+            Ok(_) | Err(WidgetMailboxError::LinkUnavailable) => {}
+            Err(err) => {
+                tracing::warn!("widgets: relay specs index push failed: {err}");
+            }
+        }
     }
 
     /// Resolve the active `DeckSupervisor` actor (either injected or looked up from kameo registry).
@@ -285,7 +181,8 @@ impl WidgetsActor {
         }
     }
 
-    /// Rebuild a widget's snapshot, persist it locally, and push to the relay if the rate gate allows.
+    /// Rebuild a widget's snapshot, persist it locally, and push via `link::widgets::put_snapshot`
+    /// if the snapshot-rebuild throttle (`min_interval_secs` + content-hash dedup) allows.
     async fn rebuild_and_maybe_push(
         &self,
         spec: &WidgetSpec,
@@ -301,45 +198,65 @@ impl WidgetsActor {
             .get_push_state(&spec.id)
             .await
             .unwrap_or_default();
-        local.last_snapshot_ms = Some(now);
-        local.latest_snapshot = Some(snapshot.clone());
 
         let decision = evaluate_push_gate(
             &local.rate,
+            local.last_snapshot_ms,
             spec.refresh.min_interval_secs,
-            self.daily_budget,
             &content_hash,
             now,
             force,
         );
 
         if decision == PushGateDecision::Allow {
-            let targets = self.targets.targets_for(&spec.id).await;
-            match self.relay.push_snapshot(&snapshot, &targets).await {
-                Ok(report) => {
-                    if !report.skipped_no_targets && report.delivered > 0 {
-                        local.rate.record_push(now, content_hash);
-                        local.last_error = report.warning;
-                        self.rt
-                            .publish(WidgetChanged {
-                                widget_id: spec.id.clone(),
-                                action: "pushed".into(),
-                                rev: spec.rev,
-                            })
-                            .await;
-                    } else {
-                        local.last_error = report.warning;
+            local.last_snapshot_ms = Some(now);
+            local.latest_snapshot = Some(snapshot.clone());
+            local.rate.last_content_hash = Some(content_hash.clone());
+
+            match serde_json::to_vec(&snapshot) {
+                Ok(bytes) => match self.put_mailbox_snapshot(&spec.id, bytes).await {
+                    Ok(report) => {
+                        let pushed_u32 = u32::try_from(report.pushed).unwrap_or(u32::MAX);
+                        if report.uploaded > 0 || report.pushed > 0 {
+                            local.rate.record_upload(now, content_hash, pushed_u32);
+                            self.rt
+                                .publish(WidgetChanged {
+                                    widget_id: spec.id.clone(),
+                                    action: "pushed".into(),
+                                    rev: spec.rev,
+                                })
+                                .await;
+                        }
+                        local.last_error = if report.upload_failed > 0 {
+                            Some(format!(
+                                "relay mailbox upload failed for {} device(s)",
+                                report.upload_failed
+                            ))
+                        } else {
+                            None
+                        };
                     }
-                }
+                    Err(WidgetMailboxError::LinkUnavailable) => {
+                        tracing::debug!(
+                            widget = %spec.id,
+                            "link actor unavailable; keeping local widget snapshot"
+                        );
+                        local.last_error = None;
+                    }
+                    Err(err) => {
+                        tracing::warn!(widget = %spec.id, "relay snapshot push failed: {err}");
+                        local.last_error = Some(err.to_string());
+                    }
+                },
                 Err(err) => {
-                    tracing::warn!(widget = %spec.id, "relay snapshot push failed: {err}");
-                    local.last_error = Some(err);
+                    tracing::warn!(widget = %spec.id, "serialize widget snapshot failed: {err}");
+                    local.last_error = Some(format!("serialize snapshot: {err}"));
                 }
             }
-        }
 
-        if let Err(e) = self.store.save_push_state(&spec.id, &local).await {
-            tracing::warn!(widget = %spec.id, "failed to save widget_push_state: {e:#}");
+            if let Err(e) = self.store.save_push_state(&spec.id, &local).await {
+                tracing::warn!(widget = %spec.id, "failed to save widget_push_state: {e:#}");
+            }
         }
         (snapshot, decision)
     }
@@ -508,6 +425,7 @@ impl Message<CreateWidgetMsg> for WidgetsActor {
         };
         self.rebuild_and_maybe_push(&spec, deck_frame.as_ref(), now, true)
             .await;
+        self.push_specs_index().await;
 
         self.reconcile_watchers(ctx.actor_ref().clone()).await;
 
@@ -588,6 +506,7 @@ impl Message<UpdateWidgetMsg> for WidgetsActor {
         };
         self.rebuild_and_maybe_push(&spec, deck_frame.as_ref(), now, true)
             .await;
+        self.push_specs_index().await;
 
         self.reconcile_watchers(ctx.actor_ref().clone()).await;
 
@@ -697,7 +616,9 @@ impl Message<BuildSnapshotMsg> for WidgetsActor {
             .get_push_state(&spec.id)
             .await
             .unwrap_or_default();
-        local.last_snapshot_ms = Some(now);
+        if local.last_snapshot_ms.is_none() {
+            local.last_snapshot_ms = Some(now);
+        }
         local.latest_snapshot = Some(snap.clone());
         let _ = self.store.save_push_state(&spec.id, &local).await;
         Ok(snap)
@@ -723,6 +644,13 @@ impl Message<DeleteWidgetMsg> for WidgetsActor {
             .await
             .map_err(|e| format!("{e:#}"))?;
         if deleted {
+            match self.delete_mailbox_snapshot(&m.id).await {
+                Ok(_) | Err(WidgetMailboxError::LinkUnavailable) => {}
+                Err(err) => {
+                    tracing::warn!(widget = %m.id, "relay snapshot delete failed: {err}");
+                }
+            }
+            self.push_specs_index().await;
             self.reconcile_watchers(ctx.actor_ref().clone()).await;
             self.rt
                 .publish(WidgetChanged {
@@ -750,7 +678,6 @@ pub struct FrameProcessReport {
     pub matched_widgets: usize,
     pub allowed: usize,
     pub rate_limited_interval: usize,
-    pub rate_limited_budget: usize,
     pub unchanged: usize,
 }
 
@@ -780,7 +707,6 @@ impl Message<DeckFrameUpdatedMsg> for WidgetsActor {
             match decision {
                 PushGateDecision::Allow => report.allowed += 1,
                 PushGateDecision::MinInterval { .. } => report.rate_limited_interval += 1,
-                PushGateDecision::DailyBudgetExhausted { .. } => report.rate_limited_budget += 1,
                 PushGateDecision::Unchanged => report.unchanged += 1,
             }
         }
@@ -940,9 +866,9 @@ impl Message<InvokeDeckActionMsg> for WidgetsActor {
         let Some(decks_actor) = self.decks_actor() else {
             return Err("decks plugin is not running".into());
         };
-        decks_actor
+        let resp = decks_actor
             .ask(decks::owner::InteractMsg {
-                deck_id,
+                deck_id: deck_id.clone(),
                 request_id: format!("wact_{}", uuid::Uuid::now_v7().simple()),
                 caller_id: m.caller_id,
                 action: m.action,
@@ -953,7 +879,15 @@ impl Message<InvokeDeckActionMsg> for WidgetsActor {
             })
             .send()
             .await
-            .map_err(|e| format!("{e}"))
+            .map_err(|e| format!("{e}"))?;
+        if resp.ok
+            && spec.data.as_ref().and_then(WidgetDataSource::deck_id) == Some(deck_id.as_str())
+        {
+            let frame = self.fetch_deck_frame(&deck_id).await;
+            self.rebuild_and_maybe_push(&spec, frame.as_ref(), now_ms(), true)
+                .await;
+        }
+        Ok(resp)
     }
 }
 
@@ -982,53 +916,6 @@ pub(crate) fn spec_declares_deck_action(node: &Node, deck_id: &str, action: &str
 }
 
 #[derive(Clone, Debug)]
-pub struct RegisterPushTokenMsg {
-    pub device_id: String,
-    pub widget_id: String,
-    pub push_token: String,
-    pub app_id: Option<String>,
-    pub sandbox: bool,
-}
-
-impl Message<RegisterPushTokenMsg> for WidgetsActor {
-    type Reply = Result<(), String>;
-
-    async fn handle(
-        &mut self,
-        m: RegisterPushTokenMsg,
-        _: &mut Context<Self, Self::Reply>,
-    ) -> Self::Reply {
-        let token = m.push_token.trim().to_ascii_lowercase();
-        if token.len() != 64 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err("APNs widget push token must be 64 hex characters".into());
-        }
-        let device_id = m.device_id.trim();
-        if device_id.is_empty() {
-            return Err("device_id must not be empty".into());
-        }
-        let widget_id = m.widget_id.trim();
-        if widget_id.is_empty() {
-            return Err("widget_id must not be empty (use widget id or `*`)".into());
-        }
-        self.store
-            .put_push_token(&WidgetPushTokenRow {
-                device_id: device_id.to_owned(),
-                widget_id: widget_id.to_owned(),
-                push_token: token,
-                app_id: m
-                    .app_id
-                    .map(|s| s.trim().to_owned())
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or_else(|| DEFAULT_IOS_APP_ID.to_owned()),
-                sandbox: m.sandbox,
-                updated_ms: now_ms(),
-            })
-            .await
-            .map_err(|e| format!("{e:#}"))
-    }
-}
-
-#[derive(Clone, Debug)]
 pub struct SyncWatchersMsg;
 
 impl Message<SyncWatchersMsg> for WidgetsActor {
@@ -1040,5 +927,6 @@ impl Message<SyncWatchersMsg> for WidgetsActor {
         ctx: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
         self.reconcile_watchers(ctx.actor_ref().clone()).await;
+        self.push_specs_index().await;
     }
 }

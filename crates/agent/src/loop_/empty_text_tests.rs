@@ -677,6 +677,44 @@ fn source_assistant_turns_strip_empty_text_parts() {
     assert_eq!(cleaned.reasoning_contents(), vec!["hmm"]);
 }
 
+/// rv-932b note 2: an Anthropic tail-marked assistant turn holding
+/// `[ThoughtSignature, ReasoningContent, Text("")]` loses its empty text to
+/// the sanitizer, which would leave thinking as the last block; genai puts
+/// the message's `cache_control` on the last block, and Anthropic refuses
+/// `cache_control` on a thinking block. The mark must land on a non-thinking
+/// block.
+#[tokio::test]
+async fn tail_cache_mark_never_lands_on_a_thinking_block() {
+    let history = vec![
+        ChatMessage::user("think"),
+        ChatMessage::assistant(MessageContent::from_parts(vec![
+            sig(AdapterKind::Anthropic, "anthropic", "sig-own"),
+            ContentPart::ReasoningContent("own thoughts".into()),
+            ContentPart::Text(String::new()),
+        ])),
+    ];
+    for (pname, kind, resolved) in [("anthropic", AdapterKind::Anthropic, anthropic_resolved())] {
+        let body = capture_wire_body(kind, Transport::Anthropic, &resolved, &history).await;
+        assert_valid_anthropic_wire(&format!("{pname}/thinking_last_marked"), &body);
+        let blocks = body["messages"][1]["content"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{pname}: assistant content blocks: {body}"));
+        assert!(
+            blocks.iter().any(|b| b["type"] == "thinking"),
+            "{pname}: own thinking must be replayed: {body}"
+        );
+        let marked: Vec<&Value> = blocks
+            .iter()
+            .filter(|b| b.get("cache_control").is_some())
+            .collect();
+        assert_eq!(marked.len(), 1, "{pname}: one tail mark: {body}");
+        assert_eq!(
+            marked[0]["type"], "text",
+            "{pname}: cache_control must not sit on a thinking block: {body}"
+        );
+    }
+}
+
 /// Direct `Backend::stream` calls that bypass `Frame::request` (e.g., `ModelCompactor`)
 /// still pass through the shared `sanitize_for_wire` filter on Anthropic, Vertex, and Bedrock.
 #[tokio::test]
