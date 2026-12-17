@@ -483,7 +483,7 @@ pub(crate) fn mbox_messages(
         let mut ctx = EmailCtx::default();
         let subject = match parse_valid_rfc5322(&parser, raw.contents()) {
             Ok(msg) => {
-                render_rfc5322_message(&msg, 0, &mut ctx);
+                render_rfc5322_message(msg.root(), 0, &mut ctx);
                 clean_inline(msg.subject().unwrap_or_default())
             }
             Err(_) => String::new(),
@@ -494,7 +494,7 @@ pub(crate) fn mbox_messages(
         // Like `convert_mbox_sync`: a mailbox without `From ` separators holding one message.
         let msg = parse_valid_rfc5322(&parser, bytes)?;
         let mut ctx = EmailCtx::default();
-        render_rfc5322_message(&msg, 0, &mut ctx);
+        render_rfc5322_message(msg.root(), 0, &mut ctx);
         out.push((clean_inline(msg.subject().unwrap_or_default()), ctx.out));
     }
     Ok(out)
