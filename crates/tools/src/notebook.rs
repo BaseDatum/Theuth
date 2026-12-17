@@ -142,6 +142,18 @@ fn fence(body: &str) -> String {
     "`".repeat((longest + 1).max(3))
 }
 
+/// The nbformat 3 output key for a MIME type (`image/png` → `png`).
+fn v3(k: &str) -> &str {
+    match k {
+        "image/png" => "png",
+        "image/jpeg" => "jpeg",
+        "image/svg+xml" => "svg",
+        "text/plain" => "text",
+        "text/html" => "html",
+        _ => k,
+    }
+}
+
 struct Render {
     md: String,
     images: Vec<Image>,
@@ -284,14 +296,6 @@ impl Render {
             _ => {
                 // execute_result / display_data (v4: `data` bundle; v3: mime keys on the output itself).
                 let bundle = o.get("data").unwrap_or(o);
-                let v3 = |k: &str| match k {
-                    "image/png" => "png",
-                    "image/jpeg" => "jpeg",
-                    "image/svg+xml" => "svg",
-                    "text/plain" => "text",
-                    "text/html" => "html",
-                    _ => k,
-                };
                 let get = |k: &str| bundle.get(k).or_else(|| bundle.get(v3(k)));
                 if let Some((mime, data)) = IMAGE_MIMES.iter().find_map(|m| get(m).map(|d| (*m, d)))
                     && self.image(mime, data, "output")

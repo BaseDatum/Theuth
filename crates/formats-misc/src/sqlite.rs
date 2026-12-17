@@ -317,8 +317,11 @@ fn statement(args: &Value) -> Result<String, FmtError> {
     Ok(format!("SELECT * FROM {} LIMIT -1 OFFSET {offset}", ident(table)))
 }
 
-/// Run the statement of `args`, keeping at most `limit` rows; the bool says more rows existed.
-fn run(ctx: &Ctx, conn: &Connection, args: &Value, limit: usize) -> Result<(Vec<String>, Vec<Vec<Cell>>, bool), FmtError> {
+/// Column names, rows, and whether more rows existed past the limit.
+type Rows = (Vec<String>, Vec<Vec<Cell>>, bool);
+
+/// Run the statement of `args`, keeping at most `limit` rows.
+fn run(ctx: &Ctx, conn: &Connection, args: &Value, limit: usize) -> Result<Rows, FmtError> {
     let sql = statement(args)?;
     let mut stmt = conn.prepare(&sql).map_err(|e| sql_err(ctx, e))?;
     if !stmt.readonly() {
