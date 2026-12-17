@@ -181,7 +181,7 @@ fn ipc2581_diff() {
     let e = env();
     let r = reg();
     let a = unzst(&e, "testcase3-revc-full.xml.zst");
-    let text = std::fs::read_to_string(&a).unwrap();
+    let text = std::fs::read_to_string(&a).unwrap().replace("\r\n", "\n");
     // Revision B of the same board: C7 moved, J1 removed from the placement, one pin dropped from net WE.
     let moved = text.replacen(
         "<Component refDes=\"C7\" packageRef=\"1206T\" layerRef=\"TOP\" part=\"CAPACITOR-5P\" mountType=\"SMT\" standoff=\"0.0\" height=\"0.020\">\n          <NonstandardAttribute name=\"VALUE\" value=\"5P\" type=\"STRING\"/>\n          <Xform rotation=\"90.000\"/>\n          <Location x=\"0.850\" y=\"0.900\"/>",
@@ -396,7 +396,7 @@ fn spice_edit_and_diff() {
     // Errors: unknown element, ground rename, ambiguous element.
     assert!(f.edit(&e.ctx, &src, &json!({"edits": [{"op": "set_value", "element": "R9", "value": "1"}]})).is_err());
     assert!(f.edit(&e.ctx, &src, &json!({"edits": [{"op": "rename_net", "from": "0", "to": "x"}]})).is_err());
-    assert!(f.edit(&e.ctx, &fixture("top_circuit.net"), &json!({"edits": [{"op": "set_value", "element": "C1", "value": "1"}], "out": e.dir.path().join("x.net")})).is_err());
+    assert!(f.edit(&e.ctx, &fixture("top_circuit.net"), &json!({"edits": [{"op": "set_value", "element": "C1", "subckt": "snubber", "value": "1"}], "out": e.dir.path().join("x.net")})).is_err());
 }
 
 // ---------------------------------------------------------------- SPICE raw

@@ -8179,6 +8179,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "formats-eda"
+version = "2.48.0"
+dependencies = [
+ "formats",
+ "roxmltree 0.21.2",
+ "ruzstd",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "formats-tools"
 version = "2.48.0"
 dependencies = [
@@ -22227,6 +22238,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ruzstd"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "69e4ce4a039f42bf25920b95667e4d789e98749ab11bbb8d2c2936f788421bb5"
+dependencies = [
+ "twox-hash",
+]
+
+[[package]]
 name = "rvs_derive"
 version = "0.3.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -27744,6 +27764,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "twox-hash"
+version = "2.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "86a801b3cea342a06d468c8710662aa29e5e05e4f5c0d62f00bbb7f2ad7941c2"
+
+[[package]]
 name = "ty_combine"
 version = "0.0.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -30159,7 +30185,7 @@ dependencies = [
  "objc2-foundation",
  "objc2-metal",
  "objc2-quartz-core",
- "ordered-float 4.6.0",
+ "ordered-float 5.5.1",
  "parking_lot 0.12.5",
  "portable-atomic",
  "portable-atomic-util",
