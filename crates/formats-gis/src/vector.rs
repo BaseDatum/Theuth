@@ -17,6 +17,7 @@ pub enum Kind {
     GeoJson,
     Shapefile,
     Kml,
+    GeoPackage,
 }
 
 const VOPS: &[Op] = &[Op::Inspect, Op::Query, Op::Render, Op::Convert, Op::Diff, Op::Edit];
@@ -51,14 +52,25 @@ pub static KML: FormatInfo = FormatInfo {
     convert_to: &["geojson", "shp", "csv", "kml", "kmz", "png", "svg"],
 };
 
+pub static GEOPACKAGE: FormatInfo = FormatInfo {
+    id: "geopackage",
+    name: "OGC GeoPackage (.gpkg)",
+    family: "gis",
+    extensions: &["gpkg"],
+    used_for: "SQLite container of vector feature tables and raster tile pyramids: the modern single-file GIS exchange format.",
+    ops: &[Op::Inspect, Op::Query, Op::Render, Op::Convert, Op::Diff],
+    convert_to: &["geojson", "shp", "kml", "kmz", "csv", "png", "svg"],
+};
+
 pub struct VectorFormat(pub Kind);
 
-/// Read any supported vector file by extension.
-pub fn read_any(path: &Path) -> Result<Layer, FmtError> {
+/// Read any supported vector file by extension; `args.layer` picks a GeoPackage feature table.
+pub fn read_any(path: &Path, args: &Value) -> Result<Layer, FmtError> {
     match crate::ext(path).as_str() {
         "shp" | "dbf" | "shx" | "prj" | "cpg" => io::read_shapefile(path),
         "kml" | "kmz" => io::read_kml(path),
         "geojson" | "json" => io::read_geojson(path),
+        "gpkg" => crate::gpkg::Gpkg::open(path)?.layer(args.get("layer").and_then(Value::as_str)),
         e => Err(FmtError::Unsupported(format!("not a vector file this crate reads: .{e}"))),
     }
 }
@@ -607,6 +619,17 @@ fn prop_changes(a: &Feat, b: &Feat) -> Map<String, Value> {
     out
 }
 
+/// The diff key of a feature: the `id_field` property, or the feature id itself for "fid" / "id" / "$id"
+/// (GeoPackage fids, GeoJSON ids) when no such property exists.
+fn id_value(f: &Feat, idf: &str) -> Option<Value> {
+    match f.props.get(idf) {
+        Some(v) if !v.is_null() => Some(v.clone()),
+        Some(_) => None,
+        None if matches!(idf, "fid" | "id" | "$id") => f.id.clone().map(Value::String),
+        None => None,
+    }
+}
+
 fn diff_layers(ctx: &Ctx, a: &Layer, b: &Layer, args: &Value) -> Result<OpResult, FmtError> {
     let mut a = a.clone();
     a.crs = effective_crs(&a);
@@ -627,12 +650,12 @@ fn diff_layers(ctx: &Ctx, a: &Layer, b: &Layer, args: &Value) -> Result<OpResult
     if let Some(idf) = id_field {
         let mut bmap: HashMap<String, usize> = HashMap::new();
         for (j, f) in b.feats.iter().enumerate() {
-            if let Some(v) = f.props.get(idf).filter(|v| !v.is_null()) {
-                bmap.entry(value_text(v)).or_insert(j);
+            if let Some(v) = id_value(f, idf) {
+                bmap.entry(value_text(&v)).or_insert(j);
             }
         }
         for (i, f) in a.feats.iter().enumerate() {
-            match f.props.get(idf).filter(|v| !v.is_null()).and_then(|v| bmap.get(&value_text(v))) {
+            match id_value(f, idf).and_then(|v| bmap.get(&value_text(&v))) {
                 Some(&j) if !b_used[j] => {
                     b_used[j] = true;
                     pairs.push((i, j));
@@ -667,7 +690,7 @@ fn diff_layers(ctx: &Ctx, a: &Layer, b: &Layer, args: &Value) -> Result<OpResult
     ctx.check_deadline()?;
     let key_of = |f: &Feat, i: usize| -> Value {
         match id_field {
-            Some(idf) => f.props.get(idf).cloned().unwrap_or(Value::Null),
+            Some(idf) => id_value(f, idf).unwrap_or(Value::Null),
             None => json!(f.id.clone().unwrap_or_else(|| i.to_string())),
         }
     };
@@ -815,7 +838,7 @@ fn edit_file(ctx: &Ctx, kind: Kind, path: &Path, args: &Value) -> Result<OpResul
     if kind == Kind::Kml {
         return edit_kml(path, &target, args, &set);
     }
-    let mut layer = read_any(path)?;
+    let mut layer = read_any(path, args)?;
     layer.crs = effective_crs(&layer);
     let filter = Filter::parse(&layer.crs, args)?;
     let mut touched = Vec::new();
@@ -851,7 +874,7 @@ fn edit_file(ctx: &Ctx, kind: Kind, path: &Path, args: &Value) -> Result<OpResul
                 }
             }
         }
-        Kind::Kml => unreachable!("handled above"),
+        Kind::Kml | Kind::GeoPackage => unreachable!("KML handled above; GeoPackage has no edit op"),
     }
     outputs.insert(0, Output::file(&target));
     Ok(OpResult {
@@ -1002,6 +1025,7 @@ impl Format for VectorFormat {
             Kind::GeoJson => &GEOJSON,
             Kind::Shapefile => &SHAPEFILE,
             Kind::Kml => &KML,
+            Kind::GeoPackage => &GEOPACKAGE,
         }
     }
 
@@ -1037,34 +1061,63 @@ impl Format for VectorFormat {
                     _ => 0,
                 }
             }
+            Kind::GeoPackage => {
+                let sqlite = head.starts_with(b"SQLite format 3\0");
+                let app = head.get(68..72).is_some_and(|a| a == b"GPKG" || a == b"GP10" || a == b"GP11");
+                match (ext.as_str(), sqlite, app) {
+                    (_, true, true) => 100,
+                    ("gpkg", true, _) => 90,
+                    ("gpkg", false, _) => 30,
+                    _ => 0,
+                }
+            }
         }
     }
 
     fn args_schema(&self, op: Op) -> Value {
-        schema(op)
+        let mut s = schema(op);
+        if self.0 == Kind::GeoPackage {
+            s["properties"]["layer"] = json!({"type": "string", "description": "Feature table to use (see inspect's contents). Default: the first feature table."});
+        }
+        s
     }
 
-    fn inspect(&self, ctx: &Ctx, path: &Path, _args: &Value) -> Result<OpResult, FmtError> {
-        Ok(inspect_layer(ctx, &read_any(path)?))
+    fn inspect(&self, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
+        if self.0 != Kind::GeoPackage {
+            return Ok(inspect_layer(ctx, &read_any(path, args)?));
+        }
+        let g = crate::gpkg::Gpkg::open(path)?;
+        let overview = g.overview()?;
+        let mut out = if g.feature_tables().is_empty() {
+            OpResult { summary: json!({}), outputs: vec![], truncated: false }
+        } else {
+            inspect_layer(ctx, &g.layer(args.get("layer").and_then(Value::as_str))?)
+        };
+        out.summary["contents"] = overview["contents"].clone();
+        out.summary["tile_sets"] = overview["tile_sets"].clone();
+        Ok(out)
     }
 
     fn query(&self, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
-        query_layer(ctx, &read_any(path)?, args)
+        query_layer(ctx, &read_any(path, args)?, args)
     }
 
     fn render(&self, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
-        render_layer(ctx, &read_any(path)?, args)
+        render_layer(ctx, &read_any(path, args)?, args)
     }
 
     fn convert(&self, ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpResult, FmtError> {
-        convert_layer(ctx, path, &read_any(path)?, to, args)
+        convert_layer(ctx, path, &read_any(path, args)?, to, args)
     }
 
     fn diff(&self, ctx: &Ctx, a: &Path, b: &Path, args: &Value) -> Result<OpResult, FmtError> {
-        diff_layers(ctx, &read_any(a)?, &read_any(b)?, args)
+        diff_layers(ctx, &read_any(a, args)?, &read_any(b, args)?, args)
     }
 
     fn edit(&self, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
+        if self.0 == Kind::GeoPackage {
+            return Err(FmtError::Unsupported("edit: GeoPackage is read-only here; convert to geojson/shp and edit that".into()));
+        }
         edit_file(ctx, self.0, path, args)
     }
 }

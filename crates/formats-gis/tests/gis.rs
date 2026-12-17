@@ -414,3 +414,74 @@ fn large_geotiff_is_sampled_within_deadline() {
     let out = g.render(&c, Path::new(&p), &json!({})).unwrap();
     keep(&first_png(&out));
 }
+
+// ---------------------------------------------------------------- GeoPackage
+
+#[test]
+fn geopackage_inspect_query_render_convert() {
+    let r = reg();
+    let d = tempfile::tempdir().unwrap();
+    let c = ctx(&d);
+    assert_eq!(r.detect(&fx("poly_golden.gpkg")).unwrap().info().id, "geopackage");
+    assert_eq!(r.detect(&fx("byte_tiles.gpkg")).unwrap().info().id, "geopackage");
+    let g = fmt(&r, "geopackage");
+    // GDAL's poly golden file: 10 polygons in British National Grid.
+    let s = g.inspect(&c, &fx("poly_golden.gpkg"), &json!({})).unwrap().summary;
+    assert_eq!(s["feature_count"], 10);
+    assert_eq!(s["geometry_types"], json!({"Polygon": 10}));
+    assert_eq!(s["crs"]["epsg"], 27700);
+    assert_eq!(s["contents"][0]["table"], "poly");
+    assert_eq!(s["contents"][0]["rows"], 10);
+    let fields: Vec<(&str, &str)> = s["fields"].as_array().unwrap().iter().map(|f| (f["name"].as_str().unwrap(), f["type"].as_str().unwrap())).collect();
+    assert_eq!(fields, [("AREA", "number"), ("EAS_ID", "integer"), ("PRFEDEA", "string")]);
+    let b = s["bbox_native"].as_array().unwrap();
+    assert!((b[0].as_f64().unwrap() - 478315.53).abs() < 0.01, "{b:?}");
+    let q = g.query(&c, &fx("poly_golden.gpkg"), &json!({"where": {"EAS_ID": 168}})).unwrap();
+    assert_eq!(q.summary["matched"], 1);
+    assert_eq!(q.summary["rows"][0]["id"], "1");
+    assert_eq!(q.summary["rows"][0]["properties"]["PRFEDEA"], "35043411");
+    assert!((q.summary["rows"][0]["properties"]["AREA"].as_f64().unwrap() - 215229.266).abs() < 1e-6);
+    let out = g.render(&c, &fx("poly_golden.gpkg"), &json!({"color_by": "AREA", "label_by": "EAS_ID"})).unwrap();
+    keep(&first_png(&out));
+    let gj = g.convert(&c, &fx("poly_golden.gpkg"), "geojson", &json!({})).unwrap();
+    assert!(gj.summary["reprojected_to"].as_str().unwrap().contains("WGS"));
+    let back = fmt(&r, "geojson").inspect(&c, &gj.outputs[0].path, &json!({})).unwrap();
+    assert_eq!(back.summary["feature_count"], 10);
+    // Generated file: 300 points over interior B-tree pages, and a 3000-vertex LineString Z on overflow pages.
+    let s = g.inspect(&c, &fx("gpkg_mixed.gpkg"), &json!({})).unwrap().summary;
+    assert_eq!(s["feature_count"], 300);
+    assert_eq!(s["contents"].as_array().unwrap().len(), 2);
+    let q = g.query(&c, &fx("gpkg_mixed.gpkg"), &json!({"where": {"rank": 0}, "limit": 5})).unwrap();
+    assert_eq!(q.summary["matched"], 43);
+    let q = g.query(&c, &fx("gpkg_mixed.gpkg"), &json!({"nearest": {"point": [0.1, 37.1], "n": 1}})).unwrap();
+    assert_eq!(q.summary["rows"][0]["properties"]["name"], "place 40");
+    let s = g.inspect(&c, &fx("gpkg_mixed.gpkg"), &json!({"layer": "track"})).unwrap().summary;
+    assert_eq!(s["geometry_types"], json!({"LineString": 1}));
+    let b = s["bbox_native"].as_array().unwrap();
+    assert_eq!((b[0].as_f64().unwrap(), b[2].as_f64().unwrap()), (-5.0, 15.0));
+    assert!(g.query(&c, &fx("gpkg_mixed.gpkg"), &json!({"layer": "nope"})).is_err());
+    // Tiles-only GeoPackage: the tile matrix set is described; feature ops say why they cannot run.
+    let s = g.inspect(&c, &fx("byte_tiles.gpkg"), &json!({})).unwrap().summary;
+    let ts = &s["tile_sets"][0];
+    assert_eq!(ts["table"], "byte");
+    assert_eq!(ts["srs"], "NAD27 / UTM zone 11N");
+    assert_eq!(ts["zoom_levels"][0]["matrix"], json!([1, 1]));
+    assert_eq!(ts["zoom_levels"][0]["tiles_stored"], 1);
+    assert!(matches!(g.render(&c, &fx("byte_tiles.gpkg"), &json!({})), Err(formats::FmtError::Args(_))));
+}
+
+#[test]
+fn geopackage_diff_by_fid() {
+    let r = reg();
+    let d = tempfile::tempdir().unwrap();
+    let c = ctx(&d);
+    let df = fmt(&r, "geopackage").diff(&c, &fx("poly_golden.gpkg"), &fx("poly_edited.gpkg"), &json!({"id_field": "fid"})).unwrap();
+    let s = &df.summary;
+    assert_eq!((s["added_count"].as_u64(), s["removed_count"].as_u64(), s["changed_count"].as_u64()), (Some(1), Some(1), Some(1)), "{s}");
+    assert_eq!(s["removed"][0]["key"], "3");
+    assert_eq!(s["added"][0]["key"], "11");
+    assert_eq!(s["changed"][0]["key"], "5");
+    assert_eq!(s["changed"][0]["properties_changed"]["AREA"]["after"], 999.5);
+    assert_eq!(df.outputs.len(), 2);
+    keep(&df.outputs[1].path);
+}

@@ -113,7 +113,8 @@ pub struct MapSpec {
     pub legend: Vec<LegendItem>,
     pub graticule: bool,
     /// Raster underlay: base64 PNG and the extent (display units) it covers.
-    pub image: Option<(String, Rect<f64>)>,
+    /// `true` = smooth interpolation when scaled up, `false` = crisp pixels.
+    pub image: Option<(String, Rect<f64>, bool)>,
     /// Continuous legend: caption, low, high, 11 evenly spaced colour stops.
     pub colorbar: Option<(String, f64, f64, Vec<String>)>,
 }
@@ -320,12 +321,13 @@ pub fn map_svg(spec: &MapSpec, feats: &[Styled], to_wgs: Option<&Reproj>, from_w
     let _ = write!(o, r##"<defs><clipPath id="frame"><rect x="{ML}" y="{MT}" width="{fw:.1}" height="{fh:.1}"/></clipPath></defs>"##);
     let _ = write!(o, r##"<rect x="{ML}" y="{MT}" width="{fw:.1}" height="{fh:.1}" fill="#f4f7fa"/>"##);
     o.push_str(r#"<g clip-path="url(#frame)">"#);
-    if let Some((img, r)) = &spec.image {
+    if let Some((img, r, smooth)) = &spec.image {
+        let rendering = if *smooth { "" } else { r#" image-rendering="optimizeSpeed""# };
         let (x0, y0) = s.xy(Coord { x: r.min().x, y: r.max().y });
         let (x1, y1) = s.xy(Coord { x: r.max().x, y: r.min().y });
         let _ = write!(
             o,
-            r#"<image x="{x0:.2}" y="{y0:.2}" width="{:.2}" height="{:.2}" preserveAspectRatio="none" xlink:href="data:image/png;base64,{img}"/>"#,
+            r#"<image x="{x0:.2}" y="{y0:.2}" width="{:.2}" height="{:.2}" preserveAspectRatio="none"{rendering} xlink:href="data:image/png;base64,{img}"/>"#,
             x1 - x0,
             y1 - y0
         );

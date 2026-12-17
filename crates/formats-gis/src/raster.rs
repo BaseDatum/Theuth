@@ -691,7 +691,8 @@ pub fn render_map(ctx: &Ctx, t: &Tif, name: &str, title: &str, args: &Value, fix
             vec![]
         },
         graticule: args.get("graticule").and_then(Value::as_bool).unwrap_or(true) && t.crs.def.is_some(),
-        image: Some((b64, ext)),
+        // Terrain reads better interpolated; imagery and classes keep crisp pixels when blown up.
+        image: Some((b64, ext, img.style == "hillshade" || img.style == "terrain" || img.w * 4 >= width as usize)),
         colorbar,
     };
     let disp = Display::Native;
