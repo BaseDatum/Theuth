@@ -1096,7 +1096,7 @@ impl Message<Alerts> for LinkActor {
         self.pushed.retain(|id| incoming.contains(id));
         let mut new_notes = Vec::new();
         for note in m.0 {
-            if self.pushed.insert(note.id.clone()) {
+            if self.pushed.insert(note.id.clone()) && !note.suppressed {
                 new_notes.push(note);
             }
         }

@@ -1166,6 +1166,7 @@ mod tests {
             title_name: Some("Deploy helper".into()),
             subtitle: Some("theuth".into()),
             body: Some("Approve `git push` to **main**?\n```bash\ngit push origin main\n```".into()),
+            suppressed: false,
         };
         let reg = PushReg {
             family: FAMILY_APNS,
@@ -1963,6 +1964,7 @@ mod tests {
                     title_name: Some("Nightly build".into()),
                     subtitle: Some("theuth".into()),
                     body: Some("Done!\n```sh\ncargo test\n```".into()),
+                    suppressed: false,
                 }]))
                 .await
                 .unwrap();
@@ -1998,6 +2000,129 @@ mod tests {
             assert_eq!(dec.title, "theuth · Nightly build");
             assert_eq!(dec.subtitle.as_deref(), Some("theuth"));
             assert_eq!(dec.body, "Done! [code]");
+        }
+
+        #[tokio::test]
+        async fn suppressed_response_ready_sends_nothing_across_multiple_devices_and_never_replays_after_call() {
+            let eng = identity();
+            let mesh_id = identity();
+            let ctx = test_ctx("wss://relay.test", Some(eng), Some(mesh_id.clone()));
+            let (mesh_h, mut mesh_rx) = mock_handle(CAP_PUSH);
+            ctx.lock().mesh_uplink = Some(mesh_h);
+
+            // Pair three distinct devices (e.g. iPhone in call, iPad, second phone).
+            for (i, name) in ["iPhone", "iPad", "WorkPhone"].into_iter().enumerate() {
+                let kp = Builder::new(params("NK").unwrap()).generate_keypair().unwrap();
+                let pub_key: [u8; 32] = kp.public.try_into().unwrap();
+                let token = format!("{:02x}", i + 1).repeat(32);
+                ctx.lock().devices.insert(active_row(
+                    pub_key,
+                    name,
+                    Some(PushReg {
+                        family: FAMILY_APNS,
+                        token,
+                        app: "io.theuth.ios".into(),
+                        flags: FLAG_APNS_SANDBOX,
+                        keys: None,
+                        via: mesh_id.id.clone(),
+                        at_ms: 1,
+                        turns: true,
+                    }),
+                ));
+            }
+
+            let dir = tempfile::tempdir().unwrap();
+            let actor = spawn_actor(ctx.clone(), dir.path().join("config.yaml"), true);
+            actor.tell(Alerts(vec![])).await.unwrap();
+
+            // 1. Reply finishes while one device is in an active Talk call on session s1:
+            //    NO device (neither the caller nor the other two paired devices) may receive OP_PUSH.
+            let suppressed_note = AlertNote {
+                id: "finished:s1:1@100".into(),
+                event: EVENT_RESPONSE_READY,
+                session: Some("s1".into()),
+                turn: Some("1".into()),
+                body: Some("Spoken during the call.".into()),
+                suppressed: true,
+                ..AlertNote::default()
+            };
+            actor.tell(Alerts(vec![suppressed_note.clone()])).await.unwrap();
+            tokio::task::yield_now().await;
+            assert!(
+                mesh_rx.try_recv().is_err(),
+                "suppressed response_ready must not push to any paired device"
+            );
+
+            // 2. Call ends while `finished:s1:1@100` is still in roster, and a DIFFERENT session `s2` finishes:
+            //    `s1`'s already-spoken turn must NOT retroactively push, while `s2` pushes to all 3 devices.
+            let stale_s1 = AlertNote {
+                suppressed: false,
+                ..suppressed_note
+            };
+            let other_s2 = AlertNote {
+                id: "finished:s2:1@200".into(),
+                event: EVENT_RESPONSE_READY,
+                session: Some("s2".into()),
+                turn: Some("1".into()),
+                body: Some("Different session reply.".into()),
+                suppressed: false,
+                ..AlertNote::default()
+            };
+            actor.tell(Alerts(vec![stale_s1, other_s2])).await.unwrap();
+
+            let mut pushed_sessions = Vec::new();
+            for _ in 0..3 {
+                let Message::Binary(raw) =
+                    tokio::time::timeout(Duration::from_secs(2), mesh_rx.recv())
+                        .await
+                        .expect("expected push for s2 on each paired device")
+                        .unwrap()
+                else {
+                    panic!("binary frame");
+                };
+                let (op, conn, payload) = parse(&raw).unwrap();
+                assert_eq!((op, conn), (OP_PUSH, 0));
+                let rec = &payload[8..];
+                let app_len = usize::from(rec[4]);
+                let tok_len = usize::from(u16::from_le_bytes([rec[5 + app_len], rec[6 + app_len]]));
+                let tok_end = 7 + app_len + tok_len;
+                let meta_len = usize::from(u16::from_le_bytes([rec[tok_end], rec[tok_end + 1]]));
+                let meta: PushMeta =
+                    serde_json::from_slice(&rec[tok_end + 2..tok_end + 2 + meta_len]).unwrap();
+                pushed_sessions.push(meta.session);
+            }
+            assert_eq!(
+                pushed_sessions,
+                vec![Some("s2".into()), Some("s2".into()), Some("s2".into())]
+            );
+            assert!(
+                mesh_rx.try_recv().is_err(),
+                "stale suppressed turn from s1 must not replay after call ends"
+            );
+
+            // 3. A NEW turn finishes on s1 after the call ended: now it pushes to all 3 devices.
+            let post_call_s1 = AlertNote {
+                id: "finished:s1:2@300".into(),
+                event: EVENT_RESPONSE_READY,
+                session: Some("s1".into()),
+                turn: Some("2".into()),
+                body: Some("Reply after hangup.".into()),
+                suppressed: false,
+                ..AlertNote::default()
+            };
+            actor.tell(Alerts(vec![post_call_s1])).await.unwrap();
+            for _ in 0..3 {
+                let Message::Binary(raw) =
+                    tokio::time::timeout(Duration::from_secs(2), mesh_rx.recv())
+                        .await
+                        .expect("expected post-call push on each paired device")
+                        .unwrap()
+                else {
+                    panic!("binary frame");
+                };
+                let (op, conn, _) = parse(&raw).unwrap();
+                assert_eq!((op, conn), (OP_PUSH, 0));
+            }
         }
     }
 }
