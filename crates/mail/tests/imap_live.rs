@@ -9,7 +9,9 @@
 //!
 //! `MAIL_LIVE_TLS` is `tls`, `starttls` or `none` (default `starttls`); self-signed certificates
 //! are accepted because the host must be loopback. `MAIL_LIVE_A_LOGIN` / `MAIL_LIVE_B_LOGIN`
-//! override the login names (default: the addresses).
+//! override the login names (default: the addresses). With the Stalwart of
+//! `tests/live/README.md`: `MAIL_LIVE_IMAP_PORT=18143 MAIL_LIVE_SMTP_PORT=18587 MAIL_LIVE_TLS=none`,
+//! `MAIL_LIVE_A=alice@example.test`, `MAIL_LIVE_B=bob@example.test` and the passwords listed there.
 
 use std::time::Duration;
 

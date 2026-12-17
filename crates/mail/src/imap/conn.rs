@@ -310,6 +310,55 @@ impl Conn {
         Ok(mb)
     }
 
+    /// `APPEND` `bytes` to `wire` with `flags` (`(\Seen)`); the new message's
+    /// `(uidvalidity, uid)` when the server answers `APPENDUID` (UIDPLUS). `async-imap`'s own
+    /// `append` drops that response code.
+    pub async fn append(&mut self, wire: &str, flags: &str, bytes: &[u8]) -> MailResult<Option<(u32, u32)>> {
+        use async_imap::imap_proto::rfc4315::UidSetMember;
+        use async_imap::imap_proto::{Response, ResponseCode, Status};
+        use tokio::io::AsyncWriteExt as _;
+        let refused = |m: String| MailError::Protocol(format!("APPEND to {wire} refused: {m}"));
+        let tag = self
+            .session
+            .run_command(format!("APPEND {} {flags} {{{}}}", super::parse::quote(wire), bytes.len()))
+            .await
+            .map_err(imap_err)?;
+        loop {
+            let r = self.session.read_response().await.map_err(|e| MailError::Network(e.to_string()))?;
+            let r = r.ok_or_else(|| MailError::Network("the IMAP connection was closed".into()))?;
+            match r.parsed() {
+                Response::Continue(_) => break,
+                Response::Done { tag: t, outcome, .. } if *t == tag => {
+                    return Err(refused(outcome.information.as_deref().unwrap_or("").to_owned()));
+                }
+                _ => {}
+            }
+        }
+        let stream = self.session.get_mut();
+        let io = |e: io::Error| MailError::Network(e.to_string());
+        stream.write_all(bytes).await.map_err(io)?;
+        stream.write_all(b"\r\n").await.map_err(io)?;
+        stream.flush().await.map_err(io)?;
+        loop {
+            let r = self.session.read_response().await.map_err(|e| MailError::Network(e.to_string()))?;
+            let r = r.ok_or_else(|| MailError::Network("the IMAP connection was closed".into()))?;
+            if let Response::Done { tag: t, status, outcome } = r.parsed()
+                && *t == tag
+            {
+                if *status != Status::Ok {
+                    return Err(refused(outcome.information.as_deref().unwrap_or("").to_owned()));
+                }
+                return Ok(match &outcome.code {
+                    Some(ResponseCode::AppendUid(uidvalidity, uids)) => uids.first().map(|m| match m {
+                        UidSetMember::Uid(u) => (*uidvalidity, *u),
+                        UidSetMember::UidRange(r) => (*uidvalidity, *r.start()),
+                    }),
+                    _ => None,
+                });
+            }
+        }
+    }
+
     /// Forget what the server pushed between commands (flag updates of our own STOREs, ...).
     pub fn drain_unsolicited(&mut self) -> Vec<async_imap::types::UnsolicitedResponse> {
         let mut out = Vec::new();

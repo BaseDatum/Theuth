@@ -177,7 +177,7 @@ pub(crate) fn role_from_name(name: &str) -> Option<&'static str> {
         "trash" | "deleted items" | "deleted messages" | "bin" | "papierkorb" | "corbeille" => {
             Some("trash")
         }
-        "junk" | "spam" | "junk e-mail" | "junk email" | "bulk mail" => Some("junk"),
+        "junk" | "spam" | "junk e-mail" | "junk email" | "junk mail" | "bulk mail" => Some("junk"),
         "archive" | "archives" | "archiv" => Some("archive"),
         _ => None,
     }
@@ -471,7 +471,7 @@ mod tests {
     #[test]
     fn search_strings_quote_or_literal() {
         assert_eq!(search_string(r#"say "hi"\"#, false), (r#""say \"hi\"\\""#.to_owned(), false));
-        assert_eq!(search_string("grüße", true), ("{6+}\r\ngrüße".to_owned(), true));
+        assert_eq!(search_string("grüße", true), ("{7+}\r\ngrüße".to_owned(), true));
         assert_eq!(search_string("grüße", false), ("\"grüße\"".to_owned(), true));
         assert_eq!(search_string("a\r\nb", false).0, "\"ab\"");
     }
@@ -481,6 +481,7 @@ mod tests {
         assert_eq!(role_from_name("Sent Items"), Some("sent"));
         assert_eq!(role_from_name("Deleted Messages"), Some("trash"));
         assert_eq!(role_from_name("Spam"), Some("junk"));
+        assert_eq!(role_from_name("Junk Mail"), Some("junk"));
         assert_eq!(role_from_name("Projects"), None);
         assert_eq!(role_from_attrs(&[NameAttribute::NoInferiors, NameAttribute::Sent]), Some("sent"));
         assert_eq!(role_from_attrs(&[NameAttribute::Extension("\\Spam".into())]), Some("junk"));

@@ -547,14 +547,26 @@ impl ImapBackend {
     }
 
     /// The id of the message with `Message-ID: <message_id>` in `folder`, newest if several.
-    async fn find_by_message_id(&self, c: &mut Conn, folder: &Folder, message_id: &str) -> MailResult<Option<String>> {
-        let mb = c.select(&folder.wire, true, false).await?;
-        let uids = self
-            .uid_search(c, &format!("HEADER Message-ID {}", quote(&format!("<{message_id}>"))), false)
-            .await?;
-        Ok(uids
-            .first()
-            .map(|uid| format_id(&folder.info.id, mb.uid_validity.unwrap_or(0), *uid)))
+    /// Servers that index asynchronously (Stalwart) may need a moment, hence `tries`.
+    async fn find_by_message_id(
+        &self,
+        c: &mut Conn,
+        folder: &Folder,
+        message_id: &str,
+        tries: u32,
+    ) -> MailResult<Option<String>> {
+        for attempt in 0..tries {
+            if attempt > 0 {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+            let mb = c.select(&folder.wire, true, false).await?;
+            // HEADER matches substrings: the bare id finds `<id>` whatever the server stored.
+            let uids = self.uid_search(c, &format!("HEADER Message-ID {}", quote(message_id)), false).await?;
+            if let Some(uid) = uids.first() {
+                return Ok(Some(format_id(&folder.info.id, mb.uid_validity.unwrap_or(0), *uid)));
+            }
+        }
+        Ok(None)
     }
 
     /// File `bytes` in the `role` folder (unless the provider already did) and return its id.
@@ -568,21 +580,13 @@ impl ImapBackend {
         provider_files_it: bool,
     ) -> MailResult<String> {
         let folder = self.role_folder(c, role).await?;
-        if provider_files_it {
-            for attempt in 0..6 {
-                if attempt > 0 {
-                    tokio::time::sleep(Duration::from_secs(1)).await;
-                }
-                if let Some(id) = self.find_by_message_id(c, &folder, message_id).await? {
-                    return Ok(id);
-                }
-            }
+        if provider_files_it && let Some(id) = self.find_by_message_id(c, &folder, message_id, 6).await? {
+            return Ok(id);
         }
-        c.session
-            .append(&folder.wire, Some(flags), None, bytes)
-            .await
-            .map_err(imap_err)?;
-        self.find_by_message_id(c, &folder, message_id)
+        if let Some((uidvalidity, uid)) = c.append(&folder.wire, flags, bytes).await? {
+            return Ok(format_id(&folder.info.id, uidvalidity, uid));
+        }
+        self.find_by_message_id(c, &folder, message_id, 5)
             .await?
             .ok_or_else(|| MailError::Protocol(format!("the copy in {} cannot be found after APPEND", folder.info.path)))
     }

@@ -158,7 +158,8 @@ fn matches(m: &Msg, crit: &[String], max: u32) -> bool {
             }
             "HEADER" => {
                 i += 2;
-                raw.contains(&format!("{}: {}", crit[i - 1], crit[i]).to_lowercase())
+                let (name, value) = (format!("{}:", crit[i - 1].to_lowercase()), crit[i].to_lowercase());
+                raw.lines().any(|l| l.starts_with(&name) && l.contains(&value))
             }
             "SINCE" | "BEFORE" => {
                 i += 1;
@@ -323,6 +324,10 @@ async fn imap_session(stream: TcpStream, state: Arc<Mutex<State>>) {
                         flags: flags.into_iter().collect(),
                         raw: literal.clone(),
                     });
+                    // APPENDUID for Sent only: Drafts takes the Message-ID search path.
+                    if f.name == "Sent" {
+                        status = format!("OK [APPENDUID {} {uid}] appended", f.uidvalidity);
+                    }
                 }
                 other => status = format!("BAD unknown command {other}"),
             }

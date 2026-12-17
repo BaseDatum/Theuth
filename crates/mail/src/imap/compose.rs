@@ -135,9 +135,13 @@ impl Smtp {
         let tls = match cfg.tls {
             TlsMode::None => Tls::None,
             mode => {
+                // Loopback only (Proton Bridge): its self-signed cert may name `localhost` or
+                // nothing useful, so skip the name check along with the chain check, as IMAP does.
+                let insecure = cfg.accept_invalid_certs && is_loopback(&cfg.host);
                 let params = TlsParameters::builder(cfg.host.clone())
                     .certificate_store(CertificateStore::WebpkiRoots)
-                    .dangerous_accept_invalid_certs(cfg.accept_invalid_certs && is_loopback(&cfg.host))
+                    .dangerous_accept_invalid_certs(insecure)
+                    .dangerous_accept_invalid_hostnames(insecure)
                     .build_rustls()
                     .map_err(|e| MailError::Config(format!("SMTP TLS for {server}: {e}")))?;
                 if mode == TlsMode::Tls {
