@@ -44,6 +44,7 @@ const state = (over: Partial<BriefingState> = {}): BriefingState => ({
   ],
   heard: [heard(1, 'allow', { kind: 'acted', action: 'allow', undo_until_ms: 9_000 })],
   undo_until_ms: 9_000,
+  push_to_talk: false,
   ...over,
 })
 

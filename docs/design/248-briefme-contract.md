@@ -318,3 +318,14 @@ See `248-briefme-lanes/README.md`.
   buttons — read-back answered "3 yes"/"3 no", undo as text; WhatsApp sends PTT Ogg Opus, Signal MP3 like its clips.
   Slack (`brief.rs`): owner DM; MP3 clip upload + list; read-back / Undo as Block Kit buttons (`brf:y|n` value n, `brf:u`).
 - Channels never call `Heard` / `Next`: every item is answered by number, so there is no cursor to advance.
+
+### Lane 3 — iPhone (`th/briefme-ios`)
+
+- Start: phone Inbox (mobile layout) **Brief me** → `briefMe(api, null, 'phone')` (`lib/briefing-talk.ts`, new `surface` arg) → CallKit call (`talk.open` → `call_start`) → `briefing_start{surface: phone, resume, aec: true, talk}` → `talk_set_responder`.
+- Headset / AirPods (native, works locked): Swift `MPRemoteCommandCenter` (toggle/play/pause/next) → `NativeCallAction::RemoteCommand = 7` + `RemoteCommand` arg →
+  `ios_call.rs` session: `briefing_state(null)`, acts only on a `surface: phone` briefing. Pause = `talk_set_responder(talk, null)`; resume =
+  `briefing_start{resume}` + re-attach (Talk speaks what follows the last heard seq); next = detach + resume + `briefing_answer{label: skip, source: button}` + re-attach.
+  CallKit mute (an AirPods press in a call) pauses; unmute resumes only a mute-made pause. Hang-up sends `talk_set_responder(talk, null)` before `talk_stop`.
+- Screen `components/briefing/phone/`: call line ("Briefing · 1:48 · item 3 of 4"), current item card (said / you / read-back yes-no), chips, counts,
+  keys mute · undo (in window) · skip · pause|resume · queue · end, transcript lines linked to items, recap. Fixture `src/dev/briefing-phone-fixture.html`.
+- No new wire types or RPCs. `ios-call-event` unchanged.
