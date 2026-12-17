@@ -89,6 +89,9 @@ fn plugins() -> Vec<Box<dyn Plugin>> {
         Box::new(decision::DecisionPlugin),
         Box::new(double::DoublePlugin),
         Box::new(meeting::MeetingPlugin),
+        Box::new(mail::MailPlugin),
+        #[cfg(feature = "m365")]
+        Box::new(m365::M365Plugin),
         Box::new(rpc_compose::RpcPlugin {
             implicit: true,
             module: no_methods,

@@ -417,8 +417,9 @@ pub(crate) fn invalidate<R: Runtime>(app: &AppHandle<R>, resource: Resource) {
 pub(crate) enum Source {
     /// [`CAPTURE_JS`] in the page.
     Script,
-    /// WebView2 `WebResourceRequested` (Windows), with the request's source kind.
-    #[cfg_attr(not(windows), allow(dead_code))]
+    /// WebView2 `WebResourceRequested` (Windows), with the request's source kind. Built on Windows
+    /// only; the kind is read only through `Debug` (the capture logs).
+    #[allow(dead_code)]
     WebView2(&'static str),
 }
 

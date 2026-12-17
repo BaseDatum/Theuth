@@ -5,7 +5,7 @@
 //! the cloud's hosts ([`Cloud::capture_filters`]), so no other request is ever offered to the handler.
 //! The handler only reads headers: it never sets a response, so the request goes on unchanged.
 
-use tauri::{Runtime, Url, WebviewWindow};
+use tauri::{Manager as _, Runtime, Url, WebviewWindow};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS,
     COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,

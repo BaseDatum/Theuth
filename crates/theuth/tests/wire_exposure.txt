@@ -145,6 +145,10 @@ link.events#LinkPairing dropped
 link.events#LinkRelay public
 link.events#LinkRevoked public
 link.events#MeshRelay public
+m365.signin-show internal
+m365.token-invalidate internal
+m365.token-request internal
+mail.new private
 media:control internal
 media:control-resolved internal
 media:notes internal

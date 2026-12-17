@@ -468,6 +468,8 @@
   "log_settings_set",
   "login",
   "logout",
+  "m365_signin_show",
+  "m365_token_answer",
   "mail_account_delete",
   "mail_account_list",
   "mail_account_put",

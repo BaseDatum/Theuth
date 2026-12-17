@@ -27449,6 +27449,301 @@
           }
         ]
       },
+      "event.m365_2esignin_2dshow.output.M365SigninShow": {
+        "description": "Event `m365.signin-show` (engine → desktop): the user pressed \"Show sign-in window\" on the\nsign-in Attention item: raise and focus the Microsoft 365 sign-in window. `machine` is the one\nthe item named (from `signin_required`); a desktop on another machine ignores it.",
+        "properties": {
+          "machine": {
+            "default": null,
+            "description": "The machine whose window to show; `None` = any.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "type": {
+            "const": "M365SigninShow",
+            "type": "string"
+          }
+        },
+        "required": [
+          "machine",
+          "type"
+        ],
+        "type": "object"
+      },
+      "event.m365_2esignin_2dshow.receiver.M365SigninShow": {
+        "description": "Event `m365.signin-show` (engine → desktop): the user pressed \"Show sign-in window\" on the\nsign-in Attention item: raise and focus the Microsoft 365 sign-in window. `machine` is the one\nthe item named (from `signin_required`); a desktop on another machine ignores it.",
+        "properties": {
+          "machine": {
+            "default": null,
+            "description": "The machine whose window to show; `None` = any.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "type": {
+            "const": "M365SigninShow",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "type": "object"
+      },
+      "event.m365_2etoken_2dinvalidate.output.M365TokenInvalidate": {
+        "description": "Event `m365.token-invalidate` (engine → desktop): Microsoft rejected the token the engine\nheld for `resource`; drop any copy the desktop caches.",
+        "properties": {
+          "resource": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.m365_2etoken_2dinvalidate.output.Resource"
+              }
+            ],
+            "description": "The API whose token was rejected."
+          },
+          "type": {
+            "const": "M365TokenInvalidate",
+            "type": "string"
+          }
+        },
+        "required": [
+          "resource",
+          "type"
+        ],
+        "type": "object"
+      },
+      "event.m365_2etoken_2dinvalidate.output.Resource": {
+        "description": "The Microsoft 365 API a token is for (its audience).",
+        "oneOf": [
+          {
+            "const": "graph",
+            "description": "Microsoft Graph (`https://graph.microsoft.com`).",
+            "type": "string"
+          },
+          {
+            "const": "outlook",
+            "description": "Outlook REST (`https://outlook.office.com` / `https://outlook.office365.com`).",
+            "type": "string"
+          },
+          {
+            "const": "presence",
+            "description": "Teams presence (`https://presence.teams.microsoft.com`).",
+            "type": "string"
+          },
+          {
+            "const": "teams",
+            "description": "Microsoft Teams' Substrate API (`https://substrate.office.com`): a bearer token a pinned\nTeams-on-the-web page sends there (meeting transcripts and recordings, TEAMS-TOKENS.md).",
+            "type": "string"
+          }
+        ]
+      },
+      "event.m365_2etoken_2dinvalidate.receiver.M365TokenInvalidate": {
+        "description": "Event `m365.token-invalidate` (engine → desktop): Microsoft rejected the token the engine\nheld for `resource`; drop any copy the desktop caches.",
+        "properties": {
+          "resource": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.m365_2etoken_2dinvalidate.receiver.Resource"
+              }
+            ],
+            "description": "The API whose token was rejected."
+          },
+          "type": {
+            "const": "M365TokenInvalidate",
+            "type": "string"
+          }
+        },
+        "required": [
+          "resource",
+          "type"
+        ],
+        "type": "object"
+      },
+      "event.m365_2etoken_2dinvalidate.receiver.Resource": {
+        "description": "The Microsoft 365 API a token is for (its audience).",
+        "oneOf": [
+          {
+            "const": "graph",
+            "description": "Microsoft Graph (`https://graph.microsoft.com`).",
+            "type": "string"
+          },
+          {
+            "const": "outlook",
+            "description": "Outlook REST (`https://outlook.office.com` / `https://outlook.office365.com`).",
+            "type": "string"
+          },
+          {
+            "const": "presence",
+            "description": "Teams presence (`https://presence.teams.microsoft.com`).",
+            "type": "string"
+          },
+          {
+            "const": "teams",
+            "description": "Microsoft Teams' Substrate API (`https://substrate.office.com`): a bearer token a pinned\nTeams-on-the-web page sends there (meeting transcripts and recordings, TEAMS-TOKENS.md).",
+            "type": "string"
+          }
+        ]
+      },
+      "event.m365_2etoken_2drequest.output.M365TokenRequest": {
+        "description": "Event `m365.token-request` (engine → desktop): capture a bearer token for `resource` from\nOutlook on the web and answer with `m365_token_answer`. Show the sign-in window only if\ninteraction is needed. Answer `Claimed` within [`crate::host::CLAIM_WAIT`] when the token\ncannot be answered at once (the web view is loading, the user must sign in); the engine then\nwaits up to `timeout_ms` from the claim.",
+        "properties": {
+          "after_rejection": {
+            "default": false,
+            "description": "`true` when the engine's previous token for `resource` was just rejected (401): do not\nanswer with that same token again.",
+            "type": "boolean"
+          },
+          "claims_challenge": {
+            "default": false,
+            "description": "The rejection carried a CAE claims challenge (`WWW-Authenticate: … insufficient_claims`):\nthe token was revoked mid-life. A reload may serve the same cached token; if the next\ncapture is the rejected token again, show the window for an interactive sign-in.",
+            "type": "boolean"
+          },
+          "id": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.m365_2etoken_2drequest.output.M365TokenRequestId"
+              }
+            ],
+            "description": "Use in `m365_token_answer`."
+          },
+          "resource": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.m365_2etoken_2drequest.output.Resource"
+              }
+            ],
+            "description": "The API the token is for."
+          },
+          "timeout_ms": {
+            "description": "How long the engine waits after a `Claimed` before failing the call.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": {
+            "const": "M365TokenRequest",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "resource",
+          "timeout_ms",
+          "after_rejection",
+          "claims_challenge",
+          "type"
+        ],
+        "type": "object"
+      },
+      "event.m365_2etoken_2drequest.output.M365TokenRequestId": {
+        "description": "Correlates an [`M365TokenRequest`] with its answers.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "event.m365_2etoken_2drequest.output.Resource": {
+        "description": "The Microsoft 365 API a token is for (its audience).",
+        "oneOf": [
+          {
+            "const": "graph",
+            "description": "Microsoft Graph (`https://graph.microsoft.com`).",
+            "type": "string"
+          },
+          {
+            "const": "outlook",
+            "description": "Outlook REST (`https://outlook.office.com` / `https://outlook.office365.com`).",
+            "type": "string"
+          },
+          {
+            "const": "presence",
+            "description": "Teams presence (`https://presence.teams.microsoft.com`).",
+            "type": "string"
+          },
+          {
+            "const": "teams",
+            "description": "Microsoft Teams' Substrate API (`https://substrate.office.com`): a bearer token a pinned\nTeams-on-the-web page sends there (meeting transcripts and recordings, TEAMS-TOKENS.md).",
+            "type": "string"
+          }
+        ]
+      },
+      "event.m365_2etoken_2drequest.receiver.M365TokenRequest": {
+        "description": "Event `m365.token-request` (engine → desktop): capture a bearer token for `resource` from\nOutlook on the web and answer with `m365_token_answer`. Show the sign-in window only if\ninteraction is needed. Answer `Claimed` within [`crate::host::CLAIM_WAIT`] when the token\ncannot be answered at once (the web view is loading, the user must sign in); the engine then\nwaits up to `timeout_ms` from the claim.",
+        "properties": {
+          "after_rejection": {
+            "default": false,
+            "description": "`true` when the engine's previous token for `resource` was just rejected (401): do not\nanswer with that same token again.",
+            "type": "boolean"
+          },
+          "claims_challenge": {
+            "default": false,
+            "description": "The rejection carried a CAE claims challenge (`WWW-Authenticate: … insufficient_claims`):\nthe token was revoked mid-life. A reload may serve the same cached token; if the next\ncapture is the rejected token again, show the window for an interactive sign-in.",
+            "type": "boolean"
+          },
+          "id": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.m365_2etoken_2drequest.receiver.M365TokenRequestId"
+              }
+            ],
+            "description": "Use in `m365_token_answer`."
+          },
+          "resource": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.m365_2etoken_2drequest.receiver.Resource"
+              }
+            ],
+            "description": "The API the token is for."
+          },
+          "timeout_ms": {
+            "description": "How long the engine waits after a `Claimed` before failing the call.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": {
+            "const": "M365TokenRequest",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "resource",
+          "timeout_ms",
+          "type"
+        ],
+        "type": "object"
+      },
+      "event.m365_2etoken_2drequest.receiver.M365TokenRequestId": {
+        "description": "Correlates an [`M365TokenRequest`] with its answers.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "event.m365_2etoken_2drequest.receiver.Resource": {
+        "description": "The Microsoft 365 API a token is for (its audience).",
+        "oneOf": [
+          {
+            "const": "graph",
+            "description": "Microsoft Graph (`https://graph.microsoft.com`).",
+            "type": "string"
+          },
+          {
+            "const": "outlook",
+            "description": "Outlook REST (`https://outlook.office.com` / `https://outlook.office365.com`).",
+            "type": "string"
+          },
+          {
+            "const": "presence",
+            "description": "Teams presence (`https://presence.teams.microsoft.com`).",
+            "type": "string"
+          },
+          {
+            "const": "teams",
+            "description": "Microsoft Teams' Substrate API (`https://substrate.office.com`): a bearer token a pinned\nTeams-on-the-web page sends there (meeting transcripts and recordings, TEAMS-TOKENS.md).",
+            "type": "string"
+          }
+        ]
+      },
       "event.mail_2enew.output.MailNew": {
         "description": "Event `mail.new`: a message arrived in a watched mailbox. Produced by the inbound lane\n(one per new message after its baseline, never for the backlog); Attention and routines\nconsume it. Subject and sender are untrusted text. Private: external plugins never see mail.",
         "properties": {
@@ -136177,6 +136472,140 @@
         ],
         "type": "object"
       },
+      "method.m365.input.M365TokenAnswer": {
+        "description": "The desktop's answer to an [`M365TokenRequest`] (RPC `m365_token_answer`).",
+        "oneOf": [
+          {
+            "description": "\"This app captures it\": the first claim wins and binds the request to the claiming\nconnection; later claims are refused (`false`).",
+            "properties": {
+              "client": {
+                "description": "Who answers (free text, e.g. the app's install id; logs only).",
+                "type": "string"
+              },
+              "kind": {
+                "const": "claimed",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "client"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The desktop is showing the sign-in window now (the user must act). Keeps the claim alive\n(binds an unclaimed request to this connection, restarting the wait); the engine raises\nthe \"Sign in to Microsoft 365\" Attention item. Send once per request.",
+            "properties": {
+              "kind": {
+                "const": "signin_required",
+                "type": "string"
+              },
+              "machine": {
+                "description": "The machine showing the window (its host name), as the item names it.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "machine"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "The captured token. Taken from the claimer, or from anyone while unclaimed.",
+            "properties": {
+              "account": {
+                "default": null,
+                "description": "The signed-in account, `<tid>:<oid>` (no personal data). When it changes the engine\ndrops every cached token. Default: read from the token's `tid`/`oid` claims.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "expires_at_ms": {
+                "default": 0,
+                "description": "When it expires (ms since the epoch), as the desktop knows it; `0` = unknown. The\nengine prefers the JWT `exp` claim.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "kind": {
+                "const": "token",
+                "type": "string"
+              },
+              "origin": {
+                "default": null,
+                "description": "The origin the token was seen going to (`https://graph.microsoft.com`), for logs.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "token": {
+                "description": "The bearer token, without `Bearer `.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "token"
+            ],
+            "type": "object"
+          },
+          {
+            "description": "No token. Taken from the claimer, or from anyone while unclaimed.",
+            "properties": {
+              "error": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/method.m365.input.M365TokenFailure"
+                  }
+                ],
+                "description": "The failure class."
+              },
+              "kind": {
+                "const": "failed",
+                "type": "string"
+              },
+              "message": {
+                "description": "For the log and the model: what happened (never a token).",
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "error",
+              "message"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "method.m365.input.M365TokenFailure": {
+        "description": "Why the desktop could not produce a token ([`M365TokenAnswer::Failed`]).",
+        "oneOf": [
+          {
+            "const": "not_signed_in",
+            "description": "Outlook on the web is not signed in and the user did not sign in in time (or closed the\nsign-in window). Maps to [`crate::TokenError::NotSignedIn`].",
+            "type": "string"
+          },
+          {
+            "const": "unavailable",
+            "description": "Signed in, but Outlook on the web never sent a request carrying a token for this resource.\nMaps to [`crate::TokenError::Unavailable`].",
+            "type": "string"
+          },
+          {
+            "const": "other",
+            "description": "Anything else. Maps to [`crate::TokenError::Other`].",
+            "type": "string"
+          }
+        ]
+      },
+      "method.m365.input.M365TokenRequestId": {
+        "description": "Correlates an [`M365TokenRequest`] with its answers.",
+        "format": "uuid",
+        "type": "string"
+      },
       "method.mail.input.AccountConfig": {
         "description": "One account in `mail.accounts`.\n\nIn `config.yaml` `password` is a vault reference `{{secret:NAME}}`, never a literal. Over the\n`mail_account_*` RPCs it is the bare secret `NAME` (see [`AccountConfig::secret_name`]).",
         "properties": {
@@ -209685,6 +210114,69 @@
       "x-theuth-owner": "agent"
     },
     {
+      "name": "m365_signin_show",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "machine",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "boolean"
+        },
+        "x-theuth-receiverSchema": {
+          "type": "boolean"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "m365"
+    },
+    {
+      "name": "m365_token_answer",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "id",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.m365.input.M365TokenRequestId"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "answer",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.m365.input.M365TokenAnswer"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "boolean"
+        },
+        "x-theuth-receiverSchema": {
+          "type": "boolean"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "m365"
+    },
+    {
       "name": "mail_account_delete",
       "paramStructure": "by-position",
       "params": [
@@ -229094,6 +229586,39 @@
         "version": 1
       },
       {
+        "exposure": "internal",
+        "receiverSchema": {
+          "$ref": "#/components/schemas/event.m365_2esignin_2dshow.receiver.M365SigninShow"
+        },
+        "schema": {
+          "$ref": "#/components/schemas/event.m365_2esignin_2dshow.output.M365SigninShow"
+        },
+        "topic": "m365.signin-show",
+        "version": 1
+      },
+      {
+        "exposure": "internal",
+        "receiverSchema": {
+          "$ref": "#/components/schemas/event.m365_2etoken_2dinvalidate.receiver.M365TokenInvalidate"
+        },
+        "schema": {
+          "$ref": "#/components/schemas/event.m365_2etoken_2dinvalidate.output.M365TokenInvalidate"
+        },
+        "topic": "m365.token-invalidate",
+        "version": 1
+      },
+      {
+        "exposure": "internal",
+        "receiverSchema": {
+          "$ref": "#/components/schemas/event.m365_2etoken_2drequest.receiver.M365TokenRequest"
+        },
+        "schema": {
+          "$ref": "#/components/schemas/event.m365_2etoken_2drequest.output.M365TokenRequest"
+        },
+        "topic": "m365.token-request",
+        "version": 1
+      },
+      {
         "exposure": "private",
         "receiverSchema": {
           "$ref": "#/components/schemas/event.mail_2enew.receiver.MailNew"
@@ -229579,6 +230104,7 @@
       "guard",
       "knowledge",
       "link",
+      "m365",
       "mail",
       "meeting",
       "mesh",
