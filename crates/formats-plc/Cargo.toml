@@ -1,0 +1,17 @@
+[package]
+name = "formats-plc"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+publish = false
+description = "Industrial automation formats (PLCopen TC6 XML, IEC 61131-3 Structured Text, AutomationML CAEX) for the formats registry"
+
+[dependencies]
+formats = { path = "../formats" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+roxmltree = "0.21"
+similar = "2.7"
+
+[dev-dependencies]
+tempfile = "3"
