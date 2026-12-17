@@ -45,6 +45,8 @@ ts-rs = { workspace = true, optional = true }
 [dev-dependencies]
 tempfile = "3"
 figment = { workspace = true }
+# The live `agent::Agents` actor (`IsOwnerChat`) for caller fail-closed tests.
+agent = { workspace = true, features = ["test-support"] }
 
 [features]
 ts = ["dep:ts-rs", "runtime/ts", "tools/ts", "secrets/ts", "schedule/ts", "document/ts", "agent/ts", "mesh/ts"]
