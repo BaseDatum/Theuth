@@ -9,7 +9,11 @@ export type ChatShareMode = 'observe' | 'interact'
 // ── §3 HTTP: POST /c/api/open, POST /c/api/join ────────────────────────────────────────────────────────────────────
 
 export type OpenRequest = { token: string }
-export type OpenOk = { share: string; mode: ChatShareMode; key: boolean; title: string; expires_ms: number }
+/** §6 T1: a share with a key answers only `{key, mode}` until the key is accepted (the chat host cuts the answer):
+ * no title, no id, nothing about the chat. The welcome frame brings the title after the join. */
+export type OpenOk =
+  | { key: true; mode: ChatShareMode }
+  | { key: false; share: string; mode: ChatShareMode; title: string; expires_ms: number }
 
 export type JoinRequest = { token: string; key: string | null; name: string }
 export type JoinOk = { grant: string; guest: string; expires_ms: number }

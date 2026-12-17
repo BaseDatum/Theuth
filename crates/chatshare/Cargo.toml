@@ -39,6 +39,7 @@ argon2 = "=0.6.0-rc.8"
 ts-rs = { workspace = true, optional = true }
 # 251 lane 2: the chat host router (src/http.rs).
 bytes = { workspace = true }
+flate2 = { workspace = true }
 http = { workspace = true }
 hyper = { version = "1", features = ["server", "http1", "http2"] }
 hyper-util = { version = "0.1.21", features = ["tokio"] }

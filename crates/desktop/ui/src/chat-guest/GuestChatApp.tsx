@@ -9,7 +9,7 @@ import { cn } from '@/lib/utils'
 import { joinShare, openShare } from './http'
 import { cleanName, displayKey, keyChars, keyComplete, keyFromPaste, tokenFromHash } from './key'
 import { RowView } from './render/Cards'
-import { dropGrant, forgetFragment, loadGrant, loadName, saveGrant, saveName, type StoredGrant } from './session'
+import { dropGrant, forgetFragment, linkTag, loadGrant, loadName, sameShare, saveGrant, saveName, type StoredGrant } from './session'
 import { useGuestNotice } from './shims/notify'
 import { GuestSocket, type SocketStatus, socketUrl } from './socket'
 import { initialState, reduce } from './state'
@@ -49,8 +49,9 @@ export function GuestChatApp() {
       else setPhase({ at: 'ended', reason: 'gone' })
       return
     }
-    document.title = r.value.title ? `${r.value.title} · shared chat` : 'Shared chat'
-    if (stored && stored.share === r.value.share) {
+    // T1: a share with a key tells nothing about the chat before the key; the welcome frame brings the title.
+    document.title = !r.value.key && r.value.title ? `${r.value.title} · shared chat` : 'Shared chat'
+    if (stored && sameShare(stored, r.value, await linkTag(t))) {
       forgetFragment()
       setPhase({ at: 'live', grant: stored })
       return
@@ -81,7 +82,16 @@ export function GuestChatApp() {
     setBusy(false)
     if (r.ok) {
       saveName(who)
-      const grant: StoredGrant = { share: open.share, grant: r.value.grant, guest: r.value.guest, name: who, mode: open.mode, title: open.title, key: open.key }
+      const grant: StoredGrant = {
+        share: open.key ? null : open.share,
+        link: await linkTag(t),
+        grant: r.value.grant,
+        guest: r.value.guest,
+        name: who,
+        mode: open.mode,
+        title: open.key ? '' : open.title,
+        key: open.key,
+      }
       saveGrant(grant)
       forgetFragment()
       setPhase({ at: 'live', grant })
@@ -161,14 +171,19 @@ function Panel({ children }: { children: ReactNode }) {
   )
 }
 
+/** T1: the title of a share with a key stays unknown until the join, so the page says only "Shared chat". */
 function ShareHeading({ open }: { open: OpenOk }) {
   return (
     <div className="flex flex-col gap-3">
       <Mark />
-      <div>
-        <div className="text-xs font-medium tracking-wide text-fg-tertiary uppercase">Shared chat</div>
-        <h1 className="mt-1 text-2xl leading-8 font-semibold wrap-anywhere">{open.title || 'Untitled chat'}</h1>
-      </div>
+      {open.key ? (
+        <h1 className="text-2xl leading-8 font-semibold">Shared chat</h1>
+      ) : (
+        <div>
+          <div className="text-xs font-medium tracking-wide text-fg-tertiary uppercase">Shared chat</div>
+          <h1 className="mt-1 text-2xl leading-8 font-semibold wrap-anywhere">{open.title || 'Untitled chat'}</h1>
+        </div>
+      )}
       <ModePill mode={open.mode} />
     </div>
   )

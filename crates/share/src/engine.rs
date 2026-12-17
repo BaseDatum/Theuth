@@ -1502,7 +1502,7 @@ impl Engine {
     /// random name locally (checked with the read-only `GET /v1/names/{name}`), and
     /// [`Self::publish_previewed`] claims it only after the owner's `Allow`.
     pub async fn publish_preview(&self, plan: &Plan) -> anyhow::Result<PublishPreview> {
-        Self::refuse_reserved_label(plan)?;
+        Self::refuse_reserved(plan)?;
         let link = self.wait_attached().await?;
         let (name, drawn) = match self.held_pick(&link, plan.name.as_deref()).await? {
             Some(n) => (n, false),

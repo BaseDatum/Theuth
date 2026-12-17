@@ -192,7 +192,9 @@ Bun.serve({
       const { token } = (await req.json()) as { token: string }
       const s = SHARES[token]
       if (!s?.live) return json({ error: 'gone' }, 404)
-      return json({ share: s.id, mode: s.mode, key: s.key !== null, title: s.title, expires_ms: expires } satisfies OpenOk)
+      // As the chat host: a share with a key says nothing about the chat before the key (T1).
+      const open: OpenOk = s.key ? { key: true, mode: s.mode } : { share: s.id, mode: s.mode, key: false, title: s.title, expires_ms: expires }
+      return json(open)
     }
     if (url.pathname === '/c/api/join' && req.method === 'POST') {
       const { token, key, name } = (await req.json()) as { token: string; key: string | null; name: string }

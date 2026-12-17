@@ -3,8 +3,9 @@
 // `bundle-graph.test.ts` walks the import graph through it to prove no owner RPC module is reachable.
 
 export const GUEST_SHIMS: Readonly<Record<string, string>> = {
-  // Pan/zoom frame without the tile, file-save and RPC hooks; the MCP App's standalone frame is exactly that.
-  'components/chat/DiagramFrame.tsx': 'mcp-app/shims/DiagramFrame.tsx',
+  // Pan/zoom frame without the tile, file-save and RPC hooks (the MCP App's standalone frame) and without the
+  // language label above the diagram.
+  'components/chat/DiagramFrame.tsx': 'chat-guest/shims/DiagramFrame.tsx',
   // ELK in-thread (no worker script fetch under the chat host's CSP).
   'lib/diagram/elk.ts': 'mcp-app/shims/elk.ts',
   // The owner's notices store → the guest page's own transient line.
