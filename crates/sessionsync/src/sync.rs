@@ -6241,7 +6241,10 @@ mod tests {
         let chunks_before = node_a
             .snapshot_chunks_sent
             .load(std::sync::atomic::Ordering::Relaxed);
-        assert!(chunks_before >= 3, "{chunks_before} chunks before the expiry");
+        assert!(
+            chunks_before >= 3,
+            "{chunks_before} chunks before the expiry"
+        );
         assert_eq!(
             node_a.snapshot_sent_cursors.lock().last().copied(),
             Some((saved_cursor.table_idx, saved_cursor.last_rowid)),
