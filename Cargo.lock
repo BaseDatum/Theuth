@@ -30816,6 +30816,7 @@ dependencies = [
  "js-runtime",
  "jsonrpsee",
  "knowledge",
+ "libc",
  "link",
  "m365",
  "mail",
