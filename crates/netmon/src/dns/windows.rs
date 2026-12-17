@@ -16,6 +16,9 @@ mod cache;
 mod etw;
 #[path = "windows_evtlog.rs"]
 mod evtlog;
+// The process lookups are shared with `observe::windows`, which is private to `observe`.
+// TODO(int): make `observe::windows` (and its `proc`) `pub(crate)` and `use` it here instead of loading it twice.
+#[allow(clippy::duplicate_mod, reason = "observe::windows is private to observe; see the TODO above")]
 #[path = "../observe/windows/proc.rs"]
 mod proc;
 

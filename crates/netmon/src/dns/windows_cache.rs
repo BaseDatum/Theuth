@@ -48,30 +48,38 @@ pub(super) struct CacheRow {
     pub data: Option<String>,
 }
 
+/// The rows of one (entry, record type) cache entry, folded.
+#[derive(Debug, Default)]
+struct Group {
+    answers: Vec<String>,
+    ttl: Option<u32>,
+    status: u32,
+}
+
 /// Group a snapshot into one event per (entry, record type), timed `now_ms`.
 ///
 /// Answer-section rows give the answers. An AAAA entry whose only data is `::` is how Windows caches "no AAAA"
 /// (measured: `github.com` and `ipv4only.arpa`, the latter with its SOA in the authority section) and becomes
 /// `nodata`; negative entries (`Status` ≠ 0) give their status as the response code.
 pub(super) fn cache_events(rows: &[CacheRow], now_ms: i64) -> Vec<DnsEvent> {
-    let mut groups: BTreeMap<(String, u32), (Vec<String>, Option<u32>, u32)> = BTreeMap::new();
+    let mut groups: BTreeMap<(String, u32), Group> = BTreeMap::new();
     for r in rows {
         if r.section != 1 && r.status == 0 {
             continue;
         }
-        let g = groups.entry((normalise_name(&r.entry), r.r#type)).or_insert((Vec::new(), None, 0));
+        let g = groups.entry((normalise_name(&r.entry), r.r#type)).or_default();
         if r.status != 0 {
-            g.2 = r.status;
+            g.status = r.status;
         }
-        g.1 = Some(g.1.map_or(r.time_to_live, |t| t.min(r.time_to_live)));
+        g.ttl = Some(g.ttl.map_or(r.time_to_live, |t| t.min(r.time_to_live)));
         let data = r.data.as_deref().unwrap_or("").trim().trim_end_matches('.');
-        if !data.is_empty() && !g.0.iter().any(|a| a == data) {
-            g.0.push(data.to_owned());
+        if !data.is_empty() && !g.answers.iter().any(|a| a == data) {
+            g.answers.push(data.to_owned());
         }
     }
     groups
         .into_iter()
-        .map(|((name, t), (mut answers, ttl, status))| {
+        .map(|((name, t), Group { mut answers, ttl, status })| {
             let mut rcode = status_name(u64::from(status));
             if status == 0 && t == 28 && answers.iter().all(|a| a == "::") && !answers.is_empty() {
                 answers.clear();
