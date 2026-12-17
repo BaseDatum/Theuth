@@ -3,7 +3,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use windows_sys::Win32::NetworkManagement::IpHelper::{MIB_TCP6ROW_OWNER_PID, MIB_TCPROW_OWNER_PID};
 
 use super::ifaces::wanted;
-use super::proc::ProcTable;
+use super::proc::{ProcTable, short_name};
 use super::sockets::{IpHelperSockets, remote, tcp_state, tcp4_row, tcp6_row, v4};
 use crate::observe::{IfaceSource, SocketSource};
 use crate::types::Proto;
@@ -118,7 +118,7 @@ fn live_table_has_this_process_sockets() {
 
     let p = listen.proc_.as_ref().unwrap();
     let exe = std::env::current_exe().unwrap();
-    assert_eq!(p.name, exe.file_name().unwrap().to_string_lossy());
+    assert_eq!(p.name, exe.file_stem().unwrap().to_string_lossy());
     assert!(p.path.as_deref().is_some_and(|path| path.eq_ignore_ascii_case(&exe.to_string_lossy())), "{p:?}");
     assert!(p.user.as_deref().is_some_and(|u| u.contains('\\')), "{p:?}");
     assert!(src.blind_spots().iter().any(|b| b.contains("bytes per socket")));
@@ -135,6 +135,9 @@ fn processes_resolve_by_pid() {
     assert_eq!(system.name, "System");
     let me = t.get(std::process::id()).unwrap();
     assert!(me.path.is_some());
+    assert_eq!(short_name("firefox.EXE"), "firefox");
+    assert_eq!(short_name("Registry"), "Registry");
+    assert_eq!(short_name(".exe"), ".exe");
 }
 
 #[test]

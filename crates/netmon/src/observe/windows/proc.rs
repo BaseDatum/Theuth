@@ -53,7 +53,7 @@ impl ProcTable {
         let name = self.names.get(&pid).cloned();
         let (path, user) = open_details(pid);
         let name = name
-            .or_else(|| path.as_deref().and_then(|p| p.rsplit('\\').next()).map(str::to_owned))
+            .or_else(|| path.as_deref().and_then(|p| p.rsplit('\\').next()).map(short_name))
             .unwrap_or_else(|| format!("pid {pid}"));
         let p = ProcRef { pid, name, path, user };
         if self.names.contains_key(&pid) {
@@ -63,7 +63,7 @@ impl ProcTable {
     }
 }
 
-/// pid → image name (`firefox.exe`) of every running process.
+/// pid → short name (`firefox`, as `Get-Process` shows it) of every running process.
 fn process_names() -> Option<HashMap<u32, String>> {
     // SAFETY: plain FFI call; the handle is closed below.
     let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
@@ -78,7 +78,7 @@ fn process_names() -> Option<HashMap<u32, String>> {
     // SAFETY: `snap` is a process snapshot and `e` has its size set.
     let mut ok = unsafe { Process32FirstW(snap, &mut e) };
     while ok != 0 {
-        out.insert(e.th32ProcessID, from_wide(&e.szExeFile));
+        out.insert(e.th32ProcessID, short_name(&from_wide(&e.szExeFile)));
         // SAFETY: as above.
         ok = unsafe { Process32NextW(snap, &mut e) };
     }
@@ -173,6 +173,16 @@ pub(crate) fn is_elevated() -> bool {
 pub(crate) fn from_wide(s: &[u16]) -> String {
     let end = s.iter().position(|c| *c == 0).unwrap_or(s.len());
     String::from_utf16_lossy(&s[..end])
+}
+
+/// The image file name without a trailing `.exe` (`firefox.exe` → `firefox`); the full path stays in `path`.
+pub(crate) fn short_name(image: &str) -> String {
+    let n = image.len();
+    if n > 4 && image.is_char_boundary(n - 4) && image[n - 4..].eq_ignore_ascii_case(".exe") {
+        image[..n - 4].to_owned()
+    } else {
+        image.to_owned()
+    }
 }
 
 struct OwnedHandle(HANDLE);
