@@ -1,0 +1,37 @@
+[package]
+name = "formats-diagram"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Diagrams as code for the formats registry: Graphviz DOT, Mermaid, PlantUML and D2 — inspect, query, render, convert, diff"
+
+[dependencies]
+formats = { path = "../formats" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+regex = { workspace = true }
+# DOT layout + SVG (MIT). graphviz-pure is EPL-2.0 without a GPL Secondary License notice, so it is not used.
+layout-rs = "=0.1.3"
+# PlantUML (MIT). Default `graphviz` feature pulls graphviz-pure (EPL-2.0, no secondary licence): off.
+plantuml-core = { version = "=0.6.0", default-features = false }
+# Mermaid (MIT OR Apache-2.0). No `layout-elk` (merman-elk-layered is EPL-2.0 without a secondary licence).
+merman = { version = "=0.12.5", default-features = false, features = [
+  "svg",
+  "layout-dagre",
+  "core-diagrams",
+  "diagram-git-graph",
+  "diagram-journey",
+  "diagram-timeline",
+  "diagram-quadrant-chart",
+  "diagram-requirement",
+  "diagram-kanban",
+] }
+
+# D2 (MPL-2.0): the d2-rs-wasm facade runs natively and pins wasm-bindgen =0.2.128 (used only by it on native targets).
+d2-rs-wasm = "=0.1.14"
+d2-rs-language = "=0.1.14"
+d2-rs-core = "=0.1.14"
+
+[lints]
+workspace = true

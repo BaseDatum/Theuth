@@ -1,0 +1,25 @@
+@startuml
+package "net.dummy" {
+  abstract class AbstractList {
+    +size() : int
+  }
+  interface List {
+    +get(i : int) : Object
+  }
+  class ArrayList {
+    -Object[] elementData
+    +size() : int
+  }
+}
+package "util" {
+  class Iterator
+  enum TimeUnit {
+    DAYS
+    HOURS
+  }
+}
+List <|.. AbstractList
+AbstractList <|-- ArrayList
+ArrayList "1" *-- "many" Iterator : contains >
+ArrayList ..> TimeUnit : uses
+@enduml
