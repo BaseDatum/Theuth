@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 pub(crate) enum CallbackFailure {
-    Native(cpal::StreamError),
+    Native(cpal::Error),
     Panicked,
 }
 
@@ -19,7 +19,7 @@ pub(crate) struct CallbackMailbox {
 // SAFETY: A single successful claimed CAS owns the only write. The writer
 // publishes it with ready Release; exactly one ready Acquire swap can take it.
 // The slot is never reused. Arc keeps the slot alive until all callbacks exit.
-// StreamError is Send, and no reference to the slot's contents escapes.
+// cpal::Error is Send, and no reference to the slot's contents escapes.
 unsafe impl Sync for CallbackMailbox {}
 
 impl CallbackMailbox {
@@ -38,7 +38,7 @@ impl CallbackMailbox {
         }
     }
 
-    pub(crate) fn record(&self, error: cpal::StreamError) {
+    pub(crate) fn record(&self, error: cpal::Error) {
         self.record_failure(CallbackFailure::Native(error));
     }
 

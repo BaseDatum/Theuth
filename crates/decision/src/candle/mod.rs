@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use candle_core::{DType, Device, Tensor};
 use candle_nn::VarBuilder;
 use parking_lot::Mutex;
-use tokenizers::Tokenizer;
+use crate::tokenize::{self, Tokenizer};
 
 use self::config::{AgentConfig, EncoderConfig};
 use self::model::DecisionModel;
@@ -192,7 +192,7 @@ impl Loaded {
                 (Device::Cpu, DType::F32)
             }
         };
-        let tokenizer = Tokenizer::from_file(dir.join("tokenizer/tokenizer.json"))
+        let tokenizer = tokenize::load(dir.join("tokenizer/tokenizer.json"))
             .map_err(|e| anyhow::anyhow!("tokenizer/tokenizer.json: {e}"))?;
         let agent_raw: serde_json::Value =
             serde_json::from_slice(&std::fs::read(dir.join("rl_agent_config.json"))?)

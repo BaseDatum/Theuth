@@ -23,6 +23,7 @@ pub mod laya;
 pub mod log;
 pub mod question;
 pub mod subject;
+pub mod tokenize;
 pub mod tool;
 pub mod training;
 

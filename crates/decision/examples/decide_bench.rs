@@ -18,7 +18,7 @@ use decision::{
     Release, TOOL_FAMILY,
 };
 use kameo::actor::Spawn;
-use tokenizers::Tokenizer;
+use decision::tokenize::{self, Tokenizer};
 
 const LABELS: [&str; 5] = [
     "invoices and receipts",
@@ -39,7 +39,7 @@ fn state_of(tok: &Tokenizer, tokens: usize, i: usize) -> String {
     ];
     let mut s = String::new();
     let mut k = i;
-    while tok.encode(s.as_str(), false).map(|e| e.len()).unwrap_or(0) < tokens {
+    while tokenize::ids(tok, &s, false).map(|e| e.len()).unwrap_or(0) < tokens {
         s.push_str(&units[k % units.len()].replace("{i}", &(1000 + i).to_string()));
         k += 1;
     }
@@ -128,7 +128,7 @@ async fn main() -> anyhow::Result<()> {
             eprintln!("SKIP {name}: {} missing", tok_path.display());
             continue;
         }
-        let tok = Tokenizer::from_file(&tok_path).map_err(|e| anyhow::anyhow!("{e}"))?;
+        let tok = tokenize::load(&tok_path).map_err(|e| anyhow::anyhow!("{e}"))?;
         let asks: Vec<Ask> = (0..rows)
             .map(|i| {
                 let mut a = Ask::new(TOOL_FAMILY, question(state_of(&tok, 150, i)));
@@ -139,7 +139,7 @@ async fn main() -> anyhow::Result<()> {
         let tokens: usize = asks
             .iter()
             .map(|a| match &a.question {
-                Question::Choice { state, .. } => tok.encode(state.as_str(), false).unwrap().len(),
+                Question::Choice { state, .. } => tokenize::ids(&tok, state, false).unwrap().len(),
                 _ => 0,
             })
             .sum::<usize>()

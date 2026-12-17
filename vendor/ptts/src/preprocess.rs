@@ -113,8 +113,8 @@ pub const SPECIAL_CHARS_KO: SpecialChars = SpecialChars {
     colon: "콜론",
     slash: "슬래시",
     dash: "하이픈",
-    dot: "점",
-    underscore: "밑줄",
+    dot: "닷",
+    underscore: "언더바",
 };
 
 pub const SPECIAL_CHARS_PL: SpecialChars = SpecialChars {
@@ -194,46 +194,10 @@ pub const SPECIAL_CHARS_JA: SpecialChars = SpecialChars {
     underscore: "アンダーバー",
 };
 
-pub const SPECIAL_CHARS_ZH: SpecialChars = SpecialChars {
-    at: "艾特",
-    plus: "加",
-    equals: "等于",
-    colon: "冒号",
-    slash: "斜杠",
-    dash: "横杠",
-    dot: "点",
-    underscore: "下划线",
-};
-
-pub const SPECIAL_CHARS_DA: SpecialChars = SpecialChars {
-    at: "snabel-a",
-    plus: "plus",
-    equals: "er lig med",
-    colon: "kolon",
-    slash: "skråstreg",
-    dash: "bindestreg",
-    dot: "punktum",
-    underscore: "understreg",
-};
-
-pub const SPECIAL_CHARS_TR: SpecialChars = SpecialChars {
-    at: "et",
-    plus: "artı",
-    equals: "eşittir",
-    colon: "iki nokta",
-    slash: "eğik çizgi",
-    dash: "tire",
-    dot: "nokta",
-    underscore: "alt çizgi",
-};
-
 /// Language driving the spoken forms used by [`normalize_text`].
 ///
 /// Deliberately has no `Default`: the spoken forms differ per language, so a caller that has not
 /// said which language it has is better off not normalizing at all. See [`Normalize`].
-///
-/// The first five have word [`Rules`] of their own; the others get the character pass alone,
-/// see [`Lang::has_rules`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Lang {
@@ -252,9 +216,6 @@ pub enum Lang {
     It,
     Nl,
     Ja,
-    Zh,
-    Da,
-    Tr,
 }
 
 impl std::str::FromStr for Lang {
@@ -292,9 +253,6 @@ impl Lang {
         Lang::It,
         Lang::Nl,
         Lang::Ja,
-        Lang::Zh,
-        Lang::Da,
-        Lang::Tr,
     ];
 
     /// The language code this variant parses from.
@@ -315,17 +273,7 @@ impl Lang {
             Lang::It => "it",
             Lang::Nl => "nl",
             Lang::Ja => "ja",
-            Lang::Zh => "zh",
-            Lang::Da => "da",
-            Lang::Tr => "tr",
         }
-    }
-
-    /// Whether the word rewrite [`Rules`] read this language. They know the five languages the
-    /// serving stack rewrites, numbers, amounts, addresses and the rest; the others get the
-    /// character pass alone, whatever rules a caller asks for.
-    pub fn has_rules(self) -> bool {
-        matches!(self, Lang::En | Lang::Fr | Lang::De | Lang::Es | Lang::Pt)
     }
 
     pub fn special_chars(self) -> &'static SpecialChars {
@@ -345,9 +293,6 @@ impl Lang {
             Lang::It => &SPECIAL_CHARS_IT,
             Lang::Nl => &SPECIAL_CHARS_NL,
             Lang::Ja => &SPECIAL_CHARS_JA,
-            Lang::Zh => &SPECIAL_CHARS_ZH,
-            Lang::Da => &SPECIAL_CHARS_DA,
-            Lang::Tr => &SPECIAL_CHARS_TR,
         }
     }
 
@@ -361,13 +306,11 @@ impl Lang {
             Lang::Hi => "लगभग",
             Lang::Ko => "약",
             Lang::Pl => "około",
-            Lang::Sv | Lang::No | Lang::Da => "cirka",
+            Lang::Sv | Lang::No => "cirka",
             Lang::Fi => "noin",
             Lang::It => "circa",
             Lang::Nl => "ongeveer",
             Lang::Ja => "約",
-            Lang::Zh => "约",
-            Lang::Tr => "yaklaşık",
         }
     }
 
@@ -381,14 +324,12 @@ impl Lang {
             Lang::Ar => "زائد أو ناقص",
             Lang::Hi => "प्लस माइनस",
             Lang::Ko => "플러스 마이너스",
-            Lang::Pl | Lang::Sv | Lang::Da => "plus minus",
-            Lang::Tr => "artı eksi",
+            Lang::Pl | Lang::Sv => "plus minus",
             Lang::Fi => "plus miinus",
             Lang::No => "pluss minus",
             Lang::It => "più o meno",
             Lang::Nl => "plus of min",
             Lang::Ja => "プラスマイナス",
-            Lang::Zh => "正负",
         }
     }
 
@@ -408,9 +349,6 @@ impl Lang {
             Lang::It => "amo",
             Lang::Nl => "hou van",
             Lang::Ja => "大好き",
-            Lang::Zh => "爱",
-            Lang::Da => "elsker",
-            Lang::Tr => "seviyorum",
         }
     }
 
@@ -426,12 +364,58 @@ impl Lang {
             Lang::Pl => "gwiazdka",
             Lang::Sv => "stjärna",
             Lang::Fi => "tähti",
-            Lang::No | Lang::Da => "stjerne",
+            Lang::No => "stjerne",
             Lang::Nl => "sterretje",
-            Lang::Tr => "yıldız",
             Lang::Ja => "アスタリスク",
-            Lang::Zh => "星号",
         }
+    }
+
+    /// The word for `&`, in the languages whose tokenizers have no piece for the sign. The
+    /// others keep it for the model to read.
+    fn ampersand(self) -> Option<&'static str> {
+        Some(match self {
+            Lang::Ar => "و",
+            Lang::Hi => "और",
+            Lang::Fi => "ja",
+            Lang::Sv => "och",
+            Lang::No => "og",
+            Lang::It => "e",
+            Lang::Nl => "en",
+            Lang::Pl => "i",
+            _ => return None,
+        })
+    }
+
+    /// Whether a `#` before a number is spelled as the number sign, where the tokenizer has no
+    /// piece for it.
+    fn spells_number_sign(self) -> bool {
+        matches!(
+            self,
+            Lang::Ar | Lang::Hi | Lang::Fi | Lang::Sv | Lang::No | Lang::It | Lang::Nl | Lang::Pl
+        )
+    }
+
+    /// The word after the degrees for `°C`, or `None` where it goes unsaid, as Finnish,
+    /// Italian, Swedish, Norwegian, Japanese and Korean read a temperature.
+    fn celsius(self) -> Option<&'static str> {
+        Some(match self {
+            Lang::Fi | Lang::It | Lang::Sv | Lang::No | Lang::Ja | Lang::Ko => return None,
+            Lang::Pl => "Celsjusza",
+            Lang::Hi => "सेल्सियस",
+            Lang::Ar => "مئوية",
+            _ => "Celsius",
+        })
+    }
+
+    /// The word after the degrees for `°F`, as [`Self::celsius`].
+    fn fahrenheit(self) -> Option<&'static str> {
+        Some(match self {
+            Lang::Ja | Lang::Ko => return None,
+            Lang::Pl => "Fahrenheita",
+            Lang::Hi => "फ़ारेनहाइट",
+            Lang::Ar => "فهرنهايت",
+            _ => "Fahrenheit",
+        })
     }
 
     /// The word "n°" abbreviates, as in "le n°5" or "el n.º 5".
@@ -445,11 +429,9 @@ impl Lang {
             Lang::Hi => "नंबर",
             Lang::Ko => "번호",
             Lang::Pl => "numer",
-            Lang::Sv | Lang::No | Lang::Nl | Lang::Da => "nummer",
+            Lang::Sv | Lang::No | Lang::Nl => "nummer",
             Lang::Fi | Lang::It => "numero",
-            Lang::Tr => "numara",
             Lang::Ja => "番号",
-            Lang::Zh => "号",
         }
     }
 
@@ -470,17 +452,79 @@ impl Lang {
             (Lang::Ko, _) => "도",
             (Lang::Pl, true) => "stopień",
             (Lang::Pl, false) => "stopni",
-            (Lang::Sv | Lang::No | Lang::Da, true) => "grad",
-            (Lang::Sv | Lang::No | Lang::Da, false) => "grader",
-            (Lang::Tr, _) => "derece",
+            (Lang::Sv | Lang::No, true) => "grad",
+            (Lang::Sv | Lang::No, false) => "grader",
             (Lang::Fi, true) => "aste",
             (Lang::Fi, false) => "astetta",
             (Lang::It, true) => "grado",
             (Lang::It, false) => "gradi",
             (Lang::Nl, true) => "graad",
             (Lang::Nl, false) => "graden",
-            (Lang::Ja | Lang::Zh, _) => "度",
+            (Lang::Ja, _) => "度",
         }
+    }
+
+    /// The point of the compass a coordinate's letter after the degrees stands for, "35°W", in
+    /// the languages that read it.
+    fn compass_point(self, letter: char) -> Option<&'static str> {
+        match (self, letter) {
+            (Lang::It, 'N') => Some("nord"),
+            (Lang::It, 'S') => Some("sud"),
+            (Lang::It, 'E') => Some("est"),
+            (Lang::It, 'W' | 'O') => Some("ovest"),
+            _ => None,
+        }
+    }
+
+    /// Whether `word`, in lower case, names a month, in the languages that write the first of
+    /// the month as an ordinal.
+    fn month(self, word: &str) -> bool {
+        let months: [&str; 12] = match self {
+            Lang::It => [
+                "gennaio",
+                "febbraio",
+                "marzo",
+                "aprile",
+                "maggio",
+                "giugno",
+                "luglio",
+                "agosto",
+                "settembre",
+                "ottobre",
+                "novembre",
+                "dicembre",
+            ],
+            Lang::Es => [
+                "enero",
+                "febrero",
+                "marzo",
+                "abril",
+                "mayo",
+                "junio",
+                "julio",
+                "agosto",
+                "septiembre",
+                "octubre",
+                "noviembre",
+                "diciembre",
+            ],
+            Lang::Pt => [
+                "janeiro",
+                "fevereiro",
+                "março",
+                "abril",
+                "maio",
+                "junho",
+                "julho",
+                "agosto",
+                "setembro",
+                "outubro",
+                "novembro",
+                "dezembro",
+            ],
+            _ => return false,
+        };
+        months.contains(&word) || (self == Lang::Es && word == "setiembre")
     }
 
     /// The spoken form of `c`, one of `×`, `÷`, `≤`, `≥`, `≠`, `≈`, `√`, `∞`, `∑` and `‰`: each
@@ -531,13 +575,6 @@ impl Lang {
                 "keer|gedeeld door|kleiner dan of gelijk aan|groter dan of gelijk aan|is niet gelijk aan|ongeveer|wortel van|oneindig|sigma|promille"
             }
             Lang::Ja => "かける|わる|以下|以上|ノットイコール|約|ルート|無限大|シグマ|パーミル",
-            Lang::Zh => "乘以|除以|小于等于|大于等于|不等于|约等于|根号|无穷大|西格玛|千分之",
-            Lang::Da => {
-                "gange|divideret med|mindre end eller lig med|større end eller lig med|ikke lig med|cirka|kvadratroden af|uendelig|sigma|promille"
-            }
-            Lang::Tr => {
-                "çarpı|bölü|küçük eşit|büyük eşit|eşit değil|yaklaşık|karekök|sonsuz|sigma|binde"
-            }
         };
         row.split('|').nth(i)
     }
@@ -574,13 +611,109 @@ impl Lang {
             (Lang::Nl, None) => format!("{n} sterren"),
             (Lang::Ja, Some(of)) => format!("{of}つ星のうち{n}つ"),
             (Lang::Ja, None) => format!("星{n}つ"),
-            (Lang::Zh, Some(of)) => format!("{n}星，满分{of}星"),
-            (Lang::Zh, None) => format!("{n}星"),
-            (Lang::Da, Some(of)) => format!("{n} ud af {of} stjerner"),
-            (Lang::Da, None) => format!("{n} stjerner"),
-            (Lang::Tr, Some(of)) => format!("{of} üzerinden {n} yıldız"),
-            (Lang::Tr, None) => format!("{n} yıldız"),
         }
+    }
+
+    /// The reading of a length unit raised to a power, `unit` written in letters and `n` the
+    /// power: "km²" is a square kilometre, "m³" a cubic metre, where "km in the second" says
+    /// nothing. `None` for the languages the serving stack reads, and where the form after a
+    /// number changes with the number (Polish).
+    pub(crate) fn area_unit(self, unit: &str, n: &str) -> Option<&'static str> {
+        let row: [&'static str; 7] = match self {
+            Lang::Sv => [
+                "kvadratmeter",
+                "kvadratkilometer",
+                "kvadratcentimeter",
+                "kvadratmillimeter",
+                "",
+                "kubikmeter",
+                "kubikcentimeter",
+            ],
+            Lang::No => [
+                "kvadratmeter",
+                "kvadratkilometer",
+                "kvadratcentimeter",
+                "kvadratmillimeter",
+                "",
+                "kubikkmeter",
+                "kubikkcentimeter",
+            ],
+            Lang::Fi => [
+                "neliömetriä",
+                "neliökilometriä",
+                "neliösenttimetriä",
+                "neliömillimetriä",
+                "",
+                "kuutiometriä",
+                "kuutiosenttimetriä",
+            ],
+            Lang::Nl => [
+                "vierkante meter",
+                "vierkante kilometer",
+                "vierkante centimeter",
+                "vierkante millimeter",
+                "vierkante mijl",
+                "kubieke meter",
+                "kubieke centimeter",
+            ],
+            Lang::It => [
+                "metri quadrati",
+                "chilometri quadrati",
+                "centimetri quadrati",
+                "millimetri quadrati",
+                "miglia quadrate",
+                "metri cubi",
+                "centimetri cubi",
+            ],
+            Lang::Ar => [
+                "متر مربع",
+                "كيلومتر مربع",
+                "سنتيمتر مربع",
+                "مليمتر مربع",
+                "ميل مربع",
+                "متر مكعب",
+                "سنتيمتر مكعب",
+            ],
+            Lang::Hi => [
+                "वर्ग मीटर",
+                "वर्ग किलोमीटर",
+                "वर्ग सेंटीमीटर",
+                "वर्ग मिलीमीटर",
+                "वर्ग मील",
+                "घन मीटर",
+                "घन सेंटीमीटर",
+            ],
+            Lang::Ja => [
+                "平方メートル",
+                "平方キロ",
+                "平方センチ",
+                "平方ミリ",
+                "平方マイル",
+                "立方メートル",
+                "立方センチ",
+            ],
+            Lang::Ko => [
+                "제곱미터",
+                "제곱킬로미터",
+                "제곱센티미터",
+                "제곱밀리미터",
+                "제곱마일",
+                "세제곱미터",
+                "세제곱센티미터",
+            ],
+            _ => return None,
+        };
+        let i = match (unit, n) {
+            ("m", "2") => 0,
+            ("km", "2") => 1,
+            ("cm", "2") => 2,
+            ("mm", "2") => 3,
+            ("mi", "2") => 4,
+            ("m", "3") => 5,
+            ("cm", "3") => 6,
+            _ => return None,
+        };
+        Some(row[i]).filter(|w| !w.is_empty())
     }
 
     fn power(self, n: &str) -> String {
@@ -624,15 +757,6 @@ impl Lang {
             (Lang::Nl, "3") => "tot de derde".into(),
             (Lang::Nl, n) => format!("tot de macht {n}"),
             (Lang::Ja, n) => format!("の{n}乗"),
-            (Lang::Zh, "2") => "的平方".into(),
-            (Lang::Zh, "3") => "的立方".into(),
-            (Lang::Zh, n) => format!("的{n}次方"),
-            (Lang::Da, "2") => "i anden".into(),
-            (Lang::Da, "3") => "i tredje".into(),
-            (Lang::Da, n) => format!("opløftet i {n}"),
-            (Lang::Tr, "2") => "kare".into(),
-            (Lang::Tr, "3") => "küp".into(),
-            (Lang::Tr, n) => format!("üzeri {n}"),
         }
     }
 
@@ -667,7 +791,7 @@ impl Lang {
             Lang::Fi => {
                 "alfa|beeta|gamma|delta|epsilon|zeeta|eeta|theeta|ioota|kappa|lambda|myy|nyy|ksii|omikron|pii|rhoo|sigma|tau|ypsilon|fii|khii|psii|oomega"
             }
-            Lang::No | Lang::Da => {
+            Lang::No => {
                 "alfa|beta|gamma|delta|epsilon|zeta|eta|theta|jota|kappa|lambda|my|ny|ksi|omikron|pi|rho|sigma|tau|ypsilon|fi|khi|psi|omega"
             }
             Lang::It => {
@@ -678,12 +802,6 @@ impl Lang {
             }
             Lang::Ja => {
                 "アルファ|ベータ|ガンマ|デルタ|イプシロン|ゼータ|イータ|シータ|イオタ|カッパ|ラムダ|ミュー|ニュー|クシー|オミクロン|パイ|ロー|シグマ|タウ|ウプシロン|ファイ|カイ|プサイ|オメガ"
-            }
-            Lang::Zh => {
-                "阿尔法|贝塔|伽马|德尔塔|艾普西隆|泽塔|伊塔|西塔|约塔|卡帕|拉姆达|缪|纽|克西|奥密克戎|派|柔|西格玛|陶|宇普西龙|斐|卡|普西|欧米伽"
-            }
-            Lang::Tr => {
-                "alfa|beta|gama|delta|epsilon|zeta|eta|teta|iota|kapa|lambda|mü|nü|ksi|omikron|pi|ro|sigma|tau|ipsilon|fi|ki|psi|omega"
             }
         };
         let name = names.split('|').nth(i)?;
@@ -702,7 +820,6 @@ impl Lang {
             // for these letters; a checkpoint that speaks the language must.
             Lang::It if "ìòÌÒ".contains(c) => None,
             Lang::Pl if "ąćęńśźżĄĆĘŃŚŹŻ".contains(c) => None,
-            Lang::Tr if "ğşİĞŞ".contains(c) => None,
             Lang::Ar
             | Lang::Hi
             | Lang::Ko
@@ -712,10 +829,7 @@ impl Lang {
             | Lang::No
             | Lang::It
             | Lang::Nl
-            | Lang::Ja
-            | Lang::Zh
-            | Lang::Da
-            | Lang::Tr => unaccented(c),
+            | Lang::Ja => unaccented(c),
         }
     }
 
@@ -730,11 +844,10 @@ impl Lang {
             Lang::Hi => "दशमलव",
             Lang::Ko => "점",
             Lang::Pl => "przecinek",
-            Lang::Sv | Lang::No | Lang::Nl | Lang::Da => "komma",
+            Lang::Sv | Lang::No | Lang::Nl => "komma",
             Lang::Fi => "pilkku",
             Lang::It => "virgola",
-            Lang::Ja | Lang::Zh => "点",
-            Lang::Tr => "virgül",
+            Lang::Ja => "点",
         }
     }
 }
@@ -898,6 +1011,20 @@ impl StringAppender {
     /// How many digits the number the text ends with has, when French can group thousands after
     /// it, "40" before "40 000": one to three digits, not starting with zero, and a word of their own
     /// that does not follow another number.
+    /// The letters the text ends with, the word a superscript is written after.
+    fn trailing_word(&self) -> String {
+        let n = self.buffer.iter().rev().take_while(|c| c.is_ascii_alphabetic()).count();
+        self.buffer[self.buffer.len() - n..].iter().collect()
+    }
+
+    /// Whether the word the text ends with follows a number, as a unit does: "40 km", "40km".
+    fn unit_after_number(&self) -> bool {
+        let n = self.buffer.iter().rev().take_while(|c| c.is_ascii_alphabetic()).count();
+        let before = &self.buffer[..self.buffer.len() - n];
+        let before = before.strip_suffix(&[' ']).unwrap_or(before);
+        before.last().is_some_and(char::is_ascii_digit)
+    }
+
     fn thousands_lead(&self) -> Option<usize> {
         let b = &self.buffer;
         let n = b.iter().rev().take_while(|c| c.is_ascii_digit()).count();
@@ -905,9 +1032,54 @@ impl StringAppender {
         let word_before = before.iter().rev().find(|c| !c.is_whitespace());
         ((1..=3).contains(&n)
             && b[b.len() - n] != '0'
-            && !before.last().is_some_and(|&c| c.is_alphanumeric() || ",.".contains(c))
+            && !before.last().is_some_and(|&c| c.is_alphanumeric() || ",.+".contains(c))
             && !word_before.is_some_and(char::is_ascii_digit))
         .then_some(n)
+    }
+
+    /// Whether the text ends with a word of plain digits, as "9" before the dash of "9–17" and
+    /// not "1/7" before the dash between two dates.
+    fn ends_with_plain_number(&self) -> bool {
+        let word = self.buffer.iter().rev().take_while(|c| !c.is_whitespace());
+        let mut any = false;
+        for c in word {
+            if !c.is_ascii_digit() {
+                return false;
+            }
+            any = true;
+        }
+        any
+    }
+
+    /// Whether the text ends with a decimal of a few digits, "4,2" or, in the languages that
+    /// mark decimals with a dot, "4.2", which may start a range.
+    fn ends_with_short_decimal(&self, lang: Lang) -> bool {
+        let point = match lang {
+            Lang::En | Lang::Ar | Lang::Hi | Lang::Ja | Lang::Ko => '.',
+            _ => ',',
+        };
+        let word: Vec<char> =
+            self.buffer.iter().rev().take_while(|c| !c.is_whitespace()).copied().collect();
+        // Read backwards, so the point's position is the number of decimals. Three after a comma
+        // are a thousand.
+        let most = if point == ',' { 2 } else { 3 };
+        let Some(decimals) = word.iter().position(|c| *c == point) else { return false };
+        (1..=most).contains(&decimals)
+            && (1..=3).contains(&(word.len() - decimals - 1))
+            && word.iter().enumerate().all(|(i, c)| i == decimals || c.is_ascii_digit())
+    }
+
+    /// Turn the minus of the number the text ends with into Korean "영하", below zero.
+    fn minus_to_below_zero(&mut self) {
+        let b = &self.buffer;
+        let n = b.iter().rev().take_while(|c| c.is_ascii_digit() || matches!(c, '.' | ',')).count();
+        let Some(minus) = b.len().checked_sub(n + 1) else { return };
+        if n == 0 || b[minus] != '-' || (minus > 0 && !b[minus - 1].is_whitespace()) {
+            return;
+        }
+        let number: Vec<char> = self.buffer.drain(minus..).skip(1).collect();
+        self.push_str("영하 ");
+        self.buffer.extend(number);
     }
 
     /// `word` as a word of its own, for a symbol read aloud.
@@ -955,6 +1127,50 @@ pub(crate) fn unaccented(c: char) -> Option<char> {
         }
     }
     None
+}
+
+/// The ASCII digit `c` stands for, when it is an Arabic-Indic, Persian, Devanagari or
+/// full-width digit.
+fn native_digit(c: char) -> Option<char> {
+    let zero = match c {
+        '٠'..='٩' => '٠',
+        '۰'..='۹' => '۰',
+        '०'..='९' => '०',
+        '０'..='９' => '０',
+        _ => return None,
+    };
+    char::from_u32('0' as u32 + (c as u32 - zero as u32))
+}
+
+/// The ASCII form of a full-width Latin letter or symbol, and the narrow yen and won signs.
+/// Full-width punctuation stays: the Japanese and Korean tokenizers have pieces for it.
+fn fullwidth(c: char) -> Option<char> {
+    match c {
+        'Ａ'..='Ｚ'
+        | 'ａ'..='ｚ'
+        | '＄'
+        | '％'
+        | '＋'
+        | '＝'
+        | '＠'
+        | '／'
+        | '＃'
+        | '＆'
+        | '＊'
+        | '－' => char::from_u32(c as u32 - 0xFEE0),
+        '￥' => Some('¥'),
+        '￦' => Some('₩'),
+        _ => None,
+    }
+}
+
+/// Whether one space and then an amount follow, as after the symbol of "€ 5,50": digits that
+/// do not run into a dash, which would make them a range.
+fn spaced_amount_follows(chars: &std::iter::Peekable<std::str::Chars<'_>>) -> bool {
+    let mut ahead = chars.clone();
+    ahead.next().is_some_and(char::is_whitespace)
+        && ahead.clone().next().is_some_and(|c| c.is_ascii_digit())
+        && ahead.find(|c| !c.is_ascii_digit()) != Some('-')
 }
 
 fn subscript(c: char) -> Option<char> {
@@ -1064,11 +1280,16 @@ fn is_single_quote(c: char) -> bool {
 /// Typographic quotes, dashes, bullets, arrows and emoji are dropped or folded to their ASCII
 /// equivalents; `@`, `+` and `=` are spelled out in `lang`; `;`, parentheses and a `:` with
 /// whitespace on either side become commas, which is how the model is asked to pause. A `:`
-/// between two non-space characters, as in `10:30`, is kept.
+/// between two non-space characters, as in `10:30`, is kept. One that ends the text is dropped
+/// instead, so the text ends on its last word.
 ///
 /// Then each word goes to the `rules`, and `@` and `+` are spelled out only in the words no rule
 /// claimed, since the email and phone rules read them.
 pub fn normalize_text(input: &str, lang: Lang, rules: Rules) -> String {
+    let per = (lang == Lang::Ja && rules.has("numbers")).then(|| japanese_per(input)).flatten();
+    let input = per.as_deref().unwrap_or(input);
+    let units = (lang == Lang::Ja && rules.has("numbers")).then(|| japanese_units(input)).flatten();
+    let input = units.as_deref().unwrap_or(input);
     let mut res = StringAppender::new();
     let mut chars = input.chars().peekable();
     let mut prev = None;
@@ -1091,7 +1312,7 @@ pub fn normalize_text(input: &str, lang: Lang, rules: Rules) -> String {
                 let half = chars.next_if_eq(&'½').is_some();
                 let n = match (half, lang) {
                     (false, _) => full.to_string(),
-                    (true, Lang::En | Lang::Ar | Lang::Hi | Lang::Ko | Lang::Ja | Lang::Zh) => {
+                    (true, Lang::En | Lang::Ar | Lang::Hi | Lang::Ko | Lang::Ja) => {
                         format!("{full}.5")
                     }
                     (true, _) => format!("{full},5"),
@@ -1110,22 +1331,68 @@ pub fn normalize_text(input: &str, lang: Lang, rules: Rules) -> String {
                     res.push_spoken(word);
                 }
             }
-            '°' => {
+            // Ordinals in Italian, Spanish and Portuguese, written with º and ª or, as often,
+            // with the degree sign: "il 1° reggimento", "la 1ª vez", "o 2º lugar".
+            '°' | 'º' | 'ª' if ordinal(lang, &res.buffer, c, chars.clone()).is_some() => {
+                if let Some((digits, word)) = ordinal(lang, &res.buffer, c, chars.clone()) {
+                    res.buffer.truncate(res.buffer.len() - digits);
+                    res.push_str(&word);
+                }
+            }
+            '°' | '℃' | '℉' => {
+                // Korean reads a temperature below zero as "영하 12 도", not "minus 12".
+                if lang == Lang::Ko {
+                    res.minus_to_below_zero();
+                }
                 res.push_spoken(lang.degrees(res.ends_with_one()));
-                let scale = match chars.peek() {
-                    Some('C') => Some("Celsius"),
-                    Some('F') => Some("Fahrenheit"),
+                // The scale letter, or Arabic's own markers; the languages that leave the
+                // scale unsaid still take the letter.
+                let scale = match (c, chars.peek()) {
+                    ('℃', _) | ('°', Some('C' | 'م')) => Some(lang.celsius()),
+                    ('℉', _) | ('°', Some('F' | 'ف')) => Some(lang.fahrenheit()),
                     _ => None,
                 };
                 let mut after = chars.clone();
-                after.next();
+                if c == '°' {
+                    after.next();
+                }
                 if let Some(scale) =
-                    scale.filter(|_| !after.peek().is_some_and(|c| c.is_alphanumeric()))
+                    scale.filter(|_| !after.peek().is_some_and(|c| c.is_ascii_alphanumeric()))
                 {
+                    if c == '°' {
+                        chars.next();
+                    }
+                    if let Some(scale) = scale {
+                        res.push_str(scale);
+                    }
+                } else if c == '°'
+                    && let Some(point) = chars.peek().and_then(|&p| lang.compass_point(p))
+                    && !after.peek().is_some_and(|c| c.is_ascii_alphanumeric())
+                {
+                    // A coordinate, "35°W": the point of the compass, not its letter.
                     chars.next();
-                    res.push_str(scale);
+                    res.push_str(point);
                 }
             }
+            // Digits of the other scripts, and full-width ones, as ASCII: the tokenizers have
+            // pieces for those alone.
+            c if native_digit(c).is_some() => res.push(native_digit(c).unwrap_or(c)),
+            '٫' => res.push('.'),
+            '٬' => res.push(','),
+            '٪' => res.push('%'),
+            // Bidirectional and byte-order marks say nothing aloud.
+            '\u{200E}'
+            | '\u{200F}'
+            | '\u{061C}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{FEFF}' => {}
+            // The minus sign, in the languages the serving stack does not read.
+            '−' if !matches!(lang, Lang::En | Lang::Fr | Lang::De | Lang::Es | Lang::Pt) => {
+                res.push('-')
+            }
+            c if fullwidth(c).is_some() => res.push(fullwidth(c).unwrap_or(c)),
+            '|' if lang == Lang::Hi => res.push('।'),
             c if lang.fold(c).is_some() => res.push(lang.fold(c).unwrap_or(c)),
             c if subscript(c).is_some() => res.push(subscript(c).unwrap_or(c)),
             c if superscript(c).is_some() => {
@@ -1134,29 +1401,51 @@ pub fn normalize_text(input: &str, lang: Lang, rules: Rules) -> String {
                     n.push(d);
                     chars.next();
                 }
-                if prev.is_some_and(|p: char| p.is_alphanumeric() || p == ')') {
+                let unit = res.trailing_word();
+                if let Some(area) = lang.area_unit(&unit, &n).filter(|_| res.unit_after_number()) {
+                    res.buffer.truncate(res.buffer.len() - unit.chars().count());
+                    res.push_str(area);
+                } else if prev.is_some_and(|p: char| p.is_alphanumeric() || p == ')') {
                     res.push_spoken(&lang.power(&n));
                 } else {
                     res.push_str(&n);
                 }
             }
             c if lang.greek(c).is_some() => res.push_spoken(&lang.greek(c).unwrap_or_default()),
-            '‰' if lang == Lang::Zh && res.buffer.last().is_some_and(char::is_ascii_digit) => {
-                let from = res.buffer.iter().rposition(|c| !c.is_ascii_digit() && *c != '.');
-                let n: String = res.buffer.drain(from.map_or(0, |i| i + 1)..).collect();
-                res.push_spoken(&format!("千分之{n}"));
-            }
             c if lang.symbol(c).is_some() => res.push_spoken(lang.symbol(c).unwrap_or_default()),
             '±' => res.push_spoken(lang.plus_minus()),
+            '&' if lang.ampersand().is_some()
+                && !(prev.is_some_and(|p| p.is_ascii_uppercase())
+                    && chars.peek().is_some_and(char::is_ascii_uppercase)) =>
+            {
+                res.push_spoken(lang.ampersand().unwrap_or_default())
+            }
+            '#' if lang.spells_number_sign() && chars.peek().is_some_and(char::is_ascii_digit) => {
+                res.push_spoken(lang.number_sign())
+            }
             '❤' | '♥' => {
                 chars.next_if_eq(&'\u{FE0F}');
                 res.push_spoken(lang.love());
+            }
+            // Between two numbers in Japanese, a range: the rules read the wave dash.
+            '~' if lang == Lang::Ja
+                && rules.has("numbers")
+                && prev.is_some_and(|p| p.is_ascii_digit())
+                && chars.peek().is_some_and(char::is_ascii_digit) =>
+            {
+                res.push('〜')
             }
             '~' if chars.peek().is_some_and(char::is_ascii_digit) => res.push_spoken(lang.about()),
             '*' if prev.is_none_or(char::is_whitespace)
                 && chars.peek().is_some_and(char::is_ascii_digit) =>
             {
                 res.push_spoken(lang.star())
+            }
+            // An en dash between two numbers is a range, which the numbers rule reads.
+            '–' if (res.ends_with_plain_number() || res.ends_with_short_decimal(lang))
+                && chars.peek().is_some_and(char::is_ascii_digit) =>
+            {
+                res.push('-')
             }
             // The two dashes below are not - (ascii 45) but similar unicode chars.
             '–' | '*' | '—' | '[' | ']' | '{' | '}' => res.push_whitespace(),
@@ -1173,9 +1462,20 @@ pub fn normalize_text(input: &str, lang: Lang, rules: Rules) -> String {
                 res.pop_whitespace();
                 res.push(c);
             }
-            // "40 000", "1 234,56": French groups thousands with a space, plain or non-breaking,
-            // which goes so that the numbers rule reads one number rather than two. Three groups
-            // of three digits are a code, as the digit runs of the numbers rule have it.
+            // "€ 5,50", "₹ 500": the symbol before the number and a space, as Dutch and Hindi
+            // write it, joins the number the same way. Not after a letter ("R$ 40", which has
+            // its own rule below), and not before a range, which the numbers rule reads.
+            c if rewrite::is_currency_symbol(c)
+                && !prev.is_some_and(|p| p.is_ascii_alphabetic())
+                && spaced_amount_follows(&chars) =>
+            {
+                res.push(c);
+                chars.next();
+            }
+            // "40 000", "1 234,56": French, Finnish, Swedish, Norwegian and Polish group thousands
+            // with a space, plain or non-breaking, which goes so that the numbers rule reads one
+            // number rather than two. Three groups of three digits are a code, as the digit runs
+            // of the numbers rule have it.
             c if c.is_whitespace()
                 && lang == Lang::Fr
                 && (res.buffer.len() == grouped
@@ -1186,6 +1486,14 @@ pub fn normalize_text(input: &str, lang: Lang, rules: Rules) -> String {
             {
                 grouped = res.buffer.len() + 3;
             }
+            // The other languages that space their thousands join a single group here, Dutch
+            // too, which may space them as well as point them. A number of two groups or more,
+            // a million and up, stays spaced for the numbers rule, which reads it as one number:
+            // joined, it would be a run of seven digits, which they read as a code.
+            c if c.is_whitespace()
+                && matches!(lang, Lang::Fi | Lang::Sv | Lang::No | Lang::Pl | Lang::Nl)
+                && res.thousands_lead().is_some()
+                && thousands_groups(chars.clone()) == 1 => {}
             c if c.is_whitespace()
                 && lang == Lang::Pt
                 && res.buffer.ends_with(&['R', '$'])
@@ -1200,10 +1508,27 @@ pub fn normalize_text(input: &str, lang: Lang, rules: Rules) -> String {
                 res.push_whitespace();
             }
             '=' => res.push_spoken(lang.special_chars().equals),
+            ':' if lang == Lang::Fi
+                && !prev.is_none_or(|p| p.is_alphabetic() || p.is_whitespace())
+                && chars.peek().is_some_and(|c| c.is_lowercase()) =>
+            {
+                while chars.next_if(|c| c.is_lowercase()).is_some() {}
+            }
             ':' if !prev.is_none_or(char::is_whitespace)
                 && !chars.peek().is_none_or(|c| c.is_whitespace()) =>
             {
                 res.push(':')
+            }
+            // The original spelling Korean gives in brackets after a transliterated name,
+            // "바스코 다 가마(Vasco da Gama)", "다에시(ISIL)", is not read: a reader skips it, and
+            // read aloud it says the name twice.
+            '(' if lang == Lang::Ko
+                && prev.is_some_and(|p| ('가'..='힣').contains(&p))
+                && latin_gloss(chars.clone()).is_some() =>
+            {
+                for _ in 0..latin_gloss(chars.clone()).unwrap_or(0) {
+                    chars.next();
+                }
             }
             ';' | ':' | '(' | ')' => {
                 res.pop_whitespace();
@@ -1220,10 +1545,195 @@ pub fn normalize_text(input: &str, lang: Lang, rules: Rules) -> String {
         }
         prev = Some(c);
     }
-    let text = res.into_string();
+    // A bracket, semicolon or colon that ends the text became a comma above. Drop it, so the
+    // text ends on its last word and the prompt closes it with a full stop: a text left ending on
+    // a comma can keep the model talking after it.
+    let mut text = res.into_string();
+    if text.ends_with(',') {
+        text.pop();
+        text.truncate(text.trim_end().len());
+    }
     let text = rewrite::rewrite_text(&text, lang, rules, |w| spell_symbols(w, lang, rules));
     let text = strip_closing_quote(&text);
-    if lang == Lang::Ja { space_chars(text) } else { text.to_string() }
+    match lang {
+        Lang::Ja if rules.has("numbers") => space_chars(&kanji_numbers(text)),
+        Lang::Ja => space_chars(text),
+        _ => text.to_string(),
+    }
+}
+
+/// Japanese units after a number read as they are said: "160 km" and "90kg" as キロ, "35 mm" as
+/// ミリ, "5 cm" as センチ. The unit written out in katakana, キロメートル, stays as written, and a
+/// unit with a power, "mm2", is left to the area rule.
+fn japanese_units(text: &str) -> Option<String> {
+    const UNITS: &[(&str, &str)] =
+        &[("km", "キロ"), ("kg", "キロ"), ("mm", "ミリ"), ("cm", "センチ")];
+    let mut out = String::with_capacity(text.len());
+    let mut changed = false;
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        let after_digit = out.trim_end_matches(' ').ends_with(|c: char| c.is_ascii_digit());
+        let unit = UNITS.iter().find(|(u, _)| {
+            rest.strip_prefix(u)
+                .is_some_and(|after| !after.starts_with(|c: char| c.is_ascii_alphanumeric()))
+        });
+        match unit {
+            Some((u, read)) if after_digit && !out.ends_with(|c: char| c.is_ascii_alphabetic()) => {
+                out.truncate(out.trim_end_matches(' ').len());
+                out.push_str(read);
+                rest = &rest[u.len()..];
+                changed = true;
+            }
+            _ => {
+                out.push(c);
+                rest = &rest[c.len_utf8()..];
+            }
+        }
+    }
+    changed.then_some(out)
+}
+
+/// Japanese numbers in kanji, "1884年" as "千八百八十四年", "123万4567" as "百二十三万四千五百六十七":
+/// the model reads some digits wrong, an 8 most of all, and kanji numerals right. A run of
+/// digits next to a Latin letter, after a number sign, inside a decimal or grouped number the
+/// rules left as written, or with a leading zero stays as it is.
+fn kanji_numbers(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < chars.len() {
+        if !chars[i].is_ascii_digit() {
+            out.push(chars[i]);
+            i += 1;
+            continue;
+        }
+        let end = i + chars[i..].iter().take_while(|c| c.is_ascii_digit()).count();
+        let run: String = chars[i..end].iter().collect();
+        let joined = |at: Option<usize>, next: Option<usize>| {
+            at.and_then(|k| chars.get(k)).is_some_and(|&c| {
+                c.is_ascii_alphabetic()
+                    || (matches!(c, '.' | ',')
+                        && next.and_then(|k| chars.get(k)).is_some_and(char::is_ascii_digit))
+            })
+        };
+        let kept = joined(i.checked_sub(1), i.checked_sub(2))
+            || chars[..i].iter().rev().find(|c| **c != ' ') == Some(&'#')
+            || joined(Some(end), Some(end + 1))
+            || (run.len() > 1 && run.starts_with('0'));
+        match run.parse::<u64>().ok().filter(|n| !kept && *n < 10_000_000_000_000_000) {
+            Some(n) => out.push_str(&kanji(n)),
+            None => out.push_str(&run),
+        }
+        i = end;
+    }
+    out
+}
+
+/// `n` in kanji numerals, below ten thousand trillion: "千八百八十四", "百二十三万四千五百六十七".
+fn kanji(n: u64) -> String {
+    const DIGITS: [&str; 10] = ["零", "一", "二", "三", "四", "五", "六", "七", "八", "九"];
+    let below_10000 = |mut n: u64| {
+        let mut s = String::new();
+        for (value, unit) in [(1000, "千"), (100, "百"), (10, "十")] {
+            let q = n / value;
+            n %= value;
+            if q > 1 {
+                s.push_str(DIGITS[q as usize]);
+            }
+            if q > 0 {
+                s.push_str(unit);
+            }
+        }
+        if n > 0 {
+            s.push_str(DIGITS[n as usize]);
+        }
+        s
+    };
+    if n == 0 {
+        return DIGITS[0].to_string();
+    }
+    let mut s = String::new();
+    let mut n = n;
+    for (value, unit) in [(1_000_000_000_000, "兆"), (100_000_000, "億"), (10_000, "万")] {
+        let q = n / value;
+        n %= value;
+        if q > 0 {
+            s.push_str(&below_10000(q));
+            s.push_str(unit);
+        }
+    }
+    s.push_str(&below_10000(n));
+    s
+}
+
+/// Japanese speeds and rates read with 毎, "per": "12.8 km/秒" becomes "12.8 キロ毎秒",
+/// "8マイル/時" "8マイル毎時". A slash between a unit of length and one of time, with spaces or
+/// without; `None` when there is none.
+fn japanese_per(text: &str) -> Option<String> {
+    const UNITS: &[(&str, &str)] = &[
+        ("km", "キロ"),
+        ("cm", "センチ"),
+        ("mm", "ミリ"),
+        ("m", "メートル"),
+        ("mi", "マイル"),
+        ("キロメートル", "キロメートル"),
+        ("メートル", "メートル"),
+        ("キロ", "キロ"),
+        ("マイル", "マイル"),
+        ("ノット", "ノット"),
+    ];
+    const TIMES: &[(&str, &str)] = &[
+        ("時間", "時"),
+        ("秒", "秒"),
+        ("分", "分"),
+        ("時", "時"),
+        ("日", "日"),
+        ("s", "秒"),
+        ("h", "時"),
+    ];
+    if !text.contains(['/', '／']) {
+        return None;
+    }
+    let mut out = String::new();
+    let mut rest = text;
+    let mut changed = false;
+    while let Some(at) = rest.find(['/', '／']) {
+        let slash = rest[at..].chars().next().map_or(1, char::len_utf8);
+        let left = rest[..at].trim_end_matches(' ');
+        let right = rest[at + slash..].trim_start_matches(' ');
+        let unit = UNITS.iter().find(|(u, _)| {
+            left.strip_suffix(u).is_some_and(|before| {
+                let ascii = u.is_ascii();
+                !before.ends_with(|c: char| {
+                    if ascii { c.is_ascii_alphabetic() } else { ('ァ'..='ヿ').contains(&c) }
+                })
+            })
+        });
+        let time = TIMES.iter().find(|(t, _)| {
+            right.strip_prefix(t).is_some_and(|after| {
+                !(t.is_ascii() && after.starts_with(|c: char| c.is_ascii_alphanumeric()))
+            })
+        });
+        match (unit, time) {
+            (Some((u, uread)), Some((t, tread))) => {
+                out.push_str(&left[..left.len() - u.len()]);
+                if out.ends_with(|c: char| c.is_ascii_digit()) {
+                    out.push(' ');
+                }
+                out.push_str(uread);
+                out.push('毎');
+                out.push_str(tread);
+                rest = &right[t.len()..];
+                changed = true;
+            }
+            _ => {
+                out.push_str(&rest[..at + slash]);
+                rest = &rest[at + slash..];
+            }
+        }
+    }
+    out.push_str(rest);
+    changed.then_some(out)
 }
 
 /// The topic particle Korean reads `=` as, 은 after a syllable ending on a consonant and 는 after
@@ -1244,21 +1754,142 @@ fn korean_topic_particle(before: Option<&char>) -> &'static str {
 fn space_chars(text: &str) -> String {
     let mut out = String::new();
     let mut run = false;
-    for c in text.chars() {
+    let chars: Vec<char> = text.chars().collect();
+    for (i, &c) in chars.iter().enumerate() {
         if c.is_whitespace() {
             run = false;
             continue;
         }
-        if !(run && c.is_ascii_alphanumeric()) && !out.is_empty() {
+        // A point or comma between two digits stays in the run: "2.5", "1,500".
+        let joins = run
+            && (c.is_ascii_alphanumeric()
+                || (matches!(c, '.' | ',')
+                    && chars.get(i.wrapping_sub(1)).is_some_and(char::is_ascii_digit)
+                    && chars.get(i + 1).is_some_and(char::is_ascii_digit)));
+        if !joins && !out.is_empty() {
             out.push(' ');
         }
         out.push(c);
-        run = c.is_ascii_alphanumeric();
+        run = joins || c.is_ascii_alphanumeric();
     }
     if out.chars().last().is_some_and(char::is_alphanumeric) {
         out.push_str(" 。");
     }
     out
+}
+
+/// The ordinal of the number `text` ends with, one to ten, which the sign `sign` after it marks
+/// in Italian, Spanish and Portuguese, and how many characters it replaces. `ª` is always the
+/// feminine ordinal. `º` and `°`, which is often written for it, are the ordinal only after an
+/// article and before a word ("il 1° reggimento", "las 3º plazas"), the article giving its
+/// gender and number, or on the first of a month ("1° maggio", "1º de mayo"); elsewhere they
+/// are degrees. Spanish shortens "primero" and "tercero" before a noun: "el 1º puesto" is "el
+/// primer puesto", "el 1º de mayo" "el primero de mayo".
+fn ordinal(
+    lang: Lang,
+    text: &[char],
+    sign: char,
+    after: impl Iterator<Item = char>,
+) -> Option<(usize, String)> {
+    const STEMS: [[&str; 10]; 3] = [
+        ["prim", "second", "terz", "quart", "quint", "sest", "settim", "ottav", "non", "decim"],
+        [
+            "primer", "segund", "tercer", "cuart", "quint", "sext", "séptim", "octav", "noven",
+            "décim",
+        ],
+        [
+            "primeir", "segund", "terceir", "quart", "quint", "sext", "sétim", "oitav", "non",
+            "décim",
+        ],
+    ];
+    let stems = match lang {
+        Lang::It => &STEMS[0],
+        Lang::Es => &STEMS[1],
+        Lang::Pt => &STEMS[2],
+        _ => return None,
+    };
+    // "1.º", as Spanish and Portuguese spell it.
+    let dot = usize::from(sign != '°' && lang != Lang::It && text.last() == Some(&'.'));
+    let text = &text[..text.len() - dot];
+    let digits = text.iter().rev().take_while(|c| c.is_ascii_digit()).count();
+    let n: usize = text[text.len() - digits..].iter().collect::<String>().parse().ok()?;
+    let stem = stems.get(n.checked_sub(1)?)?;
+    let before: String = text[..text.len() - digits].iter().collect();
+    if before.ends_with(|c: char| !c.is_whitespace()) && !before.ends_with('\'') {
+        return None;
+    }
+    let article = before.strip_suffix(' ').unwrap_or(&before).rsplit(' ').next()?.to_lowercase();
+    let after: String = after.take(32).collect();
+    // "1ºs", a plural mark glued to the sign: left as written.
+    if after.starts_with(char::is_alphabetic) && sign != '°' {
+        return None;
+    }
+    let mut words = after.split(|c: char| !c.is_alphabetic()).filter(|w| !w.is_empty());
+    let next = after.trim_start().starts_with(char::is_alphabetic).then(|| words.next()).flatten();
+    let month = |w: Option<&str>| w.is_some_and(|w| lang.month(&w.to_lowercase()));
+    let first_of_month = n == 1
+        && sign != 'ª'
+        && match lang {
+            Lang::It => month(next),
+            _ => next == Some("de") && month(words.next()),
+        };
+    // Masculine or feminine, singular or plural.
+    let (feminine, plural) = match (lang, article.as_str()) {
+        (
+            Lang::It,
+            "il" | "lo" | "l'" | "al" | "del" | "nel" | "dal" | "sul" | "allo" | "dello",
+        )
+        | (Lang::It, "nello" | "dallo" | "sullo" | "un" | "uno")
+        | (Lang::Es, "el" | "del" | "al" | "un")
+        | (Lang::Pt, "o" | "do" | "no" | "ao" | "pelo" | "um" | "dum" | "num") => (false, false),
+        (Lang::It, "la" | "alla" | "della" | "nella" | "dalla" | "sulla" | "una")
+        | (Lang::Es, "la" | "una")
+        | (Lang::Pt, "a" | "da" | "na" | "à" | "pela" | "uma" | "duma" | "numa") => (true, false),
+        (Lang::It, "i" | "gli" | "ai" | "dei" | "nei" | "dai" | "sui" | "agli" | "degli")
+        | (Lang::It, "negli")
+        | (Lang::Es, "los" | "unos")
+        | (Lang::Pt, "os" | "dos" | "nos" | "aos" | "pelos") => (false, true),
+        (Lang::It, "le" | "alle" | "delle" | "nelle" | "dalle" | "sulle")
+        | (Lang::Es, "las" | "unas")
+        | (Lang::Pt, "as" | "das" | "nas" | "às" | "pelas") => (true, true),
+        _ if sign == 'ª' => (true, false),
+        _ if first_of_month => (false, false),
+        _ => return None,
+    };
+    if sign != 'ª' && !first_of_month && !next.is_some_and(|w| w.starts_with(char::is_lowercase)) {
+        return None;
+    }
+    let ending = match (lang, feminine, plural) {
+        (_, false, false) => "o",
+        (_, true, false) => "a",
+        (Lang::It, false, true) => "i",
+        (Lang::It, true, true) => "e",
+        (_, false, true) => "os",
+        (_, true, true) => "as",
+    };
+    // Spanish "primer" and "tercer" before a noun, not before "de" or "y".
+    let short = lang == Lang::Es
+        && !feminine
+        && !plural
+        && matches!(n, 1 | 3)
+        && next.is_some_and(|w| !matches!(w, "de" | "del" | "y" | "e" | "o" | "u"));
+    let word = if short { stem.to_string() } else { format!("{stem}{ending}") };
+    Some((digits + dot, word))
+}
+
+/// How many characters a Latin gloss in brackets takes, its closing bracket included: letters,
+/// spaces and the marks of a name ("N. Wayne Hale Jr.", "Saint-Saens"), no digits.
+fn latin_gloss(chars: impl Iterator<Item = char>) -> Option<usize> {
+    let mut letters = false;
+    for (i, c) in chars.take(80).enumerate() {
+        match c {
+            ')' => return letters.then_some(i + 1),
+            c if c.is_ascii_alphabetic() => letters = true,
+            ' ' | '.' | '-' | '\'' | '&' => {}
+            _ => return None,
+        }
+    }
+    None
 }
 
 /// How many groups of exactly three digits, each but the first after a space, `chars` starts
@@ -1294,7 +1925,7 @@ fn strip_closing_quote(text: &str) -> &str {
 /// 20", as it would had the character pass spelled the `+`. A slash between words ("and/or") is
 /// read as a pause rather than as "slash".
 fn spell_symbols(word: &str, lang: Lang, rules: Rules) -> String {
-    if let Some(text) = split_slash(word) {
+    if let Some(text) = split_slash(word, lang) {
         let words =
             text.split(' ').map(|w| rewrite_word(w, lang, rules).unwrap_or_else(|| w.into()));
         return words.collect::<Vec<_>>().join(" ");
@@ -1324,12 +1955,16 @@ const SLASH_UNITS: &[&str] = &[
 /// `word` with each slash replaced by a space, when every part it separates is a word of two
 /// letters or more and not a unit; `None` otherwise, which leaves "c/o", "km/h", "mg/kg", dates
 /// and fractions alone.
-fn split_slash(word: &str) -> Option<String> {
+fn split_slash(word: &str, lang: Lang) -> Option<String> {
     let body = word.trim_end_matches(|c: char| c.is_ascii_punctuation() && c != '/');
     let parts: Vec<&str> = body.split('/').collect();
     let wordlike = |p: &&str| {
         p.chars().count() >= 2 && p.chars().all(char::is_alphabetic) && !SLASH_UNITS.contains(p)
     };
+    // Italian "e/o", "and/or", is two words of one letter that still read as words.
+    if lang == Lang::It && body.eq_ignore_ascii_case("e/o") {
+        return Some(format!("{} {}{}", &body[..1], &body[2..], &word[body.len()..]));
+    }
     (parts.len() > 1 && parts.iter().all(wordlike))
         .then(|| format!("{}{}", parts.join(" "), &word[body.len()..]))
 }
@@ -1374,10 +2009,13 @@ mod tests {
             ("a;b:c", "a, b:c"),
             ("time: 10:30", "time, 10:30"),
             ("a :b", "a, b"),
-            ("note:", "note,"),
+            ("note:", "note"),
             (":start", ", start"),
             ("; leading", ", leading"),
-            ("hello (world)", "hello, world,"),
+            // One that ends the text is dropped, so the prompt closes the text with a full stop.
+            ("hello (world)", "hello, world"),
+            ("audio and video editing, etc.)", "audio and video editing, etc"),
+            ("the novice Nicklas Backstrom;", "the novice Nicklas Backstrom"),
             // Surrounding whitespace is absorbed into the comma replacement.
             ("foo ; bar  :  baz", "foo, bar, baz"),
             // Runs of ASCII and non-ASCII whitespace collapse to a single space,
@@ -1415,16 +2053,10 @@ mod tests {
         assert_eq!(normalize_text("1+1=2", Lang::Es, Rules::DEFAULT), "1 mas 1 igual 2");
         assert_eq!(normalize_text("1+1=2", Lang::Pt, Rules::DEFAULT), "1 mais 1 igual 2");
         assert_eq!(normalize_text("a@b", Lang::It, Rules::DEFAULT), "a chiocciola b");
-        assert_eq!(normalize_text("1+1=2", Lang::Tr, Rules::DEFAULT), "1 artı 1 eşittir 2");
         assert_eq!(normalize_text("1+1=2", Lang::Ko, Rules::DEFAULT), "1 플러스 1은 2");
         assert_eq!(normalize_text("2 + 2 = 4", Lang::Ko, Rules::DEFAULT), "2 플러스 2는 4");
         assert_eq!(normalize_text("x=y, n=값", Lang::Ko, Rules::DEFAULT), "x는 y, n은 값");
         assert_eq!(normalize_text("값=3, 나=4", Lang::Ko, Rules::DEFAULT), "값은 3, 나는 4");
-        assert_eq!(normalize_text("α, β, π", Lang::Zh, Rules::DEFAULT), "阿尔法, 贝塔, 派");
-        assert_eq!(
-            normalize_text("5‰, 2.5‰, ‰", Lang::Zh, Rules::DEFAULT),
-            "千分之5, 千分之2.5, 千分之"
-        );
         assert_eq!(normalize_text("Δ, ρ, π", Lang::Fi, Rules::DEFAULT), "delta, rhoo, pii");
         assert_eq!(normalize_text("π, Ω", Lang::It, Rules::DEFAULT), "pi greco, omega");
         assert_eq!(normalize_text("π≈3", Lang::De, Rules::DEFAULT), "Pi ungefähr 3");
@@ -1435,11 +2067,11 @@ mod tests {
         }
         assert_eq!(
             normalize_text("1+1=2", Lang::Ja, Rules::DEFAULT),
-            "1 プ ラ ス 1 イ コ ー ル 2 。"
+            "一 プ ラ ス 一 イ コ ー ル 二 。"
         );
         assert_eq!(
             normalize_text("★★★★☆ α", Lang::Ja, Rules::DEFAULT),
-            "5 つ 星 の う ち 4 つ ア ル フ ァ 。"
+            "五 つ 星 の う ち 四 つ ア ル フ ァ 。"
         );
         for &lang in Lang::ALL {
             for c in "×÷≤≥≠≈√∞∑‰".chars() {
@@ -1448,34 +2080,204 @@ mod tests {
         }
     }
 
-    /// The languages without rules get the character pass alone, whatever rules are asked for,
-    /// and keep the letters of their own the five with rules fold.
+    /// The rules read every language, and without them the character pass runs alone.
     #[test]
-    fn languages_without_rules_get_the_character_pass() {
-        let it = |text| normalize_text(text, Lang::It, Rules::ALL);
+    fn rules_read_every_language_and_none_leaves_the_character_pass() {
+        assert_eq!(rewrite_word("1234", Lang::Nl, Rules::ALL).as_deref(), Some("duizend 234"));
+        let it = |text| normalize_text(text, Lang::It, Rules::NONE);
         assert_eq!(
             it("Costa $1,234.56, ~5 ★★★☆☆ e 3²."),
             "Costa $1,234.56, circa 5 3 stelle su 5 e 3 al quadrato."
         );
-        assert_eq!(
-            it("jane@x.it, N°5 a 20°C"),
-            "jane chiocciola x.it, Numero 5 a 20 gradi Celsius"
-        );
+        assert_eq!(it("jane@x.it, N°5 a 20°C"), "jane chiocciola x.it, Numero 5 a 20 gradi");
         assert_eq!(it("Così è più bello, ťuk"), "Così è più bello, tuk");
         assert_eq!(normalize_text("Źle, więc", Lang::Pl, Rules::DEFAULT), "Źle, więc");
         assert_eq!(normalize_text("Źle, więc", Lang::En, Rules::DEFAULT), "Zle, wiec");
-        assert_eq!(
-            normalize_text("Işık, ağaç, İzmir", Lang::Tr, Rules::DEFAULT),
-            "Işık, ağaç, İzmir"
-        );
         assert_eq!(
             normalize_text("Işık, ağaç, İzmir", Lang::En, Rules::DEFAULT),
             "Isık, agaç, Izmir"
         );
         assert_eq!(normalize_text("n°5", Lang::Ar, Rules::DEFAULT), "رقم 5");
         assert_eq!(normalize_text("N°5", Lang::Ar, Rules::DEFAULT), "رقم 5");
-        assert_eq!(rewrite_word("1234", Lang::Nl, Rules::ALL), None);
-        assert!(!Lang::Nl.has_rules() && Lang::Pt.has_rules());
+    }
+
+    /// The digits of the other scripts, full-width forms, the bidirectional marks and the
+    /// separators that come with them, as the tokenizers have pieces for ASCII alone.
+    #[test]
+    fn the_other_scripts_digits_and_symbols_fold_to_ascii() {
+        let none = |text, lang| normalize_text(text, lang, Rules::NONE);
+        assert_eq!(none("الرقم ٣٤ و ١٢٫٥٪ و ۱۲", Lang::Ar), "الرقم 34 و 12.5% و 12");
+        assert_eq!(none("\u{200F}مرحبا\u{200E} بك\u{061C}", Lang::Ar), "مرحبا بك");
+        assert_eq!(none("१२ लड़के आए।", Lang::Hi), "12 लड़के आए।");
+        assert_eq!(none("वह गया| फिर सो गया|", Lang::Hi), "वह गया। फिर सो गया।");
+        assert_eq!(none("１２人が来ました。", Lang::Ja), "12 人 が 来 ま し た 。");
+        assert_eq!(none("ＡＢＣ１２３と５０％", Lang::Ja), "ABC123 と 50 %");
+        assert_eq!(none("￥１５００", Lang::Ja), "¥ 1500 。");
+        assert_eq!(none("−5 °C", Lang::Fi), "-5 astetta");
+        assert_eq!(none("−12 °C:een", Lang::Fi), "-12 astetta");
+        assert_eq!(none("15 %:n alennus, 22:n", Lang::Fi), "15 % alennus, 22");
+        assert_eq!(none("-3,5 °C", Lang::Pl), "-3,5 stopni Celsjusza");
+        assert_eq!(none("-12°C까지", Lang::Ko), "영하 12 도 까지");
+        assert_eq!(none("기온은 -3.5°C입니다", Lang::Ko), "기온은 영하 3.5 도 입니다");
+        assert_eq!(none("2-3°C", Lang::Ko), "2-3 도");
+        assert_eq!(none("36.8℃でした", Lang::Ja), "36.8 度 で し た 。");
+        assert_eq!(none("-12°م", Lang::Ar), "-12 درجات مئوية");
+        assert_eq!(none("21°C", Lang::Hi), "21 डिग्री सेल्सियस");
+        assert_eq!(none("21°C", Lang::En), "21 degrees Celsius");
+        assert_eq!(none("R&D, #1", Lang::Sv), "R&D, nummer 1");
+        assert_eq!(none("Tom & Jerry", Lang::Sv), "Tom och Jerry");
+        assert_eq!(none("Tom & Jerry #1", Lang::En), "Tom & Jerry #1");
+        // A decimal stays one run in Japanese.
+        assert_eq!(none("重さは2.5キロです。", Lang::Ja), "重 さ は 2.5 キ ロ で す 。");
+        assert_eq!(none("1,500円", Lang::Ja), "1,500 円 。");
+        assert_eq!(none("町でNo.1の店", Lang::Ja), "町 で No . 1 の 店 。");
+        assert_eq!(none("1/7–30/9 ja 9–17", Lang::Sv), "1/7 30/9 ja 9-17");
+    }
+
+    /// The new languages' rules at work on whole texts: spaced thousands joined, a currency
+    /// symbol before a spaced amount joined, en-dash ranges, and the spans around a number.
+    #[test]
+    fn the_new_languages_read_sentences() {
+        let cases = [
+            (Lang::No, "Den trakk 5 000 000 besøkende.", "Den trakk 5 millioner besøkende."),
+            (Lang::Sv, "Det bor 12 345 678 här.", "Det bor 12 miljoner 345 tusen 678 här."),
+            (Lang::Nl, "Het kost 5 000 000 euro.", "Het kost 5 miljoen euro."),
+            (Lang::Nl, "Het kost 5 000 euro.", "Het kost 5 duizend euro."),
+            (Lang::No, "Ring 71 002 4489 nå.", "Ring sju en, null null to, fire fire åtte ni nå."),
+            (
+                Lang::No,
+                "Arealet er 207 km² og 5 m³.",
+                "Arealet er 207 kvadratkilometer og 5 kubikkmeter.",
+            ),
+            (Lang::No, "Formelen er x².", "Formelen er x i andre."),
+            (Lang::Nl, "Het is 9174 mi2 groot.", "Het is 9 duizend 174 vierkante mijl groot."),
+            (
+                Lang::Sv,
+                "Byggt ca 500 f.Kr., t.ex. i Rom osv.",
+                "Byggt cirka 500 före Kristus, till exempel i Rom och så vidare.",
+            ),
+            (
+                Lang::No,
+                "Bygd f.eks. i Roma, bl.a. der.",
+                "Bygd for eksempel i Roma, blant annet der.",
+            ),
+            (
+                Lang::It,
+                "il 1° e la 3° volta, a 45° rispetto",
+                "il primo e la terza volta, a 45 gradi rispetto",
+            ),
+            (
+                Lang::It,
+                "La 1ª volta, il 1° maggio, i 2° posti, 1º gennaio, a 4,2–3,9 metri.",
+                "La prima volta, il primo maggio, i secondi posti, primo gennaio, a 4 virgola 2 a 3 virgola 9 metri.",
+            ),
+            (
+                Lang::Es,
+                "El 1º puesto, el 1.º de mayo, la 3ª vez, los 2° lugares, 1° de enero, hace 1° y 30° de latitud.",
+                "El primer puesto, el primero de mayo, la tercera vez, los segundos lugares, primero de enero, hace 1 grado y 30 grados de latitud.",
+            ),
+            (
+                Lang::Pt,
+                "O 1º lugar, a 2ª vez, as 3° colocadas, 1º de maio, os 1ºs.",
+                "O primeiro lugar, a segunda vez, as terceiras colocadas, primeiro de maio, os 1ºs.",
+            ),
+            (
+                Lang::Sv,
+                "Från 4,2–3,9 miljoner år sedan.",
+                "Från 4 komma 2 till 3 komma 9 miljoner år sedan.",
+            ),
+            (
+                Lang::En,
+                "It took 4.2–3.9 million years.",
+                "It took 4 point 2 to 3 point 9 million years.",
+            ),
+            (Lang::Ar, "يسكن 1100 شخص فى المدينة.", "يسكن ألف و 100 شخص في المدينة."),
+            (
+                Lang::Ko,
+                "바스코 다 가마(Vasco da Gama)는 100피트(30 m) 갔다.",
+                "바스코 다 가마는 100피트, 30 m, 갔다.",
+            ),
+            (Lang::Ja, "約12.8 km/秒で", "約 十 二 点 八 キ ロ 毎 秒 で 。"),
+            (
+                Lang::Fi,
+                "Budjetti on 1 234 567 euroa.",
+                "Budjetti on miljoona 234 tuhatta 567 euroa.",
+            ),
+            (Lang::Fi, "Hinta on 5,99 €.", "Hinta on 5 euroa 99 senttiä."),
+            (Lang::Fi, "Kokous on klo 10.30.", "Kokous on klo 10.30."),
+            (Lang::Sv, "Det bor 12 345 personer där.", "Det bor 12 tusen 345 personer där."),
+            (Lang::Sv, "Priset är 5,99 kr.", "Priset är 5 kronor och 99 öre."),
+            (Lang::Sv, "Öppet 20–25 maj.", "Öppet tjugonde till tjugofemte maj."),
+            (
+                Lang::No,
+                "Budsjettet er 1 234 567 kroner.",
+                "Budsjettet er en million 234 tusen 567 kroner.",
+            ),
+            (Lang::Pl, "Mieszka tam 12 345 osób.", "Mieszka tam 12 tysięcy 345 osób."),
+            (Lang::Pl, "To kosztuje 5,99 zł.", "To kosztuje 5 złotych 99 groszy."),
+            (
+                Lang::Pl,
+                "Zadzwoń pod +48 123 456 789.",
+                "Zadzwoń pod plus cztery osiem, jeden dwa trzy, cztery pięć sześć, siedem osiem dziewięć.",
+            ),
+            (
+                Lang::It,
+                "Il bilancio è di 1.234.567 euro.",
+                "Il bilancio è di 1 milione 234 mila 567 euro.",
+            ),
+            (Lang::It, "Costa €5.", "Costa 5 euro."),
+            (Lang::It, "A est del 35°W e a 20°N.", "A est del 35 gradi ovest e a 20 gradi nord."),
+            (
+                Lang::It,
+                "Il fuso è 30°E, oltre i 30°C.",
+                "Il fuso è 30 gradi est, oltre i 30 gradi.",
+            ),
+            (Lang::It, "In formato cartaceo e/o online.", "In formato cartaceo e o online."),
+            (Lang::It, "Andò a St. Louis, nel Missouri.", "Andò a Saint Louis, nel Missouri."),
+            (Lang::Nl, "Het kost € 5,50.", "Het kost 5 euro 50."),
+            (Lang::Nl, "Er wonen 70449 mensen.", "Er wonen 70 duizend 449 mensen."),
+            (Lang::Hi, "इसकी कीमत ₹ 500 है।", "इसकी कीमत पाँच सौ रुपये है।"),
+            (Lang::Hi, "बजट 1.5 लाख रुपये है।", "बजट डेढ़ लाख रुपये है।"),
+            (Lang::Hi, "बैठक सुबह 11.30 बजे है।", "बैठक सुबह साढ़े ग्यारह बजे है।"),
+            (Lang::Hi, "कुल 12,34,567 लोग आए।", "कुल बारह लाख चौंतीस हजार पाँच सौ सड़सठ लोग आए।"),
+            (Lang::Hi, "ऑर्डर नंबर 48213907 है।", "ऑर्डर नंबर चार आठ दो एक तीन नौ शून्य सात है।"),
+            (Lang::No, "Ordre 48213907 sendes.", "Ordre fire åtte to en tre ni null sju sendes."),
+            (Lang::No, "Sak nr. 4471 er lukket.", "Sak nr. 4471 er lukket."),
+            (Lang::Nl, "Het ref.nr. is 4471.", "Het ref.nr. is 4 duizend 471."),
+            (Lang::Pl, "Są m.in. psy.", "Są m.in. psy."),
+            (Lang::It, "Visita rai.it.", "Visita rai punto i ti."),
+            (Lang::Ko, "번호는 48213907입니다.", "번호는 사 팔 이 일 삼 구 공 칠 입니다."),
+            (Lang::Ja, "バグ#2093", "バ グ # 2093 。"),
+            (Lang::Hi, "5G तकनीक और 3D प्रिंटिंग।", "5G तकनीक और 3D प्रिंटिंग।"),
+            (Lang::Ko, "나나크(1469–1539)가 1,000파운드", "나나크, 1469-1539, 가 1,000파운드"),
+            (Lang::It, "I B&B più alti", "I B&B più alti"),
+            (Lang::Sv, "Ärende nummer 773102.", "Ärende nummer 773102."),
+            (Lang::Hi, "मेरे पास 123 किताबें हैं।", "मेरे पास एक सौ तेईस किताबें हैं।"),
+            (Lang::Hi, "कुल: €42।", "कुल, बयालीस यूरो।"),
+            (Lang::Ar, "السعر $50؟", "السعر 50 دولار؟"),
+            (Lang::Hi, "वह 1985 में पैदा हुआ।", "वह उन्नीस सौ पचासी में पैदा हुआ।"),
+            (Lang::Ar, "السعر 50 ر.س فقط.", "السعر 50 ريال فقط."),
+            (Lang::Ar, "تأسست عام 2024م.", "تأسست عام 2024."),
+            (Lang::Ar, "عدد السكان 1,234,567 نسمة.", "عدد السكان مليون و 234 ألف و 567 نسمة."),
+            (
+                Lang::Ja,
+                "予算は1,234,567円です。",
+                "予 算 は 百 二 十 三 万 四 千 五 百 六 十 七 円 で す 。",
+            ),
+            (Lang::Ja, "人口は12345人です。", "人 口 は 一 万 二 千 三 百 四 十 五 人 で す 。"),
+            (Lang::Ko, "예산은 1234567원입니다.", "예산은 123만 4567 원입니다."),
+            (Lang::Ko, "기온은 -12°C입니다.", "기온은 영하 12 도 입니다."),
+            (Lang::Ko, "인구는 70449명입니다.", "인구는 7만 449명입니다."),
+            (Lang::Sv, "Säsongen 2024–25.", "Säsongen 2024 till 25."),
+            (Lang::En, "The 2024–25 season.", "The 2024 to 25 season."),
+            (Lang::En, "It costs $ 5 and ２０ ٣.", "It costs 5 dollars and 20 3."),
+            (Lang::En, "It is 20℃ and 68℉.", "It is 20 degrees Celsius and 68 degrees Fahrenheit."),
+            (Lang::Fr, "Ça coûte € 5,50.", "Ça coûte 5 euros et 50 centimes."),
+            (Lang::De, "Es kostet € 5.", "Es kostet 5 Euro."),
+        ];
+        for (lang, input, expected) in cases {
+            assert_eq!(normalize_text(input, lang, Rules::DEFAULT), expected, "{lang:?} {input:?}");
+        }
     }
 
     /// Japanese is spaced one character at a time, as the checkpoints were trained, with runs of
@@ -1483,9 +2285,9 @@ mod tests {
     #[test]
     fn japanese_is_spaced_by_character() {
         let ja = |text| normalize_text(text, Lang::Ja, Rules::DEFAULT);
-        assert_eq!(ja("公文中学校2年のABC123です"), "公 文 中 学 校 2 年 の ABC123 で す 。");
+        assert_eq!(ja("公文中学校2年のABC123です"), "公 文 中 学 校 二 年 の ABC123 で す 。");
         assert_eq!(ja("「はい」と言った。次は?"), "「 は い 」 と 言 っ た 。 次 は ?");
-        assert_eq!(ja("公 文 中 学 校 2 年 。"), "公 文 中 学 校 2 年 。");
+        assert_eq!(ja("公 文 中 学 校 2 年 。"), "公 文 中 学 校 二 年 。");
         assert_eq!(ja("Hello world"), "Hello world 。");
         assert_eq!(ja(""), "");
     }
@@ -1496,7 +2298,7 @@ mod tests {
     fn symbols_are_spelled_after_the_rules() {
         let cases = [
             ("Write to jane.smith@gmail.com!", "Write to jane dot smith at gmail dot com!"),
-            ("Mail (jane+tag@gmail.com)", "Mail, jane plus tag at gmail dot com,"),
+            ("Mail (jane+tag@gmail.com)", "Mail, jane plus tag at gmail dot com"),
             ("user@host @home", "user at host at home"),
             ("a@.", "a at."),
             ("x @, y", "x at, y"),
@@ -1725,7 +2527,7 @@ mod tests {
     fn apply_follows_the_policy() {
         use std::borrow::Cow;
         assert_eq!(Normalize::OFF.apply("a@b (c)"), "a@b (c)");
-        assert_eq!(Normalize::for_lang(Lang::En).apply("a@b (c)"), "a at b, c,");
+        assert_eq!(Normalize::for_lang(Lang::En).apply("a@b (c)"), "a at b, c");
         assert_eq!(Normalize::for_lang(Lang::Fr).apply("a@b"), "a arobaze b");
         assert!(matches!(Normalize::OFF.apply("text"), Cow::Borrowed(_)));
         // The rules travel with the policy, so `apply` is all a caller needs.

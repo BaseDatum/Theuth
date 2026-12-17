@@ -61,10 +61,12 @@ use crate::comp::{AudioModule, Chain, ModuleConfig};
 use crate::conditioners::Conditioners;
 use crate::flow_lm::{NormalRng, StepInput};
 use crate::loader;
-use crate::plan::{self, Chunk, EosPolicy};
+use crate::plan::{self, Chunk, EosPolicy, FadeIn};
 use crate::preprocess::Normalize;
 use crate::step_graph::{GRAPH_SIZES, GraphPool, StepGraph};
-use crate::tts_model::{MAX_TOKENS_PER_CHUNK, MimiEnc, MimiLatent, TTSConfig, TTSModel, TTSState};
+use crate::tts_model::{
+    MAX_TOKENS_PER_CHUNK, MimiEnc, MimiLatent, TTSConfig, TTSModel, TTSState, VOICE_CONDITIONER,
+};
 use crate::{Error, Result};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path as FsPath, PathBuf};
@@ -318,11 +320,19 @@ fn resolve(defaults: &Defaults, opts: &SpeechOptions) -> Result<Defaults> {
 }
 
 /// A registered voice: the conditioning embedding, plus the encoding of
-/// equal-length silence when the model needs one for CFG.
+/// equal-length silence when the model needs one for CFG. A built-in voice with no prompt has an
+/// empty embedding and is its `conditions` alone.
 struct Voice<Q: BackendQ> {
     emb: Tensor<Q::T, Q::B>,
     null_emb: Option<Tensor<Q::T, Q::B>>,
     conditions: Option<Tensor<Q::T, Q::B>>,
+}
+
+/// The built-in voice a [`VOICE_CONDITIONER`] value given as a condition names, which a request
+/// that names no voice then speaks in: a built-in voice's own conditions win over those given.
+fn conditioned_voice(cfg: &TTSConfig, given: &HashMap<String, String>) -> Option<String> {
+    let value = given.get(VOICE_CONDITIONER)?;
+    cfg.voices.iter().any(|v| v.name == *value).then(|| value.clone())
 }
 
 /// A loaded model, with the weight format fixed at compile time. Always reached through
@@ -334,6 +344,9 @@ struct SynthOf<Q: BackendQ> {
     mimi_enc: Option<MimiEnc<Q>>,
     cfg: TTSConfig,
     voices: BTreeMap<String, Voice<Q>>,
+    /// Other names of registered voices, see [`SynthApi::add_voice_alias`]. A voice registered
+    /// under the same name wins.
+    aliases: BTreeMap<String, String>,
     defaults: Defaults,
     /// How every request's text is normalized. See [`SynthBuilder::new`].
     normalize: Normalize,
@@ -438,7 +451,9 @@ impl<Q: BackendQ> SynthOf<Q> {
     fn voice_for(&self, name: Option<&str>) -> Result<Option<(&str, &Voice<Q>)>> {
         let default = if name.is_none() { self.default_voice() } else { None };
         let Some(name) = name.or(default.as_deref()) else { return Ok(None) };
-        match self.voices.get_key_value(name) {
+        let found = self.voices.get_key_value(name);
+        let found = found.or_else(|| self.voices.get_key_value(self.aliases.get(name)?));
+        match found {
             Some((name, voice)) => Ok(Some((name.as_str(), voice))),
             None => Err(Error::UnknownVoice { name: name.to_string(), known: self.voices() }),
         }
@@ -456,18 +471,24 @@ impl<Q: BackendQ> SynthOf<Q> {
         seq_budget: usize,
         cfg_coef: Option<f32>,
     ) -> Result<(TTSState<Q>, Option<(f32, TTSState<Q>)>)> {
-        let Some((name, voice)) = self.voice_for(voice)? else {
-            let mut state = self.unprompted_state(seq_budget)?;
-            state.flow_lm_state.conditions = self.conditions.clone();
-            let cfg_state = match cfg_coef {
-                None => None,
-                Some(coef) => {
-                    let mut null_state = self.unprompted_state(seq_budget)?;
-                    null_state.flow_lm_state.conditions = self.conditions.clone();
-                    Some((coef, null_state))
-                }
-            };
-            return Ok((state, cfg_state));
+        let (name, voice) = match self.voice_for(voice)? {
+            Some((name, voice)) if voice.emb.dim(1usize)? > 0 => (name, voice),
+            // No voice, or one with no prompt: nothing to prime, only conditions to set.
+            voice => {
+                let conditions = voice.and_then(|(_, v)| v.conditions.clone());
+                let conditions = conditions.or_else(|| self.conditions.clone());
+                let mut state = self.unprompted_state(seq_budget)?;
+                state.flow_lm_state.conditions = conditions.clone();
+                let cfg_state = match cfg_coef {
+                    None => None,
+                    Some(coef) => {
+                        let mut null_state = self.unprompted_state(seq_budget)?;
+                        null_state.flow_lm_state.conditions = conditions;
+                        Some((coef, null_state))
+                    }
+                };
+                return Ok((state, cfg_state));
+            }
         };
 
         let frames = self.model.voice_prompt_len(voice.emb.dim(1usize)?);
@@ -513,7 +534,7 @@ impl<Q: BackendQ> SynthOf<Q> {
     }
 
     fn closed_voices(&self) -> bool {
-        self.cfg.voices.iter().any(|v| !v.conditions.is_empty())
+        self.cfg.closed_voices()
     }
 
     fn check_no_baked_voices(&self) -> Result<()> {
@@ -602,12 +623,27 @@ impl<Q: BackendQ> SynthApi for SynthOf<Q> {
     }
 
     fn voices(&self) -> Vec<String> {
-        self.voices.keys().cloned().collect()
+        let mut voices: Vec<String> =
+            self.voices.keys().chain(self.aliases.keys()).cloned().collect();
+        voices.sort();
+        voices.dedup();
+        voices
     }
 
     fn default_voice(&self) -> Option<String> {
-        let found = self.voices.get_key_value("default").or_else(|| self.voices.iter().next());
+        let built_in = self.cfg.voices.first().map(|v| v.name.as_str());
+        let found = (self.voices.get_key_value("default"))
+            .or_else(|| built_in.and_then(|name| self.voices.get_key_value(name)))
+            .or_else(|| self.voices.iter().next());
         self.defaults.voice.clone().or_else(|| found.map(|(name, _)| name.clone()))
+    }
+
+    fn add_voice_alias(&mut self, alias: &str, voice: &str) -> Result<()> {
+        if !self.voices.contains_key(voice) {
+            return Err(Error::UnknownVoice { name: voice.to_string(), known: self.voices() });
+        }
+        self.aliases.insert(alias.to_string(), voice.to_string());
+        Ok(())
     }
 
     fn supports_voice_cloning(&self) -> bool {
@@ -825,11 +861,14 @@ impl<Q: BackendQ> SynthApi for SynthOf<Q> {
 }
 
 /// A step graph for each of [`GRAPH_SIZES`], from the default voice's primed state at that
-/// size. One the voice prompt does not leave room in is skipped; a failure ends the recording
-/// with a warning, as generation runs without graphs too.
-fn record_step_graphs<Q: BackendQ>(synth: &SynthOf<Q>) -> Vec<StepGraph<Q>> {
+/// size, then `extra` more of the largest, which every generation with a graph fits. A
+/// generation takes the smallest free graph it fits, so with `extra` of them `extra + 1`
+/// generations at once each find one. One the voice prompt does not leave room in is skipped;
+/// a failure ends the recording with a warning, as generation runs without graphs too.
+fn record_step_graphs<Q: BackendQ>(synth: &SynthOf<Q>, extra: usize) -> Vec<StepGraph<Q>> {
     let mut steps = Vec::new();
-    for size in GRAPH_SIZES {
+    let largest = GRAPH_SIZES[GRAPH_SIZES.len() - 1];
+    for size in GRAPH_SIZES.into_iter().chain(std::iter::repeat_n(largest, extra)) {
         let recorded = match synth.primed_state(None, size, None) {
             Ok((base, _)) => StepGraph::record(&synth.model, &base).map_err(Error::from),
             Err(Error::VoicePromptTooLong { .. }) => continue,
@@ -850,7 +889,7 @@ fn record_step_graphs<Q: BackendQ>(synth: &SynthOf<Q>) -> Vec<StepGraph<Q>> {
 fn grow<Q: BackendQ>(prefix: &TTSState<Q>, seq_budget: usize) -> Result<TTSState<Q>> {
     let transformer_state = prefix.flow_lm_state.transformer_state.with_seq_budget(seq_budget)?;
     let conditions = prefix.flow_lm_state.conditions.clone();
-    Ok(TTSState { flow_lm_state: crate::flow_lm::FlowLMState { transformer_state, conditions } })
+    Ok(TTSState { flow_lm_state: crate::flow_lm::FlowLMState::new(transformer_state, conditions) })
 }
 
 /// Split `text` into chunks and work out the budgets for each, cutting any chunk of more than
@@ -991,7 +1030,7 @@ impl<Q: BackendQ> SessionOf<Q> {
             let graphs = Arc::clone(&self.graphs);
             let handle = std::thread::spawn(move || {
                 let _in_flight = in_flight;
-                let result = with_step_graph(&graphs, &base_state, &cfg_base, |graph| {
+                let result = with_step_graph(&graphs, &base_state, needed, &cfg_base, |graph| {
                     let (base, cfg) = (&base_state, &cfg_base);
                     run_inline(&model, graph, chunks, base, cfg, rng, mimi_init, &pcm_tx, post)
                 });
@@ -1015,6 +1054,7 @@ impl<Q: BackendQ> SessionOf<Q> {
             let decode_handle = std::thread::spawn(move || {
                 let mut first_tx = Some(first_tx);
                 let mut state = mimi_init.clone();
+                let mut fade = FadeIn::new(decode_model.sample_rate());
                 // The post-processing chain delays its output: its first `skip` samples are the
                 // zeros it was primed with, dropped here, and the stream's last are flushed below.
                 let mut skip = post.latency();
@@ -1022,6 +1062,7 @@ impl<Q: BackendQ> SessionOf<Q> {
                     let first = match frame {
                         Frame::ChunkEnd => {
                             state = mimi_init.clone();
+                            fade.restart();
                             continue;
                         }
                         Frame::Latent(latent) => match decode_model.mimi_latent(latent) {
@@ -1069,14 +1110,8 @@ impl<Q: BackendQ> SessionOf<Q> {
                     };
                     let pcm = decode_model
                         .decode_latent(&latent, &mut state)
-                        .and_then(|audio| audio.narrow(0, ..1)?.contiguous()?.to_vec())
-                        .map(|mut pcm| {
-                            post.process(&mut pcm);
-                            let n = skip.min(pcm.len());
-                            skip -= n;
-                            pcm.drain(..n);
-                            pcm
-                        })
+                        .and_then(first_batch_pcm)
+                        .map(|pcm| finish_pcm(pcm, &mut fade, &mut post, &mut skip))
                         .map_err(Error::from);
                     let failed = pcm.is_err();
                     if decode_tx.send(pcm).is_err() || failed {
@@ -1087,6 +1122,7 @@ impl<Q: BackendQ> SessionOf<Q> {
                     }
                     if reset_after {
                         state = mimi_init.clone();
+                        fade.restart();
                     }
                 }
                 let latency = post.latency();
@@ -1104,7 +1140,7 @@ impl<Q: BackendQ> SessionOf<Q> {
             let backbone_handle = std::thread::spawn(move || {
                 // Dropped when this thread ends, which is after its last write.
                 let _in_flight = in_flight;
-                let result = with_step_graph(&graphs, &base_state, &cfg_base, |graph| {
+                let result = with_step_graph(&graphs, &base_state, needed, &cfg_base, |graph| {
                     let (base, cfg) = (&base_state, &cfg_base);
                     run_backbone(&model, graph, chunks, base, cfg, rng, &latent_tx, first_rx)
                 });
@@ -1218,6 +1254,21 @@ const PCM_QUEUE: usize = 4;
 const LATENT_QUEUE: usize = 16;
 const DECODE_BATCH: usize = LATENT_QUEUE;
 
+/// Fade, post-process and drop the chain's primed samples from one decoded block.
+fn finish_pcm(
+    mut pcm: Vec<f32>,
+    fade: &mut FadeIn,
+    post: &mut Chain,
+    skip: &mut usize,
+) -> Vec<f32> {
+    fade.apply(&mut pcm);
+    post.process(&mut pcm);
+    let n = (*skip).min(pcm.len());
+    *skip -= n;
+    pcm.drain(..n);
+    pcm
+}
+
 /// Messages from the flow-LM thread to the decoder thread.
 enum Frame<Q: BackendQ> {
     Latent(MimiLatent<Q>),
@@ -1247,9 +1298,9 @@ impl<'a, Q: BackendQ> Flow<'a, Q> {
         }
         let mut state = base.clone();
         let mut cfg_state = cfg_base.clone();
-        model.prompt_text(&mut state, tokens)?;
+        model.prompt_text_and_bos(&mut state, tokens)?;
         if let Some((_, null_state)) = cfg_state.as_mut() {
-            model.prompt_text_null(null_state)?;
+            model.prompt_text_null_and_bos(null_state)?;
         }
         Ok(Self::Own(state, cfg_state))
     }
@@ -1299,16 +1350,18 @@ impl<Q: BackendQ> FrameEos<Q> {
     }
 }
 
-/// Run a generation from `base_state` with a recorded step graph if one is free and fits it,
-/// never under guidance, and give the graph back to the pool afterwards.
+/// Run a generation from `base_state`, filling up to `needed` positions, with a recorded step
+/// graph if one is free and fits it, never under guidance, and give the graph back to the pool
+/// afterwards.
 fn with_step_graph<Q: BackendQ>(
     graphs: &GraphPool<Q>,
     base_state: &TTSState<Q>,
+    needed: usize,
     cfg_base: &Option<(f32, TTSState<Q>)>,
     run: impl FnOnce(Option<&mut StepGraph<Q>>) -> Result<()>,
 ) -> Result<()> {
     let mut graph = match cfg_base {
-        None => graphs.take(base_state),
+        None => graphs.take(base_state, needed),
         Some(_) => None,
     };
     let result = run(graph.as_mut());
@@ -1364,6 +1417,16 @@ fn run_backbone<Q: BackendQ>(
     Ok(())
 }
 
+/// Read back the first batch entry's PCM, skipping the redundant `narrow(0, ..1).contiguous()`
+/// copy (and Metal blit encoder switch) in the common `batch == 1` case.
+fn first_batch_pcm<B: Backend>(audio: Tensor<f32, B>) -> xn::Result<Vec<f32>> {
+    if audio.dim(0usize)? == 1 {
+        audio.to_vec()
+    } else {
+        audio.narrow(0, ..1)?.contiguous()?.to_vec()
+    }
+}
+
 /// Like [`run_backbone`], but decodes each frame immediately on the same thread instead of
 /// handing it to a second one over a channel -- see [`SynthOf::inline_decode`]. With nothing
 /// running concurrently there is no second thread to rendezvous with before the second step,
@@ -1381,6 +1444,7 @@ fn run_inline<Q: BackendQ>(
     mut post: Chain,
 ) -> Result<()> {
     let mut mimi_state = mimi_init.clone();
+    let mut fade = FadeIn::new(model.sample_rate());
     // The post-processing chain delays its output: its first `skip` samples are the zeros it
     // was primed with, dropped here, and the stream's last are flushed below.
     let mut skip = post.latency();
@@ -1390,18 +1454,50 @@ fn run_inline<Q: BackendQ>(
         let mut prev: Option<Tensor<Q::T, Q::B>> = None;
         let mut eos = EosPolicy::new(chunk.frames_after_eos);
 
-        for _ in 0..chunk.frame_budget {
+        let async_dev = model.device().is_async();
+        let mut pending: Option<(_, FrameEos<Q>)> = None;
+
+        for step in 0..chunk.frame_budget {
             let (next, frame_eos) = flow.step(model, prev.as_ref(), &mut rng)?;
-            let pcm = model
-                .decode_latent(&next, &mut mimi_state)
-                .and_then(|audio| audio.narrow(0, ..1)?.contiguous()?.to_vec())
-                .map(|mut pcm| {
-                    post.process(&mut pcm);
-                    let n = skip.min(pcm.len());
-                    skip -= n;
-                    pcm.drain(..n);
-                    pcm
-                })
+            let audio_res = model.decode_latent(&next, &mut mimi_state);
+            if async_dev {
+                model.device().flush_async();
+            }
+
+            // If the previous frame was deferred so this frame could be queued ahead of its
+            // readback, drain and emit that previous frame now while this frame runs on the GPU.
+            if let Some((prev_audio, prev_eos)) = pending.take() {
+                let pcm = first_batch_pcm(prev_audio)
+                    .map(|pcm| finish_pcm(pcm, &mut fade, &mut post, &mut skip))
+                    .map_err(Error::from);
+                let failed = pcm.is_err();
+                if pcm_tx.send(pcm).is_err() || failed {
+                    return Ok(());
+                }
+                if eos.should_stop(prev_eos.resolve(model)?) {
+                    break;
+                }
+            }
+
+            let audio = match audio_res {
+                Ok(a) => a,
+                Err(e) => {
+                    let _ = pcm_tx.send(Err(Error::from(e)));
+                    return Ok(());
+                }
+            };
+            prev = Some(next);
+
+            // Emit frame 0 immediately to keep TTFA minimal; on subsequent frames, overlap
+            // recording the guaranteed next frame before blocking on this frame's readback.
+            if async_dev && step >= 1 && step + 1 < chunk.frame_budget && eos.has_guaranteed_next()
+            {
+                pending = Some((audio, frame_eos));
+                continue;
+            }
+
+            let pcm = first_batch_pcm(audio)
+                .map(|pcm| finish_pcm(pcm, &mut fade, &mut post, &mut skip))
                 .map_err(Error::from);
             let failed = pcm.is_err();
             // A closed channel means the consumer went away; stop quietly and let the caller
@@ -1414,9 +1510,18 @@ fn run_inline<Q: BackendQ>(
             if eos.should_stop(frame_eos.resolve(model)?) {
                 break;
             }
-            prev = Some(next);
+        }
+        if let Some((prev_audio, _)) = pending.take() {
+            let pcm = first_batch_pcm(prev_audio)
+                .map(|pcm| finish_pcm(pcm, &mut fade, &mut post, &mut skip))
+                .map_err(Error::from);
+            let failed = pcm.is_err();
+            if pcm_tx.send(pcm).is_err() || failed {
+                return Ok(());
+            }
         }
         mimi_state = mimi_init.clone();
+        fade.restart();
     }
     let latency = post.latency();
     if latency > skip {
@@ -1528,6 +1633,7 @@ pub struct SynthBuilder {
     device: DeviceKind,
     quant: Quant,
     quantize_mimi: bool,
+    concurrent_generations: usize,
     tokenizer: Option<Box<dyn crate::Tokenizer + Send + Sync>>,
     temperature: f32,
     seed: u64,
@@ -1575,13 +1681,14 @@ impl SynthBuilder {
         normalize: impl Into<Normalize>,
     ) -> Self {
         Self {
-            config,
+            config: config.with_table_voices(),
             weights: weights.into(),
             normalize: normalize.into(),
             tokenizer_file: None,
             device: DeviceKind::Auto,
             quant: Quant::F32,
             quantize_mimi: false,
+            concurrent_generations: 1,
             tokenizer: None,
             temperature: 0.3,
             seed: 4242424242424242,
@@ -1617,6 +1724,17 @@ impl SynthBuilder {
     /// [`TTSModel::quantize_mimi`]. Off by default. CPU only.
     pub fn quantize_mimi(mut self, on: bool) -> Self {
         self.quantize_mimi = on;
+        self
+    }
+
+    /// How many generations the caller runs at once, one by default. On CUDA, each generation
+    /// replays its flow-LM step from a recorded graph (see `step_graph`), and one that finds
+    /// none free launches the step's few hundred kernels one by one instead: several times
+    /// slower, and slowing every other generation on the device with it. So the `Synth` records
+    /// a graph more for each generation past the first, about 25 MB of device memory each,
+    /// mostly its caches, and a few milliseconds at build. Ignored off CUDA; zero counts as one.
+    pub fn concurrent_generations(mut self, n: usize) -> Self {
+        self.concurrent_generations = n.max(1);
         self
     }
 
@@ -1873,9 +1991,13 @@ impl SynthBuilder {
             mimi_enc,
             cfg: config,
             voices: BTreeMap::new(),
+            aliases: BTreeMap::new(),
             primed: Mutex::new(Recent::new()),
             defaults: Defaults {
-                voice: self.voice.clone(),
+                voice: self
+                    .voice
+                    .clone()
+                    .or_else(|| conditioned_voice(&self.config, &self.conditions)),
                 temperature: self.temperature,
                 seed: self.seed,
                 cfg_coef: self.cfg_coef,
@@ -1890,9 +2012,14 @@ impl SynthBuilder {
         };
 
         for (name, emb) in baked_voices {
-            synth
-                .voices
-                .insert(name, Voice { emb: emb.to::<Q::T>()?, null_emb: None, conditions: None });
+            // A voice without a prompt has no frames, and some backends cannot convert an empty
+            // tensor.
+            let emb = if emb.elem_count() == 0 {
+                Tensor::zeros(emb.dims().to_vec(), emb.device())?
+            } else {
+                emb.to::<Q::T>()?
+            };
+            synth.voices.insert(name, Voice { emb, null_emb: None, conditions: None });
         }
         synth.set_conditions(self.conditions.clone())?;
         for (name, path) in self.voices.iter() {
@@ -1907,7 +2034,8 @@ impl SynthBuilder {
         }
         // Now, while nothing else can use the device: see `step_graph`.
         if StepGraph::wanted(&synth.model) {
-            synth.graphs = Arc::new(GraphPool::new(record_step_graphs(&synth)));
+            let steps = record_step_graphs(&synth, self.concurrent_generations - 1);
+            synth.graphs = Arc::new(GraphPool::new(steps));
         }
         Ok(synth)
     }
@@ -1970,10 +2098,16 @@ pub trait SynthApi: sealed::Sealed + Send + Sync {
     fn languages(&self) -> &[String];
 
     /// The voice a request that names none speaks in: the builder's [`SynthBuilder::voice`],
-    /// else `default` (a checkpoint's own `default-voice.safetensors`), else the first by name.
-    /// Decided per request, so a voice registered after the build counts. `None` when there
-    /// are no voices, and generation is then unconditioned.
+    /// else `default` (a checkpoint's own `default-voice.safetensors`), else the first voice
+    /// the config lists (see [`TTSConfig::table_voices`]), else the first by name. Decided per
+    /// request, so a voice registered after the build counts. `None` when there are no voices,
+    /// and generation is then unconditioned.
     fn default_voice(&self) -> Option<String>;
+
+    /// Speak `voice`, a registered voice, under the name `alias` as well, such as a built-in
+    /// voice under its name in a voice catalog. [`Self::voices`] lists it; a voice registered
+    /// under the same name wins.
+    fn add_voice_alias(&mut self, alias: &str, voice: &str) -> Result<()>;
 
     /// True if this checkpoint carries a speaker encoder, which voice cloning
     /// from raw audio requires.

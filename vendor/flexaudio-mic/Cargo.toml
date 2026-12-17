@@ -13,7 +13,7 @@
 edition = "2021"
 rust-version = "1.85"
 name = "flexaudio-mic"
-version = "0.8.1"
+version = "0.8.2"
 authors = ["tubome (Studio Sadola)"]
 build = false
 autolib = false
@@ -44,10 +44,10 @@ name = "windows_cpal_keeper"
 path = "tests/windows_cpal_keeper.rs"
 
 [dependencies.cpal]
-version = "0.16"
+version = "0.18"
 
 [dependencies.flexaudio-core]
-version = "0.8.1"
+version = "0.8.2"
 
 [target.'cfg(target_os = "macos")'.dependencies.block2]
 version = "=0.6.2"

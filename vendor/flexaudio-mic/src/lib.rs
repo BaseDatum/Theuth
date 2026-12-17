@@ -114,7 +114,7 @@ impl CpalMicBackend {
     ///
     /// `device_id`:
     /// - `None` → default input device (`host.default_input_device()`).
-    /// - `Some(id)` → unique device in `host.input_devices()` where `device.name()? == id`
+    /// - `Some(id)` → unique device in `host.input_devices()` where `device_name(device)? == id`
     ///   (id is a device name returned by [`list_devices`]).
     ///
     /// Query and cache the selected device's native format without requesting consent.
@@ -226,13 +226,17 @@ impl CpalMicBackend {
             self.pending_events.push_back(event);
         }
         if let Some(error) = self.callback_errors.take() {
+            // cpal 0.18 (theuth patch): one `cpal::Error`; non-fatal kinds never reach the
+            // mailbox (see `build_stream`'s error callback).
             let error = match error {
-                callback_mailbox::CallbackFailure::Native(
-                    cpal::StreamError::DeviceNotAvailable,
-                ) => Error::DeviceLost,
-                callback_mailbox::CallbackFailure::Native(cpal::StreamError::BackendSpecific {
-                    err,
-                }) => Error::Backend(format!("microphone capture failed: {err}")),
+                callback_mailbox::CallbackFailure::Native(error)
+                    if error.kind() == cpal::ErrorKind::DeviceNotAvailable =>
+                {
+                    Error::DeviceLost
+                }
+                callback_mailbox::CallbackFailure::Native(error) => {
+                    Error::Backend(format!("microphone capture failed: {error}"))
+                }
                 callback_mailbox::CallbackFailure::Panicked => Error::Backend(
                     "microphone data callback panicked; reopen the stream and retry".into(),
                 ),
@@ -242,6 +246,12 @@ impl CpalMicBackend {
             self.pending_events.push_back(event);
         }
     }
+}
+
+/// The device's human-readable name, the selector `device_id` matches. cpal 0.18 (theuth patch)
+/// dropped `Device::name()`; `description().name()` carries the same text.
+fn device_name(device: &Device) -> std::result::Result<String, cpal::Error> {
+    device.description().map(|d| d.name().to_owned())
 }
 
 impl Default for CpalMicBackend {
@@ -265,7 +275,7 @@ fn resolve_input_device(host: &cpal::Host, device_id: Option<&str>) -> Result<De
             })?;
             let mut selected = None;
             for device in devices {
-                let name = device.name().map_err(|error| {
+                let name = device_name(&device).map_err(|error| {
                     input_config::query_failure("query microphone device name", error)
                 })?;
                 if name == id {
@@ -294,7 +304,7 @@ fn query_native_format(
                 input_config::query_failure("query microphone input configuration", error)
             })
         },
-        |config| (config.sample_rate().0, config.channels()),
+        |config| (config.sample_rate(), config.channels()),
     ))
 }
 
@@ -329,7 +339,7 @@ pub fn list_devices_with_namespaces() -> Result<Vec<flexaudio_core::NamespacedDe
 
     let default_name = host
         .default_input_device()
-        .map(|device| device.name())
+        .map(|device| device_name(&device))
         .and_then(std::result::Result::ok);
     let devices = host
         .input_devices()
@@ -338,14 +348,14 @@ pub fn list_devices_with_namespaces() -> Result<Vec<flexaudio_core::NamespacedDe
     let mut out = Vec::new();
     for device in devices {
         // CPAL exposes no separate ID; an unreadable identity cannot be selected.
-        let Ok(name) = device.name() else { continue };
+        let Ok(name) = device_name(&device) else { continue };
         let format = input_config::discover(
             || {
                 device.default_input_config().map_err(|error| {
                     input_config::query_failure("query microphone input configuration", error)
                 })
             },
-            |config| (config.sample_rate().0, config.channels()),
+            |config| (config.sample_rate(), config.channels()),
         );
         out.push(microphone_device(name, format, default_name.as_deref()));
     }
@@ -583,7 +593,7 @@ fn build_stream(
                 input_config::query_failure("query microphone input configuration", error)
             })
         },
-        |config| (config.sample_rate().0, config.channels()),
+        |config| (config.sample_rate(), config.channels()),
         advertised_native,
         (sink.native_rate(), sink.native_channels()),
     )?;
@@ -593,12 +603,22 @@ fn build_stream(
     let sink_channels = usize::from(input_config::sink_channels(config.channels));
 
     let native_errors = callback_errors.clone();
-    let err_fn = move |error: cpal::StreamError| native_errors.record(error);
+    // cpal 0.18 (theuth patch) reports xruns, refused real-time priority and an automatic
+    // reroute to a new default device through the error callback; the stream keeps running
+    // after each, as it did under 0.16 (which reported none of them), so they never end capture.
+    let err_fn = move |error: cpal::Error| {
+        if !matches!(
+            error.kind(),
+            cpal::ErrorKind::Xrun | cpal::ErrorKind::RealtimeDenied | cpal::ErrorKind::DeviceChanged
+        ) {
+            native_errors.record(error);
+        }
+    };
 
     // Preallocate conversion/downmix scratch for the maximum block size the callback writes
     // into `RawSink` (native sample rate × sink_channels × MAX_SCRATCH_SECONDS). This avoids
     // first-use/growth allocations in RT callbacks during steady state (xrun risk).
-    let scratch_cap = (config.sample_rate.0 as usize)
+    let scratch_cap = (config.sample_rate as usize)
         .saturating_mul(sink_channels)
         .saturating_mul(MAX_SCRATCH_SECONDS)
         .max(1);
@@ -613,7 +633,7 @@ fn build_stream(
             let mut sink = sink;
             let mut scratch: Vec<f32> = Vec::with_capacity(scratch_cap);
             device.build_input_stream(
-                &config,
+                config,
                 move |data: &[f32], _: &cpal::InputCallbackInfo| {
                     callback_errors.guard(|| {
                         if stop_flag.load(Ordering::SeqCst) {
@@ -630,7 +650,7 @@ fn build_stream(
         SampleFormat::F32 => {
             let mut sink = sink;
             device.build_input_stream(
-                &config,
+                config,
                 move |data: &[f32], _: &cpal::InputCallbackInfo| {
                     callback_errors.guard(|| {
                         if stop_flag.load(Ordering::SeqCst) {
@@ -649,7 +669,7 @@ fn build_stream(
             // Conversion/downmix scratch, preallocated for the maximum block size to avoid growth in RT.
             let mut scratch: Vec<f32> = Vec::with_capacity(scratch_cap);
             device.build_input_stream(
-                &config,
+                config,
                 move |data: &[i16], _: &cpal::InputCallbackInfo| {
                     callback_errors.guard(|| {
                         if stop_flag.load(Ordering::SeqCst) {
@@ -669,7 +689,7 @@ fn build_stream(
             let mut sink = sink;
             let mut scratch: Vec<f32> = Vec::with_capacity(scratch_cap);
             device.build_input_stream(
-                &config,
+                config,
                 move |data: &[u16], _: &cpal::InputCallbackInfo| {
                     callback_errors.guard(|| {
                         if stop_flag.load(Ordering::SeqCst) {
@@ -690,7 +710,7 @@ fn build_stream(
             let mut sink = sink;
             let mut scratch: Vec<f32> = Vec::with_capacity(scratch_cap);
             device.build_input_stream(
-                &config,
+                config,
                 move |data: &[i32], _: &cpal::InputCallbackInfo| {
                     callback_errors.guard(|| {
                         if stop_flag.load(Ordering::SeqCst) {
@@ -698,6 +718,45 @@ fn build_stream(
                         }
                         fill_scratch_for_sink(&mut scratch, data, device_channels, |s| {
                             s as f32 / -(i32::MIN as f32)
+                        });
+                        sink.push(&scratch, monotonic_now_ns());
+                    });
+                },
+                err_fn,
+                None,
+            )
+        }
+        // cpal 0.18 ranks F64, I32 and I24 above I16 for the default config (theuth patch).
+        SampleFormat::F64 => {
+            let mut sink = sink;
+            let mut scratch: Vec<f32> = Vec::with_capacity(scratch_cap);
+            device.build_input_stream(
+                config,
+                move |data: &[f64], _: &cpal::InputCallbackInfo| {
+                    callback_errors.guard(|| {
+                        if stop_flag.load(Ordering::SeqCst) {
+                            return;
+                        }
+                        fill_scratch_for_sink(&mut scratch, data, device_channels, |s| s as f32);
+                        sink.push(&scratch, monotonic_now_ns());
+                    });
+                },
+                err_fn,
+                None,
+            )
+        }
+        SampleFormat::I24 => {
+            let mut sink = sink;
+            let mut scratch: Vec<f32> = Vec::with_capacity(scratch_cap);
+            device.build_input_stream(
+                config,
+                move |data: &[cpal::I24], _: &cpal::InputCallbackInfo| {
+                    callback_errors.guard(|| {
+                        if stop_flag.load(Ordering::SeqCst) {
+                            return;
+                        }
+                        fill_scratch_for_sink(&mut scratch, data, device_channels, |s| {
+                            cpal::Sample::to_sample::<f32>(s)
                         });
                         sink.push(&scratch, monotonic_now_ns());
                     });

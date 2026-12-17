@@ -28,7 +28,7 @@ use candle_core::backprop::GradStore;
 use candle_core::{D, DType, Device, Error, Result, Shape, Tensor, Var};
 use candle_nn::var_builder::SimpleBackend;
 use candle_nn::{Init, VarBuilder, VarMap};
-use tokenizers::Tokenizer;
+use crate::tokenize::{self, Tokenizer};
 
 use super::config::{AgentConfig, EncoderConfig, FULL_ATTENTION, SLIDING_ATTENTION};
 use super::model::DecisionModel;
@@ -132,7 +132,7 @@ impl Base {
     /// `device` at `dtype`. Hashes the weights synchronously (~2 s for 842 MB) — a trainer needs
     /// the base hash in its manifest before it writes anything.
     pub fn open(dir: &Path, device: Device, dtype: DType) -> anyhow::Result<Base> {
-        let tokenizer = Tokenizer::from_file(dir.join("tokenizer/tokenizer.json"))
+        let tokenizer = tokenize::load(dir.join("tokenizer/tokenizer.json"))
             .map_err(|e| anyhow::anyhow!("tokenizer/tokenizer.json: {e}"))?;
         let agent_raw: serde_json::Value =
             serde_json::from_slice(&std::fs::read(dir.join("rl_agent_config.json"))?)
@@ -229,7 +229,7 @@ impl Base {
             "pre_tokenizer": { "type": "Whitespace" },
             "model": { "type": "WordLevel", "vocab": vocab, "unk_token": "[UNK]" },
         });
-        let tokenizer = Tokenizer::from_bytes(serde_json::to_vec(&spec)?)
+        let tokenizer = tokenize::from_bytes(serde_json::to_vec(&spec)?)
             .map_err(|e| anyhow::anyhow!("synthetic tokenizer: {e}"))?;
         let laya = LayaConfig {
             max_len: agent.max_len,

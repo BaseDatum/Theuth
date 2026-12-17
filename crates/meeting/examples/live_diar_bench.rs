@@ -272,7 +272,7 @@ fn session(
     threads: Option<usize>,
 ) -> anyhow::Result<Guarded<Session>> {
     models::onnx::ort_lib(data_dir).map_err(anyhow::Error::msg)?;
-    let mut builder = Session::builder()
+    let mut builder = Session::builder(models::onnx::env().map_err(anyhow::Error::msg)?)
         .map_err(ort_err)?
         .with_optimization_level(GraphOptimizationLevel::Level3)
         .map_err(ort_err)?;

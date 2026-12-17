@@ -12,7 +12,7 @@ use std::borrow::Borrow;
 use std::collections::BTreeMap;
 
 use serde::Deserialize;
-use tokenizers::Tokenizer;
+use crate::tokenize::{self, Tokenizer};
 
 use crate::engine::{Row, Scores};
 use crate::question::Question;
@@ -238,10 +238,9 @@ pub fn labels(q: &Question) -> Vec<String> {
 }
 
 fn encode(tok: &Tokenizer, text: &str, mask_text: &str) -> Result<Vec<i64>, String> {
-    let enc = tok
-        .encode(text.replace(mask_text, " "), false)
+    let ids = tokenize::ids(tok, &text.replace(mask_text, " "), false)
         .map_err(|e| format!("tokenize: {e}"))?;
-    Ok(enc.get_ids().iter().map(|&i| i64::from(i)).collect())
+    Ok(ids.into_iter().map(i64::from).collect())
 }
 
 /// `build_sequence` (rl_common.py), option order = insertion order, right-truncated state.
@@ -490,7 +489,7 @@ mod tests {
             "pre_tokenizer": { "type": "Whitespace" },
             "model": { "type": "WordLevel", "vocab": vocab, "unk_token": "[UNK]" },
         });
-        Tokenizer::from_bytes(serde_json::to_vec(&spec).unwrap()).unwrap()
+        tokenize::from_bytes(serde_json::to_vec(&spec).unwrap()).unwrap()
     }
 
     /// The real checkpoint's tokenizer, when a copy is around.
@@ -504,7 +503,7 @@ mod tests {
         candidates
             .iter()
             .find(|p| p.is_file())
-            .and_then(|p| Tokenizer::from_file(p).ok())
+            .and_then(|p| tokenize::load(p).ok())
     }
 
     fn choice(n: usize, state: &str) -> Question {
@@ -594,7 +593,7 @@ mod tests {
         assert_eq!(*s.input_ids.last().unwrap(), SEP);
         assert!(s.truncated);
         // Right-truncated: the state's first tokens survive.
-        let image = tok.encode("image", false).unwrap().get_ids()[0] as i64;
+        let image = tokenize::ids(&tok, "image", false).unwrap()[0] as i64;
         let head_end = s.marker_pos[0] as usize + 4; // [MASK] e0 : button [SEP]
         assert_eq!(s.input_ids[head_end + 1], image);
     }
@@ -720,7 +719,7 @@ mod tests {
             "pre_tokenizer": { "type": "Whitespace" },
             "model": { "type": "WordLevel", "vocab": vocab, "unk_token": "<unk>" },
         });
-        Tokenizer::from_bytes(serde_json::to_vec(&spec).unwrap()).unwrap()
+        tokenize::from_bytes(serde_json::to_vec(&spec).unwrap()).unwrap()
     }
 
     #[test]

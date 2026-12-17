@@ -159,16 +159,19 @@ pub struct Piece {
     pub words: Vec<Word>,
 }
 
-/// parakeet-rs's defaults (4 intra threads, CPU) plus the execution provider
-/// `models.accelerator` resolves to (`models::onnx::configure`). parakeet-rs builds two
-/// sessions (encoder, decoder-joint) per model; `on_gpu` is set once any of them lands on
-/// WebGPU, so the model's runs and drop take `models::onnx`'s run lock.
-fn exec_config(on_gpu: Arc<AtomicBool>) -> ExecutionConfig {
-    ExecutionConfig::default().with_custom_configure(move |b| {
-        let (b, gpu) = models::onnx::configure(b);
-        on_gpu.fetch_or(gpu, Ordering::Relaxed);
-        Ok(b)
-    })
+/// parakeet-rs's defaults (4 intra threads, CPU) in the process-wide environment
+/// (`models::onnx::env`) plus the execution provider `models.accelerator` resolves to
+/// (`models::onnx::configure`). parakeet-rs builds two sessions (encoder, decoder-joint) per
+/// model; `on_gpu` is set once any of them lands on WebGPU, so the model's runs and drop take
+/// `models::onnx`'s run lock.
+fn exec_config(env: &ort::environment::Environment, on_gpu: Arc<AtomicBool>) -> ExecutionConfig {
+    ExecutionConfig::default()
+        .with_environment(env.clone())
+        .with_custom_configure(move |b| {
+            let (b, gpu) = models::onnx::configure(b);
+            on_gpu.fetch_or(gpu, Ordering::Relaxed);
+            Ok(b)
+        })
 }
 
 /// Load a parakeet-rs model with [`exec_config`] and wrap it with its WebGPU flag. parakeet-rs
@@ -176,9 +179,10 @@ fn exec_config(on_gpu: Arc<AtomicBool>) -> ExecutionConfig {
 fn guarded<M>(
     load: impl FnOnce(ExecutionConfig) -> Result<M, parakeet_rs::Error>,
 ) -> Result<Guarded<M>, parakeet_rs::Error> {
+    let env = models::onnx::env().map_err(parakeet_rs::Error::Config)?;
     let on_gpu = Arc::new(AtomicBool::new(false));
     let m = gpu_serial(models::onnx::ep() == models::onnx::WEBGPU_EP, || {
-        load(exec_config(on_gpu.clone()))
+        load(exec_config(env, on_gpu.clone()))
     })?;
     Ok(Guarded::new(m, on_gpu.load(Ordering::Relaxed)))
 }

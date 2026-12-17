@@ -871,6 +871,7 @@ fn render_geometry_gpu(
         format: wgpu::TextureFormat::Rgba8Unorm,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let msaa_view = msaa_tex.create_view(&wgpu::TextureViewDescriptor::default());
 
@@ -883,6 +884,7 @@ fn render_geometry_gpu(
         format: wgpu::TextureFormat::Rgba8Unorm,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let resolve_view = resolve_tex.create_view(&wgpu::TextureViewDescriptor::default());
 
@@ -895,6 +897,7 @@ fn render_geometry_gpu(
         format: wgpu::TextureFormat::Depth32Float,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let depth_view = depth_tex.create_view(&wgpu::TextureViewDescriptor::default());
 

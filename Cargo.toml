@@ -143,7 +143,7 @@ toml = "1"  # 60
 # the process list (`kAudioHardwarePropertyProcessObjectList`; flexaudio has no enumeration);
 # `objc2-core-foundation` = its bundle-id CFStrings; `objc2-av-foundation` = the non-prompting mic
 # TCC probe; `libc` = `proc_name` and `statvfs`.
-rtrb = "0.3"  # 53
+rtrb = "0.4"  # 53
 ogg = "0.9"  # 53
 coreaudio-rs = "0.14"  # 53; the unit itself lives in `voice::mic` since 76 §0.5
 objc2-core-audio = { version = "0.3", default-features = false, features = ["std", "AudioHardware", "objc2-core-audio-types"] }  # 53
@@ -157,27 +157,29 @@ libc = "0.2"  # 53
 realfft = "3.5"
 knf-rs = "0.3"  # 53
 hound = "3.5"  # 53
-# Voice (design doc 43): `ptts` = pure-Rust Pocket TTS, crates.io 0.7.1 with a one-line in-repo patch
+# Voice (design doc 43): `ptts` = pure-Rust Pocket TTS, crates.io 0.9.0 with a one-line in-repo patch
 # (see [patch.crates-io]); `hf` = the Hugging Face `tokenizer.json` reader (tokenizers, already in the
 # graph with `fancy-regex` + `onig`); the voice crate adds `metal` on macOS. The checkpoint is Kyutai's
 # english_2026-10 with our own config.json (crates/voice/data/pocket-tts-en-2026-10). `audio` (voice
 # cloning from audio) and `hub` (hf:// downloads) stay off. `opus` = libopus for 80 ms packets on the wire.
-ptts = { version = "0.7.1", default-features = false, features = ["hf"] }
-xn = "0.2.14"  # ptts's tensor library; only `set_num_threads` is called directly
+ptts = { version = "0.9.0", default-features = false, features = ["hf"] }
+xn = "0.2.16"  # ptts's tensor library; only `set_num_threads` is called directly
 opus = "0.4"
 # Voice notes (design doc 45): `parakeet-rs` = Parakeet TDT speech-to-text on ONNX Runtime. `load-dynamic`, not
 # pyke's static build: `ort` below is `load-dynamic` workspace-wide (one ort-sys per graph). (Until ptts 0.7.1 it
 # also kept pyke's protobuf 3.21 away from `sentencepiece`'s protobuf-lite 3.14; ptts no longer uses sentencepiece.)
 # The dylib lives beside the checkpoint.
-parakeet-rs = { version = "0.3", default-features = false, features = ["cpu", "load-dynamic"] }
+parakeet-rs = { version = "0.5", default-features = false, features = ["cpu", "load-dynamic"] }
 # Parakeet TDT on MLX in-process (crates/voice-mlx): Apple's MLX via mlx-rs; mlx-sys builds MLX v0.32.2 with cmake and links it statically. Default features = metal + accelerate.
 mlx-rs = "0.34"
 voice-mlx = { path = "crates/voice-mlx" }
 # 247: Apple on-device SpeechAnalyzer/SpeechTranscriber shim backed by FluidAudio (macOS 26+ / iOS 26+).
 voice-apple = { path = "crates/voice-apple" }
-# ort held at rc.13: rc.14+ needs an explicit `Environment` per `Session::builder`, and wavekat-vad 0.1.17 (latest) still calls `Session::builder()`; ort-sys `links = "onnxruntime"` allows one ort per graph.
-ort = { version = "=2.0.0-rc.13", default-features = false, features = ["load-dynamic", "half", "coreml", "api-22"] }  # parakeet-rs's pin; `half` = typed `f16` tensors for laya's fp16 outputs (57 §2); `coreml` = the CoreML EP option builder (registered on macOS only, 57 §12.6); `api-22` = plugin EP registration (`Environment::register_ep_library`, `SessionBuilder::with_devices`, 58 step 13) — the runtime must be ONNX Runtime ≥ 1.22 (we ship 1.32, scripts/ort-version.env)
-libloading = "0.9"  # ort's own loader version; `models::onnx` reopens the loaded runtime for `OrtGetApiBase()->GetVersionString()`, which rc.13 does not expose
+# ort =rc.15 is parakeet-rs 0.5's pin. rc.14+ takes an explicit `Environment` in every `Session::builder`
+# (`models::onnx::env`, built once by `ort_lib`); wavekat-vad is patched for that (see [patch.crates-io]).
+# ort-sys `links = "onnxruntime"` allows one ort per graph.
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["load-dynamic", "half", "coreml", "api-22"] }  # parakeet-rs's pin; `half` = typed `f16` tensors for laya's fp16 outputs (57 §2); `coreml` = the CoreML EP option builder (registered on macOS only, 57 §12.6); `api-22` = plugin EP registration (`Environment::register_ep_library`, `SessionBuilder::with_devices`, 58 step 13) — the runtime must be ONNX Runtime ≥ 1.22 (we ship 1.32, scripts/ort-version.env)
+libloading = "0.9"  # ort's own loader version; `models::onnx` reopens the loaded runtime for `OrtGetApiBase()->GetVersionString()`, which ort (rc.15) does not expose
 half = "2"  # ort's f16 type (57 §2)
 # Decision (57 §12.8): laya's ModernBERT + decision head natively in candle — no ONNX, no dylib. The model code is
 # laya-rs 0.1.0 vendored under crates/decision/src/candle/ (its repo is 404; see crates/decision/NOTICE); candle 0.11
@@ -187,12 +189,12 @@ candle-nn = "0.11"
 candle-transformers = { version = "0.11", default-features = false }  # `models::debertav2` for GLiNER2.5-Decide's DeBERTa-v3-large encoder (57 §GLiNER2.5-Decide checkpoint); same pin as candle-core
 symphonia = { version = "0.6", default-features = false, features = ["aac", "aiff", "alac", "caf", "flac", "isomp4", "mp3", "ogg", "wav", "pcm", "mkv", "vorbis"] }  # demux/decode inbound voice notes (45 §0.5); Opus packets go to `opus`
 rubato = "5"  # resample inbound audio to the model's 16 kHz (45 §0.5)
-mp3lame-encoder = "0.2"  # outbound clips: MP3 24 kHz mono 48 kbit/s, the one container every client plays (45 §0.4)
+mp3lame-encoder = "0.3"  # outbound clips: MP3 24 kHz mono 48 kbit/s, the one container every client plays (45 §0.4)
 parking_lot = "0.13"  # the STT model slot: locked only inside `spawn_blocking`, no poisoning to unwrap
 # Dictation (design doc 54): the daemon owns the mic and gates a streaming Nemotron session with TEN-VAD.
-flexaudio = "0.8"  # 54 §0.2: native default-input capture, 48 kHz mono f32 on a dedicated thread (`voice::mic`)
+flexaudio = "0.8.2"  # 54 §0.2: native default-input capture, 48 kHz mono f32 on a dedicated thread (`voice::mic`)
 wavekat-vad = { version = "0.1", default-features = false, features = ["ten-vad"] }  # 54 §0.4: TEN-VAD on the same `ort` dylib, 256-sample frames (`voice::vad`); model fetched at build unless `TEN_VAD_MODEL_PATH`
-cpal = "0.16"  # 76 §0.3: the daemon's speaker (`voice::out::Player`), default output, f32; same major flexaudio already pins (held: flexaudio-mic 0.8.1 needs cpal ^0.16, and 0.18's alsa-sys 0.4 clashes with its alsa-sys 0.3 on `links = "alsa"`)
+cpal = "0.18"  # 76 §0.3: the daemon's speaker (`voice::out::Player`), default output, f32; the same cpal `vendor/flexaudio-mic` is ported to (one `links = "alsa"` per graph)
 # Update (design doc 39): semver compare, the updater plugin's own minisign verifier, tar for the
 # single-file CLI payload. The desktop side is tauri-plugin-updater below.
 semver = "1"
@@ -269,7 +271,7 @@ notify = "9"
 notify-debouncer-full = "0.8"  # 212 §6: show_file tiles follow the file
 kameo = "0.22"
 kameo_actors = "0.8"
-genai = { version = "0.7.6", features = ["bedrock-sigv4"] }
+genai = { version = "0.7.7", features = ["bedrock-sigv4"] }
 aws-config = "1"
 aws-types = "1"
 aws-profiles = { path = "crates/aws-profiles" }  # 221 B1
@@ -424,14 +426,14 @@ unjar = { git = "https://github.com/skymoore/unjar", branch = "main", default-fe
 # Computer control (design doc 27): xcap enumerates displays (and captures off-macOS;
 # macOS uses `/usr/sbin/screencapture`, 27 §0.4); enigo simulates input on one thread;
 # `image` is xcap's dependency, used for resize + PNG (ends 13 §0.4's avoidance).
-xcap = { version = "0.9", default-features = false }
+xcap = { version = "0.10", default-features = false }
 enigo = "0.6"
 image = { version = "0.25", default-features = false, features = ["png"] }
 objc2-core-graphics = { version = "0.3", features = ["CGWindow"] }
 # Spike 121 + 240: in-process macOS screenshots & live SCStream capture. Pulls apple-cf +
 # apple-metal and compiles a Swift bridge in build.rs (needs `swift` + macOS SDK on
 # every macOS build host). `macos_15_0` = the desktop app's floor; `macos_14_0` would do.
-screencapturekit = { version = "12.0.1", default-features = false, features = ["macos_15_0"] }
+screencapturekit = { version = "12.0.2", default-features = false, features = ["macos_15_0"] }
 # 240: VideoToolbox hardware H.264/HEVC encoding for live window panes.
 objc2-core-video = { version = "0.3.2", default-features = false, features = ["std", "CVBase", "CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVReturn", "bitflags"] }  # 240
 objc2-core-media = { version = "0.3.2", default-features = false, features = ["std", "CMAttachment", "CMBase", "CMBlockBuffer", "CMFormatDescription", "CMSampleBuffer", "CMTime", "bitflags"] }  # 240
@@ -511,8 +513,8 @@ theuth-3d-spec = { path = "crates/theuth-3d-spec" }
 sculta-core = { git = "https://github.com/BaseDatum/forma", rev = "2f6b217a76a00e6715652b66ec449be8285d14c4" }
 sculta-lang = { git = "https://github.com/BaseDatum/forma", rev = "2f6b217a76a00e6715652b66ec449be8285d14c4" }
 sculta-cad = { git = "https://github.com/BaseDatum/forma", rev = "2f6b217a76a00e6715652b66ec449be8285d14c4" }
-manifold-csg = { version = "0.4.2", default-features = false }
-wgpu = { version = "30.0.1", default-features = false, features = ["std", "parking_lot", "metal", "vulkan", "wgsl"] }
+manifold-csg = { version = "0.5.1", default-features = false }
+wgpu = { version = "31.0.1", default-features = false, features = ["std", "metal", "vulkan", "wgsl"] }
 bytemuck = { version = "1.25", features = ["derive"] }
 gltf = { version = "1.4", default-features = false }
 # Native CAD (DWG/DXF) tools (T-824): in-process maiyulao-cad fork (`theuth/public-tool-dispatcher-v11.4.1`
@@ -643,8 +645,9 @@ cosmic-text = { git = "https://github.com/skymoore/obscura", branch = "theuth/sy
 wreq-util = { git = "https://github.com/skymoore/obscura", branch = "theuth/sync-v0.2.9" }
 # genai: preserve ToolResponse.images (23 §5), plus upstream Bedrock profile selection,
 # credential refresh, region and explicit-profile isolation fixes (02 §2.2). Branch rebased
-# onto upstream jeremychone/rust-genai 2a8a5b39c on 2026-11-24.
-genai = { git = "https://github.com/skymoore/rust-genai", branch = "theuth/sync-2026-11-24" }
+# onto upstream jeremychone/rust-genai v0.7.7 (30334a2) on 2026-12-17; the previous branch
+# `theuth/sync-2026-11-24` (on 2a8a5b39c) is kept.
+genai = { git = "https://github.com/skymoore/rust-genai", branch = "theuth/sync-2026-12-17" }
 # btls-sys (wreq's BoringSSL, under obscura's stealth): `links = "btls"` instead of "boringssl" so
 # it can coexist with libsignal's boring-sys, and `prefix-symbols` (every export renamed
 # `btls_sys_*`) works on macOS/iOS via llvm-objcopy and, on ELF, now also covers Itanium-mangled
@@ -673,16 +676,20 @@ a2a-client-lf = { path = "vendor/a2a-client" }
 # flexaudio-os-macos (under flexaudio, the daemon mic): every upstream release >= 0.3.0 pins
 # `libc = "=0.2.186"`, which held the whole graph at 0.2.186; agent-desktop-macos (161) needs
 # libc >= 0.2.189 for `proc_bsdshortinfo` / `PROC_PIDT_SHORTBSDINFO`. flexaudio only uses
-# `libc::kill` and errno values. `vendor/flexaudio-os-macos` = crates.io 0.8.1
-# (Studio-Sadola/flexaudio b9569e1) with the pin relaxed to `0.2.186`. Drop when an upstream
+# `libc::kill` and errno values. `vendor/flexaudio-os-macos` = crates.io 0.8.2
+# (Studio-Sadola/flexaudio cc864e8) with the pin relaxed to `0.2.186`. Drop when an upstream
 # release relaxes the pin.
 flexaudio-os-macos = { path = "vendor/flexaudio-os-macos" }
 # flexaudio-mic (under flexaudio, the daemon mic): upstream rejects native microphone formats
 # with more than two channels (`UnsupportedFormat`), which breaks 4-channel laptop microphone
-# arrays (e.g. Windows Intel Smart Sound Technology). `vendor/flexaudio-mic` = crates.io 0.8.1
-# (Studio-Sadola/flexaudio b9569e1) accepting 1..=32 native channels and downmixing >2-channel
-# frames to mono in the capture callback before `RawSink`. Drop when an upstream release accepts
-# more than two native channels.
+# arrays (e.g. Windows Intel Smart Sound Technology). `vendor/flexaudio-mic` = crates.io 0.8.2
+# (Studio-Sadola/flexaudio cc864e8) accepting 1..=32 native channels and downmixing >2-channel
+# frames to mono in the capture callback before `RawSink`, and ported from cpal 0.16 to 0.18 (one
+# cpal per graph: 0.18's alsa-sys 0.4 and 0.16's alsa-sys 0.3 both claim `links = "alsa"`): the
+# unified `cpal::Error` (xruns, refused real-time priority and default-device reroutes do not end
+# capture), `description().name()` for the name selector, config by value, and F64 / I24 capture
+# (0.18's default config ranks both above I16). Drop when an upstream release accepts more than two
+# native channels and builds on cpal 0.18.
 flexaudio-mic = { path = "vendor/flexaudio-mic" }
 # libsqlite3-sys (under presage-store-sqlite, the Signal channel's encrypted store, via sqlx and
 # rusqlite): crates.io 0.36.0 compiles SQLCipher against OpenSSL 3 on Linux/Windows and
@@ -695,15 +702,22 @@ flexaudio-mic = { path = "vendor/flexaudio-mic" }
 # grows a BoringSSL provider option, or Signal's store stops needing SQLCipher.
 # Held at 0.36 (crates.io 0.39.1): presage-store-sqlite and rusqlite 0.38 (unjar) need ^0.36, sqlx-sqlite 0.9 <0.38.
 libsqlite3-sys = { path = "vendor/libsqlite3-sys" }
-# ptts (Pocket TTS, voice crate): 0.7.1 refuses Kyutai's english_2026-10 checkpoint with
+# ptts (Pocket TTS, voice crate): 0.7.1 through 0.9.0 (latest) refuse Kyutai's english_2026-10 checkpoint with
 # `1 unused tensors ["flow_lm.bos_before_voice"]` — that checkpoint opens every voice prompt
-# with a learnt BOS (`insert_bos_before_voice`), which 0.7.1 does not implement. `vendor/ptts` =
-# crates.io 0.7.1 (gradium-ai/xn-ptts 5f9522b, Cargo.lock dropped) + that tensor added to
+# with a learnt BOS (`insert_bos_before_voice`), which no release implements. `vendor/ptts` =
+# crates.io 0.9.0 (gradium-ai/xn-ptts cdb528c, Cargo.lock dropped) + that tensor added to
 # `loader::is_unused_by_tts_model`; the BOS reaches the model as row 0 of every voice file
 # (crates/voice/build-voices/from_state.py). Drop when a ptts release reads
 # `insert_bos_before_voice` (branch alex/pocket-tts-models, e614cb9), and regenerate the voices
 # without the BOS row.
 ptts = { path = "vendor/ptts" }
+# wavekat-vad (TEN-VAD, voice crate): every release through 0.1.17 (latest) calls `Session::builder()`,
+# which `ort` 2.0.0-rc.14+ replaced with `Session::builder(&Environment)`; parakeet-rs 0.5 pins ort
+# =rc.15 and ort-sys allows one ort per graph. `vendor/wavekat-vad` = crates.io 0.1.17 (wavekat/wavekat-vad
+# 1fc0339, Cargo.lock dropped) with `backends/onnx.rs` taking the environment (the old constructors build
+# a default one) and `TenVad::new_in(&Environment)`, which `voice::vad` calls with `models::onnx::env`.
+# Drop when a wavekat-vad release builds against ort rc.14+.
+wavekat-vad = { path = "vendor/wavekat-vad" }
 
 # maiyulao-cad's geo-polygonize-core 1.3 requests geo 0.32, whose i_overlay range clashes with
 # curvo's; git dependency patches do not propagate, so point crates.io `geo` 0.32 at maiyulao-cad's
