@@ -2378,6 +2378,8 @@ async fn run() -> anyhow::Result<()> {
             Box::new(mail::MailPlugin),
             #[cfg(feature = "formats")]
             Box::new(formats_tools::FormatsPlugin),
+            #[cfg(feature = "m365")]
+            Box::new(m365::M365Plugin),
             Box::new(app::AppPlugin),
             Box::new(search_providers::SearchProvidersPlugin),
             Box::new(agent::AgentPlugin),
@@ -2539,6 +2541,8 @@ fn rpc_composition(
         #[cfg(feature = "browser")]
         browser::rpc_module(server.clone()),
         mail::rpc_module(server.clone()),
+        #[cfg(feature = "m365")]
+        m365::rpc_module(server.clone()),
         document::rpc_module(server.clone()),
         decks::rpc_module(server.clone()),
         widgets::rpc_module(server.clone()),
@@ -2769,6 +2773,8 @@ fn engine_plugins(headless: bool, serve: bool) -> Vec<Box<dyn Plugin>> {
         Box::new(mail::MailPlugin),
         #[cfg(feature = "formats")]
         Box::new(formats_tools::FormatsPlugin),
+        #[cfg(feature = "m365")]
+        Box::new(m365::M365Plugin),
         Box::new(app::AppPlugin),
         Box::new(search_providers::SearchProvidersPlugin),
         Box::new(agent::AgentPlugin),

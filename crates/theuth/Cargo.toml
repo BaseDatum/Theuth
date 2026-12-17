@@ -56,6 +56,7 @@ formats-tools = { workspace = true, optional = true }
 theuth-3d = { workspace = true, optional = true }
 cad = { workspace = true, optional = true }
 mail = { workspace = true }
+m365 = { workspace = true, optional = true }
 app = { workspace = true }
 js-runtime = { workspace = true }  # V8 platform init on the main thread for the in-process JS bundles
 voice = { workspace = true }
@@ -106,7 +107,9 @@ tempfile = "3"
 
 # 221 D22: release binaries ship with Bitwarden (and are AGPL-3.0 works, with the Bitwarden SDK under its GPL-3.0 option), so it is a default;
 # T-824: native DWG/DXF CAD tools (`crates/cad` on `maiyulao-cad`) are default ON for desktop/CLI;
-# `--no-default-features` builds without Bitwarden or CAD code/deps.
+# m365: read-only Microsoft 365 tools (`crates/m365`; tokens captured from Outlook on the web by the
+# desktop app) are part of `full`; `lite` and iOS do not link this crate.
+# `--no-default-features` builds without Bitwarden, CAD or Microsoft 365 code/deps.
 #
 # `full` (the default) is the desktop/CLI `t`. `lite` is the headless `t` for servers, cloud nodes and
 # small boxes: `cargo build --profile release-lite --no-default-features --features lite -p theuth`.
@@ -116,10 +119,11 @@ tempfile = "3"
 # `update`'s `lite` feature (manifest keys `cli-lite-<os>-<arch>`).
 [features]
 default = ["full"]
-full = ["bitwarden", "cad", "formats-all", "browser", "computer", "meeting", "talk", "3d", "svg"]
+full = ["bitwarden", "cad", "m365", "formats-all", "browser", "computer", "meeting", "talk", "3d", "svg"]
 lite = ["bitwarden", "update/lite"]
 bitwarden = ["dep:secrets-bitwarden", "dep:zeroize"]
 cad = ["dep:cad"]
+m365 = ["dep:m365"]
 # Engineering file formats: the `file_*` tools (`formats-tools::FormatsPlugin`). Each family is its own
 # feature (`formats-<family>`); `formats-all` (default) turns every family on.
 formats = ["dep:formats-tools"]

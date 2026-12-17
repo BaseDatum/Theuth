@@ -16,6 +16,8 @@ const METHODS: Record<string, (params: Record<string, string>) => Call | null> =
     if (!name || (limit !== undefined && !LIMIT_KINDS.includes(limit))) return null
     return (api) => api.agent_limit_lift(name, (limit as LimitKind | undefined) ?? null)
   },
+  // The "Sign in to Microsoft 365" item: raise the desktop's sign-in window on the machine it names.
+  m365_signin_show: ({ machine }) => (api) => api.m365_signin_show(machine ?? null),
 }
 
 /** The call `action` stands for, or `null` when this app cannot run it (unknown method, params that do not fit). */

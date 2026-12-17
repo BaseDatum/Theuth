@@ -203,6 +203,7 @@ pub const PLUGIN_PROMPT_GROUPS: &[(&str, &[&str])] = &[
     ("environments", &["environments"]),
     ("formats", &["formats"]),
     ("knowledge", &["knowledge"]),
+    ("m365", &["m365"]),
     ("mail", &["mail"]),
     ("meeting", &["meetings"]),
     ("plugins", &["plugins"]),
@@ -290,6 +291,10 @@ pub fn plugin_meta(plugin: &str) -> (String, String) {
         "mail" => (
             "Email",
             "Reading, searching, drafting, sending and filing the user's email accounts (JMAP, IMAP/SMTP).",
+        ),
+        "m365" => (
+            "Microsoft 365",
+            "Reading the user's Outlook calendar, people, mail, files and Teams through the desktop app's sign-in.",
         ),
         "cells" => (
             "User cells",

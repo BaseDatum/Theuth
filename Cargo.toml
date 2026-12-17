@@ -520,6 +520,9 @@ lettre = { version = "=0.11.26", default-features = false, features = ["smtp-tra
 mail-builder = "1.0"
 tokio-rustls = { version = "0.26", default-features = false, features = ["tls12", "logging"] }
 webpki-roots = "1"
+# Microsoft 365 read-only agent tools (Graph / Outlook REST on tokens captured from Outlook on the web by
+# the desktop app), gated behind the `m365` feature on `theuth` (default ON for desktop/CLI, OFF for iOS).
+m365 = { path = "crates/m365" }
 maiyulao-cad = { git = "https://github.com/skymoore/maiyulao-cad", rev = "0abc651d2c3d9ccdde52e712f2e8849c4b98acef", default-features = false }
 # SVG & image toolkit (in-process vector/raster creation, verification, export, tracing, animation).
 svg-toolkit = { path = "crates/svg-toolkit" }
