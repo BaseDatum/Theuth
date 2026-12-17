@@ -162,7 +162,7 @@ export function freeName(base: string, taken: readonly string[]): string {
 
 /** A blank form for a new account of `preset`. */
 export function newForm(preset: PresetId, taken: readonly string[]): MailForm {
-  const name = freeName(preset === 'jmap' || preset === 'imap' ? 'mail' : preset, taken)
+  const name = freeName(baseName(preset), taken)
   return applyPreset(
     {
       preset,
@@ -198,6 +198,17 @@ export function applyPreset(form: MailForm, id: PresetId): MailForm {
     imap: p.imap ? { ...p.imap } : form.imap,
     smtp: p.smtp ? { ...p.smtp } : form.smtp,
   }
+}
+
+/** The name a new account of `id` starts from. */
+const baseName = (id: PresetId) => (id === 'jmap' || id === 'imap' ? 'mail' : id)
+
+/** The preset picker: `applyPreset`, and a new account's untouched default name (and its secret name) follow the preset. */
+export function switchPreset(f: MailForm, id: PresetId, taken: readonly string[]): MailForm {
+  const next = applyPreset(f, id)
+  if (f.original || f.name !== freeName(baseName(f.preset), taken)) return next
+  const name = freeName(baseName(id), taken)
+  return { ...next, name, secretName: f.secretName === secretNameFor(f.name) ? secretNameFor(name) : f.secretName }
 }
 
 /** Which preset an existing account looks like. */

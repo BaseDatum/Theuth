@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { click, render, type Rendered, type as typeInto } from '@/components/profiles/test-kit'
 import type * as Rpc from '@/lib/rpc'
 import { flush } from '@/components/settings/link-test-kit'
-import { type MailAccount, applyPreset, formFor, newForm, toAccount, toggledWatch, validate, withTls } from './form'
+import { type MailAccount, applyPreset, formFor, newForm, switchPreset, toAccount, toggledWatch, validate, withTls } from './form'
 import { MailSettings } from './MailSettings'
 
 const notify = vi.hoisted(() => Object.assign(vi.fn(), { error: vi.fn(), message: vi.fn(), success: vi.fn(), warning: vi.fn() }))
@@ -55,6 +55,10 @@ describe('form model', () => {
     expect(newForm('icloud', []).smtp).toEqual({ host: 'smtp.mail.me.com', port: '587', tls: 'starttls', insecure: false })
     expect(newForm('outlook', []).imap.host).toBe('outlook.office365.com')
     expect(newForm('gmail', ['gmail', 'gmail-2']).name).toBe('gmail-3')
+    // The picker moves a new account's untouched default name (and secret name) along, never a typed one.
+    expect(switchPreset(newForm('fastmail', []), 'icloud', [])).toMatchObject({ name: 'icloud', secretName: 'mail_icloud' })
+    expect(switchPreset({ ...newForm('fastmail', []), name: 'me' }, 'icloud', [])).toMatchObject({ name: 'me' })
+    expect(switchPreset(formFor(proton()), 'gmail', [])).toMatchObject({ name: 'proton', secretName: 'proton_bridge' })
   })
 
   test('changing the TLS mode moves a default port along, never a custom one', () => {

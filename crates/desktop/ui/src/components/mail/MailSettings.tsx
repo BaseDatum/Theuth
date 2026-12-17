@@ -27,16 +27,15 @@ import {
   type MailAccount,
   type MailForm,
   PRESETS,
-  type PresetId,
   type ServerForm,
   type TlsMode,
-  applyPreset,
   formFor,
   isLoopback,
   newForm,
   presetFor,
   presetOf,
   secretNameFor,
+  switchPreset,
   toAccount,
   toggledWatch,
   validate,
@@ -417,7 +416,7 @@ export function MailAccountEditor({
             role="radio"
             aria-checked={f.preset === p.id}
             data-preset={p.id}
-            onClick={() => setF((cur) => applyPreset(cur, p.id as PresetId))}
+            onClick={() => setF((cur) => switchPreset(cur, p.id, others))}
             className={cn(
               'rounded-md border px-2.5 py-1 text-[13px] transition-colors focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 pointer-coarse:min-h-11',
               f.preset === p.id ? 'border-border-strong bg-layer-3 font-medium text-foreground' : 'border-border-subtle text-fg-secondary hover:bg-layer-2 hover:text-foreground',
