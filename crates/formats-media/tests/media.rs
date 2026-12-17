@@ -115,6 +115,21 @@ fn mkv_tracks_chapters_subtitles() {
 }
 
 #[test]
+fn media_text_subtitle_tracks() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg = registry();
+    let path = fixture("clip_subs.mkv");
+    let f = reg.detect(&path).unwrap();
+    assert!(f.has_text());
+    let u = f.text(&ctx(&dir), &path).unwrap();
+    assert_eq!(u[0], formats::TextUnit::at("track 3 00:00:00.000", "Hello"));
+    // No subtitle tracks (or no container that can carry them): nothing to search, not an error.
+    for name in ["clip.mkv", "tone.aiff", "book.m4b"] {
+        assert!(f.text(&ctx(&dir), &fixture(name)).unwrap().is_empty(), "{name}");
+    }
+}
+
+#[test]
 fn avi_header() {
     let v = inspect("clip.avi");
     assert_eq!(v["container"], "AVI (RIFF)");

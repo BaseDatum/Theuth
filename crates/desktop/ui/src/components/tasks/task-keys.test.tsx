@@ -211,7 +211,7 @@ describe('key display across surfaces', () => {
       expect(env.itemGet).toHaveBeenCalledWith('T-7')
       expect(env.navigate).toHaveBeenCalledWith({
         to: '/tasks',
-        search: { view: 'items', q: 'T-7' },
+        search: { view: 'items', item: 'T-7', project: 'Theuth' },
         replace: true,
       })
     })
@@ -279,7 +279,7 @@ describe('route resolution for task and item keys', () => {
 
     const byItem = parseTheuthHref('theuth://items/T-7')
     expect(byItem).toEqual({ href: 'theuth://items/T-7', kind: 'items', id: 'T-7', locator: null, sha8: null })
-    expect(routeOf(byItem!)).toEqual({ to: '/tasks', search: { view: 'items', q: 'T-7' } })
+    expect(routeOf(byItem!)).toEqual({ to: '/tasks', search: { view: 'items', item: 'T-7' } })
 
     // Task/item key links stay inline and are not collected as numbered citation footnotes.
     expect(collectCitations('See [T-412](theuth://tasks/T-412) and [note](theuth://notes/n1)')).toEqual(['theuth://notes/n1'])
@@ -321,7 +321,7 @@ describe('linkifier: resolved vs unknown keys', () => {
     const links = [...host.querySelectorAll<HTMLAnchorElement>('a[data-task-key-link]')]
     expect(links.map((a) => [a.dataset.taskKeyLink, a.getAttribute('href')])).toEqual([
       ['T-12', '/tasks/T-12'],
-      ['T-7', '/tasks?view=items&q=T-7'],
+      ['T-7', '/tasks?view=items&item=T-7'],
     ])
     expect(host.textContent).toContain('NOPE-999')
     expect(host.querySelector('a[data-task-key-link="NOPE-999"]')).toBeNull()

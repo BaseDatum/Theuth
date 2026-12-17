@@ -451,6 +451,27 @@ jobs:
           xcode-select -p
           xcodebuild -version
 
+      # The hosted macOS image carries several Xcodes, Android, .NET and toolcache SDKs this job never uses;
+      # the full release profile plus the lite profile need the room (v2.49.1 ran out of disk).
+      - name: Free disk space on macOS runner
+        run: |
+          set -uo pipefail
+          df -h /
+          SELECTED="$(cd "$(xcode-select -p)/../.." && pwd -P)"
+          echo "keeping selected Xcode: $SELECTED"
+          for app in /Applications/Xcode*.app; do
+            [[ -L "$app" ]] && continue
+            [[ "$(cd "$app" && pwd -P)" == "$SELECTED" ]] && continue
+            echo "removing $app"
+            sudo rm -rf "$app" &
+          done
+          sudo rm -rf "$HOME/Library/Android" /usr/local/share/dotnet "$HOME/.dotnet" \
+            /opt/hostedtoolcache/CodeQL /opt/hostedtoolcache/go /opt/hostedtoolcache/PyPy \
+            "$HOME/hostedtoolcache/CodeQL" "$HOME/hostedtoolcache/go" "$HOME/hostedtoolcache/PyPy" &
+          wait
+          xcode-select -p
+          df -h /
+
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
@@ -626,6 +647,28 @@ jobs:
       - name: Package macOS update payloads
         run: ./scripts/package-update-macos.sh
 
+      - name: Save pruned target/ cache (Wasabi S3)
+        if: always()
+        env:
+          WASABI_ACCESS_KEY_ID: ${{ secrets.WASABI_ACCESS_KEY_ID }}
+          WASABI_SECRET_ACCESS_KEY: ${{ secrets.WASABI_SECRET_ACCESS_KEY }}
+          WASABI_S3_ENDPOINT: ${{ vars.WASABI_S3_ENDPOINT || 'https://s3.us-central-1.wasabisys.com' }}
+          WASABI_S3_REGION: ${{ vars.WASABI_S3_REGION || 'us-central-1' }}
+          WASABI_CACHE_BUCKET: ${{ vars.WASABI_CACHE_BUCKET || 'theuth-build-cache' }}
+        run: ./scripts/ci-target-cache.sh save macos-aarch64 target/release
+
+      # The lite build writes a second full profile (target/release-lite); on the hosted runner's disk that
+      # does not fit beside the full release profile (v2.49.1: "No space left on device"). The full app is
+      # packaged and its target/ cache saved by now, and later steps read only target/release/dist and the
+      # top-level app-parser stub, so drop the intermediates first.
+      - name: Free target/release build intermediates before the lite build
+        run: |
+          set -euo pipefail
+          df -h .
+          du -sh target/release target/release-lite 2>/dev/null || true
+          rm -rf target/release/deps target/release/build target/release/incremental target/release/.fingerprint
+          df -h .
+
       # The lite `t` (headless: desktop-only subsystems compiled out, stripped, thin LTO) as its own CLI
       # tarball; release-s3.sh publishes it under `cli-lite-macos-aarch64`.
       - name: Build and package macOS lite CLI tarball
@@ -636,16 +679,6 @@ jobs:
       - name: Show sccache stats
         if: always()
         run: sccache --show-stats || true
-
-      - name: Save pruned target/ cache (Wasabi S3)
-        if: always()
-        env:
-          WASABI_ACCESS_KEY_ID: ${{ secrets.WASABI_ACCESS_KEY_ID }}
-          WASABI_SECRET_ACCESS_KEY: ${{ secrets.WASABI_SECRET_ACCESS_KEY }}
-          WASABI_S3_ENDPOINT: ${{ vars.WASABI_S3_ENDPOINT || 'https://s3.us-central-1.wasabisys.com' }}
-          WASABI_S3_REGION: ${{ vars.WASABI_S3_REGION || 'us-central-1' }}
-          WASABI_CACHE_BUCKET: ${{ vars.WASABI_CACHE_BUCKET || 'theuth-build-cache' }}
-        run: ./scripts/ci-target-cache.sh save macos-aarch64 target/release
 
       - name: Clean up signing keychain and notary key
         if: always()
@@ -806,14 +839,6 @@ jobs:
           ./scripts/package-linux.sh
           ./scripts/stage-linux.sh
 
-      # The lite `t` for headless nodes (`cli-lite-linux-<arch>`; `THEUTH_FLAVOR=lite theuth-install.sh`).
-      - name: Build and package Linux lite CLI tarball
-        run: ./scripts/package-lite.sh
-
-      - name: Show sccache stats
-        if: always()
-        run: sccache --show-stats || true
-
       - name: Save pruned target/ cache (Wasabi S3)
         if: always()
         env:
@@ -823,6 +848,26 @@ jobs:
           WASABI_S3_REGION: ${{ vars.WASABI_S3_REGION || 'us-central-1' }}
           WASABI_CACHE_BUCKET: ${{ vars.WASABI_CACHE_BUCKET || 'theuth-build-cache' }}
         run: ./scripts/ci-target-cache.sh save "linux-${{ matrix.arch }}" target/release
+
+      # The lite build writes a second full profile (target/release-lite); on the hosted runner's disk that
+      # does not fit beside the full release profile (v2.49.1: "No space left on device"). The full app is
+      # packaged and its target/ cache saved by now, and later steps read only target/release/dist and the
+      # top-level app-parser stub, so drop the intermediates first.
+      - name: Free target/release build intermediates before the lite build
+        run: |
+          set -euo pipefail
+          df -h .
+          du -sh target/release target/release-lite 2>/dev/null || true
+          rm -rf target/release/deps target/release/build target/release/incremental target/release/.fingerprint
+          df -h .
+
+      # The lite `t` for headless nodes (`cli-lite-linux-<arch>`; `THEUTH_FLAVOR=lite theuth-install.sh`).
+      - name: Build and package Linux lite CLI tarball
+        run: ./scripts/package-lite.sh
+
+      - name: Show sccache stats
+        if: always()
+        run: sccache --show-stats || true
 
       - name: Smoke-test Linux CLI tarball in clean ubuntu:24.04 container
         env:

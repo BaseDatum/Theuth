@@ -3,12 +3,12 @@
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
-use formats::{Ctx, FmtError, Format, FormatInfo, Op, OpResult, Output};
+use formats::{Ctx, FmtError, Format, FormatInfo, Op, OpResult, Output, TextUnit};
 use serde_json::{Value, json};
 
 use crate::model::{MediaInfo, Picture, round3};
 use crate::sniff::{Container, container, mpeg_sync};
-use crate::{audio, asf, avi, mkv};
+use crate::{audio, asf, avi, mkv, mp4};
 
 /// The `media` format.
 pub struct Media;
@@ -181,6 +181,20 @@ impl Format for Media {
                 })
             }
             other => Err(FmtError::Unsupported(format!("convert to {other:?}; supported: png, jpg, json"))),
+        }
+    }
+
+    fn has_text(&self) -> bool {
+        true
+    }
+
+    /// Cues of text subtitle tracks (Matroska/WebM `S_TEXT/*`, MP4 `tx3g`/`text`/`wvtt`) as `track N HH:MM:SS.mmm`.
+    /// Other containers carry no text tracks: empty.
+    fn text(&self, ctx: &Ctx, path: &Path) -> Result<Vec<TextUnit>, FmtError> {
+        match container(&formats::read_head(path)?) {
+            Some(Container::Matroska | Container::WebM) => mkv::text(path, ctx),
+            Some(Container::Mp4) => mp4::text(path, ctx),
+            _ => Ok(Vec::new()),
         }
     }
 }

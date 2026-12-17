@@ -6,7 +6,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 
 use calamine::{Data, Range, Reader, SheetType, Sheets, Xls, Xlsb, Xlsx, open_workbook_from_rs};
-use formats::{Ctx, FmtError, Format, FormatInfo, Op, OpResult, Output};
+use formats::{Ctx, FmtError, Format, FormatInfo, Op, OpResult, Output, TextUnit};
 use serde_json::{Map, Value, json};
 
 use super::{a1, edit, pkg};
@@ -370,6 +370,48 @@ impl Format for Excel {
         }
     }
 
+    fn has_text(&self) -> bool {
+        true
+    }
+
+    fn text(&self, ctx: &Ctx, path: &Path) -> Result<Vec<TextUnit>, FmtError> {
+        // A password-protected OOXML workbook is an OLE container holding `EncryptedPackage`.
+        if self.0 != Kind::Xls {
+            let mut head = [0u8; 8];
+            let n = std::io::Read::read(&mut std::fs::File::open(path)?, &mut head)?;
+            if head[..n].starts_with(&[0xD0, 0xCF, 0x11, 0xE0]) {
+                return Err(FmtError::Encrypted("password-protected workbook".into()));
+            }
+        }
+        let mut l = load(self.0, path).map_err(|e| match e {
+            FmtError::Parse(m) if m.to_lowercase().contains("password") || m.to_lowercase().contains("encrypt") => FmtError::Encrypted(m),
+            e => e,
+        })?;
+        let mut out = Vec::new();
+        let mut total = 0usize;
+        'sheets: for name in sheet_names(&l.book) {
+            ctx.check_deadline()?;
+            let r = range_of(&mut l.book, &name)?;
+            let (r0, c0) = r.start().unwrap_or((0, 0));
+            for (i, (row, col, d)) in r.used_cells().enumerate() {
+                if i % 4096 == 0 {
+                    ctx.check_deadline()?;
+                }
+                let t = cell_text(d);
+                if t.is_empty() {
+                    continue;
+                }
+                if total >= ctx.max_text {
+                    break 'sheets;
+                }
+                total += t.len();
+                let loc = format!("{name}!{}{}", a1::col_name(c0 + col as u32), r0 as usize + row + 1);
+                out.push(TextUnit::at(loc, t));
+            }
+        }
+        Ok(out)
+    }
+
     fn sniff(&self, path: &Path, head: &[u8]) -> u8 {
         let ext = formats::ext_of(path);
         let zip = head.starts_with(b"PK\x03\x04");
@@ -660,4 +702,22 @@ fn values_xlsx(sheets: &[SheetValues], out: &Path) -> Result<(), FmtError> {
         }
     }
     wb.save(out).map_err(xe)
+}
+
+#[cfg(test)]
+mod text_tests {
+    use super::*;
+
+    #[test]
+    fn text_cells_use_absolute_refs() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("t.xlsx");
+        let mut wb = rust_xlsxwriter::Workbook::new();
+        wb.add_worksheet().set_name("Sheet1").unwrap().write_string(0, 0, "head").unwrap();
+        wb.add_worksheet().set_name("Sheet2").unwrap().write_string(3, 2, "needle").unwrap();
+        wb.save(&p).unwrap();
+        let ctx = Ctx::new(dir.path().join("out"), std::time::Duration::from_secs(60)).unwrap();
+        let u = Excel(Kind::Xlsx).text(&ctx, &p).unwrap();
+        assert_eq!(u, vec![TextUnit::at("Sheet1!A1", "head"), TextUnit::at("Sheet2!C4", "needle")]);
+    }
 }

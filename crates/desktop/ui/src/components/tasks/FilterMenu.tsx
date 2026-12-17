@@ -196,7 +196,13 @@ export function FilterControls({ search, onChange, choices, touch = false }: { s
             aria-pressed={preset === p.id}
             onClick={() => {
               const next = preset === p.id ? { states: undefined, unblocked: undefined, prio: undefined, needsYou: undefined } : applyPreset(search, p.id)
-              onChange({ states: next.states, unblocked: next.unblocked, prio: next.prio, needsYou: next.needsYou })
+              onChange({
+                states: next.states,
+                ...(search.blocked ? { blocked: undefined } : {}),
+                unblocked: next.unblocked,
+                prio: next.prio,
+                needsYou: next.needsYou,
+              })
             }}
           >
             {p.label}
@@ -205,7 +211,12 @@ export function FilterControls({ search, onChange, choices, touch = false }: { s
       </section>
       {choices && <ShowOnly search={search} choices={choices} onChange={onChange} inline />}
       <Label className={cn('flex items-center gap-2 font-normal', touch && 'min-h-11 text-sm')}>
-        <input type="checkbox" className={cn(checkbox, touch && 'size-5')} checked={search.unblocked === true} onChange={(e) => onChange({ unblocked: e.target.checked || undefined })} />
+        <input
+          type="checkbox"
+          className={cn(checkbox, touch && 'size-5')}
+          checked={search.unblocked === true}
+          onChange={(e) => onChange({ unblocked: e.target.checked || undefined, ...(e.target.checked && search.blocked ? { blocked: undefined } : {}) })}
+        />
         Hide tasks waiting on open blockers
       </Label>
       <div className="flex flex-col gap-1.5">
