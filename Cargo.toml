@@ -506,8 +506,8 @@ manifold-csg = { version = "0.4.2", default-features = false }
 wgpu = { version = "30.0.1", default-features = false, features = ["std", "parking_lot", "metal", "vulkan", "wgsl"] }
 bytemuck = { version = "1.25", features = ["derive"] }
 gltf = { version = "1.4", default-features = false }
-# Native CAD (DWG/DXF) tools (T-824): in-process maiyulao-cad fork (`feat/public-tool-dispatcher`
-# on v11.4.0 exposing transport-free `call_tool` / `tool_schemas`; MIT; acadrust is MPL-2.0),
+# Native CAD (DWG/DXF) tools (T-824): in-process maiyulao-cad fork (`theuth/public-tool-dispatcher-v11.4.1`
+# = v11.4.1 + one commit exposing transport-free `call_tool` / `tool_schemas`; MIT; acadrust is MPL-2.0),
 # gated behind the `cad` feature on `theuth` (default ON for desktop/CLI, OFF for iOS / lightweight).
 cad = { path = "crates/cad" }
 # Email accounts for agents (crates/mail/CONTRACT.md): JMAP via Stalwart's jmap-client (Apache-2.0 OR MIT),
@@ -524,7 +524,7 @@ webpki-roots = "1"
 # Microsoft 365 read-only agent tools (Graph / Outlook REST on tokens captured from Outlook on the web by
 # the desktop app), gated behind the `m365` feature on `theuth` (default ON for desktop/CLI, OFF for iOS).
 m365 = { path = "crates/m365" }
-maiyulao-cad = { git = "https://github.com/skymoore/maiyulao-cad", rev = "0abc651d2c3d9ccdde52e712f2e8849c4b98acef", default-features = false }
+maiyulao-cad = { git = "https://github.com/skymoore/maiyulao-cad", rev = "8a6294ffe7f85c4d0195c5be148ff4dbc243d5c8", default-features = false }
 # SVG & image toolkit (in-process vector/raster creation, verification, export, tracing, animation).
 svg-toolkit = { path = "crates/svg-toolkit" }
 # Engineering file formats: the `Format` trait/registry/helpers, and the `file_*` tools plugin over it.
@@ -699,7 +699,7 @@ ptts = { path = "vendor/ptts" }
 # maiyulao-cad's geo-polygonize-core 1.3 requests geo 0.32, whose i_overlay range clashes with
 # curvo's; git dependency patches do not propagate, so point crates.io `geo` 0.32 at maiyulao-cad's
 # `geo-compat` facade (same pattern as obscura's taffy/cosmic-text above).
-geo = { git = "https://github.com/skymoore/maiyulao-cad", rev = "0abc651d2c3d9ccdde52e712f2e8849c4b98acef" }
+geo = { git = "https://github.com/skymoore/maiyulao-cad", rev = "8a6294ffe7f85c4d0195c5be148ff4dbc243d5c8" }
 # boring-sys (libsignal's BoringSSL, also the crypto behind vendor/libsqlite3-sys): upstream emits
 # no `cargo:include`, so dependents cannot compile C against its headers. Branch
 # `theuth/cargo-include` = tag signal-v5.0.2 + one `println!("cargo:include=…")`. Drop when

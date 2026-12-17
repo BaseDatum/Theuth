@@ -919,7 +919,7 @@ dependencies = [
  "objc2-foundation",
  "parking_lot 0.12.5",
  "percent-encoding",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
  "x11rb 0.13.2",
 ]
 
@@ -4182,8 +4182,8 @@ dependencies = [
 
 [[package]]
 name = "cad-enablers"
-version = "11.4.0"
-source = "git+https://github.com/skymoore/maiyulao-cad?rev=0abc651d2c3d9ccdde52e712f2e8849c4b98acef#0abc651d2c3d9ccdde52e712f2e8849c4b98acef"
+version = "11.4.1"
+source = "git+https://github.com/skymoore/maiyulao-cad?rev=8a6294ffe7f85c4d0195c5be148ff4dbc243d5c8#8a6294ffe7f85c4d0195c5be148ff4dbc243d5c8"
 dependencies = [
  "acadrust",
  "cad-kernel",
@@ -4195,8 +4195,8 @@ dependencies = [
 
 [[package]]
 name = "cad-kernel"
-version = "11.4.0"
-source = "git+https://github.com/skymoore/maiyulao-cad?rev=0abc651d2c3d9ccdde52e712f2e8849c4b98acef#0abc651d2c3d9ccdde52e712f2e8849c4b98acef"
+version = "11.4.1"
+source = "git+https://github.com/skymoore/maiyulao-cad?rev=8a6294ffe7f85c4d0195c5be148ff4dbc243d5c8#8a6294ffe7f85c4d0195c5be148ff4dbc243d5c8"
 dependencies = [
  "acadrust",
  "kurbo",
@@ -4208,8 +4208,8 @@ dependencies = [
 
 [[package]]
 name = "cad-plugin-api"
-version = "11.4.0"
-source = "git+https://github.com/skymoore/maiyulao-cad?rev=0abc651d2c3d9ccdde52e712f2e8849c4b98acef#0abc651d2c3d9ccdde52e712f2e8849c4b98acef"
+version = "11.4.1"
+source = "git+https://github.com/skymoore/maiyulao-cad?rev=8a6294ffe7f85c4d0195c5be148ff4dbc243d5c8#8a6294ffe7f85c4d0195c5be148ff4dbc243d5c8"
 dependencies = [
  "regex",
  "serde",
@@ -4219,8 +4219,8 @@ dependencies = [
 
 [[package]]
 name = "cad-sidecar"
-version = "11.4.0"
-source = "git+https://github.com/skymoore/maiyulao-cad?rev=0abc651d2c3d9ccdde52e712f2e8849c4b98acef#0abc651d2c3d9ccdde52e712f2e8849c4b98acef"
+version = "11.4.1"
+source = "git+https://github.com/skymoore/maiyulao-cad?rev=8a6294ffe7f85c4d0195c5be148ff4dbc243d5c8#8a6294ffe7f85c4d0195c5be148ff4dbc243d5c8"
 dependencies = [
  "acadrust",
  "cad-kernel",
@@ -4234,8 +4234,8 @@ dependencies = [
 
 [[package]]
 name = "cad-standards"
-version = "11.4.0"
-source = "git+https://github.com/skymoore/maiyulao-cad?rev=0abc651d2c3d9ccdde52e712f2e8849c4b98acef#0abc651d2c3d9ccdde52e712f2e8849c4b98acef"
+version = "11.4.1"
+source = "git+https://github.com/skymoore/maiyulao-cad?rev=8a6294ffe7f85c4d0195c5be148ff4dbc243d5c8#8a6294ffe7f85c4d0195c5be148ff4dbc243d5c8"
 dependencies = [
  "acadrust",
  "encoding_rs",
@@ -4453,7 +4453,7 @@ dependencies = [
  "maybe-owned",
  "rustix 1.1.5",
  "rustix-linux-procfs",
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
  "winx",
 ]
 
@@ -5193,7 +5193,7 @@ version = "3.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "faf9468729b8cbcea668e36183cb69d317348c2e08e994829fb56ebfdfbaac34"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -6656,7 +6656,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c54e03a951783e8b327515db3f2a2fd0e3bed362a96b066f341ce66ed49b4ead"
 dependencies = [
  "data-encoding",
- "syn 3.0.10",
+ "syn 1.0.109",
 ]
 
 [[package]]
@@ -8392,7 +8392,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -10450,7 +10450,7 @@ dependencies = [
 [[package]]
 name = "geo"
 version = "0.32.0"
-source = "git+https://github.com/skymoore/maiyulao-cad?rev=0abc651d2c3d9ccdde52e712f2e8849c4b98acef#0abc651d2c3d9ccdde52e712f2e8849c4b98acef"
+source = "git+https://github.com/skymoore/maiyulao-cad?rev=8a6294ffe7f85c4d0195c5be148ff4dbc243d5c8#8a6294ffe7f85c4d0195c5be148ff4dbc243d5c8"
 dependencies = [
  "geo 0.33.1",
 ]
@@ -10795,7 +10795,7 @@ dependencies = [
  "gobject-sys 0.22.9",
  "libc",
  "system-deps 9.0.1",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -13359,7 +13359,7 @@ dependencies = [
  "js-sys",
  "log",
  "wasm-bindgen",
- "windows-core 0.62.2",
+ "windows-core 0.61.2",
 ]
 
 [[package]]
@@ -17141,8 +17141,8 @@ dependencies = [
 
 [[package]]
 name = "maiyulao-cad"
-version = "11.4.0"
-source = "git+https://github.com/skymoore/maiyulao-cad?rev=0abc651d2c3d9ccdde52e712f2e8849c4b98acef#0abc651d2c3d9ccdde52e712f2e8849c4b98acef"
+version = "11.4.1"
+source = "git+https://github.com/skymoore/maiyulao-cad?rev=8a6294ffe7f85c4d0195c5be148ff4dbc243d5c8#8a6294ffe7f85c4d0195c5be148ff4dbc243d5c8"
 dependencies = [
  "acadrust",
  "adler2",
@@ -19356,7 +19356,7 @@ dependencies = [
  "png",
  "serde",
  "thiserror 2.0.21",
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -19955,7 +19955,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b577e2d69827c4740cba2b52efaad1c4cc7c73042860b199710b3575c68438d"
 dependencies = [
  "bytecount",
- "memchr 2.8.4",
+ "memchr 1.0.2",
  "nom 8.0.0",
 ]
 
@@ -20129,7 +20129,7 @@ version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -20330,7 +20330,7 @@ version = "5.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "51e219e79014df21a225b1860a479e2dcd7cbd9130f4defd4bd0e191ea31d67d"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.21.7",
  "chrono",
  "getrandom 0.2.17",
  "http",
@@ -23409,7 +23409,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ad9c5423459fa2f729b8d9235fab810aa29628b171467744fc86d21460ad70d"
 dependencies = [
  "anyhow",
- "itertools 0.15.0",
+ "itertools 0.12.1",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
@@ -23895,7 +23895,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -25891,7 +25891,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -25981,7 +25981,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs 1.0.12",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -26971,7 +26971,7 @@ checksum = "609c5606d9d357b26e4ee1a7a01beac396628d0fa01ebbade2a09cefb88e65af"
 dependencies = [
  "fastrand",
  "tempfile",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -28323,7 +28323,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6c82ecb6d3ec0fdcb95f7888314ae961077031c05fb6977ed0f27dab5433f17b"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -28848,7 +28848,7 @@ dependencies = [
  "cfg-if",
  "libc",
  "psm",
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -30449,7 +30449,7 @@ dependencies = [
  "getrandom 0.4.4",
  "once_cell",
  "rustix 1.1.5",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -30522,7 +30522,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "230a1b821ccbd75b185820a1f1ff7b14d21da1e442e22c0863ea5f08771a8874"
 dependencies = [
  "rustix 1.1.5",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -31619,7 +31619,7 @@ dependencies = [
  "png",
  "serde",
  "thiserror 2.0.21",
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -32556,7 +32556,7 @@ checksum = "f2f6fb2847f6742cd76af783a2a2c49e9375d0a111c7bef6f71cd9e738c72d6e"
 dependencies = [
  "memoffset",
  "tempfile",
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -34547,7 +34547,7 @@ dependencies = [
  "objc2-foundation",
  "objc2-metal",
  "objc2-quartz-core",
- "ordered-float 5.5.1",
+ "ordered-float 4.6.0",
  "parking_lot 0.12.5",
  "portable-atomic",
  "portable-atomic-util",
@@ -34903,7 +34903,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -34924,7 +34924,7 @@ dependencies = [
  "objc2-foundation",
  "objc2-quartz-core",
  "raw-window-handle",
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
  "windows-version",
 ]
 
@@ -35719,7 +35719,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d6f32a0ff4a9f6f01231eb2059cc85479330739333e0e58cadf03b6af2cca10"
 dependencies = [
  "cfg-if",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -35859,7 +35859,7 @@ dependencies = [
  "serde",
  "thiserror 2.0.21",
  "windows 0.62.2",
- "windows-core 0.62.2",
+ "windows-core 0.61.2",
 ]
 
 [[package]]
@@ -37084,13 +37084,13 @@ dependencies = [
  "libc",
  "lzma-rust2 0.25.0",
  "memchr 2.8.4",
- "nix 0.32.0",
+ "nix 0.30.1",
  "pbkdf2 0.13.0",
  "ppmd-rust",
  "sha1 0.11.0",
  "time",
  "typed-path 0.13.0",
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
  "zeroize",
  "zopfli",
  "zstd 0.14.5",
