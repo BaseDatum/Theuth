@@ -314,3 +314,17 @@ fn dga_scoring_separates_words_from_noise() {
         assert!(dga_reason(n).is_some(), "{n} should look generated");
     }
 }
+
+#[test]
+fn own_lookups_are_not_judged() {
+    let mut a = analyzer(Arc::new(NullEnrich));
+    let me = std::process::id();
+    for i in 0..40 {
+        let line = format!(
+            r#"{{"ts":{},"process":{{"pid":{me},"name":"t"}},"qtype":"PTR","rcode":"nxdomain","answers":[],"transport":"udp","source":"fixture","name":"{i}.2.0.192.in-addr.arpa"}}"#,
+            1_797_555_481_000i64 + i * 100
+        );
+        a.ingest(&serde_json::from_str(&line).unwrap(), &[]);
+    }
+    assert!(a.findings().is_empty(), "{:#?}", a.findings());
+}

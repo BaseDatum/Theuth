@@ -428,6 +428,8 @@ pub struct Analyzer {
     parents: HashMap<String, ParentWin>,
     flux: HashMap<String, VecDeque<(i64, IpAddr)>>,
     checked_sockets: HashSet<(String, std::net::SocketAddr)>,
+    /// This process: its own (reverse) lookups are not judged.
+    self_pid: u32,
 }
 
 impl Analyzer {
@@ -448,6 +450,7 @@ impl Analyzer {
             parents: HashMap::new(),
             flux: HashMap::new(),
             checked_sockets: HashSet::new(),
+            self_pid: std::process::id(),
         }
     }
 
@@ -473,6 +476,11 @@ impl Analyzer {
     /// Look at one event (and the current socket table); new or escalated findings come back.
     pub fn ingest(&mut self, ev: &DnsEvent, sockets: &[SocketRow]) -> Vec<Finding> {
         let mut out = self.check_sockets(sockets, ev.ts);
+        // This process's own lookups are the monitor's reverse DNS of the addresses it observes (many answer
+        // NXDOMAIN): not evidence about this machine's traffic.
+        if ev.proc_.as_ref().is_some_and(|p| p.pid == self.self_pid) {
+            return out;
+        }
         let ts = ev.ts;
         let process = ev.proc_.as_ref().map(|p| p.name.clone());
         let who = process
