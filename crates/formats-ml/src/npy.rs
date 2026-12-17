@@ -470,7 +470,7 @@ mod tests {
         let Py::Dict(d) = v else { panic!() };
         let dt = dtype(&d[0].1, 0).unwrap();
         assert_eq!(dt.itemsize, 4 + 12);
-        assert_eq!(dt.name, "struct{x:float32, y:int16}");
+        assert_eq!(dt.name, "struct{x:float32, y:int16 (big-endian)}");
         assert_eq!(d[2].1, Py::Seq(vec![Py::Int(4)]));
     }
 

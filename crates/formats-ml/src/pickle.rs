@@ -612,7 +612,7 @@ impl Scan {
                 }
                 b'd' => {
                     let v = pop_mark(&mut stack, at)?;
-                    let pairs: Vec<(Id, Id)> = v.chunks_exact(2).map(|c| (c[0], c[1])).collect();
+                    let pairs: Vec<(Id, Id)> = v.as_chunks::<2>().0.iter().map(|&[k, x]| (k, x)).collect();
                     let pairs = if self.edge_ok(pairs.len() * 2) { pairs } else { Vec::new() };
                     let id = self.new_node(Node::Dict(pairs));
                     stack.push(Some(id));
@@ -633,7 +633,7 @@ impl Scan {
                         let k = pop(&mut stack, at)?;
                         vec![(k, v)]
                     } else {
-                        pop_mark(&mut stack, at)?.chunks_exact(2).map(|c| (c[0], c[1])).collect()
+                        pop_mark(&mut stack, at)?.as_chunks::<2>().0.iter().map(|&[k, x]| (k, x)).collect()
                     };
                     let t = top(&stack, at)?;
                     if self.edge_ok(pairs.len() * 2) {

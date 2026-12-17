@@ -178,7 +178,7 @@ fn by_dtype(ts: &[Tensor]) -> Vec<Value> {
         e.2 += u128::from(t.bytes.unwrap_or(0));
     }
     let mut v: Vec<(&str, (u64, u128, u128))> = m.into_iter().collect();
-    v.sort_by(|a, b| b.1.1.cmp(&a.1.1));
+    v.sort_by_key(|e| std::cmp::Reverse(e.1.1));
     v.into_iter()
         .map(|(d, (n, p, b))| json!({"dtype": d, "tensors": n, "params": sat(p), "bytes": sat(b)}))
         .collect()

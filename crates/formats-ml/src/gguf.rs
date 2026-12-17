@@ -329,7 +329,7 @@ pub(crate) fn load(ctx: &Ctx, path: &Path) -> Result<Model, FmtError> {
         let (dtype, bytes) = match ggml_type(ty) {
             Some((n, blk, bsz)) => {
                 let ne = numel(&dims);
-                if ne % u128::from(blk) != 0 {
+                if !ne.is_multiple_of(u128::from(blk)) {
                     m.issues.push(format!("{name}: {ne} elements is not a multiple of the {n} block size {blk}"));
                 }
                 (n.to_string(), u64::try_from(ne.div_ceil(u128::from(blk)) * u128::from(bsz)).ok())
