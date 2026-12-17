@@ -7,6 +7,7 @@
 import { create } from 'zustand'
 import * as dictation from '@/lib/dictation'
 import * as speech from '@/lib/speech'
+import { briefingPttTalk, pushToTalk } from '@/lib/briefing-ptt'
 import {
   type Annotate,
   type PointSample,
@@ -258,6 +259,16 @@ let turnDone = false
 let playing = false
 /** The desk's unresolved approvals (`ApprovalRequested` ids). */
 const approvals = new Set<string>()
+/** 248 §5.7: the talk a push-to-talk briefing holds open while the key is down (`briefingPttTalk()` at the press). */
+let held: string | null = null
+
+/** The key went up (or the gesture ended): the briefing's talk stops listening; the island goes idle quietly. */
+function releasePtt(hint: string | null, tell: () => Promise<void>): void {
+  const t = held
+  held = null
+  if (t) void pushToTalk(t, false).catch((e: unknown) => console.warn('talk_push_to_talk', e))
+  finish(hint, tell)
+}
 
 function clearTimers(): void {
   clearTimeout(hintTimer)
@@ -288,6 +299,15 @@ async function onStart(at: number): Promise<void> {
   if (replying(prev.phase)) stopSpeech(prev.desk)
   turnDone = false
   approvals.clear()
+  // 248 §5.7: a push-to-talk briefing is running — the key is its talk button, not a desk dictation.
+  const ptt = briefingPttTalk()
+  if (ptt) {
+    held = ptt
+    dispatch({ type: 'start', at })
+    useVoiceKey.setState({ hint: 'Answering the briefing' })
+    void pushToTalk(ptt, true).catch((e: unknown) => console.warn('talk_push_to_talk', e))
+    return
+  }
   dispatch({ type: 'start', at })
   const settings = useVoiceKeySettings.getState()
   if (settings.hintsShown < HINT_USES) settings.set({ hintsShown: settings.hintsShown + 1 })
@@ -324,6 +344,7 @@ async function finalText(api: Api): Promise<string> {
 }
 
 async function onStop(samples: PointSample[], durationMs: number): Promise<void> {
+  if (held) return releasePtt(null, pointCancel)
   dispatch({ type: 'stop', samples, durationMs })
   const api = useConnection.getState().api
   if (!api) return finish('Not connected', pointCancel)
@@ -450,6 +471,7 @@ export function install(): () => void {
     onPointLock(() => dispatch({ type: 'lock' })),
     onPointStop((p) => void onStop(p.samples, p.duration_ms)),
     onPointCancel((p) => {
+      if (held) return releasePtt(p.hint, () => Promise.resolve())
       const { phase } = useVoiceKey.getState()
       // Our own `point_cancel` (a refusal already on screen) echoes back without a hint: keep showing ours.
       if ((phase === 'hint' && p.hint === null) || phase === 'placing') return

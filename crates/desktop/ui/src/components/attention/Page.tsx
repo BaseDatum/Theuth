@@ -5,6 +5,8 @@ import { Link, Outlet, useNavigate, useParams, useSearch } from '@tanstack/react
 import { createContext, type FocusEvent, type KeyboardEvent, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronLeft, Plus, Search, X } from 'lucide-react'
 import { LiveSession } from '@/components/chat/LiveSession'
+import { BriefMeButton, BriefingDock } from '@/components/briefing/BriefingDock'
+import { briefItemInfo } from '@/components/briefing/model'
 import { NewChat } from '@/components/chat/NewChatPane'
 import { snoozeUntil } from '@/components/hud/model'
 import { SEEN_ON_SCREEN, useAttention } from '@/components/hud/queries'
@@ -448,6 +450,20 @@ export function Page() {
     else if (focus === null) setFocus(keys[0] ?? null)
   }
 
+  // 248 §5.5: a transcript sentence names its item — focus that card and bring it into view.
+  const focusItem = (id: string) => {
+    const e = entries.find((x) => entryIds(x).includes(id))
+    if (!e) return
+    setFocus(e.key)
+    requestAnimationFrame(() =>
+      scrollRef.current?.querySelector(`[data-entry-key="${CSS.escape(e.key)}"]`)?.scrollIntoView({ block: 'center', behavior: 'smooth' }),
+    )
+  }
+  const describeItem = (id: string) => {
+    const it = live.find((i) => i.id === id)
+    return it ? briefItemInfo(it) : undefined
+  }
+
   const markDigestSeen = () => {
     if (digest.ids.length > 0) void bulk.dismiss(digest.ids)
   }
@@ -795,6 +811,7 @@ export function Page() {
                     </SelectContent>
                   </Select>
                 )}
+                <BriefMeButton />
                 <Button size="xs" variant="outline" className="shrink-0 rounded-[7px]" onClick={openNew} title="Start a new session">
                   <Plus />
                   New
@@ -929,6 +946,7 @@ export function Page() {
             />
           )}
         </div>
+        <BriefingDock describe={describeItem} onFocusItem={focusItem} />
       </article>
     </ViewContext.Provider>
   )
