@@ -168,7 +168,7 @@ fn watch_activation(app: &AppHandle) {
     std::mem::forget(token);
 }
 
-/// tao 0.37's `TaoAppDelegateParent` implements no `applicationShouldTerminate:`, so NSApp terminated at once;
+/// tao 0.38's `TaoAppDelegateParent` implements no `applicationShouldTerminate:`, so NSApp terminated at once;
 /// AppKit asks `respondsToSelector:` on every `terminate:`, so adding the method after launch takes effect.
 fn add_should_terminate() {
     let Some(mtm) = MainThreadMarker::new() else {

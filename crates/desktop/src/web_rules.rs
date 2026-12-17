@@ -22,7 +22,7 @@ pub(crate) fn may_open(last: Option<Instant>, now: Instant) -> bool {
 /// `Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)`, with no
 /// `Version/x Safari/y` tokens: Slack, Google Meet, Teams and some banks answer "this browser is not
 /// supported". Windows (WebView2: an Edge/Chrome UA) and Linux (WebKitGTK) keep their engine's default; no
-/// toolchain source (wry 0.57.1, tauri-runtime-wry 2.12.3, tauri 2.12.5) carries a UA string for them.
+/// toolchain source (wry 0.58.2, tauri-runtime-wry 2.14.0, tauri 2.13.1) carries a UA string for them.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) mod safari {
     /// Safari version used when the installed one cannot be read: a recent release, so sites that gate on
