@@ -32,7 +32,7 @@ struct Shared {
     exits: AtomicU64,
     dropped: AtomicU64,
     stop: AtomicBool,
-    /// Set when the child exited and [`Supervised::give_up_if`] decided not to restart it.
+    /// Set when the child failed and the spawn's `give_up` rule (or a failed spawn) said not to restart it.
     gave_up: AtomicBool,
 }
 
@@ -40,7 +40,6 @@ struct Shared {
 pub struct Supervised {
     rx: Receiver<String>,
     shared: Arc<Shared>,
-    give_up: Arc<dyn Fn(&str) -> bool + Send + Sync>,
     watchdog: Watchdog,
 }
 
@@ -63,11 +62,11 @@ impl Supervised {
         let give_up: Arc<dyn Fn(&str) -> bool + Send + Sync> = Arc::new(give_up);
         let program = program.to_owned();
         let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
-        let (s, g) = (shared.clone(), give_up.clone());
+        let s = shared.clone();
         std::thread::Builder::new()
             .name(format!("netmon-{program}"))
-            .spawn(move || supervise(&program, &args, &tx, &s, &*g))?;
-        Ok(Self { rx, shared, give_up, watchdog: Watchdog::default() })
+            .spawn(move || supervise(&program, &args, &tx, &s, &*give_up))?;
+        Ok(Self { rx, shared, watchdog: Watchdog::default() })
     }
 
     /// Every line received since the last drain (also runs the CPU watchdog).
@@ -94,11 +93,6 @@ impl Supervised {
     /// Lines dropped because nobody drained them in time.
     pub fn dropped(&self) -> u64 {
         self.shared.dropped.load(Ordering::Relaxed)
-    }
-
-    /// Whether `stderr` is a permanent failure by this child's rule.
-    pub fn is_permanent(&self, stderr: &str) -> bool {
-        (self.give_up)(stderr)
     }
 
     fn watch_cpu(&mut self) {

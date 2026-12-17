@@ -452,4 +452,49 @@ mod tests {
         assert!(keep(&e, Some("cu*"), None));
         assert!(!keep(&e, None, Some("wikipedia.org")), "a hash matches only the exact name");
     }
+
+    fn fixture_answer(args: NetDnsArgs) -> Value {
+        let text = include_str!("../../tests/fixtures/dns/dga_burst.jsonl");
+        let mut events: Vec<DnsEvent> = text.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        events.extend(dns::macos::parse_ndjson(include_str!("../../tests/fixtures/dns/macos_mdns_sample.ndjson")));
+        events.sort_by_key(|e| e.ts);
+        let mut an = Analyzer::new(Arc::new(MemoryHistory::default()), Arc::new(crate::enrich::NullEnrich));
+        an.learning_until(i64::MAX);
+        for e in &events {
+            an.ingest(e, &[]);
+        }
+        let report = SourceReport { sources: vec!["fixture".into()], blind_spots: vec!["names hashed".into()] };
+        let out = answer(&args, Duration::from_secs(3600), events, an.findings(), report);
+        assert!(!out.is_error);
+        let mut v = out.structured.unwrap();
+        v["content"] = json!(out.content);
+        v
+    }
+
+    #[test]
+    fn answer_pages_filters_and_renders_a_valid_card() {
+        let v = fixture_answer(NetDnsArgs { limit: Some(10), ..Default::default() });
+        if let Err(e) = surface::parse(&v["card"].to_string()) {
+            panic!("invalid card: {e:?}\n{:#}", v["card"]);
+        }
+        assert_eq!(v["available"], true);
+        assert_eq!(v["queries"].as_array().unwrap().len(), 10);
+        assert_eq!(v["next_offset"], 10);
+        assert_eq!(v["findings"][0]["severity"], "high", "worst first: {:#}", v["findings"]);
+        assert!(v["totals"]["hashed_names"].as_u64().unwrap() > 0);
+        assert!(v["content"].as_str().unwrap().contains("finding(s) in the last 1h"), "{}", v["content"]);
+        assert_eq!(v["sources"], json!(["fixture"]));
+        let card = v["card"].to_string();
+        assert!(card.contains("Alert") && card.contains("Timeline") && card.contains("Table"), "{card}");
+
+        let only = fixture_answer(NetDnsArgs { only_findings: Some(true), ..Default::default() });
+        assert!(only.get("queries").is_none());
+        let curl = fixture_answer(NetDnsArgs { process: Some("curl".into()), ..Default::default() });
+        assert!(curl["queries"].as_array().unwrap().iter().all(|q| q["process"]["name"] == "curl"));
+        assert!(curl["findings"].as_array().unwrap().is_empty());
+        assert!(curl["content"].as_str().unwrap().starts_with("Nothing fishy found in the last 1h"), "{}", curl["content"]);
+        let wiki = fixture_answer(NetDnsArgs { domain: Some("www.wikipedia.org".into()), include_answers: Some(false), ..Default::default() });
+        let rows = wiki["queries"].as_array().unwrap();
+        assert!(!rows.is_empty() && rows.iter().all(|q| q["answers"] == json!([])));
+    }
 }

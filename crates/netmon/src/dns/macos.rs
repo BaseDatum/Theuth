@@ -181,7 +181,9 @@ impl MdnsLogParser {
                 }
                 if body.contains(" result -- ") {
                     let qtype = field(body, "type: ").unwrap_or("?").to_owned();
-                    let rdata = after(body, "rdata: ").map(|r| r.rsplit_once(", expired:").map_or(r, |(a, _)| a));
+                    let rdata = after(body, "rdata: ")
+                        .map(|r| r.split(", expired:").next().unwrap_or(r))
+                        .map(|r| r.split(", reason:").next().unwrap_or(r));
                     let entry = req.results.entry(qtype).or_default();
                     match field(body, "reason: ") {
                         Some("nxdomain") => entry.rcode = Some("nxdomain".into()),

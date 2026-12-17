@@ -426,7 +426,7 @@ impl Analyzer {
                 "{who} made {per_min} DNS queries in a minute and asked for {unique_5m} different names in 5 minutes \
                  (≥ {SPIKE_QUERIES_PER_MIN}/min or ≥ {SPIKE_UNIQUE_NAMES_5M} names)"
             );
-            out.extend(self.upsert("query_spike", &pkey, Severity::Low, reason, format!("{shown}"), first_q, ts, process.clone(), None));
+            out.extend(self.upsert("query_spike", &pkey, Severity::Low, reason, shown.clone(), first_q, ts, process.clone(), None));
         }
 
         // DoH endpoint asked for by name or by name hash.
