@@ -177717,6 +177717,26 @@
             "const": "openai",
             "description": "Any OpenAI-compatible API: OpenAI, Groq, local servers (oMLX).",
             "type": "string"
+          },
+          {
+            "const": "elevenlabs",
+            "description": "ElevenLabs: streamed TTS, Scribe STT.",
+            "type": "string"
+          },
+          {
+            "const": "fish",
+            "description": "Fish Audio: TTS.",
+            "type": "string"
+          },
+          {
+            "const": "deepgram",
+            "description": "Deepgram: Nova STT, Aura TTS.",
+            "type": "string"
+          },
+          {
+            "const": "cartesia",
+            "description": "Cartesia: Sonic TTS.",
+            "type": "string"
           }
         ]
       },
@@ -179073,6 +179093,26 @@
           {
             "const": "openai",
             "description": "Any OpenAI-compatible API: OpenAI, Groq, local servers (oMLX).",
+            "type": "string"
+          },
+          {
+            "const": "elevenlabs",
+            "description": "ElevenLabs: streamed TTS, Scribe STT.",
+            "type": "string"
+          },
+          {
+            "const": "fish",
+            "description": "Fish Audio: TTS.",
+            "type": "string"
+          },
+          {
+            "const": "deepgram",
+            "description": "Deepgram: Nova STT, Aura TTS.",
+            "type": "string"
+          },
+          {
+            "const": "cartesia",
+            "description": "Cartesia: Sonic TTS.",
             "type": "string"
           }
         ]
@@ -180880,6 +180920,26 @@
           {
             "const": "openai",
             "description": "Any OpenAI-compatible API: OpenAI, Groq, local servers (oMLX).",
+            "type": "string"
+          },
+          {
+            "const": "elevenlabs",
+            "description": "ElevenLabs: streamed TTS, Scribe STT.",
+            "type": "string"
+          },
+          {
+            "const": "fish",
+            "description": "Fish Audio: TTS.",
+            "type": "string"
+          },
+          {
+            "const": "deepgram",
+            "description": "Deepgram: Nova STT, Aura TTS.",
+            "type": "string"
+          },
+          {
+            "const": "cartesia",
+            "description": "Cartesia: Sonic TTS.",
             "type": "string"
           }
         ]
