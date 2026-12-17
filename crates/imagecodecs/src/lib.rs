@@ -921,7 +921,7 @@ pub fn frames(bytes: &[u8], kind: Kind, max: usize) -> Result<Vec<(String, Dynam
                 .enumerate()
                 .map(|(i, f)| {
                     let (num, den) = f.delay().numer_denom_ms();
-                    let ms = if den == 0 { 0 } else { num / den };
+                    let ms = num.checked_div(den).unwrap_or(0);
                     (format!("frame {} ({ms} ms)", i + 1), DynamicImage::ImageRgba8(f.into_buffer()))
                 })
                 .collect())

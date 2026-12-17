@@ -50,7 +50,7 @@ pub(crate) fn decode(b: &[u8]) -> Result<DynamicImage, String> {
     if !matches!(depth, 1 | 8 | 24 | 32) {
         return Err(format!("unsupported depth {depth}"));
     }
-    if !matches!(ty, 0 | 1 | 2 | 3) {
+    if ty > 3 {
         return Err(format!("unsupported type {ty}"));
     }
     let map_end = 32usize.checked_add(maplen as usize).filter(|e| *e <= b.len()).ok_or("truncated colour map")?;
