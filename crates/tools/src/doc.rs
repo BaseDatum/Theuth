@@ -62,7 +62,7 @@ const OLE_MAGIC: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
 /// All file extensions [`detect`] accepts by name (lowercase, no leading dot).
 const EXTENSIONS: &[&str] = &[
     "docx", "docm", "doc", "xlsx", "xlsm", "xlsb", "xls", "pptx", "pptm", "ppsx", "ppsm", "ppt",
-    "pps", "pot", "odt", "ods", "odp", "rtf", "epub", "pdf", "eml", "mbox", "msg",
+    "pps", "pot", "odt", "ods", "odp", "rtf", "epub", "pdf", "eml", "mbox", "msg", "ipynb",
 ];
 
 /// Email container kinds supported by [`convert_any`].
@@ -76,13 +76,15 @@ pub enum EmailKind {
     Msg,
 }
 
-/// Convertible input kind: either an `anydoc` document or an email container.
+/// Convertible input kind: an `anydoc` document, an email container or a Jupyter notebook.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Kind {
     /// Office, ODF, RTF, EPUB or PDF document handled by `anydoc`.
     Doc(Format),
     /// Email message or mailbox.
     Email(EmailKind),
+    /// Jupyter notebook (`.ipynb`): cells and outputs, images extracted ([`crate::notebook`]).
+    Notebook,
 }
 
 /// An embedded image extracted during document or email conversion.
@@ -284,6 +286,7 @@ fn detect_extension(ext: &str) -> Option<Kind> {
         "eml" => Some(Kind::Email(EmailKind::Eml)),
         "mbox" => Some(Kind::Email(EmailKind::Mbox)),
         "msg" => Some(Kind::Email(EmailKind::Msg)),
+        "ipynb" => Some(Kind::Notebook),
         "csv" => None,
         other => Format::from_extension(other).map(Kind::Doc),
     }
@@ -366,6 +369,7 @@ pub(crate) fn convert_sync_with_depth(
     match kind {
         Kind::Doc(fmt) => convert_doc_sync(bytes, fmt),
         Kind::Email(email_kind) => crate::email::convert_email_sync(bytes, email_kind, depth),
+        Kind::Notebook => Ok(crate::notebook::convert(bytes)),
     }
 }
 
@@ -815,6 +819,7 @@ impl fmt::Display for Kind {
             Kind::Email(EmailKind::Eml) => f.write_str("Eml"),
             Kind::Email(EmailKind::Mbox) => f.write_str("Mbox"),
             Kind::Email(EmailKind::Msg) => f.write_str("Msg"),
+            Kind::Notebook => f.write_str("Jupyter notebook"),
         }
     }
 }

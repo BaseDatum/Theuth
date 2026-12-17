@@ -411,17 +411,19 @@ async fn convert(a: &Artifact, pending: &mut Option<PendingSlot>) -> Result<Body
                 Err(e) => Body::Unavailable(format!("{e:#}")),
             })
         }
-        ::tools::doc::Kind::Email(_) => match ::tools::doc::convert_any(bytes, kind).await {
-            Ok(converted) => Ok(prepared("content", converted.markdown).await),
-            Err(e) => {
-                if matches!(e, ::tools::doc::DocError::TimedOut) {
-                    *pending = Some(PendingSlot::Cooldown(
-                        std::time::Instant::now() + EMAIL_TIMEOUT_COOLDOWN,
-                    ));
+        ::tools::doc::Kind::Email(_) | ::tools::doc::Kind::Notebook => {
+            match ::tools::doc::convert_any(bytes, kind).await {
+                Ok(converted) => Ok(prepared("content", converted.markdown).await),
+                Err(e) => {
+                    if matches!(e, ::tools::doc::DocError::TimedOut) {
+                        *pending = Some(PendingSlot::Cooldown(
+                            std::time::Instant::now() + EMAIL_TIMEOUT_COOLDOWN,
+                        ));
+                    }
+                    Ok(Body::Unavailable(e.to_string()))
                 }
-                Ok(Body::Unavailable(e.to_string()))
             }
-        },
+        }
     }
 }
 

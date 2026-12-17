@@ -1,0 +1,25 @@
+[package]
+name = "formats-misc"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Small native formats: SQLite databases, fonts (TTF/OTF/TTC/WOFF/WOFF2), BSON/MessagePack/CBOR/Avro decoded to JSON, iCalendar/vCard tables"
+
+[dependencies]
+formats = { path = "../formats" }
+serde_json = { workspace = true }
+# Read-only, immutable, defensive; `hooks` for the progress-handler deadline, `limits` for length caps.
+rusqlite = { version = "0.38", features = ["hooks", "limits"] }
+skrifa = "0.47"
+wuff = "0.2"
+bson = "3"
+rmpv = "1"
+ciborium = "0.2"
+apache-avro = { version = "0.23", default-features = false }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

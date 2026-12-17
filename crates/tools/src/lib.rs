@@ -57,6 +57,7 @@ pub mod images;
 pub mod jobs;
 pub mod journal;
 pub mod mcp;
+mod notebook;
 pub mod osc_hooks;
 pub mod osc_segment;
 pub mod proctree;
