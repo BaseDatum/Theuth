@@ -17,6 +17,8 @@ regex = "1"
 # Visio engine (MIT OR Apache-2.0), not on crates.io: pinned git revision.
 misterdiagram-engine = { git = "https://github.com/MisterDiagram/MisterDiagram", rev = "cb880975059ceb4fde8cff76ff775035fcdb59c9" }
 misterdiagram-model = { git = "https://github.com/MisterDiagram/MisterDiagram", rev = "cb880975059ceb4fde8cff76ff775035fcdb59c9" }
+# Legacy binary .vsd reader (Visio 2000-2003), MPL-2.0.
+unfair-codec-visio = "=0.1.1"
 
 [dev-dependencies]
 tempfile = "3"
