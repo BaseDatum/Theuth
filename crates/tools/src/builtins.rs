@@ -122,6 +122,7 @@ pub const CATEGORIES: &[CategoryDef] = &[
         exact: &[
             "read_file",
             "write_file",
+            "archive_extract",
             "list_dir",
             "grep",
             "glob",
@@ -720,6 +721,7 @@ mod tests {
                 &[
                     "read_file",
                     "write_file",
+                    "archive_extract",
                     "list_dir",
                     "grep",
                     "glob",

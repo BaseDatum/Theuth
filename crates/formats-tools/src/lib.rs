@@ -26,6 +26,8 @@ const MAX_ATTACHED_IMAGES: usize = 4;
 pub fn build_registry() -> Registry {
     #[allow(unused_mut)]
     let mut reg = Registry::new();
+    #[cfg(feature = "formats-archive")]
+    formats_archive::register(&mut reg);
     #[cfg(feature = "formats-bim")]
     formats_bim::register(&mut reg);
     #[cfg(feature = "formats-pcf")]

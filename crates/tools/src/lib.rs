@@ -38,6 +38,7 @@ pub fn rpc_module(server: rpc_core::Server) -> rpc_core::DescribedModule {
 
 pub mod activity;
 pub mod approval;
+pub mod archive_read;
 pub mod approval_describe;
 pub mod ask;
 pub mod builtin_profiles;

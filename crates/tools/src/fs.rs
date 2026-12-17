@@ -211,6 +211,12 @@ impl Tool for ReadFile {
                 "{shown}: {kind} images aren't supported (png, jpeg, gif, webp are); convert it to PNG and read that"
             );
         }
+        if let Some(shown_archive) = crate::archive_read::read(&bytes, &shown, &doc_image_cache_dir(Some(&cx.resources.root))).await {
+            return match shown_archive? {
+                crate::archive_read::Shown::Image(inner) => read_image(&shown, inner, &a, &cx).await,
+                crate::archive_read::Shown::Text(note, text) => Ok(ToolOutput::ok(page("read_file", &shown, note.as_deref(), &text, &a, Vec::new(), None)?)),
+            };
+        }
         // 193 §2: a plain UTF-8 text read is a snapshot line refs can name.
         let doc_kind = crate::doc::detect(&bytes, Some(&path));
         let snap = if doc_kind.is_none() {
@@ -301,7 +307,7 @@ pub async fn text_of(bytes: Vec<u8>, shown: &str) -> anyhow::Result<(Option<Stri
     text_of_detected(bytes, shown, kind, &cache_dir).await
 }
 
-async fn text_of_detected(
+pub(crate) async fn text_of_detected(
     bytes: Vec<u8>,
     shown: &str,
     kind: Option<crate::doc::Kind>,

@@ -244,6 +244,8 @@ struct PathArgRule {
 const PATH_ARG_RULES: &[PathArgRule] = &[
     PathArgRule { tool: "read_file", field: "path", kind: PathArgKind::Path, write: false },
     PathArgRule { tool: "write_file", field: "path", kind: PathArgKind::Path, write: true },
+    PathArgRule { tool: "archive_extract", field: "path", kind: PathArgKind::Path, write: false },
+    PathArgRule { tool: "archive_extract", field: "out_dir", kind: PathArgKind::Path, write: true },
     PathArgRule { tool: "edit", field: "path", kind: PathArgKind::Path, write: true },
     PathArgRule { tool: "list_dir", field: "path", kind: PathArgKind::Path, write: false },
     PathArgRule { tool: "move_text", field: "src", kind: PathArgKind::TextRef, write: true },

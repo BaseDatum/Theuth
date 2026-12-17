@@ -49,9 +49,7 @@ chrono-tz = { workspace = true }
 csv = { workspace = true }
 gray_matter = { workspace = true }
 zip = { workspace = true, features = ["deflate"] }
-tar = { workspace = true }
-flate2 = { workspace = true }
-bzip2 = { workspace = true }
+archives = { workspace = true }  # tern lane 4: archive detection and listings
 typst-as-lib = { workspace = true }
 typst = { workspace = true }
 typst-layout = { workspace = true }
@@ -70,6 +68,8 @@ mesh = { workspace = true }
 
 [dev-dependencies]
 figment = { workspace = true }
+tar = { workspace = true }
+flate2 = { workspace = true }
 tempfile = "3"
 
 [features]
