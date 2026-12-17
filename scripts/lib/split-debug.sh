@@ -8,6 +8,9 @@
 #     Rust's std backtrace, gdb and lldb load the file when it sits beside the binary.
 # Needs `size_of` (lib/common.sh) and binutils.
 export CARGO_PROFILE_RELEASE_STRIP=none CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO=off
+# .cargo/config.toml gives aarch64 Linux `-C split-debuginfo=unpacked` (for the debug test links), which beats
+# the profile and would leave the DWARF in .dwo files under target/: keep its other flag, drop that one.
+[[ "$(uname -m)" != aarch64 ]] || export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C target-feature=+fp16"
 LINUX_DEBUG_DIR="target/release/debug-linux"
 
 # split_debug <src> <dst>: <dst> = <src> stripped and debuglinked to $LINUX_DEBUG_DIR/<basename src>.debug,
