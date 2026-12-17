@@ -213,6 +213,12 @@ pub mod workspaces;
 #[cfg(test)]
 pub(crate) static REGISTRY_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// Held by tests that install `tools::spawn_wrap`'s process-wide `EnvOverlay`
+/// or need none installed: one test's overlay otherwise changes whether
+/// another's environment activation pauses its session.
+#[cfg(test)]
+pub(crate) static ENV_OVERLAY_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[cfg(test)]
 thread_local! {
     /// This thread runs a [`with_test_registry`] body (its current-thread runtime): the
