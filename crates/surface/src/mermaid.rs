@@ -1,7 +1,8 @@
 //! Mermaid source → terminal lines through `merman` (bake-off winner, `fixtures/mermaid/BAKEOFF.md`).
 
 use markdown::{Line, Span, Style};
-use merman::ascii::{AsciiError, HeadlessAsciiError, HeadlessAsciiRenderer};
+use merman::ascii::{AsciiError, AsciiProjection};
+use merman::{AsciiRequest, OperationControl, RenderError, RenderOutput, RenderRequest, Renderer};
 use unicode_width::UnicodeWidthStr;
 
 use crate::MAX_MERMAID_BYTES;
@@ -18,24 +19,37 @@ pub fn mermaid_lines(src: &str, width: usize) -> Result<Option<Vec<Line>>, Strin
         return Ok(None);
     }
     // ponytail: a pre-pass quoting labels with `()[]{}` waits for the log to show it (doc 30 §4).
-    let text = match HeadlessAsciiRenderer::new().render_ascii_sync(src) {
-        Ok(Some(text)) => text,
-        Ok(None) => return Ok(None),
-        Err(
-            HeadlessAsciiError::Parse(merman::Error::UnsupportedDiagram { .. })
-            | HeadlessAsciiError::Ascii(
-                AsciiError::UnsupportedDiagram { .. }
-                | AsciiError::UnsupportedFeature { .. }
-                | AsciiError::RenderLimitExceeded { .. },
-            ),
-        ) => return Ok(None),
-        // ponytail: merman 0.7 rejects the valid ER cardinality `o|` (BAKEOFF.md); treat every
-        // ER parse error as unsupported so the model is not asked to fix correct syntax.
-        // Drop this arm once upstream accepts 06-er.mmd.
-        Err(HeadlessAsciiError::Parse(merman::Error::DiagramParse { diagram_type, .. }))
-            if diagram_type == "er" =>
-        {
+    let request = RenderRequest::ascii(src, OperationControl::new(), AsciiRequest::default());
+    let text = match Renderer::new().render(request) {
+        // merman 0.12 answers a family it cannot draw with a structured-text projection (lists,
+        // tables) where 0.7 returned UnsupportedDiagram; only a drawing replaces the source block.
+        Ok(RenderOutput::Ascii(Some(out))) if out.projection == AsciiProjection::Diagrammatic => {
+            out.text
+        }
+        Ok(_) | Err(RenderError::NoDiagram | RenderError::ResourceLimitExceeded(_)) => {
             return Ok(None);
+        }
+        // 0.7's single `RenderLimitExceeded` is split into the planning/routing budget variants.
+        Err(RenderError::Ascii(
+            AsciiError::UnsupportedDiagram { .. }
+            | AsciiError::UnsupportedFeature { .. }
+            | AsciiError::RoutingSearchExhausted { .. }
+            | AsciiError::PortCapacityExceeded { .. }
+            | AsciiError::PlanningWorkAllowanceExhausted,
+        )) => return Ok(None),
+        Err(RenderError::Parse(d)) => {
+            let details = d.terminal_diagnostic_details();
+            // ponytail: merman 0.7 rejected the valid ER cardinality `o|` (BAKEOFF.md); treat
+            // every ER parse error as unsupported so the model is not asked to fix correct
+            // syntax. Drop the `er` test once upstream accepts 06-er.mmd.
+            if matches!(
+                details.code.as_str(),
+                "merman.parse.unsupported_diagram" | "merman.parse.no_diagram_detected"
+            ) || details.diagram_type.as_deref() == Some("er")
+            {
+                return Ok(None);
+            }
+            return Err(d.to_string());
         }
         Err(e) => return Err(e.to_string()),
     };

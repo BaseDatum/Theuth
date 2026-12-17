@@ -171,35 +171,40 @@ impl std::error::Error for MermaidError {}
 /// undeclared node is returned located, once, for repair.
 /// `to_mermaid ∘ from_mermaid` is identity on node/edge sets (fixture-tested).
 ///
-/// owner: W2 — design §6.5 (merman `Engine::parse_diagram_for_render_model_sync`).
+/// owner: W2 — design §6.5 (merman `SemanticParser::parse_diagram_sync`, strict).
 pub fn from_mermaid(src: &str, allowed: Option<&[&str]>) -> Result<GraphProps, MermaidError> {
-    use merman::{Engine, ParseOptions, RenderSemanticModel};
+    use merman::model::SemanticDiagramModel;
+    use merman::{Error, SemanticParser};
 
-    let parsed = Engine::new()
-        .parse_diagram_for_render_model_sync(src, ParseOptions::strict())
-        .map_err(|e| {
-            let msg = e.to_string();
-            let (line, col) = parse_offset(&msg).map_or((0, 0), |o| line_col(src, o));
-            MermaidError {
-                line,
-                col,
-                what: msg,
-                expected: "a flowchart merman parses".to_owned(),
-            }
-        })?;
-    let Some(parsed) = parsed else {
+    let parsed = SemanticParser::new().parse_diagram_sync(src).map_err(|e| {
+        if matches!(e, Error::DetectType(_)) {
+            return MermaidError {
+                line: 1,
+                col: 1,
+                what: "no diagram type detected".to_owned(),
+                expected: "a `flowchart LR` or `flowchart TB` header".to_owned(),
+            };
+        }
+        let msg = e.to_string();
+        let offset = match &e {
+            Error::DiagramParse { diagnostic, .. } => diagnostic.span().map(|s| s.start),
+            _ => None,
+        };
+        let (line, col) = offset
+            .or_else(|| parse_offset(&msg))
+            .map_or((0, 0), |o| line_col(src, o));
+        MermaidError {
+            line,
+            col,
+            what: msg,
+            expected: "a flowchart merman parses".to_owned(),
+        }
+    })?;
+    let SemanticDiagramModel::Flowchart(m) = parsed.model else {
         return Err(MermaidError {
             line: 1,
             col: 1,
-            what: "no diagram type detected".to_owned(),
-            expected: "a `flowchart LR` or `flowchart TB` header".to_owned(),
-        });
-    };
-    let RenderSemanticModel::Flowchart(m) = parsed.model else {
-        return Err(MermaidError {
-            line: 1,
-            col: 1,
-            what: format!("diagram type `{}`", parsed.meta.diagram_type),
+            what: format!("diagram type `{}`", parsed.metadata.diagram_type),
             expected: "a flowchart".to_owned(),
         });
     };
