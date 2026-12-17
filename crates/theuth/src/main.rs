@@ -1447,7 +1447,7 @@ agent:
 
 # briefing:                  # \"Brief me\": a spoken walk of the attention queue, answered by voice (design doc 248 §5)
 #   enabled: true            # false: no actor, `briefing_*` answers \"briefing is disabled\"
-#   polish: false            # one small-model pass per item; its output must pass the validator or the template is spoken
+#   polish: false            # one title-model side call per item, run on the asking session (needs it live); its output must pass the validator or the template is spoken. Off until the rejection rate is measured < 5 %
 #   overview_words: 75       # the overview's word budget
 #   item_words: 75           # each item's word budget (who waits, then the consequences, are dropped first)
 #   readback_threshold: 0.35 # below this classifier margin the answer is read back before acting

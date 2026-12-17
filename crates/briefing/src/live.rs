@@ -3,7 +3,7 @@
 //! (`AnswerDecision`), the review verdict (`MoveTask`), hire / decline, limit lift, attention
 //! snooze / dismiss, and `OwnerSendInput` for talk-to-it. Nothing the screen cannot do.
 
-use crate::ports::{ActionSink, AttentionSource, SourceItem};
+use crate::ports::{ActionSink, AttentionSource, Polisher, SourceItem};
 use kameo::Actor;
 use kameo::actor::ActorRef;
 use kameo::message::Message;
@@ -60,6 +60,61 @@ impl AttentionSource for LiveSource {
                 item,
             })
             .collect())
+    }
+}
+
+/// D8 polish over the existing side-model path (the one session titles, notebook titles and
+/// dictation polish use): one `SideCall` on the title role — no tools, no history — charged to the
+/// asking session as `CallKind::Polish`. The side-call path runs on a live native session, so an
+/// item whose session is not live (or an external harness) fails and its template is spoken. The
+/// engine bounds the call at 2 s; the validator decides whether the output is spoken. The side
+/// call has no token or temperature knobs: the prompt asks for one or two sentences and the
+/// validator enforces the word budget.
+#[derive(Debug)]
+pub struct TitlePolisher {
+    /// The model that answered last (`title` until one has), for the briefing log.
+    model: std::sync::Mutex<String>,
+}
+
+impl Default for TitlePolisher {
+    fn default() -> Self {
+        Self {
+            model: std::sync::Mutex::new("title".to_owned()),
+        }
+    }
+}
+
+const POLISH_SYSTEM: &str = "You smooth one item of a spoken briefing for a busy owner listening on \
+headphones. Rewrite TEMPLATE as one or two short, natural spoken sentences. Use only names, numbers, \
+paths, tools and facts that appear in FIELDS or TEMPLATE; never add any. Keep every option TEMPLATE \
+offers (for example \"Allow or deny?\") with the same words. Reply with the sentences only: no quotes, \
+no markdown.";
+
+#[async_trait::async_trait]
+impl Polisher for TitlePolisher {
+    fn model(&self) -> String {
+        self.model.lock().map(|m| m.clone()).unwrap_or_default()
+    }
+
+    async fn polish(&self, session: Option<&str>, fields: &str, template: &str) -> Result<String, String> {
+        let session = session.ok_or("no asking session to run the polish on")?;
+        let id: uuid::Uuid = session.parse().map_err(|e| format!("session {session}: {e}"))?;
+        let call = runtime::SideCall {
+            session: runtime::SessionId(id),
+            role: runtime::ModelRole::Title,
+            system: POLISH_SYSTEM.to_owned(),
+            user: format!("FIELDS:\n{fields}\n\nTEMPLATE:\n{template}"),
+            budget: std::time::Duration::from_secs(2),
+            kind: runtime::CallKind::Polish,
+        };
+        let reply = actor::<agent::Agents>(agent::AGENT_ACTOR)?
+            .ask(call)
+            .await
+            .map_err(|e| e.to_string())?;
+        if let Ok(mut m) = self.model.lock() {
+            m.clone_from(&reply.model);
+        }
+        Ok(reply.text)
     }
 }
 

@@ -75,7 +75,20 @@ final class CallKitManager: NSObject, CXProviderDelegate {
   private var pathMonitor: NWPathMonitor?
   private var lastPathKey: String?
   private var audioObservers: [NSObjectProtocol] = []
-  private var remoteTargets: [(MPRemoteCommand, Any)] = []
+  /// 248 Brief me: headset play-pause / next-track targets, added and removed on the main queue.
+  private let remoteCommands = RemoteCommandTargets<MPRemoteCommand>(
+    add: { command, fire in
+      command.isEnabled = true
+      return command.addTarget { _ in
+        fire()
+        return .success
+      }
+    },
+    remove: { command, target in
+      command.removeTarget(target)
+      command.isEnabled = false
+    }
+  )
 
   private var cbCtx: UnsafeMutableRawPointer?
   private var onAudio: TheuthOnAudioCb?
@@ -488,41 +501,29 @@ final class CallKitManager: NSObject, CXProviderDelegate {
 
   /// 248 Brief me: headset / AirPods play-pause and next-track while the call runs. Rust maps them onto the
   /// briefing (pause / resume / skip); without a briefing they are no-ops. iOS may route a press to CallKit
-  /// (mute / end) instead during a call; mute pauses the briefing on the Rust side too.
+  /// (mute / end) instead during a call; mute pauses the briefing on the Rust side too. Registered on the main
+  /// queue (`RemoteCommandTargets`): `MPRemoteCommandCenter` is main-thread API and CallKit calls us off it.
   private func startRemoteCommands() {
-    stopRemoteCommands()
-    let center = MPRemoteCommandCenter.shared()
-    let pairs: [(MPRemoteCommand, RemoteCommandCode)] = [
-      (center.togglePlayPauseCommand, .togglePlayPause),
-      (center.playCommand, .play),
-      (center.pauseCommand, .pause),
-      (center.nextTrackCommand, .nextTrack),
-    ]
-    var targets: [(MPRemoteCommand, Any)] = []
-    for (command, code) in pairs {
-      command.isEnabled = true
-      let target = command.addTarget { [weak self] _ in
-        guard let self else { return .commandFailed }
-        self.log.info("MPRemoteCommand code=\(code.rawValue)")
-        self.emitAction(.remoteCommand, arg: code.rawValue)
-        return .success
+    remoteCommands.start { [weak self] in
+      let center = MPRemoteCommandCenter.shared()
+      let pairs: [(MPRemoteCommand, RemoteCommandCode)] = [
+        (center.togglePlayPauseCommand, .togglePlayPause),
+        (center.playCommand, .play),
+        (center.pauseCommand, .pause),
+        (center.nextTrackCommand, .nextTrack),
+      ]
+      return pairs.map { command, code in
+        (command, {
+          guard let self else { return }
+          self.log.info("MPRemoteCommand code=\(code.rawValue)")
+          self.emitAction(.remoteCommand, arg: code.rawValue)
+        })
       }
-      targets.append((command, target))
     }
-    lock.lock()
-    remoteTargets = targets
-    lock.unlock()
   }
 
   private func stopRemoteCommands() {
-    lock.lock()
-    let targets = remoteTargets
-    remoteTargets.removeAll()
-    lock.unlock()
-    for (command, target) in targets {
-      command.removeTarget(target)
-      command.isEnabled = false
-    }
+    remoteCommands.stop()
   }
 
   private func stopAudioSessionObservers() {

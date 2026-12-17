@@ -720,7 +720,8 @@ impl Run {
         if let (true, Some(p)) = (cx.cfg.polish, cx.deps.polisher.as_ref()) {
             let fields = script::fields_text(&item);
             let template = d.text();
-            let verdict = match tokio::time::timeout(Duration::from_secs(2), p.polish(&fields, &template)).await {
+            let polish = p.polish(item.session.as_deref(), &fields, &template);
+            let verdict = match tokio::time::timeout(Duration::from_secs(2), polish).await {
                 Ok(Ok(out)) => {
                     let out = script::speakable(&out);
                     match script::validate(&out, &fields, &template, &d.labels, cx.cfg.item_words) {

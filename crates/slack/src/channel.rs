@@ -6043,7 +6043,18 @@ pub(crate) mod tests {
         assert!(posts(&f).last().unwrap().ends_with(briefing::clauses::ONE_BY_ONE));
         say(&f, OWNER, "3.3", "use 2 threads for the build").await;
         say(&f, FRIEND, "4.4", "brief me").await;
-        assert_eq!(f.stub.calls().len(), 2, "both went to agents");
+        // The owner's new DM thread opens a root first (`NewRoot` + `SendInput`); count the inputs.
+        let calls = f.stub.calls();
+        let inputs: Vec<&str> = calls
+            .iter()
+            .filter_map(|c| match c {
+                Call::SendInput(_, text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(inputs.len(), 2, "both went to agents: {calls:?}");
+        assert!(inputs[0].contains("use 2 threads for the build"), "{inputs:?}");
+        assert!(inputs[1].contains("brief me"), "{inputs:?}");
         assert_eq!(f.brief.log(), vec!["start surface=Slack"]);
     }
 

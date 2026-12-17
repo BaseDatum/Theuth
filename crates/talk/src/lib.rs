@@ -22,8 +22,8 @@ use std::time::{Duration, Instant};
 
 use agent::AgentEvent;
 use briefing::{
-    AnswerSource, BriefingAnswer, BriefingId, BriefingStart, BriefingStatus, BriefingStep,
-    BriefingSurface,
+    AnswerSource, BriefingAnswer, BriefingEvent, BriefingEventKind, BriefingId, BriefingStart,
+    BriefingStatus, BriefingStep, BriefingSurface,
 };
 use kameo::actor::{ActorRef, Spawn as _};
 use kameo::message::{Context, Message};
@@ -570,6 +570,9 @@ struct Live {
     pending_need: Option<open_with::PendingNeed>,
     /// 248: the briefing answering the turns, if any.
     responder: Option<responder::Responder>,
+    /// 248: the briefing this talk left paused; its `Resumed` on this talk's surface (Brief me
+    /// or resume on a screen, the headset) re-attaches the talk.
+    paused_briefing: Option<BriefingId>,
     /// 248 §5.7: the voice key and the utterance it let through.
     ptt: Ptt,
 }
@@ -613,6 +616,24 @@ impl Live {
             Progress::Close => std::mem::take(&mut g.open),
             Progress::Level(_) | Progress::Finished { .. } => true,
         }
+    }
+
+    /// Leave responder mode; a paused briefing is remembered for its `Resumed`.
+    fn leave_briefing(&mut self) {
+        if let Some(r) = self.responder.take() {
+            self.paused_briefing = (r.status == BriefingStatus::Paused).then_some(r.id);
+        }
+        self.ptt = Ptt::default();
+    }
+}
+
+/// The briefing surface a talk on `sink` speaks for: the device is the desktop; a client sink is
+/// the phone's call.
+fn briefing_surface(sink: Sink) -> BriefingSurface {
+    if sink == Sink::Device {
+        BriefingSurface::Desktop
+    } else {
+        BriefingSurface::Phone
     }
 }
 
@@ -715,6 +736,7 @@ async fn respond(
             Err(e) => {
                 tracing::warn!("talk: briefing: {e}");
                 live.responder = None;
+                live.paused_briefing = None;
                 live.ptt = Ptt::default();
                 out.extend(live.policy.step(
                     Input::Announce("The briefing is not available right now.".into()),
@@ -727,18 +749,19 @@ async fn respond(
         let r = live
             .responder
             .get_or_insert_with(|| responder::Responder::new(s.state.id.clone(), push));
-        r.id = s.state.id;
+        r.id = s.state.id.clone();
         r.status = s.state.status;
         r.push_to_talk = push;
         out.extend(r.say(&mut live.policy, &s.say, Instant::now()));
+        r.seen(&s.state);
+        live.paused_briefing = None;
         if !s.say.is_empty() || r.status != BriefingStatus::Running {
             break;
         }
         step = port.next(&r.id).await;
     }
     if live.responder.as_ref().is_some_and(|r| r.finished()) {
-        live.responder = None;
-        live.ptt = Ptt::default();
+        live.leave_briefing();
     }
     out
 }
@@ -829,8 +852,7 @@ impl Talk {
             let id = r.id.clone();
             if r.finished() {
                 tracing::info!(target: "talk", briefing = %id, "briefing over; talk back to its session");
-                live.responder = None;
-                live.ptt = Ptt::default();
+                live.leave_briefing();
             }
             for seq in settled.heard {
                 if let Err(e) = port.heard(&id, seq).await {
@@ -869,12 +891,57 @@ impl Talk {
             &responder::unanswered(&state),
             Instant::now(),
         );
+        r.seen(&state);
         live.responder = Some(r);
+        live.paused_briefing = None;
         live.ptt = Ptt::default();
         self.sync_live();
         self.run(me, actions).await;
         self.tick(me).await;
         Ok(())
+    }
+
+    /// 248: the briefing moved without this talk (a chip, skip, undo, read-back yes/no or pause
+    /// on the desktop panel or the phone sheet, another client): catch up from its state — cut
+    /// what is stale, speak what is new, follow a pause — as if the answer had been spoken here.
+    async fn follow(&mut self, me: &ActorRef<Self>) {
+        let port = self.port.clone();
+        let Some(id) = self
+            .active
+            .as_ref()
+            .and_then(|l| l.responder.as_ref())
+            .map(|r| r.id.clone())
+        else {
+            return;
+        };
+        let state = match port.state(&id).await {
+            Ok(Some(s)) => s,
+            Ok(None) => return,
+            Err(e) => {
+                tracing::warn!(briefing = %id, "talk: briefing state: {e}");
+                return;
+            }
+        };
+        let Some(Live {
+            policy, responder, ..
+        }) = self.active.as_mut().filter(|l| l.ending.is_none())
+        else {
+            return;
+        };
+        let Some(r) = responder.as_mut().filter(|r| r.id == id) else {
+            return;
+        };
+        let now = Instant::now();
+        let f = r.follow(&state);
+        let mut actions = if f.hush {
+            responder::hush(policy, Some(&mut *r), now)
+        } else {
+            Vec::new()
+        };
+        actions.extend(r.say(policy, &f.say, now));
+        self.sync_live();
+        self.run(me, actions).await;
+        self.tick(me).await;
     }
 
     /// Resolve a `StartTalk.open_with` payload against pending asks/approvals and speak it first.
@@ -991,11 +1058,7 @@ impl Talk {
                         let step = match live.responder.as_mut() {
                             None => {
                                 let start = BriefingStart {
-                                    surface: if sink == Sink::Device {
-                                        BriefingSurface::Desktop
-                                    } else {
-                                        BriefingSurface::Phone
-                                    },
+                                    surface: briefing_surface(sink),
                                     resume: true,
                                     skip_overview: None,
                                     aec: Some(!no_aec),
@@ -1437,6 +1500,7 @@ impl Message<StartTalk> for Talk {
             in_grace: false,
             pending_need: None,
             responder: None,
+            paused_briefing: None,
             ptt: Ptt::default(),
         });
         self.sync_live();
@@ -1550,21 +1614,51 @@ impl Message<SetResponder> for Talk {
         {
             return Ok(());
         }
-        // Leaving (or replacing) a briefing pauses it so "brief me" resumes it.
-        if let Some(r) = live.responder.take() {
-            live.ptt = Ptt::default();
-            if r.status == BriefingStatus::Running
-                && let Err(e) = self.port.stop(&r.id).await
-            {
-                tracing::warn!(briefing = %r.id, "talk: briefing stop: {e}");
+        // Leaving (or replacing) a briefing pauses it so "brief me" resumes it, and cuts what it
+        // was saying (the headset's pause, a hang-up, the panel's end).
+        let mut cut = Vec::new();
+        if let Some(mut r) = live.responder.take() {
+            cut = responder::hush(&mut live.policy, Some(&mut r), Instant::now());
+            if matches!(
+                r.status,
+                BriefingStatus::Running | BriefingStatus::AwaitingReadBack
+            ) {
+                match self.port.stop(&r.id).await {
+                    Ok(state) => r.status = state.status,
+                    Err(e) => tracing::warn!(briefing = %r.id, "talk: briefing stop: {e}"),
+                }
             }
+            live.responder = Some(r);
+            live.leave_briefing();
         }
+        let me = ctx.actor_ref().clone();
+        self.sync_live();
+        self.run(&me, cut).await;
         match m.responder {
-            Some(TalkResponder::Briefing { id }) => {
-                let me = ctx.actor_ref().clone();
-                self.attach(&me, id).await
-            }
+            Some(TalkResponder::Briefing { id }) => self.attach(&me, id).await,
             None => Ok(()),
+        }
+    }
+}
+
+/// 248: a briefing moved — see [`Talk::follow`]. A paused briefing this talk left re-attaches
+/// when it is resumed on this talk's surface (the panel's or phone sheet's resume, the headset).
+impl Message<BriefingEvent> for Talk {
+    type Reply = ();
+    async fn handle(&mut self, ev: BriefingEvent, ctx: &mut Context<Self, Self::Reply>) {
+        let Some(live) = self.active.as_ref().filter(|l| l.ending.is_none()) else {
+            return;
+        };
+        let attached = live.responder.as_ref().is_some_and(|r| r.id == ev.briefing);
+        let resumed_here = live.responder.is_none()
+            && matches!(ev.event, BriefingEventKind::Resumed)
+            && live.paused_briefing.as_ref() == Some(&ev.briefing)
+            && ev.surface == briefing_surface(live.sink);
+        let me = ctx.actor_ref().clone();
+        if attached {
+            self.follow(&me).await;
+        } else if resumed_here && let Err(e) = self.attach(&me, ev.briefing.0).await {
+            tracing::warn!("talk: briefing resume: {e}");
         }
     }
 }
@@ -2112,6 +2206,7 @@ impl runtime::Plugin for TalkPlugin {
         rt.subscribe::<Talk, AgentEvent>(&actor).await;
         rt.subscribe::<Talk, VoiceEvent>(&actor).await;
         rt.subscribe::<Talk, tools::ApprovalRequested>(&actor).await;
+        rt.subscribe::<Talk, BriefingEvent>(&actor).await;
         let rt = rt.clone();
         tokio::spawn(async move {
             if let Some(reg) = rt
@@ -2316,6 +2411,7 @@ mod tests {
             in_grace: false,
             pending_need: None,
             responder: None,
+            paused_briefing: None,
             ptt: Ptt::default(),
         });
         talk.sync_live();
@@ -3093,16 +3189,20 @@ mod tests {
         }
     }
 
+    /// An utterance as the engine builds it: one `BriefingSentence` per sentence of `text`.
     fn butt(seq: u32, text: &str, expects_answer: bool) -> briefing::BriefingUtterance {
         briefing::BriefingUtterance {
             seq,
             kind: briefing::UtteranceKind::Item,
             item: None,
-            sentences: vec![briefing::BriefingSentence {
-                text: text.into(),
-                refs: Vec::new(),
-                item: None,
-            }],
+            sentences: policy::sentences(text)
+                .into_iter()
+                .map(|text| briefing::BriefingSentence {
+                    text,
+                    refs: Vec::new(),
+                    item: None,
+                })
+                .collect(),
             earcon: None,
             expects_answer,
             labels: Vec::new(),
@@ -3372,6 +3472,136 @@ mod tests {
         actor.ask(PushToTalk { id, down: true }).await.unwrap();
         speak(1).await;
         assert!(heard(&drain_events(&mut ev_rx)), "key held: heard");
+        actor.ask(StopTalk { id }).await.unwrap();
+    }
+
+    fn bevent(event: BriefingEventKind, surface: BriefingSurface) -> BriefingEvent {
+        BriefingEvent {
+            briefing: BriefingId("brf_1".into()),
+            surface,
+            event,
+        }
+    }
+
+    /// TODO(int) a: an answer from a screen (the panel's chip, the phone's skip / yes / no) goes
+    /// straight to the engine; the attached talk follows its events and speaks the reply — once,
+    /// however many events the answer raised — exactly as if it had been said.
+    #[tokio::test]
+    async fn a_screen_answer_is_spoken_by_the_attached_talk() {
+        let item = butt(0, "Build fixer wants to delete the target folder. Allow or deny?", true);
+        let port = FakeBriefing::new(Vec::new());
+        *port.state.lock().unwrap() = Some(bstate(BriefingStatus::Running, vec![item.clone()]));
+        let (actor, id, _session, _cancel, mut ev_rx) =
+            spawn_live_with(Sink::Client, Duration::from_secs(5), port.clone()).await;
+        actor
+            .ask(SetResponder {
+                id,
+                responder: Some(TalkResponder::Briefing { id: "brf_1".into() }),
+            })
+            .await
+            .unwrap();
+        drain_events(&mut ev_rx);
+
+        // The panel's "allow" chip: briefing_answer{source: button} — Talk sent nothing.
+        let mut after = bstate(
+            BriefingStatus::Running,
+            vec![
+                item,
+                butt(1, "Allowed.", false),
+                butt(2, "Release captain wants to push the tag. Allow or deny?", true),
+            ],
+        );
+        after.heard.push(briefing::BriefingHeard {
+            after_seq: 0,
+            transcript: "allow".into(),
+            answer: None,
+            outcome: briefing::AnswerOutcome::Acted {
+                action: "allow".into(),
+                undo_until_ms: 5_000,
+            },
+            at_ms: 0,
+        });
+        *port.state.lock().unwrap() = Some(after.clone());
+        for u in &after.said[1..] {
+            actor
+                .ask(bevent(
+                    BriefingEventKind::Said { utterance: u.clone() },
+                    BriefingSurface::Phone,
+                ))
+                .await
+                .unwrap();
+        }
+        actor
+            .ask(bevent(
+                BriefingEventKind::Answered {
+                    heard: after.heard[0].clone(),
+                },
+                BriefingSurface::Phone,
+            ))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(
+            announced(&drain_events(&mut ev_rx)),
+            vec![
+                "Allowed.",
+                "Release captain wants to push the tag.",
+                "Allow or deny?"
+            ]
+        );
+        assert_eq!(actor.ask(TestResponder).await.unwrap().as_deref(), Some("brf_1"));
+        actor.ask(StopTalk { id }).await.unwrap();
+    }
+
+    /// TODO(int) b: pausing on a screen takes the talk off the briefing (what played is cut);
+    /// resuming it on this talk's surface re-attaches it and Talk says "Picking up"; a resume on
+    /// another surface does not.
+    #[tokio::test]
+    async fn a_screen_pause_leaves_the_briefing_and_a_resume_here_picks_it_up() {
+        let item = butt(0, "Build fixer wants to delete the target folder. Allow or deny?", true);
+        let port = FakeBriefing::new(Vec::new());
+        *port.state.lock().unwrap() = Some(bstate(BriefingStatus::Running, vec![item.clone()]));
+        let (actor, id, _session, _cancel, mut ev_rx) =
+            spawn_live_with(Sink::Device, Duration::from_secs(5), port.clone()).await;
+        actor
+            .ask(SetResponder {
+                id,
+                responder: Some(TalkResponder::Briefing { id: "brf_1".into() }),
+            })
+            .await
+            .unwrap();
+
+        *port.state.lock().unwrap() = Some(bstate(BriefingStatus::Paused, vec![item.clone()]));
+        actor
+            .ask(bevent(BriefingEventKind::Paused, BriefingSurface::Desktop))
+            .await
+            .unwrap();
+        assert_eq!(actor.ask(TestResponder).await.unwrap(), None, "paused: back to the session");
+        drain_events(&mut ev_rx);
+
+        *port.state.lock().unwrap() = Some(bstate(
+            BriefingStatus::Running,
+            vec![
+                item,
+                butt(1, "Picking up — one left.", false),
+                butt(2, "Build fixer wants to delete the target folder. Allow or deny?", true),
+            ],
+        ));
+        actor
+            .ask(bevent(BriefingEventKind::Resumed, BriefingSurface::Telegram))
+            .await
+            .unwrap();
+        assert_eq!(actor.ask(TestResponder).await.unwrap(), None, "resumed on Telegram: not ours");
+        actor
+            .ask(bevent(BriefingEventKind::Resumed, BriefingSurface::Desktop))
+            .await
+            .unwrap();
+        assert_eq!(actor.ask(TestResponder).await.unwrap().as_deref(), Some("brf_1"));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(
+            announced(&drain_events(&mut ev_rx)).contains(&"Picking up — one left.".to_owned()),
+            "resumed here: Talk speaks it"
+        );
         actor.ask(StopTalk { id }).await.unwrap();
     }
 

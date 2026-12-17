@@ -179,7 +179,7 @@ impl Polisher for FakePolisher {
         "fake-polish".into()
     }
 
-    async fn polish(&self, fields: &str, template: &str) -> Result<String, String> {
+    async fn polish(&self, _session: Option<&str>, fields: &str, template: &str) -> Result<String, String> {
         if fields.starts_with("ask:2") {
             Ok(format!("Ask Marvin first. {template}"))
         } else {

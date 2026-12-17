@@ -108,8 +108,9 @@ pub trait AnswerClassifier: Send + Sync {
 pub trait Polisher: Send + Sync {
     /// The model's name, for the log.
     fn model(&self) -> String;
-    /// A smoother version of `template` using only `fields`; `Err` on failure / timeout.
-    async fn polish(&self, fields: &str, template: &str) -> Result<String, String>;
+    /// A smoother version of `template` using only `fields`, run for the asking `session` (the
+    /// side-model path needs one); `Err` on failure / timeout.
+    async fn polish(&self, session: Option<&str>, fields: &str, template: &str) -> Result<String, String>;
 }
 
 /// Where briefings and their script rows are kept.

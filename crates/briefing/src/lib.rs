@@ -302,8 +302,8 @@ impl runtime::Plugin for BriefingPlugin {
             sink: Arc::new(live::LiveSink),
             clock: Arc::new(ports::SystemClock),
             classifier: Arc::new(classifier),
-            // D8 polish is off by default; no title-model polisher is wired in this build.
-            polisher: None,
+            // D8 polish (`briefing.polish`, off by default): the title-role side call, validated.
+            polisher: cfg.polish.then(|| Arc::new(live::TitlePolisher::default()) as Arc<dyn ports::Polisher>),
             store,
         };
         let actor = Briefing::spawn(Briefing::new(cfg, deps, Some(rt.clone())));

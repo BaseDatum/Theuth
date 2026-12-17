@@ -2387,6 +2387,7 @@ async fn pump_connection(
     timing: CallTiming,
     audio_rx: &mut mpsc::Receiver<AudioFrame>,
     control_rx: &mut mpsc::UnboundedReceiver<BriefingControl>,
+    paused_by_mute: &mut bool,
     net_notify: &Arc<Notify>,
     stop: &CancellationToken,
     ctx: &mut EventDispatch<'_>,
@@ -2398,8 +2399,6 @@ async fn pump_connection(
 
     let mut pong_deadline: Option<tokio::time::Instant> = None;
     let mut logged_first_audio = false;
-    // 248: whether CallKit mute paused the phone briefing (so unmute resumes only that pause).
-    let mut paused_by_mute = false;
 
     loop {
         let pong_sleep = async {
@@ -2433,7 +2432,7 @@ async fn pump_connection(
                 return PumpOutcome::Stopped;
             }
             Some(control) = control_rx.recv() => {
-                if let Err(e) = apply_briefing_control(&mut conn, talk_id, control, &mut paused_by_mute, ctx).await {
+                if let Err(e) = apply_briefing_control(&mut conn, talk_id, control, paused_by_mute, ctx).await {
                     return PumpOutcome::Disconnected(e);
                 }
             }
@@ -2680,6 +2679,9 @@ async fn run_session(
 
     // 2. Active pump + automatic reconnect/reattach loop on transient drops.
     let mut current_conn = Some(conn);
+    // 248: whether CallKit mute paused the phone briefing (so unmute resumes only that pause). Kept for
+    // the whole call: a mute made before a Wi-Fi → 5G reconnect still resumes on the unmute after it.
+    let mut paused_by_mute = false;
     loop {
         if let Some(c) = current_conn.take() {
             match pump_connection(
@@ -2688,6 +2690,7 @@ async fn run_session(
                 timing,
                 &mut audio_rx,
                 &mut control_rx,
+                &mut paused_by_mute,
                 &net_notify,
                 &stop,
                 &mut ctx,
@@ -2851,6 +2854,8 @@ mod tests {
         talk_start_params: Arc<Mutex<Vec<Vec<serde_json::Value>>>>,
         /// 248: every other method (briefing_*, talk_set_responder) with its params, in arrival order.
         other_calls: Arc<Mutex<Vec<(String, serde_json::Value)>>>,
+        /// 248: the status `briefing_state` reports for the phone briefing `brf_1` (default `paused`).
+        briefing_status: Arc<Mutex<&'static str>>,
         pong_received: Arc<AtomicBool>,
         stop_received: Arc<AtomicBool>,
         drop_first_conn: Arc<Notify>,
@@ -2888,6 +2893,7 @@ mod tests {
             let audio_frames = Arc::new(Mutex::new(Vec::new()));
             let talk_start_params = Arc::new(Mutex::new(Vec::new()));
             let other_calls: Arc<Mutex<Vec<(String, serde_json::Value)>>> = Arc::new(Mutex::new(Vec::new()));
+            let briefing_status = Arc::new(Mutex::new("paused"));
             let pong_received = Arc::new(AtomicBool::new(false));
             let stop_received = Arc::new(AtomicBool::new(false));
             let drop_first_conn = Arc::new(Notify::new());
@@ -2907,6 +2913,7 @@ mod tests {
             let s_expire = expire_on_drop.clone();
             let s_shutdown = shutdown.clone();
             let s_talk = active_talk_id.clone();
+            let s_briefing_status = briefing_status.clone();
 
             tokio::spawn(async move {
                 loop {
@@ -2928,6 +2935,7 @@ mod tests {
                     let drop_notify = s_drop.clone();
                     let expire = s_expire.clone();
                     let talk_slot = s_talk.clone();
+                    let briefing_status = s_briefing_status.clone();
 
                     tokio::spawn(async move {
                         #[allow(clippy::result_large_err)]
@@ -3254,12 +3262,13 @@ mod tests {
                                                 other.to_owned(),
                                                 serde_json::Value::Array(params.clone()),
                                             ));
-                                            // A paused phone briefing, so headset controls have work to do.
+                                            // A phone briefing (paused unless the test says otherwise), so
+                                            // headset controls have work to do.
                                             let result = if other == "briefing_state" {
                                                 serde_json::json!({
                                                     "id": "brf_1",
                                                     "surface": "phone",
-                                                    "status": "paused",
+                                                    "status": *briefing_status.lock(),
                                                 })
                                             } else {
                                                 serde_json::Value::Null
@@ -3298,6 +3307,7 @@ mod tests {
                 audio_frames,
                 talk_start_params,
                 other_calls,
+                briefing_status,
                 pong_received,
                 stop_received,
                 drop_first_conn,
@@ -3616,6 +3626,108 @@ mod tests {
         let calls = methods(7).await;
         assert_eq!(calls[6].0, "talk_set_responder");
         assert_eq!(calls[6].1, serde_json::json!([talk_id, null]));
+        mock.shutdown.cancel();
+    }
+
+    /// TODO(int) c: an AirPods press mutes the call and pauses the phone briefing; the link drops
+    /// (Wi-Fi → 5G) and reattaches; the next press unmutes and resumes it — the reason for the pause
+    /// outlives the connection it was made on.
+    #[tokio::test]
+    async fn a_mute_pause_resumes_on_unmute_after_a_reconnect() {
+        let mut dev_priv = [0u8; 32];
+        rand::fill(&mut dev_priv);
+        let dev_id = Identity::from_private(dev_priv);
+        let mock = MockEngine::spawn(dev_id.public, false).await;
+        *mock.briefing_status.lock() = "running";
+        let cfg = CallLinkConfig {
+            relay_url: mock.relay_url.clone(),
+            engine_id: mock.engine_id.clone(),
+            engine_name: "mock-v1".into(),
+            session_id: uuid::Uuid::now_v7().to_string(),
+            sample_rate: 16_000,
+            device_private_b64: b64(&dev_priv),
+            device_mlkem_seed_b64: None,
+            device_mldsa_seed_b64: None,
+            engine_mlkem_pub_b64: None,
+            engine_mldsa_pub_b64: None,
+            cue_mode: CallCueMode::Full,
+            cue_volume_db: 0.0,
+            open_with: None,
+        };
+        let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
+        let handle = CallSession::start_on(
+            &tokio::runtime::Handle::current(),
+            cfg,
+            CallTiming {
+                initial_backoff: Duration::from_millis(20),
+                max_backoff: Duration::from_millis(100),
+                reconnect_budget: Duration::from_secs(5),
+                ..CallTiming::default()
+            },
+            Arc::new(move |ev| {
+                let _ = ev_tx.send(ev);
+            }),
+        )
+        .unwrap();
+        let talk_id = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                match ev_rx.recv().await {
+                    Some(CallEvent::Connected { talk_id, .. }) => break talk_id,
+                    Some(CallEvent::Ended { reason }) => panic!("ended before connecting: {reason}"),
+                    Some(_) => {}
+                    None => panic!("event channel closed"),
+                }
+            }
+        })
+        .await
+        .expect("connected");
+        let methods = |n: usize| {
+            let other = mock.other_calls.clone();
+            async move {
+                tokio::time::timeout(Duration::from_secs(3), async {
+                    loop {
+                        let calls = other.lock().clone();
+                        if calls.len() >= n {
+                            break calls;
+                        }
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                })
+                .await
+                .expect("briefing calls")
+            }
+        };
+
+        // Mute: the running phone briefing pauses (the talk lets go of it).
+        handle.briefing_control(BriefingControl::Muted(true));
+        let calls = methods(2).await;
+        assert_eq!(calls[1], ("talk_set_responder".to_owned(), serde_json::json!([talk_id, null])));
+        *mock.briefing_status.lock() = "paused";
+
+        // The link drops and the call reattaches on a new connection.
+        mock.drop_first_conn.notify_one();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if let Some(CallEvent::Reattached { .. }) = ev_rx.recv().await {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("reattached");
+        assert_eq!(mock.connections.load(Ordering::SeqCst), 2);
+
+        // Unmute: the pause muting made resumes — briefing_start{resume} then re-attach.
+        handle.briefing_control(BriefingControl::Muted(false));
+        let calls = methods(5).await;
+        let names: Vec<&str> = calls[2..].iter().map(|(m, _)| m.as_str()).collect();
+        assert_eq!(names, vec!["briefing_state", "briefing_start", "talk_set_responder"]);
+        assert_eq!(calls[3].1[0]["resume"], true);
+        assert_eq!(
+            calls[4].1,
+            serde_json::json!([talk_id, { "kind": "briefing", "id": "brf_1" }])
+        );
+        handle.stop();
         mock.shutdown.cancel();
     }
 

@@ -118,6 +118,17 @@ pub struct Settled {
     pub idle: bool,
 }
 
+/// What [`Responder::follow`] found in the briefing's state that Talk did not cause itself
+/// (an answer, undo or pause from a screen, the phone's buttons, another client).
+#[derive(Debug, Default, PartialEq)]
+pub struct Followed {
+    /// Cut what is still playing first: the briefing moved on (an answer Talk did not send) or
+    /// paused elsewhere — what plays now is stale.
+    pub hush: bool,
+    /// Said since Talk last looked: speak these, in order.
+    pub say: Vec<BriefingUtterance>,
+}
+
 /// A talk in responder mode.
 #[derive(Debug)]
 pub struct Responder {
@@ -128,6 +139,20 @@ pub struct Responder {
     /// Push-to-talk: the mic is heard only while the voice key is held (no echo cancellation, §5.7).
     pub push_to_talk: bool,
     plays: Vec<Play>,
+    /// Newest `said` seq Talk has seen (spoken or passed over); later ones are new.
+    seen_seq: Option<u32>,
+    /// `heard.len()` Talk has seen; entries past it are answers Talk did not send.
+    seen_heard: usize,
+}
+
+/// Cut the briefing's speech: drop every queued or playing sentence (never heard, so never
+/// `Heard`) — the "cut elsewhere" path of the policy. Used when the briefing moved on or paused
+/// from another surface, and when the talk leaves the briefing.
+pub fn hush(policy: &mut Policy, r: Option<&mut Responder>, now: std::time::Instant) -> Vec<crate::policy::Action> {
+    if let Some(r) = r {
+        r.cut();
+    }
+    policy.step(crate::policy::Input::TurnFinished("cancelled".into()), now)
 }
 
 impl Responder {
@@ -138,6 +163,40 @@ impl Responder {
             status: BriefingStatus::Running,
             push_to_talk,
             plays: Vec::new(),
+            seen_seq: None,
+            seen_heard: 0,
+        }
+    }
+
+    /// Everything in `state` is known to Talk (its own step, or what it attached to).
+    pub fn seen(&mut self, state: &BriefingState) {
+        if let Some(u) = state.said.last() {
+            self.seen_seq = Some(self.seen_seq.map_or(u.seq, |s| s.max(u.seq)));
+        }
+        self.seen_heard = self.seen_heard.max(state.heard.len());
+    }
+
+    /// Catch up with `state` after a briefing event: what was said that Talk has not spoken,
+    /// and whether to cut what plays first. Marks it all seen and takes the new status.
+    pub fn follow(&mut self, state: &BriefingState) -> Followed {
+        let answered_elsewhere = state
+            .heard
+            .iter()
+            .skip(self.seen_heard)
+            .any(|h| !matches!(h.outcome, briefing::AnswerOutcome::Ignored { .. }));
+        let paused_elsewhere = self.status != BriefingStatus::Paused
+            && matches!(state.status, BriefingStatus::Paused);
+        let say = state
+            .said
+            .iter()
+            .filter(|u| self.seen_seq.is_none_or(|s| u.seq > s))
+            .cloned()
+            .collect();
+        self.seen(state);
+        self.status = state.status;
+        Followed {
+            hush: answered_elsewhere || paused_elsewhere,
+            say,
         }
     }
 
@@ -175,6 +234,7 @@ impl Responder {
                     expects_answer: u.expects_answer,
                 });
             }
+            self.seen_seq = Some(self.seen_seq.map_or(u.seq, |s| s.max(u.seq)));
         }
         out
     }
@@ -284,6 +344,122 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    fn heard(after_seq: u32, outcome: briefing::AnswerOutcome) -> briefing::BriefingHeard {
+        briefing::BriefingHeard {
+            after_seq,
+            transcript: "allow".into(),
+            answer: None,
+            outcome,
+            at_ms: 0,
+        }
+    }
+
+    fn state(
+        status: BriefingStatus,
+        said: Vec<BriefingUtterance>,
+        heard: Vec<briefing::BriefingHeard>,
+    ) -> BriefingState {
+        BriefingState {
+            id: BriefingId("brf_1".into()),
+            surface: briefing::BriefingSurface::Desktop,
+            status,
+            started_ms: 0,
+            cursor: 0,
+            items: Vec::new(),
+            said,
+            heard,
+            undo_until_ms: None,
+            recap: None,
+            push_to_talk: false,
+        }
+    }
+
+    /// TODO(int) a: an answer Talk did not send (a chip on the panel, the phone's skip) makes Talk
+    /// speak what the briefing said since, once, after cutting the stale item; an ignored one
+    /// (echo, unclear) cuts nothing; a pause elsewhere cuts too.
+    #[test]
+    fn follow_speaks_what_was_said_elsewhere_once_and_cuts_on_a_screen_answer() {
+        let item = utt(0, &["Build fixer wants to delete the target folder. Allow or deny?"], true);
+        let mut r = Responder::new(BriefingId("brf_1".into()), false);
+        r.seen(&state(BriefingStatus::Running, vec![item.clone()], Vec::new()));
+
+        let ignored = heard(0, briefing::AnswerOutcome::Ignored { reason: "unclear".into() });
+        let f = r.follow(&state(BriefingStatus::Running, vec![item.clone()], vec![ignored.clone()]));
+        assert_eq!(f, Followed::default(), "nothing new, nothing to cut");
+
+        let acted = heard(
+            0,
+            briefing::AnswerOutcome::Acted {
+                action: "allow".into(),
+                undo_until_ms: 5_000,
+            },
+        );
+        let after = state(
+            BriefingStatus::Running,
+            vec![item.clone(), utt(1, &["Allowed."], false), utt(2, &["Item two?"], true)],
+            vec![ignored, acted],
+        );
+        let f = r.follow(&after);
+        assert!(f.hush, "an answer from the screen cuts the item still playing");
+        assert_eq!(f.say.iter().map(|u| u.seq).collect::<Vec<_>>(), vec![1, 2]);
+        assert_eq!(r.follow(&after), Followed::default(), "every event of one answer speaks it once");
+
+        let mut paused = after.clone();
+        paused.status = BriefingStatus::Paused;
+        assert_eq!(
+            r.follow(&paused),
+            Followed {
+                hush: true,
+                say: Vec::new()
+            },
+            "paused on the screen: cut"
+        );
+        assert_eq!(r.status, BriefingStatus::Paused);
+    }
+
+    /// What Talk said from its own step is never said again when the step's events arrive.
+    #[test]
+    fn its_own_step_is_not_followed_again() {
+        let mut p = Policy::new(TalkConfig::default(), Sink::Device);
+        let _ = p.start();
+        let mut r = Responder::new(BriefingId("brf_1".into()), false);
+        let step = state(
+            BriefingStatus::Running,
+            vec![utt(0, &["Overview."], true), utt(1, &["Allowed."], false)],
+            vec![heard(0, briefing::AnswerOutcome::Moved)],
+        );
+        let _ = r.say(&mut p, &step.said, Instant::now());
+        r.seen(&step);
+        assert_eq!(r.follow(&step), Followed::default());
+    }
+
+    /// TODO(int) b: cutting drops the sentence playing and the ones queued; none of it is heard.
+    #[test]
+    fn hush_stops_what_plays_and_it_is_never_heard() {
+        let mut p = Policy::new(TalkConfig::default(), Sink::Device);
+        let _ = p.start();
+        let mut r = Responder::new(BriefingId("brf_1".into()), false);
+        let t0 = Instant::now();
+        let a = r.say(
+            &mut p,
+            &[utt(0, &["Build fixer wants to delete the target folder.", "Allow or deny?"], true)],
+            t0,
+        );
+        let ids = speak_all(&mut p, &a);
+        let _ = p.step(Input::SpeechStarted(ids[0]), t0);
+        let cut = hush(&mut p, Some(&mut r), t0 + Duration::from_millis(300));
+        assert!(cut.contains(&Action::StopSpeech), "{cut:?}");
+        // The voice actor reports the stop; the sentence still ends unheard.
+        let _ = p.step(
+            Input::SpeechFinished {
+                speech: ids[0],
+                done: false,
+            },
+            t0 + Duration::from_millis(320),
+        );
+        assert_eq!(r.settle(&p), Settled::default());
     }
 
     #[test]

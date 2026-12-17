@@ -90,7 +90,7 @@ impl Polisher for FakePolisher {
     fn model(&self) -> String {
         "fake-title".into()
     }
-    async fn polish(&self, _fields: &str, _template: &str) -> Result<String, String> {
+    async fn polish(&self, _session: Option<&str>, _fields: &str, _template: &str) -> Result<String, String> {
         Ok(self.0.clone())
     }
 }

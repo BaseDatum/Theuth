@@ -1262,7 +1262,8 @@ mod tests {
     fn each_clause_answers_its_own_item() {
         let (b, step) = fake();
         let brief = ChannelBrief::new(&step);
-        let Reply::Clauses(c) = parse("one allow two later five deny three", brief.max()) else {
+        // An off-list number opens a clause only after punctuation ("use 2 threads" stays text).
+        let Reply::Clauses(c) = parse("one allow, two later, five deny, three", brief.max()) else {
             panic!()
         };
         let (results, last) = block(answer_clauses(&b, &brief, &c, AnswerSource::Voice));
