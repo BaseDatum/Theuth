@@ -40,9 +40,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
  && rm -rf /var/lib/apt/lists/*
 
 # Bun, pinned (SHASUMS256.txt of the GitHub release). Bump both sums with the version.
-ARG BUN_VERSION=1.4.2
-ARG BUN_SHA256_X64=36368faef7527875d5ffa52e53cd48021741f2a83eb6208a8dd64068d422a913
-ARG BUN_SHA256_AARCH64=54328bbc2d9c8e0c9f892c544d66c57a83b84139e34909e5ee81758f1ac8fda7
+ARG BUN_VERSION=1.4.5
+ARG BUN_SHA256_X64=94559b3b528995a49452f9f2404cec74f2efd7d06e0a000a8cd214b02c3666eb
+ARG BUN_SHA256_AARCH64=18656a3bf0ea5641f5796ae4213b75255579a70a0fded2f337933785568cdf84
 RUN case "$TARGETARCH" in \
       amd64) bun_arch=x64; bun_sha="$BUN_SHA256_X64" ;; \
       arm64) bun_arch=aarch64; bun_sha="$BUN_SHA256_AARCH64" ;; \

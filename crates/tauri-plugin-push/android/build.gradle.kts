@@ -7,7 +7,8 @@ plugins {
 
 android {
     namespace = "io.theuth.push"
-    compileSdk = 36
+    // androidx.core-ktx 1.20.0 requires compileSdk 37.
+    compileSdk = 37
 
     defaultConfig {
         minSdk = 26
@@ -28,10 +29,10 @@ kotlin {
 }
 
 dependencies {
-    implementation("androidx.core:core-ktx:1.13.1")
-    implementation("androidx.appcompat:appcompat:1.7.0")
-    // Firebase BoM 34.19.0 bundles firebase-messaging 25.1.3+ (FID register()/unregister() + onRegistered()).
-    implementation(platform("com.google.firebase:firebase-bom:34.19.0"))
+    implementation("androidx.core:core-ktx:1.20.0")
+    implementation("androidx.appcompat:appcompat:1.8.0")
+    // Firebase BoM 35.3.0 bundles firebase-messaging 26.0.3 (FID register()/unregister() + onRegistered(); minSdk 24).
+    implementation(platform("com.google.firebase:firebase-bom:35.3.0"))
     implementation("com.google.firebase:firebase-messaging")
     implementation("com.google.firebase:firebase-installations")
     implementation(project(":tauri-android"))

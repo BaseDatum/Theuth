@@ -1,5 +1,6 @@
-// 123 W2: the chart family — pure `<NameSvg>` snapshots at the fixtures' fixed layouts, the a11y contract (`<title>`
-// first, `<desc>` = the Rust lowering's first line, every unit focusable), geometry invariants where edges exist
+// 123 W2: the chart family — pure `<NameSvg>` snapshots at the fixtures' fixed layouts, the a11y contract (`<desc>`
+// first = the Rust lowering's first line, the drawn title the accessible name, no root `<title>` — a browser would
+// show it as every bar's native tooltip —, every unit focusable), geometry invariants where edges exist
 // (Gantt arrows never run through an intermediate bar), the Waterfall running total pinned to the Rust sequence,
 // streaming tolerance, and the full mount through `JsonRenderFence` (hooks, `DiagramFrame`, no `data-stub`).
 import { readFileSync } from 'node:fs'
@@ -87,13 +88,16 @@ test.each(CHARTS)('%s: the pure svg matches its snapshot', (name, render) => {
   expect(render(name)).toMatchSnapshot()
 })
 
-test.each(CHARTS)('%s: a11y — title first, desc is the Rust first line, every unit a focusable button', (name, render, desc) => {
+test.each(CHARTS)('%s: a11y — desc first is the Rust first line, the drawn title names it, no root <title>, every unit a focusable button', (name, render, desc) => {
   const html = render(name)
   const m = /<svg([^>]*)>(.*)<\/svg>/s.exec(html)!
   expect(m[1]).toMatch(/role="img"|role="group"/)
-  expect(m[1]).toMatch(/aria-labelledby="[^"]+-fixed-title [^"]+-fixed-desc"/)
-  expect(m[2]).toMatch(/^<title id="[^"]+-title">/)
-  expect(m[2]).toContain(`<desc id="${/aria-labelledby="[^ ]+ ([^"]+)"/.exec(m[1]!)![1]}">${desc}</desc>`)
+  const ids = /aria-labelledby="(?:([^" ]+-fixed-title) )?([^" ]+-fixed-desc)"/.exec(m[1]!)
+  expect(ids).not.toBeNull()
+  expect(m[2]!.startsWith(`<desc id="${ids![2]}">${desc}</desc>`)).toBe(true)
+  if (ids![1]) expect(m[2]).toMatch(new RegExp(`^<desc[^>]*>[^<]*</desc><text id="${ids![1]}"[^>]*>[^<]+</text>`))
+  else expect(m[2]).not.toContain('-title"')
+  expect(m[2]).not.toMatch(/^(<desc[^>]*>[^<]*<\/desc>)?<title/)
   const unitTags = [...html.matchAll(/<g [^>]*data-unit="[^"]*"[^>]*>/g)].map((x) => x[0])
   expect(unitTags.length).toBeGreaterThan(0)
   for (const g of unitTags) {
@@ -103,8 +107,8 @@ test.each(CHARTS)('%s: a11y — title first, desc is the Rust first line, every 
   }
   // No shadows, inline token colours only.
   expect(html).not.toMatch(/filter=|drop-shadow|class="/)
-  // The wrapper scrolls horizontally and the svg keeps its viewBox width.
-  expect(html).toMatch(/^<div style="overflow-x:auto"><svg [^>]*style="min-width:\d+px;height:auto;display:block"/)
+  // The wrapper scrolls a chart wider than its column; the svg keeps its viewBox width.
+  expect(html).toMatch(/^<div style="overflow-x:auto;max-width:100%"><svg [^>]*style="min-width:\d+px;height:auto;display:block"/)
 })
 
 test('desc matches the Rust describe() for singular and plural', () => {
@@ -256,7 +260,7 @@ test.each(CHARTS.map(([n]) => n))('%s mounts through the registry inside a Diagr
   expect(html).not.toContain('data-stub')
   expect(html).toMatch(/data-streamdown="[a-z]+-block"/)
   expect(html).toMatch(/<svg[^>]*data-chart="[A-Za-z]+"/)
-  expect(html).toMatch(/aria-labelledby="[^"]+-title [^"]+-desc"/)
+  expect(html).toMatch(/aria-labelledby="(?:[^" ]+-title )?[^" ]+-desc"/)
   expect((html.match(/data-unit="/g) ?? []).length).toBeGreaterThan(0)
 })
 
