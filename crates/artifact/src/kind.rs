@@ -45,6 +45,7 @@ pub fn of(name: &str) -> Kind {
         ) => Kind::Audio,
         Some("svg") => Kind::Svg,
         Some("pdf") => Kind::Pdf,
+        Some("typ") => Kind::Typst,
         Some("html" | "htm") => Kind::Html,
         Some("mmd" | "mermaid") => Kind::Mermaid,
         Some("glb" | "gltf" | "stl" | "3mf") => Kind::Model,
@@ -73,6 +74,7 @@ pub fn mime(kind: Kind, name: &str) -> String {
         Kind::Pdf => "application/pdf",
         // `mime_guess` maps `.mmd` to a karaoke format; the diagram type wins.
         Kind::Mermaid => return "text/vnd.mermaid".to_owned(),
+        Kind::Typst => return "text/x-typst".to_owned(),
         Kind::Archive => {
             return match ext(name).as_deref() {
                 Some("zip" | "whl" | "egg" | "nupkg" | "aar") => "application/zip",
@@ -220,6 +222,9 @@ pub struct Receipt {
     pub base_inlined: bool,
     /// The pre-publish page check of an `.html` page (150 §D4).
     pub check: Option<Check>,
+    /// `.typ` (250 §3): compile diagnostics, one `name:line:col: severity: message` per line;
+    /// stored and shown even when the document does not compile.
+    pub typst: Option<String>,
 }
 
 /// How `show`'s page check ended (150 §D4).
@@ -325,6 +330,10 @@ pub fn receipt(a: &Artifact, x: &Receipt) -> String {
              show{path} — never resend the page.",
         );
     }
+    if let Some(diags) = x.typst.as_deref().filter(|d| !d.is_empty()) {
+        out.push('\n');
+        out.push_str(diags.trim_end());
+    }
     out
 }
 
@@ -341,6 +350,7 @@ mod tests {
         assert_eq!(of("site.tgz"), Kind::Archive);
         assert_eq!(of("x.mmd"), Kind::Mermaid);
         assert_eq!(of("x.mermaid"), Kind::Mermaid);
+        assert_eq!(of("report.typ"), Kind::Typst);
         assert_eq!(of("part.glb"), Kind::Model);
         assert_eq!(of("clip.mp4"), Kind::Video);
         assert_eq!(of("clip.webm"), Kind::Video);
@@ -371,6 +381,7 @@ mod tests {
         assert_eq!(mime(Kind::Text, "panel.openui"), "text/plain");
         assert_eq!(mime(Kind::App, "panel.openui"), "text/x-openui");
         assert_eq!(mime(Kind::Mermaid, "x.mmd"), "text/vnd.mermaid");
+        assert_eq!(mime(Kind::Typst, "report.typ"), "text/x-typst");
         assert_eq!(mime(Kind::Model, "part.glb"), "model/gltf-binary");
         assert_eq!(mime(Kind::Model, "part.gltf"), "model/gltf+json");
         assert_eq!(mime(Kind::Model, "part.stl"), "model/stl");
@@ -429,6 +440,7 @@ mod tests {
             Kind::Mermaid,
             Kind::Model,
             Kind::Scene,
+            Kind::Typst,
             Kind::File,
         ] {
             assert_eq!(Kind::parse(k.as_str()), Some(k));

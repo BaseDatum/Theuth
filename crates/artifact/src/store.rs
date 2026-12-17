@@ -1323,9 +1323,13 @@ impl State {
             ));
         };
         let (path, s) = match latest.kind {
-            Kind::Html | Kind::Markdown | Kind::Text | Kind::Mermaid | Kind::Csv | Kind::Svg => {
-                (latest.path, Source::Markdown)
-            }
+            Kind::Html
+            | Kind::Markdown
+            | Kind::Text
+            | Kind::Mermaid
+            | Kind::Csv
+            | Kind::Svg
+            | Kind::Typst => (latest.path, Source::Markdown),
             Kind::Pdf => match latest.source {
                 Some(src) => {
                     let s = match kind::ext(&src.to_string_lossy()).as_deref() {
@@ -1663,7 +1667,7 @@ impl State {
         }
         let text_kind = matches!(
             kind,
-            Kind::Html | Kind::Markdown | Kind::Text | Kind::Mermaid | Kind::Csv | Kind::Svg
+            Kind::Html | Kind::Markdown | Kind::Text | Kind::Mermaid | Kind::Csv | Kind::Svg | Kind::Typst
         ) || (kind == Kind::Pdf && content.is_some());
         // 150 §D1: a shown file refreshes the draft for its name once it is published,
         // unless the file shown is that draft.
@@ -1767,6 +1771,25 @@ impl State {
                     }
                     (Kind::Markdown | Kind::Text | Kind::Mermaid, _) => {
                         receipt.lines = Some(count_lines(&bytes));
+                        bytes
+                    }
+                    // 250 §3: stored even when it does not compile; the receipt carries the
+                    // diagnostics, the picture is page 1. A `path` sets the root for siblings.
+                    (Kind::Typst, _) => {
+                        receipt.lines = Some(count_lines(&bytes));
+                        let text = String::from_utf8(bytes.clone())
+                            .map_err(|_| format!("{name}: not UTF-8 text"))?;
+                        let root = origin.as_deref().and_then(Path::parent).map(Path::to_path_buf);
+                        let n = name.clone();
+                        let shown = tokio::task::spawn_blocking(move || {
+                            crate::rpc_typst::show_preview(&n, text, root)
+                        })
+                        .await
+                        .map_err(|e| format!("{name}: typst compiler panicked: {e}"))?;
+                        compiled = shown.pages > 0;
+                        pages = compiled.then_some(shown.pages);
+                        preview_png = shown.png;
+                        receipt.typst = Some(shown.diagnostics);
                         bytes
                     }
                     // Headers only, never extracted (35 §3.2); a corrupt archive is
@@ -5603,5 +5626,59 @@ mod tests {
         assert_eq!(newer.len(), 2);
         assert_eq!(newer[0].call_id, all[0].call_id);
         assert_eq!(newer[1].call_id, all[1].call_id);
+    }
+
+    /// 250 §3: a `.typ` is stored as text, compiled to a page-1 preview, and a compile error is
+    /// reported in the receipt instead of refusing the version; `path` reads siblings in place;
+    /// `edits` work like any text artifact.
+    #[tokio::test]
+    async fn show_typ_compiles_previews_and_reports_diagnostics() {
+        let (s, d) = open().await;
+        let sess = SessionId::new();
+        let ok = s
+            .show(sess, "t1".into(), content("r.typ", "= One\n#pagebreak()\n= Two\n"))
+            .await
+            .unwrap();
+        assert_eq!(ok.artifact.kind, Kind::Typst);
+        assert_eq!(ok.artifact.mime, "text/x-typst");
+        assert_eq!(ok.artifact.pages, Some(2));
+        assert!(ok.artifact.preview.as_ref().is_some_and(|p| p.is_file()));
+        assert_eq!(ok.receipt.typst.as_deref(), Some(""));
+
+        let bad = s
+            .show(sess, "t2".into(), content("r.typ", "= One\n#nope\n"))
+            .await
+            .unwrap();
+        assert_eq!(bad.artifact.version, 2);
+        assert_eq!(bad.artifact.pages, None);
+        let text = kind::receipt(&bad.artifact, &bad.receipt);
+        assert!(text.contains("\nr.typ:2:2: error: unknown variable: nope"), "{text}");
+
+        let fixed = s
+            .show(
+                sess,
+                "t3".into(),
+                ShowArgs {
+                    name: Some("r.typ".into()),
+                    edits: Some(vec![crate::tools::ShowEdit {
+                        old: "#nope".into(),
+                        new: "fixed".into(),
+                        all: None,
+                    }]),
+                    ..ShowArgs::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(fixed.artifact.pages, Some(1));
+
+        let dir = d.path().join("doc");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("rows.csv"), "a,b\n1,2\n").unwrap();
+        let main = dir.join("main.typ");
+        std::fs::write(&main, "#table(columns: 2, ..csv(\"rows.csv\").flatten())\n").unwrap();
+        let by = s.show(sess, "t4".into(), by_path(main)).await.unwrap();
+        assert_eq!(by.artifact.kind, Kind::Typst);
+        assert_eq!(by.artifact.pages, Some(1), "{:?}", by.receipt.typst);
     }
 }
