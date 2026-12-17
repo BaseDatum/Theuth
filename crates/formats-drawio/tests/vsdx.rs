@@ -155,6 +155,12 @@ fn edit_copy_then_diff() {
     assert!(changed.iter().any(|c| c["id"] == router && c["changes"].as_array().unwrap().iter().any(|f| f["field"] == "data")));
     let roles: Vec<_> = r.outputs.iter().map(|o| o.role.clone().unwrap()).collect();
     assert_eq!(roles, vec!["before", "after"]);
+    // Changed shapes are outlined in amber on both images, which share the page frame.
+    for o in &r.outputs {
+        let svg = std::fs::read_to_string(o.path.with_extension("svg")).unwrap();
+        assert!(svg.contains("stroke=\"#ef8f00\""), "amber highlight in {}", o.path.display());
+    }
+    assert_eq!(png_size(&r.outputs[0].path), png_size(&r.outputs[1].path));
 
     // Delete, then diff shows the removal.
     let out2 = d.path().join("deleted.vsdx");

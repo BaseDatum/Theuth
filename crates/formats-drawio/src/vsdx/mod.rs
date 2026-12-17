@@ -28,11 +28,59 @@ fn engine_err(e: impl std::fmt::Display) -> FmtError {
     FmtError::Parse(format!("vsdx: {e}"))
 }
 
-pub fn open(path: &Path) -> Result<Session, FmtError> {
+pub fn open_engine(path: &Path) -> Result<Session, FmtError> {
     let abs = std::path::absolute(path)?;
     let mut s = Session::new();
     s.execute("file.open", &json!({"path": abs.to_string_lossy()})).map_err(engine_err)?;
     Ok(s)
+}
+
+/// A Visio drawing opened for reading: OOXML (.vsdx family) through the MisterDiagram engine,
+/// legacy binary (.vsd family, OLE compound file) through libvisio-rs. Both map into [`VPage`].
+pub enum Src {
+    Engine(Box<Session>),
+    Legacy(Box<Value>),
+}
+
+pub fn open(path: &Path) -> Result<Src, FmtError> {
+    if formats::read_head(path)?.starts_with(&crate::vsd::CFB_MAGIC) {
+        let doc = crate::vsd::parse(path)?;
+        return Ok(Src::Legacy(Box::new(doc)));
+    }
+    Ok(Src::Engine(Box::new(open_engine(path)?)))
+}
+
+impl Src {
+    pub fn pages(&self) -> Vec<VPage> {
+        match self {
+            Src::Engine(s) => pages(s.document()),
+            Src::Legacy(doc) => crate::vsd::pages(doc),
+        }
+    }
+
+    /// Document-level facts for inspect.
+    fn extra(&self) -> Value {
+        match self {
+            Src::Engine(s) => {
+                let doc = s.document();
+                let masters: Vec<Value> = doc.masters.iter().map(|m| json!({"id": m.id, "name": if m.name_u.is_empty() { &m.name } else { &m.name_u }})).collect();
+                json!({"format": "vsdx", "masters": masters, "styles": doc.styles.len(), "macros_removed": doc.macros_removed})
+            }
+            Src::Legacy(doc) => json!({
+                "format": "vsd",
+                "binary_version": doc.get("version"),
+                "note": "legacy binary Visio: masters and Shape Data are not read; connector glue is inferred from where connector ends land",
+            }),
+        }
+    }
+
+    /// Write one page as svg / png (and pdf for OOXML).
+    pub fn export(&mut self, page: &VPage, out: &Path, args: &Value) -> Result<(), FmtError> {
+        match self {
+            Src::Engine(s) => export(s, page, out, args),
+            Src::Legacy(doc) => crate::vsd::export(doc, page, out, args),
+        }
+    }
 }
 
 /// Flattened shape with absolute geometry (inches, y down from page top).
@@ -71,6 +119,8 @@ pub struct VPage {
     pub height: f64,
     pub shapes: Vec<VShape>,
     pub connections: Vec<VConnection>,
+    /// Page index in the source document (engine: ordinal; libvisio: its page index).
+    pub source_index: usize,
 }
 
 fn cell_f(shape: &Shape, master: Option<&Shape>, name: &str) -> Option<f64> {
@@ -228,7 +278,16 @@ pub fn pages(doc: &Document) -> Vec<VPage> {
                 }
             }
         }
-        out.push(VPage { ordinal, name: page.name.clone(), background: page.is_background(), width, height, shapes, connections: conns.into_values().collect() });
+        out.push(VPage {
+            ordinal,
+            name: page.name.clone(),
+            background: page.is_background(),
+            width,
+            height,
+            shapes,
+            connections: conns.into_values().collect(),
+            source_index: ordinal,
+        });
     }
     out
 }
@@ -555,8 +614,7 @@ impl Format for Vsdx {
 
     fn inspect(&self, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
         let s = open(path)?;
-        let doc = s.document();
-        let all = pages(doc);
+        let all = s.pages();
         let sel = select(&all, args)?;
         let want_text = args.get("text").and_then(Value::as_bool).unwrap_or(true);
         let mut truncated = false;
@@ -597,27 +655,22 @@ impl Format for Vsdx {
                 "kinds": kinds, "by_master": by_master, "connections": conns,
             }));
         }
-        let masters: Vec<Value> = doc.masters.iter().map(|m| json!({"id": m.id, "name": if m.name_u.is_empty() { &m.name } else { &m.name_u }})).collect();
-        Ok(OpResult {
-            summary: json!({
-                "format": "vsdx",
-                "page_count": all.len(),
-                "pages": page_json,
-                "masters": masters,
-                "styles": doc.styles.len(),
-                "texts": texts,
-                "data_fields": data_fields,
-                "macros_removed": doc.macros_removed,
-                "units": "inches; bounds are [x, y, width, height] from the page's top-left, y down",
-            }),
-            outputs: vec![],
-            truncated,
-        })
+        let mut summary = json!({
+            "page_count": all.len(),
+            "pages": page_json,
+            "texts": texts,
+            "data_fields": data_fields,
+            "units": "inches; bounds are [x, y, width, height] from the page's top-left, y down",
+        });
+        if let (Some(o), Value::Object(e)) = (summary.as_object_mut(), s.extra()) {
+            o.extend(e);
+        }
+        Ok(OpResult { summary, outputs: vec![], truncated })
     }
 
     fn query(&self, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
         let s = open(path)?;
-        let all = pages(s.document());
+        let all = s.pages();
         let sel = select(&all, args)?;
         let stem = common::stem(path);
         if let Some(n) = args.get("neighbors").and_then(Value::as_str) {
@@ -727,7 +780,7 @@ impl Format for Vsdx {
 
     fn render(&self, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
         let mut s = open(path)?;
-        let all = pages(s.document());
+        let all = s.pages();
         let sel = select(&all, args)?;
         let stem = common::stem(path);
         let want_svg = args.get("svg").and_then(Value::as_bool).unwrap_or(true);
@@ -738,19 +791,20 @@ impl Format for Vsdx {
             let role = format!("page-{}", p.ordinal);
             if want_svg {
                 let out = ctx.out_path(&base, "svg");
-                export(&mut s, p, &out, args)?;
+                s.export(p, &out, args)?;
                 outputs.push(Output::file(out).with_role(role.clone()));
             }
             let out = ctx.out_path(&base, "png");
-            export(&mut s, p, &out, args)?;
+            s.export(p, &out, args)?;
             outputs.push(Output::file(out).with_role(role));
         }
         Ok(OpResult { summary: json!({"pages": sel.iter().map(|p| json!({"index": p.ordinal, "name": p.name, "shapes": p.shapes.len()})).collect::<Vec<_>>()}), outputs, truncated: false })
     }
 
     fn convert(&self, ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpResult, FmtError> {
+        let mut warnings: Vec<String> = vec![];
         let mut s = open(path)?;
-        let all = pages(s.document());
+        let all = s.pages();
         let sel = select(&all, args)?;
         let stem = common::stem(path);
         let mut outputs = vec![];
@@ -759,7 +813,7 @@ impl Format for Vsdx {
                 for p in &sel {
                     ctx.check_deadline()?;
                     let out = ctx.out_path(&format!("{stem}-{}", common::slug(&p.name)), to);
-                    export(&mut s, p, &out, args)?;
+                    s.export(p, &out, args)?;
                     outputs.push(Output::file(out).with_role(format!("page-{}", p.ordinal)));
                 }
             }
@@ -785,16 +839,21 @@ impl Format for Vsdx {
                 std::fs::write(&out, x)?;
                 outputs.push(Output::file(out));
             }
-            other => return Err(FmtError::Unsupported(format!("vsdx -> {other}; targets: svg, png, pdf, json, csv, drawio"))),
+            "vsdx" => {
+                let (o, w) = to_vsdx(ctx, &stem, &sel)?;
+                warnings = w;
+                outputs.push(o);
+            }
+            other => return Err(FmtError::Unsupported(format!("visio -> {other}; targets: svg, png, pdf (vsdx only), json, csv, drawio, vsdx"))),
         }
-        Ok(OpResult { summary: json!({"to": to, "pages": sel.len(), "files": outputs.len()}), outputs, truncated: false })
+        Ok(OpResult { summary: json!({"to": to, "pages": sel.len(), "files": outputs.len(), "warnings": warnings}), outputs, truncated: false })
     }
 
     fn diff(&self, ctx: &Ctx, a: &Path, b: &Path, args: &Value) -> Result<OpResult, FmtError> {
         let mut sa = open(a)?;
         let mut sb = open(b)?;
-        let pa_all = pages(sa.document());
-        let pb_all = pages(sb.document());
+        let pa_all = sa.pages();
+        let pb_all = sb.pages();
         let only = args.get("page").map(|v| find_page(&pa_all, v)).transpose()?.map(|p| p.ordinal);
         let mut page_diffs = vec![];
         let mut first: Option<(usize, usize)> = None;
@@ -854,13 +913,18 @@ impl Format for Vsdx {
         if args.get("images").and_then(Value::as_bool).unwrap_or(true)
             && let Some((ia, ib)) = first
         {
-            // Render both through the page canvas (SVG) so the pair shares one frame, then rasterise.
+            // Render both through the page canvas (SVG) so the pair shares one frame, outline the
+            // removed (red), added (green) and changed (amber) shapes, then rasterise.
             let width = args.get("width").and_then(Value::as_u64).unwrap_or(1600).clamp(64, 8000) as u32;
-            for (sess, page, path, role) in [(&mut sa, &pa_all[ia - 1], a, "before"), (&mut sb, &pb_all[ib - 1], b, "after")] {
+            let (pa, pb) = (&pa_all[ia - 1], &pb_all[ib - 1]);
+            let (marks_a, marks_b) = diff_marks(pa, pb);
+            for (src, page, path, role, marks) in [(&mut sa, pa, a, "before", marks_a), (&mut sb, pb, b, "after", marks_b)] {
                 let svg: PathBuf = ctx.out_path(&format!("{}-{role}", common::stem(path)), "svg");
-                export(sess, page, &svg, args)?;
+                src.export(page, &svg, args)?;
+                let marked = overlay(&std::fs::read_to_string(&svg)?, page, &marks);
+                std::fs::write(&svg, &marked)?;
                 let png = svg.with_extension("png");
-                formats::render::svg_to_png(&std::fs::read_to_string(&svg)?, &png, width)?;
+                formats::render::svg_to_png(&marked, &png, width)?;
                 outputs.push(Output::file(png).with_role(role));
             }
         }
@@ -882,7 +946,7 @@ impl Format for Vsdx {
             None if args.get("op").is_some() => vec![args.clone()],
             None => return Err(FmtError::Args("give `ops` (array) or a single op with \"op\"".into())),
         };
-        let mut s = open(path)?;
+        let mut s = open_engine(path)?;
         let mut applied = vec![];
         for op in &ops {
             let kind = op.get("op").and_then(Value::as_str).ok_or_else(|| FmtError::Args("each op needs \"op\"".into()))?;
@@ -989,4 +1053,156 @@ fn target(all: &[VPage], op: &Value) -> Result<(usize, u32), FmtError> {
         0 => Err(err.unwrap_or_else(|| FmtError::Args(format!("no shape matches {m:?}")))),
         _ => Err(FmtError::Args(format!("{m:?} matches shapes on several pages {:?}; pass page", hits.iter().map(|h| h.0).collect::<Vec<_>>()))),
     }
+}
+
+const RED: &str = "#d32f2f";
+const GREEN: &str = "#2e7d32";
+const AMBER: &str = "#ef8f00";
+
+/// Box of a shape (or connector line) in page inches, y down.
+fn mark_box(s: &VShape) -> Option<[f64; 4]> {
+    if let Some(l) = s.line {
+        return Some([l[0].min(l[2]), l[1].min(l[3]), (l[2] - l[0]).abs(), (l[3] - l[1]).abs()]);
+    }
+    s.bounds.filter(|b| b[2] > 0.0 || b[3] > 0.0)
+}
+
+/// Highlight box (page inches, y down) and its colour.
+type Mark = ([f64; 4], &'static str);
+
+/// Highlight boxes for the before (removed red, changed amber) and after (added green, changed amber) pages.
+fn diff_marks(pa: &VPage, pb: &VPage) -> (Vec<Mark>, Vec<Mark>) {
+    let ma: HashMap<u32, &VShape> = pa.shapes.iter().map(|s| (s.id, s)).collect();
+    let mb: HashMap<u32, &VShape> = pb.shapes.iter().map(|s| (s.id, s)).collect();
+    let mut before = vec![];
+    let mut after = vec![];
+    for s in &pa.shapes {
+        match mb.get(&s.id) {
+            None => before.extend(mark_box(s).map(|b| (b, RED))),
+            Some(t) if shape_sig(s) != shape_sig(t) => before.extend(mark_box(s).map(|b| (b, AMBER))),
+            _ => {}
+        }
+    }
+    for s in &pb.shapes {
+        match ma.get(&s.id) {
+            None => after.extend(mark_box(s).map(|b| (b, GREEN))),
+            Some(t) if shape_sig(s) != shape_sig(t) => after.extend(mark_box(s).map(|b| (b, AMBER))),
+            _ => {}
+        }
+    }
+    (before, after)
+}
+
+fn svg_root_attr<'a>(svg: &'a str, name: &str) -> Option<&'a str> {
+    let start = svg.find("<svg")?;
+    let end = start + svg[start..].find('>')?;
+    let tag = &svg[start..end];
+    let key = format!(" {name}=\"");
+    let i = tag.find(&key)? + key.len();
+    tag[i..].split('"').next()
+}
+
+fn svg_len(v: &str) -> Option<f64> {
+    let num: String = v.chars().take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-').collect();
+    let n = num.parse::<f64>().ok()?;
+    Some(match &v[num.len()..] {
+        "in" => n * 96.0,
+        "mm" => n * 96.0 / 25.4,
+        "cm" => n * 96.0 / 2.54,
+        "pt" => n * 96.0 / 72.0,
+        _ => n,
+    })
+}
+
+/// Draw highlight outlines (page inches, y down) on a page-canvas SVG, mapping the page onto its viewBox.
+pub(crate) fn overlay(svg: &str, page: &VPage, marks: &[([f64; 4], &str)]) -> String {
+    if marks.is_empty() {
+        return svg.to_string();
+    }
+    let vb: Vec<f64> = svg_root_attr(svg, "viewBox")
+        .map(|v| v.split([' ', ',']).filter(|s| !s.is_empty()).filter_map(|s| s.parse().ok()).collect())
+        .filter(|v: &Vec<f64>| v.len() == 4)
+        .unwrap_or_else(|| {
+            let w = svg_root_attr(svg, "width").and_then(svg_len).unwrap_or(page.width * 96.0);
+            let h = svg_root_attr(svg, "height").and_then(svg_len).unwrap_or(page.height * 96.0);
+            vec![0.0, 0.0, w, h]
+        });
+    let sx = vb[2] / page.width.max(1e-6);
+    let sy = vb[3] / page.height.max(1e-6);
+    let pad = 0.06 * sx;
+    let sw = (0.03 * sx).max(1.0);
+    let mut g = String::from("<g fill-opacity=\"0.12\" stroke-width=\"");
+    g.push_str(&format!("{sw:.2}\">"));
+    for (b, col) in marks {
+        g.push_str(&format!(
+            "<rect x=\"{:.2}\" y=\"{:.2}\" width=\"{:.2}\" height=\"{:.2}\" rx=\"{:.2}\" fill=\"{col}\" stroke=\"{col}\"/>",
+            vb[0] + b[0] * sx - pad,
+            vb[1] + b[1] * sy - pad,
+            b[2] * sx + 2.0 * pad,
+            b[3] * sy + 2.0 * pad,
+            pad
+        ));
+    }
+    g.push_str("</g>");
+    match svg.rfind("</svg>") {
+        Some(i) => format!("{}{g}{}", &svg[..i], &svg[i..]),
+        None => svg.to_string(),
+    }
+}
+
+/// Re-draw pages as a new .vsdx with the MisterDiagram engine: shapes become rectangles/ellipses with
+/// their text and fill, connectors become lines glued to the shapes they connect.
+fn to_vsdx(ctx: &Ctx, stem: &str, sel: &[&VPage]) -> Result<(Output, Vec<String>), FmtError> {
+    let mut s = Session::new();
+    let run = |s: &mut Session, cmd: &str, p: Value| s.execute(cmd, &p).map_err(|e| FmtError::Other(format!("vsdx write: {cmd}: {e}")));
+    run(&mut s, "file.new", json!({}))?;
+    let mut warnings = vec![];
+    for (i, p) in sel.iter().filter(|p| !p.background).enumerate() {
+        let ord = i + 1;
+        let name = if p.name.is_empty() { format!("Page-{ord}") } else { p.name.clone() };
+        if i == 0 {
+            run(&mut s, "page.rename", json!({"page": 1, "name": name}))?;
+        } else {
+            run(&mut s, "page.add", json!({"name": name}))?;
+        }
+        run(&mut s, "page.size", json!({"page": ord, "width": p.width.max(0.1), "height": p.height.max(0.1)}))?;
+        let mut ids: HashMap<u32, u64> = HashMap::new();
+        for sh in &p.shapes {
+            if sh.kind == "group" {
+                continue;
+            }
+            let r = if let Some(l) = sh.line.filter(|_| sh.kind == "connector") {
+                run(&mut s, "shape.draw.line", json!({"page": ord, "x1": l[0], "y1": p.height - l[1], "x2": l[2], "y2": p.height - l[3]}))?
+            } else if let Some(b) = sh.bounds.filter(|b| b[2] > 0.0 && b[3] > 0.0) {
+                let hint = format!("{} {}", sh.master.as_deref().unwrap_or(""), sh.name).to_lowercase();
+                let cmd = if hint.contains("ellipse") || hint.contains("circle") { "shape.draw.ellipse" } else { "shape.draw.rect" };
+                run(&mut s, cmd, json!({"page": ord, "x": b[0], "y": p.height - b[1] - b[3], "width": b[2], "height": b[3]}))?
+            } else {
+                continue;
+            };
+            let Some(id) = r.get("id").and_then(Value::as_u64) else { continue };
+            ids.insert(sh.id, id);
+            if !sh.text.is_empty() {
+                run(&mut s, "shape.text", json!({"page": ord, "id": id, "text": sh.text}))?;
+            }
+            if let Some(f) = sh.fill.as_deref().filter(|f| f.len() == 7)
+                && let Err(e) = run(&mut s, "format.fill", json!({"page": ord, "id": id, "color": f}))
+            {
+                warnings.push(e.to_string());
+            }
+        }
+        for c in &p.connections {
+            let Some(line) = ids.get(&c.connector) else { continue };
+            for (end, target) in [("begin", c.from), ("end", c.to)] {
+                if let Some(t) = target.and_then(|t| ids.get(&t))
+                    && let Err(e) = run(&mut s, "connect.dynamic", json!({"page": ord, "id": line, "target": t, "end": end}))
+                {
+                    warnings.push(e.to_string());
+                }
+            }
+        }
+    }
+    let out = std::path::absolute(ctx.out_path(stem, "vsdx"))?;
+    run(&mut s, "file.save", json!({"path": out.to_string_lossy()}))?;
+    Ok((Output::file(out), warnings))
 }
