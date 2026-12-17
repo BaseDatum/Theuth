@@ -467,7 +467,7 @@ mod push_feed_tests {
                 attention: Some("id:1".into()),
                 title_name: None,
                 subtitle: None,
-                body: Some("t".into()),
+                body: Some("title".into()),
             })
         );
 
