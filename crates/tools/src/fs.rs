@@ -124,6 +124,9 @@ pub trait BinaryInspector: Send + Sync {
     /// format's name and its inspect summary as text, or the inspect error.
     /// Outputs, if any, go under `out_dir`.
     fn inspect(&self, path: &Path, out_dir: &Path) -> Option<Result<(String, String), String>>;
+    /// The id of the registered format that would inspect `path` (its
+    /// detection only, no inspect), or `None` when none recognises it.
+    fn format_id(&self, path: &Path) -> Option<String>;
 }
 
 static BINARY_INSPECTOR: OnceLock<Arc<dyn BinaryInspector>> = OnceLock::new();
@@ -219,7 +222,7 @@ impl Tool for ReadFile {
     type Args = ReadFileArgs;
 
     fn description(&self) -> String {
-        "Read a text file, an image (as a picture you can see) or a document (PDF, Office, ODF, RTF, EPUB, email) as Markdown. Paths are relative to the working directory, `~` is not expanded. An image (PNG, JPEG, GIF or WebP, detected from its bytes) comes back as a picture you can look at, with the one-line header `[read_file <path>: image/png W×H, N kB]` (`; scaled to W×H` when it was downscaled to fit); `offset`/`limit`/`tail`/`ranges`/`outline` are refused for an image. Other rasters (TIFF, BMP, ICO/CUR/ANI, TGA, DDS, HDR/EXR, PNM/PFM, QOI, PCX, SGI, Sun raster, XBM/XPM, WBMP, ICNS) are decoded to a PNG picture whose header names the source (HDR tone-mapped, first frame or page; file_render draws them all). A binary file comes back as its file_inspect summary when a file format recognises it, else a type guess and a hex dump of its first 256 bytes. A text-only model gets a description from the vision fallback model instead, or a note that nobody has looked at it. A document is rendered from PDF / Word / PowerPoint / Excel / ODF / RTF / EPUB / email (.eml, .mbox, .msg), with embedded images saved to paths you can read with `read_file`. For text, line 1 is always a header `[read_file <path>: N lines, B bytes, @<id>; showing lines a–b]`, then each line as `N<tab>text` (`cat -n`) — strip the `N<tab>` prefix before reusing text in `edit`/`write_file`, or pass `numbers=false` for raw text. `@<id>` names this read's snapshot: line refs take it (`path#L40-L52@<id>` in move_text, copy_text, clip; `L40-L52@<id>` in edit's `range` and indent), and they keep pointing at the same lines after your own later edits elsewhere in the file (documents and files over 4 MiB get no id). By default the first 2000 lines are shown and a `[read_file: N more lines …]` footer names the rest; select with `offset`/`limit` (1-based line window), `tail=N` (last N lines), `ranges=[[a,b],…]` (several windows, each under an `@@ lines a–b @@` line), or `outline=true` for the code_outline symbol view of an indexed source file. Lines over 2000 chars are cut with ` …[+K chars]` and output is hard-capped at 64 KiB; both are noted in the header. Never write a read result back as file content: the header, numbers and cut markers are not the file's text.".into()
+        "Read a text file, an image (as a picture you can see) or a document (PDF, Office, ODF, RTF, EPUB, email, Jupyter notebook) as Markdown. Paths are relative to the working directory, `~` is not expanded. An image (PNG, JPEG, GIF or WebP, detected from its bytes) comes back as a picture you can look at, with the one-line header `[read_file <path>: image/png W×H, N kB]` (`; scaled to W×H` when it was downscaled to fit); `offset`/`limit`/`tail`/`ranges`/`outline` are refused for an image. Other picture formats, also detected from their bytes, are decoded to such a picture under a header naming the source format: HEIC/HEIF and camera RAW (DNG, CR2, CR3, NEF, ARW, ORF, RW2, PEF, SRW, RAF; the header names the decoder); JPEG XL, JPEG 2000, AVIF, PSD/PSB composites and DDS/KTX/KTX2/Basis textures (a second line `[decoded from <codec> …]`); TIFF, BMP, ICO/CUR/ANI, TGA, HDR/EXR, PNM/PFM, QOI, PCX, SGI, Sun raster, XBM/XPM, WBMP and ICNS (HDR tone-mapped, first frame or page; file_render draws them all). A text-only model gets a description from the vision fallback model instead, or a note that nobody has looked at it. An archive (zip family, tar, 7z, rar, cab, ar/deb, rpm, cpio, xar, iso, lzh, arj, asar) comes back as a listing of its members (archive_extract unpacks it); a single compressed stream (.gz, .bz2, .xz, .zst, .lzma, .Z) is decompressed and shown as its content. Any other binary file comes back as its file_inspect summary when a file format recognises it (a .npz, .usdz or .3mf too, though it is a zip), else a type guess and a hex dump of its first 256 bytes; never as garbled text. A document is rendered from PDF / Word / PowerPoint / Excel / ODF / RTF / EPUB / email (.eml, .mbox, .msg) / Jupyter notebook (.ipynb: cells and their outputs), with embedded images saved to paths you can read with `read_file`. For text, line 1 is always a header `[read_file <path>: N lines, B bytes, @<id>; showing lines a–b]`, then each line as `N<tab>text` (`cat -n`) — strip the `N<tab>` prefix before reusing text in `edit`/`write_file`, or pass `numbers=false` for raw text. `@<id>` names this read's snapshot: line refs take it (`path#L40-L52@<id>` in move_text, copy_text, clip; `L40-L52@<id>` in edit's `range` and indent), and they keep pointing at the same lines after your own later edits elsewhere in the file (documents and files over 4 MiB get no id). By default the first 2000 lines are shown and a `[read_file: N more lines …]` footer names the rest; select with `offset`/`limit` (1-based line window), `tail=N` (last N lines), `ranges=[[a,b],…]` (several windows, each under an `@@ lines a–b @@` line), or `outline=true` for the code_outline symbol view of an indexed source file. Lines over 2000 chars are cut with ` …[+K chars]` and output is hard-capped at 64 KiB; both are noted in the header. Never write a read result back as file content: the header, numbers and cut markers are not the file's text.".into()
     }
 
     async fn call(&self, a: ReadFileArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
@@ -234,16 +237,9 @@ impl Tool for ReadFile {
             .extension()
             .and_then(|e| e.to_str())
             .map(str::to_ascii_lowercase);
-        // TIFF-based camera RAW (DNG, CR2, NEF, ...) before plain TIFF.
-        if let Some(kind) = photocodecs::sniff(&bytes) {
-            return read_photo(&shown, bytes, kind, &a, &cx).await;
-        }
-        // JPEG XL / JPEG 2000 / AVIF / PSD / GPU textures (incl. DX10 DDS) before
-        // the classic rasters, which also take plain DDS.
-        if let Some(kind) = imagecodecs_modern::sniff(&bytes) {
-            return read_decoded(&shown, bytes, kind, &a, &cx).await;
-        }
-        if let Some(kind) = crate::images::foreign_kind(&bytes, ext.as_deref()) {
+        // HEIC/RAW, JPEG XL/JPEG 2000/AVIF/PSD/textures, TIFF/BMP/ICO/...:
+        // decoded here (order in `images::decodable`: RAW before plain TIFF).
+        if let Some(kind) = crate::images::decodable(&bytes, ext.as_deref()) {
             return read_image(&shown, bytes, Some(kind), &a, &cx).await;
         }
         if let Some(kind) = crate::images::unsupported_kind(&bytes) {
@@ -264,18 +260,25 @@ impl Tool for ReadFile {
             } else {
                 (bytes, None)
             };
-        if svgz_note.is_none()
-            && let Some(shown_archive) =
-                crate::archive_read::read(&bytes, &shown, &doc_image_cache_dir(Some(&cx.resources.root))).await
-        {
-            return match shown_archive? {
-                crate::archive_read::Shown::Image(inner) => read_image(&shown, inner, None, &a, &cx).await,
-                crate::archive_read::Shown::Text(note, text) => Ok(ToolOutput::ok(page("read_file", &shown, note.as_deref(), &text, &a, Vec::new(), None)?)),
-            };
-        }
         let doc_kind = crate::doc::detect(&bytes, Some(&path));
-        if doc_kind.is_none() && svgz_note.is_none() && looks_binary(&bytes) {
-            return read_binary(&path, &shown, &bytes, &cx).await;
+        if doc_kind.is_none() && svgz_note.is_none() {
+            // A zip/ar/... the registry knows as something more specific than an
+            // archive (npz, torch .pt, usdz, 3mf, apk, deb, ...) reads as that
+            // format's inspect summary rather than as a member listing.
+            if looks_binary(&bytes) && registry_format(&path).await.is_some_and(|id| id != "archive") {
+                return read_binary(&path, &shown, &bytes, &cx).await;
+            }
+            if let Some(shown_archive) =
+                crate::archive_read::read(&bytes, &shown, &doc_image_cache_dir(Some(&cx.resources.root))).await
+            {
+                return match shown_archive? {
+                    crate::archive_read::Shown::Image(inner) => read_image(&shown, inner, None, &a, &cx).await,
+                    crate::archive_read::Shown::Text(note, text) => Ok(ToolOutput::ok(page("read_file", &shown, note.as_deref(), &text, &a, Vec::new(), None)?)),
+                };
+            }
+            if looks_binary(&bytes) {
+                return read_binary(&path, &shown, &bytes, &cx).await;
+            }
         }
         // 193 §2: a plain UTF-8 text read is a snapshot line refs can name
         // (not a decompressed svgz: its lines are not the file's).
@@ -318,12 +321,12 @@ impl Tool for ReadFile {
 
 /// `read_file` on an image (detected by magic bytes): the picture, fitted
 /// and saved under `<resources>/images/<session>` ([`crate::images::tool_output`];
-/// a `foreign` raster is decoded to PNG first, [`crate::images::foreign_tool_output`]).
+/// a `decoded` format is decoded first, [`crate::images::decoded_output`]).
 /// The line selectors are refused rather than ignored; `numbers` is ignored.
 async fn read_image(
     shown: &str,
     bytes: Vec<u8>,
-    foreign: Option<imagecodecs::Kind>,
+    decoded: Option<crate::images::Decodable>,
     a: &ReadFileArgs,
     cx: &ToolCx,
 ) -> anyhow::Result<ToolOutput> {
@@ -344,8 +347,8 @@ async fn read_image(
     );
     let dir = cx.resources.dir("images").join(cx.session.to_string());
     let shown = shown.to_owned();
-    tokio::task::spawn_blocking(move || match foreign {
-        Some(kind) => crate::images::foreign_tool_output("read_file", &shown, &bytes, kind, &dir),
+    tokio::task::spawn_blocking(move || match decoded {
+        Some(kind) => crate::images::decoded_output("read_file", &shown, &bytes, kind, &dir),
         None => crate::images::tool_output("read_file", &shown, &bytes, &dir),
     })
     .await?
@@ -371,6 +374,14 @@ pub(crate) fn looks_binary(bytes: &[u8]) -> bool {
 
 /// Most bytes of [`BinaryInspector`] text `read_file` returns.
 const INSPECT_MAX_TEXT: usize = 32 * 1024;
+
+/// The id of the registered format [`BinaryInspector::format_id`] picks for
+/// `path`; `None` without an installed inspector or a match.
+async fn registry_format(path: &Path) -> Option<String> {
+    let insp = binary_inspector()?;
+    let p = path.to_path_buf();
+    tokio::task::spawn_blocking(move || insp.format_id(&p)).await.ok().flatten()
+}
 
 /// `read_file` on a binary: the file-format registry's inspect summary when a
 /// registered format recognises it ([`BinaryInspector`]), else a type guess
@@ -422,6 +433,22 @@ async fn read_binary(path: &Path, shown: &str, bytes: &[u8], cx: &ToolCx) -> any
     Ok(ToolOutput::ok(text))
 }
 
+/// A binary that is not a file of its own (a decompressed stream): its type
+/// guess, entropy and a hex dump of the first 256 bytes, never lossy UTF-8.
+pub(crate) fn binary_head(bytes: &[u8]) -> String {
+    let guess = infer::get(bytes).map_or_else(
+        || "unknown type".to_owned(),
+        |t| format!("looks like {} (.{})", t.mime_type(), t.extension()),
+    );
+    format!(
+        "binary, {}; {guess}; entropy {:.2} bits/byte; first {} bytes as hex:\n{}",
+        platform::fmt::bytes(bytes.len() as u64),
+        entropy(&bytes[..bytes.len().min(4 << 20)]),
+        bytes.len().min(256),
+        hex_dump(&bytes[..bytes.len().min(256)])
+    )
+}
+
 /// Shannon entropy of `bytes` in bits per byte (0 for empty).
 fn entropy(bytes: &[u8]) -> f64 {
     let mut counts = [0u64; 256];
@@ -451,58 +478,6 @@ fn hex_dump(bytes: &[u8]) -> String {
         out.push_str(&format!("{:08x}  {:<47}  |{ascii}|\n", i * 16, hex.join(" ")));
     }
     out
-}
-
-/// `read_file` on a HEIC/HEIF or camera RAW file: decoded to a picture
-/// ([`crate::images::photo_output`]); line selectors are refused as for an image.
-async fn read_photo(
-    shown: &str,
-    bytes: Vec<u8>,
-    kind: photocodecs::Kind,
-    a: &ReadFileArgs,
-    cx: &ToolCx,
-) -> anyhow::Result<ToolOutput> {
-    anyhow::ensure!(
-        a.offset.is_none() && a.limit.is_none() && a.tail.is_none() && a.ranges.is_none() && !a.outline,
-        "{shown} is an image: line options apply to text; read it without them to see the picture"
-    );
-    let dir = cx.resources.dir("images").join(cx.session.to_string());
-    let shown = shown.to_owned();
-    tokio::task::spawn_blocking(move || {
-        crate::images::photo_output("read_file", &shown, &bytes, kind, &dir)
-    })
-    .await?
-}
-
-/// `read_file` on a JPEG XL / JPEG 2000 / AVIF / PSD / GPU texture (detected by
-/// magic bytes): decoded to PNG by `imagecodecs-modern` (PSD = the stored
-/// composite, texture = mip 0), then attached like any picture; a second line
-/// names the source codec and what the picture shows.
-async fn read_decoded(
-    shown: &str,
-    bytes: Vec<u8>,
-    kind: imagecodecs_modern::Kind,
-    a: &ReadFileArgs,
-    cx: &ToolCx,
-) -> anyhow::Result<ToolOutput> {
-    let len = bytes.len() as u64;
-    let (png, notes) = tokio::task::spawn_blocking(move || {
-        imagecodecs_modern::to_png(&bytes, kind).map(|(png, d)| (png, d.notes))
-    })
-    .await?
-    .map_err(|e| anyhow::anyhow!("{shown}: {} image: {e}", kind.name()))?;
-    let mut out = read_image(shown, png, None, a, cx).await?;
-    out.content.push_str(&format!(
-        "\n[decoded from {} ({})",
-        kind.name(),
-        platform::fmt::bytes(len)
-    ));
-    for n in notes {
-        out.content.push_str("; ");
-        out.content.push_str(&n);
-    }
-    out.content.push(']');
-    Ok(out)
 }
 
 /// Cache root for images extracted by `read_file` / [`text_of`]: prefers the

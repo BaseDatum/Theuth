@@ -529,6 +529,103 @@ pub fn photo_output(
     })
 }
 
+/// A picture format no provider takes as it is but theuth decodes itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Decodable {
+    /// HEIC/HEIF or camera RAW ([`photocodecs`]: OS codec first, pure Rust fallback).
+    Photo(photocodecs::Kind),
+    /// JPEG XL, JPEG 2000, AVIF, PSD/PSB, KTX/KTX2/Basis/DDS textures ([`imagecodecs_modern`]).
+    Modern(imagecodecs_modern::Kind),
+    /// TIFF, BMP, ICO/CUR/ANI, TGA, HDR/EXR, PNM, ... ([`foreign_kind`]).
+    Raster(imagecodecs::Kind),
+}
+
+/// What `bytes` decode as, by content (`ext`, lowercase, only for the
+/// signature-less TGA/WBMP). Order matters: a TIFF-based camera RAW (DNG,
+/// CR2, NEF, ...) is taken before plain TIFF, and the modern texture decoder
+/// before the classic one, which also claims (non-DX10) DDS. `None` for
+/// PNG/JPEG/GIF/WebP ([`sniff`]), svgz and everything else.
+#[must_use]
+pub fn decodable(bytes: &[u8], ext: Option<&str>) -> Option<Decodable> {
+    photocodecs::sniff(bytes)
+        .map(Decodable::Photo)
+        .or_else(|| imagecodecs_modern::sniff(bytes).map(Decodable::Modern))
+        .or_else(|| foreign_kind(bytes, ext).map(Decodable::Raster))
+}
+
+/// [`tool_output`] for a [`decodable`] picture: decoded, fitted and saved;
+/// the header names the source format (and the decoder or decode notes).
+/// Blocking.
+pub fn decoded_output(
+    tool: &str,
+    shown: &str,
+    bytes: &[u8],
+    kind: Decodable,
+    dir: &Path,
+) -> anyhow::Result<crate::ToolOutput> {
+    match kind {
+        Decodable::Photo(k) => photo_output(tool, shown, bytes, k, dir),
+        Decodable::Raster(k) => foreign_tool_output(tool, shown, bytes, k, dir),
+        Decodable::Modern(k) => {
+            let (png, d) = imagecodecs_modern::to_png(bytes, k)
+                .map_err(|e| anyhow::anyhow!("{shown}: {} image: {e}", k.name()))?;
+            let mut out = tool_output(tool, shown, &png, dir)?;
+            out.content.push_str(&format!(
+                "\n[decoded from {} ({})",
+                k.name(),
+                platform::fmt::bytes(bytes.len() as u64)
+            ));
+            for n in d.notes {
+                out.content.push_str("; ");
+                out.content.push_str(&n);
+            }
+            out.content.push(']');
+            Ok(out)
+        }
+    }
+}
+
+/// The main picture of a [`decodable`] file and its source size: a photo's
+/// OS/fallback decode (at most `max_edge` on its long side when given), the
+/// first frame / composite / mip 0 otherwise, 8-bit. Blocking.
+pub fn decode_image(
+    bytes: &[u8],
+    kind: Decodable,
+    max_edge: Option<u32>,
+) -> anyhow::Result<(image::DynamicImage, (u32, u32))> {
+    Ok(match kind {
+        Decodable::Photo(k) => {
+            let req = photocodecs::Request {
+                max_edge,
+                deadline: Some(std::time::Instant::now() + std::time::Duration::from_secs(60)),
+                ..photocodecs::Request::default()
+            };
+            let pic = photocodecs::decode(bytes, k, &req).map_err(|e| anyhow::anyhow!("{} {e}", k.label()))?;
+            (image::DynamicImage::ImageRgba8(pic.image), pic.source)
+        }
+        Decodable::Modern(k) => {
+            let d = imagecodecs_modern::decode(bytes, k).map_err(|e| anyhow::anyhow!("{} image: {e}", k.name()))?;
+            let dims = d.image.dimensions();
+            (image::DynamicImage::ImageRgba8(d.image), dims)
+        }
+        Decodable::Raster(k) => {
+            let d = imagecodecs::decode(bytes, k).map_err(anyhow::Error::msg)?;
+            let dims = (d.info.width, d.info.height);
+            (d.image, dims)
+        }
+    })
+}
+
+/// A [`decodable`] picture as one PNG/JPEG image a provider takes, fitted to
+/// [`MAX_EDGE`], with its MIME type: what a user attachment of such a file
+/// becomes. Blocking.
+pub fn decoded_picture(bytes: &[u8], kind: Decodable) -> anyhow::Result<(Vec<u8>, &'static str)> {
+    let (img, _) = decode_image(bytes, kind, Some(MAX_EDGE))?;
+    let png = imagecodecs::to_png(&img).map_err(anyhow::Error::msg)?;
+    let f = fit(&png, MAX_EDGE).map_err(anyhow::Error::msg)?;
+    Ok((f.bytes.into_owned(), f.mime))
+}
+
 fn write_blob(bytes: &[u8], mime: &str, dir: &Path) -> anyhow::Result<PathBuf> {
     let ext = format_of(mime)
         .map_err(anyhow::Error::msg)?

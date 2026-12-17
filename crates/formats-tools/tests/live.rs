@@ -178,3 +178,166 @@ async fn diff_convert_edit_and_formats() {
     assert!(edited.starts_with(&live.root), "{}", edited.display());
     assert!(std::fs::read_to_string(&edited).unwrap().contains("XV-2001"));
 }
+
+fn crate_fixture(krate: &str, name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(krate).join("tests/fixtures").join(name)
+}
+
+/// A little-endian TIFF with one 1×1 8-bit grey strip and `extra` IFD entries (tag, type, count, value).
+fn tiny_tiff(extra: &[(u16, u16, u32, u32)]) -> Vec<u8> {
+    let mut entries: Vec<(u16, u16, u32, u32)> = vec![
+        (256, 3, 1, 1),
+        (257, 3, 1, 1),
+        (258, 3, 1, 8),
+        (259, 3, 1, 1),
+        (262, 3, 1, 1),
+        (273, 4, 1, 0), // strip offset, patched below
+        (277, 3, 1, 1),
+        (278, 3, 1, 1),
+        (279, 4, 1, 1),
+    ];
+    entries.extend_from_slice(extra);
+    entries.sort_by_key(|e| e.0);
+    let ifd_len = 2 + entries.len() * 12 + 4;
+    let strip = (8 + ifd_len) as u32;
+    let mut b = b"II*\0\x08\0\0\0".to_vec();
+    b.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    for (tag, ty, count, value) in entries {
+        b.extend_from_slice(&tag.to_le_bytes());
+        b.extend_from_slice(&ty.to_le_bytes());
+        b.extend_from_slice(&count.to_le_bytes());
+        let v = if tag == 273 { strip } else { value };
+        if ty == 3 && count == 1 {
+            b.extend_from_slice(&(v as u16).to_le_bytes());
+            b.extend_from_slice(&[0, 0]);
+        } else {
+            b.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+    b.extend_from_slice(&[0; 4]);
+    b.push(0x80);
+    b
+}
+
+/// A 2×2 24-bit BMP.
+fn tiny_bmp() -> Vec<u8> {
+    let mut b = b"BM".to_vec();
+    b.extend_from_slice(&(14u32 + 40 + 16).to_le_bytes());
+    b.extend_from_slice(&[0; 4]);
+    b.extend_from_slice(&54u32.to_le_bytes());
+    b.extend_from_slice(&40u32.to_le_bytes());
+    b.extend_from_slice(&2i32.to_le_bytes());
+    b.extend_from_slice(&2i32.to_le_bytes());
+    b.extend_from_slice(&1u16.to_le_bytes());
+    b.extend_from_slice(&24u16.to_le_bytes());
+    b.extend_from_slice(&[0; 24]);
+    for _ in 0..2 {
+        b.extend_from_slice(&[0, 0, 255, 0, 255, 0, 0, 0]);
+    }
+    b
+}
+
+/// What `read_file` should return for a lane's file.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Read {
+    /// A decoded picture.
+    Picture,
+    /// An archive member listing.
+    Listing,
+    /// The detected format's inspect summary (the binary guard).
+    Inspect,
+    /// Plain text (a text format).
+    Text,
+    /// Not read (a synthetic header-only file that does not decode).
+    Skip,
+}
+
+/// One file per Tern-parity lane: detected by content as the right format (RAW before plain TIFF, GeoTIFF with its
+/// tags, mesh PLY over point-cloud PLY when it has faces, `binary` for a shared ELF and firmware `elf` for a static
+/// one, zip-based formats over `archive`), inspected through file_inspect, and read through `read_file`, whose
+/// binary guard returns the registry's inspect summary.
+#[tokio::test(flavor = "multi_thread")]
+async fn tern_lanes_detect_inspect_and_read() {
+    use Read::{Inspect, Listing, Picture, Skip, Text};
+    let mut live = Live::new();
+    let reg = live.reg.clone();
+    tools::fs::set_binary_inspector(Arc::new(formats_tools::ReadFileInspector(reg.clone())));
+    let scratch = tempfile::tempdir().unwrap();
+    let write = |name: &str, bytes: &[u8]| {
+        let p = scratch.path().join(name);
+        std::fs::write(&p, bytes).unwrap();
+        p
+    };
+    // DNGVersion (0xC612) makes a TIFF a camera RAW.
+    let dng = write("photo.dng", &tiny_tiff(&[(0xC612, 1, 4, 0x0000_0401)]));
+    let tif = write("scan.tif", &tiny_tiff(&[]));
+    let bmp = write("icon.bmp", &tiny_bmp());
+    let cbor = write("doc.cbor", b"\xa2\x61a\x01\x61b\x82\x02\x03");
+    let cases: Vec<(PathBuf, &str, Read)> = vec![
+        (crate_fixture("formats-ml", "tiny.safetensors"), "safetensors", Inspect),
+        (crate_fixture("formats-ml", "arrs.npz"), "npz", Inspect),
+        (crate_fixture("formats-ml", "model.pt"), "torch", Inspect),
+        (crate_fixture("formats-ml", "evil_p4.pkl"), "pickle", Inspect),
+        (crate_fixture("photocodecs", "grid-1100x700.heic"), "heif", Picture),
+        (dng, "raw", Skip),
+        (tif, "image", Picture),
+        (bmp, "image", Picture),
+        (crate_fixture("formats-gis", "byte.tif"), "geotiff", Picture),
+        (cbor, "cbor", Inspect),
+        (crate_fixture("formats-crypto", "rsa-cert.der"), "cert", Inspect),
+        (crate_fixture("formats-crypto", "rsa.p12"), "pkcs12", Inspect),
+        (crate_fixture("formats-crypto", "shortcut.lnk"), "lnk", Inspect),
+        (crate_fixture("imagecodecs-modern", "grad.jxl"), "jxl", Picture),
+        (crate_fixture("imagecodecs-modern", "grad-layers.psd"), "psd", Picture),
+        (crate_fixture("imagecodecs-modern", "grad-dxt1.dds"), "gpu_texture", Picture),
+        (crate_fixture("archives", "non_solid.7z"), "archive", Listing),
+        (crate_fixture("archives", "sample.tar.xz"), "archive", Listing),
+        (crate_fixture("formats-binary", "libdemo-x64.so"), "binary", Inspect),
+        (crate_fixture("formats-binary", "demo.wasm"), "binary", Inspect),
+        (crate_fixture("formats-firmware", "blinky.elf"), "elf", Inspect),
+        (crate_fixture("formats-mech", "fbx/cube_hierarchy_ascii.fbx"), "fbx", Text),
+        (crate_fixture("formats-pointcloud", "tetrahedron_little_endian.ply"), "ply-mesh", Inspect),
+        (crate_fixture("formats-pointcloud", "house_2_ok_ascii.ply"), "ply", Text),
+        (crate_fixture("formats-media", "clip.mkv"), "media", Inspect),
+        (crate_fixture("formats-media", "tone.opus"), "media", Inspect),
+    ];
+    let inspect = FileInspectTool { reg: reg.clone() };
+    let mut report = Vec::new();
+    for (p, want, read) in cases {
+        let name = p.file_name().unwrap().to_string_lossy().into_owned();
+        let id = reg.detect(&p).map(|f| f.info().id).unwrap_or("none");
+        assert_eq!(id, want, "{name}: detected {id}, want {want}");
+        if read != Skip {
+            let out = live.call(&inspect, json!({"path": p})).await;
+            assert!(!out.structured.unwrap()["summary"].is_null(), "{name}: empty summary");
+        }
+        if read == Skip {
+            continue;
+        }
+        let cx = ToolCx {
+            session: SessionId::new(),
+            call_id: format!("read-{name}"),
+            quiet: true,
+            resources: SessionResources::durable_arc(&live.root),
+            cancel: tokio_util::sync::CancellationToken::new(),
+            promote_after: None,
+        };
+        let out = tools::fs::ReadFile.call(json!({"path": p}), cx).await.unwrap_or_else(|e| panic!("{name}: {e:#}"));
+        assert!(!out.is_error, "{name}: {}", out.content);
+        let first = out.content.lines().next().unwrap_or_default().to_owned();
+        match read {
+            Picture => assert!(!out.files.is_empty(), "{name}: no picture: {first}"),
+            Listing => assert!(out.content.contains("format: ") && out.content.contains("entries: "), "{name}: {}", out.content),
+            Inspect => assert!(
+                first.contains(": binary, ") && first.contains(&format!("({want}) — file_inspect summary")),
+                "{name}: {first}"
+            ),
+            Text => assert!(!out.content.contains('\u{fffd}') && first.contains(" lines, "), "{name}: {first}"),
+            Skip => {}
+        }
+        report.push(format!("{name} [{id}] {first}"));
+    }
+    for r in report {
+        println!("tern-smoke {r}");
+    }
+}

@@ -15,13 +15,15 @@ pub fn demote(kind: Kind, bytes: &[u8], ext: Option<&str>) -> (Kind, Option<&'st
         Kind::Pdf if !bytes.starts_with(b"%PDF-") => {
             "bytes are not a PDF (no %PDF- header); shown as a downloadable file"
         }
-        // A raster theuth decodes itself (TIFF, BMP, ICO, EXR, ...) is shown
-        // through a PNG preview (`store`'s `foreign_preview`).
+        // A picture theuth decodes itself (HEIC/RAW, JPEG XL, AVIF, PSD, TIFF,
+        // BMP, ICO, EXR, ...) is shown through a PNG preview (`store`'s
+        // `foreign_preview`).
         Kind::Image
             if !matches!(
                 inline::raster_mime(bytes),
                 Some("image/png" | "image/jpeg" | "image/gif" | "image/webp")
-            ) && imagecodecs::detect(bytes, ext).is_none() =>
+            ) && imagecodecs::detect(bytes, ext).is_none()
+                && tools::images::decodable(bytes, ext).is_none() =>
         {
             "bytes are not an image format theuth decodes; shown as a downloadable file"
         }
@@ -133,13 +135,14 @@ mod tests {
         }
         // The name said `.png`; the mime the store records follows the bytes.
         assert_eq!(inline::raster_mime(b"\xff\xd8\xff\xe1"), Some("image/jpeg"));
-        // A raster theuth decodes (TIFF, a real BMP header) stays an image; a
-        // `BM` stub, AVIF and SVG do not.
+        // A picture theuth decodes (TIFF, a real BMP header, AVIF, HEIC) stays
+        // an image; a `BM` stub and SVG do not.
         assert_eq!(demote(Kind::Image, b"II*\0\x08\0\0\0", Some("tif")), (Kind::Image, None));
         let bmp = b"BM\x46\0\0\0\0\0\0\0\x36\0\0\0\x28\0\0\0";
         assert_eq!(demote(Kind::Image, bmp, Some("bmp")), (Kind::Image, None));
         assert_eq!(demote(Kind::Image, b"BM\0\0\0\0\0\0\0\0", None).0, Kind::File);
-        assert_eq!(demote(Kind::Image, b"\0\0\0\x18ftypavif", None).0, Kind::File);
+        assert_eq!(demote(Kind::Image, b"\0\0\0\x18ftypavif", None), (Kind::Image, None));
+        assert_eq!(demote(Kind::Image, b"\0\0\0\x18ftypheic", None), (Kind::Image, None));
         assert_eq!(demote(Kind::Image, b"<svg/>", None).0, Kind::File);
     }
 

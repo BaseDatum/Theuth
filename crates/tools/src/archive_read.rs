@@ -82,6 +82,9 @@ async fn read_stream(bytes: &[u8], codec: archives::Codec, name: &str, cache_dir
         Some(archives::Detected::Stream(c)) => {
             format!("{inner_name}: the decompressed data is itself a {} stream; not decompressed again", c.name())
         }
+        None if crate::doc::detect(&inner, Some(Path::new(&inner_name))).is_none() && crate::fs::looks_binary(&inner) => {
+            crate::fs::binary_head(&inner)
+        }
         None => {
             let kind = crate::doc::detect(&inner, Some(Path::new(&inner_name)));
             let (doc_note, text) = crate::fs::text_of_detected(inner, &inner_name, kind, cache_dir).await?;

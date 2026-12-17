@@ -16712,9 +16712,11 @@ async fn user_message(
 ///
 /// 1. Raster: `tools::images::sniff` → PNG/JPEG/GIF/WebP become native image
 ///    `ContentPart::Binary` via `tools::images::for_attachment` (any size; the
-///    request builder downscales per provider, `wire_images`); unsupported
-///    raster formats (`tools::images::unsupported_kind`: BMP/TIFF/HEIC/AVIF/ICO)
-///    become a path pointer.
+///    request builder downscales per provider, `wire_images`); formats theuth
+///    decodes itself (`tools::images::decodable`: HEIC/RAW, JPEG XL, AVIF, PSD,
+///    TIFF, BMP, ICO, ...) become a fitted PNG/JPEG image part
+///    (`tools::images::decoded_picture`); other or undecodable rasters
+///    (`tools::images::unsupported_kind`) become a path pointer.
 /// 2. PDF (`%PDF` header or `application/pdf`): native document `ContentPart::Binary`
 ///    at any size (a provider that refuses a large one says so itself).
 /// 3. Documents & email (`tools::doc::detect` + `tools::doc::to_markdown_with_images`
@@ -16758,6 +16760,23 @@ pub(crate) async fn attachment_part(f: &Path) -> Result<ContentPart, String> {
                 BASE64.encode(bytes),
                 name,
             ))));
+        }
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase);
+        if let Some(kind) = tools::images::decodable(&header, ext.as_deref())
+            && file_len <= tools::fs::READ_MAX
+        {
+            let picture = std::fs::read(&path)
+                .map_err(anyhow::Error::from)
+                .and_then(|bytes| tools::images::decoded_picture(&bytes, kind));
+            return Ok(Action::Done(match picture {
+                Ok((bytes, mime)) => {
+                    ContentPart::Binary(Binary::from_base64(mime, BASE64.encode(bytes), name))
+                }
+                Err(_) => ContentPart::Text(pointer_line(&path)),
+            }));
         }
         if tools::images::unsupported_kind(&header).is_some() {
             return Ok(Action::Done(ContentPart::Text(pointer_line(&path))));
@@ -23018,7 +23037,7 @@ mod tests {
             other => panic!("expected pointer text for .bin, got {other:?}"),
         }
 
-        // Unsupported raster (.bmp) → pointer, NOT an image binary part.
+        // A raster that does not decode (a truncated .bmp) → pointer, NOT an image binary part.
         let bmp = dir.join("legacy.bmp");
         let mut bmp_bytes = vec![0u8; 32];
         bmp_bytes[0..2].copy_from_slice(b"BM");

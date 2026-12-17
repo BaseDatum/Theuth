@@ -921,8 +921,14 @@ impl DocReadAttachmentTool {
             }
         };
 
-        // 1. Raster images: return via the exact same fitted-image path `read_file` uses.
-        if tools::images::sniff(&bytes).is_some() {
+        // 1. Raster images: return via the exact same fitted-image path `read_file` uses
+        //    (HEIC/RAW, JPEG XL, AVIF, PSD, TIFF, BMP, ... decoded first).
+        let ext = real
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase);
+        let decoded = tools::images::decodable(&bytes, ext.as_deref());
+        if decoded.is_some() || tools::images::sniff(&bytes).is_some() {
             let set: Vec<&str> = [
                 ("offset", a.offset.is_some()),
                 ("limit", a.limit.is_some()),
@@ -941,8 +947,9 @@ impl DocReadAttachmentTool {
             }
             let dir = cx.resources.dir("images").join(cx.session.to_string());
             let shown = a.path.clone();
-            return tokio::task::spawn_blocking(move || {
-                tools::images::tool_output("doc_read_attachment", &shown, &bytes, &dir)
+            return tokio::task::spawn_blocking(move || match decoded {
+                Some(kind) => tools::images::decoded_output("doc_read_attachment", &shown, &bytes, kind, &dir),
+                None => tools::images::tool_output("doc_read_attachment", &shown, &bytes, &dir),
             })
             .await?;
         }

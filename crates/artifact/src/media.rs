@@ -123,6 +123,8 @@ pub fn no_inline_playback(ext: &str) -> Option<&'static str> {
         "mkv" => Some("Matroska is not played inline by the app's web view; metadata only."),
         "avi" => Some("AVI is not played inline by the app's web view; metadata only, no poster frame."),
         "wmv" | "asf" | "wma" => Some("Windows Media (ASF) is not played inline by the app's web view; metadata only."),
+        // Same verdict as file_inspect's `inline_playback` for the Ogg container (formats-media).
+        "ogg" | "oga" | "opus" => Some("Ogg (Opus/Vorbis) is not reliably played inline by the app's web view; metadata only."),
         _ => None,
     }
 }

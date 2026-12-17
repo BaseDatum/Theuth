@@ -457,24 +457,23 @@ const FOREIGN_MAX_BYTES: u64 = 256 * 1024 * 1024;
 /// Long edge of a decoded raster's preview.
 const FOREIGN_PREVIEW_EDGE: u32 = 4096;
 
-/// The PNG preview of a raster no web view draws (`kind` from [`imagecodecs::detect`]) and its source size:
-/// decoded under `imagecodecs`' limits (HDR tone-mapped, first frame), scaled to [`FOREIGN_PREVIEW_EDGE`] and
-/// halved until within [`MAX_PNG_BYTES`]; an svgz is gunzipped and rasterised. Blocking.
-fn foreign_preview(path: &Path, kind: imagecodecs::Kind) -> Result<(Vec<u8>, (u32, u32)), String> {
+/// The PNG preview of a picture no web view draws (`kind` from [`tools::images::decodable`]: HEIC/RAW, JPEG XL,
+/// AVIF, PSD, textures, TIFF, BMP, EXR, ...; `None` for an svgz) and its source size: decoded under the codecs'
+/// limits (HDR tone-mapped, first frame), scaled to [`FOREIGN_PREVIEW_EDGE`] and halved until within
+/// [`MAX_PNG_BYTES`]; an svgz is gunzipped and rasterised. Blocking.
+fn foreign_preview(path: &Path, kind: Option<tools::images::Decodable>) -> Result<(Vec<u8>, (u32, u32)), String> {
     use imagecodecs::image::GenericImageView as _;
     let len = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
     if len > FOREIGN_MAX_BYTES {
         return Err(format!("{len} bytes is over the {} MB preview limit", FOREIGN_MAX_BYTES >> 20));
     }
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-    if kind == imagecodecs::Kind::Svgz {
+    let Some(kind) = kind else {
         let svg = imagecodecs::gunzip_svg(&bytes)?;
         let r = svg::rasterize(&svg).map_err(|e| format!("{e:#}"))?;
         return Ok((r.png, (r.width, r.height)));
-    }
-    let d = imagecodecs::decode(&bytes, kind)?;
-    let dims = (d.info.width, d.info.height);
-    let mut img = d.image;
+    };
+    let (mut img, dims) = tools::images::decode_image(&bytes, kind, Some(FOREIGN_PREVIEW_EDGE)).map_err(|e| format!("{e:#}"))?;
     let edge = FOREIGN_PREVIEW_EDGE;
     if img.width().max(img.height()) > edge {
         img = img.resize(edge, edge, imagecodecs::image::imageops::FilterType::Triangle);
@@ -1866,12 +1865,15 @@ impl State {
                 .await
                 .map_err(|e| format!("{name}: {e:#}"))?;
         }
-        // A raster no web view draws (TIFF, BMP, EXR, ...): the card shows its PNG preview.
+        // A picture no web view draws (HEIC, JPEG XL, TIFF, BMP, EXR, ...): the card shows its PNG preview.
         let mut foreign_dims = None;
+        let ext = kind::ext(&name);
+        let foreign = tools::images::decodable(&sniff_head, ext.as_deref()).map(Some).or_else(|| {
+            (imagecodecs::detect(&sniff_head, ext.as_deref()) == Some(imagecodecs::Kind::Svgz)).then_some(None)
+        });
         if kind == Kind::Image
             && preview_png.is_none()
-            && let Some(fk) = imagecodecs::detect(&sniff_head, kind::ext(&name).as_deref())
-                .filter(|k| !k.web_native())
+            && let Some(fk) = foreign
         {
             let src = path.clone();
             match tokio::task::spawn_blocking(move || foreign_preview(&src, fk)).await {

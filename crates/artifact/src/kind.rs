@@ -32,6 +32,12 @@ pub fn of(name: &str) -> Kind {
             | "sgi" | "rgb" | "rgba" | "bw" | "int" | "inta" | "ras" | "sun" | "xbm" | "xpm" | "wbmp"
             | "icns" | "svgz",
         ) => Kind::Image,
+        // HEIC/HEIF and camera RAW, JPEG XL, JPEG 2000, AVIF, PSD/PSB and GPU textures, decoded the same way.
+        Some(
+            "heic" | "heif" | "hif" | "avif" | "jxl" | "jp2" | "j2k" | "j2c" | "jpf" | "jpx" | "psd" | "psb"
+            | "ktx" | "ktx2" | "basis" | "dng" | "cr2" | "cr3" | "nef" | "nrw" | "arw" | "srf" | "sr2" | "orf"
+            | "rw2" | "pef" | "srw" | "raf",
+        ) => Kind::Image,
         Some("mp4" | "webm" | "mov" | "m4v" | "mkv" | "avi" | "wmv" | "asf") => Kind::Video,
         Some(
             "mp3" | "wav" | "ogg" | "m4a" | "flac" | "aac" | "m4b" | "oga" | "opus" | "aiff" | "aif" | "aifc"

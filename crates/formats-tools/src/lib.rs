@@ -179,6 +179,10 @@ impl tools::fs::BinaryInspector for ReadFileInspector {
         };
         Some(run().map(|t| (format!("{} ({})", info.name, info.id), t)).map_err(|e| e.to_string()))
     }
+
+    fn format_id(&self, path: &Path) -> Option<String> {
+        self.0.detect(path).ok().map(|f| f.info().id.to_owned())
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -349,7 +353,9 @@ macro_rules! op_tool {
             const NAME: &'static str = $name;
             const RISK: Risk = $risk;
             const RETURNS: &'static str = "dict";
-            const CONSUMES_SECRETS: bool = false;
+            // A `{{secret:NAME}}` placeholder (a PFX password in `args`) is credential use: the gate raises the call to
+            // Ask and the registry expands it just before `call`; outputs are scrubbed.
+            const CONSUMES_SECRETS: bool = true;
             type Args = $args;
             const RISK_PER_CALL: bool = <$args as CallRisk>::PER_CALL;
 
@@ -535,12 +541,7 @@ async fn run(reg: Arc<Registry>, req: Request, cx: &ToolCx) -> ToolOutput {
             }
         };
         let id = fmt.info().id;
-        let mut args = req.common.args.clone().unwrap_or_else(|| json!({}));
-        // `{{secret:NAME}}` placeholders (a PFX password) expand only here, inside the worker; the call itself was
-        // already raised to Ask by the gate, and no format echoes its args.
-        if tools::secrets::mentions(&args) {
-            tools::secrets::expand(&mut args).map_err(|e| (None, FmtError::Args(format!("secret placeholder: {e}"))))?;
-        }
+        let args = req.common.args.clone().unwrap_or_else(|| json!({}));
         let p = req.common.path.as_path();
         let before = (req.op == Op::Edit && args.get("in_place").and_then(Value::as_bool) != Some(true))
             .then(|| stamp(p))
