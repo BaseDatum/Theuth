@@ -150,7 +150,7 @@ async fn a_drop_with_a_file_is_held_first_then_lands_in_the_inbox_and_the_agent_
         .find(|i| i.id == format!("contact_mail:{b_alias}:{}", mail.id))
         .expect("an Inbox item for the post");
     assert_eq!(item.kind, roster::attention::AttentionKind::ContactMail);
-    assert_eq!(item.params.get("mail"), Some(&mail.id));
+    assert_eq!(item.detail.as_deref(), Some("the plan, as promised · plan.pdf"));
 
     // Save: the holder's no-clobber export.
     let store = b_agents.ask(agent::DurableStore).await.unwrap();

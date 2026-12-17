@@ -3178,10 +3178,12 @@ impl crate::Ctx {
 /// `allow` on an export no longer granted.
 fn release_of(staged: &crate::config::Staged, contact: &str, export: &str) -> Option<bool> {
     let f = staged.contacts.get(contact).filter(|f| !f.blocked)?;
-    let granted = staged
-        .peers
-        .get(contact)
-        .is_some_and(|p| p.exports.iter().any(|e| e == export));
+    // T-25: every contact may post to `~inbox`; nothing grants it.
+    let granted = export == agent::communication::network::mail::INBOX_ROUTE
+        || staged
+            .peers
+            .get(contact)
+            .is_some_and(|p| p.exports.iter().any(|e| e == export));
     match f.first_contact.get(export) {
         Some(FirstContact::Allow) if granted => Some(true),
         Some(FirstContact::Block) => Some(false),
@@ -3480,7 +3482,7 @@ impl roster::attention::Source for FirstContactItems {
 }
 
 /// T-25: the Attention item of an open `~inbox` post: title who sent what, the detail its
-/// text's first line (cut), `params` what the item's actions need (holder, files).
+/// text's first line (cut) and its files' names. The id names the contact and the post.
 pub(crate) fn mail_item(
     m: agent::communication::network::mail::ContactMail,
 ) -> roster::attention::AttentionItem {
@@ -3512,20 +3514,13 @@ pub(crate) fn mail_item(
         (true, false) => Some(names.join(", ")),
         (false, false) => Some(format!("{line} · {}", names.join(", "))),
     };
-    let mut params = std::collections::BTreeMap::new();
-    params.insert("contact".to_owned(), m.contact.clone());
-    params.insert("holder".to_owned(), m.holder.clone());
-    params.insert("mail".to_owned(), m.id.clone());
-    roster::attention::AttentionItem {
-        params,
-        ..roster::attention::AttentionItem::new(
-            format!("contact_mail:{}:{}", m.contact, m.id),
-            roster::attention::AttentionKind::ContactMail,
-            format!("{who} sent you {what}"),
-            detail,
-            m.created_ms.max(0) as u64,
-        )
-    }
+    roster::attention::AttentionItem::new(
+        format!("contact_mail:{}:{}", m.contact, m.id),
+        roster::attention::AttentionKind::ContactMail,
+        format!("{who} sent you {what}"),
+        detail,
+        m.created_ms.max(0) as u64,
+    )
 }
 
 #[cfg(test)]

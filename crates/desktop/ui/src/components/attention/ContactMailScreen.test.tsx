@@ -66,7 +66,6 @@ const item = {
   title: 'maya (studio) sent you a message and a file',
   detail: 'the plan, as promised · plan.pdf',
   at_ms: 1,
-  params: { contact: 'maya', holder: 'eid-b', mail: 'm1' },
 } as unknown as AttentionItem
 
 let root: Root | undefined
@@ -151,9 +150,9 @@ test('Reply composes a drop with text and files back into the contact Inbox thro
 })
 
 test('an item names its drop; the compose line says delivered or held', () => {
-  expect(mailOf(item)).toEqual({ contact: 'maya', holder: 'eid-b', mail: 'm1' })
-  expect(mailOf({ id: 'contact_mail:maya:m2', params: {} })).toEqual({ contact: 'maya', holder: '', mail: 'm2' })
-  expect(mailOf({ id: 'contact_first:maya:~inbox', params: {} })).toBeNull()
+  expect(mailOf(item)).toEqual({ contact: 'maya', mail: 'm1' })
+  expect(mailOf({ id: 'contact_mail:maya:' })).toBeNull()
+  expect(mailOf({ id: 'contact_first:maya:~inbox' })).toBeNull()
   expect(sentLine('maya', { state: 'consumed', files: [] })).toBe("Message delivered to maya's Inbox")
   expect(sentLine('maya', { state: 'held', files: mail.files })).toBe('Message and 1 file waiting for maya to allow you (first contact)')
 })

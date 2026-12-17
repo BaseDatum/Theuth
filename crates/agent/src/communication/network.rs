@@ -1073,7 +1073,7 @@ impl NetworkState {
             .split_once('/')
             .filter(|(_, e)| {
                 access::session_route(e).is_some()
-                    || e == mail::INBOX_ROUTE
+                    || *e == mail::INBOX_ROUTE
                     || (!e.is_empty()
                         && e.bytes().all(|b| {
                             b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_'

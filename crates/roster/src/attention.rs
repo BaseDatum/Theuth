@@ -235,7 +235,7 @@ pub enum AttentionKind {
     ContactFirst,
     /// T-25: a contact dropped a message, files or both into the built-in `~inbox` (no chat):
     /// Open · Save · Reply · Hand to agent · Dismiss. Id `contact_mail:<contact>:<mail id>`;
-    /// `params` carry `contact`, `holder` and `mail`.
+    /// the post's text and files come from `contact_mail_list`.
     ContactMail,
     /// A `show_web` call opened a live web page beside a chat (205): see it. Id
     /// `web_view:<tile id>` (the tile's `sha256(session ‖ origin)` prefix, 205 D4), so the same

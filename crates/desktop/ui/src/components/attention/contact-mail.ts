@@ -8,15 +8,13 @@ import type { AttentionItem } from '@/rpc/bindings/method.roster.output'
 /** The Query key of `contact_mail_list` (refetched with the Inbox). */
 export const CONTACT_MAIL_KEY = ['contact_mail_list'] as const
 
-/** The post an item names: its contact, holder and mail id (the engine's `params`), else from the id. */
-export function mailOf(item: Pick<AttentionItem, 'id' | 'params'>): { contact: string; holder: string; mail: string } | null {
-  const rest = item.id.startsWith('contact_mail:') ? item.id.slice('contact_mail:'.length) : null
-  if (rest === null) return null
+/** The post an item names (`contact_mail:<contact>:<mail id>`; a contact name never holds `:`). */
+export function mailOf(item: Pick<AttentionItem, 'id'>): { contact: string; mail: string } | null {
+  if (!item.id.startsWith('contact_mail:')) return null
+  const rest = item.id.slice('contact_mail:'.length)
   const at = rest.lastIndexOf(':')
-  const contact = item.params?.contact ?? (at > 0 ? rest.slice(0, at) : '')
-  const mail = item.params?.mail ?? (at > 0 ? rest.slice(at + 1) : '')
-  if (!contact || !mail) return null
-  return { contact, holder: item.params?.holder ?? '', mail }
+  if (at <= 0 || at === rest.length - 1) return null
+  return { contact: rest.slice(0, at), mail: rest.slice(at + 1) }
 }
 
 /** The saved files of a post (received ones only: a file still downloading has no path yet). */
