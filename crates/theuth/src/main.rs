@@ -2378,6 +2378,8 @@ async fn run() -> anyhow::Result<()> {
             Box::new(mail::MailPlugin),
             #[cfg(feature = "formats")]
             Box::new(formats_tools::FormatsPlugin),
+            #[cfg(feature = "netmon")]
+            Box::new(netmon::NetmonPlugin),
             #[cfg(feature = "m365")]
             Box::new(m365::M365Plugin),
             Box::new(app::AppPlugin),
@@ -2773,6 +2775,8 @@ fn engine_plugins(headless: bool, serve: bool) -> Vec<Box<dyn Plugin>> {
         Box::new(mail::MailPlugin),
         #[cfg(feature = "formats")]
         Box::new(formats_tools::FormatsPlugin),
+        #[cfg(feature = "netmon")]
+        Box::new(netmon::NetmonPlugin),
         #[cfg(feature = "m365")]
         Box::new(m365::M365Plugin),
         Box::new(app::AppPlugin),

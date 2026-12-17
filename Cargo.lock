@@ -19751,6 +19751,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "netcap-proto"
+version = "2.49.1"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "netcdf-core"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -19901,6 +19909,24 @@ dependencies = [
  "bytes",
  "libc",
  "log",
+]
+
+[[package]]
+name = "netmon"
+version = "2.49.1"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "runtime",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "surface",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tools",
+ "tracing",
 ]
 
 [[package]]
@@ -30826,6 +30852,7 @@ dependencies = [
  "monty-alloc",
  "monty-proto",
  "monty-types",
+ "netmon",
  "nodes",
  "platform",
  "plugins",
@@ -30919,6 +30946,14 @@ dependencies = [
  "serde",
  "serde_json",
  "ts-rs",
+]
+
+[[package]]
+name = "theuth-netcapd"
+version = "2.49.1"
+dependencies = [
+ "netcap-proto",
+ "serde_json",
 ]
 
 [[package]]

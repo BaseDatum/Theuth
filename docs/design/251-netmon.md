@@ -63,6 +63,13 @@ Names below are normative; the phase-0 scaffold may adjust a name to fit existin
 - **`crates/netcapd`** (`theuth-netcapd` binary, AGPL-3.0-or-later): the privileged helper. Minimal deps; no network client, no tokio requirement, no theuth crates except `netcap-proto`.
 - Wiring: workspace member; `crates/theuth/Cargo.toml` feature **`netmon`** (default on for desktop/server builds, off for iOS) that registers `netmon::NetmonPlugin` the way `formats` registers `FormatsPlugin`.
 
+**As scaffolded (phase 0):**
+- Packages: `netmon` (`crates/netmon`), `netcap-proto` (`crates/netcap-proto`), `theuth-netcapd` (`crates/netcapd`: lib `theuth_netcapd` holding `server`, `auth` and the OS modules, plus bin `theuth-netcapd`; an OS lane adds its `pub mod <os>;` line in `src/lib.rs`, not `main.rs`). Workspace deps `netmon` and `netcap-proto` in the root `Cargo.toml` (members come from `crates/*`).
+- `netmon` does **not** depend on `formats-netcap` yet; lane `live` adds `formats-netcap = { workspace = true }` to `crates/netmon/Cargo.toml`.
+- Feature `netmon = ["dep:netmon"]` in `crates/theuth/Cargo.toml`, on in **both `full` (desktop/CLI) and `lite` (server)**; `Box::new(netmon::NetmonPlugin)` sits next to `FormatsPlugin` in both plugin lists of `crates/theuth/src/main.rs`.
+- iOS: the iOS engine is `crates/desktop/src/ios_engine.rs`'s own plugin list (no `FormatsPlugin` either), so netmon is not linked there and `just check-ios` does not compile it; the iOS path is checked with `cargo check -p netmon --target aarch64-apple-ios`. The iOS answer is `netmon::tools::ios_unavailable()`: the JSON above plus `"sources": [], "blind_spots": []`, `is_error: false`. Registering `NetmonPlugin` in `ios_engine.rs` (so the phone's model sees `net_*` and forwards with `engine`) is a `crates/desktop` change left to the lead.
+- Tool category: builtin group **`network`** (`crates/tools/src/builtins.rs`, exact names + prefix `net_`; high-level category `engineering` in `categories.rs`); prompt group `("netmon", &["network"])` and its label in `crates/agent/src/prompt_sections.rs`.
+
 ### C2. Module map of `crates/netmon`
 
 ```
@@ -81,6 +88,8 @@ src/watch/            phase 3: rules, evaluation, watch.json writer
 src/tools/            one file per tool (C5)
 examples/netmon-probe.rs   `cargo run -p netmon --example netmon-probe -- <tool> '<json args>'` → prints the tool's content text and JSON (proof runs)
 ```
+
+**As scaffolded:** the crate's own `tools` module shadows the tool framework crate, so inside `netmon` the framework is always `::tools::…`. Per-OS hooks, each already called: `src/observe/{macos,linux,windows}/mod.rs` → `pub(super) fn add(o: &mut Observers)`, called by `observe::platform()`; `src/dns/mod.rs` → `pub(crate) fn add_sources(o)` (called by `platform()`; it calls `dns/windows.rs`'s `add` on Windows; lane `dns` adds its macOS/Linux calls there). `lib.rs` also has `netmon_dir(data_dir) -> <data_dir>/netmon`. `actor`: `NetmonActor::new(Observers)`, `tick()`, `spawn() -> ActorHandle` (dedicated std thread, 1 s tick; `ActorHandle::stop()`), started by the plugin except on iOS (lane `core` may turn it into a kameo actor). `store`: `DB_FILE`, `db_path(data_dir)`. `tools/mod.rs`: `NetmonCtx { data_dir }` (shared `Arc` every tool holds; add handles here), `all(ctx) -> Vec<DynTool>`, `TOOL_NAMES`, `run`, `output`, `unavailable`, `ios_unavailable`, `not_implemented`; each tool file defines `<Name>Args` and `<Name>Tool { ctx }` (e.g. `NetConnectionsArgs`, `NetConnectionsTool`), and a lane replaces only the stub body in `call`.
 
 ### C3. Shared types and traits (`src/types.rs`, `src/observe/mod.rs`)
 
@@ -110,6 +119,8 @@ pub trait Enrich: Send + Sync { fn enrich(&self, ip: IpAddr) -> Enrichment; fn l
 
 Sources are polled by the actor on its tick (sockets 1 s, proc bytes 1 s, ifaces 1 s, DNS streaming sources drained each tick). Sources that wrap a long-running process (`nettop`, `log stream`, `resolvectl monitor`) own a supervised child with restart backoff and a CPU watchdog, and stop when the actor stops. Hard caps: `MAX_SOCKETS 50_000`, `MAX_DNS_EVENTS_MEM 100_000`, rollups in SQLite.
 
+**As scaffolded:** traits and `Observers` (`Default`, `names()`, `blind_spots()`) plus `MAX_SOCKETS` / `MAX_DNS_EVENTS_MEM` are in `src/observe/mod.rs`; `Enrich` and `NullEnrich` (scope only) in `src/enrich/mod.rs`; everything else in `src/types.rs`. Additions: `AddrScope` (variants `Public, Private, Loopback, LinkLocal, Multicast, Bogon`, with `AddrScope::of(ip)`), `Enrichment::bare(ip)`, and the C5/C6 types `HelperState`, `PidAttribution`, `WatchKind`, `WatchRule`, `WatchEvent`, `WatchFile` (`version: 1`). Derives beyond the list: `Severity` is also `Copy, Eq, Ord, Hash, JsonSchema` (ordered `info < low < medium < high`); `Proto`, `DnsTransport`, `AddrScope` are `Copy, Eq, Hash`. Wire details pinned by golden tests (`src/types/tests.rs`): `Proto::Other(47)` → `{"other":47}`; `SocketAddr` → `"1.2.3.4:5"` / `"[v6]:5"`; `proc_` is `"process"` in `SocketRow`, `ProcBytes` and `DnsEvent`; `DnsEvent.answers`, `Finding.evidence`, `Enrichment.list_hits` and `SourceReport`'s lists are always serialised (empty by default on input).
+
 ### C4. Helper protocol (`netcap-proto`)
 
 Transport:
@@ -126,6 +137,8 @@ Framing: every message is `u32 LE length` (of the rest, ≤ 4 MiB) + `u8 kind` +
 - `kind 3` **Record** (Windows ETW only) — JSON `{capture_id, provider, event_id, ts_unix_ns, pid, props: {name: string|number}}`: the helper decodes only TDH properties into strings/numbers; interpretation happens in the engine.
 
 Helper rules: no file writes except its own log, no outbound network, max 4 concurrent captures, a capture stops when its client disconnects, idle helper exits/sleeps per OS convention, `stop` always answers. Version skew: `hello.proto` mismatch → the engine reports "helper needs update" in `net_status`.
+
+**As scaffolded:** Control JSON is internally tagged by `"type"` at both levels: `{"type":"request","id":1,"op":{"type":"hello","proto":1,"client":"t"}}`; `op.type` ∈ `hello|list_ifaces|start|stop|status`, with `start`'s fields beside its `type`; `{"type":"response","id","ok","result","error"?}`; `{"type":"event","capture_id","event","detail"}`. Rust: `Message::{Control, Frame, Record}`, `Control::{Request, Response, Event}`, `Op::{Hello{proto, client}, ListIfaces, Start(Start), Stop{capture_id}, Status}`, `Stream`, `PidMode`, `Hello`, `Backend`, `Iface`, `Status { captures: Vec<CaptureStatus> }`, `EventKind`; `Frame.pid: Option<u32>` (`-1` on the wire), `Frame.comm: String` (≤ 255 bytes, cut at a char boundary); `Record.props: BTreeMap<String, PropValue::{UInt, Int, Float, Str}>`. Functions `encode`, `decode` (streaming: `Ok(None)` until the whole message is in), `decode_body`, `read_message` (`Ok(None)` on clean EOF), `write_message`; constants `PROTO_VERSION`, `MAX_MESSAGE` (4 MiB; length 0 is rejected too), `MAX_CAPTURES` 4, `FRAME_HEADER` 25, `DLT_PKTAP` 258. Helper side (`theuth_netcapd`): `server::serve(reader, writer, &mut dyn CaptureBackend)`; `trait CaptureBackend: Send { hello_backends(&self) -> Vec<Backend>; list_ifaces(&mut self) -> Result<Vec<Iface>, String>; start(&mut self, &Start, Sink) -> Result<(), String>; stop(&mut self, u32) -> Result<(), String>; status(&self) -> Status }`; `Sink::send(&Message)` (cloneable, shared with responses); `NullBackend`. The server enforces `MAX_CAPTURES` and unique capture ids, answers a `hello` version mismatch with `ok: false` plus the helper's `Hello` and an error, and stops every capture when the client disconnects. `auth::PeerCheck { type Conn; fn check(&self, &Conn) -> Result<(), AuthError> }` with `UidCheck { allow_uid }` (unix, `UnixStream`) and `SidCheck` (Windows, `File`), both `AuthError::NotImplemented` today, so `--socket` refuses every peer until lane `machelper` implements it, and `--pipe` exits with "not implemented" until `winhelper`. OS backends: `<os>::backend() -> Option<Box<dyn CaptureBackend>>` (`None` → `NullBackend`).
 
 ### C5. Tools (registered by `NetmonPlugin`; risk; owning lane)
 
@@ -144,6 +157,13 @@ Every tool: optional `engine` (mesh node; forwarded like other engine-routed too
 | `net_flows` | ReadOnly | live | **`source`** (`live|<capture_id>|<artifact id or path>`), `filter` (formats-netcap display filter), `group_by` (string[]), `metrics` (string[]), `bucket` |
 | `net_watch` | Mutating | watch | **`action`** (`arm|list|disarm|events`), `rule` (C6), `name`, `draft_routine` (default true: calls `routine_draft` with `when: net_watch.py rule=<name>`) |
 
+**As scaffolded:**
+- Each tool implements `tools::Tool` (`NAME`, `RISK`, `RETURNS = "dict"`, `CONSUMES_SECRETS = false`, `Args: Deserialize + JsonSchema`; the schema the model sees comes from `Args` and its doc comments) and is registered as `RegisterTool(Arc<dyn ErasedTool>)` on the `ToolRegistry` from `rt.lookup_when::<ToolRegistry>(tools::REGISTRY_ACTOR)`, followed by `RegisterPrompt { plugin: "netmon", text }`, the same calls `formats-tools` makes.
+- Result: `tools::ToolOutput { content, is_error: false, structured: Some({"available": true, …fields, "card"?, "sources", "blind_spots"}) }`, built with `netmon::tools::output(content, fields, card, &SourceReport)`. When something is unavailable: `unavailable(reason, hint, extra)` → `{"available": false, "reason", "hint"?, …extra, "sources": [], "blind_spots": []}`, also not `is_error`. Every stub answers `reason: "not implemented yet"` (`not_implemented(NAME)`).
+- `net_capture` sets `RISK_PER_CALL` and `HUMAN_ONLY_PER_CALL`: `install_helper` / `uninstall_helper` are `Destructive` and owner-only; other actions are `Mutating`.
+- **`engine`:** theuth has no generic tool forwarding. Tools that take `engine` resolve it themselves (e.g. `computer::window_hub::resolve_engine_peer` → `EngineTarget::{Local, Peer, NotFound}`) and call the peer with a JSON-RPC method over `theuth/rpc/1` via `agent::rpc_forward::{engine_peer, call_peer, to_engine}`; `session_call_tool` (agent `rpc_tooling.rs`) runs only allowlisted tools inside a session. The scaffold routes in `netmon::tools::run`: `engine` unset, empty or `local` runs here; anything else answers `{"available": false, "reason": "forwarding to another engine is not implemented yet", "tool", "engine"}`. Lane `core` (L13) implements forwarding there only: it needs the `agent` dependency, this engine's own id/name treated as local, and an RPC method on the peer that runs a `net_*` tool (e.g. `netmon_call{tool, args}`).
+- Argument details: `net_capture` also takes **`capture_id`** (u32, which capture `stop`/`status` mean); `duration` is a string (`30s`, `5m`); `ring` is `{files: u32, size: u64}`; `net_watch.rule` is a typed `WatchRule` (C6); windows are strings `<n><s|m|h|d>`; enum arguments are snake_case strings listed in the schema; boolean defaults are `Option<bool>` (absent = the default in the table).
+
 ### C6. Watch rules and the sensor interface
 
 - Rules live in `<data_dir>/netmon/watch.json`, written only by the engine:
@@ -158,6 +178,8 @@ Every tool: optional `engine` (mesh node; forwarded like other engine-routed too
 ### C8. Display layers
 
 Phase-1 cards are built in `src/cards.rs` and validate against the json-render catalog (`MetricGrid`, `Table`, `Sankey`, `AreaChart`/`LineChart`, `Timeline`, `Alert`). Phase 3 adds a built-in **`network` deck template** (Part B §3.4 sections; world map as a strict-CSP `html` section with embedded Natural Earth 110m TopoJSON, public domain, no CDN) opened in the desktop pane with `show_view('/decks/<id>')`, plus deck mesh sources for other engines.
+
+**As scaffolded:** the catalog has no `AreaChart`: `cards::area_chart` emits `LineChart` with `"variant": "area"`. API: `card(title, parts) -> spec` (a `Card` whose children are the parts), `metric_grid`, `table`, `sankey`, `area_chart`, `timeline`, `alert(Tone, title, message)`, `attribution()` (a `Text` element with `DBIP_ATTRIBUTION`). Builders clamp to catalog limits (200 rows, 24 nodes / 48 flows, newest 60 labels / 8 series); a test validates every builder with `surface::parse`.
 
 ### C9. Gates every lane runs (red-first tests)
 

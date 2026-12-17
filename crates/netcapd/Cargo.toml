@@ -1,0 +1,19 @@
+[package]
+name = "theuth-netcapd"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "theuth-netcapd: the small opt-in privileged capture helper (design 251 A1.4, C4); captures and streams frames to the unprivileged engine, parses nothing"
+
+[[bin]]
+name = "theuth-netcapd"
+path = "src/main.rs"
+
+# Minimal on purpose: no network client, no async runtime, no theuth crate but the protocol.
+[dependencies]
+netcap-proto = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true
