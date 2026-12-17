@@ -348,7 +348,7 @@ returns 404.
 | POST | `/c/api/join` | `{"token":…, "key":"ABCD-EFGH"\|null, "name":"Ana"}` | `200 {"grant":"<43 b64url>","guest":"g_1a2b3c4d","expires_ms":n}`; `401 {"error":"bad_key","left":k}`; `429 {"error":"locked","retry_ms":n}`; `404 {"error":"gone"}` |
 | GET | `/c/ws` (Upgrade: websocket) | — | WebSocket; the first frame must be `hello` (below). |
 | GET | `/c/f/<handle>` | — | One file the projection exposed (§4). The handle is a 128-bit capability, valid while its share is live. |
-| GET | `/c/assets/*` | — | Only if the bundle is not single-file (lane 3 decides; single-file preferred). |
+| GET | `/c/assets/*` | — | Not used: lane 3 ships a single-file bundle (every script and style inline), so this path is 404 like every other. |
 
 POST requests must be same-origin. The server checks `Sec-Fetch-Site: same-origin` (as
 `gate.rs#L353` `same_origin`) and `Origin == https://<host>`. Bodies are capped at 4 KiB (`Limited`), and the
@@ -397,6 +397,13 @@ Client → engine:
 ```
 
 `hello` subscribes to the share's session stream. `after` is the last `seq` seen, for resume.
+
+- A `hello` whose grant is unknown or no longer valid (engine restart, `rotate_key`) closes with `4401` and no
+  `closed` frame, the same as a missing or late `hello`. The guest page then re-joins (re-opens with the token it still
+  holds in memory, or asks the guest to open the link again). `closed{revoked}` is only for a share that ended.
+- On a fresh `hello` (`after: null`) the page asks for the newest history page itself (`history`, `before: null`).
+  On a resume the engine replays every event with `seq > after`.
+- `history.entries` are oldest first. `before` is the cursor of the next older page, `null` once the start is reached.
 
 Engine → client:
 
@@ -488,6 +495,7 @@ For live `GuestEvent`:
 | source | projected |
 |---|---|
 | `TurnStarted` | `{kind:"turn_started", author}`, using the same author rule as above |
+| The turn's input message(s), when the turn starts or an input is injected (owner, guest or outside) | `{kind:"user", id, at, text, author, files}`, exactly the history `User` row (same `id`, same author rule, scrubbed). Without it a live guest sees replies with no question until a reload. |
 | `TextDelta` | **No raw deltas.** The projector accumulates the message text, redacts the whole accumulated text, and sends `{kind:"assistant_text", id, text}` (full replacement), at most every 100 ms and once at the end. A secret split across two deltas is still caught. |
 | `ReasoningDelta`, `ReasoningDone` | `{kind:"status", status:"thinking"}`, deduplicated |
 | `ToolCallPending`, `ToolCallStarted`, `ToolCallFinished` | `{kind:"tool", …}` as in the history table, upserted by `call_id`. `ToolCallProgress` is dropped. |
