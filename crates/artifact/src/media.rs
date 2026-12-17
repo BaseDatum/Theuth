@@ -1856,4 +1856,35 @@ mod tests {
         assert_eq!(vres.duration_ms, Some(4_000));
         assert_eq!(vres.fps, Some(24.0));
     }
+
+    /// ffmpeg-written AVI/WMV/WMA shared with `formats-media`'s fixtures (generated from synthetic sources).
+    fn media_fixture(name: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../formats-media/tests/fixtures").join(name)
+    }
+
+    #[test]
+    fn avi_and_asf_headers_give_card_metadata() {
+        let avi = probe_media_file(crate::Kind::Video, &media_fixture("clip.avi"), "avi");
+        assert_eq!((avi.width, avi.height, avi.fps), (Some(64), Some(48), Some(10.0)));
+        assert_eq!(avi.duration_ms, Some(1_000));
+        assert_eq!((avi.sample_rate, avi.channels), (Some(8_000), Some(1)));
+        let wmv = probe_media_file(crate::Kind::Video, &media_fixture("clip.wmv"), "wmv");
+        assert_eq!((wmv.width, wmv.height), (Some(64), Some(48)));
+        assert!(wmv.duration_ms.is_some_and(|d| (900..=1_200).contains(&d)), "{wmv:?}");
+        let wma = probe_media_file(crate::Kind::Audio, &media_fixture("tone.wma"), "wma");
+        assert_eq!(wma.sample_rate, Some(8_000));
+        assert!(wma.width.is_none());
+        assert!(no_inline_playback("wma").is_some() && no_inline_playback("m4b").is_none());
+    }
+
+    #[test]
+    fn aiff_and_caf_probe_with_peaks() {
+        for name in ["tone.aiff", "tone.caf"] {
+            let ext = name.rsplit('.').next().unwrap();
+            let r = probe_media_file(crate::Kind::Audio, &media_fixture(name), ext);
+            assert_eq!(r.sample_rate, Some(8_000), "{name}");
+            assert_eq!(r.duration_ms, Some(1_000), "{name}");
+            assert!(r.peaks.is_some(), "{name}");
+        }
+    }
 }

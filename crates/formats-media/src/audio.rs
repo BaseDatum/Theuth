@@ -212,6 +212,9 @@ pub fn probe(path: &Path, container: Container, ctx: &Ctx) -> Result<MediaInfo, 
         Err(e) => info.notes.push(format!("symphonia: {e}")),
     }
     ctx.check_deadline()?;
+    if container == Container::Mp4 && info.chapters.is_empty() {
+        info.chapters = crate::mp4::chapters(path);
+    }
     lofty_fill(path, &mut info);
     if info.duration_s.is_none() {
         info.duration_s = info.tracks.iter().filter_map(|t| t.duration_s).fold(None, |a: Option<f64>, d| Some(a.map_or(d, |a| a.max(d))));

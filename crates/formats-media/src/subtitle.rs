@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 
 use crate::model::round3;
 
+/// The `subtitle` format.
 pub struct Subtitle;
 
 static INFO: FormatInfo = FormatInfo {
@@ -25,22 +26,22 @@ const MAX_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_CPS: f64 = 20.0;
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct Cue {
-    pub id: Option<String>,
-    pub start: f64,
-    pub end: f64,
-    pub settings: Option<String>,
-    pub text: String,
+pub(crate) struct Cue {
+    id: Option<String>,
+    start: f64,
+    end: f64,
+    settings: Option<String>,
+    text: String,
 }
 
 #[derive(Debug)]
-pub struct Doc {
-    pub vtt: bool,
-    pub header: Vec<String>,
-    pub cues: Vec<Cue>,
-    pub notes: usize,
-    pub styles: usize,
-    pub bad_blocks: usize,
+pub(crate) struct Doc {
+    vtt: bool,
+    header: Vec<String>,
+    cues: Vec<Cue>,
+    notes: usize,
+    styles: usize,
+    bad_blocks: usize,
 }
 
 /// `01:02:03,456` / `02:03.456` / `01:02:03.456` → seconds.
@@ -91,7 +92,7 @@ fn decode(b: &[u8]) -> String {
     }
 }
 
-pub fn parse(text: &str) -> Doc {
+pub(crate) fn parse(text: &str) -> Doc {
     let text = text.replace("\r\n", "\n").replace('\r', "\n");
     let vtt = text.trim_start().starts_with("WEBVTT");
     let mut doc = Doc { vtt, header: Vec::new(), cues: Vec::new(), notes: 0, styles: 0, bad_blocks: 0 };
@@ -125,7 +126,7 @@ pub fn parse(text: &str) -> Doc {
     doc
 }
 
-pub fn load(path: &Path) -> Result<Doc, FmtError> {
+pub(crate) fn load(path: &Path) -> Result<Doc, FmtError> {
     let len = std::fs::metadata(path)?.len();
     if len > MAX_BYTES {
         return Err(FmtError::TooLarge(format!("{len} bytes; subtitle files over {MAX_BYTES} bytes are not read")));
@@ -181,7 +182,7 @@ fn language(doc: &Doc, path: &Path) -> Option<String> {
         })
 }
 
-pub fn to_srt(doc: &Doc) -> String {
+pub(crate) fn to_srt(doc: &Doc) -> String {
     let mut s = String::new();
     for (i, c) in doc.cues.iter().enumerate() {
         s.push_str(&format!("{}\n{} --> {}\n{}\n\n", i + 1, fmt_ts(c.start, false), fmt_ts(c.end, false), c.text));
@@ -189,7 +190,7 @@ pub fn to_srt(doc: &Doc) -> String {
     s
 }
 
-pub fn to_vtt(doc: &Doc) -> String {
+pub(crate) fn to_vtt(doc: &Doc) -> String {
     let mut s = String::from("WEBVTT\n");
     for h in &doc.header {
         s.push_str(h);

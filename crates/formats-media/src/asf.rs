@@ -84,8 +84,9 @@ pub fn probe(path: &Path, ctx: &Ctx) -> Result<MediaInfo, FmtError> {
 }
 
 fn walk(b: &[u8], info: &mut MediaInfo, codecs: &mut Vec<(u16, String, String)>, ctx: &Ctx, depth: u32) -> Result<(), FmtError> {
-    // Header object: u32 object count + 2 reserved bytes before the children; header extension: 16+2+4 bytes.
-    let mut pos = if depth == 0 { 6 } else { 22 };
+    // `b` is the header object's children (its 30-byte preamble already read), or a whole Header Extension object
+    // whose children follow its 24-byte object header, 16-byte reserved GUID, u16 and u32 data size.
+    let mut pos = if depth == 0 { 0 } else { 46 };
     while pos + 24 <= b.len() {
         ctx.check_deadline()?;
         let id = guid(&b[pos..pos + 16]);

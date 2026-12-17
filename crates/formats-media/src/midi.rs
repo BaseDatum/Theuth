@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use crate::media::fmt_time;
 use crate::model::round3;
 
+/// The `midi` format.
 pub struct Midi;
 
 static INFO: FormatInfo = FormatInfo {
@@ -52,7 +53,7 @@ const GM: [&str; 128] = [
 ];
 
 /// `60` → `C4`.
-pub fn note_name(key: u8) -> String {
+pub(crate) fn note_name(key: u8) -> String {
     const N: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
     format!("{}{}", N[usize::from(key % 12)], i32::from(key / 12) - 1)
 }
@@ -65,13 +66,13 @@ fn key_sig(sharps: i8, minor: bool) -> String {
 }
 
 #[derive(Clone, Debug)]
-pub struct Note {
-    pub track: usize,
-    pub channel: u8,
-    pub key: u8,
-    pub vel: u8,
-    pub start: u64,
-    pub end: u64,
+pub(crate) struct Note {
+    track: usize,
+    channel: u8,
+    key: u8,
+    vel: u8,
+    start: u64,
+    end: u64,
 }
 
 #[derive(Default)]
@@ -94,11 +95,11 @@ struct MetaEv {
     value: Value,
 }
 
-pub struct Song {
+pub(crate) struct Song {
     format: &'static str,
     timing: Timing,
     tracks: Vec<TrackStat>,
-    pub notes: Vec<Note>,
+    notes: Vec<Note>,
     notes_dropped: u64,
     tempos: Vec<(u64, u32)>,
     /// `(tick, seconds at tick, µs per quarter from there)`, built from `tempos`.
@@ -131,7 +132,7 @@ fn smf_bytes(raw: &[u8]) -> Result<&[u8], FmtError> {
     Err(FmtError::Parse("not a Standard MIDI File (no MThd)".into()))
 }
 
-pub fn load(path: &Path, ctx: &Ctx) -> Result<Song, FmtError> {
+pub(crate) fn load(path: &Path, ctx: &Ctx) -> Result<Song, FmtError> {
     let len = std::fs::metadata(path)?.len();
     if len > MAX_BYTES {
         return Err(FmtError::TooLarge(format!("{len} bytes; MIDI files over {MAX_BYTES} bytes are not read")));
@@ -252,7 +253,7 @@ impl Song {
     }
 
     /// Seconds at `tick` through the tempo map (or SMPTE timing).
-    pub fn secs(&self, tick: u64) -> f64 {
+    pub(crate) fn secs(&self, tick: u64) -> f64 {
         match self.timing {
             Timing::Timecode(fps, sub) => tick as f64 / (f64::from(fps.as_f32()) * f64::from(sub.max(1))),
             Timing::Metrical(ppq) => {

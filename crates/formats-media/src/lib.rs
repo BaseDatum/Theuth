@@ -9,7 +9,8 @@ pub mod media;
 pub mod midi;
 mod mkv;
 mod model;
-pub mod sniff;
+mod mp4;
+mod sniff;
 pub mod subtitle;
 
 /// Register `media`, `midi` and `subtitle`.

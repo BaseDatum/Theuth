@@ -10,6 +10,7 @@ use crate::model::{MediaInfo, Picture, round3};
 use crate::sniff::{Container, container, mpeg_sync};
 use crate::{audio, asf, avi, mkv};
 
+/// The `media` format.
 pub struct Media;
 
 static INFO: FormatInfo = FormatInfo {

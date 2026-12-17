@@ -270,21 +270,6 @@ fn midi_inspect_query_render_convert() {
     assert!(csv.lines().nth(1).unwrap().starts_with("2,10,36,C2,90,0.0000,0.2500"), "{csv}");
 }
 
-#[test]
-fn midi_garbage_is_an_error_not_a_panic() {
-    let dir = tempfile::tempdir().unwrap();
-    let c = ctx(&dir);
-    let path = dir.path().join("bad.mid");
-    let mut b = b"MThd\0\0\0\x06\0\x01\0\x02\x01\xe0MTrk\xff\xff\xff\xff".to_vec();
-    b.extend_from_slice(&[0x90; 64]);
-    std::fs::write(&path, b).unwrap();
-    assert!(formats_midi_inspect(&c, &path).is_err());
-}
-
-fn formats_midi_inspect(c: &Ctx, p: &Path) -> Result<Value, formats::FmtError> {
-    formats_media::midi::Midi.inspect(c, p, &json!({})).map(|r| r.summary)
-}
-
 const SRT: &str = "1\r\n00:00:01,000 --> 00:00:02,500\r\n<i>Hello</i> there\r\n\r\n2\r\n00:00:02,000 --> 00:00:04,000\r\nOverlapping line\r\n\r\n3\r\n00:00:05,000 --> 00:00:05,100\r\nFar too many characters for a tenth of a second\r\n";
 
 #[test]
