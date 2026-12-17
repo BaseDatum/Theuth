@@ -348,7 +348,7 @@ fn q_imports_exports(ctx: &Ctx, l: &Loaded, args: &Value, stem: &str, exports: b
             let p = Program::load(&l.data, l.container, arg_str(args, "arch"))?;
             let f = object::File::parse(p.data).map_err(|e| FmtError::Parse(e.to_string()))?;
             if exports {
-                for e in f.exports().map_err(|e| FmtError::Parse(e.to_string()))?.into_iter().flatten() {
+                for e in f.exports().map_err(|e| FmtError::Parse(e.to_string()))?.flatten() {
                     let n = match e.name() {
                         object::NameOrOrdinal::Name(n) => String::from_utf8_lossy(n).into_owned(),
                         object::NameOrOrdinal::Ordinal(o) => format!("#{o}"),
@@ -361,7 +361,7 @@ fn q_imports_exports(ctx: &Ctx, l: &Loaded, args: &Value, stem: &str, exports: b
                     rows.push(vec![crate::demangle(&n), n, addr]);
                 }
             } else {
-                for i in f.imports().map_err(|e| FmtError::Parse(e.to_string()))?.into_iter().flatten() {
+                for i in f.imports().map_err(|e| FmtError::Parse(e.to_string()))?.flatten() {
                     let n = match i.name() {
                         object::NameOrOrdinal::Name(n) => String::from_utf8_lossy(n).into_owned(),
                         object::NameOrOrdinal::Ordinal(o) => format!("#{o}"),

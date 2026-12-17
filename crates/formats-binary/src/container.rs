@@ -96,7 +96,7 @@ fn is_coff_object(head: &[u8]) -> bool {
 pub(crate) fn looks_like_text(head: &[u8]) -> bool {
     let s = match std::str::from_utf8(head) {
         Ok(s) => s,
-        Err(e) if e.valid_up_to() + 4 > head.len() => &std::str::from_utf8(&head[..e.valid_up_to()]).unwrap_or(""),
+        Err(e) if e.valid_up_to() + 4 > head.len() => std::str::from_utf8(&head[..e.valid_up_to()]).unwrap_or(""),
         Err(_) => return false,
     };
     !s.is_empty() && s.chars().all(|c| !c.is_control() || matches!(c, '\n' | '\r' | '\t' | '\x0c'))

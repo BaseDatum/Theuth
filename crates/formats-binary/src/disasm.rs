@@ -205,6 +205,7 @@ fn formatter(syntax: Syntax, names: Arc<Names>) -> Box<dyn Formatter> {
 }
 
 /// Decode from `start` in `sec` until `end` (exclusive) or `max` instructions.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn decode(
     ctx: &Ctx,
     p: &Program<'_>,
