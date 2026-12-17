@@ -11,6 +11,8 @@ runtime = { workspace = true }
 wire = { workspace = true }
 tools = { workspace = true }
 share = { workspace = true }
+agent = { workspace = true }
+secrets = { workspace = true }
 platform = { workspace = true }
 rpc-core = { workspace = true }
 rpc-core-macros = { workspace = true }
@@ -25,13 +27,22 @@ schemars = { workspace = true }
 tracing = { workspace = true }
 sqlx = { workspace = true }
 uuid = { workspace = true }
+kameo = { workspace = true }
+parking_lot = { workspace = true }
+regex = { workspace = true }
+sha2 = { workspace = true }
+rand = { workspace = true }
+data-encoding = { workspace = true }
+chrono = { workspace = true }
+# Same pin as `share` (one semver slot): the key's argon2id verify.
+argon2 = "=0.6.0-rc.8"
 ts-rs = { workspace = true, optional = true }
 
 [dev-dependencies]
 tempfile = "3"
 
 [features]
-ts = ["dep:ts-rs", "runtime/ts", "tools/ts", "share/ts"]
+ts = ["dep:ts-rs", "runtime/ts", "tools/ts", "share/ts", "agent/ts"]
 
 [lints]
 workspace = true

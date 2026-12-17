@@ -390,7 +390,7 @@ pub use auto_archive::AutoArchiveConfig;
 #[cfg(not(target_os = "ios"))]
 pub use aws::{AwsProfiles, ListAwsProfiles, SetAwsProfile};
 pub use communication::{
-    AnswerPeerRequest, ChannelChat, ChannelOrigin, ChannelVia, CommunicationChanged,
+    AnswerPeerRequest, ChannelChat, ChannelOrigin, ChannelVia, ChatGuest, CommunicationChanged,
     CommunicationState, ContactOrigin, ContactRefusal, GetCommunication, GetPeerMessage,
     ListPeerMessages, ListPeers, MeshRefusal, PeerConsumed, PeerDeliver, PeerDeliverError,
     PeerDelivered, PeerEnvelope, PeerInfo, PeerIntakeFailed, PeerMessageChanged, PeerMessagePage,

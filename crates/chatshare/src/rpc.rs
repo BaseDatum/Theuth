@@ -6,14 +6,21 @@ use jsonrpsee::Extensions;
 use jsonrpsee::core::{RpcResult, async_trait};
 use jsonrpsee::proc_macros::rpc;
 use jsonrpsee::types::ErrorObjectOwned;
-use rpc_core::{NOT_RUNNING, Server};
+use rpc_core::{NOT_RUNNING, Server, failed};
 use runtime::SessionId;
 use share::Expiry;
+use share::engine::Consent;
 
-use crate::model::{ChatShare, ChatShareCreated, ChatShareLink, ChatShareMode, ChatSharePresence};
+use crate::engine::CreateReq;
 
-fn not_running() -> ErrorObjectOwned {
-    ErrorObjectOwned::owned(NOT_RUNNING, "chat sharing is not running", None::<()>)
+use crate::model::{
+    ChatShare, ChatShareCreated, ChatShareCreatedBy, ChatShareLink, ChatShareMode, ChatSharePresence,
+};
+
+/// The running engine; `NOT_RUNNING` before the plugin started.
+fn engine() -> RpcResult<std::sync::Arc<crate::engine::Engine>> {
+    crate::engine()
+        .ok_or_else(|| ErrorObjectOwned::owned(NOT_RUNNING, "chat sharing is not running", None::<()>))
 }
 
 /// Chat-share RPC methods owned by this plugin.
@@ -61,51 +68,87 @@ pub trait ChatShareApi {
     ) -> RpcResult<Vec<ChatSharePresence>>;
 }
 
+/// The caller is the owner pressing a button in their own client: not internal (agent, MCP,
+/// ACP, TUI, forwarded), not a guest, not closed. Answers the consent and its approval id.
+fn press(ext: &Extensions) -> RpcResult<(Consent, String)> {
+    let peer = rpc_core::owner(ext)?;
+    if peer.is_internal() || peer.is_closed() {
+        return Err(failed("owner human press required"));
+    }
+    let consent = Consent::of_press(ext).ok_or_else(|| failed("owner human press required"))?;
+    let id = consent.approved_by().approval_id.clone();
+    Ok((consent, id))
+}
+
+fn err(e: anyhow::Error) -> ErrorObjectOwned {
+    failed(format!("{e:#}"))
+}
+
 #[async_trait]
 impl ChatShareApiServer for Server {
     async fn chat_share_create(
         &self,
-        _ext: &Extensions,
-        _session: SessionId,
-        _mode: ChatShareMode,
-        _expiry: Option<Expiry>,
-        _key: Option<bool>,
-        _ceiling: Option<tools::Risk>,
-        _label: Option<String>,
+        ext: &Extensions,
+        session: SessionId,
+        mode: ChatShareMode,
+        expiry: Option<Expiry>,
+        key: Option<bool>,
+        ceiling: Option<tools::Risk>,
+        label: Option<String>,
     ) -> RpcResult<ChatShareCreated> {
-        Err(not_running())
+        let (consent, approval_id) = press(ext)?;
+        let req = CreateReq {
+            session,
+            mode,
+            expiry,
+            key,
+            ceiling,
+            label,
+            created_by: ChatShareCreatedBy::Ui,
+            call_id: None,
+        };
+        engine()?
+            .create(req, Some(consent), approval_id)
+            .await
+            .map_err(err)
     }
 
     async fn chat_share_list(
         &self,
-        _session: Option<SessionId>,
-        _include_ended: Option<bool>,
+        session: Option<SessionId>,
+        include_ended: Option<bool>,
     ) -> RpcResult<Vec<ChatShare>> {
-        Err(not_running())
+        engine()?
+            .list(session, include_ended.unwrap_or(false))
+            .await
+            .map_err(err)
     }
 
-    async fn chat_share_revoke(&self, _id: String) -> RpcResult<Vec<ChatShare>> {
-        Err(not_running())
+    async fn chat_share_revoke(&self, id: String) -> RpcResult<Vec<ChatShare>> {
+        engine()?.revoke(&id).await.map_err(err)
     }
 
-    async fn chat_share_link(&self, _ext: &Extensions, _id: String) -> RpcResult<ChatShareLink> {
-        Err(not_running())
+    async fn chat_share_link(&self, ext: &Extensions, id: String) -> RpcResult<ChatShareLink> {
+        press(ext)?;
+        let url = engine()?.link(&id).await.map_err(err)?;
+        Ok(ChatShareLink { url })
     }
 
     async fn chat_share_rotate_key(
         &self,
-        _ext: &Extensions,
-        _id: String,
-        _key: bool,
+        ext: &Extensions,
+        id: String,
+        key: bool,
     ) -> RpcResult<ChatShareCreated> {
-        Err(not_running())
+        press(ext)?;
+        engine()?.rotate_key(&id, key).await.map_err(err)
     }
 
     async fn chat_share_presence(
         &self,
-        _session: Option<SessionId>,
+        session: Option<SessionId>,
     ) -> RpcResult<Vec<ChatSharePresence>> {
-        Err(not_running())
+        Ok(engine()?.presence_of(session))
     }
 }
 

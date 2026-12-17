@@ -9134,6 +9134,7 @@ mod watch_tests {
                     reply_to: None,
                     scope: None,
                     contact_mode: None,
+                    guest: None,
                 },
                 text: "P1 finding".into(),
                 seq: 33,

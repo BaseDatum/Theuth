@@ -375,6 +375,16 @@ impl Engine {
             .collect()
     }
 
+    /// `share::chat::precheck`: refuses while sharing cannot publish.
+    pub async fn precheck(&self) -> anyhow::Result<()> {
+        self.mount.precheck().await
+    }
+
+    /// The chat host (`chat.<name>.<domain>`); empty before the first share.
+    pub fn host(&self) -> String {
+        self.host.lock().clone()
+    }
+
     /// The `/c/f` file behind `handle`, while its share is live.
     pub fn file(&self, handle: &str) -> Option<crate::files::Served> {
         self.files.serve(handle, |s| self.live(s).is_some())

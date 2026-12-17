@@ -921,7 +921,6 @@ mod tests {
             secret_reads: vec![],
             root_session: None,
             deadline_ms: None,
-            requested_by: None,
         };
         let s = serde_json::to_string(&p.approval_requested(&r)).unwrap();
         assert!(!s.contains("ssh") && !s.contains("destructive") && s.contains("approval_wait"));

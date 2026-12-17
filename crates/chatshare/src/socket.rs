@@ -453,3 +453,221 @@ impl Session<'_> {
         None
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::{CreateReq, Mount, Page, Sessions};
+    use crate::model::ChatShareCreatedBy;
+    use std::net::Ipv4Addr;
+
+    struct FakeMount;
+    #[async_trait::async_trait]
+    impl Mount for FakeMount {
+        async fn precheck(&self) -> anyhow::Result<()> {
+            Ok(())
+        }
+        async fn ensure(&self, _: Option<share::engine::Consent>, _: &str) -> anyhow::Result<String> {
+            Ok("chat.test.example".into())
+        }
+        async fn release(&self) -> anyhow::Result<()> {
+            Ok(())
+        }
+        async fn host(&self) -> Option<String> {
+            None
+        }
+    }
+
+    struct FakeSessions;
+    #[async_trait::async_trait]
+    impl Sessions for FakeSessions {
+        async fn page(&self, _: runtime::SessionId, _: Option<i64>, _: u32) -> anyhow::Result<Page> {
+            Ok(Page {
+                history: vec![agent::HistoryEntry::Assistant {
+                    text: "hello {{secret:K}}".into(),
+                    turn: None,
+                    context: None,
+                }],
+                first_seq: Some(1),
+                more: false,
+                running: false,
+                title: Some("Trip".into()),
+            })
+        }
+        async fn send(&self, _: GuestMessage) -> anyhow::Result<()> {
+            Ok(())
+        }
+    }
+
+    async fn engine(mode: ChatShareMode, key: bool) -> (tempfile::TempDir, Arc<Engine>, String, Option<String>) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::store::Store::open(&dir.path().join("c.sqlite")).await.unwrap();
+        let e = Engine::new(None, store, Arc::new(FakeMount), Arc::new(FakeSessions));
+        let c = e
+            .create(
+                CreateReq {
+                    session: runtime::SessionId::new(),
+                    mode,
+                    expiry: None,
+                    key: Some(key),
+                    ceiling: None,
+                    label: None,
+                    created_by: ChatShareCreatedBy::Ui,
+                    call_id: None,
+                },
+                None,
+                "approval".into(),
+            )
+            .await
+            .unwrap();
+        assert!(c.url.starts_with("https://chat.test.example/c/#"));
+        let token = c.url.rsplit('#').next().unwrap().to_owned();
+        (dir, e, token, c.key)
+    }
+
+    fn ip(n: u8) -> IpAddr {
+        IpAddr::V4(Ipv4Addr::new(10, 0, 0, n))
+    }
+
+    async fn join(e: &Engine, token: &str, key: Option<&str>) -> String {
+        let a = e.api_join(token, key, "Ana", ip(1)).await;
+        assert_eq!(a.status, 200, "{:?}", a.body);
+        a.body["grant"].as_str().unwrap().to_owned()
+    }
+
+    struct Client {
+        tx: mpsc::Sender<WsIn>,
+        rx: mpsc::Receiver<WsOut>,
+    }
+
+    impl Client {
+        fn start(e: &Arc<Engine>) -> Self {
+            let (in_tx, in_rx) = mpsc::channel(16);
+            let (out_tx, out_rx) = channel();
+            tokio::spawn(run(e.clone(), ip(1), in_rx, out_tx));
+            Self { tx: in_tx, rx: out_rx }
+        }
+        async fn say(&self, v: Value) {
+            self.tx.send(WsIn::Text(v.to_string())).await.unwrap();
+        }
+        async fn next(&mut self) -> WsOut {
+            tokio::time::timeout(Duration::from_secs(2), self.rx.recv())
+                .await
+                .expect("frame within 2 s")
+                .expect("open")
+        }
+        async fn next_json(&mut self) -> Value {
+            loop {
+                match self.next().await {
+                    WsOut::Text(t) => {
+                        let v: Value = serde_json::from_str(&t).unwrap();
+                        if v["t"] != "presence" {
+                            return v;
+                        }
+                    }
+                    WsOut::Close(c, r) => panic!("closed {c} {r}"),
+                }
+            }
+        }
+        async fn close_code(&mut self) -> u16 {
+            loop {
+                if let WsOut::Close(c, _) = self.next().await {
+                    return c;
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn open_unknown_ended_and_expired_answer_alike() {
+        let (_d, e, token, _) = engine(ChatShareMode::Observe, false).await;
+        let ok = e.api_open(&token, ip(1)).await;
+        assert_eq!(ok.status, 200);
+        assert_eq!(ok.body["title"], "Trip");
+        let unknown = e.api_open(&crate::auth::new_token().0, ip(2)).await;
+        let id = ok.body["share"].as_str().unwrap().to_owned();
+        e.revoke(&id).await.unwrap();
+        let ended = e.api_open(&token, ip(3)).await;
+        assert_eq!(unknown, ended);
+        assert_eq!(ended.status, 404);
+    }
+
+    #[tokio::test]
+    async fn wrong_key_five_times_locks_ip_and_right_key_joins() {
+        let (_d, e, token, key) = engine(ChatShareMode::Interact, true).await;
+        let key = key.unwrap();
+        for left in (1..5).rev() {
+            let a = e.api_join(&token, Some("ZZZZ-ZZZZ"), "Eve", ip(9)).await;
+            assert_eq!((a.status, a.body["left"].as_u64()), (401, Some(left)));
+        }
+        let a = e.api_join(&token, Some("ZZZZ-ZZZZ"), "Eve", ip(9)).await;
+        assert_eq!((a.status, a.body["error"].as_str()), (429, Some("locked")));
+        let a = e.api_join(&token, Some(&key), "Eve", ip(9)).await;
+        assert_eq!(a.status, 429, "the bucket stays locked even with the right key");
+        let g = join(&e, &token, Some(&key.to_lowercase())).await;
+        assert_eq!(g.len(), 43);
+    }
+
+    #[tokio::test]
+    async fn hello_first_and_allowlist_refusals_close() {
+        let (_d, e, token, _) = engine(ChatShareMode::Observe, false).await;
+        let mut c = Client::start(&e);
+        c.say(json!({"t": "ping"})).await;
+        assert_eq!(c.close_code().await, 4401);
+
+        let grant = join(&e, &token, None).await;
+        let mut c = Client::start(&e);
+        c.say(json!({"t": "hello", "grant": grant, "after": null})).await;
+        let w = c.next_json().await;
+        assert_eq!((w["t"].as_str(), w["mode"].as_str()), (Some("welcome"), Some("observe")));
+        c.say(json!({"t": "history", "before": null, "limit": 50})).await;
+        let h = c.next_json().await;
+        assert_eq!(h["entries"][0]["text"], format!("hello {}", project::HIDDEN));
+        c.say(json!({"t": "send", "id": uuid::Uuid::new_v4(), "text": "hi"})).await;
+        assert_eq!(c.next_json().await["code"], "not_allowed");
+        c.say(json!({"t": "share_list"})).await;
+        assert_eq!(c.next_json().await["code"], "bad_frame");
+        c.say(json!({"t": "ping", "extra": 1})).await;
+        assert_eq!(c.next_json().await["code"], "bad_frame");
+        assert_eq!(c.close_code().await, 4400);
+    }
+
+    #[tokio::test]
+    async fn revoke_closes_socket_within_1s() {
+        let (_d, e, token, _) = engine(ChatShareMode::Interact, false).await;
+        let grant = join(&e, &token, None).await;
+        let mut c = Client::start(&e);
+        c.say(json!({"t": "hello", "grant": grant, "after": null})).await;
+        let w = c.next_json().await;
+        assert_eq!(w["t"], "welcome");
+        c.say(json!({"t": "send", "id": uuid::Uuid::new_v4(), "text": "hi"})).await;
+        assert_eq!(c.next_json().await["state"], "queued");
+        let id = e.list(None, false).await.unwrap()[0].id.clone();
+        let t0 = Instant::now();
+        e.revoke(&id).await.unwrap();
+        let closed = c.next_json().await;
+        assert_eq!(closed, json!({"t": "closed", "reason": "revoked"}));
+        assert_eq!(c.close_code().await, 4001);
+        assert!(t0.elapsed() < Duration::from_secs(1), "{:?}", t0.elapsed());
+        // The grant no longer opens anything.
+        let mut c2 = Client::start(&e);
+        c2.say(json!({"t": "hello", "grant": grant})).await;
+        assert_eq!(c2.next_json().await["reason"], "revoked");
+    }
+
+    #[tokio::test]
+    async fn rotate_drops_grants_and_closes_their_sockets() {
+        let (_d, e, token, key) = engine(ChatShareMode::Observe, true).await;
+        let grant = join(&e, &token, key.as_deref()).await;
+        let mut c = Client::start(&e);
+        c.say(json!({"t": "hello", "grant": grant})).await;
+        assert_eq!(c.next_json().await["t"], "welcome");
+        let id = e.list(None, false).await.unwrap()[0].id.clone();
+        let r = e.rotate_key(&id, true).await.unwrap();
+        assert_ne!(r.key, key);
+        assert_eq!(c.next_json().await["reason"], "revoked");
+        assert!(e.grants.get(&grant).is_none());
+        let a = e.api_join(&token, key.as_deref(), "Ana", ip(1)).await;
+        assert_eq!(a.status, 401, "the old key no longer works");
+    }
+}

@@ -393,6 +393,35 @@ These run in `crates/chatshare/src/socket.rs` on every frame, not only at connec
 6. Outbound: each frame ≤ 1 MiB (larger tool results are truncated in projection), with a send
    queue of 256 frames. A slow consumer is closed with `4409` and resumes with `after`.
 
+### Engine API for `http.rs` (lane 1 → lane 2)
+
+`crates/chatshare` exposes exactly this to the router; `http.rs` holds no state of its own:
+
+- `chatshare::engine() -> Option<Arc<engine::Engine>>` (`None` → 503).
+- `Engine::api_open(&self, token: &str, visitor: IpAddr) -> ApiAnswer` and
+  `Engine::api_join(&self, token: &str, key: Option<&str>, name: &str, visitor: IpAddr) -> ApiAnswer`.
+  `ApiAnswer { status: u16, body: serde_json::Value }` is the full answer (status and JSON body
+  as in the table above, plus `400 {"error":"bad_name"}` and `429 {"error":"rate_limited"|"busy"|"locked","retry_ms":n}`).
+  The per-IP rate limit, the key check and the lockouts run inside.
+- `socket::run(engine, visitor: IpAddr, rx: mpsc::Receiver<WsIn>, tx: mpsc::Sender<WsOut>)`:
+  `http.rs` upgrades, then pumps tungstenite frames into `WsIn::{Text, Binary, Close}` and writes
+  `WsOut::{Text(String), Close(code, reason)}` back (create the pair with `socket::channel()`;
+  stop after the first `Close`). Caps, hello, allowlist and closes are all in `run`.
+- `Engine::file(&self, handle: &str) -> Option<files::Served{path, name, mime, inline}>`: serve
+  `path` with `mime`, `inline` → inline, else `Content-Disposition: attachment`.
+- `ChatHandler::on_stopped(by)` → `Engine::end_all(ChatShareEndedBy::{SwitchOff|StopAll|Edge}, None)`.
+
+Lane 1 implements `engine::Mount` over `share::chat::{precheck, ensure, release, status}` once
+lane 2's seam lands; until then `chat_share_create` refuses with "needs the share edge's chat host".
+
+Lane 1 notes on §3/§4 shapes: `approval_wait.call_id` / `approval_done.call_id` carry the
+approval id (`ApprovalRequested` has no call id). History `id` is the entry's seq cursor
+position; `at` is `null` for stored rows except `interrupted`. `history.before` is the
+`first_seq` cursor of the page (pass it back as `before`). `welcome.seq` starts at 0 and each
+`event` increments it per socket; `hello.after` is accepted and ignored in v1 (a resumed guest
+re-reads history). `ChatGuest` lives in `crates/agent/src/communication.rs` (re-exported as
+`agent::ChatGuest`), next to `PeerOrigin`.
+
 ### Close within 1 s
 
 Each live share has a `CancellationToken`, a child of the mount's `stop` token (`routes.rs#L115`).

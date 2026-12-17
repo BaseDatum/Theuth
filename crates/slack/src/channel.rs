@@ -4940,6 +4940,7 @@ pub(crate) mod tests {
                 reply_to: None,
                 scope: None,
                 contact_mode: None,
+                guest: None,
             },
             text: text.into(),
             seq: 1,
