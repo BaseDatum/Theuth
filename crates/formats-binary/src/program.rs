@@ -263,6 +263,29 @@ impl<'d> Program<'d> {
                 }
             }
         }
+        // ELF PLT stubs: entry k (after the PLT header) jumps through the k-th JUMP_SLOT relocation.
+        if container == Container::Elf {
+            let (header, slot_type) = match arch {
+                Arch::X86_64 => (16, 7),
+                Arch::A64 => (32, 1026),
+                _ => (0, 0),
+            };
+            if let (true, Some(plt)) = (header > 0, f.section_by_name(".plt")) {
+                let mut k = 0u64;
+                for (_, r) in f.dynamic_relocations().into_iter().flatten() {
+                    let object::RelocationFlags::Elf { r_type } = r.flags() else { continue };
+                    if r_type != slot_type {
+                        continue;
+                    }
+                    if let RelocationTarget::Symbol(si) = r.target() {
+                        if let Some(n) = f.dynamic_symbol_table().and_then(|t| t.symbol_by_index(si).ok()).and_then(|s| s.name().ok()) {
+                            addr_names.insert(plt.address() + header + 16 * k, format!("{}@plt", demangle(n)));
+                        }
+                    }
+                    k += 1;
+                }
+            }
+        }
         let mut relocs = HashMap::new();
         if relocatable {
             for s in f.sections().filter(|s| s.kind() == SectionKind::Text) {
