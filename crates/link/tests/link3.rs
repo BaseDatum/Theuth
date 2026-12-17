@@ -432,6 +432,7 @@ async fn v3_sessions_modes_0_and_3_and_unknown_refused() {
         last_seen_ms: 0,
         revoked_ms: None,
         push: None,
+        widget_push: None,
         mlkem_pub: Some(device.mlkem.as_ref().unwrap().public_b64()),
         v2_confirmed_ms: Some(100),
         mldsa_pub: Some(device.mldsa.as_ref().unwrap().public_b64()),
@@ -551,12 +552,13 @@ async fn v3_tofu_upgrade_from_link2_paired_device() {
         last_seen_ms: 0,
         revoked_ms: None,
         push: None,
+        widget_push: None,
         mlkem_pub: Some(device.mlkem.as_ref().unwrap().public_b64()),
         v2_confirmed_ms: Some(100),
         mldsa_pub: None,
         v3_confirmed_ms: None,
     };
-    store.apply(&Op::PutDevice(row)).await.unwrap();
+    store.apply(&Op::PutDevice(Box::new(row))).await.unwrap();
 
     let (ctx, calls) = test_ctx(
         dir.path(),
@@ -719,6 +721,7 @@ async fn v3_anti_downgrade_refuses_v2_and_v1_on_both_sides() {
         last_seen_ms: 0,
         revoked_ms: None,
         push: None,
+        widget_push: None,
         mlkem_pub: Some(device.mlkem.as_ref().unwrap().public_b64()),
         v2_confirmed_ms: Some(100),
         mldsa_pub: Some(device.mldsa.as_ref().unwrap().public_b64()),
@@ -857,6 +860,7 @@ async fn v3_tampered_auth_frames_and_wrong_pairing_hash_refused_before_app_bytes
         last_seen_ms: 0,
         revoked_ms: None,
         push: None,
+        widget_push: None,
         mlkem_pub: Some(device.mlkem.as_ref().unwrap().public_b64()),
         v2_confirmed_ms: Some(100),
         mldsa_pub: Some(device.mldsa.as_ref().unwrap().public_b64()),
@@ -1245,12 +1249,13 @@ async fn v3_atomic_three_key_rotation_and_migration_0006() {
         last_seen_ms: 0,
         revoked_ms: None,
         push: None,
+        widget_push: None,
         mlkem_pub: None,
         v2_confirmed_ms: None,
         mldsa_pub: None,
         v3_confirmed_ms: None,
     };
-    store.apply(&Op::PutDevice(row.clone())).await.unwrap();
+    store.apply(&Op::PutDevice(Box::new(row.clone()))).await.unwrap();
     store
         .apply(&Op::ConfirmV3 {
             id: row.id.clone(),
@@ -1697,6 +1702,7 @@ async fn v3_revoke_during_device_auth_window_refuses_without_mode_handler_or_onl
         last_seen_ms: 0,
         revoked_ms: None,
         push: None,
+        widget_push: None,
         mlkem_pub: Some(device.mlkem.as_ref().unwrap().public_b64()),
         v2_confirmed_ms: Some(100),
         mldsa_pub: Some(device.mldsa.as_ref().unwrap().public_b64()),
@@ -1790,6 +1796,7 @@ async fn v3_revoke_during_device_auth_window_refuses_without_mode_handler_or_onl
         last_seen_ms: 0,
         revoked_ms: None,
         push: None,
+        widget_push: None,
         mlkem_pub: Some(device.mlkem.as_ref().unwrap().public_b64()),
         v2_confirmed_ms: Some(200),
         mldsa_pub: Some(device.mldsa.as_ref().unwrap().public_b64()),
@@ -1865,6 +1872,7 @@ async fn v3_concurrent_tofu_race_pins_exactly_one_and_refuses_different_mldsa_ke
         last_seen_ms: 0,
         revoked_ms: None,
         push: None,
+        widget_push: None,
         mlkem_pub: Some(device_a.mlkem.as_ref().unwrap().public_b64()),
         v2_confirmed_ms: Some(100),
         mldsa_pub: None,

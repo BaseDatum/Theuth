@@ -1,0 +1,302 @@
+  0
+SECTION
+  2
+HEADER
+  9
+$ACADVER
+  1
+AC1015
+  9
+$INSUNITS
+ 70
+     4
+  0
+ENDSEC
+  0
+SECTION
+  2
+TABLES
+  0
+TABLE
+  2
+LAYER
+ 70
+     4
+  0
+LAYER
+  2
+0
+ 70
+     0
+ 62
+     7
+  6
+CONTINUOUS
+  0
+LAYER
+  2
+BORDER
+ 70
+     0
+ 62
+     7
+  6
+CONTINUOUS
+  0
+LAYER
+  2
+PIPE
+ 70
+     0
+ 62
+     1
+  6
+CONTINUOUS
+  0
+LAYER
+  2
+TITLEBLOCK
+ 70
+     0
+ 62
+     3
+  6
+CONTINUOUS
+  0
+ENDTAB
+  0
+ENDSEC
+  0
+SECTION
+  2
+ENTITIES
+  0
+LINE
+  8
+BORDER
+ 10
+0.0
+ 20
+0.0
+ 30
+0.0
+ 11
+420.0
+ 21
+0.0
+ 31
+0.0
+  0
+LINE
+  8
+BORDER
+ 10
+420.0
+ 20
+0.0
+ 30
+0.0
+ 11
+420.0
+ 21
+297.0
+ 31
+0.0
+  0
+LINE
+  8
+BORDER
+ 10
+420.0
+ 20
+297.0
+ 30
+0.0
+ 11
+0.0
+ 21
+297.0
+ 31
+0.0
+  0
+LINE
+  8
+BORDER
+ 10
+0.0
+ 20
+297.0
+ 30
+0.0
+ 11
+0.0
+ 21
+0.0
+ 31
+0.0
+  0
+LINE
+  8
+TITLEBLOCK
+ 10
+280.0
+ 20
+0.0
+ 30
+0.0
+ 11
+280.0
+ 21
+60.0
+ 31
+0.0
+  0
+LINE
+  8
+TITLEBLOCK
+ 10
+280.0
+ 20
+60.0
+ 30
+0.0
+ 11
+420.0
+ 21
+60.0
+ 31
+0.0
+  0
+LINE
+  8
+PIPE
+ 10
+40.0
+ 20
+150.0
+ 30
+0.0
+ 11
+260.0
+ 21
+150.0
+ 31
+0.0
+  0
+LINE
+  8
+PIPE
+ 10
+260.0
+ 20
+150.0
+ 30
+0.0
+ 11
+260.0
+ 21
+245.0
+ 31
+0.0
+  0
+LINE
+  8
+PIPE
+ 10
+140.0
+ 20
+150.0
+ 30
+0.0
+ 11
+140.0
+ 21
+90.0
+ 31
+0.0
+  0
+CIRCLE
+  8
+PIPE
+ 10
+140.0
+ 20
+150.0
+ 30
+0.0
+ 40
+15.0
+  0
+TEXT
+  8
+TITLEBLOCK
+ 10
+286.0
+ 20
+44.0
+ 30
+0.0
+ 40
+5.0
+  1
+TITLE: PUMP DISCHARGE HEADER
+  0
+TEXT
+  8
+TITLEBLOCK
+ 10
+286.0
+ 20
+30.0
+ 30
+0.0
+ 40
+4.5
+  1
+DWG NO: TH-ISO-001
+  0
+TEXT
+  8
+TITLEBLOCK
+ 10
+286.0
+ 20
+18.0
+ 30
+0.0
+ 40
+4.0
+  1
+REV: B
+  0
+TEXT
+  8
+TITLEBLOCK
+ 10
+286.0
+ 20
+8.0
+ 30
+0.0
+ 40
+4.0
+  1
+SCALE: 1:50
+  0
+TEXT
+  8
+PIPE
+ 10
+115.0
+ 20
+168.0
+ 30
+0.0
+ 40
+5.0
+  1
+DN150-CS-101
+  0
+ENDSEC
+  0
+EOF

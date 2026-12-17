@@ -4,8 +4,8 @@ use std::collections::HashMap;
 
 use sha2::{Digest, Sha256};
 
-use crate::devices::PushReg;
-use crate::types::{PushRegisterError, PushRegistration};
+use crate::devices::{PushReg, WidgetPushReg};
+use crate::types::{PushRegisterError, PushRegistration, WidgetPushRegistration};
 
 /// Record wire version.
 pub const RECORD_VERSION: u8 = 1;
@@ -15,6 +15,13 @@ pub const EVENT_RESPONSE_READY: u8 = 1;
 pub const EVENT_NEEDS_YOU: u8 = 2;
 /// Event: a turn failed or timed out ("Turn failed").
 pub const EVENT_TURN_FAILED: u8 = 3;
+/// Event: WidgetKit content-changed push (`apns-push-type: widgets`, topic `<app>.push-type.widgets`).
+pub const EVENT_WIDGET_RELOAD: u8 = 4;
+
+/// Suffix required by APNs on `apns-topic` for `apns-push-type: widgets`.
+pub const WIDGETS_TOPIC_SUFFIX: &str = ".push-type.widgets";
+/// Maximum raw APNs WidgetKit push token length in bytes (variable length per Apple WidgetPushHandler).
+pub const MAX_APNS_WIDGET_TOKEN_LEN: usize = 256;
 
 /// Token family: Apple Push Notification service.
 pub const FAMILY_APNS: u8 = 1;
@@ -42,6 +49,19 @@ pub const PUSH_CAP_PER_HOUR: u32 = 30;
 /// First 8 bytes of `SHA-256(device_id || token)` echoed back in `PUSH_GONE` (42 §2.1).
 pub fn push_tag(device_id: &str, token: &str) -> [u8; 8] {
     let mut h = Sha256::new();
+    h.update(device_id.as_bytes());
+    h.update(token.as_bytes());
+    let digest = h.finalize();
+    let mut tag = [0u8; 8];
+    tag.copy_from_slice(&digest[..8]);
+    tag
+}
+
+/// Domain-separated 8-byte tag for WidgetKit push tokens echoed back in `PUSH_GONE` (T-822).
+/// Separated from [`push_tag`] so a dead widget push token never clears a device's alert token.
+pub fn widget_push_tag(device_id: &str, token: &str) -> [u8; 8] {
+    let mut h = Sha256::new();
+    h.update(b"widget\0");
     h.update(device_id.as_bytes());
     h.update(token.as_bytes());
     let digest = h.finalize();
@@ -183,6 +203,87 @@ pub fn encode_record(event: u8, reg: &PushReg) -> Option<Vec<u8>> {
 pub fn encode_push_payload(device_id: &str, event: u8, reg: &PushReg) -> Option<Vec<u8>> {
     let record = encode_record(event, reg)?;
     let tag = push_tag(device_id, &reg.token);
+    let mut payload = Vec::with_capacity(8 + record.len());
+    payload.extend_from_slice(&tag);
+    payload.extend_from_slice(&record);
+    Some(payload)
+}
+
+/// Validate and normalize a [`WidgetPushRegistration`] into a [`WidgetPushReg`] (T-822).
+pub fn validate_widget_registration(
+    reg: WidgetPushRegistration,
+    via: String,
+    at_ms: u64,
+) -> Result<WidgetPushReg, PushRegisterError> {
+    let invalid = |msg: &str| PushRegisterError {
+        code: jsonrpsee::types::error::INVALID_PARAMS_CODE,
+        message: msg.to_owned(),
+    };
+    let raw_app = if reg.app.trim().is_empty() {
+        reg.topic.as_deref().unwrap_or("")
+    } else {
+        reg.app.as_str()
+    };
+    let app = raw_app
+        .strip_suffix(WIDGETS_TOPIC_SUFFIX)
+        .unwrap_or(raw_app)
+        .to_owned();
+    if !valid_app(&app) {
+        return Err(invalid("invalid widget push app identifier"));
+    }
+    let max_hex = MAX_APNS_WIDGET_TOKEN_LEN * 2;
+    if reg.token.len() < 2
+        || reg.token.len() > max_hex
+        || !reg.token.len().is_multiple_of(2)
+        || !reg.token.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return Err(invalid(
+            "apns widget push token must be 2..=512 even hex characters",
+        ));
+    }
+    Ok(WidgetPushReg {
+        token: reg.token.to_ascii_lowercase(),
+        app,
+        flags: u8::from(reg.sandbox),
+        via,
+        at_ms,
+    })
+}
+
+/// Encode a WidgetKit APNs push record (`ver=1`, `event=4`, `family=1`) matching `crates/relay/src/record.rs`.
+pub fn encode_widget_record(reg: &WidgetPushReg) -> Option<Vec<u8>> {
+    if !valid_app(&reg.app) {
+        return None;
+    }
+    if reg.flags & !FLAG_APNS_SANDBOX != 0 {
+        return None;
+    }
+    let token_bytes = hex::decode(&reg.token).ok()?;
+    if token_bytes.is_empty() || token_bytes.len() > MAX_APNS_WIDGET_TOKEN_LEN {
+        return None;
+    }
+    let app_len = u8::try_from(reg.app.len()).ok()?;
+    let tok_len = u16::try_from(token_bytes.len()).ok()?;
+    let total = 7 + usize::from(app_len) + usize::from(tok_len);
+    if total > MAX_RECORD_LEN {
+        return None;
+    }
+    let mut out = Vec::with_capacity(total);
+    out.push(RECORD_VERSION);
+    out.push(EVENT_WIDGET_RELOAD);
+    out.push(FAMILY_APNS);
+    out.push(reg.flags);
+    out.push(app_len);
+    out.extend_from_slice(reg.app.as_bytes());
+    out.extend_from_slice(&tok_len.to_le_bytes());
+    out.extend_from_slice(&token_bytes);
+    Some(out)
+}
+
+/// Encode an `OP_PUSH` frame payload for a WidgetKit reload: `widget_push_tag[8] || record`.
+pub fn encode_widget_push_payload(device_id: &str, reg: &WidgetPushReg) -> Option<Vec<u8>> {
+    let record = encode_widget_record(reg)?;
+    let tag = widget_push_tag(device_id, &reg.token);
     let mut payload = Vec::with_capacity(8 + record.len());
     payload.extend_from_slice(&tag);
     payload.extend_from_slice(&record);
@@ -462,6 +563,7 @@ mod tests {
                 pushed: HashSet::new(),
                 push_seeded: false,
                 push_buckets: PushRateLimiter::default(),
+                widget_push_budget: crate::widgets::WidgetPushBudget::default(),
             });
             ctx.set_actor(actor.clone());
             actor
@@ -477,6 +579,7 @@ mod tests {
                 last_seen_ms: 0,
                 revoked_ms: None,
                 push,
+                widget_push: None,
                 mlkem_pub: None,
                 v2_confirmed_ms: None,
                 mldsa_pub: None,
