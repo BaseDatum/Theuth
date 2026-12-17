@@ -27,6 +27,7 @@ tokio-util = { workspace = true, features = ["codec"] }
 futures = { workspace = true }
 bytes = { workspace = true }
 postcard = { version = "1", features = ["alloc"] }
+office-export = { workspace = true }  # T-464: doc_export docx / pptx
 parking_lot = { workspace = true }
 markdown = { workspace = true }
 pulldown-cmark = { workspace = true }

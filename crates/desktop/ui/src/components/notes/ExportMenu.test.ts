@@ -1,4 +1,4 @@
-// Export ▸ Markdown / PDF / Bundle (.zip) / Copy Markdown: clipboard helper, menu markup, assets, and bundle export flow.
+// Export ▸ Markdown / PDF / Word / PowerPoint / Bundle (.zip) / Copy Markdown: clipboard helper, menu markup, assets, and export flows.
 import { createElement, type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, expect, test, vi } from 'vitest'
@@ -121,10 +121,10 @@ test('doc_markdown fails: rejects with its error on both paths, nothing copied',
   expect(landed).toEqual([])
 })
 
-test('the menu: Markdown…, PDF…, Bundle (.zip)…, a separator, Copy Markdown', () => {
+test('the menu: Markdown…, PDF…, Word (.docx)…, PowerPoint (.pptx)…, Bundle (.zip)…, a separator, Copy Markdown', () => {
   const html = renderToStaticMarkup(createElement(ExportMenu, { id: 'd1', title: 'Note' }))
   expect(html).toBe(
-    '<div role="menu"><div role="menuitem">Markdown…</div><div role="menuitem">PDF…</div><div role="menuitem">Bundle (.zip)…</div><hr/><div role="menuitem">Copy Markdown</div></div>',
+    '<div role="menu"><div role="menuitem">Markdown…</div><div role="menuitem">PDF…</div><div role="menuitem">Word (.docx)…</div><div role="menuitem">PowerPoint (.pptx)…</div><div role="menuitem">Bundle (.zip)…</div><hr/><div role="menuitem">Copy Markdown</div></div>',
   )
 })
 
@@ -141,9 +141,9 @@ function stubDocRoot() {
   return { querySelector: (s: string) => (s === '[data-doc="d1"]' ? column : null), querySelectorAll: () => [block('g1'), block('other')] }
 }
 
-test('docAssets: PDF and Bundle take the diagrams of document `id` only, as standalone light svgs; Markdown takes none', () => {
+test('docAssets: PDF, Word, PowerPoint and Bundle take the diagrams of document `id` only, as standalone light svgs; Markdown takes none', () => {
   const root = stubDocRoot()
-  for (const format of ['pdf', 'bundle'] as const) {
+  for (const format of ['pdf', 'docx', 'pptx', 'bundle'] as const) {
     const assets = docAssets(format, 'd1', root)
     expect(assets.map((a) => a.id)).toEqual(['g1'])
     expect(assets[0]!.svg).toMatch(/^<svg xmlns="http:\/\/www.w3.org\/2000\/svg" viewBox="0 0 4 2" width="4" height="2"><rect /)
@@ -185,4 +185,22 @@ test('Bundle (.zip)… non-local export skips save dialog, sends null dest, and 
   expect(mocks.save).not.toHaveBeenCalled()
   expect(mocks.docExport).toHaveBeenCalledWith('d1', 'bundle', null, expect.arrayContaining([expect.objectContaining({ id: 'g1' })]))
   expect(mocks.navigate).toHaveBeenCalledWith({ to: '/artifacts/$callId', params: { callId: 'call-zip-1' } })
+})
+
+test.each([
+  ['Word (.docx)…', 'docx', 'Word'],
+  ['PowerPoint (.pptx)…', 'pptx', 'PowerPoint'],
+] as const)('%s local export prompts with .%s and sends the mounted diagrams like PDF', async (label, ext, name) => {
+  mocks.local = true
+  vi.stubGlobal('document', stubDocRoot())
+  mocks.save.mockResolvedValue(`/tmp/My Note.${ext}`)
+  mocks.docExport.mockResolvedValue({ path: `/tmp/My Note.${ext}`, warnings: [] })
+
+  renderToStaticMarkup(createElement(ExportMenu, { id: 'd1', title: 'My Note' }))
+  mocks.selects.get(label)?.()
+  await vi.waitFor(() => expect(mocks.docExport).toHaveBeenCalledOnce())
+
+  expect(mocks.save).toHaveBeenCalledWith({ defaultPath: `My Note.${ext}`, filters: [{ name, extensions: [ext] }] })
+  expect(mocks.docExport).toHaveBeenCalledWith('d1', ext, `/tmp/My Note.${ext}`, [expect.objectContaining({ id: 'g1' })])
+  expect(mocks.toastSuccess).toHaveBeenCalledWith(`Saved My Note.${ext}`, expect.anything())
 })

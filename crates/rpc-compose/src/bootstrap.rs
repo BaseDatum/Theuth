@@ -255,29 +255,75 @@ pub(crate) fn alert_note_of(item: &roster::attention::AttentionItem) -> Option<l
         title_name,
         subtitle: item.project.clone().filter(|s| !s.trim().is_empty()),
         body: attention_body(item, event),
+        suppressed: false,
     })
+}
+
+/// Map roster attention items to push alerts, suppressing `EVENT_RESPONSE_READY`
+/// for the session currently in an active Talk call (if any).
+pub(crate) fn alert_notes_for_push(
+    items: &[roster::attention::AttentionItem],
+    active_talk_session: Option<runtime::SessionId>,
+) -> Vec<link::AlertNote> {
+    let mut notes: Vec<link::AlertNote> = items.iter().filter_map(alert_note_of).collect();
+    if let Some(active) = active_talk_session {
+        for note in &mut notes {
+            if note.event == link::push::EVENT_RESPONSE_READY
+                && note
+                    .session
+                    .as_deref()
+                    .and_then(|s| s.parse::<runtime::SessionId>().ok())
+                    == Some(active)
+            {
+                note.suppressed = true;
+            }
+        }
+    }
+    notes
 }
 
 #[derive(kameo::Actor)]
 struct PushFeed {
     link: kameo::actor::ActorRef<link::LinkActor>,
     roster: kameo::actor::ActorRef<roster::attention::Attention>,
+    #[cfg(feature = "talk")]
+    talk_live: Option<tokio::sync::watch::Receiver<Option<talk::Active>>>,
 }
 
 impl PushFeed {
-    async fn sync(&self) {
+    #[cfg(feature = "talk")]
+    async fn active_talk_session(&mut self) -> Option<runtime::SessionId> {
+        if self.talk_live.is_none()
+            && let Ok(Some(talk_actor)) =
+                kameo::actor::ActorRef::<talk::Talk>::lookup(talk::TALK_ACTOR)
+            && let Ok(rx) = talk_actor.ask(talk::WatchLiveTalk).await
+        {
+            self.talk_live = Some(rx);
+        }
+        let live = self.talk_live.as_ref().and_then(|rx| rx.borrow().clone());
+        talk::active_call_session(live.as_ref())
+    }
+
+    #[cfg(not(feature = "talk"))]
+    async fn active_talk_session(&mut self) -> Option<runtime::SessionId> {
+        None
+    }
+
+    async fn sync(&mut self) {
         let Ok(items) = self.roster.ask(roster::attention::ListAttention).await else {
             return;
         };
+        let active_talk = self.active_talk_session().await;
         let agents = kameo::actor::ActorRef::<agent::Agents>::lookup(agent::AGENT_ACTOR)
             .ok()
             .flatten();
-        let mut notes: Vec<link::AlertNote> = items.iter().filter_map(alert_note_of).collect();
-        // Enrich `EVENT_RESPONSE_READY` with the actual final assistant reply text when available
-        // so the encrypted push preview gets the real reply (markdown stripped on the link side).
+        let mut notes = alert_notes_for_push(&items, active_talk);
+        // Enrich unsuppressed `EVENT_RESPONSE_READY` with the actual final assistant reply text
+        // when available so the encrypted push preview gets the real reply (markdown stripped on
+        // the link side).
         if let Some(agents) = agents {
             for note in &mut notes {
-                if note.event != link::push::EVENT_RESPONSE_READY {
+                if note.event != link::push::EVENT_RESPONSE_READY || note.suppressed {
                     continue;
                 }
                 let Some(sid) = note
@@ -316,6 +362,22 @@ impl PushFeed {
     }
 }
 
+#[cfg(feature = "talk")]
+struct AttachTalkWatch(tokio::sync::watch::Receiver<Option<talk::Active>>);
+
+#[cfg(feature = "talk")]
+impl kameo::message::Message<AttachTalkWatch> for PushFeed {
+    type Reply = ();
+
+    async fn handle(
+        &mut self,
+        m: AttachTalkWatch,
+        _: &mut kameo::message::Context<Self, ()>,
+    ) {
+        self.talk_live = Some(m.0);
+    }
+}
+
 struct PushFeedInit;
 
 impl kameo::message::Message<PushFeedInit> for PushFeed {
@@ -350,9 +412,26 @@ async fn push_feed(rt: Runtime) {
         return;
     };
     let feed = <PushFeed as kameo::actor::Spawn>::spawn_with_mailbox(
-        PushFeed { link, roster },
+        PushFeed {
+            link,
+            roster,
+            #[cfg(feature = "talk")]
+            talk_live: None,
+        },
         runtime::subscriber_mailbox(),
     );
+    #[cfg(feature = "talk")]
+    {
+        let rt_talk = rt.clone();
+        let feed_talk = feed.clone();
+        tokio::spawn(async move {
+            if let Some(talk_actor) = rt_talk.lookup_when::<talk::Talk>(talk::TALK_ACTOR).await
+                && let Ok(rx) = talk_actor.ask(talk::WatchLiveTalk).await
+            {
+                let _ = feed_talk.tell(AttachTalkWatch(rx)).await;
+            }
+        });
+    }
     rt.subscribe::<PushFeed, roster::attention::AttentionChanged>(&feed)
         .await;
     let _ = feed.tell(PushFeedInit).await;
@@ -468,6 +547,7 @@ mod push_feed_tests {
                 title_name: None,
                 subtitle: None,
                 body: Some("title".into()),
+                suppressed: false,
             })
         );
 
@@ -554,5 +634,186 @@ mod push_feed_tests {
         assert_eq!(note2.title_name.as_deref(), Some("builder"));
         assert_eq!(note2.subtitle.as_deref(), Some("core"));
         assert_eq!(note2.body.as_deref(), Some("bash: cargo test -p link"));
+    }
+
+    #[test]
+    fn suppresses_response_ready_only_for_active_talk_session() {
+        let s_call = runtime::SessionId::new();
+        let s_other = runtime::SessionId::new();
+
+        let mut resp_call = item_with(
+            AttentionKind::Finished,
+            AlertClass::Finished,
+            Some(StopOutcome::Finished),
+        );
+        resp_call.id = format!("finished:{s_call}:1");
+        resp_call.session = Some(s_call.to_string());
+
+        let mut resp_other = item_with(
+            AttentionKind::Finished,
+            AlertClass::Finished,
+            Some(StopOutcome::Finished),
+        );
+        resp_other.id = format!("finished:{s_other}:1");
+        resp_other.session = Some(s_other.to_string());
+
+        let mut failed_call = item_with(
+            AttentionKind::Finished,
+            AlertClass::Finished,
+            Some(StopOutcome::Failed),
+        );
+        failed_call.id = format!("finished:{s_call}:2");
+        failed_call.session = Some(s_call.to_string());
+
+        let mut needs_call = item_with(AttentionKind::Approval, AlertClass::NeedsYou, None);
+        needs_call.id = "approval:1".into();
+        needs_call.session = Some(s_call.to_string());
+
+        let items = vec![resp_call, resp_other, failed_call, needs_call];
+
+        // Active Talk call on `s_call`: suppress ONLY `EVENT_RESPONSE_READY` for `s_call`.
+        let notes = super::alert_notes_for_push(&items, Some(s_call));
+        assert_eq!(notes.len(), 4);
+        assert!(
+            notes[0].suppressed,
+            "response_ready for active call session must be suppressed"
+        );
+        assert!(
+            !notes[1].suppressed,
+            "response_ready for a different session must still push"
+        );
+        assert!(
+            !notes[2].suppressed,
+            "turn_failed must not be suppressed during an active call"
+        );
+        assert!(
+            !notes[3].suppressed,
+            "needs_you must not be suppressed during an active call"
+        );
+
+        // Call ended (or not yet connected -> None): response_ready for `s_call` IS sent.
+        let after_call = super::alert_notes_for_push(&items, None);
+        assert!(
+            after_call.iter().all(|n| !n.suppressed),
+            "when no Talk call is active, all alerts push"
+        );
+    }
+
+    #[cfg(feature = "talk")]
+    #[test]
+    fn talk_call_starting_vs_connected_vs_ended_drives_push_suppression() {
+        let s_call = runtime::SessionId::new();
+        let s_other = runtime::SessionId::new();
+
+        let mut resp_call = item_with(
+            AttentionKind::Finished,
+            AlertClass::Finished,
+            Some(StopOutcome::Finished),
+        );
+        resp_call.id = format!("finished:{s_call}:1");
+        resp_call.session = Some(s_call.to_string());
+
+        let mut resp_other = item_with(
+            AttentionKind::Finished,
+            AlertClass::Finished,
+            Some(StopOutcome::Finished),
+        );
+        resp_other.id = format!("finished:{s_other}:1");
+        resp_other.session = Some(s_other.to_string());
+
+        let items = vec![resp_call, resp_other];
+
+        // 1. Starting / not yet connected: watch is None or State::Idle -> NOT active -> push IS sent.
+        let idle = talk::Active {
+            id: talk::TalkId::new(),
+            session: s_call,
+            state: talk::State::Idle,
+            aec: talk::Aec::None,
+        };
+        let notes_not_started =
+            super::alert_notes_for_push(&items, talk::active_call_session(None));
+        assert!(notes_not_started.iter().all(|n| !n.suppressed));
+        let notes_idle =
+            super::alert_notes_for_push(&items, talk::active_call_session(Some(&idle)));
+        assert!(
+            notes_idle.iter().all(|n| !n.suppressed),
+            "starting/idle call must not suppress pushes before audio is live"
+        );
+
+        // 2. Connected call (Listening/Thinking/Working/Speaking/Holding/Interrupted):
+        //    suppress response_ready for `s_call`, keep `s_other` unsuppressed.
+        for state in [
+            talk::State::Listening,
+            talk::State::Thinking,
+            talk::State::Working,
+            talk::State::Speaking,
+            talk::State::Holding,
+            talk::State::Interrupted,
+        ] {
+            let live = talk::Active { state, ..idle.clone() };
+            let notes =
+                super::alert_notes_for_push(&items, talk::active_call_session(Some(&live)));
+            assert!(
+                notes[0].suppressed,
+                "active call in {state:?} must suppress response_ready on call session"
+            );
+            assert!(
+                !notes[1].suppressed,
+                "active call in {state:?} must not suppress response_ready on another session"
+            );
+        }
+
+        // 3. Call ends before the reply finishes (watch transitions to None) -> push IS sent.
+        let notes_ended = super::alert_notes_for_push(&items, talk::active_call_session(None));
+        assert!(notes_ended.iter().all(|n| !n.suppressed));
+    }
+
+    #[cfg(feature = "talk")]
+    #[tokio::test]
+    async fn talk_watch_channel_reflects_live_transitions_for_push_feed() {
+        let rt = runtime::Runtime::new(figment::Figment::new(), std::env::temp_dir());
+        let talk_actor =
+            <talk::Talk as kameo::actor::Spawn>::spawn(talk::Talk::new(rt, talk::TalkConfig::default()));
+        let rx = talk_actor.ask(talk::WatchLiveTalk).await.unwrap();
+        // Before any call connects, WatchLiveTalk yields None -> push IS sent.
+        assert_eq!(talk::active_call_session(rx.borrow().as_ref()), None);
+
+        // Simulated live watch transition: starting (None) -> active (Listening) -> ended (None).
+        let s_call = runtime::SessionId::new();
+        let (tx, rx_sim) = tokio::sync::watch::channel::<Option<talk::Active>>(None);
+        let mut resp = item_with(
+            AttentionKind::Finished,
+            AlertClass::Finished,
+            Some(StopOutcome::Finished),
+        );
+        resp.id = format!("finished:{s_call}:7");
+        resp.session = Some(s_call.to_string());
+        let items = vec![resp];
+
+        assert!(!super::alert_notes_for_push(
+            &items,
+            talk::active_call_session(rx_sim.borrow().as_ref()),
+        )[0]
+            .suppressed);
+
+        tx.send(Some(talk::Active {
+            id: talk::TalkId::new(),
+            session: s_call,
+            state: talk::State::Speaking,
+            aec: talk::Aec::None,
+        }))
+        .unwrap();
+        assert!(super::alert_notes_for_push(
+            &items,
+            talk::active_call_session(rx_sim.borrow().as_ref()),
+        )[0]
+            .suppressed);
+
+        tx.send(None).unwrap();
+        assert!(!super::alert_notes_for_push(
+            &items,
+            talk::active_call_session(rx_sim.borrow().as_ref()),
+        )[0]
+            .suppressed);
     }
 }

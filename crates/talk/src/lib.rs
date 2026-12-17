@@ -631,17 +631,50 @@ pub struct Talk {
     cfg: TalkConfig,
     active: Option<Live>,
     reconnect_grace: Duration,
+    live_tx: tokio::sync::watch::Sender<Option<Active>>,
+}
+
+impl Drop for Talk {
+    fn drop(&mut self) {
+        let _ = self.live_tx.send(None);
+    }
 }
 
 impl Talk {
     /// No talk running.
     pub fn new(rt: Runtime, cfg: TalkConfig) -> Self {
+        let (live_tx, _) = tokio::sync::watch::channel(None);
         Self {
             rt,
             cfg,
             active: None,
             reconnect_grace: RECONNECT_GRACE,
+            live_tx,
         }
+    }
+
+    fn live_snapshot(&self) -> Option<Active> {
+        self.active
+            .as_ref()
+            .filter(|l| l.ending.is_none())
+            .map(|l| Active {
+                id: l.id,
+                session: l.session,
+                state: l.policy.state,
+                aec: l.aec,
+            })
+    }
+
+    fn sync_live(&self) {
+        let next = self.live_snapshot();
+        self.live_tx.send_if_modified(|cur| {
+            if *cur == next {
+                false
+            } else {
+                *cur = next;
+                true
+            }
+        });
     }
 
     /// Feed the policy one input and do what it says.
@@ -651,6 +684,7 @@ impl Talk {
             return;
         };
         let actions = live.policy.step(input, now);
+        self.sync_live();
         self.run(me, actions).await;
     }
 
@@ -1016,6 +1050,7 @@ impl Talk {
             *g += 1;
         }
         let (id, session) = (live.id, live.session);
+        self.sync_live();
         if let Some(v) = voice() {
             let _ = v.ask(voice::Stop { id: None }).await;
         }
@@ -1148,6 +1183,7 @@ impl Message<StartTalk> for Talk {
             in_grace: false,
             pending_need: None,
         });
+        self.sync_live();
         self.rt
             .publish(TalkEvent::TalkStarted {
                 id,
@@ -1342,21 +1378,39 @@ impl Message<GraceExpired> for Talk {
 }
 
 /// Snapshot of the live (non-ending) talk without querying dictation model state.
-pub(crate) struct LiveTalk;
+pub struct LiveTalk;
 
 impl Message<LiveTalk> for Talk {
     type Reply = Option<Active>;
     async fn handle(&mut self, _: LiveTalk, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
-        self.active
-            .as_ref()
-            .filter(|l| l.ending.is_none())
-            .map(|l| Active {
-                id: l.id,
-                session: l.session,
-                state: l.policy.state,
-                aec: l.aec,
-            })
+        self.live_snapshot()
     }
+}
+
+/// Subscribe to lock-free snapshots of the live (non-ending) talk.
+///
+/// Reflects [`Talk`]'s active call state without blocking behind an in-flight
+/// [`StartTalk`] (e.g. while leasing the STT model before the call connects).
+pub struct WatchLiveTalk;
+
+impl Message<WatchLiveTalk> for Talk {
+    type Reply = tokio::sync::watch::Receiver<Option<Active>>;
+    async fn handle(
+        &mut self,
+        _: WatchLiveTalk,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.live_tx.subscribe()
+    }
+}
+
+/// Session id of the currently connected, active Talk call, if any.
+///
+/// A call that is starting / not yet connected (`None` or [`State::Idle`]) or already
+/// ending (filtered out by [`LiveTalk`] and [`WatchLiveTalk`]) does **not** count as
+/// active, so notification callers fail open until speech is actually live on the call.
+pub fn active_call_session(live: Option<&Active>) -> Option<SessionId> {
+    live.filter(|a| a.state != State::Idle).map(|a| a.session)
 }
 
 impl Message<TalkStatus> for Talk {
@@ -1423,6 +1477,7 @@ impl Message<Report> for Talk {
             }
             Progress::Finished { reason, engine } => {
                 let live = self.active.take().expect("checked");
+                self.sync_live();
 
                 // The engine goes back; `None` (the model died under the lease)
                 // frees the slot and marks the model missing so the next use reloads.
@@ -1920,6 +1975,7 @@ mod tests {
             in_grace: false,
             pending_need: None,
         });
+        talk.sync_live();
 
         // Capture `TalkEvent`s published on `rt`.
         let (ev_tx, ev_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -2552,6 +2608,77 @@ mod tests {
             );
             cancel.store(true, Ordering::Relaxed);
             actor.ask(StopTalk { id }).await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn watch_live_talk_tracks_active_call_across_device_and_client_sinks() {
+        for sink in [Sink::Client, Sink::Device] {
+            let (actor, id, session, cancel, _ev_rx) =
+                spawn_live_for_test(sink, Duration::from_secs(5)).await;
+            let rx = actor.ask(WatchLiveTalk).await.unwrap();
+
+            // Active call on either Sink::Client (iOS CallKit / phone / relay-peer) or
+            // Sink::Device (desktop talk mode) reports `Some(session)`.
+            let snap = rx.borrow().clone();
+            assert_eq!(active_call_session(snap.as_ref()), Some(session));
+            assert_eq!(
+                active_call_session(actor.ask(LiveTalk).await.unwrap().as_ref()),
+                Some(session)
+            );
+
+            // Stopping the call clears the watch immediately (even before Progress::Finished).
+            actor.ask(StopTalk { id }).await.unwrap();
+            assert_eq!(active_call_session(rx.borrow().as_ref()), None);
+            assert_eq!(actor.ask(LiveTalk).await.unwrap(), None);
+
+            cancel.store(true, Ordering::Relaxed);
+        }
+    }
+
+    #[tokio::test]
+    async fn starting_or_idle_call_does_not_count_as_active() {
+        // Fresh Talk actor before any StartTalk connects: not active.
+        let rt = Runtime::new(figment::Figment::new(), std::env::temp_dir());
+        let actor = Talk::spawn(Talk::new(rt, TalkConfig::default()));
+        let rx = actor.ask(WatchLiveTalk).await.unwrap();
+        assert_eq!(active_call_session(rx.borrow().as_ref()), None);
+
+        // Failed StartTalk (voice disabled / not yet connected) leaves watch at None.
+        let session = SessionId::new();
+        let err = actor
+            .ask(StartTalk {
+                session,
+                sink: Sink::Client,
+                sample_rate: Some(16_000),
+                open_with: None,
+            })
+            .await;
+        assert!(err.is_err());
+        assert_eq!(active_call_session(rx.borrow().as_ref()), None);
+
+        // State::Idle (starting / not yet listening) does NOT count as active;
+        // every connected state (Listening/Thinking/Working/Speaking/Holding/Interrupted) DOES.
+        let make = |state| Active {
+            id: TalkId::new(),
+            session,
+            state,
+            aec: Aec::None,
+        };
+        assert_eq!(active_call_session(Some(&make(State::Idle))), None);
+        for state in [
+            State::Listening,
+            State::Thinking,
+            State::Working,
+            State::Speaking,
+            State::Holding,
+            State::Interrupted,
+        ] {
+            assert_eq!(
+                active_call_session(Some(&make(state))),
+                Some(session),
+                "state {state:?} must count as an active call"
+            );
         }
     }
 }

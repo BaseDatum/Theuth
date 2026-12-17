@@ -1307,6 +1307,7 @@ dependencies = [
  "mime_guess",
  "notify-debouncer-full",
  "oauth",
+ "office-export",
  "parking_lot 0.12.5",
  "platform",
  "postcard",
@@ -4268,6 +4269,7 @@ dependencies = [
  "atoi_simd",
  "byteorder",
  "cfb 0.17.0",
+ "chrono",
  "codepage",
  "encoding_rs",
  "fast-float2",
@@ -4635,6 +4637,17 @@ name = "cfb"
 version = "0.7.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d38f2da7a0a2c4ccf0065be06397cc26a81f4e528be095826eee9d4adbb8c60f"
+dependencies = [
+ "byteorder",
+ "fnv",
+ "uuid",
+]
+
+[[package]]
+name = "cfb"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d8a4f8e55be323b378facfcf1f06aa97f6ec17cf4ac84fb17325093aaf62da41"
 dependencies = [
  "byteorder",
  "fnv",
@@ -7395,6 +7408,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9ed9a281f7bc9b7576e61468ba615a66a5c8cfdff42420a70aa82701a3b1e292"
 dependencies = [
  "block-buffer 0.10.4",
+ "const-oid 0.9.6",
  "crypto-common 0.1.7",
  "subtle",
 ]
@@ -7631,6 +7645,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d4b8a88685455ed29a21542a33abd9cb6510b6b129abadabdcef0f4c55bc8f61"
 dependencies = [
  "litrs",
+]
+
+[[package]]
+name = "docx-rs"
+version = "0.4.22"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7fdf00e8af6d0b3e92d4bbf9b76f773d8b84ea80f310324ad16cbdc2e653e02c"
+dependencies = [
+ "base64 0.22.1",
+ "crc32fast",
+ "image",
+ "quick-xml 0.41.0",
+ "serde",
+ "serde_json",
+ "smallvec",
+ "thiserror 2.0.21",
+ "zip 8.6.0",
 ]
 
 [[package]]
@@ -8119,6 +8150,25 @@ name = "embedded-io"
 version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "edd0f118536f44f5ccd48bcb8b111bdc3de888b58c74639dfb034a357d0f206d"
+
+[[package]]
+name = "embedded-io"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9eb1aa714776b75c7e67e1da744b81a129b3ff919c8712b5e1b32252c1f07cc7"
+
+[[package]]
+name = "emf-core"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "39d2536e6d586ca33ffc6007c725294d933be4670a2dea61da9434933f43e469"
+dependencies = [
+ "embedded-io 0.7.1",
+ "snafu",
+ "strum 0.28.0",
+ "tracing",
+ "wmf-core",
+]
 
 [[package]]
 name = "ena"
@@ -9561,6 +9611,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "formats-msmisc"
+version = "2.49.0"
+dependencies = [
+ "emf-core",
+ "flate2",
+ "formats",
+ "jetdb",
+ "msg_parser",
+ "outlook-pst",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "formats-netcap"
 version = "0.1.0"
 dependencies = [
@@ -9569,6 +9633,26 @@ dependencies = [
  "pcap-file",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "formats-office"
+version = "2.49.0"
+dependencies = [
+ "base64 0.23.1",
+ "calamine",
+ "docx-rs",
+ "formats",
+ "ppt-rs",
+ "quick-xml 0.42.0",
+ "rust_xlsxwriter",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tools",
+ "umya-spreadsheet",
+ "zip 9.9.0",
 ]
 
 [[package]]
@@ -9730,7 +9814,9 @@ dependencies = [
  "formats-media",
  "formats-misc",
  "formats-ml",
+ "formats-msmisc",
  "formats-netcap",
+ "formats-office",
  "formats-pcf",
  "formats-photo",
  "formats-plant",
@@ -11520,7 +11606,7 @@ checksum = "1a95dfc23a2b4a9a2f5ab41d194f8bfda3cabec42af4e39f08c339eb2a0c124d"
 dependencies = [
  "khronos_api",
  "log",
- "xml-rs",
+ "xml-rs 0.8.29",
 ]
 
 [[package]]
@@ -12930,6 +13016,15 @@ dependencies = [
  "log",
  "markup5ever 0.40.0",
  "memchr 2.8.3",
+]
+
+[[package]]
+name = "html5gum"
+version = "0.8.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "428502d3ec1742c35e015871aef742bc4722a9acfcb616b8ff79b519922e1c36"
+dependencies = [
+ "jetscii",
 ]
 
 [[package]]
@@ -14625,6 +14720,35 @@ dependencies = [
  "libc",
  "system-deps 6.2.2",
 ]
+
+[[package]]
+name = "jetdb"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c45a63229fa23d3da5779ebcd429ebc48f70dcdfa8b264bf06a945e0858f3bdb"
+dependencies = [
+ "aes 0.8.4",
+ "base64 0.22.1",
+ "cbc 0.1.2",
+ "cfb 0.14.0",
+ "codepage",
+ "ecb 0.1.2",
+ "encoding_rs",
+ "log",
+ "miniz_oxide 0.9.1",
+ "ovba",
+ "quick-xml 0.42.0",
+ "sha1 0.10.7",
+ "sha2 0.10.9",
+ "subtle",
+ "zeroize",
+]
+
+[[package]]
+name = "jetscii"
+version = "0.5.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "47f142fe24a9c9944451e8349de0a56af5f3e7226dc46f3ed4d4ecc0b85af75e"
 
 [[package]]
 name = "jiff"
@@ -19281,6 +19405,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "msg_parser"
+version = "0.3.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5a0453ec98f292962f9972032a09211daaf7482dfbcaed7f9dfa12f0f6a750fb"
+dependencies = [
+ "hex",
+ "regex",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "msvc-demangler"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -21035,6 +21172,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "office-export"
+version = "2.49.0"
+dependencies = [
+ "docx-rs",
+ "image",
+ "ppt-rs",
+ "pulldown-cmark",
+ "quick-xml 0.42.0",
+ "tokio",
+ "tools",
+ "zip 9.9.0",
+]
+
+[[package]]
 name = "ogg"
 version = "0.9.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -21440,6 +21591,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "outlook-pst"
+version = "1.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "299eace9d895cc31490927d7de779f8e8f3deb5fb6bd1e68eb192aa1da19bd47"
+dependencies = [
+ "byteorder",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
 name = "outref"
 version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -21450,6 +21612,18 @@ name = "oval"
 version = "2.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "135cef32720c6746450d910890b0b69bcba2bbf6f85c9f4583df13fe415de828"
+
+[[package]]
+name = "ovba"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c44e6f22d4d563c2ef2225c55f49f79a48c6606303659b39fbc1892a3e5bfc42"
+dependencies = [
+ "cfb 0.10.0",
+ "codepage",
+ "encoding_rs",
+ "nom 7.1.3",
+]
 
 [[package]]
 name = "ownable"
@@ -21956,6 +22130,26 @@ dependencies = [
  "itoa 1.0.18",
  "memchr 2.8.3",
  "ryu",
+]
+
+[[package]]
+name = "pdfrs"
+version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7fb20ce9a747aa18904afe31fb6c331d9ddcc49b92bb55d9ed22e6fcd7e90dd3"
+dependencies = [
+ "aes 0.8.4",
+ "cbc 0.1.2",
+ "flate2",
+ "getrandom 0.2.17",
+ "getrandom 0.3.4",
+ "md-5 0.10.6",
+ "regex",
+ "serde",
+ "sha2 0.10.9",
+ "subsetter",
+ "syntect",
+ "ttf-parser 0.25.1",
 ]
 
 [[package]]
@@ -22939,6 +23133,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "ppt-rs"
+version = "0.2.39"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d32515bc27c1dac883d216e40aee6c223df0eb2928a361912288a0ff8fa30ae5"
+dependencies = [
+ "pdfrs",
+ "thiserror 2.0.21",
+ "uuid",
+ "xml-rs 1.0.0",
+ "zip 9.9.0",
+]
+
+[[package]]
 name = "ppv-lite86"
 version = "0.2.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -23790,7 +23997,9 @@ version = "0.41.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e660451e55124f798a69a5af3f49ccfbefbd41910eefd25caf2393e1f3473ec1"
 dependencies = [
+ "encoding_rs",
  "memchr 2.8.3",
+ "serde",
 ]
 
 [[package]]
@@ -25775,6 +25984,15 @@ dependencies = [
  "serde",
  "serde_json",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "rust_xlsxwriter"
+version = "0.106.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aaa3476bc9f6fa85789163b4f7ee65b25c984aa1d5f5db19a48371c8fa72174f"
+dependencies = [
+ "zip 9.9.0",
 ]
 
 [[package]]
@@ -28205,6 +28423,27 @@ name = "smoothutf8"
 version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6b4ec95892483d6d94284caccfddb9b77111a4dcac33ed25d624248def0fa5f1"
+
+[[package]]
+name = "snafu"
+version = "0.9.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e45cb604038abb7b926b679887b3226d8d0f23874b66623625a0454be425a4b7"
+dependencies = [
+ "snafu-derive",
+]
+
+[[package]]
+name = "snafu-derive"
+version = "0.9.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "287f59010008f0d7cf5e3b03196d666c1acc46c8d3e9cf34c28a1a7157601e72"
+dependencies = [
+ "heck 0.5.0",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
 
 [[package]]
 name = "snap"
@@ -30734,6 +30973,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "thousands"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3bf63baf9f5039dadc247375c29eb13706706cfde997d0330d05aa63a77d8820"
+
+[[package]]
 name = "thread_local"
 version = "1.1.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -32535,6 +32780,35 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.9",
+]
+
+[[package]]
+name = "umya-spreadsheet"
+version = "3.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "032a20340d2eac6e2e6c940e6b793cd3b68223d5f9412724cb7e32ef17c584d0"
+dependencies = [
+ "aes 0.9.4",
+ "base64 0.22.1",
+ "byteorder",
+ "cbc 0.2.1",
+ "cfb 0.14.0",
+ "chrono",
+ "encoding_rs",
+ "fancy-regex 0.18.0",
+ "hmac 0.13.0",
+ "html5gum",
+ "imagesize 0.14.0",
+ "jiff 0.2.38",
+ "md-5 0.11.0",
+ "num-traits",
+ "phf 0.14.0",
+ "quick-xml 0.41.0",
+ "rand 0.10.3",
+ "rgb",
+ "sha2 0.11.1",
+ "thousands",
+ "zip 8.6.0",
 ]
 
 [[package]]
@@ -35579,6 +35853,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
+name = "wmf-core"
+version = "0.1.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fbbfc20a3013b5980e633a2ee80d395e39f607e4db05439537f2324899dfa75c"
+dependencies = [
+ "base64 0.23.1",
+ "codepage",
+ "embedded-io 0.7.1",
+ "encoding_rs",
+ "snafu",
+ "strum 0.28.0",
+ "tracing",
+ "unicode-segmentation",
+ "unicode-width 0.2.3",
+]
+
+[[package]]
 name = "wmi"
 version = "0.18.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -35979,10 +36270,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b9cc00251562a284751c9973bace760d86c0276c471b4be569fe6b068ee97a56"
 
 [[package]]
+name = "xml"
+version = "1.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2f45bb2c13fec6a6cb4c0f76a7e94839e110a14ec803ec2940777a94c347bc52"
+
+[[package]]
 name = "xml-rs"
 version = "0.8.29"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
+
+[[package]]
+name = "xml-rs"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c3a56132a0d6ecbe77352edc10232f788fc4ceefefff4cab784a98e0e16b6b51"
+dependencies = [
+ "xml",
+]
 
 [[package]]
 name = "xmlparser"

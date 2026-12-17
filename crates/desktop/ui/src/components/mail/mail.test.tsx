@@ -254,12 +254,18 @@ describe('Settings › Mail', () => {
     expect(api.mail_account_test).toHaveBeenCalledWith('proton')
   })
 
-  test('the watch toggle puts the account back with watch flipped, keeping its mailboxes', async () => {
+  test('the watch toggle puts the account back with watch flipped, keeping its mailboxes, and explains routines (no Inbox alerts)', async () => {
     const host = await open()
+    expect(host.textContent).toContain('lets routines react to incoming mail (no Inbox alerts)')
+    expect(host.textContent).not.toContain('alerts you on new mail')
     await click(host.querySelector('[aria-label="Watch proton for new mail"]')!)
     await flush()
     expect(api.mail_account_put).toHaveBeenCalledWith({ ...proton(), watch: { enabled: false, mailboxes: ['INBOX', 'Work'], interval_secs: 120 } })
     expect(host.querySelector('[aria-label="Watch proton for new mail"]')?.getAttribute('aria-checked')).toBe('false')
+
+    await click(host.querySelector('[aria-label="Edit proton"]')!)
+    expect(host.textContent).toContain('Lets routines react to incoming mail (no Inbox alerts)')
+    expect(host.textContent).not.toContain('Alerts you when mail arrives in the inbox')
   })
 
   test('delete asks first; Cancel keeps the account', async () => {

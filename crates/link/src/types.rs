@@ -460,6 +460,9 @@ pub struct AlertNote {
     pub subtitle: Option<String>,
     /// Raw reply / question / approval text (encrypted end-to-end before leaving the engine).
     pub body: Option<String>,
+    /// When `true`, record the alert episode in `LinkActor::pushed` without emitting `OP_PUSH`
+    /// to any device (e.g. `EVENT_RESPONSE_READY` while a Talk call on that session is active).
+    pub suppressed: bool,
 }
 
 impl AlertNote {

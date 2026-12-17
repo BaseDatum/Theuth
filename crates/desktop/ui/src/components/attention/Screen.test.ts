@@ -157,3 +157,18 @@ test('regular approval items still render generic ApprovalScreen', () => {
   expect(html).toContain('>Allow<')
   expect(html).toContain('>Deny<')
 })
+
+test('legacy mail items from older engines fall back to generic rendering without crashing', () => {
+  const legacyMail: AttentionItem = {
+    ...base,
+    id: 'mail:personal:m1',
+    kind: 'mail',
+    approval: null,
+    title: 'Ann · Lunch?',
+    detail: 'Are we still on for noon?',
+  }
+  const html = render(createElement(Screen, { item: legacyMail }))
+  expect(html).toContain('Ann · Lunch?')
+  expect(html).toContain('Are we still on for noon?')
+  expect(html).not.toContain('Hand to agent')
+})

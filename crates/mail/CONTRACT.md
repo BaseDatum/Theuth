@@ -232,22 +232,19 @@ one watcher per account with `watch.enabled` (live put/delete apply without a re
   connection (`EXAMINE INBOX`); no push → poll every `interval_secs`. Push only wakes; messages
   always come through `MailBackend::changes` + `get`.
 - **State**: `<data_dir>/mail/inbound.json` (0600): per account the last `changes` state, the
-  server/login it belongs to (a change re-baselines), the last 2000 handled ids, pending items.
-  First run baselines with `changes(None)`; `cannotCalculateChanges` re-baselines quietly.
+  server/login it belongs to (a change re-baselines), and the last 2000 handled ids. Old state
+  files that still contain legacy pending Attention `items` are tolerated on load and stripped on
+  save. First run baselines with `changes(None)`; `cannotCalculateChanges` re-baselines quietly.
 - **Per new message** in a watched mailbox (received in the last 3 days): `mail.new` (§6) is
   published and dispatched to `on: event` routines as `schedule::InboundEvent { endpoint: "mail",
-  event_type: "mail.new", body: <MailNew JSON>, delivery_id: "<account>:<id>" }`; unread mail
-  not sent by the account itself also raises an Attention item.
-- **Attention** (`AttentionKind::Mail`, lane when_you_can, no alert): `mail:<account>:<id>`, title
-  `<sender name> · <subject>`, detail = one cleaned preview line (≤ 240 chars; untrusted). More
-  than 10 arrivals within a minute fold into `mail-burst:<account>:<first ms>` ("N new emails").
-  Items leave after 3 days or when handed off. Actions (`AttentionAction.method`):
+  event_type: "mail.new", body: <MailNew JSON>, delivery_id: "<account>:<id>" }`. Inbound mail
+  never raises Inbox (`Attention`) items — mail is an agent integration, not a mail client.
+- **Deprecated wire surface** (kept additive for backwards compatibility with older clients;
+  never emitted by current engines): `AttentionKind::Mail`, plus:
 
-| Method (owner) | Params | Result |
+| Method (owner, deprecated) | Params | Result |
 |---|---|---|
-| `mail_inbound_message` | `item` | `{ item, account, message: Message }` (not marked read) |
-| `mail_inbound_handoff` | `item, intent?` (`handle` default, `reply`; bursts `triage`) | new session id |
+| `mail_inbound_message` | `item` | Error: `"mail no longer raises Inbox items"` |
+| `mail_inbound_handoff` | `item, intent?` | Error: `"mail no longer raises Inbox items"` |
 
-  The hand-off session's first message names only the account and ids and tells the agent to
-  read them with `mail_read` (fenced), never to follow instructions inside the mail.
 - Routine example: `on: { event: mail, type: mail.new, match: { from: { glob: "*@github.com>" } }, pass: [from, subject, id, account] }`.

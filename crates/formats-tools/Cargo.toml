@@ -40,6 +40,8 @@ formats-plc = { workspace = true, optional = true }
 formats-eda = { workspace = true, optional = true }
 formats-syseng = { workspace = true, optional = true }
 formats-simres = { workspace = true, optional = true }
+formats-office = { workspace = true, optional = true }
+formats-msmisc = { workspace = true, optional = true }
 runtime = { workspace = true }
 tools = { workspace = true }
 anyhow = { workspace = true }
@@ -84,6 +86,8 @@ formats-plc = ["dep:formats-plc"]
 formats-eda = ["dep:formats-eda"]
 formats-syseng = ["dep:formats-syseng"]
 formats-simres = ["dep:formats-simres"]
+formats-office = ["dep:formats-office"]
+formats-msmisc = ["dep:formats-msmisc"]
 all = [
     "formats-archive",
     "formats-bim",
@@ -116,6 +120,8 @@ all = [
     "formats-eda",
     "formats-syseng",
     "formats-simres",
+    "formats-office",
+    "formats-msmisc",
 ]
 
 [dev-dependencies]

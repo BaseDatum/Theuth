@@ -1,0 +1,33 @@
+[package]
+name = "formats-office"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Microsoft Office formats: create, edit and read Excel (xlsx/xlsm/xltx/xltm; xls/xlsb read), Word (docx/dotx/dotm) and PowerPoint (pptx/potx/potm/ppsx)"
+
+# Contract: docs/design/office-formats-contract.md. Each lane edits ONLY its own block below.
+
+[dependencies]
+formats = { path = "../formats" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+zip = "9"
+quick-xml = "0.42"
+base64 = { workspace = true }
+# --- lane xlsx ---
+rust_xlsxwriter = "0.106"           # MIT OR Apache-2.0: create
+umya-spreadsheet = "3.1.1"         # MIT: edit keeping formatting
+calamine = { version = "0.40", features = ["dates"] }  # MIT: read xlsx/xlsm/xlsb/xls (dates: ISO date cells)
+# --- lane docx ---
+docx-rs = "0.4.22"                 # MIT: create (+ read_docx)
+# --- lane pptx ---
+ppt-rs = { version = "0.2.39", default-features = false, features = ["pdf-native"] }  # 0.2.39 does not build without pdf-native (pdfrs used unconditionally)   # Apache-2.0: create, import, edit
+
+[dev-dependencies]
+tempfile = "3"
+tools = { workspace = true }
+tokio = { workspace = true }  # tools::doc::to_markdown is async (read-back tests)
+
+[lints]
+workspace = true

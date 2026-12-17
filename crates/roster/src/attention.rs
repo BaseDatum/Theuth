@@ -244,10 +244,8 @@ pub enum AttentionKind {
     /// 216 §10.2: an external plugin waits for a human press — install, widened manifest, or changed
     /// code. Id `plugin:<name>:<m8>:<c8>:<seq>`. No timeout; Dismiss leaves it awaiting approval.
     Plugin,
-    /// New mail in a watched mailbox (mail crate, inbound): `mail:<account>:<message id>`, or
-    /// `mail-burst:<account>:<ms>` when more than ten arrived within a minute. Actions open the
-    /// message or hand it to an agent; it leaves after three days. Subject, sender and preview
-    /// are the sender's untrusted text.
+    /// Deprecated: inbound mail no longer raises Inbox (Attention) items. Retained in the wire
+    /// schema so older clients still decode `mail`.
     Mail,
 }
 
@@ -3477,6 +3475,16 @@ pub struct AlertDue;
 impl Attention {
     /// Spawn, register, subscribe to approvals, shows and resume reports.
     pub async fn start(rt: &Runtime, store: &Store) -> anyhow::Result<ActorRef<Self>> {
+        // Mail no longer raises Inbox items: clear any legacy mail / mail-burst state rows on startup
+        // (contact drops use `contact_mail:*` and stay untouched).
+        if let Err(e) = sqlx::query(
+            "DELETE FROM attention_state WHERE id LIKE 'mail:%' OR id LIKE 'mail-burst:%'",
+        )
+        .execute(store.pool())
+        .await
+        {
+            tracing::warn!(target: "roster::attention", "failed to purge legacy mail attention state: {e}");
+        }
         let resume_ask = rt.config.contains("durability")
             && rt
                 .section::<agent::durability::DurabilityConfig>("durability")
@@ -8653,5 +8661,33 @@ mod tests {
             assert!(a.mission.as_deref().is_some_and(|m| !m.is_empty()));
             assert!(it.ask_line.as_deref().is_some_and(|l| !l.is_empty()));
         }
+    }
+
+    #[test]
+    fn startup_purges_legacy_mail_attention_state_but_keeps_contact_mail() {
+        crate::tests::with_engine_lock(async {
+            let _guard = crate::tests::RegistryGuard::new(&[ATTENTION_ACTOR]);
+            let dir = tempfile::tempdir().unwrap();
+            let rt = Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+            let store = Store::open(&dir.path().join("roster.sqlite")).await.unwrap();
+            set_state(store.pool(), "mail:personal:m1", None, 100)
+                .await
+                .unwrap();
+            set_state(store.pool(), "mail-burst:personal:999", Some(500), 100)
+                .await
+                .unwrap();
+            set_state(store.pool(), "contact_mail:maya:c1", None, 100)
+                .await
+                .unwrap();
+
+            let _actor = Attention::start(&rt, &store).await.unwrap();
+            let remaining = states(store.pool()).await.unwrap();
+            assert!(!remaining.contains_key("mail:personal:m1"));
+            assert!(!remaining.contains_key("mail-burst:personal:999"));
+            assert!(
+                remaining.contains_key("contact_mail:maya:c1"),
+                "contact drops must stay untouched"
+            );
+        });
     }
 }
