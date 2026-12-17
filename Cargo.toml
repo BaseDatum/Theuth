@@ -168,15 +168,17 @@ opus = "0.4"
 # pyke's static build: `ort` below is `load-dynamic` workspace-wide (one ort-sys per graph). (Until ptts 0.7.1 it
 # also kept pyke's protobuf 3.21 away from `sentencepiece`'s protobuf-lite 3.14; ptts no longer uses sentencepiece.)
 # The dylib lives beside the checkpoint.
-parakeet-rs = { version = "0.3", default-features = false, features = ["cpu", "load-dynamic"] }
+parakeet-rs = { version = "0.5", default-features = false, features = ["cpu", "load-dynamic"] }
 # Parakeet TDT on MLX in-process (crates/voice-mlx): Apple's MLX via mlx-rs; mlx-sys builds MLX v0.32.2 with cmake and links it statically. Default features = metal + accelerate.
 mlx-rs = "0.34"
 voice-mlx = { path = "crates/voice-mlx" }
 # 247: Apple on-device SpeechAnalyzer/SpeechTranscriber shim backed by FluidAudio (macOS 26+ / iOS 26+).
 voice-apple = { path = "crates/voice-apple" }
-# ort held at rc.13: rc.14+ needs an explicit `Environment` per `Session::builder`, and wavekat-vad 0.1.17 (latest) still calls `Session::builder()`; ort-sys `links = "onnxruntime"` allows one ort per graph.
-ort = { version = "=2.0.0-rc.13", default-features = false, features = ["load-dynamic", "half", "coreml", "api-22"] }  # parakeet-rs's pin; `half` = typed `f16` tensors for laya's fp16 outputs (57 §2); `coreml` = the CoreML EP option builder (registered on macOS only, 57 §12.6); `api-22` = plugin EP registration (`Environment::register_ep_library`, `SessionBuilder::with_devices`, 58 step 13) — the runtime must be ONNX Runtime ≥ 1.22 (we ship 1.32, scripts/ort-version.env)
-libloading = "0.9"  # ort's own loader version; `models::onnx` reopens the loaded runtime for `OrtGetApiBase()->GetVersionString()`, which rc.13 does not expose
+# ort =rc.15 is parakeet-rs 0.5's pin. rc.14+ takes an explicit `Environment` in every `Session::builder`
+# (`models::onnx::env`, built once by `ort_lib`); wavekat-vad is patched for that (see [patch.crates-io]).
+# ort-sys `links = "onnxruntime"` allows one ort per graph.
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["load-dynamic", "half", "coreml", "api-22"] }  # parakeet-rs's pin; `half` = typed `f16` tensors for laya's fp16 outputs (57 §2); `coreml` = the CoreML EP option builder (registered on macOS only, 57 §12.6); `api-22` = plugin EP registration (`Environment::register_ep_library`, `SessionBuilder::with_devices`, 58 step 13) — the runtime must be ONNX Runtime ≥ 1.22 (we ship 1.32, scripts/ort-version.env)
+libloading = "0.9"  # ort's own loader version; `models::onnx` reopens the loaded runtime for `OrtGetApiBase()->GetVersionString()`, which ort (rc.15) does not expose
 half = "2"  # ort's f16 type (57 §2)
 # Decision (57 §12.8): laya's ModernBERT + decision head natively in candle — no ONNX, no dylib. The model code is
 # laya-rs 0.1.0 vendored under crates/decision/src/candle/ (its repo is 404; see crates/decision/NOTICE); candle 0.11
@@ -694,6 +696,13 @@ libsqlite3-sys = { path = "vendor/libsqlite3-sys" }
 # `insert_bos_before_voice` (branch alex/pocket-tts-models, e614cb9), and regenerate the voices
 # without the BOS row.
 ptts = { path = "vendor/ptts" }
+# wavekat-vad (TEN-VAD, voice crate): every release through 0.1.17 (latest) calls `Session::builder()`,
+# which `ort` 2.0.0-rc.14+ replaced with `Session::builder(&Environment)`; parakeet-rs 0.5 pins ort
+# =rc.15 and ort-sys allows one ort per graph. `vendor/wavekat-vad` = crates.io 0.1.17 (wavekat/wavekat-vad
+# 1fc0339, Cargo.lock dropped) with `backends/onnx.rs` taking the environment (the old constructors build
+# a default one) and `TenVad::new_in(&Environment)`, which `voice::vad` calls with `models::onnx::env`.
+# Drop when a wavekat-vad release builds against ort rc.14+.
+wavekat-vad = { path = "vendor/wavekat-vad" }
 
 # maiyulao-cad's geo-polygonize-core 1.3 requests geo 0.32, whose i_overlay range clashes with
 # curvo's; git dependency patches do not propagate, so point crates.io `geo` 0.32 at maiyulao-cad's

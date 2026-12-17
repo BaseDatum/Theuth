@@ -80,7 +80,7 @@ impl Loaded {
         let lines: Arc<Mutex<Vec<(ort::logging::LogLevel, String)>>> = Arc::default();
         // Builder steps hand the builder back inside their error; only the message is wanted.
         let msg = |e: ort::Error<ort::session::builder::SessionBuilder>| anyhow::anyhow!("{e}");
-        let mut builder = Session::builder()?
+        let mut builder = Session::builder(models::onnx::env().map_err(anyhow::Error::msg)?)?
             .with_optimization_level(GraphOptimizationLevel::Level3)
             .map_err(msg)?
             .with_log_level(ort::logging::LogLevel::Info)

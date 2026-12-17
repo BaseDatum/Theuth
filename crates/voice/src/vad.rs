@@ -5,9 +5,10 @@
 //!
 //! The TEN-VAD ONNX model is `include_bytes!`-embedded by `wavekat-vad`'s build
 //! script, which downloads it unless `TEN_VAD_MODEL_PATH` names a local
-//! `ten-vad.onnx` (set it in offline/release builds). Its `ort` session shares
-//! the process-wide runtime, so [`Vad::new`] must run after [`crate::stt::Stream::open`]
-//! (or any `models::onnx::ort_lib` call) has loaded the dylib — the caller orders that.
+//! `ten-vad.onnx` (set it in offline/release builds). Its `ort` session is created in
+//! the process-wide environment (`models::onnx::env`), so [`Vad::new`] must run after
+//! [`crate::stt::Stream::open`] (or any `models::onnx::ort_lib` call) has loaded the
+//! dylib — the caller orders that.
 
 use wavekat_vad::FrameAdapter;
 use wavekat_vad::backends::ten_vad::TenVad;
@@ -29,7 +30,8 @@ pub struct Vad {
 impl Vad {
     /// Build the TEN-VAD session (needs `ort` initialised first, see the module doc).
     pub fn new() -> anyhow::Result<Vad> {
-        let vad = TenVad::new().map_err(|e| anyhow::anyhow!("TEN-VAD: {e}"))?;
+        let env = models::onnx::env().map_err(anyhow::Error::msg)?;
+        let vad = TenVad::new_in(env).map_err(|e| anyhow::anyhow!("TEN-VAD: {e}"))?;
         Ok(Vad {
             inner: FrameAdapter::new(Box::new(vad)),
             pcm: Vec::new(),

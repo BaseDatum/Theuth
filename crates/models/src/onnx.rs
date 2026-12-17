@@ -63,12 +63,17 @@ const WEBGPU_CONCURRENT_VERIFIED: bool = true;
 /// [`ort_lib`] ([`read_runtime_version`]).
 static ORT_VERSION: OnceLock<String> = OnceLock::new();
 
-/// The runtime `ort::init_from(..).commit()` loaded, or why the one attempt to load it failed.
+/// The runtime `ort::init_from(..)` loaded, or why the one attempt to load it failed.
 /// A failed *search* is not cached (the downloader may land the file while the daemon runs);
 /// a failed *load* is final: `ort`'s loader cell completes even when its dlopen fails, so a
 /// second `init_from` reports success over a null library handle and the first session then
 /// panics in `dlsym(0x0, OrtGetApiBase)` and poisons `ort`'s environment mutex for good.
 static ORT: Mutex<Option<Result<PathBuf, String>>> = Mutex::new(None);
+
+/// The process-wide environment [`ort_lib`] built over the runtime it loaded. `ort` rc.14+ takes
+/// it explicitly in every `Session::builder` and keeps only a weak reference itself, so this
+/// static is what keeps it (and the `OrtEnv` under it) alive for the process.
+static ENV: OnceLock<ort::environment::Environment> = OnceLock::new();
 
 /// [`webgpu_plugin_path`] of the `data_dir` [`ort_lib`] loaded from, when the file exists.
 static WEBGPU_PLUGIN: Mutex<Option<PathBuf>> = Mutex::new(None);
@@ -241,35 +246,42 @@ pub fn ort_lib(data_dir: &Path) -> Result<PathBuf, String> {
         )
     });
     let r = match loaded {
-        Ok(builder) => {
-            builder.commit();
-            match read_runtime_version(&lib) {
-                Ok(v) => {
-                    tracing::debug!("onnxruntime: loaded {} (ONNX Runtime {v})", lib.display());
-                    let _ = ORT_VERSION.set(v);
+        Ok(builder) => match builder.build() {
+            Ok(env) => {
+                match read_runtime_version(&lib) {
+                    Ok(v) => {
+                        tracing::debug!("onnxruntime: loaded {} (ONNX Runtime {v})", lib.display());
+                        let _ = ORT_VERSION.set(v);
+                    }
+                    Err(e) => tracing::debug!(
+                        "onnxruntime: loaded {}; version unknown ({e})",
+                        lib.display()
+                    ),
                 }
-                Err(e) => tracing::debug!(
-                    "onnxruntime: loaded {}; version unknown ({e})",
+                // `ort`'s tracing logger creates the environment at VERBOSE, so ORT formats every
+                // INFO line ("Reserving memory in BFCArena", ~840k a day) before the filter drops
+                // it (176 R4). Set before any session exists; `ORT_LOG=<level>` keeps VERBOSE
+                // for debugging, with `RUST_LOG=ort=…` choosing what reaches the log.
+                if std::env::var_os("ORT_LOG").is_none() {
+                    env.set_log_level(ort::logging::LogLevel::Warning);
+                }
+                let _ = ENV.set(env);
+                let plugin = webgpu_plugin_path(data_dir);
+                *WEBGPU_PLUGIN
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                    plugin.is_file().then_some(plugin);
+                Ok(lib)
+            }
+            Err(e) => {
+                let e = format!(
+                    "environment over {}: {e} (ONNX Runtime stays unavailable until restart)",
                     lib.display()
-                ),
+                );
+                tracing::error!("onnxruntime: {e}");
+                Err(e)
             }
-            // `ort`'s tracing logger creates the environment at VERBOSE, so ORT formats every
-            // INFO line ("Reserving memory in BFCArena", ~840k a day) before the filter drops
-            // it (176 R4). Set before any session exists; `ORT_LOG=<level>` keeps VERBOSE
-            // for debugging, with `RUST_LOG=ort=…` choosing what reaches the log.
-            if std::env::var_os("ORT_LOG").is_none() {
-                match ort::environment::Environment::current() {
-                    Ok(env) => env.set_log_level(ort::logging::LogLevel::Warning),
-                    Err(e) => tracing::debug!("onnxruntime: environment: {e}"),
-                }
-            }
-            let plugin = webgpu_plugin_path(data_dir);
-            *WEBGPU_PLUGIN
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                plugin.is_file().then_some(plugin);
-            Ok(lib)
-        }
+        },
         Err(e) => {
             tracing::error!("onnxruntime: {e}");
             Err(e)
@@ -308,6 +320,13 @@ pub fn ort_ready() -> bool {
             .as_ref(),
         Some(Ok(_))
     )
+}
+
+/// The environment [`ort_lib`] built: every `Session::builder` in the tree takes it (`ort`
+/// rc.14+). An error naming `ort_lib` before that has succeeded.
+pub fn env() -> Result<&'static ort::environment::Environment, String> {
+    ENV.get()
+        .ok_or_else(|| "ONNX Runtime is not loaded (models::onnx::ort_lib first)".to_owned())
 }
 
 /// ORT's name for the CPU provider, what [`ep`] reports when nothing else is registered.
@@ -577,8 +596,8 @@ fn has_webgpu_device(env: &ort::environment::Environment) -> bool {
 /// [`pick_adapter`]: a hardware GPU, discrete first; only a software renderer (Dawn on a
 /// GPU-less box makes one) is a failure for `auto` and a WARN for explicit `webgpu`.
 fn register_webgpu(plugin: Option<&Path>) -> Result<(), String> {
-    let env = ort::environment::Environment::current().map_err(|e| e.to_string())?;
-    let builtin = has_webgpu_device(&env);
+    let env = env()?;
+    let builtin = has_webgpu_device(env);
     if builtin {
         tracing::debug!("onnxruntime: {WEBGPU_EP} is built into the runtime; plugin not loaded");
     } else {
@@ -757,7 +776,7 @@ pub fn devices() -> Vec<String> {
     if !ort_ready() {
         return Vec::new();
     }
-    let Ok(env) = ort::environment::Environment::current() else {
+    let Ok(env) = env() else {
         return Vec::new();
     };
     env.devices().map(|d| describe(&d)).collect()
@@ -782,7 +801,7 @@ pub fn configure(builder: SessionBuilder) -> (SessionBuilder, bool) {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .as_ref()
             .map_or(0, |(i, _)| *i);
-        return match ort::environment::Environment::current() {
+        return match env() {
             // One device, the chosen adapter: several would be several factories' devices, which ORT refuses to mix.
             Ok(env) => match builder.with_devices(env.devices().skip(index).take(1), None) {
                 Ok(b) => (b, true),
