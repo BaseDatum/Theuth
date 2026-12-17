@@ -8179,6 +8179,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "formats-electronics"
+version = "0.1.0"
+dependencies = [
+ "formats",
+ "resvg",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "formats-tools"
 version = "2.48.0"
 dependencies = [
