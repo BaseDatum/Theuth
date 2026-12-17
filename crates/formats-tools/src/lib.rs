@@ -28,6 +28,8 @@ pub fn build_registry() -> Registry {
     let mut reg = Registry::new();
     #[cfg(feature = "formats-bim")]
     formats_bim::register(&mut reg);
+    #[cfg(feature = "formats-binary")]
+    formats_binary::register(&mut reg);
     #[cfg(feature = "formats-pcf")]
     formats_pcf::register(&mut reg);
     #[cfg(feature = "formats-mech")]

@@ -530,6 +530,7 @@ svg-toolkit = { path = "crates/svg-toolkit" }
 formats = { path = "crates/formats" }
 formats-tools = { path = "crates/formats-tools" }
 formats-bim = { path = "crates/formats-bim" }
+formats-binary = { path = "crates/formats-binary" }
 formats-pcf = { path = "crates/formats-pcf" }
 formats-mech = { path = "crates/formats-mech" }
 formats-pointcloud = { path = "crates/formats-pointcloud" }

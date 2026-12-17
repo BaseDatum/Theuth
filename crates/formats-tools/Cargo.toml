@@ -10,6 +10,7 @@ description = "Engine plugin: the file_formats / file_inspect / file_query / fil
 formats = { workspace = true }
 # Family crates (each exports `pub fn register(reg: &mut formats::Registry)`), one optional dep + feature each.
 formats-bim = { workspace = true, optional = true }
+formats-binary = { workspace = true, optional = true }
 formats-pcf = { workspace = true, optional = true }
 formats-mech = { workspace = true, optional = true }
 formats-pointcloud = { workspace = true, optional = true }
@@ -45,6 +46,7 @@ tracing = { workspace = true }
 [features]
 # One feature per family crate; each gates its `formats_<family>::register` call in `build_registry`.
 formats-bim = ["dep:formats-bim"]
+formats-binary = ["dep:formats-binary"]
 formats-pcf = ["dep:formats-pcf"]
 formats-mech = ["dep:formats-mech"]
 formats-pointcloud = ["dep:formats-pointcloud"]
@@ -68,6 +70,7 @@ formats-syseng = ["dep:formats-syseng"]
 formats-simres = ["dep:formats-simres"]
 all = [
     "formats-bim",
+    "formats-binary",
     "formats-pcf",
     "formats-mech",
     "formats-pointcloud",
