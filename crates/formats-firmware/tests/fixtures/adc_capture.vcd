@@ -1,0 +1,50 @@
+$date 2026-12-17 $end
+$version hand-written theuth fixture: SPI ADC capture with a real-valued sample $end
+$timescale 1ps $end
+$scope module bench $end
+$var wire 1 ! sclk $end
+$var wire 1 " cs_n $end
+$var wire 12 # sample [11:0] $end
+$var real 64 $ volts $end
+$var event 1 % frame_done $end
+$var integer 32 & frames $end
+$upscope $end
+$enddefinitions $end
+$dumpvars
+0!
+1"
+bxxxxxxxxxxxx #
+r0 $
+b0 &
+$end
+#0
+0"
+#500
+1!
+#1000
+0!
+#1500
+1!
+#2000
+0!
+#2100
+b100000000000 #
+r1.65 $
+1%
+b1 &
+#2200
+1"
+#2300
+0"
+1!
+#2400
+0!
+#2500
+1!
+#2600
+b111111111111 #
+r3.3 $
+1%
+b10 &
+#2700
+1"

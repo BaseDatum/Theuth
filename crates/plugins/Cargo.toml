@@ -19,7 +19,7 @@ agent = { workspace = true }
 app = { workspace = true }
 surface = { workspace = true }
 roster = { workspace = true }
-meeting = { workspace = true }
+meeting = { workspace = true, optional = true }  # off in the lite `t`
 kameo = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }
@@ -50,6 +50,8 @@ tempfile = "3"
 tokio = { workspace = true, features = ["test-util"] }
 
 [features]
+default = ["meeting"]
+meeting = ["dep:meeting"]
 ts = ["dep:ts-rs", "runtime/ts", "tools/ts", "agent/ts", "roster/ts"]
 
 [lints]

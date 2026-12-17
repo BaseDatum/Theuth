@@ -1,0 +1,22 @@
+[package]
+name = "formats-testdata"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-or-later"
+publish = false
+description = "Test and measurement formats (ASAM MDF 3/4, NI TDMS) for the formats registry"
+
+[dependencies]
+formats = { path = "../formats" }
+# DBC decoding of MDF4 bus-logging frames.
+formats-can = { path = "../formats-can" }
+serde_json = "1"
+regex = "1"
+falcon_mdf = { version = "=0.7.2", features = ["mdf3"] }
+# Same arrow/parquet major as the rest of the workspace (sea-orm-arrow locks arrow 60.x).
+arrow-array = "60.1"
+arrow-schema = "60.1"
+parquet = { version = "60.1", default-features = false, features = ["arrow", "snap"] }
+
+[dev-dependencies]
+tempfile = "3"

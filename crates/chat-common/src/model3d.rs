@@ -15,8 +15,16 @@ use std::path::{Path, PathBuf};
 use image::codecs::png::{CompressionType, FilterType as PngFilterType, PngEncoder};
 use image::imageops::FilterType;
 use image::{DynamicImage, ImageEncoder as _, ImageFormat};
+#[cfg(feature = "3d")]
 use theuth_3d::limits::{HARD_MAX_PREVIEW_SIZE, MIN_PREVIEW_SIZE};
+#[cfg(feature = "3d")]
 use theuth_3d::{Appearance, RenderOpts};
+/// `theuth_3d::limits::MIN_PREVIEW_SIZE` for builds without the 3D renderer (the lite `t`).
+#[cfg(not(feature = "3d"))]
+const MIN_PREVIEW_SIZE: u32 = 128;
+/// `theuth_3d::limits::HARD_MAX_PREVIEW_SIZE` (desktop kernel limits) for builds without the 3D renderer.
+#[cfg(not(feature = "3d"))]
+const HARD_MAX_PREVIEW_SIZE: u32 = 2048;
 
 /// Maximum encoded PNG size for channel uploads (4 MiB; design §7.3, contract §6).
 pub const MAX_PNG_BYTES: usize = artifact::MAX_PNG_BYTES as usize;
@@ -409,6 +417,17 @@ pub async fn prepare_artifact_picture(
     })
 }
 
+#[cfg(not(feature = "3d"))]
+fn render_missing_preview(
+    _kind: artifact::Kind,
+    _blob: &[u8],
+    _ext: &str,
+    _size: u32,
+) -> Result<Vec<u8>, String> {
+    Err("this build has no 3D renderer and the artifact has no preview sidecar".to_owned())
+}
+
+#[cfg(feature = "3d")]
 fn render_missing_preview(
     kind: artifact::Kind,
     blob: &[u8],

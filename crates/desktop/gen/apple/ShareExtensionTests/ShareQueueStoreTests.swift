@@ -206,11 +206,100 @@ struct ShareQueueStoreTests {
         expect(ShareQueueStore.formatBytes(2_500_000) == "2.4 MB", "2.4 MB format")
     }
 
+    static func testMissingAppGroupEntitlementIsNotReportedAsReopenApp() {
+        do {
+            _ = try ShareQueueStore.appGroupStore(resolveContainer: { _ in nil })
+            expect(false, "nil App Group container must throw")
+        } catch {
+            expect(error == .appGroupNotEntitled(groupID: "group.io.theuth.ios"), "expected appGroupNotEntitled, got \(error)")
+            let msg = error.localizedDescription
+            expect(msg.contains("group.io.theuth.ios"), "message must name the App Group: \(msg)")
+            expect(msg.contains("not signed"), "message must say the extension is not signed for the group: \(msg)")
+            expect(!msg.contains("Re-open theuth and try again"), "message must not tell the user to re-open theuth: \(msg)")
+        }
+
+        let dir = tempContainer("resolved")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let opened = try? ShareQueueStore.appGroupStore(resolveContainer: { $0 == "group.io.theuth.ios" ? dir : nil })
+        expect(opened?.rootURL == dir.appendingPathComponent("share-queue", isDirectory: true), "resolved container must root the queue")
+    }
+
+    static func testClassifiesFilesystemErrors() {
+        let cocoaPerm = NSError(domain: NSCocoaErrorDomain, code: NSFileWriteNoPermissionError)
+        expect(
+            ShareQueueError.classify(cocoaPerm, stage: .prepareQueueFolder)
+                == .io(stage: .prepareQueueFolder, kind: .permissionDenied, detail: "\(NSCocoaErrorDomain) \(NSFileWriteNoPermissionError)"),
+            "Cocoa write-no-permission must classify as permissionDenied"
+        )
+
+        let wrappedPosix = NSError(
+            domain: NSCocoaErrorDomain,
+            code: NSFileWriteUnknownError,
+            userInfo: [NSUnderlyingErrorKey: NSError(domain: NSPOSIXErrorDomain, code: Int(EPERM))]
+        )
+        let wrapped = ShareQueueError.classify(wrappedPosix, stage: .writeItem)
+        expect(
+            wrapped == .io(stage: .writeItem, kind: .permissionDenied, detail: "\(NSCocoaErrorDomain) \(NSFileWriteUnknownError) / \(NSPOSIXErrorDomain) \(EPERM)"),
+            "underlying POSIX EPERM must classify as permissionDenied: \(wrapped)"
+        )
+
+        let full = ShareQueueError.classify(NSError(domain: NSPOSIXErrorDomain, code: Int(ENOSPC)), stage: .copyAttachment)
+        expect(full == .io(stage: .copyAttachment, kind: .outOfSpace, detail: "\(NSPOSIXErrorDomain) \(ENOSPC)"), "ENOSPC must classify as outOfSpace: \(full)")
+        expect(full.localizedDescription.contains("not enough free storage"), "outOfSpace message: \(full.localizedDescription)")
+
+        let other = ShareQueueError.classify(NSError(domain: NSCocoaErrorDomain, code: NSFileWriteUnknownError), stage: .writeItem)
+        expect(other == .io(stage: .writeItem, kind: .other, detail: "\(NSCocoaErrorDomain) \(NSFileWriteUnknownError)"), "unknown write error must classify as other: \(other)")
+        expect(other.localizedDescription.hasPrefix("Couldn't save the item to the share queue."), "other message: \(other.localizedDescription)")
+
+        let messages = [
+            ShareQueueError.appGroupNotEntitled(groupID: "g"),
+            ShareQueueError.classify(cocoaPerm, stage: .prepareQueueFolder),
+            full,
+            other,
+        ].map(\.localizedDescription)
+        expect(Set(messages).count == messages.count, "each failure must have its own message: \(messages)")
+    }
+
+    static func testExtensionCreatesQueueFoldersAndReportsUnwritableContainer() {
+        // Fresh container with no share-queue/ (the app never ran): the extension creates what it needs.
+        let fresh = tempContainer("fresh")
+        defer { try? FileManager.default.removeItem(at: fresh) }
+        let store = ShareQueueStore(containerURL: fresh)
+        let url = SharedUrl(url: "https://x.com/theuth/status/1", title: nil)
+        let item = try? store.enqueue(note: "", target: .fallbackMainChat, urls: [url], texts: [], stagedFiles: [])
+        expect(item != nil, "enqueue into a fresh container must create share-queue/items itself")
+        expect((try? store.listPending().count) == 1, "fresh container should hold the queued item")
+
+        // Read-only container: the folder step fails with a permission error, not a generic one.
+        let locked = tempContainer("readonly")
+        try! FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: locked.path)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: locked.path)
+            try? FileManager.default.removeItem(at: locked)
+        }
+        do {
+            _ = try ShareQueueStore(containerURL: locked)
+                .enqueue(note: "hi", target: .fallbackMainChat, urls: [], texts: [], stagedFiles: [])
+            expect(false, "enqueue into a read-only container must throw")
+        } catch let err as ShareQueueError {
+            if case .io(.prepareQueueFolder, .permissionDenied, _) = err {
+                expect(true, "")
+            } else {
+                expect(false, "expected io(prepareQueueFolder, permissionDenied), got \(err)")
+            }
+        } catch {
+            expect(false, "unexpected error: \(error)")
+        }
+    }
+
     static func main() {
         testFallbackTargetsWhenUnsynced()
         testSyncedTargetsParsingFromRustJson()
         testEnqueueUrlTextImageAndPdfFifoAndFiles()
         testSanitizeAndRejectsEmptyOrTraversal()
+        testMissingAppGroupEntitlementIsNotReportedAsReopenApp()
+        testClassifiesFilesystemErrors()
+        testExtensionCreatesQueueFoldersAndReportsUnwritableContainer()
 
         if failed > 0 {
             fputs("ShareQueueStoreTests: \(passed) passed, \(failed) failed\n", stderr)

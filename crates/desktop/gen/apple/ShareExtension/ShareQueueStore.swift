@@ -1,5 +1,6 @@
 import Foundation
 import CoreFoundation
+import os
 
 /// Shared constants matching `crates/desktop/src/ios_share_queue.rs`.
 public enum ShareConstants {
@@ -231,24 +232,92 @@ public struct StagedShareFile: Sendable {
     }
 }
 
+/// Which step of an enqueue touched the filesystem when it failed.
+public enum ShareQueueStage: String, Equatable, Sendable {
+    case prepareQueueFolder = "prepare the share queue folder"
+    case copyAttachment = "copy an attachment into the share queue"
+    case writeItem = "save the item to the share queue"
+}
+
+/// Coarse classification of an underlying filesystem `NSError`.
+public enum ShareIOFailureKind: Equatable, Sendable {
+    case permissionDenied
+    case outOfSpace
+    case other
+}
+
 public enum ShareQueueError: Error, LocalizedError, Equatable {
-    case appGroupUnavailable
+    /// `containerURL(forSecurityApplicationGroupIdentifier:)` returned nil. On iOS this happens only
+    /// when the signed extension lacks the `com.apple.security.application-groups` entitlement for the
+    /// group, which re-opening the app cannot fix.
+    case appGroupNotEntitled(groupID: String)
     case emptyPayload
     case invalidSegment(String)
-    case ioFailed(String)
+    case io(stage: ShareQueueStage, kind: ShareIOFailureKind, detail: String)
 
     public var errorDescription: String? {
         switch self {
-        case .appGroupUnavailable:
-            return "Could not access the shared theuth container. Re-open theuth and try again."
+        case .appGroupNotEntitled(let groupID):
+            return "This theuth build's share extension is not signed for the App Group \(groupID), so it can't reach theuth's shared container. Re-opening theuth won't fix this; install an updated theuth build."
         case .emptyPayload:
             return "Nothing to send."
         case .invalidSegment(let seg):
             return "Invalid share queue identifier: \(seg)"
-        case .ioFailed(let detail):
-            return detail
+        case .io(let stage, .permissionDenied, let detail):
+            return "Couldn't \(stage.rawValue): permission denied. (\(detail))"
+        case .io(let stage, .outOfSpace, _):
+            return "Couldn't \(stage.rawValue): not enough free storage. Free up space and try again."
+        case .io(let stage, .other, let detail):
+            return "Couldn't \(stage.rawValue). (\(detail))"
         }
     }
+
+    /// Map a filesystem error raised during `stage` to a specific, user-readable failure.
+    public static func classify(_ error: Error, stage: ShareQueueStage) -> ShareQueueError {
+        let ns = error as NSError
+        let underlying = ns.userInfo[NSUnderlyingErrorKey] as? NSError
+        let codes: [(String, Int)] = [(ns.domain, ns.code)] + (underlying.map { [($0.domain, $0.code)] } ?? [])
+        let kind: ShareIOFailureKind
+        if codes.contains(where: { isPermission(domain: $0.0, code: $0.1) }) {
+            kind = .permissionDenied
+        } else if codes.contains(where: { isOutOfSpace(domain: $0.0, code: $0.1) }) {
+            kind = .outOfSpace
+        } else {
+            kind = .other
+        }
+        var detail = "\(ns.domain) \(ns.code)"
+        if let underlying {
+            detail += " / \(underlying.domain) \(underlying.code)"
+        }
+        return .io(stage: stage, kind: kind, detail: detail)
+    }
+
+    private static func isPermission(domain: String, code: Int) -> Bool {
+        switch domain {
+        case NSCocoaErrorDomain:
+            return code == NSFileWriteNoPermissionError || code == NSFileReadNoPermissionError
+                || code == NSFileWriteVolumeReadOnlyError
+        case NSPOSIXErrorDomain:
+            return code == Int(EACCES) || code == Int(EPERM) || code == Int(EROFS)
+        default:
+            return false
+        }
+    }
+
+    private static func isOutOfSpace(domain: String, code: Int) -> Bool {
+        switch domain {
+        case NSCocoaErrorDomain:
+            return code == NSFileWriteOutOfSpaceError
+        case NSPOSIXErrorDomain:
+            return code == Int(ENOSPC) || code == Int(EDQUOT)
+        default:
+            return false
+        }
+    }
+}
+
+enum ShareLog {
+    static let queue = Logger(subsystem: "io.theuth.ios.ShareExtension", category: "share-queue")
 }
 
 /// Durable App Group container queue writer/reader shared with `crates/desktop/src/ios_share_queue.rs`.
@@ -261,13 +330,35 @@ public final class ShareQueueStore {
         self.fileManager = fileManager
     }
 
-    public static func appGroupStore(fileManager: FileManager = .default) -> ShareQueueStore? {
-        guard let container = fileManager.containerURL(
-            forSecurityApplicationGroupIdentifier: ShareConstants.appGroupID
-        ) else {
-            return nil
+    /// Open the queue in the App Group container. `resolveContainer` defaults to
+    /// `FileManager.containerURL(forSecurityApplicationGroupIdentifier:)`; tests inject it.
+    public static func appGroupStore(
+        fileManager: FileManager = .default,
+        resolveContainer: ((String) -> URL?)? = nil
+    ) throws(ShareQueueError) -> ShareQueueStore {
+        let groupID = ShareConstants.appGroupID
+        let resolve = resolveContainer ?? { fileManager.containerURL(forSecurityApplicationGroupIdentifier: $0) }
+        guard let container = resolve(groupID) else {
+            ShareLog.queue.fault(
+                "containerURL(forSecurityApplicationGroupIdentifier: \(groupID, privacy: .public)) returned nil; the extension is not signed with this App Group entitlement"
+            )
+            throw ShareQueueError.appGroupNotEntitled(groupID: groupID)
         }
         return ShareQueueStore(containerURL: container, fileManager: fileManager)
+    }
+
+    /// Run a filesystem step, logging the underlying `NSError` and mapping it to `ShareQueueError.io`.
+    private func perform<T>(_ stage: ShareQueueStage, _ body: () throws -> T) throws -> T {
+        do {
+            return try body()
+        } catch {
+            let ns = error as NSError
+            let underlying = ns.userInfo[NSUnderlyingErrorKey] as? NSError
+            ShareLog.queue.error(
+                "failed to \(stage.rawValue, privacy: .public): \(ns.domain, privacy: .public) \(ns.code, privacy: .public) underlying=\(underlying?.domain ?? "-", privacy: .public) \(underlying?.code ?? 0, privacy: .public) \(ns.localizedDescription, privacy: .private)"
+            )
+            throw ShareQueueError.classify(error, stage: stage)
+        }
     }
 
     public var itemsDirURL: URL {
@@ -324,10 +415,8 @@ public final class ShareQueueStore {
         let inputId = clientInputId ?? UUID().uuidString.lowercased()
         let createdAtMs = nowMs ?? Int64((Date().timeIntervalSince1970 * 1000.0).rounded())
 
-        do {
+        try perform(.prepareQueueFolder) {
             try fileManager.createDirectory(at: itemsDirURL, withIntermediateDirectories: true)
-        } catch {
-            throw ShareQueueError.ioFailed("Failed to prepare queue folder: \(error.localizedDescription)")
         }
 
         let itemFilesDir = filesDirURL.appendingPathComponent(itemId, isDirectory: true)
@@ -335,7 +424,9 @@ public final class ShareQueueStore {
 
         do {
             if !stagedFiles.isEmpty {
-                try fileManager.createDirectory(at: itemFilesDir, withIntermediateDirectories: true)
+                try perform(.copyAttachment) {
+                    try fileManager.createDirectory(at: itemFilesDir, withIntermediateDirectories: true)
+                }
                 for (idx, staged) in stagedFiles.enumerated() {
                     let (storedName, cleanExt) = Self.sanitizeFilename(
                         staged.originalName,
@@ -343,24 +434,25 @@ public final class ShareQueueStore {
                         fallbackExt: staged.ext
                     )
                     let dst = itemFilesDir.appendingPathComponent(storedName, isDirectory: false)
-                    let byteCount: UInt64
-                    switch staged.source {
-                    case .fileURL(let srcURL):
-                        let accessed = srcURL.startAccessingSecurityScopedResource()
-                        defer {
-                            if accessed {
-                                srcURL.stopAccessingSecurityScopedResource()
+                    let byteCount: UInt64 = try perform(.copyAttachment) {
+                        switch staged.source {
+                        case .fileURL(let srcURL):
+                            let accessed = srcURL.startAccessingSecurityScopedResource()
+                            defer {
+                                if accessed {
+                                    srcURL.stopAccessingSecurityScopedResource()
+                                }
                             }
+                            if fileManager.fileExists(atPath: dst.path) {
+                                try fileManager.removeItem(at: dst)
+                            }
+                            try fileManager.copyItem(at: srcURL, to: dst)
+                            let attrs = try fileManager.attributesOfItem(atPath: dst.path)
+                            return (attrs[.size] as? NSNumber)?.uint64Value ?? staged.estimatedBytes
+                        case .data(let data):
+                            try data.write(to: dst, options: .atomic)
+                            return UInt64(data.count)
                         }
-                        if fileManager.fileExists(atPath: dst.path) {
-                            try fileManager.removeItem(at: dst)
-                        }
-                        try fileManager.copyItem(at: srcURL, to: dst)
-                        let attrs = try fileManager.attributesOfItem(atPath: dst.path)
-                        byteCount = (attrs[.size] as? NSNumber)?.uint64Value ?? staged.estimatedBytes
-                    case .data(let data):
-                        try data.write(to: dst, options: .atomic)
-                        byteCount = UInt64(data.count)
                     }
                     committedFiles.append(
                         SharedFile(
@@ -385,29 +477,27 @@ public final class ShareQueueStore {
                 payload: SharedPayload(urls: urls, texts: texts, files: committedFiles)
             )
 
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            let jsonData = try encoder.encode(item)
-
             let finalName = Self.itemFilename(createdAtMs: createdAtMs, id: itemId)
             let tmpURL = itemsDirURL.appendingPathComponent(".tmp-\(itemId).json", isDirectory: false)
             let finalURL = itemsDirURL.appendingPathComponent(finalName, isDirectory: false)
 
-            try jsonData.write(to: tmpURL, options: .atomic)
-            if fileManager.fileExists(atPath: finalURL.path) {
-                try fileManager.removeItem(at: finalURL)
+            try perform(.writeItem) {
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+                let jsonData = try encoder.encode(item)
+                try jsonData.write(to: tmpURL, options: .atomic)
+                if fileManager.fileExists(atPath: finalURL.path) {
+                    try fileManager.removeItem(at: finalURL)
+                }
+                try fileManager.moveItem(at: tmpURL, to: finalURL)
             }
-            try fileManager.moveItem(at: tmpURL, to: finalURL)
             return item
         } catch {
             // Roll back any partially copied files so no orphaned blobs accumulate.
             try? fileManager.removeItem(at: itemFilesDir)
             let tmpURL = itemsDirURL.appendingPathComponent(".tmp-\(itemId).json", isDirectory: false)
             try? fileManager.removeItem(at: tmpURL)
-            if let qErr = error as? ShareQueueError {
-                throw qErr
-            }
-            throw ShareQueueError.ioFailed("Failed to save item to queue: \(error.localizedDescription)")
+            throw error
         }
     }
 

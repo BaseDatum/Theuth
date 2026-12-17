@@ -193,7 +193,7 @@ test('the layout persists on this machine: a remount restores it, tile params in
   expect(usePanes.getState().views[tileLeaf(id)]?.params).toMatchObject({ session: 'b', props: { doc: 'd1' } })
 })
 
-test('on load, views of deleted sessions, of another engine or of web pages this window lost are dropped', () => {
+test('on load, views of deleted sessions, of another engine or of web pages this window lost are dropped, each logged with why', () => {
   tiling(['a'])
   usePanes.getState().place('a', 'gone', 'right')
   openTile({ kind: 'jobs', host: 'gone', props: {} })
@@ -205,10 +205,15 @@ test('on load, views of deleted sessions, of another engine or of web pages this
   untile()
   useWebViews.setState({ views: {} })
   const engine = useEngines.getState().active
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
   prepareStored({ engine, sessions: new Set(['a']), types: new Set(TYPES) })
   tiling([], { persisted: true })
   // The draft and its tile are kept: a draft has no session to have lost.
   expect(leaves()).toEqual(['a', d, tileLeaf(tileId('jobs', d))])
+  const dropped = warn.mock.calls.filter((c) => c[0] === 'panes.restore: dropped').map((c) => c[2])
+  expect(dropped).toEqual(expect.arrayContaining(['this window no longer holds its page', 'its session is gone']))
+  expect(dropped).toHaveLength(3)
+  warn.mockRestore()
   untile()
   prepareStored({ engine: `${engine}-other`, sessions: null, types: new Set(TYPES) })
   tiling(['fresh'], { persisted: true })

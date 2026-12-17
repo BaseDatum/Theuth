@@ -251,6 +251,11 @@ pub struct Node {
     /// chunked snapshot run keyed by `(remote, origin)` so progress survives
     /// reconnects on the same `snapshot_id`.
     snapshot_runs: Mutex<HashMap<(PeerId, PeerId), SnapshotRun>>,
+    /// Sender side: the chunked-snapshot stream whose progress `PeerSync.snapshot`
+    /// shows, per remote; a [`SnapshotProgressGuard`] only fails its own.
+    snapshot_display: Mutex<HashMap<PeerId, u64>>,
+    /// Source of [`Self::snapshot_display`] stream ids.
+    snapshot_streams: AtomicU64,
     /// Tests: synthetic forward offset applied to `Instant::now()` when
     /// evaluating chunked-snapshot pin TTLs.
     #[cfg(test)]
@@ -336,6 +341,9 @@ struct SnapshotRun {
     started_at: Instant,
     started_rfc3339: String,
     last_ack: Option<String>,
+    /// Last acked chunk ([`Node::pin_now`]); a run idle for
+    /// [`crate::prune::SNAPSHOT_PIN_TTL`] can no longer resume and is pruned.
+    last_progress: Instant,
 }
 
 /// Tests: hook called with `(chunk_no, cursor, done)` after each acked chunk.
@@ -461,6 +469,8 @@ impl Node {
             snapshot_backoff: Mutex::default(),
             snapshot_backoff_bounds: Mutex::new((SNAPSHOT_BACKOFF_MIN, SNAPSHOT_BACKOFF_MAX)),
             snapshot_runs: Mutex::default(),
+            snapshot_display: Mutex::default(),
+            snapshot_streams: AtomicU64::new(0),
             #[cfg(test)]
             snapshot_pin_clock_offset: Mutex::new(Duration::ZERO),
             #[cfg(test)]
@@ -771,6 +781,15 @@ impl Node {
             );
         }
         floor
+    }
+
+    /// Drop `snapshot_runs` entries idle for [`crate::prune::SNAPSHOT_PIN_TTL`]:
+    /// their resume window is gone, so they would only leak.
+    fn prune_snapshot_runs(&self) {
+        let now = self.pin_now();
+        self.snapshot_runs.lock().retain(|_, r| {
+            now.saturating_duration_since(r.last_progress) < crate::prune::SNAPSHOT_PIN_TTL
+        });
     }
 
     /// Tests: advance the synthetic clock used to check chunked-snapshot pin TTLs.
@@ -1622,21 +1641,27 @@ impl Drop for SnapshotAttemptGuard {
 /// RAII guard keeping `PeerSync.snapshot` accurate across errors and task
 /// cancellations: if a running chunked snapshot ends without calling
 /// [`Self::finish`], its displayed state transitions from `"running"` to
-/// `"failed"` and stays visible until the next snapshot starts.
+/// `"failed"` and stays visible until the next snapshot starts. Keyed by
+/// its stream: an older stream ending after a newer one started to the same
+/// remote leaves the newer one's `"running"` alone.
 struct SnapshotProgressGuard {
     node: Arc<Node>,
     remote: PeerId,
+    stream: u64,
     finished: bool,
 }
 
 impl SnapshotProgressGuard {
     fn start(node: &Arc<Node>, remote: &PeerId, progress: SnapshotProgress) -> Self {
+        let stream = node.snapshot_streams.fetch_add(1, Ordering::Relaxed);
+        node.snapshot_display.lock().insert(remote.clone(), stream);
         node.track(remote, |s| {
             s.snapshot = Some(progress);
         });
         Self {
             node: node.clone(),
             remote: remote.clone(),
+            stream,
             finished: false,
         }
     }
@@ -1648,7 +1673,15 @@ impl SnapshotProgressGuard {
 
 impl Drop for SnapshotProgressGuard {
     fn drop(&mut self) {
-        if !self.finished {
+        let mine = {
+            let mut display = self.node.snapshot_display.lock();
+            let mine = display.get(&self.remote) == Some(&self.stream);
+            if mine {
+                display.remove(&self.remote);
+            }
+            mine
+        };
+        if mine && !self.finished {
             self.node.track(&self.remote, |s| {
                 if let Some(snap) = s.snapshot.as_mut()
                     && snap.state == SnapshotState::Running
@@ -3221,6 +3254,7 @@ async fn send_snapshot_chunked(
     // Carry cumulative progress across reconnects for the same `snapshot_id`;
     // on a fresh run, estimate total rows once outside any chunk read tx.
     let run_key = (remote.clone(), origin.clone());
+    node.prune_snapshot_runs();
     let resumed_run = cursor.as_ref().and_then(|c| {
         node.snapshot_runs
             .lock()
@@ -3381,6 +3415,7 @@ async fn send_snapshot_chunked(
                     started_at: run_started_at,
                     started_rfc3339: run_started_rfc3339.clone(),
                     last_ack: last_ack.clone(),
+                    last_progress: node.pin_now(),
                 },
             );
         }
@@ -6749,6 +6784,38 @@ mod tests {
                 .unwrap()
         };
         assert_eq!(got_msgs, expected_msgs);
+        // Bounds and sentinels, not only the count: the first row (`seed`),
+        // and the two rows logged after the bulk insert, in order.
+        async fn bounds(store: &Store, id: SessionId) -> (i64, i64, Vec<String>) {
+            let mut tx = store.begin_apply().await.unwrap();
+            let (lo, hi): (i64, i64) =
+                sqlx::query_as("SELECT MIN(seq), MAX(seq) FROM messages WHERE session_id = ?")
+                    .bind(id.to_string())
+                    .fetch_one(&mut *tx)
+                    .await
+                    .unwrap();
+            let bodies: Vec<String> = sqlx::query_scalar(
+                "SELECT body FROM messages WHERE session_id = ? AND seq IN (?, ?, ?) ORDER BY seq",
+            )
+            .bind(id.to_string())
+            .bind(lo)
+            .bind(hi - 1)
+            .bind(hi)
+            .fetch_all(&mut *tx)
+            .await
+            .unwrap();
+            (lo, hi, bodies)
+        }
+        let (a_lo, a_hi, _) = bounds(&a.store, id).await;
+        let (b_lo, b_hi, b_bodies) = bounds(&b.store, id).await;
+        assert_eq!((b_lo, b_hi), (a_lo, a_hi), "B's MIN/MAX(seq) match A's");
+        assert_eq!(b_bodies.len(), 3, "{b_bodies:?}");
+        for (body, sentinel) in b_bodies
+            .iter()
+            .zip(["seed", "pruned-gap-450k", "tail-450k"])
+        {
+            assert!(body.contains(sentinel), "expected {sentinel:?} in {body}");
+        }
         assert_eq!(sync_of(&a, "B").behind_out, Some(0));
 
         // Verify 3 resumes occurred and each strictly advanced without restarting from zero.
@@ -8776,5 +8843,128 @@ mod tests {
             large_elapsed.as_secs_f64() * 1000.0,
             a.shipper.node().stream_starts(),
         );
+    }
+
+    fn running_progress(rows: u64) -> crate::types::SnapshotProgress {
+        crate::types::SnapshotProgress {
+            state: crate::types::SnapshotState::Running,
+            chunks_acked: 0,
+            rows_acked: rows,
+            rows_total_est: None,
+            started: String::new(),
+            last_ack: None,
+            rows_per_sec: None,
+        }
+    }
+
+    fn shown(node: &super::Node, remote: &PeerId) -> Option<crate::types::SnapshotProgress> {
+        node.status
+            .lock()
+            .get(remote)
+            .and_then(|t| t.sync.snapshot.clone())
+    }
+
+    /// rv-0e7e note 4: an older chunked-snapshot stream to the same remote
+    /// ending (error or cancel) after a newer one started must not flip the
+    /// newer stream's `running` to `failed`; its own unfinished end still does.
+    #[tokio::test]
+    async fn snapshot_progress_guard_only_fails_its_own_stream() {
+        use crate::types::SnapshotState;
+        let store = Store::open_memory().await.unwrap();
+        let node = super::Node::new(store, None, Duration::from_secs(60));
+        let remote = PeerId("b".into());
+        let old = super::SnapshotProgressGuard::start(&node, &remote, running_progress(1));
+        let new = super::SnapshotProgressGuard::start(&node, &remote, running_progress(2));
+        drop(old);
+        let snap = shown(&node, &remote).unwrap();
+        assert_eq!(
+            (snap.state, snap.rows_acked),
+            (SnapshotState::Running, 2),
+            "an older stream's drop must leave the newer stream running"
+        );
+        drop(new);
+        assert_eq!(shown(&node, &remote).unwrap().state, SnapshotState::Failed);
+        assert!(node.snapshot_display.lock().is_empty());
+    }
+
+    /// rv-0e7e note 4: `snapshot_runs` entries whose resume window
+    /// ([`crate::prune::SNAPSHOT_PIN_TTL`]) passed are pruned.
+    #[tokio::test]
+    async fn stale_snapshot_runs_are_pruned() {
+        let store = Store::open_memory().await.unwrap();
+        let node = super::Node::new(store, None, Duration::from_secs(60));
+        let run = |id: u64| super::SnapshotRun {
+            snapshot_id: id,
+            chunks_acked: 1,
+            rows_sent: 1,
+            rows_acked: 1,
+            rows_total_est: None,
+            started_at: std::time::Instant::now(),
+            started_rfc3339: String::new(),
+            last_ack: None,
+            last_progress: node.pin_now(),
+        };
+        let stale = (PeerId("b".into()), PeerId("a".into()));
+        node.snapshot_runs.lock().insert(stale.clone(), run(1));
+        node.advance_snapshot_pin_clock(crate::prune::SNAPSHOT_PIN_TTL);
+        let fresh = (PeerId("c".into()), PeerId("a".into()));
+        node.snapshot_runs.lock().insert(fresh.clone(), run(2));
+        node.prune_snapshot_runs();
+        let runs = node.snapshot_runs.lock();
+        assert!(!runs.contains_key(&stale), "idle past the TTL: pruned");
+        assert!(runs.contains_key(&fresh));
+    }
+
+    /// rv-0e7e note 2: an inbound legacy `Msg::Snapshot` (single-frame, pre
+    /// chunking) is refused: nothing applied, no cursor for its origin, and
+    /// `upgrade_required` set on the sender's sync status; the stream stays up.
+    #[tokio::test]
+    async fn inbound_legacy_snapshot_is_refused() {
+        use futures::SinkExt as _;
+        let (store, _dir, _id) = engine_a().await;
+        let node = super::Node::new(store.clone(), None, Duration::from_secs(60));
+        let ours = Some(agent::store::SESSIONS_WIRE_SCHEMA);
+        let (mut z, run, _, _) = raw_on(node.clone(), ours, Vec::new()).await;
+        let before: i64 = {
+            let mut tx = store.begin_apply().await.unwrap();
+            sqlx::query_scalar("SELECT COUNT(*) FROM sessions")
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap()
+        };
+        for _ in 0..2 {
+            z.send(
+                crate::types::Msg::Snapshot {
+                    origin: PeerId("Z".into()),
+                    current_to_seq: 7,
+                    tables: vec![("sessions".into(), vec![1, 2, 3])],
+                }
+                .encode()
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        }
+        until("upgrade_required is set for Z", || async {
+            node.sync_status(&[])
+                .into_iter()
+                .find(|s| s.peer == "Z")
+                .and_then(|s| s.upgrade_required)
+                .is_some()
+        })
+        .await;
+        assert_eq!(acked(&store, "Z", "").await, None, "no cursor for Z");
+        let after: i64 = {
+            let mut tx = store.begin_apply().await.unwrap();
+            sqlx::query_scalar("SELECT COUNT(*) FROM sessions")
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap()
+        };
+        assert_eq!(after, before, "nothing applied");
+        assert!(!run.is_finished(), "the stream stays up after a refusal");
+        drop(z);
+        let _ = run.await;
+        store.close().await;
     }
 }

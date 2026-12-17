@@ -53,6 +53,7 @@ async fn publish(rt: &Runtime, v: &serde_json::Value) {
     // 209 P5: `ElementFormResolved { id, outcome }` would also fit a struct listed below that
     // reads only `id`; both card events are matched by their tag first.
     match v["type"].as_str() {
+        #[cfg(feature = "browser")]
         Some("ElementFormRequested") => {
             if let Ok(ev) =
                 <browser::show_element::ElementFormRequested as serde::Deserialize>::deserialize(v)
@@ -61,6 +62,7 @@ async fn publish(rt: &Runtime, v: &serde_json::Value) {
             }
             return;
         }
+        #[cfg(feature = "browser")]
         Some("ElementFormResolved") => {
             if let Ok(ev) =
                 <browser::show_element::ElementFormResolved as serde::Deserialize>::deserialize(v)
@@ -121,6 +123,7 @@ async fn publish(rt: &Runtime, v: &serde_json::Value) {
         }
         // 240 §3.1: match `WindowViewOpened` by tag so no struct sharing `{ session, call_id, title }`
         // in `republish!` can swallow it.
+        #[cfg(feature = "computer")]
         Some("WindowViewOpened") => {
             if let Ok(ev) =
                 <computer::show_window::ComputerWindowEvent as serde::Deserialize>::deserialize(v)
@@ -129,6 +132,7 @@ async fn publish(rt: &Runtime, v: &serde_json::Value) {
             }
             return;
         }
+        #[cfg(feature = "computer")]
         Some("DesktopViewingChanged") => {
             if let Ok(ev) =
                 <computer::show_window::DesktopViewingEvent as serde::Deserialize>::deserialize(v)
@@ -140,10 +144,13 @@ async fn publish(rt: &Runtime, v: &serde_json::Value) {
         _ => {}
     }
     macro_rules! republish {
-        ($($t:ty),* $(,)?) => {$(
-            if let Ok(ev) = <$t as serde::Deserialize>::deserialize(v) {
-                rt.publish(ev).await;
-                return;
+        ($($(#[$m:meta])* $t:ty),* $(,)?) => {$(
+            $(#[$m])*
+            {
+                if let Ok(ev) = <$t as serde::Deserialize>::deserialize(v) {
+                    rt.publish(ev).await;
+                    return;
+                }
             }
         )*};
     }
@@ -167,6 +174,7 @@ async fn publish(rt: &Runtime, v: &serde_json::Value) {
         whatsapp::WhatsAppEvent,
         knowledge::KnowledgeChanged,
         document::DocumentChanged,
+        #[cfg(feature = "browser")]
         browser::BrowserEvent,
         link::LinkEvent,
         nodes::NodeEvent,
@@ -179,7 +187,9 @@ async fn publish(rt: &Runtime, v: &serde_json::Value) {
         artifact::WhiteboardViewOpened,
         artifact::FileViewOpened,
         artifact::DiffViewOpened,
+        #[cfg(feature = "computer")]
         computer::show_window::ComputerWindowEvent,
+        #[cfg(feature = "computer")]
         computer::show_window::DesktopViewingEvent,
         artifact::WebViewCallRequested,
         artifact::WebViewCallResolved,
@@ -187,9 +197,13 @@ async fn publish(rt: &Runtime, v: &serde_json::Value) {
         secrets::SecretsEvent,
         update::UpdateReady,
         voice::VoiceEvent,
+        #[cfg(feature = "talk")]
         talk::TalkEvent,
+        #[cfg(feature = "meeting")]
         meeting::MeetingEvent,
+        #[cfg(feature = "meeting")]
         meeting::BriefEvent,
+        #[cfg(feature = "meeting")]
         meeting::CalendarEvent,
         app::AppCallChanged,
         codeindex::CodeindexEvent,
@@ -211,7 +225,7 @@ async fn publish(rt: &Runtime, v: &serde_json::Value) {
     );
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "computer"))]
 mod tests {
     use super::*;
     use computer::show_window::ComputerWindowEvent;

@@ -21,6 +21,7 @@ use artifact::search::{ArtifactMatchContext, ArtifactSearchHit, ContentCoverage}
 use document::search::NoteSearchHit;
 use knowledge::search::{ConceptSearchHit, HistoricalConcept, HistorySearchHit, HistorySide};
 use knowledge::{ChangeStatus, Concept, Revision};
+#[cfg(feature = "meeting")]
 use meeting::search::MeetingSearchHit;
 use rpc_compose::search::{SearchGroup, SearchResponse};
 use runtime::SessionId;
@@ -211,6 +212,7 @@ pub enum Hit {
     /// One free-standing note (66 §10).
     Note(NoteSearchHit),
     /// One meeting (66 §10).
+    #[cfg(feature = "meeting")]
     Meeting(MeetingSearchHit),
 }
 
@@ -229,6 +231,7 @@ pub enum Key {
     /// A note hit.
     Note(String),
     /// A meeting hit.
+    #[cfg(feature = "meeting")]
     Meeting(meeting::MeetingId),
     /// A recorded terminal history hit (`TerminalRecordId`, 234).
     Terminal(String),
@@ -247,6 +250,7 @@ impl Hit {
             Hit::Knowledge(h) => Key::Knowledge(h.meta.id.clone()),
             Hit::History(h) => Key::History(h.id.clone(), h.commit.clone()),
             Hit::Note(h) => Key::Note(h.doc.id.to_string()),
+            #[cfg(feature = "meeting")]
             Hit::Meeting(h) => Key::Meeting(h.meeting.id),
         }
     }
@@ -267,6 +271,7 @@ impl Hit {
                 format!("Untitled note · {}", h.doc.id)
             }
             Hit::Note(h) => h.doc.title.clone(),
+            #[cfg(feature = "meeting")]
             Hit::Meeting(h) => meeting::search::title_of(&h.meeting).to_owned(),
         }
     }
@@ -326,6 +331,7 @@ impl Hit {
                 h.message
             ),
             Hit::Note(h) => format!("note · updated {}", when(&ms_rfc3339(h.doc.updated_ms))),
+            #[cfg(feature = "meeting")]
             Hit::Meeting(h) => {
                 let m = &h.meeting;
                 let mut s = format!("meeting · {}", when(&m.started_at));
@@ -368,6 +374,7 @@ impl Hit {
                 h.r#match.snippet.as_str(),
                 h.r#match.ranges.as_slice(),
             ),
+            #[cfg(feature = "meeting")]
             Hit::Meeting(h) => (
                 field_label(&h.r#match.field),
                 h.r#match.snippet.as_str(),
@@ -390,6 +397,7 @@ impl Hit {
                 None => format!("{} @ {}", h.id, h.commit),
             },
             Hit::Note(h) => format!("note {}", h.doc.id),
+            #[cfg(feature = "meeting")]
             Hit::Meeting(h) => format!("meeting {}", h.meeting.id),
         }
     }
@@ -602,9 +610,23 @@ impl Group {
             SearchGroup::Notes { page: p } => {
                 page(SearchCategory::Notes, p, Hit::Note, generation, limit)
             }
+            #[cfg(feature = "meeting")]
             SearchGroup::Meetings { page: p } => {
                 page(SearchCategory::Meetings, p, Hit::Meeting, generation, limit)
             }
+            // Never filled by a build without the meeting recorder (the lite `t`).
+            #[cfg(not(feature = "meeting"))]
+            SearchGroup::Meetings { page: p } => Group {
+                category: SearchCategory::Meetings,
+                generation,
+                limit,
+                state: p.state,
+                hits: Vec::new(),
+                terminals: Vec::new(),
+                has_more: p.has_more,
+                coverage: p.coverage,
+                notices: p.notices,
+            },
             // 144 §7.4: block-level groups; the TUI rows for them land with the index (W2/W4).
             SearchGroup::Sources { page: p } => Group {
                 category: SearchCategory::Sources,
@@ -1557,6 +1579,7 @@ impl State {
                 self.notice = Some(format!("note {} — attach it with /attach", h.doc.id));
                 Act::None
             }
+            #[cfg(feature = "meeting")]
             Hit::Meeting(h) => {
                 self.notice = Some(format!("meeting {} — attach it with /attach", h.meeting.id));
                 Act::None
@@ -2257,7 +2280,7 @@ pub fn print_lines(reply: &Reply) -> Vec<String> {
     out
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "meeting"))]
 mod tests {
     use super::*;
     use ::search::TextMatch;

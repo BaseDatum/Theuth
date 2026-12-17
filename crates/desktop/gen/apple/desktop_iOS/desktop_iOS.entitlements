@@ -14,7 +14,7 @@
 	</array>
 	<key>keychain-access-groups</key>
 	<array>
-		<string>$(AppIdentifierPrefix)io.theuth.ios</string>
+		<string>8H548FVL95.io.theuth.ios</string>
 	</array>
 </dict>
 </plist>

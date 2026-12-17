@@ -1,0 +1,17 @@
+[package]
+name = "formats-syseng"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-or-later"
+publish = false
+description = "Systems-engineering model formats (ReqIF, SysML v2 textual notation, Capella XMI) for the formats registry"
+
+[dependencies]
+formats = { path = "../formats" }
+serde_json = "1"
+roxmltree = "0.21"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+
+[dev-dependencies]
+tempfile = "3"

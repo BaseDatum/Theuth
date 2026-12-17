@@ -99,7 +99,7 @@ pub const DEFAULT_CATEGORIES: &[DefaultCategoryDef] = &[
 /// The default high-level category of a builtin `cat:` group id (design 244).
 pub fn default_category_for_group(group_id: &str) -> &'static str {
     match group_id {
-        "files" | "shell" | "code" | "cad" => "engineering",
+        "files" | "shell" | "code" | "cad" | "formats" => "engineering",
         "sandbox" => "sandbox",
         "autoresearch" => "autoresearch",
         "web" | "browser" => "web",
@@ -107,7 +107,7 @@ pub fn default_category_for_group(group_id: &str) -> &'static str {
         "display" | "apps" | "svg-image" | "media" | "decks" | "3d" => "interface",
         "documents" | "whiteboards" => "documentation",
         "knowledge" => "knowledge",
-        "channels" => "comms",
+        "channels" | "mail" => "comms",
         "subagents" | "peers" | "roster" | "tasks" => "agents",
         "meetings" => "meetings",
         "secrets" => "secrets",
@@ -304,6 +304,8 @@ mod tests {
             ("whiteboards", "wb_create", "documentation"),
             ("3d", "model_eval", "interface"),
             ("cad", "cad_inspect", "engineering"),
+            ("mail", "mail_read", "comms"),
+            ("formats", "file_inspect", "engineering"),
             ("subagents", "spawn_subagent", "agents"),
             ("peers", "send_message", "agents"),
             ("roster", "agents_list", "agents"),

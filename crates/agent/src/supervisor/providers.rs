@@ -1203,6 +1203,10 @@ pub(crate) fn client(auth: Auth) -> anyhow::Result<Client> {
             if m.adapter_kind == AdapterKind::Gemini {
                 return Ok(keys.google_key().map(AuthData::Key));
             }
+            // OpenAI Responses shares the `openai` vault key (not `openai_resp`).
+            if m.adapter_kind == AdapterKind::OpenAIResp {
+                return Ok(keys.key("openai").map(AuthData::Key));
+            }
             // No vault key: `None` hands genai the adapter's own default
             // (its env var, or anonymous for local servers such as omlx and
             // ollama). Forcing `from_env` here made a keyless local model

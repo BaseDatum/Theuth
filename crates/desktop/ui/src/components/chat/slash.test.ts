@@ -8,6 +8,8 @@ import { empty } from '@/store/reduce'
 import { useSessions } from '@/store/sessions'
 import { placement, pluginInfo } from '@/components/plugins/test-fixtures'
 import { EMPTY_PLUGINS, commandsOf, pluginStore, seed } from '@/lib/plugins'
+import { queryKeys } from '@/lib/rpc'
+import { MESH } from '@/lib/remote-roots-fixture'
 import { COMMANDS, type Ctx, isCommand, parseAlwaysAsk, run, sendRaw, slashMenu } from './slash'
 import { useToolsSheet } from './tools-sheet'
 
@@ -535,5 +537,17 @@ test('native-only slash commands refuse on external harness sessions before touc
   } finally {
     useSessions.setState({ sessions: {} })
     useDrafts.setState({ settings: {} })
+  }
+})
+
+test('/parent on a mirrored remote root opens the parent its proxy nests under; a real top-level chat still says so', async () => {
+  active().qc.setQueryData(queryKeys.sessions, MESH)
+  try {
+    const navigate = vi.fn().mockResolvedValue(undefined)
+    await run('/parent', { ...ctxFor({}, 'remote'), navigate })
+    expect(navigate).toHaveBeenCalledWith({ to: '/c/$session', params: { session: 'parent' } })
+    await expect(run('/parent', ctxFor({}, 'orphan'))).rejects.toThrow('this is the top-level session')
+  } finally {
+    active().qc.removeQueries({ queryKey: queryKeys.sessions })
   }
 })

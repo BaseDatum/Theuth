@@ -17,8 +17,8 @@ roster = { workspace = true }
 schedule = { workspace = true }
 mesh = { workspace = true }  # 126 §8.4 venue: `Status` / `ListStats`, `EngineStats`, `Peer`
 platform = { workspace = true }  # 126 §8.2 sensors: idle, power, thermal, load, disk, memory, pid liveness
-meeting = { workspace = true }  # 126 §8.2 "no live meeting": one `MeetingStatus` ask
-talk = { workspace = true }  # 126 §8.2 "no live talk": one `TalkStatus` ask
+meeting = { workspace = true, optional = true }  # 126 §8.2 "no live meeting": one `MeetingStatus` ask
+talk = { workspace = true, optional = true }  # 126 §8.2 "no live talk": one `TalkStatus` ask
 voice = { workspace = true }  # 126 §8.2 "no live dictation": one `DictationStatus` ask
 kameo = { workspace = true }
 tokio = { workspace = true }
@@ -49,6 +49,9 @@ figment = { workspace = true }
 decision = { workspace = true, features = ["train"] }
 
 [features]
+default = ["meeting", "talk"]
+meeting = ["dep:meeting"]
+talk = ["dep:talk"]
 ts = ["dep:ts-rs", "runtime/ts", "tools/ts", "roster/ts"]
 
 [lints]

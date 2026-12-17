@@ -1,0 +1,16 @@
+[package]
+name = "formats-netcap"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-or-later"
+publish = false
+description = "Network capture formats (pcap, pcapng) for the formats registry: protocol hierarchy, flows, DNS/HTTP/TLS/DHCP/Modbus decoding, charts, conversion, diff and anonymisation"
+
+[dependencies]
+formats = { path = "../formats" }
+serde_json = "1"
+pcap-file = "=3.0.0"
+etherparse = "=0.21.1"
+
+[dev-dependencies]
+tempfile = "3"

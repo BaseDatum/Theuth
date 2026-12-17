@@ -194,7 +194,7 @@ pub async fn serve_mesh(rt: Runtime, module: rpc_core::ModuleFactory) {
     tokio::spawn(agent::rpc_engine::serve(rt.clone(), transport.clone()));
     tokio::spawn(agent::rpc_engine::serve_desktop(rt.clone(), transport.clone()));
     // 240 §3.7: live native window pane streams on `theuth/window/1` (`ALPN_WINDOW`).
-    #[cfg(not(target_os = "ios"))]
+    #[cfg(all(feature = "computer", not(target_os = "ios")))]
     {
         let window_rt = rt.clone();
         tokio::spawn(async move {
