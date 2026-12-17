@@ -4,7 +4,8 @@ use std::time::Instant;
 use super::*;
 
 /// Every test configures the process first (config is set-once): a data dir whose package cache
-/// holds a fake `@preview/hello:0.1.0`, network off.
+/// holds a fake `@preview/hello:0.1.0`; network off unless `TYPESET_TEST_NETWORK=1` (for the
+/// ignored live-download test only).
 fn setup() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
@@ -20,7 +21,7 @@ fn setup() {
         configure(Config {
             data_dir: Some(data),
             font_dirs: Vec::new(),
-            network: false,
+            network: std::env::var_os("TYPESET_TEST_NETWORK").is_some_and(|v| v == "1"),
         });
     });
 }
@@ -127,6 +128,13 @@ fn slides_package_reports_deck_and_notes() {
         }]
     );
     assert!(!compile(&req("plain", Layout::Paged)).slides);
+
+    // A document session reports the same flags.
+    let (id, doc) = sessions().open(req(src, Layout::Paged), "deck".into());
+    assert!(doc.slides && doc.notes.len() == 1, "{doc:?}");
+    let plain = sessions().update(&id, "plain").unwrap();
+    assert!(!plain.slides && plain.notes.is_empty());
+    sessions().close(&id);
 }
 
 #[test]
@@ -183,7 +191,7 @@ fn preview_package_from_cache_without_network() {
 #[test]
 fn second_compile_is_a_cache_hit() {
     setup();
-    let r = req("= Cached\nSome text $x^2$", Layout::Paged);
+    let r = req("= Cached\nSome text $x^2$", Layout::Inline);
     let t0 = Instant::now();
     let cold = compile(&r);
     let cold_ms = t0.elapsed().as_secs_f64() * 1e3;
@@ -283,4 +291,22 @@ fn picture_paints_the_theme_background_and_preview_reports_errors() {
     let bad = preview(&req("ok\n#nope", Layout::Paged), 400.0);
     assert_eq!((bad.pages, bad.png.is_none()), (0, true));
     assert_eq!(bad.diagnostics[0].line, 2);
+}
+
+/// Live Typst Universe fetch into the cache (network): `TYPESET_TEST_NETWORK=1 cargo test -p
+/// typeset -- --ignored live_universe_download`.
+#[test]
+#[ignore = "network"]
+fn live_universe_download() {
+    setup();
+    let out = compile(&req(
+        "#import \"@preview/example:0.1.0\"\nimported",
+        Layout::Inline,
+    ));
+    assert!(out.ok, "{:?}", out.diagnostics);
+    let cached = config()
+        .package_dir()
+        .unwrap()
+        .join("preview/example/0.1.0/typst.toml");
+    assert!(cached.is_file(), "{}", cached.display());
 }
