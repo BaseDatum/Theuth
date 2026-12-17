@@ -3,11 +3,11 @@
 import { Presentation } from 'lucide-react'
 import { useState } from 'react'
 import { Button } from '@/components/ui/button'
-import type { CompileOutput } from '@/lib/typst-types'
+import type { PresentDeck } from './present-pages'
 import { Present } from './Present'
 
 export interface PresentButtonProps {
-  output: CompileOutput
+  output: PresentDeck
   /** Artifact id or name of the deck. */
   artifact: string
   /** 0-based page to open on (e.g. the page the preview shows). */

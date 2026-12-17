@@ -7,14 +7,13 @@ import { GalleryHorizontal, StickyNote, X } from 'lucide-react'
 import { type PointerEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { safeInset } from '@/components/ui/safe-chrome'
-import type { CompileOutput } from '@/lib/typst-types'
 import { cn } from '@/lib/utils'
-import { notesFor, pageBackground, pageSrc } from './present-pages'
+import { notesFor, pageBackground, pageSrc, type PresentDeck } from './present-pages'
 import { presentAction } from './present-keys'
 import { swipeStep } from './present-swipe'
 
 export interface PresentProps {
-  output: CompileOutput
+  output: PresentDeck
   /** Accessible name of the deck. */
   title: string
   /** 0-based page to open on. */
