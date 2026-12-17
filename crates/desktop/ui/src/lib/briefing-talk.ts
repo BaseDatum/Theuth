@@ -4,7 +4,7 @@
 //
 // `talk_set_responder` is not in the generated bindings yet; it goes through the raw JSON-RPC client.
 
-import { type BriefingCaller, type BriefingState, type BriefingStep, briefingApi, ingestState, ingestStep } from '@/lib/briefing'
+import { type BriefingCaller, type BriefingState, type BriefingStep, type BriefingSurface, briefingApi, ingestState, ingestStep } from '@/lib/briefing'
 import * as talk from '@/lib/talk'
 import type { Api } from '@/rpc/bindings/client'
 import type { Aec } from '@/rpc/bindings/method.talk.output'
@@ -18,10 +18,17 @@ export type TalkResponder = { kind: 'briefing'; id: string }
 /** How long `briefMe` waits for a fresh talk's id. */
 export const TALK_START_MS = 20_000
 
-/** Start (or resume) the briefing on the talk `deps.talk()` yields, then make that talk speak and hear it. */
-export async function runBriefMe(deps: { talk(): Promise<TalkHandle>; call: BriefingCaller['call'] }): Promise<BriefingStep> {
+/**
+ * Start (or resume) the briefing on the talk `deps.talk()` yields, then make that talk speak and hear it. `phone`
+ * (the iOS CallKit call, 248 §5.4) always has echo cancellation from CallKit's voice processing, so barge-in stays on.
+ */
+export async function runBriefMe(
+  deps: { talk(): Promise<TalkHandle>; call: BriefingCaller['call'] },
+  surface: Extract<BriefingSurface, 'desktop' | 'phone'> = 'desktop',
+): Promise<BriefingStep> {
   const t = await deps.talk()
-  const step = await briefingApi(deps).start({ surface: 'desktop', resume: true, aec: t.aec === 'vpio', talk: t.id })
+  const aec = surface === 'phone' || t.aec === 'vpio'
+  const step = await briefingApi(deps).start({ surface, resume: true, aec, talk: t.id })
   ingestStep(step)
   const responder: TalkResponder = { kind: 'briefing', id: step.state.id }
   await deps.call<null>('talk_set_responder', [t.id, responder])
@@ -82,9 +89,13 @@ const client = (): BriefingCaller => {
 }
 
 /** The Inbox's Brief me (and Resume): talk → `briefing_start` → `talk_set_responder`. */
-export async function briefMe(api: Api, session: string | null = null): Promise<BriefingStep> {
+export async function briefMe(
+  api: Api,
+  session: string | null = null,
+  surface: Extract<BriefingSurface, 'desktop' | 'phone'> = 'desktop',
+): Promise<BriefingStep> {
   const c = client()
-  return runBriefMe({ talk: () => ensureTalk(api, session), call: (m, p) => c.call(m, p) })
+  return runBriefMe({ talk: () => ensureTalk(api, session), call: (m, p) => c.call(m, p) }, surface)
 }
 
 /** End: the briefing pauses engine-side (resumable 30 min); the talk goes back to its session, or stops if ours. */
