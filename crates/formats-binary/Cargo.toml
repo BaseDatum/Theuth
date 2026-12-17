@@ -1,0 +1,26 @@
+[package]
+name = "formats-binary"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-or-later"
+publish = false
+description = "Executables and libraries (ELF, PE, Mach-O incl. fat, WebAssembly, DOS .COM) for the formats registry: container depth, disassembly, strings, hexdump, CFG render"
+
+[dependencies]
+formats = { path = "../formats" }
+serde_json = "1"
+regex = "1"
+object = { version = "0.41", default-features = false, features = ["read", "std", "compression"] }
+goblin = { version = "0.10", default-features = false, features = ["std", "elf32", "elf64", "mach32", "mach64", "pe32", "pe64", "endian_fd"] }
+iced-x86 = { version = "1.22", default-features = false, features = ["std", "decoder", "intel", "gas", "masm", "nasm", "instr_info"] }
+yaxpeax-arch = { version = "0.3", default-features = false, features = ["std"] }
+yaxpeax-arm = { version = "0.5", default-features = false, features = ["std", "alloc", "fmt"] }
+wasmparser = { version = "0.264", default-features = false, features = ["std", "validate", "features", "component-model", "simd"] }
+wasmprinter = { version = "0.264", default-features = false, features = ["component-model"] }
+rustc-demangle = "0.1"
+cpp_demangle = "0.5"
+msvc-demangler = "0.11"
+plist = "1"
+
+[dev-dependencies]
+tempfile = "3"

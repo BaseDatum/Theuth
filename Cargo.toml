@@ -534,6 +534,7 @@ formats-tools = { path = "crates/formats-tools" }
 formats-archive = { path = "crates/formats-archive" }
 formats-bim = { path = "crates/formats-bim" }
 formats-crypto = { path = "crates/formats-crypto" }
+formats-binary = { path = "crates/formats-binary" }
 formats-pcf = { path = "crates/formats-pcf" }
 formats-mech = { path = "crates/formats-mech" }
 formats-misc = { path = "crates/formats-misc" }

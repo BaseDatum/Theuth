@@ -19,8 +19,10 @@ static INFO: FormatInfo = FormatInfo {
     id: "elf",
     name: "ELF executable / object with DWARF (also Mach-O and PE)",
     family: "firmware",
-    extensions: &["elf", "axf", "out", "o", "so", "ko", "afx", "abs", "prx", "dylib", "exe", "dll", "efi", "sys"],
-    used_for: "Firmware/program binaries: sections, segments, symbol sizes, addr2line, size by compile unit/file, memory map, bloaty-style size diff, export to HEX/S-record/bin",
+    // Desktop binaries (so, o, dylib, exe, dll, sys, efi) default to the `binary` format (formats-binary), which adds
+    // disassembly and PE/Mach-O depth; pass `format: "elf"` for these views on them.
+    extensions: &["elf", "axf", "out", "ko", "afx", "abs", "prx"],
+    used_for: "Firmware/program binaries: sections, segments, symbol sizes, addr2line, size by compile unit/file, memory map, bloaty-style size diff, export to HEX/S-record/bin (disassembly: format `binary`)",
     ops: &[Op::Inspect, Op::Query, Op::Render, Op::Convert, Op::Diff],
     convert_to: &["hex", "srec", "bin"],
 };
@@ -1135,7 +1137,9 @@ impl Format for ElfFormat {
     }
     fn sniff(&self, path: &Path, head: &[u8]) -> u8 {
         if head.starts_with(b"\x7fELF") {
-            return 100;
+            // Shared objects and PIE executables (ET_DYN) are desktop programs: `binary` scores them higher.
+            let et = head.get(16..18).map(|t| if head.get(5) == Some(&2) { u16::from_be_bytes([t[0], t[1]]) } else { u16::from_le_bytes([t[0], t[1]]) });
+            return if et == Some(3) { 90 } else { 100 };
         }
         let m = head.get(..4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])).unwrap_or(0);
         if matches!(m, 0xfeed_face | 0xfeed_facf | 0xcefa_edfe | 0xcffa_edfe) {

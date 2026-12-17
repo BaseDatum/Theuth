@@ -32,6 +32,8 @@ pub fn build_registry() -> Registry {
     formats_bim::register(&mut reg);
     #[cfg(feature = "formats-crypto")]
     formats_crypto::register(&mut reg);
+    #[cfg(feature = "formats-binary")]
+    formats_binary::register(&mut reg);
     #[cfg(feature = "formats-pcf")]
     formats_pcf::register(&mut reg);
     #[cfg(feature = "formats-photo")]
