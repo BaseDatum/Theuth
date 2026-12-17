@@ -20,6 +20,7 @@ fn compose(app_enabled: bool, interactive: bool, models: models::Models, advisor
     registry.register(update::Update::default()).expect("built-in component registration");
 
     // Step-11 group t1 (network and prompts): register below, in this block only.
+    #[cfg(feature = "computer")]
     registry.register(computer::Computer).expect("built-in component registration");
     registry.register(sandboxes::Sandboxes).expect("built-in component registration");
     registry.register(link::Link::default()).expect("built-in component registration");
@@ -50,6 +51,7 @@ fn compose(app_enabled: bool, interactive: bool, models: models::Models, advisor
     registry.register(mcp::Mcp::default()).expect("built-in component registration");
     registry.register(search_attach::SearchAttach::default()).expect("built-in component registration");
     registry.register(dictation_voice::DictationVoice::default()).expect("built-in component registration");
+    #[cfg(feature = "talk")]
     registry.register(talk::Talk::default()).expect("built-in component registration");
 
     // Model-picker panels (after design 194): register below, in this block only.

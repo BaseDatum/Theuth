@@ -24,8 +24,8 @@ slack = { workspace = true }
 telegram = { workspace = true }
 whatsapp = { workspace = true }
 acp = { workspace = true }
-browser = { workspace = true }
-computer = { workspace = true }
+browser = { workspace = true, optional = true }
+computer = { workspace = true, optional = true }
 link = { workspace = true }
 nodes = { workspace = true }
 a2a = { workspace = true }
@@ -46,8 +46,8 @@ web = { workspace = true }
 search-providers = { workspace = true }
 update = { workspace = true }
 voice = { workspace = true }
-talk = { workspace = true }
-meeting = { workspace = true }
+talk = { workspace = true, optional = true }
+meeting = { workspace = true, optional = true }
 mcp-server = { workspace = true }
 decision = { workspace = true }
 double = { workspace = true }
@@ -79,6 +79,15 @@ tracing-subscriber = { workspace = true }
 tempfile = "3"
 serde_yaml = { workspace = true }
 agent = { workspace = true, features = ["test-support"] }
+
+# Desktop-only subsystems; the lite `t` builds without them (`theuth` `lite`). Each also turns on
+# its side of the crates this one shares with them (`double`, `mcp-server`, `plugins`).
+[features]
+default = ["browser", "computer", "meeting", "talk"]
+browser = ["dep:browser"]
+computer = ["browser", "dep:computer"]
+meeting = ["talk", "dep:meeting", "double/meeting", "mcp-server/meeting", "plugins/meeting"]
+talk = ["dep:talk", "double/talk"]
 
 [lints]
 workspace = true

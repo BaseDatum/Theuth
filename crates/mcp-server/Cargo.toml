@@ -16,7 +16,7 @@ tools = { workspace = true }
 secrets = { workspace = true }  # vault row `mcp.server.token`, `Vault::redact_value` over results
 share = { workspace = true }  # design 237: in-process MCP over the public share edge
 # Argument schemas of the write tools are the RPCs' own payload types (158 §12.4: thin calls).
-meeting = { workspace = true }
+meeting = { workspace = true, optional = true }  # off in the lite `t`: its rows leave the catalogue
 tasks = { workspace = true }
 knowledge = { workspace = true }
 document = { workspace = true }
@@ -54,6 +54,8 @@ replica = { workspace = true }
 tempfile = "3"
 
 [features]
+default = ["meeting"]
+meeting = ["dep:meeting"]
 ts = ["dep:ts-rs", "runtime/ts", "share/ts"]
 
 [lints]

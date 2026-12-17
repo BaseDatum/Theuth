@@ -202,12 +202,14 @@ impl Sensors for Live {
     }
     async fn live_capture(&self) -> Option<&'static str> {
         use kameo::actor::ActorRef;
+        #[cfg(feature = "meeting")]
         if let Ok(Some(m)) = ActorRef::<meeting::Meeting>::lookup(meeting::MEETING_ACTOR)
             && let Ok(s) = m.ask(meeting::MeetingStatus).await
             && s.state != meeting::MeetingState::Idle
         {
             return Some("meeting");
         }
+        #[cfg(feature = "talk")]
         if let Ok(Some(t)) = ActorRef::<talk::Talk>::lookup(talk::TALK_ACTOR)
             && let Ok(s) = t.ask(talk::TalkStatus).await
             && s.active.is_some()

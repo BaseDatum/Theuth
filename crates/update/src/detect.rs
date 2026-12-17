@@ -565,8 +565,38 @@ pub fn detect_install_kind(probe: &dyn InstallProbe) -> InstallKind {
     InstallKind::LinuxHeadless
 }
 
-/// Manifest `platforms` key for `(kind, os, arch)`.
+/// Which `t` this binary is, baked in at build time: the full desktop/CLI build or the headless
+/// lite build (`theuth` built with `--features lite`, which turns on this crate's `lite`).
+/// Each flavour updates only to its own artefacts, so a lite node never installs a full `t`
+/// and a full one never installs a lite `t`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Flavor {
+    /// The default build.
+    Full,
+    /// The headless build without the desktop-only subsystems.
+    Lite,
+}
+
+impl Flavor {
+    /// The flavour this binary was built as.
+    #[must_use]
+    pub const fn current() -> Self {
+        if cfg!(feature = "lite") { Self::Lite } else { Self::Full }
+    }
+}
+
+/// Manifest `platforms` key for `(kind, os, arch)` of this binary's [`Flavor`].
 pub fn platform_key_for(kind: InstallKind, os: &str, arch: &str) -> String {
+    flavored_platform_key(kind, os, arch, Flavor::current())
+}
+
+/// Manifest `platforms` key for `(kind, os, arch)` of `flavor`. A lite `t` reads only
+/// `cli-lite-<os>-<arch>` whatever its install kind: the release ships no lite app bundle or
+/// installer, and a missing key means "no update", never a full artefact.
+pub fn flavored_platform_key(kind: InstallKind, os: &str, arch: &str, flavor: Flavor) -> String {
+    if flavor == Flavor::Lite {
+        return format!("cli-lite-{os}-{arch}");
+    }
     match kind {
         InstallKind::MacosApp => format!("darwin-{arch}"),
         InstallKind::Windows => format!("cli-windows-{arch}"),
