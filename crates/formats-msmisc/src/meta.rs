@@ -152,7 +152,7 @@ fn inspect_emf(ctx: &Ctx, b: &[u8]) -> Result<Value, FmtError> {
         ctx.check_deadline()?;
         let (Some(ty), Some(size)) = (u32_at(b, off), u32_at(b, off + 4)) else { break };
         let size = size as usize;
-        if size < 8 || size % 4 != 0 || off + size > b.len() {
+        if size < 8 || !size.is_multiple_of(4) || off + size > b.len() {
             return Err(FmtError::Parse(format!("EMF record at byte {off} has a bad size {size}")));
         }
         total += 1;
@@ -174,9 +174,9 @@ fn inspect_emf(ctx: &Ctx, b: &[u8]) -> Result<Value, FmtError> {
     let desc_len = u32_at(b, 60).unwrap_or(0) as usize;
     let desc_off = u32_at(b, 64).unwrap_or(0) as usize;
     let description = if desc_len > 0 && header_size >= 88 {
-        b.get(desc_off..desc_off.saturating_add(desc_len * 2))
+        b.get(desc_off..desc_off.saturating_add(desc_len.saturating_mul(2)))
             .map(|d| {
-                let u: Vec<u16> = d.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+                let u: Vec<u16> = d.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
                 String::from_utf16_lossy(&u).trim_end_matches('\0').replace('\0', " | ")
             })
             .unwrap_or_default()

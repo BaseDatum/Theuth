@@ -182,7 +182,7 @@ fn walk(
     }
     let mut named: Vec<(String, Rc<dyn Folder>)> =
         subs.into_iter().map(|f| (f.properties().display_name().unwrap_or_default(), f)).collect();
-    named.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+    named.sort_by_key(|a| a.0.to_lowercase());
     for (name, f) in named {
         let path = if prefix.is_empty() { name.clone() } else { format!("{prefix}/{name}") };
         let p = f.properties();
