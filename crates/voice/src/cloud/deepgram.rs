@@ -47,7 +47,10 @@ impl Backend for Deepgram {
         if let Some(k) = key {
             req = req.header(reqwest::header::AUTHORIZATION, format!("Token {k}"));
         }
-        let bytes = super::checked(cfg, req.send().await?).await?.bytes().await?;
+        let bytes = super::checked(cfg, req.send().await?)
+            .await?
+            .bytes()
+            .await?;
         let reply: serde_json::Value = serde_json::from_slice(&bytes)?;
         // No speech: Deepgram answers with an empty transcript, or no alternatives at all.
         Ok(reply
@@ -166,7 +169,9 @@ mod tests {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/v1/listen"))
-            .respond_with(ResponseTemplate::new(401).set_body_string("{\"err_code\":\"INVALID_AUTH\"}"))
+            .respond_with(
+                ResponseTemplate::new(401).set_body_string("{\"err_code\":\"INVALID_AUTH\"}"),
+            )
             .mount(&server)
             .await;
         Mock::given(method("POST"))
@@ -176,8 +181,13 @@ mod tests {
             .await;
         let c = cfg(&server);
         let (stt, tts) = tokio::task::spawn_blocking(move || {
-            let stt = transcribe_with(&c, Some("sk-test".into()), &[0.0; 160], Duration::from_secs(5))
-                .unwrap_err();
+            let stt = transcribe_with(
+                &c,
+                Some("sk-test".into()),
+                &[0.0; 160],
+                Duration::from_secs(5),
+            )
+            .unwrap_err();
             let tts = CloudSynth::with(c, Some("sk-test".into()))
                 .stream("Hi.", "v")
                 .err()

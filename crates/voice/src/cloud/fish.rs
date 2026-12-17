@@ -25,7 +25,9 @@ impl Backend for Fish {
         _pcm16k: &[f32],
         _wait: Duration,
     ) -> anyhow::Result<String> {
-        anyhow::bail!("Fish Audio is speech-only here; voice.stt_engine: cloud needs another provider")
+        anyhow::bail!(
+            "Fish Audio is speech-only here; voice.stt_engine: cloud needs another provider"
+        )
     }
 
     async fn speak(
@@ -47,10 +49,7 @@ impl Backend for Fish {
         if !voice.is_empty() {
             body["reference_id"] = voice.into();
         }
-        let mut req = super::http()
-            .post(&url)
-            .header("model", model)
-            .json(&body);
+        let mut req = super::http().post(&url).header("model", model).json(&body);
         if let Some(k) = key {
             req = req.bearer_auth(k);
         }
@@ -136,8 +135,13 @@ mod tests {
                 .stream("Hi.", "v")
                 .err()
                 .map(|e| format!("{e:#}"));
-            let stt = transcribe_with(&c, Some("sk-test".into()), &[0.0; 160], Duration::from_secs(5))
-                .unwrap_err();
+            let stt = transcribe_with(
+                &c,
+                Some("sk-test".into()),
+                &[0.0; 160],
+                Duration::from_secs(5),
+            )
+            .unwrap_err();
             (tts.expect("refused"), format!("{stt:#}"))
         })
         .await

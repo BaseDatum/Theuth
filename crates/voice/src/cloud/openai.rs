@@ -46,7 +46,10 @@ impl Backend for OpenAi {
         if let Some(k) = key {
             req = req.bearer_auth(k);
         }
-        let bytes = super::checked(cfg, req.send().await?).await?.bytes().await?;
+        let bytes = super::checked(cfg, req.send().await?)
+            .await?
+            .bytes()
+            .await?;
         Ok(serde_json::from_slice::<TranscriptionReply>(&bytes)?.text)
     }
 

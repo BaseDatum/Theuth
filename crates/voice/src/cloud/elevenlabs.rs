@@ -55,7 +55,10 @@ impl Backend for ElevenLabs {
         if let Some(k) = key {
             req = req.header("xi-api-key", k);
         }
-        let bytes = super::checked(cfg, req.send().await?).await?.bytes().await?;
+        let bytes = super::checked(cfg, req.send().await?)
+            .await?
+            .bytes()
+            .await?;
         Ok(serde_json::from_slice::<ScribeReply>(&bytes)?.text)
     }
 
@@ -177,8 +180,13 @@ mod tests {
                 .stream("Hi.", "v")
                 .err()
                 .map(|e| format!("{e:#}"));
-            let stt = transcribe_with(&c, Some("sk-test".into()), &[0.0; 160], Duration::from_secs(5))
-                .unwrap_err();
+            let stt = transcribe_with(
+                &c,
+                Some("sk-test".into()),
+                &[0.0; 160],
+                Duration::from_secs(5),
+            )
+            .unwrap_err();
             (tts.expect("refused"), format!("{stt:#}"))
         })
         .await

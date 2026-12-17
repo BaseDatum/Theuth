@@ -28,7 +28,9 @@ impl Backend for Cartesia {
         _pcm16k: &[f32],
         _wait: Duration,
     ) -> anyhow::Result<String> {
-        anyhow::bail!("Cartesia is speech-only here; voice.stt_engine: cloud needs another provider")
+        anyhow::bail!(
+            "Cartesia is speech-only here; voice.stt_engine: cloud needs another provider"
+        )
     }
 
     async fn speak(
@@ -117,7 +119,9 @@ mod tests {
     async fn refused_key_names_the_vault_secret_and_stt_says_speech_only() {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
-            .respond_with(ResponseTemplate::new(401).set_body_string("{\"error\":\"Invalid API key\"}"))
+            .respond_with(
+                ResponseTemplate::new(401).set_body_string("{\"error\":\"Invalid API key\"}"),
+            )
             .mount(&server)
             .await;
         let c = cfg(&server);
@@ -126,8 +130,13 @@ mod tests {
                 .stream("Hi.", "v")
                 .err()
                 .map(|e| format!("{e:#}"));
-            let stt = transcribe_with(&c, Some("sk-test".into()), &[0.0; 160], Duration::from_secs(5))
-                .unwrap_err();
+            let stt = transcribe_with(
+                &c,
+                Some("sk-test".into()),
+                &[0.0; 160],
+                Duration::from_secs(5),
+            )
+            .unwrap_err();
             (tts.expect("refused"), format!("{stt:#}"))
         })
         .await
