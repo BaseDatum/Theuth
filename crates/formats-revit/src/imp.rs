@@ -239,6 +239,8 @@ fn decode_model(ctx: &Ctx, rf: &mut RevitFile) -> Result<ExportRun, FmtError> {
 struct Elem {
     index: usize,
     global_id: Option<String>,
+    /// The Revit element id, where rvt names the element "Family:Type:<id>".
+    revit_id: Option<u32>,
     ifc_type: String,
     name: String,
     predefined_type: Option<String>,
@@ -312,6 +314,7 @@ fn elements(model: &IfcModel) -> Vec<Elem> {
             out.push(Elem {
                 index,
                 global_id: model.global_ids.elements.get(&index).cloned(),
+                revit_id: name.rsplit_once(':').and_then(|(_, id)| id.parse().ok()),
                 ifc_type: ifc_type.clone(),
                 name: name.clone(),
                 predefined_type: predefined_type.clone(),
@@ -413,7 +416,7 @@ fn meshes_from_model(model: &IfcModel) -> Vec<Mesh> {
             let color = prim
                 .material
                 .and_then(|i| doc.materials.get(i))
-                .map(|mt| mt.pbr_metallic_roughness.base_color_factor);
+                .map(|mt| legible(mt.pbr_metallic_roughness.base_color_factor));
             let out = by_type.entry(key.clone()).or_insert_with(|| Mesh {
                 name: key.clone(),
                 color,
@@ -431,6 +434,16 @@ fn meshes_from_model(model: &IfcModel) -> Vec<Mesh> {
         }
     }
     by_type.into_values().filter(|m| !m.indices.is_empty()).collect()
+}
+
+/// rvt's glTF colours are linear (Revit's default 50% grey is 0.212); the core rasteriser draws colours as given,
+/// so convert to sRGB for the PNG render. The GLB keeps rvt's linear colours.
+fn legible(c: [f32; 4]) -> [f32; 4] {
+    let s = |v: f32| {
+        let v = v.clamp(0.0, 1.0);
+        if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 }
+    };
+    [s(c[0]), s(c[1]), s(c[2]), c[3]]
 }
 
 fn accessor_bytes<'a>(
@@ -590,7 +603,7 @@ impl Format for Revit {
                     "class": {"type": "string", "description": "records/classes: keep Revit class names containing this text, e.g. 'Wall', 'Level'."},
                     "name": {"type": "string", "description": "Keep rows whose name contains this text (case-insensitive): element name, type name, parameter, key or stream."},
                     "storey": {"type": "string", "description": "elements: keep elements on storeys whose name contains this text."},
-                    "id": {"description": "records: Revit element id(s) to return; elements: IFC GlobalId(s) or entity index(es).",
+                    "id": {"description": "records: Revit element id(s). elements: Revit element id(s), IFC GlobalId(s) or entity index(es).",
                         "oneOf": [{"type": ["integer", "string"]}, {"type": "array", "items": {"type": ["integer", "string"]}}]},
                     "property": {"type": "string", "description": "elements: keep elements having a property whose name contains this text (adds it as a column)."},
                     "with_properties": {"type": "boolean", "default": false, "description": "elements: add every property as 'Pset.Name=value' in one column; records: add parameters JSON."},
@@ -705,7 +718,7 @@ impl Format for Revit {
                 } else {
                     let prop_f = arg_str(args, "property");
                     let mut headers = vec![
-                        "index", "global_id", "ifc_class", "name", "predefined_type", "storey", "material", "x_m", "y_m",
+                        "index", "revit_id", "global_id", "ifc_class", "name", "predefined_type", "storey", "material", "x_m", "y_m",
                         "z_m", "property_count",
                     ];
                     if prop_f.is_some() {
@@ -733,7 +746,9 @@ impl Format for Revit {
                         }
                         if !ids.is_empty()
                             && !ids.iter().any(|i| {
-                                e.global_id.as_deref() == Some(i.as_str()) || e.index.to_string() == *i
+                                e.global_id.as_deref() == Some(i.as_str())
+                                    || e.index.to_string() == *i
+                                    || e.revit_id.is_some_and(|r| r.to_string() == *i)
                             })
                         {
                             continue;
@@ -753,6 +768,7 @@ impl Format for Revit {
                         let loc = |k: usize| e.location_m.map(|l| fmt_num(round3(l[k]))).unwrap_or_default();
                         let mut row = vec![
                             e.index.to_string(),
+                            e.revit_id.map(|r| r.to_string()).unwrap_or_default(),
                             e.global_id.clone().unwrap_or_default(),
                             e.ifc_type.clone(),
                             e.name.clone(),
@@ -1012,7 +1028,7 @@ impl Format for Revit {
                                 .iter()
                                 .map(|e| {
                                     json!({
-                                        "index": e.index, "global_id": e.global_id, "ifc_class": e.ifc_type, "name": e.name,
+                                        "index": e.index, "revit_id": e.revit_id, "global_id": e.global_id, "ifc_class": e.ifc_type, "name": e.name,
                                         "predefined_type": e.predefined_type, "storey": e.storey, "material": e.material,
                                         "location_m": e.location_m,
                                         "properties": e.properties.iter().map(|(s, n, v)| json!({"set": s, "name": n, "value": v})).collect::<Vec<_>>(),
@@ -1161,7 +1177,7 @@ impl Format for Revit {
                     let key = |e: &Elem| e.global_id.clone();
                     let ia: BTreeMap<String, &Elem> = ea.iter().filter_map(|e| key(e).map(|k| (k, e))).collect();
                     let ib: BTreeMap<String, &Elem> = eb.iter().filter_map(|e| key(e).map(|k| (k, e))).collect();
-                    let brief = |e: &Elem| json!({"global_id": e.global_id, "ifc_class": e.ifc_type, "name": e.name, "storey": e.storey});
+                    let brief = |e: &Elem| json!({"global_id": e.global_id, "revit_id": e.revit_id, "ifc_class": e.ifc_type, "name": e.name, "storey": e.storey});
                     let added: Vec<Value> = ib.iter().filter(|(k, _)| !ia.contains_key(*k)).map(|(_, e)| brief(e)).collect();
                     let removed: Vec<Value> = ia.iter().filter(|(k, _)| !ib.contains_key(*k)).map(|(_, e)| brief(e)).collect();
                     let mut changed = Vec::new();

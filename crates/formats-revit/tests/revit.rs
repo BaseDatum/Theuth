@@ -223,6 +223,12 @@ fn project_2023_inspect_query_render_convert() {
     let gid = rows[0]["global_id"].as_str().unwrap().to_string();
     let one = f.query(&ctx, &p, &json!({"id": gid})).unwrap();
     assert_eq!(one.summary["total_rows"], 1);
+    // The first exterior wall is Revit element 305347; the element and its raw record share that id.
+    let wall = f.query(&ctx, &p, &json!({"id": 305347})).unwrap();
+    assert_eq!(wall.summary["rows"][0]["ifc_class"], "IFCWALL");
+    assert!(wall.summary["rows"][0]["name"].as_str().unwrap().contains("Wall-Ext_102Bwk"));
+    let rec = f.query(&ctx, &p, &json!({"source": "records", "id": [305347]})).unwrap();
+    assert_eq!(rec.summary["rows"][0]["class"], "Wall");
 
     let st = f.query(&ctx, &p, &json!({"source": "storeys"})).unwrap();
     assert_eq!(st.summary["rows"][1]["elevation_m"], "4");
@@ -298,6 +304,19 @@ fn diff_family_2016_vs_2021() {
     let n = |k: &str| fp[k].as_u64().unwrap();
     assert!(n("added_count") + n("removed_count") + n("changed_count") > 0, "{fp}");
     assert!(is_png(&role(&r, "after").unwrap().path));
+}
+
+#[test]
+fn project_2019_render() {
+    let Some(p) = sample("gentk.rvt") else { return };
+    let reg = registry();
+    let (ctx, _t) = ctx();
+    let r = fmt(&reg).render(&ctx, &p, &json!({})).unwrap();
+    assert_eq!(r.summary["release"], 2019);
+    assert_eq!(r.summary["geometry"]["rendered"], true);
+    let classes: Vec<&str> =
+        r.summary["geometry"]["classes"].as_array().unwrap().iter().map(|c| c["ifc_class"].as_str().unwrap()).collect();
+    assert!(classes.contains(&"IFCWALL") && classes.contains(&"IFCWINDOW"), "{classes:?}");
 }
 
 #[test]
