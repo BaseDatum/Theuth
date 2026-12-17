@@ -3068,13 +3068,44 @@ impl Roster {
                 .liveness(&d.session.to_string())
                 .await
                 .is_some_and(|l| l.active_now);
-            if d.journal_refresh_due(now, journal, attempted, secs, live_work) {
-                due.push(name.clone());
+            if !d.journal_refresh_due(now, journal, attempted, secs, live_work) {
+                continue;
             }
+            // Never under a task the desk is working (`doing`) or input waiting for its turn:
+            // the journal turn would run ahead of that work.
+            if Self::owns_doing_task(name).await || Self::has_queued_input(d.session).await {
+                continue;
+            }
+            due.push(name.clone());
         }
         for name in due {
             self.start_journal_refresh(&name, now).await;
         }
+    }
+
+    /// `name` owns a task in `doing` (unknown without a tasks actor: `false`).
+    async fn owns_doing_task(name: &str) -> bool {
+        let Some(t) = tasks::actor() else {
+            return false;
+        };
+        t.ask(tasks::ListTasks(tasks::TaskFilter {
+            owner: Some(format!("agent:{name}")),
+            state: Some(vec![tasks::TaskState::Doing]),
+            ..Default::default()
+        }))
+        .await
+        .is_ok_and(|l| !l.is_empty())
+    }
+
+    /// `session` holds input queued for its next turn (a user message, a held steer).
+    async fn has_queued_input(session: runtime::SessionId) -> bool {
+        let Ok(Some(agents)) = ActorRef::<agent::Agents>::lookup(agent::AGENT_ACTOR) else {
+            return false;
+        };
+        agents
+            .ask(agent::ListQueued { session })
+            .await
+            .is_ok_and(|q| !q.is_empty())
     }
 
     /// Send the journal-refresh turn to `name`'s idle desk (see [`Self::refresh_journals`]).
@@ -9505,6 +9536,50 @@ pub(crate) mod tests {
                 agents.kill();
                 let _ = std::fs::remove_dir_all(&data);
             }
+        });
+    }
+
+    /// A desk that owns a task in `doing` gets no journal turn even when idle, quiet and due.
+    #[test]
+    fn no_journal_turn_for_a_desk_with_a_doing_task() {
+        with_engine_lock(async {
+            use runtime::Plugin as _;
+            let _guard = RegistryGuard::new(&[
+                agent::AGENT_ACTOR,
+                tasks::TASKS_ACTOR,
+                tasks::activity::ACTIVITY_ACTOR,
+            ]);
+            let (data, agents, r, _) =
+                refresh_rig("refresh-doing", agent::MemoryMode::Log, 25 * HOUR_MS).await;
+            Box::new(tasks::TasksPlugin).start(&r.rt).await.unwrap();
+            let t = tasks::actor().expect("tasks up");
+            let task = ops_task(&t).await;
+            let session = r.desks["ops"].session;
+            t.ask(tasks::CheckoutTask {
+                id: task.id.clone(),
+                session: session.to_string(),
+                actor: "agent:ops".into(),
+            })
+            .await
+            .unwrap();
+            assert_eq!(
+                t.ask(tasks::GetTask(task.id.clone())).await.unwrap().state,
+                tasks::TaskState::Doing
+            );
+            let actor = Roster::spawn(r);
+            tick_and_settle(&actor).await;
+            let tried = actor
+                .ask(Peek(|r: &mut Roster| {
+                    r.refreshing.len() + r.refresh_attempted.len()
+                }))
+                .await
+                .unwrap();
+            assert_eq!(tried, 0, "a doing task holds the refresh");
+            assert_eq!(journal_turns(&agents, session).await, 0);
+            actor.kill();
+            agents.kill();
+            t.kill();
+            let _ = std::fs::remove_dir_all(&data);
         });
     }
 

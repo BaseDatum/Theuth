@@ -115,6 +115,8 @@ export function QueuedChips({ session, onEdit }: { session: string; onEdit: Queu
                 title="Edit"
                 onClick={() => void withdrawInto(api, session, q, onEdit)}
               >
+                {/* The chip's accessible name carries the held state ("Held: <message>"); the visible marker below is aria-hidden. */}
+                {q.held && <span className="sr-only">Held: </span>}
                 {label(q)}
                 {q.defer && <span className="ml-1 text-xs text-fg-tertiary">next turn</span>}
                 {q === lastLive && (
@@ -124,7 +126,11 @@ export function QueuedChips({ session, onEdit }: { session: string; onEdit: Queu
                 )}
               </button>
               {/* Outside the truncating button: a long message never ellipsizes the Held marker away. */}
-              {q.held && <span className="shrink-0 text-xs font-medium text-fg-secondary">Held</span>}
+              {q.held && (
+                <span aria-hidden="true" className="shrink-0 text-xs font-medium text-fg-secondary">
+                  Held
+                </span>
+              )}
               <button
                 type="button"
                 aria-label="Withdraw"
