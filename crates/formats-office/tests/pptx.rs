@@ -293,6 +293,11 @@ fn template_fill_and_placeholders() {
     .unwrap();
     assert!(rep.warnings.is_empty(), "{:?}", rep.warnings);
     let bytes = std::fs::read(&out).unwrap();
+    if let Ok(dir) = std::env::var("OFFICE_EVIDENCE_DIR") {
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::copy(&potx, Path::new(&dir).join("brand.potx")).unwrap();
+        std::fs::copy(&out, Path::new(&dir).join("from-template.pptx")).unwrap();
+    }
     validate(&bytes);
     let s = inspect(&out);
     assert_eq!(s["kind"], "presentation");
