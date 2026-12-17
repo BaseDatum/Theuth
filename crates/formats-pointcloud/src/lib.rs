@@ -1,4 +1,4 @@
-//! Point-cloud formats for theuth: LAS/LAZ, COPC, E57, PLY and PCD.
+//! Point-cloud formats for theuth: LAS/LAZ, COPC, E57, PLY, PCD, and XYZ/PTS text point lists.
 //!
 //! Every reader streams fixed-size chunks into a uniform point model (`model::P`), so inspect, query,
 //! render, convert and diff work the same for each format and never hold a whole cloud in memory
@@ -8,6 +8,7 @@
 mod copc;
 mod model;
 mod ops;
+mod text;
 
 use formats::{Ctx, FmtError, Format, FormatInfo, Op, OpResult, Registry};
 use model::Kind;
@@ -52,7 +53,7 @@ static PLY: FormatInfo = FormatInfo {
     name: "PLY (Polygon File Format / Stanford) point cloud",
     family: "pointcloud",
     extensions: &["ply"],
-    used_for: "Scanner and photogrammetry exports (vertices with colour/normals/scalars); faces are listed but only vertices are used",
+    used_for: "Scanner and photogrammetry exports (vertices with colour/normals/scalars); a PLY with faces is detected as the `ply-mesh` format, but this one still reads its vertices as a cloud",
     ops: OPS,
     convert_to: TARGETS,
 };
@@ -67,14 +68,42 @@ static PCD: FormatInfo = FormatInfo {
     convert_to: TARGETS,
 };
 
+static XYZ: FormatInfo = FormatInfo {
+    id: "xyz",
+    name: "XYZ text point list",
+    family: "pointcloud",
+    extensions: &["xyz", "xyzrgb", "xyzn"],
+    used_for: "Plain-text point exports (x y z [intensity] [r g b] [nx ny nz], space/comma/semicolon separated) from scanners, CloudCompare and MeshLab",
+    ops: OPS,
+    convert_to: TARGETS,
+};
+
+static PTS: FormatInfo = FormatInfo {
+    id: "pts",
+    name: "PTS (Leica text point cloud)",
+    family: "pointcloud",
+    extensions: &["pts"],
+    used_for: "Leica Cyclone / laser-scanner text exports: per-scan point counts, then x y z intensity r g b lines",
+    ops: OPS,
+    convert_to: TARGETS,
+};
+
 struct PointCloudFormat {
     kind: Kind,
     info: &'static FormatInfo,
 }
 
-/// Register LAS/LAZ, COPC, E57, PLY and PCD.
+/// Register LAS/LAZ, COPC, E57, PLY, PCD, XYZ and PTS.
 pub fn register(reg: &mut Registry) {
-    for (kind, info) in [(Kind::Las, &LAS), (Kind::Copc, &COPC), (Kind::E57, &E57), (Kind::Ply, &PLY), (Kind::Pcd, &PCD)] {
+    for (kind, info) in [
+        (Kind::Las, &LAS),
+        (Kind::Copc, &COPC),
+        (Kind::E57, &E57),
+        (Kind::Ply, &PLY),
+        (Kind::Pcd, &PCD),
+        (Kind::Xyz, &XYZ),
+        (Kind::Pts, &PTS),
+    ] {
         reg.add(Box::new(PointCloudFormat { kind, info }));
     }
 }
@@ -186,6 +215,7 @@ impl Format for PointCloudFormat {
             }
             Kind::Ply => sniff_ply(head),
             Kind::Pcd => sniff_pcd(head),
+            Kind::Xyz | Kind::Pts => text::sniff(self.kind, head),
         };
         if s == 0 && by_ext {
             20
@@ -305,6 +335,12 @@ fn detect_kind(path: &Path) -> Option<Kind> {
     }
     if sniff_pcd(&head) > 0 {
         return Some(Kind::Pcd);
+    }
+    if text::sniff(Kind::Pts, &head) > 0 {
+        return Some(Kind::Pts);
+    }
+    if text::sniff(Kind::Xyz, &head) > 0 {
+        return Some(Kind::Xyz);
     }
     None
 }

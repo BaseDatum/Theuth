@@ -41,6 +41,8 @@ pub enum Kind {
     E57,
     Ply,
     Pcd,
+    Xyz,
+    Pts,
 }
 
 impl Kind {
@@ -51,6 +53,8 @@ impl Kind {
             Kind::E57 => "e57",
             Kind::Ply => "ply",
             Kind::Pcd => "pcd",
+            Kind::Xyz => "xyz",
+            Kind::Pts => "pts",
         }
     }
 }
@@ -163,6 +167,7 @@ pub fn open(kind: Kind, path: &Path) -> Result<Cloud, FmtError> {
         Kind::E57 => open_e57(path),
         Kind::Ply => open_ply(path),
         Kind::Pcd => open_pcd(path),
+        Kind::Xyz | Kind::Pts => crate::text::open(kind, path),
     }
 }
 
@@ -174,6 +179,7 @@ pub fn scan(cloud: &Cloud, ctx: &Ctx, f: &mut dyn FnMut(&[P]) -> Result<bool, Fm
         Kind::E57 => scan_e57(&cloud.path, ctx, f),
         Kind::Ply => scan_ply(&cloud.path, ctx, f),
         Kind::Pcd => scan_pcd(cloud, ctx, f),
+        Kind::Xyz | Kind::Pts => crate::text::scan(cloud, ctx, f),
     }
 }
 

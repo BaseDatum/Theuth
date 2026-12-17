@@ -1153,7 +1153,7 @@ fn resolve_up(cloud: &Cloud, args: &Value, lo: [f64; 3], hi: [f64; 3]) -> Result
                 return Ok((false, "z (E57 scan pose places points in the Z-up world frame)"));
             }
         }
-        Kind::Ply | Kind::Pcd => {}
+        Kind::Ply | Kind::Pcd | Kind::Xyz | Kind::Pts => {}
     }
     let e = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
     let horiz = e[0].max(e[1]);
