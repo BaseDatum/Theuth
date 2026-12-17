@@ -9,7 +9,7 @@ use std::path::Path;
 
 use formats::{Ctx, FmtError, Format, FormatInfo, Op, OpResult, Output, Registry};
 use imagecodecs::Kind;
-use imagecodecs::image::{DynamicImage, GenericImageView, imageops::FilterType};
+use imagecodecs::image::{DynamicImage, imageops::FilterType};
 use serde_json::{Value, json};
 
 /// Largest file read whole.

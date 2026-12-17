@@ -13,6 +13,7 @@ serde_json = { workspace = true }
 
 [dev-dependencies]
 tempfile = "3"
+ico = { workspace = true }
 
 [lints]
 workspace = true

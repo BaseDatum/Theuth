@@ -633,8 +633,9 @@ pub fn decode(bytes: &[u8], kind: Kind) -> Result<Decoded, String> {
         Kind::Pfm => {
             let img = pfm::decode(bytes).map_err(named)?;
             let mut info = info;
-            info.color = if img.color().channel_count() == 1 { "L32F".into() } else { "Rgb32F".into() };
-            info.channels = img.color().channel_count();
+            let grey = bytes.starts_with(b"Pf");
+            info.color = if grey { "L32F".into() } else { "Rgb32F".into() };
+            info.channels = if grey { 1 } else { 3 };
             info.bits_per_channel = 32;
             info.float = true;
             let (img, tm) = normalise(img);
