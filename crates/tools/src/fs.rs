@@ -195,7 +195,7 @@ impl Tool for ReadFile {
     type Args = ReadFileArgs;
 
     fn description(&self) -> String {
-        "Read a text file, an image (as a picture you can see) or a document (PDF, Office, ODF, RTF, EPUB, email) as Markdown. Paths are relative to the working directory, `~` is not expanded. An image (PNG, JPEG, GIF or WebP, detected from its bytes) comes back as a picture you can look at, with the one-line header `[read_file <path>: image/png W×H, N kB]` (`; scaled to W×H` when it was downscaled to fit); `offset`/`limit`/`tail`/`ranges`/`outline` are refused for an image. A text-only model gets a description from the vision fallback model instead, or a note that nobody has looked at it. A document is rendered from PDF / Word / PowerPoint / Excel / ODF / RTF / EPUB / email (.eml, .mbox, .msg), with embedded images saved to paths you can read with `read_file`. For text, line 1 is always a header `[read_file <path>: N lines, B bytes, @<id>; showing lines a–b]`, then each line as `N<tab>text` (`cat -n`) — strip the `N<tab>` prefix before reusing text in `edit`/`write_file`, or pass `numbers=false` for raw text. `@<id>` names this read's snapshot: line refs take it (`path#L40-L52@<id>` in move_text, copy_text, clip; `L40-L52@<id>` in edit's `range` and indent), and they keep pointing at the same lines after your own later edits elsewhere in the file (documents and files over 4 MiB get no id). By default the first 2000 lines are shown and a `[read_file: N more lines …]` footer names the rest; select with `offset`/`limit` (1-based line window), `tail=N` (last N lines), `ranges=[[a,b],…]` (several windows, each under an `@@ lines a–b @@` line), or `outline=true` for the code_outline symbol view of an indexed source file. Lines over 2000 chars are cut with ` …[+K chars]` and output is hard-capped at 64 KiB; both are noted in the header. Never write a read result back as file content: the header, numbers and cut markers are not the file's text.".into()
+        "Read a text file, an image (as a picture you can see) or a document (PDF, Office, ODF, RTF, EPUB, email) as Markdown. Paths are relative to the working directory, `~` is not expanded. An image (PNG, JPEG, GIF or WebP, detected from its bytes; JPEG XL, JPEG 2000, AVIF, PSD/PSB composites and DDS/KTX/KTX2/Basis textures are decoded to PNG first, with a second line `[decoded from <codec> …]`) comes back as a picture you can look at, with the one-line header `[read_file <path>: image/png W×H, N kB]` (`; scaled to W×H` when it was downscaled to fit); `offset`/`limit`/`tail`/`ranges`/`outline` are refused for an image. A text-only model gets a description from the vision fallback model instead, or a note that nobody has looked at it. A document is rendered from PDF / Word / PowerPoint / Excel / ODF / RTF / EPUB / email (.eml, .mbox, .msg), with embedded images saved to paths you can read with `read_file`. For text, line 1 is always a header `[read_file <path>: N lines, B bytes, @<id>; showing lines a–b]`, then each line as `N<tab>text` (`cat -n`) — strip the `N<tab>` prefix before reusing text in `edit`/`write_file`, or pass `numbers=false` for raw text. `@<id>` names this read's snapshot: line refs take it (`path#L40-L52@<id>` in move_text, copy_text, clip; `L40-L52@<id>` in edit's `range` and indent), and they keep pointing at the same lines after your own later edits elsewhere in the file (documents and files over 4 MiB get no id). By default the first 2000 lines are shown and a `[read_file: N more lines …]` footer names the rest; select with `offset`/`limit` (1-based line window), `tail=N` (last N lines), `ranges=[[a,b],…]` (several windows, each under an `@@ lines a–b @@` line), or `outline=true` for the code_outline symbol view of an indexed source file. Lines over 2000 chars are cut with ` …[+K chars]` and output is hard-capped at 64 KiB; both are noted in the header. Never write a read result back as file content: the header, numbers and cut markers are not the file's text.".into()
     }
 
     async fn call(&self, a: ReadFileArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
@@ -205,6 +205,9 @@ impl Tool for ReadFile {
         let bytes = read_bounded(&path, &shown, READ_MAX).await?;
         if crate::images::sniff(&bytes).is_some() {
             return read_image(&shown, bytes, &a, &cx).await;
+        }
+        if let Some(kind) = imagecodecs_modern::sniff(&bytes) {
+            return read_decoded(&shown, bytes, kind, &a, &cx).await;
         }
         if let Some(kind) = crate::images::unsupported_kind(&bytes) {
             anyhow::bail!(
@@ -279,6 +282,37 @@ async fn read_image(
         crate::images::tool_output("read_file", &shown, &bytes, &dir)
     })
     .await?
+}
+
+/// `read_file` on a JPEG XL / JPEG 2000 / AVIF / PSD / GPU texture (detected by
+/// magic bytes): decoded to PNG by `imagecodecs-modern` (PSD = the stored
+/// composite, texture = mip 0), then attached like any picture; a second line
+/// names the source codec and what the picture shows.
+async fn read_decoded(
+    shown: &str,
+    bytes: Vec<u8>,
+    kind: imagecodecs_modern::Kind,
+    a: &ReadFileArgs,
+    cx: &ToolCx,
+) -> anyhow::Result<ToolOutput> {
+    let len = bytes.len() as u64;
+    let (png, notes) = tokio::task::spawn_blocking(move || {
+        imagecodecs_modern::to_png(&bytes, kind).map(|(png, d)| (png, d.notes))
+    })
+    .await?
+    .map_err(|e| anyhow::anyhow!("{shown}: {} image: {e}", kind.name()))?;
+    let mut out = read_image(shown, png, a, cx).await?;
+    out.content.push_str(&format!(
+        "\n[decoded from {} ({})",
+        kind.name(),
+        platform::fmt::bytes(len)
+    ));
+    for n in notes {
+        out.content.push_str("; ");
+        out.content.push_str(&n);
+    }
+    out.content.push(']');
+    Ok(out)
 }
 
 /// Cache root for images extracted by `read_file` / [`text_of`]: prefers the
@@ -1426,6 +1460,50 @@ mod tests {
                 p.display()
             )
         );
+    }
+
+    /// A modern codec (here JPEG XL and a PSD named `.bin`) is detected by its
+    /// bytes, decoded to a PNG picture, and the header gains a line naming the
+    /// source codec; a corrupt one is a one-line error, never bytes.
+    #[tokio::test]
+    async fn read_modern_codec_attaches_a_decoded_png() {
+        let dir = crate::test_dir("read-modern-codec");
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../imagecodecs-modern/tests/fixtures");
+        let jxl = std::fs::read(fixtures.join("grad.jxl")).unwrap();
+        let p = dir.path().join("grad.jxl");
+        std::fs::write(&p, &jxl).unwrap();
+        let out = Tool::call(&ReadFile, args(&p, None, None), cx())
+            .await
+            .unwrap();
+        let header = format!("[read_file {}: image/png 64\u{d7}48, ", p.display());
+        assert!(out.content.starts_with(&header), "{}", out.content);
+        assert!(
+            out.content.ends_with(&format!(
+                "\n[decoded from JPEG XL ({})]",
+                platform::fmt::bytes(jxl.len() as u64)
+            )),
+            "{}",
+            out.content
+        );
+        assert_eq!(image::image_dimensions(&out.files[0]).unwrap(), (64, 48));
+
+        let p = dir.path().join("layers.bin");
+        std::fs::copy(fixtures.join("grad-layers.psd"), &p).unwrap();
+        let out = Tool::call(&ReadFile, args(&p, None, None), cx())
+            .await
+            .unwrap();
+        assert!(
+            out.content.contains("[decoded from PSD (")
+                && out.content.contains("stored composite of 2 layers"),
+            "{}",
+            out.content
+        );
+
+        let p = dir.path().join("broken.jxl");
+        std::fs::write(&p, &jxl[..jxl.len() / 3]).unwrap();
+        let e = read_err(args(&p, None, None)).await;
+        assert!(e.starts_with(&format!("{}: JPEG XL image: ", p.display())), "{e}");
     }
 
     #[tokio::test]

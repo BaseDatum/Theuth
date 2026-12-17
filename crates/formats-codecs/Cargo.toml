@@ -1,0 +1,19 @@
+[package]
+name = "formats-codecs"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Modern and layered image codecs for the formats registry: JPEG XL, JPEG 2000, AVIF, PSD/PSB (layer table + composite), GPU textures (DDS, KTX, KTX2, Basis)"
+
+[dependencies]
+formats = { path = "../formats" }
+imagecodecs-modern = { workspace = true }
+image = { workspace = true, features = ["png", "jpeg"] }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

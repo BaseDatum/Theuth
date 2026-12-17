@@ -1,0 +1,24 @@
+[package]
+name = "imagecodecs-modern"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Pure-Rust decoders for modern and layered image codecs (JPEG XL, JPEG 2000, AVIF, PSD/PSB, KTX/KTX2/Basis/DDS GPU textures) to RGBA8, shared by read_file and the formats registry"
+
+[dependencies]
+image = { workspace = true, features = ["png", "jpeg"] }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+jxl-oxide = { version = "0.12.6", default-features = false }
+hayro-jpeg2000 = { version = "0.6.0", default-features = false, features = ["std", "simd", "image"] }
+avif-decode = { version = "3.0.0", default-features = false }
+avif-parse = "2.1.0"
+ktx2 = "0.5.0"
+texture2ddecoder = "0.1.2"
+basisu = "0.1.1"
+ruzstd = "0.9"
+flate2 = { workspace = true }
+
+[lints]
+workspace = true

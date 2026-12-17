@@ -540,6 +540,9 @@ formats-data = { path = "crates/formats-data" }
 formats-firmware = { path = "crates/formats-firmware" }
 formats-netcap = { path = "crates/formats-netcap" }
 formats-can = { path = "crates/formats-can" }
+formats-codecs = { path = "crates/formats-codecs" }
+# Modern/layered image decoders (JPEG XL, JPEG 2000, AVIF, PSD, GPU textures) shared by read_file and formats-codecs.
+imagecodecs-modern = { path = "crates/imagecodecs-modern" }
 formats-testdata = { path = "crates/formats-testdata" }
 formats-sched = { path = "crates/formats-sched" }
 formats-plant = { path = "crates/formats-plant" }

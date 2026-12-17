@@ -52,6 +52,7 @@ thiserror = { workspace = true }
 regex = { workspace = true }
 jsonschema = { workspace = true }
 image = { workspace = true, features = ["jpeg", "gif", "webp"] }
+imagecodecs-modern = { workspace = true }  # read_file: JPEG XL, JPEG 2000, AVIF, PSD, GPU textures → PNG
 base64 = { workspace = true }
 ec4rs = { workspace = true }  # 193 §3 .editorconfig
 zstd = { workspace = true }
