@@ -56,6 +56,8 @@ COPY crates/pqsig ./crates/pqsig
 RUN sed -i 's|members = \["crates/\*"\]|members = ["crates/relay", "crates/platform", "crates/pqsig"]|' Cargo.toml \
  && sed -i '/^\[patch\.crates-io\]/,$d' Cargo.toml
 ENV RUSTFLAGS="-C target-feature=+crt-static"
+# The release profile's line tables only feed the desktop/CLI debug files; the relay ships stripped without them.
+ENV CARGO_PROFILE_RELEASE_DEBUG=0
 # Cache ids are per-platform: buildx runs amd64+arm64 in parallel and a shared
 # registry cache races on `.cargo-ok` (`File exists`).
 RUN --mount=type=cache,id=theuth-relay-cargo-registry-${TARGETPLATFORM},target=/usr/local/cargo/registry \

@@ -14,6 +14,7 @@ mod secret_cli;
 mod service;
 mod startup_dag;
 mod subsystems;
+mod symbolicate;
 mod tx_cli;
 mod vault_cli;
 #[cfg(test)]
@@ -1810,6 +1811,13 @@ fn runtime_worker_threads() -> usize {
 
 fn main() -> anyhow::Result<()> {
     platform::version::set(env!("CARGO_PKG_VERSION"));
+    // Release `t` ships stripped: every panic report ends with what symbolicates its backtrace
+    // (symbolicate.rs). First, so the worker's and the engine's hooks, which wrap it, keep it.
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        default_hook(info);
+        eprintln!("{}", symbolicate::note());
+    }));
     // Before clap, tokio, logging or anything that could touch stdout: the
     // worker's stdout is the protocol channel (08 §9).
     if std::env::args().nth(1).as_deref() == Some("subprocess") {
@@ -2250,7 +2258,7 @@ async fn run() -> anyhow::Result<()> {
     // A panic's message goes to stderr, which the TUI owns in raw mode: log it too.
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        tracing::error!("panic: {info}");
+        tracing::error!("panic: {info} ({})", symbolicate::note());
         default_hook(info);
     }));
 

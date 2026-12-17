@@ -17,6 +17,8 @@
 #      the app-parser stub is plain Mach-O (no JIT, no entitlements); check_sidecar again on
 #      the signed sidecar (library validation must still load the system Swift runtime)
 #   5. hdiutil DMG (after signing — Tauri's dmg target would snapshot pre-signature)
+#      + the dSYMs of the stripped binaries (UUIDs checked against the signed app) →
+#        target/release/dist-debug/theuth_<ver>_macos-aarch64-debug.tar.gz (GitHub Release only)
 #
 # Arm64-only: built on/for the host. Universal binaries are out of scope.
 #
@@ -190,6 +192,27 @@ hdiutil create -volname "theuth" -srcfolder "$STAGING" -ov -format UDZO "$DMG" >
 if [[ "$IDENTITY" != "-" ]]; then
   codesign --force $TIMESTAMP_FLAG --sign "$IDENTITY" "$DMG"
 fi
+
+# Cargo.toml [profile.release]: rustc ran dsymutil (split-debuginfo = "packed") before it stripped each
+# binary, so its dSYM holds the line tables and symbols the shipped copy lacks; codesign keeps the UUID.
+DEBUG_TGZ="target/release/dist-debug/theuth_${VERSION}_macos-aarch64-debug.tar.gz"
+echo "==> [5/5] debug info → $DEBUG_TGZ (GitHub Release only; docs/update-setup.md §10)"
+dsym_matches() { # <shipped binary> <dSYM>
+  local want got
+  [[ -d "$2" ]] || { echo "error: $2 not produced (Cargo.toml [profile.release] split-debuginfo = \"packed\")" >&2; exit 1; }
+  want="$(xcrun dwarfdump --uuid "$1" | awk '{print $2}')"
+  got="$(xcrun dwarfdump --uuid "$2" | awk '{print $2}')"
+  [[ -n "$want" && "$want" == "$got" ]] || { echo "error: $2 (UUID $got) does not match $1 (UUID $want)" >&2; exit 1; }
+  echo "    $(basename "$1"): $(stat -f %z "$1") bytes shipped, UUID $want; $(du -skL "$2" | cut -f1) KiB $2"
+}
+dsym_matches "$APP/Contents/MacOS/t" target/release/t.dSYM
+dsym_matches "$APP/Contents/MacOS/theuth-desktop" target/release/theuth-desktop.dSYM
+dsym_matches "$APP/Contents/MacOS/$HELPER" target/release/theuth-app-parser-stub.dSYM
+mkdir -p "$(dirname "$DEBUG_TGZ")"
+rm -f "$DEBUG_TGZ"
+# Cargo's target/release/<bin>.dSYM is a symlink into deps/: -h archives what it points at.
+COPYFILE_DISABLE=1 tar --no-xattrs -h -czf "$DEBUG_TGZ" -C target/release t.dSYM theuth-desktop.dSYM theuth-app-parser-stub.dSYM
+ls -l "$DEBUG_TGZ"
 
 echo
 echo "done:"

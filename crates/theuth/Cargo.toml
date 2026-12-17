@@ -102,6 +102,9 @@ mcp-server = { workspace = true }  # 158 §12: the HTTP MCP server's boot hook +
 schemars = { workspace = true }
 serde = { workspace = true }
 
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }  # symbolicate.rs: dladdr for the image base a panic report prints
+
 [dev-dependencies]
 tempfile = "3"
 

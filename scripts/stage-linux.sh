@@ -4,7 +4,9 @@
 # Pipeline (run once per arch, on a box of that arch — never QEMU):
 #   1. docker build -f deploy/update/Dockerfile --output type=local  → target/linux-out/{t,theuth-app-parser-<hash>}
 #      THEUTH_LINUX_NATIVE=1: no Docker — cargo build --release -p theuth + the bun app parser helper on this
-#      Linux host (scripts/build-remote.sh on the Ubuntu 24.04 build host), same two files in target/linux-out
+#      Linux host (scripts/build-remote.sh on the Ubuntu 24.04 build host), same two files in target/linux-out,
+#      stripped; their debug info → target/release/dist-debug/theuth_<ver>_linux-<arch>-debug.tar.gz
+#      (scripts/lib/split-debug.sh; the Docker build ships stripped without debug files)
 #   2. tar → target/release/dist/theuth_<ver>_linux-<arch>.tar.gz  (entries `t` + the helper, unsigned)
 #   3. aws s3 cp → s3://$THEUTH_S3_BUCKET/staging/<ver>/  (private; release-s3.sh signs, publishes, deletes)
 #
@@ -40,6 +42,10 @@ command -v jq >/dev/null 2>&1 || { echo "error: jq required" >&2; exit 1; }
 
 # shellcheck source=lib/s3-env.sh
 source "$ROOT/scripts/lib/s3-env.sh"   # ENDPOINT, s3_export_aws_env, s3_have_creds
+# shellcheck source=lib/common.sh
+source "$ROOT/scripts/lib/common.sh"   # size_of
+# shellcheck source=lib/split-debug.sh
+source "$ROOT/scripts/lib/split-debug.sh"   # strip off for the native build; split_debug, pack_debug
 BUCKET="${THEUTH_S3_BUCKET:-theuth}"
 DRY_RUN="${THEUTH_S3_DRY_RUN:-0}"
 s3_export_aws_env
@@ -63,8 +69,9 @@ if [[ "$NATIVE" == "1" ]]; then
   [[ "$(target/release/t --version 2>&1)" == *"$VERSION"* ]] || { echo "error: target/release/t --version did not print $VERSION" >&2; exit 1; }
   build_helper
   mkdir -p "$OUT"
-  install -m 755 target/release/t "$OUT/t"
-  install -m 755 "$HELPER_SRC" "$OUT/$HELPER"
+  split_debug target/release/t "$OUT/t"
+  split_debug "$HELPER_SRC" "$OUT/$HELPER"
+  pack_debug "$VERSION" "$ARCH"
 else
   echo "==> [1/3] docker build (native, linux-$ARCH)"
   docker build -f deploy/update/Dockerfile --output "type=local,dest=$OUT" .

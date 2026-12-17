@@ -19,6 +19,11 @@ for CI (see "Two ways to publish").
 Without `HOMEBREW_TAP_TOKEN` or `HOMEBREW_TAP_SSH_KEY` the CI job still
 publishes to S3 and GitHub but skips the tap bump; set one of them (§4).
 
+The lite `t` builds in its own jobs (`build-lite`: macOS aarch64, Linux x86_64 and aarch64), in parallel
+with the full builds from the start. Running the workflow by hand with `dry_run` builds and packages
+everything (artifacts included) and publishes nothing: no S3, Wasabi, tap, GitHub Release, TestFlight,
+or Docker push. Every full build also uploads its debug files (§10).
+
 iOS compile is checked by `just check-ios` locally, in eng-lead's batch gate and before every merge push touching crates/, and in CI (`.github/workflows/check-ios.yml`) on push to `main` and on PRs.
 
 Clients read the release manifest from the first endpoint that answers, in
@@ -467,3 +472,57 @@ current stable release.
 just dev-manifest
 # = curl -s https://s3.rwx.dev/theuth/releases/latest-dev.json | jq .
 ```
+
+## 10. Debug files and symbolicating a panic
+
+Release binaries (`t`, `theuth-desktop`, the app parser stub) ship stripped (root `Cargo.toml`
+`[profile.release]`). Their symbols and line tables (`debug = "line-tables-only"`: function, file and line
+per frame, inlined frames included, no variables) are attached to each GitHub Release, and only there
+(not S3, not Wasabi; in the workflow they are the `debug-<platform>` artifacts). The lite `t` has none.
+
+| Asset | Contents | Made by |
+|---|---|---|
+| `theuth_<ver>_macos-aarch64-debug.tar.gz` | `t.dSYM`, `theuth-desktop.dSYM`, `theuth-app-parser-stub.dSYM`, UUIDs checked against the signed app | `scripts/package-macos.sh` (rustc's dsymutil, `split-debuginfo = "packed"`) |
+| `theuth_<ver>_linux-<arch>-debug.tar.gz` | `t.debug`, `theuth-desktop.debug`, `theuth-app-parser-stub.debug`; each shipped binary carries a `.gnu_debuglink` to its file and a GNU build id | `scripts/lib/split-debug.sh` (objcopy) from `package-linux.sh` / `stage-linux.sh` |
+| `theuth_<ver>_windows-<arch>-debug.zip` | `t.pdb`, `theuth_desktop.pdb`, `theuth_app_parser_stub.pdb` | `scripts/package-windows.ps1` |
+
+A panic report always names its own site (`panicked at crates/…/x.rs:12:5` is compiled into the binary);
+the backtrace frames need the debug files. Every report from `t` ends with a line like
+
+```
+t 2.50.0 macos-aarch64, image base 0x1023f0000: symbolicate RUST_BACKTRACE=full addresses with theuth_2.50.0_macos-aarch64-debug from the GitHub release (docs/update-setup.md §10)
+```
+
+and the engine writes the panic and that line to `~/.theuth/logs/theuth.log.<date>` as well. Ask for the
+report with `RUST_BACKTRACE=full`: the default short backtrace drops the frame addresses, and a stripped
+binary prints no names (`<unknown>`, or `__mh_execute_header` on macOS). The engine inherits the variable
+from whatever starts it: the shell for `t`, `launchctl setenv RUST_BACKTRACE full` before opening the app
+on macOS.
+
+**Reproducible: files beside the binary.** Unpack the archive into the directory of the binary that
+panicked and rerun with `RUST_BACKTRACE=1`: Rust's std picks up `t.dSYM` (macOS, matched by UUID),
+`t.debug` (Linux, by the debuglink) or `t.pdb` (Windows) there and prints names, files and lines itself.
+Do this for a CLI install (`command -v t`), not inside `theuth.app`: a file added to a signed bundle breaks
+its seal.
+
+**Offline, from a report.** Use the archive of the version and platform the report line names, and the
+frame addresses and image base from the report:
+
+```sh
+# macOS: atos takes the image base as the load address
+tar -xzf theuth_<ver>_macos-aarch64-debug.tar.gz
+atos -arch arm64 -o t.dSYM -l <image base> <address>...
+
+# Linux: the binary is position-independent, so subtract the image base
+tar -xzf theuth_<ver>_linux-<arch>-debug.tar.gz
+addr2line -f -C -i -e t.debug "$(printf '%#x' $(( <address> - <image base> )))"
+#   or: llvm-symbolizer --obj=t.debug <address - image base>
+
+# Windows: relative to the image base, with the shipped t.exe (from the CLI zip) and its PDB
+llvm-symbolizer --obj=t.exe --pdb=t.pdb --relative-address <address - image base>
+```
+
+Check that the files belong to the binary first: `dwarfdump --uuid t t.dSYM` (macOS) or
+`readelf -n t t.debug | grep 'Build ID'` (Linux) print the same id for both. The report line comes from
+`t`; a panic in `theuth-desktop` itself prints none, so symbolicate those with the files beside a copy of
+the binary taken out of the app.

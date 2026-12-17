@@ -25,6 +25,7 @@ release-s3.sh. Runs ON the Windows host from the repo root: `just package-window
      currentUser install, WebView2 downloadBootstrapper)
   5. target/release/dist/theuth_<ver>_windows-<arch>-setup.exe
   6. target/release/dist/theuth_<ver>_windows-<arch>.zip = exactly t.exe + the app-parser stub exe
+     + their PDBs and theuth-desktop's -> target/release/dist-debug/theuth_<ver>_windows-<arch>-debug.zip
 
 Unsigned: no Authenticode on the exes or the installer. The updater signature (.sig) is made by
 release-s3.sh on the Mac (cargo tauri signer sign), like the Linux tarballs. Never uploads.
@@ -132,6 +133,8 @@ $BundleDir = Join-Path $Root 'target/release/bundle/nsis'
 $Dist = Join-Path $Root 'target/release/dist'
 $Setup = Join-Path $Dist "theuth_${Version}_windows-${Arch}-setup.exe"
 $Zip = Join-Path $Dist "theuth_${Version}_windows-${Arch}.zip"
+# The PDBs of the shipped exes (GitHub Release only; docs/update-setup.md S10).
+$DebugZip = Join-Path $Root "target/release/dist-debug/theuth_${Version}_windows-${Arch}-debug.zip"
 
 $uiBindings = Join-Path $Desktop 'ui/src/rpc/bindings'
 if ($env:THEUTH_SKIP_TS_BINDINGS -eq '1') {
@@ -150,6 +153,10 @@ if ($env:THEUTH_SKIP_TS_BINDINGS -eq '1') {
     Copy-Item (Join-Path $Root 'bindings/surface-catalog*') $uiBindings
     Copy-Item (Join-Path $Root 'bindings/methods.json') $uiBindings
 }
+
+# Cargo.toml [profile.release] strips; on MSVC that means /DEBUG:NONE, no PDB at all. An MSVC exe carries no
+# symbol table either way, so build with strip off: the exe is the same, and the line tables land in the PDB.
+$env:CARGO_PROFILE_RELEASE_STRIP = 'none'
 
 Write-Host "==> [1/6] building theuth (release, $Triple)"
 Exec 'cargo build --release -p theuth' { cargo build --release -p theuth }
@@ -429,9 +436,17 @@ try { $members = @($archive.Entries | ForEach-Object FullName | Sort-Object) } f
 $expected = @('t.exe', "$Helper.exe") | Sort-Object
 if (($members -join "`n") -ne ($expected -join "`n")) { Fail "$Zip members: $($members -join ', '); expected exactly: $($expected -join ', ')" }
 
+Write-Host "==> [6/6] debug info -> $DebugZip"
+$pdbs = @('t.pdb', 'theuth_desktop.pdb', 'theuth_app_parser_stub.pdb') | ForEach-Object { Join-Path $Root "target/release/$_" }
+foreach ($p in $pdbs) { if (-not (Test-Path $p)) { Fail "$p not produced (strip must stay off for MSVC release builds)" } }
+New-Item -ItemType Directory -Path (Split-Path $DebugZip) -Force | Out-Null
+if (Test-Path $DebugZip) { Remove-Item $DebugZip -Force }
+Compress-Archive -Path $pdbs -DestinationPath $DebugZip -CompressionLevel Optimal
+
 Write-Host ''
 Write-Host 'done:'
-foreach ($f in @($Setup, $Zip)) { Write-Host ("  {0}  {1}" -f (Format-Size (Get-Item $f).Length), $f) }
+foreach ($f in @($Setup, $Zip, $DebugZip)) { Write-Host ("  {0}  {1}" -f (Format-Size (Get-Item $f).Length), $f) }
+foreach ($f in @($T, (Join-Path $Root 'target/release/theuth-desktop.exe'))) { Write-Host ("  {0}  {1}" -f (Format-Size (Get-Item $f).Length), $f) }
 Write-Host "  installer: unsigned NSIS, per-user (%LOCALAPPDATA%\theuth); silent: $($built[0].Name) /S"
 if ($Companion) { Write-Host "  companion: $CompanionExe -> %LOCALAPPDATA%\theuth\companion\ (Run value removed by nsis/hooks.nsh on uninstall)" } else { Write-Host '  companion: not bundled (build.ps1 absent)' }
 Write-Host "  zip: t.exe, $Helper.exe"

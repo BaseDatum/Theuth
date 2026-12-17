@@ -722,17 +722,28 @@ debug = false
 inherits = "dev"
 debug = true
 
+# Release binaries ship stripped; their line tables (file:line for a backtrace) go to a separate file per
+# platform that the release workflow attaches to the GitHub Release as `theuth_<ver>_<platform>-debug.*`
+# (docs/update-setup.md §10). macOS: rustc runs dsymutil (`packed` → `<bin>.dSYM`) and then strips.
+# Linux: rustc's strip would take the DWARF with the symbols, so scripts/lib/split-debug.sh builds with
+# strip off and splits with objcopy. Windows: on MSVC strip means no PDB at all, so
+# scripts/package-windows.ps1 builds with strip off (the exe carries no symbols anyway; the PDB keeps them).
+[profile.release]
+debug = "line-tables-only"
+split-debuginfo = "packed"
+strip = "symbols"
+
 # The microsandbox SDK embeds its 28.5 MB runtime archive as a `const` (`include_bytes!`), which
 # rustc materialises once per codegen unit that touches it: with the default 16 units the release
 # `t` carried four copies (+114 MiB, F6 measured). One unit for that crate = one copy.
 [profile.release.package.microsandbox]
 codegen-units = 1
 
-# The lite `t` (headless nodes, `--no-default-features --features lite -p theuth`): symbols stripped
-# and thin LTO. The full release keeps its symbols for crash symbolication.
+# The lite `t` (headless nodes, `--no-default-features --features lite -p theuth`): stripped like the
+# release, thin LTO, and no line tables (no debug files ship for it).
 [profile.release-lite]
 inherits = "release"
-strip = "symbols"
+debug = false
 lto = "thin"
 
 [profile.release-lite.package.microsandbox]

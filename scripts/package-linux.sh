@@ -5,10 +5,12 @@
 #      + crates/app-parser-stub: cargo build → theuth-app-parser compatibility stub (46 §2.1; the parser
 #        runs in-process, apps-inproc-as-built-P1.md; scripts/app-parser-env.sh); the documents helper is
 #        compiled into `t` (crates/js-runtime)
-#   2. stage both as externalBin: binaries/t-<triple>, binaries/theuth-app-parser-<hash>-<triple>
-#      (the stub must sit beside `t`, so it rides the same mechanism)
-#   3. cargo tauri build --config <inline json>  (targets from tauri.linux.conf.json: deb, rpm, appimage)
-#   4. copy as theuth_<ver>_linux-<arch>.{deb,rpm,AppImage} → target/release/dist
+#   2. stage both as externalBin: binaries/t-<triple> (stripped, scripts/lib/split-debug.sh),
+#      binaries/theuth-app-parser-<hash>-<triple> (the stub must sit beside `t`, so it rides the same mechanism)
+#   3. cargo tauri build --no-bundle, split theuth-desktop's debug info off, cargo tauri bundle
+#      --config <inline json>  (targets from tauri.linux.conf.json: deb, rpm, appimage)
+#   4. copy as theuth_<ver>_linux-<arch>.{deb,rpm,AppImage} → target/release/dist; t.debug + theuth-desktop.debug
+#      → target/release/dist-debug/theuth_<ver>_linux-<arch>-debug.tar.gz (GitHub Release only)
 #   5. aws s3 cp → s3://$THEUTH_S3_BUCKET/staging/<ver>/  (private; release-s3.sh publishes)
 #
 # Native only: run on a box of the target arch; the bundles bind to the host's glibc and
@@ -118,7 +120,9 @@ DIST="target/release/dist"
 # shellcheck source=lib/s3-env.sh
 source "$ROOT/scripts/lib/s3-env.sh"   # ENDPOINT, s3_export_aws_env, s3_have_creds
 # shellcheck source=lib/common.sh
-source "$ROOT/scripts/lib/common.sh"   # need
+source "$ROOT/scripts/lib/common.sh"   # need, size_of
+# shellcheck source=lib/split-debug.sh
+source "$ROOT/scripts/lib/split-debug.sh"   # strip off for the build; split_debug, pack_debug
 BUCKET="${THEUTH_S3_BUCKET:-theuth}"
 DRY_RUN="${THEUTH_S3_DRY_RUN:-0}"
 DEST="s3://${BUCKET}/staging/${VERSION}/"
@@ -141,8 +145,8 @@ build_helper
 echo "==> [2/5] staging sidecars (t, $HELPER)"
 mkdir -p crates/desktop/binaries
 rm -f crates/desktop/binaries/theuth-app-parser-*
-cp target/release/t "crates/desktop/binaries/t-$HOST_TRIPLE"
-cp "$HELPER_SRC" "crates/desktop/binaries/$HELPER-$HOST_TRIPLE"
+split_debug target/release/t "crates/desktop/binaries/t-$HOST_TRIPLE"
+split_debug "$HELPER_SRC" "crates/desktop/binaries/$HELPER-$HOST_TRIPLE"
 
 echo "==> [3/5] tauri build (deb, rpm, appimage)"
 if [[ "${THEUTH_SKIP_BUN_INSTALL:-0}" != "1" ]]; then
@@ -163,7 +167,10 @@ if [[ $rc -ne 0 && -z "$out" ]]; then exit 0; fi
 printf '%s\n' "$out"; exit $rc
 SH
 chmod +x "$LDD_SHIM/ldd"
-(cd crates/desktop && PATH="$LDD_SHIM:$PATH" TAURI_FRONTEND_PATH=ui cargo tauri build --config "$BUNDLE_CONF")
+# Bundled in a second step so theuth-desktop ships stripped: its debug info is split off in between.
+(cd crates/desktop && TAURI_FRONTEND_PATH=ui cargo tauri build --no-bundle --config "$BUNDLE_CONF")
+split_debug target/release/theuth-desktop target/release/theuth-desktop
+(cd crates/desktop && PATH="$LDD_SHIM:$PATH" TAURI_FRONTEND_PATH=ui cargo tauri bundle --config "$BUNDLE_CONF")
 rm -rf "$LDD_SHIM"
 
 echo "==> [4/5] → $DIST"
@@ -182,6 +189,7 @@ for src in "$DEB" "$RPM" "$APPIMAGE"; do
   cp -f "$src" "$dst"
   OUT+=("$dst")
 done
+pack_debug "$VERSION" "$ARCH"
 # The deb must carry the sidecar and the helper in /usr/bin (`t` looks for it beside itself).
 listed="$(dpkg-deb -c "$DEB" | awk '{print $6}' | sed 's|^\./||' | sort)"
 for f in usr/bin/t "usr/bin/$HELPER" usr/bin/theuth-desktop; do

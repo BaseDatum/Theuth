@@ -7,10 +7,14 @@
 #   4. Windows x86_64      (x86_64-pc-windows-msvc) on windows-latest
 #   5. Windows ARM64       (aarch64-pc-windows-msvc) on windows-11-arm
 #   6. iOS/iPadOS          (aarch64-apple-ios signed IPA) on macos-26 (`build-ios`)
-# Every native build and the Docker image build wait on `ui-chunk-sweep` (imports each built UI chunk in a fresh Chrome page).
+# plus the lite `t` (macOS aarch64, Linux x86_64/aarch64) on its own runners (`build-lite`), from the start.
+# Every native full build and the Docker image build wait on `ui-chunk-sweep` (imports each built UI chunk in a fresh Chrome page).
+# Each full build also uploads its split debug info (`debug-<platform>` artifact → GitHub Release asset
+# `theuth_<ver>_<platform>-debug.tar.gz|zip`; docs/update-setup.md §10 symbolicates a panic with it).
 # Once all builds succeed, two publish jobs run in parallel:
 #   - `publish`     (sign, S3, Wasabi, Homebrew tap, GitHub Release)
 #   - `publish-ios` (upload prebuilt `ios-ipa` artifact to App Store Connect / TestFlight)
+# `dry_run` (dispatch only) builds everything and publishes nothing: no publish, TestFlight, or image push.
 #
 # Note: Intel macOS (x86_64-apple-darwin) is intentionally skipped — it is hard incompatible with
 # `microsandbox` 0.7.13, `mlx-sys`, the `sandbox` preflight, and the SwiftPM macOS companion.
@@ -87,6 +91,10 @@ on:
         description: 'Only prepare and the iOS/TestFlight job (skip native, Docker, and publish)'
         type: boolean
         default: false
+      dry_run:
+        description: 'Build and package everything, publish nothing (skips publish: S3, Wasabi, tap, GitHub Release; TestFlight; Docker pushes)'
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -99,7 +107,6 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: '0'
-  CARGO_PROFILE_RELEASE_DEBUG: '0'
   BUN_VERSION: '1.4.5'
   SCCACHE_VERSION: '0.20.1'
   SCCACHE_BUCKET: ${{ vars.WASABI_CACHE_BUCKET || 'theuth-build-cache' }}
@@ -452,7 +459,7 @@ jobs:
           xcodebuild -version
 
       # The hosted macOS image carries several Xcodes, Android, .NET and toolcache SDKs this job never uses;
-      # the full release profile plus the lite profile need the room (v2.49.1 ran out of disk).
+      # the release profile with its line tables and dSYMs needs the room (v2.49.1 ran out of disk).
       - name: Free disk space on macOS runner
         run: |
           set -uo pipefail
@@ -657,24 +664,13 @@ jobs:
           WASABI_CACHE_BUCKET: ${{ vars.WASABI_CACHE_BUCKET || 'theuth-build-cache' }}
         run: ./scripts/ci-target-cache.sh save macos-aarch64 target/release
 
-      # The lite build writes a second full profile (target/release-lite); on the hosted runner's disk that
-      # does not fit beside the full release profile (v2.49.1: "No space left on device"). The full app is
-      # packaged and its target/ cache saved by now, and later steps read only target/release/dist and the
-      # top-level app-parser stub, so drop the intermediates first.
-      - name: Free target/release build intermediates before the lite build
-        run: |
-          set -euo pipefail
-          df -h .
-          du -sh target/release target/release-lite 2>/dev/null || true
-          rm -rf target/release/deps target/release/build target/release/incremental target/release/.fingerprint
-          df -h .
-
-      # The lite `t` (headless: desktop-only subsystems compiled out, stripped, thin LTO) as its own CLI
-      # tarball; release-s3.sh publishes it under `cli-lite-macos-aarch64`.
-      - name: Build and package macOS lite CLI tarball
-        env:
-          THEUTH_SIGN_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-        run: ./scripts/package-lite.sh
+      - name: Upload macOS debug info (dSYMs)
+        uses: actions/upload-artifact@v7
+        with:
+          name: debug-macos-aarch64
+          path: target/release/dist-debug/theuth_${{ needs.prepare.outputs.version }}_macos-aarch64-debug.tar.gz
+          if-no-files-found: error
+          retention-days: 5
 
       - name: Show sccache stats
         if: always()
@@ -694,7 +690,6 @@ jobs:
             target/release/dist/theuth_${{ needs.prepare.outputs.version }}_macos-aarch64.dmg
             target/release/dist/theuth_${{ needs.prepare.outputs.version }}_macos-aarch64.app.tar.gz
             target/release/dist/theuth_${{ needs.prepare.outputs.version }}_macos-aarch64.tar.gz
-            target/release/dist/theuth_${{ needs.prepare.outputs.version }}_lite-macos-aarch64.tar.gz
           if-no-files-found: error
           retention-days: 5
 
@@ -839,6 +834,10 @@ jobs:
           ./scripts/package-linux.sh
           ./scripts/stage-linux.sh
 
+      - name: Show sccache stats
+        if: always()
+        run: sccache --show-stats || true
+
       - name: Save pruned target/ cache (Wasabi S3)
         if: always()
         env:
@@ -848,26 +847,6 @@ jobs:
           WASABI_S3_REGION: ${{ vars.WASABI_S3_REGION || 'us-central-1' }}
           WASABI_CACHE_BUCKET: ${{ vars.WASABI_CACHE_BUCKET || 'theuth-build-cache' }}
         run: ./scripts/ci-target-cache.sh save "linux-${{ matrix.arch }}" target/release
-
-      # The lite build writes a second full profile (target/release-lite); on the hosted runner's disk that
-      # does not fit beside the full release profile (v2.49.1: "No space left on device"). The full app is
-      # packaged and its target/ cache saved by now, and later steps read only target/release/dist and the
-      # top-level app-parser stub, so drop the intermediates first.
-      - name: Free target/release build intermediates before the lite build
-        run: |
-          set -euo pipefail
-          df -h .
-          du -sh target/release target/release-lite 2>/dev/null || true
-          rm -rf target/release/deps target/release/build target/release/incremental target/release/.fingerprint
-          df -h .
-
-      # The lite `t` for headless nodes (`cli-lite-linux-<arch>`; `THEUTH_FLAVOR=lite theuth-install.sh`).
-      - name: Build and package Linux lite CLI tarball
-        run: ./scripts/package-lite.sh
-
-      - name: Show sccache stats
-        if: always()
-        run: sccache --show-stats || true
 
       - name: Smoke-test Linux CLI tarball in clean ubuntu:24.04 container
         env:
@@ -892,17 +871,15 @@ jobs:
           [[ "$OUT" == *"$VERSION"* ]] || { echo "::error::t --version did not print $VERSION"; exit 1; }
           grep -qxF "$HELPER_HASH" <<<"$OUT" || { echo "::error::t --app-parser-hash did not print $HELPER_HASH"; exit 1; }
           [[ "$OUT" == *"theuth-app-parser $HELPER_HASH"* ]] || { echo "::error::$HELPER --version did not print expected hash"; exit 1; }
+          ls -l "target/release/dist/$TGZ"
 
-          LITE="theuth_${VERSION}_lite-linux-${ARCH}.tar.gz"
-          LISTED="$(tar -tzf "target/release/dist/$LITE" | sed 's|^\./||' | sort | tr '\n' ' ')"
-          [[ "$LISTED" == "t $HELPER " ]] || { echo "::error::$LITE lists '$LISTED', expected 't $HELPER'"; exit 1; }
-          OUT="$(docker run --rm --platform "$DOCKER_PLATFORM" \
-            -v "$PWD/target/release/dist/$LITE:/tmp/t.tgz:ro" ubuntu:24.04 \
-            sh -c "${SMOKE_DEPS}tar -xzf /tmp/t.tgz -C /tmp && /tmp/t --version && /tmp/t --app-parser-hash")"
-          echo "$OUT"
-          [[ "$OUT" == *"$VERSION"* ]] || { echo "::error::lite t --version did not print $VERSION"; exit 1; }
-          grep -qxF "$HELPER_HASH" <<<"$OUT" || { echo "::error::lite t --app-parser-hash did not print $HELPER_HASH"; exit 1; }
-          ls -l "target/release/dist/theuth_${VERSION}_linux-${ARCH}.tar.gz" "target/release/dist/$LITE"
+      - name: Upload Linux debug info
+        uses: actions/upload-artifact@v7
+        with:
+          name: debug-linux-${{ matrix.arch }}
+          path: target/release/dist-debug/theuth_${{ needs.prepare.outputs.version }}_linux-${{ matrix.arch }}-debug.tar.gz
+          if-no-files-found: error
+          retention-days: 5
 
       - name: Upload Linux release artifacts
         uses: actions/upload-artifact@v7
@@ -910,7 +887,6 @@ jobs:
           name: dist-linux-${{ matrix.arch }}
           path: |
             target/release/dist/theuth_${{ needs.prepare.outputs.version }}_linux-${{ matrix.arch }}.tar.gz
-            target/release/dist/theuth_${{ needs.prepare.outputs.version }}_lite-linux-${{ matrix.arch }}.tar.gz
             target/release/dist/theuth_${{ needs.prepare.outputs.version }}_linux-${{ matrix.arch }}.AppImage
             target/release/dist/theuth_${{ needs.prepare.outputs.version }}_linux-${{ matrix.arch }}.deb
             target/release/dist/theuth_${{ needs.prepare.outputs.version }}_linux-${{ matrix.arch }}.rpm
@@ -1190,6 +1166,259 @@ jobs:
           if-no-files-found: error
           retention-days: 5
 
+      - name: Upload Windows debug info (PDBs)
+        uses: actions/upload-artifact@v7
+        with:
+          name: debug-windows-${{ matrix.arch }}
+          path: target/release/dist-debug/theuth_${{ needs.prepare.outputs.version }}_windows-${{ matrix.arch }}-debug.zip
+          if-no-files-found: error
+          retention-days: 5
+
+  # The lite `t` (scripts/package-lite.sh: headless, desktop-only subsystems compiled out, stripped) on its
+  # own runners from the start: its profile and features share no build output with the full `t`, so
+  # building it after the full packaging in the same job only delayed publish. release-s3.sh publishes
+  # each tarball under `cli-lite-<platform>`. No UI, so no TypeScript bindings and no chunk sweep.
+  build-lite:
+    name: Build lite CLI (${{ matrix.platform }})
+    needs: prepare
+    if: inputs.ios_only != true
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-aarch64
+            runner: macos-26
+          - platform: linux-x86_64
+            runner: ubuntu-24.04
+            docker_platform: linux/amd64
+          - platform: linux-aarch64
+            runner: ubuntu-24.04-arm
+            docker_platform: linux/arm64
+    steps:
+      - name: Free disk space on Linux runner
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/boost /usr/local/share/chromium /usr/local/graalvm /usr/local/.ghcup || true
+          df -h /
+
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.ref }}
+
+      - name: Select latest Xcode
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          LATEST_XCODE="$(ls -d /Applications/Xcode*.app | sort -V | tail -n1)"
+          sudo xcode-select -s "$LATEST_XCODE/Contents/Developer"
+          xcodebuild -version
+
+      # As in build-macos-arm64: the unused Xcodes, Android, .NET and toolcache SDKs off the runner's disk.
+      - name: Free disk space on macOS runner
+        if: runner.os == 'macOS'
+        run: |
+          set -uo pipefail
+          df -h /
+          SELECTED="$(cd "$(xcode-select -p)/../.." && pwd -P)"
+          echo "keeping selected Xcode: $SELECTED"
+          for app in /Applications/Xcode*.app; do
+            [[ -L "$app" ]] && continue
+            [[ "$(cd "$app" && pwd -P)" == "$SELECTED" ]] && continue
+            echo "removing $app"
+            sudo rm -rf "$app" &
+          done
+          sudo rm -rf "$HOME/Library/Android" /usr/local/share/dotnet "$HOME/.dotnet" \
+            /opt/hostedtoolcache/CodeQL /opt/hostedtoolcache/go /opt/hostedtoolcache/PyPy \
+            "$HOME/hostedtoolcache/CodeQL" "$HOME/hostedtoolcache/go" "$HOME/hostedtoolcache/PyPy" &
+          wait
+          xcode-select -p
+          df -h /
+
+      - name: Install Homebrew build tools
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          brew install llvm cmake protobuf jq awscli zstd
+          echo "/opt/homebrew/opt/llvm/bin" >> "$GITHUB_PATH"
+          echo "LIBCLANG_PATH=/opt/homebrew/opt/llvm/lib" >> "$GITHUB_ENV"
+
+      # The full Linux job's list: the lite `t` still links the platform crates (dbus, audio, xcb, ...).
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          PKGS=(
+            curl ca-certificates git build-essential clang cmake llvm libclang-dev pkg-config perl unzip
+            protobuf-compiler
+            libxcb1-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-render0-dev libxcb-randr0-dev
+            libx11-dev libxtst-dev libxdo-dev libxkbcommon-dev
+            libdbus-1-dev
+            libpipewire-0.3-dev libspa-0.2-dev libdrm-dev libgbm-dev libwayland-dev libegl1-mesa-dev libgl-dev
+            libasound2-dev libpulse-dev libudev-dev
+            libssl-dev
+            libcap-ng-dev
+            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+            libwebkit2gtk-4.1-dev libgtk-3-dev
+            file zstd
+          )
+          if [[ "$(uname -m)" == "x86_64" ]]; then
+            PKGS+=(nasm)
+          fi
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends "${PKGS[@]}"
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install just and sccache
+        uses: taiki-e/install-action@v2
+        with:
+          tool: just,sccache@0.21.0
+
+      - name: Cache Cargo registry
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-registry-lite-${{ matrix.platform }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            cargo-registry-lite-${{ matrix.platform }}-
+            cargo-registry-${{ matrix.platform }}-
+
+      # Its own key: the lite profile (target/release-lite) plus the app parser stub (target/release).
+      - name: Restore pruned target/ cache (Wasabi S3)
+        env:
+          WASABI_ACCESS_KEY_ID: ${{ secrets.WASABI_ACCESS_KEY_ID }}
+          WASABI_SECRET_ACCESS_KEY: ${{ secrets.WASABI_SECRET_ACCESS_KEY }}
+          WASABI_S3_ENDPOINT: ${{ vars.WASABI_S3_ENDPOINT || 'https://s3.us-central-1.wasabisys.com' }}
+          WASABI_S3_REGION: ${{ vars.WASABI_S3_REGION || 'us-central-1' }}
+          WASABI_CACHE_BUCKET: ${{ vars.WASABI_CACHE_BUCKET || 'theuth-build-cache' }}
+        run: ./scripts/ci-target-cache.sh restore "lite-${{ matrix.platform }}" target/release-lite target/release
+
+      - name: Start sccache (Wasabi S3)
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.WASABI_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.WASABI_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$AWS_ACCESS_KEY_ID" || -z "$AWS_SECRET_ACCESS_KEY" ]]; then
+            echo "::warning::WASABI_ACCESS_KEY_ID / WASABI_SECRET_ACCESS_KEY not set; building without sccache"
+            exit 0
+          fi
+          if sccache --start-server; then
+            SCCACHE_BIN="$(command -v sccache)"
+            {
+              echo "RUSTC_WRAPPER=$SCCACHE_BIN"
+              echo "CMAKE_C_COMPILER_LAUNCHER=$SCCACHE_BIN"
+              echo "CMAKE_CXX_COMPILER_LAUNCHER=$SCCACHE_BIN"
+            } >> "$GITHUB_ENV"
+          else
+            echo "::warning::sccache failed to connect to Wasabi S3; continuing without sccache"
+          fi
+
+      - name: Cache microsandbox runtime artifacts
+        uses: actions/cache@v6
+        with:
+          path: target/release-lite/.microsandbox-runtime-cache
+          key: lite-${{ matrix.platform }}-runtime-${{ hashFiles('Cargo.lock') }}
+          restore-keys: lite-${{ matrix.platform }}-runtime-
+
+      # package-lite.sh signs `t` and the app parser stub with the Developer ID (hardened runtime), as
+      # package-macos.sh does the full ones; the lite tarball is not notarized (a bare CLI tarball cannot be stapled).
+      - name: Configure ephemeral Apple signing keychain
+        if: runner.os == 'macOS'
+        env:
+          APPLE_SIGNING_CERT_P12: ${{ secrets.APPLE_SIGNING_CERT_P12 }}
+          APPLE_SIGNING_CERT_PASSWORD: ${{ secrets.APPLE_SIGNING_CERT_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          IS_PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$APPLE_SIGNING_CERT_P12" ]]; then
+            if [[ -z "$APPLE_SIGNING_IDENTITY" ]]; then
+              echo "::error::APPLE_SIGNING_IDENTITY secret must be set when APPLE_SIGNING_CERT_P12 is set"
+              exit 1
+            fi
+            KEYCHAIN_PATH="$RUNNER_TEMP/theuth-signing.keychain-db"
+            KEYCHAIN_PASS="$(openssl rand -hex 24)"
+            CERT_PATH="$RUNNER_TEMP/cert.p12"
+            printf '%s' "$APPLE_SIGNING_CERT_P12" | base64 --decode > "$CERT_PATH"
+
+            security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+            security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            security import "$CERT_PATH" -P "$APPLE_SIGNING_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            # shellcheck disable=SC2046
+            security list-keychain -d user -s "$KEYCHAIN_PATH" $(security list-keychains -d user | sed -e 's/"//g')
+            security default-keychain -d user -s "$KEYCHAIN_PATH"
+            rm -f "$CERT_PATH"
+            security find-identity -v -p codesigning "$KEYCHAIN_PATH"
+          elif [[ "$IS_PRERELEASE" == "true" ]]; then
+            echo "::warning::APPLE_SIGNING_CERT_P12 unset; proceeding with ad-hoc signing for prerelease"
+          else
+            echo "::error::APPLE_SIGNING_CERT_P12 secret is required for non-prerelease macOS builds"
+            exit 1
+          fi
+
+      - name: Build and package lite CLI tarball
+        env:
+          THEUTH_SIGN_IDENTITY: ${{ runner.os == 'macOS' && secrets.APPLE_SIGNING_IDENTITY || '' }}
+        run: ./scripts/package-lite.sh
+
+      - name: Show sccache stats
+        if: always()
+        run: sccache --show-stats || true
+
+      - name: Save pruned target/ cache (Wasabi S3)
+        if: always()
+        env:
+          WASABI_ACCESS_KEY_ID: ${{ secrets.WASABI_ACCESS_KEY_ID }}
+          WASABI_SECRET_ACCESS_KEY: ${{ secrets.WASABI_SECRET_ACCESS_KEY }}
+          WASABI_S3_ENDPOINT: ${{ vars.WASABI_S3_ENDPOINT || 'https://s3.us-central-1.wasabisys.com' }}
+          WASABI_S3_REGION: ${{ vars.WASABI_S3_REGION || 'us-central-1' }}
+          WASABI_CACHE_BUCKET: ${{ vars.WASABI_CACHE_BUCKET || 'theuth-build-cache' }}
+        run: ./scripts/ci-target-cache.sh save "lite-${{ matrix.platform }}" target/release-lite target/release
+
+      - name: Clean up signing keychain
+        if: always() && runner.os == 'macOS'
+        run: |
+          security delete-keychain "$RUNNER_TEMP/theuth-signing.keychain-db" 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/cert.p12"
+
+      - name: Smoke-test lite CLI tarball in clean ubuntu:24.04 container
+        if: runner.os == 'Linux'
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          PLATFORM: ${{ matrix.platform }}
+          DOCKER_PLATFORM: ${{ matrix.docker_platform }}
+        run: |
+          set -euo pipefail
+          source scripts/app-parser-env.sh
+          LITE="theuth_${VERSION}_lite-${PLATFORM}.tar.gz"
+          LISTED="$(tar -tzf "target/release/dist/$LITE" | sed 's|^\./||' | sort | tr '\n' ' ')"
+          [[ "$LISTED" == "t $HELPER " ]] || { echo "::error::$LITE lists '$LISTED', expected 't $HELPER'"; exit 1; }
+          SMOKE_DEPS='apt-get update -qq >/dev/null 2>&1 && apt-get install -y -qq --no-install-recommends libgbm1 libwayland-client0 libxcb1 libxkbcommon0 libasound2t64 libpipewire-0.3-0 >/dev/null 2>&1 && '
+          OUT="$(docker run --rm --platform "$DOCKER_PLATFORM" \
+            -v "$PWD/target/release/dist/$LITE:/tmp/t.tgz:ro" ubuntu:24.04 \
+            sh -c "${SMOKE_DEPS}tar -xzf /tmp/t.tgz -C /tmp && /tmp/t --version && /tmp/t --app-parser-hash")"
+          echo "$OUT"
+          [[ "$OUT" == *"$VERSION"* ]] || { echo "::error::lite t --version did not print $VERSION"; exit 1; }
+          grep -qxF "$HELPER_HASH" <<<"$OUT" || { echo "::error::lite t --app-parser-hash did not print $HELPER_HASH"; exit 1; }
+          ls -l "target/release/dist/$LITE"
+
+      - name: Upload lite release artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: dist-lite-${{ matrix.platform }}
+          path: target/release/dist/theuth_${{ needs.prepare.outputs.version }}_lite-${{ matrix.platform }}.tar.gz
+          if-no-files-found: error
+          retention-days: 5
+
   publish:
     name: Sign, Publish S3, Homebrew Tap & GitHub Release
     needs:
@@ -1197,7 +1426,8 @@ jobs:
       - build-macos-arm64
       - build-linux
       - build-windows
-    if: inputs.ios_only != true
+      - build-lite
+    if: inputs.ios_only != true && inputs.dry_run != true
     runs-on: macos-26
     steps:
       - name: Checkout
@@ -1211,6 +1441,15 @@ jobs:
           pattern: dist-*
           merge-multiple: true
           path: target/release/dist
+
+      # Not in dist/: release-s3.sh and mirror-wasabi.sh publish dist/theuth_<ver>_*; the debug files go to
+      # the GitHub Release only.
+      - name: Download split debug info
+        uses: actions/download-artifact@v8
+        with:
+          pattern: debug-*
+          merge-multiple: true
+          path: target/release/dist-debug
 
       - name: Unpack macOS app bundle for release-s3.sh gates 1-3
         env:
@@ -1352,6 +1591,7 @@ jobs:
             NOTICE
             THIRD-PARTY-NOTICES
           )
+          ASSETS+=(target/release/dist-debug/theuth_"${VERSION}"_*-debug.*)
           echo "Uploading ${#ASSETS[@]} release assets to $TAG:"
           printf '  %s\n' "${ASSETS[@]}"
 
@@ -1386,6 +1626,9 @@ jobs:
     needs: [prepare, ui-chunk-sweep]
     if: inputs.skip_ios != true
     runs-on: macos-26
+    # The release profile's line tables only feed the desktop/CLI debug files; Xcode builds the IPA's dSYM.
+    env:
+      CARGO_PROFILE_RELEASE_DEBUG: '0'
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -1588,17 +1831,20 @@ jobs:
       - build-macos-arm64
       - build-linux
       - build-windows
+      - build-lite
     if: |
       always() &&
       needs.prepare.result == 'success' &&
       needs.build-ios.result == 'success' &&
       inputs.skip_ios != true &&
+      inputs.dry_run != true &&
       (
         inputs.ios_only == true ||
         (
           needs.build-macos-arm64.result == 'success' &&
           needs.build-linux.result == 'success' &&
-          needs.build-windows.result == 'success'
+          needs.build-windows.result == 'success' &&
+          needs.build-lite.result == 'success'
         )
       )
     runs-on: macos-26
@@ -1766,7 +2012,7 @@ jobs:
           file: ${{ matrix.file }}
           target: ${{ matrix.target }}
           platforms: linux/amd64,linux/arm64
-          push: true
+          push: ${{ inputs.dry_run != true }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
@@ -1780,7 +2026,7 @@ jobs:
     needs:
       - prepare
       - publish
-    if: inputs.skip_docker != true && inputs.skip_s3 != true && inputs.ios_only != true
+    if: inputs.skip_docker != true && inputs.skip_s3 != true && inputs.ios_only != true && inputs.dry_run != true
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false

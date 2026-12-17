@@ -57,6 +57,9 @@ RUN case "$TARGETARCH" in \
 ENV OPENUI_TELEMETRY_DISABLED=1 DO_NOT_TRACK=1
 
 ENV RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo PATH=/usr/local/cargo/bin:$PATH
+# The release profile's line tables only feed the release debug files (scripts/lib/split-debug.sh); this
+# build ships stripped without them, so it compiles none.
+ENV CARGO_PROFILE_RELEASE_DEBUG=0
 WORKDIR /src
 # Toolchain channel comes from the repo, so this layer only rebuilds when rust-toolchain.toml changes.
 COPY rust-toolchain.toml ./
