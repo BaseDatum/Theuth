@@ -1,0 +1,19 @@
+[package]
+name = "formats-pointcloud"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Point-cloud formats for theuth: LAS/LAZ, E57, PLY, PCD"
+
+[dependencies]
+formats = { path = "../formats" }
+las = { version = "=0.11.3", features = ["laz"] }
+laz = "=0.14.0"
+e57 = "=0.11.15"
+ply-rs-bw = "=4.0.1"
+pcd-rs = "=0.13.0"
+serde_json = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"
