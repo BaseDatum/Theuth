@@ -183,3 +183,11 @@ test('archived subagents leave AgentTree immediately and are dropped by mergeChi
   expect(document.querySelector('a[href="/c/live-child"]')).not.toBeNull()
   expect(Object.keys(useSessions.getState().sessions.root!.children)).toEqual(['live-child'])
 })
+
+test('SubagentRow and AgentTree container constrain width with min-w-0 and overflow-hidden', async () => {
+  await mount()
+  const link = document.querySelector<HTMLAnchorElement>('a[href="/c/child"]')!
+  expect(link.className.split(/\s+/)).toEqual(expect.arrayContaining(['min-w-0', 'overflow-hidden']))
+  const tree = link.closest<HTMLElement>('.flex-col')!
+  expect(tree.className.split(/\s+/)).toContain('min-w-0')
+})

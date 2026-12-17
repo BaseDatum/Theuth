@@ -285,8 +285,8 @@ export function MachineChip({ row, agent, className }: { row: PlacedRow & { epoc
   if (!name) return null
   const home = where.home ? locationName({ engine: where.home }, mesh) : undefined
   return (
-    <span title={`runs on ${name}${home ? ` · record on ${home}` : ''} · epoch ${row?.epoch}`} className={cn(CHIP, className)}>
-      {name}
+    <span title={`runs on ${name}${home ? ` · record on ${home}` : ''} · epoch ${row?.epoch}`} className={cn(CHIP, 'max-w-28 min-w-0', className)}>
+      <span className="truncate">{name}</span>
     </span>
   )
 }
@@ -309,8 +309,8 @@ export function MeshChip({ meshId, className }: { meshId?: string | null; classN
   const name = meshBadgeName(active, engines, meshId)
   if (!name) return null
   return (
-    <span title={`mesh ${name}`} data-mesh-chip="" className={cn(CHIP, className)}>
-      {name}
+    <span title={`mesh ${name}`} data-mesh-chip="" className={cn(CHIP, 'max-w-28 min-w-0', className)}>
+      <span className="truncate">{name}</span>
     </span>
   )
 }
@@ -668,7 +668,7 @@ export const SessionItem = memo(function SessionItem({
       <SessionActivity id={id} here={here} running={running} />
       <SessionPending id={id} />
       <SessionSubagents subagents={subagents} />
-      <span className="truncate">{shown}</span>
+      <span className="min-w-0 truncate">{shown}</span>
       {!showChips && endless && (
         <span role="img" aria-label="Fractal context" className="shrink-0 text-sm leading-4 text-fg-tertiary">
           ∞
@@ -695,7 +695,7 @@ export const SessionItem = memo(function SessionItem({
     )
 
   return (
-    <div className="group/menu-item group/popout-row relative">
+    <div className="group/menu-item group/popout-row relative min-w-0 overflow-x-clip">
       {swipe.dx !== 0 && (
         <div aria-hidden className={cn('absolute inset-0 flex items-center rounded-[10px] px-3', swipe.dx > 0 ? 'justify-start bg-danger-bg text-danger' : 'justify-end bg-warning-bg text-warning')}>
           {swipe.dx > 0 ? <Trash2 className="size-4" /> : <Archive className="size-4" />}
