@@ -411,10 +411,120 @@ pub struct Image {
     pub h: usize,
     pub style: String,
     pub range: Option<(f64, f64)>,
+    /// Vertical exaggeration used for the hillshade.
+    pub z_factor: Option<f64>,
+    /// Pixels (of the sampled grid) drawn as water.
+    pub water_px: usize,
+}
+
+/// Muted blue for flat low water bodies.
+pub const WATER: [f64; 3] = [158.0, 192.0, 214.0];
+
+/// DEM shading options from the op args.
+pub struct Shading {
+    /// `None` = automatic exaggeration so the steepest decile reads at about 30°.
+    pub z_factor: Option<f64>,
+    pub water: bool,
+}
+
+impl Shading {
+    pub fn from_args(args: &Value) -> Result<Self, FmtError> {
+        let water = match args.get("water").and_then(Value::as_str).unwrap_or("auto") {
+            "auto" => true,
+            "off" => false,
+            o => return Err(FmtError::Args(format!("water must be \"auto\" or \"off\", got {o:?}"))),
+        };
+        let z_factor = args.get("z_factor").and_then(Value::as_f64).filter(|z| *z > 0.0);
+        Ok(Self { z_factor, water })
+    }
+}
+
+/// Horn (1981) gradients in z-units per metre; NaN where the centre cell is invalid.
+fn horn(t: &Tif, v: &[f64], w: usize, h: usize, dx: f64, dy: f64) -> (Vec<f64>, Vec<f64>) {
+    let at = |c: isize, r: isize| v[(r.clamp(0, h as isize - 1) as usize) * w + c.clamp(0, w as isize - 1) as usize];
+    let mut gx = vec![f64::NAN; w * h];
+    let mut gy = vec![f64::NAN; w * h];
+    for r in 0..h as isize {
+        for c in 0..w as isize {
+            let z = at(c, r);
+            if !t.valid(z) {
+                continue;
+            }
+            let g = |cc, rr| {
+                let x = at(cc, rr);
+                if t.valid(x) { x } else { z }
+            };
+            // a b c / d e f / g h i (row 0 = north)
+            let (a, b, cc, d, f, gg, hh, i) = (g(c - 1, r - 1), g(c, r - 1), g(c + 1, r - 1), g(c - 1, r), g(c + 1, r), g(c - 1, r + 1), g(c, r + 1), g(c + 1, r + 1));
+            let k = (r as usize) * w + c as usize;
+            gx[k] = ((cc + 2.0 * f + i) - (a + 2.0 * d + gg)) / (8.0 * dx);
+            gy[k] = ((gg + 2.0 * hh + i) - (a + 2.0 * b + cc)) / (8.0 * dy);
+        }
+    }
+    (gx, gy)
+}
+
+/// Large 4-connected regions of zero slope at or near the minimum value.
+fn water_mask(t: &Tif, v: &[f64], (gx, gy): (&[f64], &[f64]), w: usize, h: usize, lo: f64, hi: f64) -> Vec<bool> {
+    let vmin = v.iter().copied().filter(|x| t.valid(*x)).fold(f64::INFINITY, f64::min);
+    let tol = ((hi - lo) * 0.02).max(0.0);
+    let flat: Vec<bool> = (0..w * h).map(|k| t.valid(v[k]) && v[k] <= vmin + tol && gx[k] == 0.0 && gy[k] == 0.0).collect();
+    let min_size = ((w * h) / 200).max(16);
+    let mut out = vec![false; w * h];
+    let mut seen = vec![false; w * h];
+    let mut stack = Vec::new();
+    for start in 0..w * h {
+        if !flat[start] || seen[start] {
+            continue;
+        }
+        let mut comp = Vec::new();
+        seen[start] = true;
+        stack.push(start);
+        while let Some(k) = stack.pop() {
+            comp.push(k);
+            let (r, c) = (k / w, k % w);
+            let mut push = |n: usize| {
+                if flat[n] && !seen[n] {
+                    seen[n] = true;
+                    stack.push(n);
+                }
+            };
+            if c > 0 {
+                push(k - 1);
+            }
+            if c + 1 < w {
+                push(k + 1);
+            }
+            if r > 0 {
+                push(k - w);
+            }
+            if r + 1 < h {
+                push(k + w);
+            }
+        }
+        if comp.len() >= min_size {
+            for k in comp {
+                out[k] = true;
+            }
+        }
+    }
+    // Shore cells at water level whose 3×3 window touches land have a slope; take them in when they border water.
+    (0..w * h)
+        .map(|k| {
+            if out[k] {
+                return true;
+            }
+            if !(t.valid(v[k]) && v[k] <= vmin + tol) {
+                return false;
+            }
+            let (r, c) = (k / w, k % w);
+            (c > 0 && out[k - 1]) || (c + 1 < w && out[k + 1]) || (r > 0 && out[k - w]) || (r + 1 < h && out[k + w])
+        })
+        .collect()
 }
 
 /// Colour the raster (subsampled to ≤ `max_w` columns).
-pub fn colorize(ctx: &Ctx, t: &Tif, style: Option<&str>, max_w: usize, fixed: Option<(f64, f64)>) -> Result<Image, FmtError> {
+pub fn colorize(ctx: &Ctx, t: &Tif, style: Option<&str>, max_w: usize, fixed: Option<(f64, f64)>, shading: &Shading) -> Result<Image, FmtError> {
     let rgb_like = t.bands >= 3 && style.is_none_or(|s| s == "rgb");
     if rgb_like {
         let mut chans = Vec::new();
@@ -443,53 +553,65 @@ pub fn colorize(ctx: &Ctx, t: &Tif, style: Option<&str>, max_w: usize, fixed: Op
                 None => 0,
             });
         }
-        return Ok(Image { rgba, w, h, style: "rgb".into(), range: None });
+        return Ok(Image { rgba, w, h, style: "rgb".into(), range: None, z_factor: None, water_px: 0 });
     }
     let (v, w, h, step) = t.sampled(ctx, 0, max_w)?;
     let (lo, hi) = fixed.unwrap_or_else(|| if t.bits == 8 && t.fmt == 1 && t.bands == 1 && style.is_none() { (0.0, 255.0) } else { stretch(t, &v) });
     let dem_like = t.bands == 1 && (t.fmt == 3 || (t.fmt == 2 && t.bits >= 16));
     let style = style.unwrap_or(if dem_like { "hillshade" } else { "gray" }).to_string();
-    // Hillshade on the sampled grid.
-    let shade: Option<Vec<f64>> = if style == "hillshade" {
-        let gt = t.f.transform();
-        let (mut dx, mut dy) = gt.map(|g| (g.pixel_width.abs() * step, g.pixel_height.abs() * step)).unwrap_or((1.0, 1.0));
-        if t.crs.is_geographic()
-            && let Some(b) = t.bounds()
-        {
-            let lat = b.center().y.to_radians();
-            dx *= 111_320.0 * lat.cos();
-            dy *= 110_540.0;
-        }
-        let (az, alt) = (315f64.to_radians(), 45f64.to_radians());
-        let mut s = vec![1.0; w * h];
-        let at = |c: isize, r: isize| -> f64 {
-            let c = c.clamp(0, w as isize - 1) as usize;
-            let r = r.clamp(0, h as isize - 1) as usize;
-            v[r * w + c]
-        };
-        for r in 0..h as isize {
-            for c in 0..w as isize {
-                let z = at(c, r);
-                if !t.valid(z) {
-                    continue;
+    let terrain_style = style == "hillshade" || style == "terrain";
+    // Cell size in metres (degrees → m at the raster's mid-latitude for geographic CRSs).
+    let (mut dx, mut dy) = t.f.transform().map(|g| (g.pixel_width.abs() * step, g.pixel_height.abs() * step)).unwrap_or((step, step));
+    if t.crs.is_geographic()
+        && let Some(b) = t.bounds()
+    {
+        let lat = b.center().y.to_radians();
+        dx *= 111_320.0 * lat.cos();
+        dy *= 110_574.0;
+    }
+    let grads = if terrain_style { Some(horn(t, &v, w, h, dx, dy)) } else { None };
+    let water = match (&grads, shading.water) {
+        (Some((gx, gy)), true) => water_mask(t, &v, (gx, gy), w, h, lo, hi),
+        _ => vec![false; w * h],
+    };
+    // Hillshade (Horn gradients, sun azimuth 315°, altitude 45°) with a z-factor.
+    let mut z_used = None;
+    let shade: Option<Vec<f64>> = match (&grads, style == "hillshade") {
+        (Some((gx, gy)), true) => {
+            let z = shading.z_factor.unwrap_or_else(|| {
+                // Auto exaggeration: the 90th-percentile land slope reads as ~30°, between 1× and 50×.
+                let mut mags: Vec<f64> = (0..w * h).filter(|k| gx[*k].is_finite() && !water[*k]).map(|k| gx[k].hypot(gy[k])).filter(|m| *m > 0.0).collect();
+                if mags.is_empty() {
+                    return 1.0;
                 }
-                let g = |cc, rr| {
-                    let x = at(cc, rr);
-                    if t.valid(x) { x } else { z }
-                };
-                let dzdx = ((g(c + 1, r - 1) + 2.0 * g(c + 1, r) + g(c + 1, r + 1)) - (g(c - 1, r - 1) + 2.0 * g(c - 1, r) + g(c - 1, r + 1))) / (8.0 * dx);
-                let dzdy = ((g(c - 1, r + 1) + 2.0 * g(c, r + 1) + g(c + 1, r + 1)) - (g(c - 1, r - 1) + 2.0 * g(c, r - 1) + g(c + 1, r - 1))) / (8.0 * dy);
-                let slope = (dzdx * dzdx + dzdy * dzdy).sqrt().atan();
-                let aspect = dzdy.atan2(-dzdx);
-                let hs = alt.sin() * slope.cos() + alt.cos() * slope.sin() * (az - std::f64::consts::FRAC_PI_2 - aspect).cos();
-                s[(r as usize) * w + c as usize] = hs.clamp(0.0, 1.0);
-            }
+                mags.sort_by(f64::total_cmp);
+                let p90 = mags[(mags.len() - 1) * 9 / 10];
+                (30f64.to_radians().tan() / p90).clamp(1.0, 50.0)
+            });
+            z_used = Some((z * 100.0).round() / 100.0);
+            let zen = 45f64.to_radians();
+            let az = (360.0f64 - 315.0 + 90.0).rem_euclid(360.0).to_radians();
+            let flat = zen.cos();
+            Some(
+                (0..w * h)
+                    .map(|k| {
+                        if !gx[k].is_finite() {
+                            return 1.0;
+                        }
+                        let (sx, sy) = (gx[k] * z, gy[k] * z);
+                        let slope = sx.hypot(sy).atan();
+                        let aspect = sy.atan2(-sx);
+                        let hs = (zen.cos() * slope.cos() + zen.sin() * slope.sin() * (az - aspect).cos()).max(0.0);
+                        // 0.6 strength, normalised so flat ground keeps its ramp colour.
+                        (0.4 + 0.6 * hs / flat).min(1.25)
+                    })
+                    .collect(),
+            )
         }
-        Some(s)
-    } else {
-        None
+        _ => None,
     };
     let mut rgba = Vec::with_capacity(w * h * 4);
+    let mut water_px = 0;
     for i in 0..w * h {
         let x = v[i];
         if !t.valid(x) {
@@ -497,20 +619,23 @@ pub fn colorize(ctx: &Ctx, t: &Tif, style: Option<&str>, max_w: usize, fixed: Op
             continue;
         }
         let n = ((x - lo) / (hi - lo)).clamp(0.0, 1.0);
-        let c = match style.as_str() {
-            "viridis" => viridis(n),
-            "terrain" => terrain(n),
-            "hillshade" => {
-                let base = terrain(n);
-                let s = shade.as_ref().map(|s| s[i]).unwrap_or(1.0);
-                let k = 0.35 + 0.75 * s;
-                base.map(|b| (b * k).min(255.0))
+        let c = if water[i] {
+            water_px += 1;
+            WATER
+        } else {
+            match style.as_str() {
+                "viridis" => viridis(n),
+                "terrain" => terrain(n),
+                "hillshade" => {
+                    let k = shade.as_ref().map(|s| s[i]).unwrap_or(1.0);
+                    terrain(n).map(|b| (b * k).min(255.0))
+                }
+                _ => [n * 255.0; 3],
             }
-            _ => [n * 255.0; 3],
         };
         rgba.extend_from_slice(&[c[0] as u8, c[1] as u8, c[2] as u8, 255]);
     }
-    Ok(Image { rgba, w, h, style, range: Some((lo, hi)) })
+    Ok(Image { rgba, w, h, style, range: Some((lo, hi)), z_factor: z_used, water_px })
 }
 
 pub fn png_bytes(img: &Image) -> Result<Vec<u8>, FmtError> {
@@ -541,17 +666,30 @@ fn ramp_stops(style: &str) -> Vec<String> {
 pub fn render_map(ctx: &Ctx, t: &Tif, name: &str, title: &str, args: &Value, fixed: Option<(f64, f64)>, stem: &str) -> Result<(std::path::PathBuf, std::path::PathBuf, Image), FmtError> {
     let width = args.get("width").and_then(Value::as_u64).unwrap_or(1600).clamp(200, 8000) as u32;
     let style = args.get("style").and_then(Value::as_str).filter(|s| *s != "auto");
-    let img = colorize(ctx, t, style, (width as usize).min(4096), fixed)?;
+    let img = colorize(ctx, t, style, (width as usize).min(4096), fixed, &Shading::from_args(args)?)?;
     let b64 = base64::engine::general_purpose::STANDARD.encode(png_bytes(&img)?);
     let ext = t.bounds().unwrap_or(Rect::new(Coord { x: 0.0, y: -(t.h as f64) }, Coord { x: t.w as f64, y: 0.0 }));
     let (extent, _, _) = map::fit_extent(ext, 0.0);
     let colorbar = img.range.filter(|_| img.style != "rgb").map(|(lo, hi)| (args.get("band_label").and_then(Value::as_str).unwrap_or("band 1").to_string(), lo, hi, ramp_stops(&img.style)));
     let spec = MapSpec {
         title: title.to_string(),
-        subtitle: format!("{} × {} px · {} band(s) {} · {} · style {}", t.w, t.h, t.bands, dtype(t.fmt, t.bits), t.crs.name, img.style),
+        subtitle: format!(
+            "{} × {} px · {} band(s) {} · {} · style {}{}",
+            t.w,
+            t.h,
+            t.bands,
+            dtype(t.fmt, t.bits),
+            t.crs.name,
+            img.style,
+            img.z_factor.map(|z| format!(" (sun 315°/45°, z-factor {z})")).unwrap_or_default()
+        ),
         extent,
         legend_title: None,
-        legend: Vec::<LegendItem>::new(),
+        legend: if img.water_px > 0 {
+            vec![LegendItem { color: hex(WATER), kind: 2, label: "water (flat, at minimum)".into() }]
+        } else {
+            vec![]
+        },
         graticule: args.get("graticule").and_then(Value::as_bool).unwrap_or(true) && t.crs.def.is_some(),
         image: Some((b64, ext)),
         colorbar,
@@ -578,7 +716,15 @@ fn render(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
     let title = args.get("title").and_then(Value::as_str).unwrap_or(&stem).to_string();
     let (png, svg, img) = render_map(ctx, &t, &stem, &title, args, None, &format!("{stem}-map"))?;
     Ok(OpResult {
-        summary: json!({"style": img.style, "value_range": img.range, "image_px": [img.w, img.h], "crs": t.crs.name, "drawn_in": "native CRS"}),
+        summary: json!({
+            "style": img.style,
+            "value_range": img.range,
+            "z_factor": img.z_factor,
+            "water_fraction": round4(img.water_px as f64 / (img.w * img.h).max(1) as f64),
+            "image_px": [img.w, img.h],
+            "crs": t.crs.name,
+            "drawn_in": "native CRS",
+        }),
         outputs: vec![Output::file(png), Output::file(svg)],
         truncated: false,
     })
@@ -591,7 +737,7 @@ fn convert(ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpResult, F
         "png" => {
             // The raster itself, coloured, full resolution up to max_width; no map furniture.
             let max_w = args.get("max_width").and_then(Value::as_u64).unwrap_or(8192) as usize;
-            let img = colorize(ctx, &t, args.get("style").and_then(Value::as_str).filter(|s| *s != "auto"), max_w, None)?;
+            let img = colorize(ctx, &t, args.get("style").and_then(Value::as_str).filter(|s| *s != "auto"), max_w, None, &Shading::from_args(args)?)?;
             let p = ctx.out_path(&stem, "png");
             std::fs::write(&p, png_bytes(&img)?)?;
             // World file so GIS tools can place the PNG.
@@ -688,6 +834,8 @@ fn diff(ctx: &Ctx, a: &Path, b: &Path, args: &Value) -> Result<OpResult, FmtErro
 fn schema(op: Op) -> Value {
     let coords = json!({"type": "string", "default": "wgs84", "description": "CRS of the given coordinates: \"wgs84\" (lon/lat), \"native\" (the raster's CRS), \"pixel\" (col/row) or an EPSG code."});
     let style = json!({"type": "string", "enum": ["auto", "gray", "viridis", "terrain", "hillshade", "rgb"], "default": "auto", "description": "auto: RGB for 3+ bands, hillshaded terrain for single-band int16/float (DEMs), grayscale otherwise."});
+    let z_factor = json!({"type": "number", "description": "Hillshade vertical exaggeration. Default: automatic (1–50×) so the steeper land slopes read at about 30°; the value used is reported."});
+    let water = json!({"type": "string", "enum": ["auto", "off"], "default": "auto", "description": "auto: draw large flat regions at or near the minimum value (lakes, sea) as water for terrain/hillshade styles."});
     match op {
         Op::Inspect => json!({"type": "object", "properties": {}}),
         Op::Query => json!({"type": "object", "properties": {
@@ -699,13 +847,15 @@ fn schema(op: Op) -> Value {
         Op::Render => json!({"type": "object", "properties": {
             "style": style, "width": {"type": "integer", "default": 1600, "description": "PNG width in pixels."},
             "title": {"type": "string"}, "band_label": {"type": "string", "description": "Colour-bar caption (e.g. \"elevation (m)\")."},
-            "graticule": {"type": "boolean", "default": true}}}),
+            "graticule": {"type": "boolean", "default": true},
+            "z_factor": z_factor, "water": water}}),
         Op::Convert => json!({"type": "object", "properties": {
-            "style": style, "max_width": {"type": "integer", "default": 8192, "description": "png: subsample wider rasters to this many columns. A .pgw world file is written alongside."}},
+            "style": style, "z_factor": z_factor, "water": water,
+            "max_width": {"type": "integer", "default": 8192, "description": "png: subsample wider rasters to this many columns. A .pgw world file is written alongside."}},
             "description": "to = png (coloured raster + world file) or csv (col,row,x,y,band values; ≤ 2M pixels)."}),
         Op::Diff => json!({"type": "object", "properties": {
             "tolerance": {"type": "number", "default": 0, "description": "Absolute difference below which a pixel counts as unchanged."},
-            "style": style, "width": {"type": "integer", "default": 1600}}}),
+            "style": style, "z_factor": z_factor, "water": water, "width": {"type": "integer", "default": 1600}}}),
         Op::Edit => json!({"type": "object"}),
     }
 }

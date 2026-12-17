@@ -124,8 +124,26 @@ const MR: f64 = 28.0;
 const MT: f64 = 70.0;
 const MB: f64 = 52.0;
 
-/// Pad and fit the extent to a sane aspect; returns (extent, frame width, frame height).
-pub fn fit_extent(mut e: Rect<f64>, pad: f64) -> (Rect<f64>, f64, f64) {
+const FW_MAX: f64 = W - ML - MR;
+const FW_MIN: f64 = 640.0;
+const FH_MAX: f64 = 1300.0;
+const FH_MIN: f64 = 420.0;
+
+/// Frame size in SVG units for an extent: full width unless that would be too tall, in which case the frame
+/// narrows to the data's aspect (no empty side bands) down to `FW_MIN`.
+pub fn frame_size(e: &Rect<f64>) -> (f64, f64) {
+    let a = e.height() / e.width();
+    if FW_MAX * a > FH_MAX {
+        let fw = (FH_MAX / a).max(FW_MIN);
+        (fw, fw * a)
+    } else {
+        (FW_MAX, FW_MAX * a)
+    }
+}
+
+/// Pad the extent and widen/heighten it only where the frame cannot follow its aspect; returns (extent, frame width,
+/// frame height).
+pub fn fit_extent(e: Rect<f64>, pad: f64) -> (Rect<f64>, f64, f64) {
     let (mut w, mut h) = (e.width(), e.height());
     if w <= 0.0 && h <= 0.0 {
         w = 1.0;
@@ -138,18 +156,14 @@ pub fn fit_extent(mut e: Rect<f64>, pad: f64) -> (Rect<f64>, f64, f64) {
         h = w;
     }
     let c = e.center();
-    let (w, h) = (w * (1.0 + 2.0 * pad), h * (1.0 + 2.0 * pad));
-    let fw = W - ML - MR;
-    let mut fh = fw * h / w;
-    let (mut w2, mut h2) = (w, h);
-    if fh > 1300.0 {
-        fh = 1300.0;
-        w2 = h * fw / fh;
-    } else if fh < 420.0 {
-        fh = 420.0;
-        h2 = w * fh / fw;
+    let (mut w, mut h) = (w * (1.0 + 2.0 * pad), h * (1.0 + 2.0 * pad));
+    if h / w > FH_MAX / FW_MIN {
+        w = h * FW_MIN / FH_MAX;
+    } else if h / w < FH_MIN / FW_MAX {
+        h = w * FH_MIN / FW_MAX;
     }
-    e = Rect::new(Coord { x: c.x - w2 / 2.0, y: c.y - h2 / 2.0 }, Coord { x: c.x + w2 / 2.0, y: c.y + h2 / 2.0 });
+    let e = Rect::new(Coord { x: c.x - w / 2.0, y: c.y - h / 2.0 }, Coord { x: c.x + w / 2.0, y: c.y + h / 2.0 });
+    let (fw, fh) = frame_size(&e);
     (e, fw, fh)
 }
 
@@ -291,13 +305,14 @@ pub fn fmt_num(v: f64) -> String {
 
 /// Build the SVG map.
 pub fn map_svg(spec: &MapSpec, feats: &[Styled], to_wgs: Option<&Reproj>, from_wgs: Option<&Reproj>) -> String {
-    let (extent, fw, fh) = (spec.extent, W - ML - MR, (W - ML - MR) * spec.extent.height() / spec.extent.width());
+    let (extent, (fw, fh)) = (spec.extent, frame_size(&spec.extent));
+    let cw = ML + fw + MR;
     let s = Screen { e: extent, fw, fh };
     let h = MT + fh + MB;
     let mut o = String::with_capacity(1 << 20);
     let _ = write!(
         o,
-        r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="{W}" height="{h:.0}" viewBox="0 0 {W} {h:.0}" font-family="Helvetica, Arial, sans-serif">"##
+        r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="{cw:.0}" height="{h:.0}" viewBox="0 0 {cw:.0} {h:.0}" font-family="Helvetica, Arial, sans-serif">"##
     );
     let _ = write!(o, r##"<rect width="100%" height="100%" fill="#ffffff"/>"##);
     let _ = write!(o, r##"<text x="{ML}" y="32" font-size="24" font-weight="600" fill="#1a202c">{}</text>"##, esc(&spec.title));
@@ -310,7 +325,7 @@ pub fn map_svg(spec: &MapSpec, feats: &[Styled], to_wgs: Option<&Reproj>, from_w
         let (x1, y1) = s.xy(Coord { x: r.max().x, y: r.min().y });
         let _ = write!(
             o,
-            r#"<image x="{x0:.2}" y="{y0:.2}" width="{:.2}" height="{:.2}" preserveAspectRatio="none" image-rendering="optimizeSpeed" xlink:href="data:image/png;base64,{img}"/>"#,
+            r#"<image x="{x0:.2}" y="{y0:.2}" width="{:.2}" height="{:.2}" preserveAspectRatio="none" xlink:href="data:image/png;base64,{img}"/>"#,
             x1 - x0,
             y1 - y0
         );
@@ -329,13 +344,13 @@ pub fn map_svg(spec: &MapSpec, feats: &[Styled], to_wgs: Option<&Reproj>, from_w
         let n = 64;
         while lon <= hi_x + 1e-9 {
             let pts: Vec<(f64, f64)> = (0..=n).filter_map(|i| fwg.pt(lon, lo_y + (hi_y - lo_y) * i as f64 / n as f64)).map(|(x, y)| s.xy(Coord { x, y })).collect();
-            poly_and_label(&pts, &mut o, &mut labels, false, MT + fh, MT + fh, &fmt_deg(lon, false, step));
+            poly_and_label(&pts, &mut o, &mut labels, false, MT + fh, (ML + fw, MT + fh), &fmt_deg(lon, false, step));
             lon += step;
         }
         let mut lat = ((lo_y / step).floor() * step).max((-90.0 / step).ceil() * step);
         while lat <= hi_y + 1e-9 {
             let pts: Vec<(f64, f64)> = (0..=n).filter_map(|i| fwg.pt(lo_x + (hi_x - lo_x) * i as f64 / n as f64, lat)).map(|(x, y)| s.xy(Coord { x, y })).collect();
-            poly_and_label(&pts, &mut o, &mut labels, true, ML, MT + fh, &fmt_deg(lat, true, step));
+            poly_and_label(&pts, &mut o, &mut labels, true, ML, (ML + fw, MT + fh), &fmt_deg(lat, true, step));
             lat += step;
         }
         o.push_str("</g>");
@@ -412,7 +427,7 @@ pub fn map_svg(spec: &MapSpec, feats: &[Styled], to_wgs: Option<&Reproj>, from_w
     // Legend.
     if !spec.legend.is_empty() || spec.colorbar.is_some() {
         let rows = spec.legend.len() as f64 + if spec.legend_title.is_some() { 1.0 } else { 0.0 };
-        let lh = if spec.colorbar.is_some() { 70.0 } else { rows * 22.0 + 16.0 };
+        let lh = rows * 22.0 + 16.0 + if spec.colorbar.is_some() { 54.0 } else { 0.0 };
         let lw = 260.0;
         let (lx, ly) = (ML + 12.0, MT + fh - lh - 12.0);
         let _ = write!(o, r##"<rect x="{lx}" y="{ly:.1}" width="{lw}" height="{lh:.1}" fill="#ffffff" fill-opacity="0.9" stroke="#cbd5e0" rx="4"/>"##);
@@ -431,6 +446,7 @@ pub fn map_svg(spec: &MapSpec, feats: &[Styled], to_wgs: Option<&Reproj>, from_w
             let _ = write!(o, r##"<text x="{:.1}" y="{:.1}" font-size="11" fill="#1a202c">{}</text>"##, lx + 10.0, y + 12.0, esc(&fmt_num(*lo)));
             let _ = write!(o, r##"<text x="{:.1}" y="{:.1}" font-size="11" text-anchor="end" fill="#1a202c">{}</text>"##, lx + 210.0, y + 12.0, esc(&fmt_num(*hi)));
             let _ = write!(o, r##"<text x="{:.1}" y="{:.1}" font-size="11" fill="#4a5568">{}</text>"##, lx + 10.0, y + 26.0, esc(name));
+            y += 54.0;
         }
         for it in &spec.legend {
             let sx = lx + 12.0;
@@ -458,7 +474,8 @@ pub fn map_svg(spec: &MapSpec, feats: &[Styled], to_wgs: Option<&Reproj>, from_w
 }
 
 /// Draw a graticule polyline and put its label where it crosses the frame's bottom (meridians) or left edge (parallels).
-fn poly_and_label(pts: &[(f64, f64)], o: &mut String, labels: &mut String, parallel: bool, edge: f64, fbottom: f64, text: &str) {
+fn poly_and_label(pts: &[(f64, f64)], o: &mut String, labels: &mut String, parallel: bool, edge: f64, frame: (f64, f64), text: &str) {
+    let (fright, fbottom) = frame;
     if pts.len() < 2 {
         return;
     }
@@ -469,7 +486,7 @@ fn poly_and_label(pts: &[(f64, f64)], o: &mut String, labels: &mut String, paral
     let _ = write!(o, r#"<path d="{d}"/>"#);
     // `edge` is the frame's left x (parallels) or bottom y (meridians). Label where the line crosses that edge;
     // lines that stop short of it (data extent smaller than the frame) are labelled at their nearest point.
-    let inside = |&&(x, y): &&(f64, f64)| (ML - 0.5..=W - MR + 0.5).contains(&x) && (MT - 0.5..=fbottom + 0.5).contains(&y);
+    let inside = |&&(x, y): &&(f64, f64)| (ML - 0.5..=fright + 0.5).contains(&x) && (MT - 0.5..=fbottom + 0.5).contains(&y);
     let mut at: Option<f64> = None;
     for w in pts.windows(2) {
         let ((x0, y0), (x1, y1)) = (w[0], w[1]);
@@ -491,7 +508,7 @@ fn poly_and_label(pts: &[(f64, f64)], o: &mut String, labels: &mut String, paral
         if v > MT + 6.0 && v < fbottom - 2.0 {
             let _ = write!(labels, r##"<text x="{:.1}" y="{:.1}" font-size="11" text-anchor="end" fill="#4a5568">{}</text>"##, edge - 5.0, v + 4.0, esc(text));
         }
-    } else if v > ML + 4.0 && v < W - MR - 4.0 {
+    } else if v > ML + 4.0 && v < fright - 4.0 {
         let _ = write!(labels, r##"<text x="{v:.1}" y="{:.1}" font-size="11" text-anchor="middle" fill="#4a5568">{}</text>"##, edge + 16.0, esc(text));
     }
 }

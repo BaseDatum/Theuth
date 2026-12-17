@@ -367,6 +367,13 @@ fn geotiff_render_convert_diff() {
     let g = fmt(&r, "geotiff");
     let out = g.render(&c, &fx("n43.tif"), &json!({"band_label": "elevation (m)"})).unwrap();
     assert_eq!(out.summary["style"], "hillshade");
+    // Lake Ontario (flat at the minimum) is water; the relief gets a reported z-factor.
+    let wf = out.summary["water_fraction"].as_f64().unwrap();
+    assert!(wf > 0.2 && wf < 0.6, "{wf}");
+    assert!(out.summary["z_factor"].as_f64().unwrap() >= 1.0);
+    let off = g.render(&c, &fx("n43.tif"), &json!({"water": "off", "z_factor": 3})).unwrap();
+    assert_eq!(off.summary["water_fraction"], 0.0);
+    assert_eq!(off.summary["z_factor"], 3.0);
     let p = first_png(&out);
     assert_eq!(png_size(&p).0, 1600);
     keep(&p);
