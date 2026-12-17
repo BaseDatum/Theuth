@@ -387,6 +387,8 @@ async fn pending_snapshot(rt: &Runtime, methods: &jsonrpsee::Methods, live: &mut
                         question: "Which?".into(),
                         options: vec![],
                         recommended: None,
+                        if_yes: None,
+                        if_no: None,
                     }],
                     call_id: None,
                 })
