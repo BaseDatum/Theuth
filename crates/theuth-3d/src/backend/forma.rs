@@ -427,6 +427,9 @@ fn to_forma_material(m: &Material) -> FormaMaterial {
         transmission: m.transmission,
         ior: m.ior,
         double_sided: m.double_sided,
+        // sculta 0.4.7 glTF textures; theuth's `Material` carries none.
+        base_color_tex: None,
+        emissive_tex: None,
     }
 }
 
