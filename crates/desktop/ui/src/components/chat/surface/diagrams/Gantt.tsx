@@ -5,7 +5,8 @@
 import { useCallback, useMemo } from 'react'
 import type { z } from 'zod'
 import type { DiagramTokens } from '@/lib/diagram-theme'
-import { Axis, Gridlines, MONO, type Tick, TICK_PX } from '@/lib/diagram/axes'
+import { Gridlines, MONO, type Tick, TICK_PX } from '@/lib/diagram/axes'
+import { BottomAxis, type BottomLabels, ellipsize, labelWidth, layoutBottomLabels } from '@/lib/diagram/chart/category-axis'
 import { CHART_W, ChartHost, ChartSvg, ownState, PAD, titleH, useChart } from '@/lib/diagram/chart/frame'
 import { endOf, type Rect, timeSpan } from '@/lib/diagram/chart/geometry'
 import { NAME_PX, unitPaint } from '@/lib/diagram/chart/series'
@@ -41,7 +42,7 @@ export interface GanttLayout {
   rows: GanttRow[]
   groups: { label: string; y: number; h: number }[]
   arrows: GanttArrow[]
-  ticks: Tick[]
+  axis: BottomLabels
   today: number | null
   labelX: number
 }
@@ -67,7 +68,7 @@ export function layoutGantt(p: GanttData): GanttLayout {
   const span = timeSpan(tasks, [p.today]) ?? [new Date(0), new Date(86_400_000)]
   const seq = ordered(tasks)
   const grouped = seq.some((s) => s.group !== null)
-  const labelW = Math.min(LABEL_MAX, Math.max(LABEL_MIN, ...tasks.map((t) => t.label.length * 7 + (grouped ? 12 : 0) + 8)))
+  const labelW = Math.min(LABEL_MAX, Math.max(LABEL_MIN, ...tasks.map((t) => Math.ceil(labelWidth(t.label, { px: NAME_PX, family: MONO })) + (grouped ? 12 : 0) + 8)))
   const left = PAD + labelW
   const top = PAD + titleH(p.title) + HEAD
   const W = Math.max(CHART_W, left + PAD + 320)
@@ -107,8 +108,9 @@ export function layoutGantt(p: GanttData): GanttLayout {
   }
   const unit = scale.unit(6)
   const ticks: Tick[] = scale.ticks(6).map((d) => ({ at: scale(d), label: formatTick(d, unit) }))
+  const axis = layoutBottomLabels(ticks, ticks.length > 1 ? ticks[1]!.at - ticks[0]!.at : plotW)
   const todayDate = p.today ? parseIso(p.today) : null
-  return { W, H, plot, rows, groups, arrows, ticks, today: todayDate ? scale(todayDate) : null, labelX: PAD + (grouped ? 12 : 0) }
+  return { W, H: H + axis.extra, plot, rows, groups, arrows, axis, today: todayDate ? scale(todayDate) : null, labelX: PAD + (grouped ? 12 : 0) }
 }
 
 /** `from`'s end → `to`'s start: straight when they meet on one row, else one vertical run at a free x. */
@@ -143,8 +145,8 @@ export function GanttSvg({ props: p, layout: l, tokens: t, units, id }: { props:
           </text>
         </g>
       ))}
-      <Gridlines orient="vertical" at={l.ticks.map((k) => k.at)} span={[l.plot.y, l.plot.y + l.plot.h]} tokens={t} />
-      <Axis orient="bottom" at={l.plot.y + l.plot.h} span={[l.plot.x, l.plot.x + l.plot.w]} ticks={l.ticks} tokens={t} />
+      <Gridlines orient="vertical" at={l.axis.labels.map((k) => k.at)} span={[l.plot.y, l.plot.y + l.plot.h]} tokens={t} />
+      <BottomAxis at={l.plot.y + l.plot.h} span={[l.plot.x, l.plot.x + l.plot.w]} labels={l.axis} tokens={t} />
       {l.today !== null && (
         <g aria-hidden>
           <line x1={l.today} y1={l.plot.y - 4} x2={l.today} y2={l.plot.y + l.plot.h} stroke={t.accent} strokeWidth={1.5} strokeDasharray="4 3" />
@@ -165,11 +167,13 @@ export function GanttSvg({ props: p, layout: l, tokens: t, units, id }: { props:
         const start = parseIso(task?.start ?? '')
         const end = parseIso(task?.end ?? '')
         const dates = start && end ? `${shortDate(start, task!.start.length > 10)} → ${shortDate(end, task!.end.length > 10)}` : ''
+        const shown = ellipsize(r.label, l.plot.x - l.labelX - 8, { px: NAME_PX, family: t.font, weight: 600 })
         return (
           <g key={r.id} opacity={s.opacity} {...units.unit(r.id, [r.label, dates, task?.progress != null ? `${Math.round(task.progress * 100)}% done` : null].filter(Boolean).join(', '))}>
             <rect x={PAD} y={r.y} width={l.W - 2 * PAD} height={ROW} fill="transparent" />
             <text x={l.labelX} y={r.y + ROW / 2} dominantBaseline="central" fontFamily={t.font} fontSize={NAME_PX} fontWeight={600} fill={t.foreground}>
-              {r.label.length > 24 ? `${r.label.slice(0, 23)}…` : r.label}
+              {shown !== r.label && <title>{r.label}</title>}
+              {shown}
             </text>
             <rect x={r.rect.x} y={r.rect.y} width={r.rect.w} height={r.rect.h} rx={4} fill={s.fill} fillOpacity={s.fillOpacity} stroke={s.stroke} strokeWidth={s.strokeWidth} />
             {r.done > 0 && <rect x={r.rect.x} y={r.rect.y} width={r.done} height={r.rect.h} rx={4} fill={s.stroke} fillOpacity={0.35} />}

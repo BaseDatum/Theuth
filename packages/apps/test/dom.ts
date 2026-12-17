@@ -1,6 +1,7 @@
 /**
  * jsdom globals for tests that mount React. Import before anything that touches `react-dom`.
  */
+import "./undici-shim.ts";
 import { JSDOM } from "jsdom";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", {

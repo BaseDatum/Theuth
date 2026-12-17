@@ -1,4 +1,4 @@
-# theuth apps component catalog (library 5dfe88ce20de) — root statement: root = Card([...])
+# theuth apps component catalog (library 999952b695f1) — root statement: root = Card([...])
 
 ## Component Signatures
 
@@ -64,12 +64,12 @@ EditableTable(name?: string, columns?: {type: "text" | "number" | "date-single" 
 - Empty state: @Count(data.rows) > 0 ? Table([...]) : TextContent("No data yet")
 
 ### Charts (2D)
-BarChart(labels: string[], series: Series[], variant?: "grouped" | "stacked", xLabel?: string, yLabel?: string, height?: number) — Vertical bars; use for comparing values across categories with one or more series
+BarChart(labels: string[], series: Series[], variant?: "grouped" | "stacked", xLabel?: string, yLabel?: string, height?: number, stackGroups?: Record<string, string>) — Vertical bars; use for comparing values across categories with one or more series
 LineChart(labels: string[], series: Series[], variant?: "linear" | "natural" | "step", xLabel?: string, yLabel?: string, height?: number) — Lines over categories; use for trends and continuous data over time
 AreaChart(labels: string[], series: Series[], variant?: "linear" | "natural" | "step", xLabel?: string, yLabel?: string, height?: number) — Filled area under lines; use for cumulative totals or volume trends over time
 RadarChart(labels: string[], series: Series[]) — Spider/web chart; use for comparing multiple variables across one or more entities
 HorizontalBarChart(labels: string[], series: Series[], variant?: "grouped" | "stacked", xLabel?: string, yLabel?: string) — Horizontal bars; prefer when category labels are long or for ranked lists
-Series(category: string, values: number[]) — One data series
+Series(category: string, values: number[]) — One data series; use null for a missing value
 - Charts accept column arrays: LineChart(labels, [Series("Name", values)]). Use array pluck: LineChart(data.rows.day, [Series("Views", data.rows.views)])
 - Use Cards to wrap charts with CardHeader for titled sections
 - Chart + Table from same source: use @Sort or @Filter result for both LineChart and Table Col data

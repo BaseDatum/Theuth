@@ -2,7 +2,7 @@
 <#
 .SYNOPSIS
   Publish the Windows companion (design 134 §5.2, §5.7): unpackaged, self-contained WinUI 3 on the trimmed Windows App SDK
-  2.5.1 component set, into <repo>\target\release\companion-windows\, then check it and smoke AppNotificationManager.Register().
+  2.7.2 component set, into <repo>\target\release\companion-windows\, then check it and smoke AppNotificationManager.Register().
 
 .DESCRIPTION
   1. Stops a running Theuth.Companion (a running exe locks the output: MSB3021).

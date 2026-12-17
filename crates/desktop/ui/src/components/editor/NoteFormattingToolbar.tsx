@@ -5,10 +5,10 @@ import {
   ColorStyleButton,
   FileCaptionButton,
   FileDeleteButton,
-  FilePreviewButton,
   FileRenameButton,
   FileReplaceButton,
   FormattingToolbar,
+  ScreenReaderOnlySubmit,
   TableCellMergeButton,
   TextAlignButton,
   useBlockNoteEditor,
@@ -16,6 +16,7 @@ import {
   useDictionary,
   useEditorState,
   useExtension,
+  usePortalElement,
 } from '@blocknote/react'
 import { links } from '@theuth/documents/schema'
 import {
@@ -181,6 +182,7 @@ function NoteCreateLinkButton({ linkTrigger }: { linkTrigger?: LinkPopoverTrigge
   const toolbar = useExtension(FormattingToolbarExtension)
   const linkExt = useExtension(LinkToolbarExtension)
   const { showSelection } = useExtension(ShowSelectionExtension)
+  const portalElement = usePortalElement()
   const [open, setOpen] = useState(false)
 
   const state = useEditorState({
@@ -252,7 +254,7 @@ function NoteCreateLinkButton({ linkTrigger }: { linkTrigger?: LinkPopoverTrigge
   const tip = tooltipWithShortcut(dict.formatting_toolbar.link.tooltip, 'Mod+K')
 
   return (
-    <Components.Generic.Popover.Root open={open} onOpenChange={setOpen}>
+    <Components.Generic.Popover.Root open={open} onOpenChange={setOpen} portalElement={portalElement}>
       <Components.Generic.Popover.Trigger>
         <Components.FormattingToolbar.Button
           className="bn-button"
@@ -265,7 +267,7 @@ function NoteCreateLinkButton({ linkTrigger }: { linkTrigger?: LinkPopoverTrigge
         />
       </Components.Generic.Popover.Trigger>
       <Components.Generic.Popover.Content className="bn-popover-content bn-form-popover" variant="form-popover">
-        <Components.Generic.Form.Root>
+        <Components.Generic.Form.Root onSubmit={commit} submitButton={<ScreenReaderOnlySubmit />}>
           <Components.Generic.Form.TextInput
             className="bn-text-input"
             name="url"
@@ -275,7 +277,6 @@ function NoteCreateLinkButton({ linkTrigger }: { linkTrigger?: LinkPopoverTrigge
             value={url}
             onChange={(e) => setUrl(e.currentTarget.value)}
             onKeyDown={onKeyDown}
-            onSubmit={commit}
           />
         </Components.Generic.Form.Root>
       </Components.Generic.Popover.Content>
@@ -570,7 +571,6 @@ export function NoteFormattingToolbar({ linkTrigger }: { linkTrigger?: LinkPopov
       <FileDeleteButton key="fileDeleteButton" />
       <CopyImageButton key="copyImageButton" />
       <NoteFileDownloadButton key="fileDownloadButton" />
-      <FilePreviewButton key="filePreviewButton" />
 
       <NoteBasicTextStyleButton key="boldStyleButton" style="bold" />
       <NoteBasicTextStyleButton key="italicStyleButton" style="italic" />

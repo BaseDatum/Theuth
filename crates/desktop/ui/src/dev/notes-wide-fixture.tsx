@@ -51,7 +51,7 @@ const BLOCKS = [
       'for wave in 1 2 3; do\n  kubectl drain --selector "wave=$wave" --ignore-daemonsets --delete-emptydir-data --timeout=10m --force --grace-period=60 --pod-selector "app notin (kube-dns,coredns,metrics-server)"\n  kubectl rollout status deployment --all --namespace staging --timeout=15m || { echo "wave $wave failed"; exit 1; }\ndone',
   },
   { type: 'heading', props: { level: 2 }, content: 'Dashboard' },
-  { type: 'image', props: { url: svg(1400, 420), name: 'dashboard.svg', caption: 'Rollout dashboard during wave 2', showPreview: true } },
+  { type: 'image', props: { url: svg(1400, 420), name: 'dashboard.svg', caption: 'Rollout dashboard during wave 2' } },
   { type: 'bulletListItem', content: 'Wave 1: canary nodes, 5 % of the fleet.', children: [{ type: 'bulletListItem', content: 'Held for ten minutes.' }] },
   { type: 'bulletListItem', content: 'Wave 2: half of the remaining nodes.' },
   { type: 'paragraph', content: LOREM },

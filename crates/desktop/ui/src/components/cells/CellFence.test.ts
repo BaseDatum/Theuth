@@ -139,15 +139,16 @@ test('220: the plain-fence scanner is strict CommonMark, as the engine counts', 
 })
 
 test('220: a snippet’s per-line copy maps line N to streamdown’s Nth rendered line, blank lines included', () => {
-  const code = '\necho a\n\n  echo <b> && x\n\n'
+  // The fence's leading blank lines never reach the renderer (streamdown's parser drops them), so `code` starts with text.
+  const code = 'echo a\n\n  echo <b> && x\n\n'
   const html = render(md(`\`\`\`bash\n${code}\`\`\`\n`, withCells))
   const inner = /<code[^>]*>([\s\S]*?)<\/code>/.exec(html)?.[1] ?? ''
   const decode = (s: string) => s.replace(/<[^>]*>/g, '').replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&').replace(/^\n$/, '')
   const rendered = inner.split('<span class="block').slice(1).map((chunk) => decode(`<span class="block${chunk}`))
   expect(snippetLines(code)).toEqual(rendered)
-  expect(snippetLines(code)).toEqual(['', 'echo a', '', '  echo <b> && x'])
+  expect(snippetLines(code)).toEqual(['echo a', '', '  echo <b> && x'])
   // The keyboard route: the button is always in the tab order, named for the first non-blank line.
-  expect(html).toContain('aria-label="Copy line 2"')
+  expect(html).toContain('aria-label="Copy line 1"')
 })
 
 test('220: Make runnable shows only on plain runnable fences of a stored, settled reply in a live session', () => {

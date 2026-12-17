@@ -1,6 +1,6 @@
 # companion-windows — the theuth companion for Windows (design 134)
 
-C# on .NET 10 + WinUI 3, Windows App SDK (trimmed component set; runtime 2.5.1, versions pinned in `Directory.Build.props`), unpackaged and self-contained. The macOS
+C# on .NET 10 + WinUI 3, Windows App SDK (trimmed component set; runtime 2.7.2, versions pinned in `Directory.Build.props`), unpackaged and self-contained. The macOS
 companion (`../companion`, SwiftPM) is the reference: `Rpc` ports `TheuthKit`, `Core` ports `CompanionCore` file for file
 and test for test; the WinUI app is `src/Theuth.Companion`. Design: `docs/design/134-companion-windows.md`; what each wave
 built: `docs/design/134-as-built-W<n>.md`.

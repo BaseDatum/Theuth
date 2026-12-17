@@ -1,6 +1,7 @@
 import { d } from "typegpu";
 import type { Effect, Gpu } from "vgpu";
 import { clock, effect, frameLoop, init, surface, Uniform } from "vgpu";
+import { prepareShader } from "@vgpu/wgsl/prepare";
 
 /* ---------------------------------- schema --------------------------------- */
 
@@ -238,7 +239,8 @@ export const createOrbScene = (
     label: variant.key,
     size: words.byteLength,
   });
-  const shader = effect(gpu, variant.shader, {
+  // vgpu 0.6 takes prepared (reflected) shader sources; the TypeGPU-resolved WGSL is runtime text.
+  const shader = effect(gpu, prepareShader(variant.shader, `${variant.key}.wgsl`), {
     label: variant.key,
     set: { params: uniform },
   });
