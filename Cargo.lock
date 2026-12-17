@@ -32215,7 +32215,7 @@ dependencies = [
  "schemars 1.2.3",
  "serde",
  "serde_json",
- "sha2 0.11.1",
+ "sha2 0.11.3",
  "tempfile",
  "tracing",
  "typst",
@@ -32225,7 +32225,7 @@ dependencies = [
  "typst-pdf",
  "typst-render",
  "typst-svg",
- "ureq 3.5.0",
+ "ureq 3.6.0",
 ]
 
 [[package]]
@@ -32371,8 +32371,8 @@ checksum = "6ffbba2bc8bb6b08410e4ee6f8ca04f12e79c9f42d37d03b0776870a8920c08b"
 dependencies = [
  "comemo",
  "ecow",
- "indexmap 2.14.2",
- "rustc-hash 2.1.3",
+ "indexmap 2.15.0",
+ "rustc-hash 2.1.5",
  "serde",
  "typst",
  "typst-eval",
