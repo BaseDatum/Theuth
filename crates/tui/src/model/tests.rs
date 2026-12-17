@@ -7748,6 +7748,8 @@
                 question: "q?".into(),
                 options: Vec::new(),
                 recommended: None,
+                if_yes: None,
+                if_no: None,
             }],
         }));
         assert!(!todo_focused(&m));
