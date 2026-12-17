@@ -390,11 +390,16 @@ pub struct CommentTask {
     pub session: Option<String>,
 }
 
-/// `ask` → `Result<Option<WriteBudget>, String>`: where a session stands
-/// against the cross-task write cap (99 D6); `None` = uncapped (theuth's line
-/// or the user's own sessions).
+/// `ask` → `Result<Option<WriteBudget>, String>`: where a caller stands
+/// against the cross-task write cap (99 D6); `None` = uncapped (the user,
+/// `system` or theuth's desk).
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct WriteBudgetOf(pub String);
+pub struct WriteBudgetOf {
+    /// The caller's actor text (as from `CallerOf`).
+    pub actor: String,
+    /// The calling session.
+    pub session: String,
+}
 
 /// A capped session's standing against the cross-task write cap (99 D6).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1745,7 +1750,7 @@ impl Message<WriteBudgetOf> for Tasks {
         m: WriteBudgetOf,
         _: &mut Context<Self, Self::Reply>,
     ) -> Self::Reply {
-        self.ledger.write_budget(&m.0).await
+        self.ledger.write_budget(&m.actor, &m.session).await
     }
 }
 

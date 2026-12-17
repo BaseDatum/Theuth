@@ -6371,6 +6371,8 @@
                 })
                 .collect(),
             recommended: rec,
+            if_yes: None,
+            if_no: None,
         };
         let req = AskRequested {
             id: AskId(Default::default()),
@@ -7748,6 +7750,8 @@
                 question: "q?".into(),
                 options: Vec::new(),
                 recommended: None,
+                if_yes: None,
+                if_no: None,
             }],
         }));
         assert!(!todo_focused(&m));

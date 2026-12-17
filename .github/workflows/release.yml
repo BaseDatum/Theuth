@@ -1344,10 +1344,12 @@ jobs:
         with:
           bun-version: ${{ env.BUN_VERSION }}
 
+      # tauri-cli >= 2.13.0 (tauri#16312) signs embedded app extensions with their own entitlements
+      # before the API-key cloud-signing export; 2.12.x shipped ShareExtension.appex without its App Group.
       - name: Install cargo-tauri, just, and sccache
         uses: taiki-e/install-action@v2
         with:
-          tool: tauri-cli@2.12.6,just,sccache@0.20.1
+          tool: tauri-cli@2.13.1,just,sccache@0.20.1
 
       - name: Install awscli and zstd for target/ cache
         run: |

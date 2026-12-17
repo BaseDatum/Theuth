@@ -92,6 +92,8 @@ async fn prompts_resolve_everywhere_and_replay_only_while_pending() {
                     question: "which?".into(),
                     options: vec![],
                     recommended: None,
+                    if_yes: None,
+                    if_no: None,
                 }],
                 call_id: None,
             })
