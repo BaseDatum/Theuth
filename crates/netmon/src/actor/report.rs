@@ -216,7 +216,7 @@ pub fn usage(q: UsageQuery, samples: &[Sample]) -> UsageReport {
     let bin = bin as i64;
     let first = q.now - n as i64 * bin;
     let labels: Vec<String> = (0..n).map(|i| ago(q.now - (first + i as i64 * bin))).collect();
-    let lines: Vec<&str> = rows.iter().take(SERIES_LINES).map(|r| r.key.as_str()).collect();
+    let lines: Vec<String> = rows.iter().take(SERIES_LINES).map(|r| r.key.clone()).collect();
     let mut values = vec![vec![0f64; n]; lines.len()];
     for s in samples.iter().filter(|s| s.ts >= start) {
         if let Some(li) = lines.iter().position(|l| *l == s.key) {
@@ -237,7 +237,7 @@ pub fn usage(q: UsageQuery, samples: &[Sample]) -> UsageReport {
         series: UsageSeries {
             bin_secs: (bin / 1_000) as u64,
             labels,
-            series: lines.iter().zip(values).map(|(l, v)| SeriesLine { name: (*l).to_owned(), values: v }).collect(),
+            series: lines.into_iter().zip(values).map(|(name, values)| SeriesLine { name, values }).collect(),
         },
     }
 }
