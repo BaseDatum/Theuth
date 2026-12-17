@@ -6371,6 +6371,8 @@
                 })
                 .collect(),
             recommended: rec,
+            if_yes: None,
+            if_no: None,
         };
         let req = AskRequested {
             id: AskId(Default::default()),
