@@ -11,7 +11,7 @@
 //! matches that origin and every command is rejected.
 //!
 //! `on_navigation` sees subframe navigations on macOS and Linux, but only top-level ones on Windows
-//! (wry 0.57.1 `webview2/mod.rs:754-772` hooks `NavigationStarting` only). Subframes have no IPC script
+//! (wry 0.58.2 `webview2/mod.rs:789-809` hooks `NavigationStarting` only). Subframes have no IPC script
 //! (Tauri's are main-frame only, `manager/webview.rs:159-199`).
 //!
 //! The one `initialization_script` is the constant [`LINKS_SCRIPT`]. The macOS data store identifier needs
@@ -449,7 +449,7 @@ fn builder<R: Runtime>(
     #[cfg(target_os = "macos")]
     let builder = builder.user_agent(user_agent());
     #[cfg(target_os = "macos")]
-    let builder = builder.data_store_identifier(DATA_STORE);
+    let builder = builder.profile_identifier(DATA_STORE);
     #[cfg(not(target_os = "macos"))]
     let builder = builder.data_directory(
         app.path()

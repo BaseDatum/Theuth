@@ -131,7 +131,7 @@ raw-window-handle = "0.6"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_System_Threading"] }
 tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
 # `src/m365/windows.rs`: WebView2 `WebResourceRequested` with all source kinds (workers, service workers); the
-# lines wry 0.57 resolves.
+# lines wry 0.58 resolves.
 webview2-com = "0.39"
 windows-core = "0.62"
 
