@@ -2,7 +2,7 @@
 //! document properties, content type for .potx/.ppsx).
 
 use ppt_rs::{
-    BulletPoint, ChartBuilder, ChartSeries, ChartType, Image, SlideContent, SlideLayout, Table,
+    BulletPoint, ChartBuilder, ChartSeries, ChartType, Image, Shape, ShapeType, SlideContent, SlideLayout, Table,
     create_pptx_with_content,
 };
 
@@ -63,13 +63,18 @@ fn slide(spec: &SlideSpec, idx: usize, warn: &mut Vec<String>) -> Result<SlideCo
     }
     let content_box = (457_200u32, 1_600_200u32, 8_229_600u32, 4_525_963u32);
     match kind.as_str() {
-        "title" => {
-            c = c.layout(SlideLayout::CenteredTitle);
-            let mut sub: Vec<(u32, String)> = spec.subtitle.iter().map(|s| (0, s.clone())).collect();
-            sub.extend(body);
-            c = with_bullets(c, &sub);
+        "title" | "section" => {
+            c = c.layout(if kind == "title" { SlideLayout::CenteredTitle } else { SlideLayout::SectionHeader });
+            // These ppt-rs layouts carry no body: the subtitle and any text go in a text box under the title.
+            let mut lines: Vec<String> = spec.subtitle.iter().cloned().collect();
+            lines.extend(body.into_iter().map(|b| b.1));
+            if !lines.is_empty() {
+                c = c.add_shape(
+                    Shape::new(ShapeType::Rectangle, 1_371_600, 3_886_200, 6_400_800, 1_143_000)
+                        .with_text(&lines.join("\n")),
+                );
+            }
         }
-        "section" => c = with_bullets(c.layout(SlideLayout::SectionHeader), &body),
         "blank" => c = c.layout(SlideLayout::Blank),
         "two_column" => {
             let n = spec.left.len().max(spec.right.len());
@@ -82,7 +87,9 @@ fn slide(spec: &SlideSpec, idx: usize, warn: &mut Vec<String>) -> Result<SlideCo
             items.extend(pad(&spec.right));
             c = with_bullets(c.layout(SlideLayout::TwoColumn), &items);
         }
-        "image" | "table" | "chart" | "title_only" => c = c.layout(SlideLayout::TitleOnly),
+        "image" | "chart" | "title_only" => c = c.layout(SlideLayout::TitleOnly),
+        // ppt-rs renders tables only on its title-and-content layout.
+        "table" => c = with_bullets(c.layout(SlideLayout::TitleAndContent), &body),
         "bullets" | "content" | "" => c = with_bullets(c.layout(SlideLayout::TitleAndContent), &body),
         other => {
             warn.push(format!(
@@ -93,6 +100,7 @@ fn slide(spec: &SlideSpec, idx: usize, warn: &mut Vec<String>) -> Result<SlideCo
     }
     if let Some(sub) = &spec.subtitle
         && kind != "title"
+        && kind != "section"
     {
         c = with_bullets(c, &[(0, sub.clone())]);
     }
@@ -236,6 +244,12 @@ fn stretch(xml: &str) -> String {
                 out.push_str(&tag.replacen(&format!(" x=\"{x}\""), &format!(" x=\"{nx}\""), 1));
                 continue;
             }
+        } else if (tag.starts_with("<a:chOff ") || tag.starts_with("<a:chExt "))
+            && let Some((k, v)) = num(tag, "x").map(|v| ("x", v)).or_else(|| num(tag, "cx").map(|v| ("cx", v)))
+        {
+            // Group child space scales with the group.
+            out.push_str(&tag.replacen(&format!(" {k}=\"{v}\""), &format!(" {k}=\"{}\"", v * 4 / 3), 1));
+            continue;
         } else if tag.starts_with("<a:ext ") && let Some(cx) = num(tag, "cx") {
             if in_pic > 0 && pic_dx.take().is_some() {
                 out.push_str(tag);

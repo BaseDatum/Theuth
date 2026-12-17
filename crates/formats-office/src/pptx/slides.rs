@@ -504,6 +504,7 @@ pub fn add_slide(pkg: &mut Pkg, spec: &SlideSpec, at: Option<usize>, warn: &mut 
     let pos = at.map(|a| a.saturating_sub(1).min(entries.len())).unwrap_or(entries.len());
     entries.insert(pos, (next_id, rid));
     pkg.set_slide_list(&entries)?;
+    pkg.normalize_presentation_rels()?;
 
     if let Some(n) = &spec.notes {
         set_notes(pkg, &part, n, warn)?;
@@ -573,6 +574,7 @@ pub fn remove_slide(pkg: &mut Pkg, index: usize) -> Result<String, FmtError> {
     pkg.delete(&part);
     pkg.delete(&pkg::rels_name(&part));
     pkg.remove_override(&part);
+    pkg.normalize_presentation_rels()?;
     Ok(part)
 }
 

@@ -9,6 +9,7 @@ use zip::ZipArchive;
 use zip::write::SimpleFileOptions;
 
 /// Relationship types used here.
+pub const REL_SLIDE_MASTER: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster";
 pub const REL_SLIDE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide";
 pub const REL_LAYOUT: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout";
 pub const REL_NOTES: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide";
@@ -281,6 +282,48 @@ impl Pkg {
             let at = at.ok_or_else(|| FmtError::Parse("presentation.xml has no sldMasterIdLst".into()))?;
             format!("{}{}{}", &pres[..at], new_lst, &pres[at..])
         };
+        self.write("ppt/presentation.xml", out);
+        Ok(())
+    }
+
+    /// Renumber `presentation.xml.rels` the way PowerPoint (and ppt-rs's validator) lays it out: slide masters
+    /// first, then the slides in show order, then everything else; every `r:id` in presentation.xml follows.
+    pub fn normalize_presentation_rels(&mut self) -> Result<(), FmtError> {
+        let rels = self.rels("ppt/presentation.xml");
+        let order: Vec<String> = self.slides()?.into_iter().map(|s| s.1).collect();
+        let mut sorted: Vec<&Rel> = rels.iter().filter(|r| r.typ == REL_SLIDE_MASTER).collect();
+        for rid in &order {
+            sorted.extend(rels.iter().filter(|r| &r.id == rid));
+        }
+        sorted.extend(rels.iter().filter(|r| r.typ != REL_SLIDE_MASTER && !order.contains(&r.id)));
+        let map: BTreeMap<&str, String> =
+            sorted.iter().enumerate().map(|(i, r)| (r.id.as_str(), format!("rId{}", i + 1))).collect();
+        let mut xml = String::from(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">",
+        );
+        for r in &sorted {
+            let mode = if r.external { " TargetMode=\"External\"" } else { "" };
+            xml.push_str(&format!(
+                "<Relationship Id=\"{}\" Type=\"{}\" Target=\"{}\"{mode}/>",
+                map[r.id.as_str()],
+                r.typ,
+                xml_escape(&r.target)
+            ));
+        }
+        xml.push_str("</Relationships>");
+        let pres = self.read_str("ppt/presentation.xml")?;
+        let mut out = String::with_capacity(pres.len());
+        let mut i = 0;
+        while let Some(off) = pres[i..].find("r:id=\"") {
+            let s = i + off + 6;
+            out.push_str(&pres[i..s]);
+            let e = pres[s..].find('"').map(|e| e + s).unwrap_or(s);
+            let old = &pres[s..e];
+            out.push_str(map.get(old).map(String::as_str).unwrap_or(old));
+            i = e;
+        }
+        out.push_str(&pres[i..]);
+        self.write("ppt/_rels/presentation.xml.rels", xml);
         self.write("ppt/presentation.xml", out);
         Ok(())
     }

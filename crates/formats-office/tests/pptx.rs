@@ -168,6 +168,10 @@ fn acceptance_deck_reads_back_everywhere() {
     let dir = tempfile::tempdir().unwrap();
     let out = make_acceptance(dir.path());
     let bytes = std::fs::read(&out).unwrap();
+    if let Ok(dir) = std::env::var("OFFICE_EVIDENCE_DIR") {
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::copy(&out, Path::new(&dir).join("acceptance.pptx")).unwrap();
+    }
     validate(&bytes);
 
     // ppt-rs import
@@ -193,11 +197,6 @@ fn acceptance_deck_reads_back_everywhere() {
     assert_eq!(s["has_macros"], false);
     assert_eq!(s["properties"]["author"], "theuth tests");
     assert_eq!(titles(&out), TITLES);
-
-    if let Ok(dir) = std::env::var("OFFICE_EVIDENCE_DIR") {
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::copy(&out, Path::new(&dir).join("acceptance.pptx")).unwrap();
-    }
 }
 
 #[test]

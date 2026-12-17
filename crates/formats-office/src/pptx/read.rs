@@ -88,9 +88,15 @@ fn parse_part(xml: &str) -> Result<Parsed, FmtError> {
     // Table state
     let mut table: Option<Vec<Vec<String>>> = None;
     let mut cell: Option<String> = None;
+    let mut depth = 0i64;
     loop {
         let ev = r.read_event().map_err(|e| FmtError::Parse(format!("slide XML: {e}")))?;
         let is_empty = matches!(ev, Event::Empty(_));
+        match &ev {
+            Event::Start(_) => depth += 1,
+            Event::End(_) => depth -= 1,
+            _ => {}
+        }
         match ev {
             Event::Start(e) | Event::Empty(e) => {
                 let name = local(e.name().as_ref().as_bytes()).to_vec();
@@ -159,6 +165,7 @@ fn parse_part(xml: &str) -> Result<Parsed, FmtError> {
                     }
                 }
             }
+            Event::Eof if depth != 0 => return Err(FmtError::Parse("slide XML: unclosed elements".into())),
             Event::Eof => break,
             _ => {}
         }
