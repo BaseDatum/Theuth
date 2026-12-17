@@ -50,7 +50,7 @@
   --radius-3xl: 0px;
   --radius-4xl: 0px;
 }
-:where(#nd-docs-layout, #nd-home-layout, [role="dialog"], [data-radix-popper-content-wrapper]) .rounded-full {
+:where(#nd-docs-layout, #nd-home-layout, [role="dialog"], [data-base-ui-portal]) .rounded-full {
   border-radius: 0;
 }
 
@@ -124,7 +124,8 @@
   border-color: color-mix(in oklab, var(--well) 60%, transparent);
 }
 
-/* Prevent layout shift when Radix locks body scroll behind dialogs. */
+/* Prevent layout shift when body scroll is locked: Base UI dialogs (search) keep the stable gutter, and
+   react-remove-scroll (the mobile sidebar) must not add its own compensation margin on top. */
 html {
   scrollbar-gutter: stable;
 }

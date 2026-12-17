@@ -71,7 +71,7 @@ const rawImageParse = imageParse();
 /**
  * Parse `<img>` / `<figure>` reading `getAttribute("src")` rather than `el.src` so relative
  * attachment paths (`attachments/<sha16>.<ext>`) are not resolved against `document.baseURI`,
- * and preserving `width` (`previewWidth`) and `data-show-preview="false"` (`showPreview`).
+ * and preserving `width` (`previewWidth`).
  */
 export function parseImageBlock(element: HTMLElement) {
   const parsed = rawImageParse(element);
@@ -82,12 +82,10 @@ export function parseImageBlock(element: HTMLElement) {
   const rawWidth = img.getAttribute("width")?.trim();
   const parsedWidth = rawWidth && /^\d+$/.test(rawWidth) ? Number(rawWidth) : undefined;
   const previewWidth = parsedWidth && parsedWidth > 0 ? parsedWidth : parsed.previewWidth;
-  const showPreviewAttr = img.getAttribute("data-show-preview") ?? element.getAttribute("data-show-preview");
   return {
     ...parsed,
     url: rawSrc,
     ...(previewWidth !== undefined ? { previewWidth } : {}),
-    ...(showPreviewAttr === "false" ? { showPreview: false } : {}),
   };
 }
 

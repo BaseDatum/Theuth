@@ -26,7 +26,7 @@ vi.mock('@/lib/notify', () => ({ notify: notifyMock }))
 import { fileBlock, fileKindOf } from './FileBlock'
 import { imageBlock } from './ImageBlock'
 
-function makeImageBlock(overrides: Partial<{ url: string; name: string; caption: string; showPreview: boolean; previewWidth: number }> = {}) {
+function makeImageBlock(overrides: Partial<{ url: string; name: string; caption: string; previewWidth: number }> = {}) {
   return {
     id: 'img-1',
     type: 'image' as const,
@@ -36,7 +36,6 @@ function makeImageBlock(overrides: Partial<{ url: string; name: string; caption:
       name: overrides.name ?? 'architecture.png',
       url: overrides.url ?? 'https://example.com/architecture.png',
       caption: overrides.caption ?? 'System overview',
-      showPreview: overrides.showPreview ?? true,
       previewWidth: overrides.previewWidth ?? 480,
     },
     content: undefined,
@@ -51,11 +50,11 @@ function makeEditor(resolveFileUrl?: (url: string) => Promise<string>) {
     onUploadStart: () => () => {},
     getExtension: () => undefined,
     dictionary: { file_blocks: { add_button_text: { image: 'Add image', file: 'Add file' } } },
-  } as unknown as Parameters<typeof imageBlock.implementation.render>[1]
+  } as unknown as Parameters<NonNullable<typeof imageBlock.implementation.render>>[1]
 }
 
 function renderImage(block = makeImageBlock(), editor = makeEditor()) {
-  const view = imageBlock.implementation.render.call(
+  const view = imageBlock.implementation.render!.call(
     { blockContentDOMAttributes: {}, renderType: 'dom', propSchema: imageBlock.config.propSchema } as never,
     block,
     editor,
@@ -297,7 +296,7 @@ describe('FileBlock card polish', () => {
   test('fileBlock renders extension badge, size, type icon, and activates on Enter key', async () => {
     fileSizeMock.mockReturnValue(24_500)
     const resolveFileUrl = vi.fn(async () => 'blob:http://localhost/deck-zip')
-    const view = fileBlock.implementation.render.call(
+    const view = fileBlock.implementation.render!.call(
       { blockContentDOMAttributes: {}, renderType: 'dom', propSchema: fileBlock.config.propSchema } as never,
       {
         id: 'f-1',

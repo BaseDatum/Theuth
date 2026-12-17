@@ -469,7 +469,7 @@ describe("lossless blocks → markdown → blocks round trip", () => {
     expect((bs[2]!.content as { text: string }[])[0]!.text).toBe("<details><summary>literal</summary></details>");
   });
 
-  test("captioned image, previewWidth, showPreview: false, and image alignment/background", async () => {
+  test("captioned image, previewWidth, and image alignment/background", async () => {
     const { before, after, md } = await roundTripBlocks([
       {
         type: "image",
@@ -481,16 +481,11 @@ describe("lossless blocks → markdown → blocks round trip", () => {
       },
       {
         type: "image",
-        props: { url: "attachments/99aabbccddeeff00.png", name: "collapsed", showPreview: false },
-      },
-      {
-        type: "image",
         props: {
           url: "attachments/deadbeefcafebabe.png",
           name: "full",
           caption: "Full props",
           previewWidth: 320,
-          showPreview: false,
           textAlignment: "center",
           backgroundColor: "gray",
         },
@@ -498,9 +493,8 @@ describe("lossless blocks → markdown → blocks round trip", () => {
     ]);
     expect(md).toContain('<figure><img src="attachments/a1b2c3d4e5f60708.png" alt="arch"><figcaption>System diagram</figcaption></figure>');
     expect(md).toContain('<img src="attachments/1122334455667788.png" alt="sized" width="420">');
-    expect(md).toContain('<img src="attachments/99aabbccddeeff00.png" alt="collapsed" data-show-preview="false">');
     expect(md).toContain(
-      '<figure data-background-color="gray" data-text-alignment="center"><img src="attachments/deadbeefcafebabe.png" alt="full" width="320" data-show-preview="false"><figcaption>Full props</figcaption></figure>',
+      '<figure data-background-color="gray" data-text-alignment="center"><img src="attachments/deadbeefcafebabe.png" alt="full" width="320"><figcaption>Full props</figcaption></figure>',
     );
     expect(stripIds(after)).toEqual(stripIds(before));
   });
