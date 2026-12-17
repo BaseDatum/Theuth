@@ -89,10 +89,10 @@ function makeView(opts: {
   }
 }
 
-function PhoneTalkHarness({ view, isMobile = true, ios = false, ipad = false }: { view: TalkSessionView; isMobile?: boolean; ios?: boolean; ipad?: boolean }) {
+function PhoneTalkHarness({ view, isMobile = true, ios = false, ipad = false, desktop = false }: { view: TalkSessionView; isMobile?: boolean; ios?: boolean; ipad?: boolean; desktop?: boolean }) {
   const collapsed = useTalkSettings((s) => s.composerCollapsed)
   const setCollapsed = useTalkSettings((s) => s.setComposerCollapsed)
-  const canCollapse = isTalkCollapsible(isMobile, ios, ipad)
+  const canCollapse = isTalkCollapsible(isMobile, ios, ipad, desktop)
   if (canCollapse && collapsed) {
     return h(TalkCollapsedBar, { view, onExpand: () => setCollapsed(false) })
   }
@@ -186,8 +186,13 @@ describe('Talk-mode phone collapse interactions', () => {
     useTalkSettings.getState().setComposerCollapsed(true)
     const view = makeView({ state: 'thinking' })
 
-    // Desktop
-    const el = await mount(h(PhoneTalkHarness, { view, isMobile: false, ios: false, ipad: false }))
+    // Desktop (wide and narrow window)
+    const el = await mount(h(PhoneTalkHarness, { view, isMobile: false, ios: false, ipad: false, desktop: true }))
+    expect(el.querySelector('[data-talk-column]')).not.toBeNull()
+    expect(el.querySelector('[data-talk-collapsed]')).toBeNull()
+    expect(el.querySelector('[data-talk-collapse]')).toBeNull()
+
+    await act(async () => root!.render(h(PhoneTalkHarness, { view, isMobile: true, ios: false, ipad: false, desktop: true })))
     expect(el.querySelector('[data-talk-column]')).not.toBeNull()
     expect(el.querySelector('[data-talk-collapsed]')).toBeNull()
     expect(el.querySelector('[data-talk-collapse]')).toBeNull()

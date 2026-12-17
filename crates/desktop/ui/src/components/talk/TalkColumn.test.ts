@@ -106,6 +106,15 @@ test('Subtitles keeps default sizing unchanged and tightens typography/width/emp
   )
   expect(compactWithCaption.match(/<p\b/g)).toHaveLength(3)
   expect(compactWithCaption).toContain('No echo cancellation')
+
+  // Compact mode omits empty agent/user lines so listening never leaves a blank void between waveform and transcript.
+  const compactUserOnly = renderToStaticMarkup(h(Subtitles, { agent: '', user: 'Listening now', caption: null, compact: true }))
+  expect(compactUserOnly.match(/<p\b/g)).toHaveLength(1)
+  expect(compactUserOnly).toContain('max-h-[2lh]')
+  expect(compactUserOnly).not.toMatch(/(?:^|[\s"])h-\[2lh\]/)
+
+  const compactEmpty = renderToStaticMarkup(h(Subtitles, { agent: '', user: '', caption: null, compact: true }))
+  expect(compactEmpty).toBe('')
 })
 
 test('TalkColumn renders phase, orb, waveform, subtitles, and hint in order for both compact and full modes', () => {
@@ -174,12 +183,14 @@ test('Composer hosts TalkColumn inline without opening the talk view for this se
   expect(route).toContain('if (canCancelTalkOnEsc(here, state))')
 })
 
-test('isTalkCollapsible enables collapse on phones (mobile viewport or iPhone shell) and leaves iPad and desktop unchanged', () => {
-  expect(isTalkCollapsible(true, false, false)).toBe(true)
-  expect(isTalkCollapsible(true, true, false)).toBe(true)
-  expect(isTalkCollapsible(false, true, false)).toBe(true) // iPhone landscape
-  expect(isTalkCollapsible(false, true, true)).toBe(false) // iPad
-  expect(isTalkCollapsible(false, false, false)).toBe(false) // desktop
+test('isTalkCollapsible enables collapse only on phones and leaves iPad and desktop shells unchanged', () => {
+  expect(isTalkCollapsible(true, false, false, false)).toBe(true) // mobile web / Android phone
+  expect(isTalkCollapsible(true, true, false, false)).toBe(true) // iPhone portrait
+  expect(isTalkCollapsible(false, true, false, false)).toBe(true) // iPhone landscape
+  expect(isTalkCollapsible(false, true, true, false)).toBe(false) // iPad
+  expect(isTalkCollapsible(false, false, false, false)).toBe(false) // wide web
+  expect(isTalkCollapsible(false, false, false, true)).toBe(false) // desktop shell
+  expect(isTalkCollapsible(true, false, false, true)).toBe(false) // narrow desktop shell window
 })
 
 test('collapsedTalkPreview picks speaking agent reply, listening user partial, frozen agent, caption, or hint', () => {
@@ -232,6 +243,8 @@ test('TalkColumn renders collapse chevron only when onCollapse is provided', () 
   expect(phoneHtml).toContain('data-talk-collapse=""')
   expect(phoneHtml).toContain('aria-label="Collapse talk composer"')
   expect(phoneHtml).toContain('aria-expanded="true"')
+  expect(phoneHtml).toContain('top-0 left-0')
+  expect(phoneHtml).not.toContain('top-0 right-0')
 })
 
 test('TalkCollapsedBar renders left mini orb, status indicator, truncated preview, expand control, and bottom waveform strip', () => {
@@ -267,14 +280,14 @@ test('TalkCollapsedBar renders left mini orb, status indicator, truncated previe
   expect(html).toContain('aria-label="Expand talk composer"')
   expect(html).toContain('aria-expanded="false"')
   expect(html).toContain('data-slot="waveform"')
-  expect(html).toContain('h-5 w-full')
+  expect(html).toContain('h-3.5 w-full')
 
-  // DOM order: mini orb (left) → status → preview text → expand button (right) → bottom waveform strip.
+  // DOM order: expand chevron (top-left) → mini orb (left) → status → preview text → bottom waveform strip.
   const order = [
+    'aria-label="Expand talk composer"',
     'aria-label="Stop talking"',
     'data-talk-status=""',
     'data-talk-preview-text=""',
-    'aria-label="Expand talk composer"',
     'data-slot="waveform"',
   ]
   const idxs = order.map((s) => html.indexOf(s))
