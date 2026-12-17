@@ -6,8 +6,8 @@ use super::*;
 use crate::observe::{DnsSource, IfaceSource, ProcBytesSource, SocketSource};
 use crate::types::{DnsTransport, Enrichment, IfaceCounters, ListHit, ProcBytes, ProcRef};
 
-/// A minute boundary, so tests control which minute a tick falls in.
-const T0: i64 = 1_800_000_000_000 - 1_800_000_000_000 % 60_000;
+/// A minute boundary (2027-01-15 08:00 UTC), so tests control which minute a tick falls in.
+const T0: i64 = 1_800_000_000_000;
 
 struct Script<T>(VecDeque<Vec<T>>);
 

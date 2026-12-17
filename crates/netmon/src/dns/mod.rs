@@ -30,14 +30,14 @@ pub trait DomainHistory: Send + Sync {
 
 /// This OS's DNS sources (empty where none exists, and on iOS).
 pub fn platform_sources() -> Vec<Box<dyn DnsSource>> {
-    #[allow(unused_mut)]
-    let mut v: Vec<Box<dyn DnsSource>> = Vec::new();
     #[cfg(target_os = "macos")]
-    v.push(Box::new(macos::MacLogSource::new()));
+    let v: Vec<Box<dyn DnsSource>> = vec![Box::new(macos::MacLogSource::new())];
     #[cfg(target_os = "linux")]
-    v.push(Box::new(linux::ResolvedSource::new()));
+    let v: Vec<Box<dyn DnsSource>> = vec![Box::new(linux::ResolvedSource::new())];
     #[cfg(target_os = "windows")]
-    v.extend(windows::sources());
+    let v = windows::sources();
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    let v = Vec::new();
     v
 }
 
