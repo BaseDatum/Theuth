@@ -2364,6 +2364,8 @@ async fn run() -> anyhow::Result<()> {
             #[cfg(feature = "cad")]
             Box::new(cad::CadPlugin),
             Box::new(mail::MailPlugin),
+            #[cfg(feature = "formats")]
+            Box::new(formats_tools::FormatsPlugin),
             Box::new(app::AppPlugin),
             Box::new(search_providers::SearchProvidersPlugin),
             Box::new(agent::AgentPlugin),
@@ -2744,6 +2746,8 @@ fn engine_plugins(headless: bool, serve: bool) -> Vec<Box<dyn Plugin>> {
         #[cfg(feature = "cad")]
         Box::new(cad::CadPlugin),
         Box::new(mail::MailPlugin),
+        #[cfg(feature = "formats")]
+        Box::new(formats_tools::FormatsPlugin),
         Box::new(app::AppPlugin),
         Box::new(search_providers::SearchProvidersPlugin),
         Box::new(agent::AgentPlugin),

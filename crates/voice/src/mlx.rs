@@ -45,6 +45,9 @@ pub enum SttEngine {
     /// Apple on-device SpeechAnalyzer / SpeechTranscriber (macOS 26+ / iOS 26+, default on iOS).
     #[cfg_attr(target_os = "ios", default)]
     Apple,
+    /// The `voice.cloud` provider (OpenAI-compatible `/audio/transcriptions`); audio leaves the
+    /// machine. Streaming partials stay local; a failure keeps the local text.
+    Cloud,
 }
 
 /// Where the MLX engine stands (202 §4); the settings UI shows it.
@@ -88,6 +91,10 @@ pub struct MlxStatus {
     /// Apple on-device SpeechAnalyzer availability and visible fallback reason (247 §6).
     #[serde(default)]
     pub apple: crate::apple::AppleStatus,
+    /// Cloud speech (`voice.cloud`, `voice.tts_engine`); absent from engines without it (iOS).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub cloud: Option<crate::cloud::CloudStatus>,
 }
 
 /// The MLX model is compiled into this build.
@@ -133,6 +140,7 @@ pub fn status(data_dir: &Path) -> MlxStatus {
         available: !matches!(state, MlxState::Unavailable { .. }),
         state,
         apple: crate::apple::status(),
+        cloud: Some(crate::cloud::status()),
     }
 }
 
@@ -546,25 +554,29 @@ pub fn final_text(whole: Option<&dyn Whole>, audio: &[f32], streaming: String) -
     match w.transcribe(audio, deadline) {
         Ok(text) if t.elapsed() > deadline => {
             tracing::warn!(
-                "voice: mlx final took {:?} (deadline {deadline:?}); keeping the streaming text {text:?}",
+                "voice: whole-utterance final took {:?} (deadline {deadline:?}); keeping the streaming text {text:?}",
                 t.elapsed()
             );
             streaming
         }
         Ok(text) if text.trim().is_empty() && !streaming.trim().is_empty() => {
-            tracing::warn!("voice: mlx final empty; keeping the streaming text {streaming:?}");
+            tracing::warn!(
+                "voice: whole-utterance final empty; keeping the streaming text {streaming:?}"
+            );
             streaming
         }
         Ok(text) => {
             tracing::debug!(
-                "voice: mlx final in {:?} for {} ms of audio",
+                "voice: whole-utterance final in {:?} for {} ms of audio",
                 t.elapsed(),
                 audio.len() * 1000 / MODEL_RATE
             );
             text.trim().to_owned()
         }
         Err(e) => {
-            tracing::warn!("voice: mlx final failed ({e:#}); keeping the streaming text");
+            tracing::warn!(
+                "voice: whole-utterance final failed ({e:#}); keeping the streaming text"
+            );
             streaming
         }
     }
@@ -676,6 +688,22 @@ pub fn select(engine: SttEngine, data_dir: &Path, idle: Duration) -> Option<Arc<
                 live_whole = Some(a.clone() as Arc<dyn Whole>);
                 apple_engine = Some(a);
             }
+            None
+        }
+        SttEngine::Cloud => {
+            let st = crate::cloud::status();
+            tracing::info!(
+                "voice: stt_engine cloud: utterance finals and voice notes go to {} ({:?}); partials stay local",
+                st.host,
+                st.config.provider
+            );
+            if st.key == crate::cloud::KeyState::Missing {
+                tracing::warn!(
+                    "voice: stt_engine cloud: vault secret `{}` not found; using the local engine until it is",
+                    st.config.api_key_secret
+                );
+            }
+            live_whole = Some(Arc::new(crate::cloud::CloudStt) as Arc<dyn Whole>);
             None
         }
     };

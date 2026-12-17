@@ -990,8 +990,8 @@ use super::*;
         assert_ne!(offline.default_model, "openai/gpt-5.4");
     }
 
-    /// First provider = ChatGPT on a Pro plan: may pick the best available frontier model
-    /// (`gpt-6.3-astra` from live `/codex/models`, or `gpt-6.2-astra` offline).
+    /// First provider = ChatGPT on a Pro plan: picks the best available frontier model
+    /// (`gpt-6.3-astra` both from live `/codex/models` and offline from the bundled catalog).
     #[tokio::test]
     async fn first_provider_chatgpt_pro_picks_best_available_model() {
         use wiremock::matchers::{method, path};
@@ -1024,7 +1024,7 @@ use super::*;
         offline.configured = Arc::new(|ns: &str| ns == "openai");
         save_chatgpt_grant(&offline, "openai", Some("pro")).await;
         let picked = offline.reconcile_codex_default("openai").await;
-        assert_eq!(picked.as_deref(), Some("openai/gpt-6.2-astra"));
+        assert_eq!(picked.as_deref(), Some("openai/gpt-6.3-astra"));
     }
 
     /// No `gpt-5.4` default unless the plan allows it: Plus and Free reject `gpt-5.4`

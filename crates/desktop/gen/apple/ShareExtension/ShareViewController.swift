@@ -5,13 +5,19 @@ import UIKit
 @objc(ShareViewController)
 final class ShareViewController: UIViewController {
     private let viewModel: ShareSheetViewModel
-    private let store: ShareQueueStore?
+    private let store: Result<ShareQueueStore, ShareQueueError>
     private var loadedContent: LoadedShareContent?
 
     override init(nibName nibNameOrNil: String?, bundle nibBundleOrNil: Bundle?) {
-        let store = ShareQueueStore.appGroupStore()
+        let store: Result<ShareQueueStore, ShareQueueError>
+        do {
+            store = .success(try ShareQueueStore.appGroupStore())
+        } catch {
+            store = .failure(error)
+        }
         self.store = store
-        if let loaded = store?.loadTargets() {
+        if case .success(let opened) = store {
+            let loaded = opened.loadTargets()
             self.viewModel = ShareSheetViewModel(
                 targets: loaded.targets,
                 selectedTargetId: loaded.defaultTargetId,
@@ -86,9 +92,14 @@ final class ShareViewController: UIViewController {
 
     private func handleSend() {
         guard viewModel.canSend else { return }
-        guard let store else {
-            viewModel.errorMessage = ShareQueueError.appGroupUnavailable.localizedDescription
-            viewModel.phase = .failed(ShareQueueError.appGroupUnavailable.localizedDescription)
+        let store: ShareQueueStore
+        switch self.store {
+        case .success(let opened):
+            store = opened
+        case .failure(let err):
+            let msg = err.localizedDescription
+            viewModel.errorMessage = msg
+            viewModel.phase = .failed(msg)
             return
         }
 

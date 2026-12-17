@@ -523,6 +523,25 @@ webpki-roots = "1"
 maiyulao-cad = { git = "https://github.com/skymoore/maiyulao-cad", rev = "0abc651d2c3d9ccdde52e712f2e8849c4b98acef", default-features = false }
 # SVG & image toolkit (in-process vector/raster creation, verification, export, tracing, animation).
 svg-toolkit = { path = "crates/svg-toolkit" }
+# Engineering file formats: the `Format` trait/registry/helpers, and the `file_*` tools plugin over it.
+formats = { path = "crates/formats" }
+formats-tools = { path = "crates/formats-tools" }
+formats-bim = { path = "crates/formats-bim" }
+formats-pcf = { path = "crates/formats-pcf" }
+formats-mech = { path = "crates/formats-mech" }
+formats-pointcloud = { path = "crates/formats-pointcloud" }
+formats-gis = { path = "crates/formats-gis" }
+formats-diagram = { path = "crates/formats-diagram" }
+formats-drawio = { path = "crates/formats-drawio" }
+formats-data = { path = "crates/formats-data" }
+formats-firmware = { path = "crates/formats-firmware" }
+formats-netcap = { path = "crates/formats-netcap" }
+formats-can = { path = "crates/formats-can" }
+formats-testdata = { path = "crates/formats-testdata" }
+formats-sched = { path = "crates/formats-sched" }
+formats-plant = { path = "crates/formats-plant" }
+formats-electronics = { path = "crates/formats-electronics" }
+formats-revit = { path = "crates/formats-revit" }
 kurbo = "0.13"
 palette = "0.7"
 roxmltree = "0.21"
