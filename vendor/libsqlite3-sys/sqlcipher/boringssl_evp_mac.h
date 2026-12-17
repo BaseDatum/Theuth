@@ -1,10 +1,10 @@
 /*
 ** theuth: SQLCipher 4.10's "openssl" crypto provider (crypto_openssl.c, inlined in
-** sqlite3.c) computes its HMACs through the OpenSSL 3 `EVP_MAC_*` / `OSSL_PARAM` API,
-** which BoringSSL does not have. This header defines exactly that surface, for the
-** one use the provider makes of it (HMAC over sha1/sha256/sha512), on top of
-** BoringSSL's `HMAC_CTX`. Every other symbol the provider uses (EVP_CIPHER, PBKDF2,
-** RAND, ERR, OBJ) exists in BoringSSL as-is.
+** sqlite3.c) computes its HMACs through the OpenSSL 3 `EVP_MAC_*` / `OSSL_PARAM` API.
+** BoringSSL (signal-v5.4.0) has `OSSL_PARAM` (openssl/params.h) but no `EVP_MAC`. This
+** header defines exactly that surface, for the one use the provider makes of it (HMAC
+** over sha1/sha256/sha512), on top of BoringSSL's `HMAC_CTX`. Every other symbol the
+** provider uses (EVP_CIPHER, PBKDF2, RAND, ERR, OBJ) exists in BoringSSL as-is.
 **
 ** Included ahead of sqlite3.c by sqlite3_boringssl.c. Everything is `static`, so
 ** nothing leaks out of the sqlite3 translation unit.
@@ -16,17 +16,9 @@
 #include <string.h>
 #include <openssl/digest.h>
 #include <openssl/hmac.h>
-
-typedef struct {
-  const char *key;
-  unsigned int data_type;
-  void *data;
-  size_t data_size;
-  size_t return_size;
-} OSSL_PARAM;
+#include <openssl/params.h>
 
 #define OSSL_PARAM_UTF8_STRING 4
-#define OSSL_PARAM_END { NULL, 0, NULL, 0, 0 }
 
 typedef struct theuth_evp_mac_st EVP_MAC;
 typedef HMAC_CTX EVP_MAC_CTX;
