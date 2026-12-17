@@ -28,6 +28,7 @@ import type { Preset } from "@/rpc/bindings/method.talk.output"
 import type { Surface } from "@/rpc/bindings/method.talk.output"
 import type { MlxStatus } from "@/rpc/bindings/method.talk.output"
 import type { SttEngine } from "@/rpc/bindings/method.talk.output"
+import type { CloudSpeech, TtsEngine, TtsFormat } from "@/rpc/bindings/method.talk.output"
 
 const DEFAULT_DEVICE = '__default__'
 const PRESETS: [Preset, string][] = [
@@ -44,6 +45,16 @@ const ENGINES: [SttEngine, string][] = [
   ['onnx', 'Parakeet TDT v3 — ONNX int8 (built in)'],
   ['mlx', 'Parakeet TDT v3 — MLX full precision (Apple GPU, 2.5 GB download)'],
   ['apple', 'Apple Speech — on-device (macOS 26+, no download)'],
+  ['cloud', 'Cloud — the provider below (audio leaves this machine)'],
+]
+/** `voice.tts_engine`: who speaks replies and renders voice-note clips. */
+const TTS_ENGINES: [TtsEngine, string][] = [
+  ['local', 'Pocket TTS — on-device (built in)'],
+  ['cloud', 'Cloud — the provider below (audio leaves this machine)'],
+]
+const TTS_FORMATS: [TtsFormat, string][] = [
+  ['pcm', 'PCM 24 kHz (OpenAI)'],
+  ['wav', 'WAV (Groq and servers without PCM)'],
 ]
 /** §7.2 defaults. */
 const END_DEFAULTS: EndPhrases = { send: ['send it'], scratch: ['scratch that'], literal: 'literal' }
@@ -80,6 +91,22 @@ export function appleStatusText(s: MlxStatus | undefined): string {
   if (!a) return ''
   const line = a.state.state === 'ready' ? `Ready (on-device, ${a.state.locale})` : `Unavailable: ${a.state.reason}`
   return s.engine === 'apple' && a.state.state !== 'ready' ? `${line}. ONNX is used as fallback.` : line
+}
+
+/**
+ * Cloud speech as the status line prints it: whether audio leaves this machine, for what, to which host, and what
+ * happens when the vault key is missing. Off: says audio stays here.
+ */
+export function cloudStatusText(s: MlxStatus | undefined): string {
+  const c = s?.cloud
+  if (!s || !c) return ''
+  const uses = [s.engine === 'cloud' ? 'speech recognition' : null, c.tts_engine === 'cloud' ? 'speech output' : null].filter((u) => u !== null)
+  if (uses.length === 0) return 'Off: speech stays on this machine.'
+  const key =
+    c.key === 'missing' ? ` The key "${c.config.api_key_secret}" is not in the vault; the on-device engines answer until it is.`
+    : c.key === 'not_needed' ? ' No key is sent.'
+    : ''
+  return `Audio leaves this machine: ${uses.join(' and ')} ${uses.length > 1 ? 'go' : 'goes'} to ${c.host} (${c.config.provider}).${key}`
 }
 
 /** `ms` as the debug row prints it. */
@@ -241,6 +268,11 @@ export function Dictation() {
     refetchInterval: (q) => (q.state.data?.state.state === 'downloading' ? 1000 : false),
   })
   const setEngine = useAction((engine: SttEngine) => api.set_stt_engine(engine), { keys: [keys.mlx] })
+  const setTtsEngine = useAction((engine: TtsEngine) => api.set_tts_engine(engine), { keys: [keys.mlx] })
+  const setCloud = useAction((cloud: CloudSpeech) => api.set_cloud_speech(cloud), { keys: [keys.mlx] })
+  const cloud = mlx.data?.cloud
+  const cloudOn = mlx.data?.engine === 'cloud' || cloud?.tts_engine === 'cloud'
+  const editCloud = (patch: Partial<CloudSpeech>) => cloud && setCloud.mutate({ ...cloud.config, ...patch })
   const download = useAction(() => api.voice_mlx_download(), { keys: [keys.mlx] })
   const mlxState = mlx.data?.state.state
   const setEnd = useAction((p: EndPhrases) => api.set_end_phrases(p), { keys: [keys.settings] })
@@ -288,6 +320,58 @@ export function Dictation() {
         </Row>
         {mlx.data?.apple && <Row label="Apple speech" description={appleStatusText(mlx.data)} />}
       </Section>
+      {cloud && (
+        <Section title="Cloud speech">
+          <Row
+            stack
+            label={cloudOn ? 'Audio leaves this machine' : 'Status'}
+            description={cloudStatusText(mlx.data)}
+          />
+          <Row stack label="Speech output" description="Who speaks replies and renders voice-note clips. Cloud keeps live talk interruptible: the provider's audio streams sentence by sentence.">
+            <Select value={cloud.tts_engine} disabled={setTtsEngine.isPending} onValueChange={(v) => setTtsEngine.mutate(v as TtsEngine)}>
+              <SelectTrigger className="max-w-96 max-md:w-full max-md:max-w-none" aria-label="Speech output">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {TTS_ENGINES.map(([id, name]) => (
+                  <SelectItem key={id} value={id}>
+                    {name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </Row>
+          <Row label="Provider" description="Any OpenAI-compatible API: OpenAI, Groq, or a local server such as oMLX.">
+            <Select value={cloud.config.provider} disabled={setCloud.isPending} onValueChange={(v) => editCloud({ provider: v as CloudSpeech['provider'] })}>
+              <SelectTrigger className="w-56" aria-label="Provider">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="openai">OpenAI-compatible</SelectItem>
+              </SelectContent>
+            </Select>
+          </Row>
+          <TextRow key={`base:${cloud.config.base_url}`} label="Base URL" description="Up to the version segment, e.g. https://api.groq.com/openai/v1. Empty: the provider's own." value={cloud.config.base_url} placeholder="https://api.openai.com/v1" commit={(base_url) => editCloud({ base_url: base_url.trim() })} />
+          <TextRow key={`stt:${cloud.config.stt_model}`} label="Transcription model" description="e.g. gpt-4o-mini-transcribe, whisper-large-v3-turbo." value={cloud.config.stt_model} commit={(stt_model) => editCloud({ stt_model: stt_model.trim() })} />
+          <TextRow key={`tts:${cloud.config.tts_model}`} label="Speech model" description="e.g. gpt-4o-mini-tts, tts-1." value={cloud.config.tts_model} commit={(tts_model) => editCloud({ tts_model: tts_model.trim() })} />
+          <TextRow key={`voice:${cloud.config.tts_voice}`} label="Voice" description="The provider's voice name; every reply and clip speaks in it." value={cloud.config.tts_voice} commit={(tts_voice) => editCloud({ tts_voice: tts_voice.trim() })} />
+          <Row label="Audio format" description="What the speech endpoint is asked to return.">
+            <Select value={cloud.config.tts_format} disabled={setCloud.isPending} onValueChange={(v) => editCloud({ tts_format: v as TtsFormat })}>
+              <SelectTrigger className="w-56" aria-label="Audio format">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {TTS_FORMATS.map(([id, name]) => (
+                  <SelectItem key={id} value={id}>
+                    {name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </Row>
+          <TextRow key={`key:${cloud.config.api_key_secret}`} label="API key (vault name)" description="The name of the vault secret holding the key, never the key itself. Empty: no key is sent (local servers)." value={cloud.config.api_key_secret} commit={(api_key_secret) => editCloud({ api_key_secret: api_key_secret.trim() })} />
+        </Section>
+      )}
       <VoiceBench />
       <Section title="Shaping">
         <Row label="Shape dictated text" description="Off delivers the speech model's text exactly as heard on every surface: no spoken punctuation, numbers, dictionary terms or end phrases.">
@@ -419,6 +503,27 @@ function PhraseRow({ label, description, value, commit }: { label: string; descr
         aria-label={`${label} phrases`}
         className="w-56"
         value={draft}
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={() => draft !== value && commit(draft)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') (e.target as HTMLInputElement).blur()
+        }}
+      />
+    </Row>
+  )
+}
+
+/** One text setting: commits on blur or Enter. */
+function TextRow({ label, description, value, placeholder, commit }: { label: string; description: string; value: string; placeholder?: string; commit: (raw: string) => void }) {
+  const [draft, setDraft] = useState(value)
+  return (
+    <Row label={label} description={description}>
+      <Input
+        dictate={false}
+        aria-label={label}
+        className="w-72 max-md:w-full"
+        value={draft}
+        placeholder={placeholder}
         onChange={(e) => setDraft(e.target.value)}
         onBlur={() => draft !== value && commit(draft)}
         onKeyDown={(e) => {

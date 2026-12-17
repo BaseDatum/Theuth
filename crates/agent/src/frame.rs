@@ -857,13 +857,27 @@ pub(crate) fn sanitize_for_wire(
     if !speaks_claude_wire(kind) {
         return;
     }
+    let bedrock = matches!(kind, AdapterKind::BedrockSigv4 | AdapterKind::BedrockApi);
     for m in &mut req.messages {
         let has_wire_block = match m.role {
             ChatRole::System | ChatRole::Tool => true,
             ChatRole::Assistant => assistant_has_wire_block(&m.content, kind, thought_connection),
             ChatRole::User => user_has_wire_block(&m.content, kind),
         };
-        if !has_wire_block {
+        // genai puts a message's `cache_control` on its last block, and
+        // Anthropic refuses it on a thinking block: a marked assistant turn
+        // with nothing after its thinking gets the placeholder text to carry it.
+        let marked_thinking_last = !bedrock
+            && m.role == ChatRole::Assistant
+            && m.options
+                .as_ref()
+                .is_some_and(|o| o.cache_control.is_some())
+            && !m.content.parts().iter().any(|p| match p {
+                ContentPart::Text(t) => !t.trim().is_empty(),
+                ContentPart::ToolCall(_) => true,
+                _ => false,
+            });
+        if !has_wire_block || marked_thinking_last {
             m.content
                 .push(ContentPart::Text(EMPTY_PLACEHOLDER.to_owned()));
         }

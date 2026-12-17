@@ -319,6 +319,17 @@ impl Apns {
     }
 }
 
+/// Generate an ephemeral PKCS#8 P-256 PEM private key for APNs integration tests.
+#[doc(hidden)]
+pub fn generate_test_p256_pem() -> String {
+    use base64::Engine as _;
+    let kp = EcdsaKeyPair::generate(&signature::ECDSA_P256_SHA256_FIXED_SIGNING)
+        .expect("generate test P-256 key");
+    let der = kp.to_pkcs8v1().expect("encode PKCS#8 v1");
+    let b64 = base64::engine::general_purpose::STANDARD.encode(der.as_ref());
+    format!("-----BEGIN PRIVATE KEY-----\n{b64}\n-----END PRIVATE KEY-----\n")
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use std::sync::Arc;
