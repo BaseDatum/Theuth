@@ -546,6 +546,7 @@ formats-plant = { path = "crates/formats-plant" }
 formats-electronics = { path = "crates/formats-electronics" }
 formats-revit = { path = "crates/formats-revit" }
 formats-iges = { path = "crates/formats-iges" }
+formats-image = { path = "crates/formats-image" }  # raster images: inspect/render/convert over `imagecodecs`
 formats-simmesh = { path = "crates/formats-simmesh" }
 formats-plc = { path = "crates/formats-plc" }
 formats-eda = { path = "crates/formats-eda" }
@@ -559,6 +560,14 @@ linesweeper = "0.5"
 image-compare = "0.5"
 ico = "0.6"
 icns = { version = "0.5", default-features = false, features = ["pngio"] }
+# Raster decoding beyond `image`'s own codecs (pcx, sgi, xbm, xpm, wbmp, DDS BCn), EXR layer
+# metadata, TIFF page walks and EXIF, all behind the `imagecodecs` leaf crate (read_file + formats-image).
+imagecodecs = { path = "crates/imagecodecs" }
+image-extras = { version = "0.1.1", default-features = false, features = ["dds", "pcx", "sgi", "xbm", "xpm", "wbmp"] }
+exr = { version = "1.74", default-features = false }
+tiff = "0.11"
+kamadak-exif = "0.6"
+infer = { version = "0.19", default-features = false, features = ["std"] }
 krilla = "0.8"
 krilla-svg = "0.8"
 vtracer = "1.0"

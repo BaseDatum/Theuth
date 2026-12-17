@@ -8,18 +8,22 @@ use crate::Kind;
 use crate::inline;
 
 /// `(kind, reason)`: the kind to store and, when demoted, the note the model reads.
-pub fn demote(kind: Kind, bytes: &[u8]) -> (Kind, Option<&'static str>) {
+/// `ext` (lowercase, no dot) is the name's extension: it only decides raster
+/// formats without a signature (TGA, WBMP).
+pub fn demote(kind: Kind, bytes: &[u8], ext: Option<&str>) -> (Kind, Option<&'static str>) {
     let reason = match kind {
         Kind::Pdf if !bytes.starts_with(b"%PDF-") => {
             "bytes are not a PDF (no %PDF- header); shown as a downloadable file"
         }
+        // A raster theuth decodes itself (TIFF, BMP, ICO, EXR, ...) is shown
+        // through a PNG preview (`store`'s `foreign_preview`).
         Kind::Image
             if !matches!(
                 inline::raster_mime(bytes),
                 Some("image/png" | "image/jpeg" | "image/gif" | "image/webp")
-            ) =>
+            ) && imagecodecs::detect(bytes, ext).is_none() =>
         {
-            "bytes are not a PNG, JPEG, GIF or WebP image; shown as a downloadable file"
+            "bytes are not an image format theuth decodes; shown as a downloadable file"
         }
         Kind::Svg if !inline::has_svg_root(bytes) => {
             "bytes are not an SVG (no <svg> root element); shown as a downloadable file"
@@ -111,9 +115,9 @@ mod tests {
 
     #[test]
     fn pdf_requires_magic_at_zero() {
-        assert_eq!(demote(Kind::Pdf, b"%PDF-1.7\n"), (Kind::Pdf, None));
-        assert_eq!(demote(Kind::Pdf, b"\n%PDF-1.7").0, Kind::File);
-        assert_eq!(demote(Kind::Pdf, b"<!DOCTYPE html><script>").0, Kind::File);
+        assert_eq!(demote(Kind::Pdf, b"%PDF-1.7\n", None), (Kind::Pdf, None));
+        assert_eq!(demote(Kind::Pdf, b"\n%PDF-1.7", None).0, Kind::File);
+        assert_eq!(demote(Kind::Pdf, b"<!DOCTYPE html><script>", None).0, Kind::File);
     }
 
     #[test]
@@ -124,27 +128,32 @@ mod tests {
             b"GIF89a",
             b"RIFF\0\0\0\0WEBPVP8 ",
         ] {
-            assert_eq!(demote(Kind::Image, bytes), (Kind::Image, None));
+            assert_eq!(demote(Kind::Image, bytes, None), (Kind::Image, None));
             assert!(inline::raster_mime(bytes).is_some());
         }
         // The name said `.png`; the mime the store records follows the bytes.
         assert_eq!(inline::raster_mime(b"\xff\xd8\xff\xe1"), Some("image/jpeg"));
-        // BMP, ICO, AVIF and SVG are page images (§8) but not `Kind::Image` viewer formats.
-        assert_eq!(demote(Kind::Image, b"BM\0\0\0\0\0\0\0\0").0, Kind::File);
-        assert_eq!(demote(Kind::Image, b"<svg/>").0, Kind::File);
+        // A raster theuth decodes (TIFF, a real BMP header) stays an image; a
+        // `BM` stub, AVIF and SVG do not.
+        assert_eq!(demote(Kind::Image, b"II*\0\x08\0\0\0", Some("tif")), (Kind::Image, None));
+        let bmp = b"BM\x46\0\0\0\0\0\0\0\x36\0\0\0\x28\0\0\0";
+        assert_eq!(demote(Kind::Image, bmp, Some("bmp")), (Kind::Image, None));
+        assert_eq!(demote(Kind::Image, b"BM\0\0\0\0\0\0\0\0", None).0, Kind::File);
+        assert_eq!(demote(Kind::Image, b"\0\0\0\x18ftypavif", None).0, Kind::File);
+        assert_eq!(demote(Kind::Image, b"<svg/>", None).0, Kind::File);
     }
 
     #[test]
     fn svg_requires_root() {
         assert_eq!(
-            demote(Kind::Svg, b"<?xml version=\"1.0\"?>\n<svg/>").1,
+            demote(Kind::Svg, b"<?xml version=\"1.0\"?>\n<svg/>", None).1,
             None
         );
         assert_eq!(
-            demote(Kind::Svg, b"<html><body><svg/></body></html>").0,
+            demote(Kind::Svg, b"<html><body><svg/></body></html>", None).0,
             Kind::File
         );
-        assert_eq!(demote(Kind::Svg, b"\x89PNG").0, Kind::File);
+        assert_eq!(demote(Kind::Svg, b"\x89PNG", None).0, Kind::File);
     }
 
     #[test]
@@ -157,29 +166,29 @@ mod tests {
             Kind::File,
             Kind::Archive,
         ] {
-            assert_eq!(demote(kind, b"%PDF-1.7"), (kind, None));
-            assert_eq!(demote(kind, b"\0\x01\x02"), (kind, None));
+            assert_eq!(demote(kind, b"%PDF-1.7", None), (kind, None));
+            assert_eq!(demote(kind, b"\0\x01\x02", None), (kind, None));
         }
     }
 
     #[test]
     fn mismatch_demotes_to_file_with_reason() {
         assert_eq!(
-            demote(Kind::Pdf, b"<!DOCTYPE html>"),
+            demote(Kind::Pdf, b"<!DOCTYPE html>", None),
             (
                 Kind::File,
                 Some("bytes are not a PDF (no %PDF- header); shown as a downloadable file")
             )
         );
         assert_eq!(
-            demote(Kind::Image, b"ghp_secret"),
+            demote(Kind::Image, b"ghp_secret", None),
             (
                 Kind::File,
-                Some("bytes are not a PNG, JPEG, GIF or WebP image; shown as a downloadable file")
+                Some("bytes are not an image format theuth decodes; shown as a downloadable file")
             )
         );
         assert_eq!(
-            demote(Kind::Svg, b"<html/>"),
+            demote(Kind::Svg, b"<html/>", None),
             (
                 Kind::File,
                 Some("bytes are not an SVG (no <svg> root element); shown as a downloadable file")
@@ -192,38 +201,38 @@ mod tests {
         // GLB magic accepted; PNG disguised as .glb demotes to File.
         let mut glb = b"glTF".to_vec();
         glb.extend_from_slice(&[2, 0, 0, 0, 12, 0, 0, 0]);
-        assert_eq!(demote(Kind::Model, &glb), (Kind::Model, None));
-        assert_eq!(demote(Kind::Model, b"\x89PNG\r\n\x1a\nfake").0, Kind::File);
+        assert_eq!(demote(Kind::Model, &glb, None), (Kind::Model, None));
+        assert_eq!(demote(Kind::Model, b"\x89PNG\r\n\x1a\nfake", None).0, Kind::File);
 
         // 3MF requires ZIP magic + [Content_Types].xml.
         let mut threemf = b"PK\x03\x04\0\0[Content_Types].xml".to_vec();
-        assert_eq!(demote(Kind::Model, &threemf), (Kind::Model, None));
+        assert_eq!(demote(Kind::Model, &threemf, None), (Kind::Model, None));
         threemf.truncate(8);
-        assert_eq!(demote(Kind::Model, &threemf).0, Kind::File);
+        assert_eq!(demote(Kind::Model, &threemf, None).0, Kind::File);
 
         // ASCII STL and binary STL accepted.
         assert_eq!(
-            demote(Kind::Model, b"solid box\nendsolid box\n"),
+            demote(Kind::Model, b"solid box\nendsolid box\n", None),
             (Kind::Model, None)
         );
         let mut bin_stl = vec![0u8; 84 + 50];
         bin_stl[80..84].copy_from_slice(&1u32.to_le_bytes());
-        assert_eq!(demote(Kind::Model, &bin_stl), (Kind::Model, None));
+        assert_eq!(demote(Kind::Model, &bin_stl, None), (Kind::Model, None));
         bin_stl.push(0);
-        assert_eq!(demote(Kind::Model, &bin_stl).0, Kind::File);
+        assert_eq!(demote(Kind::Model, &bin_stl, None).0, Kind::File);
 
         // glTF JSON accepted.
         assert_eq!(
-            demote(Kind::Model, br#"{"asset":{"version":"2.0"}}"#),
+            demote(Kind::Model, br#"{"asset":{"version":"2.0"}}"#, None),
             (Kind::Model, None)
         );
 
         // Scene3d requires JSON object with v == 1.
         assert_eq!(
-            demote(Kind::Scene, br#"{"v":1,"layers":[]}"#),
+            demote(Kind::Scene, br#"{"v":1,"layers":[]}"#, None),
             (Kind::Scene, None)
         );
-        assert_eq!(demote(Kind::Scene, br#"{"v":2}"#).0, Kind::File);
-        assert_eq!(demote(Kind::Scene, b"not json").0, Kind::File);
+        assert_eq!(demote(Kind::Scene, br#"{"v":2}"#, None).0, Kind::File);
+        assert_eq!(demote(Kind::Scene, b"not json", None).0, Kind::File);
     }
 }

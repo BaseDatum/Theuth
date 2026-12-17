@@ -114,6 +114,30 @@ pub fn outliner() -> Option<Arc<dyn Outliner>> {
     OUTLINER.get().cloned()
 }
 
+/// Runs the file-format registry's `inspect` on a binary `read_file` cannot
+/// show as text or a picture (design rule 5 of the format-parity plan): the
+/// formats plugin installs it via [`set_binary_inspector`] (`tools` must not
+/// depend on `formats-tools`). Blocking; bounded by the implementation's own
+/// deadline.
+pub trait BinaryInspector: Send + Sync {
+    /// `None` when no registered format recognises `path`; otherwise the
+    /// format's name and its inspect summary as text, or the inspect error.
+    /// Outputs, if any, go under `out_dir`.
+    fn inspect(&self, path: &Path, out_dir: &Path) -> Option<Result<(String, String), String>>;
+}
+
+static BINARY_INSPECTOR: OnceLock<Arc<dyn BinaryInspector>> = OnceLock::new();
+
+/// Install the process-wide [`BinaryInspector`]; `false` if one is already set.
+pub fn set_binary_inspector(i: Arc<dyn BinaryInspector>) -> bool {
+    BINARY_INSPECTOR.set(i).is_ok()
+}
+
+/// The installed [`BinaryInspector`], if any.
+pub fn binary_inspector() -> Option<Arc<dyn BinaryInspector>> {
+    BINARY_INSPECTOR.get().cloned()
+}
+
 /// 199 D14: the largest file `read_file` reads whole, 256 MB (268,435,456 bytes).
 pub const READ_MAX: u64 = 256 * 1024 * 1024;
 
@@ -195,7 +219,7 @@ impl Tool for ReadFile {
     type Args = ReadFileArgs;
 
     fn description(&self) -> String {
-        "Read a text file, an image (as a picture you can see) or a document (PDF, Office, ODF, RTF, EPUB, email) as Markdown. Paths are relative to the working directory, `~` is not expanded. An image (PNG, JPEG, GIF or WebP, detected from its bytes) comes back as a picture you can look at, with the one-line header `[read_file <path>: image/png W×H, N kB]` (`; scaled to W×H` when it was downscaled to fit); `offset`/`limit`/`tail`/`ranges`/`outline` are refused for an image. A text-only model gets a description from the vision fallback model instead, or a note that nobody has looked at it. A document is rendered from PDF / Word / PowerPoint / Excel / ODF / RTF / EPUB / email (.eml, .mbox, .msg), with embedded images saved to paths you can read with `read_file`. For text, line 1 is always a header `[read_file <path>: N lines, B bytes, @<id>; showing lines a–b]`, then each line as `N<tab>text` (`cat -n`) — strip the `N<tab>` prefix before reusing text in `edit`/`write_file`, or pass `numbers=false` for raw text. `@<id>` names this read's snapshot: line refs take it (`path#L40-L52@<id>` in move_text, copy_text, clip; `L40-L52@<id>` in edit's `range` and indent), and they keep pointing at the same lines after your own later edits elsewhere in the file (documents and files over 4 MiB get no id). By default the first 2000 lines are shown and a `[read_file: N more lines …]` footer names the rest; select with `offset`/`limit` (1-based line window), `tail=N` (last N lines), `ranges=[[a,b],…]` (several windows, each under an `@@ lines a–b @@` line), or `outline=true` for the code_outline symbol view of an indexed source file. Lines over 2000 chars are cut with ` …[+K chars]` and output is hard-capped at 64 KiB; both are noted in the header. Never write a read result back as file content: the header, numbers and cut markers are not the file's text.".into()
+        "Read a text file, an image (as a picture you can see) or a document (PDF, Office, ODF, RTF, EPUB, email) as Markdown. Paths are relative to the working directory, `~` is not expanded. An image (PNG, JPEG, GIF or WebP, detected from its bytes) comes back as a picture you can look at, with the one-line header `[read_file <path>: image/png W×H, N kB]` (`; scaled to W×H` when it was downscaled to fit); `offset`/`limit`/`tail`/`ranges`/`outline` are refused for an image. Other rasters (TIFF, BMP, ICO/CUR/ANI, TGA, DDS, HDR/EXR, PNM/PFM, QOI, PCX, SGI, Sun raster, XBM/XPM, WBMP, ICNS) are decoded to a PNG picture whose header names the source (HDR tone-mapped, first frame or page; file_render draws them all). A binary file comes back as its file_inspect summary when a file format recognises it, else a type guess and a hex dump of its first 256 bytes. A text-only model gets a description from the vision fallback model instead, or a note that nobody has looked at it. A document is rendered from PDF / Word / PowerPoint / Excel / ODF / RTF / EPUB / email (.eml, .mbox, .msg), with embedded images saved to paths you can read with `read_file`. For text, line 1 is always a header `[read_file <path>: N lines, B bytes, @<id>; showing lines a–b]`, then each line as `N<tab>text` (`cat -n`) — strip the `N<tab>` prefix before reusing text in `edit`/`write_file`, or pass `numbers=false` for raw text. `@<id>` names this read's snapshot: line refs take it (`path#L40-L52@<id>` in move_text, copy_text, clip; `L40-L52@<id>` in edit's `range` and indent), and they keep pointing at the same lines after your own later edits elsewhere in the file (documents and files over 4 MiB get no id). By default the first 2000 lines are shown and a `[read_file: N more lines …]` footer names the rest; select with `offset`/`limit` (1-based line window), `tail=N` (last N lines), `ranges=[[a,b],…]` (several windows, each under an `@@ lines a–b @@` line), or `outline=true` for the code_outline symbol view of an indexed source file. Lines over 2000 chars are cut with ` …[+K chars]` and output is hard-capped at 64 KiB; both are noted in the header. Never write a read result back as file content: the header, numbers and cut markers are not the file's text.".into()
     }
 
     async fn call(&self, a: ReadFileArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
@@ -204,22 +228,47 @@ impl Tool for ReadFile {
         crate::seat::refuse_cell_record(&cx.resources.root, &path)?;
         let bytes = read_bounded(&path, &shown, READ_MAX).await?;
         if crate::images::sniff(&bytes).is_some() {
-            return read_image(&shown, bytes, &a, &cx).await;
+            return read_image(&shown, bytes, None, &a, &cx).await;
+        }
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase);
+        if let Some(kind) = crate::images::foreign_kind(&bytes, ext.as_deref()) {
+            return read_image(&shown, bytes, Some(kind), &a, &cx).await;
         }
         if let Some(kind) = crate::images::unsupported_kind(&bytes) {
             anyhow::bail!(
                 "{shown}: {kind} images aren't supported (png, jpeg, gif, webp are); convert it to PNG and read that"
             );
         }
-        // 193 §2: a plain UTF-8 text read is a snapshot line refs can name.
+        // svgz: the SVG source, as for a plain `.svg`.
+        let (bytes, svgz_note) =
+            if imagecodecs::detect(&bytes, ext.as_deref()) == Some(imagecodecs::Kind::Svgz) {
+                let svg = imagecodecs::gunzip_svg(&bytes).map_err(|e| anyhow::anyhow!("{shown}: {e}"))?;
+                let note = format!(
+                    "[{shown}: gzip-compressed SVG, {} decompressed to {} of SVG source]",
+                    platform::fmt::bytes(bytes.len() as u64),
+                    platform::fmt::bytes(svg.len() as u64)
+                );
+                (svg, Some(note))
+            } else {
+                (bytes, None)
+            };
         let doc_kind = crate::doc::detect(&bytes, Some(&path));
-        let snap = if doc_kind.is_none() {
+        if doc_kind.is_none() && svgz_note.is_none() && looks_binary(&bytes) {
+            return read_binary(&path, &shown, &bytes, &cx).await;
+        }
+        // 193 §2: a plain UTF-8 text read is a snapshot line refs can name
+        // (not a decompressed svgz: its lines are not the file's).
+        let snap = if doc_kind.is_none() && svgz_note.is_none() {
             crate::textref::record_bytes(cx.session, &path, &bytes)
         } else {
             None
         };
         let cache_dir = doc_image_cache_dir(Some(&cx.resources.root));
         let (note, text) = text_of_detected(bytes, &shown, doc_kind, &cache_dir).await?;
+        let note = svgz_note.or(note);
         let mut notes = Vec::new();
         if a.outline {
             exclusive(&a)?;
@@ -250,11 +299,13 @@ impl Tool for ReadFile {
 }
 
 /// `read_file` on an image (detected by magic bytes): the picture, fitted
-/// and saved under `<resources>/images/<session>` ([`crate::images::tool_output`]).
+/// and saved under `<resources>/images/<session>` ([`crate::images::tool_output`];
+/// a `foreign` raster is decoded to PNG first, [`crate::images::foreign_tool_output`]).
 /// The line selectors are refused rather than ignored; `numbers` is ignored.
 async fn read_image(
     shown: &str,
     bytes: Vec<u8>,
+    foreign: Option<imagecodecs::Kind>,
     a: &ReadFileArgs,
     cx: &ToolCx,
 ) -> anyhow::Result<ToolOutput> {
@@ -275,10 +326,113 @@ async fn read_image(
     );
     let dir = cx.resources.dir("images").join(cx.session.to_string());
     let shown = shown.to_owned();
-    tokio::task::spawn_blocking(move || {
-        crate::images::tool_output("read_file", &shown, &bytes, &dir)
+    tokio::task::spawn_blocking(move || match foreign {
+        Some(kind) => crate::images::foreign_tool_output("read_file", &shown, &bytes, kind, &dir),
+        None => crate::images::tool_output("read_file", &shown, &bytes, &dir),
     })
     .await?
+}
+
+/// Bytes that are not text: a NUL in the first 8 KiB, or more than one in ten
+/// of them control bytes other than tab, newline, CR, form feed, backspace and
+/// ESC. A UTF-8/UTF-16 byte-order mark means text; empty is text.
+pub(crate) fn looks_binary(bytes: &[u8]) -> bool {
+    let head = &bytes[..bytes.len().min(8192)];
+    if head.starts_with(b"\xEF\xBB\xBF") || head.starts_with(b"\xFF\xFE") || head.starts_with(b"\xFE\xFF") {
+        return false;
+    }
+    if head.contains(&0) {
+        return true;
+    }
+    let ctrl = head
+        .iter()
+        .filter(|&&c| c < 0x20 && !matches!(c, b'\t' | b'\n' | b'\r' | 0x0c | 0x08 | 0x1b))
+        .count();
+    ctrl * 10 > head.len()
+}
+
+/// Most bytes of [`BinaryInspector`] text `read_file` returns.
+const INSPECT_MAX_TEXT: usize = 32 * 1024;
+
+/// `read_file` on a binary: the file-format registry's inspect summary when a
+/// registered format recognises it ([`BinaryInspector`]), else a type guess
+/// (magic bytes), the size, the byte entropy and a hex dump of the first 256
+/// bytes — never lossy UTF-8 of the bytes.
+async fn read_binary(path: &Path, shown: &str, bytes: &[u8], cx: &ToolCx) -> anyhow::Result<ToolOutput> {
+    let size = platform::fmt::bytes(bytes.len() as u64);
+    let mut inspect_err = None;
+    if let Some(insp) = binary_inspector() {
+        let out_dir = cx
+            .resources
+            .dir("artifacts")
+            .join("formats")
+            .join(cx.session.to_string())
+            .join("read_file");
+        let p = path.to_path_buf();
+        match tokio::task::spawn_blocking(move || insp.inspect(&p, &out_dir)).await {
+            Ok(Some(Ok((format, mut summary)))) => {
+                if summary.len() > INSPECT_MAX_TEXT {
+                    let mut end = INSPECT_MAX_TEXT;
+                    while !summary.is_char_boundary(end) {
+                        end -= 1;
+                    }
+                    summary.truncate(end);
+                    summary.push_str("\n… (cut; call file_inspect for the whole summary)");
+                }
+                return Ok(ToolOutput::ok(format!(
+                    "[read_file {shown}: binary, {size}; {format} — file_inspect summary below; file_query/file_render/file_convert go further]\n{summary}"
+                )));
+            }
+            Ok(Some(Err(e))) => inspect_err = Some(e),
+            Ok(None) | Err(_) => {}
+        }
+    }
+    let guess = infer::get(bytes).map_or_else(
+        || "unknown type".to_owned(),
+        |t| format!("looks like {} (.{})", t.mime_type(), t.extension()),
+    );
+    let mut text = format!(
+        "[read_file {shown}: binary, {size}; {guess}; entropy {:.2} bits/byte; first {} bytes as hex below]",
+        entropy(&bytes[..bytes.len().min(4 << 20)]),
+        bytes.len().min(256)
+    );
+    if let Some(e) = inspect_err {
+        text.push_str(&format!("\nfile_inspect recognised it but failed: {e}"));
+    }
+    text.push('\n');
+    text.push_str(&hex_dump(&bytes[..bytes.len().min(256)]));
+    Ok(ToolOutput::ok(text))
+}
+
+/// Shannon entropy of `bytes` in bits per byte (0 for empty).
+fn entropy(bytes: &[u8]) -> f64 {
+    let mut counts = [0u64; 256];
+    for &b in bytes {
+        counts[usize::from(b)] += 1;
+    }
+    let n = bytes.len() as f64;
+    counts
+        .iter()
+        .filter(|&&c| c > 0)
+        .map(|&c| {
+            let p = c as f64 / n;
+            -p * p.log2()
+        })
+        .sum()
+}
+
+/// `xxd`-style dump: offset, 16 hex bytes, printable ASCII.
+fn hex_dump(bytes: &[u8]) -> String {
+    let mut out = String::new();
+    for (i, row) in bytes.chunks(16).enumerate() {
+        let hex: Vec<String> = row.iter().map(|b| format!("{b:02x}")).collect();
+        let ascii: String = row
+            .iter()
+            .map(|&b| if b.is_ascii_graphic() || b == b' ' { b as char } else { '.' })
+            .collect();
+        out.push_str(&format!("{:08x}  {:<47}  |{ascii}|\n", i * 16, hex.join(" ")));
+    }
+    out
 }
 
 /// Cache root for images extracted by `read_file` / [`text_of`]: prefers the
@@ -1426,6 +1580,107 @@ mod tests {
                 p.display()
             )
         );
+    }
+
+    /// A raster no provider takes (here a 16-bit TIFF named `.dat`, and a BMP)
+    /// is decoded by its bytes and attached as a PNG under a header naming the
+    /// source; line selectors are refused as for any image.
+    #[tokio::test]
+    async fn read_foreign_raster_is_decoded_to_a_png_picture() {
+        use image::{DynamicImage, ImageBuffer, ImageFormat, Rgb};
+        let dir = crate::test_dir("read-foreign");
+        let img: ImageBuffer<Rgb<u16>, Vec<u16>> =
+            ImageBuffer::from_fn(64, 48, |x, y| Rgb([x as u16 * 1000, y as u16 * 1300, 40_000]));
+        let mut tif = std::io::Cursor::new(Vec::new());
+        DynamicImage::ImageRgb16(img)
+            .write_to(&mut tif, ImageFormat::Tiff)
+            .unwrap();
+        let p = dir.path().join("scan.dat");
+        std::fs::write(&p, tif.get_ref()).unwrap();
+        let out = Tool::call(&ReadFile, args(&p, None, None), cx())
+            .await
+            .unwrap();
+        assert!(
+            out.content.starts_with(&format!(
+                "[read_file {}: image/tiff 64\u{d7}48, ",
+                p.display()
+            )),
+            "{}",
+            out.content
+        );
+        assert!(
+            out.content.contains("16-bit reduced to 8; shown as image/png]"),
+            "{}",
+            out.content
+        );
+        assert_eq!(image::image_dimensions(&out.files[0]).unwrap(), (64, 48));
+
+        let p = dir.path().join("icon.bmp");
+        std::fs::write(&p, crate::images::tests::encoded(ImageFormat::Bmp, 5, 4, 200)).unwrap();
+        let out = Tool::call(&ReadFile, args(&p, None, None), cx())
+            .await
+            .unwrap();
+        assert!(out.content.contains("image/bmp 5\u{d7}4"), "{}", out.content);
+        let png = image::open(&out.files[0]).unwrap().to_rgb8();
+        assert_eq!(png.get_pixel(2, 2).0, [200, 0, 0]);
+
+        let e = read_err(args(&p, Some(1), None)).await;
+        assert!(e.contains("is an image: `offset`"), "{e}");
+    }
+
+    /// A binary nothing recognises is a type guess, entropy and a hex head,
+    /// never lossy UTF-8; text with a stray control byte is still text.
+    #[tokio::test]
+    async fn read_unknown_binary_is_a_hex_head() {
+        let dir = crate::test_dir("read-binary");
+        let p = dir.path().join("blob.bin");
+        let mut bytes = b"\x7fXYZ\0\0\x01\x02".to_vec();
+        bytes.extend((0..2000u32).map(|i| (i * 7 % 251) as u8));
+        std::fs::write(&p, &bytes).unwrap();
+        let out = Tool::call(&ReadFile, args(&p, None, None), cx())
+            .await
+            .unwrap();
+        let first = out.content.lines().next().unwrap();
+        assert!(
+            first.starts_with(&format!("[read_file {}: binary, ", p.display())),
+            "{first}"
+        );
+        assert!(first.contains("unknown type; entropy "), "{first}");
+        assert!(first.ends_with("first 256 bytes as hex below]"), "{first}");
+        assert_eq!(
+            out.content.lines().nth(1).unwrap(),
+            "00000000  7f 58 59 5a 00 00 01 02 00 07 0e 15 1c 23 2a 31  |.XYZ.........#*1|"
+        );
+        assert_eq!(out.content.lines().count(), 1 + 16);
+        assert!(!out.content.contains('\u{fffd}'));
+
+        // A zip: guessed by its magic bytes.
+        let p = dir.path().join("a.data");
+        std::fs::write(&p, b"PK\x03\x04\x14\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0").unwrap();
+        let out = Tool::call(&ReadFile, args(&p, None, None), cx())
+            .await
+            .unwrap();
+        assert!(out.content.contains("looks like application/zip (.zip)"), "{}", out.content);
+
+        assert!(!looks_binary(b"plain text\twith a tab\r\n"));
+        assert!(!looks_binary(b""));
+        assert!(!looks_binary("caf\u{e9} \x1b[1mbold\x1b[0m".as_bytes()));
+        assert!(looks_binary(b"\x01\x02\x03\x04\x05abc"));
+    }
+
+    /// An svgz reads as its SVG source under a note, like a plain `.svg`.
+    #[tokio::test]
+    async fn read_svgz_is_the_decompressed_svg_source() {
+        use std::io::Write as _;
+        let dir = crate::test_dir("read-svgz");
+        let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4\" height=\"4\"/>\n";
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        gz.write_all(svg.as_bytes()).unwrap();
+        let p = dir.path().join("logo.svgz");
+        std::fs::write(&p, gz.finish().unwrap()).unwrap();
+        let out = read(args(&p, None, None)).await;
+        assert!(out.contains("gzip-compressed SVG"), "{out}");
+        assert!(out.contains("<svg xmlns"), "{out}");
     }
 
     #[tokio::test]

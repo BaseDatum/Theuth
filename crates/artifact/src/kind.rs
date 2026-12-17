@@ -24,7 +24,14 @@ pub fn of(name: &str) -> Kind {
     match ext(name).as_deref() {
         Some("md" | "markdown") => Kind::Markdown,
         Some("csv" | "tsv") => Kind::Csv,
-        Some("png" | "jpg" | "jpeg" | "gif" | "webp") => Kind::Image,
+        Some("png" | "jpg" | "jpeg" | "jpe" | "jfif" | "gif" | "webp") => Kind::Image,
+        // Rasters theuth decodes itself, shown through a PNG preview (`sniff::demote` checks the bytes).
+        Some(
+            "apng" | "bmp" | "dib" | "ico" | "cur" | "ani" | "tif" | "tiff" | "tga" | "targa" | "dds"
+            | "hdr" | "exr" | "ff" | "qoi" | "pnm" | "pbm" | "pgm" | "ppm" | "pam" | "pfm" | "pcx"
+            | "sgi" | "rgb" | "rgba" | "bw" | "int" | "inta" | "ras" | "sun" | "xbm" | "xpm" | "wbmp"
+            | "icns" | "svgz",
+        ) => Kind::Image,
         Some("mp4" | "webm" | "mov" | "m4v") => Kind::Video,
         Some("mp3" | "wav" | "ogg" | "m4a" | "flac" | "aac") => Kind::Audio,
         Some("svg") => Kind::Svg,

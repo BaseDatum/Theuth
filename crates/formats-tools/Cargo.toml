@@ -26,6 +26,7 @@ formats-plant = { workspace = true, optional = true }
 formats-electronics = { workspace = true, optional = true }
 formats-revit = { workspace = true, optional = true }
 formats-iges = { workspace = true, optional = true }
+formats-image = { workspace = true, optional = true }
 formats-simmesh = { workspace = true, optional = true }
 formats-plc = { workspace = true, optional = true }
 formats-eda = { workspace = true, optional = true }
@@ -61,6 +62,7 @@ formats-plant = ["dep:formats-plant"]
 formats-electronics = ["dep:formats-electronics"]
 formats-revit = ["dep:formats-revit"]
 formats-iges = ["dep:formats-iges"]
+formats-image = ["dep:formats-image"]
 formats-simmesh = ["dep:formats-simmesh"]
 formats-plc = ["dep:formats-plc"]
 formats-eda = ["dep:formats-eda"]
@@ -84,6 +86,7 @@ all = [
     "formats-electronics",
     "formats-revit",
     "formats-iges",
+    "formats-image",
     "formats-simmesh",
     "formats-plc",
     "formats-eda",

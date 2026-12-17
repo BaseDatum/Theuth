@@ -1,0 +1,23 @@
+[package]
+name = "imagecodecs"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Raster image sniffing and decoding (BMP, ICO/CUR/ANI, TIFF, TGA, DDS, HDR, EXR, PNM/PFM, QOI, farbfeld, PCX, SGI, Sun raster, XBM, XPM, WBMP, ICNS, APNG, svgz) to 8-bit pictures, shared by read_file and the `image` file format"
+
+[dependencies]
+image = { workspace = true, features = ["png", "jpeg", "gif", "webp", "bmp", "ico", "tiff", "tga", "exr", "ff", "hdr", "pnm", "qoi"] }
+image-extras = { workspace = true }
+ico = { workspace = true }
+icns = { workspace = true }
+exr = { workspace = true }
+tiff = { workspace = true }
+kamadak-exif = { workspace = true }
+flate2 = { workspace = true }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+png = { workspace = true }

@@ -99,9 +99,10 @@ pub fn sniff(bytes: &[u8]) -> Option<ImageFormat> {
         .filter(|f| SUPPORTED.contains(f))
 }
 
-/// A known image format theuth cannot send (`TIFF`, `ICO`, `BMP`, `HEIC`,
-/// `AVIF`), from its magic bytes; checked tightly enough that a text file
-/// starting with "BM" is not one.
+/// A known image format theuth cannot send (`TIFF`, `ICO`, `CUR`, `BMP`,
+/// `HEIC`, `AVIF`), from its magic bytes; checked tightly enough that a text
+/// file starting with "BM" is not one. `read_file` decodes most of these
+/// itself first ([`foreign_kind`]).
 #[must_use]
 pub fn unsupported_kind(b: &[u8]) -> Option<&'static str> {
     if b.starts_with(b"II*\0") || b.starts_with(b"MM\0*") {
@@ -109,6 +110,9 @@ pub fn unsupported_kind(b: &[u8]) -> Option<&'static str> {
     }
     if b.len() >= 6 && b.starts_with(&[0, 0, 1, 0]) && b[4..6] != [0, 0] {
         return Some("ICO");
+    }
+    if b.len() >= 10 && b.starts_with(&[0, 0, 2, 0]) && b[4..6] != [0, 0] && b[9] == 0 {
+        return Some("CUR");
     }
     if b.len() >= 14 && b.starts_with(b"BM") && b[6..10] == [0; 4] {
         return Some("BMP");
@@ -121,6 +125,65 @@ pub fn unsupported_kind(b: &[u8]) -> Option<&'static str> {
         };
     }
     None
+}
+
+/// A raster image no provider takes as it is but [`imagecodecs`] decodes
+/// (TIFF, BMP, ICO/CUR/ANI, TGA, DDS, HDR, EXR, PNM/PFM, QOI, PCX, SGI, Sun
+/// raster, XBM, XPM, WBMP, ICNS, farbfeld), from its content; `ext` (lowercase)
+/// only decides the signature-less TGA and WBMP. `None` for PNG/JPEG/GIF/WebP
+/// ([`sniff`]) and for svgz, which is vector text.
+#[must_use]
+pub fn foreign_kind(bytes: &[u8], ext: Option<&str>) -> Option<imagecodecs::Kind> {
+    imagecodecs::detect(bytes, ext).filter(|k| !k.web_native() && *k != imagecodecs::Kind::Svgz)
+}
+
+/// [`tool_output`] for a [`foreign_kind`] image: decoded (bounded, HDR
+/// tone-mapped, 16-bit reduced, first frame/page or largest icon), encoded as
+/// PNG, then fitted and saved as any image. The header names the source:
+/// `[read_file a.tif: image/tiff 64×48, 9.1 kB; TIFF 64×48 Rgb16, 16-bit
+/// reduced to 8; shown as image/png]`, plus a `file_render` hint when there
+/// are more frames, pages or sizes than the one shown. Blocking.
+pub fn foreign_tool_output(
+    tool: &str,
+    shown: &str,
+    bytes: &[u8],
+    kind: imagecodecs::Kind,
+    dir: &Path,
+) -> anyhow::Result<crate::ToolOutput> {
+    let d = imagecodecs::decode(bytes, kind).map_err(|e| anyhow::anyhow!("{shown}: {e}"))?;
+    let png = imagecodecs::to_png(&d.image).map_err(|e| anyhow::anyhow!("{shown}: {e}"))?;
+    let f = fit(&png, MAX_EDGE).map_err(|e| anyhow::anyhow!("{shown}: {e}"))?;
+    let path = save_fitted(&f, dir)?;
+    let i = &d.info;
+    let mut text = format!(
+        "[{tool} {shown}: {} {}\u{d7}{}, {}; {}; shown as {}",
+        kind.mime(),
+        i.width,
+        i.height,
+        platform::fmt::bytes(bytes.len() as u64),
+        i.summary(),
+        f.mime
+    );
+    if let Some((w, h)) = f.scaled {
+        text.push_str(&format!(" scaled to {w}\u{d7}{h}"));
+    }
+    let more = i.frames.max(i.subimages.len() as u32);
+    if more > 1 {
+        text.push_str(&format!(
+            "; file_render draws all {more} as a contact sheet"
+        ));
+    }
+    text.push(']');
+    for n in i.notes.iter().filter(|n| !n.starts_with("embedded ICC")) {
+        text.push_str(&format!("\n{n}"));
+    }
+    for l in &i.layers {
+        text.push_str(&format!("\nlayer: {l}"));
+    }
+    Ok(crate::ToolOutput {
+        files: vec![path],
+        ..crate::ToolOutput::ok(text)
+    })
 }
 
 /// An image ready to attach: [`fit`]'s result.
