@@ -89,10 +89,11 @@ export function shareHostPath(s: Pick<Share, 'host' | 'path'>): string {
   return s.path && s.path !== '/' ? `${s.host}${s.path}` : s.host
 }
 
-/** Short source kind for the status-bar popover (`port 5173`, `dir`, `webhook receiver`, `MCP`). */
+/** Short source kind for the status-bar popover (`port 5173`, `dir`, `webhook receiver`, `MCP`, `chat links`). */
 export function shareSourceKind(source: ShareSource): string {
   if (source === 'receiver') return 'webhook receiver'
   if (source === 'mcp') return 'MCP'
+  if (source === 'chat') return 'chat links'
   return 'port' in source ? `port ${source.port}` : 'dir'
 }
 
@@ -249,10 +250,11 @@ export function trayBadge(attention: number, sharing: number): { title: string |
   return { title: title || null, tooltip: sharing > 0 ? `theuth · sharing publicly (${sharing}) · ${needs}` : `theuth · ${needs}` }
 }
 
-/** `localhost:5173`, the directory, webhook receiver, or MCP server. */
+/** `localhost:5173`, the directory, webhook receiver, MCP server, or the shared chats' host (251). */
 export function sourceLabel(source: ShareSource): string {
   if (source === 'receiver') return 'webhook receiver'
   if (source === 'mcp') return 'MCP server'
+  if (source === 'chat') return 'shared chats'
   return 'port' in source ? `localhost:${source.port}` : source.dir
 }
 

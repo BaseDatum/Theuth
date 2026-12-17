@@ -33,12 +33,13 @@ pub enum SharingKind {
     DocumentLink,
     /// A public share on the edge (210). Id: the share id.
     PublicShare,
-    /// A chat shared by link (251). Id: the chat share id.
-    ChatShare,
     /// A chat or agent exported to contacts (183). Id: the export name.
     Export,
     /// A contact (183). Id: the contact name.
     Contact,
+    /// A chat shared by link (251). Id: the chat share id. Declared last so the wire enum only
+    /// grows at its end; [`ALL`] lists it beside `PublicShare`.
+    ChatShare,
 }
 
 const ALL: [SharingKind; 6] = [

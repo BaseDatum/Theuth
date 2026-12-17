@@ -47,7 +47,7 @@ const SHARES: ChatShare[] = [
   share({ id: 'cs2', mode: 'observe', ceiling: null, key_required: false, label: 'Team standup', expires_ms: NOW + 6 * 86_400_000, viewers: 1 }),
 ]
 const PRESENCE: ChatSharePresence[] = [
-  { share: 'cs1', session: 's1', count: 2, viewers: [
+  { type: 'ChatSharePresence', share: 'cs1', session: 's1', count: 2, viewers: [
     { guest: 'g_1a2b3c4d', name: 'Ana', since_ms: NOW - 12 * 60_000, sockets: 1 },
     { guest: 'g_5e6f7a8b', name: 'Bob', since_ms: NOW - 3 * 60_000, sockets: 2 },
   ] },

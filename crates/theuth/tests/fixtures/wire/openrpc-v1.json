@@ -10926,6 +10926,29 @@
         "format": "uuid",
         "type": "string"
       },
+      "event.agent_2epeer_2ddelivered.output.ChatGuest": {
+        "description": "251: a guest of a chat share — on the user rows they wrote (`messages.peer.guest`) and on\nthe approvals their turn raised ([`ApprovalRequested::requested_by`]).",
+        "properties": {
+          "guest": {
+            "description": "`g_` + 8 hex, random per join.",
+            "type": "string"
+          },
+          "name": {
+            "description": "The display name the guest picked.",
+            "type": "string"
+          },
+          "share": {
+            "description": "The chat share id.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "share",
+          "guest",
+          "name"
+        ],
+        "type": "object"
+      },
       "event.agent_2epeer_2ddelivered.output.ContactFile": {
         "description": "One file between contacts as a card shows it (`ContactFileChanged`,\n`PeerDelivered.files`, `contact_file`). Keys: `(holder, id)`.",
         "oneOf": [
@@ -11193,6 +11216,17 @@
             "description": "Authenticated sender endpoint (`session:<uuid>` | `peer:<binding-uuid>`).",
             "type": "string"
           },
+          "guest": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/event.agent_2epeer_2ddelivered.output.ChatGuest"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "251: the chat-share guest who wrote the row through a shared link; `None` otherwise."
+          },
           "id": {
             "description": "Exchange id (`peer_message { id }` shows the full record).",
             "format": "uuid",
@@ -11248,6 +11282,29 @@
         "description": "One model round trip within a session.",
         "format": "uuid",
         "type": "string"
+      },
+      "event.agent_2epeer_2ddelivered.receiver.ChatGuest": {
+        "description": "251: a guest of a chat share — on the user rows they wrote (`messages.peer.guest`) and on\nthe approvals their turn raised ([`ApprovalRequested::requested_by`]).",
+        "properties": {
+          "guest": {
+            "description": "`g_` + 8 hex, random per join.",
+            "type": "string"
+          },
+          "name": {
+            "description": "The display name the guest picked.",
+            "type": "string"
+          },
+          "share": {
+            "description": "The chat share id.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "share",
+          "guest",
+          "name"
+        ],
+        "type": "object"
       },
       "event.agent_2epeer_2ddelivered.receiver.ContactFile": {
         "description": "One file between contacts as a card shows it (`ContactFileChanged`,\n`PeerDelivered.files`, `contact_file`). Keys: `(holder, id)`.",
@@ -11514,6 +11571,17 @@
           "from": {
             "description": "Authenticated sender endpoint (`session:<uuid>` | `peer:<binding-uuid>`).",
             "type": "string"
+          },
+          "guest": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/event.agent_2epeer_2ddelivered.receiver.ChatGuest"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "251: the chat-share guest who wrote the row through a shared link; `None` otherwise."
           },
           "id": {
             "description": "Exchange id (`peer_message { id }` shows the full record).",
@@ -18330,6 +18398,632 @@
             "type": "string"
           }
         ]
+      },
+      "event.chatshare_2echanged.output.ChatShare": {
+        "description": "One chat share (no token, no key: safe to show anywhere in the owner's app).",
+        "properties": {
+          "ceiling": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/event.chatshare_2echanged.output.Risk"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The tool ceiling of guest turns; `None` iff observe."
+          },
+          "created_by": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.chatshare_2echanged.output.ChatShareCreatedBy"
+              }
+            ],
+            "description": "The app or an agent (after the owner's approval)."
+          },
+          "created_ms": {
+            "description": "Unix ms.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "ended_by": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/event.chatshare_2echanged.output.ChatShareEndedBy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why it ended."
+          },
+          "ended_ms": {
+            "description": "Unix ms, once ended.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "expires_ms": {
+            "description": "Unix ms.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "host": {
+            "description": "`chat.<name>.<domain>` (no token).",
+            "type": "string"
+          },
+          "id": {
+            "description": "UUIDv7.",
+            "type": "string"
+          },
+          "key_required": {
+            "description": "Guests must enter the access key.",
+            "type": "boolean"
+          },
+          "label": {
+            "description": "The owner's note (\"for Ana\").",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mode": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.chatshare_2echanged.output.ChatShareMode"
+              }
+            ],
+            "description": "Observe or interact."
+          },
+          "session": {
+            "description": "The shared chat's `SessionId`.",
+            "type": "string"
+          },
+          "state": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.chatshare_2echanged.output.ChatShareState"
+              }
+            ],
+            "description": "Live, locked or ended."
+          },
+          "viewers": {
+            "description": "Distinct guests with a live socket.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "session",
+          "mode",
+          "ceiling",
+          "key_required",
+          "label",
+          "host",
+          "created_ms",
+          "expires_ms",
+          "ended_ms",
+          "ended_by",
+          "created_by",
+          "state",
+          "viewers"
+        ],
+        "type": "object"
+      },
+      "event.chatshare_2echanged.output.ChatShareChanged": {
+        "description": "Event `chatshare.changed@1`: the full record after any change (create, end, lock, rotate).",
+        "properties": {
+          "share": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.chatshare_2echanged.output.ChatShare"
+              }
+            ],
+            "description": "The record."
+          },
+          "type": {
+            "const": "ChatShareChanged",
+            "type": "string"
+          }
+        },
+        "required": [
+          "share",
+          "type"
+        ],
+        "type": "object"
+      },
+      "event.chatshare_2echanged.output.ChatShareCreatedBy": {
+        "description": "Who created the share.",
+        "oneOf": [
+          {
+            "const": "ui",
+            "description": "The owner's own press in the app.",
+            "type": "string"
+          },
+          {
+            "const": "agent",
+            "description": "`chat_share`, after the owner allowed the in-person card.",
+            "type": "string"
+          }
+        ]
+      },
+      "event.chatshare_2echanged.output.ChatShareEndedBy": {
+        "description": "Why a share ended.",
+        "oneOf": [
+          {
+            "const": "user",
+            "description": "Revoked by the owner (chat, Settings, or `chat_share_revoke`).",
+            "type": "string"
+          },
+          {
+            "const": "expiry",
+            "description": "Its expiry passed.",
+            "type": "string"
+          },
+          {
+            "const": "switch_off",
+            "description": "Public sharing was switched off.",
+            "type": "string"
+          },
+          {
+            "const": "stop_all",
+            "description": "Stop all.",
+            "type": "string"
+          },
+          {
+            "const": "session_deleted",
+            "description": "The shared session was deleted or moved.",
+            "type": "string"
+          },
+          {
+            "const": "edge",
+            "description": "The edge stopped the chat mount.",
+            "type": "string"
+          }
+        ]
+      },
+      "event.chatshare_2echanged.output.ChatShareMode": {
+        "description": "What a guest may do: watch, or also type into the chat.",
+        "oneOf": [
+          {
+            "const": "observe",
+            "description": "Read-only live view.",
+            "type": "string"
+          },
+          {
+            "const": "interact",
+            "description": "Live view plus a composer; guest messages run as capped guest turns.",
+            "type": "string"
+          }
+        ]
+      },
+      "event.chatshare_2echanged.output.ChatShareState": {
+        "description": "A share's state as the owner sees it.",
+        "oneOf": [
+          {
+            "const": "live",
+            "description": "Open to guests.",
+            "type": "string"
+          },
+          {
+            "const": "locked",
+            "description": "The global wrong-key cap was hit; the owner must rotate the key to reopen it.",
+            "type": "string"
+          },
+          {
+            "const": "ended",
+            "description": "Revoked, expired or stopped.",
+            "type": "string"
+          }
+        ]
+      },
+      "event.chatshare_2echanged.output.Risk": {
+        "description": "How much damage a tool can do; the only input to the approval policy.",
+        "oneOf": [
+          {
+            "const": "read_only",
+            "description": "Observes only.",
+            "type": "string"
+          },
+          {
+            "const": "mutating",
+            "description": "Changes state that can be undone or is scoped.",
+            "type": "string"
+          },
+          {
+            "const": "destructive",
+            "description": "Irreversible or unbounded (arbitrary shell, delete, network writes).",
+            "type": "string"
+          }
+        ]
+      },
+      "event.chatshare_2echanged.receiver.ChatShare": {
+        "description": "One chat share (no token, no key: safe to show anywhere in the owner's app).",
+        "properties": {
+          "ceiling": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/event.chatshare_2echanged.receiver.Risk"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The tool ceiling of guest turns; `None` iff observe."
+          },
+          "created_by": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.chatshare_2echanged.receiver.ChatShareCreatedBy"
+              }
+            ],
+            "description": "The app or an agent (after the owner's approval)."
+          },
+          "created_ms": {
+            "description": "Unix ms.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "ended_by": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/event.chatshare_2echanged.receiver.ChatShareEndedBy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why it ended."
+          },
+          "ended_ms": {
+            "description": "Unix ms, once ended.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "expires_ms": {
+            "description": "Unix ms.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "host": {
+            "description": "`chat.<name>.<domain>` (no token).",
+            "type": "string"
+          },
+          "id": {
+            "description": "UUIDv7.",
+            "type": "string"
+          },
+          "key_required": {
+            "description": "Guests must enter the access key.",
+            "type": "boolean"
+          },
+          "label": {
+            "description": "The owner's note (\"for Ana\").",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mode": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.chatshare_2echanged.receiver.ChatShareMode"
+              }
+            ],
+            "description": "Observe or interact."
+          },
+          "session": {
+            "description": "The shared chat's `SessionId`.",
+            "type": "string"
+          },
+          "state": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.chatshare_2echanged.receiver.ChatShareState"
+              }
+            ],
+            "description": "Live, locked or ended."
+          },
+          "viewers": {
+            "description": "Distinct guests with a live socket.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "session",
+          "mode",
+          "key_required",
+          "host",
+          "created_ms",
+          "expires_ms",
+          "created_by",
+          "state",
+          "viewers"
+        ],
+        "type": "object"
+      },
+      "event.chatshare_2echanged.receiver.ChatShareChanged": {
+        "description": "Event `chatshare.changed@1`: the full record after any change (create, end, lock, rotate).",
+        "properties": {
+          "share": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/event.chatshare_2echanged.receiver.ChatShare"
+              }
+            ],
+            "description": "The record."
+          },
+          "type": {
+            "const": "ChatShareChanged",
+            "type": "string"
+          }
+        },
+        "required": [
+          "share",
+          "type"
+        ],
+        "type": "object"
+      },
+      "event.chatshare_2echanged.receiver.ChatShareCreatedBy": {
+        "description": "Who created the share.",
+        "oneOf": [
+          {
+            "const": "ui",
+            "description": "The owner's own press in the app.",
+            "type": "string"
+          },
+          {
+            "const": "agent",
+            "description": "`chat_share`, after the owner allowed the in-person card.",
+            "type": "string"
+          }
+        ]
+      },
+      "event.chatshare_2echanged.receiver.ChatShareEndedBy": {
+        "description": "Why a share ended.",
+        "oneOf": [
+          {
+            "const": "user",
+            "description": "Revoked by the owner (chat, Settings, or `chat_share_revoke`).",
+            "type": "string"
+          },
+          {
+            "const": "expiry",
+            "description": "Its expiry passed.",
+            "type": "string"
+          },
+          {
+            "const": "switch_off",
+            "description": "Public sharing was switched off.",
+            "type": "string"
+          },
+          {
+            "const": "stop_all",
+            "description": "Stop all.",
+            "type": "string"
+          },
+          {
+            "const": "session_deleted",
+            "description": "The shared session was deleted or moved.",
+            "type": "string"
+          },
+          {
+            "const": "edge",
+            "description": "The edge stopped the chat mount.",
+            "type": "string"
+          }
+        ]
+      },
+      "event.chatshare_2echanged.receiver.ChatShareMode": {
+        "description": "What a guest may do: watch, or also type into the chat.",
+        "oneOf": [
+          {
+            "const": "observe",
+            "description": "Read-only live view.",
+            "type": "string"
+          },
+          {
+            "const": "interact",
+            "description": "Live view plus a composer; guest messages run as capped guest turns.",
+            "type": "string"
+          }
+        ]
+      },
+      "event.chatshare_2echanged.receiver.ChatShareState": {
+        "description": "A share's state as the owner sees it.",
+        "oneOf": [
+          {
+            "const": "live",
+            "description": "Open to guests.",
+            "type": "string"
+          },
+          {
+            "const": "locked",
+            "description": "The global wrong-key cap was hit; the owner must rotate the key to reopen it.",
+            "type": "string"
+          },
+          {
+            "const": "ended",
+            "description": "Revoked, expired or stopped.",
+            "type": "string"
+          }
+        ]
+      },
+      "event.chatshare_2echanged.receiver.Risk": {
+        "description": "How much damage a tool can do; the only input to the approval policy.",
+        "oneOf": [
+          {
+            "const": "read_only",
+            "description": "Observes only.",
+            "type": "string"
+          },
+          {
+            "const": "mutating",
+            "description": "Changes state that can be undone or is scoped.",
+            "type": "string"
+          },
+          {
+            "const": "destructive",
+            "description": "Irreversible or unbounded (arbitrary shell, delete, network writes).",
+            "type": "string"
+          }
+        ]
+      },
+      "event.chatshare_2epresence.output.ChatSharePresence": {
+        "description": "Event `chatshare.presence@1`: at most one per second per share.",
+        "properties": {
+          "count": {
+            "description": "`viewers.len()`.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "session": {
+            "description": "The shared chat's `SessionId`.",
+            "type": "string"
+          },
+          "share": {
+            "description": "The share id.",
+            "type": "string"
+          },
+          "type": {
+            "const": "ChatSharePresence",
+            "type": "string"
+          },
+          "viewers": {
+            "description": "Guests present.",
+            "items": {
+              "$ref": "#/components/schemas/event.chatshare_2epresence.output.ChatShareViewer"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "share",
+          "session",
+          "viewers",
+          "count",
+          "type"
+        ],
+        "type": "object"
+      },
+      "event.chatshare_2epresence.output.ChatShareViewer": {
+        "description": "One guest present on a share.",
+        "properties": {
+          "guest": {
+            "description": "`g_` + 8 hex, random per join.",
+            "type": "string"
+          },
+          "name": {
+            "description": "The display name the guest picked.",
+            "type": "string"
+          },
+          "since_ms": {
+            "description": "First socket of this join, Unix ms.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sockets": {
+            "description": "Open sockets (tabs).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "guest",
+          "name",
+          "since_ms",
+          "sockets"
+        ],
+        "type": "object"
+      },
+      "event.chatshare_2epresence.receiver.ChatSharePresence": {
+        "description": "Event `chatshare.presence@1`: at most one per second per share.",
+        "properties": {
+          "count": {
+            "description": "`viewers.len()`.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "session": {
+            "description": "The shared chat's `SessionId`.",
+            "type": "string"
+          },
+          "share": {
+            "description": "The share id.",
+            "type": "string"
+          },
+          "type": {
+            "const": "ChatSharePresence",
+            "type": "string"
+          },
+          "viewers": {
+            "description": "Guests present.",
+            "items": {
+              "$ref": "#/components/schemas/event.chatshare_2epresence.receiver.ChatShareViewer"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "share",
+          "session",
+          "viewers",
+          "count",
+          "type"
+        ],
+        "type": "object"
+      },
+      "event.chatshare_2epresence.receiver.ChatShareViewer": {
+        "description": "One guest present on a share.",
+        "properties": {
+          "guest": {
+            "description": "`g_` + 8 hex, random per join.",
+            "type": "string"
+          },
+          "name": {
+            "description": "The display name the guest picked.",
+            "type": "string"
+          },
+          "since_ms": {
+            "description": "First socket of this join, Unix ms.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sockets": {
+            "description": "Open sockets (tabs).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "guest",
+          "name",
+          "since_ms",
+          "sockets"
+        ],
+        "type": "object"
       },
       "event.cloudnodes_2eevents.output.CloudEvent": {
         "description": "Bus events on `cloudnodes.events` (variant tags unique across topics).",
@@ -35993,6 +36687,17 @@
             ],
             "description": "Use in [`Resolve`]."
           },
+          "requested_by": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/event.rpc_2estream.output.ChatGuest"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "251 §5: the chat-share guest whose turn raised this call (\"asked while answering Ana\").\nThe card still goes to the owner only; the double never answers it ([`ResolveBy`])."
+          },
           "risk": {
             "allOf": [
               {
@@ -36120,6 +36825,29 @@
             "type": "string"
           }
         ]
+      },
+      "event.rpc_2estream.output.ChatGuest": {
+        "description": "251: a guest of a chat share — on the user rows they wrote (`messages.peer.guest`) and on\nthe approvals their turn raised ([`ApprovalRequested::requested_by`]).",
+        "properties": {
+          "guest": {
+            "description": "`g_` + 8 hex, random per join.",
+            "type": "string"
+          },
+          "name": {
+            "description": "The display name the guest picked.",
+            "type": "string"
+          },
+          "share": {
+            "description": "The chat share id.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "share",
+          "guest",
+          "name"
+        ],
+        "type": "object"
       },
       "event.rpc_2estream.output.Choice": {
         "description": "One selectable answer.",
@@ -37275,6 +38003,17 @@
             ],
             "description": "Use in [`Resolve`]."
           },
+          "requested_by": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/event.rpc_2estream.receiver.ChatGuest"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "251 §5: the chat-share guest whose turn raised this call (\"asked while answering Ana\").\nThe card still goes to the owner only; the double never answers it ([`ResolveBy`])."
+          },
           "risk": {
             "allOf": [
               {
@@ -37401,6 +38140,29 @@
             "type": "string"
           }
         ]
+      },
+      "event.rpc_2estream.receiver.ChatGuest": {
+        "description": "251: a guest of a chat share — on the user rows they wrote (`messages.peer.guest`) and on\nthe approvals their turn raised ([`ApprovalRequested::requested_by`]).",
+        "properties": {
+          "guest": {
+            "description": "`g_` + 8 hex, random per join.",
+            "type": "string"
+          },
+          "name": {
+            "description": "The display name the guest picked.",
+            "type": "string"
+          },
+          "share": {
+            "description": "The chat share id.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "share",
+          "guest",
+          "name"
+        ],
+        "type": "object"
       },
       "event.rpc_2estream.receiver.Choice": {
         "description": "One selectable answer.",
@@ -41849,6 +42611,11 @@
             "const": "mcp",
             "description": "In-process MCP server over the edge (design 237).",
             "type": "string"
+          },
+          {
+            "const": "chat",
+            "description": "In-process shared-chat host over the edge (design 251).",
+            "type": "string"
           }
         ]
       },
@@ -42172,6 +42939,11 @@
           {
             "const": "mcp",
             "description": "In-process MCP server over the edge (design 237).",
+            "type": "string"
+          },
+          {
+            "const": "chat",
+            "description": "In-process shared-chat host over the edge (design 251).",
             "type": "string"
           }
         ]
@@ -45864,6 +46636,17 @@
             ],
             "description": "Use in [`Resolve`]."
           },
+          "requested_by": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/event.tools_2eapproval_2drequested.output.ChatGuest"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "251 §5: the chat-share guest whose turn raised this call (\"asked while answering Ana\").\nThe card still goes to the owner only; the double never answers it ([`ResolveBy`])."
+          },
           "risk": {
             "allOf": [
               {
@@ -45915,6 +46698,29 @@
           "risk",
           "human_only",
           "type"
+        ],
+        "type": "object"
+      },
+      "event.tools_2eapproval_2drequested.output.ChatGuest": {
+        "description": "251: a guest of a chat share — on the user rows they wrote (`messages.peer.guest`) and on\nthe approvals their turn raised ([`ApprovalRequested::requested_by`]).",
+        "properties": {
+          "guest": {
+            "description": "`g_` + 8 hex, random per join.",
+            "type": "string"
+          },
+          "name": {
+            "description": "The display name the guest picked.",
+            "type": "string"
+          },
+          "share": {
+            "description": "The chat share id.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "share",
+          "guest",
+          "name"
         ],
         "type": "object"
       },
@@ -46142,6 +46948,17 @@
             ],
             "description": "Use in [`Resolve`]."
           },
+          "requested_by": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/event.tools_2eapproval_2drequested.receiver.ChatGuest"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "251 §5: the chat-share guest whose turn raised this call (\"asked while answering Ana\").\nThe card still goes to the owner only; the double never answers it ([`ResolveBy`])."
+          },
           "risk": {
             "allOf": [
               {
@@ -46192,6 +47009,29 @@
           "args",
           "risk",
           "type"
+        ],
+        "type": "object"
+      },
+      "event.tools_2eapproval_2drequested.receiver.ChatGuest": {
+        "description": "251: a guest of a chat share — on the user rows they wrote (`messages.peer.guest`) and on\nthe approvals their turn raised ([`ApprovalRequested::requested_by`]).",
+        "properties": {
+          "guest": {
+            "description": "`g_` + 8 hex, random per join.",
+            "type": "string"
+          },
+          "name": {
+            "description": "The display name the guest picked.",
+            "type": "string"
+          },
+          "share": {
+            "description": "The chat share id.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "share",
+          "guest",
+          "name"
         ],
         "type": "object"
       },
@@ -58069,6 +58909,29 @@
           }
         ]
       },
+      "method.agent.output.ChatGuest": {
+        "description": "251: a guest of a chat share — on the user rows they wrote (`messages.peer.guest`) and on\nthe approvals their turn raised ([`ApprovalRequested::requested_by`]).",
+        "properties": {
+          "guest": {
+            "description": "`g_` + 8 hex, random per join.",
+            "type": "string"
+          },
+          "name": {
+            "description": "The display name the guest picked.",
+            "type": "string"
+          },
+          "share": {
+            "description": "The chat share id.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "share",
+          "guest",
+          "name"
+        ],
+        "type": "object"
+      },
       "method.agent.output.ChildCost": {
         "description": "One immediate accounting child with its recursive total.",
         "properties": {
@@ -65168,6 +66031,17 @@
           "from": {
             "description": "Authenticated sender endpoint (`session:<uuid>` | `peer:<binding-uuid>`).",
             "type": "string"
+          },
+          "guest": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.output.ChatGuest"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "251: the chat-share guest who wrote the row through a shared link; `None` otherwise."
           },
           "id": {
             "description": "Exchange id (`peer_message { id }` shows the full record).",
@@ -73326,6 +74200,29 @@
           }
         ]
       },
+      "method.agent.receiver.ChatGuest": {
+        "description": "251: a guest of a chat share — on the user rows they wrote (`messages.peer.guest`) and on\nthe approvals their turn raised ([`ApprovalRequested::requested_by`]).",
+        "properties": {
+          "guest": {
+            "description": "`g_` + 8 hex, random per join.",
+            "type": "string"
+          },
+          "name": {
+            "description": "The display name the guest picked.",
+            "type": "string"
+          },
+          "share": {
+            "description": "The chat share id.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "share",
+          "guest",
+          "name"
+        ],
+        "type": "object"
+      },
       "method.agent.receiver.ChildCost": {
         "description": "One immediate accounting child with its recursive total.",
         "properties": {
@@ -80248,6 +81145,17 @@
           "from": {
             "description": "Authenticated sender endpoint (`session:<uuid>` | `peer:<binding-uuid>`).",
             "type": "string"
+          },
+          "guest": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.agent.receiver.ChatGuest"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "251: the chat-share guest who wrote the row through a shared link; `None` otherwise."
           },
           "id": {
             "description": "Exchange id (`peer_message { id }` shows the full record).",
@@ -107476,6 +108384,738 @@
           "kernels"
         ],
         "type": "object"
+      },
+      "method.chatshare.input.ChatShareMode": {
+        "description": "What a guest may do: watch, or also type into the chat.",
+        "oneOf": [
+          {
+            "const": "observe",
+            "description": "Read-only live view.",
+            "type": "string"
+          },
+          {
+            "const": "interact",
+            "description": "Live view plus a composer; guest messages run as capped guest turns.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.chatshare.input.Expiry": {
+        "description": "A share's lifetime, counted from going live (§7.1).",
+        "oneOf": [
+          {
+            "const": "1h",
+            "description": "One hour.",
+            "type": "string"
+          },
+          {
+            "const": "8h",
+            "description": "Eight hours (the default, D11).",
+            "type": "string"
+          },
+          {
+            "const": "24h",
+            "description": "One day.",
+            "type": "string"
+          },
+          {
+            "const": "7d",
+            "description": "One week.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.chatshare.input.Risk": {
+        "description": "How much damage a tool can do; the only input to the approval policy.",
+        "oneOf": [
+          {
+            "const": "read_only",
+            "description": "Observes only.",
+            "type": "string"
+          },
+          {
+            "const": "mutating",
+            "description": "Changes state that can be undone or is scoped.",
+            "type": "string"
+          },
+          {
+            "const": "destructive",
+            "description": "Irreversible or unbounded (arbitrary shell, delete, network writes).",
+            "type": "string"
+          }
+        ]
+      },
+      "method.chatshare.input.SessionId": {
+        "description": "Identifies a conversation; every event carries one.",
+        "format": "uuid",
+        "type": "string"
+      },
+      "method.chatshare.output.ChatShare": {
+        "description": "One chat share (no token, no key: safe to show anywhere in the owner's app).",
+        "properties": {
+          "ceiling": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.chatshare.output.Risk"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The tool ceiling of guest turns; `None` iff observe."
+          },
+          "created_by": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.chatshare.output.ChatShareCreatedBy"
+              }
+            ],
+            "description": "The app or an agent (after the owner's approval)."
+          },
+          "created_ms": {
+            "description": "Unix ms.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "ended_by": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.chatshare.output.ChatShareEndedBy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why it ended."
+          },
+          "ended_ms": {
+            "description": "Unix ms, once ended.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "expires_ms": {
+            "description": "Unix ms.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "host": {
+            "description": "`chat.<name>.<domain>` (no token).",
+            "type": "string"
+          },
+          "id": {
+            "description": "UUIDv7.",
+            "type": "string"
+          },
+          "key_required": {
+            "description": "Guests must enter the access key.",
+            "type": "boolean"
+          },
+          "label": {
+            "description": "The owner's note (\"for Ana\").",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mode": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.chatshare.output.ChatShareMode"
+              }
+            ],
+            "description": "Observe or interact."
+          },
+          "session": {
+            "description": "The shared chat's `SessionId`.",
+            "type": "string"
+          },
+          "state": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.chatshare.output.ChatShareState"
+              }
+            ],
+            "description": "Live, locked or ended."
+          },
+          "viewers": {
+            "description": "Distinct guests with a live socket.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "session",
+          "mode",
+          "ceiling",
+          "key_required",
+          "label",
+          "host",
+          "created_ms",
+          "expires_ms",
+          "ended_ms",
+          "ended_by",
+          "created_by",
+          "state",
+          "viewers"
+        ],
+        "type": "object"
+      },
+      "method.chatshare.output.ChatShareCreated": {
+        "description": "`chat_share_create` / `chat_share_rotate_key` answer: the only place the key appears.",
+        "properties": {
+          "key": {
+            "description": "`ABCD-EFGH`; shown once, never again. `None` = key off.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "share": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.chatshare.output.ChatShare"
+              }
+            ],
+            "description": "The record."
+          },
+          "url": {
+            "description": "`https://chat.<name>.<domain>/c/#<token>`; again later through `chat_share_link`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "share",
+          "url",
+          "key"
+        ],
+        "type": "object"
+      },
+      "method.chatshare.output.ChatShareCreatedBy": {
+        "description": "Who created the share.",
+        "oneOf": [
+          {
+            "const": "ui",
+            "description": "The owner's own press in the app.",
+            "type": "string"
+          },
+          {
+            "const": "agent",
+            "description": "`chat_share`, after the owner allowed the in-person card.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.chatshare.output.ChatShareEndedBy": {
+        "description": "Why a share ended.",
+        "oneOf": [
+          {
+            "const": "user",
+            "description": "Revoked by the owner (chat, Settings, or `chat_share_revoke`).",
+            "type": "string"
+          },
+          {
+            "const": "expiry",
+            "description": "Its expiry passed.",
+            "type": "string"
+          },
+          {
+            "const": "switch_off",
+            "description": "Public sharing was switched off.",
+            "type": "string"
+          },
+          {
+            "const": "stop_all",
+            "description": "Stop all.",
+            "type": "string"
+          },
+          {
+            "const": "session_deleted",
+            "description": "The shared session was deleted or moved.",
+            "type": "string"
+          },
+          {
+            "const": "edge",
+            "description": "The edge stopped the chat mount.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.chatshare.output.ChatShareLink": {
+        "description": "`chat_share_link` answer.",
+        "properties": {
+          "url": {
+            "description": "The guest link with its token.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "type": "object"
+      },
+      "method.chatshare.output.ChatShareMode": {
+        "description": "What a guest may do: watch, or also type into the chat.",
+        "oneOf": [
+          {
+            "const": "observe",
+            "description": "Read-only live view.",
+            "type": "string"
+          },
+          {
+            "const": "interact",
+            "description": "Live view plus a composer; guest messages run as capped guest turns.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.chatshare.output.ChatSharePresence": {
+        "description": "Event `chatshare.presence@1`: at most one per second per share.",
+        "properties": {
+          "count": {
+            "description": "`viewers.len()`.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "session": {
+            "description": "The shared chat's `SessionId`.",
+            "type": "string"
+          },
+          "share": {
+            "description": "The share id.",
+            "type": "string"
+          },
+          "type": {
+            "const": "ChatSharePresence",
+            "type": "string"
+          },
+          "viewers": {
+            "description": "Guests present.",
+            "items": {
+              "$ref": "#/components/schemas/method.chatshare.output.ChatShareViewer"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "share",
+          "session",
+          "viewers",
+          "count",
+          "type"
+        ],
+        "type": "object"
+      },
+      "method.chatshare.output.ChatShareState": {
+        "description": "A share's state as the owner sees it.",
+        "oneOf": [
+          {
+            "const": "live",
+            "description": "Open to guests.",
+            "type": "string"
+          },
+          {
+            "const": "locked",
+            "description": "The global wrong-key cap was hit; the owner must rotate the key to reopen it.",
+            "type": "string"
+          },
+          {
+            "const": "ended",
+            "description": "Revoked, expired or stopped.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.chatshare.output.ChatShareViewer": {
+        "description": "One guest present on a share.",
+        "properties": {
+          "guest": {
+            "description": "`g_` + 8 hex, random per join.",
+            "type": "string"
+          },
+          "name": {
+            "description": "The display name the guest picked.",
+            "type": "string"
+          },
+          "since_ms": {
+            "description": "First socket of this join, Unix ms.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sockets": {
+            "description": "Open sockets (tabs).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "guest",
+          "name",
+          "since_ms",
+          "sockets"
+        ],
+        "type": "object"
+      },
+      "method.chatshare.output.Risk": {
+        "description": "How much damage a tool can do; the only input to the approval policy.",
+        "oneOf": [
+          {
+            "const": "read_only",
+            "description": "Observes only.",
+            "type": "string"
+          },
+          {
+            "const": "mutating",
+            "description": "Changes state that can be undone or is scoped.",
+            "type": "string"
+          },
+          {
+            "const": "destructive",
+            "description": "Irreversible or unbounded (arbitrary shell, delete, network writes).",
+            "type": "string"
+          }
+        ]
+      },
+      "method.chatshare.receiver.ChatShare": {
+        "description": "One chat share (no token, no key: safe to show anywhere in the owner's app).",
+        "properties": {
+          "ceiling": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.chatshare.receiver.Risk"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The tool ceiling of guest turns; `None` iff observe."
+          },
+          "created_by": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.chatshare.receiver.ChatShareCreatedBy"
+              }
+            ],
+            "description": "The app or an agent (after the owner's approval)."
+          },
+          "created_ms": {
+            "description": "Unix ms.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "ended_by": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.chatshare.receiver.ChatShareEndedBy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why it ended."
+          },
+          "ended_ms": {
+            "description": "Unix ms, once ended.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "expires_ms": {
+            "description": "Unix ms.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "host": {
+            "description": "`chat.<name>.<domain>` (no token).",
+            "type": "string"
+          },
+          "id": {
+            "description": "UUIDv7.",
+            "type": "string"
+          },
+          "key_required": {
+            "description": "Guests must enter the access key.",
+            "type": "boolean"
+          },
+          "label": {
+            "description": "The owner's note (\"for Ana\").",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mode": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.chatshare.receiver.ChatShareMode"
+              }
+            ],
+            "description": "Observe or interact."
+          },
+          "session": {
+            "description": "The shared chat's `SessionId`.",
+            "type": "string"
+          },
+          "state": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.chatshare.receiver.ChatShareState"
+              }
+            ],
+            "description": "Live, locked or ended."
+          },
+          "viewers": {
+            "description": "Distinct guests with a live socket.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "session",
+          "mode",
+          "key_required",
+          "host",
+          "created_ms",
+          "expires_ms",
+          "created_by",
+          "state",
+          "viewers"
+        ],
+        "type": "object"
+      },
+      "method.chatshare.receiver.ChatShareCreated": {
+        "description": "`chat_share_create` / `chat_share_rotate_key` answer: the only place the key appears.",
+        "properties": {
+          "key": {
+            "description": "`ABCD-EFGH`; shown once, never again. `None` = key off.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "share": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.chatshare.receiver.ChatShare"
+              }
+            ],
+            "description": "The record."
+          },
+          "url": {
+            "description": "`https://chat.<name>.<domain>/c/#<token>`; again later through `chat_share_link`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "share",
+          "url"
+        ],
+        "type": "object"
+      },
+      "method.chatshare.receiver.ChatShareCreatedBy": {
+        "description": "Who created the share.",
+        "oneOf": [
+          {
+            "const": "ui",
+            "description": "The owner's own press in the app.",
+            "type": "string"
+          },
+          {
+            "const": "agent",
+            "description": "`chat_share`, after the owner allowed the in-person card.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.chatshare.receiver.ChatShareEndedBy": {
+        "description": "Why a share ended.",
+        "oneOf": [
+          {
+            "const": "user",
+            "description": "Revoked by the owner (chat, Settings, or `chat_share_revoke`).",
+            "type": "string"
+          },
+          {
+            "const": "expiry",
+            "description": "Its expiry passed.",
+            "type": "string"
+          },
+          {
+            "const": "switch_off",
+            "description": "Public sharing was switched off.",
+            "type": "string"
+          },
+          {
+            "const": "stop_all",
+            "description": "Stop all.",
+            "type": "string"
+          },
+          {
+            "const": "session_deleted",
+            "description": "The shared session was deleted or moved.",
+            "type": "string"
+          },
+          {
+            "const": "edge",
+            "description": "The edge stopped the chat mount.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.chatshare.receiver.ChatShareLink": {
+        "description": "`chat_share_link` answer.",
+        "properties": {
+          "url": {
+            "description": "The guest link with its token.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "type": "object"
+      },
+      "method.chatshare.receiver.ChatShareMode": {
+        "description": "What a guest may do: watch, or also type into the chat.",
+        "oneOf": [
+          {
+            "const": "observe",
+            "description": "Read-only live view.",
+            "type": "string"
+          },
+          {
+            "const": "interact",
+            "description": "Live view plus a composer; guest messages run as capped guest turns.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.chatshare.receiver.ChatSharePresence": {
+        "description": "Event `chatshare.presence@1`: at most one per second per share.",
+        "properties": {
+          "count": {
+            "description": "`viewers.len()`.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "session": {
+            "description": "The shared chat's `SessionId`.",
+            "type": "string"
+          },
+          "share": {
+            "description": "The share id.",
+            "type": "string"
+          },
+          "type": {
+            "const": "ChatSharePresence",
+            "type": "string"
+          },
+          "viewers": {
+            "description": "Guests present.",
+            "items": {
+              "$ref": "#/components/schemas/method.chatshare.receiver.ChatShareViewer"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "share",
+          "session",
+          "viewers",
+          "count",
+          "type"
+        ],
+        "type": "object"
+      },
+      "method.chatshare.receiver.ChatShareState": {
+        "description": "A share's state as the owner sees it.",
+        "oneOf": [
+          {
+            "const": "live",
+            "description": "Open to guests.",
+            "type": "string"
+          },
+          {
+            "const": "locked",
+            "description": "The global wrong-key cap was hit; the owner must rotate the key to reopen it.",
+            "type": "string"
+          },
+          {
+            "const": "ended",
+            "description": "Revoked, expired or stopped.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.chatshare.receiver.ChatShareViewer": {
+        "description": "One guest present on a share.",
+        "properties": {
+          "guest": {
+            "description": "`g_` + 8 hex, random per join.",
+            "type": "string"
+          },
+          "name": {
+            "description": "The display name the guest picked.",
+            "type": "string"
+          },
+          "since_ms": {
+            "description": "First socket of this join, Unix ms.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sockets": {
+            "description": "Open sockets (tabs).",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "guest",
+          "name",
+          "since_ms",
+          "sockets"
+        ],
+        "type": "object"
+      },
+      "method.chatshare.receiver.Risk": {
+        "description": "How much damage a tool can do; the only input to the approval policy.",
+        "oneOf": [
+          {
+            "const": "read_only",
+            "description": "Observes only.",
+            "type": "string"
+          },
+          {
+            "const": "mutating",
+            "description": "Changes state that can be undone or is scoped.",
+            "type": "string"
+          },
+          {
+            "const": "destructive",
+            "description": "Irreversible or unbounded (arbitrary shell, delete, network writes).",
+            "type": "string"
+          }
+        ]
       },
       "method.cloudnodes.input.K8sOptions": {
         "description": "Kubernetes-only options (wizard step 2, Kubernetes variant).",
@@ -161611,6 +163251,11 @@
             "const": "contact",
             "description": "A contact (183). Id: the contact name.",
             "type": "string"
+          },
+          {
+            "const": "chat_share",
+            "description": "A chat shared by link (251). Id: the chat share id. Declared last so the wire enum only\ngrows at its end; [`ALL`] lists it beside `PublicShare`.",
+            "type": "string"
           }
         ]
       },
@@ -164358,6 +166003,11 @@
           {
             "const": "contact",
             "description": "A contact (183). Id: the contact name.",
+            "type": "string"
+          },
+          {
+            "const": "chat_share",
+            "description": "A chat shared by link (251). Id: the chat share id. Declared last so the wire enum only\ngrows at its end; [`ALL`] lists it beside `PublicShare`.",
             "type": "string"
           }
         ]
@@ -167561,6 +169211,11 @@
           {
             "const": "contact",
             "description": "A contact (183). Id: the contact name.",
+            "type": "string"
+          },
+          {
+            "const": "chat_share",
+            "description": "A chat shared by link (251). Id: the chat share id. Declared last so the wire enum only\ngrows at its end; [`ALL`] lists it beside `PublicShare`.",
             "type": "string"
           }
         ]
@@ -178358,6 +180013,11 @@
             "const": "mcp",
             "description": "In-process MCP server over the edge (design 237).",
             "type": "string"
+          },
+          {
+            "const": "chat",
+            "description": "In-process shared-chat host over the edge (design 251).",
+            "type": "string"
           }
         ]
       },
@@ -178979,6 +180639,11 @@
           {
             "const": "mcp",
             "description": "In-process MCP server over the edge (design 237).",
+            "type": "string"
+          },
+          {
+            "const": "chat",
+            "description": "In-process shared-chat host over the edge (design 251).",
             "type": "string"
           }
         ]
@@ -199592,6 +201257,275 @@
       "x-theuth-audience": "owner",
       "x-theuth-namedParams": true,
       "x-theuth-owner": "cells"
+    },
+    {
+      "name": "chat_share_create",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "session",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.chatshare.input.SessionId"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "mode",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.chatshare.input.ChatShareMode"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "expiry",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.chatshare.input.Expiry"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "key",
+          "required": false,
+          "schema": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "ceiling",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.chatshare.input.Risk"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "label",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.chatshare.output.ChatShareCreated"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.chatshare.receiver.ChatShareCreated"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "chatshare"
+    },
+    {
+      "name": "chat_share_link",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.chatshare.output.ChatShareLink"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.chatshare.receiver.ChatShareLink"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "chatshare"
+    },
+    {
+      "name": "chat_share_list",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "session",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.chatshare.input.SessionId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "include_ended",
+          "required": false,
+          "schema": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "x-theuth-aliases": [
+            "includeEnded"
+          ]
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "items": {
+            "$ref": "#/components/schemas/method.chatshare.output.ChatShare"
+          },
+          "type": "array"
+        },
+        "x-theuth-receiverSchema": {
+          "items": {
+            "$ref": "#/components/schemas/method.chatshare.receiver.ChatShare"
+          },
+          "type": "array"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "chatshare"
+    },
+    {
+      "name": "chat_share_presence",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "session",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.chatshare.input.SessionId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "items": {
+            "$ref": "#/components/schemas/method.chatshare.output.ChatSharePresence"
+          },
+          "type": "array"
+        },
+        "x-theuth-receiverSchema": {
+          "items": {
+            "$ref": "#/components/schemas/method.chatshare.receiver.ChatSharePresence"
+          },
+          "type": "array"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "chatshare"
+    },
+    {
+      "name": "chat_share_revoke",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "items": {
+            "$ref": "#/components/schemas/method.chatshare.output.ChatShare"
+          },
+          "type": "array"
+        },
+        "x-theuth-receiverSchema": {
+          "items": {
+            "$ref": "#/components/schemas/method.chatshare.receiver.ChatShare"
+          },
+          "type": "array"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "chatshare"
+    },
+    {
+      "name": "chat_share_rotate_key",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        },
+        {
+          "name": "key",
+          "required": true,
+          "schema": {
+            "type": "boolean"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.chatshare.output.ChatShareCreated"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.chatshare.receiver.ChatShareCreated"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "chatshare"
     },
     {
       "name": "check_environment_logins",
@@ -231081,6 +233015,28 @@
         "version": 1
       },
       {
+        "exposure": "private",
+        "receiverSchema": {
+          "$ref": "#/components/schemas/event.chatshare_2echanged.receiver.ChatShareChanged"
+        },
+        "schema": {
+          "$ref": "#/components/schemas/event.chatshare_2echanged.output.ChatShareChanged"
+        },
+        "topic": "chatshare.changed",
+        "version": 1
+      },
+      {
+        "exposure": "private",
+        "receiverSchema": {
+          "$ref": "#/components/schemas/event.chatshare_2epresence.receiver.ChatSharePresence"
+        },
+        "schema": {
+          "$ref": "#/components/schemas/event.chatshare_2epresence.output.ChatSharePresence"
+        },
+        "topic": "chatshare.presence",
+        "version": 1
+      },
+      {
         "exposure": "public",
         "receiverSchema": {
           "$ref": "#/components/schemas/event.cloudnodes_2eevents.receiver.CloudEvent"
@@ -231838,6 +233794,7 @@
       "browser",
       "cad",
       "cells",
+      "chatshare",
       "cloudnodes",
       "codeindex",
       "computer",

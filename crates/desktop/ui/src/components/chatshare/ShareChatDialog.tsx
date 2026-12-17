@@ -16,7 +16,7 @@ import { Sheet, SheetContent, SheetDescription, SheetTitle } from '@/components/
 import { Switch } from '@/components/ui/switch'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { useIsMobile } from '@/hooks/use-mobile'
-import { queryKeys } from '@/lib/rpc'
+import { queryKeys, useApi } from '@/lib/rpc'
 import { cn } from '@/lib/utils'
 import { ChatSharesList } from './ChatSharesList'
 import {
@@ -29,7 +29,6 @@ import {
   EXPIRIES,
   chatShareKeys,
   setupRefusal,
-  useChatShareApi,
   useChatShareSupported,
 } from './chatshare-wire'
 
@@ -102,7 +101,7 @@ export function ShareChatItem({ here, onSelect }: { here: boolean; onSelect: () 
 
 /** The form, then the result; mounted per opening so a closed dialog forgets the key. */
 export function ShareChatBody({ session, title, onDone }: { session: string; title: string; onDone: () => void }) {
-  const api = useChatShareApi()
+  const api = useApi()
   const qc = useQueryClient()
   const navigate = useNavigate()
   const [form, setForm] = useState<ShareForm>(DEFAULT_FORM)

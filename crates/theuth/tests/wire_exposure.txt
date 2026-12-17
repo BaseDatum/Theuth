@@ -103,6 +103,8 @@ cells.events#kernel_changed public
 cells.events#run_finished public
 cells.events#run_queued public
 cells.events#run_started public
+chatshare.changed private
+chatshare.presence private
 cloudnodes.events#CloudCredentialChanged public
 cloudnodes.events#CloudNodeChanged public
 cloudnodes.events#CloudNodeProgress public

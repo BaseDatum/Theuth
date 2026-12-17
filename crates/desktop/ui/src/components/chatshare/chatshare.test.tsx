@@ -51,6 +51,7 @@ const share = (over: Partial<ChatShare> = {}): ChatShare => ({
 })
 const PRESENCE: ChatSharePresence[] = [
   {
+    type: 'ChatSharePresence',
     share: 'cs1',
     session: 's1',
     count: 2,

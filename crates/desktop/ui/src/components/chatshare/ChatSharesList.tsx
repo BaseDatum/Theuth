@@ -14,7 +14,7 @@ import { copyToClipboard } from '@/lib/code-copy'
 import { notify as toast } from '@/lib/notify'
 import { queryKeys, useApi } from '@/lib/rpc'
 import { useQuerySupport } from '@/rpc/capabilities'
-import { CEILING_LABEL, type ChatShare, chatShareKeys, expiresText, liveShares, presenceOf, useChatPresence, useChatShareApi, useChatShares, viewersText } from './chatshare-wire'
+import { CEILING_LABEL, type ChatShare, chatShareKeys, expiresText, liveShares, presenceOf, useChatPresence, useChatShares, viewersText } from './chatshare-wire'
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
@@ -32,7 +32,7 @@ export function shareDetail(s: ChatShare, viewers: number, now: number = Date.no
 }
 
 export function ChatSharesList({ session, heading }: { session: string | null; heading?: string }) {
-  const api = useChatShareApi()
+  const api = useApi()
   const qc = useQueryClient()
   const list = useChatShares(session)
   const presence = useChatPresence()

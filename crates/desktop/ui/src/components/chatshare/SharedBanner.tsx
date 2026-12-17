@@ -5,14 +5,14 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link2 } from 'lucide-react'
 import { useState } from 'react'
 import { notify as toast } from '@/lib/notify'
-import { queryKeys } from '@/lib/rpc'
+import { queryKeys, useApi } from '@/lib/rpc'
 import { ShareChatDialog } from './ShareChatDialog'
-import { bannerText, chatShareKeys, liveShares, presenceOf, useChatPresence, useChatShareApi, useChatShares } from './chatshare-wire'
+import { bannerText, chatShareKeys, liveShares, presenceOf, useChatPresence, useChatShares } from './chatshare-wire'
 import { useSessionField } from '@/store/sessions'
 
 export function SharedBanner({ session }: { session: string }) {
   const title = useSessionField(session, 'title') || 'this chat'
-  const api = useChatShareApi()
+  const api = useApi()
   const qc = useQueryClient()
   const shares = liveShares(useChatShares(session).data)
   const presence = useChatPresence()
