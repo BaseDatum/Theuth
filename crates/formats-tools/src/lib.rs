@@ -650,6 +650,7 @@ fn error_message(tool: &str, op: Op, fmt: &str, path: &Path, e: &FmtError, secs:
         FmtError::Args(m) => format!("{tool} {p}{fmt}: bad arguments: {m}. Call file_formats{{format}} for the `args` schema of {}.", op.as_str()),
         FmtError::Parse(m) => format!("{tool} {p}{fmt}: the file could not be parsed: {m}"),
         FmtError::TooLarge(m) => format!("{tool} {p}{fmt}: too large: {m}. Narrow the request with `args` (a subset, a lower resolution)."),
+        FmtError::Encrypted(m) => format!("{tool} {p}{fmt}: encrypted: {m}"),
         FmtError::Timeout => format!(
             "{tool} {p}{fmt}: timed out after {secs} s. Pass a larger timeout_secs (max {MAX_TIMEOUT_SECS}) or narrow the request with `args`."
         ),
