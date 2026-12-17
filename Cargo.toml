@@ -536,6 +536,7 @@ formats-bim = { path = "crates/formats-bim" }
 formats-pcf = { path = "crates/formats-pcf" }
 formats-mech = { path = "crates/formats-mech" }
 formats-misc = { path = "crates/formats-misc" }
+formats-ml = { path = "crates/formats-ml" }
 formats-pointcloud = { path = "crates/formats-pointcloud" }
 formats-gis = { path = "crates/formats-gis" }
 formats-diagram = { path = "crates/formats-diagram" }
