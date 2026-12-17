@@ -435,7 +435,7 @@ fn find_single_value(raw: &[u8], index: &ifc_lite_core::EntityIndex, sid: u32, p
     let ps = record(raw, index, sid)?;
     let list = ps.attrs.get(PSET_HAS_PROPERTIES)?;
     let text = tok(raw, *list);
-    for r in text.split(|c: char| c == ',' || c == '(' || c == ')') {
+    for r in text.split([',', '(', ')']) {
         let Some(id) = r.trim().strip_prefix('#').and_then(|n| n.parse::<u32>().ok()) else { continue };
         let Some(psv) = record(raw, index, id) else { continue };
         if psv.type_name != "IFCPROPERTYSINGLEVALUE" {
