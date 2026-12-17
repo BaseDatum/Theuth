@@ -14,7 +14,7 @@
 import '@/styles.css'
 import { QueryClientProvider } from '@tanstack/react-query'
 import { RouterProvider, createMemoryHistory, createRootRoute, createRouter } from '@tanstack/react-router'
-import { Newspaper } from 'lucide-react'
+import { Lock, Newspaper } from 'lucide-react'
 import { StrictMode, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { AttachChip } from '@/components/chat/AttachChip'
@@ -496,8 +496,9 @@ function AskScreen() {
               Halcyon Launch flew its Petrel upper stage on Tuesday and brought it back to the pad after 41 minutes. It is
               the first time this stage has flown to orbital speed and landed intact.
             </p>
-            <div className="rounded-lg bg-warning-bg px-3 py-2 text-xs text-warning">
-              🔒 <span className="text-foreground">Kestrel Science&apos;s article is paywalled, so only its feed summary was used.</span>
+            <div className="flex items-start gap-2 rounded-lg bg-warning-bg px-3 py-2 text-xs text-warning">
+              <Lock className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+              <span className="text-foreground">Kestrel Science&apos;s article is paywalled, so only its feed summary was used.</span>
             </div>
           </div>
 

@@ -26,6 +26,7 @@ import {
 } from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
 import { notify as toast } from '@/lib/notify'
+import { openLink } from '@/lib/open-link'
 import { useConnection } from '@/store/connection'
 import { on } from '@/store/sessions'
 import { WidgetFrame } from './WidgetRenderer'
@@ -275,7 +276,7 @@ export function WidgetsSettingsTab({
         const deckId = intent.url.slice('theuth://decks/'.length).split('/')[0]
         if (deckId) void navigate({ to: '/decks/$id', params: { id: deckId } })
       } else if (intent.url.startsWith('https://') || intent.url.startsWith('http://')) {
-        window.open(intent.url, '_blank', 'noopener,noreferrer')
+        void openLink(intent.url)
       }
       return
     }
