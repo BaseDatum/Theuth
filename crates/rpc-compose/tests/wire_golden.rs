@@ -181,6 +181,7 @@ async fn legacy_event_families() {
     family::<update::UpdateReady>(&rt, &mut stream, "update.ready").await;
     family::<voice::VoiceEvent>(&rt, &mut stream, "voice.events").await;
     family::<talk::TalkEvent>(&rt, &mut stream, "talk.events").await;
+    family::<briefing::BriefingEvent>(&rt, &mut stream, "briefing.events").await;
     family::<meeting::MeetingEvent>(&rt, &mut stream, "meeting.events").await;
     family::<meeting::BriefEvent>(&rt, &mut stream, "meeting.briefs").await;
     family::<meeting::CalendarEvent>(&rt, &mut stream, "meeting.calendar").await;

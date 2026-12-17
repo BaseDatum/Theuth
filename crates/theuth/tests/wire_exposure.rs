@@ -86,6 +86,7 @@ fn plugins() -> Vec<Box<dyn Plugin>> {
         Box::new(update::UpdatePlugin),
         Box::new(voice::VoicePlugin),
         Box::new(talk::TalkPlugin),
+        Box::new(briefing::BriefingPlugin),
         Box::new(decision::DecisionPlugin),
         Box::new(double::DoublePlugin),
         Box::new(meeting::MeetingPlugin),
