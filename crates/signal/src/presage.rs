@@ -63,7 +63,7 @@ use presage::proto::{
     AttachmentPointer, DataMessage, ReceiptMessage, TypingMessage, attachment_pointer,
     data_message, receipt_message, typing_message,
 };
-use presage::store::ContentsStore;
+use presage::store::{ContentsStore, Store};
 use presage_store_sqlite::SqliteStore;
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
@@ -388,9 +388,8 @@ async fn run_actor(store_dir: PathBuf, mut commands: mpsc::UnboundedReceiver<Com
             Ok(manager) => {
                 tracing::info!("signal account loaded from presage store");
                 // An empty contact store can't resolve any sender numbers
-                // (allowlisting then drops everything): ask the primary
-                // device for a sync. Best-effort; contacts arrive through
-                // the receive stream once it is up.
+                // (allowlisting then drops everything): sync contacts from
+                // the storage service. Best-effort.
                 tokio::task::spawn_local(request_contact_sync(
                     store.clone(),
                     manager.clone(),
@@ -434,8 +433,8 @@ async fn run_actor(store_dir: PathBuf, mut commands: mpsc::UnboundedReceiver<Com
                     && session_gen == actor.session_gen
                 {
                     tracing::info!("signal device linked; presage transport ready");
-                    // Fresh link: the contact store is empty until the
-                    // primary device sends a sync — request one now.
+                    // Fresh link: the contact store is empty until contacts
+                    // are synced from the storage service — sync now.
                     if let Some(store) = actor.store.clone() {
                         tokio::task::spawn_local(request_contact_sync(
                             store,
@@ -466,11 +465,10 @@ async fn run_actor(store_dir: PathBuf, mut commands: mpsc::UnboundedReceiver<Com
     tracing::debug!("presage actor stopped (all transport handles dropped)");
 }
 
-/// Asks the primary device for a contact sync so E.164 ↔ ACI resolution
-/// works (sealed-sender allowlisting depends on it). With `force` false
-/// the request is skipped when the store already has contacts. The
-/// synced contacts arrive through the receive stream and are stored by
-/// presage automatically; this only *requests* the sync (best-effort).
+/// Syncs contacts from the Signal storage service (where the primary device
+/// keeps them) so E.164 ↔ ACI resolution works (sealed-sender allowlisting
+/// depends on it). With `force` false the sync is skipped when the store
+/// already has contacts. presage stores the synced contacts (best-effort).
 async fn request_contact_sync(store: SqliteStore, manager: RegisteredManager, force: bool) {
     if !force {
         match store.contacts().await {
@@ -480,14 +478,13 @@ async fn request_contact_sync(store: SqliteStore, manager: RegisteredManager, fo
                 }
             }
             Err(err) => {
-                tracing::debug!(%err, "contact store check failed; requesting sync anyway");
+                tracing::debug!(%err, "contact store check failed; syncing anyway");
             }
         }
     }
-    let mut manager = manager;
-    match manager.request_contacts().await {
-        Ok(()) => tracing::info!("requested signal contact sync from primary device"),
-        Err(err) => tracing::warn!(%err, "signal contact sync request failed"),
+    match manager.sync_from_storage_service().await {
+        Ok(()) => tracing::info!("synced signal contacts from the storage service"),
+        Err(err) => tracing::warn!(%err, "signal storage service contact sync failed"),
     }
 }
 
@@ -636,8 +633,10 @@ impl Actor {
     /// edit 5).
     async fn unlink(&mut self) -> Result<()> {
         self.mark_deregistered();
-        if let Some(store) = self.store.take() {
-            store.close().await;
+        if let Some(store) = self.store.take()
+            && let Err(err) = store.close().await
+        {
+            tracing::warn!(%err, "closing presage sqlite store");
         }
         crate::delete_store_in(&self.store_dir)
             .map_err(|e| transport_err("deleting signal store", e))?;
@@ -786,7 +785,8 @@ impl Actor {
         let res = manager
             .send_message(recipient, message, now_timestamp_millis())
             .await;
-        res.map_err(|e| self.map_manager_err("sending attachment", e))
+        res.map(drop)
+            .map_err(|e| self.map_manager_err("sending attachment", e))
     }
 
     async fn send_typing(&mut self, to: &Recipient, active: bool) -> Result<()> {
@@ -805,7 +805,8 @@ impl Actor {
         let res = manager
             .send_message(recipient, message, now_timestamp_millis())
             .await;
-        res.map_err(|e| self.map_manager_err("sending typing indicator", e))
+        res.map(drop)
+            .map_err(|e| self.map_manager_err("sending typing indicator", e))
     }
 
     /// Resolves an E.164 number to the account's ACI UUID. Used by the
@@ -820,9 +821,9 @@ impl Actor {
     /// 3. CDSI contact discovery (ACI results only; bare lookups
     ///    usually yield PNIs, which are rejected).
     ///
-    /// When every step fails, a contact re-sync is requested from the
-    /// primary device (rate-limited) so a number saved as a contact
-    /// there eventually becomes resolvable here.
+    /// When every step fails, a contact re-sync from the storage service is
+    /// requested (rate-limited) so a number saved as a contact on the
+    /// primary device eventually becomes resolvable here.
     async fn resolve_uuid(&mut self, number: &str) -> Result<Option<Uuid>> {
         if let Some(manager) = &self.manager {
             let data = manager.registration_data();
@@ -907,7 +908,7 @@ impl Actor {
         Ok(None)
     }
 
-    /// Requests a contact re-sync from the primary device after a failed
+    /// Requests a contact re-sync from the storage service after a failed
     /// allowlist number resolution, at most once per
     /// [`FORCED_SYNC_INTERVAL`]. Synced contacts are the only reliable
     /// E.164 → ACI source now that PNI-only CDSI answers are rejected.
@@ -926,7 +927,7 @@ impl Actor {
         };
         self.last_forced_sync = Some(Instant::now());
         tracing::info!(
-            "allowlisted signal number unresolved; requesting contact re-sync from primary device"
+            "allowlisted signal number unresolved; requesting contact re-sync from the storage service"
         );
         tokio::task::spawn_local(request_contact_sync(store, manager, true));
     }
@@ -941,7 +942,8 @@ impl Actor {
         let res = manager
             .send_message(recipient, message, now_timestamp_millis())
             .await;
-        res.map_err(|e| self.map_manager_err("sending read receipt", e))
+        res.map(drop)
+            .map_err(|e| self.map_manager_err("sending read receipt", e))
     }
 
     async fn send_reaction(
@@ -971,7 +973,8 @@ impl Actor {
         let res = manager
             .send_message(recipient, message, now_timestamp_millis())
             .await;
-        res.map_err(|e| self.map_manager_err("sending reaction", e))
+        res.map(drop)
+            .map_err(|e| self.map_manager_err("sending reaction", e))
     }
 }
 
@@ -1086,7 +1089,7 @@ async fn pump_incoming(
     futures::pin_mut!(messages);
     while let Some(received) = messages.next().await {
         match received {
-            Received::QueueEmpty | Received::Contacts => {}
+            Received::QueueEmpty => {}
             Received::DecryptionError(sender) => {
                 tracing::warn!(sender = %sender.service_id_string(), "failed to decrypt signal message; skipped");
             }
@@ -1265,7 +1268,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let store_dir = dir.path().join("signal");
         let store = open_store(&store_dir).await.expect("open_store");
-        store.close().await;
+        store.close().await.expect("close");
         let transport = PresageTransport::new(dir.path());
         assert_eq!(transport.store_dir().file_name().unwrap(), "signal");
         assert!(!transport.is_registered().await.expect("is_registered"));
@@ -1413,7 +1416,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let store_dir = dir.path().join("signal");
         let store = open_store(&store_dir).await.expect("open_store");
-        store.close().await;
+        store.close().await.expect("close");
         let transport = PresageTransport::new(dir.path());
         assert!(!transport.is_registered().await.expect("is_registered"));
         let db = transport.store_dir().join("presage.db");
