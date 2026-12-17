@@ -420,11 +420,10 @@ impl Filter {
         if !self.active {
             return true;
         }
-        if let Some(b) = &self.bbox {
-            if p.x < b[0] || p.y < b[1] || p.z < b[2] || p.x > b[3] || p.y > b[4] || p.z > b[5] {
+        if let Some(b) = &self.bbox
+            && (p.x < b[0] || p.y < b[1] || p.z < b[2] || p.x > b[3] || p.y > b[4] || p.z > b[5]) {
                 return false;
             }
-        }
         if p.z < self.z.0 || p.z > self.z.1 {
             return false;
         }
@@ -432,16 +431,14 @@ impl Filter {
         if i < self.intensity.0 || i > self.intensity.1 {
             return false;
         }
-        if let Some(m) = &self.classes {
-            if !m[p.class as usize] {
+        if let Some(m) = &self.classes
+            && !m[p.class as usize] {
                 return false;
             }
-        }
-        if let Some(m) = &self.exclude {
-            if m[p.class as usize] {
+        if let Some(m) = &self.exclude
+            && m[p.class as usize] {
                 return false;
             }
-        }
         if let Some(r) = self.returns {
             let ok = match r {
                 Ret::First => p.ret == 1,
@@ -455,16 +452,14 @@ impl Filter {
                 return false;
             }
         }
-        if let Some(s) = &self.src {
-            if !s.contains(&p.src) {
+        if let Some(s) = &self.src
+            && !s.contains(&p.src) {
                 return false;
             }
-        }
-        if let Some((ring, bb)) = &self.polygon {
-            if p.x < bb[0] || p.y < bb[1] || p.x > bb[2] || p.y > bb[3] || !in_polygon(ring, p.x, p.y) {
+        if let Some((ring, bb)) = &self.polygon
+            && (p.x < bb[0] || p.y < bb[1] || p.x > bb[2] || p.y > bb[3] || !in_polygon(ring, p.x, p.y)) {
                 return false;
             }
-        }
         true
     }
 }
@@ -678,7 +673,7 @@ pub fn write_las(cloud: &Cloud, ctx: &Ctx, filter: &Filter, out: &Path, stride: 
         model::scan_las(&cloud.path, ctx, &mut |pts, raw| {
             for (p, r) in pts.iter().zip(raw) {
                 if filter.matches(p) {
-                    if k % stride == 0 {
+                    if k.is_multiple_of(stride) {
                         w.write_point(r.clone()).map_err(perr)?;
                         n += 1;
                     }
@@ -695,7 +690,7 @@ pub fn write_las(cloud: &Cloud, ctx: &Ctx, filter: &Filter, out: &Path, stride: 
     model::scan(cloud, ctx, &mut |pts| {
         for p in pts {
             if filter.matches(p) {
-                if k % stride == 0 {
+                if k.is_multiple_of(stride) {
                     sink.push(p)?;
                 }
                 k += 1;
@@ -900,7 +895,7 @@ pub fn convert(kind: Kind, ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Re
             let mut k = 0u64;
             model::scan(&cloud, ctx, &mut |pts| {
                 for p in pts.iter().filter(|p| filter.matches(p)) {
-                    if k % stride == 0 && c.rows < cap {
+                    if k.is_multiple_of(stride) && c.rows < cap {
                         c.push(p)?;
                     }
                     k += 1;
@@ -1024,7 +1019,7 @@ pub fn decimate(cloud: &Cloud, ctx: &Ctx, filter: &Filter, max_points: u64) -> R
     let mut k = 0u64;
     model::scan(cloud, ctx, &mut |pts| {
         for p in pts.iter().filter(|p| filter.matches(p)) {
-            if k % stride == 0 {
+            if k.is_multiple_of(stride) {
                 out.push(*p);
             }
             k += 1;
@@ -1186,56 +1181,66 @@ fn stat_delta(a: &Stats, b: &Stats) -> Value {
     let mut m = Map::new();
     for name in a.names.iter().filter(|n| b.names.contains(n)) {
         let (x, y) = (a.acc(name).copied().unwrap_or_default(), b.acc(name).copied().unwrap_or_default());
-        if x.n == 0 && y.n == 0 {
+        let (jx, jy) = (x.json(), y.json());
+        if jx == jy {
             continue;
         }
-        let d = |u: f64, v: f64| num(v - u);
-        m.insert(
-            (*name).into(),
-            json!({
-                "before": x.json(), "after": y.json(),
-                "delta": {"min": d(x.min, y.min), "max": d(x.max, y.max), "mean": d(x.mean(), y.mean())},
-            }),
-        );
+        let mut e = json!({"before": jx, "after": jy});
+        if x.n > 0 && y.n > 0 {
+            let d = |u: f64, v: f64| num(v - u);
+            e["delta"] = json!({"min": d(x.min, y.min), "max": d(x.max, y.max), "mean": d(x.mean(), y.mean())});
+        }
+        m.insert((*name).into(), e);
     }
     Value::Object(m)
 }
 
 const GRID: usize = 64;
 
+/// Square-celled XY density grid: `nx` × `ny` cells of side `cell`.
 struct Grid {
     lo: [f64; 2],
-    cell: [f64; 2],
-    n: usize,
+    cell: f64,
+    nx: usize,
+    ny: usize,
     a: Vec<u64>,
     b: Vec<u64>,
 }
 
 impl Grid {
+    /// `n` cells along the longer XY side.
+    fn new(lo: [f64; 3], hi: [f64; 3], n: usize) -> Self {
+        let (w, h) = (hi[0] - lo[0], hi[1] - lo[1]);
+        let cell = (w.max(h) / n as f64).max(1e-9);
+        let nx = ((w / cell).ceil() as usize).clamp(1, n);
+        let ny = ((h / cell).ceil() as usize).clamp(1, n);
+        Grid { lo: [lo[0], lo[1]], cell, nx, ny, a: vec![0; nx * ny], b: vec![0; nx * ny] }
+    }
+
     fn idx(&self, p: &P) -> Option<usize> {
-        let i = ((p.x - self.lo[0]) / self.cell[0]).floor();
-        let j = ((p.y - self.lo[1]) / self.cell[1]).floor();
+        let i = ((p.x - self.lo[0]) / self.cell).floor();
+        let j = ((p.y - self.lo[1]) / self.cell).floor();
         if !(i.is_finite() && j.is_finite()) || i < 0.0 || j < 0.0 {
             return None;
         }
-        let (i, j) = ((i as usize).min(self.n - 1), (j as usize).min(self.n - 1));
-        Some(j * self.n + i)
+        let (i, j) = ((i as usize).min(self.nx - 1), (j as usize).min(self.ny - 1));
+        Some(j * self.nx + i)
     }
 }
 
 fn heatmap_svg(g: &Grid, title: &str) -> String {
-    let px = 12.0;
-    let size = g.n as f64 * px;
-    let (w, h) = (size + 40.0, size + 110.0);
+    let px = (960.0 / g.nx.max(g.ny) as f64).floor().max(2.0);
+    let (gw, gh) = (g.nx as f64 * px, g.ny as f64 * px);
+    let (w, h) = (gw.max(560.0) + 40.0, gh + 110.0);
     let maxd = g.a.iter().zip(&g.b).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(1).max(1) as f64;
     let mut s = format!(
         "<svg xmlns='http://www.w3.org/2000/svg' width='{w}' height='{h}' viewBox='0 0 {w} {h}'>\
          <rect width='100%' height='100%' fill='#ffffff'/>\
          <text x='20' y='30' font-family='sans-serif' font-size='18' fill='#222'>{title}</text>"
     );
-    for j in 0..g.n {
-        for i in 0..g.n {
-            let k = j * g.n + i;
+    for j in 0..g.ny {
+        for i in 0..g.nx {
+            let k = j * g.nx + i;
             let (a, b) = (g.a[k], g.b[k]);
             if a == 0 && b == 0 {
                 continue;
@@ -1250,10 +1255,11 @@ fn heatmap_svg(g: &Grid, title: &str) -> String {
                 format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2])
             };
             // Row 0 is the lowest y: draw it at the bottom (north up).
-            let (x, y) = (20.0 + i as f64 * px, 50.0 + (g.n - 1 - j) as f64 * px);
+            let (x, y) = (20.0 + i as f64 * px, 50.0 + (g.ny - 1 - j) as f64 * px);
             s.push_str(&format!("<rect x='{x}' y='{y}' width='{px}' height='{px}' fill='{fill}'/>"));
         }
     }
+    let size = gh;
     let ly = 50.0 + size + 30.0;
     s.push_str(&format!(
         "<rect x='20' y='{}' width='14' height='14' fill='#1ea03c'/><text x='40' y='{ly}' font-family='sans-serif' font-size='14' fill='#222'>more points after</text>\
@@ -1314,12 +1320,18 @@ pub fn diff(kind: Kind, kind_b: Kind, ctx: &Ctx, a: &Path, b: &Path, args: &Valu
     }
 
     let mut res = OpResult::default();
-    if let (Some((la, ha)), Some((lb, hb))) = (ba, bb) {
-        let lo = [la[0].min(lb[0]), la[1].min(lb[1]), la[2].min(lb[2])];
-        let hi = [ha[0].max(hb[0]), ha[1].max(hb[1]), ha[2].max(hb[2])];
+    let union = match (ba, bb) {
+        (Some((la, ha)), Some((lb, hb))) => Some((
+            [la[0].min(lb[0]), la[1].min(lb[1]), la[2].min(lb[2])],
+            [ha[0].max(hb[0]), ha[1].max(hb[1]), ha[2].max(hb[2])],
+        )),
+        (Some(x), None) | (None, Some(x)) => Some(x),
+        (None, None) => None,
+    };
+    if let Some((lo, hi)) = union {
         let n = arg_u64(args, "grid").unwrap_or(GRID as u64).clamp(4, 256) as usize;
-        let cell = [((hi[0] - lo[0]) / n as f64).max(1e-9), ((hi[1] - lo[1]) / n as f64).max(1e-9)];
-        let mut g = Grid { lo: [lo[0], lo[1]], cell, n, a: vec![0; n * n], b: vec![0; n * n] };
+        let mut g = Grid::new(lo, hi, n);
+        let (nx, ny, cell) = (g.nx, g.ny, g.cell);
         let max_points = arg_u64(args, "max_points").unwrap_or(DEFAULT_RENDER_POINTS / 2).clamp(1, 10_000_000);
         let mut samples = Vec::new();
         for (cloud, which) in [(&ca, 0), (&cb, 1)] {
@@ -1335,7 +1347,7 @@ pub fn diff(kind: Kind, kind_b: Kind, ctx: &Ctx, a: &Path, b: &Path, args: &Valu
                             g.b[i] += 1
                         }
                     }
-                    if k % stride == 0 {
+                    if k.is_multiple_of(stride) {
                         sample.push(*p);
                     }
                     k += 1;
@@ -1345,25 +1357,25 @@ pub fn diff(kind: Kind, kind_b: Kind, ctx: &Ctx, a: &Path, b: &Path, args: &Valu
             samples.push(sample);
         }
         let mut cells: Vec<(usize, i64)> =
-            (0..n * n).map(|i| (i, g.b[i] as i64 - g.a[i] as i64)).filter(|(_, d)| *d != 0).collect();
+            (0..nx * ny).map(|i| (i, g.b[i] as i64 - g.a[i] as i64)).filter(|(_, d)| *d != 0).collect();
         let changed = cells.len();
         cells.sort_by_key(|(_, d)| std::cmp::Reverse(d.abs()));
         let regions: Vec<Value> = cells
             .iter()
             .take(10)
             .map(|(i, d)| {
-                let (ci, cj) = (i % n, i / n);
-                let x0 = lo[0] + ci as f64 * cell[0];
-                let y0 = lo[1] + cj as f64 * cell[1];
-                json!({"bbox": [num(x0), num(y0), num(x0 + cell[0]), num(y0 + cell[1])],
+                let (ci, cj) = (i % nx, i / nx);
+                let x0 = lo[0] + ci as f64 * cell;
+                let y0 = lo[1] + cj as f64 * cell;
+                json!({"bbox": [num(x0), num(y0), num(x0 + cell), num(y0 + cell)],
                        "before": g.a[*i], "after": g.b[*i], "delta": d,
                        "kind": if g.a[*i] == 0 { "added" } else if g.b[*i] == 0 { "removed" } else if *d > 0 { "denser" } else { "sparser" }})
             })
             .collect();
         s.insert(
             "spatial".into(),
-            json!({"grid": [n, n], "cell_size": [num(cell[0]), num(cell[1])], "changed_cells": changed,
-                   "occupied_cells": (0..n*n).filter(|i| g.a[*i] + g.b[*i] > 0).count(),
+            json!({"grid": [nx, ny], "cell_size": num(cell), "changed_cells": changed,
+                   "occupied_cells": (0..nx*ny).filter(|i| g.a[*i] + g.b[*i] > 0).count(),
                    "largest_changes": regions}),
         );
 
@@ -1390,7 +1402,7 @@ pub fn diff(kind: Kind, kind_b: Kind, ctx: &Ctx, a: &Path, b: &Path, args: &Valu
             }
             s.insert("color_by".into(), json!(by.name()));
             s.insert("legend".into(), legend(&both, by, range));
-            let svg = heatmap_svg(&g, &format!("Point density change ({n}×{n} cells, top view)"));
+            let svg = heatmap_svg(&g, &format!("Point density change ({nx}×{ny} cells of {}, top view)", fmt_val("x", cell)));
             let hp = ctx.out_path("diff-density", "png");
             formats::render::svg_to_png(&svg, &hp, width)?;
             res.outputs.push(Output::file(hp).with_role("change"));

@@ -318,7 +318,7 @@ fn diff_las_after_removing_ground() {
     assert_eq!(ch[0]["after"], 0);
     assert_eq!(ch[0]["delta"].as_i64().unwrap(), removed);
     assert!(s["spatial"]["changed_cells"].as_u64().unwrap() > 0);
-    assert_eq!(s["spatial"]["largest_changes"][0]["kind"].as_str().is_some(), true);
+    assert!(s["spatial"]["largest_changes"][0]["kind"].as_str().is_some());
     let roles: Vec<&str> = res.outputs.iter().filter_map(|o| o.role.as_deref()).collect();
     assert_eq!(roles, ["before", "after", "change"]);
     for o in &res.outputs {

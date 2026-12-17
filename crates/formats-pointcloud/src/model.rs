@@ -190,11 +190,14 @@ pub fn las_point(p: &las::Point) -> P {
     }
 }
 
+/// Chunk callback for [`scan_las`]: converted points plus the original records; `false` stops.
+pub type LasChunkFn<'a> = dyn FnMut(&[P], &[las::Point]) -> Result<bool, FmtError> + 'a;
+
 /// Stream LAS/LAZ points; the callback also gets the original `las::Point`s (for lossless copies).
 pub fn scan_las(
     path: &Path,
     ctx: &Ctx,
-    f: &mut dyn FnMut(&[P], &[las::Point]) -> Result<bool, FmtError>,
+    f: &mut LasChunkFn<'_>,
 ) -> Result<(), FmtError> {
     let mut reader = las::Reader::from_path(path).map_err(perr)?;
     let mut pd = las::PointDataBuilder::new().for_header(reader.header()).build();
@@ -276,11 +279,10 @@ fn wkt_epsg(wkt: &str) -> Option<u32> {
         if let Some(i) = wkt.rfind(key) {
             let rest = wkt[i + key.len()..].trim_start_matches(['"', ' ']);
             let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-            if let Ok(n) = digits.parse::<u32>() {
-                if best.is_none_or(|(pos, _)| i > pos) {
+            if let Ok(n) = digits.parse::<u32>()
+                && best.is_none_or(|(pos, _)| i > pos) {
                     best = Some((i, n));
                 }
-            }
         }
     }
     best.map(|(_, n)| n)
