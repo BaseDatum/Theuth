@@ -152,8 +152,8 @@ Output rules: compact JSON with only useful fields; times RFC 3339 in the user's
 offset; web links / join URLs included; lists carry `truncated` and, when true, a `hint` telling
 the model how to narrow. Errors say what the user must do (`GraphError::user_message`).
 
-Tool names are `m365_<family>_<verb>` (`m365_calendar_view`, `m365_people_search`, ...). The
-`m365` tool category covers the `m365_` prefix.
+Tool names start with `m365_` (`m365_calendar_view`, `m365_person`, `m365_meeting_*`, ...); the
+`m365` tool category covers the prefix.
 
 ## 4. Engine ↔ desktop token round trip
 
