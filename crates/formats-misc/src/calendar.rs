@@ -6,7 +6,7 @@
 
 use std::path::Path;
 
-use formats::{Ctx, FmtError, Format, FormatInfo, Op, OpResult, Output, Registry};
+use formats::{Ctx, FmtError, Format, FormatInfo, Op, OpResult, Output, Registry, TextUnit};
 use serde_json::{Map, Value, json};
 
 use crate::{arg_usize, clip, read_capped};
@@ -213,6 +213,24 @@ fn find<'a>(roots: &'a [Comp], name: &str) -> Vec<&'a Comp> {
     out
 }
 
+/// One `NAME: value` line per property (unescaped; inline binary values reported by size).
+fn prop_lines(c: &Comp) -> String {
+    let mut out = String::new();
+    for p in &c.props {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        let binary = p.param("ENCODING").is_some_and(|e| e.eq_ignore_ascii_case("b") || e.eq_ignore_ascii_case("base64"))
+            || p.param("VALUE").is_some_and(|v| v.eq_ignore_ascii_case("binary"))
+            || p.value.starts_with("data:");
+        let v = if binary { format!("<inline data, {} bytes>", p.value.len()) } else { unescape(&p.value) };
+        out.push_str(&p.name);
+        out.push_str(": ");
+        out.push_str(&v.replace("\r\n", "\n").replace('\n', " "));
+    }
+    out
+}
+
 /// A date-time value with its TZID, e.g. `20240105T090000 (Europe/Berlin)`.
 fn when(c: &Comp, name: &str) -> Option<String> {
     let p = c.get(name)?;
@@ -378,6 +396,33 @@ impl Format for Pim {
             Kind::Ics => &ICS,
             Kind::Vcf => &VCF,
         }
+    }
+
+    fn has_text(&self) -> bool {
+        true
+    }
+
+    fn text(&self, ctx: &Ctx, path: &Path) -> Result<Vec<TextUnit>, FmtError> {
+        let roots = self.load(ctx, path)?;
+        let groups: &[(&str, &str, &str)] = match self.0 {
+            Kind::Ics => &[("VEVENT", "event", "SUMMARY"), ("VTODO", "todo", "SUMMARY")],
+            Kind::Vcf => &[("VCARD", "card", "FN")],
+        };
+        let mut units = Vec::new();
+        let mut total = 0usize;
+        for (comp, label, title) in groups {
+            for (i, c) in find(&roots, comp).into_iter().enumerate() {
+                ctx.check_deadline()?;
+                if total > ctx.max_text {
+                    return Ok(units);
+                }
+                let name = c.text(title).unwrap_or_default().replace(['\r', '\n'], " ");
+                let text = prop_lines(c);
+                total += text.len();
+                units.push(TextUnit::lines(format!("{label} {} \"{}\"", i + 1, name.trim()), text));
+            }
+        }
+        Ok(units)
     }
 
     fn sniff(&self, _path: &Path, head: &[u8]) -> u8 {
@@ -561,5 +606,27 @@ PHOTO;ENCODING=b;TYPE=JPEG:/9j/4AAQSkZJRgABAQ\nEND:VCARD\nBEGIN:VCARD\nVERSION:2
         let q = f.query(&c, &p, &json!({"contains": "bob"})).unwrap();
         assert_eq!(q.summary["matched"], 1);
         assert!(Pim(Kind::Ics).inspect(&c, &p, &json!({})).is_err());
+    }
+
+    #[test]
+    fn text_units() {
+        let d = tempfile::tempdir().unwrap();
+        let c = ctx(d.path());
+        let p = d.path().join("plant.ics");
+        std::fs::write(&p, ICS_TEXT).unwrap();
+        let u = Pim(Kind::Ics).text(&c, &p).unwrap();
+        assert_eq!(u.len(), 3);
+        assert_eq!(u[1].loc.as_deref(), Some("event 2 \"Shutdown\""));
+        assert!(u[1].numbered && u[1].text.lines().any(|l| l == "SUMMARY: Shutdown"), "{}", u[1].text);
+        assert!(u[0].text.contains("DESCRIPTION: Line one line two that is folded and continues"), "{}", u[0].text);
+        assert_eq!(u[2].loc.as_deref(), Some("todo 1 \"Order seals\""));
+        let p = d.path().join("people.vcf");
+        std::fs::write(&p, VCF_TEXT).unwrap();
+        let u = Pim(Kind::Vcf).text(&c, &p).unwrap();
+        assert_eq!(u[0].loc.as_deref(), Some("card 1 \"Ada Lovelace\""));
+        assert!(u[0].text.lines().any(|l| l == "EMAIL: ada@example.com"), "{}", u[0].text);
+        assert!(u[0].text.contains("PHOTO: <inline data"), "{}", u[0].text);
+        assert_eq!(u[1].loc.as_deref(), Some("card 2 \"Bob\""));
+        assert_eq!(u[1].text, "VERSION: 2.1\nFN: Bob\nTEL: 123");
     }
 }
