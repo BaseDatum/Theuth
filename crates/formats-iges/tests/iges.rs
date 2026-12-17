@@ -257,6 +257,8 @@ fn trimmed_surfaces_impeller_and_hammer() {
         let r = fmt().render(&c, &p, &json!({"width": 1200})).unwrap();
         assert_eq!(r.summary["mode"], "shaded", "{name}");
         eprintln!("{name}: {}", r.summary["drawn"]);
+        // Every trimmed surface (incl. 120 revolutions trimmed in IGES parameter space) is trimmed, not drawn whole.
+        assert_eq!(r.summary["drawn"]["drawn_untrimmed"], 0, "{name}");
         assert!(r.summary["drawn"]["surfaces"].as_u64().unwrap() >= 40, "{name}: {}", r.summary);
         if let Ok(keep) = std::env::var("IGES_KEEP") {
             for o in &r.outputs {

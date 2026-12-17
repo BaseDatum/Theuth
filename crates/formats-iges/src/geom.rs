@@ -302,8 +302,10 @@ impl NurbsSurf {
 /// A parametric surface in the units of its defining space (before the owning entity's transform).
 pub enum Surf {
     Nurbs(NurbsSurf),
-    /// Bilinear patch net over [0,1]² (ruled surfaces, revolutions, tabulated cylinders).
-    Grid { pts: Vec<V3>, nu: usize, nv: usize },
+    /// Bilinear patch net over [0,1]² (ruled surfaces, revolutions, tabulated cylinders). `map` is the IGES
+    /// parameter box [u0, u1, v0, v1] that maps linearly onto it, known when the generating curves are lines or
+    /// arcs (whose IGES parameter is proportional to arc length), so 142 parameter-space trims apply directly.
+    Grid { pts: Vec<V3>, nu: usize, nv: usize, map: Option<[f64; 4]> },
     /// Plane `o + u·e1 + v·e2`; the domain comes from its trimming loops.
     Plane { o: V3, e1: V3, e2: V3 },
     /// Cylinder (192): angle u in [0, 2π), height v along the axis.
@@ -316,7 +318,7 @@ impl Surf {
     pub fn eval(&self, u: f64, v: f64) -> V3 {
         match self {
             Surf::Nurbs(s) => s.eval(u, v),
-            Surf::Grid { pts, nu, nv } => {
+            Surf::Grid { pts, nu, nv, .. } => {
                 let fu = (u.clamp(0.0, 1.0) * (*nu - 1) as f64).min((*nu - 1) as f64);
                 let fv = (v.clamp(0.0, 1.0) * (*nv - 1) as f64).min((*nv - 1) as f64);
                 let (i, j) = ((fu as usize).min(nu - 2), (fv as usize).min(nv - 2));
@@ -334,6 +336,14 @@ impl Surf {
                 let c = v.cos();
                 add(*o, add(mul(*ax, r * v.sin()), add(mul(*x, r * c * u.cos()), mul(*y, r * c * u.sin()))))
             }
+        }
+    }
+
+    /// IGES parameter-space point → this surface's parameters.
+    pub fn iges_uv_to_local(&self, p: [f64; 2]) -> [f64; 2] {
+        match self {
+            Surf::Grid { map: Some(m), .. } => [(p[0] - m[0]) / (m[1] - m[0]), (p[1] - m[2]) / (m[3] - m[2])],
+            _ => p,
         }
     }
 
@@ -503,7 +513,7 @@ impl<'a> Geo<'a> {
                     let uv = self.curve(pi(e, 2), depth + 1)?;
                     let s = self.surface(pi(e, 1), depth + 1)?;
                     let x = xf_of(g, g.get(pi(e, 1))?.transform, 0);
-                    uv.iter().map(|q| x.apply(s.eval(q[0], q[1]))).collect()
+                    uv.iter().map(|q| s.iges_uv_to_local([q[0], q[1]])).map(|q| x.apply(s.eval(q[0], q[1]))).collect()
                 }
             }
             _ => return None,
@@ -541,7 +551,8 @@ impl<'a> Geo<'a> {
                 let (a, b) = (resample(&a, n), resample(&b, n));
                 let mut pts = a;
                 pts.extend(b);
-                Surf::Grid { pts, nu: n, nv: 2 }
+                let lines = [0, 1].iter().all(|&i| g.get(pi(e, i)).is_some_and(|c| c.etype == 110));
+                Surf::Grid { pts, nu: n, nv: 2, map: (lines && pi(e, 2) == 0).then_some([0.0, 1.0, 0.0, 1.0]) }
             }
             120 => {
                 let axis = g.get(pi(e, 0)).filter(|l| l.etype == 110)?;
@@ -562,7 +573,8 @@ impl<'a> Geo<'a> {
                         pts.push(add(ax0, r));
                     }
                 }
-                Surf::Grid { pts, nu, nv: m + 1 }
+                let map = param_range(g, pi(e, 1)).filter(|(a, b)| b > a && ta != sa).map(|(a, b)| [a, b, sa, ta]);
+                Surf::Grid { pts, nu, nv: m + 1, map }
             }
             122 => {
                 let d = self.curve(pi(e, 0), depth + 1)?;
@@ -570,7 +582,8 @@ impl<'a> Geo<'a> {
                 let nu = d.len();
                 let mut pts = d.clone();
                 pts.extend(d.iter().map(|p| add(*p, off)));
-                Surf::Grid { pts, nu, nv: 2 }
+                let map = param_range(g, pi(e, 0)).filter(|(a, b)| b > a).map(|(a, b)| [a, b, 0.0, 1.0]);
+                Surf::Grid { pts, nu, nv: 2, map }
             }
             108 | 190 => {
                 let (o, n, refd) = if e.etype == 108 {
@@ -678,7 +691,7 @@ impl<'a> Geo<'a> {
     /// 142 curve-on-surface → loop: the parameter-space curve when the surface is a B-spline, else the model curve.
     fn loop_142(&mut self, de: i64, sde: i64, depth: u32) -> Option<UvLoop> {
         let e = self.g.get(de).filter(|e| e.etype == 142)?;
-        let uv_ok = matches!(self.g.get(sde).map(|s| s.etype), Some(128));
+        let uv_ok = iges_uv_ok(self.g, sde);
         let b = pi(e, 2);
         if uv_ok
             && b > 0
@@ -700,7 +713,7 @@ impl<'a> Geo<'a> {
 
     fn loop_141(&mut self, b: &Entity, depth: u32) -> Option<UvLoop> {
         let n = pi(b, 3).max(0) as usize;
-        let surf_is_nurbs = matches!(self.g.get(pi(b, 2)).map(|s| s.etype), Some(128));
+        let surf_is_nurbs = iges_uv_ok(self.g, pi(b, 2));
         let use_param = pi(b, 0) == 1 && pi(b, 1) != 2 && surf_is_nurbs;
         let mut i = 4;
         let mut model: Vec<V3> = Vec::new();
@@ -800,7 +813,7 @@ impl<'a> Geo<'a> {
         let mut uv_loops: Vec<Vec<[f64; 2]>> = Vec::new();
         for l in loops {
             let mut uv = match l {
-                UvLoop::Param(p) => p,
+                UvLoop::Param(p) => p.into_iter().map(|q| surf.iges_uv_to_local(q)).collect(),
                 UvLoop::Model(m) => {
                     let m: Vec<V3> = match &inv {
                         Some(iv) => m.into_iter().map(|p| iv.apply(p)).collect(),
@@ -920,6 +933,36 @@ impl<'a> Geo<'a> {
             _ => Vec::new(),
         };
         self.own(e, pts)
+    }
+}
+
+/// IGES parameter range of a line (0..1) or circular arc (start..end angle); other curves are not
+/// parameterised proportionally to arc length.
+fn param_range(g: &Iges, de: i64) -> Option<(f64, f64)> {
+    let e = g.get(de)?;
+    match e.etype {
+        110 => Some((0.0, 1.0)),
+        100 => {
+            let a0 = (pf(e, 4) - pf(e, 2)).atan2(pf(e, 3) - pf(e, 1));
+            let mut a1 = (pf(e, 6) - pf(e, 2)).atan2(pf(e, 5) - pf(e, 1));
+            while a1 <= a0 + 1e-9 {
+                a1 += TAU;
+            }
+            Some((a0, a1))
+        }
+        _ => None,
+    }
+}
+
+/// Whether parameter-space (BPTR) trimming curves on surface `sde` can be used directly.
+fn iges_uv_ok(g: &Iges, sde: i64) -> bool {
+    let Some(s) = g.get(sde) else { return false };
+    match s.etype {
+        128 => true,
+        120 => param_range(g, pi(s, 1)).is_some(),
+        122 => param_range(g, pi(s, 0)).is_some(),
+        118 => pi(s, 2) == 0 && [0, 1].iter().all(|&i| g.get(pi(s, i)).is_some_and(|c| c.etype == 110)),
+        _ => false,
     }
 }
 
