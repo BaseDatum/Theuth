@@ -15,8 +15,10 @@ import { classifyArtifactRoute } from '@/components/model3d/rpc'
 import { MediaPlayerCard } from '@/components/media/player/MediaPlayerCard'
 import { classifyMediaArtifact } from '@/components/media/player/types'
 import type { Scene3d } from '@/components/model3d/useScene'
+import { binaryClass } from '@/components/disasm/detect'
 
 const LazyScene3DView = lazy(() => import('@/components/model3d/Scene3DView'))
+const LazyBinaryBody = lazy(() => import('@/components/disasm/BinaryBody').then((m) => ({ default: m.BinaryBody })))
 const LazyImageMediaCard = lazy(() =>
   import('@/components/media/image/ImageMediaCard').then((m) => ({ default: m.ImageMediaCard })),
 )
@@ -607,7 +609,7 @@ function Body({ a, fill, popped }: { a: Artifact; fill: boolean; popped: boolean
   // 144 §10: an audio overview (`overview.mp3`, `audio/mpeg`) is a `file` with an audio mime — a player, not a download button.
   if (a.kind === 'file' && a.mime.startsWith('audio/')) return <AudioBody a={a} />
   if (a.kind === 'file') {
-    return (
+    const download = (
       <div className="flex h-full flex-col items-center justify-center gap-3 text-fg-secondary">
         <span className="text-sm">{a.mime}</span>
         <Button variant="outline" onClick={() => saveAs(api, a, isLocal(active)).catch(fail)}>
@@ -615,6 +617,14 @@ function Body({ a, fill, popped }: { a: Artifact; fill: boolean; popped: boolean
           {isLocal(active) ? 'Save as…' : saveLabel()}
         </Button>
       </div>
+    )
+    // T-856: an executable or library opens in the disassembly view (an extensionless name only when it parses).
+    const binary = binaryClass(a.name, a.mime)
+    if (binary === 'no') return download
+    return (
+      <Suspense fallback={<div className="m-6 h-64 animate-pulse rounded-xl bg-layer-2" />}>
+        <LazyBinaryBody session={a.session} path={a.path} probe={binary === 'probe'} fallback={download} className={fill ? 'h-full' : 'h-[560px]'} />
+      </Suspense>
     )
   }
   const subject = a.kind === 'mermaid' ? 'diagram' : a.title || 'artifact'

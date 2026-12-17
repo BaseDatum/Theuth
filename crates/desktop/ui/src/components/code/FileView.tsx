@@ -4,8 +4,9 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { diffLines } from 'diff'
-import { type CSSProperties, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { type CSSProperties, lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ThemedToken } from 'shiki'
+import { binaryClass } from '@/components/disasm/detect'
 import { queryKeys, useApi } from '@/lib/rpc'
 import { tokensOf } from '@/lib/shiki'
 import { cn } from '@/lib/utils'
@@ -248,9 +249,21 @@ function Source({ text, lang, line, end, className }: { text: string; lang: stri
   )
 }
 
-/** A `show_file` file (212 §4) fetched with `file_view_read`: a skeleton while loading, `could not load …` on error.
- * `className` sizes it: the tile's full height, or a card's capped box. */
-export function FileView({ session, path, lang, line, end, className }: { session: string; path: string; lang?: string | null; line?: number; end?: number; className?: string }) {
+const LazyBinaryBody = lazy(() => import('@/components/disasm/BinaryBody').then((m) => ({ default: m.BinaryBody })))
+
+/** A `show_file` file (212 §4): an executable or library (by extension) in the disassembly view (T-856), any other
+ * file as text. `className` sizes it: the tile's full height, or a card's capped box. */
+export function FileView(p: { session: string; path: string; lang?: string | null; line?: number; end?: number; className?: string }) {
+  if (binaryClass(p.path) !== 'yes') return <TextFileView {...p} />
+  return (
+    <Suspense fallback={<div className={cn('m-3 h-32 animate-pulse rounded-lg bg-layer-2', p.className)} />}>
+      <LazyBinaryBody session={p.session} path={p.path} className={cn('min-h-[420px]', p.className)} />
+    </Suspense>
+  )
+}
+
+/** The text fetched with `file_view_read`: a skeleton while loading, `could not load …` on error. */
+function TextFileView({ session, path, lang, line, end, className }: { session: string; path: string; lang?: string | null; line?: number; end?: number; className?: string }) {
   const q = useFileView(session, path)
   if (!q.supported) return <Unavailable />
   if (q.error && !q.data) return <p className={cn('p-3 font-mono text-xs text-danger wrap-anywhere', className)}>could not load {path}: {q.error instanceof Error ? q.error.message : String(q.error)}</p>
