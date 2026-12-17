@@ -934,6 +934,26 @@ async fn list_dir(path: &Path) -> anyhow::Result<String> {
     Ok(entries.join("\n"))
 }
 
+/// Whether `grep` also searches inside documents and archives: `auto` (default) searches text
+/// files as plain text plus documents and archives, `only` searches documents and archives only,
+/// `off` searches plain text only (documents and archives are skipped as binary).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Documents {
+    /// Text files plus documents and archives.
+    #[default]
+    Auto,
+    /// Documents and archives only.
+    Only,
+    /// Plain text only.
+    Off,
+}
+
+/// `documents` as an inline string enum (tool schemas carry no `$ref`).
+fn documents_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({ "type": "string", "enum": ["auto", "only", "off"] })
+}
+
 /// Arguments for [`Grep`].
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct GrepArgs {
@@ -948,6 +968,11 @@ pub struct GrepArgs {
     /// Maximum number of matches to return; default 200.
     #[serde(default)]
     pub limit: Option<u32>,
+    /// Search inside documents and archives: `auto` (default: text files plus documents), `only`
+    /// (documents and archives only), `off` (plain text only).
+    #[serde(default)]
+    #[schemars(schema_with = "documents_schema")]
+    pub documents: Option<Documents>,
 }
 
 /// Search file contents with a regex (12 §10).
@@ -960,7 +985,7 @@ impl Tool for Grep {
     type Args = GrepArgs;
 
     fn description(&self) -> String {
-        "Search file contents with a regex. Respects .gitignore, skips hidden and binary files. Returns `path:line: text` per match, sorted by path, up to `limit` (default 200). `path` is a file or directory (default: cwd); `glob` filters files, e.g. `*.rs`. When an ancestor .gitignore would hide `path` itself, the walk ignores ancestor rules and says so in a header line.".into()
+        "Search file contents with a regex. Respects .gitignore, skips hidden and binary files. Returns `path:line: text` per match, sorted by path, up to `limit` (default 200). `path` is a file or directory (default: cwd); `glob` filters files, e.g. `*.rs`. When an ancestor .gitignore would hide `path` itself, the walk ignores ancestor rules and says so in a header line.\n\nDocuments (`documents`, default `auto`; `only` = documents and archives only, `off` = plain text only): also searches inside PDF, Word/Excel/PowerPoint (incl. 97-2003), ODF, RTF, EPUB, email (.eml/.mbox/.msg), Jupyter notebooks and archives (zip, tar.*, 7z, rar, …, nested up to 3 deep), plus, where this build has the file_* readers, spreadsheet cells, SQLite/Access rows, Outlook .pst, calendars/contacts and subtitles (also tracks in mkv/mp4). The location replaces the line number: `report.pdf:page 2, line 5: …`, `deck.pptx:slide 3, line 1: …`, `book.epub:chapter 4, line 9: …`, `inbox.mbox:message 4 \"Subject\", line 7: …`, `nb.ipynb:cell 3, line 2: …`, `book.xlsx:Sheet1!B3: …`, `app.db:table users, row 12: …`, `cal.ics:event 2 \"Standup\", line 1: …`, `movie.srt:00:01:02.500: …`, `movie.mkv:track 3 00:01:02.500: …`; Word/ODF/RTF/.eml keep plain line numbers. Archive members join with `!`: `a.zip!dir/b.tar.gz!c.pdf:page 2, line 1: …` (`glob` filters files on disk, not members). Extracted text is cached, so repeat searches are fast. Files not searched are counted in a last line, e.g. `[skipped: 3 encrypted, 2 too large]`.".into()
     }
 
     async fn call(&self, a: GrepArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
@@ -973,7 +998,17 @@ impl Tool for Grep {
         let data = cx.resources.root.clone();
         let session = cx.session;
         let out = tokio::task::spawn_blocking(move || {
-            grep_for_session(&root, &data, Some(session), &a.pattern, a.glob.as_deref(), limit)
+            let q = GrepQuery {
+                pattern: &a.pattern,
+                glob: a.glob.as_deref(),
+                limit,
+                documents: a.documents.unwrap_or_default(),
+            };
+            let docs = crate::docsearch::Extractor::new(
+                crate::docsearch::sources(),
+                Some(crate::docsearch::cache::Cache::default_dir()),
+            );
+            grep_run(&root, &data, Some(session), &q, &docs)
         })
         .await??;
         Ok(ToolOutput::ok(out))
@@ -984,6 +1019,14 @@ impl Tool for Grep {
 const GREP_LIMIT: u32 = 200;
 /// Longest match line echoed back; longer lines are cut with `…`.
 const GREP_LINE_CHARS: usize = 400;
+
+/// One `grep` request.
+pub(crate) struct GrepQuery<'a> {
+    pub pattern: &'a str,
+    pub glob: Option<&'a str>,
+    pub limit: usize,
+    pub documents: Documents,
+}
 
 /// Walk `root` in parallel (gitignore, hidden and binary files skipped, cell
 /// records under the data dir `data` pruned) and collect `path:line: text`
@@ -997,25 +1040,47 @@ fn grep(
     glob: Option<&str>,
     limit: usize,
 ) -> anyhow::Result<String> {
-    grep_for_session(root, data, None, pattern, glob, limit)
+    let q = GrepQuery { pattern, glob, limit, documents: Documents::Auto };
+    let docs = crate::docsearch::Extractor::new(Vec::new(), None);
+    grep_run(root, data, None, &q, &docs)
 }
 
-fn grep_for_session(
+/// `grep` over `root` with an explicit document extractor: the entry point for tests of the document
+/// mode in other crates (`formats-tools` registers its readers on the extractor).
+#[cfg(any(test, feature = "test-support"))]
+pub fn grep_documents(
+    root: &Path,
+    pattern: &str,
+    documents: Documents,
+    docs: &crate::docsearch::Extractor,
+) -> anyhow::Result<String> {
+    let q = GrepQuery { pattern, glob: None, limit: GREP_LIMIT as usize, documents };
+    grep_run(root, root, None, &q, docs)
+}
+
+/// One hit: shown path, sort order within it, location, line text.
+type Hit = (String, u64, String, String);
+
+/// [`GrepQuery`] over `root`; documents (unless [`Documents::Off`]) through `docs`, whose counters
+/// tell tests what was extracted and what came from the cache.
+pub(crate) fn grep_run(
     root: &Path,
     data: &Path,
     session: Option<runtime::SessionId>,
-    pattern: &str,
-    glob: Option<&str>,
-    limit: usize,
+    q: &GrepQuery<'_>,
+    docs: &crate::docsearch::Extractor,
 ) -> anyhow::Result<String> {
+    use std::collections::BTreeMap;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
     use grep_searcher::{BinaryDetection, SearcherBuilder, sinks::UTF8};
     use ignore::WalkState::{Continue, Quit};
 
-    let matcher = grep_regex::RegexMatcher::new(pattern)?;
-    let overrides = match glob {
+    let limit = q.limit;
+    let documents = q.documents;
+    let matcher = grep_regex::RegexMatcher::new(q.pattern)?;
+    let overrides = match q.glob {
         Some(glob) => {
             let mut ov = ignore::overrides::OverrideBuilder::new(root);
             ov.add(glob)?;
@@ -1025,8 +1090,15 @@ fn grep_for_session(
     };
     let is_dir = root.is_dir();
     let skip = std::sync::Arc::new(crate::seat::cell_record_filter(data, root));
-    // One walk; returns (path, line, text) hits and the number of entries
-    // yielded below the root.
+    let line_text = |text: &str| {
+        let text = text.trim_end();
+        match text.char_indices().nth(GREP_LINE_CHARS) {
+            Some((i, _)) => format!("{}…", &text[..i]),
+            None => text.to_owned(),
+        }
+    };
+    // One walk; returns hits, the number of entries yielded below the root,
+    // and what document search skipped.
     let walk = |parents: bool| {
         let mut walk = ignore::WalkBuilder::new(root);
         walk.parents(parents).threads(crate::glob::walk_threads());
@@ -1035,7 +1107,8 @@ fn grep_for_session(
         }
         let skip = skip.clone();
         walk.filter_entry(move |e| !skip(e.path()));
-        let hits: Mutex<Vec<(String, u64, String)>> = Mutex::new(Vec::new());
+        let hits: Mutex<Vec<Hit>> = Mutex::new(Vec::new());
+        let skipped: Mutex<BTreeMap<crate::docsearch::Skip, usize>> = Mutex::new(BTreeMap::new());
         let count = AtomicUsize::new(0);
         let visited = AtomicUsize::new(0);
         walk.build_parallel().run(|| {
@@ -1043,7 +1116,13 @@ fn grep_for_session(
                 .line_number(true)
                 .binary_detection(BinaryDetection::quit(b'\x00'))
                 .build();
-            let (matcher, hits, count, visited) = (&matcher, &hits, &count, &visited);
+            // Extracted text is never binary: no early quit on a stray NUL.
+            let mut doc_searcher = SearcherBuilder::new()
+                .line_number(true)
+                .binary_detection(BinaryDetection::none())
+                .build();
+            let (matcher, hits, skipped, count, visited, line_text) =
+                (&matcher, &hits, &skipped, &count, &visited, &line_text);
             Box::new(move |entry| {
                 let Ok(entry) = entry else { return Continue };
                 if entry.depth() > 0 {
@@ -1071,6 +1150,47 @@ fn grep_for_session(
                     path
                 };
                 let shown = shown.display().to_string();
+                if documents != Documents::Off {
+                    match docs.claim(path) {
+                        Some(claim) => {
+                            let got = docs.file(path, claim);
+                            {
+                                let mut s = skipped.lock().unwrap();
+                                for k in &got.skips {
+                                    *s.entry(*k).or_default() += 1;
+                                }
+                            }
+                            'docs: for doc in &got.docs {
+                                let shown = format!("{shown}{}", doc.suffix);
+                                for (ui, unit) in doc.units.iter().enumerate() {
+                                    let _ = doc_searcher.search_slice(
+                                        matcher,
+                                        unit.text.as_bytes(),
+                                        UTF8(|line, text| {
+                                            let n = count.fetch_add(1, Relaxed);
+                                            if n >= limit {
+                                                return Ok(false);
+                                            }
+                                            hits.lock().unwrap().push((
+                                                shown.clone(),
+                                                ((ui as u64) << 32) | line,
+                                                unit.locate(line),
+                                                line_text(text),
+                                            ));
+                                            Ok(n + 1 < limit)
+                                        }),
+                                    );
+                                    if count.load(Relaxed) >= limit {
+                                        break 'docs;
+                                    }
+                                }
+                            }
+                            return if count.load(Relaxed) >= limit { Quit } else { Continue };
+                        }
+                        None if documents == Documents::Only => return Continue,
+                        None => {}
+                    }
+                }
                 // Read errors on one file (permissions, vanished) skip it, not the search.
                 let _ = searcher.search_path(
                     matcher,
@@ -1080,12 +1200,9 @@ fn grep_for_session(
                         if n >= limit {
                             return Ok(false);
                         }
-                        let text = text.trim_end();
-                        let text = match text.char_indices().nth(GREP_LINE_CHARS) {
-                            Some((i, _)) => format!("{}…", &text[..i]),
-                            None => text.to_owned(),
-                        };
-                        hits.lock().unwrap().push((shown.clone(), line, text));
+                        hits.lock()
+                            .unwrap()
+                            .push((shown.clone(), line, line.to_string(), line_text(text)));
                         Ok(n + 1 < limit)
                     }),
                 );
@@ -1095,22 +1212,30 @@ fn grep_for_session(
                 Continue
             })
         });
-        (hits.into_inner().unwrap(), visited.into_inner())
+        (
+            hits.into_inner().unwrap(),
+            visited.into_inner(),
+            skipped.into_inner().unwrap(),
+        )
     };
-    let (mut hits, visited) = walk(true);
+    let (mut hits, visited, mut skipped) = walk(true);
     let mut out = Vec::new();
     if is_dir && crate::glob::hidden_by_ancestor(root, visited) {
-        let (retry, visited) = walk(false);
+        let (retry, visited, retry_skipped) = walk(false);
         if visited > 0 {
             hits = retry;
+            skipped = retry_skipped;
             out.push(format!(
                 "[grep: an ancestor .gitignore hides {}; walked without ancestor ignore rules]",
                 root.display()
             ));
         }
     }
+    docs.finish();
+    let footer = crate::docsearch::skipped_footer(&skipped);
     if hits.is_empty() {
         out.push("no matches".into());
+        out.extend(footer);
         return Ok(out.join("\n"));
     }
     // The parallel walker yields in arbitrary order; the tool promises path
@@ -1119,11 +1244,12 @@ fn grep_for_session(
     let capped = hits.len() >= limit;
     out.extend(
         hits.into_iter()
-            .map(|(path, line, text)| format!("{path}:{line}: {text}")),
+            .map(|(path, _, loc, text)| format!("{path}:{loc}: {text}")),
     );
     if capped {
         out.push(format!("[… limit {limit} reached]"));
     }
+    out.extend(footer);
     Ok(out.join("\n"))
 }
 
@@ -2138,6 +2264,7 @@ mod tests {
             path: Some(path),
             glob: None,
             limit: None,
+            documents: None,
         };
         assert!(refused(
             Tool::call(&Grep, grep_in(run.clone()), cx.clone()).await

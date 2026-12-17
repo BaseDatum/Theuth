@@ -26,26 +26,26 @@
     "test": "bun test"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.20.0",
-    "@openuidev/lang-core": "1.1.1",
-    "@openuidev/react-headless": "0.18.10",
-    "@openuidev/react-lang": "1.1.1",
-    "@openuidev/react-ui": "0.18.10",
-    "mermaid": "^12.0.0",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@openuidev/lang-core": "1.3.1",
+    "@openuidev/react-headless": "0.20.6",
+    "@openuidev/react-lang": "1.3.1",
+    "@openuidev/react-ui": "0.20.6",
+    "mermaid": "^13.0.0",
     "react": "19",
     "react-dom": "19",
-    "zod": "^4.3.6",
-    "zustand": "^5.0.15"
+    "zod": "^4.6.7",
+    "zustand": "^5.1.0"
   },
   "devDependencies": {
-    "@types/bun": "^1.3.0",
-    "@types/react": "^19.3.0",
+    "@types/bun": "^1.4.5",
+    "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
-    "jsdom": "26.1.0",
+    "jsdom": "31.3.0",
     "typescript": "^7.0.2"
   },
   "trustedDependencies": [],
   "patchedDependencies": {
-    "@openuidev/react-lang@1.1.1": "patches/@openuidev%2Freact-lang@1.1.1.patch"
+    "@openuidev/react-lang@1.3.1": "patches/@openuidev%2Freact-lang@1.3.1.patch"
   }
 }

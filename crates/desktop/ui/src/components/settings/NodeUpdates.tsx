@@ -1,20 +1,41 @@
-// Settings › Network › Mesh › Updates: one row per node of the mesh (this engine and every peer, from
-// `node_update_status_all`), each with its version, what it can do and one primary action. The one verb is
-// `update_apply`: it installs the staged or latest release and, on a managed daemon, restarts the node. For another
-// node it runs through the mesh (`engine_call`, via `forEngine`). Pressing it opens an update window (`store/update-window`):
-// the node is expected to go away and come back, so a node that stops answering is "Restarting", not an error, and the
-// device's own disconnect surfaces stay quiet when it is the node this device talks to.
+// Settings › Compute › Updates: one row per node of the mesh (this engine and every peer, from
+// `node_update_status_all`), each with its version, how it updates in plain words and one action, against the mesh's
+// latest release. The one engine verb is `update_apply`: it installs the staged or latest release and, on a managed
+// daemon, restarts the node. For another node it runs through the mesh (`engine_call`, via `forEngine`). Pressing it
+// opens an update window (`store/update-window`): the node is expected to go away and come back, so a node that stops
+// answering is "Restarting", not an error, and the device's own disconnect surfaces stay quiet when it is the node this
+// device talks to. This device's own desktop app updates through its in-app updater (`check_update` / `install_update`).
 
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Check, Loader2 } from 'lucide-react'
-import { useCallback, useEffect, useState } from 'react'
-import { Chip, OsGlyph, Section } from '@/components/settings/shared'
-import { OWNER_ONLY, type RowAction, type RowInput, type RowModel, STEPS, STEP_LABEL, type Step, deriveRow, isIosNode } from '@/components/settings/node-update'
+import { Check, Copy, Download, Loader2 } from 'lucide-react'
+import { type ReactNode, useCallback, useEffect, useState } from 'react'
+import { Chip, Empty, OsGlyph, Section, errorText } from '@/components/settings/shared'
+import {
+  OWNER_ONLY,
+  type RowAction,
+  type RowInput,
+  type RowModel,
+  STEPS,
+  STEP_LABEL,
+  type Step,
+  compareVersions,
+  deriveRow,
+  howItUpdates,
+  isIosNode,
+  newestVersion,
+  pullCommand,
+  vee,
+} from '@/components/settings/node-update'
+import type { TabProps } from '@/components/settings/types'
+import { useMesh } from '@/components/tasks/queries'
 import { Button } from '@/components/ui/button'
 import { forEngine, isEngineCallError } from '@/lib/engine-call'
 import { type NodeStage, UNKNOWN_STAGE, readNodeStageOrKeep } from '@/lib/node-stage'
+import { notify as toast } from '@/lib/notify'
 import { isIos } from '@/lib/platform'
 import { useApi } from '@/lib/rpc'
+import { checkUpdate, installUpdate, isTauri } from '@/lib/tauri'
+import { useUpdate } from '@/lib/update'
 import { cn } from '@/lib/utils'
 import { LOCAL } from '@/link/engines'
 import type { MeshStatus } from '@/rpc/bindings/method.nodes.output'
@@ -143,7 +164,60 @@ const ACTION: Record<RowAction, { label: string; primary: boolean }> = {
 }
 
 /** Rows whose note is a reason the viewer should read, set off with a rule. */
-const bordered = (k: RowModel['kind']): boolean => k === 'blocked' || k === 'failed' || k === 'timeout'
+const bordered = (k: RowModel['kind']): boolean => k === 'failed' || k === 'timeout'
+
+/** The table's columns; below 600 px of pane width (`@container/settings`) the version and "How it updates" fold under the name. */
+const GRID = 'grid grid-cols-[2rem_minmax(0,1.1fr)_4.75rem_minmax(0,1fr)_10.5rem] items-center gap-x-3 @max-[600px]/settings:grid-cols-[2rem_minmax(0,1fr)_auto]'
+
+/** This device's own desktop app, which updates itself (Settings › General › App runs the same two calls). */
+function AppUpdater({ latest, behind }: { latest: string | null; behind: boolean }) {
+  const pending = useUpdate((s) => s.pending)
+  const checkState = useUpdate((s) => s.checkState)
+  const [busy, setBusy] = useState(false)
+  const run = async (step: () => Promise<unknown>) => {
+    setBusy(true)
+    try {
+      await step()
+    } catch (e) {
+      toast.error(errorText(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+  if (pending) {
+    return (
+      <Button size="sm" className="pointer-coarse:min-h-11" disabled={busy} onClick={() => void run(installUpdate)}>
+        Install {vee(pending)} and restart
+      </Button>
+    )
+  }
+  if (checkState.phase !== 'idle') {
+    return (
+      <Button size="sm" variant="outline" disabled>
+        <Loader2 className="animate-spin" />
+        {checkState.phase === 'downloading' ? 'Downloading…' : 'Checking…'}
+      </Button>
+    )
+  }
+  if (!behind) return <Chip tone="ok">Up to date</Chip>
+  return (
+    <Button
+      size="sm"
+      className="pointer-coarse:min-h-11"
+      disabled={busy}
+      onClick={() =>
+        void run(async () => {
+          const version = await checkUpdate()
+          useUpdate.setState({ pending: version, checkState: { phase: 'idle' } })
+          if (!version) toast.message('Up to date')
+        })
+      }
+    >
+      {busy ? <Loader2 className="animate-spin" /> : <Download aria-hidden="true" />}
+      Update to {vee(latest)}
+    </Button>
+  )
+}
 
 function NodeUpdateRow({
   status,
@@ -152,6 +226,8 @@ function NodeUpdateRow({
   ios,
   win,
   owner,
+  latest,
+  appHere,
   startError,
   onAction,
 }: {
@@ -161,52 +237,103 @@ function NodeUpdateRow({
   ios: boolean
   win: UpdateWindow | undefined
   owner: boolean
+  /** The mesh's latest release. */
+  latest: string | null
+  /** This row is this device's own desktop app (its updater runs here). */
+  appHere: boolean
   startError: string | null
   onAction: (action: RowAction, status: NodeUpdateStatus, isSelf: boolean) => void
 }) {
-  const { m, shown } = useWindowRow({ status, os, isSelf, ios, win, owner, startError })
-
-  const kind = shown.install_kind ? INSTALL[shown.install_kind] : null
+  const { m, shown } = useWindowRow({ status, os, isSelf, ios, win, owner, startError, latest })
+  const how = howItUpdates(shown, { isSelf, ios: ios || isIosNode(os) })
+  const kind = shown.install_kind ? INSTALL[shown.install_kind] : (os ?? null)
+  const newest = newestVersion([shown.latest_version, latest])
+  const behind = !!newest && !!shown.current_version && compareVersions(newest, shown.current_version) > 0
   const summary = m.live ? [`${m.name}: ${m.chip?.text ?? ''}`, m.step ? `${STEP_LABEL[m.step]}, step ${STEPS.indexOf(m.step) + 1} of ${STEPS.length}` : ''].filter(Boolean).join(', ') : ''
   const working = m.kind === 'updating' || m.kind === 'restarting'
+  const offline = m.kind === 'offline'
+  // Blocked, offline and store rows: the How column already says it (the engine's own words are its tooltip).
+  const note = m.note && m.kind !== 'blocked' && m.kind !== 'offline' && m.kind !== 'store' ? m.note : null
+
+  let action: ReactNode = null
+  if (m.actions.length > 0) {
+    action = m.actions.map((a) => (
+      <Button
+        key={a}
+        size="sm"
+        variant={ACTION[a].primary ? 'default' : 'outline'}
+        className="pointer-coarse:min-h-11"
+        aria-label={`${ACTION[a].label} ${m.name}`}
+        title={m.helper ?? undefined}
+        onClick={() => onAction(a, status, isSelf)}
+      >
+        {a === 'update' && newest ? `Update to ${vee(newest)}` : ACTION[a].label}
+      </Button>
+    ))
+  } else if (!m.live && how.kind === 'app-here' && appHere) {
+    action = <AppUpdater latest={newest} behind={behind} />
+  } else if (!m.live && how.kind === 'container' && behind && newest) {
+    const cmd = pullCommand(newest)
+    action = (
+      <Button
+        size="sm"
+        variant="outline"
+        aria-label={`Copy pull command for ${m.name}`}
+        title={`${cmd}\nThen recreate the container from the new image.`}
+        onClick={() => void navigator.clipboard.writeText(cmd).then(() => toast.message('Copied: pull the image, then recreate the container'))}
+      >
+        <Copy aria-hidden="true" />
+        Copy pull command
+      </Button>
+    )
+  } else if (!m.live && how.kind === 'app-there' && behind) {
+    action = <Chip tone="warn">Update on {m.name}</Chip>
+  } else if (m.chip && !offline) {
+    action = <Chip tone={m.chip.tone}>{m.chip.text}</Chip>
+  }
+
   return (
-    <li data-node-update={status.peer || 'self'} data-kind={m.kind} className="flex items-start gap-3 border-b border-border-subtle py-3 last:border-0">
-      <OsGlyph os={ios ? 'ios' : os} />
-      <div className="min-w-0 flex-1">
-        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-          <span className="min-w-0 text-sm font-medium break-words">{m.name}</span>
-          {m.version && <span className="text-[13px] tabular-nums text-fg-secondary">{m.version}</span>}
-          {isSelf && <Chip tone="plain">this machine</Chip>}
-          {m.chip && <Chip tone={m.chip.tone}>{m.chip.text}</Chip>}
+    <li data-node-update={status.peer || 'self'} data-kind={m.kind} className={cn('min-w-0 border-t border-border-subtle px-3.5 py-2.5 first:border-t-0', offline && 'opacity-60')}>
+      <div className={cn(GRID, 'gap-y-0.5')}>
+        <div className="@max-[600px]/settings:row-span-2 @max-[600px]/settings:self-start">
+          <OsGlyph os={ios ? 'ios' : os} />
         </div>
-        {kind && !m.live && <div className="mt-0.5 text-[13px] text-fg-tertiary">{kind}</div>}
-        <div role="status" aria-live="polite" className="sr-only">
-          {summary}
-        </div>
-        {m.step && <Stepper step={m.step} finished={m.kind === 'rejoined'} active={working} />}
-        {m.note && (
-          <p className={cn('mt-2 min-w-0 text-[13px] break-words text-fg-secondary', bordered(m.kind) && 'border-l-2 border-border pl-2')} data-note="">
-            {m.note}
-          </p>
-        )}
-        {m.actions.length > 0 && (
-          <div className="mt-2 flex flex-wrap items-center gap-2">
-            {m.actions.map((a) => (
-              <Button
-                key={a}
-                size="sm"
-                variant={ACTION[a].primary ? 'default' : 'outline'}
-                className="pointer-coarse:min-h-11"
-                aria-label={`${ACTION[a].label} ${m.name}`}
-                onClick={() => onAction(a, status, isSelf)}
-              >
-                {ACTION[a].label}
-              </Button>
-            ))}
+        <div className="min-w-0">
+          <div className="flex min-w-0 items-center gap-1.5 overflow-hidden">
+            <span className="min-w-0 truncate text-sm font-medium" title={m.name}>
+              {m.name}
+            </span>
+            <span className="flex shrink-0 items-center gap-1.5">
+              {isSelf && <Chip tone="plain">this machine</Chip>}
+              {offline && <Chip tone="plain">offline</Chip>}
+            </span>
           </div>
-        )}
-        {m.helper && m.actions.length > 0 && <p className="mt-1.5 min-w-0 text-[13px] break-words text-fg-tertiary">{m.helper}</p>}
+          <div className="truncate text-xs text-fg-tertiary">
+            {kind ?? '—'}
+            <span className="hidden font-mono @max-[600px]/settings:inline"> · {m.version ?? '—'}</span>
+          </div>
+        </div>
+        <span data-node-version="" className="min-w-0 truncate font-mono text-xs tabular-nums @max-[600px]/settings:hidden" title={m.version ?? undefined}>
+          {m.version ?? '—'}
+        </span>
+        <span data-how={how.kind} className="min-w-0 truncate text-xs text-fg-secondary @max-[600px]/settings:col-start-2 @max-[600px]/settings:row-start-2" title={how.detail ?? how.text}>
+          {how.text}
+        </span>
+        <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5 @max-[600px]/settings:col-start-3 @max-[600px]/settings:row-span-2 @max-[600px]/settings:row-start-1">{action}</div>
       </div>
+      <div role="status" aria-live="polite" className="sr-only">
+        {summary}
+      </div>
+      {(m.step || note) && (
+        <div className="flex min-w-0 flex-col gap-1.5 pt-1.5 pl-11 @max-[600px]/settings:pl-0">
+          {m.step && <Stepper step={m.step} finished={m.kind === 'rejoined'} active={working} />}
+          {note && (
+            <p className={cn('min-w-0 text-[13px] break-words text-fg-secondary', bordered(m.kind) && 'border-l-2 border-border pl-2')} data-note="">
+              {note}
+            </p>
+          )}
+        </div>
+      )}
     </li>
   )
 }
@@ -215,7 +342,19 @@ function NodeUpdateRow({
 const byRank = (self: (s: NodeUpdateStatus) => boolean) => (a: NodeUpdateStatus, b: NodeUpdateStatus) =>
   Number(self(b)) - Number(self(a)) || (a.name ?? a.peer).localeCompare(b.name ?? b.peer)
 
-export function NodeUpdates({ status: mesh }: { status: MeshStatus }) {
+/** Settings › Compute › Updates. `desktopApp`: this device is the desktop app whose updater runs here (fixtures set it). */
+export function UpdatesTab({ desktopApp = isTauri() }: Partial<TabProps> & { desktopApp?: boolean }) {
+  const mesh = useMesh()
+  if (mesh.isPending) return <Empty>Loading…</Empty>
+  if (mesh.isError) return <Empty>{mesh.error.message}</Empty>
+  return <NodeUpdates status={mesh.data} desktopApp={desktopApp} />
+}
+
+/**
+ * Every node's version, how it updates and its one action, against the mesh's latest release (the newest any node's
+ * updater has seen), so a mesh that is behind is not green just because its nodes agree with each other.
+ */
+export function NodeUpdates({ status: mesh, desktopApp = isTauri() }: { status: MeshStatus; desktopApp?: boolean }) {
   const api = useApi()
   const scope = useScope()
   const qc = useQueryClient()
@@ -271,7 +410,7 @@ export function NodeUpdates({ status: mesh }: { status: MeshStatus }) {
 
   const rows = all.data
 
-  if (!can) return null
+  if (!can) return <Empty>This engine can't list the nodes' versions; update it first.</Empty>
   if (all.isError) {
     return (
       <Section title="Updates">
@@ -279,32 +418,77 @@ export function NodeUpdates({ status: mesh }: { status: MeshStatus }) {
       </Section>
     )
   }
-  if (!rows || rows.length === 0) return null
+  if (!rows) return <Empty>Loading…</Empty>
+  if (rows.length === 0) return <Empty>No nodes to update.</Empty>
   const statsOf = new Map(mesh.stats.map((st) => [st.id, st]))
   const selfIos = isIos() && scope.id === LOCAL
+  const latest = newestVersion(rows.map((r) => r.latest_version))
+  const now = Date.now()
+  const inputs = [...rows].sort(byRank(isSelf)).map((r) => {
+    const self = isSelf(r)
+    const st = statsOf.get(r.peer || mesh.self_id)
+    const os = st?.os_name || st?.os || undefined
+    const ios = (self && selfIos) || isIosNode(st?.os) || isIosNode(st?.os_name)
+    const model = deriveRow({ status: r, os, isSelf: self, ios, win: windows[r.peer], owner: !ownerRefused, startError: errors[r.peer] ?? null, latest, now })
+    return { r, self, os, ios, canUpdate: model.actions.includes('update') }
+  })
+  // "Update all that can": the rows whose own button is Update; peers together, then this node (it takes this
+  // device's connection down with it).
+  const updatable = inputs.filter((x) => x.canUpdate)
+  const updateAll = async () => {
+    await Promise.all(updatable.filter((x) => !x.self).map((x) => press(x.r, false)))
+    const own = updatable.find((x) => x.self)
+    if (own) await press(own.r, true)
+  }
   const anyAction = rows.some((r) => r.can_update && (r.state === 'available' || r.state === 'applied'))
   return (
-    <Section title="Updates">
+    <Section
+      title="Updates"
+      actions={
+        updatable.length > 1 ? (
+          <Button size="sm" className="pointer-coarse:min-h-11" aria-label="Update all that can" onClick={() => void updateAll()}>
+            Update all that can ({updatable.length})
+          </Button>
+        ) : undefined
+      }
+    >
+      <p data-latest-release="" className="-mt-1 pb-3 text-[13px] text-fg-secondary">
+        {latest ? (
+          <>
+            Latest release: <span className="font-mono text-foreground">{vee(latest)}</span>
+          </>
+        ) : (
+          'Latest release: not known yet (no node has checked).'
+        )}
+      </p>
       {ownerRefused && anyAction && <p className="pb-2 text-[13px] text-fg-secondary">{OWNER_ONLY}</p>}
-      <ul data-node-updates="" className="min-w-0">
-        {[...rows].sort(byRank(isSelf)).map((r) => {
-          const self = isSelf(r)
-          const st = statsOf.get(r.peer || mesh.self_id)
-          return (
+      <div className="min-w-0 overflow-hidden rounded-xl border border-border-subtle bg-layer-1">
+        <div aria-hidden="true" className={cn(GRID, 'px-3.5 pt-2 pb-1.5 text-[11px] tracking-wide text-fg-tertiary uppercase @max-[600px]/settings:hidden')}>
+          <span />
+          <span>Node</span>
+          <span>Version</span>
+          <span>How it updates</span>
+          <span />
+        </div>
+        <ul data-node-updates="" className="min-w-0 border-t border-border-subtle @max-[600px]/settings:border-t-0">
+          {inputs.map(({ r, self, os, ios }) => (
             <NodeUpdateRow
               key={r.peer || 'self'}
               status={r}
-              os={st?.os_name || st?.os || undefined}
+              os={os}
               isSelf={self}
-              ios={(self && selfIos) || isIosNode(st?.os) || isIosNode(st?.os_name)}
+              ios={ios}
               win={windows[r.peer]}
               owner={!ownerRefused}
+              latest={latest}
+              appHere={self && desktopApp && scope.id === LOCAL}
               startError={errors[r.peer] ?? null}
               onAction={act}
             />
-          )
-        })}
-      </ul>
+          ))}
+        </ul>
+      </div>
+      <p className="pt-2 text-xs text-fg-tertiary">“Up to date” is measured against the latest release, not against the other nodes.</p>
     </Section>
   )
 }

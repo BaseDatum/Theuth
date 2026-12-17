@@ -5,6 +5,7 @@
  * Only `mermaid.parse` runs: nothing is rendered, no SVG, no user content reaches a DOM.
  */
 import { answer, MERMAID_CONFIG, type MermaidAnswer, type MermaidParser } from "../../src/mermaid-core.ts";
+import "../../test/undici-shim.ts";
 
 let loading: Promise<MermaidParser> | undefined;
 
@@ -17,6 +18,9 @@ function load(): Promise<MermaidParser> {
     const g = globalThis as Record<string, unknown>;
     g.window ??= dom.window;
     g.document ??= dom.window.document;
+    // mermaid words some errors for Node (`process.versions.node`) unless it is a browser build; the
+    // in-process runtime has no `process`, so answer as the browser build does.
+    g.__MERMAID_BROWSER__ = true;
     // Dynamic on purpose: mermaid reads `window`/`document` while its module evaluates, so a
     // static import would be hoisted ahead of the JSDOM setup above and throw.
     const mermaid = (await import("mermaid")).default;

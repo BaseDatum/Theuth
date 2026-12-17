@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { useAnimations } from '@/lib/animations'
 import { notify } from '@/lib/notify'
+import { useEngines } from '@/link/engines'
 import { useOutbox } from '@/lib/outbox'
 import type { RpcClient } from '@/rpc/client'
 import { scope } from '@/store/engine-scope'
@@ -325,6 +326,39 @@ test('the guest bar is notices only', async () => {
   expect(bar().querySelector('.status-dot')).toBeNull()
   expect(bar().textContent).not.toContain('ev/s')
   await act(async () => root.unmount())
+})
+
+test('cold launch connecting to a paired mesh shows mesh connecting state in StatusBar and PhoneStatusLine, then transitions to open', async () => {
+  const mesh = { id: 'mesh-1', name: 'relay-node', meshName: 'Home Mesh', relayHost: 'relay.example', secure: true, pairedAt: 1, lastSeen: 0, order: 0, kind: 'mesh' as const }
+  const prevEngines = useEngines.getState()
+  try {
+    useEngines.setState({ engines: [mesh], active: mesh.id, hydrated: true })
+    const meshScope = scope(mesh.id)
+    meshScope.connection.setState({ state: 'connecting', info: null, retryAt: null, attempt: 0, client: { retryNow } as unknown as RpcClient })
+
+    const desktop = await mount(h(StatusBar))
+    expect(dot(desktop.host).dataset.tone).toBe('idle')
+    expect(dot(desktop.host).dataset.pulse).toBe('true')
+    expect(desktop.bar().textContent).toContain('Home Mesh connecting…')
+    await act(async () => meshScope.connection.setState({ state: 'open', info: { name: 'Home Mesh' } as never }))
+    expect(dot(desktop.host).dataset.tone).toBe('ok')
+    expect(desktop.bar().textContent).toContain('Home Mesh')
+    expect(desktop.bar().textContent).not.toContain('connecting…')
+    await act(async () => desktop.root.unmount())
+
+    layout.mobile = true
+    meshScope.connection.setState({ state: 'connecting', info: null, retryAt: null, attempt: 0, client: { retryNow } as unknown as RpcClient })
+    const phone = await mount(h(PhoneStatusLine))
+    const line = () => phone.host.querySelector<HTMLElement>('[data-phone-status]')!
+    expect(line().querySelector<HTMLElement>('.status-dot')!.dataset.tone).toBe('idle')
+    expect(line().textContent).toBe('connecting…')
+    await act(async () => meshScope.connection.setState({ state: 'open', info: { name: 'Home Mesh' } as never }))
+    expect(line().querySelector<HTMLElement>('.status-dot')!.dataset.tone).toBe('ok')
+    expect(line().textContent).toContain('ev/s')
+    await act(async () => phone.root.unmount())
+  } finally {
+    useEngines.setState({ engines: prevEngines.engines, active: prevEngines.active, hydrated: prevEngines.hydrated })
+  }
 })
 
 test('the phone gets the line, never the bar: rate, then a notice, then offline', async () => {

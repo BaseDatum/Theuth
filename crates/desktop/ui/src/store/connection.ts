@@ -1,5 +1,6 @@
 import { onlineManager } from '@tanstack/react-query'
 import { type StoreApi, createStore } from 'zustand'
+import { type Engine, LOCAL } from '@/link/engines'
 import type { Api } from '@/rpc/bindings/client'
 import type { ConnState, RpcClient } from '@/rpc/client'
 import { disconnected, ready, type Discovery } from '@/rpc/discovery'
@@ -53,24 +54,48 @@ export const createConnection = (): ConnectionApi =>
 export const connectionOfApi = new WeakMap<Api, ConnectionApi>()
 
 /**
- * Whether the router (else the startup screen) shows. Once `info` arrived (or, for pop-outs with `allowBeforeInfo`,
- * once discovery is ready and the API handle is wired so `info` can load in parallel) the app has booted, and it stays
- * on the router through any drop, on every engine kind and however long the phone slept or the desktop was away: the
- * last state stays on screen and only the status line and the in-UI indicators show the connection (217). Only
- * `refused` (the engine needs the user: re-pair or forget) and a failed discovery give the screen back.
+ * Whether `engine` already has a paired/prior-session relationship so its UI should mount immediately on cold launch
+ * while connecting instead of blocking behind `StartupScreen`:
+ * - Any paired remote or mesh engine (`pairedAt > 0`): always renders immediately (StartupScreen only if refused or discovery fails).
+ * - Local engine on iOS: renders immediately once previously booted (persisted last route) or paired; first-ever launch still gets StartupScreen.
+ * - Desktop local daemon: keeps `LocalStartup` (migrations/launch log) until first `info()`, then stays mounted through any drop.
  */
-export const routerMounted = (s: ConnectionStore, refused: boolean, allowBeforeInfo = false): boolean => {
-  if (s.discovery.phase === 'failed') return false
-  const booted = s.info !== null || (allowBeforeInfo && !s.error && s.api !== null && ready(s.discovery))
-  return booted && (s.state === 'open' || !refused)
+export function canMountBeforeInfo(
+  engine: string,
+  engines: readonly Pick<Engine, 'id' | 'pairedAt'>[],
+  hasSavedRoute: boolean,
+  ios: boolean,
+): boolean {
+  if (engine !== LOCAL) return engines.some((h) => h.id === engine && h.pairedAt > 0)
+  return ios && (hasSavedRoute || engines.some((h) => h.pairedAt > 0))
 }
 
 /**
- * The app has been connected before and is not now (a drop, a backoff, a redial): what a write queues behind
- * (`lib/outbox`) and what pauses reads (`useOnlineFollowsConnection`). A cold start (`info` still `null`) and a closed
- * client are not it: those fail as they always did.
+ * Whether the router (else the startup screen) shows. Once `info` arrived (or `paired` is true for an already-paired
+ * engine / previously-used mobile app, or for pop-outs with `allowBeforeInfo` once discovery is ready and the API handle
+ * is wired) the app renders its last known UI at once and stays on the router through any drop, on every engine kind and
+ * however long the phone slept or the desktop was away: only the status line and in-UI indicators show the connection
+ * (217). Only first-ever unpaired launch, `refused` (the engine needs the user: re-pair or forget), and a failed
+ * discovery show the startup screen.
  */
-export const connectionLost = (s: Pick<ConnectionStore, 'state' | 'info'>): boolean => s.info !== null && s.state !== 'open' && s.state !== 'closed'
+export const routerMounted = (
+  s: ConnectionStore,
+  refused: boolean,
+  allowBeforeInfo = false,
+  paired = false,
+): boolean => {
+  if (s.discovery.phase === 'failed') return false
+  if (refused && s.state !== 'open') return false
+  if (s.info !== null) return true
+  if (paired) return true
+  return allowBeforeInfo && !s.error && s.api !== null && ready(s.discovery)
+}
+
+/**
+ * The connection is not open yet (connecting on cold launch, a drop, a backoff, or a redial): what a write queues behind
+ * (`lib/outbox`) and what pauses reads (`followConnection`). An open or explicitly closed client is not it.
+ */
+export const connectionLost = (s: Pick<ConnectionStore, 'state'>): boolean => s.state !== 'open' && s.state !== 'closed'
 
 /**
  * Reads follow the socket, not the browser's `navigator.onLine`: while `conn` is down its queries pause (the cached data

@@ -98,7 +98,10 @@ export type EngineStatus = {
  */
 export function useEngineStatus(): EngineStatus {
   const active = useEngines((s) => s.active)
-  const listed = useEngines((s) => s.engines.find((h) => h.id === s.active)?.name)
+  const listed = useEngines((s) => {
+    const row = s.engines.find((h) => h.id === s.active)
+    return row ? ((row.kind === 'mesh' && row.meshName) || row.name) : undefined
+  })
   const info = useConnection((s) => s.info?.name)
   const raw = useConnection((s) => s.state)
   const client = useConnection((s) => s.client)

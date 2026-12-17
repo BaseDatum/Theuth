@@ -2,7 +2,7 @@ import { describe, expect, test } from 'vitest'
 import type { NodeStage, StageId, StageRec } from '@/lib/node-stage'
 import type { NodeUpdateStatus } from '@/rpc/bindings/method.update.output'
 import type { UpdateWindow } from '@/store/update-window'
-import { OWNER_ONLY, type RowInput, STORE_TEXT, deriveRow, isIosNode } from './node-update'
+import { OWNER_ONLY, type RowInput, STORE_TEXT, compareVersions, deriveRow, howItUpdates, isIosNode, newestVersion, pullCommand } from './node-update'
 
 const NOW = 1_700_000_000_000
 const MIN = 60_000
@@ -199,5 +199,49 @@ describe('inside an update window', () => {
     ]
     expect(seen.map((m) => m.kind)).toEqual(['updating', 'updating', 'restarting', 'restarting', 'restarting', 'rejoined'])
     for (const m of seen) expect(['bad', 'warn']).not.toContain(m.chip?.tone)
+  })
+})
+
+describe('status against the latest release, not against the other nodes', () => {
+  test('compareVersions: numeric parts, optional v, a pre-release before its release', () => {
+    expect(compareVersions('2.49.1', '2.48.0')).toBe(1)
+    expect(compareVersions('v2.48.0', '2.48.0')).toBe(0)
+    expect(compareVersions('2.10.0', '2.9.9')).toBe(1)
+    expect(compareVersions('2.49.0-rc.1', '2.49.0')).toBe(-1)
+    expect(compareVersions('2.49.0-rc.10', '2.49.0-rc.2')).toBe(1)
+    expect(newestVersion([null, '2.48.0', undefined, ' ', '2.49.1', '2.10.0'])).toBe('2.49.1')
+    expect(newestVersion([null, undefined])).toBeNull()
+  })
+
+  test('a node whose own check says up to date is not green when the mesh has seen a newer release', () => {
+    // The whole mesh agrees on 2.48.0, but one updater saw 2.49.1: every node is behind.
+    const m = row({ status: status({ state: 'up_to_date', current_version: '2.48.0' }), latest: '2.49.1' })
+    expect(m.kind).toBe('available')
+    expect(m.chip).toEqual({ text: 'v2.49.1 available', tone: 'info' })
+    expect(m.actions).toEqual(['update'])
+    // Without a latest anywhere, or already on it, it stays up to date.
+    expect(row({ status: status({ current_version: '2.48.0' }) }).chip).toEqual({ text: 'Up to date', tone: 'ok' })
+    expect(row({ status: status({ current_version: '2.49.1' }), latest: '2.49.1' }).chip).toEqual({ text: 'Up to date', tone: 'ok' })
+    // A node ahead of what the others saw is not "behind".
+    expect(row({ status: status({ current_version: '2.50.0' }), latest: '2.49.1' }).kind).toBe('up_to_date')
+  })
+
+  test('a node that cannot update itself remotely still says it is behind (no action)', () => {
+    const blocked = status({ current_version: '2.48.0', can_update: false, reason: 'managed by its image: redeploy the container', install_kind: 'container' })
+    expect(row({ status: blocked, latest: '2.49.1' })).toMatchObject({ kind: 'blocked', chip: { text: 'v2.49.1 available', tone: 'info' }, actions: [] })
+    expect(row({ status: blocked, latest: '2.48.0' }).chip).toEqual({ text: 'Up to date', tone: 'ok' })
+  })
+
+  test('how it updates, in plain words', () => {
+    const tauri = 'update_apply is disabled in the desktop app bundle (Tauri owns updates)'
+    const how = (o: Partial<NodeUpdateStatus>, isSelf = false, ios = false) => howItUpdates(status(o), { isSelf, ios }).text
+    expect(how({ can_update: true })).toBe('Updates from here, then restarts')
+    expect(how({ can_update: false, reason: tauri }, true)).toBe('In-app updater')
+    expect(how({ can_update: false, reason: tauri, name: 'P50', install_kind: 'windows' })).toBe('The desktop app updates itself on P50')
+    expect(how({ can_update: false, install_kind: 'container', reason: 'managed by its image: redeploy the container' })).toBe('Container image: redeploy it')
+    expect(how({ state: 'unreachable', can_update: false })).toBe("Checks when it's back")
+    expect(how({ can_update: false, install_kind: null }, false, true)).toBe(STORE_TEXT)
+    expect(how({ can_update: false, reason: 'Homebrew Cellar is not writable; run `brew upgrade theuth` manually' })).toBe('Homebrew Cellar is not writable; run `brew upgrade theuth` manually')
+    expect(pullCommand('v2.49.1')).toBe('docker pull ghcr.io/basedatum/theuth/engine:2.49.1')
   })
 })

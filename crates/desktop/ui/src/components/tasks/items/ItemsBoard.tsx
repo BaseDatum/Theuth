@@ -8,7 +8,7 @@ import type { Item, ItemCounts, ItemDep, Task } from '@/rpc/bindings/method.task
 import { useQuerySupport } from '@/rpc/capabilities'
 import { type BoardSearch } from '../boardMemory'
 import { ITEM_STATUS, SEGMENTS, countLine, segments, splitItems, tint } from './item-status'
-import { type ItemRow, itemRows, openTasks } from './item-view'
+import { type ItemRow, itemRows, matchesItemTarget, openTasks } from './item-view'
 import { useItems, useLiveItems, useMoveTaskToItem } from './useItems'
 
 /** What the board hands the task renderer for one task: the HTML5 drag handlers for its `<li>` and its "Move to item" menu. */
@@ -88,6 +88,7 @@ function DepLink({ dep, prefix, slot, onOpen }: { dep: ItemDep; prefix?: string;
 function ItemBlock({
   row,
   open,
+  selected,
   onToggle,
   onOpenItem,
   over,
@@ -97,6 +98,7 @@ function ItemBlock({
 }: {
   row: ItemRow
   open: boolean
+  selected?: boolean
   onToggle: () => void
   onOpenItem: (id: string) => void
   over: boolean
@@ -112,7 +114,18 @@ function ItemBlock({
   const extraDeps = item.depends_on.length > 1 ? item.depends_on.length - 1 : 0
   const hasDepsDetail = item.depends_on.length > 0 || item.blocks.length > 0
   return (
-    <section ref={sectionRef} data-item-id={item.id} data-drop-over={over || undefined} {...dropProps} className={cn('mb-2 rounded-[10px] border border-border-subtle bg-layer-1', over && 'border-primary bg-primary/10 ring-2 ring-primary')}>
+    <section
+      ref={sectionRef}
+      data-item-id={item.id}
+      data-selected={selected || undefined}
+      data-drop-over={over || undefined}
+      {...dropProps}
+      className={cn(
+        'mb-2 rounded-[10px] border border-border-subtle bg-layer-1',
+        selected && 'border-primary/50 ring-2 ring-primary/30',
+        over && 'border-primary bg-primary/10 ring-2 ring-primary',
+      )}
+    >
       <button
         type="button"
         aria-expanded={open}
@@ -208,6 +221,7 @@ export function ItemsBoard({
   project,
   byId,
   lens,
+  itemNotFound = false,
   renderTask,
 }: {
   /** The board's filters, as the other views take them. */
@@ -217,6 +231,8 @@ export function ItemsBoard({
   /** Every task, for the "open blocker" rule. */
   byId: ReadonlyMap<string, Task>
   lens?: Lens
+  /** True when `item_get(search.item)` already confirmed the deep-linked item does not exist. */
+  itemNotFound?: boolean
   renderTask: (task: Task, extras: TaskExtras) => ReactNode
 }) {
   // Owners narrow tasks, not items (an item's owner is not its tasks' owners), so only the project goes to the engine.
@@ -260,19 +276,46 @@ export function ItemsBoard({
     [doneRows],
   )
 
-  // Deep-linking to an item key (e.g. `/tasks?view=items&q=T-7` or redirected from `/tasks/T-7`) auto-expands it.
+  // Deep-linking to an item (`?item=<id|key>`, `theuth://items/<id>`, or legacy `?q=<key>`) auto-expands it.
   useEffect(() => {
+    const target = search.item?.trim()
+    if (target) {
+      const exact = rows.find((r) => matchesItemTarget(r.item, target))
+      if (exact) openItem(exact.item.id)
+      return
+    }
     const q = search.q?.trim().toLowerCase()
     if (!q) return
     const exact = rows.find(
       (r) => r.item.id.toLowerCase() === q || (r.item.key !== null && r.item.key !== undefined && r.item.key.toLowerCase() === q),
     )
     if (exact) openItem(exact.item.id)
-  }, [search.q, rows, openItem])
+  }, [search.item, search.q, rows, openItem])
+
+  // If the filter explicitly asks for done tasks and only done items match, unfold Done so they are visible immediately.
+  useEffect(() => {
+    if (search.states?.includes('done') && openRows.length === 0 && doneRows.length > 0) {
+      setFoldOpen(true)
+    }
+  }, [search.states, openRows.length, doneRows.length])
 
   if (!supported) return <p role="status" className="p-6 text-center text-sm text-fg-tertiary">Items are not available on this engine.</p>
+  if (search.item && itemNotFound) {
+    return (
+      <p role="status" data-slot="item-not-found" className="p-6 text-center text-sm text-fg-tertiary">
+        Item “{search.item}” was not found.
+      </p>
+    )
+  }
   if (items.isPending) return <p role="status" className="p-6 text-center text-sm text-fg-tertiary">Loading items…</p>
   if (items.isError) return <p role="status" className="p-6 text-center text-sm text-fg-tertiary">Items could not be loaded: {items.error.message}</p>
+  if (search.item && !scoped.some((i) => matchesItemTarget(i, search.item!))) {
+    return (
+      <p role="status" data-slot="item-not-found" className="p-6 text-center text-sm text-fg-tertiary">
+        Item “{search.item}” was not found.
+      </p>
+    )
+  }
   if (scoped.length === 0) return <p role="status" className="p-6 text-center text-sm text-fg-tertiary">No items yet. An item groups the tasks that deliver one outcome.</p>
   if (rows.length === 0) return <p role="status" className="p-6 text-center text-sm text-fg-tertiary">No item has a task matching these filters.</p>
 
@@ -324,6 +367,7 @@ export function ItemsBoard({
       key={row.item.id}
       row={row}
       open={openIds.has(row.item.id)}
+      selected={Boolean(search.item && matchesItemTarget(row.item, search.item))}
       onToggle={() => toggle(row.item.id)}
       onOpenItem={openItem}
       over={over === row.item.id}

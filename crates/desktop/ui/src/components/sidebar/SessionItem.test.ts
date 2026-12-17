@@ -537,3 +537,16 @@ test('two-row rows drop the line-1 context-mode marker while one-line rows keep 
   expect(document.querySelector('[data-chip="context"]')?.textContent).toBe('Log')
   expect(document.querySelector('[aria-label="Log context"]')).toBeNull()
 })
+
+test('SessionItem row wrapper and machine/mesh chips constrain horizontal overflow', async () => {
+  useEngines.setState({
+    active: LOCAL,
+    engines: [{ id: 'mesh-1', kind: 'mesh', name: 'A Very Long Paired Mesh Name That Could Overflow', pairedAt: 1 } as never],
+  })
+  await mount([], false, false, { meshId: 'mesh-1' })
+  const wrapper = document.querySelector<HTMLElement>('.group\\/menu-item')!
+  expect(wrapper.className.split(/\s+/)).toEqual(expect.arrayContaining(['min-w-0', 'overflow-x-clip']))
+  const chip = document.querySelector<HTMLElement>('[data-mesh-chip]')!
+  expect(chip.className.split(/\s+/)).toEqual(expect.arrayContaining(['max-w-28', 'min-w-0']))
+  expect(chip.querySelector('span')?.className.split(/\s+/)).toContain('truncate')
+})

@@ -79,6 +79,32 @@ const UNKNOWN_VIEW_HINT =
   'call pane_list() for available_views (e.g. /projects, /tasks, /notebooks, /notes, /knowledge, /agents, /routines, /meetings, /whiteboards, /decks, /artifacts, /autoresearch, /skills, /attention, /costs, /search, /settings/appearance, /c/<session_id>)'
 
 const SESSION_ROUTE_RE = /^\/(?:c|sessions|session)\/([^/]+)$/
+const ITEM_ROUTE_RE = /^\/items\/([^/]+)$/
+
+function stripCitationChecksum(query: string): string {
+  return /^\?s=[0-9a-f]{8}$/.test(query) ? '' : query
+}
+
+/**
+ * Build canonical `/tasks?view=items&item=<id>[&...]` route for an item deep link,
+ * preserving any caller query parameters (such as `project`, filters, or unknown params).
+ */
+function buildItemRoute(id: string, rawQuery: string, rawHash = ''): { path: string; theuthUrl: string } {
+  const cleanedQuery = stripCitationChecksum(rawQuery)
+  const extra = new URLSearchParams(cleanedQuery.startsWith('?') ? cleanedQuery.slice(1) : cleanedQuery)
+  const params = new URLSearchParams()
+  const explicitView = extra.get('view')
+  params.set('view', explicitView && explicitView.trim() !== '' ? explicitView : 'items')
+  params.set('item', id)
+  for (const [k, v] of extra.entries()) {
+    if (k === 'view' || k === 'item') continue
+    params.append(k, v)
+  }
+  return {
+    path: `/tasks?${params.toString()}${rawHash}`,
+    theuthUrl: `theuth://items/${encodePathSegment(id)}${cleanedQuery}${rawHash}`,
+  }
+}
 
 function safeDecode(seg: string): string {
   try {
@@ -132,6 +158,15 @@ export function validateViewPath(raw: string): { ok: true; normalized: string } 
   const sessionMatch = SESSION_ROUTE_RE.exec(pathname)
   if (sessionMatch?.[1]) {
     return { ok: true, normalized: `/c/${sessionMatch[1]}${suffix}` }
+  }
+
+  const itemMatch = ITEM_ROUTE_RE.exec(pathname)
+  if (itemMatch?.[1]) {
+    const id = safeDecode(itemMatch[1])
+    const hashIdx = suffix.indexOf('#')
+    const rawQuery = hashIdx >= 0 ? suffix.slice(0, hashIdx) : suffix
+    const rawHash = hashIdx >= 0 ? suffix.slice(hashIdx) : ''
+    return { ok: true, normalized: buildItemRoute(id, rawQuery, rawHash).path }
   }
 
   const matches = VALID_EXACT_PATHS.has(pathname) || VALID_PARAM_PATTERNS.some((re) => re.test(pathname))
@@ -288,13 +323,14 @@ export function parseDeepLink(raw: unknown): ParsedDeepLink | null {
     // `theuth://quit` is a shell lifecycle action, never a navigable view route.
     if (pathname === 'quit' || pathname.startsWith('quit/')) return null
 
-    // `theuth://items/<id>` maps to `/tasks?view=items&q=<id>` (matches `citations.ts`).
+    // `theuth://items/<id>[?project=...]` maps to `/tasks?view=items&item=<id>[&project=...]`.
     const itemMatch = /^items\/([^/]+)$/.exec(pathname)
     if (itemMatch?.[1]) {
       const id = safeDecode(itemMatch[1])
+      const { path, theuthUrl } = buildItemRoute(id, query, hash)
       return {
-        path: `/tasks?view=items&q=${encodeURIComponent(id)}`,
-        theuthUrl: `theuth://items/${encodePathSegment(id)}`,
+        path,
+        theuthUrl,
         crossSpace: { kind: 'task', id },
       }
     }
@@ -331,6 +367,23 @@ export function parseDeepLink(raw: unknown): ParsedDeepLink | null {
   }
 
   if (!trimmed.startsWith('/') || trimmed.startsWith('//')) return null
+  const qIdx = trimmed.search(/[?#]/)
+  const rawPathname = qIdx >= 0 ? trimmed.slice(0, qIdx) : trimmed
+  const suffix = qIdx >= 0 ? trimmed.slice(qIdx) : ''
+  const cleanPathname = rawPathname.length > 1 && rawPathname.endsWith('/') ? rawPathname.slice(0, -1) : rawPathname
+  const relItemMatch = ITEM_ROUTE_RE.exec(cleanPathname)
+  if (relItemMatch?.[1]) {
+    const id = safeDecode(relItemMatch[1])
+    const hashIdx = suffix.indexOf('#')
+    const rawQuery = hashIdx >= 0 ? suffix.slice(0, hashIdx) : suffix
+    const rawHash = hashIdx >= 0 ? suffix.slice(hashIdx) : ''
+    const { path, theuthUrl } = buildItemRoute(id, rawQuery, rawHash)
+    return {
+      path,
+      theuthUrl,
+      crossSpace: { kind: 'task', id },
+    }
+  }
   const checked = validateViewPath(trimmed)
   if (!checked.ok) return null
   const anchor = deckAnchorForPath(checked.normalized)
@@ -365,6 +418,11 @@ export function formatDeepLink(route: string): string | null {
 /** Canonical `theuth://tasks/<id>` deep link for a task. */
 export function taskDeepLink(id: string): string {
   return `theuth://tasks/${encodePathSegment(id)}`
+}
+
+/** Canonical `theuth://items/<id>` deep link for an item. */
+export function itemDeepLink(id: string): string {
+  return `theuth://items/${encodePathSegment(id)}`
 }
 
 /** Canonical `theuth://notes/<id>[#<block>]` deep link for a note or note block. */

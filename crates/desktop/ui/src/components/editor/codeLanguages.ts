@@ -1,6 +1,6 @@
 /** The code block's language table (59 §9.2 as-built), React-free so vitest can run it in node. */
 import { codeBlockOptions } from '@blocknote/code-block'
-import type { SyntaxHighlightingOptions } from '@blocknote/core'
+import type { SyntaxHighlightingOptions } from '@blocknote/core/extensions'
 import { loadHighlighter } from '@/lib/shiki'
 
 /** A language the editor renders as a live surface instead of code (`CodeBlock.tsx`). */

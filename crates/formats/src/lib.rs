@@ -228,6 +228,31 @@ pub struct OpResult {
     pub truncated: bool,
 }
 
+/// One located run of searchable text from [`Format::text`] (the `grep` tool's document mode).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct TextUnit {
+    /// Where the text sits, in the format's own terms: `page 2`, `Sheet1!B3`, `slide 3`, `table users, row 12`,
+    /// `00:01:02.500`, `message 4 "Subject"`. `None`: the whole file, lines numbered from 1.
+    pub loc: Option<String>,
+    /// The text; may span several lines.
+    pub text: String,
+    /// Number the lines inside the unit (`page 2, line 5`). False for one-value units (a cell, a row, a cue),
+    /// whose every line reports the bare `loc`.
+    pub numbered: bool,
+}
+
+impl TextUnit {
+    /// A unit whose lines are numbered within `loc` (a page, a slide, a message).
+    pub fn lines(loc: impl Into<String>, text: impl Into<String>) -> Self {
+        Self { loc: Some(loc.into()), text: text.into(), numbered: true }
+    }
+
+    /// A one-value unit reported at `loc` (a cell, a row, a cue).
+    pub fn at(loc: impl Into<String>, text: impl Into<String>) -> Self {
+        Self { loc: Some(loc.into()), text: text.into(), numbered: false }
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 /// Errors an op returns.
 pub enum FmtError {
@@ -243,6 +268,9 @@ pub enum FmtError {
     /// Over a size limit.
     #[error("too large: {0}")]
     TooLarge(String),
+    /// Encrypted or password-protected.
+    #[error("encrypted: {0}")]
+    Encrypted(String),
     /// Past `Ctx::deadline`.
     #[error("timed out")]
     Timeout,
@@ -286,6 +314,15 @@ pub trait Format: Send + Sync + 'static {
     /// unless args["in_place"] == true. Return the written path as an Output.
     fn edit(&self, _c: &Ctx, _p: &Path, _a: &Value) -> Result<OpResult, FmtError> {
         Err(FmtError::Unsupported("edit".into()))
+    }
+    /// Whether [`Format::text`] is implemented (the `grep` tool only asks formats that say so).
+    fn has_text(&self) -> bool {
+        false
+    }
+    /// Searchable text with locations, in reading order. Stop adding units once their summed text passes
+    /// `ctx.max_text` bytes, and check `ctx.deadline` in long loops. Never shells out.
+    fn text(&self, _c: &Ctx, _p: &Path) -> Result<Vec<TextUnit>, FmtError> {
+        Err(FmtError::Unsupported("text".into()))
     }
 }
 

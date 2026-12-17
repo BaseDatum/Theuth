@@ -130,9 +130,26 @@ describe('parseDeepLink (single canonical parser)', () => {
       crossSpace: { kind: 'meeting', id: 'm1' },
     })
     expect(parseDeepLink('theuth://items/TH-42')).toEqual({
-      path: '/tasks?view=items&q=TH-42',
+      path: '/tasks?view=items&item=TH-42',
       theuthUrl: 'theuth://items/TH-42',
       crossSpace: { kind: 'task', id: 'TH-42' },
+    })
+    expect(parseDeepLink('theuth://items/01a27758-e599-70f1-a9d3-a2985edf273d?project=command-center')).toEqual({
+      path: '/tasks?view=items&item=01a27758-e599-70f1-a9d3-a2985edf273d&project=command-center',
+      theuthUrl: 'theuth://items/01a27758-e599-70f1-a9d3-a2985edf273d?project=command-center',
+      crossSpace: { kind: 'task', id: '01a27758-e599-70f1-a9d3-a2985edf273d' },
+    })
+    expect(parseDeepLink('/items/01a27758-e599-70f1-a9d3-a2985edf273d')).toEqual({
+      path: '/tasks?view=items&item=01a27758-e599-70f1-a9d3-a2985edf273d',
+      theuthUrl: 'theuth://items/01a27758-e599-70f1-a9d3-a2985edf273d',
+      crossSpace: { kind: 'task', id: '01a27758-e599-70f1-a9d3-a2985edf273d' },
+    })
+    expect(
+      parseDeepLink('theuth://tasks?project=Theuth&state=doing&state=blocked&owner=frontend&include-done=true'),
+    ).toEqual({
+      path: '/tasks?project=Theuth&state=doing&state=blocked&owner=frontend&include-done=true',
+      theuthUrl: 'theuth://tasks?project=Theuth&state=doing&state=blocked&owner=frontend&include-done=true',
+      crossSpace: null,
     })
     expect(parseDeepLink('theuth://terminals/01JTERM#cmd-3')).toEqual({
       path: '/terminals/01JTERM#cmd-3',
@@ -274,6 +291,20 @@ describe('openDeepLink (pane placement, cross-Space switch/peek, mobile)', () =>
     expect(usePanes.getState().activeWorkspaceId).toBe('sp-beta')
     expect(usePeek.getState().previousSpaceId).toBe('sp-alpha')
     expect(usePanes.getState().leaves).toContain(tileLeaf(tileId('view', '', '/tasks/t-beta')))
+  })
+
+  test('switches Space for theuth://items/<id> using cached items project', () => {
+    tiling(['chat-alpha'])
+    usePanes.setState({ workspaces: makeSpaces(), activeWorkspaceId: 'sp-alpha', focused: 'chat-alpha' })
+    activeScope().qc.setQueryData(['items', 'list', { include_closed: true, project: null }], [
+      { id: 'item-beta-1', key: 'B-1', project: 'beta' },
+    ])
+
+    const res = openDeepLinkWithResult('theuth://items/item-beta-1')
+    expect(res.opened).toBe(true)
+    expect(res.decision?.action).toBe('switch')
+    expect(usePanes.getState().activeWorkspaceId).toBe('sp-beta')
+    expect(usePanes.getState().leaves).toContain(tileLeaf(tileId('view', '', '/tasks?view=items&item=item-beta-1')))
   })
 
   test('opens Peek overlay (leaving active Space layout untouched) when target is Unfiled or in multiple Spaces', () => {

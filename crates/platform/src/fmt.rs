@@ -30,8 +30,8 @@ mod tests {
         assert_eq!(bytes(1_536), "1.5 kB");
         assert_eq!(bytes(83_000), "83.0 kB");
         assert_eq!(bytes(999_949), "999.9 kB");
-        // The unit is picked before rounding: just under 1 MB prints as 1000.0 kB.
-        assert_eq!(bytes(999_950), "1000.0 kB");
+        // Rounding carries into the next unit (bytesize >= 2.8): just under 1 MB prints as 1.0 MB.
+        assert_eq!(bytes(999_950), "1.0 MB");
         assert_eq!(bytes(3 * 1024 * 1024), "3.1 MB");
         assert_eq!(bytes(24_100_000), "24.1 MB");
         assert_eq!(bytes(5_000_000_000), "5.0 GB");
