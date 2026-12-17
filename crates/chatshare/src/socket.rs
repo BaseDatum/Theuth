@@ -14,7 +14,7 @@ use tokio::sync::{broadcast, mpsc};
 use crate::auth;
 use crate::engine::{CloseReason, Engine, GuestMessage, Live, Signal};
 use crate::model::ChatShareMode;
-use crate::project::{self, Author, Effect, Projector, Scrubber};
+use crate::project::{self, Scrubber};
 
 /// The first frame must arrive within this.
 pub const HELLO_WITHIN: Duration = Duration::from_secs(5);
@@ -55,13 +55,15 @@ pub enum WsOut {
     Close(u16, &'static str),
 }
 
+/// The client frames (§3). Every variant is a struct variant: `deny_unknown_fields` holds for
+/// struct variants only, so a unit `Ping` would answer `{"t":"ping","method":"…"}`.
 #[derive(Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case", deny_unknown_fields)]
 enum Frame {
     Hello {
         grant: String,
+        /// The last event seq the page saw (resume); anything but a number is a fresh hello.
         #[serde(default)]
-        #[allow(dead_code)]
         after: Option<Value>,
     },
     History {
@@ -77,7 +79,7 @@ enum Frame {
     Name {
         name: String,
     },
-    Ping,
+    Ping {},
 }
 
 /// Token bucket.
@@ -153,9 +155,9 @@ pub async fn run(engine: Arc<Engine>, visitor: IpAddr, mut rx: mpsc::Receiver<Ws
     let out = Out(tx);
     // 1. hello within 5 s.
     let first = tokio::time::timeout(HELLO_WITHIN, rx.recv()).await;
-    let grant = match first {
+    let (grant, after) = match first {
         Ok(Some(WsIn::Text(t))) if t.len() <= MAX_IN => match serde_json::from_str::<Frame>(&t) {
-            Ok(Frame::Hello { grant, .. }) => grant,
+            Ok(Frame::Hello { grant, after }) => (grant, after.as_ref().and_then(Value::as_u64)),
             _ => return out.close(4401, "hello first").await,
         },
         Ok(Some(WsIn::Binary)) => return out.close(1003, "text only").await,
@@ -178,13 +180,6 @@ pub async fn run(engine: Arc<Engine>, visitor: IpAddr, mut rx: mpsc::Receiver<Ws
         Ok(s) => s,
         Err(code) => return out.close(code, "too many viewers").await,
     };
-    let mut signals = live.tx.subscribe();
-    let mut strip = vec![grant.clone()];
-    strip.extend(live.token());
-    let mut proj = Projector::new(Scrubber {
-        session: live.session,
-        strip,
-    });
     let mut name = g.name.clone();
     engine
         .presence
@@ -198,13 +193,24 @@ pub async fn run(engine: Arc<Engine>, visitor: IpAddr, mut rx: mpsc::Receiver<Ws
         }
         None => ("Shared chat".to_owned(), false),
     };
-    let mut seq: u64 = 0;
+    // Resume (§3): `welcome.seq` is where this socket's events continue — the page's `after`
+    // when the share still numbers past it, else the share's newest — and every kept event
+    // after it is replayed before anything new.
+    let (mut seq, replay, mut signals) = live.attach(after);
     out.frame(json!({
         "t": "welcome", "guest": g.guest, "mode": live.mode.as_str(), "title": title,
         "expires_ms": live.expires_ms, "running": running, "seq": seq,
         "viewers": engine.presence.viewers(&live.id),
     }));
+    for (s, ev) in replay {
+        if !out.frame(json!({"t": "event", "seq": s, "ev": *ev})) {
+            break;
+        }
+        seq = s;
+    }
 
+    let mut strip = vec![grant.clone()];
+    strip.extend(live.token());
     let mut s = Session {
         engine: &engine,
         live: &live,
@@ -212,15 +218,17 @@ pub async fn run(engine: Arc<Engine>, visitor: IpAddr, mut rx: mpsc::Receiver<Ws
         grant: &grant,
         guest: g.guest.clone(),
         name: &mut name,
-        proj: &mut proj,
+        sc: Scrubber {
+            session: live.session,
+            strip,
+        },
         frames: Bucket::new(20.0, 40.0),
         sends: Bucket::new(0.5, 3.0),
         refusals: 0,
         mine: HashSet::new(),
-        approvals: HashSet::new(),
     };
     let mut last_in = Instant::now();
-    let mut tick = tokio::time::interval(project::TEXT_EVERY);
+    let mut tick = tokio::time::interval(Duration::from_secs(1));
     let why: Option<(u16, &'static str)> = loop {
         tokio::select! {
             biased;
@@ -251,12 +259,6 @@ pub async fn run(engine: Arc<Engine>, visitor: IpAddr, mut rx: mpsc::Receiver<Ws
                 Err(broadcast::error::RecvError::Closed) => break Some((4004, "stopped")),
             },
             _ = tick.tick() => {
-                for ev in s.proj.tick(Instant::now()) {
-                    seq += 1;
-                    if !out.frame(json!({"t": "event", "seq": seq, "ev": ev})) {
-                        break;
-                    }
-                }
                 if last_in.elapsed() >= IDLE {
                     break Some((4408, "idle"));
                 }
@@ -281,12 +283,13 @@ struct Session<'a> {
     grant: &'a str,
     guest: String,
     name: &'a mut String,
-    proj: &'a mut Projector,
+    /// History pages: the share's redaction plus this socket's grant.
+    sc: Scrubber,
     frames: Bucket,
     sends: Bucket,
     refusals: u32,
+    /// This socket's sends not started yet, by the id the guest gave them.
     mine: HashSet<uuid::Uuid>,
-    approvals: HashSet<String>,
 }
 
 impl Session<'_> {
@@ -318,7 +321,7 @@ impl Session<'_> {
         };
         match frame {
             Frame::Hello { .. } => self.refuse("bad_frame", "already said hello"),
-            Frame::Ping => (!self.out.frame(json!({"t": "pong"}))).then_some((4409, "too slow")),
+            Frame::Ping {} => (!self.out.frame(json!({"t": "pong"}))).then_some((4409, "too slow")),
             Frame::Name { name } => match auth::clean_name(&name) {
                 Some(n) => {
                     self.engine.grants.rename(self.grant, &n);
@@ -347,7 +350,7 @@ impl Session<'_> {
                         let images = matches!(e, agent::HistoryEntry::Assistant { .. });
                         self.engine.expose(&id, p, images)
                     };
-                    if let Some(g) = project::entry(self.proj.scrubber(), base as usize + i, e, &mut expose) {
+                    if let Some(g) = project::entry(&self.sc, base as usize + i, e, &mut expose) {
                         entries.push(g);
                     }
                 }
@@ -369,11 +372,6 @@ impl Session<'_> {
                     let ok = self.out.frame(json!({"t": "sent", "id": id, "state": "rejected", "reason": "busy"}));
                     return (!ok).then_some((4409, "too slow"));
                 }
-                self.proj.mine(id);
-                self.proj.set_next_author(Author::Guest {
-                    guest: self.guest.clone(),
-                    name: self.name.clone(),
-                });
                 let msg = GuestMessage {
                     session: self.live.session,
                     share: self.live.id.clone(),
@@ -382,14 +380,15 @@ impl Session<'_> {
                     text,
                     ceiling: self.live.ceiling.unwrap_or(tools::Risk::ReadOnly),
                     client_id: id,
+                    input: uuid::Uuid::now_v7(),
                 };
+                // Before the agent may start it: its `started` ack can race the answer.
+                self.mine.insert(id);
                 let (state, reason) = match self.engine.send_guest(msg).await {
-                    Ok(()) => {
-                        self.mine.insert(id);
-                        ("queued", Value::Null)
-                    }
+                    Ok(()) => ("queued", Value::Null),
                     Err(e) => {
                         tracing::debug!("chatshare: guest send refused: {e:#}");
+                        self.mine.remove(&id);
                         ("rejected", Value::String("busy".into()))
                     }
                 };
@@ -399,38 +398,28 @@ impl Session<'_> {
         }
     }
 
-    /// One share signal; `Some` closes the socket.
+    /// One share signal; `Some` closes the socket. `seq` is the last event this socket sent.
     fn signal(&mut self, sig: Signal, seq: &mut u64) -> Option<(u16, &'static str)> {
-        let mut evs = Vec::new();
         match sig {
-            Signal::Agent(ev) => {
-                let id = self.live.id.clone();
-                let engine = self.engine;
-                let mut expose = |p: &std::path::Path| engine.expose(&id, p, false);
-                let (frames, fx) = self.proj.agent(&ev, Instant::now(), &mut expose);
-                evs = frames;
-                for f in fx {
-                    match f {
-                        Effect::Mine(id, state) => {
-                            if state != "queued" {
-                                self.mine.remove(&id);
-                            }
-                            if !self.out.frame(json!({"t": "sent", "id": id, "state": state, "reason": null})) {
-                                return Some((4409, "too slow"));
-                            }
-                        }
-                        Effect::SessionDeleted => {}
-                    }
+            Signal::Event(s, ev) => {
+                // Already sent (replayed on resume) or from before this socket's `welcome`.
+                if s <= *seq {
+                    return None;
                 }
+                *seq = s;
+                (!self.out.frame(json!({"t": "event", "seq": s, "ev": *ev}))).then_some((4409, "too slow"))
             }
-            Signal::ApprovalRequested(r) => {
-                self.approvals.insert(r.id.0.to_string());
-                evs.push(self.proj.approval_requested(&r));
-            }
-            Signal::ApprovalResolved(r) => {
-                if self.approvals.remove(&r.id.0.to_string()) {
-                    evs.push(Projector::approval_resolved(&r));
+            Signal::Sent {
+                guest,
+                client,
+                state,
+            } => {
+                // `queued` was acked with the send itself.
+                if guest != self.guest || state == "queued" || !self.mine.remove(&client) {
+                    return None;
                 }
+                (!self.out.frame(json!({"t": "sent", "id": client, "state": state, "reason": null})))
+                    .then_some((4409, "too slow"))
             }
             Signal::Presence => {
                 let snap = self
@@ -442,23 +431,16 @@ impl Session<'_> {
                     .iter()
                     .map(|v| json!({"guest": v.guest, "name": v.name, "me": v.guest == self.guest}))
                     .collect();
-                if !self.out.frame(json!({"t": "presence", "count": snap.count, "viewers": viewers})) {
-                    return Some((4409, "too slow"));
-                }
+                (!self.out.frame(json!({"t": "presence", "count": snap.count, "viewers": viewers})))
+                    .then_some((4409, "too slow"))
             }
-            Signal::GrantsDropped => {
-                if self.engine.grants.get(self.grant).is_none() {
-                    return Some((4401, "re-join"));
-                }
-            }
+            Signal::GrantsDropped => self
+                .engine
+                .grants
+                .get(self.grant)
+                .is_none()
+                .then_some((4401, "re-join")),
         }
-        for ev in evs {
-            *seq += 1;
-            if !self.out.frame(json!({"t": "event", "seq": *seq, "ev": ev})) {
-                return Some((4409, "too slow"));
-            }
-        }
-        None
     }
 }
 
@@ -677,5 +659,79 @@ mod tests {
         assert!(e.grants.get(&grant).is_none());
         let a = e.api_join(&token, key.as_deref(), "Ana", ip(1)).await;
         assert_eq!(a.status, 401, "the old key no longer works");
+    }
+
+    fn ev(v: Value) -> agent::AgentEvent {
+        serde_json::from_value(v).unwrap()
+    }
+
+    async fn shared_session(e: &Engine) -> runtime::SessionId {
+        let s = e.list(None, false).await.unwrap()[0].session.clone();
+        runtime::SessionId(s.parse().unwrap())
+    }
+
+    /// §3 resume: event seqs are the share's (one numbering for every socket), a socket that
+    /// says hello with `after` gets exactly the events after it, and a fresh one none.
+    #[tokio::test]
+    async fn resume_replays_the_events_after_the_seq_the_page_saw() {
+        let (_d, e, token, _) = engine(ChatShareMode::Observe, false).await;
+        let session = shared_session(&e).await;
+        let grant = join(&e, &token, None).await;
+        let mut a = Client::start(&e);
+        a.say(json!({"t": "hello", "grant": grant, "after": null})).await;
+        let start = a.next_json().await["seq"].as_u64().unwrap();
+        let turn = runtime::TurnId::new();
+        e.on_agent(ev(json!({"type": "TurnStarted", "session": session, "turn": turn,
+            "text": "go", "model": "m", "turn_seq": 1})))
+            .await;
+        let seen: Vec<u64> = [a.next_json().await, a.next_json().await]
+            .iter()
+            .map(|f| f["seq"].as_u64().unwrap())
+            .collect();
+        assert_eq!(seen, vec![start + 1, start + 2], "user row, then turn_started");
+        drop(a);
+        // While the page is away: the title changes and the turn ends.
+        e.on_agent(ev(json!({"type": "TitleChanged", "session": session, "title": "Porto", "tags": []})))
+            .await;
+        e.on_agent(ev(json!({"type": "TurnFinished", "session": session, "turn": turn,
+            "stop_reason": "stop", "usage": {"prompt": 1, "completion": 1, "cached": 0}, "context": 2})))
+            .await;
+        let mut b = Client::start(&e);
+        b.say(json!({"t": "hello", "grant": grant, "after": start + 1})).await;
+        let w = b.next_json().await;
+        assert_eq!((w["t"].as_str(), w["seq"].as_u64()), (Some("welcome"), Some(start + 1)));
+        let mut got = Vec::new();
+        for _ in 0..3 {
+            let f = b.next_json().await;
+            got.push((f["seq"].as_u64().unwrap(), f["ev"]["kind"].as_str().unwrap().to_owned()));
+        }
+        assert_eq!(
+            got,
+            vec![
+                (start + 2, "turn_started".to_owned()),
+                (start + 3, "title".to_owned()),
+                (start + 4, "turn_finished".to_owned()),
+            ]
+        );
+        // A fresh page starts at the newest seq and replays nothing.
+        let mut c = Client::start(&e);
+        c.say(json!({"t": "hello", "grant": grant, "after": null})).await;
+        assert_eq!(c.next_json().await["seq"].as_u64(), Some(start + 4));
+        c.say(json!({"t": "ping"})).await;
+        assert_eq!(c.next_json().await, json!({"t": "pong"}), "no replay before the pong");
+    }
+
+    /// Finding 1: `ping` with any other key is not the allowlisted frame.
+    #[tokio::test]
+    async fn ping_with_extra_fields_is_refused() {
+        let (_d, e, token, _) = engine(ChatShareMode::Observe, false).await;
+        let grant = join(&e, &token, None).await;
+        let mut c = Client::start(&e);
+        c.say(json!({"t": "hello", "grant": grant})).await;
+        assert_eq!(c.next_json().await["t"], "welcome");
+        c.say(json!({"t": "ping"})).await;
+        assert_eq!(c.next_json().await, json!({"t": "pong"}));
+        c.say(json!({"t": "ping", "method": "secret_show"})).await;
+        assert_eq!(c.next_json().await["code"], "bad_frame");
     }
 }

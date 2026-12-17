@@ -1355,6 +1355,7 @@ mod tests {
                 secret_reads: Vec::new(),
                 root_session: None,
                 deadline_ms: None,
+                requested_by: None,
             })
             .await;
         let got = tokio::time::timeout(Duration::from_secs(5), tapped.recv())
@@ -1409,6 +1410,7 @@ mod tests {
                 secret_reads: Vec::new(),
                 root_session: None,
                 deadline_ms: None,
+                requested_by: None,
             })
             .await;
         tokio::time::timeout(Duration::from_secs(5), tapped.recv())
@@ -1818,6 +1820,7 @@ mod tests {
                 secret_reads: Vec::new(),
                 root_session: None,
                 deadline_ms: None,
+                requested_by: None,
             })
             .await;
         let card = tokio::time::timeout(Duration::from_secs(5), rtapped.recv())
@@ -1891,6 +1894,7 @@ mod tests {
                 secret_reads: Vec::new(),
                 root_session: None,
                 deadline_ms: None,
+                requested_by: None,
             })
             .await;
         let live = tokio::time::timeout(Duration::from_secs(5), tapped.recv())

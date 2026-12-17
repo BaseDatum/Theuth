@@ -3882,6 +3882,7 @@ mod tests {
                 secret_reads: Vec::new(),
                 root_session: None,
                 deadline_ms: None,
+                requested_by: None,
             }))
             .await;
         let Some(SentItem::Text { timestamp, .. }) = f.transport.sent().last().cloned() else {
@@ -3943,6 +3944,7 @@ mod tests {
                 secret_reads: Vec::new(),
                 root_session: None,
                 deadline_ms: None,
+                requested_by: None,
             }))
             .await;
         let Some(SentItem::Text {

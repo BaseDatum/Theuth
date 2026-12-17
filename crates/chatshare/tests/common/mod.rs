@@ -62,6 +62,14 @@ impl tools::secrets::Secrets for FakeVault {
     fn max_literal_len(&self) -> usize {
         SECRET.len()
     }
+
+    /// As the vault does: the longest tail that could still become [`SECRET`].
+    fn partial_tail(&self, text: &str) -> usize {
+        (1..SECRET.len())
+            .rev()
+            .find(|&k| text.ends_with(&SECRET[..k]))
+            .unwrap_or(0)
+    }
 }
 
 /// Install the fake vault redactor for this test binary (once per process).

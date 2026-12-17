@@ -902,17 +902,9 @@ pub struct PeerOrigin {
     pub guest: Option<ChatGuest>,
 }
 
-/// 251: a guest of a chat share, as attributed on their user rows.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
-pub struct ChatGuest {
-    /// The chat share id.
-    pub share: String,
-    /// `g_` + 8 hex, random per join.
-    pub guest: String,
-    /// The display name the guest picked.
-    pub name: String,
-}
+/// 251: a guest of a chat share, as attributed on their user rows (one type with the
+/// approvals' `requested_by`).
+pub use tools::approval::ChatGuest;
 
 /// 172: which channel delivered a user row (UIs show it as a chip; the model input is unchanged).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]

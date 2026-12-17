@@ -45,6 +45,7 @@
             let approval = ApprovalId(uuid::Uuid::now_v7());
             let request = |id, session| ApprovalRequested {
                 id, session, tool: "shell".into(), args: serde_json::json!({"command":"echo ok"}), risk: tools::Risk::ReadOnly, human_only: false, always_ask: false, always_ask_why: None, secret_reads: Vec::new(), root_session: None, deadline_ms: None,
+                requested_by: None,
             };
             m.apply(wire_event("tools.approval-requested", request(approval, grandchild)));
             m.apply(wire_event("tools.approval-requested", request(ApprovalId(uuid::Uuid::now_v7()), SessionId::new())));
@@ -8805,6 +8806,7 @@
             secret_reads: Vec::new(),
             root_session: None,
             deadline_ms: None,
+            requested_by: None,
         }));
         assert_eq!(m.components.get::<Double>().unwrap().chip().as_deref(), Some("double: Allow 91 % · L1"));
         // L2: the countdown is derived from `will_act_at` and keeps frames coming.

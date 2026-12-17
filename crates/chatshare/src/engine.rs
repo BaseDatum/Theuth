@@ -1,11 +1,11 @@
 //! The chat-share engine: the owner's operations (§2), the guest HTTP answers (§3 `/c/api/*`),
 //! the live-share map every socket watches, and the seams to the share edge mount and the agent.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::IpAddr;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Instant;
 
 use anyhow::Context as _;
@@ -22,7 +22,7 @@ use crate::model::{
     ChatShareMode, ChatSharePresence, ChatShareState,
 };
 use crate::presence::Presence;
-use crate::project::FileRef;
+use crate::project::{self, Effect, FileRef, GuestEvent, Projector, Scrubber};
 use crate::store::{Row, Store};
 
 /// Largest owner label.
@@ -33,6 +33,8 @@ pub const SOCKETS_PER_SHARE: u32 = 20;
 pub const SOCKETS_PER_BUCKET: u32 = 4;
 /// Chat sockets per engine.
 pub const SOCKETS_PER_ENGINE: usize = 200;
+/// Guest messages of one share waiting for the agent.
+pub const SHARE_QUEUE: usize = 10;
 
 /// Why a guest socket closes (the `closed` frame's reason and WS close code).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -96,16 +98,36 @@ impl CloseReason {
 /// What a share's sockets hear besides their own frames.
 #[derive(Clone, Debug)]
 pub enum Signal {
-    /// An `agent.events` event of the shared session.
-    Agent(Arc<agent::AgentEvent>),
-    /// A tool approval raised in the shared session.
-    ApprovalRequested(Arc<tools::approval::ApprovalRequested>),
-    /// A tool approval answered.
-    ApprovalResolved(Arc<tools::approval::ApprovalResolved>),
+    /// One projected event of the share, numbered once for every socket (§3 resume).
+    Event(u64, Arc<GuestEvent>),
+    /// A guest's input was queued / started / withdrawn: that guest's sockets ack it.
+    Sent {
+        /// `g_…`.
+        guest: String,
+        /// The id of the guest's `send`.
+        client: uuid::Uuid,
+        /// `queued` | `started` | `rejected`.
+        state: &'static str,
+    },
     /// Presence changed.
     Presence,
     /// Grants of the share were dropped (key rotated): sockets re-check theirs.
     GrantsDropped,
+}
+
+/// Events a resuming socket can replay (`hello.after`).
+pub const REPLAY: usize = 1024;
+
+/// A share's projected event stream: one [`Projector`] for every socket of the share, each
+/// event numbered once (`seq`), the newest [`REPLAY`] kept for resumes.
+struct Feed {
+    proj: Projector,
+    /// The last event's seq. Starts at the share's install time in Unix ms, so it keeps
+    /// growing across an engine restart (a page's `after` never runs ahead of it).
+    seq: u64,
+    ring: VecDeque<(u64, Arc<GuestEvent>)>,
+    /// Approval ids raised in the shared session (only their answers are shown).
+    approvals: HashSet<String>,
 }
 
 /// One live share as its sockets see it.
@@ -126,6 +148,9 @@ pub struct Live {
     reason: Mutex<Option<CloseReason>>,
     /// Signals to every socket of the share.
     pub tx: broadcast::Sender<Signal>,
+    feed: Mutex<Feed>,
+    /// A streamed-text flush is scheduled.
+    flush_armed: AtomicBool,
 }
 
 impl Live {
@@ -152,6 +177,64 @@ impl Live {
     /// The raw token, for stripping.
     pub fn token(&self) -> Option<String> {
         self.token.lock().clone()
+    }
+
+    /// Number and publish `evs` (the feed's lock held, so numbering and sending are one step).
+    fn emit(&self, f: &mut Feed, evs: Vec<GuestEvent>) {
+        for ev in evs {
+            f.seq += 1;
+            let ev = Arc::new(ev);
+            if f.ring.len() == REPLAY {
+                f.ring.pop_front();
+            }
+            f.ring.push_back((f.seq, ev.clone()));
+            let _ = self.tx.send(Signal::Event(f.seq, ev));
+        }
+    }
+
+    /// Subscribe a socket. `after` is the last seq its page saw (`hello.after`): answers the
+    /// seq its `welcome` carries, the kept events after `after` to replay first (all of them
+    /// when `after` is older than the ring keeps), and the signals from then on — taken under
+    /// the feed's lock, so nothing is lost or doubled between the three. A fresh socket
+    /// (`None`, or an `after` ahead of this share's stream) replays nothing.
+    pub fn attach(
+        &self,
+        after: Option<u64>,
+    ) -> (u64, Vec<(u64, Arc<GuestEvent>)>, broadcast::Receiver<Signal>) {
+        let f = self.feed.lock();
+        let rx = self.tx.subscribe();
+        match after.filter(|a| *a <= f.seq) {
+            Some(a) => {
+                let replay = f.ring.iter().filter(|(s, _)| *s > a).cloned().collect();
+                (a, replay, rx)
+            }
+            None => (f.seq, Vec::new(), rx),
+        }
+    }
+
+    /// Strip one more literal from everything the share streams (a new grant).
+    pub fn strip(&self, literal: String) {
+        self.feed.lock().proj.strip(literal);
+    }
+
+    /// Send the streamed text that is due, every [`project::TEXT_EVERY`] while some waits.
+    fn arm_flush(self: &Arc<Self>) {
+        if self.flush_armed.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let live = self.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(project::TEXT_EVERY).await;
+                let mut f = live.feed.lock();
+                let evs = f.proj.tick(Instant::now());
+                live.emit(&mut f, evs);
+                if !f.proj.pending() || live.cancel_token().is_cancelled() {
+                    live.flush_armed.store(false, Ordering::SeqCst);
+                    return;
+                }
+            }
+        });
     }
 }
 
@@ -183,7 +266,7 @@ pub struct Page {
     pub title: Option<String>,
 }
 
-/// A guest message for the agent (M2: `agent::GuestInput`).
+/// A guest message for the agent (`agent::GuestInput`).
 #[derive(Clone, Debug)]
 pub struct GuestMessage {
     /// The shared session.
@@ -200,6 +283,8 @@ pub struct GuestMessage {
     pub ceiling: tools::Risk,
     /// The client's id for the message (its queue events ack as `sent`).
     pub client_id: uuid::Uuid,
+    /// The agent input's id, minted here: a guest never names ids in the agent's queue.
+    pub input: uuid::Uuid,
 }
 
 /// The agent side: history pages and guest input.
@@ -354,10 +439,15 @@ impl Engine {
     }
 
     fn install(&self, r: &Row, token: Option<String>) -> Arc<Live> {
-        let (tx, _) = broadcast::channel(256);
+        let (tx, _) = broadcast::channel(crate::socket::OUT_QUEUE);
+        let session = SessionId(r.session.parse().unwrap_or_default());
+        let proj = Projector::new(Scrubber {
+            session,
+            strip: token.iter().cloned().collect(),
+        });
         let live = Arc::new(Live {
             id: r.id.clone(),
-            session: SessionId(r.session.parse().unwrap_or_default()),
+            session,
             mode: r.mode,
             ceiling: r.ceiling,
             expires_ms: r.expires_ms,
@@ -365,6 +455,13 @@ impl Engine {
             cancel: Mutex::new(CancellationToken::new()),
             reason: Mutex::new(None),
             tx,
+            feed: Mutex::new(Feed {
+                proj,
+                seq: now_ms(),
+                ring: VecDeque::new(),
+                approvals: HashSet::new(),
+            }),
+            flush_armed: AtomicBool::new(false),
         });
         self.live.write().insert(r.id.clone(), live.clone());
         live
@@ -772,6 +869,9 @@ impl Engine {
         }
         let guest = auth::new_guest_id();
         let grant = self.grants.issue(&row.id, &guest, &name, &bucket);
+        if let Some(l) = self.live(&row.id) {
+            l.strip(grant.clone());
+        }
         let _ = self
             .store
             .guest_seen(&row.id, &guest, &name, &bucket, now_ms())
@@ -827,7 +927,7 @@ impl Engine {
         move |p: &Path| self.expose(share, p, true)
     }
 
-    /// Fan an agent event out to the live shares of its session.
+    /// Project an agent event once per live share of its session and publish the result.
     pub async fn on_agent(&self, ev: agent::AgentEvent) {
         let Some(session) = ev.session() else { return };
         if matches!(ev, agent::AgentEvent::SessionDeleted { .. }) {
@@ -835,38 +935,75 @@ impl Engine {
                 .await;
             return;
         }
-        let shares = self.live_of(session);
-        if shares.is_empty() {
-            return;
-        }
-        let ev = Arc::new(ev);
-        for l in shares {
-            let _ = l.tx.send(Signal::Agent(ev.clone()));
-        }
-    }
-
-    /// Fan an approval request out to the shares of its session (or root session).
-    pub fn on_approval_requested(&self, r: tools::approval::ApprovalRequested) {
-        let r = Arc::new(r);
-        for l in self.live.read().values() {
-            if l.session == r.session || r.root_session == Some(l.session) {
-                let _ = l.tx.send(Signal::ApprovalRequested(r.clone()));
+        for l in self.live_of(session) {
+            let pending = {
+                let mut f = l.feed.lock();
+                let mut expose = |p: &Path| self.expose(&l.id, p, false);
+                let (evs, fx) = f.proj.agent(&ev, Instant::now(), &mut expose);
+                l.emit(&mut f, evs);
+                for e in fx {
+                    match e {
+                        Effect::Sent {
+                            guest,
+                            client,
+                            state,
+                        } => {
+                            let _ = l.tx.send(Signal::Sent {
+                                guest,
+                                client,
+                                state,
+                            });
+                        }
+                        Effect::SessionDeleted => {}
+                    }
+                }
+                f.proj.pending()
+            };
+            if pending {
+                l.arm_flush();
             }
         }
     }
 
-    /// Fan an approval answer out to every share (sockets match the id they saw).
-    pub fn on_approval_resolved(&self, r: tools::approval::ApprovalResolved) {
-        let r = Arc::new(r);
+    /// Show an approval raised in a shared session (or its subagents) as `approval_wait`.
+    pub fn on_approval_requested(&self, r: tools::approval::ApprovalRequested) {
         for l in self.live.read().values() {
-            let _ = l.tx.send(Signal::ApprovalResolved(r.clone()));
+            if l.session == r.session || r.root_session == Some(l.session) {
+                let mut f = l.feed.lock();
+                f.approvals.insert(r.id.0.to_string());
+                let ev = f.proj.approval_requested(&r);
+                l.emit(&mut f, vec![ev]);
+            }
         }
     }
 
-    /// Hand a guest's message to the agent.
+    /// Show the owner's answer to an approval a share showed as waiting.
+    pub fn on_approval_resolved(&self, r: tools::approval::ApprovalResolved) {
+        for l in self.live.read().values() {
+            let mut f = l.feed.lock();
+            if f.approvals.remove(&r.id.0.to_string()) {
+                l.emit(&mut f, vec![Projector::approval_resolved(&r)]);
+            }
+        }
+    }
+
+    /// Hand a guest's message to the agent. The share learns the input first, so its queue
+    /// events (which may come before the agent answers) ack the guest and the turn it opens is
+    /// shown as the guest's. `Err` (busy) past [`SHARE_QUEUE`] waiting guest messages.
     pub async fn send_guest(&self, msg: GuestMessage) -> anyhow::Result<()> {
-        let (share, guest) = (msg.share.clone(), msg.guest.clone());
-        self.sessions.send(msg).await?;
+        let live = self.live(&msg.share).context("that share is not live")?;
+        {
+            let mut f = live.feed.lock();
+            if f.proj.guests_waiting() >= SHARE_QUEUE {
+                anyhow::bail!("too many guest messages are waiting");
+            }
+            f.proj.guest_input(msg.input, msg.client_id, msg.guest.clone(), msg.name.clone(), msg.text.clone());
+        }
+        let (share, guest, input) = (msg.share.clone(), msg.guest.clone(), msg.input);
+        if let Err(e) = self.sessions.send(msg).await {
+            live.feed.lock().proj.forget_input(input);
+            return Err(e);
+        }
         let _ = self.store.guest_sent(&share, &guest, now_ms()).await;
         Ok(())
     }

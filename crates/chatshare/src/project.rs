@@ -223,13 +223,20 @@ pub enum GuestEvent {
     },
 }
 
-/// What a live event does to the guest socket besides frames.
+/// What a live event does to the share's sockets besides events.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Effect {
     /// The session was deleted: end the share.
     SessionDeleted,
-    /// An input of this guest was queued / started / withdrawn.
-    Mine(uuid::Uuid, &'static str),
+    /// A guest's input was queued / started / withdrawn: that guest's sockets ack it as `sent`.
+    Sent {
+        /// `g_…` who sent it.
+        guest: String,
+        /// The id the guest's `send` frame carried.
+        client: uuid::Uuid,
+        /// `queued` | `started` | `rejected`.
+        state: &'static str,
+    },
 }
 
 /// The per-share redaction context: the session scope and literals to strip.
@@ -349,6 +356,28 @@ fn author_of(peer: Option<&agent::PeerOrigin>, channel: bool) -> Author {
     }
 }
 
+/// What a guest wrote, out of the `<message from="… · chat-guest:…">` wrapper the agent
+/// stores (and any clock stamp before it); `text` itself when it has none.
+pub fn guest_body(text: &str) -> &str {
+    let Some(start) = text.find("<message from=\"") else {
+        return text;
+    };
+    let rest = &text[start..];
+    let Some(open) = rest.find(">\n") else {
+        return text;
+    };
+    let body = &rest[open + 2..];
+    body.rfind("\n</message>").map_or(body, |end| &body[..end])
+}
+
+/// The longest suffix of `text` that is a proper prefix of `literal`, in bytes.
+fn prefix_tail(text: &str, literal: &str) -> usize {
+    (1..literal.len())
+        .rev()
+        .find(|&k| literal.is_char_boundary(k) && text.ends_with(&literal[..k]))
+        .unwrap_or(0)
+}
+
 fn files(
     paths: &[PathBuf],
     expose: &mut dyn FnMut(&Path) -> Option<FileRef>,
@@ -401,11 +430,17 @@ pub fn entry(
             if vision.is_some() {
                 return None;
             }
+            let author = author_of(peer.as_ref(), channel.is_some());
+            // A guest's row is stored wrapped for the model; guests see what was written.
+            let text = match author {
+                Author::Guest { .. } => guest_body(text),
+                _ => text.as_str(),
+            };
             Some(GuestEntry::User {
                 id: index.to_string(),
                 at: None,
                 text: sc.scrub_markdown(text, expose),
-                author: author_of(peer.as_ref(), channel.is_some()),
+                author,
                 files: Vec::new(),
             })
         }
@@ -455,20 +490,35 @@ pub fn entry(
     }
 }
 
-/// Per-socket live projection state.
+/// A guest's input the share handed to the agent, until it starts or is withdrawn.
+struct GuestIn {
+    client: uuid::Uuid,
+    guest: String,
+    author: Author,
+    text: String,
+}
+
+/// Markers a stream must not show half of: a secret placeholder or a `secret_show` card id
+/// split across deltas.
+const MARKERS: [(&str, &str); 2] = [("{{secret:", "}}"), ("[secret_show:", "]")];
+
+/// A share's live projection state (one per share: every socket of it sees the same events).
 pub struct Projector {
     sc: Scrubber,
     text: String,
     text_id: String,
     text_dirty: bool,
     text_sent: Option<Instant>,
+    /// The text last sent (redacted), and whether part of `text` is held back from it.
+    shown: String,
+    held: bool,
     thinking: bool,
     cards: HashMap<String, (String, serde_json::Value)>,
-    mine: HashSet<uuid::Uuid>,
+    /// Guest inputs by the agent's input id.
+    guests: HashMap<uuid::Uuid, GuestIn>,
+    /// Guest inputs the turn about to start took (`InputInjected` comes before `TurnStarted`).
+    injected: Vec<GuestIn>,
     others_queued: HashSet<uuid::Uuid>,
-    /// Who opened the turn now running (the next `TurnStarted`'s author), set by the socket from
-    /// a guest send being started.
-    next_author: Option<Author>,
 }
 
 impl Projector {
@@ -480,11 +530,13 @@ impl Projector {
             text_id: String::new(),
             text_dirty: false,
             text_sent: None,
+            shown: String::new(),
+            held: false,
             thinking: false,
             cards: HashMap::new(),
-            mine: HashSet::new(),
+            guests: HashMap::new(),
+            injected: Vec::new(),
             others_queued: HashSet::new(),
-            next_author: None,
         }
     }
 
@@ -493,39 +545,152 @@ impl Projector {
         &self.sc
     }
 
-    /// Strip one more literal (a grant issued after the socket opened).
+    /// Strip one more literal (a grant issued after the projector started).
     pub fn strip(&mut self, literal: String) {
-        self.sc.strip.push(literal);
-    }
-
-    /// Mark an input id as this guest's (its queue events become `sent` acks).
-    pub fn mine(&mut self, id: uuid::Uuid) {
-        self.mine.insert(id);
-    }
-
-    /// The author of the next turn that starts.
-    pub fn set_next_author(&mut self, author: Author) {
-        self.next_author = Some(author);
-    }
-
-    fn flush_text(&mut self, out: &mut Vec<GuestEvent>, now: Instant) {
-        if self.text_dirty {
-            self.text_dirty = false;
-            self.text_sent = Some(now);
-            out.push(GuestEvent::AssistantText {
-                id: self.text_id.clone(),
-                text: self.sc.scrub_markdown(&self.text, &mut |_| None),
-            });
+        if !self.sc.strip.contains(&literal) {
+            self.sc.strip.push(literal);
         }
+    }
+
+    /// A guest's message handed to the agent as input `input`: its queue events become `sent`
+    /// acks for `guest`'s sockets (`client` is the id of the guest's `send`), and the turn it
+    /// opens is shown as the guest's, with what the guest wrote.
+    pub fn guest_input(&mut self, input: uuid::Uuid, client: uuid::Uuid, guest: String, name: String, text: String) {
+        let author = Author::Guest {
+            guest: guest.clone(),
+            name,
+        };
+        self.guests.insert(
+            input,
+            GuestIn {
+                client,
+                guest,
+                author,
+                text,
+            },
+        );
+    }
+
+    /// The agent refused input `input`: forget it.
+    pub fn forget_input(&mut self, input: uuid::Uuid) {
+        self.guests.remove(&input);
+    }
+
+    /// Guest inputs not started yet.
+    pub fn guests_waiting(&self) -> usize {
+        self.guests.len()
+    }
+
+    /// Streamed text waits for [`Projector::tick`].
+    pub fn pending(&self) -> bool {
+        self.text_dirty
+    }
+
+    /// How much of `text` a stream may show now: everything but a tail that could still
+    /// become a vault value, the share's token or a grant, or a placeholder or `secret_show`
+    /// marker; never part of a complete one (that would leave its prefix unscrubbed); never an
+    /// unclosed placeholder, marker or local link.
+    fn safe_len(&self) -> usize {
+        let t = self.text.as_str();
+        let (tail, spans) = tools::secrets::with_session(self.sc.session, || {
+            (tools::secrets::partial_tail(t), tools::secrets::redact_spans(t))
+        });
+        let literals = self
+            .sc
+            .strip
+            .iter()
+            .map(String::as_str)
+            .chain(MARKERS.iter().map(|(open, _)| *open));
+        let hold = literals.fold(tail, |h, l| h.max(prefix_tail(t, l)));
+        let mut cut = t.len().saturating_sub(hold);
+        if let Some(s) = spans.iter().find(|s| s.start < cut && cut < s.end) {
+            cut = s.start;
+        }
+        for lit in &self.sc.strip {
+            if let Some((i, _)) = t.match_indices(lit.as_str()).find(|(i, _)| *i < cut && cut < i + lit.len()) {
+                cut = i;
+            }
+        }
+        loop {
+            let shown = &t[..cut];
+            let open = MARKERS
+                .iter()
+                .chain(&[("](", ")")])
+                .filter_map(|(open, close)| {
+                    shown
+                        .rfind(open)
+                        .filter(|&i| !shown[i..].contains(close))
+                })
+                .min();
+            match open {
+                Some(i) => cut = i,
+                None => break,
+            }
+        }
+        while !t.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        cut
+    }
+
+    /// Send the streamed text: all of it when `last` (the reply's segment ended), else only
+    /// [`Projector::safe_len`] of it, the rest held back until more text or the end decides.
+    fn flush_text(&mut self, out: &mut Vec<GuestEvent>, now: Instant, last: bool) {
+        if !self.text_dirty && !(last && self.held) {
+            return;
+        }
+        self.text_dirty = false;
+        let cut = if last { self.text.len() } else { self.safe_len() };
+        self.held = cut < self.text.len();
+        let text = self.sc.scrub_markdown(&self.text[..cut], &mut |_| None);
+        if text == self.shown {
+            return;
+        }
+        self.text_sent = Some(now);
+        self.shown.clone_from(&text);
+        out.push(GuestEvent::AssistantText {
+            id: self.text_id.clone(),
+            text,
+        });
+    }
+
+    /// The reply's text ended: send all of it and start a new one.
+    fn end_text(&mut self, out: &mut Vec<GuestEvent>, now: Instant) {
+        self.flush_text(out, now, true);
+        self.text.clear();
+        self.shown.clear();
+        self.held = false;
+        self.text_sent = None;
     }
 
     /// Pending streamed text due at `now` (call every [`TEXT_EVERY`]).
     pub fn tick(&mut self, now: Instant) -> Vec<GuestEvent> {
         let mut out = Vec::new();
         if self.text_sent.is_none_or(|t| now.duration_since(t) >= TEXT_EVERY) {
-            self.flush_text(&mut out, now);
+            self.flush_text(&mut out, now, false);
         }
         out
+    }
+
+    /// Who opened the turn starting with `text`, and what they wrote: the guest inputs it
+    /// took, else a registered guest input it carries (an agent that announced none), else
+    /// the owner or an outside sender.
+    fn opener(&mut self, text: &str, channel: bool) -> (Author, String) {
+        let injected = std::mem::take(&mut self.injected);
+        if let Some(first) = injected.first() {
+            let text = injected.iter().map(|g| g.text.as_str()).collect::<Vec<_>>().join("\n");
+            return (first.author.clone(), text);
+        }
+        let body = guest_body(text);
+        let carried = self.guests.iter().find_map(|(id, g)| {
+            let wrapped = text.contains(&format!("chat-guest:{}\"", g.guest));
+            (wrapped || body.trim() == g.text.trim()).then_some(*id)
+        });
+        if let Some(g) = carried.and_then(|id| self.guests.remove(&id)) {
+            return (g.author, g.text);
+        }
+        let author = if channel { Author::external() } else { Author::Owner };
+        (author, text.to_owned())
     }
 
     /// One `agent.events` event of the shared session (the caller filters by session).
@@ -545,19 +710,14 @@ impl Projector {
                 turn_seq,
                 ..
             } => {
-                self.flush_text(&mut out, now);
-                self.text.clear();
+                self.end_text(&mut out, now);
                 self.text_id = turn.to_string();
                 self.thinking = false;
-                let author = self.next_author.take().unwrap_or(if channel.is_some() {
-                    Author::external()
-                } else {
-                    Author::Owner
-                });
+                let (author, text) = self.opener(text, channel.is_some());
                 out.push(GuestEvent::User {
                     id: turn_seq.to_string(),
                     at: None,
-                    text: self.sc.scrub_markdown(text, &mut |_| None),
+                    text: self.sc.scrub_markdown(&text, &mut |_| None),
                     author: author.clone(),
                     files: Vec::new(),
                 });
@@ -566,15 +726,14 @@ impl Projector {
             AgentEvent::TextDelta { turn, text, .. } => {
                 let id = turn.to_string();
                 if id != self.text_id {
-                    self.flush_text(&mut out, now);
-                    self.text.clear();
+                    self.end_text(&mut out, now);
                     self.text_id = id;
                 }
                 self.text.push_str(text);
                 self.text_dirty = true;
                 self.thinking = false;
                 if self.text_sent.is_none_or(|t| now.duration_since(t) >= TEXT_EVERY) {
-                    self.flush_text(&mut out, now);
+                    self.flush_text(&mut out, now, false);
                 }
             }
             AgentEvent::ReasoningDelta { .. } | AgentEvent::ReasoningDone { .. } => {
@@ -586,7 +745,7 @@ impl Projector {
                 }
             }
             AgentEvent::ToolCallPending { call_id, name, .. } => {
-                self.flush_text(&mut out, now);
+                self.flush_text(&mut out, now, false);
                 self.cards
                     .insert(call_id.clone(), (name.clone(), serde_json::Value::Null));
                 out.push(self.card(call_id, name, &serde_json::Value::Null, None, &[], expose));
@@ -594,7 +753,7 @@ impl Projector {
             AgentEvent::ToolCallStarted {
                 call_id, name, args, ..
             } => {
-                self.flush_text(&mut out, now);
+                self.flush_text(&mut out, now, false);
                 self.cards
                     .insert(call_id.clone(), (name.clone(), args.clone()));
                 out.push(self.card(call_id, name, args, None, &[], expose));
@@ -626,34 +785,57 @@ impl Projector {
                 }
             }
             AgentEvent::TurnFinished { .. } => {
-                self.flush_text(&mut out, now);
-                self.text.clear();
+                self.end_text(&mut out, now);
                 self.thinking = false;
                 out.push(GuestEvent::TurnFinished);
             }
             AgentEvent::Error { .. } => {
-                self.flush_text(&mut out, now);
+                self.end_text(&mut out, now);
                 out.push(GuestEvent::Error {
                     text: ERROR_TEXT.into(),
                 });
             }
             AgentEvent::InputQueued { id, .. } => {
-                if self.mine.contains(&id.0) {
-                    fx.push(Effect::Mine(id.0, "queued"));
+                if let Some(g) = self.guests.get(&id.0) {
+                    fx.push(Effect::Sent {
+                        guest: g.guest.clone(),
+                        client: g.client,
+                        state: "queued",
+                    });
                 } else if self.others_queued.insert(id.0) {
                     out.push(self.queue());
                 }
             }
-            AgentEvent::InputInjected { id, .. } => {
-                if self.mine.remove(&id.0) {
-                    fx.push(Effect::Mine(id.0, "started"));
+            AgentEvent::InputInjected { id, turn, .. } => {
+                if let Some(g) = self.guests.remove(&id.0) {
+                    fx.push(Effect::Sent {
+                        guest: g.guest.clone(),
+                        client: g.client,
+                        state: "started",
+                    });
+                    if turn.to_string() == self.text_id {
+                        // Steered into the running (same share's) guest turn: its row now.
+                        out.push(GuestEvent::User {
+                            id: format!("in:{}", id.0),
+                            at: None,
+                            text: self.sc.scrub_markdown(&g.text, &mut |_| None),
+                            author: g.author.clone(),
+                            files: Vec::new(),
+                        });
+                    } else {
+                        self.injected.push(g);
+                    }
                 } else if self.others_queued.remove(&id.0) {
                     out.push(self.queue());
                 }
             }
             AgentEvent::InputWithdrawn { id, .. } => {
-                if self.mine.remove(&id.0) {
-                    fx.push(Effect::Mine(id.0, "rejected"));
+                if let Some(g) = self.guests.remove(&id.0) {
+                    fx.push(Effect::Sent {
+                        guest: g.guest,
+                        client: g.client,
+                        state: "rejected",
+                    });
                 } else if self.others_queued.remove(&id.0) {
                     out.push(self.queue());
                 }
@@ -947,8 +1129,147 @@ mod tests {
             secret_reads: vec![],
             root_session: None,
             deadline_ms: None,
+            requested_by: Some(tools::approval::ChatGuest {
+                share: "s".into(),
+                guest: "g_1".into(),
+                name: "PRIVATE-NAME".into(),
+            }),
         };
         let s = serde_json::to_string(&p.approval_requested(&r)).unwrap();
         assert!(!s.contains("ssh") && !s.contains("destructive") && s.contains("approval_wait"));
+        assert!(!s.contains("PRIVATE-NAME"), "the card's guest stays on the owner's side");
+    }
+
+    fn ev(v: serde_json::Value) -> AgentEvent {
+        serde_json::from_value(v).unwrap()
+    }
+
+    /// A guest's input is acked to that guest (`Effect::Sent`), the turn it opens is the
+    /// guest's with what they wrote (not the agent's wrapper), and an owner turn queued ahead
+    /// of it stays the owner's.
+    #[test]
+    fn guest_turn_attributed_from_its_input_events() {
+        let session = SessionId::new();
+        let mut p = Projector::new(Scrubber {
+            session,
+            strip: vec![],
+        });
+        let (input, client) = (uuid::Uuid::now_v7(), uuid::Uuid::new_v4());
+        p.guest_input(input, client, "g_1".into(), "Ana".into(), "what about Porto?".into());
+        let t0 = Instant::now();
+        let (out, fx) = p.agent(
+            &ev(serde_json::json!({"type": "InputQueued", "session": session, "id": input,
+                "text": "<message from=\"Ana · chat-guest:g_1\">x</message>", "defer": false})),
+            t0,
+            &mut none,
+        );
+        assert!(out.is_empty(), "a guest's own queued message is no anonymous queue count");
+        assert_eq!(
+            fx,
+            vec![Effect::Sent {
+                guest: "g_1".into(),
+                client,
+                state: "queued"
+            }]
+        );
+        // The owner's turn runs first: still the owner's.
+        let owner_turn = TurnId::new();
+        let (out, _) = p.agent(
+            &ev(serde_json::json!({"type": "TurnStarted", "session": session, "turn": owner_turn,
+                "text": "owner words", "model": "m", "turn_seq": 1})),
+            t0,
+            &mut none,
+        );
+        assert_eq!(out[1], GuestEvent::TurnStarted { author: Author::Owner });
+        // Then the guest's.
+        let turn = TurnId::new();
+        let (_, fx) = p.agent(
+            &ev(serde_json::json!({"type": "InputInjected", "session": session, "id": input, "turn": turn})),
+            t0,
+            &mut none,
+        );
+        assert_eq!(
+            fx,
+            vec![Effect::Sent {
+                guest: "g_1".into(),
+                client,
+                state: "started"
+            }]
+        );
+        let wrapped = "<message from=\"Ana · chat-guest:g_1\" via=\"shared chat link\" at=\"x\">\nwhat about Porto?\n</message>";
+        let (out, _) = p.agent(
+            &ev(serde_json::json!({"type": "TurnStarted", "session": session, "turn": turn,
+                "text": wrapped, "model": "m", "turn_seq": 4})),
+            t0,
+            &mut none,
+        );
+        let ana = Author::Guest {
+            guest: "g_1".into(),
+            name: "Ana".into(),
+        };
+        assert_eq!(
+            out,
+            vec![
+                GuestEvent::User {
+                    id: "4".into(),
+                    at: None,
+                    text: "what about Porto?".into(),
+                    author: ana.clone(),
+                    files: vec![],
+                },
+                GuestEvent::TurnStarted { author: ana }
+            ]
+        );
+        assert_eq!(p.guests_waiting(), 0);
+    }
+
+    /// The share's token split across deltas never streams half-way: its prefix is held back
+    /// until the rest decides; a tail that is no prefix of anything is not held.
+    #[test]
+    fn stripped_literal_split_across_deltas_never_streams_a_prefix() {
+        let session = SessionId::new();
+        let token = "TOKENTOKENTOKEN123456";
+        let mut p = Projector::new(Scrubber {
+            session,
+            strip: vec![token.into()],
+        });
+        let turn = TurnId::new();
+        let d = |text: &str| AgentEvent::TextDelta {
+            session,
+            turn,
+            text: Arc::from(text),
+        };
+        let t0 = Instant::now();
+        let mut out = p.agent(&d("link TOKENTOK"), t0, &mut none).0;
+        out.extend(p.tick(t0 + TEXT_EVERY));
+        out.extend(p.agent(&d("ENTOKEN123456 ok"), t0 + 2 * TEXT_EVERY, &mut none).0);
+        let texts: Vec<String> = out
+            .iter()
+            .filter_map(|e| match e {
+                GuestEvent::AssistantText { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts, vec!["link ".to_owned(), "link [hidden] ok".to_owned()]);
+        // A half-written local link is not shown until it closes.
+        let mut p = Projector::new(Scrubber {
+            session,
+            strip: vec![],
+        });
+        let first = p.agent(&d("see [notes](/Users/sky/pri"), t0, &mut none).0;
+        assert_eq!(
+            first,
+            vec![GuestEvent::AssistantText {
+                id: turn.to_string(),
+                text: "see [notes".into()
+            }]
+        );
+        let end = p.agent(
+            &ev(serde_json::json!({"type": "TurnFinished", "session": session, "turn": turn,
+                "stop_reason": "stop", "usage": {"prompt": 1, "completion": 1, "cached": 0}, "context": 2})),
+            t0,
+            &mut none,
+        );
+        assert_eq!(end.0.last(), Some(&GuestEvent::TurnFinished));
     }
 }

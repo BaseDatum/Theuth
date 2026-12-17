@@ -708,6 +708,20 @@ pub fn category(id: &str) -> Option<&'static CategoryDef> {
     CATEGORIES.iter().find(|c| c.id == id)
 }
 
+/// 251 §5: the fixed deny set of a chat-share guest's turn, whatever its ceiling: every tool
+/// of the `secrets` and `shares` categories (exact names, prefixes as `name*`), `vault_*` and
+/// `chat_share*`. Feed it to [`crate::SetTurnDeny`].
+pub fn guest_turn_deny() -> Vec<String> {
+    let mut out: Vec<String> = ["chat_share*", "vault_*"].map(str::to_owned).to_vec();
+    for id in ["secrets", "shares"] {
+        if let Some(c) = category(id) {
+            out.extend(c.exact.iter().map(|t| (*t).to_owned()));
+            out.extend(c.prefixes.iter().map(|p| format!("{p}*")));
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

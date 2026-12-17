@@ -37,9 +37,21 @@ impl Sessions for AgentSessions {
     }
 
     async fn send(&self, msg: GuestMessage) -> anyhow::Result<()> {
-        // 251 M2: `agent::GuestInput` (capped guest turn, attribution, wrapper) is not in the
-        // agent yet; interact sends are refused until it lands.
-        let _ = msg;
-        anyhow::bail!("guest messages are not available on this engine yet")
+        agents()?
+            .ask(agent::GuestInput {
+                session: msg.session,
+                share: msg.share,
+                guest: msg.guest,
+                name: msg.name,
+                text: msg.text,
+                files: Vec::new(),
+                ceiling: msg.ceiling,
+                id: runtime::InputId(msg.input),
+            })
+            .await
+            .map_err(|e| match e {
+                kameo::error::SendError::HandlerError(e) => anyhow::anyhow!(e),
+                other => anyhow::anyhow!("{other}"),
+            })
     }
 }

@@ -1265,6 +1265,10 @@ impl ::tools::secrets::Secrets for GatedHook {
         self.inner.get().map_or(0, |h| h.max_literal_len())
     }
 
+    fn partial_tail(&self, text: &str) -> usize {
+        self.inner.get().map_or(0, |h| h.partial_tail(text))
+    }
+
     fn sealed(&self) -> Option<String> {
         self.gate.is_sealed().then(|| self.gate.sealed_text())
     }

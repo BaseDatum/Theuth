@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use futures::{SinkExt as _, StreamExt as _};
-use http::{Response, StatusCode};
+use ::http::{Response, StatusCode};
 use serde::Deserialize;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
@@ -146,8 +146,8 @@ impl ChatBackend for Backend {
         };
         Response::builder()
             .status(StatusCode::OK)
-            .header(http::header::CONTENT_TYPE, f.mime)
-            .header(http::header::CONTENT_DISPOSITION, disposition)
+            .header(::http::header::CONTENT_TYPE, f.mime)
+            .header(::http::header::CONTENT_DISPOSITION, disposition)
             .body(share::proxy::full(bytes))
             .unwrap_or_else(|_| not_found())
     }

@@ -561,6 +561,42 @@ pub struct SendInput {
     pub origin: Option<InputOrigin>,
 }
 
+/// `ask` → `Result<(), String>` (251 §5): a chat-share guest's message for the shared chat.
+/// In-process only — never an RPC method; `chatshare` is its only sender. The session takes
+/// it as an untrusted `<message from="<name> · chat-guest:<guest>" via="shared chat link">`
+/// in a turn of its own (scope [`guest_scope`]): opened now when the session is idle, else
+/// queued behind the running turn — never injected into an owner's turn, and the owner's
+/// input never joins it. That turn runs under `ceiling` plus the fixed guest deny set; its
+/// approval cards go to the owner naming the guest (`requested_by`), and the double cannot
+/// answer them. The stored row carries `messages.peer.guest`. `Err` when the chat cannot
+/// take it now (paused, draining, not a native chat): the guest sees it rejected.
+#[derive(Clone, Debug)]
+pub struct GuestInput {
+    /// The shared chat.
+    pub session: SessionId,
+    /// The chat share id.
+    pub share: String,
+    /// `g_…`.
+    pub guest: String,
+    /// The guest's display name.
+    pub name: String,
+    /// What the guest wrote.
+    pub text: String,
+    /// Image files (none in v1).
+    pub files: Vec<PathBuf>,
+    /// The share's tool ceiling.
+    pub ceiling: tools::Risk,
+    /// The input's id: its `InputQueued` / `InputInjected` / `InputWithdrawn` carry it, and so
+    /// does the stored row's `peer.id`.
+    pub id: InputId,
+}
+
+/// 251 §5: the request scope every input of chat share `share` carries: one share's guests
+/// may batch into one turn, other shares and the owner never join it.
+pub fn guest_scope(share: &str) -> uuid::Uuid {
+    uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, format!("theuth.chat-share:{share}").as_bytes())
+}
+
 /// `ask` → `()`. Injected as a user message after the current tool batch
 /// completes (oh-my-pi steering); the lifecycle arrives as
 /// [`AgentEvent::InputQueued`] → [`AgentEvent::InputInjected`] |

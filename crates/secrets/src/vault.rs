@@ -413,6 +413,8 @@ struct Scrubber {
     held: HashSet<String>,
     /// Longest of `held`, in bytes.
     held_max: usize,
+    /// The patterns `ac` matches, for [`tail_in`] (a stream's held-back tail, 251 §4).
+    patterns: Vec<Zeroizing<String>>,
 }
 
 /// Per-session dynamically learned L7 secrets with their own compiled scrubber automaton (M9).
@@ -1581,6 +1583,22 @@ impl Vault {
         self.read().scrubber.as_ref().map_or(0, |sc| sc.max_len)
     }
 
+    /// 251 §4: the longest suffix of `text` that is a proper prefix of a value (or its
+    /// base64) [`Vault::redact`] replaces, in bytes — the vault's own values and the ones the
+    /// current redaction session learned. `0` when none could start there.
+    pub fn partial_tail(&self, text: &str) -> usize {
+        let session = ::tools::secrets::current_session()
+            .unwrap_or_else(|| runtime::SessionId(uuid::Uuid::nil()));
+        let g = self.read();
+        let global = g.scrubber.as_ref().map_or(0, |sc| tail_in(sc, text));
+        let learned = g
+            .learned
+            .get(&session)
+            .and_then(|s| s.scrubber.as_ref())
+            .map_or(0, |sc| tail_in(sc, text));
+        global.max(learned)
+    }
+
     fn read(&self) -> RwLockReadGuard<'_, Inner> {
         self.inner.read().unwrap_or_else(PoisonError::into_inner)
     }
@@ -1908,6 +1926,20 @@ fn strings(
     }
 }
 
+/// The longest suffix of `text` that is a proper prefix of one of `sc`'s patterns, in bytes.
+fn tail_in(sc: &Scrubber, text: &str) -> usize {
+    let b = text.as_bytes();
+    let from = b.len().saturating_sub(sc.max_len.saturating_sub(1));
+    (from..b.len())
+        .find(|&i| {
+            let t = &b[i..];
+            sc.patterns
+                .iter()
+                .any(|p| p.len() > t.len() && p.as_bytes().starts_with(t))
+        })
+        .map_or(0, |i| b.len() - i)
+}
+
 /// Matches with their placeholder index, outside every placeholder this
 /// scrubber itself emits that is already in `text`: masking is idempotent, so
 /// a secret whose value is part of a placeholder (its own name, say) never
@@ -2014,6 +2046,7 @@ fn scrubber(
             max_len,
             held,
             held_max,
+            patterns,
         }),
         Err(e) => {
             tracing::warn!("secrets: building the redaction automaton failed: {e}");
@@ -2053,6 +2086,7 @@ fn scrubber_from_pairs(pairs: &[(String, Zeroizing<String>)]) -> Option<Scrubber
             max_len,
             held,
             held_max,
+            patterns,
         }),
         Err(e) => {
             tracing::warn!("secrets: building session redaction automaton failed: {e}");
@@ -2840,6 +2874,25 @@ mod tests {
             "{{secret:tok}} {{secret:tok:-1}} {{secret:tok}}"
         );
         assert_eq!(v.redact_spans(both).len(), 1);
+    }
+
+    /// 251 §4: a stream holds back exactly the tail that could still become a value (or its
+    /// base64) and nothing else.
+    #[tokio::test]
+    async fn partial_tail_is_the_longest_value_prefix_at_the_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = open(dir.path()).await;
+        assert_eq!(v.partial_tail("key: sk-"), 0, "no values, nothing held");
+        v.set("tok", "token-secret-value", None, "user")
+            .await
+            .unwrap();
+        assert_eq!(v.partial_tail("key: token-sec"), "token-sec".len());
+        assert_eq!(v.partial_tail("key: t"), 1);
+        assert_eq!(v.partial_tail("key: token-secret-value done"), 0);
+        assert_eq!(v.partial_tail("key: tokens"), 0);
+        assert_eq!(v.partial_tail(""), 0);
+        let b64 = B64.encode("token-secret-value");
+        assert_eq!(v.partial_tail(&format!("x {}", &b64[..6])), 6, "the base64 form too");
     }
 
     /// Adjacent placeholders, a name that is a prefix of another, and case:

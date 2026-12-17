@@ -9404,6 +9404,35 @@ pub(crate) mod tests {
         assert!(!out.is_error, "cleared: {out:?}");
     }
 
+    /// 251 §5: the guest deny set covers the secrets and shares categories, vault and every
+    /// chat_share tool, and leaves ordinary tools alone.
+    #[test]
+    fn guest_turn_deny_covers_secrets_shares_and_chat_share() {
+        let deny = crate::guest_turn_deny();
+        let denied = |name: &str| {
+            deny.iter().any(|r| match r.strip_suffix('*') {
+                Some(p) => name.starts_with(p),
+                None => r == name,
+            })
+        };
+        for t in [
+            "secret_show",
+            "secret_set",
+            "vault_read",
+            "share_publish",
+            "share_stop",
+            "chat_share",
+            "chat_share_list",
+            "chat_share_revoke",
+            "chat_share_rotate_key",
+        ] {
+            assert!(denied(t), "{t} must be denied in a guest turn");
+        }
+        for t in ["read_file", "web_search", "shell", "send_message"] {
+            assert!(!denied(t), "{t} is left to the ceiling");
+        }
+    }
+
     /// Stands in for the agent's `send_message`: counts body runs.
     struct Peer(Arc<std::sync::atomic::AtomicUsize>);
 

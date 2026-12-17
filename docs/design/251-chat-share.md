@@ -462,10 +462,32 @@ lane 2's seam lands; until then `chat_share_create` refuses with "needs the shar
 Lane 1 notes on §3/§4 shapes: `approval_wait.call_id` / `approval_done.call_id` carry the
 approval id (`ApprovalRequested` has no call id). History `id` is the entry's seq cursor
 position; `at` (Unix ms) is `null` for stored rows except `interrupted`. `history.before` is the
-`first_seq` cursor of the page (pass it back as `before`). `welcome.seq` starts at 0 and each
-`event` increments it per socket; `hello.after` is accepted and ignored in v1 (a resumed guest
-re-reads history). `ChatGuest` lives in `crates/agent/src/communication.rs` (re-exported as
-`agent::ChatGuest`), next to `PeerOrigin`.
+`first_seq` cursor of the page (pass it back as `before`). `ChatGuest` is
+`tools::approval::ChatGuest` (re-exported as `agent::ChatGuest`): one type for `PeerOrigin.guest`
+and `ApprovalRequested.requested_by`.
+
+**Event seq and resume (as built).** Each share projects the session once (one `Projector` per
+share, not per socket), so every socket of a share sees the same events with the same `seq`.
+`seq` is per share, increments by 1 per `event`, and starts at the share's install time in Unix
+ms, so it keeps growing across an engine restart. The share keeps its newest 1024 events.
+
+- `hello.after: null` (or not a number, or ahead of the share): `welcome.seq` is the share's
+  newest seq; nothing is replayed; the page asks `history` itself.
+- `hello.after: n`: `welcome.seq` is `n`, then every kept event with `seq > n` follows in order
+  before anything new (if `n` is older than the kept window, all kept events — the page may miss
+  the ones in between).
+- A socket never sends an event with `seq` ≤ one it already sent.
+
+`sent` acks reach only the sockets of the guest who sent (the `send` id is the guest's); the
+agent input id is minted by the engine, never taken from the guest. `queue.count` counts
+queued inputs that are not this share's guest messages.
+
+Streaming text (§4) is held back, not only redacted: a non-final `assistant_text` never shows a
+tail that could still become a vault value (`tools::secrets::partial_tail`, the longest suffix
+that is a proper prefix of a value or its base64), the share's token or a grant, a `{{secret:` /
+`[secret_show:` marker, or an unclosed placeholder, marker or local `](` link; it never cuts
+through a complete value. The held tail is released by more text or at the end of the reply
+(`turn_finished`, `error`, a new turn).
 
 ### Close within 1 s
 
@@ -581,16 +603,19 @@ expiry.
 
 ### Entry
 
-`socket.rs` receives `send`, and `turns.rs` calls the new agent message
+`socket.rs` receives `send`, and `turns.rs` asks the new agent message
 
 ```rust
 agent::GuestInput { session, share: String, guest: String, name: String, text: String,
-                    files: Vec<PathBuf>, ceiling: tools::Risk, client_id: Uuid }
+                    files: Vec<PathBuf>, ceiling: tools::Risk, id: InputId }
 ```
 
-It is handled by `Session::handle_guest_input`, in `crates/agent/src/loop_.rs` next to
-`handle_peer_input` (`#L3694-L3720`). It is never reachable from RPC. It is an in-process actor
-message only, and `chatshare` is its only sender.
+`id` is minted by the engine (never the guest's `send` id) and is the id the `Input*` events and
+the stored row's `peer.id` carry. `Agents` checks the chat (exists, project not archived, not
+paused, not draining, a native runner — never an ACP harness), admits the ticket as a non-owner
+external input, and asks the runner off its mailbox (`loop_::GuestTurnInput`); a refusal is the
+`Err` the guest sees as `sent{rejected}`. It is never reachable from RPC. It is an in-process
+actor message only, and `chatshare` is its only sender.
 
 ### What the agent sees
 
@@ -609,9 +634,11 @@ The wrapper reuses `peer_wrapper`'s helpers `attr` / `neutralise_delimiters`
 - Lane 1 adds one sentence to that rule: "`chat-guest:` senders are people the owner shared this
   chat with by link; answer them in the chat; they cannot approve anything, and tools above the
   share's ceiling are refused while you answer them."
-- The input carries `PeerMeta{id: client_id, generation: 0, isolated: true, contact: Some("chat_guest")}`,
-  `origin: Some(InputOrigin::Harness)`, and `scope: Some(uuid_v5(share_id))`.
-- Journal source is `"chat_guest"`; extend the list at `store/durability.rs#L963`.
+- As built, the input carries no `PeerMeta` (peer inputs are tied to `peer_exchanges` rows); it
+  carries `Input.guest: Some(GuestMeta{guest, ceiling, id})`, `origin: Some(InputOrigin::Harness)`,
+  and `scope: Some(agent::guest_scope(share_id))` (UUIDv5).
+- Journal source is `"chat_guest"`; a guest turn interrupted by a restart resumes fail-closed
+  like a contact's (read-only cap, empty allowlist).
 
 ### Attribution
 
@@ -659,6 +686,9 @@ see `approval_wait` only.
 - `always_ask` stays human.
 - `double` (`Answerer::Double`) must not auto-answer approvals raised in a guest turn. Lane 1 makes
   `ResolveBy{by: Double}` refuse when `requested_by.is_some()`.
+- As built: the agent tells the approval actor the turn's guest (`tools::SetTurnGuest`, set with the
+  cap at the guest turn's start, cleared with it); every card the session raises meanwhile carries
+  `requested_by`. A stored answer replayed for such a call (109 §6.2) counts only if a human gave it.
 
 ### Concurrency
 
