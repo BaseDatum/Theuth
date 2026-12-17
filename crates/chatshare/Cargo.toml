@@ -26,9 +26,20 @@ tracing = { workspace = true }
 sqlx = { workspace = true }
 uuid = { workspace = true }
 ts-rs = { workspace = true, optional = true }
+# 251 lane 2: the chat host router (src/http.rs).
+bytes = { workspace = true }
+data-encoding = { workspace = true }
+http = { workspace = true }
+hyper = { version = "1", features = ["server", "http1", "http2"] }
+hyper-util = { version = "0.1.21", features = ["tokio"] }
+http-body-util = "0.1"
+sha2 = { workspace = true }
+tokio-tungstenite = { workspace = true }
 
 [dev-dependencies]
 tempfile = "3"
+futures = { workspace = true }
+hyper = { version = "1", features = ["client", "server", "http1"] }
 
 [features]
 ts = ["dep:ts-rs", "runtime/ts", "tools/ts", "share/ts"]

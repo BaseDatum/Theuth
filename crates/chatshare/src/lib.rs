@@ -8,6 +8,7 @@
 //! - events [`model::ChatShareChanged`] (`chatshare.changed`), [`model::ChatSharePresence`]
 //!   (`chatshare.presence`)
 
+pub mod http;
 pub mod model;
 pub mod rpc;
 
