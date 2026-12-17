@@ -1,0 +1,23 @@
+[package]
+name = "briefing"
+version = "2.22.2"  # frozen: only the binaries carry the product version (platform::version)
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Brief me (design 248 §5, §6.3): lane-2 stand-in of the contract §2/§3 surface until lane 1's engine lands"
+
+[dependencies]
+wire = { workspace = true }
+roster = { workspace = true }
+kameo = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+schemars = { workspace = true }
+uuid = { workspace = true }
+ts-rs = { workspace = true, optional = true }
+
+[features]
+ts = ["dep:ts-rs", "roster/ts"]
+
+[lints]
+workspace = true

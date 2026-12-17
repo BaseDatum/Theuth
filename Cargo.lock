@@ -3757,6 +3757,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "briefing"
+version = "2.22.2"
+dependencies = [
+ "kameo",
+ "roster",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "ts-rs",
+ "uuid",
+ "wire",
+]
+
+[[package]]
 name = "brotli"
 version = "9.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -29890,6 +29904,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "base64 0.23.1",
+ "briefing",
  "figment",
  "jsonrpsee",
  "kameo",
