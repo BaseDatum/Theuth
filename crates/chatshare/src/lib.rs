@@ -12,6 +12,7 @@
 //! - tools `chat_share` (destructive, human-only), `chat_share_list`, `chat_share_revoke`
 
 pub mod auth;
+pub mod backend;
 pub mod engine;
 pub mod files;
 pub mod http;
@@ -54,25 +55,6 @@ pub async fn declare_wire(rt: &Runtime) -> anyhow::Result<()> {
     rt.register_wire_event::<ChatShareChanged>().await?;
     rt.register_wire_event::<ChatSharePresence>().await?;
     Ok(())
-}
-
-/// The share edge mount until `share::chat` is installed: refuses with the reason.
-struct NoMount;
-
-#[async_trait::async_trait]
-impl engine::Mount for NoMount {
-    async fn precheck(&self) -> anyhow::Result<()> {
-        anyhow::bail!("sharing a chat needs the share edge's chat host, which this engine does not have yet")
-    }
-    async fn ensure(&self, _: Option<share::engine::Consent>, _: &str) -> anyhow::Result<String> {
-        self.precheck().await.map(|()| String::new())
-    }
-    async fn release(&self) -> anyhow::Result<()> {
-        Ok(())
-    }
-    async fn host(&self) -> Option<String> {
-        None
-    }
 }
 
 /// Bus tap: `agent.events` and tool approvals into the live shares.
@@ -133,11 +115,14 @@ impl runtime::Plugin for ChatSharePlugin {
         let engine = engine::Engine::new(
             Some(rt.clone()),
             store,
-            Arc::new(NoMount),
+            Arc::new(backend::EdgeMount),
             Arc::new(turns::AgentSessions),
         );
         engine.start().await?;
         let _ = ENGINE.set(engine.clone());
+        if !share::chat::install_handler(Arc::new(backend::Handler::new(engine.clone()))) {
+            tracing::warn!("chatshare: a chat handler was already installed");
+        }
         let hub: ActorRef<Hub> =
             Hub::spawn_with_mailbox(Hub(engine.clone()), runtime::subscriber_mailbox());
         rt.subscribe::<Hub, agent::AgentEvent>(&hub).await;
