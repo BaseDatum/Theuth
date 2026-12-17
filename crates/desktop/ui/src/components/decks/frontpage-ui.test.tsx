@@ -839,3 +839,146 @@ describe('249 P4-1 OPML import and export round-trip', () => {
     )
   })
 })
+
+// ---- 7. Smooth setup, live bind recovery, and fire-and-forget Write now (T-817) ------------------------------------
+
+describe('T-817 front-page setup, live bind report, and fire-and-forget write_now', () => {
+  test('auto-opens Settings on a fresh front-page deck with 0 feeds and clears stale missing_key once live data arrives', async () => {
+    const emptyConfig: FrontPageConfigData = {
+      ...sampleConfig(),
+      feeds: [],
+    }
+    const detail: DeckDetail = {
+      doc: {
+        doc_id: DECK_ID,
+        title: 'My front page',
+        description: 'Personal front page',
+        layout: 'grid',
+        columns: 12,
+        focus: null,
+        script_ref: { active_rev: 1, updated_at: 1700000000 },
+        sections: [
+          {
+            id: 's1',
+            alias: 's1',
+            kind: 'note',
+            title: 'Masthead & lead',
+            content: '{{page.masthead_md}}\n\n{{page.lead_md}}',
+            col_span: 12,
+            archived: false,
+            rev: 1,
+            rank: 1,
+            created_at: 1700000000,
+            created_by: 'owner',
+            updated_at: 1700000000,
+            updated_by: 'owner',
+          },
+        ],
+        archived_sections: [],
+      },
+      runtime: {
+        deck_id: DECK_ID,
+        session_id: 'sess-fp-fresh',
+        state: 'scheduled_idle',
+        active_rev: 1,
+        run_epoch: 1,
+        step_count: 1,
+        stale: false,
+        consecutive_failures: 0,
+        checkout_alive: true,
+      },
+      active_script: {
+        deck_id: DECK_ID,
+        rev: 1,
+        code: 'async def collect(): pass',
+        code_sha256: 'abc',
+        revision_sha256: 'def',
+        declared_actions: [
+          { name: 'add_feed', title: 'Add feed', description: '', schema: {}, mutates_state: true, allow_while_paused: true },
+          { name: 'write_now', title: 'Write now', description: '', schema: {}, mutates_state: true, allow_while_paused: true },
+        ],
+        mode: 'oneshot',
+        interval_secs: 1800,
+        status: 'approved',
+        proposed_by: 'owner',
+        change_summary: 'Front page template',
+        created_at: '2026-12-16T10:00:00Z',
+      },
+      bind_report: [
+        {
+          section_id: 's1',
+          title: 'Masthead & lead',
+          kind: 'note',
+          bind: 'page.masthead_md, page.lead_md',
+          status: 'missing_key',
+          detail: 'missing {{path}} key(s): page.masthead_md, page.lead_md',
+        },
+      ],
+    }
+
+    const activeData = {
+      config: emptyConfig,
+      page: {
+        masthead_md: '## My front page',
+        lead_md: '_Your first edition is being written…_',
+      },
+    }
+    const liveState = makeStub(detail, {
+      activeData,
+      liveFrame: {
+        deck_id: DECK_ID,
+        script_rev: 1,
+        run_epoch: 1,
+        seq: 2,
+        data: activeData,
+        emitted_at: '2026-12-16T10:00:05Z',
+      },
+    })
+
+    const router = createRouter({
+      routeTree: createRootRoute({
+        component: () => (
+          <TooltipProvider>
+            <DeckView deckId={DECK_ID} liveState={liveState} />
+          </TooltipProvider>
+        ),
+      }),
+      history: createMemoryHistory({ initialEntries: ['/'] }),
+    })
+    await router.load()
+
+    const container = mount(<RouterProvider router={router} />)
+    await flush()
+
+    // Settings panel auto-opens for a fresh 0-feed front page deck
+    expect(container.querySelector(`[data-frontpage-settings="${DECK_ID}"]`)).toBeTruthy()
+    // Stale backend missing_key is replaced by live Bound status
+    expect(container.querySelector('[data-deck-bind-badge="missing_key"]')).toBeNull()
+    expect(container.querySelector('[data-deck-bind-badge="bound"]')).toBeTruthy()
+  })
+
+  test('fire-and-forget write_now closes settings panel when backend queues the edition', async () => {
+    const invokeAction = vi.fn().mockResolvedValue({
+      ok: true,
+      result: { status: 'queued', queued: true, reason: 'write_now' },
+    })
+    const onClose = vi.fn()
+    const container = mount(
+      <FrontPageSettingsPanel
+        deckId={DECK_ID}
+        config={sampleConfig()}
+        models={SAMPLE_MODELS}
+        invokeAction={invokeAction}
+        onClose={onClose}
+      />,
+    )
+
+    act(() => {
+      ;(container.querySelector('[data-fp-write-now-btn]') as HTMLButtonElement).click()
+    })
+    await flush()
+
+    expect(invokeAction).toHaveBeenCalledWith('write_now', {}, { silent: true })
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+})

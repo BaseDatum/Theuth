@@ -63,8 +63,8 @@ use crate::model::{
     canonical_json_string, clamp_interval_secs,
 };
 use crate::runtime::{
-    DECK_POOL_MAX, DECK_TURN_CANCELLED, DeckCheckout, EmittedPayload, TurnContext, TurnEffects,
-    deck_tool_specs,
+    DECK_POOL_MAX, DECK_TURN_CANCELLED, DeckCheckout, EmittedPayload, RunTrigger, TurnContext,
+    TurnEffects, deck_tool_specs,
 };
 use crate::store::{
     DeckRecord, DeckStore, IdempotencyLookup, sha256_hex, validate_script_proposal,
@@ -120,8 +120,22 @@ pub struct SharedDeckState {
     pub deleted_decks: Arc<Mutex<HashSet<String>>>,
     /// Per-Deck cancellation tokens used to immediately abort active execution on trust revoke or delete.
     pub cancel_tokens: Arc<Mutex<HashMap<String, CancellationToken>>>,
+    /// Decks currently executing a collection step (`on_step`/`collect`) so read-only config
+    /// actions (`mutates_state == false`) can answer immediately without queuing behind a busy checkout.
+    pub busy_steps: Arc<Mutex<HashSet<String>>>,
     /// Engine-local article cache at `<data_dir>/cache/articles.sqlite` (249 §9.7, D12).
     pub article_cache: Arc<RwLock<Option<ArticleCache>>>,
+}
+
+struct StepBusyGuard {
+    busy: Arc<Mutex<HashSet<String>>>,
+    deck_id: String,
+}
+
+impl Drop for StepBusyGuard {
+    fn drop(&mut self) {
+        self.busy.lock().remove(&self.deck_id);
+    }
 }
 
 impl SharedDeckState {
@@ -198,8 +212,21 @@ impl SharedDeckState {
         }
     }
 
+    pub fn is_step_in_flight(&self, deck_id: &str) -> bool {
+        self.busy_steps.lock().contains(deck_id)
+    }
+
+    fn enter_step_busy(&self, deck_id: &str) -> StepBusyGuard {
+        self.busy_steps.lock().insert(deck_id.to_owned());
+        StepBusyGuard {
+            busy: self.busy_steps.clone(),
+            deck_id: deck_id.to_owned(),
+        }
+    }
+
     pub fn mark_deleted(&self, deck_id: &str) {
         self.deleted_decks.lock().insert(deck_id.to_owned());
+        self.busy_steps.lock().remove(deck_id);
         let sessions: Vec<SessionId> = self
             .session_index
             .lock()
@@ -589,6 +616,7 @@ impl DeckSupervisor {
             live_cache: Arc::new(Mutex::new(HashMap::new())),
             deleted_decks: Arc::new(Mutex::new(HashSet::new())),
             cancel_tokens: Arc::new(Mutex::new(HashMap::new())),
+            busy_steps: Arc::new(Mutex::new(HashSet::new())),
             article_cache: Arc::new(RwLock::new(None)),
         };
         let sup = Self {
@@ -950,6 +978,110 @@ struct DeckOwner {
     schedule_cron: Option<String>,
     next_wake: Option<Instant>,
     next_run_at: Option<String>,
+    /// Set when a declared action (e.g., fire-and-forget `write_now`) calls `deck_sleep(...)`
+    /// to trigger an immediate background collection step (and its short continuations).
+    pending_action_step: bool,
+}
+
+/// Streams non-durable `deck_emit` payloads immediately to `DeckHub` + `live_cache` mid-turn
+/// (until the first durable emit in the turn, preserving strict `(run_epoch, seq)` ordering).
+struct LiveEmitStreamer {
+    shared: SharedDeckState,
+    deck_id: String,
+    script_rev: u64,
+    run_epoch: u64,
+    seq: u64,
+    cancel: CancellationToken,
+    merged_frame: Option<Value>,
+    last_live_frame: Option<LiveFrame>,
+    streamed_prefix_count: usize,
+    saw_durable: bool,
+}
+
+impl LiveEmitStreamer {
+    fn new(owner: &DeckOwner, script_rev: u64, run_epoch: u64, cancel: CancellationToken) -> Self {
+        let base = match (&owner.live_frame, &owner.last_snapshot) {
+            (Some(f), Some(s)) => {
+                if (f.run_epoch, f.seq) >= (s.run_epoch, s.seq) {
+                    Some(f.data.clone())
+                } else {
+                    Some(s.data.clone())
+                }
+            }
+            (Some(f), None) => Some(f.data.clone()),
+            (None, Some(s)) => Some(s.data.clone()),
+            (None, None) => None,
+        };
+        Self {
+            shared: owner.shared.clone(),
+            deck_id: owner.deck_id.clone(),
+            script_rev,
+            run_epoch,
+            seq: owner.seq,
+            cancel,
+            merged_frame: base,
+            last_live_frame: None,
+            streamed_prefix_count: 0,
+            saw_durable: false,
+        }
+    }
+
+    fn on_emit(&mut self, emit: &EmittedPayload) {
+        if self.saw_durable {
+            return;
+        }
+        if emit.durable {
+            self.saw_durable = true;
+            return;
+        }
+        self.streamed_prefix_count += 1;
+        if self.cancel.is_cancelled() || self.shared.is_deleted(&self.deck_id) {
+            return;
+        }
+        let frame_data = match emit.section.as_deref() {
+            Some(sec_key) => {
+                let merged = merge_section_payload(
+                    self.merged_frame.as_ref(),
+                    sec_key,
+                    emit.data.clone(),
+                );
+                let encoded_len = serde_json::to_vec(&merged)
+                    .map(|b| b.len())
+                    .unwrap_or(usize::MAX);
+                if encoded_len > MAX_LIVE_FRAME_BYTES {
+                    tracing::warn!(
+                        deck = %self.deck_id,
+                        "merged mid-turn live frame ({encoded_len} bytes) exceeds limit ({MAX_LIVE_FRAME_BYTES} bytes); dropping"
+                    );
+                    return;
+                }
+                merged
+            }
+            None => emit.data.clone(),
+        };
+        self.merged_frame = Some(frame_data.clone());
+        self.seq += 1;
+        let frame = LiveFrame {
+            deck_id: self.deck_id.clone(),
+            script_rev: self.script_rev,
+            run_epoch: self.run_epoch,
+            seq: self.seq,
+            data: frame_data,
+            section: emit.section.clone(),
+            emitted_at: Utc::now().to_rfc3339(),
+        };
+        self.last_live_frame = Some(frame.clone());
+        if let Some(entry) = self.shared.live_cache.lock().get_mut(&self.deck_id) {
+            entry.live_frame = Some(frame.clone());
+        }
+        if self.shared.hub.admit_emit(&self.deck_id) {
+            self.shared
+                .hub
+                .broadcast(&self.deck_id, DeckRuntimeEvent::LiveFrame { frame });
+        } else {
+            tracing::debug!(deck = %self.deck_id, "deck mid-turn live frame broadcast rate-limited (state kept)");
+        }
+    }
 }
 
 impl DeckOwner {
@@ -1010,6 +1142,7 @@ impl DeckOwner {
             schedule_cron: rec.schedule_cron,
             next_wake: None,
             next_run_at: None,
+            pending_action_step: false,
         };
         owner.sync_live_cache();
         Ok(owner)
@@ -1097,7 +1230,7 @@ impl DeckOwner {
             .unwrap_or(false)
     }
 
-    fn turn_context(&self) -> TurnContext {
+    fn turn_context(&self, trigger: RunTrigger) -> TurnContext {
         TurnContext {
             last_state: self.last_state.clone(),
             last_snapshot: self
@@ -1108,6 +1241,7 @@ impl DeckOwner {
             deck_id: Some(self.deck_id.clone()),
             store: Some(self.shared.store.clone()),
             dry_run: false,
+            trigger,
         }
     }
 
@@ -1214,6 +1348,7 @@ impl DeckOwner {
                 return CmdFlow::Stop;
             }
             OwnerCmd::Delete => {
+                self.pending_action_step = false;
                 self.clear_next_wake();
                 self.live_frame = None;
                 self.run_epoch += 1;
@@ -1345,6 +1480,7 @@ impl DeckOwner {
     /// - Under permanent Deck trust, `auto_start` mirrors the prior enabled schedule/stream state:
     ///   if previously streaming/scheduled, activates immediately; if paused/stopped, stays stopped.
     async fn handle_revision_approved(&mut self, script: ScriptRevision, auto_start: bool) {
+        self.pending_action_step = false;
         self.clear_next_wake();
         self.active_script = Some(script);
         let _ = self.refresh_scripts_from_store().await;
@@ -1371,6 +1507,7 @@ impl DeckOwner {
     /// `last_snapshot` visible and intact.
     async fn handle_trust_revoked(&mut self) {
         self.trusted = false;
+        self.pending_action_step = false;
         self.clear_next_wake();
         if let Some(checkout) = self.checkout.take() {
             drop(checkout);
@@ -1457,7 +1594,9 @@ impl DeckOwner {
                 };
                 // Execute first step right away so callers see fresh data immediately.
                 self.clear_next_wake();
-                let step_err = self.execute_one_step(&script, turn_epoch).await;
+                let step_err = self
+                    .execute_one_step(&script, turn_epoch, RunTrigger::Scheduled)
+                    .await;
                 if step_err.as_deref() == Some(DECK_TURN_CANCELLED) {
                     return Err(DECK_TURN_CANCELLED.into());
                 }
@@ -1478,6 +1617,7 @@ impl DeckOwner {
             }
             RuntimeControlOp::Pause => {
                 // Retain live checkout & Python globals; only pause periodic stepping.
+                self.pending_action_step = false;
                 self.clear_next_wake();
                 let _ = self
                     .shared
@@ -1503,6 +1643,7 @@ impl DeckOwner {
                 self.resume_stream(&script).await
             }
             RuntimeControlOp::Stop => {
+                self.pending_action_step = false;
                 self.clear_next_wake();
                 let _ = self
                     .shared
@@ -1538,7 +1679,9 @@ impl DeckOwner {
                     }
                     return Err(err);
                 }
-                let step_err = self.execute_one_step(&script, turn_epoch).await;
+                let step_err = self
+                    .execute_one_step(&script, turn_epoch, RunTrigger::Manual)
+                    .await;
                 if step_err.as_deref() == Some(DECK_TURN_CANCELLED) {
                     return Err(DECK_TURN_CANCELLED.into());
                 }
@@ -1599,10 +1742,12 @@ impl DeckOwner {
     }
 
     async fn handle_tick(&mut self) {
-        if !matches!(
+        let triggered_by_action = std::mem::take(&mut self.pending_action_step);
+        let state_allows = matches!(
             self.state,
             RuntimeState::Streaming | RuntimeState::ScheduledIdle
-        ) {
+        ) || (triggered_by_action && self.state != RuntimeState::Paused);
+        if !state_allows {
             return;
         }
         if let Err(err) = self.refresh_scripts_from_store().await {
@@ -1618,19 +1763,34 @@ impl DeckOwner {
         };
         if let Err(err) = self.shared.check_deck_project_active(&self.deck_id).await {
             tracing::info!(deck = %self.deck_id, reason = %err, "skipping scheduled deck tick: project archived");
-            self.schedule_next_wake(&script, None);
+            if matches!(
+                self.state,
+                RuntimeState::Streaming | RuntimeState::ScheduledIdle
+            ) {
+                self.schedule_next_wake(&script, None);
+            }
             return;
         }
         let turn_epoch = self.run_epoch;
         if let Err(err) = self.ensure_checkout(&script, turn_epoch).await {
             if err != DECK_TURN_CANCELLED && !self.is_fenced(turn_epoch, script.rev).await {
                 self.record_failure(&err).await;
-                self.schedule_backoff();
+                if matches!(
+                    self.state,
+                    RuntimeState::Streaming | RuntimeState::ScheduledIdle
+                ) {
+                    self.schedule_backoff();
+                }
                 self.broadcast_status();
             }
             return;
         }
-        let step_err = self.execute_one_step(&script, turn_epoch).await;
+        let trigger = if triggered_by_action {
+            RunTrigger::Action
+        } else {
+            RunTrigger::Scheduled
+        };
+        let step_err = self.execute_one_step(&script, turn_epoch, trigger).await;
         if step_err.as_deref() == Some(DECK_TURN_CANCELLED)
             || self.is_fenced(turn_epoch, script.rev).await
         {
@@ -1665,10 +1825,11 @@ impl DeckOwner {
 
     fn schedule_next_wake(&mut self, script: &ScriptRevision, sleep_override: Option<f64>) {
         let (eff_interval, eff_cron) = self.effective_schedule(script);
-        // When owner explicitly configured a cadence via `deck_schedule_set`, honour that over
-        // `deck_sleep(...)`; otherwise let cooperative `deck_sleep(...)` win as before.
-        if !self.schedule_override
-            && let Some(secs) = sleep_override
+        // Short cooperative continuation yields (`<= 5.0s`, e.g., multi-step streaming editions)
+        // always run promptly even when the owner set a recurring cadence via `deck_schedule_set`;
+        // once the multi-step sequence finishes (no `deck_sleep`), normal owner cadence resumes.
+        if let Some(secs) = sleep_override
+            && (!self.schedule_override || secs <= 5.0)
         {
             let clamped = secs.clamp(0.1, 3600.0);
             self.set_next_wake_delta(Duration::from_secs_f64(clamped));
@@ -1750,9 +1911,9 @@ impl DeckOwner {
             .await
             .ok()
             .flatten();
-        let turn_cx = self.turn_context();
+        let turn_cx = self.turn_context(RunTrigger::Startup);
         let dump_path = self.shared.store.monty_dump_path(self.session_id);
-        let mut collected_emits = Vec::new();
+        let mut streamer = LiveEmitStreamer::new(self, script.rev, turn_epoch, cancel.clone());
         let (checkout, _mode, effects) = DeckCheckout::open_or_restore(
             self.pool.clone(),
             self.shared.registry.clone(),
@@ -1765,7 +1926,7 @@ impl DeckOwner {
             allow_warm_restore,
             &turn_cx,
             &cancel,
-            &mut |p| collected_emits.push(p.clone()),
+            &mut |p| streamer.on_emit(p),
         )
         .await?;
 
@@ -1778,6 +1939,10 @@ impl DeckOwner {
             return Err("deck deleted or revision superseded during startup".into());
         }
 
+        self.seq = streamer.seq;
+        if let Some(lf) = streamer.last_live_frame {
+            self.live_frame = Some(lf);
+        }
         let dump_sha = checkout.last_dump_sha256().map(str::to_owned);
         self.checkout = Some(checkout);
         let dump_meta = dump_sha
@@ -1794,8 +1959,15 @@ impl DeckOwner {
                 dump_meta,
             )
             .await;
-        self.apply_turn_effects(script, turn_epoch, effects, None, false)
-            .await;
+        self.apply_turn_effects(
+            script,
+            turn_epoch,
+            effects,
+            None,
+            false,
+            streamer.streamed_prefix_count,
+        )
+        .await;
         Ok(())
     }
 
@@ -1835,6 +2007,7 @@ impl DeckOwner {
         &mut self,
         script: &ScriptRevision,
         turn_epoch: u64,
+        trigger: RunTrigger,
     ) -> Option<String> {
         let cancel = self.shared.current_cancel_token(&self.deck_id);
         if cancel.is_cancelled() {
@@ -1843,18 +2016,28 @@ impl DeckOwner {
             }
             return Some(DECK_TURN_CANCELLED.into());
         }
-        let turn_cx = self.turn_context();
-        let Some(checkout) = self.checkout.as_mut() else {
+        let turn_cx = self.turn_context(trigger);
+        if self.checkout.is_none() {
             let err = "no active checkout".to_owned();
             if !self.is_fenced(turn_epoch, script.rev).await {
                 self.record_failure(&err).await;
             }
             return Some(err);
-        };
+        }
         if self.shared.runtime.is_paused_all() {
             return Some(DECK_TURN_CANCELLED.to_owned());
         }
-        let res = checkout.run_step(&turn_cx, &cancel, &mut |_| {}).await;
+        let _busy_guard = self.shared.enter_step_busy(&self.deck_id);
+        let mut streamer = LiveEmitStreamer::new(self, script.rev, turn_epoch, cancel.clone());
+        let res = match self.checkout.as_mut() {
+            Some(checkout) => {
+                checkout
+                    .run_step(&turn_cx, &cancel, &mut |p| streamer.on_emit(p))
+                    .await
+            }
+            None => Err("no active checkout".into()),
+        };
+        drop(_busy_guard);
         if cancel.is_cancelled() {
             // Interrupted mid-turn (e.g., owner revoked trust): drop dirty checkout and avoid
             // marking last-good snapshot stale or committing late effects.
@@ -1879,6 +2062,11 @@ impl DeckOwner {
             return None;
         }
 
+        self.seq = streamer.seq;
+        if let Some(lf) = streamer.last_live_frame {
+            self.live_frame = Some(lf);
+        }
+
         match res {
             Ok(outcome) => {
                 self.step_count += 1;
@@ -1889,13 +2077,28 @@ impl DeckOwner {
                 } else {
                     None
                 };
-                self.apply_turn_effects(script, turn_epoch, outcome.effects, fallback_return, true)
-                    .await;
+                self.apply_turn_effects(
+                    script,
+                    turn_epoch,
+                    outcome.effects,
+                    fallback_return,
+                    true,
+                    streamer.streamed_prefix_count,
+                )
+                .await;
                 if matches!(
                     self.state,
                     RuntimeState::Streaming | RuntimeState::ScheduledIdle
                 ) {
                     self.schedule_next_wake(script, sleep_override);
+                } else if trigger == RunTrigger::Action
+                    && self.state != RuntimeState::Paused
+                    && let Some(secs) = sleep_override
+                    && secs <= 5.0
+                {
+                    // Continue multi-step action-triggered work (e.g., write_now on a stopped deck).
+                    self.pending_action_step = true;
+                    self.set_next_wake_delta(Duration::from_secs_f64(secs.clamp(0.1, 5.0)));
                 }
                 if let Some(ref dsha) = dump_sha {
                     let _ = self
@@ -1927,6 +2130,7 @@ impl DeckOwner {
         effects: TurnEffects,
         fallback_snapshot: Option<Value>,
         is_step_turn: bool,
+        skip_emits_prefix: usize,
     ) {
         if self.is_fenced(turn_epoch, script.rev).await {
             return;
@@ -1952,7 +2156,7 @@ impl DeckOwner {
                 )
                 .await;
         }
-        for emit in effects.emits {
+        for emit in effects.emits.into_iter().skip(skip_emits_prefix) {
             self.handle_emit(script, emit).await;
         }
         if let Some(data) = fallback_snapshot {
@@ -2208,12 +2412,6 @@ impl DeckOwner {
         if self.shared.is_deleted(&self.deck_id) {
             return;
         }
-        // Only transient live frames are subject to the burst rate limiter; durable snapshots
-        // must never be dropped silently.
-        if !emit.durable && !self.shared.hub.admit_emit(&self.deck_id) {
-            tracing::debug!(deck = %self.deck_id, "deck live frame emit rate-limited");
-            return;
-        }
         self.seq += 1;
         let now = Utc::now().to_rfc3339();
         if emit.durable {
@@ -2260,6 +2458,16 @@ impl DeckOwner {
             self.last_ok_snapshot_id = Some(snap.snapshot_id.clone());
             self.last_ok_at = Some(now);
             self.last_snapshot = Some(snap.clone());
+            // A durable snapshot supersedes any older transient live_frame so
+            // subsequent reads (`deck_get`, `deck_render`) never serve stale
+            // mid-stream progress frames after publish completes.
+            if self
+                .live_frame
+                .as_ref()
+                .is_some_and(|f| (f.run_epoch, f.seq) < (snap.run_epoch, snap.seq))
+            {
+                self.live_frame = None;
+            }
             self.sync_live_cache();
             self.shared
                 .hub
@@ -2305,9 +2513,13 @@ impl DeckOwner {
             };
             self.live_frame = Some(frame.clone());
             self.sync_live_cache();
-            self.shared
-                .hub
-                .broadcast(&self.deck_id, DeckRuntimeEvent::LiveFrame { frame });
+            if self.shared.hub.admit_emit(&self.deck_id) {
+                self.shared
+                    .hub
+                    .broadcast(&self.deck_id, DeckRuntimeEvent::LiveFrame { frame });
+            } else {
+                tracing::debug!(deck = %self.deck_id, "deck live frame broadcast rate-limited (state kept)");
+            }
         }
     }
 
@@ -2516,7 +2728,7 @@ impl DeckOwner {
                 self.run_epoch,
             ));
         }
-        let turn_cx = self.turn_context();
+        let turn_cx = self.turn_context(RunTrigger::Action);
         let ctx_val = json!({
             "deck_id": self.deck_id,
             "request_id": request_id,
@@ -2525,10 +2737,13 @@ impl DeckOwner {
             "run_epoch": self.run_epoch,
             "state": self.state,
         });
+        let mut streamer = LiveEmitStreamer::new(self, script.rev, turn_epoch, cancel.clone());
         let outcome = match self.checkout.as_mut() {
             Some(c) => {
-                c.run_action(&action, &args, &ctx_val, &turn_cx, &cancel, &mut |_| {})
-                    .await
+                c.run_action(&action, &args, &ctx_val, &turn_cx, &cancel, &mut |p| {
+                    streamer.on_emit(p);
+                })
+                .await
             }
             None => Err("checkout missing".into()),
         };
@@ -2555,12 +2770,32 @@ impl DeckOwner {
             ));
         }
 
+        self.seq = streamer.seq;
+        if let Some(lf) = streamer.last_live_frame {
+            self.live_frame = Some(lf);
+        }
+
         let resp = match outcome {
             Ok(out) => {
+                let action_sleep = out.effects.next_sleep_secs;
                 // Only explicit `deck_emit(...)` calls inside Python broadcast to shared subscribers!
                 // The return value is strictly private to this caller.
-                self.apply_turn_effects(&script, turn_epoch, out.effects, None, false)
-                    .await;
+                self.apply_turn_effects(
+                    &script,
+                    turn_epoch,
+                    out.effects,
+                    None,
+                    false,
+                    streamer.streamed_prefix_count,
+                )
+                .await;
+                if let Some(secs) = action_sleep
+                    && self.state != RuntimeState::Paused
+                {
+                    // Fire-and-forget long action requested an immediate background collection step.
+                    self.pending_action_step = true;
+                    self.set_next_wake_delta(Duration::from_secs_f64(secs.clamp(0.1, 3600.0)));
+                }
                 if decl.mutates_state
                     && let Some(c) = self.checkout.as_mut()
                     && let Ok(dump_sha) = c.checkpoint_heap().await
@@ -3862,6 +4097,7 @@ impl Message<ScriptCheckMsg> for DeckSupervisor {
             deck_id: Some(m.deck_id.clone()),
             store: Some(self.shared.store.clone()),
             dry_run: true,
+            trigger: RunTrigger::DryRun,
         };
         let pool = match self.resolve_pool().await {
             Ok(p) => p,
@@ -4525,6 +4761,203 @@ impl Message<InteractMsg> for DeckSupervisor {
                 .unwrap_or(DEFAULT_INTERACT_TIMEOUT_MS)
                 .clamp(500, MAX_INTERACT_TIMEOUT_MS),
         );
+
+        // Fast-path read-only actions (`mutates_state == false`, e.g., `export_config`) when the
+        // Deck's primary checkout is currently busy executing a collection step so config queries
+        // never queue behind long-running model/network work.
+        if self.shared.is_step_in_flight(&m.deck_id)
+            && let Ok(Some(script)) = self.shared.store.get_active_script(&m.deck_id).await
+            && script.status == ScriptStatus::Approved
+            && let Some(decl) = script.declared_actions.iter().find(|a| a.name == m.action)
+            && !decl.mutates_state
+        {
+            if let Some(exp) = m.expected_rev
+                && exp != script.rev
+            {
+                tx_reply.send(Ok(InteractResponse {
+                    request_id,
+                    action: m.action,
+                    ok: false,
+                    result: None,
+                    error: Some(format!(
+                        "expected script rev {exp}, active rev is {}",
+                        script.rev
+                    )),
+                    error_code: Some(InteractErrorCode::RevisionMismatch),
+                    private: true,
+                    cached: false,
+                    run_epoch: 0,
+                    script_rev: script.rev,
+                }));
+                return reply;
+            }
+            if let Err(reason) = validate_action_args(decl, &m.args) {
+                tx_reply.send(Ok(InteractResponse {
+                    request_id,
+                    action: m.action,
+                    ok: false,
+                    result: None,
+                    error: Some(reason),
+                    error_code: Some(InteractErrorCode::InvalidArgs),
+                    private: true,
+                    cached: false,
+                    run_epoch: 0,
+                    script_rev: script.rev,
+                }));
+                return reply;
+            }
+            let args_sha256 = sha256_hex(&canonical_json_string(&m.args));
+            match self
+                .shared
+                .store
+                .get_idempotent_action(
+                    &m.deck_id,
+                    &m.caller_id,
+                    &request_id,
+                    &m.action,
+                    &args_sha256,
+                    script.rev,
+                )
+                .await
+            {
+                Ok(IdempotencyLookup::Hit(cached)) => {
+                    tx_reply.send(Ok(cached));
+                    return reply;
+                }
+                Ok(IdempotencyLookup::Conflict(msg)) => {
+                    tx_reply.send(Ok(InteractResponse {
+                        request_id,
+                        action: m.action,
+                        ok: false,
+                        result: None,
+                        error: Some(msg),
+                        error_code: Some(InteractErrorCode::Conflict),
+                        private: true,
+                        cached: false,
+                        run_epoch: 0,
+                        script_rev: script.rev,
+                    }));
+                    return reply;
+                }
+                Ok(IdempotencyLookup::Miss) | Err(_) => {}
+            }
+            let Ok(pool) = self.resolve_pool().await else {
+                tx_reply.send(Err("failed to initialize Deck Monty pool".into()));
+                return reply;
+            };
+            let Ok(Some(rec)) = self.shared.store.get_deck(&m.deck_id).await else {
+                tx_reply.send(Err(format!("deck `{}` not found", m.deck_id)));
+                return reply;
+            };
+            let work_dir = self
+                .shared
+                .store
+                .deck_work_dir_path(&m.deck_id)
+                .unwrap_or_default();
+            let spill_root = self.shared.store.spill_dir();
+            let last_state = self
+                .shared
+                .store
+                .get_checkpoint(&m.deck_id)
+                .await
+                .ok()
+                .flatten()
+                .map(|c| c.state)
+                .unwrap_or(Value::Null);
+            let last_snapshot = self
+                .shared
+                .store
+                .get_last_snapshot(&m.deck_id)
+                .await
+                .ok()
+                .flatten()
+                .map(|s| s.data)
+                .unwrap_or(Value::Null);
+            let turn_cx = TurnContext {
+                last_state,
+                last_snapshot,
+                deck_id: Some(m.deck_id.clone()),
+                store: Some(self.shared.store.clone()),
+                dry_run: false,
+                trigger: RunTrigger::Action,
+            };
+            let shared = self.shared.clone();
+            let deck_id = m.deck_id.clone();
+            let caller_id = m.caller_id.clone();
+            let action = m.action.clone();
+            let args = m.args.clone();
+            let session_id = rec.session_id;
+            let run_epoch = rec.run_epoch;
+            let ctx_val = json!({
+                "deck_id": deck_id,
+                "request_id": request_id,
+                "caller_id": caller_id,
+                "script_rev": script.rev,
+                "run_epoch": run_epoch,
+                "state": RuntimeState::Streaming,
+            });
+            tokio::spawn(async move {
+                let cancel = shared.current_cancel_token(&deck_id);
+                let run_fut = DeckCheckout::run_readonly_action(
+                    pool,
+                    shared.registry.clone(),
+                    session_id,
+                    &work_dir,
+                    &spill_root,
+                    &script,
+                    &action,
+                    &args,
+                    &ctx_val,
+                    &turn_cx,
+                    &cancel,
+                );
+                let resp = match tokio::time::timeout(timeout, run_fut).await {
+                    Ok(Ok(out)) => InteractResponse {
+                        request_id: request_id.clone(),
+                        action: action.clone(),
+                        ok: true,
+                        result: Some(out.return_value),
+                        error: None,
+                        error_code: None,
+                        private: true,
+                        cached: false,
+                        run_epoch,
+                        script_rev: script.rev,
+                    },
+                    Ok(Err(err)) => InteractResponse {
+                        request_id: request_id.clone(),
+                        action: action.clone(),
+                        ok: false,
+                        result: None,
+                        error: Some(tools::secrets::redact(&err).into_owned()),
+                        error_code: Some(InteractErrorCode::ExecutionError),
+                        private: true,
+                        cached: false,
+                        run_epoch,
+                        script_rev: script.rev,
+                    },
+                    Err(_) => InteractResponse {
+                        request_id: request_id.clone(),
+                        action: action.clone(),
+                        ok: false,
+                        result: None,
+                        error: Some(format!("action timed out after {} ms", timeout.as_millis())),
+                        error_code: Some(InteractErrorCode::TimedOut),
+                        private: true,
+                        cached: false,
+                        run_epoch,
+                        script_rev: script.rev,
+                    },
+                };
+                let _ = shared
+                    .store
+                    .save_idempotent_action(&deck_id, &caller_id, &args_sha256, &resp)
+                    .await;
+                tx_reply.send(Ok(resp));
+            });
+            return reply;
+        }
+
         let tx = match self.ensure_owner(&m.deck_id).await {
             Ok(tx) => tx,
             Err(e) => {

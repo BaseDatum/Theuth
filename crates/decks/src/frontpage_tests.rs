@@ -858,6 +858,7 @@ async def collect():
         deck_id: Some(deck_id.to_owned()),
         store: Some(store.clone()),
         dry_run: false,
+        trigger: crate::runtime::RunTrigger::Scheduled,
     };
     let cancel = tokio_util::sync::CancellationToken::new();
     let mut emitted = Vec::new();
@@ -911,14 +912,15 @@ async def collect():
 mod template_tests {
     use std::collections::{BTreeMap, HashSet};
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::Duration;
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
 
     use document::actor::DocumentActor;
     use document::deck::SectionKind;
     use document::{DocumentsConfig, Principal};
     use kameo::actor::{ActorRef, Spawn};
     use parking_lot::Mutex;
+    use scrape::{Scrape, ScrapeConfig};
     use serde_json::{Value, json};
     use tempfile::TempDir;
     use tools::{RegisterTool, Risk, Tool, ToolCx, ToolOutput, ToolRegistry};
@@ -927,11 +929,15 @@ mod template_tests {
     use wiremock::matchers::{header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
+    use crate::article_cache::{ArticleCache, HostPacer};
+    use crate::article_read::{ArticleReadTool, ArticleReader};
     use crate::frontpage::{FrontpageGetResult, FrontpageSearchQuery, get_frontpage, search_frontpage};
-    use crate::model::{DeckInvokeLimits, RuntimeControlOp, ScriptMode, ScriptStatus};
+    use crate::model::{
+        BindStatus, DeckInvokeLimits, DeckRuntimeEvent, RuntimeControlOp, ScriptMode, ScriptStatus,
+    };
     use crate::owner::{
         ApproveScriptMsg, CreateDeckMsg, DeckSupervisor, GetDeck, InteractMsg, RuntimeControlMsg,
-        ScriptCheckMsg,
+        ScheduleSetMsg, ScriptCheckMsg, SubscribeDeckMsg,
     };
     use crate::store::DeckStore;
 
@@ -944,10 +950,12 @@ mod template_tests {
         items: Value,
         previous: Value,
         brief: Value,
+        timeout_secs: Option<u64>,
     }
 
     struct FakeInvokeTool {
         calls: Arc<AtomicUsize>,
+        delay_ms: Arc<AtomicU64>,
         recorded: Arc<Mutex<Vec<RecordedInvoke>>>,
         responder: Mutex<InvokeResponder>,
     }
@@ -956,6 +964,7 @@ mod template_tests {
         fn new(responder: InvokeResponder) -> Arc<Self> {
             Arc::new(Self {
                 calls: Arc::new(AtomicUsize::new(0)),
+                delay_ms: Arc::new(AtomicU64::new(0)),
                 recorded: Arc::new(Mutex::new(Vec::new())),
                 responder: Mutex::new(responder),
             })
@@ -963,6 +972,10 @@ mod template_tests {
 
         fn set_responder(&self, responder: InvokeResponder) {
             *self.responder.lock() = responder;
+        }
+
+        fn set_delay_ms(&self, ms: u64) {
+            self.delay_ms.store(ms, Ordering::SeqCst);
         }
 
         fn call_count(&self) -> usize {
@@ -983,12 +996,17 @@ mod template_tests {
 
         async fn call(&self, a: agent::invoke::InvokeArgs, _cx: ToolCx) -> anyhow::Result<ToolOutput> {
             let idx = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+            let delay = self.delay_ms.load(Ordering::SeqCst);
+            if delay > 0 {
+                tokio::time::sleep(Duration::from_millis(delay)).await;
+            }
             self.recorded.lock().push(RecordedInvoke {
                 instruction: a.instruction.clone(),
                 model: a.model.clone(),
                 items: a.vars.get("items").cloned().unwrap_or(Value::Null),
                 previous: a.vars.get("previous").cloned().unwrap_or(Value::Null),
                 brief: a.vars.get("brief").cloned().unwrap_or(Value::Null),
+                timeout_secs: a.timeout_secs,
             });
             let resp_fn = self.responder.lock().clone();
             match resp_fn(idx, &a) {
@@ -1060,10 +1078,35 @@ mod template_tests {
             store.clone(),
             rt.clone(),
             doc_actor,
-            registry,
+            registry.clone(),
             Some(pool),
         );
         let sup = DeckSupervisor::spawn(sup_inst);
+
+        // Register `article_read` pointing at our mock server so summary-only enrichment works in tests.
+        let art_fetcher = Fetcher::new_with_timeouts(
+            "theuth-test/1.0",
+            2 * 1024 * 1024,
+            5,
+            Duration::from_secs(3),
+            Duration::from_secs(2),
+        )
+        .unwrap()
+        .allowing(vec![*srv.address()]);
+        let art_cache = ArticleCache::open(&data_dir).await.unwrap();
+        let mut art_reader = ArticleReader::new(
+            Arc::new(Scrape::new(art_fetcher, ScrapeConfig::default())),
+            art_cache,
+        );
+        art_reader.pacer = HostPacer::new(Duration::ZERO);
+        art_reader.timeout = Duration::from_secs(2);
+        let _ = registry
+            .ask(RegisterTool(Arc::new(ArticleReadTool {
+                actor: sup.clone(),
+                reader: art_reader,
+            })))
+            .send()
+            .await;
 
         TemplateHarness {
             _lock,
@@ -1152,7 +1195,52 @@ mod template_tests {
         resp.result.unwrap_or(Value::Null)
     }
 
-    /// Build a strictly grounded edition directly from the `items` variable passed to `invoke`.
+    async fn wait_for_deck<F>(h: &TemplateHarness, deck_id: &str, timeout: Duration, mut pred: F) -> crate::model::DeckDetail
+    where
+        F: FnMut(&crate::model::DeckDetail) -> bool,
+    {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let d = h
+                .sup
+                .ask(GetDeck {
+                    deck_id: deck_id.to_owned(),
+                    by: Principal::Owner { device: None },
+                })
+                .send()
+                .await
+                .expect("get deck");
+            if pred(&d) {
+                return d;
+            }
+            assert!(Instant::now() < deadline, "timed out waiting for deck condition; last detail: {:?}", d.runtime);
+            tokio::time::sleep(Duration::from_millis(60)).await;
+        }
+    }
+
+    fn schema_kind(a: &agent::invoke::InvokeArgs) -> &'static str {
+        let props = a
+            .schema
+            .as_ref()
+            .and_then(|s| s.get("properties"))
+            .and_then(Value::as_object);
+        let Some(p) = props else {
+            return "unknown";
+        };
+        if p.contains_key("lead") && p.contains_key("stories") {
+            "plan"
+        } else if p.contains_key("dek") {
+            "lead"
+        } else if p.contains_key("headline") {
+            "story"
+        } else if p.contains_key("briefs") {
+            "briefs"
+        } else {
+            "unknown"
+        }
+    }
+
+    /// Build a strictly grounded response matching the progressive stage schema (`plan`, `lead`, `story`, `briefs`).
     fn build_grounded_edition(a: &agent::invoke::InvokeArgs) -> Value {
         let items = a
             .vars
@@ -1202,50 +1290,66 @@ mod template_tests {
                 .to_owned()
         };
 
-        let lead_r0 = ref_of(0);
-        let lead_headline = title_of(0);
-        let lead_sent = format!("{} reports {}.", src_of(0), title_of(0));
-        let mut stories = Vec::new();
-        if items.len() >= 2 {
-            stories.push(json!({
-                "cluster": prev_story_cluster.unwrap_or_else(|| "new-2".into()),
-                "headline": title_of(1),
-                "sentences": [{"text": format!("{} covers {}.", src_of(1), title_of(1)), "refs": [ref_of(1)]}],
-                "items": [ref_of(1)],
-            }));
+        match schema_kind(a) {
+            "plan" => {
+                let mut stories = Vec::new();
+                if items.len() >= 2 {
+                    stories.push(json!({
+                        "cluster": prev_story_cluster.unwrap_or_else(|| "new-2".into()),
+                        "topic": title_of(1),
+                        "refs": [ref_of(1)],
+                    }));
+                }
+                if items.len() >= 3 {
+                    stories.push(json!({
+                        "cluster": "new-3",
+                        "topic": title_of(2),
+                        "refs": [ref_of(2)],
+                    }));
+                }
+                let mut briefs = Vec::new();
+                if items.len() >= 4 {
+                    briefs.push(ref_of(3));
+                }
+                json!({
+                    "lead": {
+                        "cluster": prev_lead_cluster.unwrap_or_else(|| "new-1".into()),
+                        "topic": title_of(0),
+                        "refs": [ref_of(0)],
+                    },
+                    "stories": stories,
+                    "briefs": briefs,
+                    "skipped": [],
+                })
+            }
+            "lead" => {
+                let r0 = ref_of(0);
+                json!({
+                    "headline": title_of(0),
+                    "dek": format!("Covered by {}.", src_of(0)),
+                    "sentences": [{"text": format!("{} reports {}.", src_of(0), title_of(0)), "refs": [r0]}],
+                })
+            }
+            "story" => {
+                let r0 = ref_of(0);
+                json!({
+                    "headline": title_of(0),
+                    "sentences": [{"text": format!("{} covers {}.", src_of(0), title_of(0)), "refs": [r0]}],
+                })
+            }
+            "briefs" => {
+                let briefs: Vec<Value> = (0..items.len())
+                    .map(|idx| {
+                        json!({
+                            "text": format!("{}: {}.", src_of(idx), title_of(idx)),
+                            "refs": [ref_of(idx)],
+                        })
+                    })
+                    .collect();
+                json!({ "briefs": briefs })
+            }
+            other => panic!("unexpected schema kind in fake invoke: {other} ({:?})", a.schema),
         }
-        if items.len() >= 3 {
-            stories.push(json!({
-                "cluster": "new-3",
-                "headline": title_of(2),
-                "sentences": [{"text": format!("{} notes {}.", src_of(2), title_of(2)), "refs": [ref_of(2)]}],
-                "items": [ref_of(2)],
-            }));
-        }
-        let mut briefs = Vec::new();
-        if items.len() >= 4 {
-            briefs.push(json!({
-                "text": format!("{}: {}.", src_of(3), title_of(3)),
-                "refs": [ref_of(3)],
-            }));
-        }
-        let skipped: Vec<String> = items
-            .iter()
-            .skip(4)
-            .filter_map(|it| it.get("ref").and_then(Value::as_str).map(str::to_owned))
-            .collect();
-
-        json!({
-            "lead": {
-                "cluster": prev_lead_cluster.unwrap_or_else(|| "new-1".into()),
-                "headline": lead_headline,
-                "dek": format!("Covered by {}.", src_of(0)),
-                "sentences": [{"text": lead_sent, "refs": [lead_r0]}],
-            },
-            "stories": stories,
-            "briefs": briefs,
-            "skipped": skipped,
-        })
     }
 
     #[tokio::test]
@@ -1294,7 +1398,7 @@ mod template_tests {
             pending.limits,
             Some(DeckInvokeLimits {
                 invoke_usd_per_day: 0.50,
-                invoke_calls_per_day: 60,
+                invoke_calls_per_day: 240,
             })
         );
         let action_names: HashSet<&str> = pending
@@ -1320,7 +1424,8 @@ mod template_tests {
             );
         }
 
-        // Dry-run type check + 1 step must succeed with zero type errors and zero exceptions.
+        // Dry-run type check + 1 step must succeed with zero type errors, zero exceptions,
+        // zero real invoke calls, and zero `missing_key` sections (empty-state placeholders).
         let check = h
             .sup
             .ask(ScriptCheckMsg {
@@ -1335,6 +1440,12 @@ mod template_tests {
             check.ok,
             "front-page script failed check: type_errors={:?}, exception={:?}",
             check.type_errors, check.exception
+        );
+        assert_eq!(h.invoke.call_count(), 0, "deck_script_check must make zero real invoke calls");
+        assert!(
+            check.bind_report.iter().all(|b| b.status != BindStatus::MissingKey),
+            "fresh front-page deck must never report missing_key: {:?}",
+            check.bind_report
         );
 
         // Unknown template slug returns a clear error.
@@ -1463,7 +1574,7 @@ mod template_tests {
         )
         .await;
 
-        // Tick 1: fetches 5 feeds -> 1 invoke call -> edition 1 recorded & rendered.
+        // Tick 1: fetches 5 feeds -> progressive invoke calls (plan + lead + stories + briefs) -> edition 1 recorded & rendered.
         h.sup
             .ask(RuntimeControlMsg {
                 deck_id: deck_id.clone(),
@@ -1473,7 +1584,11 @@ mod template_tests {
             .await
             .unwrap();
 
-        assert_eq!(h.invoke.call_count(), 1, "tick 1 should make 1 invoke call");
+        let calls_after_t1 = h.invoke.call_count();
+        assert!(
+            calls_after_t1 >= 2,
+            "tick 1 should run progressive plan + section calls (got {calls_after_t1})"
+        );
         {
             let recs = h.invoke.recorded.lock();
             assert_eq!(recs[0].model, None);
@@ -1481,9 +1596,15 @@ mod template_tests {
                 recs[0].brief.as_str(),
                 Some("Prioritize aerospace, Rust, and clean energy.")
             );
-            // Model must never see URLs in `items` (§5.3).
-            let items_json = serde_json::to_string(&recs[0].items).unwrap();
-            assert!(!items_json.contains("https://"), "model items must never contain URLs: {items_json}");
+            // Model must never see URLs in `items` (§5.3) and every call must carry a scaled timeout.
+            for r in recs.iter() {
+                assert!(r.timeout_secs.unwrap_or(0) >= 45, "expected scaled timeout_secs, got {:?}", r.timeout_secs);
+                let items_json = serde_json::to_string(&r.items).unwrap();
+                assert!(
+                    !items_json.contains("https://") && !items_json.contains("http://"),
+                    "model items must never contain URLs: {items_json}"
+                );
+            }
         }
         let d1 = h
             .sup
@@ -1546,7 +1667,7 @@ mod template_tests {
             other => panic!("expected Edition 1 with lead, got {other:#?}"),
         };
 
-        // Tick 2: feeds unchanged (304 Not Modified) -> ZERO model calls!
+        // Tick 2: feeds unchanged (304 Not Modified) -> ZERO new model calls!
         h.sup
             .ask(RuntimeControlMsg {
                 deck_id: deck_id.clone(),
@@ -1557,7 +1678,7 @@ mod template_tests {
             .unwrap();
         assert_eq!(
             h.invoke.call_count(),
-            1,
+            calls_after_t1,
             "unchanged feeds MUST trigger zero invoke calls"
         );
 
@@ -1605,7 +1726,7 @@ mod template_tests {
                 .await;
         }
 
-        // Tick 3: within default min_gap_min=60 -> zero model calls, but raw.also_md lists orb-2!
+        // Tick 3: within default min_gap_min=60 -> zero new model calls, but raw.also_md lists orb-2!
         h.sup
             .ask(RuntimeControlMsg {
                 deck_id: deck_id.clone(),
@@ -1616,7 +1737,7 @@ mod template_tests {
             .unwrap();
         assert_eq!(
             h.invoke.call_count(),
-            1,
+            calls_after_t1,
             "min_gap_min=60 must suppress immediate second edition"
         );
         let d_gap = h
@@ -1634,13 +1755,29 @@ mod template_tests {
             "new item should appear in raw.also_md during min_gap: {also_gap}"
         );
 
-        // `write_now` bypasses min_gap_min -> triggers edition 2, preserving continuing story id!
-        let _ = interact(&h, &deck_id, "write_now", json!({})).await;
-        assert_eq!(h.invoke.call_count(), 2, "write_now should produce edition 2");
+        // `write_now` is fire-and-forget: returns immediately with status="queued", then background steps
+        // bypass min_gap_min and stream edition 2, preserving continuing story id!
+        let wn = interact(&h, &deck_id, "write_now", json!({})).await;
+        assert_eq!(wn["status"].as_str(), Some("queued"));
+        assert_eq!(wn["queued"].as_bool(), Some(true));
+
+        let _d2 = wait_for_deck(&h, &deck_id, Duration::from_secs(10), |d| {
+            d.last_snapshot
+                .as_ref()
+                .and_then(|s| s.data["page"]["masthead_md"].as_str())
+                .is_some_and(|m| m.contains("Edition 2") && !m.contains("writing…"))
+        })
+        .await;
+        assert!(h.invoke.call_count() > calls_after_t1, "write_now should produce edition 2");
         {
             let recs = h.invoke.recorded.lock();
+            let ed2_plan = recs
+                .iter()
+                .skip(calls_after_t1)
+                .find(|r| r.previous.is_object())
+                .expect("edition 2 plan call with previous");
             assert_eq!(
-                recs[1].previous["lead"]["cluster"].as_str(),
+                ed2_plan.previous["lead"]["cluster"].as_str(),
                 Some(lead_story_id_ed1.as_str()),
                 "edition 2 invoke must pass previous edition lead cluster id"
             );
@@ -1788,19 +1925,16 @@ mod template_tests {
         h.invoke
             .set_responder(Arc::new(|_, _| Err("InvokeError: provider timeout".into())));
 
-        // Run write_now -> must NOT crash, must keep edition 1 byte-identical, show banner + raw new items + dead feed!
+        // Run write_now (fire-and-forget) -> returns queued immediately, background step must NOT crash,
+        // must keep edition 1 byte-identical, show banner + raw new items + dead feed!
         let res = interact(&h, &deck_id, "write_now", json!({})).await;
-        assert_eq!(res["status"].as_str(), Some("fallback"));
+        assert_eq!(res["status"].as_str(), Some("queued"));
 
-        let d2 = h
-            .sup
-            .ask(GetDeck {
-                deck_id: deck_id.clone(),
-                by: Principal::Owner { device: None },
-            })
-            .send()
-            .await
-            .unwrap();
+        let d2 = wait_for_deck(&h, &deck_id, Duration::from_secs(10), |d| {
+            let b = latest_data(d)["page"]["banner_md"].as_str().unwrap_or("");
+            b.contains("Couldn't write a new edition")
+        })
+        .await;
         assert!(!d2.runtime.stale, "model failure is data, must not mark deck stale");
 
         let data2 = latest_data(&d2);
@@ -1846,70 +1980,71 @@ mod template_tests {
 
     #[tokio::test]
     async fn front_page_validator_drops_ungrounded_and_retries_then_falls_back() {
-        let h = setup_template_harness(Arc::new(|call_n, a| {
+        let lead_attempts = Arc::new(AtomicUsize::new(0));
+        let lead_attempts_cb = lead_attempts.clone();
+        let h = setup_template_harness(Arc::new(move |_, a| {
             let items = a.vars.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
             let r1 = items.first().and_then(|v| v["ref"].as_str()).unwrap_or("i1");
-            let r2 = items.get(1).and_then(|v| v["ref"].as_str()).unwrap_or("i1");
-            let r3 = items.get(2).and_then(|v| v["ref"].as_str()).unwrap_or("i1");
-            if call_n == 1 {
-                // Attempt 1: lead sentence cites unknown ref + hallucinated name -> rejected (>30% / empty lead)!
-                return Ok(json!({
-                    "lead": {
-                        "cluster": "new-1",
-                        "headline": "Petrel upper stage returns",
-                        "dek": "Halcyon test flight.",
-                        "sentences": [
-                            {"text": "Senator Vance praised the Petrel launch.", "refs": [r1]},
-                            {"text": "Unknown ref sentence.", "refs": ["i999"]}
-                        ]
-                    },
-                    "stories": [],
-                    "briefs": [],
-                    "skipped": []
-                }));
-            }
-            if call_n == 2 {
-                // Attempt 2 (retry): 4 sentences, 1 bad (25% <= 30%) -> bad one dropped, edition accepted with withheld=1!
-                return Ok(json!({
-                    "lead": {
-                        "cluster": "new-1",
-                        "headline": "Petrel upper stage returns",
-                        "dek": "Halcyon test flight.",
-                        "sentences": [
-                            {"text": "Halcyon Launch returned Petrel after 41 minutes.", "refs": [r1]},
-                            {"text": "Senator Vance also visited the pad.", "refs": [r1]}
-                        ]
-                    },
-                    "stories": [
-                        {
-                            "cluster": "new-2",
-                            "headline": "Rust async closures stabilize",
+            match schema_kind(a) {
+                "plan" => Ok(build_grounded_edition(a)),
+                "lead" => {
+                    let n = lead_attempts_cb.fetch_add(1, Ordering::SeqCst) + 1;
+                    if n == 1 {
+                        // Attempt 1: 100% ungrounded lead -> rejected & retried with findings!
+                        Ok(json!({
+                            "headline": "Petrel upper stage returns",
+                            "dek": "Halcyon test flight.",
                             "sentences": [
-                                {"text": "Open Source Wire says Rust stabilizes async closures.", "refs": [r2]}
-                            ],
-                            "items": [r2]
+                                {"text": "Senator Vance praised the Petrel launch.", "refs": [r1]},
+                                {"text": "Unknown ref sentence.", "refs": ["i999"]}
+                            ]
+                        }))
+                    } else if n == 2 {
+                        // Attempt 2 (retry): 2 bad + 1 good (67% dropped > 30%) -> STILL publishes partial edition
+                        // dropping only the unsupported sentences and showing findings on the page!
+                        Ok(json!({
+                            "headline": "Petrel upper stage returns",
+                            "dek": "Halcyon test flight.",
+                            "sentences": [
+                                {"text": "Halcyon Launch returned Petrel after 41 minutes.", "refs": [r1]},
+                                {"text": "Senator Vance also visited the pad.", "refs": [r1]},
+                                {"text": "Director Zephyr signed off on 999 tests.", "refs": [r1]}
+                            ]
+                        }))
+                    } else {
+                        // Second edition attempt: 100% fabricated -> triggers unsupported claims fallback!
+                        Ok(json!({
+                            "headline": "Fabricated headline about Mars",
+                            "dek": "Fabricated.",
+                            "sentences": [
+                                {"text": "Admiral Kestrel landed on Mars with 999 crew.", "refs": [r1]}
+                            ]
+                        }))
+                    }
+                }
+                "story" | "briefs" => {
+                    if lead_attempts_cb.load(Ordering::SeqCst) >= 3 {
+                        // Second edition: also fabricate stories/briefs so 0 grounded sentences survive -> fallback!
+                        if schema_kind(a) == "story" {
+                            Ok(json!({
+                                "headline": "Fabricated story about Neptune",
+                                "sentences": [
+                                    {"text": "Captain Orion flew to Neptune with 888 ships.", "refs": [r1]}
+                                ]
+                            }))
+                        } else {
+                            Ok(json!({
+                                "briefs": [
+                                    {"text": "Captain Orion landed on Pluto with 777 bots.", "refs": [r1]}
+                                ]
+                            }))
                         }
-                    ],
-                    "briefs": [
-                        {"text": "Harbor ferries test contactless fares.", "refs": [r3]}
-                    ],
-                    "skipped": []
-                }));
+                    } else {
+                        Ok(build_grounded_edition(a))
+                    }
+                }
+                _ => Ok(build_grounded_edition(a)),
             }
-            // Calls 3 & 4 (second edition attempt + its retry): always fail validator -> fallback ("unsupported claims")!
-            Ok(json!({
-                "lead": {
-                    "cluster": "new-1",
-                    "headline": "Fabricated headline about Mars",
-                    "dek": "Fabricated.",
-                    "sentences": [
-                        {"text": "Admiral Kestrel landed on Mars with 999 crew.", "refs": [r1]}
-                    ]
-                },
-                "stories": [],
-                "briefs": [],
-                "skipped": []
-            }))
         }))
         .await;
 
@@ -1971,7 +2106,7 @@ mod template_tests {
         )
         .await;
 
-        // Tick 1: attempt 1 rejected -> retries once with findings -> attempt 2 accepted with 1 withheld sentence!
+        // Tick 1: attempt 1 lead rejected -> retries once with findings -> attempt 2 accepted as partial edition!
         h.sup
             .ask(RuntimeControlMsg {
                 deck_id: deck_id.clone(),
@@ -1981,13 +2116,12 @@ mod template_tests {
             .await
             .unwrap();
 
-        assert_eq!(h.invoke.call_count(), 2, "rejected attempt 1 must trigger 1 retry");
+        assert_eq!(lead_attempts.load(Ordering::SeqCst), 2, "rejected lead attempt 1 must trigger 1 retry");
         {
             let recs = h.invoke.recorded.lock();
             assert!(
-                recs[1].instruction.contains("Vance") || recs[1].instruction.contains("i999"),
-                "retry instruction must include validator findings: {}",
-                recs[1].instruction
+                recs.iter().any(|r| r.instruction.contains("Vance") || r.instruction.contains("i999")),
+                "retry instruction must include validator findings"
             );
         }
 
@@ -2001,29 +2135,34 @@ mod template_tests {
             .await
             .unwrap();
         let lead_md = latest_data(&d1)["page"]["lead_md"].as_str().unwrap();
+        let banner1 = latest_data(&d1)["page"]["banner_md"].as_str().unwrap_or("");
         assert!(!lead_md.contains("Vance"), "ungrounded name must be dropped: {lead_md}");
+        assert!(!lead_md.contains("Zephyr"), "second ungrounded name must be dropped: {lead_md}");
         assert!(
-            lead_md.contains("1 sentence withheld"),
+            lead_md.contains("Halcyon Launch returned Petrel"),
+            "grounded sentence must be published in partial edition: {lead_md}"
+        );
+        assert!(
+            lead_md.contains("withheld"),
             "withheld count must be shown in footer: {lead_md}"
         );
-
-        // Now force write_now -> calls 3 & 4 both rejected by validator -> fallback with "unsupported claims"!
-        let res = interact(&h, &deck_id, "write_now", json!({})).await;
-        assert_eq!(res["status"].as_str(), Some("fallback"));
-        assert_eq!(h.invoke.call_count(), 4);
-        let d2 = h
-            .sup
-            .ask(GetDeck {
-                deck_id: deck_id.clone(),
-                by: Principal::Owner { device: None },
-            })
-            .send()
-            .await
-            .unwrap();
-        let banner = latest_data(&d2)["page"]["banner_md"].as_str().unwrap_or("");
         assert!(
-            banner.contains("unsupported claims"),
-            "double validator rejection must fall back with 'unsupported claims': {banner}"
+            banner1.contains("Grounding check") && (banner1.contains("Vance") || banner1.contains("Zephyr")),
+            "validator findings must be visible on the page: {banner1}"
+        );
+
+        // Now force write_now -> all sections 100% fabricated -> keeps edition 1 intact and shows findings + unsupported claims!
+        let res = interact(&h, &deck_id, "write_now", json!({})).await;
+        assert_eq!(res["status"].as_str(), Some("queued"));
+        let d2 = wait_for_deck(&h, &deck_id, Duration::from_secs(10), |d| {
+            let b = latest_data(d)["page"]["banner_md"].as_str().unwrap_or("");
+            b.contains("unsupported claims")
+        })
+        .await;
+        let banner2 = latest_data(&d2)["page"]["banner_md"].as_str().unwrap_or("");
+        assert!(
+            banner2.contains("unsupported claims") && (banner2.contains("Orion") || banner2.contains("Kestrel")),
+            "full rejection must show 'unsupported claims' and validator findings: {banner2}"
         );
     }
 
@@ -2192,17 +2331,13 @@ mod template_tests {
             Err("InvokeError: deck daily budget reached ($0.50)".into())
         }));
         let res = interact(&h, &deck_id, "write_now", json!({})).await;
-        assert_eq!(res["status"].as_str(), Some("budget_reached"));
+        assert_eq!(res["status"].as_str(), Some("queued"));
 
-        let d = h
-            .sup
-            .ask(GetDeck {
-                deck_id: deck_id.clone(),
-                by: Principal::Owner { device: None },
-            })
-            .send()
-            .await
-            .unwrap();
+        let d = wait_for_deck(&h, &deck_id, Duration::from_secs(10), |d| {
+            let b = latest_data(d)["page"]["banner_md"].as_str().unwrap_or("");
+            b.contains("Daily budget reached")
+        })
+        .await;
         let banner = latest_data(&d)["page"]["banner_md"].as_str().unwrap_or("");
         assert!(
             banner.contains("Daily budget reached"),
@@ -2223,5 +2358,541 @@ mod template_tests {
             .unwrap();
         assert_eq!(d_after.runtime.active_rev, Some(1));
         assert_eq!(latest_data(&d_after)["config"]["feeds"].as_array().unwrap().len(), 0);
+    }
+
+    #[tokio::test]
+    async fn front_page_streams_progress_mid_turn_and_readonly_action_bypasses_busy_checkout() {
+        let h = setup_template_harness(Arc::new(|_, a| Ok(build_grounded_edition(a)))).await;
+        let deck_id = create_and_approve_front_page(&h).await;
+
+        let pub_now = "Wed, 16 Dec 2026 14:00:00 GMT";
+        let f1 = rss_feed(
+            "Orbit Weekly",
+            &[
+                (
+                    "orb-1",
+                    "https://orbitweekly.example/petrel",
+                    "Petrel completes 41-minute flight",
+                    "Halcyon Launch brought Petrel back to the pad.",
+                    pub_now,
+                ),
+                (
+                    "orb-2",
+                    "https://orbitweekly.example/dock",
+                    "Station docking test succeeds",
+                    "Cargo module berthed on schedule after 12 orbits.",
+                    pub_now,
+                ),
+            ],
+        );
+        Mock::given(method("GET"))
+            .and(path("/f1.xml"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "application/rss+xml")
+                    .set_body_string(f1),
+            )
+            .mount(&h.srv)
+            .await;
+
+        let uri = h.srv.uri();
+        let _ = interact(
+            &h,
+            &deck_id,
+            "import_opml",
+            json!({ "feeds": [{ "url": format!("{uri}/f1.xml"), "title": "Orbit Weekly" }] }),
+        )
+        .await;
+
+        // Subscribe to live events before firing write_now.
+        let (_hub, _sub_id, mut rx) = h
+            .sup
+            .ask(SubscribeDeckMsg {
+                deck_id: deck_id.clone(),
+            })
+            .send()
+            .await
+            .expect("subscribe");
+
+        // Make each invoke slow (450 ms) so a full edition takes >1.3 s across stages.
+        h.invoke.set_delay_ms(450);
+
+        // `write_now` MUST return immediately (< 500 ms), never hitting the 15 s interact cap!
+        let t0 = Instant::now();
+        let wn = interact(&h, &deck_id, "write_now", json!({})).await;
+        assert_eq!(wn["status"].as_str(), Some("queued"));
+        assert!(
+            t0.elapsed() < Duration::from_millis(800),
+            "write_now must return immediately, took {:?}",
+            t0.elapsed()
+        );
+
+        // While the slow invoke step is in flight, a read-only config action (`export_config`)
+        // MUST bypass the busy checkout and return immediately without queuing!
+        tokio::time::sleep(Duration::from_millis(180)).await;
+        let t_ro = Instant::now();
+        let exported = interact(&h, &deck_id, "export_config", json!({})).await;
+        assert_eq!(exported["deck_id"].as_str(), Some(deck_id.as_str()));
+        assert!(
+            t_ro.elapsed() < Duration::from_millis(400),
+            "export_config must not queue behind busy checkout, took {:?}",
+            t_ro.elapsed()
+        );
+
+        // Wait for edition 1 to finish streaming.
+        let _done = wait_for_deck(&h, &deck_id, Duration::from_secs(12), |d| {
+            d.last_snapshot
+                .as_ref()
+                .and_then(|s| s.data["page"]["masthead_md"].as_str())
+                .is_some_and(|m| m.contains("Edition 1") && !m.contains("writing…"))
+        })
+        .await;
+
+        // Collect all live frames observed on the stream and assert progressive streaming happened!
+        let mut saw_writing_banner = false;
+        let mut saw_streamed_lead = false;
+        while let Ok(ev) = rx.try_recv() {
+            if let DeckRuntimeEvent::LiveFrame { frame } = ev {
+                let banner = frame.data["page"]["banner_md"].as_str().unwrap_or("");
+                let masthead = frame.data["page"]["masthead_md"].as_str().unwrap_or("");
+                let lead = frame.data["page"]["lead_md"].as_str().unwrap_or("");
+                if banner.contains("Writing edition 1") || masthead.contains("writing…") {
+                    saw_writing_banner = true;
+                }
+                if lead.contains("Petrel completes 41-minute flight") && masthead.contains("writing…") {
+                    saw_streamed_lead = true;
+                }
+            }
+        }
+        assert!(saw_writing_banner, "expected mid-edition writing progress live frames");
+        assert!(saw_streamed_lead, "expected lead story to stream in before final durable snapshot");
+    }
+
+    #[tokio::test]
+    async fn front_page_deck_script_check_stubs_invoke_and_propose_preserves_cadence() {
+        let h = setup_template_harness(Arc::new(|_, a| Ok(build_grounded_edition(a)))).await;
+        let deck_id = create_and_approve_front_page(&h).await;
+
+        let pub_now = "Wed, 16 Dec 2026 14:00:00 GMT";
+        let f1 = rss_feed(
+            "Orbit Weekly",
+            &[(
+                "orb-1",
+                "https://orbitweekly.example/petrel",
+                "Petrel completes 41-minute flight",
+                "Halcyon Launch brought Petrel back to the pad.",
+                pub_now,
+            )],
+        );
+        Mock::given(method("GET"))
+            .and(path("/f1.xml"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "application/rss+xml")
+                    .set_body_string(f1),
+            )
+            .mount(&h.srv)
+            .await;
+
+        let uri = h.srv.uri();
+        let _ = interact(
+            &h,
+            &deck_id,
+            "import_opml",
+            json!({ "feeds": [{ "url": format!("{uri}/f1.xml"), "title": "Orbit Weekly" }] }),
+        )
+        .await;
+        // Pause the deck so `import_opml`'s automatic first-edition timer does not fire
+        // concurrently while we test `deck_script_check` in isolation.
+        h.sup
+            .ask(RuntimeControlMsg {
+                deck_id: deck_id.clone(),
+                op: RuntimeControlOp::Pause,
+            })
+            .send()
+            .await
+            .unwrap();
+        let calls_before_check = h.invoke.call_count();
+
+        // Dry-run check on the live deck with feeds present MUST NOT invoke the real model!
+        let active = h.store.get_active_script(&deck_id).await.unwrap().unwrap();
+        let check = h
+            .sup
+            .ask(ScriptCheckMsg {
+                deck_id: deck_id.clone(),
+                code: active.code.clone(),
+                by: Principal::Owner { device: None },
+            })
+            .send()
+            .await
+            .expect("script check");
+        assert!(check.ok, "script check failed: {:?} {:?}", check.type_errors, check.exception);
+        assert_eq!(
+            h.invoke.call_count(),
+            calls_before_check,
+            "deck_script_check must make zero real invoke calls"
+        );
+
+        // Even an arbitrary custom script calling `invoke(...)` directly must be stubbed during dry-run check!
+        let custom_invoke_script = r#"
+async def collect():
+    res = await invoke(
+        "Summarize",
+        schema={
+            "type": "object",
+            "properties": {"headline": {"type": "string"}},
+            "required": ["headline"],
+            "additionalProperties": False,
+        },
+    )
+    deck_emit({"headline": res["headline"]}, durable=False)
+"#;
+        let custom_check = h
+            .sup
+            .ask(ScriptCheckMsg {
+                deck_id: deck_id.clone(),
+                code: custom_invoke_script.to_owned(),
+                by: Principal::Owner { device: None },
+            })
+            .send()
+            .await
+            .expect("custom script check");
+        assert!(
+            custom_check.ok,
+            "custom invoke dry-run should succeed with stubbed response: {:?} {:?}",
+            custom_check.type_errors, custom_check.exception
+        );
+        assert_eq!(h.invoke.call_count(), 0, "stubbed invoke in dry-run must never hit real invoke tool");
+
+        // Proposing rev 2 WITHOUT interval_secs or schedule_cron MUST preserve existing 1800s cadence!
+        let prop2 = h
+            .store
+            .propose_script_with_limits(
+                &deck_id,
+                active.code.clone(),
+                active.declared_actions.clone(),
+                Vec::new(),
+                None,
+                ScriptMode::Oneshot,
+                None,
+                None,
+                "agent:test".into(),
+                "preserve cadence test".into(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            prop2.revision.interval_secs,
+            Some(1800),
+            "omitting interval_secs on propose must inherit existing 1800s cadence"
+        );
+        assert_eq!(
+            prop2.revision.limits, active.limits,
+            "omitting limits on propose must inherit existing limits"
+        );
+    }
+
+    #[tokio::test]
+    async fn front_page_enriches_summary_only_feeds_and_never_leaves_first_edition_empty() {
+        // Test 1: Summary-only feed enrichment via `article_read` grounds claims from full article text!
+        let h = setup_template_harness(Arc::new(|_, a| {
+            let items = a.vars.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
+            let r0 = items.first().and_then(|v| v["ref"].as_str()).unwrap_or("i1");
+            match schema_kind(a) {
+                "plan" => Ok(build_grounded_edition(a)),
+                "lead" => Ok(json!({
+                    "headline": "Petrel telemetry confirms 41-minute burn",
+                    "dek": "Full article confirms Pad B recovery.",
+                    "sentences": [
+                        {
+                            "text": "Engineers at Pad B confirmed the 41-minute Petrel burn reached Mach 22.",
+                            "refs": [r0]
+                        }
+                    ]
+                })),
+                _ => Ok(build_grounded_edition(a)),
+            }
+        }))
+        .await;
+        let deck_id = create_and_approve_front_page(&h).await;
+
+        let article_url = format!("{}/articles/petrel-full", h.srv.uri());
+        let article_html = r#"<!doctype html><html><head><title>Petrel telemetry confirms 41-minute burn</title></head>
+<body><article><h1>Petrel telemetry confirms 41-minute burn</h1>
+<p>Engineers at Pad B confirmed the 41-minute Petrel burn reached Mach 22 before returning safely to the recovery deck. Full telemetry packets were released by Halcyon Launch alongside flight recorder charts.</p>
+</article></body></html>"#;
+        Mock::given(method("GET"))
+            .and(path("/articles/petrel-full"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/html")
+                    .set_body_string(article_html),
+            )
+            .mount(&h.srv)
+            .await;
+
+        let pub_now = "Wed, 16 Dec 2026 14:00:00 GMT";
+        // Notice RSS description is super short (summary_only) and does NOT mention "Pad B" or "Mach 22"!
+        let f1 = rss_feed(
+            "Orbit Weekly",
+            &[(
+                "orb-1",
+                &article_url,
+                "Petrel telemetry confirms 41-minute burn",
+                "Short teaser.",
+                pub_now,
+            )],
+        );
+        Mock::given(method("GET"))
+            .and(path("/f1.xml"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "application/rss+xml")
+                    .set_body_string(f1),
+            )
+            .mount(&h.srv)
+            .await;
+
+        let uri = h.srv.uri();
+        let _ = interact(
+            &h,
+            &deck_id,
+            "import_opml",
+            json!({ "feeds": [{ "url": format!("{uri}/f1.xml"), "title": "Orbit Weekly" }] }),
+        )
+        .await;
+
+        h.sup
+            .ask(RuntimeControlMsg {
+                deck_id: deck_id.clone(),
+                op: RuntimeControlOp::RunOnce,
+            })
+            .send()
+            .await
+            .unwrap();
+
+        let d1 = h
+            .sup
+            .ask(GetDeck {
+                deck_id: deck_id.clone(),
+                by: Principal::Owner { device: None },
+            })
+            .send()
+            .await
+            .unwrap();
+        let lead_md = latest_data(&d1)["page"]["lead_md"].as_str().unwrap_or("");
+        assert!(
+            lead_md.contains("Mach 22") && lead_md.contains("Pad B"),
+            "enriched article text must ground claims missing from thin RSS summary: {lead_md}"
+        );
+        // Verify zero URLs leaked into invoke inputs even after enrichment!
+        {
+            let recs = h.invoke.recorded.lock();
+            for r in recs.iter() {
+                let s = serde_json::to_string(&r.items).unwrap();
+                assert!(!s.contains("http://") && !s.contains("https://"), "URL leaked to invoke: {s}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn front_page_backoff_cleared_by_set_model_and_first_edition_reject_publishes_verified_digest() {
+        let h = setup_template_harness(Arc::new(|_, a| {
+            let items = a.vars.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
+            let r0 = items.first().and_then(|v| v["ref"].as_str()).unwrap_or("i1");
+            match schema_kind(a) {
+                "plan" => Ok(build_grounded_edition(a)),
+                "lead" => Ok(json!({
+                    "headline": "Totally made up Mars colony",
+                    "dek": "Fabricated.",
+                    "sentences": [
+                        {"text": "Admiral Kestrel landed on Mars with 999 crew.", "refs": [r0]}
+                    ]
+                })),
+                _ => Ok(build_grounded_edition(a)),
+            }
+        }))
+        .await;
+        let deck_id = create_and_approve_front_page(&h).await;
+
+        let pub_now = "Wed, 16 Dec 2026 14:00:00 GMT";
+        let f1 = rss_feed(
+            "Orbit Weekly",
+            &[(
+                "orb-1",
+                "https://orbitweekly.example/petrel",
+                "Petrel completes 41-minute flight",
+                "Halcyon Launch brought Petrel back to the pad.",
+                pub_now,
+            )],
+        );
+        Mock::given(method("GET"))
+            .and(path("/f1.xml"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "application/rss+xml")
+                    .set_body_string(f1),
+            )
+            .mount(&h.srv)
+            .await;
+
+        let uri = h.srv.uri();
+        let _ = interact(
+            &h,
+            &deck_id,
+            "import_opml",
+            json!({ "feeds": [{ "url": format!("{uri}/f1.xml"), "title": "Orbit Weekly" }] }),
+        )
+        .await;
+
+        // First edition with 100% rejected draft MUST publish a verified feed digest with findings (never empty)!
+        h.sup
+            .ask(RuntimeControlMsg {
+                deck_id: deck_id.clone(),
+                op: RuntimeControlOp::RunOnce,
+            })
+            .send()
+            .await
+            .unwrap();
+        let d1 = h
+            .sup
+            .ask(GetDeck {
+                deck_id: deck_id.clone(),
+                by: Principal::Owner { device: None },
+            })
+            .send()
+            .await
+            .unwrap();
+        let lead1 = latest_data(&d1)["page"]["lead_md"].as_str().unwrap_or("");
+        let banner1 = latest_data(&d1)["page"]["banner_md"].as_str().unwrap_or("");
+        assert!(
+            lead1.contains("Petrel completes 41-minute flight"),
+            "first edition reject must publish grounded feed digest rather than empty page: {lead1}"
+        );
+        assert!(
+            banner1.contains("Partial digest published") && banner1.contains("Kestrel"),
+            "validator findings must be shown on verified digest: {banner1}"
+        );
+
+        // Now force provider failure -> sets backoff -> scheduled tick with new item emits "Skipped: retrying at"!
+        h.invoke
+            .set_responder(Arc::new(|_, _| Err("InvokeError: provider down".into())));
+        let _ = interact(&h, &deck_id, "write_now", json!({})).await;
+        let _d_fail = wait_for_deck(&h, &deck_id, Duration::from_secs(10), |d| {
+            let b = latest_data(d)["page"]["banner_md"].as_str().unwrap_or("");
+            b.contains("provider down")
+        })
+        .await;
+
+        // Add a second item to feed 1 and trigger a fast scheduled tick while in backoff.
+        h.srv.reset().await;
+        let f1_v2 = rss_feed(
+            "Orbit Weekly",
+            &[
+                (
+                    "orb-2",
+                    "https://orbitweekly.example/dock-2",
+                    "Docking adapter passes thermal check",
+                    "Thermal vacuum check completed over 6 hours.",
+                    "Wed, 16 Dec 2026 14:40:00 GMT",
+                ),
+                (
+                    "orb-1",
+                    "https://orbitweekly.example/petrel",
+                    "Petrel completes 41-minute flight",
+                    "Halcyon Launch brought Petrel back to the pad.",
+                    pub_now,
+                ),
+            ],
+        );
+        Mock::given(method("GET"))
+            .and(path("/f1.xml"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "application/rss+xml")
+                    .set_body_string(f1_v2),
+            )
+            .mount(&h.srv)
+            .await;
+        // Force feed to be fetched via retry_feed so orb-2 enters pending while backoff is active.
+        let feeds = latest_data(&_d_fail)["config"]["feeds"].as_array().unwrap().clone();
+        let fid = feeds[0]["id"].as_str().unwrap().to_owned();
+        let _ = interact(&h, &deck_id, "retry_feed", json!({ "feed_id": fid })).await;
+
+        // Start deck on a 5s cadence -> scheduled tick fires immediately, hits backoff, and shows visible "Skipped: retrying at" banner!
+        h.sup
+            .ask(ScheduleSetMsg {
+                deck_id: deck_id.clone(),
+                interval_secs: Some(5),
+                cron: None,
+            })
+            .send()
+            .await
+            .unwrap();
+        h.sup
+            .ask(RuntimeControlMsg {
+                deck_id: deck_id.clone(),
+                op: RuntimeControlOp::Start,
+            })
+            .send()
+            .await
+            .unwrap();
+
+        let d_skip = wait_for_deck(&h, &deck_id, Duration::from_secs(8), |d| {
+            let b = latest_data(d)["page"]["banner_md"].as_str().unwrap_or("");
+            b.contains("Skipped:") && b.contains("retrying at")
+        })
+        .await;
+        let skip_banner = latest_data(&d_skip)["page"]["banner_md"].as_str().unwrap_or("");
+        assert!(
+            skip_banner.contains("Skipped:") && skip_banner.contains("retrying at"),
+            "scheduled tick during backoff must emit visible skipped banner: {skip_banner}"
+        );
+        h.sup
+            .ask(RuntimeControlMsg {
+                deck_id: deck_id.clone(),
+                op: RuntimeControlOp::Stop,
+            })
+            .send()
+            .await
+            .unwrap();
+
+        // Changing model clears backoff immediately!
+        let sm = interact(
+            &h,
+            &deck_id,
+            "set_model",
+            json!({ "model": "anthropic/claude-haiku-4-5" }),
+        )
+        .await;
+        assert_eq!(sm["backoff_cleared"].as_bool(), Some(true));
+        let cp = h.store.get_checkpoint(&deck_id).await.unwrap().unwrap();
+        assert_eq!(cp.state["model_fail"]["count"].as_u64(), Some(0));
+
+        // Force failure again, then verify manual RunOnce clears backoff and writes edition 2!
+        let _ = interact(&h, &deck_id, "write_now", json!({})).await;
+        let _d_fail2 = wait_for_deck(&h, &deck_id, Duration::from_secs(10), |d| {
+            let b = latest_data(d)["page"]["banner_md"].as_str().unwrap_or("");
+            b.contains("provider down")
+        })
+        .await;
+        h.invoke
+            .set_responder(Arc::new(|_, a| Ok(build_grounded_edition(a))));
+        let _ = interact(&h, &deck_id, "set_limits", json!({ "min_gap_min": 0 })).await;
+        h.sup
+            .ask(RuntimeControlMsg {
+                deck_id: deck_id.clone(),
+                op: RuntimeControlOp::RunOnce,
+            })
+            .send()
+            .await
+            .unwrap();
+        let cp_after = h.store.get_checkpoint(&deck_id).await.unwrap().unwrap();
+        assert_eq!(cp_after.state["model_fail"]["count"].as_u64(), Some(0));
+        assert_eq!(
+            cp_after.state["edition"]["n"].as_u64(),
+            Some(2),
+            "manual RunOnce must clear backoff and write edition 2"
+        );
     }
 }

@@ -8,7 +8,7 @@
 //!   - `s4` Sources & spend (`json_render`, 12 cols)
 //!   - `s5` Settings (`openui`, 12 cols, bound to `config`)
 //! - A review-gated Monty script (`pending_review` until owner approves) with host-enforced
-//!   daily caps (`$0.50/day`, `60 calls/day`, D6), conditional GET via `feed_fetch`, bounded
+//!   daily caps (`$0.50/day`, `240 calls/day`, D6), conditional GET via `feed_fetch`, bounded
 //!   checkpoint seen-state, deterministic D4 grounding validator, `frontpage_record()` writes,
 //!   and model-down / budget-cap / dead-feed fallbacks.
 //! - Zero owner-specific feeds or interests; ships with an empty feed list and general defaults.
@@ -24,11 +24,13 @@ use crate::owner::DeckSupervisor;
 pub const FRONT_PAGE_TEMPLATE_ID: &str = "front-page";
 
 /// Default host-enforced daily caps for the front-page template (249 §6.2, D6).
+/// Progressive streaming editions issue several small per-section/cluster calls rather than
+/// one giant monolithic call; USD/day stays at $0.50 while calls/day allows ~24 editions/day.
 #[must_use]
 pub fn front_page_default_limits() -> DeckInvokeLimits {
     DeckInvokeLimits {
         invoke_usd_per_day: 0.50,
-        invoke_calls_per_day: 60,
+        invoke_calls_per_day: 240,
     }
 }
 
@@ -36,13 +38,13 @@ pub fn front_page_default_limits() -> DeckInvokeLimits {
 pub const FRONT_PAGE_LEAD_NOTE: &str = "\
 {{page.banner_md|}}
 
-{{page.masthead_md|## My front page\nApprove the script, then open **Settings** to add your RSS feeds.}}
+{{page.masthead_md|## My front page\nApprove & start the script, then open **Settings** to add your RSS feeds.}}
 
-{{page.lead_md|}}";
+{{page.lead_md|_Your first edition will appear here once feeds are added._}}";
 
 /// Section `s2`: Stories (`note`, 8 cols, 249 §8.3).
 pub const FRONT_PAGE_STORIES_NOTE: &str = "\
-{{page.stories_md|_No stories yet. Open **Settings** to add feeds or import OPML, then approve the script to write your first edition._}}";
+{{page.stories_md|_Your first edition is being written… Stories will stream in here._}}";
 
 /// Section `s3`: Briefs & also new (`note`, 4 cols, 249 §8.3).
 pub const FRONT_PAGE_BRIEFS_NOTE: &str = "\
@@ -260,7 +262,7 @@ pub fn front_page_declared_actions() -> Vec<DeclaredAction> {
         DeclaredAction {
             name: "write_now".into(),
             title: "Write now".into(),
-            description: "Fetch due feeds and write a new edition immediately (bypasses min gap, respects caps).".into(),
+            description: "Queue an immediate feed check and progressive edition write (returns at once, bypasses min gap and backoff, respects daily caps).".into(),
             schema: json!({
                 "type": "object",
                 "properties": {},
@@ -315,6 +317,9 @@ MAX_WINDOW_ITEMS = 600
 MAX_OLD_IDS = 2000
 CHECKPOINT_SOFT_BYTES = 400000
 RECORD_CHUNK_BYTES = 360000
+MAX_ENRICH_PER_EDITION = 10
+MAX_STORIES_PER_EDITION = 8
+MAX_BRIEFS_PER_EDITION = 12
 
 TRACKING_PARAMS = {
     "fbclid",
@@ -340,13 +345,23 @@ COMMON_INITIAL_WORDS = {
     "open", "free", "public", "private", "major", "small", "large", "short",
     "long", "early", "late", "still", "also", "both", "each", "every", "all",
     "no", "not", "only", "one", "while", "when", "where", "how", "why",
-    "what", "who", "another", "other", "other", "meanwhile", "however",
+    "what", "who", "another", "other", "meanwhile", "however",
     "according", "following", "amid", "despite", "nearly", "almost", "around",
+    "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
+    "january", "february", "march", "april", "may", "june", "july", "august",
+    "september", "october", "november", "december",
+    "today", "yesterday", "tomorrow", "breaking", "security", "cloud",
+    "release", "version", "warning", "advisory", "patch", "review", "guide",
+    "analysis", "overview", "source", "sources", "users", "developers",
+    "companies", "systems", "models", "games", "players",
 }
 
 GLUE_CAP_WORDS = {
     "a", "an", "the", "in", "on", "at", "of", "for", "to", "and", "or",
     "but", "by", "with", "from", "as", "i",
+    "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
+    "january", "february", "march", "april", "may", "june", "july", "august",
+    "september", "october", "november", "december",
 }
 
 WORD_NUMBERS = {
@@ -363,36 +378,23 @@ MONTH_NAMES = [
     "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ]
 
-EDITION_SCHEMA = {
+PLAN_SCHEMA = {
     "type": "object",
     "required": ["lead", "stories", "briefs", "skipped"],
     "additionalProperties": False,
     "properties": {
         "lead": {
             "type": "object",
-            "required": ["cluster", "headline", "dek", "sentences"],
+            "required": ["cluster", "topic", "refs"],
             "additionalProperties": False,
             "properties": {
                 "cluster": {"type": "string", "minLength": 1, "maxLength": 40},
-                "headline": {"type": "string", "minLength": 1, "maxLength": 120},
-                "dek": {"type": "string", "maxLength": 200},
-                "sentences": {
+                "topic": {"type": "string", "minLength": 1, "maxLength": 120},
+                "refs": {
                     "type": "array",
                     "minItems": 1,
-                    "maxItems": 4,
-                    "items": {
-                        "type": "object",
-                        "required": ["text", "refs"],
-                        "additionalProperties": False,
-                        "properties": {
-                            "text": {"type": "string", "minLength": 1, "maxLength": 280},
-                            "refs": {
-                                "type": "array",
-                                "minItems": 1,
-                                "items": {"type": "string"},
-                            },
-                        },
-                    },
+                    "maxItems": 8,
+                    "items": {"type": "string"},
                 },
             },
         },
@@ -401,36 +403,92 @@ EDITION_SCHEMA = {
             "maxItems": 8,
             "items": {
                 "type": "object",
-                "required": ["cluster", "headline", "sentences", "items"],
+                "required": ["cluster", "topic", "refs"],
                 "additionalProperties": False,
                 "properties": {
                     "cluster": {"type": "string", "minLength": 1, "maxLength": 40},
-                    "headline": {"type": "string", "minLength": 1, "maxLength": 120},
-                    "sentences": {
+                    "topic": {"type": "string", "minLength": 1, "maxLength": 120},
+                    "refs": {
                         "type": "array",
                         "minItems": 1,
-                        "maxItems": 3,
-                        "items": {
-                            "type": "object",
-                            "required": ["text", "refs"],
-                            "additionalProperties": False,
-                            "properties": {
-                                "text": {"type": "string", "minLength": 1, "maxLength": 280},
-                                "refs": {
-                                    "type": "array",
-                                    "minItems": 1,
-                                    "items": {"type": "string"},
-                                },
-                            },
-                        },
-                    },
-                    "items": {
-                        "type": "array",
+                        "maxItems": 6,
                         "items": {"type": "string"},
                     },
                 },
             },
         },
+        "briefs": {
+            "type": "array",
+            "maxItems": 12,
+            "items": {"type": "string"},
+        },
+        "skipped": {
+            "type": "array",
+            "items": {"type": "string"},
+        },
+    },
+}
+
+LEAD_SCHEMA = {
+    "type": "object",
+    "required": ["headline", "dek", "sentences"],
+    "additionalProperties": False,
+    "properties": {
+        "headline": {"type": "string", "minLength": 1, "maxLength": 120},
+        "dek": {"type": "string", "maxLength": 200},
+        "sentences": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 4,
+            "items": {
+                "type": "object",
+                "required": ["text", "refs"],
+                "additionalProperties": False,
+                "properties": {
+                    "text": {"type": "string", "minLength": 1, "maxLength": 280},
+                    "refs": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": {"type": "string"},
+                    },
+                },
+            },
+        },
+    },
+}
+
+STORY_SCHEMA = {
+    "type": "object",
+    "required": ["headline", "sentences"],
+    "additionalProperties": False,
+    "properties": {
+        "headline": {"type": "string", "minLength": 1, "maxLength": 120},
+        "sentences": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 3,
+            "items": {
+                "type": "object",
+                "required": ["text", "refs"],
+                "additionalProperties": False,
+                "properties": {
+                    "text": {"type": "string", "minLength": 1, "maxLength": 280},
+                    "refs": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": {"type": "string"},
+                    },
+                },
+            },
+        },
+    },
+}
+
+BRIEFS_SCHEMA = {
+    "type": "object",
+    "required": ["briefs"],
+    "additionalProperties": False,
+    "properties": {
         "briefs": {
             "type": "array",
             "maxItems": 12,
@@ -448,24 +506,46 @@ EDITION_SCHEMA = {
                 },
             },
         },
-        "skipped": {
-            "type": "array",
-            "items": {"type": "string"},
-        },
     },
 }
 
-INSTRUCTION = (
-    "You are the editor of a personal front page written strictly from the provided RSS feed items.\n"
+PLAN_INSTRUCTION = (
+    "You are planning a personal front page edition from the provided RSS feed items.\n"
+    "Rules:\n"
+    "1. Cluster related items covering the same event into 1 `lead` cluster, up to 8 `stories` clusters, and up to 12 single-item `briefs` ref ids.\n"
+    "2. Use ONLY ref ids present in `items` (e.g. `i1`, `i2`). Never invent ref ids.\n"
+    "3. Keep a story's `cluster` id from `previous` while it is the same ongoing story; use `new-1`, `new-2`, ... for new stories.\n"
+    "4. Use `brief` (when non-empty) and each item's `weight` (`more` boosts lead priority; `less` prefers briefs unless corroborated) to prioritize.\n"
+    "5. Put low-value or duplicate fluff items in `skipped`. Keep `topic` concise (3-10 words)."
+)
+
+LEAD_INSTRUCTION = (
+    "Write the LEAD story for a personal front page strictly from the provided cited items.\n"
     "Rules:\n"
     "1. Write ONLY facts explicitly stated in the cited items' title, summary, or source name.\n"
-    "2. Every sentence and brief MUST cite at least one ref id from `items` (e.g. `i1`, `i2`). Never invent ref ids or URLs.\n"
+    "2. Every sentence MUST cite at least one ref id from `items` (`refs`). Never invent ref ids or URLs.\n"
     "3. Attribute claims to their source (e.g. 'Orbit Weekly reports ...'). Never merge numbers from two items into one claim.\n"
-    "4. Every proper name, acronym, and number in a sentence MUST appear in one of that sentence's cited items.\n"
-    "5. Cluster related items covering the same event into one story (1 lead with 1-4 sentences, up to 8 stories with 1-3 sentences each, up to 12 one-line briefs).\n"
-    "6. Keep a story's `cluster` id from `previous` while it is the same ongoing story; use `new-1`, `new-2`, ... for new stories.\n"
-    "7. Use `brief` (when non-empty) and each item's `weight` (`more` boosts lead priority; `less` prefers briefs unless corroborated) to steer selection.\n"
-    "8. For `summary_only` items, write only what the summary says. Put low-value items in `skipped` rather than padding."
+    "4. Every proper name, acronym, and number in a sentence MUST appear verbatim in one of that sentence's cited items.\n"
+    "5. Write a clear headline (using only names/numbers from the items), an optional 1-sentence dek, and 1-4 concise sentences.\n"
+    "6. For `summary_only` items without enriched text, write only what the title and summary explicitly state."
+)
+
+STORY_INSTRUCTION = (
+    "Write ONE clustered story for a personal front page strictly from the provided cited items.\n"
+    "Rules:\n"
+    "1. Write ONLY facts explicitly stated in the cited items' title, summary, or source name.\n"
+    "2. Every sentence MUST cite at least one ref id from `items` (`refs`). Never invent ref ids or URLs.\n"
+    "3. Attribute claims to their source. Never merge numbers from two items into one claim.\n"
+    "4. Every proper name, acronym, and number in a sentence MUST appear verbatim in one of that sentence's cited items.\n"
+    "5. Write a clear headline (using only names/numbers from the items) and 1-3 concise sentences."
+)
+
+BRIEFS_INSTRUCTION = (
+    "Write up to 12 one-line news briefs for a personal front page strictly from the provided items.\n"
+    "Rules:\n"
+    "1. Each brief MUST cite at least one ref id from `items` (`refs`). Never invent ref ids or URLs.\n"
+    "2. Write ONLY facts explicitly stated in the cited item's title, summary, or source name.\n"
+    "3. Every proper name, acronym, and number in a brief MUST appear verbatim in its cited item(s)."
 )
 
 
@@ -496,13 +576,16 @@ def _default_state() -> dict:
         "generated_over": "",
         "pending": [],
         "edition": None,
+        "write_request": None,
+        "draft": None,
+        "last_findings": [],
         "spend": {
             "day": "",
             "usd": 0.0,
             "editions": 0,
             "calls": 0,
             "cap_usd": 0.50,
-            "cap_calls": 60,
+            "cap_calls": 240,
         },
         "model_fail": {
             "count": 0,
@@ -512,12 +595,14 @@ def _default_state() -> dict:
         "stats": {
             "skipped_ticks": 0,
             "offline_since": None,
+            "avg_invoke_secs": 0.0,
         },
     }
 
 
 state: dict = _default_state()
 _fresh_summaries: dict = {}
+_enriched_texts: dict = {}
 _ts_cache: dict = {}
 
 
@@ -741,6 +826,12 @@ def _hydrate_state(last_state) -> None:
         base["generated_over"] = last_state["generated_over"]
     if isinstance(last_state.get("edition"), dict):
         base["edition"] = dict(last_state["edition"])
+    if isinstance(last_state.get("write_request"), dict):
+        base["write_request"] = dict(last_state["write_request"])
+    if isinstance(last_state.get("draft"), dict):
+        base["draft"] = dict(last_state["draft"])
+    if isinstance(last_state.get("last_findings"), list):
+        base["last_findings"] = [str(x) for x in last_state["last_findings"][:12]]
     if isinstance(last_state.get("spend"), dict):
         for k in ("day", "usd", "editions", "calls", "cap_usd", "cap_calls"):
             if k in last_state["spend"]:
@@ -750,7 +841,7 @@ def _hydrate_state(last_state) -> None:
             if k in last_state["model_fail"]:
                 base["model_fail"][k] = last_state["model_fail"][k]
     if isinstance(last_state.get("stats"), dict):
-        for k in ("skipped_ticks", "offline_since"):
+        for k in ("skipped_ticks", "offline_since", "avg_invoke_secs"):
             if k in last_state["stats"]:
                 base["stats"][k] = last_state["stats"][k]
     state = base
@@ -813,7 +904,7 @@ def _refresh_spend() -> dict:
         "calls": int(sp.get("calls") or 0),
         "editions": editions_today,
         "cap_usd": float(sp.get("cap_usd") or state["config"]["limits"]["usd_per_day"]),
-        "cap_calls": int(sp.get("cap_calls") or 60),
+        "cap_calls": int(sp.get("cap_calls") or 240),
     }
     return state["spend"]
 
@@ -854,6 +945,7 @@ def _prune_window(now: float) -> None:
     for iid in pruned:
         state["items"].pop(iid, None)
         _fresh_summaries.pop(iid, None)
+        _enriched_texts.pop(iid, None)
         suffix = iid[3:] if iid.startswith("it-") else iid
         if suffix not in old_set:
             state["old_ids"].append(suffix)
@@ -1247,6 +1339,47 @@ async def _fetch_feeds(now: float, ignore_floor: bool = False) -> tuple[list[str
     return (uniq_changed, all_offline)
 
 
+def _strip_urls(text: str) -> str:
+    return re.sub(r"https?://\S+", "", str(text or "")).strip()
+
+
+def _item_summary_text(iid: str, item: dict, max_len: int = 1500) -> str:
+    enriched = _enriched_texts.get(iid)
+    base = _fresh_summaries.get(iid)
+    if base is None:
+        base = str(item.get("summary_280") or "")
+    combined = str(base)
+    if enriched and len(enriched) > len(combined):
+        combined = enriched
+    elif enriched and enriched not in combined:
+        combined = (combined + "\n\n" + enriched).strip()
+    return _truncate(_strip_urls(combined), max_len)
+
+
+def _compute_invoke_timeout(item_count: int, est_tokens: int, role: str) -> int:
+    if role == "plan":
+        base = 60 + (item_count // 2) + (est_tokens // 400)
+        lo, hi = 60, 180
+    else:
+        base = 45 + (item_count * 3) + (est_tokens // 300)
+        lo, hi = 45, 150
+    avg = float(state["stats"].get("avg_invoke_secs") or 0.0)
+    if avg > 20.0:
+        scale = min(2.0, avg / 20.0)
+        base = int(float(base) * scale)
+    return max(lo, min(240, min(hi if avg <= 20.0 else 240, base)))
+
+
+def _record_invoke_latency(elapsed: float) -> None:
+    if elapsed <= 0.0:
+        return
+    prev = float(state["stats"].get("avg_invoke_secs") or 0.0)
+    if prev <= 0.0:
+        state["stats"]["avg_invoke_secs"] = round(elapsed, 2)
+    else:
+        state["stats"]["avg_invoke_secs"] = round((prev * 0.7) + (elapsed * 0.3), 2)
+
+
 def _select_model_items(now: float) -> tuple[list[dict], dict, dict]:
     non_muted = _non_muted_feed_ids()
     fby = _feed_cfg_by_id()
@@ -1290,15 +1423,13 @@ def _select_model_items(now: float) -> tuple[list[dict], dict, dict]:
         feeds_list = item.get("feeds") or []
         primary_source = str(feeds_list[0]["name"]) if feeds_list else "Feed"
         also_sources = [str(f["name"]) for f in feeds_list[1:] if f.get("name")]
-        full_summary = _fresh_summaries.get(iid)
-        if full_summary is None:
-            full_summary = str(item.get("summary_280") or "")
+        summary_text = _item_summary_text(iid, item, 1500)
         ref = f"i{len(model_items) + 1}"
         entry = {
             "ref": ref,
             "source": primary_source,
-            "title": str(item.get("title") or ""),
-            "summary": _truncate(str(full_summary), 1500),
+            "title": _strip_urls(str(item.get("title") or "")),
+            "summary": summary_text,
             "published": item.get("published") or item.get("first_seen") or "",
             "also": also_sources,
             "weight": best_w,
@@ -1314,6 +1445,97 @@ def _select_model_items(now: float) -> tuple[list[dict], dict, dict]:
         iid_to_ref[iid] = ref
 
     return (model_items, ref_to_iid, iid_to_ref)
+
+
+def _compact_plan_items(model_items: list[dict], limit: int = 120) -> list[dict]:
+    out: list[dict] = []
+    for it in model_items[:limit]:
+        out.append({
+            "ref": it["ref"],
+            "source": it["source"],
+            "title": it["title"],
+            "snippet": _truncate(str(it.get("summary") or ""), 160),
+            "published": it.get("published") or "",
+            "also": it.get("also") or [],
+            "weight": it.get("weight") or "normal",
+            "summary_only": bool(it.get("summary_only")),
+        })
+    return out
+
+
+def _cluster_items_for_refs(refs: list[str], ref_to_iid: dict, model_item_by_ref: dict, max_summary: int = 1800) -> list[dict]:
+    out: list[dict] = []
+    seen: set = set()
+    for r in refs:
+        if r in seen or r not in model_item_by_ref:
+            continue
+        seen.add(r)
+        base = dict(model_item_by_ref[r])
+        iid = ref_to_iid.get(r)
+        if iid and iid in state["items"]:
+            base["summary"] = _item_summary_text(iid, state["items"][iid], max_summary)
+            if iid in _enriched_texts:
+                base["summary_only"] = False
+        out.append(base)
+    return out
+
+
+async def _enrich_one_item(iid: str, url: str) -> tuple[str, str]:
+    try:
+        res = await article_read(url=url, max_chars=2400)
+        if isinstance(res, dict) and str(res.get("status") or "") in ("ok", "partial"):
+            txt = _strip_urls(str(res.get("text") or "").strip())
+            if len(txt) >= 120:
+                return (iid, _truncate(txt, 1800))
+    except Exception:
+        pass
+    return (iid, "")
+
+
+async def _enrich_selected_items(selected_iids: list[str], ed_n: int, dry_run: bool) -> int:
+    if dry_run:
+        return 0
+    try:
+        avail = tools("article_read")
+    except Exception:
+        avail = []
+    if not any(["article_read" in str(t) for t in avail]):
+        return 0
+    candidates: list[tuple[str, str]] = []
+    seen: set = set()
+    for iid in selected_iids:
+        if iid in seen or iid in _enriched_texts:
+            continue
+        seen.add(iid)
+        item = state["items"].get(iid)
+        if not isinstance(item, dict):
+            continue
+        link = str(item.get("link") or "")
+        if not _is_http_url(link):
+            continue
+        cur_sum = str(_fresh_summaries.get(iid) or item.get("summary_280") or "")
+        if bool(item.get("summary_only")) or len(cur_sum) < 240:
+            candidates.append((iid, link))
+        if len(candidates) >= MAX_ENRICH_PER_EDITION:
+            break
+    if not candidates:
+        return 0
+    deck_emit(
+        f"> **Writing edition {ed_n}…** Reading full text for {len(candidates)} summary-only {'item' if len(candidates) == 1 else 'items'}…",
+        durable=False,
+        section="page.banner_md",
+    )
+    enriched_count = 0
+    idx = 0
+    while idx < len(candidates):
+        batch = candidates[idx:idx + 4]
+        results = await asyncio.gather(*[_enrich_one_item(iid, url) for iid, url in batch])
+        for iid, txt in results:
+            if txt:
+                _enriched_texts[iid] = txt
+                enriched_count += 1
+        idx += 4
+    return enriched_count
 
 
 def _previous_structure(iid_to_ref: dict) -> dict | None:
@@ -1467,158 +1689,198 @@ def _validate_text(
     return None
 
 
-def _validate_edition(raw_page: dict, model_item_by_ref: dict, ref_to_iid: dict) -> tuple[bool, dict | None, list[str], int]:
+def _validate_sentences_list(
+    raw_sents: list,
+    model_item_by_ref: dict,
+    ref_to_iid: dict,
+    prefix: str,
+) -> tuple[list[dict], list[str], list[str], int]:
+    kept: list[dict] = []
+    refs_union: list[str] = []
     findings: list[str] = []
-    total_sents = 0
-    dropped_sents = 0
-
-    raw_lead = raw_page.get("lead")
-    if not isinstance(raw_lead, dict):
-        return (False, None, ["missing lead object"], 0)
-
-    kept_lead_sents: list[dict] = []
-    lead_refs_union: list[str] = []
-    for idx, sent in enumerate(raw_lead.get("sentences") or []):
-        total_sents += 1
+    dropped = 0
+    for idx, sent in enumerate(raw_sents):
         if not isinstance(sent, dict):
-            dropped_sents += 1
-            findings.append(f"lead sentence {idx + 1} is malformed")
+            dropped += 1
+            findings.append(f"{prefix} sentence {idx + 1} is malformed")
             continue
         txt = str(sent.get("text") or "").strip()
         refs = [str(r) for r in (sent.get("refs") or []) if isinstance(r, str)]
-        err = _validate_text(txt, refs, model_item_by_ref, f"lead sentence {idx + 1}", check_initial=False)
+        err = _validate_text(txt, refs, model_item_by_ref, f"{prefix} sentence {idx + 1}", check_initial=False)
         if err is not None:
-            dropped_sents += 1
+            dropped += 1
             findings.append(err)
         else:
-            item_ids = []
+            item_ids: list[str] = []
             for r in refs:
                 iid = ref_to_iid[r]
                 if iid not in item_ids:
                     item_ids.append(iid)
-                if r not in lead_refs_union:
-                    lead_refs_union.append(r)
-            kept_lead_sents.append({"text": txt, "refs": refs, "item_ids": item_ids})
+                if r not in refs_union:
+                    refs_union.append(r)
+            kept.append({"text": txt, "refs": refs, "item_ids": item_ids})
+    return (kept, refs_union, findings, dropped)
 
+
+def _validate_lead_draft(
+    raw_lead: dict,
+    cluster: str,
+    cluster_refs: list[str],
+    model_item_by_ref: dict,
+    ref_to_iid: dict,
+) -> tuple[dict | None, list[str], int]:
+    if not isinstance(raw_lead, dict):
+        return (None, ["lead response was not an object"], 0)
+    kept_sents, refs_union, findings, dropped = _validate_sentences_list(
+        list(raw_lead.get("sentences") or []),
+        model_item_by_ref,
+        ref_to_iid,
+        "lead",
+    )
+    if not kept_sents:
+        return (None, findings or ["lead had no supported sentences"], dropped)
+    for extra_r in cluster_refs:
+        if extra_r in model_item_by_ref and extra_r not in refs_union:
+            refs_union.append(extra_r)
     lead_headline = str(raw_lead.get("headline") or "").strip()
+    if not lead_headline or _validate_text(lead_headline, refs_union, model_item_by_ref, "lead headline", check_initial=True) is not None:
+        if lead_headline:
+            hl_err = _validate_text(lead_headline, refs_union, model_item_by_ref, "lead headline", check_initial=True)
+            if hl_err:
+                findings.append(hl_err)
+        lead_headline = str(model_item_by_ref[refs_union[0]].get("title") or "Lead story")
     lead_dek = str(raw_lead.get("dek") or "").strip()
-    lead_headline_failed = False
-    if lead_refs_union:
-        hl_err = _validate_text(lead_headline, lead_refs_union, model_item_by_ref, "lead headline", check_initial=True)
-        if hl_err is not None:
-            lead_headline_failed = True
-            findings.append(hl_err)
-        if lead_dek:
-            dek_err = _validate_text(lead_dek, lead_refs_union, model_item_by_ref, "lead dek", check_initial=False)
-            if dek_err is not None:
-                lead_dek = ""
-                findings.append(dek_err)
+    if lead_dek:
+        dek_err = _validate_text(lead_dek, refs_union, model_item_by_ref, "lead dek", check_initial=False)
+        if dek_err is not None:
+            lead_dek = ""
+            findings.append(dek_err)
+    item_ids: list[str] = []
+    for r in refs_union:
+        iid = ref_to_iid[r]
+        if iid not in item_ids:
+            item_ids.append(iid)
+    return (
+        {
+            "cluster": cluster,
+            "headline": lead_headline,
+            "dek": lead_dek,
+            "sentences": kept_sents,
+            "item_ids": item_ids,
+        },
+        findings,
+        dropped,
+    )
 
-    kept_stories: list[dict] = []
-    for s_idx, st in enumerate(raw_page.get("stories") or []):
-        if not isinstance(st, dict):
-            continue
-        st_kept_sents: list[dict] = []
-        st_refs_union: list[str] = []
-        for idx, sent in enumerate(st.get("sentences") or []):
-            total_sents += 1
-            if not isinstance(sent, dict):
-                dropped_sents += 1
-                findings.append(f"story {s_idx + 1} sentence {idx + 1} is malformed")
-                continue
-            txt = str(sent.get("text") or "").strip()
-            refs = [str(r) for r in (sent.get("refs") or []) if isinstance(r, str)]
-            err = _validate_text(
-                txt,
-                refs,
-                model_item_by_ref,
-                f"story {s_idx + 1} sentence {idx + 1}",
-                check_initial=False,
-            )
-            if err is not None:
-                dropped_sents += 1
-                findings.append(err)
-            else:
-                item_ids = []
-                for r in refs:
-                    iid = ref_to_iid[r]
-                    if iid not in item_ids:
-                        item_ids.append(iid)
-                    if r not in st_refs_union:
-                        st_refs_union.append(r)
-                st_kept_sents.append({"text": txt, "refs": refs, "item_ids": item_ids})
-        if not st_kept_sents:
-            continue
-        for extra_r in st.get("items") or []:
-            if isinstance(extra_r, str) and extra_r in model_item_by_ref and extra_r not in st_refs_union:
-                st_refs_union.append(extra_r)
-        st_hl = str(st.get("headline") or "").strip()
-        if _validate_text(st_hl, st_refs_union, model_item_by_ref, f"story {s_idx + 1} headline", check_initial=True) is not None:
-            st_hl = str(model_item_by_ref[st_refs_union[0]].get("title") or "Story")
-        st_iids: list[str] = []
-        for r in st_refs_union:
-            iid = ref_to_iid[r]
-            if iid not in st_iids:
-                st_iids.append(iid)
-        kept_stories.append({
-            "cluster": str(st.get("cluster") or ""),
+
+def _validate_story_draft(
+    raw_story: dict,
+    cluster: str,
+    cluster_refs: list[str],
+    story_num: int,
+    model_item_by_ref: dict,
+    ref_to_iid: dict,
+) -> tuple[dict | None, list[str], int]:
+    if not isinstance(raw_story, dict):
+        return (None, [f"story {story_num} response was not an object"], 0)
+    kept_sents, refs_union, findings, dropped = _validate_sentences_list(
+        list(raw_story.get("sentences") or []),
+        model_item_by_ref,
+        ref_to_iid,
+        f"story {story_num}",
+    )
+    if not kept_sents:
+        return (None, findings or [f"story {story_num} had no supported sentences"], dropped)
+    for extra_r in cluster_refs:
+        if extra_r in model_item_by_ref and extra_r not in refs_union:
+            refs_union.append(extra_r)
+    st_hl = str(raw_story.get("headline") or "").strip()
+    if not st_hl or _validate_text(st_hl, refs_union, model_item_by_ref, f"story {story_num} headline", check_initial=True) is not None:
+        if st_hl:
+            hl_err = _validate_text(st_hl, refs_union, model_item_by_ref, f"story {story_num} headline", check_initial=True)
+            if hl_err:
+                findings.append(hl_err)
+        st_hl = str(model_item_by_ref[refs_union[0]].get("title") or "Story")
+    item_ids: list[str] = []
+    for r in refs_union:
+        iid = ref_to_iid[r]
+        if iid not in item_ids:
+            item_ids.append(iid)
+    return (
+        {
+            "cluster": cluster,
             "headline": st_hl,
-            "sentences": st_kept_sents,
-            "item_ids": st_iids,
-        })
+            "sentences": kept_sents,
+            "item_ids": item_ids,
+        },
+        findings,
+        dropped,
+    )
 
-    kept_briefs: list[dict] = []
-    for b_idx, br in enumerate(raw_page.get("briefs") or []):
-        total_sents += 1
+
+def _validate_briefs_draft(
+    raw_briefs: list,
+    model_item_by_ref: dict,
+    ref_to_iid: dict,
+) -> tuple[list[dict], list[str], int]:
+    kept: list[dict] = []
+    findings: list[str] = []
+    dropped = 0
+    for b_idx, br in enumerate(raw_briefs):
         if not isinstance(br, dict):
-            dropped_sents += 1
+            dropped += 1
             findings.append(f"brief {b_idx + 1} is malformed")
             continue
         txt = str(br.get("text") or "").strip()
         refs = [str(r) for r in (br.get("refs") or []) if isinstance(r, str)]
         err = _validate_text(txt, refs, model_item_by_ref, f"brief {b_idx + 1}", check_initial=False)
         if err is not None:
-            dropped_sents += 1
+            dropped += 1
             findings.append(err)
         else:
-            item_ids = []
+            item_ids: list[str] = []
             for r in refs:
                 iid = ref_to_iid[r]
                 if iid not in item_ids:
                     item_ids.append(iid)
-            kept_briefs.append({"text": txt, "refs": refs, "item_ids": item_ids})
+            kept.append({"text": txt, "refs": refs, "item_ids": item_ids})
+    return (kept, findings, dropped)
 
-    if dropped_sents > 0:
-        deck_metric("front_page.dropped", dropped_sents)
 
-    rejected = (
-        len(kept_lead_sents) == 0
-        or lead_headline_failed
-        or total_sents == 0
-        or (dropped_sents * 100) > (total_sents * 30)
-    )
-    if rejected:
-        return (False, None, findings, dropped_sents)
-
-    lead_iids: list[str] = []
-    for r in lead_refs_union:
-        iid = ref_to_iid[r]
-        if iid not in lead_iids:
-            lead_iids.append(iid)
-
-    cleaned = {
+def _build_grounded_fallback_digest(model_items: list[dict], ref_to_iid: dict) -> dict:
+    """Build a 100%-grounded digest directly from verified feed titles/summaries so a
+    validator rejection on a brand-new deck never leaves the front page empty."""
+    top = model_items[0]
+    lead_iid = ref_to_iid[top["ref"]]
+    lead_sent = f"{top['source']} reports: {top['title']}."
+    stories: list[dict] = []
+    for it in model_items[1:5]:
+        iid = ref_to_iid[it["ref"]]
+        stories.append({
+            "cluster": f"digest-{it['ref']}",
+            "headline": it["title"],
+            "sentences": [{"text": f"{it['source']} covers: {it['title']}.", "refs": [it["ref"]], "item_ids": [iid]}],
+            "item_ids": [iid],
+        })
+    briefs: list[dict] = []
+    for it in model_items[5:11]:
+        iid = ref_to_iid[it["ref"]]
+        briefs.append({
+            "text": f"{it['source']}: {it['title']}",
+            "refs": [it["ref"]],
+            "item_ids": [iid],
+        })
+    return {
         "lead": {
-            "cluster": str(raw_lead.get("cluster") or ""),
-            "headline": lead_headline,
-            "dek": lead_dek,
-            "sentences": kept_lead_sents,
-            "item_ids": lead_iids,
+            "cluster": f"digest-{top['ref']}",
+            "headline": top["title"],
+            "dek": "",
+            "sentences": [{"text": lead_sent, "refs": [top["ref"]], "item_ids": [lead_iid]}],
+            "item_ids": [lead_iid],
         },
-        "stories": kept_stories,
-        "briefs": kept_briefs,
-        "withheld": dropped_sents,
+        "stories": stories,
+        "briefs": briefs,
     }
-    return (True, cleaned, findings, dropped_sents)
 
 
 # ---------------------------------------------------------------------------
@@ -1836,7 +2098,57 @@ def _emit_aux_sections(now: float, durable: bool) -> None:
     deck_emit(_build_config_payload(), durable=durable, section="config")
 
 
-def _fallback_banner(reason: str, now: float, next_try: float | None = None, budget: bool = False) -> str:
+def _build_empty_page_payload(banner_md: str = "") -> dict:
+    feed_count = len(state["config"]["feeds"])
+    if feed_count == 0:
+        return {
+            "banner_md": banner_md,
+            "masthead_md": f"## {_escape_md(DECK_TITLE)}\n_Open **Settings** to add your RSS feeds or import an OPML file._",
+            "lead_md": "_Add one or more feeds in **Settings** and your first edition will begin streaming here._",
+            "stories_md": "_Stories will stream in here as soon as your feeds are added._",
+            "briefs_md": "",
+        }
+    return {
+        "banner_md": banner_md,
+        "masthead_md": f"## {_escape_md(DECK_TITLE)}\n_Preparing your first edition from {feed_count} {'feed' if feed_count == 1 else 'feeds'}…_",
+        "lead_md": "_Your first edition is being written…_",
+        "stories_md": "_Stories will appear here one by one as they are written…_",
+        "briefs_md": "",
+    }
+
+
+def _ensure_page_present(durable: bool = True) -> None:
+    snap = deck_last_snapshot()
+    if isinstance(snap, dict) and isinstance(snap.get("page"), dict):
+        pg = snap["page"]
+        if all([(k in pg) for k in ("banner_md", "masthead_md", "lead_md", "stories_md", "briefs_md")]):
+            return
+    if state.get("edition") is None:
+        deck_emit(_build_empty_page_payload(), durable=durable, section="page")
+
+
+def _format_findings_md(findings: list[str], dropped: int) -> str:
+    if not findings:
+        return ""
+    shown = [f.strip() for f in findings if f and str(f).strip()][:4]
+    if not shown:
+        return ""
+    extra = len(findings) - len(shown)
+    tail = f" (+{extra} more)" if extra > 0 else ""
+    joined = "; ".join([_escape_md(_truncate(f, 120)) for f in shown])
+    if dropped > 0:
+        noun = "sentence" if dropped == 1 else "sentences"
+        return f"> **Grounding check** ({dropped} {noun} withheld — partial edition published): {joined}{tail}"
+    return f"> **Grounding check** ({len(findings)} {'note' if len(findings) == 1 else 'notes'}): {joined}{tail}"
+
+
+def _fallback_banner(
+    reason: str,
+    now: float,
+    next_try: float | None = None,
+    budget: bool = False,
+    findings: list[str] | None = None,
+) -> str:
     ed = state.get("edition")
     new_n = len(state["pending"])
     if budget:
@@ -1852,15 +2164,20 @@ def _fallback_banner(reason: str, now: float, next_try: float | None = None, bud
             "Next edition after midnight, or raise the cap in Settings."
         )
     nxt_part = f" Next try {_ts_to_hhmm(next_try)}." if next_try and next_try > now else ""
+    findings_part = ""
+    if findings:
+        shown = [str(f).strip() for f in findings if f][:3]
+        if shown:
+            findings_part = " Findings: " + "; ".join([_escape_md(_truncate(f, 100)) for f in shown]) + "."
     if isinstance(ed, dict):
         return (
             f"> **Couldn't write a new edition** ({_escape_md(reason)}). "
             f"Showing edition {ed['n']} from {_ts_to_hhmm(float(ed['at_ts']))} "
-            f"and {new_n} new items.{nxt_part}"
+            f"and {new_n} new items.{nxt_part}{findings_part}"
         )
     return (
         f"> **Couldn't write a new edition** ({_escape_md(reason)}). "
-        f"{new_n} new items are listed in Also in your feeds.{nxt_part}"
+        f"{new_n} new items are listed in Also in your feeds.{nxt_part}{findings_part}"
     )
 
 
@@ -1929,84 +2246,663 @@ def _assign_story_id(raw_cluster: str, next_n: int, item_ids: list[str], prev_id
     return (sid, True)
 
 
-async def _generate_edition(now: float, force: bool) -> dict:
+def _heuristic_plan(model_items: list[dict], prev_struct: dict | None) -> dict:
+    """Deterministic fallback plan when the planning call times out on a large batch."""
+    lead_cluster = "new-1"
+    if isinstance(prev_struct, dict) and isinstance(prev_struct.get("lead"), dict):
+        pc = str(prev_struct["lead"].get("cluster") or "")
+        if pc:
+            lead_cluster = pc
+    lead_item = model_items[0]
+    stories: list[dict] = []
+    for idx, it in enumerate(model_items[1:1 + min(6, MAX_STORIES_PER_EDITION)]):
+        stories.append({
+            "cluster": f"new-{idx + 2}",
+            "topic": _truncate(str(it.get("title") or "Story"), 80),
+            "refs": [it["ref"]],
+        })
+    briefs = [it["ref"] for it in model_items[7:7 + MAX_BRIEFS_PER_EDITION]]
+    return {
+        "lead": {
+            "cluster": lead_cluster,
+            "topic": _truncate(str(lead_item.get("title") or "Lead"), 80),
+            "refs": [lead_item["ref"]],
+        },
+        "stories": stories,
+        "briefs": briefs,
+        "skipped": [],
+    }
+
+
+def _reconstruct_model_map(ref_to_iid: dict) -> dict:
+    fby = _feed_cfg_by_id()
+    out: dict = {}
+    for ref, iid in ref_to_iid.items():
+        item = state["items"].get(iid)
+        if not isinstance(item, dict):
+            continue
+        feeds_list = item.get("feeds") or []
+        primary_source = str(feeds_list[0]["name"]) if feeds_list else "Feed"
+        also_sources = [str(f["name"]) for f in feeds_list[1:] if f.get("name")]
+        best_w = "normal"
+        for fid in item.get("feed") or []:
+            w = str((fby.get(fid) or {}).get("weight") or "normal")
+            if w == "more":
+                best_w = "more"
+                break
+            if w == "less" and best_w == "normal":
+                best_w = "less"
+        out[ref] = {
+            "ref": ref,
+            "source": primary_source,
+            "title": _strip_urls(str(item.get("title") or "")),
+            "summary": _item_summary_text(iid, item, 1800),
+            "published": item.get("published") or item.get("first_seen") or "",
+            "also": also_sources,
+            "weight": best_w,
+            "summary_only": bool(item.get("summary_only")) and (iid not in _enriched_texts),
+        }
+    return out
+
+
+def _render_lead_section_md(
+    lead_obj: dict,
+    lead_id: str,
+    next_n: int,
+    lead_is_new: bool,
+    lead_updated: bool,
+    withheld: int,
+    writing: bool = False,
+) -> str:
+    lead_sources = _unique_feed_names(lead_obj["item_ids"])
+    lead_tag = "**NEW** · " if lead_is_new else ("**UPDATED** · " if lead_updated else "")
+    lead_lines = [
+        f"**LEAD · {max(1, len(lead_sources))} {'source' if len(lead_sources) == 1 else 'sources'}**",
+        f"### {_escape_md(lead_obj['headline'])}",
+    ]
+    if lead_obj.get("dek"):
+        lead_lines.append(f"_{_escape_md(lead_obj['dek'])}_")
+    lead_lines.append(_render_sentences_md(lead_obj["sentences"]))
+    if lead_sources:
+        lead_lines.append(f"{lead_tag}Covered by {_escape_md(', '.join(lead_sources))}")
+    lead_lines.append(f"[Ask about this](theuth://decks/{DECK_ID}/stories/{lead_id}@{next_n})")
+    if writing:
+        lead_lines.append("---\n_Streaming remaining sections…_")
+    elif withheld > 0:
+        noun = "sentence" if withheld == 1 else "sentences"
+        lead_lines.append(f"---\n_{withheld} {noun} withheld (unsupported) · every link opens the original item_")
+    else:
+        lead_lines.append("---\n_Every link opens the original item._")
+    return "\n\n".join(lead_lines)
+
+
+def _render_stories_section_md(stories: list[dict], next_n: int, writing: bool = False, remaining: int = 0) -> str:
+    story_blocks: list[str] = []
+    for st in stories:
+        s_sources = _unique_feed_names(st["item_ids"])
+        tag = "**NEW** · " if st.get("is_new") else ("**UPDATED** · " if st.get("is_updated") else "")
+        s_count = max(1, len(s_sources))
+        header = f"{tag}{s_count} {'source' if s_count == 1 else 'sources'}"
+        sid = str(st.get("id") or st.get("cluster") or "st-0000000000")
+        block = "\n\n".join([
+            header,
+            f"### {_escape_md(st['headline'])}",
+            _render_sentences_md(st["sentences"]),
+            f"[Ask about this](theuth://decks/{DECK_ID}/stories/{sid}@{next_n})",
+        ])
+        story_blocks.append(block)
+    if writing and remaining > 0:
+        story_blocks.append(f"_Writing {remaining} more {'story' if remaining == 1 else 'stories'}…_")
+    if story_blocks:
+        return "\n\n---\n\n".join(story_blocks)
+    if writing:
+        return "_Drafting stories…_"
+    return "_No additional clustered stories in this edition._"
+
+
+def _render_briefs_section_md(briefs: list[dict]) -> str:
+    brief_lines: list[str] = ["#### Briefs"]
+    for br in briefs:
+        chips = [_source_chip_md(iid) for iid in br["item_ids"]]
+        chips = [c for c in chips if c]
+        ask = f" [Ask about this](theuth://decks/{DECK_ID}/items/{br['item_ids'][0]})" if br["item_ids"] else ""
+        chip_str = (" " + " ".join(chips)) if chips else ""
+        brief_lines.append(f"- {_escape_md(br['text'])}{chip_str}{ask}")
+    return "\n".join(brief_lines) if len(brief_lines) > 1 else ""
+
+
+def _begin_draft(now: float) -> dict | None:
     model_items, ref_to_iid, iid_to_ref = _select_model_items(now)
     if not model_items:
-        return {"status": "no_items"}
-    model_item_by_ref = {it["ref"]: it for it in model_items}
-    prev_struct = _previous_structure(iid_to_ref)
-    cfg = state["config"]
-    cap_per_ed = float(cfg["limits"].get("usd_per_edition") or 0.05)
+        return None
+    prev_ed = state.get("edition")
+    next_n = (int(prev_ed["n"]) if isinstance(prev_ed, dict) and prev_ed.get("n") else 0) + 1
     spend_before = float(_refresh_spend()["usd"])
+    draft = {
+        "n": next_n,
+        "started_at": now,
+        "spend_before": spend_before,
+        "phase": "plan",
+        "ref_to_iid": ref_to_iid,
+        "iid_to_ref": iid_to_ref,
+        "plan": None,
+        "story_idx": 0,
+        "lead": None,
+        "stories": [],
+        "briefs": [],
+        "findings": [],
+        "dropped": 0,
+        "provider_errors": [],
+        "budget_hit": False,
+        "used_digest_fallback": False,
+        "done_steps": 0,
+        "total_steps": 1,
+    }
+    state["draft"] = draft
+    return draft
 
-    validated = None
-    last_reason = ""
-    findings: list[str] = []
+
+def _remaining_edition_budget(draft: dict) -> float:
+    cap_per_ed = float(state["config"]["limits"].get("usd_per_edition") or 0.05)
+    sp = _refresh_spend()
+    spent = max(0.0, float(sp["usd"]) - float(draft.get("spend_before") or 0.0))
+    return max(0.01, cap_per_ed - spent)
+
+
+async def _run_plan_phase(draft: dict, now: float, dry_run: bool) -> str:
+    cfg = state["config"]
+    model_name = str(cfg.get("model") or "default")
+    ref_to_iid = draft["ref_to_iid"]
+    iid_to_ref = draft["iid_to_ref"]
+    model_item_by_ref = _reconstruct_model_map(ref_to_iid)
+    model_items = [model_item_by_ref[r] for r in sorted(model_item_by_ref.keys(), key=lambda x: int(x[1:]) if x.startswith("i") and x[1:].isdigit() else 999999)]
+    if not model_items:
+        state["draft"] = None
+        return "no_items"
+
+    prev_struct = _previous_structure(iid_to_ref)
+    ed_n = int(draft["n"])
+    deck_emit(
+        f"> **Writing edition {ed_n}…** Planning lead & stories from {len(model_items)} items (model: {_escape_md(model_name)})…",
+        durable=False,
+        section="page.banner_md",
+    )
+
+    # Small windows (<= 2 items) skip planning call and write lead/stories directly.
+    plan = None
+    if len(model_items) <= 2:
+        plan = _heuristic_plan(model_items, prev_struct)
+    else:
+        for attempt, cap_items in ((1, 120), (2, 45)):
+            compact = _compact_plan_items(model_items, limit=cap_items)
+            est_toks = int(len(json.dumps(compact)) / 3.6) + 400
+            t_secs = _compute_invoke_timeout(len(compact), est_toks, "plan")
+            if attempt == 2:
+                t_secs = min(240, int(t_secs * 1.35))
+            t0 = _now_ts()
+            try:
+                raw_plan = await invoke(
+                    PLAN_INSTRUCTION,
+                    schema=PLAN_SCHEMA,
+                    model=cfg.get("model") or None,
+                    effort="low",
+                    budget={"usd": _remaining_edition_budget(draft), "calls": 2},
+                    timeout_secs=t_secs,
+                    brief=cfg.get("brief") or "",
+                    previous=prev_struct,
+                    items=compact,
+                )
+                _record_invoke_latency(_now_ts() - t0)
+                if isinstance(raw_plan, dict) and isinstance(raw_plan.get("lead"), dict):
+                    plan = raw_plan
+                    break
+            except Exception as exc:
+                err_msg = str(exc)
+                if "daily budget" in err_msg.lower() or "budget reached" in err_msg.lower():
+                    draft["budget_hit"] = True
+                    draft["provider_errors"].append(err_msg)
+                    return "budget"
+                short_err = err_msg.replace("InvokeError:", "").strip() or "model error"
+                draft["provider_errors"].append(_truncate(short_err, 120))
+                if attempt == 1 and ("timed out" in short_err.lower() or "timeout" in short_err.lower()) and len(model_items) > 45:
+                    deck_emit(
+                        f"> **Writing edition {ed_n}…** Plan timed out on {len(compact)} items — retrying with top 45 items…",
+                        durable=False,
+                        section="page.banner_md",
+                    )
+                    continue
+                break
+
+    # Sanitize plan refs and fall back to heuristic clustering if planning failed.
+    valid_refs = set(model_item_by_ref.keys())
+    clean_plan: dict | None = None
+    if isinstance(plan, dict) and isinstance(plan.get("lead"), dict):
+        lead_refs = [str(r) for r in (plan["lead"].get("refs") or []) if isinstance(r, str) and r in valid_refs]
+        if lead_refs:
+            used_refs = set(lead_refs)
+            clean_stories: list[dict] = []
+            for st in (plan.get("stories") or [])[:MAX_STORIES_PER_EDITION]:
+                if not isinstance(st, dict):
+                    continue
+                srefs = [str(r) for r in (st.get("refs") or []) if isinstance(r, str) and r in valid_refs and r not in used_refs]
+                if not srefs:
+                    continue
+                for r in srefs:
+                    used_refs.add(r)
+                clean_stories.append({
+                    "cluster": str(st.get("cluster") or f"new-{len(clean_stories) + 2}"),
+                    "topic": _truncate(str(st.get("topic") or model_item_by_ref[srefs[0]]["title"]), 100),
+                    "refs": srefs[:6],
+                })
+            clean_briefs: list[str] = []
+            for r in (plan.get("briefs") or [])[:MAX_BRIEFS_PER_EDITION]:
+                if isinstance(r, str) and r in valid_refs and r not in used_refs:
+                    used_refs.add(r)
+                    clean_briefs.append(r)
+            clean_plan = {
+                "lead": {
+                    "cluster": str(plan["lead"].get("cluster") or "new-1"),
+                    "topic": _truncate(str(plan["lead"].get("topic") or model_item_by_ref[lead_refs[0]]["title"]), 100),
+                    "refs": lead_refs[:8],
+                },
+                "stories": clean_stories,
+                "briefs": clean_briefs,
+            }
+
+    final_plan: dict = clean_plan if isinstance(clean_plan, dict) else _heuristic_plan(model_items, prev_struct)
+    draft["plan"] = final_plan
+    plan_lead: dict = final_plan["lead"]
+    plan_stories: list[dict] = list(final_plan.get("stories") or [])
+    plan_briefs: list[str] = [str(r) for r in (final_plan.get("briefs") or [])]
+    total_steps = 1 + len(plan_stories) + (1 if plan_briefs else 0)
+    draft["total_steps"] = max(1, total_steps)
+    draft["done_steps"] = 0
+
+    # Enrich summary-only selected items before drafting stories so both writer and validator have full text.
+    selected_refs: list[str] = [str(r) for r in (plan_lead.get("refs") or [])]
+    for st in plan_stories:
+        for r in (st.get("refs") or []):
+            selected_refs.append(str(r))
+    selected_refs.extend(plan_briefs)
+    selected_iids = [ref_to_iid[r] for r in selected_refs if r in ref_to_iid]
+    await _enrich_selected_items(selected_iids, ed_n, dry_run)
+
+    draft["phase"] = "lead"
+    return "continue"
+
+
+async def _run_lead_phase(draft: dict, now: float) -> str:
+    cfg = state["config"]
+    ed_n = int(draft["n"])
+    plan = draft["plan"]
+    ref_to_iid = draft["ref_to_iid"]
+    model_item_by_ref = _reconstruct_model_map(ref_to_iid)
+    lead_plan = plan["lead"]
+    lead_refs = list(lead_plan["refs"])
+    cluster_items = _cluster_items_for_refs(lead_refs, ref_to_iid, model_item_by_ref, max_summary=1800)
+    if not cluster_items:
+        draft["phase"] = "story"
+        draft["story_idx"] = 0
+        return "continue"
+
+    total_steps = int(draft["total_steps"])
+    topic_label = _truncate(str(lead_plan.get("topic") or cluster_items[0]["title"]), 64)
+    deck_emit(
+        f"> **Writing edition {ed_n}…** Drafting lead story: _{_escape_md(topic_label)}_ (0 of {total_steps} done)…",
+        durable=False,
+        section="page.banner_md",
+    )
+
+    est_toks = int(len(json.dumps(cluster_items)) / 3.6) + 350
+    t_secs = _compute_invoke_timeout(len(cluster_items), est_toks, "lead")
+    lead_findings: list[str] = []
+    lead_obj = None
+    lead_dropped = 0
 
     for attempt in (1, 2):
-        instr = INSTRUCTION
-        if attempt == 2 and findings:
+        instr = LEAD_INSTRUCTION
+        if attempt == 2 and lead_findings:
             instr = (
-                INSTRUCTION
-                + "\n\nThe previous draft was rejected by the grounding validator for these reasons:\n- "
-                + "\n- ".join(findings[:8])
-                + "\nRewrite cleanly using ONLY facts, names, and numbers present in the cited items."
+                LEAD_INSTRUCTION
+                + "\n\nThe previous lead draft had ungrounded claims:\n- "
+                + "\n- ".join(lead_findings[:6])
+                + "\nRewrite cleanly using ONLY facts, names, and numbers verbatim in the cited items."
             )
-        budget_share = cap_per_ed if attempt == 1 else max(0.01, cap_per_ed * 0.5)
+        t0 = _now_ts()
         try:
-            raw_page = await invoke(
+            raw_lead = await invoke(
                 instr,
-                schema=EDITION_SCHEMA,
+                schema=LEAD_SCHEMA,
                 model=cfg.get("model") or None,
-                budget={"usd": budget_share, "calls": 2},
-                timeout_secs=90,
+                effort="low",
+                budget={"usd": _remaining_edition_budget(draft), "calls": 2},
+                timeout_secs=t_secs,
                 brief=cfg.get("brief") or "",
-                previous=prev_struct,
-                items=model_items,
+                cluster=lead_plan.get("cluster") or "new-1",
+                items=cluster_items,
             )
+            _record_invoke_latency(_now_ts() - t0)
         except Exception as exc:
             err_msg = str(exc)
             if "daily budget" in err_msg.lower() or "budget reached" in err_msg.lower():
-                _refresh_spend()
-                banner = _fallback_banner(err_msg, now, budget=True)
-                deck_emit(banner, durable=False, section="page.banner_md")
-                _emit_aux_sections(now, durable=False)
-                return {"status": "budget_reached", "error": err_msg}
-            last_reason = err_msg.replace("InvokeError:", "").strip() or "model error"
-            if len(last_reason) > 120:
-                last_reason = last_reason[:120]
-            mf_count = int(state["model_fail"].get("count") or 0) + 1
-            mf_next = now + float(min((2 ** mf_count) * 600, 7200))
-            state["model_fail"] = {"count": mf_count, "next_try_at": mf_next, "last_reason": last_reason}
-            banner = _fallback_banner(last_reason, now, next_try=mf_next)
-            deck_emit(banner, durable=False, section="page.banner_md")
-            _emit_aux_sections(now, durable=False)
-            return {"status": "fallback", "reason": last_reason}
-
-        if not isinstance(raw_page, dict):
-            findings = ["model did not return a JSON object"]
-            last_reason = "unsupported claims"
-            continue
-
-        ok, cleaned, val_findings, _ = _validate_edition(raw_page, model_item_by_ref, ref_to_iid)
-        if ok and cleaned is not None:
-            validated = cleaned
+                draft["budget_hit"] = True
+                draft["provider_errors"].append(err_msg)
+                return "budget"
+            short_err = err_msg.replace("InvokeError:", "").strip() or "model error"
+            draft["provider_errors"].append(_truncate(short_err, 120))
+            # If both plan and lead hit provider error, abort immediately as model-down fallback!
+            if len(draft["provider_errors"]) >= 2:
+                return "provider_down"
             break
-        findings = val_findings
-        last_reason = "unsupported claims"
 
-    if validated is None:
-        mf_count = int(state["model_fail"].get("count") or 0) + 1
-        mf_next = now + float(min((2 ** mf_count) * 600, 7200))
-        state["model_fail"] = {"count": mf_count, "next_try_at": mf_next, "last_reason": last_reason or "unsupported claims"}
-        banner = _fallback_banner(last_reason or "unsupported claims", now, next_try=mf_next)
+        cand, fnds, drp = _validate_lead_draft(
+            raw_lead,
+            str(lead_plan.get("cluster") or "new-1"),
+            lead_refs,
+            model_item_by_ref,
+            ref_to_iid,
+        )
+        lead_dropped = drp
+        lead_findings = fnds
+        if cand is not None:
+            lead_obj = cand
+            break
+
+    if lead_findings:
+        draft["findings"].extend(lead_findings)
+    draft["dropped"] = int(draft.get("dropped") or 0) + lead_dropped
+    draft["done_steps"] = int(draft.get("done_steps") or 0) + 1
+
+    if lead_obj is not None:
+        draft["lead"] = lead_obj
+        # Stream masthead & lead onto the page IMMEDIATELY!
+        model_name = str(cfg.get("model") or "default")
+        draft_masthead = (
+            f"## {_escape_md(DECK_TITLE)}\n"
+            f"**Edition {ed_n}** · {_ts_to_hhmm(now)} · writing… · "
+            f"{len(cfg['feeds'])} feeds · {_escape_md(model_name)}"
+        )
+        preview_lead_id = "st-" + _sha256_hex(DECK_ID + "\n" + str(ed_n) + "\n" + "\n".join(sorted(lead_obj["item_ids"])))[:10]
+        draft_lead_md = _render_lead_section_md(
+            lead_obj,
+            preview_lead_id,
+            ed_n,
+            True,
+            False,
+            int(draft["dropped"]),
+            writing=True,
+        )
+        deck_emit(draft_masthead, durable=False, section="page.masthead_md")
+        deck_emit(draft_lead_md, durable=False, section="page.lead_md")
+        stories_total = len(plan["stories"])
+        if stories_total > 0:
+            next_topic = _truncate(str(plan["stories"][0].get("topic") or "story 1"), 60)
+            deck_emit(
+                f"> **Writing edition {ed_n}…** Lead ready · writing story 1 of {stories_total}: _{_escape_md(next_topic)}_ ({draft['done_steps']} of {total_steps} done)…",
+                durable=False,
+                section="page.banner_md",
+            )
+    elif len(draft["provider_errors"]) >= 1 and not plan["stories"] and not plan["briefs"]:
+        return "provider_down"
+
+    draft["phase"] = "story" if plan["stories"] else ("briefs" if plan["briefs"] else "finalize")
+    draft["story_idx"] = 0
+    return "continue"
+
+
+async def _run_story_phase(draft: dict, now: float) -> str:
+    cfg = state["config"]
+    ed_n = int(draft["n"])
+    plan = draft["plan"]
+    stories_plan = plan["stories"]
+    idx = int(draft.get("story_idx") or 0)
+    if idx >= len(stories_plan):
+        draft["phase"] = "briefs" if plan["briefs"] else "finalize"
+        return "continue"
+
+    st_plan = stories_plan[idx]
+    ref_to_iid = draft["ref_to_iid"]
+    model_item_by_ref = _reconstruct_model_map(ref_to_iid)
+    st_refs = list(st_plan["refs"])
+    cluster_items = _cluster_items_for_refs(st_refs, ref_to_iid, model_item_by_ref, max_summary=1600)
+    total_steps = int(draft["total_steps"])
+
+    if cluster_items:
+        topic_label = _truncate(str(st_plan.get("topic") or cluster_items[0]["title"]), 64)
+        deck_emit(
+            f"> **Writing edition {ed_n}…** Writing story {idx + 1} of {len(stories_plan)}: _{_escape_md(topic_label)}_ ({draft['done_steps']} of {total_steps} done)…",
+            durable=False,
+            section="page.banner_md",
+        )
+        est_toks = int(len(json.dumps(cluster_items)) / 3.6) + 300
+        t_secs = _compute_invoke_timeout(len(cluster_items), est_toks, "story")
+        st_findings: list[str] = []
+        st_obj = None
+        st_dropped = 0
+        for attempt in (1, 2):
+            instr = STORY_INSTRUCTION
+            if attempt == 2 and st_findings:
+                instr = (
+                    STORY_INSTRUCTION
+                    + "\n\nThe previous story draft had ungrounded claims:\n- "
+                    + "\n- ".join(st_findings[:4])
+                    + "\nRewrite cleanly using ONLY facts, names, and numbers verbatim in the cited items."
+                )
+            t0 = _now_ts()
+            try:
+                raw_st = await invoke(
+                    instr,
+                    schema=STORY_SCHEMA,
+                    model=cfg.get("model") or None,
+                    effort="low",
+                    budget={"usd": _remaining_edition_budget(draft), "calls": 2},
+                    timeout_secs=t_secs,
+                    brief=cfg.get("brief") or "",
+                    cluster=st_plan.get("cluster") or f"new-{idx + 2}",
+                    items=cluster_items,
+                )
+                _record_invoke_latency(_now_ts() - t0)
+            except Exception as exc:
+                err_msg = str(exc)
+                if "daily budget" in err_msg.lower() or "budget reached" in err_msg.lower():
+                    draft["budget_hit"] = True
+                    draft["provider_errors"].append(err_msg)
+                    draft["phase"] = "finalize"
+                    return "continue"
+                short_err = _truncate(err_msg.replace("InvokeError:", "").strip() or "model error", 100)
+                draft["provider_errors"].append(short_err)
+                st_findings.append(f"story {idx + 1} skipped ({short_err})")
+                # If nothing has succeeded yet and 2+ consecutive provider errors occurred, stop early.
+                if draft["lead"] is None and not draft["stories"] and len(draft["provider_errors"]) >= 2:
+                    return "provider_down"
+                break
+
+            cand, fnds, drp = _validate_story_draft(
+                raw_st,
+                str(st_plan.get("cluster") or f"new-{idx + 2}"),
+                st_refs,
+                idx + 1,
+                model_item_by_ref,
+                ref_to_iid,
+            )
+            st_dropped = drp
+            st_findings = fnds
+            if cand is not None:
+                st_obj = cand
+                break
+
+        if st_findings:
+            draft["findings"].extend(st_findings)
+        draft["dropped"] = int(draft.get("dropped") or 0) + st_dropped
+        if st_obj is not None:
+            preview_id = "st-" + _sha256_hex(DECK_ID + "\n" + str(ed_n) + "\n" + "\n".join(sorted(st_obj["item_ids"])))[:10]
+            st_obj["id"] = preview_id
+            st_obj["is_new"] = True
+            st_obj["is_updated"] = False
+            draft["stories"].append(st_obj)
+            # Stream updated Stories section IMMEDIATELY!
+            remaining = max(0, len(stories_plan) - (idx + 1))
+            deck_emit(
+                _render_stories_section_md(draft["stories"], ed_n, writing=True, remaining=remaining),
+                durable=False,
+                section="page.stories_md",
+            )
+
+    draft["done_steps"] = int(draft.get("done_steps") or 0) + 1
+    draft["story_idx"] = idx + 1
+    if draft["story_idx"] >= len(stories_plan):
+        draft["phase"] = "briefs" if plan["briefs"] else "finalize"
+    return "continue"
+
+
+async def _run_briefs_phase(draft: dict, now: float) -> str:
+    cfg = state["config"]
+    ed_n = int(draft["n"])
+    plan = draft["plan"]
+    brief_refs = list(plan.get("briefs") or [])
+    if not brief_refs:
+        draft["phase"] = "finalize"
+        return "continue"
+
+    ref_to_iid = draft["ref_to_iid"]
+    model_item_by_ref = _reconstruct_model_map(ref_to_iid)
+    brief_items = _cluster_items_for_refs(brief_refs, ref_to_iid, model_item_by_ref, max_summary=800)
+    if brief_items:
+        total_steps = int(draft["total_steps"])
+        deck_emit(
+            f"> **Writing edition {ed_n}…** Writing briefs ({draft['done_steps']} of {total_steps} done)…",
+            durable=False,
+            section="page.banner_md",
+        )
+        est_toks = int(len(json.dumps(brief_items)) / 3.6) + 300
+        t_secs = _compute_invoke_timeout(len(brief_items), est_toks, "briefs")
+        t0 = _now_ts()
+        try:
+            raw_br = await invoke(
+                BRIEFS_INSTRUCTION,
+                schema=BRIEFS_SCHEMA,
+                model=cfg.get("model") or None,
+                effort="low",
+                budget={"usd": _remaining_edition_budget(draft), "calls": 2},
+                timeout_secs=t_secs,
+                brief=cfg.get("brief") or "",
+                items=brief_items,
+            )
+            _record_invoke_latency(_now_ts() - t0)
+            if isinstance(raw_br, dict):
+                kept_br, br_findings, br_dropped = _validate_briefs_draft(
+                    list(raw_br.get("briefs") or []),
+                    model_item_by_ref,
+                    ref_to_iid,
+                )
+                draft["briefs"] = kept_br
+                if br_findings:
+                    draft["findings"].extend(br_findings)
+                draft["dropped"] = int(draft.get("dropped") or 0) + br_dropped
+                if kept_br:
+                    deck_emit(_render_briefs_section_md(kept_br), durable=False, section="page.briefs_md")
+        except Exception as exc:
+            err_msg = str(exc)
+            if "daily budget" in err_msg.lower() or "budget reached" in err_msg.lower():
+                draft["budget_hit"] = True
+                draft["provider_errors"].append(err_msg)
+            else:
+                short_err = _truncate(err_msg.replace("InvokeError:", "").strip() or "model error", 100)
+                draft["provider_errors"].append(short_err)
+                draft["findings"].append(f"briefs skipped ({short_err})")
+
+    draft["done_steps"] = int(draft.get("done_steps") or 0) + 1
+    draft["phase"] = "finalize"
+    return "continue"
+
+
+def _finalize_draft(draft: dict, now: float, abort_reason: str | None = None) -> dict:
+    cfg = state["config"]
+    prev_ed = state.get("edition")
+    findings: list[str] = list(draft.get("findings") or [])
+    dropped = int(draft.get("dropped") or 0)
+    provider_errors: list[str] = list(draft.get("provider_errors") or [])
+    state["last_findings"] = findings[:12]
+
+    if dropped > 0:
+        deck_metric("front_page.dropped", dropped)
+
+    lead_obj: dict | None = draft.get("lead") if isinstance(draft.get("lead"), dict) else None
+    stories_list: list[dict] = list(draft.get("stories") or [])
+    briefs_list: list[dict] = list(draft.get("briefs") or [])
+
+    # Promote first grounded story to lead if lead was lost.
+    if lead_obj is None and stories_list:
+        promoted = stories_list.pop(0)
+        lead_obj = {
+            "cluster": str(promoted.get("cluster") or "new-1"),
+            "headline": promoted["headline"],
+            "dek": "",
+            "sentences": promoted["sentences"],
+            "item_ids": promoted["item_ids"],
+        }
+
+    # If only briefs succeeded, synthesize a grounded lead from the first brief's cited item.
+    if lead_obj is None and briefs_list:
+        first_br = briefs_list.pop(0)
+        br_iids = list(first_br.get("item_ids") or [])
+        top_title = str((state["items"].get(br_iids[0]) or {}).get("title") or "Top update") if br_iids else "Top update"
+        lead_obj = {
+            "cluster": "new-1",
+            "headline": top_title,
+            "dek": "",
+            "sentences": [{"text": first_br["text"], "refs": first_br.get("refs") or [], "item_ids": br_iids}],
+            "item_ids": br_iids,
+        }
+
+    # Budget hit before anything could be written.
+    if lead_obj is None and (abort_reason == "budget" or draft.get("budget_hit")):
+        state["draft"] = None
+        _refresh_spend()
+        err_msg = provider_errors[-1] if provider_errors else "daily budget reached"
+        banner = _fallback_banner(err_msg, now, budget=True)
         deck_emit(banner, durable=False, section="page.banner_md")
         _emit_aux_sections(now, durable=False)
-        return {"status": "fallback", "reason": last_reason or "unsupported claims"}
+        return {"status": "budget_reached", "error": err_msg}
 
-    # Success! Assign stable story IDs, record via frontpage_record, render Markdown, emit durable.
-    prev_ed = state.get("edition")
-    next_n = (int(prev_ed["n"]) if isinstance(prev_ed, dict) and prev_ed.get("n") else 0) + 1
+    # Provider completely unreachable before anything could be written.
+    if lead_obj is None and (abort_reason == "provider_down" or (provider_errors and not findings)):
+        state["draft"] = None
+        reason = provider_errors[-1] if provider_errors else "model error"
+        mf_count = int(state["model_fail"].get("count") or 0) + 1
+        mf_next = now + float(min((2 ** mf_count) * 600, 7200))
+        state["model_fail"] = {"count": mf_count, "next_try_at": mf_next, "last_reason": reason}
+        banner = _fallback_banner(reason, now, next_try=mf_next)
+        deck_emit(banner, durable=False, section="page.banner_md")
+        _emit_aux_sections(now, durable=False)
+        return {"status": "fallback", "reason": reason}
+
+    # Total validator rejection (0 grounded sentences survived).
+    used_digest = False
+    if lead_obj is None:
+        if isinstance(prev_ed, dict):
+            # Keep previous edition intact, record backoff, show specific validator findings!
+            state["draft"] = None
+            mf_count = int(state["model_fail"].get("count") or 0) + 1
+            mf_next = now + float(min((2 ** mf_count) * 600, 7200))
+            state["model_fail"] = {"count": mf_count, "next_try_at": mf_next, "last_reason": "unsupported claims"}
+            banner = _fallback_banner("unsupported claims", now, next_try=mf_next, findings=findings)
+            deck_emit(banner, durable=False, section="page.banner_md")
+            _emit_aux_sections(now, durable=False)
+            return {"status": "fallback", "reason": "unsupported claims", "findings": findings}
+        # First edition: NEVER leave the page empty on a validator reject — publish verified feed digest!
+        model_items, ref_to_iid, _ = _select_model_items(now)
+        if not model_items:
+            state["draft"] = None
+            return {"status": "no_items"}
+        digest = _build_grounded_fallback_digest(model_items, ref_to_iid)
+        lead_obj = digest["lead"]
+        stories_list = digest["stories"]
+        briefs_list = digest["briefs"]
+        used_digest = True
+
+    # Publish edition (full or partial)!
+    next_n = int(draft["n"])
     prev_story_items: dict = {}
     if isinstance(prev_ed, dict):
         if isinstance(prev_ed.get("lead"), dict) and prev_ed["lead"].get("cluster"):
@@ -2018,25 +2914,30 @@ async def _generate_edition(now: float, force: bool) -> dict:
     used_ids: set = set()
     pending_set = set(state["pending"])
 
-    lead_obj = validated["lead"]
-    lead_id, lead_is_new = _assign_story_id(lead_obj["cluster"], next_n, lead_obj["item_ids"], prev_ids, used_ids)
+    lead_dict: dict = lead_obj
+    lead_cluster = str(lead_dict.get("cluster") or "new-1")
+    lead_headline = str(lead_dict.get("headline") or "Lead story")
+    lead_item_ids: list[str] = [str(x) for x in (lead_dict.get("item_ids") or [])]
+    lead_sents: list[dict] = list(lead_dict.get("sentences") or [])
+
+    lead_id, lead_is_new = _assign_story_id(lead_cluster, next_n, lead_item_ids, prev_ids, used_ids)
     lead_updated = (not lead_is_new) and any([
         (iid in pending_set or iid not in prev_story_items.get(lead_id, set()))
-        for iid in lead_obj["item_ids"]
+        for iid in lead_item_ids
     ])
 
     story_records: list[dict] = []
     story_meta_map: dict = {}
-    cited_items: list[str] = list(lead_obj["item_ids"])
+    cited_items: list[str] = list(lead_item_ids)
     story_meta_map[lead_id] = {
         "id": lead_id,
-        "headline": lead_obj["headline"],
+        "headline": lead_headline,
         "edition": next_n,
-        "sourceCount": max(1, len(_unique_feed_names(lead_obj["item_ids"]))),
+        "sourceCount": max(1, len(_unique_feed_names(lead_item_ids))),
     }
 
-    for st in validated["stories"]:
-        sid, is_new = _assign_story_id(st["cluster"], next_n, st["item_ids"], prev_ids, used_ids)
+    for st in stories_list:
+        sid, is_new = _assign_story_id(str(st.get("cluster") or ""), next_n, st["item_ids"], prev_ids, used_ids)
         is_updated = (not is_new) and any([
             (iid in pending_set or iid not in prev_story_items.get(sid, set()))
             for iid in st["item_ids"]
@@ -2061,17 +2962,17 @@ async def _generate_edition(now: float, force: bool) -> dict:
                 cited_items.append(iid)
 
     brief_records: list[dict] = []
-    for br in validated["briefs"]:
+    for br in briefs_list:
         brief_records.append({"text": br["text"], "items": br["item_ids"]})
         for iid in br["item_ids"]:
             if iid not in cited_items:
                 cited_items.append(iid)
 
     sp_after = _refresh_spend()
-    edition_cost = max(0.0, round(float(sp_after["usd"]) - spend_before, 4))
+    edition_cost = max(0.0, round(float(sp_after["usd"]) - float(draft.get("spend_before") or 0.0), 4))
     sp_after["editions"] = int(sp_after.get("editions") or 0) + 1
     now_iso = _ts_to_iso(now)
-    model_name = str(cfg.get("model") or "default")
+    model_name = "feed-digest" if used_digest else str(cfg.get("model") or "default")
 
     edition_record = {
         "n": next_n,
@@ -2080,20 +2981,19 @@ async def _generate_edition(now: float, force: bool) -> dict:
         "cost_usd": edition_cost,
         "lead": {
             "id": lead_id,
-            "headline": lead_obj["headline"],
-            "dek": lead_obj["dek"] or None,
-            "sentences": [{"text": s["text"], "items": s["item_ids"]} for s in lead_obj["sentences"]],
-            "items": lead_obj["item_ids"],
+            "headline": lead_headline,
+            "dek": lead_dict.get("dek") or None,
+            "sentences": [{"text": s["text"], "items": s["item_ids"]} for s in lead_sents],
+            "items": lead_item_ids,
         },
         "stories": story_records,
         "briefs": brief_records,
-        "withheld": int(validated["withheld"]),
+        "withheld": dropped,
     }
 
     cited_record_items = [_to_record_item(state["items"][iid]) for iid in cited_items if iid in state["items"]]
     _record_items_chunked(cited_record_items, edition=edition_record)
 
-    # Render Markdown sections (§5.5, §8.3, §9.5).
     new_since = len(pending_set)
     prev_at_label = ""
     if isinstance(prev_ed, dict) and prev_ed.get("at_ts"):
@@ -2107,51 +3007,24 @@ async def _generate_edition(now: float, force: bool) -> dict:
         f"{len(cfg['feeds'])} feeds · written by {_escape_md(model_name)} · ${edition_cost:.3f}{prev_link_md}"
     )
 
-    lead_sources = _unique_feed_names(lead_obj["item_ids"])
-    lead_tag = "**NEW** · " if lead_is_new else ("**UPDATED** · " if lead_updated else "")
-    lead_lines = [
-        f"**LEAD · {max(1, len(lead_sources))} {'source' if len(lead_sources) == 1 else 'sources'}**",
-        f"### {_escape_md(lead_obj['headline'])}",
-    ]
-    if lead_obj["dek"]:
-        lead_lines.append(f"_{_escape_md(lead_obj['dek'])}_")
-    lead_lines.append(_render_sentences_md(lead_obj["sentences"]))
-    if lead_sources:
-        lead_lines.append(f"{lead_tag}Covered by {_escape_md(', '.join(lead_sources))}")
-    lead_lines.append(f"[Ask about this](theuth://decks/{DECK_ID}/stories/{lead_id}@{next_n})")
-    withheld = int(validated["withheld"])
-    if withheld > 0:
-        noun = "sentence" if withheld == 1 else "sentences"
-        lead_lines.append(f"---\n_{withheld} {noun} withheld (unsupported) · every link opens the original item_")
-    else:
-        lead_lines.append("---\n_Every link opens the original item._")
-    lead_md = "\n\n".join(lead_lines)
+    lead_md = _render_lead_section_md(lead_dict, lead_id, next_n, lead_is_new, lead_updated, dropped, writing=False)
+    stories_md = _render_stories_section_md(stories_list, next_n, writing=False, remaining=0)
+    briefs_md = _render_briefs_section_md(briefs_list)
 
-    story_blocks: list[str] = []
-    for st in validated["stories"]:
-        s_sources = _unique_feed_names(st["item_ids"])
-        tag = "**NEW** · " if st["is_new"] else ("**UPDATED** · " if st["is_updated"] else "")
-        s_count = max(1, len(s_sources))
-        header = f"{tag}{s_count} {'source' if s_count == 1 else 'sources'}"
-        block = "\n\n".join([
-            header,
-            f"### {_escape_md(st['headline'])}",
-            _render_sentences_md(st["sentences"]),
-            f"[Ask about this](theuth://decks/{DECK_ID}/stories/{st['id']}@{next_n})",
-        ])
-        story_blocks.append(block)
-    stories_md = "\n\n---\n\n".join(story_blocks) if story_blocks else "_No additional clustered stories in this edition._"
+    banner_md = ""
+    if used_digest:
+        shown = "; ".join([_escape_md(_truncate(f, 100)) for f in findings[:3]])
+        banner_md = (
+            "> **Partial digest published** (model draft had unsupported claims — showing verified feed headlines). "
+            + (f"Findings: {shown}" if shown else "")
+        )
+    elif findings:
+        banner_md = _format_findings_md(findings, dropped)
+    if draft.get("budget_hit"):
+        cap = float(sp_after.get("cap_usd") or cfg["limits"]["usd_per_day"])
+        budget_note = f"> **Daily budget reached (${cap:.2f}) mid-edition.** Published completed sections."
+        banner_md = (budget_note + "\n\n" + banner_md).strip() if banner_md else budget_note
 
-    brief_lines: list[str] = ["#### Briefs"]
-    for br in validated["briefs"]:
-        chips = [_source_chip_md(iid) for iid in br["item_ids"]]
-        chips = [c for c in chips if c]
-        ask = f" [Ask about this](theuth://decks/{DECK_ID}/items/{br['item_ids'][0]})" if br["item_ids"] else ""
-        chip_str = (" " + " ".join(chips)) if chips else ""
-        brief_lines.append(f"- {_escape_md(br['text'])}{chip_str}{ask}")
-    briefs_md = "\n".join(brief_lines) if len(brief_lines) > 1 else ""
-
-    # Frontpage metadata lookup table for Ask-about-this & Source chips (`deck-markdown.tsx`).
     item_meta_map: dict = {}
     for iid, item in state["items"].items():
         feeds_list = item.get("feeds") or []
@@ -2168,43 +3041,98 @@ async def _generate_edition(now: float, force: bool) -> dict:
         "edition": {
             "n": next_n,
             "timeLabel": _ts_to_hhmm(now),
-            "storyCount": 1 + len(validated["stories"]),
+            "storyCount": 1 + len(stories_list),
         },
         "stories": story_meta_map,
         "items": item_meta_map,
     }
 
-    # Update state before emitting aux sections so counts/edition numbers agree.
     state["edition"] = {
         "n": next_n,
         "at": now_iso,
         "at_ts": now,
         "model": model_name,
         "cost_usd": edition_cost,
-        "withheld": withheld,
-        "lead": {"cluster": lead_id, "headline": lead_obj["headline"], "items": lead_obj["item_ids"]},
+        "withheld": dropped,
+        "findings": findings[:12],
+        "lead": {"cluster": lead_id, "headline": lead_headline, "items": lead_item_ids},
         "stories": [
             {"cluster": st["id"], "headline": st["headline"], "items": st["item_ids"]}
-            for st in validated["stories"]
+            for st in stories_list
         ],
         "cited_items": cited_items,
     }
+    state["draft"] = None
     state["generated_over"] = _window_fingerprint()
     state["pending"] = []
     state["model_fail"] = {"count": 0, "next_try_at": 0.0, "last_reason": ""}
 
     page_payload = {
-        "banner_md": "",
+        "banner_md": banner_md,
         "masthead_md": masthead_md,
         "lead_md": lead_md,
         "stories_md": stories_md,
         "briefs_md": briefs_md,
     }
     deck_emit(page_payload, durable=True, section="page")
+    deck_emit(page_payload, durable=False, section="page")
     deck_emit(frontpage_meta, durable=True, section="frontpage")
     _emit_aux_sections(now, durable=True)
     deck_metric("front_page.spend_usd", float(sp_after["usd"]))
-    return {"status": "written", "edition": next_n, "withheld": withheld}
+    return {
+        "status": "written",
+        "edition": next_n,
+        "withheld": dropped,
+        "findings": len(findings),
+        "partial": bool(findings or used_digest or draft.get("budget_hit")),
+    }
+
+
+async def _step_draft_once(draft: dict, now: float, dry_run: bool) -> tuple[bool, dict | None]:
+    """Advance `draft` by ONE progressive phase. Returns (done, final_result)."""
+    phase = str(draft.get("phase") or "plan")
+    if phase == "plan":
+        res = await _run_plan_phase(draft, now, dry_run)
+        if res == "no_items":
+            return (True, {"status": "no_items"})
+        if res in ("budget", "provider_down"):
+            return (True, _finalize_draft(draft, now, abort_reason=res))
+        return (False, None)
+    if phase == "lead":
+        res = await _run_lead_phase(draft, now)
+        if res in ("budget", "provider_down"):
+            return (True, _finalize_draft(draft, now, abort_reason=res))
+        return (False, None)
+    if phase == "story":
+        res = await _run_story_phase(draft, now)
+        if res in ("budget", "provider_down"):
+            return (True, _finalize_draft(draft, now, abort_reason=res))
+        return (False, None)
+    if phase == "briefs":
+        res = await _run_briefs_phase(draft, now)
+        if res in ("budget", "provider_down"):
+            return (True, _finalize_draft(draft, now, abort_reason=res))
+        return (False, None)
+    return (True, _finalize_draft(draft, now))
+
+
+async def _run_full_draft_in_turn(now: float, dry_run: bool) -> dict:
+    """Execute all progressive phases in one turn (used by manual RunOnce), streaming
+    each section live via mid-turn deck_emit calls as soon as it is written."""
+    draft = state.get("draft")
+    if not isinstance(draft, dict):
+        draft = _begin_draft(now)
+    if not isinstance(draft, dict):
+        return {"status": "no_items"}
+    for _ in range(24):
+        done, result = await _step_draft_once(draft, _now_ts(), dry_run)
+        if done:
+            return result or {"status": "written"}
+        cur = state.get("draft")
+        if not isinstance(cur, dict):
+            return {"status": "written"}
+        draft = cur
+    return _finalize_draft(draft, _now_ts())
 
 
 async def on_start(last_state):
@@ -2212,6 +3140,7 @@ async def on_start(last_state):
     now = _now_ts()
     _refresh_spend()
     _recompute_feed_counts(now)
+    _ensure_page_present(durable=True)
     _emit_aux_sections(now, durable=True)
     _enforce_checkpoint_budget(now)
     deck_checkpoint(state)
@@ -2219,8 +3148,56 @@ async def on_start(last_state):
 
 async def collect():
     now = _now_ts()
+    trigger = deck_run_trigger()
+
+    # Fast, zero-side-effect dry-run for `deck_script_check`: never hits live network,
+    # never bills models, never mutates backoff, and emits all bound sections cleanly.
+    if trigger == "dry_run":
+        _refresh_spend()
+        _recompute_feed_counts(now)
+        _ensure_page_present(durable=False)
+        _emit_aux_sections(now, durable=False)
+        return
+
     _refresh_spend()
-    _, all_offline = await _fetch_feeds(now, ignore_floor=False)
+    _ensure_page_present(durable=True)
+
+    # Manual RunOnce clears backoff so the user's explicit retry always proceeds.
+    if trigger == "manual":
+        state["model_fail"] = {"count": 0, "next_try_at": 0.0, "last_reason": ""}
+
+    # If a progressive multi-step draft is already in progress:
+    active_draft = state.get("draft")
+    if isinstance(active_draft, dict):
+        if trigger == "manual":
+            await _run_full_draft_in_turn(now, dry_run=False)
+        else:
+            done, _ = await _step_draft_once(active_draft, now, dry_run=False)
+            if not done and isinstance(state.get("draft"), dict):
+                deck_sleep(0.1)
+        _enforce_checkpoint_budget(now)
+        deck_checkpoint(state)
+        return
+
+    # Check for a queued fire-and-forget write request (`write_now`, `add_feed`, `import_opml`).
+    write_req = state.pop("write_request", None)
+    force = bool(isinstance(write_req, dict) and write_req.get("force"))
+    ignore_floor = bool(isinstance(write_req, dict) and write_req.get("ignore_floor"))
+    if force:
+        state["model_fail"] = {"count": 0, "next_try_at": 0.0, "last_reason": ""}
+
+    due_feeds = [
+        fcfg for fcfg in state["config"]["feeds"]
+        if _is_feed_due(fcfg, _ensure_feed_runtime(fcfg), now, ignore_floor=ignore_floor)
+    ]
+    if due_feeds:
+        deck_emit(
+            f"> **Updating…** Checking {len(due_feeds)} {'feed' if len(due_feeds) == 1 else 'feeds'}…",
+            durable=False,
+            section="page.banner_md",
+        )
+
+    _, all_offline = await _fetch_feeds(now, ignore_floor=ignore_floor)
     if all_offline:
         since_iso = state["stats"].get("offline_since") or _ts_to_iso(now)
         since_hhmm = _ts_to_hhmm(_parse_iso_ts(since_iso, now))
@@ -2234,18 +3211,43 @@ async def collect():
         deck_checkpoint(state)
         return
 
-    decision, _ = _should_generate(now, force=False)
+    decision, reason = _should_generate(now, force=force)
     if decision == "run":
-        await _generate_edition(now, force=False)
+        if trigger == "manual":
+            await _run_full_draft_in_turn(now, dry_run=False)
+        else:
+            draft = _begin_draft(now)
+            if isinstance(draft, dict):
+                ed_n = int(draft["n"])
+                deck_emit(
+                    f"> **Writing edition {ed_n}…** Starting edition from {len(draft['ref_to_iid'])} items…",
+                    durable=False,
+                    section="page.banner_md",
+                )
+                _emit_aux_sections(now, durable=False)
+                deck_sleep(0.1)
     elif decision == "budget":
         banner = _fallback_banner("daily budget reached", now, budget=True)
         deck_emit(banner, durable=False, section="page.banner_md")
         _emit_aux_sections(now, durable=False)
         deck_metric("front_page.spend_usd", float(state["spend"]["usd"]))
+    elif decision == "backoff":
+        mf_next = float(state["model_fail"].get("next_try_at") or 0.0)
+        hhmm = _ts_to_hhmm(mf_next) if mf_next > now else "soon"
+        deck_emit(
+            f"> **Skipped:** retrying at {hhmm} ({_escape_md(reason)}) — click **Run now** or **Write now** to retry immediately.",
+            durable=False,
+            section="page.banner_md",
+        )
+        _emit_aux_sections(now, durable=False)
     elif decision == "skip":
         state["stats"]["skipped_ticks"] = int(state["stats"].get("skipped_ticks") or 0) + 1
+        if due_feeds and state.get("edition") is not None and not state.get("last_findings"):
+            deck_emit("", durable=False, section="page.banner_md")
         _emit_aux_sections(now, durable=False)
     else:
+        if due_feeds and state.get("edition") is not None and not state.get("last_findings"):
+            deck_emit("", durable=False, section="page.banner_md")
         _emit_aux_sections(now, durable=False)
 
     _enforce_checkpoint_budget(now)
@@ -2290,6 +3292,16 @@ async def on_action(action, args, ctx):
             rec_items = [_to_record_item(state["items"][iid]) for iid in changed if iid in state["items"]]
             _record_items_chunked(rec_items, edition=None)
         _refresh_spend()
+        if state.get("edition") is None and not isinstance(state.get("draft"), dict) and len(state["items"]) > 0:
+            state["write_request"] = {"requested_at": now, "force": True, "ignore_floor": False}
+            deck_emit(
+                _build_empty_page_payload(
+                    banner_md="> **Feed added.** Writing your first edition shortly — add more feeds or click **Write now**."
+                ),
+                durable=False,
+                section="page",
+            )
+            deck_sleep(3.0)
         _emit_aux_sections(now, durable=True)
         _enforce_checkpoint_budget(now)
         deck_checkpoint(state)
@@ -2371,6 +3383,16 @@ async def on_action(action, args, ctx):
             "skipped": skipped,
             "added": added,
         }
+        if added > 0 and state.get("edition") is None and not isinstance(state.get("draft"), dict):
+            state["write_request"] = {"requested_at": now, "force": True, "ignore_floor": True}
+            deck_emit(
+                _build_empty_page_payload(
+                    banner_md=f"> **Imported {added} {'feed' if added == 1 else 'feeds'}.** Fetching items and writing your first edition…"
+                ),
+                durable=False,
+                section="page",
+            )
+            deck_sleep(2.0)
         _emit_aux_sections(now, durable=True)
         _enforce_checkpoint_budget(now)
         deck_checkpoint(state)
@@ -2379,9 +3401,12 @@ async def on_action(action, args, ctx):
     if action == "set_model":
         raw_m = args.get("model")
         state["config"]["model"] = raw_m.strip() if isinstance(raw_m, str) and raw_m.strip() else None
+        # Changing the model clears any failure backoff immediately.
+        state["model_fail"] = {"count": 0, "next_try_at": 0.0, "last_reason": ""}
+        deck_emit("", durable=False, section="page.banner_md")
         _emit_aux_sections(now, durable=True)
         deck_checkpoint(state)
-        return {"status": "ok", "model": state["config"]["model"]}
+        return {"status": "ok", "model": state["config"]["model"], "backoff_cleared": True}
 
     if action == "set_brief":
         brief = str(args.get("brief") or "")[:1000]
@@ -2447,22 +3472,39 @@ async def on_action(action, args, ctx):
         return {"status": frt["outcome"], "feed_id": fid, "changed": len(changed)}
 
     if action == "write_now":
-        await _fetch_feeds(now, ignore_floor=True)
-        decision, _ = _should_generate(now, force=True)
-        if decision == "budget":
+        # Fire-and-forget: clear backoff, queue immediate runtime step, emit visible progress,
+        # and return at once so deck_interact never hits the 15s action timeout.
+        state["model_fail"] = {"count": 0, "next_try_at": 0.0, "last_reason": ""}
+        if isinstance(state.get("draft"), dict):
+            deck_sleep(0.1)
+            return {"status": "already_writing", "queued": True}
+        sp = _refresh_spend()
+        lim = state["config"]["limits"]
+        if (
+            sp["usd"] >= sp["cap_usd"]
+            or sp["calls"] >= sp["cap_calls"]
+            or sp["editions"] >= int(lim.get("editions_per_day") or 24)
+        ):
             banner = _fallback_banner("daily budget reached", now, budget=True)
             deck_emit(banner, durable=False, section="page.banner_md")
             _emit_aux_sections(now, durable=False)
             deck_checkpoint(state)
-            return {"status": "budget_reached"}
-        if decision == "skip":
+            return {"status": "budget_reached", "queued": False}
+        if not state["config"]["feeds"]:
+            _ensure_page_present(durable=False)
             _emit_aux_sections(now, durable=False)
             deck_checkpoint(state)
-            return {"status": "no_items"}
-        result = await _generate_edition(now, force=True)
+            return {"status": "no_feeds", "queued": False}
+        state["write_request"] = {"requested_at": now, "force": True, "ignore_floor": True}
+        deck_emit(
+            "> **Writing new edition…** Queued now — checking feeds and starting progressive draft…",
+            durable=False,
+            section="page.banner_md",
+        )
         _enforce_checkpoint_budget(now)
         deck_checkpoint(state)
-        return result
+        deck_sleep(0.1)
+        return {"status": "queued", "queued": True}
 
     raise ValueError(f"Unsupported action: {action}")
 "#####;
@@ -2476,7 +3518,7 @@ pub fn front_page_script(deck_id: &str, deck_title: &str) -> String {
 }
 
 /// Create a complete `front-page` Deck with the five §8.3 sections and a `pending_review`
-/// portable Monty script carrying default D6 host-enforced daily caps (`$0.50/day`, `60 calls/day`).
+/// portable Monty script carrying default D6 host-enforced daily caps (`$0.50/day`, `240 calls/day`).
 pub async fn create_front_page_deck(
     sup: &mut DeckSupervisor,
     title: Option<String>,
@@ -2615,7 +3657,7 @@ pub async fn create_front_page_deck(
             Some(1800),
             None,
             "front_page_template".into(),
-            "Front page RSS template: polls feeds via feed_fetch (read-only) and writes editions on change via invoke (read-only). Default caps: $0.50/day, 60 calls/day, $0.05/edition."
+            "Front page RSS template: polls feeds via feed_fetch (read-only), enriches summary-only articles via article_read (read-only), and streams editions progressively via invoke (read-only). Default caps: $0.50/day, 240 calls/day, $0.05/edition."
                 .into(),
         )
         .await

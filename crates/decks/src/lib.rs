@@ -3229,11 +3229,11 @@ async def on_step():
         );
 
         // 5. Extreme interval_secs (u64::MAX) clamps safely and never panics Instant::checked_add;
-        //    also test per-turn emit cap (>16), multibyte UTF-8 stdout truncation, and >256 KiB action return cap!
+        //    also test per-turn emit cap (>64), multibyte UTF-8 stdout truncation, and >256 KiB action return cap!
         let script = r#"
 async def on_step():
     print("€" * 12000)
-    for i in range(17):
+    for i in range(65):
         deck_emit({"i": i}, durable=False)
 
 async def on_action(action, args, ctx):
@@ -3290,7 +3290,7 @@ async def on_action(action, args, ctx):
             .await
             .unwrap();
 
-        // 17 emits in one turn MUST fail cleanly with per-turn emit cap error.
+        // 65 emits in one turn MUST fail cleanly with per-turn emit cap error.
         let step_err = h
             .sup
             .ask(RuntimeControlMsg {
@@ -3301,7 +3301,7 @@ async def on_action(action, args, ctx):
             .await;
         assert!(
             step_err.is_err(),
-            "17 deck_emit calls in one turn must fail"
+            "65 deck_emit calls in one turn must fail"
         );
 
         // Multibyte UTF-8 stdout > 16 KiB must truncate safely without panicking!

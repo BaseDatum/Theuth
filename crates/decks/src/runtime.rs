@@ -48,13 +48,17 @@ pub const MIN_SLEEP_SECS: f64 = 0.1;
 pub const MAX_SLEEP_SECS: f64 = 3600.0;
 
 /// Maximum `deck_emit(...)` calls allowed within a single Monty turn (229 H4).
-pub const MAX_EMITS_PER_TURN: usize = 16;
+/// Raised to 64 to support progressive section/cluster streaming editions with progress frames.
+pub const MAX_EMITS_PER_TURN: usize = 64;
 
 /// Maximum byte length for `deck_emit(..., section=...)` after redaction (229 H4).
 pub const MAX_SECTION_NAME_BYTES: usize = 64;
 
 /// Maximum captured stdout bytes per Monty turn (UTF-8 boundary-safe, 229 H4).
 pub const MAX_STDOUT_BYTES: usize = 16_000;
+
+/// Safety wall-clock cap for `deck_script_check` dry runs so checks always stay fast.
+pub const DRY_RUN_CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// Type-checking `.pyi` stubs appended to the live session tool stubs for Deck cooperative builtins.
 pub const DECK_BUILTIN_STUBS: &str = "\
@@ -65,6 +69,7 @@ def deck_sleep(seconds: float) -> None: ...
 def deck_state() -> Any: ...
 def deck_last_snapshot() -> Any: ...
 def deck_spend() -> dict[str, Any]: ...
+def deck_run_trigger() -> str: ...
 def frontpage_record(items: list[dict[str, Any]] | None = None, edition: dict[str, Any] | None = None) -> dict[str, Any]: ...
 ";
 
@@ -88,6 +93,12 @@ pub async fn deck_tool_specs(
     specs
 }
 
+/// Fallback `.pyi` stub for `article_read` when optional `ArticleReader` is not registered
+/// (e.g. minimal unit-test harnesses); scripts guard calls via `tools("article_read")`.
+const OPTIONAL_ARTICLE_READ_STUB: &str = "\
+async def article_read(ref: str | None = None, url: str | None = None, max_chars: int | None = None, offset: int | None = None, refresh: bool | None = None, rendered: bool | None = None) -> dict[str, Any]: ...
+";
+
 /// Build the Deck Monty [`ReplConfig`] using the exact same [`session_repl_config`] settings
 /// as the interactive session `python` runtime, with Deck cooperative builtin stubs appended.
 /// Reused identically by `DeckCheckout::open_or_restore`, rollover, and `deck_script_check`.
@@ -96,7 +107,12 @@ pub async fn deck_repl_config(
     session: SessionId,
 ) -> ReplConfig {
     let specs = deck_tool_specs(registry, session).await;
-    session_repl_config(&specs, DECK_BUILTIN_STUBS, MAX_MEMORY)
+    if specs.iter().any(|s| s.name == "article_read") {
+        session_repl_config(&specs, DECK_BUILTIN_STUBS, MAX_MEMORY)
+    } else {
+        let extra = format!("{DECK_BUILTIN_STUBS}{OPTIONAL_ARTICLE_READ_STUB}");
+        session_repl_config(&specs, &extra, MAX_MEMORY)
+    }
 }
 
 /// Result of an ephemeral no-write dry-run check (`deck_script_check`).
@@ -181,6 +197,29 @@ pub struct TurnOutcome {
     pub effects: TurnEffects,
 }
 
+/// What triggered the current Deck Monty turn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RunTrigger {
+    Startup,
+    #[default]
+    Scheduled,
+    Manual,
+    Action,
+    DryRun,
+}
+
+impl RunTrigger {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Startup => "startup",
+            Self::Scheduled => "scheduled",
+            Self::Manual => "manual",
+            Self::Action => "action",
+            Self::DryRun => "dry_run",
+        }
+    }
+}
+
 /// Read-only context snapshot and host handles provided to cooperative builtins during a turn.
 #[derive(Clone)]
 pub struct TurnContext {
@@ -190,8 +229,11 @@ pub struct TurnContext {
     pub deck_id: Option<String>,
     /// Store handle for `frontpage_record` persistence (skipped when `dry_run` is true).
     pub store: Option<crate::store::DeckStore>,
-    /// When true (`deck_script_check`), `frontpage_record` validates without writing.
+    /// When true (`deck_script_check`), `frontpage_record` validates without writing and
+    /// billed model calls (`invoke`) are stubbed in-process.
     pub dry_run: bool,
+    /// Origin of this turn (`startup`, `scheduled`, `manual`, `action`, `dry_run`).
+    pub trigger: RunTrigger,
 }
 
 impl Default for TurnContext {
@@ -202,6 +244,7 @@ impl Default for TurnContext {
             deck_id: None,
             store: None,
             dry_run: false,
+            trigger: RunTrigger::Scheduled,
         }
     }
 }
@@ -214,6 +257,7 @@ impl std::fmt::Debug for TurnContext {
             .field("deck_id", &self.deck_id)
             .field("has_store", &self.store.is_some())
             .field("dry_run", &self.dry_run)
+            .field("trigger", &self.trigger)
             .finish()
     }
 }
@@ -568,10 +612,19 @@ impl DeckCheckout {
             }
         }
 
-        // 3. Dry-run one bounded collection step (`on_step` / `collect`) with real tools.
-        let step_res = rt
-            .drive_snippet_typed(ON_STEP_SNIPPET, Vec::new(), true, turn_cx, cancel, &mut |_| {})
-            .await;
+        // 3. Dry-run one bounded collection step (`on_step` / `collect`) with stubbed model calls.
+        let step_res = match tokio::time::timeout(
+            DRY_RUN_CHECK_TIMEOUT,
+            rt.drive_snippet_typed(ON_STEP_SNIPPET, Vec::new(), true, turn_cx, cancel, &mut |_| {}),
+        )
+        .await
+        {
+            Ok(res) => res,
+            Err(_) => Err(DriveError::Other(format!(
+                "dry-run check timed out after {}s",
+                DRY_RUN_CHECK_TIMEOUT.as_secs()
+            ))),
+        };
 
         // Release checkout cleanly without persisting any heap dump.
         if let Some(c) = rt.checkout.take() {
@@ -598,6 +651,109 @@ impl DeckCheckout {
                 frame: if had_emit { dry_frame } else { None },
             }),
         }
+    }
+
+    /// Execute a read-only (`mutates_state == false`) declared action on an ephemeral checkout
+    /// loaded from the latest persisted checkpoint state so config/query actions never queue behind
+    /// a busy primary checkout running a long collection step.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn run_readonly_action(
+        pool: Arc<MontyPool>,
+        registry: ActorRef<ToolRegistry>,
+        session: SessionId,
+        cwd: &Path,
+        spill_root: &Path,
+        script: &ScriptRevision,
+        action: &str,
+        args: &Value,
+        ctx: &Value,
+        turn_cx: &TurnContext,
+        cancel: &CancellationToken,
+    ) -> Result<TurnOutcome, String> {
+        if cancel.is_cancelled() {
+            return Err(DECK_TURN_CANCELLED.into());
+        }
+        let cfg = deck_repl_config(&registry, session).await;
+        let mounts = if cwd.exists() {
+            let spill = spill_root.join(session.to_string());
+            session_mounts(cwd, &spill)
+        } else {
+            Vec::new()
+        };
+        let c = pool
+            .checkout(&cfg)
+            .await
+            .map_err(|e| format!("monty checkout failed: {e}"))?;
+        let mut rt = Self {
+            pool,
+            registry,
+            session,
+            script_rev: script.rev,
+            code_sha256: script.code_sha256.clone(),
+            revision_sha256: script.revision_sha256.clone(),
+            cfg,
+            mounts,
+            dump_path: PathBuf::new(),
+            dump_hard_bytes: DUMP_HARD_BYTES,
+            checkout: Some(c),
+            steps_since_checkpoint: 0,
+            steps_since_rollover: 0,
+            call_seq: 0,
+            last_dump: None,
+            last_dump_sha256: None,
+        };
+
+        let run_res: Result<TurnOutcome, String> = async {
+            let _ = rt
+                .drive_snippet(&script.code, Vec::new(), true, turn_cx, cancel, &mut |_| {})
+                .await?;
+            let _ = rt
+                .drive_snippet(
+                    ON_START_SNIPPET,
+                    vec![("_deck_last_state".into(), to_monty(&turn_cx.last_state))],
+                    true,
+                    turn_cx,
+                    cancel,
+                    &mut |_| {},
+                )
+                .await?;
+            let snippet = "\
+try:
+    _deck_action_fn = on_action
+except NameError:
+    raise RuntimeError('Deck script does not define async def on_action(action, args, ctx)')
+await _deck_action_fn(_deck_action_name, _deck_action_args, _deck_action_ctx)
+";
+            let out = rt
+                .drive_snippet(
+                    snippet,
+                    vec![
+                        ("_deck_action_name".into(), MontyObject::string(action)),
+                        ("_deck_action_args".into(), to_monty(args)),
+                        ("_deck_action_ctx".into(), to_monty(ctx)),
+                    ],
+                    true,
+                    turn_cx,
+                    cancel,
+                    &mut |_| {},
+                )
+                .await?;
+            let ret_bytes = serde_json::to_vec(&out.return_value)
+                .map(|b| b.len())
+                .unwrap_or(usize::MAX);
+            if ret_bytes > MAX_ACTION_RESULT_BYTES {
+                return Err(format!(
+                    "action return payload ({ret_bytes} bytes) exceeds cap ({MAX_ACTION_RESULT_BYTES} bytes)"
+                ));
+            }
+            Ok(out)
+        }
+        .await;
+
+        if let Some(c) = rt.checkout.take() {
+            let _ = c.finish().await;
+        }
+        run_res
     }
 
     /// Clean-boundary maintenance: refresh tool/MCP stubs if `ListTools(session)` changed,
@@ -878,7 +1034,8 @@ await _deck_action_fn(_deck_action_name, _deck_action_args, _deck_action_ctx)
                     let answer = match name.as_str() {
                         "deck_emit" | "deck_metric" | "deck_checkpoint" | "deck_sleep"
                         | "deck_state" | "deck_last_snapshot" | "deck_spend"
-                        | "frontpage_record" | "tools" | "help" | "bindings" => {
+                        | "deck_run_trigger" | "frontpage_record" | "tools" | "help"
+                        | "bindings" => {
                             NameLookupResult::Value(MontyObject::function(name, None))
                         }
                         blocked if is_blocked_deck_tool(blocked) => {
@@ -919,6 +1076,9 @@ await _deck_action_fn(_deck_action_name, _deck_action_args, _deck_action_ctx)
                             ResumeValue::Return(to_monty(&turn_cx.last_snapshot))
                         }
                         "deck_spend" => handle_deck_spend(self.session).await,
+                        "deck_run_trigger" => {
+                            ResumeValue::Return(MontyObject::string(turn_cx.trigger.as_str()))
+                        }
                         "frontpage_record" => {
                             handle_frontpage_record(&args, self.session, turn_cx).await
                         }
@@ -929,6 +1089,7 @@ await _deck_action_fn(_deck_action_name, _deck_action_args, _deck_action_ctx)
                                 "deck_emit",
                                 "deck_last_snapshot",
                                 "deck_metric",
+                                "deck_run_trigger",
                                 "deck_sleep",
                                 "deck_spend",
                                 "deck_state",
@@ -1016,9 +1177,13 @@ await _deck_action_fn(_deck_action_name, _deck_action_args, _deck_action_ctx)
 
                     let registry = self.registry.clone();
                     let session = self.session;
+                    let is_dry_run = turn_cx.dry_run;
                     let invoke_fut = join_all(calls.iter().map(|(_, c)| {
                         let reg = registry.clone();
                         async move {
+                            if is_dry_run && is_dry_run_stubbed_tool(&c.name) {
+                                return stub_dry_run_tool_output(&c.name, &c.args);
+                            }
                             reg.ask(Invoke(ToolCall {
                                 id: c.id.clone(),
                                 name: c.name.clone(),
@@ -1523,6 +1688,145 @@ fn format_pool_err(e: PoolError) -> DriveError {
             let raw = format!("{other}");
             DriveError::Other(tools::secrets::redact(&raw).into_owned())
         }
+    }
+}
+
+/// Tools that incur billed model calls and MUST be stubbed during `deck_script_check` dry runs.
+fn is_dry_run_stubbed_tool(name: &str) -> bool {
+    matches!(name, "invoke" | "spawn_subagent" | "consult" | "advise")
+}
+
+/// Produce a fast, schema-valid stub [`ToolOutput`] during `deck_script_check` so dry-run checks
+/// never trigger billed LLM calls, wait on network providers, or mutate daily spend / backoff state.
+fn stub_dry_run_tool_output(name: &str, args: &Value) -> ToolOutput {
+    if name == "invoke" {
+        let first_ref = args
+            .get("items")
+            .and_then(Value::as_array)
+            .and_then(|arr| arr.first())
+            .and_then(|it| it.get("ref"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let value = match args.get("schema") {
+            Some(schema) if schema.is_object() => {
+                synthesize_stub_from_schema(schema, first_ref.as_deref(), None, 0)
+            }
+            _ => Value::String("dry-run stub".to_owned()),
+        };
+        let text = match &value {
+            Value::String(s) => s.clone(),
+            other => serde_json::to_string(other).unwrap_or_else(|_| "{}".to_owned()),
+        };
+        return ToolOutput {
+            structured: Some(value),
+            ..ToolOutput::ok(text)
+        };
+    }
+    let val = serde_json::json!({ "dry_run": true, "stubbed_tool": name });
+    ToolOutput {
+        structured: Some(val),
+        ..ToolOutput::ok(format!("dry-run stub for {name}"))
+    }
+}
+
+fn synthesize_stub_from_schema(
+    schema: &Value,
+    hint_ref: Option<&str>,
+    field_name: Option<&str>,
+    depth: usize,
+) -> Value {
+    if depth > 8 {
+        return Value::Null;
+    }
+    if let Some(en) = schema.get("enum").and_then(Value::as_array)
+        && let Some(first) = en.first()
+    {
+        return first.clone();
+    }
+    if let Some(c) = schema.get("const") {
+        return c.clone();
+    }
+    let primary_type = match schema.get("type") {
+        Some(Value::String(s)) => Some(s.as_str()),
+        Some(Value::Array(arr)) => arr
+            .iter()
+            .filter_map(Value::as_str)
+            .find(|t| *t != "null")
+            .or_else(|| arr.first().and_then(Value::as_str)),
+        _ => None,
+    };
+    match primary_type {
+        Some("object") => {
+            let mut map = serde_json::Map::new();
+            let props = schema.get("properties").and_then(Value::as_object);
+            if let Some(req) = schema.get("required").and_then(Value::as_array) {
+                for key in req.iter().filter_map(Value::as_str) {
+                    let child_schema = props
+                        .and_then(|p| p.get(key))
+                        .unwrap_or(&Value::Null);
+                    map.insert(
+                        key.to_owned(),
+                        synthesize_stub_from_schema(child_schema, hint_ref, Some(key), depth + 1),
+                    );
+                }
+            }
+            Value::Object(map)
+        }
+        Some("array") => {
+            let min_items = schema
+                .get("minItems")
+                .and_then(Value::as_u64)
+                .unwrap_or(0)
+                .min(2) as usize;
+            let item_schema = schema.get("items").unwrap_or(&Value::Null);
+            let mut arr = Vec::with_capacity(min_items);
+            for _ in 0..min_items {
+                arr.push(synthesize_stub_from_schema(
+                    item_schema,
+                    hint_ref,
+                    field_name,
+                    depth + 1,
+                ));
+            }
+            Value::Array(arr)
+        }
+        Some("string") => {
+            if matches!(field_name, Some("refs" | "items" | "briefs" | "ref"))
+                && let Some(r) = hint_ref
+            {
+                return Value::String(r.to_owned());
+            }
+            let min_len = schema
+                .get("minLength")
+                .and_then(Value::as_u64)
+                .unwrap_or(0) as usize;
+            let mut s = "dry-run".to_owned();
+            while s.len() < min_len {
+                s.push('x');
+            }
+            if let Some(max_len) = schema.get("maxLength").and_then(Value::as_u64) {
+                s.truncate(max_len as usize);
+            }
+            Value::String(s)
+        }
+        Some("integer") => {
+            let v = schema
+                .get("minimum")
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
+            Value::Number(v.into())
+        }
+        Some("number") => {
+            let v = schema
+                .get("minimum")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0);
+            serde_json::Number::from_f64(v)
+                .map(Value::Number)
+                .unwrap_or_else(|| Value::Number(0.into()))
+        }
+        Some("boolean") => Value::Bool(false),
+        _ => Value::Null,
     }
 }
 

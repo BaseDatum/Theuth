@@ -1480,20 +1480,10 @@ impl DeckStore {
             );
         }
         let triggers = normalize_triggers(&triggers);
-        let interval_secs = interval_secs.map(clamp_interval_secs);
+        let caller_specified_schedule = interval_secs.is_some() || schedule_cron.is_some();
         let code_sha256 = sha256_hex(&code);
-        let revision_sha256 = canonical_revision_sha256_with_limits(
-            &code,
-            &declared_actions,
-            &triggers,
-            limits,
-            mode,
-            interval_secs,
-            schedule_cron.as_deref(),
-        );
         let actions_json = serde_json::to_string(&declared_actions)?;
         let triggers_json = serde_json::to_string(&triggers)?;
-        let limits_json = limits.map(|l| serde_json::to_string(&l)).transpose()?;
         let now = Utc::now().to_rfc3339();
 
         let mut conn = self.pool.acquire().await?;
@@ -1501,6 +1491,29 @@ impl DeckStore {
         let res: Result<ProposeOutcome> = async {
             let meta = ensure_deck_tx(&mut conn, deck_id, &now).await?;
             let trust = get_trust_tx(&mut conn, deck_id).await?;
+            let prev_script = match meta.active_rev.or(meta.pending_rev) {
+                Some(r) => get_script_revision_tx(&mut conn, deck_id, r).await?,
+                None => None,
+            };
+            // Preserve existing cadence when caller omits both interval_secs and schedule_cron.
+            let (interval_secs, schedule_cron) = if caller_specified_schedule {
+                (interval_secs.map(clamp_interval_secs), schedule_cron)
+            } else {
+                let (eff_int, eff_cron) = meta.effective_schedule(prev_script.as_ref());
+                (eff_int.map(clamp_interval_secs), eff_cron)
+            };
+            // Preserve prior revision's daily invoke limits when caller omits explicit limits.
+            let limits = limits.or_else(|| prev_script.as_ref().and_then(|s| s.limits));
+            let limits_json = limits.map(|l| serde_json::to_string(&l)).transpose()?;
+            let revision_sha256 = canonical_revision_sha256_with_limits(
+                &code,
+                &declared_actions,
+                &triggers,
+                limits,
+                mode,
+                interval_secs,
+                schedule_cron.as_deref(),
+            );
             let next_rev: i64 = sqlx::query_scalar(
                 "SELECT COALESCE(MAX(rev), 0) + 1 FROM deck_script_revisions WHERE deck_id = ?1",
             )
@@ -1563,16 +1576,29 @@ impl DeckStore {
                     (false, false)
                 };
 
+                let (meta_sched_override, meta_sched_interval, meta_sched_cron) =
+                    if !caller_specified_schedule && meta.schedule_override {
+                        (
+                            1i64,
+                            meta.schedule_interval_secs.map(|v| v as i64),
+                            meta.schedule_cron.clone(),
+                        )
+                    } else {
+                        (0i64, None, schedule_cron.clone())
+                    };
+
                 sqlx::query(
                     "UPDATE deck_meta
                      SET active_rev = ?2, pending_rev = NULL, schedule_cron = ?3,
-                         schedule_interval_secs = NULL, schedule_override = 0,
-                         stream_enabled = ?4, schedule_enabled = ?5, updated_at = ?6
+                         schedule_interval_secs = ?4, schedule_override = ?5,
+                         stream_enabled = ?6, schedule_enabled = ?7, updated_at = ?8
                      WHERE deck_id = ?1",
                 )
                 .bind(deck_id)
                 .bind(next_rev)
-                .bind(&schedule_cron)
+                .bind(&meta_sched_cron)
+                .bind(meta_sched_interval)
+                .bind(meta_sched_override)
                 .bind(i64::from(new_stream_en))
                 .bind(i64::from(new_sched_en))
                 .bind(&now)

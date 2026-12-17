@@ -347,7 +347,7 @@ pub trait DecksApi {
     ) -> RpcResult<Option<ScriptRevision>>;
 
     /// Dry-run check candidate Monty script code: runs identical type check + one collection step
-    /// with real tools, writes nothing, and returns `{ok, type_errors, exception, frame, bind_report}`.
+    /// with stubbed model calls (no billed invoke calls), writes nothing, and returns `{ok, type_errors, exception, frame, bind_report}`.
     #[method(name = "deck_script_check", with_extensions)]
     async fn deck_script_check(
         &self,

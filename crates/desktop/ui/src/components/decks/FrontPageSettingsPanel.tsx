@@ -344,6 +344,17 @@ export function FrontPageSettingsPanel({
     await runDeclaredAction('set_limits', nextLimits)
   }
 
+  const handleWriteNow = async () => {
+    const res = await runDeclaredAction('write_now', {})
+    if (res && res.ok !== false) {
+      const payload = res.result as { status?: string; queued?: boolean } | null | undefined
+      if (payload?.queued || payload?.status === 'queued') {
+        notify('Writing a new edition — streaming onto the page…')
+        onClose?.()
+      }
+    }
+  }
+
   const spendCap = config.spend.cap_usd || config.limits.usd_per_day || 0.5
   const spendPct = Math.max(0, Math.min(100, spendCap > 0 ? (config.spend.usd / spendCap) * 100 : 0))
   const spendMeterClass =
@@ -499,7 +510,7 @@ export function FrontPageSettingsPanel({
                 data-fp-feeds-empty
                 className="rounded-lg border border-dashed border-border px-4 py-6 text-center text-xs text-fg-secondary"
               >
-                No feeds yet. Paste a feed URL above or import an OPML file.
+                No feeds yet. Paste a feed or site URL above, or import an OPML file — your first edition starts streaming automatically once feeds are added.
               </div>
             ) : (
               <>
@@ -1054,7 +1065,7 @@ export function FrontPageSettingsPanel({
           variant="outline"
           data-fp-write-now-btn
           disabled={readOnly || busyAction === 'write_now'}
-          onClick={() => void runDeclaredAction('write_now', {})}
+          onClick={() => void handleWriteNow()}
           className="h-7 px-3 text-xs pointer-coarse:min-h-11"
         >
           Write now

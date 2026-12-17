@@ -417,13 +417,20 @@ pub fn select_sections(
     Ok((inputs, total))
 }
 
-/// Select the Deck's last-good frame payload (`live_frame` if present, else `last_snapshot`).
+/// Select the Deck's newest frame payload by `(run_epoch, seq)` across `live_frame` and `last_snapshot`.
 pub fn latest_frame(detail: &DeckDetail) -> Option<Value> {
-    detail
-        .live_frame
-        .as_ref()
-        .map(|f| f.data.clone())
-        .or_else(|| detail.last_snapshot.as_ref().map(|s| s.data.clone()))
+    match (&detail.live_frame, &detail.last_snapshot) {
+        (Some(f), Some(s)) => {
+            if (f.run_epoch, f.seq) >= (s.run_epoch, s.seq) {
+                Some(f.data.clone())
+            } else {
+                Some(s.data.clone())
+            }
+        }
+        (Some(f), None) => Some(f.data.clone()),
+        (None, Some(s)) => Some(s.data.clone()),
+        (None, None) => None,
+    }
 }
 
 fn sanitize_error(raw: &str) -> String {
@@ -1016,5 +1023,33 @@ mod tests {
         assert_eq!(structured["sections"][1]["bind_status"], "missing_key");
         assert!(structured["sections"][1]["image_index"].is_null());
         assert_eq!(structured["sections"][1]["errors"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn latest_frame_prefers_higher_run_epoch_and_seq_between_live_and_snapshot() {
+        let mut detail = sample_detail(vec![], vec![]);
+        detail.live_frame = Some(crate::model::LiveFrame {
+            deck_id: "deck-test-1".into(),
+            script_rev: 1,
+            run_epoch: 1,
+            seq: 9,
+            data: json!({"stage": "writing"}),
+            section: Some("page".into()),
+            emitted_at: "2026-12-17T00:00:09Z".into(),
+        });
+        detail.last_snapshot = Some(crate::model::DeckSnapshot {
+            snapshot_id: "snap-1".into(),
+            deck_id: "deck-test-1".into(),
+            script_rev: 1,
+            run_epoch: 1,
+            seq: 10,
+            data: json!({"stage": "published"}),
+            section: Some("page".into()),
+            created_at: "2026-12-17T00:00:10Z".into(),
+        });
+        assert_eq!(latest_frame(&detail), Some(json!({"stage": "published"})));
+
+        detail.live_frame.as_mut().unwrap().seq = 11;
+        assert_eq!(latest_frame(&detail), Some(json!({"stage": "writing"})));
     }
 }

@@ -788,7 +788,7 @@ impl Tool for DeckScriptCheckTool {
     type Args = DeckScriptCheckArgs;
 
     fn description(&self) -> String {
-        "Dry-run check candidate Deck script code before deck_script_propose: runs the exact approval-time type check + one collection step with real tools, writes nothing, requires no approval, and returns {ok, type_errors, exception, frame, bind_report}.".into()
+        "Dry-run check candidate Deck script code before deck_script_propose: runs the exact approval-time type check + one collection step with stubbed model calls (no billed invoke calls, no writes, no backoff changes), requires no approval, and returns {ok, type_errors, exception, frame, bind_report}.".into()
     }
 
     async fn call(&self, a: DeckScriptCheckArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {
@@ -877,7 +877,7 @@ impl Tool for DeckScriptProposeTool {
     type Args = DeckScriptProposeArgs;
 
     fn description(&self) -> String {
-        "Propose a Monty script revision (validate first with deck_script_check). Use deck_emit(payload, durable=True, section=...) for section-scoped last-good snapshots. Enters pending_review until owner approves (or auto-approves under owner Deck trust).".into()
+        "Propose a Monty script revision (validate first with deck_script_check). Omitting interval_secs and schedule_cron preserves the Deck's existing cadence. Use deck_emit(payload, durable=True, section=...) for section-scoped last-good snapshots. Enters pending_review until owner approves (or auto-approves under owner Deck trust).".into()
     }
 
     async fn call(&self, a: DeckScriptProposeArgs, cx: ToolCx) -> anyhow::Result<ToolOutput> {

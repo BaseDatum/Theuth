@@ -18,8 +18,8 @@ pub const MAX_LIVE_FRAME_BYTES: usize = 256 * 1024;
 /// Maximum serialized bytes for a durable snapshot (`deck_emit(..., durable=True)`).
 pub const MAX_SNAPSHOT_BYTES: usize = 512 * 1024;
 
-/// Maximum live frame emits accepted per Deck per 1-second window.
-pub const MAX_EMITS_PER_SEC: usize = 20;
+/// Maximum live frame broadcasts accepted per Deck per 1-second window.
+pub const MAX_EMITS_PER_SEC: usize = 60;
 
 /// Bounded per-subscriber queue depth for control/snapshot events.
 const SUB_QUEUE_CAP: usize = 32;

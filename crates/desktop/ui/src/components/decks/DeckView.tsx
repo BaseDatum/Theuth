@@ -100,6 +100,7 @@ import {
   type TriggerSpec,
 } from './types'
 import {
+  compareStreamOrder,
   type DeckLiveState,
   selectSectionDeckData,
   useDeckLive,
@@ -1055,11 +1056,15 @@ function DeckViewInner({
   // newly proposed revision can NEVER silently swap underneath an in-progress click (B3 TOCTOU).
   const [reviewedPending, setReviewedPending] = useState<ScriptRevision | null>(() => latestPending)
 
+  const autoOpenedSettingsForRef = useRef<string | null>(null)
+
   useEffect(() => {
     setReviewedPending(null)
     setTrustConfirmOpen(false)
     setEditingTitle(null)
     setConfirmPurge(false)
+    setShowFrontpageSettings(false)
+    autoOpenedSettingsForRef.current = null
   }, [deckId])
 
   useEffect(() => {
@@ -1216,6 +1221,32 @@ function DeckViewInner({
     () => extractFrontPageConfig(state.activeData, detail?.active_script ?? null),
     [state.activeData, detail?.active_script],
   )
+
+  const isNonHomeForAutoOpen = Boolean(rt?.mesh && !rt.mesh.is_home)
+  useEffect(() => {
+    if (!frontpageConfig || autoOpenedSettingsForRef.current === deckId) return
+    autoOpenedSettingsForRef.current = deckId
+    if (!embedded && !pinned && !isNonHomeForAutoOpen && interactive !== false && frontpageConfig.feeds.length === 0) {
+      setShowFrontpageSettings(true)
+    }
+  }, [deckId, embedded, pinned, isNonHomeForAutoOpen, interactive, frontpageConfig])
+
+  // Detect whether live stream frames/snapshots are newer than the initial `deck_get` detail payload
+  // so stale `detail.bind_report` (e.g. pre-first-frame `missing_key`) never masks live bound sections.
+  const liveDataNewerThanDetail = useMemo(() => {
+    const pickLatest = (
+      a?: { run_epoch: number; seq: number } | null,
+      b?: { run_epoch: number; seq: number } | null,
+    ) => {
+      if (a && b) return compareStreamOrder(a, b) >= 0 ? a : b
+      return a ?? b ?? null
+    }
+    const detailLatest = pickLatest(detail?.live_frame, detail?.last_snapshot)
+    const stateLatest = pickLatest(state.liveFrame, state.lastSnapshot)
+    if (!stateLatest) return false
+    if (!detailLatest) return true
+    return compareStreamOrder(stateLatest, detailLatest) > 0
+  }, [detail?.live_frame, detail?.last_snapshot, state.liveFrame, state.lastSnapshot])
 
   if (state.isPending && !detail) {
     return <div className="p-4 text-xs text-fg-tertiary">Loading Deck…</div>
@@ -2273,9 +2304,12 @@ function DeckViewInner({
                 sectionSnapshots: state.sectionSnapshots,
                 fallbackData: state.activeData,
               })
+              const backendBind = liveDataNewerThanDetail ? undefined : backendBindById.get(sec.id)
+              const liveBind = computeSectionBindReport(sec, sectionData, runtimeSummary.last_frame_at)
               const bindReport =
-                backendBindById.get(sec.id) ??
-                computeSectionBindReport(sec, sectionData, runtimeSummary.last_frame_at)
+                backendBind && !(backendBind.status === 'missing_key' && liveBind.status === 'bound')
+                  ? backendBind
+                  : liveBind
               const effectiveInteractive = (interactive ?? !embedded) && !pinned
               return (
                 <SectionItem
