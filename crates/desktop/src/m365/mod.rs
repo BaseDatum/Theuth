@@ -646,7 +646,7 @@ fn window<R: Runtime>(app: &AppHandle<R>, site: Site) -> Result<WebviewWindow<R>
     #[cfg(target_os = "macos")]
     let builder = builder
         .user_agent(crate::webview::user_agent())
-        .data_store_identifier(DATA_STORE);
+        .profile_identifier(DATA_STORE);
     #[cfg(not(target_os = "macos"))]
     let builder = builder.data_directory(
         app.path()

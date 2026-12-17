@@ -449,7 +449,7 @@ fn builder<R: Runtime>(
     #[cfg(target_os = "macos")]
     let builder = builder.user_agent(user_agent());
     #[cfg(target_os = "macos")]
-    let builder = builder.data_store_identifier(DATA_STORE);
+    let builder = builder.profile_identifier(DATA_STORE);
     #[cfg(not(target_os = "macos"))]
     let builder = builder.data_directory(
         app.path()
