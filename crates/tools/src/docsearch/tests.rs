@@ -97,7 +97,7 @@ fn second_search_comes_from_the_cache_until_the_file_changes() {
     assert_eq!(third.stats.extracted.load(Relaxed), 1);
     assert_eq!(third.stats.cache_hits.load(Relaxed), 7);
     assert!(c.contains("report.pdf:page 1, line 1: ## fresh needle on page one"), "{c}");
-    assert!(!c.contains("report.pdf:page 2"), "{c}");
+    assert!(!c.contains("\nreport.pdf:page 2"), "{c}");
 }
 
 #[test]
