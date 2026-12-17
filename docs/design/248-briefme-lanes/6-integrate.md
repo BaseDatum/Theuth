@@ -18,11 +18,16 @@ You are the integrator of the 248 "Brief me" build. Branch `th/briefme`, worktre
    `/tmp/briefme-proof-phone-{light,dark}.png`, `/tmp/briefme-proof-transcript.md`, `/tmp/briefme-proof-telegram.txt`.
    Open the PNGs and read the transcript; re-run `cargo test -p briefing --test e2e_scripted -- --nocapture` on the
    merged tree.
-4. LAND: take `/tmp/theuth-merge.lock` (`mkdir`; `trap 'rmdir /tmp/theuth-merge.lock' EXIT`; wait if held, never
-   remove someone else's), `git fetch bd && git merge bd/main`, re-run `cargo check -p theuth --bin t` plus the
-   touched-crate tests, `git push bd HEAD:main`, verify with `git ls-remote bd refs/heads/main` that main == your HEAD,
-   release the lock. P3 (engine + desktop) may land alone if P4 is not ready — the brief that started you says which.
-   Never tag or release.
+4. LAND (knowledge `procedure/theuth-merge-a-branch-without-the-build-lock`: a `trap` does not fire when a shell job
+   is killed, so remove the lock with an explicit `rmdir` on every exit path, and never hold it through tests):
+   a. outside the lock: `git fetch bd && git merge bd/main`, re-run `cargo check -p theuth --bin t` plus the
+      touched-crate tests; commit; push `th/briefme`.
+   b. `until mkdir /tmp/theuth-merge.lock 2>/dev/null; do sleep 10; done` (wait if held; never remove someone else's),
+      then `git fetch bd`; if `git merge-base --is-ancestor bd/main HEAD` fails (main moved), `rmdir` the lock and go
+      back to (a); else `git push bd HEAD:main; rc=$?; rmdir /tmp/theuth-merge.lock`.
+   c. verify `git ls-remote bd refs/heads/main` equals your HEAD.
+   Push from your worktree, never from the owner's checkout. P3 (engine + desktop) may land alone if P4 is not ready —
+   the brief that started you says which. Never tag or release.
 5. Clean up: remove the lane worktrees under `/Users/sky/Develop/skymoore/theuth-wt/briefme-*` that are merged (check
    `git cherry` / no uncommitted changes first), delete `/tmp/briefme-*-target`, and the lane branches on bd only if
    they are fully merged into main.
