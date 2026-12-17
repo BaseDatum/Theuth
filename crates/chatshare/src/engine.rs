@@ -200,7 +200,11 @@ impl Live {
     pub fn attach(
         &self,
         after: Option<u64>,
-    ) -> (u64, Vec<(u64, Arc<GuestEvent>)>, broadcast::Receiver<Signal>) {
+    ) -> (
+        u64,
+        Vec<(u64, Arc<GuestEvent>)>,
+        broadcast::Receiver<Signal>,
+    ) {
         let f = self.feed.lock();
         let rx = self.tx.subscribe();
         match after.filter(|a| *a <= f.seq) {
@@ -245,7 +249,11 @@ pub trait Mount: Send + Sync + 'static {
     /// `share::chat::precheck`: sharing switched on, edge configured, terms accepted.
     async fn precheck(&self) -> anyhow::Result<()>;
     /// Publish the mount (or return the live one) under the owner's consent; answers the host.
-    async fn ensure(&self, consent: Option<share::engine::Consent>, via: &str) -> anyhow::Result<String>;
+    async fn ensure(
+        &self,
+        consent: Option<share::engine::Consent>,
+        via: &str,
+    ) -> anyhow::Result<String>;
     /// Stop the mount (last live share ended).
     async fn release(&self) -> anyhow::Result<()>;
     /// The live mount's host, if any.
@@ -291,7 +299,12 @@ pub struct GuestMessage {
 #[async_trait::async_trait]
 pub trait Sessions: Send + Sync + 'static {
     /// A page of `session`'s history ending before `before` (newest when `None`).
-    async fn page(&self, session: SessionId, before: Option<i64>, limit: u32) -> anyhow::Result<Page>;
+    async fn page(
+        &self,
+        session: SessionId,
+        before: Option<i64>,
+        limit: u32,
+    ) -> anyhow::Result<Page>;
     /// Hand a guest message to the session (interact only).
     async fn send(&self, msg: GuestMessage) -> anyhow::Result<()>;
 }
@@ -549,7 +562,10 @@ impl Engine {
 
     async fn emit(&self, r: &Row) {
         if let Some(rt) = &self.rt {
-            rt.publish(ChatShareChanged { share: self.model(r) }).await;
+            rt.publish(ChatShareChanged {
+                share: self.model(r),
+            })
+            .await;
         }
     }
 
@@ -562,7 +578,10 @@ impl Engine {
 
     /// Publish `chatshare.presence` for `share` to the owner (the 1/s publisher calls this).
     pub async fn publish_presence(&self, share: &str) {
-        let session = self.live(share).map(|l| l.session.to_string()).unwrap_or_default();
+        let session = self
+            .live(share)
+            .map(|l| l.session.to_string())
+            .unwrap_or_default();
         if let Some(rt) = &self.rt {
             rt.publish(self.presence.snapshot(share, &session)).await;
         }
@@ -577,7 +596,9 @@ impl Engine {
         approval_id: String,
     ) -> anyhow::Result<ChatShareCreated> {
         let ceiling = match (req.mode, req.ceiling) {
-            (ChatShareMode::Observe, Some(_)) => anyhow::bail!("an observe share has no tool ceiling"),
+            (ChatShareMode::Observe, Some(_)) => {
+                anyhow::bail!("an observe share has no tool ceiling")
+            }
             (ChatShareMode::Observe, None) => None,
             (ChatShareMode::Interact, c) => Some(c.unwrap_or(tools::Risk::ReadOnly)),
         };
@@ -640,7 +661,11 @@ impl Engine {
     }
 
     /// Shares of `session` (all when `None`).
-    pub async fn list(&self, session: Option<SessionId>, include_ended: bool) -> anyhow::Result<Vec<ChatShare>> {
+    pub async fn list(
+        &self,
+        session: Option<SessionId>,
+        include_ended: bool,
+    ) -> anyhow::Result<Vec<ChatShare>> {
         let rows = self
             .store
             .list(session.map(|s| s.to_string()).as_deref(), include_ended)
@@ -826,7 +851,13 @@ impl Engine {
     }
 
     /// `POST /c/api/join`.
-    pub async fn api_join(&self, token: &str, key: Option<&str>, name: &str, visitor: IpAddr) -> ApiAnswer {
+    pub async fn api_join(
+        &self,
+        token: &str,
+        key: Option<&str>,
+        name: &str,
+        visitor: IpAddr,
+    ) -> ApiAnswer {
         let bucket = auth::ip_bucket(visitor);
         let now = Instant::now();
         if let Err(r) = self.limits.call(&bucket, now) {
@@ -857,7 +888,10 @@ impl Engine {
                 Ok(true) => self.limits.succeed(&row.id, &bucket),
                 Ok(false) => {
                     let left = self.limits.fail(&row.id, &bucket, now);
-                    if let Ok((_, locked)) = self.store.bad_try(&row.id, auth::GLOBAL_CAP, now_ms()).await
+                    if let Ok((_, locked)) = self
+                        .store
+                        .bad_try(&row.id, auth::GLOBAL_CAP, now_ms())
+                        .await
                         && locked
                     {
                         self.lock(&row.id).await;
@@ -928,7 +962,10 @@ impl Engine {
     }
 
     /// Images referenced from assistant markdown.
-    pub fn image_exposer<'a>(&'a self, share: &'a str) -> impl FnMut(&Path) -> Option<FileRef> + 'a {
+    pub fn image_exposer<'a>(
+        &'a self,
+        share: &'a str,
+    ) -> impl FnMut(&Path) -> Option<FileRef> + 'a {
         move |p: &Path| self.expose(share, p, true)
     }
 
@@ -1002,7 +1039,13 @@ impl Engine {
             if f.proj.guests_waiting() >= SHARE_QUEUE {
                 anyhow::bail!("too many guest messages are waiting");
             }
-            f.proj.guest_input(msg.input, msg.client_id, msg.guest.clone(), msg.name.clone(), msg.text.clone());
+            f.proj.guest_input(
+                msg.input,
+                msg.client_id,
+                msg.guest.clone(),
+                msg.name.clone(),
+                msg.text.clone(),
+            );
         }
         let (share, guest, input) = (msg.share.clone(), msg.guest.clone(), msg.input);
         if let Err(e) = self.sessions.send(msg).await {

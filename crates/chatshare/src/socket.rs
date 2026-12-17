@@ -101,7 +101,8 @@ impl Bucket {
     }
 
     fn take(&mut self, now: Instant) -> bool {
-        self.tokens = (self.tokens + now.duration_since(self.at).as_secs_f64() * self.rate).min(self.burst);
+        self.tokens =
+            (self.tokens + now.duration_since(self.at).as_secs_f64() * self.rate).min(self.burst);
         self.at = now;
         if self.tokens >= 1.0 {
             self.tokens -= 1.0;
@@ -119,7 +120,8 @@ impl Out {
     fn frame(&self, v: Value) -> bool {
         let mut s = v.to_string();
         if s.len() > MAX_OUT {
-            s = json!({"t": "error", "code": "too_large", "msg": "an event was too large to show"}).to_string();
+            s = json!({"t": "error", "code": "too_large", "msg": "an event was too large to show"})
+                .to_string();
         }
         self.0.try_send(WsOut::Text(s)).is_ok()
     }
@@ -134,7 +136,9 @@ impl Out {
         }
         let _ = self
             .0
-            .send(WsOut::Text(json!({"t": "closed", "reason": why.as_str()}).to_string()))
+            .send(WsOut::Text(
+                json!({"t": "closed", "reason": why.as_str()}).to_string(),
+            ))
             .await;
         self.close(why.code(), why.as_str()).await;
     }
@@ -151,7 +155,12 @@ pub fn channel() -> (mpsc::Sender<WsOut>, mpsc::Receiver<WsOut>) {
 
 /// Serve one guest socket until it closes. `rx` yields the guest's frames; `tx` takes frames to
 /// write (create it with [`channel`]).
-pub async fn run(engine: Arc<Engine>, visitor: IpAddr, mut rx: mpsc::Receiver<WsIn>, tx: mpsc::Sender<WsOut>) {
+pub async fn run(
+    engine: Arc<Engine>,
+    visitor: IpAddr,
+    mut rx: mpsc::Receiver<WsIn>,
+    tx: mpsc::Sender<WsOut>,
+) {
     let out = Out(tx);
     // 1. hello within 5 s.
     let first = tokio::time::timeout(HELLO_WITHIN, rx.recv()).await;
@@ -181,9 +190,13 @@ pub async fn run(engine: Arc<Engine>, visitor: IpAddr, mut rx: mpsc::Receiver<Ws
         Err(code) => return out.close(code, "too many viewers").await,
     };
     let mut name = g.name.clone();
-    engine
-        .presence
-        .join(&live.id, &live.session.to_string(), &g.guest, &name, platform::time::now_ms());
+    engine.presence.join(
+        &live.id,
+        &live.session.to_string(),
+        &g.guest,
+        &name,
+        platform::time::now_ms(),
+    );
     engine.emit_presence(&live.id).await;
     let row = engine.store.get(&live.id).await.ok().flatten();
     let (title, running) = match &row {
@@ -339,8 +352,14 @@ impl Session<'_> {
                     Some(Err(_)) => return self.refuse("bad_frame", "bad cursor"),
                 };
                 let limit = limit.unwrap_or(PAGE_MAX).clamp(1, PAGE_MAX);
-                let Ok(page) = self.engine.sessions.page(self.live.session, before, limit).await else {
-                    return (!self.out.error("busy", "history is not available")).then_some((4409, "too slow"));
+                let Ok(page) = self
+                    .engine
+                    .sessions
+                    .page(self.live.session, before, limit)
+                    .await
+                else {
+                    return (!self.out.error("busy", "history is not available"))
+                        .then_some((4409, "too slow"));
                 };
                 let base = page.first_seq.unwrap_or(0);
                 let id = self.live.id.clone();
@@ -355,8 +374,10 @@ impl Session<'_> {
                     }
                 }
                 let before = page.more.then(|| base.to_string());
-                (!self.out.frame(json!({"t": "history", "entries": entries, "before": before})))
-                    .then_some((4409, "too slow"))
+                (!self
+                    .out
+                    .frame(json!({"t": "history", "entries": entries, "before": before})))
+                .then_some((4409, "too slow"))
             }
             Frame::Send { id, text } => {
                 if self.live.mode != ChatShareMode::Interact {
@@ -366,10 +387,13 @@ impl Session<'_> {
                     return self.refuse("too_large", "messages are 1 to 16384 bytes");
                 }
                 if !self.sends.take(Instant::now()) {
-                    return (!self.out.error("rate_limited", "slow down")).then_some((4409, "too slow"));
+                    return (!self.out.error("rate_limited", "slow down"))
+                        .then_some((4409, "too slow"));
                 }
                 if self.mine.len() >= GUEST_QUEUE {
-                    let ok = self.out.frame(json!({"t": "sent", "id": id, "state": "rejected", "reason": "busy"}));
+                    let ok = self.out.frame(
+                        json!({"t": "sent", "id": id, "state": "rejected", "reason": "busy"}),
+                    );
                     return (!ok).then_some((4409, "too slow"));
                 }
                 let msg = GuestMessage {
@@ -392,7 +416,9 @@ impl Session<'_> {
                         ("rejected", Value::String("busy".into()))
                     }
                 };
-                let ok = self.out.frame(json!({"t": "sent", "id": id, "state": state, "reason": reason}));
+                let ok = self
+                    .out
+                    .frame(json!({"t": "sent", "id": id, "state": state, "reason": reason}));
                 (!ok).then_some((4409, "too slow"))
             }
         }
@@ -407,7 +433,8 @@ impl Session<'_> {
                     return None;
                 }
                 *seq = s;
-                (!self.out.frame(json!({"t": "event", "seq": s, "ev": *ev}))).then_some((4409, "too slow"))
+                (!self.out.frame(json!({"t": "event", "seq": s, "ev": *ev})))
+                    .then_some((4409, "too slow"))
             }
             Signal::Sent {
                 guest,
@@ -418,8 +445,10 @@ impl Session<'_> {
                 if guest != self.guest || state == "queued" || !self.mine.remove(&client) {
                     return None;
                 }
-                (!self.out.frame(json!({"t": "sent", "id": client, "state": state, "reason": null})))
-                    .then_some((4409, "too slow"))
+                (!self
+                    .out
+                    .frame(json!({"t": "sent", "id": client, "state": state, "reason": null})))
+                .then_some((4409, "too slow"))
             }
             Signal::Presence => {
                 let snap = self
@@ -431,8 +460,10 @@ impl Session<'_> {
                     .iter()
                     .map(|v| json!({"guest": v.guest, "name": v.name, "me": v.guest == self.guest}))
                     .collect();
-                (!self.out.frame(json!({"t": "presence", "count": snap.count, "viewers": viewers})))
-                    .then_some((4409, "too slow"))
+                (!self
+                    .out
+                    .frame(json!({"t": "presence", "count": snap.count, "viewers": viewers})))
+                .then_some((4409, "too slow"))
             }
             Signal::GrantsDropped => self
                 .engine
@@ -457,7 +488,11 @@ mod tests {
         async fn precheck(&self) -> anyhow::Result<()> {
             Ok(())
         }
-        async fn ensure(&self, _: Option<share::engine::Consent>, _: &str) -> anyhow::Result<String> {
+        async fn ensure(
+            &self,
+            _: Option<share::engine::Consent>,
+            _: &str,
+        ) -> anyhow::Result<String> {
             Ok("chat.test.example".into())
         }
         async fn release(&self) -> anyhow::Result<()> {
@@ -471,7 +506,12 @@ mod tests {
     struct FakeSessions;
     #[async_trait::async_trait]
     impl Sessions for FakeSessions {
-        async fn page(&self, _: runtime::SessionId, _: Option<i64>, _: u32) -> anyhow::Result<Page> {
+        async fn page(
+            &self,
+            _: runtime::SessionId,
+            _: Option<i64>,
+            _: u32,
+        ) -> anyhow::Result<Page> {
             Ok(Page {
                 history: vec![agent::HistoryEntry::Assistant {
                     text: "hello {{secret:K}}".into(),
@@ -489,9 +529,14 @@ mod tests {
         }
     }
 
-    async fn engine(mode: ChatShareMode, key: bool) -> (tempfile::TempDir, Arc<Engine>, String, Option<String>) {
+    async fn engine(
+        mode: ChatShareMode,
+        key: bool,
+    ) -> (tempfile::TempDir, Arc<Engine>, String, Option<String>) {
         let dir = tempfile::tempdir().unwrap();
-        let store = crate::store::Store::open(&dir.path().join("c.sqlite")).await.unwrap();
+        let store = crate::store::Store::open(&dir.path().join("c.sqlite"))
+            .await
+            .unwrap();
         let e = Engine::new(None, store, Arc::new(FakeMount), Arc::new(FakeSessions));
         let c = e
             .create(
@@ -535,7 +580,10 @@ mod tests {
             let (in_tx, in_rx) = mpsc::channel(16);
             let (out_tx, out_rx) = channel();
             tokio::spawn(run(e.clone(), ip(1), in_rx, out_tx));
-            Self { tx: in_tx, rx: out_rx }
+            Self {
+                tx: in_tx,
+                rx: out_rx,
+            }
         }
         async fn say(&self, v: Value) {
             self.tx.send(WsIn::Text(v.to_string())).await.unwrap();
@@ -593,7 +641,10 @@ mod tests {
         let a = e.api_join(&token, Some("ZZZZ-ZZZZ"), "Eve", ip(9)).await;
         assert_eq!((a.status, a.body["error"].as_str()), (429, Some("locked")));
         let a = e.api_join(&token, Some(&key), "Eve", ip(9)).await;
-        assert_eq!(a.status, 429, "the bucket stays locked even with the right key");
+        assert_eq!(
+            a.status, 429,
+            "the bucket stays locked even with the right key"
+        );
         let g = join(&e, &token, Some(&key.to_lowercase())).await;
         assert_eq!(g.len(), 43);
     }
@@ -607,13 +658,22 @@ mod tests {
 
         let grant = join(&e, &token, None).await;
         let mut c = Client::start(&e);
-        c.say(json!({"t": "hello", "grant": grant, "after": null})).await;
+        c.say(json!({"t": "hello", "grant": grant, "after": null}))
+            .await;
         let w = c.next_json().await;
-        assert_eq!((w["t"].as_str(), w["mode"].as_str()), (Some("welcome"), Some("observe")));
-        c.say(json!({"t": "history", "before": null, "limit": 50})).await;
+        assert_eq!(
+            (w["t"].as_str(), w["mode"].as_str()),
+            (Some("welcome"), Some("observe"))
+        );
+        c.say(json!({"t": "history", "before": null, "limit": 50}))
+            .await;
         let h = c.next_json().await;
-        assert_eq!(h["entries"][0]["text"], format!("hello {}", project::HIDDEN));
-        c.say(json!({"t": "send", "id": uuid::Uuid::new_v4(), "text": "hi"})).await;
+        assert_eq!(
+            h["entries"][0]["text"],
+            format!("hello {}", project::HIDDEN)
+        );
+        c.say(json!({"t": "send", "id": uuid::Uuid::new_v4(), "text": "hi"}))
+            .await;
         assert_eq!(c.next_json().await["code"], "not_allowed");
         c.say(json!({"t": "share_list"})).await;
         assert_eq!(c.next_json().await["code"], "bad_frame");
@@ -627,10 +687,12 @@ mod tests {
         let (_d, e, token, _) = engine(ChatShareMode::Interact, false).await;
         let grant = join(&e, &token, None).await;
         let mut c = Client::start(&e);
-        c.say(json!({"t": "hello", "grant": grant, "after": null})).await;
+        c.say(json!({"t": "hello", "grant": grant, "after": null}))
+            .await;
         let w = c.next_json().await;
         assert_eq!(w["t"], "welcome");
-        c.say(json!({"t": "send", "id": uuid::Uuid::new_v4(), "text": "hi"})).await;
+        c.say(json!({"t": "send", "id": uuid::Uuid::new_v4(), "text": "hi"}))
+            .await;
         assert_eq!(c.next_json().await["state"], "queued");
         let id = e.list(None, false).await.unwrap()[0].id.clone();
         let t0 = Instant::now();
@@ -678,32 +740,48 @@ mod tests {
         let session = shared_session(&e).await;
         let grant = join(&e, &token, None).await;
         let mut a = Client::start(&e);
-        a.say(json!({"t": "hello", "grant": grant, "after": null})).await;
+        a.say(json!({"t": "hello", "grant": grant, "after": null}))
+            .await;
         let start = a.next_json().await["seq"].as_u64().unwrap();
         let turn = runtime::TurnId::new();
-        e.on_agent(ev(json!({"type": "TurnStarted", "session": session, "turn": turn,
-            "text": "go", "model": "m", "turn_seq": 1})))
-            .await;
+        e.on_agent(ev(
+            json!({"type": "TurnStarted", "session": session, "turn": turn,
+            "text": "go", "model": "m", "turn_seq": 1}),
+        ))
+        .await;
         let seen: Vec<u64> = [a.next_json().await, a.next_json().await]
             .iter()
             .map(|f| f["seq"].as_u64().unwrap())
             .collect();
-        assert_eq!(seen, vec![start + 1, start + 2], "user row, then turn_started");
+        assert_eq!(
+            seen,
+            vec![start + 1, start + 2],
+            "user row, then turn_started"
+        );
         drop(a);
         // While the page is away: the title changes and the turn ends.
-        e.on_agent(ev(json!({"type": "TitleChanged", "session": session, "title": "Porto", "tags": []})))
-            .await;
+        e.on_agent(ev(
+            json!({"type": "TitleChanged", "session": session, "title": "Porto", "tags": []}),
+        ))
+        .await;
         e.on_agent(ev(json!({"type": "TurnFinished", "session": session, "turn": turn,
             "stop_reason": "stop", "usage": {"prompt": 1, "completion": 1, "cached": 0}, "context": 2})))
             .await;
         let mut b = Client::start(&e);
-        b.say(json!({"t": "hello", "grant": grant, "after": start + 1})).await;
+        b.say(json!({"t": "hello", "grant": grant, "after": start + 1}))
+            .await;
         let w = b.next_json().await;
-        assert_eq!((w["t"].as_str(), w["seq"].as_u64()), (Some("welcome"), Some(start + 1)));
+        assert_eq!(
+            (w["t"].as_str(), w["seq"].as_u64()),
+            (Some("welcome"), Some(start + 1))
+        );
         let mut got = Vec::new();
         for _ in 0..3 {
             let f = b.next_json().await;
-            got.push((f["seq"].as_u64().unwrap(), f["ev"]["kind"].as_str().unwrap().to_owned()));
+            got.push((
+                f["seq"].as_u64().unwrap(),
+                f["ev"]["kind"].as_str().unwrap().to_owned(),
+            ));
         }
         assert_eq!(
             got,
@@ -715,10 +793,15 @@ mod tests {
         );
         // A fresh page starts at the newest seq and replays nothing.
         let mut c = Client::start(&e);
-        c.say(json!({"t": "hello", "grant": grant, "after": null})).await;
+        c.say(json!({"t": "hello", "grant": grant, "after": null}))
+            .await;
         assert_eq!(c.next_json().await["seq"].as_u64(), Some(start + 4));
         c.say(json!({"t": "ping"})).await;
-        assert_eq!(c.next_json().await, json!({"t": "pong"}), "no replay before the pong");
+        assert_eq!(
+            c.next_json().await,
+            json!({"t": "pong"}),
+            "no replay before the pong"
+        );
     }
 
     /// Finding 1: `ping` with any other key is not the allowlisted frame.

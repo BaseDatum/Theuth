@@ -153,7 +153,12 @@ pub(crate) async fn ensure_on(
 pub(crate) async fn release_on(engine: &Engine) -> anyhow::Result<()> {
     let _guard = engine.chat_lock.lock().await;
     let mut first = None;
-    for s in engine.mine().await?.into_iter().filter(|s| s.source == Source::Chat) {
+    for s in engine
+        .mine()
+        .await?
+        .into_iter()
+        .filter(|s| s.source == Source::Chat)
+    {
         if let Err(e) = engine.stop(&s.id, StoppedBy::User).await {
             tracing::warn!("share: release chat mount {}: {e:#}", s.id);
             first.get_or_insert(e);

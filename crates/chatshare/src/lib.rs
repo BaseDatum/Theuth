@@ -126,8 +126,10 @@ impl runtime::Plugin for ChatSharePlugin {
         let hub: ActorRef<Hub> =
             Hub::spawn_with_mailbox(Hub(engine.clone()), runtime::subscriber_mailbox());
         rt.subscribe::<Hub, agent::AgentEvent>(&hub).await;
-        rt.subscribe::<Hub, ::tools::approval::ApprovalRequested>(&hub).await;
-        rt.subscribe::<Hub, ::tools::approval::ApprovalResolved>(&hub).await;
+        rt.subscribe::<Hub, ::tools::approval::ApprovalRequested>(&hub)
+            .await;
+        rt.subscribe::<Hub, ::tools::approval::ApprovalResolved>(&hub)
+            .await;
         tokio::spawn(sweeper::run(engine.clone(), rt.shutdown.clone()));
         tokio::spawn(sweeper::presence(engine.clone(), rt.shutdown.clone()));
         let rt = rt.clone();
@@ -147,7 +149,9 @@ impl runtime::Plugin for ChatSharePlugin {
                     })))
                     .await;
                 let _ = reg
-                    .ask(::tools::RegisterTool(Arc::new(tools::ChatShareRevokeTool { engine })))
+                    .ask(::tools::RegisterTool(Arc::new(
+                        tools::ChatShareRevokeTool { engine },
+                    )))
                     .await;
             }
         });

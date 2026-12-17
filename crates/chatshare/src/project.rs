@@ -249,9 +249,8 @@ pub struct Scrubber {
 
 static PLACEHOLDER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\{\{secret:[^}]*\}\}").expect("placeholder regex"));
-static SHOW_MARKER: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\[secret_show:[0-9A-Fa-f-]{8,64}\]").expect("secret_show regex")
-});
+static SHOW_MARKER: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\[secret_show:[0-9A-Fa-f-]{8,64}\]").expect("secret_show regex"));
 static LOCAL_LINK: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(!?)\[([^\]\n]*)\]\(\s*<?((?:file://|/|~/)[^)\s>]*)>?(?:\s+"[^"\n]*")?\s*\)"#)
         .expect("local link regex")
@@ -378,10 +377,7 @@ fn prefix_tail(text: &str, literal: &str) -> usize {
         .unwrap_or(0)
 }
 
-fn files(
-    paths: &[PathBuf],
-    expose: &mut dyn FnMut(&Path) -> Option<FileRef>,
-) -> Vec<FileRef> {
+fn files(paths: &[PathBuf], expose: &mut dyn FnMut(&Path) -> Option<FileRef>) -> Vec<FileRef> {
     paths.iter().filter_map(|p| expose(p)).collect()
 }
 
@@ -555,7 +551,14 @@ impl Projector {
     /// A guest's message handed to the agent as input `input`: its queue events become `sent`
     /// acks for `guest`'s sockets (`client` is the id of the guest's `send`), and the turn it
     /// opens is shown as the guest's, with what the guest wrote.
-    pub fn guest_input(&mut self, input: uuid::Uuid, client: uuid::Uuid, guest: String, name: String, text: String) {
+    pub fn guest_input(
+        &mut self,
+        input: uuid::Uuid,
+        client: uuid::Uuid,
+        guest: String,
+        name: String,
+        text: String,
+    ) {
         let author = Author::Guest {
             guest: guest.clone(),
             name,
@@ -593,7 +596,10 @@ impl Projector {
     fn safe_len(&self) -> usize {
         let t = self.text.as_str();
         let (tail, spans) = tools::secrets::with_session(self.sc.session, || {
-            (tools::secrets::partial_tail(t), tools::secrets::redact_spans(t))
+            (
+                tools::secrets::partial_tail(t),
+                tools::secrets::redact_spans(t),
+            )
         });
         let literals = self
             .sc
@@ -607,7 +613,10 @@ impl Projector {
             cut = s.start;
         }
         for lit in &self.sc.strip {
-            if let Some((i, _)) = t.match_indices(lit.as_str()).find(|(i, _)| *i < cut && cut < i + lit.len()) {
+            if let Some((i, _)) = t
+                .match_indices(lit.as_str())
+                .find(|(i, _)| *i < cut && cut < i + lit.len())
+            {
                 cut = i;
             }
         }
@@ -617,9 +626,7 @@ impl Projector {
                 .iter()
                 .chain(&[("](", ")")])
                 .filter_map(|(open, close)| {
-                    shown
-                        .rfind(open)
-                        .filter(|&i| !shown[i..].contains(close))
+                    shown.rfind(open).filter(|&i| !shown[i..].contains(close))
                 })
                 .min();
             match open {
@@ -640,7 +647,11 @@ impl Projector {
             return;
         }
         self.text_dirty = false;
-        let cut = if last { self.text.len() } else { self.safe_len() };
+        let cut = if last {
+            self.text.len()
+        } else {
+            self.safe_len()
+        };
         self.held = cut < self.text.len();
         let text = self.sc.scrub_markdown(&self.text[..cut], &mut |_| None);
         if text == self.shown {
@@ -666,7 +677,10 @@ impl Projector {
     /// Pending streamed text due at `now` (call every [`TEXT_EVERY`]).
     pub fn tick(&mut self, now: Instant) -> Vec<GuestEvent> {
         let mut out = Vec::new();
-        if self.text_sent.is_none_or(|t| now.duration_since(t) >= TEXT_EVERY) {
+        if self
+            .text_sent
+            .is_none_or(|t| now.duration_since(t) >= TEXT_EVERY)
+        {
             self.flush_text(&mut out, now, false);
         }
         out
@@ -678,7 +692,11 @@ impl Projector {
     fn opener(&mut self, text: &str, channel: bool) -> (Author, String) {
         let injected = std::mem::take(&mut self.injected);
         if let Some(first) = injected.first() {
-            let text = injected.iter().map(|g| g.text.as_str()).collect::<Vec<_>>().join("\n");
+            let text = injected
+                .iter()
+                .map(|g| g.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
             return (first.author.clone(), text);
         }
         let body = guest_body(text);
@@ -689,7 +707,11 @@ impl Projector {
         if let Some(g) = carried.and_then(|id| self.guests.remove(&id)) {
             return (g.author, g.text);
         }
-        let author = if channel { Author::external() } else { Author::Owner };
+        let author = if channel {
+            Author::external()
+        } else {
+            Author::Owner
+        };
         (author, text.to_owned())
     }
 
@@ -732,7 +754,10 @@ impl Projector {
                 self.text.push_str(text);
                 self.text_dirty = true;
                 self.thinking = false;
-                if self.text_sent.is_none_or(|t| now.duration_since(t) >= TEXT_EVERY) {
+                if self
+                    .text_sent
+                    .is_none_or(|t| now.duration_since(t) >= TEXT_EVERY)
+                {
                     self.flush_text(&mut out, now, false);
                 }
             }
@@ -751,7 +776,10 @@ impl Projector {
                 out.push(self.card(call_id, name, &serde_json::Value::Null, None, &[], expose));
             }
             AgentEvent::ToolCallStarted {
-                call_id, name, args, ..
+                call_id,
+                name,
+                args,
+                ..
             } => {
                 self.flush_text(&mut out, now, false);
                 self.cards
@@ -781,7 +809,14 @@ impl Projector {
                         files: Vec::new(),
                     }));
                 } else {
-                    out.push(self.card(call_id, &name, &args, Some((output.as_str(), *is_error)), files, expose));
+                    out.push(self.card(
+                        call_id,
+                        &name,
+                        &args,
+                        Some((output.as_str(), *is_error)),
+                        files,
+                        expose,
+                    ));
                 }
             }
             AgentEvent::TurnFinished { .. } => {
@@ -914,7 +949,9 @@ impl Projector {
                 label: SECRET_LABEL.into(),
             };
         }
-        GuestEvent::Tool(tool_card(&self.sc, call_id, name, args, result, paths, expose))
+        GuestEvent::Tool(tool_card(
+            &self.sc, call_id, name, args, result, paths, expose,
+        ))
     }
 
     /// `tools.approval-requested` for the shared session: only the tool name and id leave.
@@ -1015,7 +1052,11 @@ mod tests {
             style: Default::default(),
             context: None,
         };
-        assert!(!serde_json::to_string(&entry(&s, 2, &c, &mut none)).unwrap().contains("digest"));
+        assert!(
+            !serde_json::to_string(&entry(&s, 2, &c, &mut none))
+                .unwrap()
+                .contains("digest")
+        );
         let e = HistoryEntry::Error {
             text: "/Users/sky/.theuth provider 500".into(),
             context: None,
@@ -1059,7 +1100,10 @@ mod tests {
             Some(GuestEntry::User { author, .. }) => author,
             _ => panic!(),
         };
-        assert_eq!(author(entry(&s, 0, &mk(None, None), &mut none)), Author::Owner);
+        assert_eq!(
+            author(entry(&s, 0, &mk(None, None), &mut none)),
+            Author::Owner
+        );
         let mut p = agent::PeerOrigin {
             id: uuid::Uuid::nil(),
             from: "peer:x".into(),
@@ -1137,7 +1181,10 @@ mod tests {
         };
         let s = serde_json::to_string(&p.approval_requested(&r)).unwrap();
         assert!(!s.contains("ssh") && !s.contains("destructive") && s.contains("approval_wait"));
-        assert!(!s.contains("PRIVATE-NAME"), "the card's guest stays on the owner's side");
+        assert!(
+            !s.contains("PRIVATE-NAME"),
+            "the card's guest stays on the owner's side"
+        );
     }
 
     fn ev(v: serde_json::Value) -> AgentEvent {
@@ -1155,15 +1202,26 @@ mod tests {
             strip: vec![],
         });
         let (input, client) = (uuid::Uuid::now_v7(), uuid::Uuid::new_v4());
-        p.guest_input(input, client, "g_1".into(), "Ana".into(), "what about Porto?".into());
+        p.guest_input(
+            input,
+            client,
+            "g_1".into(),
+            "Ana".into(),
+            "what about Porto?".into(),
+        );
         let t0 = Instant::now();
         let (out, fx) = p.agent(
-            &ev(serde_json::json!({"type": "InputQueued", "session": session, "id": input,
-                "text": "<message from=\"Ana · chat-guest:g_1\">x</message>", "defer": false})),
+            &ev(
+                serde_json::json!({"type": "InputQueued", "session": session, "id": input,
+                "text": "<message from=\"Ana · chat-guest:g_1\">x</message>", "defer": false}),
+            ),
             t0,
             &mut none,
         );
-        assert!(out.is_empty(), "a guest's own queued message is no anonymous queue count");
+        assert!(
+            out.is_empty(),
+            "a guest's own queued message is no anonymous queue count"
+        );
         assert_eq!(
             fx,
             vec![Effect::Sent {
@@ -1175,12 +1233,19 @@ mod tests {
         // The owner's turn runs first: still the owner's.
         let owner_turn = TurnId::new();
         let (out, _) = p.agent(
-            &ev(serde_json::json!({"type": "TurnStarted", "session": session, "turn": owner_turn,
-                "text": "owner words", "model": "m", "turn_seq": 1})),
+            &ev(
+                serde_json::json!({"type": "TurnStarted", "session": session, "turn": owner_turn,
+                "text": "owner words", "model": "m", "turn_seq": 1}),
+            ),
             t0,
             &mut none,
         );
-        assert_eq!(out[1], GuestEvent::TurnStarted { author: Author::Owner });
+        assert_eq!(
+            out[1],
+            GuestEvent::TurnStarted {
+                author: Author::Owner
+            }
+        );
         // Then the guest's.
         let turn = TurnId::new();
         let (_, fx) = p.agent(
@@ -1198,8 +1263,10 @@ mod tests {
         );
         let wrapped = "<message from=\"Ana · chat-guest:g_1\" via=\"shared chat link\" at=\"x\">\nwhat about Porto?\n</message>";
         let (out, _) = p.agent(
-            &ev(serde_json::json!({"type": "TurnStarted", "session": session, "turn": turn,
-                "text": wrapped, "model": "m", "turn_seq": 4})),
+            &ev(
+                serde_json::json!({"type": "TurnStarted", "session": session, "turn": turn,
+                "text": wrapped, "model": "m", "turn_seq": 4}),
+            ),
             t0,
             &mut none,
         );
@@ -1271,7 +1338,10 @@ mod tests {
         let t0 = Instant::now();
         let mut out = p.agent(&d("link TOKENTOK"), t0, &mut none).0;
         out.extend(p.tick(t0 + TEXT_EVERY));
-        out.extend(p.agent(&d("ENTOKEN123456 ok"), t0 + 2 * TEXT_EVERY, &mut none).0);
+        out.extend(
+            p.agent(&d("ENTOKEN123456 ok"), t0 + 2 * TEXT_EVERY, &mut none)
+                .0,
+        );
         let texts: Vec<String> = out
             .iter()
             .filter_map(|e| match e {
@@ -1279,7 +1349,10 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(texts, vec!["link ".to_owned(), "link [hidden] ok".to_owned()]);
+        assert_eq!(
+            texts,
+            vec!["link ".to_owned(), "link [hidden] ok".to_owned()]
+        );
         // A half-written local link is not shown until it closes.
         let mut p = Projector::new(Scrubber {
             session,

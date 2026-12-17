@@ -54,15 +54,25 @@ fn secret_value_in_tool_output_not_in_guest_frames() {
     }
     let t = as_text(&out);
     assert!(!t.contains(SECRET), "{t}");
-    assert!(!t.contains("/Users/owner"), "raw error text never reaches guests: {t}");
-    assert!(out.contains(&GuestEvent::Error { text: project::ERROR_TEXT.into() }));
+    assert!(
+        !t.contains("/Users/owner"),
+        "raw error text never reaches guests: {t}"
+    );
+    assert!(out.contains(&GuestEvent::Error {
+        text: project::ERROR_TEXT.into()
+    }));
 }
 
 #[test]
 fn secret_show_card_redacted() {
     let sc = scrubber(Vec::new());
     let card = "[secret_show:0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b]";
-    for name in ["secret_show", "secret_get", "vault_read", "secret_external_set"] {
+    for name in [
+        "secret_show",
+        "secret_get",
+        "vault_read",
+        "secret_external_set",
+    ] {
         let e = entry(json!({"role": "tool", "call_id": "c", "name": name,
             "args": {"name": SECRET_NAME}, "result": [card, false]}));
         let g = project::entry(&sc, 0, &e, &mut none).unwrap();
@@ -73,9 +83,14 @@ fn secret_show_card_redacted() {
         );
     }
     // The card marker in any text, and the placeholder, never show (nor the secret's name).
-    let e = entry(json!({"role": "assistant", "text": format!("see {card} for {{{{secret:{SECRET_NAME}}}}}")}));
+    let e = entry(
+        json!({"role": "assistant", "text": format!("see {card} for {{{{secret:{SECRET_NAME}}}}}")}),
+    );
     let t = as_text(&project::entry(&sc, 0, &e, &mut none).unwrap());
-    assert!(!t.contains("secret_show:") && !t.contains(SECRET_NAME) && !t.contains("{{secret"), "{t}");
+    assert!(
+        !t.contains("secret_show:") && !t.contains(SECRET_NAME) && !t.contains("{{secret"),
+        "{t}"
+    );
     // Live: a secret tool's card is redacted from its first event on.
     let mut p = Projector::new(scrubber(Vec::new()));
     let (session, turn) = (SessionId::new(), TurnId(uuid::Uuid::new_v4()));
@@ -88,7 +103,10 @@ fn secret_show_card_redacted() {
         out.extend(p.agent(&event(ev), Instant::now(), &mut none).0);
     }
     assert_eq!(out.len(), 3);
-    assert!(out.iter().all(|e| matches!(e, GuestEvent::Redacted { .. })), "{out:?}");
+    assert!(
+        out.iter().all(|e| matches!(e, GuestEvent::Redacted { .. })),
+        "{out:?}"
+    );
 }
 
 /// A vault value split across two deltas must not leak whole, nor as a streamed prefix: the
@@ -112,10 +130,16 @@ fn split_secret_across_deltas_redacted() {
             _ => None,
         })
         .collect();
-    assert_eq!(texts.last().copied(), Some(format!("key: {HIDDEN} done").as_str()));
+    assert_eq!(
+        texts.last().copied(),
+        Some(format!("key: {HIDDEN} done").as_str())
+    );
     for t in &texts {
         assert!(!t.contains(SECRET), "whole secret streamed: {t}");
-        assert!(!t.contains(a), "secret prefix streamed before the second delta: {t}");
+        assert!(
+            !t.contains(a),
+            "secret prefix streamed before the second delta: {t}"
+        );
     }
 }
 
@@ -136,19 +160,41 @@ fn reasoning_never_projected() {
     for _ in 0..3 {
         out.extend(p.agent(&event(json!({"type": "ReasoningDelta", "session": session, "turn": turn, "text": "PRIVATE-THOUGHT"})), Instant::now(), &mut none).0);
     }
-    assert_eq!(out, vec![GuestEvent::Status { status: "thinking".into() }], "deduplicated status only");
+    assert_eq!(
+        out,
+        vec![GuestEvent::Status {
+            status: "thinking".into()
+        }],
+        "deduplicated status only"
+    );
 }
 
 #[test]
 fn approval_args_never_sent() {
     let p = Projector::new(scrubber(Vec::new()));
     let id = uuid::Uuid::new_v4();
-    let mut r = approval_requested(id, SessionId::new(), "shell", json!({"cmd": format!("PRIVATE {SECRET}")}));
+    let mut r = approval_requested(
+        id,
+        SessionId::new(),
+        "shell",
+        json!({"cmd": format!("PRIVATE {SECRET}")}),
+    );
     r.human_only = true;
     let ev = serde_json::to_value(p.approval_requested(&r)).unwrap();
-    assert_eq!(ev, json!({"kind": "approval_wait", "call_id": id.to_string(), "tool": "shell"}));
-    let q = approval_requested(id, SessionId::new(), "ask_user", json!({"question": "PRIVATE"}));
-    assert_eq!(serde_json::to_value(p.approval_requested(&q)).unwrap()["tool"], "question");
+    assert_eq!(
+        ev,
+        json!({"kind": "approval_wait", "call_id": id.to_string(), "tool": "shell"})
+    );
+    let q = approval_requested(
+        id,
+        SessionId::new(),
+        "ask_user",
+        json!({"question": "PRIVATE"}),
+    );
+    assert_eq!(
+        serde_json::to_value(p.approval_requested(&q)).unwrap()["tool"],
+        "question"
+    );
 }
 
 #[test]
@@ -169,7 +215,10 @@ fn local_paths_removed_unless_exposed() {
         "![shot](/Users/owner/Desktop/private.png) and [notes](file:///Users/owner/notes.md) and [cfg](~/.ssh/config)",
         &mut deny,
     );
-    assert!(!out.contains("/Users/owner") && !out.contains(".ssh"), "{out}");
+    assert!(
+        !out.contains("/Users/owner") && !out.contains(".ssh"),
+        "{out}"
+    );
     let mut grant = |p: &Path| {
         (p == Path::new("/tmp/chart.png")).then(|| FileRef {
             handle: "H".repeat(22),

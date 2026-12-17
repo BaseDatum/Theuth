@@ -5,9 +5,9 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 
+use ::http::{Response, StatusCode};
 use bytes::Bytes;
 use futures::{SinkExt as _, StreamExt as _};
-use ::http::{Response, StatusCode};
 use serde::Deserialize;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
@@ -210,7 +210,8 @@ impl engine::Mount for EdgeMount {
         consent: Option<share::engine::Consent>,
         via: &str,
     ) -> anyhow::Result<String> {
-        let consent = consent.ok_or_else(|| anyhow::anyhow!("this needs the owner's own approval"))?;
+        let consent =
+            consent.ok_or_else(|| anyhow::anyhow!("this needs the owner's own approval"))?;
         Ok(share::chat::ensure(consent, via.to_owned()).await?.host)
     }
 

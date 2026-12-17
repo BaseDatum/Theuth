@@ -267,12 +267,17 @@ async fn share_publish_refuses_chat_label() {
         expiry: None,
         access: None,
     };
-    let err = share::tools::plan(with_label, Expiry::H8, share::engine::random_bytes()).unwrap_err();
+    let err =
+        share::tools::plan(with_label, Expiry::H8, share::engine::random_bytes()).unwrap_err();
     assert!(err.contains("chat") && err.contains("reserved"), "{err}");
 
     // The random label draw never lands on `chat`, whatever the random bytes.
     for b in 0..=255u8 {
-        for r in [[b; 6], [b, 0, 0, 0, 0, 0], [b, b.wrapping_add(1), 2, 3, 4, 5]] {
+        for r in [
+            [b; 6],
+            [b, 0, 0, 0, 0, 0],
+            [b, b.wrapping_add(1), 2, 3, 4, 5],
+        ] {
             let p = share::tools::plan(
                 PublishArgs {
                     source: SourceArg {
@@ -341,7 +346,9 @@ async fn stop_all_drops_chat_sockets() {
     let (p, table) = chat_proxy(dir.path(), "chat-socket");
     let r = p.handle(get("/c/ws?t=stop_all"), visitor(), HOST).await;
     assert_eq!(r.status(), StatusCode::OK);
-    let socket = rec.socket("/c/ws?t=stop_all").expect("handle got the request");
+    let socket = rec
+        .socket("/c/ws?t=stop_all")
+        .expect("handle got the request");
     assert!(!socket.is_cancelled(), "a routed mount's socket stays open");
     assert!(table.remove("chat-socket"));
     assert_cancelled(&socket, "mount removed from the route table").await;
@@ -354,13 +361,20 @@ async fn stop_all_drops_chat_sockets() {
     let row = e.store.get("chat-stop-all").await.unwrap().unwrap();
     assert_eq!(row.state, ShareState::Stopped);
     assert_eq!(row.stopped_by, Some(StoppedBy::User));
-    assert!(!e.hosts().contains(&HOST.to_owned()), "Stop all left the chat host routed");
+    assert!(
+        !e.hosts().contains(&HOST.to_owned()),
+        "Stop all left the chat host routed"
+    );
     assert!(
         rec.stopped.lock()[before..].contains(&StoppedBy::User),
         "Stop all did not reach on_stopped(User): {:?}",
         rec.stopped.lock()
     );
-    assert_eq!(share::chat::status().await, None, "no engine is registered globally");
+    assert_eq!(
+        share::chat::status().await,
+        None,
+        "no engine is registered globally"
+    );
 
     // The switch going off: `SwitchOff`.
     let (_d2, e) = engine_with_chat_mount("chat-switch-off").await;
@@ -369,7 +383,10 @@ async fn stop_all_drops_chat_sockets() {
     let row = e.store.get("chat-switch-off").await.unwrap().unwrap();
     assert_eq!(row.state, ShareState::Stopped);
     assert_eq!(row.stopped_by, Some(StoppedBy::SwitchOff));
-    assert!(!e.hosts().contains(&HOST.to_owned()), "switch-off left the chat host routed");
+    assert!(
+        !e.hosts().contains(&HOST.to_owned()),
+        "switch-off left the chat host routed"
+    );
     assert!(
         rec.stopped.lock()[before..].contains(&StoppedBy::SwitchOff),
         "switch-off did not reach on_stopped(SwitchOff): {:?}",
@@ -397,12 +414,23 @@ async fn chat_mount_headers() {
 
     let dir = tempfile::tempdir().unwrap();
     let (p, table) = chat_proxy(dir.path(), "chat-headers");
-    let r = p.handle(get("/c/api/open?t=headers"), visitor(), HOST).await;
-    assert_eq!(r.status(), StatusCode::OK, "the gate answered instead of the handler");
+    let r = p
+        .handle(get("/c/api/open?t=headers"), visitor(), HOST)
+        .await;
+    assert_eq!(
+        r.status(),
+        StatusCode::OK,
+        "the gate answered instead of the handler"
+    );
     let cookies: Vec<_> = r.headers().get_all(header::SET_COOKIE).iter().collect();
-    assert!(cookies.is_empty(), "the share gate set cookies on the chat host: {cookies:?}");
     assert!(
-        r.headers().keys().all(|k| !k.as_str().starts_with("x-share")),
+        cookies.is_empty(),
+        "the share gate set cookies on the chat host: {cookies:?}"
+    );
+    assert!(
+        r.headers()
+            .keys()
+            .all(|k| !k.as_str().starts_with("x-share")),
         "{:?}",
         r.headers()
     );

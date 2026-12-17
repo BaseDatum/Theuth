@@ -170,10 +170,15 @@ impl Router {
     /// The §6 headers, forced on every response. A `/c/f/<handle>` answer gets the sandbox CSP.
     fn secure(&self, h: &mut HeaderMap, host: &str, file: bool) {
         let csp = if file {
-            HeaderValue::from_static("sandbox; default-src 'none'; img-src 'self'; media-src 'self'")
+            HeaderValue::from_static(
+                "sandbox; default-src 'none'; img-src 'self'; media-src 'self'",
+            )
         } else {
-            HeaderValue::from_str(&format!("{}; connect-src 'self' wss://{host}", self.csp_head))
-                .unwrap_or_else(|_| HeaderValue::from_static("default-src 'none'"))
+            HeaderValue::from_str(&format!(
+                "{}; connect-src 'self' wss://{host}",
+                self.csp_head
+            ))
+            .unwrap_or_else(|_| HeaderValue::from_static("default-src 'none'"))
         };
         h.insert(header::CONTENT_SECURITY_POLICY, csp);
         let fixed: [(HeaderName, &'static str); 8] = [
@@ -309,8 +314,8 @@ impl Router {
             let cfg = WebSocketConfig::default()
                 .max_message_size(Some(MAX_WS_MESSAGE))
                 .max_frame_size(Some(MAX_WS_MESSAGE));
-            let ws = WebSocketStream::from_raw_socket(TokioIo::new(up), Role::Server, Some(cfg))
-                .await;
+            let ws =
+                WebSocketStream::from_raw_socket(TokioIo::new(up), Role::Server, Some(cfg)).await;
             let serve = backend.socket(ws, visitor, stop.clone());
             tokio::pin!(serve);
             tokio::select! {
@@ -537,7 +542,8 @@ fn accepts_gzip(h: &HeaderMap) -> bool {
                     let Some((k, q)) = p.split_once('=') else {
                         return true;
                     };
-                    !k.trim().eq_ignore_ascii_case("q") || q.trim().parse::<f32>().is_ok_and(|q| q > 0.0)
+                    !k.trim().eq_ignore_ascii_case("q")
+                        || q.trim().parse::<f32>().is_ok_and(|q| q > 0.0)
                 })
         })
 }
@@ -663,7 +669,8 @@ mod tests {
             .path_and_query()
             .map(|p| p.as_str().to_owned())
             .unwrap();
-        r.handle(rq, &rest, visitor(), CancellationToken::new()).await
+        r.handle(rq, &rest, visitor(), CancellationToken::new())
+            .await
     }
 
     const SAME: &[(&str, &str)] = &[
@@ -682,7 +689,10 @@ mod tests {
         assert_eq!(inline_script_hashes(PAGE), want);
         let csp = csp_head(PAGE);
         assert!(
-            csp.contains(&format!("script-src 'sha256-{}' 'sha256-{}';", want[0], want[1])),
+            csp.contains(&format!(
+                "script-src 'sha256-{}' 'sha256-{}';",
+                want[0], want[1]
+            )),
             "{csp}"
         );
         assert!(csp_head("<p>no scripts</p>").contains("script-src 'none';"));
@@ -699,7 +709,12 @@ mod tests {
             req(Method::GET, "/", &[], Bytes::new()),
             req(Method::GET, "/c", &[], Bytes::new()),
             req(Method::GET, "/c/api/open", &[], Bytes::new()),
-            req(Method::POST, "/c/api/open", &[("origin", "https://evil.example")], Bytes::new()),
+            req(
+                Method::POST,
+                "/c/api/open",
+                &[("origin", "https://evil.example")],
+                Bytes::new(),
+            ),
             req(Method::POST, "/c/api/join", SAME, Bytes::from_static(b"{}")),
             req(Method::GET, "/c/ws", &[], Bytes::new()),
             req(Method::GET, "/c/f/AbC_-9", &[], Bytes::new()),
@@ -713,18 +728,34 @@ mod tests {
             if path.starts_with("/c/f/AbC") {
                 assert!(csp.starts_with("sandbox"), "{path}: {csp}");
             } else {
-                assert!(csp.starts_with("default-src 'none'; script-src 'sha256-"), "{path}: {csp}");
-                assert!(csp.ends_with("connect-src 'self' wss://chat.sky.tun.zip"), "{path}: {csp}");
+                assert!(
+                    csp.starts_with("default-src 'none'; script-src 'sha256-"),
+                    "{path}: {csp}"
+                );
+                assert!(
+                    csp.ends_with("connect-src 'self' wss://chat.sky.tun.zip"),
+                    "{path}: {csp}"
+                );
                 assert!(csp.contains("frame-ancestors 'none'"), "{path}");
             }
             assert_eq!(h[header::REFERRER_POLICY], "no-referrer", "{path}");
             assert_eq!(h[header::X_CONTENT_TYPE_OPTIONS], "nosniff", "{path}");
             assert_eq!(h["cross-origin-opener-policy"], "same-origin", "{path}");
             assert_eq!(h["cross-origin-resource-policy"], "same-origin", "{path}");
-            assert!(h["permissions-policy"].to_str().unwrap().contains("camera=()"), "{path}");
+            assert!(
+                h["permissions-policy"]
+                    .to_str()
+                    .unwrap()
+                    .contains("camera=()"),
+                "{path}"
+            );
             assert_eq!(h["x-robots-tag"], "noindex, nofollow", "{path}");
             assert_eq!(h[header::CACHE_CONTROL], "no-store", "{path}");
-            assert_eq!(h[header::STRICT_TRANSPORT_SECURITY], "max-age=31536000", "{path}");
+            assert_eq!(
+                h[header::STRICT_TRANSPORT_SECURITY],
+                "max-age=31536000",
+                "{path}"
+            );
             assert!(h.get(header::SET_COOKIE).is_none(), "{path}");
         }
     }
@@ -736,23 +767,47 @@ mod tests {
         use std::io::Read as _;
         let (r, _) = router(Fake::default());
         for ae in ["gzip, deflate, br", "br;q=1.0, gzip;q=0.8", "GZIP"] {
-            let resp = call(&r, req(Method::GET, "/c/", &[("accept-encoding", ae)], Bytes::new())).await;
+            let resp = call(
+                &r,
+                req(Method::GET, "/c/", &[("accept-encoding", ae)], Bytes::new()),
+            )
+            .await;
             assert_eq!(resp.status(), StatusCode::OK, "{ae}");
             let h = resp.headers().clone();
             assert_eq!(h[header::CONTENT_ENCODING], "gzip", "{ae}");
             assert_eq!(h[header::VARY], "accept-encoding", "{ae}");
             let gz = resp.into_body().collect().await.unwrap().to_bytes();
-            assert_eq!(h[header::CONTENT_LENGTH], gz.len().to_string().as_str(), "{ae}");
+            assert_eq!(
+                h[header::CONTENT_LENGTH],
+                gz.len().to_string().as_str(),
+                "{ae}"
+            );
             let mut page = String::new();
-            flate2::read::GzDecoder::new(&gz[..]).read_to_string(&mut page).unwrap();
+            flate2::read::GzDecoder::new(&gz[..])
+                .read_to_string(&mut page)
+                .unwrap();
             assert_eq!(page, PAGE, "{ae}");
         }
-        for ae in [None, Some("br"), Some("gzip;q=0"), Some("identity"), Some("gzipx")] {
-            let headers: Vec<(&str, &str)> = ae.map(|v| ("accept-encoding", v)).into_iter().collect();
+        for ae in [
+            None,
+            Some("br"),
+            Some("gzip;q=0"),
+            Some("identity"),
+            Some("gzipx"),
+        ] {
+            let headers: Vec<(&str, &str)> =
+                ae.map(|v| ("accept-encoding", v)).into_iter().collect();
             let resp = call(&r, req(Method::GET, "/c/", &headers, Bytes::new())).await;
-            assert!(resp.headers().get(header::CONTENT_ENCODING).is_none(), "{ae:?}");
+            assert!(
+                resp.headers().get(header::CONTENT_ENCODING).is_none(),
+                "{ae:?}"
+            );
             assert_eq!(resp.headers()[header::VARY], "accept-encoding", "{ae:?}");
-            assert_eq!(resp.into_body().collect().await.unwrap().to_bytes(), PAGE, "{ae:?}");
+            assert_eq!(
+                resp.into_body().collect().await.unwrap().to_bytes(),
+                PAGE,
+                "{ae:?}"
+            );
         }
     }
 
@@ -768,26 +823,56 @@ mod tests {
             })
         };
         async fn open(r: &Router) -> (String, serde_json::Value) {
-            let rq = req(Method::POST, "/c/api/open", SAME, Bytes::from_static(br#"{"token":"t"}"#));
+            let rq = req(
+                Method::POST,
+                "/c/api/open",
+                SAME,
+                Bytes::from_static(br#"{"token":"t"}"#),
+            );
             let resp = call(r, rq).await;
             assert_eq!(resp.status(), StatusCode::OK);
             let b = resp.into_body().collect().await.unwrap().to_bytes();
-            (String::from_utf8(b.to_vec()).unwrap(), serde_json::from_slice(&b).unwrap())
+            (
+                String::from_utf8(b.to_vec()).unwrap(),
+                serde_json::from_slice(&b).unwrap(),
+            )
         }
         // A key, or an answer that does not say `"key": false`: cut to `{key, mode}`.
-        for key in [serde_json::json!(true), serde_json::Value::Null, serde_json::json!("yes")] {
-            let (r, _) = router(Fake { open: Some(full_answer(key.clone())), ..Fake::default() });
+        for key in [
+            serde_json::json!(true),
+            serde_json::Value::Null,
+            serde_json::json!("yes"),
+        ] {
+            let (r, _) = router(Fake {
+                open: Some(full_answer(key.clone())),
+                ..Fake::default()
+            });
             let (raw, v) = open(&r).await;
-            assert_eq!(v, serde_json::json!({"key": true, "mode": "observe"}), "{key}");
-            assert!(!raw.contains("Payroll") && !raw.contains("cs_1"), "{key}: {raw}");
+            assert_eq!(
+                v,
+                serde_json::json!({"key": true, "mode": "observe"}),
+                "{key}"
+            );
+            assert!(
+                !raw.contains("Payroll") && !raw.contains("cs_1"),
+                "{key}: {raw}"
+            );
         }
         let (r, _) = router(Fake {
-            open: Some(serde_json::json!({"key": true, "mode": {"x": "Payroll"}, "title": "Payroll"})),
+            open: Some(
+                serde_json::json!({"key": true, "mode": {"x": "Payroll"}, "title": "Payroll"}),
+            ),
             ..Fake::default()
         });
-        assert_eq!(open(&r).await.1, serde_json::json!({"key": true, "mode": null}));
+        assert_eq!(
+            open(&r).await.1,
+            serde_json::json!({"key": true, "mode": null})
+        );
         // No key: the link alone admits, so the answer passes as is.
-        let (r, _) = router(Fake { open: Some(full_answer(serde_json::json!(false))), ..Fake::default() });
+        let (r, _) = router(Fake {
+            open: Some(full_answer(serde_json::json!(false))),
+            ..Fake::default()
+        });
         assert_eq!(open(&r).await.1, full_answer(serde_json::json!(false)));
     }
 
@@ -796,9 +881,22 @@ mod tests {
         let (r, _) = router(Fake::default());
         let resp = call(&r, req(Method::GET, "/c/", &[], Bytes::new())).await;
         assert_eq!(resp.status(), StatusCode::OK);
-        assert_eq!(resp.headers()[header::CONTENT_TYPE], "text/html; charset=utf-8");
+        assert_eq!(
+            resp.headers()[header::CONTENT_TYPE],
+            "text/html; charset=utf-8"
+        );
         assert_eq!(resp.into_body().collect().await.unwrap().to_bytes(), PAGE);
-        for p in ["/", "/c", "/c/index.html", "/c/api/", "/c/api/other", "/c/assets/a.js", "/c/f/", "/c/f/a/b", "/x/c/"] {
+        for p in [
+            "/",
+            "/c",
+            "/c/index.html",
+            "/c/api/",
+            "/c/api/other",
+            "/c/assets/a.js",
+            "/c/f/",
+            "/c/f/a/b",
+            "/x/c/",
+        ] {
             let resp = call(&r, req(Method::GET, p, &[], Bytes::new())).await;
             assert_eq!(resp.status(), StatusCode::NOT_FOUND, "{p}");
         }
@@ -815,23 +913,42 @@ mod tests {
         let body = || Bytes::from_static(br#"{"token":"t"}"#);
         let refused: [(&[(&str, &str)], StatusCode); 5] = [
             (
-                &[("origin", "https://evil.example"), ("sec-fetch-site", "cross-site"), ("content-type", "application/json")],
+                &[
+                    ("origin", "https://evil.example"),
+                    ("sec-fetch-site", "cross-site"),
+                    ("content-type", "application/json"),
+                ],
                 StatusCode::FORBIDDEN,
             ),
             (
-                &[("origin", "https://chat.sky.tun.zip"), ("sec-fetch-site", "same-site"), ("content-type", "application/json")],
+                &[
+                    ("origin", "https://chat.sky.tun.zip"),
+                    ("sec-fetch-site", "same-site"),
+                    ("content-type", "application/json"),
+                ],
                 StatusCode::FORBIDDEN,
             ),
             (
-                &[("origin", "https://chat.sky.tun.zip"), ("content-type", "application/json")],
+                &[
+                    ("origin", "https://chat.sky.tun.zip"),
+                    ("content-type", "application/json"),
+                ],
                 StatusCode::FORBIDDEN,
             ),
             (
-                &[("origin", "https://other.sky.tun.zip"), ("sec-fetch-site", "same-origin"), ("content-type", "application/json")],
+                &[
+                    ("origin", "https://other.sky.tun.zip"),
+                    ("sec-fetch-site", "same-origin"),
+                    ("content-type", "application/json"),
+                ],
                 StatusCode::FORBIDDEN,
             ),
             (
-                &[("origin", "https://chat.sky.tun.zip"), ("sec-fetch-site", "same-origin"), ("content-type", "text/plain")],
+                &[
+                    ("origin", "https://chat.sky.tun.zip"),
+                    ("sec-fetch-site", "same-origin"),
+                    ("content-type", "text/plain"),
+                ],
                 StatusCode::UNSUPPORTED_MEDIA_TYPE,
             ),
         ];
@@ -845,14 +962,21 @@ mod tests {
         // Streamed without a length: still capped.
         let chunks = futures::stream::iter(
             big.chunks(512)
-                .map(|c| Ok::<_, share::proxy::BoxError>(hyper::body::Frame::data(Bytes::copy_from_slice(c))))
+                .map(|c| {
+                    Ok::<_, share::proxy::BoxError>(hyper::body::Frame::data(
+                        Bytes::copy_from_slice(c),
+                    ))
+                })
                 .collect::<Vec<_>>(),
         );
         let mut streamed = req(Method::POST, "/c/api/join", SAME, Bytes::new());
         *streamed.body_mut() = http_body_util::StreamBody::new(chunks).boxed_unsync();
         let resp = call(&r, streamed).await;
         assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
-        assert!(fake.calls.lock().unwrap().is_empty(), "no refused body reached the backend");
+        assert!(
+            fake.calls.lock().unwrap().is_empty(),
+            "no refused body reached the backend"
+        );
 
         let resp = call(&r, req(Method::POST, "/c/api/open", SAME, body())).await;
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
@@ -863,7 +987,16 @@ mod tests {
         );
         let resp = call(
             &r,
-            req(Method::POST, "/c/api/join", &[("content-type", "application/json; charset=utf-8"), SAME[0], SAME[1]], body()),
+            req(
+                Method::POST,
+                "/c/api/join",
+                &[
+                    ("content-type", "application/json; charset=utf-8"),
+                    SAME[0],
+                    SAME[1],
+                ],
+                body(),
+            ),
         )
         .await;
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
@@ -880,7 +1013,11 @@ mod tests {
             let svc = hyper::service::service_fn(move |rq: Request<hyper::body::Incoming>| {
                 let (r, stop) = (r.clone(), stop.clone());
                 async move {
-                    let rest = rq.uri().path_and_query().map(|p| p.as_str().to_owned()).unwrap();
+                    let rest = rq
+                        .uri()
+                        .path_and_query()
+                        .map(|p| p.as_str().to_owned())
+                        .unwrap();
                     let rq = rq.map(|b| b.map_err(Into::into).boxed_unsync());
                     Ok::<_, std::convert::Infallible>(r.handle(rq, &rest, visitor(), stop).await)
                 }
@@ -896,7 +1033,8 @@ mod tests {
     fn ws_request(origin: Option<&str>) -> http::Request<()> {
         let mut rq = format!("ws://{HOST}/c/ws").into_client_request().unwrap();
         if let Some(o) = origin {
-            rq.headers_mut().insert(header::ORIGIN, HeaderValue::from_str(o).unwrap());
+            rq.headers_mut()
+                .insert(header::ORIGIN, HeaderValue::from_str(o).unwrap());
         }
         rq
     }
@@ -956,7 +1094,10 @@ mod tests {
                 }
             })
             .await;
-            assert!(ended.is_ok(), "socket open 1 s after stop (ignore_stop {ignore_stop})");
+            assert!(
+                ended.is_ok(),
+                "socket open 1 s after stop (ignore_stop {ignore_stop})"
+            );
             assert!(t0.elapsed() <= STOP_GRACE + Duration::from_millis(200));
             tokio::time::sleep(Duration::from_millis(50)).await;
             assert_eq!(r.sockets.load(Ordering::SeqCst), 0, "slot released");

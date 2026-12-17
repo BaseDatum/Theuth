@@ -17,7 +17,12 @@ fn agents() -> anyhow::Result<ActorRef<agent::Agents>> {
 
 #[async_trait::async_trait]
 impl Sessions for AgentSessions {
-    async fn page(&self, session: SessionId, before: Option<i64>, limit: u32) -> anyhow::Result<Page> {
+    async fn page(
+        &self,
+        session: SessionId,
+        before: Option<i64>,
+        limit: u32,
+    ) -> anyhow::Result<Page> {
         let loaded = agents()?
             .ask(agent::LoadSession {
                 session,

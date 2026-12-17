@@ -467,7 +467,11 @@ impl Message<AnswerAskBy> for AskUser {
 impl Message<crate::approval::SetTurnGuest> for AskUser {
     type Reply = ();
 
-    async fn handle(&mut self, m: crate::approval::SetTurnGuest, _: &mut Context<Self, Self::Reply>) {
+    async fn handle(
+        &mut self,
+        m: crate::approval::SetTurnGuest,
+        _: &mut Context<Self, Self::Reply>,
+    ) {
         self.guests.set_turn(m);
     }
 }
@@ -1250,8 +1254,15 @@ mod tests {
                 .await
                 .unwrap();
             if guest {
-                assert_eq!(by_double, None, "the double never answers a guest's question");
-                assert_eq!(actor.ask(PendingAsks).await.unwrap().len(), 1, "still the owner's");
+                assert_eq!(
+                    by_double, None,
+                    "the double never answers a guest's question"
+                );
+                assert_eq!(
+                    actor.ask(PendingAsks).await.unwrap().len(),
+                    1,
+                    "still the owner's"
+                );
                 let by_owner = actor
                     .ask(AnswerAsk {
                         id,

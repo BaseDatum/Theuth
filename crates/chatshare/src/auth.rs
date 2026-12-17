@@ -140,7 +140,10 @@ pub fn clean_name(input: &str) -> Option<String> {
 /// A random guest id, `g_` + 8 hex.
 pub fn new_guest_id() -> String {
     let b: [u8; 4] = random();
-    format!("g_{}", b.iter().map(|x| format!("{x:02x}")).collect::<String>())
+    format!(
+        "g_{}",
+        b.iter().map(|x| format!("{x:02x}")).collect::<String>()
+    )
 }
 
 /// One guest's grant.
@@ -207,7 +210,11 @@ impl Grants {
 
     /// Grants of `share`.
     pub fn count(&self, share: &str) -> usize {
-        self.map.lock().values().filter(|g| g.share == share).count()
+        self.map
+            .lock()
+            .values()
+            .filter(|g| g.share == share)
+            .count()
     }
 }
 
@@ -281,7 +288,9 @@ impl Limits {
     /// One wrong key from `bucket` on `share`; answers how many tries the bucket has left.
     pub fn fail(&self, share: &str, bucket: &str, now: Instant) -> u32 {
         let mut f = self.failures.lock();
-        let e = f.entry((share.to_owned(), bucket.to_owned())).or_insert((0, None));
+        let e = f
+            .entry((share.to_owned(), bucket.to_owned()))
+            .or_insert((0, None));
         e.0 += 1;
         if e.0 >= BUCKET_FAILURES {
             e.1 = Some(now + BUCKET_LOCK);
@@ -339,7 +348,11 @@ mod tests {
             let k = new_key();
             assert_eq!(k.len(), 9);
             assert_eq!(&k[4..5], "-");
-            assert!(k.bytes().filter(|b| *b != b'-').all(|b| KEY_ALPHABET.contains(&b)));
+            assert!(
+                k.bytes()
+                    .filter(|b| *b != b'-')
+                    .all(|b| KEY_ALPHABET.contains(&b))
+            );
             assert!(!k.contains(['0', 'O', '1', 'I']));
         }
         assert_eq!(normalize_key("abcd-efgh").as_deref(), Some("ABCDEFGH"));
@@ -378,10 +391,15 @@ mod tests {
             assert_eq!(l.fail("s", "1.2.3.4", now), left);
         }
         assert_eq!(l.fail("s", "1.2.3.4", now), 0);
-        assert!(matches!(l.check_bucket("s", "1.2.3.4", now), Err(Refusal::Locked(d)) if d == BUCKET_LOCK));
+        assert!(
+            matches!(l.check_bucket("s", "1.2.3.4", now), Err(Refusal::Locked(d)) if d == BUCKET_LOCK)
+        );
         assert!(l.check_bucket("other", "1.2.3.4", now).is_ok(), "per share");
         assert!(l.check_bucket("s", "5.6.7.8", now).is_ok(), "per bucket");
-        assert!(l.check_bucket("s", "1.2.3.4", now + BUCKET_LOCK).is_ok(), "expires");
+        assert!(
+            l.check_bucket("s", "1.2.3.4", now + BUCKET_LOCK).is_ok(),
+            "expires"
+        );
         l.fail("s", "9.9.9.9", now);
         l.reset_share("s");
         assert_eq!(l.fail("s", "9.9.9.9", now), 4, "rotate resets");
@@ -401,7 +419,10 @@ mod tests {
 
     #[test]
     fn v6_buckets_by_64_and_mapped_v4_by_address() {
-        assert_eq!(ip_bucket("2001:db8:1:2:aaaa::1".parse().unwrap()), "2001:db8:1:2::/64");
+        assert_eq!(
+            ip_bucket("2001:db8:1:2:aaaa::1".parse().unwrap()),
+            "2001:db8:1:2::/64"
+        );
         assert_eq!(
             ip_bucket("2001:db8:1:2:bbbb::9".parse().unwrap()),
             ip_bucket("2001:db8:1:2:aaaa::1".parse().unwrap())

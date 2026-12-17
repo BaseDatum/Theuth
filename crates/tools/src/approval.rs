@@ -203,7 +203,9 @@ pub(crate) struct Guests {
 impl Guests {
     /// The guest `session` acts for: its guest turn's, else its spawning guest turn's.
     pub(crate) fn of(&self, session: SessionId) -> Option<&ChatGuest> {
-        self.turn.get(&session).or_else(|| self.subagent.get(&session))
+        self.turn
+            .get(&session)
+            .or_else(|| self.subagent.get(&session))
     }
 
     pub(crate) fn set_turn(&mut self, m: SetTurnGuest) {
@@ -863,7 +865,11 @@ impl Message<SetSubagentGuest> for Approval {
 impl Message<GuestOf> for Approval {
     type Reply = Option<ChatGuest>;
 
-    async fn handle(&mut self, m: GuestOf, _: &mut Context<Self, Self::Reply>) -> Option<ChatGuest> {
+    async fn handle(
+        &mut self,
+        m: GuestOf,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Option<ChatGuest> {
         self.guests.of(m.0).cloned()
     }
 }
@@ -895,7 +901,9 @@ pub async fn set_subagent_guest(session: SessionId, guest: ChatGuest) -> Result<
             .map_err(|e| format!("subagent guest: {e}"))?;
     }
     if let Ok(Some(ask)) = kameo::actor::ActorRef::<crate::AskUser>::lookup(crate::ASK_ACTOR) {
-        ask.ask(m).await.map_err(|e| format!("subagent guest: {e}"))?;
+        ask.ask(m)
+            .await
+            .map_err(|e| format!("subagent guest: {e}"))?;
     }
     Ok(())
 }

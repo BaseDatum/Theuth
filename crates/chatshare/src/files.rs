@@ -14,7 +14,13 @@ use crate::project::FileRef;
 pub const MAX_BYTES: u64 = 25 * 1024 * 1024;
 
 /// Image types served inline; everything else (SVG included) is an attachment.
-const INLINE: &[&str] = &["image/png", "image/jpeg", "image/gif", "image/webp", "image/avif"];
+const INLINE: &[&str] = &[
+    "image/png",
+    "image/jpeg",
+    "image/gif",
+    "image/webp",
+    "image/avif",
+];
 
 #[derive(Clone, Debug)]
 struct Entry {
@@ -154,15 +160,32 @@ mod tests {
         let f = Files::default();
         let a = f.expose("s1", &png, false).unwrap();
         assert_eq!(a.handle.len(), 22);
-        assert_eq!(f.expose("s1", &png, false).unwrap().handle, a.handle, "stable");
-        assert_ne!(f.expose("s2", &png, false).unwrap().handle, a.handle, "per share");
-        assert!(f.expose("s1", &svg, true).is_none(), "markdown images: inline types only");
+        assert_eq!(
+            f.expose("s1", &png, false).unwrap().handle,
+            a.handle,
+            "stable"
+        );
+        assert_ne!(
+            f.expose("s2", &png, false).unwrap().handle,
+            a.handle,
+            "per share"
+        );
+        assert!(
+            f.expose("s1", &svg, true).is_none(),
+            "markdown images: inline types only"
+        );
         let b = f.expose("s1", &svg, false).unwrap();
-        assert!(!f.serve(&b.handle, |_| true).unwrap().inline, "svg is an attachment");
+        assert!(
+            !f.serve(&b.handle, |_| true).unwrap().inline,
+            "svg is an attachment"
+        );
         assert!(f.serve(&a.handle, |_| true).unwrap().inline);
         assert!(f.serve(&a.handle, |_| false).is_none(), "share not live");
         assert!(f.serve("nope", |_| true).is_none());
-        assert!(f.expose("s1", dir.path(), false).is_none(), "directories refused");
+        assert!(
+            f.expose("s1", dir.path(), false).is_none(),
+            "directories refused"
+        );
         f.drop_share("s1");
         assert!(f.serve(&a.handle, |_| true).is_none());
     }

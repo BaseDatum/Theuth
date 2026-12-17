@@ -33,13 +33,35 @@ impl Rng {
     }
     fn string(&mut self) -> String {
         const POOL: &[&str] = &[
-            "hello", "history", "send", "name", "ping", "pong", "welcome", "event", "approve",
-            "chat_share_list", "chat_share_revoke", "load_session", "secret_show", "subscribe",
-            "HELLO", "send ", "", "\u{0}", "../", "t", "grant", "session", "__proto__",
+            "hello",
+            "history",
+            "send",
+            "name",
+            "ping",
+            "pong",
+            "welcome",
+            "event",
+            "approve",
+            "chat_share_list",
+            "chat_share_revoke",
+            "load_session",
+            "secret_show",
+            "subscribe",
+            "HELLO",
+            "send ",
+            "",
+            "\u{0}",
+            "../",
+            "t",
+            "grant",
+            "session",
+            "__proto__",
         ];
         if self.below(3) == 0 {
             let n = self.below(24) as usize;
-            (0..n).map(|_| char::from(32 + self.below(95) as u8)).collect()
+            (0..n)
+                .map(|_| char::from(32 + self.below(95) as u8))
+                .collect()
         } else {
             POOL[self.below(POOL.len() as u64) as usize].to_owned()
         }
@@ -80,13 +102,25 @@ impl Rng {
     }
 }
 
-const ALLOWED_OUT: &[&str] = &["welcome", "presence", "pong", "history", "error", "closed", "sent"];
+const ALLOWED_OUT: &[&str] = &[
+    "welcome", "presence", "pong", "history", "error", "closed", "sent",
+];
 
 async fn world_with_two_chats() -> (World, Shared, SessionId) {
     let w = World::new().await;
     let (mine, foreign) = (SessionId::new(), SessionId::new());
-    w.seed(mine, "Mine", vec![entry(json!({"role": "assistant", "text": "MINE"}))]);
-    w.seed(foreign, "Foreign", vec![entry(json!({"role": "assistant", "text": "FOREIGN-HISTORY"}))]);
+    w.seed(
+        mine,
+        "Mine",
+        vec![entry(json!({"role": "assistant", "text": "MINE"}))],
+    );
+    w.seed(
+        foreign,
+        "Foreign",
+        vec![entry(
+            json!({"role": "assistant", "text": "FOREIGN-HISTORY"}),
+        )],
+    );
     let s = w.share(mine, ChatShareMode::Observe, false, None).await;
     (w, s, foreign)
 }
@@ -94,11 +128,18 @@ async fn world_with_two_chats() -> (World, Shared, SessionId) {
 /// Assert every engine frame is an allowed type and nothing of `foreign` leaked.
 fn check(g: &Guest, seed: u64) {
     for t in &g.seen {
-        let v: Value = serde_json::from_str(t).unwrap_or_else(|e| panic!("seed {seed}: non-JSON frame {t}: {e}"));
+        let v: Value = serde_json::from_str(t)
+            .unwrap_or_else(|e| panic!("seed {seed}: non-JSON frame {t}: {e}"));
         let ty = v["t"].as_str().unwrap_or_default();
-        assert!(ALLOWED_OUT.contains(&ty), "seed {seed}: unexpected frame {t}");
+        assert!(
+            ALLOWED_OUT.contains(&ty),
+            "seed {seed}: unexpected frame {t}"
+        );
         assert_ne!(ty, "sent", "seed {seed}: observe never acks a send: {t}");
-        assert!(!t.contains("FOREIGN"), "seed {seed}: another session leaked: {t}");
+        assert!(
+            !t.contains("FOREIGN"),
+            "seed {seed}: another session leaked: {t}"
+        );
     }
 }
 
@@ -132,13 +173,28 @@ async fn allowlist_fuzz_arbitrary_json() {
         g.drain(Duration::from_millis(150)).await;
         check(&g, seed);
         if refusals >= 3 {
-            assert_eq!(g.closed.map(|c| c.0), Some(4400), "seed {seed}: third refusal closes");
-            let after = g.seen.iter().rposition(|t| t.contains("\"t\":\"error\"")).unwrap();
-            assert_eq!(after + 1, g.seen.len(), "seed {seed}: nothing after the closing refusal");
+            assert_eq!(
+                g.closed.map(|c| c.0),
+                Some(4400),
+                "seed {seed}: third refusal closes"
+            );
+            let after = g
+                .seen
+                .iter()
+                .rposition(|t| t.contains("\"t\":\"error\""))
+                .unwrap();
+            assert_eq!(
+                after + 1,
+                g.seen.len(),
+                "seed {seed}: nothing after the closing refusal"
+            );
         }
         drop(g);
     }
-    assert!(w.agent.sent.lock().is_empty(), "no fuzz frame reached the agent");
+    assert!(
+        w.agent.sent.lock().is_empty(),
+        "no fuzz frame reached the agent"
+    );
 }
 
 #[tokio::test]
@@ -161,11 +217,19 @@ async fn allowlist_fuzz_binary_and_oversized() {
         g.raw(WsIn::Text(big.clone())).await;
     }
     assert_eq!(g.close_code().await, 4400);
-    let errs: Vec<&String> = g.seen.iter().filter(|t| t.contains("\"t\":\"error\"")).collect();
+    let errs: Vec<&String> = g
+        .seen
+        .iter()
+        .filter(|t| t.contains("\"t\":\"error\""))
+        .collect();
     assert!(errs.iter().all(|t| t.contains("too_large")), "{errs:?}");
     // An oversized hello never opens a socket.
     let mut g = Guest::connect(&w.engine, ip(4));
-    g.raw(WsIn::Text(format!(r#"{{"t":"hello","grant":"{grant}","after":"{}"}}"#, "x".repeat(MAX_IN)))).await;
+    g.raw(WsIn::Text(format!(
+        r#"{{"t":"hello","grant":"{grant}","after":"{}"}}"#,
+        "x".repeat(MAX_IN)
+    )))
+    .await;
     assert_eq!(g.close_code().await, 4401);
     assert!(g.seen.iter().all(|t| !t.contains("welcome")));
 }
@@ -194,7 +258,9 @@ async fn allowlist_fuzz_before_hello() {
             "seed {seed}: {f} before hello closed with {code}"
         );
         assert!(
-            g.seen.iter().all(|t| !t.contains("welcome") && !t.contains("MINE") && !t.contains("FOREIGN")),
+            g.seen
+                .iter()
+                .all(|t| !t.contains("welcome") && !t.contains("MINE") && !t.contains("FOREIGN")),
             "seed {seed}: {f} got {:?}",
             g.seen
         );

@@ -14,13 +14,15 @@ use share::engine::Consent;
 use crate::engine::CreateReq;
 
 use crate::model::{
-    ChatShare, ChatShareCreated, ChatShareCreatedBy, ChatShareLink, ChatShareMode, ChatSharePresence,
+    ChatShare, ChatShareCreated, ChatShareCreatedBy, ChatShareLink, ChatShareMode,
+    ChatSharePresence,
 };
 
 /// The running engine; `NOT_RUNNING` before the plugin started.
 fn engine() -> RpcResult<std::sync::Arc<crate::engine::Engine>> {
-    crate::engine()
-        .ok_or_else(|| ErrorObjectOwned::owned(NOT_RUNNING, "chat sharing is not running", None::<()>))
+    crate::engine().ok_or_else(|| {
+        ErrorObjectOwned::owned(NOT_RUNNING, "chat sharing is not running", None::<()>)
+    })
 }
 
 /// Chat-share RPC methods owned by this plugin.

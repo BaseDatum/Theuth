@@ -4803,7 +4803,11 @@ pub struct EffectiveDeny(pub SessionId);
 impl Message<EffectiveDeny> for ToolRegistry {
     type Reply = Vec<String>;
 
-    async fn handle(&mut self, m: EffectiveDeny, _: &mut Context<Self, Self::Reply>) -> Vec<String> {
+    async fn handle(
+        &mut self,
+        m: EffectiveDeny,
+        _: &mut Context<Self, Self::Reply>,
+    ) -> Vec<String> {
         let mut out: Vec<String> = self.turn_deny.get(&m.0).cloned().unwrap_or_default();
         let mut cur = m.0;
         loop {

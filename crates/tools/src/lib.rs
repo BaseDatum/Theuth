@@ -93,9 +93,10 @@ pub use activity::{
 pub use approval::{
     AlwaysAskWhy, Approval, ApprovalExplainState, ApprovalExplained, ApprovalId, ApprovalOutlier,
     ApprovalRequested, ApprovalResolved, Approved, ChatGuest, Decision, Dismiss, ForgetSession,
-    GuestOf, IsHumanOnly, PendingApprovals, PendingHumanOnly, RequestHumanOnly, Resolve, ResolveBy,
-    ResolveWithReason, SetSubagentGuest, SetTurnGuest, approved, approved_scope, ask_human_only,
-    ask_human_only_on, guest_of, pending_human_only, set_subagent_guest, set_turn_guest,
+    GuestOf, IsHumanOnly, PendingApprovals, PendingHumanOnly, RequestHumanOnly, Resolve,
+    ResolveBy, ResolveWithReason, SetSubagentGuest, SetTurnGuest, approved, approved_scope,
+    ask_human_only, ask_human_only_on, guest_of, pending_human_only, set_subagent_guest,
+    set_turn_guest,
 };
 pub use approval_describe::{describe_approval_args, is_obvious_approval};
 pub use ask::{
@@ -191,8 +192,8 @@ pub use registry::{
     Allowlisted, CancelCalls, ComputeEffectiveTools, ContactScoped, EffectiveCap, EffectiveDeny,
     GetEffectiveLoadout, GetLoadout, InstallResources, IsOwnerAbsent, ListToolCatalog, LoadGroup,
     RemoveResources, ResetSessionToolOverrides, RestoreApprovals, RestoreHidden, SetAllowOnly,
-    SetDeny, SetLoadout, SetNoLan, SetNonOwnerThread, SetPromoteAfter, SetSessionToolOverride, SetTurnCap,
-    SetTurnDeny, mark_non_owner_thread,
+    SetDeny, SetLoadout, SetNoLan, SetNonOwnerThread, SetPromoteAfter, SetSessionToolOverride,
+    SetTurnCap, SetTurnDeny, mark_non_owner_thread,
 };
 pub use reminder::{
     CancelReminder, CancelReminders, RearmReminder, ReminderEvent, ReminderView, SetReminder,

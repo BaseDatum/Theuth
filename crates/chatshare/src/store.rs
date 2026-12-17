@@ -173,7 +173,11 @@ impl Store {
     }
 
     /// Shares of `session` (all when `None`), newest first; ended ones only with `include_ended`.
-    pub async fn list(&self, session: Option<&str>, include_ended: bool) -> anyhow::Result<Vec<Row>> {
+    pub async fn list(
+        &self,
+        session: Option<&str>,
+        include_ended: bool,
+    ) -> anyhow::Result<Vec<Row>> {
         let rows = sqlx::query(
             "SELECT * FROM chat_shares WHERE (?1 IS NULL OR session = ?1) \
              AND (?2 OR ended_ms IS NULL) ORDER BY created_ms DESC, id DESC",
@@ -323,19 +327,32 @@ mod tests {
         assert_eq!(s.due(60).await.unwrap(), vec!["b".to_string()]);
 
         assert!(s.end("b", ChatShareEndedBy::Expiry, 60).await.unwrap());
-        assert!(!s.end("b", ChatShareEndedBy::User, 61).await.unwrap(), "ended once");
+        assert!(
+            !s.end("b", ChatShareEndedBy::User, 61).await.unwrap(),
+            "ended once"
+        );
         let b = s.get("b").await.unwrap().unwrap();
-        assert_eq!((b.ended_ms, b.ended_by), (Some(60), Some(ChatShareEndedBy::Expiry)));
+        assert_eq!(
+            (b.ended_ms, b.ended_by),
+            (Some(60), Some(ChatShareEndedBy::Expiry))
+        );
         assert_eq!(s.list(Some("s1"), false).await.unwrap().len(), 1);
         assert_eq!(s.list(None, true).await.unwrap().len(), 2);
 
         assert_eq!(s.bad_try("a", 2, 5).await.unwrap(), (1, false));
         assert_eq!(s.bad_try("a", 2, 6).await.unwrap(), (2, true));
-        assert_eq!(s.bad_try("a", 2, 7).await.unwrap(), (3, false), "locks once");
+        assert_eq!(
+            s.bad_try("a", 2, 7).await.unwrap(),
+            (3, false),
+            "locks once"
+        );
         assert!(!s.get("a").await.unwrap().unwrap().is_live(10));
         s.set_key("a", None).await.unwrap();
         let a = s.get("a").await.unwrap().unwrap();
-        assert_eq!((a.bad_tries, a.locked_ms, a.key_phc.clone()), (0, None, None));
+        assert_eq!(
+            (a.bad_tries, a.locked_ms, a.key_phc.clone()),
+            (0, None, None)
+        );
         assert!(a.is_live(10));
     }
 }

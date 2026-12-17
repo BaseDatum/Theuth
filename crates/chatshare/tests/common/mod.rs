@@ -162,7 +162,12 @@ pub fn event(v: Value) -> agent::AgentEvent {
 }
 
 /// An approval request for `session` (wire JSON, robust to additive fields).
-pub fn approval_requested(id: uuid::Uuid, session: SessionId, tool: &str, args: Value) -> tools::approval::ApprovalRequested {
+pub fn approval_requested(
+    id: uuid::Uuid,
+    session: SessionId,
+    tool: &str,
+    args: Value,
+) -> tools::approval::ApprovalRequested {
     serde_json::from_value(json!({
         "type": "ApprovalRequested",
         "id": id, "session": session, "tool": tool, "args": args, "risk": "mutating",
@@ -226,7 +231,13 @@ impl World {
         self.agent.titles.lock().push((session, title.into()));
     }
 
-    pub async fn share(&self, session: SessionId, mode: ChatShareMode, key: bool, ceiling: Option<tools::Risk>) -> Shared {
+    pub async fn share(
+        &self,
+        session: SessionId,
+        mode: ChatShareMode,
+        key: bool,
+        ceiling: Option<tools::Risk>,
+    ) -> Shared {
         let c = self
             .engine
             .create(
@@ -257,7 +268,10 @@ impl World {
 
     /// `/c/api/join` from `ip`, expecting 200; answers the grant.
     pub async fn join(&self, s: &Shared, name: &str, ip: IpAddr) -> String {
-        let a = self.engine.api_join(&s.token, s.key.as_deref(), name, ip).await;
+        let a = self
+            .engine
+            .api_join(&s.token, s.key.as_deref(), name, ip)
+            .await;
         assert_eq!(a.status, 200, "join: {:?}", a.body);
         a.body["grant"].as_str().unwrap().to_owned()
     }
@@ -265,7 +279,8 @@ impl World {
     /// A guest socket from `ip` that has said hello and read `welcome`.
     pub async fn guest(&self, grant: &str, ip: IpAddr) -> (Guest, Value) {
         let mut g = Guest::connect(&self.engine, ip);
-        g.say(json!({"t": "hello", "grant": grant, "after": null})).await;
+        g.say(json!({"t": "hello", "grant": grant, "after": null}))
+            .await;
         let w = g.next_json().await;
         assert_eq!(w["t"], "welcome", "{w}");
         (g, w)
@@ -401,7 +416,8 @@ pub mod wire {
     use tokio_util::sync::CancellationToken;
 
     /// The page the router serves in these tests (one inline script, so the CSP carries a hash).
-    pub const PAGE: &str = "<!doctype html><html><head><script>window.guest=1</script></head><body></body></html>";
+    pub const PAGE: &str =
+        "<!doctype html><html><head><script>window.guest=1</script></head><body></body></html>";
     /// `chat.<name>.<domain>` in these tests.
     pub const WIRE_HOST: &str = "chat.sky.tun.zip";
 
@@ -409,16 +425,29 @@ pub mod wire {
 
     #[async_trait::async_trait]
     impl ChatBackend for TestBackend {
-        async fn api(&self, call: ApiCall, body: Bytes, visitor: SocketAddr) -> (StatusCode, serde_json::Value) {
+        async fn api(
+            &self,
+            call: ApiCall,
+            body: Bytes,
+            visitor: SocketAddr,
+        ) -> (StatusCode, serde_json::Value) {
             let Ok(v) = serde_json::from_slice::<serde_json::Value>(&body) else {
-                return (StatusCode::BAD_REQUEST, serde_json::json!({"error": "bad_request"}));
+                return (
+                    StatusCode::BAD_REQUEST,
+                    serde_json::json!({"error": "bad_request"}),
+                );
             };
             let token = v["token"].as_str().unwrap_or_default();
             let a = match call {
                 ApiCall::Open => self.0.api_open(token, visitor.ip()).await,
                 ApiCall::Join => {
                     self.0
-                        .api_join(token, v["key"].as_str(), v["name"].as_str().unwrap_or_default(), visitor.ip())
+                        .api_join(
+                            token,
+                            v["key"].as_str(),
+                            v["name"].as_str().unwrap_or_default(),
+                            visitor.ip(),
+                        )
                         .await
                 }
             };
@@ -480,16 +509,36 @@ pub mod wire {
     }
 
     /// One request through the router (the path `share::chat` hands it).
-    pub async fn call(r: &Router, rq: Request<Body>, visitor: SocketAddr) -> (Response<Body>, Bytes) {
-        let rest = rq.uri().path_and_query().map(|p| p.as_str().to_owned()).unwrap();
+    pub async fn call(
+        r: &Router,
+        rq: Request<Body>,
+        visitor: SocketAddr,
+    ) -> (Response<Body>, Bytes) {
+        let rest = rq
+            .uri()
+            .path_and_query()
+            .map(|p| p.as_str().to_owned())
+            .unwrap();
         let resp = r.handle(rq, &rest, visitor, CancellationToken::new()).await;
         let (parts, body) = resp.into_parts();
-        let bytes = body.collect().await.map(|c| c.to_bytes()).unwrap_or_default();
+        let bytes = body
+            .collect()
+            .await
+            .map(|c| c.to_bytes())
+            .unwrap_or_default();
         (Response::from_parts(parts, full(bytes.clone())), bytes)
     }
 
-    pub fn req(method: http::Method, path: &str, headers: &[(&str, &str)], body: impl Into<Bytes>) -> Request<Body> {
-        let mut b = Request::builder().method(method).uri(path).header(http::header::HOST, WIRE_HOST);
+    pub fn req(
+        method: http::Method,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: impl Into<Bytes>,
+    ) -> Request<Body> {
+        let mut b = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(http::header::HOST, WIRE_HOST);
         for (k, v) in headers {
             b = b.header(*k, *v);
         }
@@ -504,13 +553,21 @@ pub mod wire {
     ];
 
     /// One HTTP/1.1 connection with upgrades, served by `r` for `visitor`; `stop` is the mount's.
-    pub fn serve(r: Arc<Router>, visitor: SocketAddr, stop: CancellationToken) -> tokio::io::DuplexStream {
+    pub fn serve(
+        r: Arc<Router>,
+        visitor: SocketAddr,
+        stop: CancellationToken,
+    ) -> tokio::io::DuplexStream {
         let (client, server) = tokio::io::duplex(1 << 16);
         tokio::spawn(async move {
             let svc = hyper::service::service_fn(move |rq: Request<hyper::body::Incoming>| {
                 let (r, stop) = (r.clone(), stop.clone());
                 async move {
-                    let rest = rq.uri().path_and_query().map(|p| p.as_str().to_owned()).unwrap();
+                    let rest = rq
+                        .uri()
+                        .path_and_query()
+                        .map(|p| p.as_str().to_owned())
+                        .unwrap();
                     let rq = rq.map(|b| b.map_err(Into::into).boxed_unsync());
                     Ok::<_, std::convert::Infallible>(r.handle(rq, &rest, visitor, stop).await)
                 }
@@ -525,9 +582,14 @@ pub mod wire {
 
     pub fn ws_request(origin: Option<&str>) -> http::Request<()> {
         use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
-        let mut rq = format!("ws://{WIRE_HOST}/c/ws").into_client_request().unwrap();
+        let mut rq = format!("ws://{WIRE_HOST}/c/ws")
+            .into_client_request()
+            .unwrap();
         if let Some(o) = origin {
-            rq.headers_mut().insert(http::header::ORIGIN, http::HeaderValue::from_str(o).unwrap());
+            rq.headers_mut().insert(
+                http::header::ORIGIN,
+                http::HeaderValue::from_str(o).unwrap(),
+            );
         }
         rq
     }

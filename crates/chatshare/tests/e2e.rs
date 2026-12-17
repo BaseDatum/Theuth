@@ -44,7 +44,8 @@ async fn history_and_streaming() {
     assert_eq!(welcome["mode"], "observe");
     assert_eq!(welcome["title"], "Trip");
 
-    g.say(json!({"t": "history", "before": null, "limit": 50})).await;
+    g.say(json!({"t": "history", "before": null, "limit": 50}))
+        .await;
     let h = g.next_json().await;
     assert_eq!(h["t"], "history");
     assert_eq!(h["entries"][0]["kind"], "user");
@@ -55,14 +56,20 @@ async fn history_and_streaming() {
 
     let turn = TurnId(uuid::Uuid::new_v4());
     w.engine
-        .on_agent(event(json!({"type": "TurnStarted", "session": session, "turn": turn,
-            "text": "go on", "model": "m", "turn_seq": 3})))
+        .on_agent(event(
+            json!({"type": "TurnStarted", "session": session, "turn": turn,
+            "text": "go on", "model": "m", "turn_seq": 3}),
+        ))
         .await;
     w.engine
-        .on_agent(event(json!({"type": "TextDelta", "session": session, "turn": turn, "text": "Day 2: "})))
+        .on_agent(event(
+            json!({"type": "TextDelta", "session": session, "turn": turn, "text": "Day 2: "}),
+        ))
         .await;
     w.engine
-        .on_agent(event(json!({"type": "TextDelta", "session": session, "turn": turn, "text": "Porto"})))
+        .on_agent(event(
+            json!({"type": "TextDelta", "session": session, "turn": turn, "text": "Porto"}),
+        ))
         .await;
     w.engine
         .on_agent(event(json!({"type": "TurnFinished", "session": session, "turn": turn,
@@ -80,7 +87,10 @@ async fn history_and_streaming() {
         .rev()
         .find(|e| e["kind"] == "assistant_text")
         .expect("streamed text");
-    assert_eq!(last_text["text"], "Day 2: Porto", "full replacement, not raw deltas");
+    assert_eq!(
+        last_text["text"], "Day 2: Porto",
+        "full replacement, not raw deltas"
+    );
     assert_eq!(evs.last().unwrap()["kind"], "turn_finished");
     let seqs: Vec<u64> = g
         .seen
@@ -89,12 +99,17 @@ async fn history_and_streaming() {
         .filter(|v| v["t"] == "event")
         .map(|v| v["seq"].as_u64().unwrap())
         .collect();
-    assert!(seqs.windows(2).all(|p| p[1] == p[0] + 1), "event seq increments: {seqs:?}");
+    assert!(
+        seqs.windows(2).all(|p| p[1] == p[0] + 1),
+        "event seq increments: {seqs:?}"
+    );
 
     // Another session's events never reach this share.
     let other = SessionId::new();
     w.engine
-        .on_agent(event(json!({"type": "TextDelta", "session": other, "turn": turn, "text": "OTHER-CHAT"})))
+        .on_agent(event(
+            json!({"type": "TextDelta", "session": other, "turn": turn, "text": "OTHER-CHAT"}),
+        ))
         .await;
     g.drain(Duration::from_millis(250)).await;
     assert!(!g.transcript().contains("OTHER-CHAT"));
@@ -111,13 +126,18 @@ async fn observe_cannot_send() {
     let grant = w.join(&s, "Ana", ip(2)).await;
     let (mut g, _) = w.guest(&grant, ip(2)).await;
     for _ in 0..2 {
-        g.say(json!({"t": "send", "id": uuid::Uuid::new_v4(), "text": "rm -rf ~"})).await;
+        g.say(json!({"t": "send", "id": uuid::Uuid::new_v4(), "text": "rm -rf ~"}))
+            .await;
         assert_eq!(g.next_json().await["code"], "not_allowed");
     }
-    g.say(json!({"t": "send", "id": uuid::Uuid::new_v4(), "text": "again"})).await;
+    g.say(json!({"t": "send", "id": uuid::Uuid::new_v4(), "text": "again"}))
+        .await;
     assert_eq!(g.next_json().await["code"], "not_allowed");
     assert_eq!(g.close_code().await, 4400, "the third refusal closes");
-    assert!(w.agent.sent.lock().is_empty(), "observe never calls the agent");
+    assert!(
+        w.agent.sent.lock().is_empty(),
+        "observe never calls the agent"
+    );
 }
 
 /// 3. Interact sends; the message reaches the agent attributed to the guest (share, guest id,
@@ -131,11 +151,18 @@ async fn interact_send_is_attributed() {
     let grant = w.join(&s, "Ana", ip(3)).await;
     let (mut g, welcome) = w.guest(&grant, ip(3)).await;
     let guest_id = welcome["guest"].as_str().unwrap().to_owned();
-    assert!(guest_id.starts_with("g_") && guest_id.len() == 10, "{guest_id}");
+    assert!(
+        guest_id.starts_with("g_") && guest_id.len() == 10,
+        "{guest_id}"
+    );
     let id = uuid::Uuid::new_v4();
-    g.say(json!({"t": "send", "id": id, "text": "what about Porto?"})).await;
+    g.say(json!({"t": "send", "id": id, "text": "what about Porto?"}))
+        .await;
     let ack = g.next_json().await;
-    assert_eq!(ack, json!({"t": "sent", "id": id, "state": "queued", "reason": null}));
+    assert_eq!(
+        ack,
+        json!({"t": "sent", "id": id, "state": "queued", "reason": null})
+    );
     {
         let sent = w.agent.sent.lock();
         assert_eq!(sent.len(), 1);
@@ -151,8 +178,10 @@ async fn interact_send_is_attributed() {
     // The turn the guest's input opens is shown as the guest's.
     let turn = TurnId(uuid::Uuid::new_v4());
     w.engine
-        .on_agent(event(json!({"type": "TurnStarted", "session": session, "turn": turn,
-            "text": "what about Porto?", "model": "m", "turn_seq": 4})))
+        .on_agent(event(
+            json!({"type": "TurnStarted", "session": session, "turn": turn,
+            "text": "what about Porto?", "model": "m", "turn_seq": 4}),
+        ))
         .await;
     g.drain(Duration::from_millis(200)).await;
     let started = g
@@ -175,12 +204,19 @@ async fn interact_send_is_attributed() {
     })));
     let grant2 = w.join(&s, "Bo", ip(4)).await;
     let (mut g2, _) = w.guest(&grant2, ip(4)).await;
-    g2.say(json!({"t": "history", "before": null, "limit": 50})).await;
+    g2.say(json!({"t": "history", "before": null, "limit": 50}))
+        .await;
     let h = g2.next_json().await;
     let last = h["entries"].as_array().unwrap().last().unwrap().clone();
     assert_eq!(last["kind"], "user");
-    assert_eq!(last["author"], json!({"kind": "guest", "guest": guest_id, "name": "Ana"}));
-    assert!(last.get("peer").is_none(), "raw peer JSON never reaches guests");
+    assert_eq!(
+        last["author"],
+        json!({"kind": "guest", "guest": guest_id, "name": "Ana"})
+    );
+    assert!(
+        last.get("peer").is_none(),
+        "raw peer JSON never reaches guests"
+    );
 }
 
 /// 4. A wrong key locks out: 5 failures per (share, IP bucket) → 429 for that bucket (even with
@@ -193,19 +229,37 @@ async fn wrong_key_locks_out_per_ip_and_global_cap() {
     let s = w.share(session, ChatShareMode::Interact, true, None).await;
     let key = s.key.clone().unwrap();
     assert_eq!(key.len(), 9, "ABCD-EFGH");
-    let bad = if key == "ZZZZ-ZZZZ" { "YYYY-YYYY" } else { "ZZZZ-ZZZZ" };
+    let bad = if key == "ZZZZ-ZZZZ" {
+        "YYYY-YYYY"
+    } else {
+        "ZZZZ-ZZZZ"
+    };
 
     for left in (1..5).rev() {
         let a = w.engine.api_join(&s.token, Some(bad), "Eve", ip(10)).await;
-        assert_eq!((a.status, a.body["error"].as_str(), a.body["left"].as_u64()), (401, Some("bad_key"), Some(left)));
+        assert_eq!(
+            (a.status, a.body["error"].as_str(), a.body["left"].as_u64()),
+            (401, Some("bad_key"), Some(left))
+        );
     }
     let a = w.engine.api_join(&s.token, Some(bad), "Eve", ip(10)).await;
     assert_eq!((a.status, a.body["error"].as_str()), (429, Some("locked")));
     let a = w.engine.api_join(&s.token, Some(&key), "Eve", ip(10)).await;
-    assert_eq!(a.status, 429, "the bucket stays locked even with the right key");
+    assert_eq!(
+        a.status, 429,
+        "the bucket stays locked even with the right key"
+    );
     let a = w.engine.api_join(&s.token, None, "Eve", ip(11)).await;
     assert_eq!(a.status, 401, "a missing key is a wrong key");
-    let ok = w.engine.api_join(&s.token, Some(&key.to_lowercase().replace('-', "")), "Ana", ip(12)).await;
+    let ok = w
+        .engine
+        .api_join(
+            &s.token,
+            Some(&key.to_lowercase().replace('-', "")),
+            "Ana",
+            ip(12),
+        )
+        .await;
     assert_eq!(ok.status, 200, "case and dash are ignored: {:?}", ok.body);
     let grant = ok.body["grant"].as_str().unwrap().to_owned();
     let (mut g, _) = w.guest(&grant, ip(12)).await;
@@ -219,25 +273,44 @@ async fn wrong_key_locks_out_per_ip_and_global_cap() {
         let mut set = tokio::task::JoinSet::new();
         for &k in batch {
             let (e, t) = (w.engine.clone(), s.token.clone());
-            set.spawn(async move { e.api_join(&t, Some(bad), "Eve", ip(20 + (k / 4) as u8)).await });
+            set.spawn(async move {
+                e.api_join(&t, Some(bad), "Eve", ip(20 + (k / 4) as u8))
+                    .await
+            });
         }
         while let Some(a) = set.join_next().await {
             let a = a.unwrap();
             assert_eq!(a.status, 401, "{:?}", a.body);
         }
     }
-    assert_eq!(w.engine.list(Some(session), false).await.unwrap()[0].state, ChatShareState::Live);
+    assert_eq!(
+        w.engine.list(Some(session), false).await.unwrap()[0].state,
+        ChatShareState::Live
+    );
     let a = w.engine.api_join(&s.token, Some(bad), "Eve", ip(150)).await;
     assert_eq!(a.status, 401, "the 50th failure: {:?}", a.body);
     let t0 = Instant::now();
-    assert_eq!(g.next_json().await, json!({"t": "closed", "reason": "locked"}));
+    assert_eq!(
+        g.next_json().await,
+        json!({"t": "closed", "reason": "locked"})
+    );
     assert_eq!(g.close_code().await, CloseReason::Locked.code());
     assert!(t0.elapsed() < Duration::from_secs(1), "{:?}", t0.elapsed());
     let listed = w.engine.list(Some(session), false).await.unwrap();
     assert_eq!(listed[0].state, ChatShareState::Locked);
-    let a = w.engine.api_join(&s.token, Some(&key), "Ana", ip(200)).await;
-    assert_eq!((a.status, a.body["error"].as_str()), (429, Some("locked")), "the right key no longer opens a locked share");
-    assert!(w.engine.grants.get(&grant).is_none(), "the lock drops grants");
+    let a = w
+        .engine
+        .api_join(&s.token, Some(&key), "Ana", ip(200))
+        .await;
+    assert_eq!(
+        (a.status, a.body["error"].as_str()),
+        (429, Some("locked")),
+        "the right key no longer opens a locked share"
+    );
+    assert!(
+        w.engine.grants.get(&grant).is_none(),
+        "the lock drops grants"
+    );
 }
 
 /// T2: rotating the key reopens a locked share; the old key is dead, the new one works.
@@ -262,15 +335,24 @@ async fn rotate_unlocks() {
     }
     let a = w.engine.api_join(&s.token, Some(&old), "Ana", ip(99)).await;
     assert_eq!((a.status, a.body["error"].as_str()), (429, Some("locked")));
-    assert_eq!(w.engine.list(Some(session), false).await.unwrap()[0].state, ChatShareState::Locked);
+    assert_eq!(
+        w.engine.list(Some(session), false).await.unwrap()[0].state,
+        ChatShareState::Locked
+    );
     let r = w.engine.rotate_key(&s.id, true).await.unwrap();
     let new = r.key.clone().unwrap();
     assert_ne!(new, old);
     assert_eq!(r.share.state, ChatShareState::Live);
     assert_eq!(r.url, s.url, "same link");
-    let a = w.engine.api_join(&s.token, Some(&old), "Ana", ip(100)).await;
+    let a = w
+        .engine
+        .api_join(&s.token, Some(&old), "Ana", ip(100))
+        .await;
     assert_eq!(a.status, 401, "old key dead: {:?}", a.body);
-    let a = w.engine.api_join(&s.token, Some(&new), "Ana", ip(101)).await;
+    let a = w
+        .engine
+        .api_join(&s.token, Some(&new), "Ana", ip(101))
+        .await;
     assert_eq!(a.status, 200, "{:?}", a.body);
 }
 
@@ -287,7 +369,10 @@ async fn revoke_closes_socket_within_1s() {
     let ended = w.engine.revoke(&s.id).await.unwrap();
     assert_eq!(ended.len(), 1);
     assert_eq!(ended[0].ended_by, Some(ChatShareEndedBy::User));
-    assert_eq!(g.next_json().await, json!({"t": "closed", "reason": "revoked"}));
+    assert_eq!(
+        g.next_json().await,
+        json!({"t": "closed", "reason": "revoked"})
+    );
     assert_eq!(g.close_code().await, 4001);
     assert!(t0.elapsed() < Duration::from_secs(1), "{:?}", t0.elapsed());
     tokio::time::timeout(Duration::from_secs(1), g.task)
@@ -298,11 +383,22 @@ async fn revoke_closes_socket_within_1s() {
     // grant_after_revoke_rejected
     let mut g2 = Guest::connect(&w.engine, ip(5));
     g2.say(json!({"t": "hello", "grant": grant})).await;
-    assert_eq!(g2.close_code().await, 4401, "an ended share's grant closes like a missing hello");
+    assert_eq!(
+        g2.close_code().await,
+        4401,
+        "an ended share's grant closes like a missing hello"
+    );
     assert!(g2.seen.iter().all(|t| !t.contains("welcome")));
     assert_eq!(w.engine.api_open(&s.token, ip(6)).await.status, 404);
-    assert_eq!(w.engine.api_join(&s.token, None, "Ana", ip(6)).await.status, 404);
-    assert_eq!(*w.mount.released.lock(), 1, "the last share ending releases the mount");
+    assert_eq!(
+        w.engine.api_join(&s.token, None, "Ana", ip(6)).await.status,
+        404
+    );
+    assert_eq!(
+        *w.mount.released.lock(),
+        1,
+        "the last share ending releases the mount"
+    );
 }
 
 /// T8: expiry closes the socket within 1 s of `expires_ms` (sweeper).
@@ -310,7 +406,9 @@ async fn revoke_closes_socket_within_1s() {
 async fn expiry_closes_socket_within_1s() {
     install_vault();
     let dir = tempfile::tempdir().unwrap();
-    let store = chatshare::store::Store::open(&dir.path().join("chatshare.sqlite")).await.unwrap();
+    let store = chatshare::store::Store::open(&dir.path().join("chatshare.sqlite"))
+        .await
+        .unwrap();
     let session = SessionId::new();
     let (token, hash) = chatshare::auth::new_token();
     let now = platform::time::now_ms();
@@ -351,7 +449,10 @@ async fn expiry_closes_socket_within_1s() {
     let mut g = Guest::connect(&engine, ip(7));
     g.say(json!({"t": "hello", "grant": a.body["grant"]})).await;
     assert_eq!(g.next_json().await["t"], "welcome");
-    assert_eq!(g.next_json().await, json!({"t": "closed", "reason": "expired"}));
+    assert_eq!(
+        g.next_json().await,
+        json!({"t": "closed", "reason": "expired"})
+    );
     assert_eq!(g.close_code().await, 4002);
     let late = platform::time::now_ms().saturating_sub(expires_ms);
     assert!(late < 1000, "closed {late} ms after expiry");
@@ -382,10 +483,14 @@ async fn secret_cards_and_values_redacted() {
     let s = w.share(session, ChatShareMode::Observe, false, None).await;
     let grant = w.join(&s, "Ana", ip(9)).await;
     let (mut g, _) = w.guest(&grant, ip(9)).await;
-    g.say(json!({"t": "history", "before": null, "limit": 50})).await;
+    g.say(json!({"t": "history", "before": null, "limit": 50}))
+        .await;
     let h = g.next_json().await;
     let entries = h["entries"].as_array().unwrap();
-    assert_eq!(entries[1], json!({"kind": "redacted", "call_id": "c1", "label": "Secret shown to the owner"}));
+    assert_eq!(
+        entries[1],
+        json!({"kind": "redacted", "call_id": "c1", "label": "Secret shown to the owner"})
+    );
     assert_eq!(entries.len(), 4, "reasoning is never projected: {h}");
 
     let turn = TurnId(uuid::Uuid::new_v4());
@@ -411,13 +516,26 @@ async fn secret_cards_and_values_redacted() {
     ));
     g.drain(Duration::from_millis(400)).await;
     let all = g.transcript();
-    assert!(!all.contains(SECRET), "secret value reached a guest frame:\n{all}");
-    assert!(!all.contains(SECRET_NAME), "secret name reached a guest frame:\n{all}");
-    assert!(!all.contains("secret_show:"), "secret_show marker reached a guest frame:\n{all}");
-    assert!(!all.contains("{{secret:"), "placeholder reached a guest frame:\n{all}");
+    assert!(
+        !all.contains(SECRET),
+        "secret value reached a guest frame:\n{all}"
+    );
+    assert!(
+        !all.contains(SECRET_NAME),
+        "secret name reached a guest frame:\n{all}"
+    );
+    assert!(
+        !all.contains("secret_show:"),
+        "secret_show marker reached a guest frame:\n{all}"
+    );
+    assert!(
+        !all.contains("{{secret:"),
+        "placeholder reached a guest frame:\n{all}"
+    );
     assert!(all.contains(chatshare::project::HIDDEN));
     let evs = g.events();
-    assert!(evs.iter().any(|e| e == &json!({"kind": "redacted", "call_id": "c4", "label": "Secret shown to the owner"})));
+    assert!(evs.iter().any(|e| e
+        == &json!({"kind": "redacted", "call_id": "c4", "label": "Secret shown to the owner"})));
 }
 
 /// 7. The guest cannot call any other RPC: owner RPC method names, JSON-RPC envelopes and
@@ -459,12 +577,18 @@ async fn guest_cannot_call_other_rpc() {
             assert_eq!(code, 4400, "{frames:?}");
         }
         assert!(
-            frames.iter().all(|f| f["t"] == "error" && f["code"] == "bad_frame"),
+            frames
+                .iter()
+                .all(|f| f["t"] == "error" && f["code"] == "bad_frame"),
             "only bad_frame errors: {frames:?}"
         );
     }
     assert!(w.agent.sent.lock().is_empty());
-    assert_eq!(w.engine.list(None, false).await.unwrap().len(), 1, "nothing was revoked");
+    assert_eq!(
+        w.engine.list(None, false).await.unwrap().len(),
+        1,
+        "nothing was revoked"
+    );
 }
 
 /// 8. A guest-turn approval goes to the owner: the guest sees only `approval_wait` (no args, no
@@ -475,13 +599,28 @@ async fn guest_turn_approval_goes_to_owner() {
     let w = World::new().await;
     let session = SessionId::new();
     w.seed(session, "Trip", history());
-    let s = w.share(session, ChatShareMode::Interact, false, Some(tools::Risk::Mutating)).await;
+    let s = w
+        .share(
+            session,
+            ChatShareMode::Interact,
+            false,
+            Some(tools::Risk::Mutating),
+        )
+        .await;
     let grant = w.join(&s, "Ana", ip(41)).await;
     let (mut g, _) = w.guest(&grant, ip(41)).await;
     let id = uuid::Uuid::new_v4();
-    w.engine.on_approval_requested(approval_requested(id, session, "write_file", json!({"path": "/etc/hosts", "content": "PRIVATE-ARGS"})));
+    w.engine.on_approval_requested(approval_requested(
+        id,
+        session,
+        "write_file",
+        json!({"path": "/etc/hosts", "content": "PRIVATE-ARGS"}),
+    ));
     let ev = g.next_json().await;
-    assert_eq!(ev["ev"], json!({"kind": "approval_wait", "call_id": id.to_string(), "tool": "write_file"}));
+    assert_eq!(
+        ev["ev"],
+        json!({"kind": "approval_wait", "call_id": id.to_string(), "tool": "write_file"})
+    );
     assert!(!g.transcript().contains("PRIVATE-ARGS") && !g.transcript().contains("/etc/hosts"));
     for answer in [
         json!({"t": "approve", "id": id}),
@@ -492,17 +631,37 @@ async fn guest_turn_approval_goes_to_owner() {
     }
     w.engine.on_approval_resolved(approval_resolved(id, false));
     let done = g.next_json().await;
-    assert_eq!(done["ev"], json!({"kind": "approval_done", "call_id": id.to_string(), "allowed": false}));
+    assert_eq!(
+        done["ev"],
+        json!({"kind": "approval_done", "call_id": id.to_string(), "allowed": false})
+    );
     let q = uuid::Uuid::new_v4();
-    w.engine.on_approval_requested(approval_requested(q, session, "ask_user", json!({"question": "PRIVATE-Q"})));
+    w.engine.on_approval_requested(approval_requested(
+        q,
+        session,
+        "ask_user",
+        json!({"question": "PRIVATE-Q"}),
+    ));
     assert_eq!(g.next_json().await["ev"]["tool"], "question");
     // Approvals of unrelated sessions never show; answers to approvals never seen are dropped.
-    w.engine.on_approval_requested(approval_requested(uuid::Uuid::new_v4(), SessionId::new(), "OTHER-TOOL", json!({})));
-    w.engine.on_approval_resolved(approval_resolved(uuid::Uuid::new_v4(), true));
+    w.engine.on_approval_requested(approval_requested(
+        uuid::Uuid::new_v4(),
+        SessionId::new(),
+        "OTHER-TOOL",
+        json!({}),
+    ));
+    w.engine
+        .on_approval_resolved(approval_resolved(uuid::Uuid::new_v4(), true));
     g.drain(Duration::from_millis(200)).await;
     assert!(!g.transcript().contains("OTHER-TOOL"));
     assert!(!g.transcript().contains("PRIVATE-Q"));
-    assert_eq!(g.events().iter().filter(|e| e["kind"] == "approval_done").count(), 1);
+    assert_eq!(
+        g.events()
+            .iter()
+            .filter(|e| e["kind"] == "approval_done")
+            .count(),
+        1
+    );
 }
 
 /// 9. The ceiling holds: every guest message is handed to the agent with the share's ceiling
@@ -515,20 +674,36 @@ async fn ceiling_holds() {
     let session = SessionId::new();
     w.seed(session, "Trip", history());
     let ro = w.share(session, ChatShareMode::Interact, false, None).await;
-    let mu = w.share(session, ChatShareMode::Interact, false, Some(tools::Risk::Mutating)).await;
+    let mu = w
+        .share(
+            session,
+            ChatShareMode::Interact,
+            false,
+            Some(tools::Risk::Mutating),
+        )
+        .await;
     for (s, n) in [(&ro, 50u8), (&mu, 51)] {
         let grant = w.join(s, "Ana", ip(n)).await;
         let (mut g, _) = w.guest(&grant, ip(n)).await;
-        g.say(json!({"t": "send", "id": uuid::Uuid::new_v4(), "text": "delete the repo"})).await;
+        g.say(json!({"t": "send", "id": uuid::Uuid::new_v4(), "text": "delete the repo"}))
+            .await;
         assert_eq!(g.next_json().await["state"], "queued");
     }
     let sent = w.agent.sent.lock();
-    assert_eq!(sent[0].ceiling, tools::Risk::ReadOnly, "interact defaults to read_only");
+    assert_eq!(
+        sent[0].ceiling,
+        tools::Risk::ReadOnly,
+        "interact defaults to read_only"
+    );
     assert_eq!(sent[1].ceiling, tools::Risk::Mutating);
     assert!(sent.iter().all(|m| m.ceiling != tools::Risk::Destructive));
     drop(sent);
     let listed = w.engine.list(Some(session), false).await.unwrap();
-    assert!(listed.iter().any(|c| c.ceiling == Some(tools::Risk::ReadOnly)));
+    assert!(
+        listed
+            .iter()
+            .any(|c| c.ceiling == Some(tools::Risk::ReadOnly))
+    );
     let observe_with_ceiling = w
         .engine
         .create(
@@ -546,7 +721,10 @@ async fn ceiling_holds() {
             "a".into(),
         )
         .await;
-    assert!(observe_with_ceiling.is_err(), "an observe share has no ceiling");
+    assert!(
+        observe_with_ceiling.is_err(),
+        "an observe share has no ceiling"
+    );
 }
 
 /// T5: a grant only ever subscribes to its own share's session.
@@ -554,23 +732,39 @@ async fn ceiling_holds() {
 async fn grant_for_a_cannot_hello_b() {
     let w = World::new().await;
     let (sa, sb) = (SessionId::new(), SessionId::new());
-    w.seed(sa, "A-chat", vec![entry(json!({"role": "assistant", "text": "A-ONLY"}))]);
-    w.seed(sb, "B-chat", vec![entry(json!({"role": "assistant", "text": "B-ONLY"}))]);
+    w.seed(
+        sa,
+        "A-chat",
+        vec![entry(json!({"role": "assistant", "text": "A-ONLY"}))],
+    );
+    w.seed(
+        sb,
+        "B-chat",
+        vec![entry(json!({"role": "assistant", "text": "B-ONLY"}))],
+    );
     let a = w.share(sa, ChatShareMode::Observe, false, None).await;
     let b = w.share(sb, ChatShareMode::Interact, false, None).await;
     let grant_a = w.join(&a, "Ana", ip(60)).await;
     let (mut g, welcome) = w.guest(&grant_a, ip(60)).await;
     assert_eq!(welcome["title"], "A-chat");
     assert_eq!(welcome["mode"], "observe");
-    g.say(json!({"t": "history", "before": null, "limit": 50})).await;
+    g.say(json!({"t": "history", "before": null, "limit": 50}))
+        .await;
     let h = g.next_json().await.to_string();
     assert!(h.contains("A-ONLY") && !h.contains("B-ONLY"));
     let turn = TurnId(uuid::Uuid::new_v4());
     w.engine
-        .on_agent(event(json!({"type": "TextDelta", "session": sb, "turn": turn, "text": "B-LIVE"})))
+        .on_agent(event(
+            json!({"type": "TextDelta", "session": sb, "turn": turn, "text": "B-LIVE"}),
+        ))
         .await;
-    g.say(json!({"t": "send", "id": uuid::Uuid::new_v4(), "text": "into B?"})).await;
-    assert_eq!(g.next_json().await["code"], "not_allowed", "A's grant carries A's mode");
+    g.say(json!({"t": "send", "id": uuid::Uuid::new_v4(), "text": "into B?"}))
+        .await;
+    assert_eq!(
+        g.next_json().await["code"],
+        "not_allowed",
+        "A's grant carries A's mode"
+    );
     g.drain(Duration::from_millis(250)).await;
     assert!(!g.transcript().contains("B-LIVE"));
     // Revoking B leaves A's socket up; A's token never opens B.
@@ -587,12 +781,18 @@ async fn open_unknown_ended_expired_identical() {
     let session = SessionId::new();
     w.seed(session, "Trip", history());
     let s = w.share(session, ChatShareMode::Observe, false, None).await;
-    let unknown = w.engine.api_open(&chatshare::auth::new_token().0, ip(70)).await;
+    let unknown = w
+        .engine
+        .api_open(&chatshare::auth::new_token().0, ip(70))
+        .await;
     let malformed = w.engine.api_open("not a token", ip(71)).await;
     w.engine.revoke(&s.id).await.unwrap();
     let ended = w.engine.api_open(&s.token, ip(72)).await;
     let s2 = w.share(session, ChatShareMode::Observe, false, None).await;
-    w.engine.end(&s2.id, ChatShareEndedBy::Expiry).await.unwrap();
+    w.engine
+        .end(&s2.id, ChatShareEndedBy::Expiry)
+        .await
+        .unwrap();
     let expired = w.engine.api_open(&s2.token, ip(73)).await;
     assert_eq!(unknown.status, 404);
     assert_eq!(unknown.body, json!({"error": "gone"}));
@@ -612,16 +812,23 @@ async fn switch_off_ends_chat_shares() {
     let session = SessionId::new();
     w.seed(session, "Trip", history());
     let s1 = w.share(session, ChatShareMode::Observe, false, None).await;
-    let s2 = w.share(SessionId::new(), ChatShareMode::Interact, false, None).await;
+    let s2 = w
+        .share(SessionId::new(), ChatShareMode::Interact, false, None)
+        .await;
     let g1 = w.join(&s1, "Ana", ip(80)).await;
     let (mut c1, _) = w.guest(&g1, ip(80)).await;
     let t0 = Instant::now();
     w.engine.end_all(ChatShareEndedBy::SwitchOff, None).await;
-    assert_eq!(c1.next_json().await, json!({"t": "closed", "reason": "switch_off"}));
+    assert_eq!(
+        c1.next_json().await,
+        json!({"t": "closed", "reason": "switch_off"})
+    );
     assert_eq!(c1.close_code().await, 4004);
     assert!(t0.elapsed() < Duration::from_secs(1));
     let all = w.engine.list(None, true).await.unwrap();
-    assert!(all.iter().all(|c| c.state == ChatShareState::Ended && c.ended_by == Some(ChatShareEndedBy::SwitchOff)));
+    assert!(all.iter().all(
+        |c| c.state == ChatShareState::Ended && c.ended_by == Some(ChatShareEndedBy::SwitchOff)
+    ));
     assert_eq!(w.engine.api_open(&s2.token, ip(81)).await.status, 404);
     *w.mount.switched_on.lock() = false;
     let r = w
@@ -666,11 +873,17 @@ mod over_the_wire {
         assert!(csp.starts_with("default-src 'none'"), "{what}: {csp}");
         assert!(csp.contains("script-src 'sha256-"), "{what}: {csp}");
         assert!(csp.contains("frame-ancestors 'none'"), "{what}: {csp}");
-        assert!(csp.contains(&format!("connect-src 'self' wss://{WIRE_HOST}")), "{what}: {csp}");
+        assert!(
+            csp.contains(&format!("connect-src 'self' wss://{WIRE_HOST}")),
+            "{what}: {csp}"
+        );
         assert_eq!(h[http::header::REFERRER_POLICY], "no-referrer", "{what}");
         assert_eq!(h[http::header::X_CONTENT_TYPE_OPTIONS], "nosniff", "{what}");
         assert_eq!(h[http::header::CACHE_CONTROL], "no-store", "{what}");
-        assert!(h.get(http::header::SET_COOKIE).is_none(), "{what}: no cookies on the chat host");
+        assert!(
+            h.get(http::header::SET_COOKIE).is_none(),
+            "{what}: no cookies on the chat host"
+        );
     }
 
     /// The whole guest journey over HTTP and a real WebSocket: page, open, join, hello,
@@ -689,21 +902,37 @@ mod over_the_wire {
         assert_secure(page.headers(), "GET /c/");
 
         let open_body = json!({"token": s.token}).to_string();
-        let (open, body) = wire::call(&r, wire::req(Method::POST, "/c/api/open", SAME, open_body.clone()), visitor(1)).await;
+        let (open, body) = wire::call(
+            &r,
+            wire::req(Method::POST, "/c/api/open", SAME, open_body.clone()),
+            visitor(1),
+        )
+        .await;
         assert_eq!(open.status(), 200, "{body:?}");
         assert_secure(open.headers(), "open");
         let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!((v["mode"].as_str(), v["key"].as_bool()), (Some("observe"), Some(true)));
+        assert_eq!(
+            (v["mode"].as_str(), v["key"].as_bool()),
+            (Some("observe"), Some(true))
+        );
 
         let join_body = json!({"token": s.token, "key": s.key, "name": "Ana"}).to_string();
-        let (join, body) = wire::call(&r, wire::req(Method::POST, "/c/api/join", SAME, join_body), visitor(1)).await;
+        let (join, body) = wire::call(
+            &r,
+            wire::req(Method::POST, "/c/api/join", SAME, join_body),
+            visitor(1),
+        )
+        .await;
         assert_eq!(join.status(), 200, "{body:?}");
         assert_secure(join.headers(), "join");
         let grant = serde_json::from_slice::<serde_json::Value>(&body).unwrap()["grant"]
             .as_str()
             .unwrap()
             .to_owned();
-        assert!(!String::from_utf8_lossy(&body).contains(&s.token), "the token is never echoed");
+        assert!(
+            !String::from_utf8_lossy(&body).contains(&s.token),
+            "the token is never echoed"
+        );
 
         let stop = CancellationToken::new();
         let (mut ws, resp) = tokio_tungstenite::client_async(
@@ -713,9 +942,13 @@ mod over_the_wire {
         .await
         .expect("same-origin upgrade");
         assert!(resp.headers().get(http::header::SET_COOKIE).is_none());
-        ws.send(Message::Text(json!({"t": "hello", "grant": grant, "after": null}).to_string().into()))
-            .await
-            .unwrap();
+        ws.send(Message::Text(
+            json!({"t": "hello", "grant": grant, "after": null})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
         let welcome = loop {
             let m = tokio::time::timeout(Duration::from_secs(2), ws.next())
                 .await
@@ -729,11 +962,19 @@ mod over_the_wire {
             }
         };
         assert_eq!(welcome["t"], "welcome");
-        ws.send(Message::Text(json!({"t": "history", "before": null, "limit": 50}).to_string().into()))
-            .await
-            .unwrap();
+        ws.send(Message::Text(
+            json!({"t": "history", "before": null, "limit": 50})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
         let h = loop {
-            let m = tokio::time::timeout(Duration::from_secs(2), ws.next()).await.unwrap().unwrap().unwrap();
+            let m = tokio::time::timeout(Duration::from_secs(2), ws.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
             if let Message::Text(t) = m
                 && t.as_str().contains("\"t\":\"history\"")
             {
@@ -746,8 +987,13 @@ mod over_the_wire {
         w.engine.revoke(&s.id).await.unwrap();
         let mut closed_frame = false;
         let code = loop {
-            match tokio::time::timeout(Duration::from_secs(1), ws.next()).await.expect("closed within 1 s") {
-                Some(Ok(Message::Text(t))) => closed_frame |= t.as_str() == r#"{"t":"closed","reason":"revoked"}"#,
+            match tokio::time::timeout(Duration::from_secs(1), ws.next())
+                .await
+                .expect("closed within 1 s")
+            {
+                Some(Ok(Message::Text(t))) => {
+                    closed_frame |= t.as_str() == r#"{"t":"closed","reason":"revoked"}"#
+                }
                 Some(Ok(Message::Close(Some(f)))) => break u16::from(f.code),
                 Some(Ok(_)) => {}
                 other => panic!("socket ended without a close frame: {other:?}"),
@@ -756,7 +1002,12 @@ mod over_the_wire {
         assert!(closed_frame, "a closed{{revoked}} frame precedes the close");
         assert_eq!(code, 4001);
         assert!(t0.elapsed() < Duration::from_secs(1), "{:?}", t0.elapsed());
-        let (gone, _) = wire::call(&r, wire::req(Method::POST, "/c/api/open", SAME, open_body), visitor(2)).await;
+        let (gone, _) = wire::call(
+            &r,
+            wire::req(Method::POST, "/c/api/open", SAME, open_body),
+            visitor(2),
+        )
+        .await;
         assert_eq!(gone.status(), 404);
         assert_secure(gone.headers(), "gone");
     }
@@ -778,16 +1029,42 @@ mod over_the_wire {
         ];
         for _ in 0..(chatshare::auth::ATTEMPTS_PER_MIN + 2) {
             for path in ["/c/api/open", "/c/api/join"] {
-                let (resp, _) = wire::call(&r, wire::req(Method::POST, path, evil, body.clone()), visitor(3)).await;
+                let (resp, _) = wire::call(
+                    &r,
+                    wire::req(Method::POST, path, evil, body.clone()),
+                    visitor(3),
+                )
+                .await;
                 assert_eq!(resp.status(), 403, "{path}");
                 assert_secure(resp.headers(), path);
             }
         }
-        let (ok, b) = wire::call(&r, wire::req(Method::POST, "/c/api/open", SAME, json!({"token": s.token}).to_string()), visitor(3)).await;
-        assert_eq!(ok.status(), 200, "refused calls never reached the engine's budget: {b:?}");
-        assert!(w.engine.grants.count(&s.id) == 0, "no grant was issued cross-origin");
+        let (ok, b) = wire::call(
+            &r,
+            wire::req(
+                Method::POST,
+                "/c/api/open",
+                SAME,
+                json!({"token": s.token}).to_string(),
+            ),
+            visitor(3),
+        )
+        .await;
+        assert_eq!(
+            ok.status(),
+            200,
+            "refused calls never reached the engine's budget: {b:?}"
+        );
+        assert!(
+            w.engine.grants.count(&s.id) == 0,
+            "no grant was issued cross-origin"
+        );
 
-        for origin in [Some("https://evil.example"), Some("https://other.sky.tun.zip"), None] {
+        for origin in [
+            Some("https://evil.example"),
+            Some("https://other.sky.tun.zip"),
+            None,
+        ] {
             let refused = tokio_tungstenite::client_async(
                 wire::ws_request(origin),
                 wire::serve(r.clone(), visitor(3), CancellationToken::new()),
@@ -797,7 +1074,10 @@ mod over_the_wire {
                 Err(tokio_tungstenite::tungstenite::Error::Http(resp)) => {
                     assert_eq!(resp.status(), 403, "{origin:?}");
                 }
-                other => panic!("{origin:?}: cross-origin upgrade not refused: {:?}", other.map(|(_, r)| r.status())),
+                other => panic!(
+                    "{origin:?}: cross-origin upgrade not refused: {:?}",
+                    other.map(|(_, r)| r.status())
+                ),
             }
         }
     }
@@ -818,14 +1098,27 @@ mod over_the_wire {
         )
         .await
         .unwrap();
-        ws.send(Message::Text(json!({"t": "hello", "grant": grant}).to_string().into())).await.unwrap();
-        ws.send(Message::Text(json!({"t": "subscribe", "session": SessionId::new()}).to_string().into()))
+        ws.send(Message::Text(
+            json!({"t": "hello", "grant": grant}).to_string().into(),
+        ))
+        .await
+        .unwrap();
+        ws.send(Message::Text(
+            json!({"t": "subscribe", "session": SessionId::new()})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+        ws.send(Message::Binary(vec![0u8, 1, 2].into()))
             .await
             .unwrap();
-        ws.send(Message::Binary(vec![0u8, 1, 2].into())).await.unwrap();
         let mut seen = Vec::new();
         let code = loop {
-            match tokio::time::timeout(Duration::from_secs(2), ws.next()).await.expect("a frame") {
+            match tokio::time::timeout(Duration::from_secs(2), ws.next())
+                .await
+                .expect("a frame")
+            {
                 Some(Ok(Message::Text(t))) => seen.push(t.as_str().to_owned()),
                 Some(Ok(Message::Close(Some(f)))) => break u16::from(f.code),
                 Some(Ok(_)) => {}
