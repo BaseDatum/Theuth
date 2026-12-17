@@ -395,11 +395,10 @@ fn bundle_summary(d: Described, kind: Kind) -> OpResult {
     }
     let mut kinds: Vec<String> = Vec::new();
     for i in &d.items {
-        if let Some(k) = i.get("kind").and_then(Value::as_str) {
-            if !kinds.iter().any(|x| x == k) {
+        if let Some(k) = i.get("kind").and_then(Value::as_str)
+            && !kinds.iter().any(|x| x == k) {
                 kinds.push(k.to_string());
             }
-        }
     }
     s["contains"] = kinds.into();
     if d.items.iter().any(|i| i.get("private").and_then(Value::as_bool) == Some(true)) {
@@ -658,7 +657,7 @@ impl Format for Crypto {
                     t.files.retain(|(p, _)| p.to_lowercase().contains(&c));
                 }
                 if args.get("sort").and_then(Value::as_str) == Some("size") {
-                    t.files.sort_by(|a, b| b.1.cmp(&a.1));
+                    t.files.sort_by_key(|f| std::cmp::Reverse(f.1));
                 } else {
                     t.files.sort();
                 }

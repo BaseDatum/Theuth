@@ -93,7 +93,7 @@ fn to_rgba(img: &CGImage) -> Result<RgbaImage, Error> {
 }
 
 fn unpremultiply(buf: &mut [u8]) {
-    for px in buf.chunks_exact_mut(4) {
+    for px in buf.as_chunks_mut::<4>().0 {
         let a = u16::from(px[3]);
         if a != 0 && a != 255 {
             for c in &mut px[..3] {

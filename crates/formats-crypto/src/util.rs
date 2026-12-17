@@ -399,7 +399,7 @@ pub fn asn1_string(t: &Tlv<'_>) -> Option<String> {
 }
 
 pub fn utf16_be(b: &[u8]) -> String {
-    let u: Vec<u16> = b.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+    let u: Vec<u16> = b.as_chunks::<2>().0.iter().map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
     String::from_utf16_lossy(&u).trim_end_matches('\0').to_string()
 }
 
@@ -410,11 +410,10 @@ pub fn alg_id(t: &Tlv<'_>) -> serde_json::Value {
         return serde_json::Value::Null;
     };
     let mut v = serde_json::json!({"name": oid_name(oid.content), "oid": oid_str(oid.content)});
-    if let Some(p) = it.next() {
-        if p.is(UNIVERSAL, T_OID) {
+    if let Some(p) = it.next()
+        && p.is(UNIVERSAL, T_OID) {
             v["params"] = oid_name(p.content).into();
         }
-    }
     v
 }
 

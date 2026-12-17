@@ -110,7 +110,7 @@ fn chain_bundle_links_leaf_to_ca() {
     let s = inspect("chain.pem", json!({}));
     assert_eq!(s["count"], 2);
     assert_eq!(item(&s, 0)["subject_cn"], "leaf.example.com");
-    assert_eq!(item(&s, 0)["public_key"]["curve"].as_str().unwrap().contains("P-384"), true);
+    assert!(item(&s, 0)["public_key"]["curve"].as_str().unwrap().contains("P-384"));
     assert_eq!(item(&s, 1)["ca"], true);
     assert_eq!(s["chain"]["links"][0]["issuer_index"], 1);
     assert_eq!(s["chain"]["links"][1]["issuer_index"], 1);

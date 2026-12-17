@@ -111,10 +111,10 @@ pub fn sniff_binary(head: &[u8]) -> bool {
     };
     let v = head.get(hl).copied().unwrap_or(0);
     match tag {
-        5 | 6 => matches!(v, 3 | 4 | 5 | 6) && head.get(hl + 5).is_some_and(|a| PK_ALGOS.contains(a)),
-        2 => matches!(v, 3 | 4 | 5 | 6),
+        5 | 6 => matches!(v, 3..=6) && head.get(hl + 5).is_some_and(|a| PK_ALGOS.contains(a)),
+        2 => matches!(v, 3..=6),
         1 => matches!(v, 3 | 6),
-        3 => matches!(v, 4 | 5 | 6),
+        3 => matches!(v, 4..=6),
         4 => v == 3 || v == 6,
         8 => matches!(v, 0..=3),
         _ => false,
@@ -374,7 +374,7 @@ fn signature(body: &[u8]) -> Value {
             v["algorithm"] = r.u8().map(pk_algo).into();
             v["hash"] = r.u8().map(hash_algo).into();
         }
-        4 | 5 | 6 => {
+        4..=6 => {
             let ty = r.u8().unwrap_or(0);
             v["type"] = sig_type(ty).into();
             v["sig_type_code"] = ty.into();
@@ -463,7 +463,7 @@ pub fn parse(mut b: &[u8], max_packets: usize, deadline: std::time::Instant) -> 
                         let usage = body.get(end).copied().unwrap_or(0);
                         k["secret_material"] = match usage {
                             0 => "present, unencrypted (redacted)".into(),
-                            253 | 254 | 255 => {
+                            253..=255 => {
                                 let sym = body.get(end + 1).copied().unwrap_or(0);
                                 format!("present, encrypted with {} (redacted)", sym_algo(sym)).into()
                             }
@@ -477,12 +477,11 @@ pub fn parse(mut b: &[u8], max_packets: usize, deadline: std::time::Instant) -> 
                         k["subkeys"] = json!([]);
                         keys.push(k);
                         current_sub = None;
-                    } else if let Some(pk) = keys.last_mut() {
-                        if let Some(a) = pk["subkeys"].as_array_mut() {
+                    } else if let Some(pk) = keys.last_mut()
+                        && let Some(a) = pk["subkeys"].as_array_mut() {
                             a.push(k);
                             current_sub = Some(a.len() - 1);
                         }
-                    }
                 }
             }
             13 => {
@@ -584,9 +583,9 @@ pub fn parse(mut b: &[u8], max_packets: usize, deadline: std::time::Instant) -> 
             a.iter_mut().for_each(finalize_expiry);
         }
     }
-    let kind = if tags.iter().any(|t| *t == 5) {
+    let kind = if tags.contains(&5) {
         "secret key"
-    } else if tags.iter().any(|t| *t == 6) {
+    } else if tags.contains(&6) {
         "public key"
     } else if tags.iter().any(|t| matches!(t, 1 | 3)) {
         "encrypted message"
@@ -602,13 +601,12 @@ pub fn parse(mut b: &[u8], max_packets: usize, deadline: std::time::Instant) -> 
 
 fn finalize_expiry(k: &mut Value) {
     let created = k["created"].as_str().and_then(|c| util::asn1_time(24, c.replace(['-', ':', 'T'], "").as_bytes()));
-    if let (Some(c), Some(e)) = (created, k.get("expires_after_s").and_then(Value::as_u64)) {
-        if e > 0 {
+    if let (Some(c), Some(e)) = (created, k.get("expires_after_s").and_then(Value::as_u64))
+        && e > 0 {
             let exp = c + e as i64;
             k["expires"] = util::rfc3339(exp).into();
             k["expired"] = (util::now() > exp).into();
         }
-    }
     if let Some(o) = k.as_object_mut() {
         o.remove("expires_after_s");
     }

@@ -172,11 +172,10 @@ pub fn describe(b: &[u8]) -> Result<Torrent, String> {
     if let Some(al) = root.get("announce-list") {
         for tier in al.list() {
             for t in tier.list() {
-                if let Some(s) = t.str() {
-                    if !trackers.contains(&s) {
+                if let Some(s) = t.str()
+                    && !trackers.contains(&s) {
                         trackers.push(s);
                     }
-                }
             }
         }
     }

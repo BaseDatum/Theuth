@@ -219,7 +219,7 @@ fn icc_description(icc: &[u8]) -> Option<String> {
                 let size = be32(off + 20)?;
                 let start = be32(off + 24)?;
                 let s = tag.get(start..start.checked_add(size.min(400))?)?;
-                let units: Vec<u16> = s.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+                let units: Vec<u16> = s.as_chunks::<2>().0.iter().map(|c| u16::from_be_bytes(*c)).collect();
                 Some(String::from_utf16_lossy(&units).trim_end_matches('\0').to_string())
             }
             _ => None,

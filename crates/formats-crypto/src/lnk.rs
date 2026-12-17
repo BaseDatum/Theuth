@@ -50,7 +50,7 @@ fn cstr(b: &[u8], at: usize) -> Option<String> {
 
 fn wstr(b: &[u8], at: usize) -> Option<String> {
     let s = b.get(at..)?;
-    let units: Vec<u16> = s.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|u| *u != 0).collect();
+    let units: Vec<u16> = s.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|u| *u != 0).collect();
     Some(String::from_utf16_lossy(&units))
 }
 
@@ -231,7 +231,7 @@ pub fn describe(b: &[u8]) -> Result<Value, String> {
         let bytes = if unicode { n * 2 } else { n };
         let s = b.get(pos..pos + bytes).ok_or("StringData runs past the end")?;
         v[key] = if unicode {
-            String::from_utf16_lossy(&s.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>())
+            String::from_utf16_lossy(&s.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>())
         } else {
             s.iter().map(|&c| c as char).collect()
         }

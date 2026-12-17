@@ -127,7 +127,7 @@ fn ftyp(head: &[u8]) -> Option<Kind> {
         return Some(Kind::Raw(RawKind::Cr3));
     }
     let end = size.clamp(16, head.len().max(16)).min(head.len());
-    let compat: Vec<&[u8]> = head.get(16..end).unwrap_or(&[]).chunks_exact(4).collect();
+    let compat: Vec<&[u8]> = head.get(16..end).unwrap_or(&[]).as_chunks::<4>().0.iter().map(|c| c.as_slice()).collect();
     if HEIF_BRANDS.iter().any(|b| major == *b) {
         return Some(Kind::Heif);
     }

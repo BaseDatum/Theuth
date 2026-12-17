@@ -41,14 +41,13 @@ pub fn spki(raw: &[u8]) -> Value {
     let mut v = json!({"algorithm": util::oid_name(oid.content)});
     match dotted.as_str() {
         "1.2.840.113549.1.1.1" | "1.2.840.113549.1.1.10" => {
-            if let Ok((rsa, _)) = Tlv::parse(key) {
-                if let (Some(n), Some(e)) = (rsa.child(0), rsa.child(1)) {
+            if let Ok((rsa, _)) = Tlv::parse(key)
+                && let (Some(n), Some(e)) = (rsa.child(0), rsa.child(1)) {
                     v["bits"] = util::int_bits(n.content).into();
                     if let Some(e) = util::int_u64(e.content) {
                         v["exponent"] = e.into();
                     }
                 }
-            }
         }
         "1.2.840.10045.2.1" => {
             if let Some(c) = alg.child(1).filter(|p| p.is(UNIVERSAL, T_OID)) {
@@ -132,20 +131,18 @@ pub fn ec_private(t: &Tlv<'_>, format: &str, outer_curve: Option<&[u8]>) -> Key 
             if let Some(o) = c.child(0).filter(|o| o.is(UNIVERSAL, T_OID)) {
                 curve = Some(o.raw.to_vec());
             }
-        } else if c.class == CONTEXT && c.tag == 1 {
-            if let Some(b) = c.child(0).filter(|b| b.is(UNIVERSAL, T_BITSTR)) {
+        } else if c.class == CONTEXT && c.tag == 1
+            && let Some(b) = c.child(0).filter(|b| b.is(UNIVERSAL, T_BITSTR)) {
                 pubkey = b.content.get(1..);
             }
-        }
     }
-    if let Some(cv) = &curve {
-        if let Ok((o, _)) = Tlv::parse(cv) {
+    if let Some(cv) = &curve
+        && let Ok((o, _)) = Tlv::parse(cv) {
             s["curve"] = util::oid_name(o.content).into();
             if let Some(b) = curve_bits(&util::oid_str(o.content)) {
                 s["bits"] = b.into();
             }
         }
-    }
     let spki = match (&curve, pubkey) {
         (Some(c), Some(p)) => Some(spki_der(EC_OID, Some(c), p)),
         _ => None,
@@ -270,11 +267,10 @@ pub fn pbe_params(alg: &Tlv<'_>) -> Value {
             }
         }
         _ => {
-            if let Some(p) = params {
-                if let Some(it) = p.child(1).filter(|i| i.is(UNIVERSAL, T_INT)) {
+            if let Some(p) = params
+                && let Some(it) = p.child(1).filter(|i| i.is(UNIVERSAL, T_INT)) {
                     v["iterations"] = util::int_u64(it.content).into();
                 }
-            }
         }
     }
     v
@@ -548,11 +544,10 @@ pub fn openssh_private(der: &[u8]) -> Value {
     if cipher != "none" {
         let mut enc = json!({"cipher": cipher, "kdf": kdf});
         let mut o = Wire(kdf_opts);
-        if o.string().is_some() {
-            if let Some(r) = o.u32() {
+        if o.string().is_some()
+            && let Some(r) = o.u32() {
                 enc["rounds"] = r.into();
             }
-        }
         s["encryption"] = enc;
     }
     let n = w.u32().unwrap_or(0).min(64);

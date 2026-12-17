@@ -197,11 +197,10 @@ pub fn cert(der: &[u8], full: bool) -> Value {
             _ => {}
         }
         let mut ev = json!({"name": n, "oid": e.oid.to_id_string(), "critical": e.critical});
-        if full {
-            if let Some(x) = val {
+        if full
+            && let Some(x) = val {
                 ev["value"] = x;
             }
-        }
         exts.push(ev);
     }
     v["extensions"] = exts.into();
@@ -243,7 +242,7 @@ pub fn csr(der: &[u8]) -> Value {
                 other => {
                     let n = format!("{other:?}");
                     let n = n.split(['(', ' ', '{']).next().unwrap_or("extension").to_string();
-                    out.entry("other").or_insert_with(|| Value::Array(Vec::new())).as_array_mut().map(|a| a.push(n.into()));
+                    if let Some(a) = out.entry("other").or_insert_with(|| Value::Array(Vec::new())).as_array_mut() { a.push(n.into()) }
                     continue;
                 }
             };

@@ -47,7 +47,7 @@ pub(crate) fn preview(bytes: &[u8], req: &Request) -> Result<Option<RgbaImage>, 
     if d.width.max(d.height) < want {
         return Ok(None);
     }
-    let rgba: Vec<u8> = d.rgb.chunks_exact(3).flat_map(|c| [c[0], c[1], c[2], 255]).collect();
+    let rgba: Vec<u8> = d.rgb.as_chunks::<3>().0.iter().flat_map(|c| [c[0], c[1], c[2], 255]).collect();
     let img = RgbaImage::from_raw(d.width, d.height, rgba)
         .ok_or_else(|| Error::Decode("preview buffer is short".into()))?;
     Ok(Some(crate::orient(img, p.orientation as u32)))

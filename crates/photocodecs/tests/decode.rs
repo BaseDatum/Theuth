@@ -19,6 +19,7 @@ fn px(img: &image::RgbaImage, x: u32, y: u32) -> [u8; 4] {
 }
 
 /// Mean absolute difference per channel between two same-size images.
+#[cfg(all(feature = "heic-rust", target_vendor = "apple"))]
 fn mad(a: &image::RgbaImage, b: &image::RgbaImage) -> f64 {
     assert_eq!(a.dimensions(), b.dimensions());
     let sum: u64 = a.as_raw().iter().zip(b.as_raw()).map(|(x, y)| u64::from(x.abs_diff(*y))).sum();
