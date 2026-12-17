@@ -1037,6 +1037,19 @@ fn grep(
     grep_run(root, data, None, &q, &docs)
 }
 
+/// `grep` over `root` with an explicit document extractor: the entry point for tests of the document
+/// mode in other crates (`formats-tools` registers its readers on the extractor).
+#[cfg(any(test, feature = "test-support"))]
+pub fn grep_documents(
+    root: &Path,
+    pattern: &str,
+    documents: Documents,
+    docs: &crate::docsearch::Extractor,
+) -> anyhow::Result<String> {
+    let q = GrepQuery { pattern, glob: None, limit: GREP_LIMIT as usize, documents };
+    grep_run(root, root, None, &q, docs)
+}
+
 /// One hit: shown path, sort order within it, location, line text.
 type Hit = (String, u64, String, String);
 

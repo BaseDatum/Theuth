@@ -281,6 +281,13 @@ impl Extractor {
         out
     }
 
+    /// Files and members extracted so far in this call, and those answered from the cache.
+    #[must_use]
+    pub fn counts(&self) -> (usize, usize) {
+        use std::sync::atomic::Ordering::Relaxed;
+        (self.stats.extracted.load(Relaxed), self.stats.cache_hits.load(Relaxed))
+    }
+
     /// End of the call: evict least recently used cache entries past the cap.
     pub(crate) fn finish(&self) {
         if let Some(c) = &self.cache {
