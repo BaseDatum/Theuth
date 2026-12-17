@@ -304,7 +304,8 @@ fn pgp_keys_match_gpg() {
     }
     let s = inspect("ed25519-secret.pgp", json!({}));
     assert_eq!(s["kind"], "secret key");
-    assert!(s["keys"][0]["secret_material"].is_null() || s["keys"][0]["secret"] == true);
+    assert_eq!(s["keys"][0]["secret"], true);
+    assert_eq!(s["keys"][0]["secret_material"], "present, unencrypted (redacted)");
     assert!(s["warning"].is_string());
     let s = inspect("rsa.pub.gpg", json!({}));
     assert_eq!(s["keys"][0]["bits"], 3072);

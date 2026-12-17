@@ -22,11 +22,9 @@ pub fn read_capped(path: &Path) -> Result<Vec<u8>, FmtError> {
 pub const UNIVERSAL: u8 = 0;
 pub const CONTEXT: u8 = 2;
 
-pub const T_BOOL: u32 = 1;
 pub const T_INT: u32 = 2;
 pub const T_BITSTR: u32 = 3;
 pub const T_OCTETS: u32 = 4;
-pub const T_NULL: u32 = 5;
 pub const T_OID: u32 = 6;
 pub const T_SEQ: u32 = 16;
 pub const T_SET: u32 = 17;

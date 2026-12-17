@@ -15,7 +15,7 @@ pub enum B<'a> {
 
 const MAX_DEPTH: u32 = 64;
 
-fn parse(b: &[u8], depth: u32, budget: &mut usize) -> Result<(B<'_>, &[u8]), String> {
+fn parse<'a>(b: &'a [u8], depth: u32, budget: &mut usize) -> Result<(B<'a>, &'a [u8]), String> {
     if depth > MAX_DEPTH {
         return Err("bencode nested too deep".into());
     }

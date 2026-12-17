@@ -76,7 +76,7 @@ fn packet(b: &[u8]) -> Option<(u8, Vec<u8>, &[u8], bool)> {
         Some((tag, body, &b[i..], partial))
     } else {
         let tag = (h >> 2) & 0x0f;
-        let (len, hl) = match h & 3 {
+        let (len, hl): (usize, usize) = match h & 3 {
             0 => (usize::from(*b.get(1)?), 2),
             1 => (usize::from(u16::from_be_bytes([*b.get(1)?, *b.get(2)?])), 3),
             2 => (u32::from_be_bytes(b.get(1..5)?.try_into().ok()?) as usize, 5),

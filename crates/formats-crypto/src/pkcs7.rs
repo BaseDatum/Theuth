@@ -13,8 +13,6 @@ pub struct Signed {
     pub summary: Value,
     /// Encapsulated content (absent for a detached signature).
     pub content: Option<Vec<u8>>,
-    /// Embedded certificates (DER).
-    pub certs: Vec<Vec<u8>>,
 }
 
 /// The content type OID of a ContentInfo (lenient: for sniffing a head).
@@ -35,7 +33,6 @@ pub fn content_info(t: &Tlv<'_>, max: usize) -> Result<Signed, String> {
         return Ok(Signed {
             summary: json!({"kind": "pkcs7", "content_type": name, "note": "Only SignedData is decoded; enveloped/encrypted content is never decrypted."}),
             content: None,
-            certs: Vec::new(),
         });
     }
     let sd = body.ok_or("SignedData has no content")?;
@@ -153,5 +150,5 @@ fn signed_data(sd: &Tlv<'_>, max: usize) -> Result<Signed, String> {
     if total_certs > max {
         summary["certificates_truncated"] = true.into();
     }
-    Ok(Signed { summary, content, certs })
+    Ok(Signed { summary, content })
 }
