@@ -2,7 +2,7 @@
   <!--
     ExtractRuntimeMsixPayload — design 134 §2 C2b, §5.7 (D1, R2).
 
-    An unpackaged, self-contained app on the trimmed Windows App SDK 2.5.1 component set (WinUI + Foundation + Base +
+    An unpackaged, self-contained app on the trimmed Windows App SDK 2.7.2 component set (WinUI + Foundation + Base +
     InteractiveExperiences, never the meta package) gets no copy of five deployment/insights files that ship only inside
     the runtime MSIX. Without them AppNotificationManager.Register() throws 0x8007007E ("Unable to load resource dll.
     Microsoft.WindowsAppRuntime.Insights.Resource.dll") and no toast is shown (spikes S2, A1, A2 on build-B). The

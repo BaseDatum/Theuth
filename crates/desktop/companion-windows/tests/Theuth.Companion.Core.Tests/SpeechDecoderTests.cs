@@ -63,15 +63,16 @@ public sealed class SpeechDecoderTests
     public void SilenceIsZeroRms() => Assert.Equal(0, SpeechDecoder.Rms(new short[1920]));
 
     [Fact]
-    public void ConcentusTwentyFourKilohertzPathIsWhyWeDecodeAtFortyEight()
+    public void ConcentusTwentyFourKilohertzPathIsNoLongerSilent()
     {
-        // The finding behind OutputRate: the same packet, two decoders.
+        // The finding behind OutputRate (Concentus 2.2.2: 24 kHz decode ≈ silence) was fixed upstream in 2.2.3 ("silent decoder
+        // output in certain rare cases"); pin the fix: the same packets, two decoders, the same energy.
         var packets = TonePackets(8);
         var d24 = OpusCodecFactory.CreateDecoder(24000, 1); var o24 = new short[960];
         var d48 = OpusCodecFactory.CreateDecoder(48000, 1); var o48 = new short[1920];
         for (int i = 0; i < 6; i++) { d24.Decode(packets[i], o24, 960, false); d48.Decode(packets[i], o48, 1920, false); }
         Assert.True(SpeechDecoder.Rms(o48) > 0.05, $"48k rms {SpeechDecoder.Rms(o48)}");
-        Assert.True(SpeechDecoder.Rms(o48) > 20 * SpeechDecoder.Rms(o24), $"24k rms {SpeechDecoder.Rms(o24)} vs 48k {SpeechDecoder.Rms(o48)}");
+        Assert.True(SpeechDecoder.Rms(o24) > 0.5 * SpeechDecoder.Rms(o48), $"24k rms {SpeechDecoder.Rms(o24)} vs 48k {SpeechDecoder.Rms(o48)}");
     }
 
     [Fact]

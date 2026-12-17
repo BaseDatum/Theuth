@@ -1,5 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <!-- The WinUI 3 companion (design 134 D1, D11, §5.2, §5.7): unpackaged, self-contained, Windows App SDK 2.5.1 as the
+  <!-- The WinUI 3 companion (design 134 D1, D11, §5.2, §5.7): unpackaged, self-contained, Windows App SDK 2.7.2 as the
        trimmed component set. Windows only — the Mac never builds this project (Theuth.Companion.Portable.slnf leaves it
        out). On build-B: `dotnet build -c Debug -p:Platform=x64` (12–20 s) or build.ps1 (publish to
        target\release\companion-windows\ + checks + Register() smoke). Hand-written: build-B has no WinUI templates; the
@@ -30,8 +30,8 @@
     <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
   </PropertyGroup>
 
-  <!-- Windows App SDK 2.5.1, trimmed component set (versions pinned in Directory.Build.props). WinUI pulls Foundation, Base,
-       InteractiveExperiences and WebView2; the explicit references pin them (IE 2.1.9: WinUI asks for 2.1.8, never published). -->
+  <!-- Windows App SDK 2.7.2, trimmed component set (versions pinned in Directory.Build.props). WinUI pulls Foundation, Base,
+       InteractiveExperiences and WebView2; the explicit references pin them to the same release. -->
   <ItemGroup>
     <PackageReference Include="Microsoft.WindowsAppSDK.WinUI" Version="$(WasdkWinUIVersion)" />
     <PackageReference Include="Microsoft.WindowsAppSDK.Foundation" Version="$(WasdkFoundationVersion)" />
