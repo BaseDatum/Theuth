@@ -247,7 +247,7 @@ fn place<R: Runtime>(
 /// WKWebView default lacks the `Version/x Safari/y` tokens sites sniff for). Windows and Linux set none: no
 /// toolchain source says their default is refused (`web_rules::safari`).
 #[cfg(target_os = "macos")]
-fn user_agent() -> &'static str {
+pub(crate) fn user_agent() -> &'static str {
     static UA: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
         let version = safari::INFO_PLISTS.iter().find_map(|path| {
             std::fs::read_to_string(path)

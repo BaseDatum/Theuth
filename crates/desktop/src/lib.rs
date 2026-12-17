@@ -47,6 +47,8 @@ mod ios_zoom;
 mod island;
 #[cfg(desktop)]
 mod launch;
+#[cfg(desktop)]
+mod m365;
 #[cfg(target_os = "macos")]
 mod menu_edit;
 #[cfg(target_os = "macos")]
@@ -755,6 +757,9 @@ mod desktop {
             )
             .plugin(tauri_plugin_dialog::init())
             .plugin(update::plugin())
+            // Microsoft 365 tokens for the engine's m365 tools (src/m365).
+            .plugin(crate::m365::plugin())
+            .manage(crate::m365::M365::default())
             .manage(launch::Launch::default())
             .manage(update::Pending::default())
             .manage(quit::Quit::default())
@@ -830,6 +835,10 @@ mod desktop {
             crate::webview::web_profile_clear,
             crate::webview::web_storage_capture,
             crate::webview::web_view_call,
+            crate::m365::m365_status,
+            crate::m365::m365_sign_in,
+            crate::m365::m365_switch_account,
+            crate::m365::m365_sign_out,
             // 218 §7: the whiteboard's snapshot of a rect of the main webview.
             #[cfg(target_os = "macos")]
             crate::apple_tile::wb_capture,
@@ -850,6 +859,11 @@ mod desktop {
                 // Main and island hide on close (tray app); a popout, and a web view's sign-in pop-up, are just windows and go away.
                 // AppKit's Close All (`closeAll:`) lands here too, one CloseRequested per window; it has no key (see `menu_tile`).
                 WindowEvent::CloseRequested { api, .. } => {
+                    // The Microsoft 365 sign-in window hides; its waits fail (src/m365).
+                    if crate::m365::on_close_requested(window) {
+                        api.prevent_close();
+                        return;
+                    }
                     if window.label().starts_with(commands::POPOUT_PREFIX)
                         || crate::web_rules::popup::is_popup(window.label())
                     {
@@ -891,6 +905,8 @@ mod desktop {
                 island::init(app.handle())?;
                 point::init(app.handle())?;
                 companion::init(app.handle())?;
+                // Serve the local engine's Microsoft 365 token requests (crates/m365/CONTRACT.md §4).
+                crate::m365::start(app.handle());
                 #[cfg(target_os = "macos")]
                 crate::dock::init(app.handle());
                 // 221 D20 `lock_on_sleep`: sleep and screen lock → `power-lock` → the webview → the engine.

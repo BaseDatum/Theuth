@@ -1,5 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
+import { Microsoft365 } from '@/components/settings/Microsoft365'
 import { Dot, Empty, Row, Section, errorText, useAction } from '@/components/settings/shared'
 import {
   AlertDialog,
@@ -15,6 +16,7 @@ import {
 import { Button } from '@/components/ui/button'
 import { useEngines } from '@/link/engines'
 import { ago } from '@/lib/costs/format'
+import { isDesktop } from '@/lib/platform'
 import { queryKeys, useApi } from '@/lib/rpc'
 import { profileDevice, signedOutEverywhere, useWebProfileMode } from '@/lib/web-profile'
 import type { ProfileMode, WebProfileSite } from '@/lib/web-profile-wire'
@@ -89,75 +91,79 @@ export function BrowserProfile() {
   const lines = sites.data ? siteLines(sites.data, profileDevice(), now) : []
 
   return (
-    <Section
-      title="Shared browser profile"
-      actions={
-        <Button
-          variant="outline"
-          size="sm"
-          aria-label="Refresh signed-in sites"
-          disabled={sites.isFetching}
-          onClick={() => {
-            void sites.refetch()
-            if (canStatus) void status.refetch()
-          }}
-        >
-          Refresh
-        </Button>
-      }
-    >
-      <Row
-        label={
-          <span className="flex items-center gap-2">
-            <Dot on={mode === 'shared'} />
-            Sharing
-          </span>
-        }
-        description={modeText(mode, status.data !== undefined)}
-      />
-      {sites.isPending && canList && <Empty>Loading signed-in sites…</Empty>}
-      {sites.isError && <Empty>Could not list the signed-in sites: {errorText(sites.error)}</Empty>}
-      {sites.data && lines.length === 0 && <Empty>No signed-in sites. A site you sign into in a web view shows here.</Empty>}
-      {lines.map((l) => (
-        <Row key={l.site} label={<span className="break-all">{l.site}</span>} description={l.detail}>
+    <>
+      <Section
+        title="Shared browser profile"
+        actions={
           <Button
             variant="outline"
             size="sm"
-            aria-label={`Forget ${l.site} and sign out of it everywhere`}
-            disabled={forget.isPending && forget.variables === l.site}
-            onClick={() => forget.mutate(l.site)}
+            aria-label="Refresh signed-in sites"
+            disabled={sites.isFetching}
+            onClick={() => {
+              void sites.refetch()
+              if (canStatus) void status.refetch()
+            }}
           >
-            Forget and sign out
+            Refresh
           </Button>
-        </Row>
-      ))}
-      {/* Also with an empty list: `browser.profile: off` lists nothing while its rows stay until cleared (209 D6). */}
-      {sites.data && (
-        <Row label="Sign out everywhere" description="Forgets every site: your web views on every device and the agents’ browsers on every engine are signed out.">
-          <AlertDialog>
-            <AlertDialogTrigger asChild>
-              <Button variant="outline" size="sm" disabled={clear.isPending}>
-                Sign out everywhere
-              </Button>
-            </AlertDialogTrigger>
-            <AlertDialogContent>
-              <AlertDialogHeader>
-                <AlertDialogTitle>Sign out of every site everywhere?</AlertDialogTitle>
-                <AlertDialogDescription>
-                  Every site of the shared browser profile is forgotten: your web views on every device are emptied and the agents’ browsers on every engine are signed out. A
-                  device that is offline now is signed out when it next connects.
-                </AlertDialogDescription>
-              </AlertDialogHeader>
-              <AlertDialogFooter>
-                <AlertDialogCancel>Cancel</AlertDialogCancel>
-                <AlertDialogAction variant="destructive" onClick={() => clear.mutate(undefined)}>
+        }
+      >
+        <Row
+          label={
+            <span className="flex items-center gap-2">
+              <Dot on={mode === 'shared'} />
+              Sharing
+            </span>
+          }
+          description={modeText(mode, status.data !== undefined)}
+        />
+        {sites.isPending && canList && <Empty>Loading signed-in sites…</Empty>}
+        {sites.isError && <Empty>Could not list the signed-in sites: {errorText(sites.error)}</Empty>}
+        {sites.data && lines.length === 0 && <Empty>No signed-in sites. A site you sign into in a web view shows here.</Empty>}
+        {lines.map((l) => (
+          <Row key={l.site} label={<span className="break-all">{l.site}</span>} description={l.detail}>
+            <Button
+              variant="outline"
+              size="sm"
+              aria-label={`Forget ${l.site} and sign out of it everywhere`}
+              disabled={forget.isPending && forget.variables === l.site}
+              onClick={() => forget.mutate(l.site)}
+            >
+              Forget and sign out
+            </Button>
+          </Row>
+        ))}
+        {/* Also with an empty list: `browser.profile: off` lists nothing while its rows stay until cleared (209 D6). */}
+        {sites.data && (
+          <Row label="Sign out everywhere" description="Forgets every site: your web views on every device and the agents’ browsers on every engine are signed out.">
+            <AlertDialog>
+              <AlertDialogTrigger asChild>
+                <Button variant="outline" size="sm" disabled={clear.isPending}>
                   Sign out everywhere
-                </AlertDialogAction>
-              </AlertDialogFooter>
-            </AlertDialogContent>
-          </AlertDialog>
-        </Row>
-      )}
-    </Section>
+                </Button>
+              </AlertDialogTrigger>
+              <AlertDialogContent>
+                <AlertDialogHeader>
+                  <AlertDialogTitle>Sign out of every site everywhere?</AlertDialogTitle>
+                  <AlertDialogDescription>
+                    Every site of the shared browser profile is forgotten: your web views on every device are emptied and the agents’ browsers on every engine are signed out. A
+                    device that is offline now is signed out when it next connects.
+                  </AlertDialogDescription>
+                </AlertDialogHeader>
+                <AlertDialogFooter>
+                  <AlertDialogCancel>Cancel</AlertDialogCancel>
+                  <AlertDialogAction variant="destructive" onClick={() => clear.mutate(undefined)}>
+                    Sign out everywhere
+                  </AlertDialogAction>
+                </AlertDialogFooter>
+              </AlertDialogContent>
+            </AlertDialog>
+          </Row>
+        )}
+      </Section>
+      {/* The desktop shell's Outlook on the web sign-in for the agents' Microsoft 365 tools (`crates/desktop/src/m365`). */}
+      {isDesktop() && <Microsoft365 />}
+    </>
   )
 }

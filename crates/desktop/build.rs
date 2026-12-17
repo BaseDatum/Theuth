@@ -21,9 +21,16 @@ fn main() {
         None => true,
     };
 
-    let attrs = tauri_build::Attributes::new().windows_attributes(
-        tauri_build::WindowsAttributes::new().static_vc_runtime(static_vc_runtime),
-    );
+    // `plugin:m365|capture` (src/m365): the sign-in pages' one command; `capabilities/m365.json` grants
+    // `m365:allow-capture` to the `m365` / `m365-teams` windows' own page origins only.
+    let attrs = tauri_build::Attributes::new()
+        .plugin(
+            "m365",
+            tauri_build::InlinedPlugin::new().commands(&["capture"]),
+        )
+        .windows_attributes(
+            tauri_build::WindowsAttributes::new().static_vc_runtime(static_vc_runtime),
+        );
     if let Err(error) = tauri_build::try_build(attrs) {
         panic!("failed to run tauri-build: {error:#}");
     }
