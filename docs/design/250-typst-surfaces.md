@@ -62,7 +62,7 @@ pub struct Diag {
     pub file: Option<String>,                             // None = the main source
     pub line: u32, pub col: u32, pub end_line: u32, pub end_col: u32, // 1-based, in the USER's source
 }
-pub struct Note { pub page: u32, pub text: String }       // presenter notes, see §5
+pub struct Note { pub page: u32, pub text: String }       // presenter notes, see §5; page = 0-based, same as Page.index
 pub struct CompileOutput {
     pub key: String,                                      // cache key: sha256(source|layout|theme|inputs|files)
     pub ok: bool, pub pages: Vec<Page>, pub diagnostics: Vec<Diag>,
