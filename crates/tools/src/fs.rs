@@ -238,6 +238,11 @@ impl Tool for ReadFile {
         if let Some(kind) = photocodecs::sniff(&bytes) {
             return read_photo(&shown, bytes, kind, &a, &cx).await;
         }
+        // JPEG XL / JPEG 2000 / AVIF / PSD / GPU textures (incl. DX10 DDS) before
+        // the classic rasters, which also take plain DDS.
+        if let Some(kind) = imagecodecs_modern::sniff(&bytes) {
+            return read_decoded(&shown, bytes, kind, &a, &cx).await;
+        }
         if let Some(kind) = crate::images::foreign_kind(&bytes, ext.as_deref()) {
             return read_image(&shown, bytes, Some(kind), &a, &cx).await;
         }
@@ -458,6 +463,37 @@ async fn read_photo(
         crate::images::photo_output("read_file", &shown, &bytes, kind, &dir)
     })
     .await?
+}
+
+/// `read_file` on a JPEG XL / JPEG 2000 / AVIF / PSD / GPU texture (detected by
+/// magic bytes): decoded to PNG by `imagecodecs-modern` (PSD = the stored
+/// composite, texture = mip 0), then attached like any picture; a second line
+/// names the source codec and what the picture shows.
+async fn read_decoded(
+    shown: &str,
+    bytes: Vec<u8>,
+    kind: imagecodecs_modern::Kind,
+    a: &ReadFileArgs,
+    cx: &ToolCx,
+) -> anyhow::Result<ToolOutput> {
+    let len = bytes.len() as u64;
+    let (png, notes) = tokio::task::spawn_blocking(move || {
+        imagecodecs_modern::to_png(&bytes, kind).map(|(png, d)| (png, d.notes))
+    })
+    .await?
+    .map_err(|e| anyhow::anyhow!("{shown}: {} image: {e}", kind.name()))?;
+    let mut out = read_image(shown, png, None, a, cx).await?;
+    out.content.push_str(&format!(
+        "\n[decoded from {} ({})",
+        kind.name(),
+        platform::fmt::bytes(len)
+    ));
+    for n in notes {
+        out.content.push_str("; ");
+        out.content.push_str(&n);
+    }
+    out.content.push(']');
+    Ok(out)
 }
 
 /// Cache root for images extracted by `read_file` / [`text_of`]: prefers the
@@ -1724,6 +1760,50 @@ mod tests {
         assert!(out.content.starts_with(&header), "{}", out.content);
         assert!(out.content.contains("; decoded by "), "{}", out.content);
         assert_eq!(image::image_dimensions(&out.files[0]).unwrap(), (1100, 700));
+    }
+
+    /// A modern codec (here JPEG XL and a PSD named `.bin`) is detected by its
+    /// bytes, decoded to a PNG picture, and the header gains a line naming the
+    /// source codec; a corrupt one is a one-line error, never bytes.
+    #[tokio::test]
+    async fn read_modern_codec_attaches_a_decoded_png() {
+        let dir = crate::test_dir("read-modern-codec");
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../imagecodecs-modern/tests/fixtures");
+        let jxl = std::fs::read(fixtures.join("grad.jxl")).unwrap();
+        let p = dir.path().join("grad.jxl");
+        std::fs::write(&p, &jxl).unwrap();
+        let out = Tool::call(&ReadFile, args(&p, None, None), cx())
+            .await
+            .unwrap();
+        let header = format!("[read_file {}: image/png 64\u{d7}48, ", p.display());
+        assert!(out.content.starts_with(&header), "{}", out.content);
+        assert!(
+            out.content.ends_with(&format!(
+                "\n[decoded from JPEG XL ({})]",
+                platform::fmt::bytes(jxl.len() as u64)
+            )),
+            "{}",
+            out.content
+        );
+        assert_eq!(image::image_dimensions(&out.files[0]).unwrap(), (64, 48));
+
+        let p = dir.path().join("layers.bin");
+        std::fs::copy(fixtures.join("grad-layers.psd"), &p).unwrap();
+        let out = Tool::call(&ReadFile, args(&p, None, None), cx())
+            .await
+            .unwrap();
+        assert!(
+            out.content.contains("[decoded from PSD (")
+                && out.content.contains("stored composite of 2 layers"),
+            "{}",
+            out.content
+        );
+
+        let p = dir.path().join("broken.jxl");
+        std::fs::write(&p, &jxl[..jxl.len() / 3]).unwrap();
+        let e = read_err(args(&p, None, None)).await;
+        assert!(e.starts_with(&format!("{}: JPEG XL image: ", p.display())), "{e}");
     }
 
     #[tokio::test]

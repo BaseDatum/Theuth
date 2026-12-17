@@ -21,6 +21,7 @@ formats-data = { workspace = true, optional = true }
 formats-firmware = { workspace = true, optional = true }
 formats-netcap = { workspace = true, optional = true }
 formats-can = { workspace = true, optional = true }
+formats-codecs = { workspace = true, optional = true }
 formats-testdata = { workspace = true, optional = true }
 formats-sched = { workspace = true, optional = true }
 formats-plant = { workspace = true, optional = true }
@@ -58,6 +59,7 @@ formats-data = ["dep:formats-data"]
 formats-firmware = ["dep:formats-firmware"]
 formats-netcap = ["dep:formats-netcap"]
 formats-can = ["dep:formats-can"]
+formats-codecs = ["dep:formats-codecs"]
 formats-testdata = ["dep:formats-testdata"]
 formats-sched = ["dep:formats-sched"]
 formats-plant = ["dep:formats-plant"]
@@ -83,6 +85,7 @@ all = [
     "formats-firmware",
     "formats-netcap",
     "formats-can",
+    "formats-codecs",
     "formats-testdata",
     "formats-sched",
     "formats-plant",

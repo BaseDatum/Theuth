@@ -55,6 +55,7 @@ jsonschema = { workspace = true }
 image = { workspace = true, features = ["jpeg", "gif", "webp"] }
 imagecodecs = { workspace = true }  # read_file: TIFF/BMP/ICO/TGA/EXR/... decoded to a PNG picture
 infer = { workspace = true }  # read_file: type guess for an unknown binary
+imagecodecs-modern = { workspace = true }  # read_file: JPEG XL, JPEG 2000, AVIF, PSD, GPU textures → PNG
 base64 = { workspace = true }
 ec4rs = { workspace = true }  # 193 §3 .editorconfig
 zstd = { workspace = true }

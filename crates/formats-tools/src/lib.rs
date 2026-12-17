@@ -50,6 +50,8 @@ pub fn build_registry() -> Registry {
     formats_netcap::register(&mut reg);
     #[cfg(feature = "formats-can")]
     formats_can::register(&mut reg);
+    #[cfg(feature = "formats-codecs")]
+    formats_codecs::register(&mut reg);
     #[cfg(feature = "formats-testdata")]
     formats_testdata::register(&mut reg);
     #[cfg(feature = "formats-sched")]
