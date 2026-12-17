@@ -170,6 +170,24 @@ pub struct Proxy {
     pub gate: Arc<Gate>,
 }
 
+/// The in-process handlers of the mounts that dispatch before the gate.
+#[derive(Clone, Default)]
+struct Handlers {
+    receiver: Option<Arc<dyn crate::receiver::ReceiverHandler>>,
+    mcp: Option<Arc<dyn crate::mcp::McpHandler>>,
+    chat: Option<Arc<dyn crate::chat::ChatHandler>>,
+}
+
+impl Handlers {
+    fn installed() -> Self {
+        Self {
+            receiver: crate::receiver::handler(),
+            mcp: crate::mcp::handler(),
+            chat: crate::chat::handler(),
+        }
+    }
+}
+
 /// Upstream connect (port checks, TCP connect and HTTP/1.1 handshake) deadline.
 pub const UPSTREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Upstream response-head deadline (the design's 60 s idle upstream, §7.5).
@@ -185,14 +203,8 @@ impl Proxy {
         B: hyper::body::Body<Data = Bytes> + Send + 'static,
         B::Error: Into<BoxError>,
     {
-        self.handle_with_handlers(
-            req,
-            visitor,
-            sni,
-            crate::receiver::handler(),
-            crate::mcp::handler(),
-        )
-        .await
+        self.handle_with_handlers(req, visitor, sni, Handlers::installed())
+            .await
     }
 
     #[cfg(test)]
@@ -207,8 +219,11 @@ impl Proxy {
         B: hyper::body::Body<Data = Bytes> + Send + 'static,
         B::Error: Into<BoxError>,
     {
-        self.handle_with_handlers(req, visitor, sni, receiver, None)
-            .await
+        let handlers = Handlers {
+            receiver,
+            ..Handlers::default()
+        };
+        self.handle_with_handlers(req, visitor, sni, handlers).await
     }
 
     async fn handle_with_handlers<B>(
@@ -216,8 +231,7 @@ impl Proxy {
         req: Request<B>,
         visitor: SocketAddr,
         sni: &str,
-        receiver: Option<Arc<dyn crate::receiver::ReceiverHandler>>,
-        mcp: Option<Arc<dyn crate::mcp::McpHandler>>,
+        handlers: Handlers,
     ) -> Response<Body>
     where
         B: hyper::body::Body<Data = Bytes> + Send + 'static,
@@ -269,7 +283,7 @@ impl Proxy {
                 None => rest,
             };
             let req = req.map(|b| b.map_err(Into::into).boxed_unsync());
-            let resp = match receiver {
+            let resp = match handlers.receiver {
                 Some(h) => h.handle(req, &rest, visitor).await,
                 None => text(StatusCode::SERVICE_UNAVAILABLE, "receiver not ready"),
             };
@@ -281,9 +295,24 @@ impl Proxy {
                 None => rest,
             };
             let req = req.map(|b| b.map_err(Into::into).boxed_unsync());
-            let resp = match mcp {
+            let resp = match handlers.mcp {
                 Some(h) => h.handle(req, &rest, visitor).await,
                 None => text(StatusCode::SERVICE_UNAVAILABLE, "MCP server not ready"),
+            };
+            return resp.map(|b| until_stopped(b, stop));
+        }
+        if matches!(m.source, Source::Chat) {
+            // 251 §6 T7: the share layer never logs the path or query of the chat host. The
+            // handler gets the stop token so an upgraded guest socket closes when the mount
+            // leaves the route table.
+            let rest = match req.uri().query() {
+                Some(q) => format!("{rest}?{q}"),
+                None => rest,
+            };
+            let req = req.map(|b| b.map_err(Into::into).boxed_unsync());
+            let resp = match handlers.chat {
+                Some(h) => h.handle(req, &rest, visitor, stop.clone()).await,
+                None => text(StatusCode::SERVICE_UNAVAILABLE, "chat sharing not ready"),
             };
             return resp.map(|b| until_stopped(b, stop));
         }
@@ -296,6 +325,7 @@ impl Proxy {
                 Source::Dir(_) => serve_dir(&m, &rest, req.method(), req.headers()).await,
                 Source::Receiver => unreachable!("receiver mounts return before the gate"),
                 Source::Mcp => unreachable!("MCP mounts return before the gate"),
+                Source::Chat => unreachable!("chat mounts return before the gate"),
             },
             Step::Respond(r) => r,
             Step::Continue => self.gate.proceed(&m, req.headers()),
@@ -521,7 +551,7 @@ mod tests {
             Source::Dir(d) => {
                 crate::sources::pin_root(d, std::path::Path::new("/nonexistent"), None).ok()
             }
-            Source::Port(_) | Source::Receiver | Source::Mcp => None,
+            Source::Port(_) | Source::Receiver | Source::Mcp | Source::Chat => None,
         };
         Mount {
             share: "s1".into(),
@@ -874,7 +904,7 @@ mod tests {
 
         // No handler installed -> 503.
         let r = p
-            .handle_with_handlers(post("/mcp", "hi"), v, "mcp.sky.tun.zip", None, None)
+            .handle_with_handlers(post("/mcp", "hi"), v, "mcp.sky.tun.zip", Handlers::default())
             .await;
         assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
 
@@ -885,8 +915,10 @@ mod tests {
                 post("/mcp?a=1", "{\"jsonrpc\":\"2.0\"}"),
                 v,
                 "mcp.sky.tun.zip",
-                None,
-                Some(h.clone()),
+                Handlers {
+                    mcp: Some(h.clone()),
+                    ..Handlers::default()
+                },
             )
             .await;
         assert_eq!(r.status(), StatusCode::OK);
@@ -897,9 +929,141 @@ mod tests {
 
         // Stopping the share cancels in-flight response bodies via until_stopped.
         let r = p
-            .handle_with_handlers(post("/mcp", "hi"), v, "mcp.sky.tun.zip", None, Some(h))
+            .handle_with_handlers(
+                post("/mcp", "hi"),
+                v,
+                "mcp.sky.tun.zip",
+                Handlers {
+                    mcp: Some(h),
+                    ..Handlers::default()
+                },
+            )
             .await;
         assert!(table.remove("mcp1"));
         assert!(r.into_body().collect().await.is_err());
+    }
+
+    /// Echoes `rest` for plain requests; upgrades `/c/ws` and echoes bytes on the upgraded
+    /// stream until the mount's stop token fires.
+    struct UpgradeChat;
+
+    #[async_trait::async_trait]
+    impl crate::chat::ChatHandler for UpgradeChat {
+        async fn handle(
+            &self,
+            mut req: Request<crate::chat::ReqBody>,
+            rest: &str,
+            visitor: SocketAddr,
+            stop: CancellationToken,
+        ) -> Response<crate::chat::RespBody> {
+            use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+            if rest != "/c/ws" {
+                return text(StatusCode::OK, &format!("{rest}|{visitor}"));
+            }
+            let on = hyper::upgrade::on(&mut req);
+            tokio::spawn(async move {
+                let Ok(up) = on.await else { return };
+                let mut io = TokioIo::new(up);
+                let echo = async {
+                    let mut buf = [0u8; 64];
+                    loop {
+                        let n = io.read(&mut buf).await?;
+                        if n == 0 {
+                            return Ok::<_, std::io::Error>(());
+                        }
+                        io.write_all(&buf[..n]).await?;
+                    }
+                };
+                tokio::select! {
+                    _ = echo => {}
+                    () = stop.cancelled() => {}
+                }
+            });
+            let mut r = Response::new(full(Bytes::new()));
+            *r.status_mut() = StatusCode::SWITCHING_PROTOCOLS;
+            r.headers_mut()
+                .insert(header::CONNECTION, HeaderValue::from_static("upgrade"));
+            r.headers_mut()
+                .insert(header::UPGRADE, HeaderValue::from_static("websocket"));
+            r
+        }
+
+        async fn has_live(&self) -> bool {
+            true
+        }
+    }
+
+    /// 251 riskiest unknown #1: a chat mount bypasses the gate (503 without a handler), hands
+    /// the handler `rest` with the query, and a WebSocket-style upgrade through the visitor
+    /// server reaches the in-process handler, carries bytes both ways, and closes within a
+    /// second once the mount's stop token fires.
+    #[tokio::test]
+    async fn chat_upgrade_reaches_handler_and_closes_on_mount_stop() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let table = Arc::new(Table::default());
+        table.insert(Mount {
+            share: "chat1".into(),
+            host: "chat.sky.tun.zip".into(),
+            prefix: String::new(),
+            source: Source::Chat,
+            // Deliberately gated: a chat mount never reaches the gate.
+            access: Access::Password,
+            interstitial: true,
+            domain: "tun.zip".into(),
+            dir: None,
+        });
+        let p = Arc::new(proxy(table.clone()));
+        let v: SocketAddr = "198.51.100.42:54321".parse().unwrap();
+        let sni = "chat.sky.tun.zip";
+
+        let r = p
+            .handle_with_handlers(get(sni, "/c/"), v, sni, Handlers::default())
+            .await;
+        assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+        let h: Arc<dyn crate::chat::ChatHandler> = Arc::new(UpgradeChat);
+        let with = Handlers {
+            chat: Some(h.clone()),
+            ..Handlers::default()
+        };
+        let r = p
+            .handle_with_handlers(get(sni, "/c/api/open?x=1"), v, sni, with.clone())
+            .await;
+        assert_eq!(r.status(), StatusCode::OK);
+        assert_eq!(
+            r.into_body().collect().await.unwrap().to_bytes(),
+            "/c/api/open?x=1|198.51.100.42:54321"
+        );
+
+        // A real HTTP/1.1 connection through the visitor server, so hyper's OnUpgrade is there.
+        let (client, server) = tokio::io::duplex(1 << 16);
+        tokio::spawn(crate::visitor::serve_http(server, move |req| {
+            let (p, with) = (p.clone(), with.clone());
+            async move { p.handle_with_handlers(req, v, sni, with).await }
+        }));
+        let (mut send, conn) = hyper::client::conn::http1::handshake(TokioIo::new(client))
+            .await
+            .unwrap();
+        tokio::spawn(conn.with_upgrades());
+        let req = Request::get("/c/ws")
+            .header(header::HOST, sni)
+            .header(header::CONNECTION, "Upgrade")
+            .header(header::UPGRADE, "websocket")
+            .body(http_body_util::Empty::<Bytes>::new())
+            .unwrap();
+        let mut resp = send.send_request(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::SWITCHING_PROTOCOLS);
+        let mut io = TokioIo::new(hyper::upgrade::on(&mut resp).await.unwrap());
+        io.write_all(b"ping").await.unwrap();
+        let mut buf = [0u8; 4];
+        io.read_exact(&mut buf).await.unwrap();
+        assert_eq!(&buf, b"ping");
+
+        assert!(table.remove("chat1"));
+        let mut rest = Vec::new();
+        let closed = tokio::time::timeout(Duration::from_secs(1), io.read_to_end(&mut rest)).await;
+        assert!(closed.is_ok(), "the upgraded socket outlived the mount by over 1 s");
+        assert!(rest.is_empty());
     }
 }

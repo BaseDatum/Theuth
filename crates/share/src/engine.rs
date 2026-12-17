@@ -333,6 +333,8 @@ pub struct Engine {
     pub(crate) receiver_lock: tokio::sync::Mutex<()>,
     /// Serializes `mcp::enable` / `mcp::disable` so at most one MCP share exists per engine.
     pub(crate) mcp_lock: tokio::sync::Mutex<()>,
+    /// Serializes `chat::ensure` / `chat::release` so at most one chat mount exists per engine.
+    pub(crate) chat_lock: tokio::sync::Mutex<()>,
     /// `<name>.D` → the welcome's `(not_after, spki)` of the installed chain (B2).
     installed: Mutex<HashMap<String, NameInfo>>,
     /// Generated passwords of this run, for the owner's `share_password` (M9); never logged.
@@ -405,6 +407,7 @@ impl Engine {
             admit: tokio::sync::Mutex::new(()),
             receiver_lock: tokio::sync::Mutex::new(()),
             mcp_lock: tokio::sync::Mutex::new(()),
+            chat_lock: tokio::sync::Mutex::new(()),
             installed: Mutex::new(HashMap::new()),
             passwords: Mutex::new(HashMap::new()),
             unmounted: Mutex::new(std::collections::BTreeSet::new()),
@@ -764,7 +767,9 @@ impl Engine {
     /// §7.4: "Quitting the engine stops its shares; only reserved-name shares started from
     /// Settings without expiry resume on restart." Run once at start, before [`Self::restore`]:
     /// every share of this engine not stopped is stopped unless it is a permanent webhook receiver
-    /// (design 231) or was created from Settings under a reserved name the mesh still holds.
+    /// (design 231) or was created from Settings under a reserved name the mesh still holds. The
+    /// chat mount (design 251) resumes for now and stays only while a chat share is live
+    /// ([`crate::chat::resume_check`]).
     async fn stop_at_start(&self) {
         let Ok(mine) = self.mine().await else { return };
         let reserved: Vec<String> = match self.store.names().await {
@@ -780,6 +785,20 @@ impl Engine {
         };
         let receiver_disabled = self.store.receiver_disabled().await.unwrap_or(false);
         for s in mine {
+            if s.source == Source::Chat {
+                if let Some(me) = self.me.upgrade() {
+                    tokio::spawn(async move {
+                        crate::chat::resume_check(
+                            &me,
+                            &s.id,
+                            crate::chat::RESUME_WAIT,
+                            crate::chat::handler,
+                        )
+                        .await;
+                    });
+                }
+                continue;
+            }
             let resumes = s.source != Source::Mcp
                 && ((s.source == Source::Receiver && !receiver_disabled)
                     || (matches!(s.created_by, CreatedBy::Settings(_))
@@ -890,13 +909,10 @@ impl Engine {
         self.passwords.lock().get(id).cloned()
     }
 
-    /// Publish (§7.6) under the owner's [`Consent`].
-    pub async fn publish(
-        &self,
-        plan: Plan,
-        origin: CallOrigin,
-        consent: Consent,
-    ) -> anyhow::Result<Published> {
+    /// The refusal for a plan that would take a source or sub-label reserved for an in-process
+    /// mount (webhook receiver, MCP server, shared chats): those publish only through their own
+    /// owner paths, never `share_publish`.
+    fn refuse_reserved(plan: &Plan) -> anyhow::Result<()> {
         anyhow::ensure!(
             plan.source != Source::Receiver,
             "receiver shares cannot be published with share_publish"
@@ -905,6 +921,14 @@ impl Engine {
             plan.source != Source::Mcp,
             "MCP shares cannot be published with share_publish"
         );
+        anyhow::ensure!(
+            plan.source != Source::Chat,
+            "chat shares cannot be published with share_publish; use Share chat… in the chat"
+        );
+        Self::refuse_reserved_label(plan)
+    }
+
+    fn refuse_reserved_label(plan: &Plan) -> anyhow::Result<()> {
         anyhow::ensure!(
             plan.label.as_deref() != Some(crate::receiver::RECEIVER_LABEL),
             "label \"{}\" is reserved for webhook event endpoints",
@@ -915,6 +939,22 @@ impl Engine {
             "label \"{}\" is reserved for the public MCP server",
             crate::mcp::MCP_LABEL
         );
+        anyhow::ensure!(
+            plan.label.as_deref() != Some(crate::chat::CHAT_LABEL),
+            "label \"{}\" is reserved for shared chats",
+            crate::chat::CHAT_LABEL
+        );
+        Ok(())
+    }
+
+    /// Publish (§7.6) under the owner's [`Consent`].
+    pub async fn publish(
+        &self,
+        plan: Plan,
+        origin: CallOrigin,
+        consent: Consent,
+    ) -> anyhow::Result<Published> {
+        Self::refuse_reserved(&plan)?;
         self.publish_with(plan, origin, consent, None).await
     }
 
@@ -928,24 +968,7 @@ impl Engine {
         consent: Consent,
         preview: PublishPreview,
     ) -> anyhow::Result<Published> {
-        anyhow::ensure!(
-            plan.source != Source::Receiver,
-            "receiver shares cannot be published with share_publish"
-        );
-        anyhow::ensure!(
-            plan.source != Source::Mcp,
-            "MCP shares cannot be published with share_publish"
-        );
-        anyhow::ensure!(
-            plan.label.as_deref() != Some(crate::receiver::RECEIVER_LABEL),
-            "label \"{}\" is reserved for webhook event endpoints",
-            crate::receiver::RECEIVER_LABEL
-        );
-        anyhow::ensure!(
-            plan.label.as_deref() != Some(crate::mcp::MCP_LABEL),
-            "label \"{}\" is reserved for the public MCP server",
-            crate::mcp::MCP_LABEL
-        );
+        Self::refuse_reserved(&plan)?;
         let candidate = if preview.drawn {
             Some(preview.name)
         } else {
@@ -1010,6 +1033,33 @@ impl Engine {
         res
     }
 
+    /// Publish this engine's chat mount (design 251 §1): `chat.<name>.<domain>`, public, no
+    /// interstitial, no expiry of its own (each chat share expires inside the handler). Only
+    /// callable from [`crate::chat::ensure`] under the consent of the chat share's creation.
+    pub(crate) async fn publish_chat(
+        &self,
+        via: String,
+        consent: Consent,
+    ) -> anyhow::Result<Published> {
+        let spec = PublishSpec {
+            source: Source::Chat,
+            label: Some(crate::chat::CHAT_LABEL.into()),
+            name: None,
+            path: "/".into(),
+            expiry_ms: None,
+            access: Access::Public,
+            interstitial: false,
+            created_by: CreatedBy::Settings(via),
+            require_held_name: false,
+            bypass_max_live: false,
+        };
+        let res = self.publish_spec(spec, consent, None).await;
+        if res.is_err() {
+            self.refresh_need().await;
+        }
+        res
+    }
+
     async fn publish_with(
         &self,
         plan: Plan,
@@ -1060,7 +1110,7 @@ impl Engine {
                 &self.data_dir,
                 std::env::home_dir().as_deref(),
             )?),
-            Source::Receiver | Source::Mcp => None,
+            Source::Receiver | Source::Mcp | Source::Chat => None,
         };
         let bypass_max_live = spec.bypass_max_live;
         if !bypass_max_live {
@@ -1128,6 +1178,7 @@ impl Engine {
         let host = names::host(&name, spec.label.as_deref(), &domain);
         let url = match spec.source {
             Source::Mcp => format!("https://{host}/mcp"),
+            Source::Chat => format!("https://{host}/c/"),
             _ => names::share_url(&host, &spec.path),
         };
         let prefix = if spec.path == "/" {
@@ -1451,16 +1502,7 @@ impl Engine {
     /// random name locally (checked with the read-only `GET /v1/names/{name}`), and
     /// [`Self::publish_previewed`] claims it only after the owner's `Allow`.
     pub async fn publish_preview(&self, plan: &Plan) -> anyhow::Result<PublishPreview> {
-        anyhow::ensure!(
-            plan.label.as_deref() != Some(crate::receiver::RECEIVER_LABEL),
-            "label \"{}\" is reserved for webhook event endpoints",
-            crate::receiver::RECEIVER_LABEL
-        );
-        anyhow::ensure!(
-            plan.label.as_deref() != Some(crate::mcp::MCP_LABEL),
-            "label \"{}\" is reserved for the public MCP server",
-            crate::mcp::MCP_LABEL
-        );
+        Self::refuse_reserved_label(plan)?;
         let link = self.wait_attached().await?;
         let (name, drawn) = match self.held_pick(&link, plan.name.as_deref()).await? {
             Some(n) => (n, false),
@@ -1647,10 +1689,18 @@ impl Engine {
             if self.table.remove(id) {
                 self.push_routes().await;
             }
-            if s.source == Source::Mcp
-                && let Some(h) = crate::mcp::handler()
-            {
-                h.on_stopped();
+            match s.source {
+                Source::Mcp => {
+                    if let Some(h) = crate::mcp::handler() {
+                        h.on_stopped();
+                    }
+                }
+                Source::Chat => {
+                    if let Some(h) = crate::chat::handler() {
+                        h.on_stopped(by);
+                    }
+                }
+                Source::Port(_) | Source::Dir(_) | Source::Receiver => {}
             }
             self.release_cert_if_unused(&s.host, &s.domain).await;
             self.emit(&s).await;
@@ -1994,7 +2044,7 @@ impl Engine {
             }
             let expiry = match self.store.request_expiry(&s.id).await {
                 Ok(Some(opt)) => opt,
-                _ if s.source == Source::Receiver => None,
+                _ if matches!(s.source, Source::Receiver | Source::Chat) => None,
                 _ => Some(self.cfg.default_expiry.duration().as_millis() as u64),
             };
             let pending = s.clone();
@@ -4503,6 +4553,251 @@ mod tests {
             preview_err.contains("mcp") && preview_err.contains("reserved"),
             "{preview_err}"
         );
+    }
+
+    /// Records every `on_stopped` of the process-wide chat handler; `has_live` is always `true`
+    /// so a resume check another test's `start()` spawns never stops anything.
+    #[derive(Default)]
+    struct ChatRecorder {
+        stopped: Mutex<Vec<StoppedBy>>,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::chat::ChatHandler for ChatRecorder {
+        async fn handle(
+            &self,
+            _req: http::Request<crate::chat::ReqBody>,
+            _rest: &str,
+            _visitor: std::net::SocketAddr,
+            _stop: tokio_util::sync::CancellationToken,
+        ) -> http::Response<crate::chat::RespBody> {
+            crate::proxy::text(http::StatusCode::OK, "chat")
+        }
+        fn on_stopped(&self, by: StoppedBy) {
+            self.stopped.lock().push(by);
+        }
+        async fn has_live(&self) -> bool {
+            true
+        }
+    }
+
+    struct Live(bool);
+
+    #[async_trait::async_trait]
+    impl crate::chat::ChatHandler for Live {
+        async fn handle(
+            &self,
+            _req: http::Request<crate::chat::ReqBody>,
+            _rest: &str,
+            _visitor: std::net::SocketAddr,
+            _stop: tokio_util::sync::CancellationToken,
+        ) -> http::Response<crate::chat::RespBody> {
+            crate::proxy::text(http::StatusCode::OK, "chat")
+        }
+        async fn has_live(&self) -> bool {
+            self.0
+        }
+    }
+
+    /// 251: `chat::ensure` publishes one `chat.<name>.D` mount (public, no interstitial, no
+    /// expiry) and returns it again while it lives; `release`, Stop all and the switch stop it and
+    /// reach `ChatHandler::on_stopped`; `share_publish` can take neither the source nor the label.
+    #[tokio::test]
+    async fn chat_mount_ensure_release_stop_all_switch_off_and_refusals() {
+        use axum::routing::{get, post};
+
+        let (key_pem, csr_der) = keys::name_key("sky", "tun.zip").unwrap();
+        let chain = {
+            let key = rcgen::KeyPair::from_pem(&key_pem).unwrap();
+            let p = rcgen::CertificateParams::new(keys::sans("sky", "tun.zip")).unwrap();
+            share_proto::CertChain {
+                chain_pem: p.self_signed(&key).unwrap().pem(),
+                not_after: u64::MAX / 2,
+            }
+        };
+        struct OneKey(keys::NameKey);
+        #[async_trait::async_trait]
+        impl NameKeyStore for OneKey {
+            async fn get(&self, _: &str, _: &str) -> anyhow::Result<Option<keys::NameKey>> {
+                Ok(Some(self.0.clone()))
+            }
+            async fn create(
+                &self,
+                _: &str,
+                _: &str,
+                _: keys::NameKey,
+            ) -> anyhow::Result<keys::NameKey> {
+                Ok(self.0.clone())
+            }
+        }
+        let (_d, e) = engine_with(
+            8,
+            Some(Arc::new(OneKey(keys::NameKey {
+                r#gen: 1,
+                key_pem,
+                csr_der,
+            }))),
+        )
+        .await;
+        let rec = Arc::new(ChatRecorder::default());
+        assert!(crate::chat::install_handler(rec.clone()));
+        let last_stop = || rec.stopped.lock().last().copied();
+
+        // Switch off: refused before anything is minted.
+        let off = crate::chat::ensure_on(&e, Consent::test(), "chat_share".into())
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(off.contains(SWITCH_OFF), "{off}");
+
+        e.store.set_enabled(true).await.unwrap();
+        let (c1, c2) = (chain.clone(), chain);
+        let app = axum::Router::new()
+            .route(
+                &share_proto::paths::name_cert("sky"),
+                get(move || async move { axum::Json(c1) }),
+            )
+            .route(
+                &share_proto::paths::name_csr("sky", false),
+                post(move || async move { axum::Json(c2) }),
+            );
+        let control = Control::new(crate::edge::tests::FakeConn::new(app));
+        e.welcome(&control, &test_info(), &test_welcome(&[("sky", NameState::Valid)]))
+            .await;
+
+        let m = crate::chat::ensure_on(&e, Consent::test(), "chat_share".into())
+            .await
+            .unwrap();
+        assert_eq!(m.host, "chat.sky.tun.zip");
+        assert_eq!(m.state, ShareState::Live);
+        assert!(e.table.routes(&m.share_id));
+        let row = e.store.get(&m.share_id).await.unwrap().unwrap();
+        assert_eq!(row.source, Source::Chat);
+        assert_eq!(row.url, "https://chat.sky.tun.zip/c/");
+        assert_eq!(row.access, Access::Public);
+        assert!(!row.interstitial);
+        assert_eq!(row.expires_ms, None);
+        assert!(matches!(
+            e.table.lookup("chat.sky.tun.zip", "/c/ws"),
+            Lookup::Found(mm, rest) if mm.share == m.share_id && rest == "/c/ws"
+        ));
+        // Idempotent while it lives.
+        let again = crate::chat::ensure_on(&e, Consent::test(), "chat_share".into())
+            .await
+            .unwrap();
+        assert_eq!(again.share_id, m.share_id);
+        assert_eq!(crate::chat::status_on(&e).await, Some(m.clone()));
+
+        // Release: stopped, unrouted, on_stopped(User); idempotent.
+        crate::chat::release_on(&e).await.unwrap();
+        crate::chat::release_on(&e).await.unwrap();
+        assert!(!e.table.routes(&m.share_id));
+        assert_eq!(crate::chat::status_on(&e).await, None);
+        assert_eq!(last_stop(), Some(StoppedBy::User));
+
+        // Stop all stops it.
+        let m2 = crate::chat::ensure_on(&e, Consent::test(), "chat_share".into())
+            .await
+            .unwrap();
+        assert_ne!(m2.share_id, m.share_id);
+        rec.stopped.lock().clear();
+        e.stop_all().await.unwrap();
+        let row2 = e.store.get(&m2.share_id).await.unwrap().unwrap();
+        assert_eq!(row2.state, ShareState::Stopped);
+        assert!(!e.table.routes(&m2.share_id));
+        assert!(rec.stopped.lock().contains(&StoppedBy::User));
+
+        // A consent asked before that Stop all is void.
+        let stale = crate::chat::ensure_on(&e, Consent::test_asked_at(1), "chat_share".into())
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(stale.contains("Stop all"), "{stale}");
+
+        // The switch going off stops it as switch_off.
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        let m3 = crate::chat::ensure_on(&e, Consent::test(), "chat_share".into())
+            .await
+            .unwrap();
+        e.disable().await.unwrap();
+        let row3 = e.store.get(&m3.share_id).await.unwrap().unwrap();
+        assert_eq!(row3.stopped_by, Some(StoppedBy::SwitchOff));
+        assert!(rec.stopped.lock().contains(&StoppedBy::SwitchOff));
+
+        // share_publish can take neither Source::Chat nor the `chat` label.
+        e.store.set_enabled(true).await.unwrap();
+        let chat_plan = Plan {
+            source: Source::Chat,
+            label: Some("chat".into()),
+            name: Some("sky".into()),
+            path: "/".into(),
+            expiry: Expiry::H8,
+            access: Access::Public,
+        };
+        let err = e
+            .publish(chat_plan, CallOrigin::Settings, Consent::test())
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("share_publish"), "{err}");
+        let label_plan = Plan {
+            source: Source::Port(5173),
+            label: Some("chat".into()),
+            name: Some("sky".into()),
+            path: "/".into(),
+            expiry: Expiry::H8,
+            access: Access::Public,
+        };
+        for err in [
+            e.publish(label_plan.clone(), CallOrigin::Settings, Consent::test())
+                .await
+                .unwrap_err()
+                .to_string(),
+            e.publish_preview(&label_plan).await.unwrap_err().to_string(),
+        ] {
+            assert!(err.contains("chat") && err.contains("reserved"), "{err}");
+        }
+    }
+
+    /// 251 §1: a chat mount the last run left up survives `start()` and then stays only while
+    /// the handler reports a live chat share; with no handler installed in time it stops.
+    #[tokio::test]
+    async fn chat_mount_resumes_at_start_only_while_a_chat_share_is_live() {
+        let (_d, e) = engine(8).await;
+        let mk = |id: &str| Share {
+            host: format!("chat.{id}.tun.zip"),
+            url: format!("https://chat.{id}.tun.zip/c/"),
+            source: Source::Chat,
+            access: Access::Public,
+            interstitial: false,
+            expires_ms: None,
+            ..share(id, 1, ShareState::Live, Access::Public)
+        };
+        for id in ["chat-live", "chat-idle", "chat-nohandler"] {
+            put_approved(&e, &mk(id)).await;
+        }
+        e.start().await.unwrap();
+        for id in ["chat-live", "chat-idle", "chat-nohandler"] {
+            let row = e.store.get(id).await.unwrap().unwrap();
+            assert_eq!(row.state, ShareState::Live, "{id} resumes for the check");
+        }
+        let wait = Duration::from_millis(50);
+        crate::chat::resume_check(&e, "chat-live", wait, || {
+            Some(Arc::new(Live(true)) as Arc<dyn crate::chat::ChatHandler>)
+        })
+        .await;
+        crate::chat::resume_check(&e, "chat-idle", wait, || {
+            Some(Arc::new(Live(false)) as Arc<dyn crate::chat::ChatHandler>)
+        })
+        .await;
+        crate::chat::resume_check(&e, "chat-nohandler", wait, || None).await;
+        let state = |id: &'static str| {
+            let e = e.clone();
+            async move { e.store.get(id).await.unwrap().unwrap().state }
+        };
+        assert_eq!(state("chat-live").await, ShareState::Live);
+        assert_eq!(state("chat-idle").await, ShareState::Stopped);
+        assert_eq!(state("chat-nohandler").await, ShareState::Stopped);
     }
 
     #[tokio::test]

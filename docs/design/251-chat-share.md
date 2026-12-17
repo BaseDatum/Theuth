@@ -147,8 +147,14 @@ There is one `share::Share` row per engine with `source = Source::Chat`, host
 
 - The mount is published on the first chat-share creation, under that creation's consent.
 - `chatshare` stops it (`StoppedBy::User`) when the last live chat share ends.
-- It resumes across restarts only while a live chat share exists. Lane 2 adds this case to the
-  `stop_at_start` / `resumes` logic at `engine.rs#L783-L800`.
+- It resumes across restarts only while a live chat share exists. `stop_at_start` leaves the
+  chat mount up and spawns `share::chat::resume_check`: it waits up to `RESUME_WAIT` (60 s) for
+  the handler to be installed, then keeps the mount only if `ChatHandler::has_live()` answers
+  `true`; with no handler by then, or `false`, it stops the mount (`StoppedBy::User`).
+- Its `url` is `https://chat.<name>.<domain>/c/` (no token: safe in `share_list`).
+- `share_list` lists it like any share. `share_stop <its id>` is allowed (stopping is never
+  refused) and ends every chat share through `on_stopped(User)`; there is no other edit path
+  (`share_publish` can take neither the source nor the label).
 - It counts against `share.max_live`, as one share.
 
 ## 2. Owner RPC, wire types, events, runtime functions
@@ -280,7 +286,11 @@ pub trait ChatHandler: Send + Sync + 'static {
     async fn handle(&self, req: Request<ReqBody>, rest: &str, visitor: SocketAddr,
                     stop: CancellationToken) -> Response<RespBody>;
     /// The Source::Chat mount stopped (switch off, Stop all, edge kill, expiry, user).
+    /// Stop all, `share_stop <mount id>` and `release()` arrive as `StoppedBy::User`; the
+    /// switch as `SwitchOff`; an edge kill as `EdgeBan`, `Budget` or `User` (its reason).
     fn on_stopped(&self, by: crate::model::StoppedBy) {}
+    /// At least one chat share is live. Asked once per engine start (the resume rule, §1).
+    async fn has_live(&self) -> bool;
 }
 pub fn install_handler(h: Arc<dyn ChatHandler>) -> bool;
 pub(crate) fn handler() -> Option<Arc<dyn ChatHandler>>;
@@ -289,14 +299,42 @@ pub async fn ensure(consent: Consent, via: String) -> anyhow::Result<ChatMount>;
 pub async fn release() -> anyhow::Result<()>;       // stop the mount (StoppedBy::User); idempotent
 pub async fn status() -> Option<ChatMount>;         // {host, share_id, state}
 pub struct ChatMount { pub host: String, pub share_id: String, pub state: ShareState }
+pub const RESUME_WAIT: Duration;                    // 60 s
 ```
 
-`proxy.rs#L258-L300` dispatches `Source::Chat` before the gate, as it does `Mcp`. It passes the
-mount's `stop_token` and wraps the body in `until_stopped`. Engine changes:
+`proxy.rs` dispatches `Source::Chat` before the gate, as it does `Mcp`. It passes the
+mount's `stop_token` and wraps the body in `until_stopped`. With no handler installed it answers
+`503 chat sharing not ready`. Engine changes:
 
-- `Engine::publish` / `publish_previewed` refuse `Source::Chat` and label `chat`.
+- `Engine::publish` / `publish_previewed` / `publish_preview` and `share_publish`'s plan refuse
+  `Source::Chat` and label `chat`.
 - The random label draw skips `chat`.
 - `Engine::publish_chat` mirrors `publish_mcp` (`engine.rs#L987-L1010`), with `expiry_ms: None`.
+
+### HTTP router (`crates/chatshare/src/http.rs`, lane 2)
+
+`http::Router::new(include_str!("../assets/guest.html"), backend)` and
+`router.handle(req, rest, visitor, stop)` from the `ChatHandler::handle` implementation. The
+router does every HTTP-level check (routes, methods, same-origin, JSON type, the 4 KiB body cap,
+the WebSocket handshake with 64 KiB messages, the 200-socket engine cap, the security headers)
+and hands the rest to lane 1 through one trait:
+
+```rust
+pub enum ApiCall { Open, Join }
+pub type GuestSocket = tokio_tungstenite::WebSocketStream<TokioIo<hyper::upgrade::Upgraded>>;
+#[async_trait::async_trait]
+pub trait ChatBackend: Send + Sync + 'static {
+    /// Unparsed same-origin JSON body ≤ 4 KiB; answers status + JSON (auth.rs).
+    async fn api(&self, call: ApiCall, body: Bytes, visitor: SocketAddr) -> (StatusCode, serde_json::Value);
+    /// One upgraded socket from `hello` on (socket.rs). The router drops it 500 ms after `stop`.
+    async fn socket(&self, ws: GuestSocket, visitor: SocketAddr, stop: CancellationToken);
+    /// `GET|HEAD /c/f/<handle>` (files.rs); the router forces the sandbox CSP on it.
+    async fn file(&self, handle: &str, head: bool) -> Response<Body>;
+}
+```
+
+The CSP's `connect-src` is `'self' wss://<host>` (the request's own host). `/c/assets/*` is not
+served: the guest bundle must be single-file.
 
 ### URL and HTTP endpoints
 
