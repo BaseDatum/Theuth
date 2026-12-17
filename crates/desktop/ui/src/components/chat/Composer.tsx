@@ -1928,7 +1928,7 @@ export function Composer({
   }, [session, nextPick, busy, starting])
 
   return (
-    <div className={cn('mx-auto w-full max-w-[768px]', compact ? 'px-2 pb-1' : 'px-4 pb-2')}>
+    <div className={cn('mx-auto w-full max-w-[768px]', compact || talkCollapsed ? 'px-2 pb-1' : 'px-4 pb-2')}>
       {!compact && <CommunicationNotice session={session} state={comm} exports={exports} />}
       {session && offline && (
         <OwnerOfflineCard

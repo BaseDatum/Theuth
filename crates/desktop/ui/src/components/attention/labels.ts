@@ -3,7 +3,7 @@
 import { isGuardrailItem } from '@/lib/attention-actions'
 import type { AttentionItem, AttentionStop } from '@/rpc/bindings/method.roster.output'
 
-export const KIND_LABEL: Record<AttentionItem['kind'], string> = {
+export const KIND_LABEL: Partial<Record<AttentionItem['kind'], string>> = {
   approval: 'approval',
   decision: 'decision',
   hire: 'hire',
@@ -23,7 +23,6 @@ export const KIND_LABEL: Record<AttentionItem['kind'], string> = {
   contact_mail: 'contact drop',
   web_view: 'web page',
   plugin: 'plugin',
-  mail: 'mail',
 }
 
 /** The chip of one item: a `misplaced:<task>` item (182: the task's agent lives on another machine) is kind `home` but nothing is offline, and neither is a routine with no machine pinned; a `limit:` item (an agent's rate limit) and a `guardrail:` item (a flag-only detector) are kind `budget` but spend no budget. */

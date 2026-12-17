@@ -69,7 +69,7 @@ impl MailApiServer for Server {
     }
 }
 
-/// Build this plugin's RPC module (account management and the inbound item actions).
+/// Build this plugin's RPC module (account management and deprecated inbound item RPCs).
 #[must_use]
 pub fn rpc_module(server: rpc_core::Server) -> rpc_core::DescribedModule {
     rpc_core::merge_described([

@@ -1,7 +1,7 @@
 // The per-kind buttons of an Attention item — the card's inline block and the plain screen's action bar (101 D7) share
 // them. Moved out of `hud/Hud.tsx` (207); Snooze became a menu, Dismiss goes through the bulk call with one id.
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Link, useNavigate } from '@tanstack/react-router'
+import { Link } from '@tanstack/react-router'
 import { ChevronDown, Clock, EyeOff, Forward } from 'lucide-react'
 import { useState } from 'react'
 import { DoubleUndo } from '@/components/chat/DoubleChip'
@@ -161,49 +161,6 @@ export function AllowOnce({ first, size, disabled, onClick }: { first: { contact
     <Button size={size} className={paneTone(size, 'success')} disabled={disabled} onClick={onClick}>
       Allow once
     </Button>
-  )
-}
-
-/** Whether `item` is a collapsed burst of new mail (`mail-burst:<account>:<ms>`): it can only be handed off whole. */
-export const isMailBurst = (item: { id: string }): boolean => item.id.startsWith('mail-burst:')
-
-/**
- * New mail (`mail:` / `mail-burst:` items): Open the message (cards), Reply or Hand to agent. Both start a session
- * (`mail_inbound_handoff`) that reads the message through `mail_read`, take the item out of the inbox and open the chat.
- */
-export function MailActions({ item, size }: { item: AttentionItem; size: Size }) {
-  const api = useApi()
-  const qc = useQueryClient()
-  const navigate = useNavigate()
-  const burst = isMailBurst(item)
-  const hand = useMutation({
-    mutationFn: (intent: 'handle' | 'reply') => api.mail_inbound_handoff(item.id, intent),
-    onSuccess: (session) => {
-      setItemError([item.id], null)
-      void qc.invalidateQueries({ queryKey: ATTENTION_KEY })
-      void navigate({ to: '/c/$session', params: { session } })
-    },
-    onError: (e) => setItemError([item.id], errorText(e)),
-  })
-  return (
-    <>
-      {!burst && size === 'xs' && (
-        <Button asChild size={size} variant="outline">
-          <Link to="/attention/$id" params={{ id: item.id }}>
-            Open
-          </Link>
-        </Button>
-      )}
-      {!burst && (
-        <Button size={size} variant="outline" className={paneClass(size, TONE_NEUTRAL)} disabled={hand.isPending} onClick={() => hand.mutate('reply')}>
-          Reply
-        </Button>
-      )}
-      <Button size={size} className={paneClass(size, TONE_ACCENT)} disabled={hand.isPending} onClick={() => hand.mutate('handle')}>
-        <Forward />
-        Hand to agent
-      </Button>
-    </>
   )
 }
 
@@ -378,7 +335,6 @@ export function KindActions({ item, size = 'xs', onResolved }: { item: Attention
         </>
       )}
       {item.kind === 'plugin' && <PluginActions item={item} size={size} then={then} />}
-      {item.kind === 'mail' && <MailActions item={item} size={size} />}
       {(item.kind !== 'home' || item.id.startsWith('misplaced:')) && <SnoozeDismiss item={item} size={size} onResolved={onResolved} />}
       {item.kind === 'contact_first' && size !== 'xs' && <span className="basis-full text-xs text-fg-tertiary">{FIRST_ANSWERS}</span>}
     </div>

@@ -5,7 +5,7 @@ import { ApprovalScreen } from './ApprovalScreen'
 import { AskScreen } from './AskScreen'
 import { DecisionScreen } from './DecisionScreen'
 import { ItemError } from './ItemError'
-import { BlockedScreen, BudgetScreen, ContactFirstScreen, DoubleScreen, FinishedScreen, HandoffScreen, HireScreen, HomeScreen, MailScreen, NodeScreen, ResumeScreen, SecretScreen } from './PlainScreens'
+import { BlockedScreen, BudgetScreen, ContactFirstScreen, DoubleScreen, FinishedScreen, HandoffScreen, HireScreen, HomeScreen, NodeScreen, ResumeScreen, SecretScreen } from './PlainScreens'
 import { ContactMailScreen } from './ContactMailScreen'
 import { PluginInstallScreen } from './PluginInstallScreen'
 import { ReviewScreen } from './ReviewScreen'
@@ -29,7 +29,7 @@ function AccessRequestScreen({ item }: { item: AttentionItem }) {
 }
 
 /** 101 D7 / 104 A6: one screen per kind. */
-const SCREEN: Record<AttentionItem['kind'], ComponentType<{ item: AttentionItem }>> = {
+const SCREEN: Partial<Record<AttentionItem['kind'], ComponentType<{ item: AttentionItem }>>> = {
   decision: DecisionScreen,
   review: ReviewScreen,
   ask: AskScreen,
@@ -49,7 +49,6 @@ const SCREEN: Record<AttentionItem['kind'], ComponentType<{ item: AttentionItem 
   contact_mail: ContactMailScreen,
   web_view: WebViewScreen,
   plugin: PluginInstallScreen,
-  mail: MailScreen,
 }
 
 /**

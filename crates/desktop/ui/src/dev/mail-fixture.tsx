@@ -1,6 +1,6 @@
 // T-83 visual check, dev only: `bunx vite` then open `/src/dev/mail-fixture.html` (`?theme=dark`; `?tested` presses
 // "Add & test" once mounted; `?fail` makes the test answer a sign-in error). Settings › Mail against an in-memory engine:
-// two saved accounts and the add form filled in for Proton Mail Bridge.
+// two saved accounts (one watching for routines, one not) and the add form filled in for Proton Mail Bridge.
 import '@/styles.css'
 import { QueryClientProvider } from '@tanstack/react-query'
 import { StrictMode, useEffect } from 'react'

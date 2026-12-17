@@ -1,16 +1,14 @@
-//! Inbound mail (CONTRACT.md §9): one watcher per account with `watch.enabled`, woken by the
+//! Inbound mail (CONTRACT.md §10): one watcher per account with `watch.enabled`, woken by the
 //! server's push channel (JMAP EventSource, IMAP IDLE) or a fallback poll, reading
 //! [`crate::MailBackend::changes`] from the state persisted in `<data_dir>/mail/inbound.json`
-//! (restarts never re-alert, the first run never emits the backlog). Each new message in a
-//! watched mailbox publishes [`crate::wire::MailNew`], fires matching `on: event` routines
-//! (`event: mail`, `type: mail.new`) and raises an Attention item `mail:<account>:<id>`; more than
-//! [`inbox::BURST_MAX`] in a minute collapse into one `mail:<account>:burst:<ms>` item.
+//! (restarts never replay, the first run never emits the backlog). Each new message in a
+//! watched mailbox publishes [`crate::wire::MailNew`] and fires matching `on: event` routines
+//! (`event: mail`, `type: mail.new`). Inbound mail never raises Inbox (Attention) items.
 //!
-//! Subject, sender and preview are untrusted text: they are cleaned ([`preview::clean`]) for
-//! the inbox and never reach a model except through the fenced `mail_read` tool.
+//! Subject and sender are untrusted text: they are cleaned ([`preview::clean`]) for `mail.new`
+//! and never reach a model except through the fenced `mail_read` tool or untrusted `<event>` blocks.
 
 mod idle;
-pub mod inbox;
 pub mod preview;
 mod push;
 pub mod routines;
