@@ -57,7 +57,7 @@ describe('typst-lang', () => {
     const t = tokens('Call #emph[soft].body then more')
     expect(t).toContainEqual(['#emph', 'variableName.function'])
     expect(t).toContainEqual(['soft', null])
-    expect(t).toContainEqual(['body', 'propertyName'])
+    expect(t).toContainEqual(['.body', 'propertyName'])
     expect(t.at(-1)).toEqual(['more', null])
     expect(tokens('#none here')).toEqual([['#none', 'atom'], ['here', null]])
   })

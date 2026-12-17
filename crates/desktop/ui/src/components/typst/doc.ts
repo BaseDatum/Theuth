@@ -4,8 +4,8 @@
 // Pacing: an edit (re)arms a 150 ms timer; when it fires the text goes out with `typst_doc_update` unless a request is
 // already in flight, in which case the newest text goes out the moment that one settles. Never more than one request
 // outstanding; intermediate texts are skipped, the latest always wins.
-import type { CompileOutput, Diag, ExportFormat, Exported, Note, Page } from '@/lib/typst-types'
-import type { TypstDocRpc } from './rpc'
+import type { CompileOutput, Diag, Note, Page } from '@/lib/typst-types'
+import type { ExportFormat, Exported, TypstDocRpc } from './rpc'
 
 export const DEBOUNCE_MS = 150
 

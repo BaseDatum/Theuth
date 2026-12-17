@@ -181,6 +181,11 @@ function code(stream: StringStream, state: TypstState, f: Extract<Frame, { m: 'c
     state.stack.push({ m: 'math' })
     return 'meta'
   }
+  // A field or method of the value before it: `.body`, `.map(…)`.
+  if (stream.match(/^\.[A-Za-z_][\w-]*/)) {
+    const next = stream.peek()
+    return next === '(' || next === '[' ? 'variableName.function' : 'propertyName'
+  }
   if (stream.match(NUMBER)) return 'number'
   const ident = stream.match(IDENT) as RegExpMatchArray | null
   if (ident) {
@@ -189,7 +194,7 @@ function code(stream: StringStream, state: TypstState, f: Extract<Frame, { m: 'c
     if (ATOM.test(word)) return 'atom'
     const next = stream.peek()
     if (next === '(' || next === '[') return 'variableName.function'
-    if (stream.string[stream.start - 1] === '.' || stream.match(/^\s*:(?!:)/, false)) return 'propertyName'
+    if (stream.match(/^\s*:(?!:)/, false)) return 'propertyName'
     return 'variableName'
   }
   if (stream.match(OPERATOR)) return 'operator'

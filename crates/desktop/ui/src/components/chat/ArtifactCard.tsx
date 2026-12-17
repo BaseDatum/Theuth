@@ -81,7 +81,7 @@ import { showArtifact } from "@/components/tiles/open";
 import { toolCardFill } from "./tool-card";
 import { BinaryCardMeta } from "@/components/disasm/BinaryCardMeta";
 import { binaryClass } from "@/components/disasm/detect";
-import { TypstThumb, useTypstCompile } from "@/components/typst/TypstThumb";
+import { TypstPageCount, TypstThumb } from "@/components/typst/TypstThumb";
 
 const LazyImageMediaCard = lazy(() =>
   import("@/components/media/image/ImageMediaCard").then((m) => ({
@@ -635,11 +635,6 @@ export const ArtifactCard = memo(function ArtifactCard({
   // Text kinds fetch their bytes: the 6-line preview slot, or the page itself for `html`.
   const preview = artifact && TEXT_KINDS[artifact.kind] ? artifact.path : null;
   const text = useText(preview, privateOwner(artifact?.session));
-  // 250 §7: a `.typ` without the engine's preview PNG compiles its source for the page-1 thumbnail and page count.
-  const typst = useTypstCompile(
-    artifact?.id ?? "",
-    artifact?.kind === "typst" && (!artifact.preview || artifact.pages == null) ? text : null,
-  );
   const { result } = tool;
   const api = useApi();
   const open = () =>
@@ -748,8 +743,14 @@ export const ArtifactCard = memo(function ArtifactCard({
         name={tool.name}
         extra={source}
         slot={
-          artifact.kind === "typst" && !artifact.preview && typst?.pages.length ? (
-            <TypstThumb output={typst} className="h-[72px] w-14 shrink-0 overflow-hidden rounded-lg bg-white" />
+          // 250 §7: a `.typ` without the engine's preview PNG compiles its source for the page-1 thumbnail.
+          artifact.kind === "typst" && !artifact.preview ? (
+            <TypstThumb
+              id={artifact.id}
+              source={text}
+              fallback={<Preview a={artifact} text={text} />}
+              className="h-[72px] w-14 shrink-0 overflow-hidden rounded-lg bg-white"
+            />
           ) : (
             <Preview a={artifact} text={text} />
           )
@@ -760,11 +761,12 @@ export const ArtifactCard = memo(function ArtifactCard({
           <div className="min-w-0 flex-1">
             <div className="truncate font-medium">{artifact.title}</div>
             <div className="truncate text-xs text-fg-secondary">
-              {metaLine(
-                artifact.kind === "typst" && artifact.pages == null && typst?.ok
-                  ? { ...artifact, pages: typst.pages.length }
-                  : artifact,
-                rows,
+              {artifact.kind === "typst" && artifact.pages == null ? (
+                <TypstPageCount id={artifact.id} source={text}>
+                  {(pages) => metaLine({ ...artifact, pages }, rows)}
+                </TypstPageCount>
+              ) : (
+                metaLine(artifact, rows)
               )}
             </div>
             {artifact.kind === "file" && binaryClass(artifact.name, artifact.mime) !== "no" && (

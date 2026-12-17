@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
-import type { CompileOutput, DocOpened, Page } from '@/lib/typst-types'
+import type { CompileOutput, Page } from '@/lib/typst-types'
 import { DEBOUNCE_MS, TypstDoc, mergePages } from './doc'
-import type { TypstDocRpc } from './rpc'
+import type { DocOpened, TypstDocRpc } from './rpc'
 
 const page = (index: number, hash: string, svg = `<svg>${hash}</svg>`): Page => ({ index, hash, widthPt: 595, heightPt: 842, svg })
 const out = (over: Partial<CompileOutput> = {}): CompileOutput => ({

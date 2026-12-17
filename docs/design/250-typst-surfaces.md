@@ -200,7 +200,8 @@ Wire types: any new struct crossing `crates/wire` goes through `just wire-schema
   (+ tests), fence routing in `MessageAssistant.tsx`, `editor/CodeBlock.tsx`, `board/blocks.ts`/`BoardReader.tsx`,
   `decks/deck-markdown.tsx`, `dev/fence-stream-fixture.tsx`, `crates/tui/**` fence fallback.
 - Lane 3 document: `crates/desktop/ui/src/components/typst/**` (except `Present*`), `artifacts/Viewer.tsx`,
-  `chat/ArtifactCard.tsx`, `library/sources/artifacts.ts`, `FileView.tsx` if needed, `crates/tui/src/components/artifacts_apps.rs`.
+  `chat/ArtifactCard.tsx`, `library/sources/artifacts.ts` (+ its `KINDS` list in `library/libraryFilter.test.ts`),
+  `lib/typst-types.ts` (identical copy of lane 2's), `FileView.tsx` if needed, `crates/tui/src/components/artifacts_apps.rs`.
 - Lane 4 slides: `crates/typeset/packages/slides/**`, `crates/desktop/ui/src/components/typst/Present*.tsx`
   (+ `present-*.ts`), one Present-button hook-up line in `TypstDocPane.tsx` (coordinate: lane 3 exports
   a `toolbarExtra` slot; lane 4 fills it).
