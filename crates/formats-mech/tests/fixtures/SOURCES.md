@@ -15,3 +15,12 @@
 
 Larger optional samples (tests skip when absent) are read from `$MECH_SAMPLES` (default `/tmp/mechdl`):
 `2CylinderEngine.glb` (Khronos glTF-Sample-Models), `nist_ctc_02_asme1_ap242-e2.stp`, `nist_ctc_05_asme1_ap242-e1.stp` (NIST).
+
+## VTK (`vtk/`)
+
+| File | Origin | Licence |
+|-|-|-|
+| `hexahedron.vtu`, `hexahedron_zlib.vtu`, `polyEx0.vtp`, `structured_grid.vtk`, `volume_complex.vti`, `rectilinear_grid.vtk`, `tet.vtu`, `field.vtk` | vtkio test assets, <https://github.com/elrnv/vtkio/tree/master/assets> | MIT OR Apache-2.0 |
+| `multicomb_0.vts` (CFD combustor, zlib appended base64), `blow.vtk` (FEA blow moulding, legacy), `QuadraticTetra.vtu` (raw appended, UInt64 header) | pyvista example data, <https://github.com/pyvista/data/tree/master/Data> | Apache-2.0 |
+
+Optional larger sample (`$MECH_SAMPLES`, default `/tmp/mechdl`): none required; `can.vtu` from the same pyvista repository was used for a manual render check.
