@@ -1,0 +1,81 @@
+[package]
+name = "formats-tools"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Engine plugin: the file_formats / file_inspect / file_query / file_render / file_convert / file_diff / file_edit tools over the `formats` registry"
+
+[dependencies]
+formats = { workspace = true }
+# Family crates (each exports `pub fn register(reg: &mut formats::Registry)`), one optional dep + feature each.
+formats-bim = { workspace = true, optional = true }
+formats-pcf = { workspace = true, optional = true }
+formats-mech = { workspace = true, optional = true }
+formats-pointcloud = { workspace = true, optional = true }
+formats-gis = { workspace = true, optional = true }
+formats-diagram = { workspace = true, optional = true }
+formats-drawio = { workspace = true, optional = true }
+formats-data = { workspace = true, optional = true }
+formats-firmware = { workspace = true, optional = true }
+formats-netcap = { workspace = true, optional = true }
+formats-can = { workspace = true, optional = true }
+formats-testdata = { workspace = true, optional = true }
+formats-sched = { workspace = true, optional = true }
+formats-plant = { workspace = true, optional = true }
+formats-electronics = { workspace = true, optional = true }
+formats-revit = { workspace = true, optional = true }
+runtime = { workspace = true }
+tools = { workspace = true }
+anyhow = { workspace = true }
+async-trait = { workspace = true }
+kameo = { workspace = true }
+schemars = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+
+[features]
+# One feature per family crate; each gates its `formats_<family>::register` call in `build_registry`.
+formats-bim = ["dep:formats-bim"]
+formats-pcf = ["dep:formats-pcf"]
+formats-mech = ["dep:formats-mech"]
+formats-pointcloud = ["dep:formats-pointcloud"]
+formats-gis = ["dep:formats-gis"]
+formats-diagram = ["dep:formats-diagram"]
+formats-drawio = ["dep:formats-drawio"]
+formats-data = ["dep:formats-data"]
+formats-firmware = ["dep:formats-firmware"]
+formats-netcap = ["dep:formats-netcap"]
+formats-can = ["dep:formats-can"]
+formats-testdata = ["dep:formats-testdata"]
+formats-sched = ["dep:formats-sched"]
+formats-plant = ["dep:formats-plant"]
+formats-electronics = ["dep:formats-electronics"]
+formats-revit = ["dep:formats-revit"]
+all = [
+    "formats-bim",
+    "formats-pcf",
+    "formats-mech",
+    "formats-pointcloud",
+    "formats-gis",
+    "formats-diagram",
+    "formats-drawio",
+    "formats-data",
+    "formats-firmware",
+    "formats-netcap",
+    "formats-can",
+    "formats-testdata",
+    "formats-sched",
+    "formats-plant",
+    "formats-electronics",
+    "formats-revit",
+]
+
+[dev-dependencies]
+tempfile = "3"
+tokio-util = { workspace = true }
+
+[lints]
+workspace = true

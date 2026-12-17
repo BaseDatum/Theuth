@@ -51,6 +51,8 @@ a2a = { workspace = true }
 update = { workspace = true }
 artifact = { workspace = true }
 svg-toolkit = { workspace = true }
+# Engineering file formats (`file_*` tools); feature `formats`.
+formats-tools = { workspace = true, optional = true }
 theuth-3d = { workspace = true }
 cad = { workspace = true, optional = true }
 app = { workspace = true }
@@ -104,9 +106,29 @@ tempfile = "3"
 # T-824: native DWG/DXF CAD tools (`crates/cad` on `maiyulao-cad`) are default ON for desktop/CLI;
 # `--no-default-features` builds without Bitwarden or CAD code/deps.
 [features]
-default = ["bitwarden", "cad"]
+default = ["bitwarden", "cad", "formats-all"]
 bitwarden = ["dep:secrets-bitwarden", "dep:zeroize"]
 cad = ["dep:cad"]
+# Engineering file formats: the `file_*` tools (`formats-tools::FormatsPlugin`). Each family is its own
+# feature (`formats-<family>`); `formats-all` (default) turns every family on.
+formats = ["dep:formats-tools"]
+formats-all = ["formats", "formats-tools/all"]
+formats-bim = ["formats", "formats-tools/formats-bim"]
+formats-pcf = ["formats", "formats-tools/formats-pcf"]
+formats-mech = ["formats", "formats-tools/formats-mech"]
+formats-pointcloud = ["formats", "formats-tools/formats-pointcloud"]
+formats-gis = ["formats", "formats-tools/formats-gis"]
+formats-diagram = ["formats", "formats-tools/formats-diagram"]
+formats-drawio = ["formats", "formats-tools/formats-drawio"]
+formats-data = ["formats", "formats-tools/formats-data"]
+formats-firmware = ["formats", "formats-tools/formats-firmware"]
+formats-netcap = ["formats", "formats-tools/formats-netcap"]
+formats-can = ["formats", "formats-tools/formats-can"]
+formats-testdata = ["formats", "formats-tools/formats-testdata"]
+formats-sched = ["formats", "formats-tools/formats-sched"]
+formats-plant = ["formats", "formats-tools/formats-plant"]
+formats-electronics = ["formats", "formats-tools/formats-electronics"]
+formats-revit = ["formats", "formats-tools/formats-revit"]
 
 [lints]
 workspace = true

@@ -1,0 +1,129 @@
+$date 2026-12-17 $end
+$version hand-written theuth fixture $end
+$timescale 1ns $end
+$scope module top $end
+$var wire 1 ! clk $end
+$var wire 1 " rst_n $end
+$scope module uart $end
+$var wire 8 # data [7:0] $end
+$var wire 1 $ valid $end
+$var wire 1 % tx $end
+$var wire 4 & state [3:0] $end
+$upscope $end
+$upscope $end
+$enddefinitions $end
+#0
+$dumpvars
+0!
+0"
+bxxxxxxxx #
+0$
+z%
+b0000 &
+$end
+#5
+1!
+#10
+0!
+#15
+1!
+#20
+0!
+1"
+1%
+#25
+1!
+#30
+0!
+#35
+1!
+#40
+0!
+b01000001 #
+1$
+b0001 &
+#45
+1!
+0%
+#50
+0!
+0$
+#55
+1!
+#60
+0!
+#65
+1!
+1%
+#70
+0!
+#75
+1!
+#80
+0!
+b01000010 #
+1$
+b0010 &
+#85
+1!
+0%
+#90
+0!
+0$
+#95
+1!
+#100
+0!
+#105
+1!
+1%
+#110
+0!
+#115
+1!
+#120
+0!
+b01000100 #
+1$
+b0011 &
+#125
+1!
+0%
+#130
+0!
+0$
+#135
+1!
+#140
+0!
+#145
+1!
+1%
+#150
+0!
+#155
+1!
+#160
+0!
+b00001010 #
+1$
+b0100 &
+#165
+1!
+0%
+#170
+0!
+0$
+#175
+1!
+#180
+0!
+#185
+1!
+1%
+#190
+0!
+#195
+1!
+#200
+0!
