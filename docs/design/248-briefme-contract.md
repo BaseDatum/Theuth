@@ -277,3 +277,17 @@ my lane" in your notes and final message.
 See `248-briefme-lanes/README.md`.
 
 ## 11. As-built (each lane appends a short subsection here at the end of its work)
+
+### Lane 1 (engine) — as built
+
+- `crates/briefing`: `wire.rs` (§2, ts-rs behind feature `ts`), `rpc.rs` (§4, `audience = "owner"`; no actor → `NOT_RUNNING` "briefing is disabled"),
+  `engine.rs` (`Engine::new(BriefingConfig, Deps)`; `Deps` = `AttentionSource` + `ActionSink` + `Clock` + `AnswerClassifier` + `BriefingStore` + optional `Polisher`, all in `ports.rs`),
+  `script.rs` (templates + validator), `classify.rs` (`KeywordClassifier`, `DecisionClassifier` over `decision::tool::Decide`, checkpoint `gliner`, `capture = "briefing"`, `WithFallback`),
+  `live.rs` (real source/sink over attention, approval `Resolve`, `answer_ask`, `AnswerDecision`, `MoveTask`, hire/decline, limit lift, snooze/dismiss, `OwnerSendInput`), `store.rs` (roster migration `0010_briefings.sql`).
+- `BriefingId` = `brf_` + uuid v7 simple. `BriefingEvent` carries the bus `type` tag, exposure Private.
+- Every action (incl. talk-to-it forwards and snoozes) is held `undo_ms`, committed on expiry (actor `Tick`), the next answer, or stop.
+- "later" = next briefing; "later today" = +3 h snooze; "tomorrow" = 09:00 local snooze. Recap lives in `briefings.recap` + the log, not a digest item.
+- Extra `Ignored` reasons: `unclear`, `paused`, `nothing_to_undo`. `NeedsScreen` reasons: `secret|handoff|human_only|always_ask|always_allow|no_voice_path|no_session|two_misses|screen_only`.
+- Polish: no live polisher is wired (no voice-free side-call API); `polish: true` is a no-op until one is; the validator is tested with a fake polisher.
+- Lane 4 adds `pub mod clauses;` in `lib.rs` (not pre-declared). Desktop/iOS TS comes from the OpenRPC schema (`just wire-schema-accept` + `just ts`), not ts-rs.
+- Touched outside the crate: workspace `Cargo.toml`, `crates/theuth` (Cargo, `main.rs` module/plugin/config template, `tests/wire_exposure.*`), `crates/rpc-compose` (Cargo, `client_mirror.rs`, wire golden + `fixtures/wire/briefing.events.json`), `crates/roster/migrations/0010_briefings.sql`, `crates/decision/src/tool.rs` (`Decide::run` pub).
