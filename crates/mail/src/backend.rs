@@ -266,7 +266,7 @@ pub struct Message {
     /// The `text/plain` body, when there is one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
-    /// The `text/html` body converted to plain text, when there is one.
+    /// The `text/html` body converted to plain text, when there is no `text/plain` body.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub html_as_text: Option<String>,
     /// Attachments (inline images included, flagged `inline`).
