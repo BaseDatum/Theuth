@@ -14,9 +14,9 @@ serde_json = "1"
 regex = "1"
 falcon_mdf = { version = "=0.7.2", features = ["mdf3"] }
 # Same arrow/parquet major as the rest of the workspace (sea-orm-arrow locks arrow 60.x).
-arrow-array = "60.1"
-arrow-schema = "60.1"
-parquet = { version = "60.1", default-features = false, features = ["arrow", "snap"] }
+arrow-array = "60.2"
+arrow-schema = "60.2"
+parquet = { version = "60.2", default-features = false, features = ["arrow", "snap"] }
 
 [dev-dependencies]
 tempfile = "3"

@@ -206,7 +206,7 @@ bollard = "0.21"
 # preview; `csv` parses table artifacts; `resvg` (already transitive via typst) rasterises SVG artifacts.
 # typst-as-lib's kit features = embedded fonts + system font scan through typst-kit; `typst-layout`
 # owns `PagedDocument` (not re-exported by `typst` 0.15).
-typst-as-lib = { version = "0.17", features = ["typst-kit-fonts", "typst-kit-embed-fonts"] }
+typst-as-lib = { version = "0.18", features = ["typst-kit-fonts", "typst-kit-embed-fonts"] }
 typst = "0.15"
 typst-layout = "0.15"
 # 35 §3.2 Archive kind: `zip` reads the central directory only (no compression features: nothing
@@ -588,8 +588,8 @@ krilla-svg = "0.8"
 vtracer = "1.0"
 gif = "0.14"
 peniko = "0.6"
-velato = { version = "0.12", default-features = false }
-vello_cpu = { version = "0.0.8", default-features = false, features = ["std", "png", "u8_pipeline"] }
+velato = { version = "0.13", default-features = false }
+vello_cpu = { version = "0.5", default-features = false, features = ["std", "png", "u8_pipeline"] }
 
 [workspace.lints.rust]
 missing_docs = "warn"
@@ -619,11 +619,12 @@ brush-parser = { git = "https://github.com/skymoore/brush", branch = "on-spawn-0
 # Branch `mask-0.9.3` = tag iocraft-v0.9.3 + three commits (also derives `Default`
 # for `KeyModifiers`).
 iocraft = { git = "https://github.com/skymoore/iocraft", branch = "mask-0.9.3" }
-# anydoc / pdf-inspector: identical to crates.io 0.2.4 / 1.25.2; the tags are
-# used because some networks' proxies refuse static.crates.io downloads of these
-# crates. Drop when that clears. (lopdf 0.45's `aes 0.9` is already in the graph.)
-anydoc = { git = "https://github.com/firecrawl/anydoc", tag = "v0.2.4" }
-pdf-inspector = { git = "https://github.com/firecrawl/pdf-inspector", tag = "v1.25.2" }
+# anydoc / pdf-inspector: identical to crates.io 0.2.5 / 1.27.2 (pdf-inspector has no v1.27.2
+# tag; the rev is the release merge, upstream PR #697); git is used because some networks'
+# proxies refuse static.crates.io downloads of these crates. Drop when that clears.
+# (lopdf 0.45's `aes 0.9` is already in the graph.)
+anydoc = { git = "https://github.com/firecrawl/anydoc", tag = "v0.2.5" }
+pdf-inspector = { git = "https://github.com/firecrawl/pdf-inspector", rev = "72a3cdf9f2cc4f419ee5e9f8ccce806e92c30e2d" }
 # obscura vendors corrected taffy/cosmic-text under `vendor/` and patches them in its own
 # workspace; a git dependency's patches do not propagate, so we point at the same copies (23 §2).
 # Since v0.2.6 obscura-net takes wreq-util from `vendor/` too; patching it keeps crates/web on

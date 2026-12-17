@@ -42,7 +42,7 @@ jsonrpsee = { workspace = true }
 rpc-core = { workspace = true }
 rpc-core-macros = { workspace = true }
 zeroize = { workspace = true }
-lol_html = "2.9"
+lol_html = "3"
 ts-rs = { workspace = true, optional = true }
 
 [features]

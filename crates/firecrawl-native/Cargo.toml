@@ -11,9 +11,9 @@ crate-type = ["lib"]
 
 [dependencies]
 kuchikiki = "0.8.2"
-psl = "2.1.140"
+psl = "2.1.280"
 regex = { workspace = true }
-roxmltree = "0.20.0"
+roxmltree = "0.21"
 serde = { workspace = true }
 serde_json = { workspace = true }
 platform = { workspace = true }

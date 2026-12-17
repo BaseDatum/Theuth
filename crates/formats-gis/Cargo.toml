@@ -10,7 +10,7 @@ description = "GIS formats for theuth: GeoJSON, Shapefile, KML/KMZ, GeoTIFF/COG"
 formats = { path = "../formats" }
 serde_json = "1"
 geojson = { version = "=1.0.0", features = ["geo-types"] }
-geo = { version = "0.33", default-features = false }
+geo = { version = "0.34", default-features = false }
 geo-types = "0.7"
 shapefile = { version = "=0.9.0", features = ["geo-types", "encoding_rs"] }
 kml = { version = "=0.15.0", features = ["zip", "geo-types"] }
@@ -21,7 +21,7 @@ proj-wkt = "=0.13.1"
 ndarray = "0.17"
 dbase = "0.8"
 png = "0.18"
-base64 = "0.22"
+base64 = "0.23"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
