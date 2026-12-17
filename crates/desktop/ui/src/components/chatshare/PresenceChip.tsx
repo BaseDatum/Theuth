@@ -2,14 +2,16 @@
 // pane) and, on the phone, a compact count in `PhoneStatusLine` instead. Fed by `chat_share_presence` and
 // `chatshare.presence@1`; nothing shows while the chat has no live link.
 
+import { QueryClientContext } from '@tanstack/react-query'
 import { Users } from 'lucide-react'
+import { useContext } from 'react'
 import { MenuRow } from '@/components/chat/HeaderMenu'
 import { Badge } from '@/components/ui/badge'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { agoText } from '@/components/sources/origin'
 import { useIsMobile } from '@/hooks/use-mobile'
 import type { Mode } from '@/lib/header'
-import { type ChatShareViewer, liveShares, namesText, presenceOf, useChatPresence, useChatShares, viewersText } from './chatshare-wire'
+import { type ChatShareViewer, liveShares, namesText, presenceOf, useChatPresence, useChatShareSupported, useChatShares, viewersText } from './chatshare-wire'
 
 /** The chip's words: `Ana viewing`, `Ana, Bob viewing`, `3 viewing`; `nobody viewing` at 0. */
 export function presenceLabel(viewers: readonly ChatShareViewer[]): string {
@@ -60,6 +62,13 @@ export function ViewerList({ viewers }: { viewers: readonly ChatShareViewer[] })
 
 /** The phone's status line: guests viewing any shared chat; nothing while nobody is. */
 export function PhonePresence() {
+  // The status line may render outside an engine's query client (its own tests): nothing to count there.
+  const qc = useContext(QueryClientContext)
+  const supported = useChatShareSupported()
+  return qc && supported ? <PhoneViewers /> : null
+}
+
+function PhoneViewers() {
   const presence = useChatPresence()
   const viewers = presenceOf(presence.data, null)
   if (viewers.length === 0) return null
