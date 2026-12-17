@@ -103,7 +103,7 @@ impl Filter {
         if !self.gids.is_empty() && !self.gids.contains(&e.global_id) {
             return false;
         }
-        if !self.include_spaces && e.class.eq_ignore_ascii_case("IfcSpace") {
+        if !self.include_spaces && is_space_like(&e.class) {
             return false;
         }
         if !self.include_openings && m.class_matches(&e.class, "IfcOpeningElement") {
@@ -157,6 +157,11 @@ impl Filter {
         }
         true
     }
+}
+
+/// Volumes that enclose other elements and would hide them in a render.
+fn is_space_like(class: &str) -> bool {
+    class.eq_ignore_ascii_case("IfcSpace") || class.eq_ignore_ascii_case("IfcSpatialZone")
 }
 
 fn key_matches(key: &str, set: &str, prop: &str) -> bool {
@@ -321,10 +326,27 @@ fn spatial_json(m: &Model, id: u32, depth: u16, gid_of: &HashMap<u32, &str>, bud
     o
 }
 
-fn units(m: &Model) -> Value {
-    let Some(pid) = ifc_lite_core::find_project_id(&m.bytes) else { return Value::Null };
+fn project_units(m: &Model) -> Option<ifc_lite_core::ProjectUnits> {
+    let pid = ifc_lite_core::find_project_id(&m.bytes)?;
     let mut dec = ifc_lite_core::EntityDecoder::new(&m.bytes);
-    let pu = ifc_lite_core::ProjectUnits::resolve(&mut dec, pid);
+    Some(ifc_lite_core::ProjectUnits::resolve(&mut dec, pid))
+}
+
+/// Display units of quantity values (they are stored in project units).
+fn quantity_units(m: &Model) -> Value {
+    let Some(pu) = project_units(m) else { return Value::Null };
+    let sym = |measure: &str| pu.unit_for_measure(measure).map(|u| u.symbol);
+    json!({
+        "length": sym("IfcLengthMeasure"),
+        "area": sym("IfcAreaMeasure"),
+        "volume": sym("IfcVolumeMeasure"),
+        "weight": sym("IfcMassMeasure"),
+        "time": sym("IfcTimeMeasure"),
+    })
+}
+
+fn units(m: &Model) -> Value {
+    let Some(pu) = project_units(m) else { return Value::Null };
     let mut o = Map::new();
     for (k, measure) in [
         ("length", "IfcLengthMeasure"),
@@ -375,7 +397,8 @@ struct Table {
 fn element_table(m: &Model, els: &[&Element], psets: &[String], quantities: bool, attributes: bool) -> Table {
     let mut pkeys = std::collections::BTreeSet::new();
     let mut qkeys = std::collections::BTreeSet::new();
-    let flat: Vec<(BTreeMap<String, String>, BTreeMap<String, (f64, String)>)> = els
+    type Flat = (BTreeMap<String, String>, BTreeMap<String, (f64, String)>);
+    let flat: Vec<Flat> = els
         .iter()
         .map(|e| {
             let p: BTreeMap<String, String> = if psets.is_empty() { BTreeMap::new() } else { m.flat_props(e).into_iter().filter(|(k, _)| pset_selected(psets, k)).collect() };
@@ -473,6 +496,7 @@ pub fn query(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError>
         "matched": hits.len(),
         "returned": rows.len(),
         "by_class": by_class,
+        "quantity_units": if quantities { quantity_units(&m) } else { Value::Null },
         "rows": rows,
     });
     Ok(OpResult { summary, outputs, truncated: shown < hits.len() })
@@ -802,7 +826,7 @@ pub fn diff(ctx: &Ctx, a: &Path, b: &Path, args: &Value) -> Result<OpResult, Fmt
 
     let mut outputs = Vec::new();
     if let (Some(ga), Some(gb)) = (&ga, &gb) {
-        let skip = |m: &Model, class: &str| (!include_spaces && class.eq_ignore_ascii_case("IfcSpace")) || m.class_matches(class, "IfcOpeningElement");
+        let skip = |m: &Model, class: &str| (!include_spaces && is_space_like(class)) || m.class_matches(class, "IfcOpeningElement");
         let frame = ga.bounds().union(&gb.bounds());
         if !frame.is_empty() {
             let origin = frame.min;

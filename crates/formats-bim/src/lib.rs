@@ -42,7 +42,7 @@ fn render_props() -> Value {
         "exclude_classes": str_array("Hide these IFC classes (and their subtypes)."),
         "storeys": str_array("Only elements on these storeys (storey Name, case-insensitive, or GlobalId)."),
         "global_ids": str_array("Only these elements by GlobalId."),
-        "include_spaces": {"type": "boolean", "default": false, "description": "Draw IfcSpace volumes (hidden by default)."},
+        "include_spaces": {"type": "boolean", "default": false, "description": "Draw IfcSpace and IfcSpatialZone volumes (hidden by default; they enclose and hide the elements)."},
         "include_openings": {"type": "boolean", "default": false, "description": "Draw IfcOpeningElement voids (hidden by default)."},
         "color_by": {"type": "string", "enum": ["class", "style"], "default": "class", "description": "class: fixed palette per IFC class (legend in summary); style: the file's own surface colours."}
     })
@@ -119,7 +119,7 @@ impl Format for Ifc {
                     "psets": str_array("csv only: property columns (\"Pset_X\", \"Pset_X.Prop\" or \"*\"). Default \"*\"."),
                     "classes": str_array("glb/csv: only these classes (subtypes match)."),
                     "storeys": str_array("glb: only these storeys."),
-                    "include_spaces": {"type": "boolean", "default": false, "description": "glb: include IfcSpace volumes."},
+                    "include_spaces": {"type": "boolean", "default": false, "description": "glb: include IfcSpace and IfcSpatialZone volumes."},
                     "include_openings": {"type": "boolean", "default": false, "description": "glb: include IfcOpeningElement voids."},
                     "color_by": {"type": "string", "enum": ["class", "style"], "default": "class", "description": "glb: colour by class palette or the file's own styles."}
                 }
@@ -134,7 +134,7 @@ impl Format for Ifc {
                     "geometry": {"type": "boolean", "default": true, "description": "Tessellate both files, compare element bboxes and render before/after images."},
                     "view": {"type": "string", "enum": ["iso", "top", "front", "right"], "default": "iso", "description": "Camera for the before/after images."},
                     "width": {"type": "integer", "minimum": 64, "maximum": 8192, "default": 1600, "description": "PNG width in pixels."},
-                    "include_spaces": {"type": "boolean", "default": false, "description": "Draw IfcSpace volumes in the images."}
+                    "include_spaces": {"type": "boolean", "default": false, "description": "Draw IfcSpace and IfcSpatialZone volumes in the images."}
                 }
             }),
             Op::Edit => json!({"type": "object"}),

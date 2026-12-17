@@ -96,8 +96,12 @@ fn inspect_ifc43() {
     let s = &res.summary;
     assert_eq!(s["schema"], "IFC4X3_ADD2");
     assert!(s["counts"]["elements"].as_u64().unwrap() > 5);
-    // depth 2 stops at the building: its storeys are counted, not expanded
-    let b = &s["spatial_tree"]["children"][0]["children"][0];
+    // depth 2 stops at level 2 (this export nests a site in a site, then the building)
+    let inner = &s["spatial_tree"]["children"][0]["children"][0];
+    assert_eq!(inner["class"], "IfcSite");
+    assert!(inner.get("children").is_none() && inner["child_count"].as_u64().unwrap() >= 1, "{inner}");
+    let deep = ifc(&r).inspect(&ctx(&d), &fixture("ifc43-building-architecture.ifc"), &json!({"tree_depth": 3})).unwrap();
+    let b = &deep.summary["spatial_tree"]["children"][0]["children"][0]["children"][0];
     assert_eq!(b["class"], "IfcBuilding");
     assert!(b.get("children").is_none() && b["child_count"].as_u64().unwrap() >= 1, "{b}");
 }
@@ -121,13 +125,14 @@ fn query_by_class_storey_and_pset() {
     let built = ifc(&r).query(&c, &f, &json!({"classes": ["IfcBuildingElement"]})).unwrap();
     assert!(built.summary["matched"].as_u64().unwrap() > n);
 
-    // property filter: FireRating on slabs is REI60 in this sample
+    // property filter: the floor slab's FireRating is REI30 in this sample
     let fire = ifc(&r)
-        .query(&c, &f, &json!({"where": [{"key": "*.FireRating", "op": "eq", "value": "REI60"}], "psets": ["*.FireRating", "Pset_SlabCommon"]}))
+        .query(&c, &f, &json!({"where": [{"key": "*.FireRating", "op": "eq", "value": "rei30"}], "psets": ["*.FireRating", "Pset_SlabCommon"]}))
         .unwrap();
     let rows = fire.summary["rows"].as_array().unwrap();
     assert!(!rows.is_empty(), "{}", fire.summary);
-    assert!(rows.iter().all(|r| r["properties"].as_object().unwrap().values().any(|v| v == "REI60")));
+    assert!(rows.iter().all(|r| r["properties"].as_object().unwrap().values().any(|v| v == "REI30")));
+    assert_eq!(walls.summary["quantity_units"]["length"], "mm");
 
     // numeric quantity filter
     let big = ifc(&r).query(&c, &f, &json!({"where": [{"key": "Qto_SlabBaseQuantities.NetVolume", "op": "gt", "value": 1.0}]})).unwrap();
@@ -194,22 +199,30 @@ fn convert_glb_csv_json() {
     let csv = ifc(&r).convert(&c, &f, "csv", &json!({})).unwrap();
     let text = std::fs::read_to_string(&csv.outputs[0].path).unwrap();
     let header = text.lines().next().unwrap();
-    assert!(header.contains("Pset_WallCommon.") && header.contains("Qto_SlabBaseQuantities.NetVolume"), "{header}");
+    assert!(header.contains("Pset_SlabCommon.FireRating") && header.contains("Qto_SlabBaseQuantities.NetVolume"), "{header}");
     assert!(text.contains("IfcBuildingStorey"));
 
     let js = ifc(&r).convert(&c, &f, "json", &json!({})).unwrap();
     let v: Value = serde_json::from_slice(&std::fs::read(&js.outputs[0].path).unwrap()).unwrap();
     assert_eq!(v["spatial_tree"]["class"], "IfcProject");
-    let storey = &v["spatial_tree"]["children"][0]["children"][0]["children"][0];
-    assert_eq!(storey["class"], "IfcBuildingStorey");
-    let gid = storey["elements"][0].as_str().unwrap();
-    assert!(v["elements"][gid].is_object() || storey["elements"].as_array().unwrap().len() > 1);
+    fn find<'a>(n: &'a Value, class: &str) -> Option<&'a Value> {
+        if n["class"] == class {
+            return Some(n);
+        }
+        n["children"].as_array()?.iter().find_map(|c| find(c, class))
+    }
+    let storey = find(&v["spatial_tree"], "IfcBuildingStorey").expect("storey in tree");
+    let els = storey["elements"].as_array().unwrap();
+    assert!(els.len() >= 4);
+    // every listed element id resolves in the element table (walls, slab, furniture...)
+    let resolved = els.iter().filter(|g| v["elements"][g.as_str().unwrap()].is_object()).count();
+    assert!(resolved >= 4, "{storey}");
 
     assert!(matches!(ifc(&r).convert(&c, &f, "dwg", &json!({})), Err(formats::FmtError::Unsupported(_))));
 }
 
 /// Edit a real file textually: rename the wall, set its FireRating, move the
-/// window 0.5 m and re-id the opening (shows as removed + added).
+/// window 0.5 m along X.
 fn variant(dir: &Path) -> PathBuf {
     let src = std::fs::read_to_string(fixture("ifc4-wall-with-opening-and-window.ifc")).unwrap();
     let out = src
@@ -253,9 +266,9 @@ fn diff_reports_changes_with_images() {
 }
 
 #[test]
-fn diff_added_removed_across_schemas() {
-    // The IFC2x3 and IFC4.3 exports of the same SketchUp scene share GlobalIds
-    // for most elements; anything else is added/removed.
+fn diff_added_removed() {
+    // Architecture and HVAC exports of one scene: different elements, so both
+    // added and removed are non-empty.
     let r = reg();
     let d = tempfile::tempdir().unwrap();
     let c = ctx(&d);
@@ -266,4 +279,24 @@ fn diff_added_removed_across_schemas() {
     assert!(s["counts"]["added"].as_u64().unwrap() > 0, "{}", s["counts"]);
     assert!(s["counts"]["removed"].as_u64().unwrap() > 0);
     assert!(s["added"][0]["global_id"].is_string() && s["added"][0]["class"].is_string());
+}
+
+/// Larger IFC4.3 infrastructure sample (buildingSMART Infra-Bridge.ifc, 1.7 MB):
+/// not committed; set FMT_BIM_BRIDGE or leave it at /tmp/efr/samples/bridge43.ifc.
+#[test]
+fn ifc43_bridge_when_present() {
+    let p = std::env::var_os("FMT_BIM_BRIDGE").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/tmp/efr/samples/bridge43.ifc"));
+    if !p.exists() {
+        eprintln!("skipping: {} not present", p.display());
+        return;
+    }
+    let r = reg();
+    let d = tempfile::tempdir().unwrap();
+    let c = ctx(&d);
+    let ins = ifc(&r).inspect(&c, &p, &json!({})).unwrap();
+    assert_eq!(ins.summary["schema"], "IFC4X3_ADD2");
+    assert!(ins.summary["classes"]["IfcBeam"].as_u64().unwrap() > 0, "{}", ins.summary["classes"]);
+    let res = ifc(&r).render(&c, &p, &json!({"views": ["iso", "front"]})).unwrap();
+    keep_pngs(&res, "bridge43");
+    assert!(res.summary["triangles"].as_u64().unwrap() > 10_000);
 }

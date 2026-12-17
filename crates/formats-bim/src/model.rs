@@ -91,6 +91,7 @@ impl Model {
         let mut direct: HashMap<u32, Vec<u32>> = HashMap::new();
         let mut type_of: HashMap<u32, u32> = HashMap::new();
         let mut type_sets: HashMap<u32, Vec<u32>> = HashMap::new();
+        let mut part_of: HashMap<u32, u32> = HashMap::new();
         for r in &dm.relationships {
             match r.rel_type.as_str() {
                 "IFCRELDEFINESBYPROPERTIES" => direct.entry(r.related_id).or_default().push(r.relating_id),
@@ -98,6 +99,9 @@ impl Model {
                     type_of.insert(r.related_id, r.relating_id);
                 }
                 "TYPEHASPROPERTYSETS" => type_sets.entry(r.related_id).or_default().push(r.relating_id),
+                "IFCRELAGGREGATES" | "IFCRELNESTS" => {
+                    part_of.insert(r.related_id, r.relating_id);
+                }
                 _ => {}
             }
         }
@@ -117,6 +121,13 @@ impl Model {
             }
             None
         };
+        let direct_storey = |id: u32| -> Option<u32> {
+            to_storey
+                .get(&id)
+                .copied()
+                .or_else(|| to_space.get(&id).and_then(|s| storey_of_node(*s)))
+                .or_else(|| if nodes.contains_key(&id) { storey_of_node(id).filter(|s| *s != id) } else { None })
+        };
 
         let mut elements = Vec::new();
         for e in &dm.entities {
@@ -124,11 +135,18 @@ impl Model {
             if !is_product(&schema, &e.type_name) || e.type_name == "IFCPROJECT" {
                 continue;
             }
-            let storey_id = to_storey
-                .get(&e.entity_id)
-                .copied()
-                .or_else(|| to_space.get(&e.entity_id).and_then(|s| storey_of_node(*s)))
-                .or_else(|| if nodes.contains_key(&e.entity_id) { storey_of_node(e.entity_id).filter(|s| *s != e.entity_id) } else { None });
+            // Parts (roof slabs, stair flights, ports) take their whole's storey.
+            let mut storey_id = direct_storey(e.entity_id);
+            let mut cur = e.entity_id;
+            for _ in 0..16 {
+                if storey_id.is_some() || nodes.contains_key(&cur) {
+                    break;
+                }
+                let Some(p) = part_of.get(&cur) else { break };
+                cur = *p;
+                let is_storey = nodes.get(&cur).is_some_and(|i| sh.nodes[*i].type_name == "IFCBUILDINGSTOREY");
+                storey_id = if is_storey { Some(cur) } else { direct_storey(cur) };
+            }
             let storey = storey_id.and_then(|s| nodes.get(&s)).and_then(|i| sh.nodes[*i].name.clone());
             let mut set_ids = Vec::new();
             if let Some(t) = type_of.get(&e.entity_id)

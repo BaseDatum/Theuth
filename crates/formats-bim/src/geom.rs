@@ -19,7 +19,6 @@ pub struct WorldMesh {
 
 pub struct Geometry {
     pub meshes: Vec<WorldMesh>,
-    pub coordinate_space: String,
 }
 
 impl Geometry {
@@ -35,12 +34,16 @@ impl Geometry {
                 let o = m.origin;
                 let positions = m
                     .positions
-                    .chunks_exact(3)
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
                     .map(|c| to_world([o[0] + c[0] as f64, o[1] + c[1] as f64, o[2] + c[2] as f64]))
                     .collect();
                 let normals = m
                     .normals
-                    .chunks_exact(3)
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
                     .map(|c| {
                         let d = dir([c[0] as f64, c[1] as f64, c[2] as f64]);
                         [d[0] as f32, d[1] as f32, d[2] as f32]
@@ -58,7 +61,7 @@ impl Geometry {
                 }
             })
             .collect();
-        Self { meshes, coordinate_space: format!("{:?}", r.mesh_coordinate_space) }
+        Self { meshes }
     }
 
     /// World bounding box per element express id.
@@ -95,9 +98,9 @@ impl Bbox {
         Self { min: [f64::INFINITY; 3], max: [f64::NEG_INFINITY; 3] }
     }
     pub fn add(&mut self, p: [f64; 3]) {
-        for i in 0..3 {
-            self.min[i] = self.min[i].min(p[i]);
-            self.max[i] = self.max[i].max(p[i]);
+        for ((lo, hi), v) in self.min.iter_mut().zip(self.max.iter_mut()).zip(p) {
+            *lo = lo.min(v);
+            *hi = hi.max(v);
         }
     }
     pub fn union(&self, o: &Bbox) -> Bbox {
@@ -177,6 +180,8 @@ pub fn class_color(class: &str) -> [f32; 4] {
         [0.62, 0.82, 0.96]
     } else if c.starts_with("openingelement") {
         [0.95, 0.40, 0.40]
+    } else if c.starts_with("buildingelementproxy") {
+        [0.80, 0.76, 0.70]
     } else if c.starts_with("alignment") || c.starts_with("annotation") || c.starts_with("grid") {
         [0.25, 0.25, 0.25]
     } else {
@@ -184,7 +189,7 @@ pub fn class_color(class: &str) -> [f32; 4] {
         for b in c.bytes() {
             h = (h ^ b as u32).wrapping_mul(16777619);
         }
-        hsv((h % 360) as f32, 0.45, 0.80)
+        hsv((h % 360) as f32, 0.32, 0.78)
     };
     [rgb[0], rgb[1], rgb[2], 1.0]
 }
