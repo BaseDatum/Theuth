@@ -374,10 +374,8 @@ async fn run(reg: Arc<Registry>, req: Request, cx: &ToolCx) -> ToolOutput {
     if !path.is_absolute() {
         return ToolOutput::err(format!("{tool}: `path` must be absolute, got {}", path.display()));
     }
-    if let Some(b) = &req.b {
-        if !b.is_absolute() {
-            return ToolOutput::err(format!("{tool}: `b` must be absolute, got {}", b.display()));
-        }
+    if let Some(b) = req.b.as_ref().filter(|b| !b.is_absolute()) {
+        return ToolOutput::err(format!("{tool}: `b` must be absolute, got {}", b.display()));
     }
     let secs = req.common.timeout_secs.unwrap_or(DEFAULT_TIMEOUT_SECS).clamp(1, MAX_TIMEOUT_SECS);
     let timeout = Duration::from_secs(secs);

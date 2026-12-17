@@ -181,8 +181,21 @@ pub fn bounds(meshes: &[Mesh]) -> ([f32; 3], [f32; 3]) {
 }
 
 /// CPU rasteriser (z-buffer, flat/lambert shading, outlines optional). view: "iso" | "top" | "front" | "right".
+/// Two-sided: winding is ignored (no backface culling) and faces are lit with |N·L|.
 pub fn render_png(meshes: &[Mesh], out: &Path, view: &str, width_px: u32) -> Result<(), FmtError> {
-    crate::raster::render_meshes(meshes, out, view, width_px)
+    render_png_framed(meshes, out, view, width_px, None)
+}
+
+/// [`render_png`] framing the world box `bounds` (min, max) instead of the meshes' own extent: give two renders
+/// the same box for a before/after pair at one scale, or a robust box to keep outliers out of the frame.
+pub fn render_png_framed(
+    meshes: &[Mesh],
+    out: &Path,
+    view: &str,
+    width_px: u32,
+    bounds: Option<([f32; 3], [f32; 3])>,
+) -> Result<(), FmtError> {
+    crate::raster::render_meshes(meshes, out, view, width_px, bounds)
 }
 
 /// Point splats; colours optional (else by height). Decimate internally above ~4M points.
@@ -193,7 +206,20 @@ pub fn render_points_png(
     view: &str,
     width_px: u32,
 ) -> Result<(), FmtError> {
-    crate::raster::render_points(points, colors, out, view, width_px)
+    render_points_png_framed(points, colors, out, view, width_px, None)
+}
+
+/// [`render_points_png`] framing the world box `bounds` (min, max) instead of the cloud's extent; the default
+/// height colormap then spans `bounds`' Z range, so framed renders of two clouds use the same colours.
+pub fn render_points_png_framed(
+    points: &[[f32; 3]],
+    colors: Option<&[[u8; 3]]>,
+    out: &Path,
+    view: &str,
+    width_px: u32,
+    bounds: Option<([f32; 3], [f32; 3])>,
+) -> Result<(), FmtError> {
+    crate::raster::render_points(points, colors, out, view, width_px, bounds)
 }
 
 pub(crate) fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
