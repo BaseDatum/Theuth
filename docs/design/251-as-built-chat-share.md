@@ -58,8 +58,8 @@ All three are listed in the `shares` tool group in `crates/tools/src/builtins.rs
 
 `http.rs` is not built yet. The engine exposes what it will call:
 
-- `Engine::api_open(token, ip)` → `200 {share, mode, key, title, expires_ms}` or `404 {"error":"gone"}`
-  for unknown, ended, expired and locked alike.
+- `Engine::api_open(token, ip)` → `200 {share, mode, key, title, expires_ms}`, `404 {"error":"gone"}`
+  for unknown, malformed, ended and expired alike, or `429 {"error":"locked"}` for a locked share.
 - `Engine::api_join(token, key, name, ip)` → `200 {grant, guest, expires_ms}`,
   `401 {"error":"bad_key","left":k}`, `429 {"error":"locked"|"rate_limited"|"busy","retry_ms"}`,
   `400 {"error":"bad_name"}`, `404 gone`.
@@ -148,13 +148,13 @@ contract §5 are not in the agent yet.
 | T6 | CSRF / cross-site WS | no ambient credential (grant in body / first frame); Origin + `Sec-Fetch-Site` checks planned | `chat_mount.rs::chat_mount_headers` (planned `cross_origin_post_403`, `cross_origin_ws_403`) | pending: `http.rs` |
 | T7 | Token leakage | token in fragment; scrubber strips token and grants; UI drops fragment | `redaction.rs::token_and_grant_stripped`, UI `token_never_leaves_the_fragment`; planned `no_token_in_logs`, `referrer_policy_header` | scrub + UI covered; headers/logs pending: `http.rs` |
 | T8 | Revocation lag / grant replay | share token cancelled → sockets close; grants dropped; every frame re-checks live state; sweeper for expiry | `e2e.rs::revoke_closes_socket_within_1s`, `e2e.rs::expiry_closes_socket_within_1s` | covered |
-| T9 | Guest calls other RPC | no jsonrpsee on the chat host; five-frame `deny_unknown_fields` allowlist; 3 refusals → 4400; hello-first | `e2e.rs::guest_cannot_call_other_rpc`, `allowlist_fuzz.rs::allowlist_fuzz_arbitrary_json`, `allowlist_fuzz_binary_and_oversized`, `allowlist_fuzz_before_hello`, UI `guest_bundle_never_imports_rpc_bindings` | covered |
+| T9 | Guest calls other RPC | no jsonrpsee on the chat host; five-frame `deny_unknown_fields` allowlist; 3 refusals → 4400; hello-first | `e2e.rs::guest_cannot_call_other_rpc`, `allowlist_fuzz.rs::allowlist_fuzz_arbitrary_json`, `allowlist_fuzz_binary_and_oversized`, `allowlist_fuzz_before_hello`, UI `guest_bundle_never_imports_rpc_bindings` | covered except one finding: `{"t":"ping",<extra fields>}` is answered `pong` (serde ignores `deny_unknown_fields` on the unit variant), so `guest_cannot_call_other_rpc` fails |
 | T10 | Interact used to run tools | observe refuses `send`; ceiling carried in `GuestMessage`; send rate and queue caps | `e2e.rs::observe_cannot_send`, `limits.rs::send_rate_and_queue_caps`, `e2e.rs::ceiling_holds`, `e2e.rs::guest_turn_approval_goes_to_owner`, UI `approval_renders_as_waiting_card` | socket side covered; ceiling/deny set/approval routing pending: `agent::GuestInput`, `SetTurnDeny` |
 | T11 | Prompt injection by guests | wrapper + `neutralise_delimiters` planned | `e2e.rs::interact_send_is_attributed` | pending: `agent::GuestInput` (send bails) |
 | T12 | Secret exfiltration via view | scrubber on every string; secret tool cards redacted; whole-text redaction across deltas; reasoning dropped; approval args never sent; no `secrets.events` | `e2e.rs::secret_cards_and_values_redacted`, `redaction.rs::secret_value_in_tool_output_not_in_guest_frames`, `secret_show_card_redacted`, `split_secret_across_deltas_redacted`, `reasoning_never_projected`, `approval_args_never_sent` | covered |
 | T13 | DoS | socket caps 20/4/200, frame 20/s burst 40, `MAX_IN`, `MAX_OUT`, `OUT_QUEUE`, `PAGE_MAX`, argon2 semaphore + queue | `limits.rs::socket_caps_enforced`, `frame_flood_closes_4429`, `send_rate_and_queue_caps`, `name_rules` | covered |
 | T14 | File exfiltration via `/c/f` | handles only for projected files; canonical re-check; attachment for non-images | planned `file_handle_only_for_projected_files`, `path_traversal_refused` | pending: `http.rs` route (engine `files.rs` has unit tests only) |
-| T15 | Agent shares without owner | `chat_share` HUMAN_ONLY + Destructive + APPROVAL_PREVIEW; `Consent::of_call()` required; key never returned | planned `chat_share_tool_without_consent_refused` | pending: no lane-5 test; `chat_share` not in `DENIED_GUARDED_TOOLS` |
+| T15 | Agent shares without owner | `chat_share` HUMAN_ONLY + Destructive + APPROVAL_PREVIEW; `Consent::of_call()` required; in `DENIED_GUARDED_TOOLS` (`guard_gate.rs`) and the `approval_explain` invariant; key never returned | lane 1 unit tests in `tools`/`agent`; planned `chat_share_tool_without_consent_refused` | no lane-5 test (needs a running tool registry) |
 | T16 | Switch off / Stop all | `on_stopped` → `end_all` closes sockets; creation re-runs `precheck` | `e2e.rs::switch_off_ends_chat_shares`, `chat_mount.rs::stop_all_drops_chat_sockets`, `chat_mount.rs::share_publish_refuses_chat_label` | engine covered; mount path pending: no `ChatHandler` installed |
 | T17 | Cookie scoping | no cookies issued by chatshare; `Source::Chat` dispatches before the share gate | `chat_mount.rs::chat_mount_headers` (planned `no_set_cookie_on_chat_host`) | pending: `http.rs` |
 
@@ -164,8 +164,8 @@ contract §5 are not in the agent yet.
   Origin/`Sec-Fetch-Site` checks, no `/c/f` route, no guest bundle served.
 - No `ChatHandler` installed and the plugin uses `NoMount`: `chat_share_create` refuses with
   "needs the share edge's chat host". The edge mount is untestable end to end.
-- `turns::AgentSessions::send` bails: no `agent::GuestInput`, wrapper, attribution
-  (`PeerOrigin.guest`), turn cap, `SetTurnDeny`, `requested_by` on approvals, or double refusal.
+- `turns::AgentSessions::send` bails: no `agent::GuestInput`, wrapper or capped guest turn yet.
+  `PeerOrigin.guest` / `agent::ChatGuest` and `tools::SetTurnDeny` exist; `ApprovalRequested` has no
+  `requested_by` field yet, and the `double` refusal is not in.
 - No per-share queue cap of 10 (only `GUEST_QUEUE = 3` per socket).
 - `hello.after` accepted and ignored; resumed guests re-read history.
-- `chat_share` is not in `DENIED_GUARDED_TOOLS`.
