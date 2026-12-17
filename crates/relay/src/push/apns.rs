@@ -22,13 +22,73 @@ const JWT_TTL: Duration = Duration::from_secs(50 * 60);
 /// Per-request timeout.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// APNs sender holding one team `.p8` key and serving one or more bundle topics.
-pub struct Apns {
-    http: reqwest::Client,
+/// ES256 provider JWT signer and cache for one APNs `.p8` key.
+struct ApnsAuth {
     team: String,
     kid: String,
     key: EcdsaKeyPair,
     jwt: Mutex<Option<(Instant, String)>>,
+}
+
+impl ApnsAuth {
+    fn new(pem: &str, kid: String, team: String) -> anyhow::Result<Self> {
+        let (label, der) = decode_pem(pem).context("decoding APNs .p8 PEM")?;
+        if label != "PRIVATE KEY" {
+            bail!("APNs key must be a PKCS#8 PRIVATE KEY PEM, got {label:?}");
+        }
+        let key = EcdsaKeyPair::from_pkcs8(&signature::ECDSA_P256_SHA256_FIXED_SIGNING, &der)
+            .map_err(|e| anyhow::anyhow!("invalid APNs P-256 PKCS#8 key: {e:?}"))?;
+        Ok(Self {
+            team,
+            kid,
+            key,
+            jwt: Mutex::new(None),
+        })
+    }
+
+    fn mint_jwt_at(&self, iat: u64) -> anyhow::Result<String> {
+        let header = json!({ "alg": "ES256", "kid": self.kid }).to_string();
+        let claims = json!({ "iss": self.team, "iat": iat }).to_string();
+        let signing_input = format!(
+            "{}.{}",
+            b64url_encode(header.as_bytes()),
+            b64url_encode(claims.as_bytes())
+        );
+        let rng = SystemRandom::new();
+        let sig = self
+            .key
+            .sign(&rng, signing_input.as_bytes())
+            .map_err(|_| anyhow::anyhow!("APNs ES256 signing failed"))?;
+        Ok(format!("{signing_input}.{}", b64url_encode(sig.as_ref())))
+    }
+
+    fn jwt(&self) -> anyhow::Result<String> {
+        let mut guard = self.jwt.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        if let Some((issued_at, token)) = guard.as_ref()
+            && now.duration_since(*issued_at) < JWT_TTL
+        {
+            return Ok(token.clone());
+        }
+        let fresh = self.mint_jwt_at(unix_now())?;
+        *guard = Some((now, fresh.clone()));
+        Ok(fresh)
+    }
+
+    fn invalidate_jwt(&self, used_jwt: &str) {
+        let mut guard = self.jwt.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.as_ref().is_some_and(|(_, cur)| cur == used_jwt) {
+            *guard = None;
+        }
+    }
+}
+
+/// APNs sender holding a team `.p8` key (plus an optional separate sandbox `.p8` key) and serving
+/// one or more bundle topics for both `alert` and `widgets` push types.
+pub struct Apns {
+    http: reqwest::Client,
+    prod_auth: ApnsAuth,
+    sandbox_auth: Option<ApnsAuth>,
     prod_base: String,
     sandbox_base: String,
 }
@@ -46,12 +106,7 @@ impl Apns {
         team: String,
         host_override: Option<String>,
     ) -> anyhow::Result<Self> {
-        let (label, der) = decode_pem(pem).context("decoding APNs .p8 PEM")?;
-        if label != "PRIVATE KEY" {
-            bail!("APNs key must be a PKCS#8 PRIVATE KEY PEM, got {label:?}");
-        }
-        let key = EcdsaKeyPair::from_pkcs8(&signature::ECDSA_P256_SHA256_FIXED_SIGNING, &der)
-            .map_err(|e| anyhow::anyhow!("invalid APNs P-256 PKCS#8 key: {e:?}"))?;
+        let prod_auth = ApnsAuth::new(pem, kid, team)?;
 
         if rustls::crypto::CryptoProvider::get_default().is_none() {
             let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
@@ -72,13 +127,23 @@ impl Apns {
 
         Ok(Self {
             http,
-            team,
-            kid,
-            key,
-            jwt: Mutex::new(None),
+            prod_auth,
+            sandbox_auth: None,
             prod_base,
             sandbox_base,
         })
+    }
+
+    /// Attach a dedicated sandbox APNs `.p8` key (used when `rec.sandbox()` is true and the
+    /// primary `.p8` key is scoped to production only).
+    pub fn with_sandbox_credentials(
+        mut self,
+        pem: &str,
+        kid: String,
+        team: String,
+    ) -> anyhow::Result<Self> {
+        self.sandbox_auth = Some(ApnsAuth::new(pem, kid, team)?);
+        Ok(self)
     }
 
     /// Construct with separate production and sandbox base URLs (tests only).
@@ -96,79 +161,85 @@ impl Apns {
         Ok(s)
     }
 
-    /// Mint a fresh ES256 JWT for the given `iat` Unix timestamp.
+    /// Mint a fresh ES256 JWT for the given `iat` Unix timestamp using the primary credentials.
+    #[cfg(test)]
     pub fn mint_jwt_at(&self, iat: u64) -> anyhow::Result<String> {
-        let header = json!({ "alg": "ES256", "kid": self.kid }).to_string();
-        let claims = json!({ "iss": self.team, "iat": iat }).to_string();
-        let signing_input = format!(
-            "{}.{}",
-            b64url_encode(header.as_bytes()),
-            b64url_encode(claims.as_bytes())
-        );
-        let rng = SystemRandom::new();
-        let sig = self
-            .key
-            .sign(&rng, signing_input.as_bytes())
-            .map_err(|_| anyhow::anyhow!("APNs ES256 signing failed"))?;
-        Ok(format!("{signing_input}.{}", b64url_encode(sig.as_ref())))
+        self.prod_auth.mint_jwt_at(iat)
     }
 
-    /// Return a cached ES256 JWT, minting a new one if absent or older than 50 minutes.
+    /// Return a cached ES256 JWT for the primary credentials, minting a new one if absent or older
+    /// than 50 minutes.
+    #[cfg(test)]
     pub fn jwt(&self) -> anyhow::Result<String> {
-        let mut guard = self.jwt.lock().unwrap_or_else(|e| e.into_inner());
-        let now = Instant::now();
-        if let Some((issued_at, token)) = guard.as_ref()
-            && now.duration_since(*issued_at) < JWT_TTL
-        {
-            return Ok(token.clone());
-        }
-        let fresh = self.mint_jwt_at(unix_now())?;
-        *guard = Some((now, fresh.clone()));
-        Ok(fresh)
+        self.prod_auth.jwt()
     }
 
-    /// Invalidate the cached JWT once if it still matches `used_jwt`.
+    /// Invalidate the primary cached JWT once if it still matches `used_jwt`.
+    #[cfg(test)]
     fn invalidate_jwt(&self, used_jwt: &str) {
-        let mut guard = self.jwt.lock().unwrap_or_else(|e| e.into_inner());
-        if guard.as_ref().is_some_and(|(_, cur)| cur == used_jwt) {
-            *guard = None;
+        self.prod_auth.invalidate_jwt(used_jwt);
+    }
+
+    fn auth_for(&self, sandbox: bool) -> &ApnsAuth {
+        if sandbox {
+            self.sandbox_auth.as_ref().unwrap_or(&self.prod_auth)
+        } else {
+            &self.prod_auth
         }
     }
 
-    /// Send one validated APNs push record and map the provider answer per contract §3.4.
+    /// Send one validated APNs push record (alert or WidgetKit) and map the provider answer per contract §3.4.
     pub async fn send(&self, rec: &Record) -> SendOutcome {
-        let jwt = match self.jwt() {
+        let sandbox = rec.sandbox();
+        let auth = self.auth_for(sandbox);
+        let jwt = match auth.jwt() {
             Ok(j) => j,
             Err(e) => {
-                tracing::error!(err = %e, "apns: failed to mint provider JWT");
+                tracing::error!(err = %e, sandbox, "apns: failed to mint provider JWT");
                 return SendOutcome::ProviderError;
             }
         };
-        let base = if rec.sandbox() {
+        let base = if sandbox {
             &self.sandbox_base
         } else {
             &self.prod_base
         };
         let url = format!("{base}/3/device/{}", rec.apns_token_hex());
         let expiration = unix_now().saturating_add(3600).to_string();
-        let payload = json!({
-            "aps": {
-                "alert": {
-                    "title": NOTIFICATION_TITLE,
-                    "body": rec.body_text(),
-                },
-                "sound": "default",
-                "thread-id": NOTIFICATION_TITLE,
-            }
-        });
+        let topic = rec.apns_topic();
+        let push_type = rec.apns_push_type();
+        let (priority, payload) = if rec.is_widget() {
+            (
+                "5",
+                json!({
+                    "aps": {
+                        "content-changed": true,
+                    }
+                }),
+            )
+        } else {
+            (
+                "10",
+                json!({
+                    "aps": {
+                        "alert": {
+                            "title": NOTIFICATION_TITLE,
+                            "body": rec.body_text(),
+                        },
+                        "sound": "default",
+                        "thread-id": NOTIFICATION_TITLE,
+                    }
+                }),
+            )
+        };
 
         let res = self
             .http
             .post(&url)
             .header("authorization", format!("bearer {jwt}"))
-            .header("apns-topic", &rec.app)
-            .header("apns-push-type", "alert")
-            .header("apns-priority", "10")
+            .header("apns-topic", &topic)
+            .header("apns-push-type", push_type)
+            .header("apns-priority", priority)
             .header("apns-expiration", expiration)
             .header("apns-collapse-id", rec.collapse_id())
             .json(&payload)
@@ -180,7 +251,8 @@ impl Apns {
             Err(e) => {
                 tracing::warn!(
                     err = %e.without_url(),
-                    app = %rec.app,
+                    app = %topic,
+                    push_type,
                     tok = %rec.token_log_prefix(),
                     "apns: request failed"
                 );
@@ -214,7 +286,7 @@ impl Apns {
             }
             (429, _) => SendOutcome::RateLimited,
             (403, "ExpiredProviderToken") => {
-                self.invalidate_jwt(&jwt);
+                auth.invalidate_jwt(&jwt);
                 tracing::error!(
                     status,
                     reason = reason_str,
@@ -226,6 +298,8 @@ impl Apns {
                 tracing::error!(
                     status,
                     reason = reason_str,
+                    sandbox,
+                    push_type,
                     "apns: provider credential rejected"
                 );
                 SendOutcome::ProviderError
@@ -234,7 +308,8 @@ impl Apns {
                 tracing::warn!(
                     status,
                     reason = reason_str,
-                    app = %rec.app,
+                    app = %topic,
+                    push_type,
                     tok = %rec.token_log_prefix(),
                     "apns: provider error"
                 );
@@ -257,7 +332,9 @@ pub(crate) mod tests {
     use tokio::sync::Mutex as AsyncMutex;
 
     use super::*;
-    use crate::record::{EVENT_NEEDS_YOU, EVENT_RESPONSE_READY, FAMILY_APNS, FLAG_APNS_SANDBOX};
+    use crate::record::{
+        EVENT_NEEDS_YOU, EVENT_RESPONSE_READY, EVENT_WIDGET_RELOAD, FAMILY_APNS, FLAG_APNS_SANDBOX,
+    };
 
     pub(crate) fn gen_test_p256_pem() -> (String, Vec<u8>) {
         let kp = EcdsaKeyPair::generate(&signature::ECDSA_P256_SHA256_FIXED_SIGNING).unwrap();
@@ -308,7 +385,7 @@ pub(crate) mod tests {
         let j2 = apns.jwt().unwrap();
         assert_eq!(j1, j2);
         apns.invalidate_jwt(&j1);
-        assert!(apns.jwt.lock().unwrap().is_none());
+        assert!(apns.prod_auth.jwt.lock().unwrap().is_none());
     }
 
     #[tokio::test]
@@ -452,7 +529,7 @@ pub(crate) mod tests {
             assert_eq!(got, expected, "status={status} body={body}");
             if body.contains("ExpiredProviderToken") {
                 assert!(
-                    apns.jwt.lock().unwrap().is_none(),
+                    apns.prod_auth.jwt.lock().unwrap().is_none(),
                     "ExpiredProviderToken must invalidate cached JWT"
                 );
             }
@@ -526,5 +603,141 @@ pub(crate) mod tests {
         assert_eq!(apns.send(&rec_sand).await, SendOutcome::Sent);
         assert_eq!(prod_hits.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert_eq!(sand_hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn widget_push_sets_widgets_headers_topic_body_and_sandbox_key() {
+        #[derive(Default)]
+        struct Capture {
+            path: String,
+            headers: HeaderMap,
+            body: serde_json::Value,
+        }
+
+        async fn spawn_mock() -> (String, Arc<AsyncMutex<Capture>>) {
+            let cap = Arc::new(AsyncMutex::new(Capture::default()));
+            let c = cap.clone();
+            let router = Router::new().route(
+                "/3/device/{tok}",
+                post(
+                    move |Path(tok): Path<String>, headers: HeaderMap, body: axum::body::Bytes| {
+                        let c = c.clone();
+                        async move {
+                            let mut g = c.lock().await;
+                            g.path = tok;
+                            g.headers = headers;
+                            g.body = serde_json::from_slice(&body).unwrap_or_default();
+                            StatusCode::OK
+                        }
+                    },
+                ),
+            );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tokio::spawn(async move { axum::serve(listener, router).await });
+            (format!("http://{addr}"), cap)
+        }
+
+        let (prod_url, prod_cap) = spawn_mock().await;
+        let (sand_url, sand_cap) = spawn_mock().await;
+
+        let (prod_pem, prod_pub) = gen_test_p256_pem();
+        let (sand_pem, sand_pub) = gen_test_p256_pem();
+        let apns = Apns::with_hosts(
+            &prod_pem,
+            "PRODKEY123".into(),
+            "8H548FVL95".into(),
+            prod_url,
+            sand_url,
+        )
+        .unwrap()
+        .with_sandbox_credentials(&sand_pem, "SANDKEY456".into(), "8H548FVL95".into())
+        .unwrap();
+
+        let prod_widget = Record {
+            event: EVENT_WIDGET_RELOAD,
+            family: FAMILY_APNS,
+            flags: 0,
+            app: "io.theuth.ios".into(),
+            token: vec![0x42; 64],
+        };
+        assert_eq!(apns.send(&prod_widget).await, SendOutcome::Sent);
+        {
+            let g = prod_cap.lock().await;
+            assert_eq!(g.path, "42".repeat(64));
+            assert_eq!(g.headers.get("apns-push-type").unwrap(), "widgets");
+            assert_eq!(
+                g.headers.get("apns-topic").unwrap(),
+                "io.theuth.ios.push-type.widgets"
+            );
+            assert_eq!(g.headers.get("apns-priority").unwrap(), "5");
+            assert_eq!(g.headers.get("apns-collapse-id").unwrap(), "w");
+            assert_eq!(g.body, json!({ "aps": { "content-changed": true } }));
+            // Verify JWT signed with production key & kid.
+            let bearer = g
+                .headers
+                .get("authorization")
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .strip_prefix("bearer ")
+                .unwrap();
+            let parts: Vec<&str> = bearer.split('.').collect();
+            let hdr: serde_json::Value = serde_json::from_slice(
+                &base64::engine::general_purpose::URL_SAFE_NO_PAD
+                    .decode(parts[0])
+                    .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(hdr["kid"], "PRODKEY123");
+            let sig = base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .decode(parts[2])
+                .unwrap();
+            UnparsedPublicKey::new(&signature::ECDSA_P256_SHA256_FIXED, &prod_pub)
+                .verify(format!("{}.{}", parts[0], parts[1]).as_bytes(), &sig)
+                .unwrap();
+        }
+
+        let sand_widget = Record {
+            event: EVENT_WIDGET_RELOAD,
+            family: FAMILY_APNS,
+            flags: FLAG_APNS_SANDBOX,
+            app: "io.theuth.ios".into(),
+            token: vec![0x99; 48],
+        };
+        assert_eq!(apns.send(&sand_widget).await, SendOutcome::Sent);
+        {
+            let g = sand_cap.lock().await;
+            assert_eq!(g.path, "99".repeat(48));
+            assert_eq!(g.headers.get("apns-push-type").unwrap(), "widgets");
+            assert_eq!(
+                g.headers.get("apns-topic").unwrap(),
+                "io.theuth.ios.push-type.widgets"
+            );
+            assert_eq!(g.body, json!({ "aps": { "content-changed": true } }));
+            // Verify JWT signed with sandbox key & kid.
+            let bearer = g
+                .headers
+                .get("authorization")
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .strip_prefix("bearer ")
+                .unwrap();
+            let parts: Vec<&str> = bearer.split('.').collect();
+            let hdr: serde_json::Value = serde_json::from_slice(
+                &base64::engine::general_purpose::URL_SAFE_NO_PAD
+                    .decode(parts[0])
+                    .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(hdr["kid"], "SANDKEY456");
+            let sig = base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .decode(parts[2])
+                .unwrap();
+            UnparsedPublicKey::new(&signature::ECDSA_P256_SHA256_FIXED, &sand_pub)
+                .verify(format!("{}.{}", parts[0], parts[1]).as_bytes(), &sig)
+                .unwrap();
+        }
     }
 }

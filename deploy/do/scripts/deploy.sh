@@ -15,9 +15,13 @@
 #                                                  Passed through by render_env like every .env.example key.
 #   THEUTH_RELAY_APNS_KEY_FILE                     optional: local path to Apple APNs .p8 key, streamed to
 #                                                  /srv/theuth/secrets/relay/apns.p8 (0400, 65532:65532)
+#   THEUTH_RELAY_APNS_SANDBOX_KEY_FILE             optional: local path to separate APNs sandbox .p8 key (for dev
+#                                                  builds when the primary key is production-only), streamed to
+#                                                  /srv/theuth/secrets/relay/apns-sandbox.p8 (0400, 65532:65532)
 #   THEUTH_RELAY_FCM_CREDENTIALS_FILE              optional: local path to Firebase service-account JSON, streamed to
 #                                                  /srv/theuth/secrets/relay/fcm.json (0400, 65532:65532)
 #   THEUTH_RELAY_APNS_KEY_ID, THEUTH_RELAY_APNS_TEAM, THEUTH_RELAY_APNS_TOPICS,
+#   THEUTH_RELAY_APNS_SANDBOX_KEY_ID, THEUTH_RELAY_APNS_SANDBOX_TEAM,
 #   THEUTH_RELAY_FCM_PACKAGES, THEUTH_RELAY_PUSH_KEY
 #                                                  optional: push config passed through by render_env (docs/push-setup.md)
 # Non-secret pins (RELAY_IMAGE, …) default to deploy/do/host/.env.example; the same names in the environment win.
@@ -89,6 +93,14 @@ if [[ -n "${THEUTH_RELAY_APNS_KEY_FILE:-}" ]]; then
     { echo "unreadable or empty THEUTH_RELAY_APNS_KEY_FILE: $THEUTH_RELAY_APNS_KEY_FILE" >&2; exit 1; }
   echo "==> writing /srv/theuth/secrets/relay/apns.p8 (contents not shown)"
   remote 'umask 077; f=/srv/theuth/secrets/relay/apns.p8; cat >"$f.tmp" && chown 65532:65532 "$f.tmp" && chmod 0400 "$f.tmp" && mv "$f.tmp" "$f"' <"$THEUTH_RELAY_APNS_KEY_FILE"
+  relay_secrets_updated=true
+fi
+
+if [[ -n "${THEUTH_RELAY_APNS_SANDBOX_KEY_FILE:-}" ]]; then
+  [[ -r "$THEUTH_RELAY_APNS_SANDBOX_KEY_FILE" && -s "$THEUTH_RELAY_APNS_SANDBOX_KEY_FILE" ]] ||
+    { echo "unreadable or empty THEUTH_RELAY_APNS_SANDBOX_KEY_FILE: $THEUTH_RELAY_APNS_SANDBOX_KEY_FILE" >&2; exit 1; }
+  echo "==> writing /srv/theuth/secrets/relay/apns-sandbox.p8 (contents not shown)"
+  remote 'umask 077; f=/srv/theuth/secrets/relay/apns-sandbox.p8; cat >"$f.tmp" && chown 65532:65532 "$f.tmp" && chmod 0400 "$f.tmp" && mv "$f.tmp" "$f"' <"$THEUTH_RELAY_APNS_SANDBOX_KEY_FILE"
   relay_secrets_updated=true
 fi
 

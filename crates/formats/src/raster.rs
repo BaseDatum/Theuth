@@ -115,7 +115,27 @@ struct Band<'a> {
     nrm: &'a mut [[i8; 3]],
 }
 
-pub(crate) fn render_meshes(meshes: &[Mesh], out: &Path, view: &str, width_px: u32) -> Result<(), FmtError> {
+/// A world-space box to frame instead of the data's own extent.
+pub(crate) type Frame = Option<([f32; 3], [f32; 3])>;
+
+/// The projected 2D extent of `frame`'s eight corners.
+fn frame_extent(cam: &Cam, frame: Frame) -> Option<([f32; 2], [f32; 2])> {
+    let (a, b) = frame?;
+    if !a.iter().chain(b.iter()).all(|c| c.is_finite()) {
+        return None;
+    }
+    let mut lo = [f32::INFINITY; 2];
+    let mut hi = [f32::NEG_INFINITY; 2];
+    for i in 0..8 {
+        let p = [if i & 1 == 0 { a[0] } else { b[0] }, if i & 2 == 0 { a[1] } else { b[1] }, if i & 4 == 0 { a[2] } else { b[2] }];
+        let q = cam.project(p);
+        lo = [lo[0].min(q[0]), lo[1].min(q[1])];
+        hi = [hi[0].max(q[0]), hi[1].max(q[1])];
+    }
+    Some((lo, hi))
+}
+
+pub(crate) fn render_meshes(meshes: &[Mesh], out: &Path, view: &str, width_px: u32, frame: Frame) -> Result<(), FmtError> {
     let cam = camera(view)?;
     let light = cam.light();
 
@@ -138,6 +158,9 @@ pub(crate) fn render_meshes(meshes: &[Mesh], out: &Path, view: &str, width_px: u
                 .collect()
         })
         .collect();
+    if let Some((a, b)) = frame_extent(&cam, frame) {
+        (lo, hi) = (a, b);
+    }
     let fit = Fit::new(lo, hi, width_px)?;
     let screen: Vec<Vec<[f32; 3]>> = proj.iter().map(|v| v.iter().map(|&q| fit.px(q)).collect()).collect();
     drop(proj);
@@ -152,7 +175,7 @@ pub(crate) fn render_meshes(meshes: &[Mesh], out: &Path, view: &str, width_px: u
                         let v = normalize(v).unwrap_or([0.0, 0.0, 1.0]);
                         // Two-sided: shade the side facing the viewer.
                         let v = if dot(v, cam.f) > 0.0 { [-v[0], -v[1], -v[2]] } else { v };
-                        dot(v, light).max(0.0)
+                        dot(v, light).abs()
                     })
                     .collect()
             })
@@ -301,7 +324,7 @@ impl RasterCtx<'_> {
                     n = [-n[0], -n[1], -n[2]];
                 }
                 let qn = [(n[0] * 127.0) as i8, (n[1] * 127.0) as i8, (n[2] * 127.0) as i8];
-                let flat = dot(n, self.light).max(0.0);
+                let flat = dot(n, self.light).abs();
                 let shade = vs.map(|v| [v[ix[0]], v[ix[1]], v[ix[2]]]).unwrap_or([flat; 3]);
                 let inv = 1.0 / area;
                 let x0 = xmin.floor() as usize;
@@ -367,6 +390,7 @@ pub(crate) fn render_points(
     out: &Path,
     view: &str,
     width_px: u32,
+    frame: Frame,
 ) -> Result<(), FmtError> {
     let cam = camera(view)?;
     let colors = colors.filter(|c| c.len() == points.len());
@@ -389,10 +413,17 @@ pub(crate) fn render_points(
         }
         proj.push((q, i as u32));
     }
+    if let Some((a, b)) = frame_extent(&cam, frame) {
+        (lo, hi) = (a, b);
+    }
     let fit = Fit::new(lo, hi, width_px)?;
     heights.sort_by(f32::total_cmp);
     let pct = |f: f32| heights.get(((heights.len() as f32 - 1.0) * f) as usize).copied().unwrap_or(0.0);
-    let (z0, z1) = (pct(0.01), pct(0.99));
+    // A shared frame also fixes the height colormap, so framed renders compare like for like.
+    let (z0, z1) = match frame {
+        Some((a, b)) if a[2].is_finite() && b[2].is_finite() && b[2] > a[2] => (a[2], b[2]),
+        _ => (pct(0.01), pct(0.99)),
+    };
     let zr = (z1 - z0).max(1e-6);
 
     let (w, h) = (fit.w, fit.h);
@@ -610,6 +641,60 @@ mod tests {
         }
         let cols: Vec<[u8; 3]> = pts.iter().map(|p| [(p[0] * 2.5) as u8, 120, (p[1] * 2.5) as u8]).collect();
         render_points_png(&pts, Some(&cols), &dir.join("points-rgb.png"), "front", 600).unwrap();
+    }
+
+    fn pixels(p: &Path) -> Vec<u8> {
+        let d = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(p).unwrap()));
+        let mut r = d.read_info().unwrap();
+        let mut buf = vec![0; r.output_buffer_size().unwrap()];
+        r.next_frame(&mut buf).unwrap();
+        buf
+    }
+
+    #[test]
+    fn winding_and_normal_direction_do_not_matter() {
+        let (_t, dir) = out_dir();
+        let ok = cuboid("box", [0.0, 0.0, 0.0], [2.0, 1.0, 1.5], [0.7, 0.7, 0.7, 1.0]);
+        let mut flipped = ok.clone();
+        // Reverse every other triangle, as inconsistent IFC/STEP tessellations do.
+        for (i, t) in flipped.indices.chunks_mut(3).enumerate() {
+            if i % 2 == 0 {
+                t.swap(1, 2);
+            }
+        }
+        let (a, b) = (dir.join("wind-ok.png"), dir.join("wind-mixed.png"));
+        render_png(std::slice::from_ref(&ok), &a, "iso", 400).unwrap();
+        render_png(&[flipped], &b, "iso", 400).unwrap();
+        assert_eq!(pixels(&a), pixels(&b));
+
+        let mut inward = ok.clone();
+        inward.normals = Some(inward.positions.iter().map(|p| [1.0 - p[0], 0.5 - p[1], 0.75 - p[2]]).collect());
+        let mut outward = ok;
+        outward.normals = Some(outward.positions.iter().map(|p| [p[0] - 1.0, p[1] - 0.5, p[2] - 0.75]).collect());
+        let (c, d) = (dir.join("nrm-in.png"), dir.join("nrm-out.png"));
+        render_png(&[inward], &c, "iso", 400).unwrap();
+        render_png(&[outward], &d, "iso", 400).unwrap();
+        assert_eq!(pixels(&c), pixels(&d));
+    }
+
+    #[test]
+    fn framed_renders_share_an_extent() {
+        let (_t, dir) = out_dir();
+        let small = cuboid("s", [0.0, 0.0, 0.0], [1.0, 1.0, 1.0], [0.6, 0.6, 0.8, 1.0]);
+        let big = cuboid("b", [0.0, 0.0, 0.0], [4.0, 4.0, 1.0], [0.6, 0.6, 0.8, 1.0]);
+        let frame = Some(([0.0, 0.0, 0.0], [4.0, 4.0, 1.0]));
+        let (a, b) = (dir.join("frame-small.png"), dir.join("frame-big.png"));
+        crate::mesh::render_png_framed(&[small], &a, "top", 400, frame).unwrap();
+        crate::mesh::render_png_framed(&[big], &b, "top", 400, frame).unwrap();
+        assert_eq!(png_size(&a), png_size(&b));
+        let white = |p: &Path| pixels(p).chunks(3).filter(|c| c.iter().all(|&v| v == 255)).count();
+        // The small box covers a sixteenth of the shared frame, so most of its picture stays background.
+        assert!(white(&a) > white(&b) * 3, "{} vs {}", white(&a), white(&b));
+
+        let pts: Vec<[f32; 3]> = (0..2000).map(|i| [(i % 50) as f32 * 0.02, (i / 50) as f32 * 0.025, 0.5]).collect();
+        let p = dir.join("frame-points.png");
+        crate::mesh::render_points_png_framed(&pts, None, &p, "top", 300, frame).unwrap();
+        assert_eq!(png_size(&p).0, 300);
     }
 
     #[test]
