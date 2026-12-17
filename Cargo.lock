@@ -193,7 +193,7 @@ checksum = "415ed64958754dbe991900f3940677e6a7eefb4d7367afd70d642677b0c7d19d"
 
 [[package]]
 name = "access-rules"
-version = "2.49.0"
+version = "2.49.1"
 dependencies = [
  "dirs 7.0.0",
  "globset",
@@ -3990,7 +3990,7 @@ checksum = "ade8366b8bd5ba243f0a58f036cc0ca8a2f069cff1a2351ef1cac6b083e16fc0"
 
 [[package]]
 name = "cad"
-version = "2.49.0"
+version = "2.49.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3999,6 +3999,7 @@ dependencies = [
  "futures",
  "kameo",
  "maiyulao-cad",
+ "mimalloc",
  "runtime",
  "serde",
  "serde_json",
@@ -7014,7 +7015,7 @@ dependencies = [
 
 [[package]]
 name = "desktop"
-version = "2.49.0"
+version = "2.49.1"
 dependencies = [
  "agent",
  "anstream",
@@ -8155,7 +8156,7 @@ dependencies = [
 
 [[package]]
 name = "environments"
-version = "2.49.0"
+version = "2.49.1"
 dependencies = [
  "access-rules",
  "agent",
@@ -9008,7 +9009,7 @@ dependencies = [
 
 [[package]]
 name = "formats"
-version = "2.49.0"
+version = "2.49.1"
 dependencies = [
  "csv",
  "png",
@@ -9069,7 +9070,7 @@ dependencies = [
 
 [[package]]
 name = "formats-diagram"
-version = "2.49.0"
+version = "2.49.1"
 dependencies = [
  "d2-rs-core",
  "d2-rs-language",
@@ -9102,7 +9103,7 @@ dependencies = [
 
 [[package]]
 name = "formats-eda"
-version = "2.49.0"
+version = "2.49.1"
 dependencies = [
  "formats",
  "roxmltree 0.21.2",
@@ -9137,7 +9138,7 @@ dependencies = [
 
 [[package]]
 name = "formats-gis"
-version = "2.49.0"
+version = "2.49.1"
 dependencies = [
  "base64 0.22.1",
  "dbase",
@@ -9170,7 +9171,7 @@ dependencies = [
 
 [[package]]
 name = "formats-mech"
-version = "2.49.0"
+version = "2.49.1"
 dependencies = [
  "base64 0.23.1",
  "flate2",
@@ -9188,7 +9189,7 @@ dependencies = [
 
 [[package]]
 name = "formats-msmisc"
-version = "2.49.0"
+version = "2.49.1"
 dependencies = [
  "emf-core",
  "flate2",
@@ -9213,7 +9214,7 @@ dependencies = [
 
 [[package]]
 name = "formats-office"
-version = "2.49.0"
+version = "2.49.1"
 dependencies = [
  "base64 0.23.1",
  "calamine",
@@ -9233,7 +9234,7 @@ dependencies = [
 
 [[package]]
 name = "formats-pcf"
-version = "2.49.0"
+version = "2.49.1"
 dependencies = [
  "formats",
  "png",
@@ -9268,7 +9269,7 @@ dependencies = [
 
 [[package]]
 name = "formats-pointcloud"
-version = "2.49.0"
+version = "2.49.1"
 dependencies = [
  "e57",
  "formats",
@@ -9293,7 +9294,7 @@ dependencies = [
 
 [[package]]
 name = "formats-sched"
-version = "2.49.0"
+version = "2.49.1"
 dependencies = [
  "chrono",
  "formats",
@@ -9355,7 +9356,7 @@ dependencies = [
 
 [[package]]
 name = "formats-tools"
-version = "2.49.0"
+version = "2.49.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -11744,7 +11745,7 @@ dependencies = [
 
 [[package]]
 name = "guard"
-version = "2.49.0"
+version = "2.49.1"
 dependencies = [
  "access-rules",
  "anyhow",
@@ -16256,7 +16257,7 @@ dependencies = [
 
 [[package]]
 name = "m365"
-version = "2.49.0"
+version = "2.49.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -16358,7 +16359,7 @@ checksum = "fc04a4c58212d57930a24bf47d3fa87485264a3a054e9c10e042eb373573ad3c"
 
 [[package]]
 name = "mail"
-version = "2.49.0"
+version = "2.49.1"
 dependencies = [
  "agent",
  "anyhow",
@@ -17698,9 +17699,9 @@ dependencies = [
 
 [[package]]
 name = "mimalloc"
-version = "0.1.52"
+version = "0.1.51"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2d4139bb28d14ad1facf21d5eb8825051b326e172d216b39f6d31df53cc97862"
+checksum = "ebca48a43116bc25f18a61360f1be98412f50cc218f5e52c823086b999a4a21a"
 dependencies = [
  "libmimalloc-sys",
 ]
@@ -20325,7 +20326,7 @@ dependencies = [
 
 [[package]]
 name = "office-export"
-version = "2.49.0"
+version = "2.49.1"
 dependencies = [
  "docx-rs",
  "image",
@@ -23713,7 +23714,7 @@ dependencies = [
 
 [[package]]
 name = "relay"
-version = "2.49.0"
+version = "2.49.1"
 dependencies = [
  "anyhow",
  "aws-lc-rs",
@@ -28238,7 +28239,7 @@ dependencies = [
 
 [[package]]
 name = "svg-toolkit"
-version = "2.49.0"
+version = "2.49.1"
 dependencies = [
  "anyhow",
  "artifact",
@@ -29074,7 +29075,7 @@ dependencies = [
 
 [[package]]
 name = "tauri-plugin-call"
-version = "2.49.0"
+version = "2.49.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -29176,7 +29177,7 @@ dependencies = [
 
 [[package]]
 name = "tauri-plugin-ink"
-version = "2.49.0"
+version = "2.49.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -29228,7 +29229,7 @@ dependencies = [
 
 [[package]]
 name = "tauri-plugin-push"
-version = "2.49.0"
+version = "2.49.1"
 dependencies = [
  "block2",
  "hex",
@@ -29625,7 +29626,7 @@ dependencies = [
 
 [[package]]
 name = "theuth"
-version = "2.49.0"
+version = "2.49.1"
 dependencies = [
  "a2a",
  "agent",
@@ -29719,7 +29720,7 @@ dependencies = [
 
 [[package]]
 name = "theuth-3d"
-version = "2.49.0"
+version = "2.49.1"
 dependencies = [
  "anyhow",
  "artifact",
@@ -29753,7 +29754,7 @@ dependencies = [
 
 [[package]]
 name = "theuth-3d-spec"
-version = "2.49.0"
+version = "2.49.1"
 dependencies = [
  "schemars 1.2.3",
  "serde",
@@ -33154,7 +33155,7 @@ dependencies = [
 
 [[package]]
 name = "webhooks"
-version = "2.49.0"
+version = "2.49.1"
 dependencies = [
  "agent",
  "anyhow",
@@ -33532,7 +33533,7 @@ dependencies = [
 
 [[package]]
 name = "whatsapp"
-version = "2.49.0"
+version = "2.49.1"
 dependencies = [
  "a2a",
  "agent",

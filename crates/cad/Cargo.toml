@@ -21,6 +21,15 @@ tokio = { workspace = true }
 tracing = { workspace = true }
 uuid = { workspace = true }
 
+# maiyulao-cad's cadpeek_rs pulls `mimalloc` (features = ["extended"]). mimalloc 0.1.52 added
+# `MiMalloc::stats_json` (purpleprotocol/mimalloc_rust#161), which mixes `core::ffi::c_char` with
+# libmimalloc-sys's `cty::c_char`; cty 0.2 makes that `u8` on aarch64-pc-windows-msvc while core
+# says `i8`, so mimalloc 0.1.52 fails with E0308 there. Cap below 0.1.52 (same libmimalloc-sys,
+# same C allocator) until upstream fixes it. Cargo keeps one 0.1.x in the lockfile, so this caps
+# every target. Remove once a fixed mimalloc release exists.
+[target.'cfg(all(windows, target_arch = "aarch64"))'.dependencies]
+mimalloc = { version = ">=0.1.48, <0.1.52", default-features = false }
+
 [dev-dependencies]
 figment = { workspace = true }
 tempfile = "3"
