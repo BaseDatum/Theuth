@@ -113,16 +113,16 @@ struct Args {
     threads: Option<usize>,
 
     /// Language the text is normalized as before tokenizing: `en`, `fr`, `de`, `es`, `pt`,
-    /// `ar`, `hi`, `ko`, `pl`, `sv`, `fi`, `no`, `it`, `nl`, `ja`, `zh`, `da` or `tr`. Required:
+    /// `ar`, `hi`, `ko`, `pl`, `sv`, `fi`, `no`, `it`, `nl` or `ja`. Required:
     /// the spoken forms differ per language, so there is nothing safe to guess. `none` hands the
     /// text to the tokenizer as written, which the model reads less well.
     #[arg(long, required_unless_present = "list_voices")]
     lang: Option<String>,
 
     /// Which word rewrites run on the normalized text: `default` (numbers, currency,
-    /// dashed-digits, emails, urls, abbreviations, elongations), `all` (those and phones, times,
-    /// dates), `none`, or a comma-separated list of rule names. Has no effect with `--lang none`,
-    /// and the rules only read `en`, `fr`, `de`, `es` and `pt`.
+    /// dashed-digits, codes, emails, urls, abbreviations, elongations, local-dates), `all` (those and phones,
+    /// times, dates), `none`, or a comma-separated list of rule names. Has no effect with
+    /// `--lang none`.
     #[arg(long, default_value = "default")]
     rewrites: String,
 }

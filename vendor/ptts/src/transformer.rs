@@ -16,8 +16,40 @@ pub struct StreamingMHAState<T: WithDTypeF, B: Backend> {
     pub k_cache: Tensor<T, B>,
     /// Value cache: shape [batch_size, sequence_length, num_heads, dim_per_head]
     pub v_cache: Tensor<T, B>,
-    /// Current end position (number of tokens seen so far).
+    /// Current end position (number of tokens seen so far). With a ring, the position of the
+    /// next row, wherever its slot is.
     pub current_end: usize,
+    /// Set when the cache is a ring of slots rather than appended to, see
+    /// [`StreamingTransformer::start_ring`].
+    pub ring: Option<RingSlots>,
+}
+
+/// A flow-LM cache used as a ring: rows stay in their slots, and new rows take the slots of
+/// those dropped. Every layer's state carries one, all alike.
+#[derive(Debug, Clone)]
+pub struct RingSlots {
+    /// Which slots hold a row attention may see.
+    pub valid: Vec<bool>,
+    /// The slot the next row goes into.
+    pub write: usize,
+    /// One past the highest slot written: attention spans `0..filled`.
+    pub filled: usize,
+}
+
+impl RingSlots {
+    /// The decode step's mask over `0..filled`, the row being written included, or `None` when
+    /// it would hide nothing.
+    fn decode_mask<T: WithDTypeF, B: Backend>(&self, dev: &B) -> Result<Option<Tensor<T, B>>> {
+        let filled = self.filled.max(self.write + 1);
+        let seen = |s: usize| s == self.write || self.valid[s];
+        if (0..filled).all(seen) {
+            return Ok(None);
+        }
+        let data = (0..filled)
+            .map(|s| T::from_f32(if seen(s) { 0.0 } else { f32::NEG_INFINITY }))
+            .collect();
+        Ok(Some(Tensor::from_vec(data, (1, filled), dev)?))
+    }
 }
 
 impl<T: WithDTypeF, B: Backend> StreamingMHAState<T, B> {
@@ -32,6 +64,22 @@ impl<T: WithDTypeF, B: Backend> StreamingMHAState<T, B> {
         v: &Tensor<T, B>,
     ) -> Result<(TensorView<T, B>, TensorView<T, B>)> {
         let t = k.dim(1usize)?;
+        if let Some(ring) = self.ring.as_mut() {
+            if t != 1 {
+                xn::bail!("a ring cache takes one row at a time, not {t}")
+            }
+            if ring.valid[ring.write] {
+                xn::bail!("ring slot {} still holds a row, evict it first", ring.write)
+            }
+            self.k_cache.slice_set(k, 1usize, ring.write)?;
+            self.v_cache.slice_set(v, 1usize, ring.write)?;
+            ring.valid[ring.write] = true;
+            ring.filled = ring.filled.max(ring.write + 1);
+            self.current_end += 1;
+            let keys = self.k_cache.narrow(1, 0..ring.filled)?;
+            let values = self.v_cache.narrow(1, 0..ring.filled)?;
+            return Ok((keys, values));
+        }
 
         self.k_cache.slice_set(k, 1usize, self.current_end)?;
         self.v_cache.slice_set(v, 1usize, self.current_end)?;
@@ -128,7 +176,7 @@ impl<Q: BackendQ> StreamingMultiheadAttention<Q> {
         let dev = &self.device;
         let k_cache = Tensor::zeros(shape, dev)?;
         let v_cache = Tensor::zeros(shape, dev)?;
-        Ok(StreamingMHAState { k_cache, v_cache, current_end: 0 })
+        Ok(StreamingMHAState { k_cache, v_cache, current_end: 0, ring: None })
     }
 
     #[tracing::instrument(name = "attn", skip_all)]
@@ -145,38 +193,62 @@ impl<Q: BackendQ> StreamingMultiheadAttention<Q> {
         let (h, kvh) = (self.num_heads, self.num_kv_heads);
         let d = self.attn_dim / h;
         let projected = self.in_proj.forward(query)?;
-        // Split into q, k, v by narrowing on the last dimension
-        let (ad, kd) = (self.attn_dim, kvh * d);
-        let q = projected.narrow(2, 0..ad)?.contiguous()?.reshape((b, t, h, d))?;
-        // Each k/v head serves h / kvh consecutive query heads (torch's `repeat_interleave`). The
-        // cache holds them repeated, so attention below sees as many k/v heads as query heads.
-        let heads = |x: Tensor<Q::T, Q::B>| {
-            if kvh == h {
-                return x.reshape((b, t, h, d));
-            }
-            x.reshape((b, t, kvh, 1, d))?
-                .broadcast_as((b, t, kvh, h / kvh, d))?
-                .contiguous()?
-                .reshape((b, t, h, d))
-        };
-        let k = heads(projected.narrow(2, ad..ad + kd)?.contiguous()?)?;
-        let v = heads(projected.narrow(2, ad + kd..ad + 2 * kd)?.contiguous()?)?;
-
-        // Apply RoPE: q, k are [b, t, h, d]
-        let (q, k) = rope.forward(&q, &k)?;
         let inv_sqrt_d = 1.0 / (d as f32).sqrt();
-        if let Some(step) = step {
-            state.k_cache.scatter_set(&step.kv_idx, &k, 1)?;
-            state.v_cache.scatter_set(&step.kv_idx, &v, 1)?;
-            // The whole cache, as the views `sdpa_decode` takes; the mask hides what is unfilled.
-            let kv = state.k_cache.dim(1usize)?;
-            let keys = state.k_cache.narrow(1, 0..kv)?;
-            let values = state.v_cache.narrow(1, 0..kv)?;
-            let x = q.sdpa_decode(&keys, &values, Some(&step.mask), inv_sqrt_d)?;
-            return self.out_proj.forward(&x);
-        }
+        // Fast fused path for standard MHA (no GQA, no CUDA-graph scatter, no ring buffer):
+        // splits packed QKV, applies interleaved RoPE to Q and K, and writes K/V directly
+        // into the cache in one pass.
+        let (q, k, v) = if kvh == h
+            && step.is_none()
+            && state.ring.is_none()
+            && let Some(q) = projected.qkv_rope_cache(
+                &state.k_cache,
+                &state.v_cache,
+                rope.cos(),
+                rope.sin(),
+                h,
+                d,
+                state.current_end,
+                false,
+            )? {
+            state.current_end += t;
+            let new_end = state.current_end;
+            let keys = state.k_cache.narrow(1, 0..new_end)?;
+            let values = state.v_cache.narrow(1, 0..new_end)?;
+            (q, keys, values)
+        } else {
+            // Split into q, k, v by narrowing on the last dimension
+            let (ad, kd) = (self.attn_dim, kvh * d);
+            let q = projected.narrow(2, 0..ad)?.contiguous()?.reshape((b, t, h, d))?;
+            // Each k/v head serves h / kvh consecutive query heads (torch's `repeat_interleave`). The
+            // cache holds them repeated, so attention below sees as many k/v heads as query heads.
+            let heads = |x: Tensor<Q::T, Q::B>| {
+                if kvh == h {
+                    return x.reshape((b, t, h, d));
+                }
+                x.reshape((b, t, kvh, 1, d))?
+                    .broadcast_as((b, t, kvh, h / kvh, d))?
+                    .contiguous()?
+                    .reshape((b, t, h, d))
+            };
+            let k = heads(projected.narrow(2, ad..ad + kd)?.contiguous()?)?;
+            let v = heads(projected.narrow(2, ad + kd..ad + 2 * kd)?.contiguous()?)?;
 
-        let (k, v) = state.complete_kv(&k, &v)?;
+            // Apply RoPE: q, k are [b, t, h, d]
+            let (q, k) = rope.forward(&q, &k)?;
+            if let Some(step) = step {
+                state.k_cache.scatter_set(&step.kv_idx, &k, 1)?;
+                state.v_cache.scatter_set(&step.kv_idx, &v, 1)?;
+                // The whole cache, as the views `sdpa_decode` takes; the mask hides what is unfilled.
+                let kv = state.k_cache.dim(1usize)?;
+                let keys = state.k_cache.narrow(1, 0..kv)?;
+                let values = state.v_cache.narrow(1, 0..kv)?;
+                let x = q.sdpa_decode(&keys, &values, Some(&step.mask), inv_sqrt_d)?;
+                return self.out_proj.forward(&x);
+            }
+
+            let (k, v) = state.complete_kv(&k, &v)?;
+            (q, k, v)
+        };
 
         let x = if t == 1 {
             q.sdpa_decode(&k, &v, mask, inv_sqrt_d)?
@@ -204,67 +276,139 @@ impl<Q: BackendQ> StreamingMultiheadAttention<Q> {
 }
 // ---- KV Cache ----
 
-/// Simple append-based KV cache with optional context window trimming.
-#[derive(Clone, Debug)]
+/// Rolling pre-allocated KV cache with context window trimming.
+///
+/// Stores K and V in pre-allocated `[b, h, capacity, d]` buffers and returns narrowed views over
+/// `start..end`, avoiding the per-frame `Tensor::cat` and `trim` allocations/copies. Compaction
+/// happens only once the write cursor reaches `capacity`.
+#[derive(Debug)]
 pub struct KvCache<T: WithDTypeF, B: Backend> {
     k: Option<Tensor<T, B>>,
     v: Option<Tensor<T, B>>,
+    start: usize,
+    end: usize,
+    capacity: usize,
     context: usize,
     absolute_offset: usize,
 }
 
+impl<T: WithDTypeF, B: Backend> Clone for KvCache<T, B> {
+    fn clone(&self) -> Self {
+        // Deep-copy buffers if already allocated so cloned caches never share mutable storage.
+        let copy_opt = |t: &Option<Tensor<T, B>>| {
+            t.as_ref().map(|src| src.copy().unwrap_or_else(|_| src.clone()))
+        };
+        Self {
+            k: copy_opt(&self.k),
+            v: copy_opt(&self.v),
+            start: self.start,
+            end: self.end,
+            capacity: self.capacity,
+            context: self.context,
+            absolute_offset: self.absolute_offset,
+        }
+    }
+}
+
 impl<T: WithDTypeF, B: Backend> KvCache<T, B> {
+    /// Extra headroom past `context` so compaction runs once every ~16 frames instead of every
+    /// frame.
+    const SLACK: usize = 256;
+
     pub fn new(context: usize) -> Self {
-        Self { k: None, v: None, context, absolute_offset: 0 }
+        Self { k: None, v: None, start: 0, end: 0, capacity: 0, context, absolute_offset: 0 }
     }
 
     pub fn current_seq_len(&self) -> Result<usize> {
-        let l = match &self.k {
-            Some(k) => k.dim(2)?, // k shape: [b, h, seq, d]
-            None => 0,
-        };
-        Ok(l)
+        Ok(self.end - self.start)
     }
 
-    /// Append new k, v (shape [b, h, t, d]) and return full (k, v).
-    /// Trims to context if exceeded.
+    /// Ensure space for `t` new positions (allocating or compacting if needed) and return the
+    /// write offset into `self.k` / `self.v`.
+    pub(crate) fn prepare_append(
+        &mut self,
+        b: usize,
+        h: usize,
+        t: usize,
+        d: usize,
+        dev: &B,
+    ) -> Result<usize> {
+        let active = self.end - self.start;
+        let needed_after_compact = active + t;
+
+        if self.k.is_none() || needed_after_compact > self.capacity {
+            let new_cap = (self.context + Self::SLACK).max(needed_after_compact);
+            let k_buf = Tensor::zeros((b, h, new_cap, d), dev)?;
+            let v_buf = Tensor::zeros((b, h, new_cap, d), dev)?;
+            if active > 0
+                && let (Some(old_k), Some(old_v)) = (&self.k, &self.v)
+            {
+                let prev_k = old_k.narrow(2, self.start..self.end)?.contiguous()?;
+                let prev_v = old_v.narrow(2, self.start..self.end)?.contiguous()?;
+                k_buf.slice_set(&prev_k, 2usize, 0)?;
+                v_buf.slice_set(&prev_v, 2usize, 0)?;
+            }
+            self.k = Some(k_buf);
+            self.v = Some(v_buf);
+            self.start = 0;
+            self.end = active;
+            self.capacity = new_cap;
+        } else if self.end + t > self.capacity
+            && let (Some(k_buf), Some(v_buf)) = (&self.k, &self.v)
+        {
+            // Compact active window down to index 0.
+            if active > 0 {
+                let prev_k = k_buf.narrow(2, self.start..self.end)?.contiguous()?;
+                let prev_v = v_buf.narrow(2, self.start..self.end)?.contiguous()?;
+                k_buf.slice_set(&prev_k, 2usize, 0)?;
+                v_buf.slice_set(&prev_v, 2usize, 0)?;
+            }
+            self.start = 0;
+            self.end = active;
+        }
+        Ok(self.end)
+    }
+
+    /// Advance the cursor by `t` after writing directly at the offset returned by
+    /// [`Self::prepare_append`], returning views of the active window `(k, v)`.
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn finish_append(
+        &mut self,
+        t: usize,
+    ) -> Result<(TensorView<T, B>, TensorView<T, B>)> {
+        self.end += t;
+        self.absolute_offset += t;
+        let k_buf = self.k.as_ref().unwrap();
+        let v_buf = self.v.as_ref().unwrap();
+        let k_view = k_buf.narrow(2, self.start..self.end)?;
+        let v_view = v_buf.narrow(2, self.start..self.end)?;
+        Ok((k_view, v_view))
+    }
+
+    /// Append new k, v (shape `[b, h, t, d]`) and return views of the active window `(k, v)`.
+    #[allow(clippy::type_complexity)]
     pub fn append(
         &mut self,
         new_k: &Tensor<T, B>,
         new_v: &Tensor<T, B>,
-    ) -> Result<(Tensor<T, B>, Tensor<T, B>)> {
-        let (k, v) = match (&self.k, &self.v) {
-            (Some(prev_k), Some(prev_v)) => {
-                let k = Tensor::cat(&[prev_k, new_k], 2)?;
-                let v = Tensor::cat(&[prev_v, new_v], 2)?;
-                (k, v)
-            }
-            _ => (new_k.clone(), new_v.clone()),
-        };
-
-        let new_tokens = new_k.dim(2)?;
-        self.absolute_offset += new_tokens;
-        self.k = Some(k.clone());
-        self.v = Some(v.clone());
-        Ok((k, v))
+    ) -> Result<(TensorView<T, B>, TensorView<T, B>)> {
+        let (b, h, t, d) = new_k.dims4()?;
+        let pos = self.prepare_append(b, h, t, d, new_k.device())?;
+        let k_buf = self.k.as_ref().unwrap();
+        let v_buf = self.v.as_ref().unwrap();
+        k_buf.slice_set(new_k, 2usize, pos)?;
+        v_buf.slice_set(new_v, 2usize, pos)?;
+        self.finish_append(t)
     }
 
     pub fn trim(&mut self) -> Result<()> {
-        let (k, v) = match (&self.k, &self.v) {
-            (Some(k), Some(v)) => (k, v),
-            _ => return Ok(()),
-        };
-        let seq_len = k.dim(2)?;
+        let active = self.end - self.start;
         // Keep `context - 1` positions: with the next query, a window of `context` (pocket-tts's
         // `delta < context`).
         let keep = self.context.saturating_sub(1);
-        if seq_len > keep {
-            let trim = seq_len - keep;
-            let k = k.narrow(2, trim..trim + keep)?.contiguous()?;
-            let v = v.narrow(2, trim..trim + keep)?.contiguous()?;
-            self.k = Some(k);
-            self.v = Some(v);
-        };
+        if active > keep {
+            self.start = self.end - keep;
+        }
         Ok(())
     }
 }
@@ -305,6 +449,9 @@ impl<T: WithDTypeF, B: Backend> StreamingTransformerState<T, B> {
             let copied = match layer {
                 LayerAttentionState::Mimi(kv) => LayerAttentionState::Mimi(kv.clone()),
                 LayerAttentionState::FlowLm(mha) => {
+                    if mha.ring.is_some() {
+                        xn::bail!("a ring cache cannot be resized")
+                    }
                     let used = mha.current_end;
                     if used > seq_budget {
                         xn::bail!(
@@ -316,21 +463,27 @@ impl<T: WithDTypeF, B: Backend> StreamingTransformerState<T, B> {
                     let k_cache = Tensor::zeros((b, seq_budget, h, d), dev)?;
                     let v_cache = Tensor::zeros((b, seq_budget, h, d), dev)?;
                     if used > 0 {
-                        k_cache.slice_set(
-                            &mha.k_cache.narrow(1, 0..used)?.contiguous()?,
-                            1usize,
-                            0,
-                        )?;
-                        v_cache.slice_set(
-                            &mha.v_cache.narrow(1, 0..used)?.contiguous()?,
-                            1usize,
-                            0,
-                        )?;
+                        if used == mha.k_cache.dim(1usize)? {
+                            k_cache.slice_set(&mha.k_cache, 1usize, 0)?;
+                            v_cache.slice_set(&mha.v_cache, 1usize, 0)?;
+                        } else {
+                            k_cache.slice_set(
+                                &mha.k_cache.narrow(1, 0..used)?.contiguous()?,
+                                1usize,
+                                0,
+                            )?;
+                            v_cache.slice_set(
+                                &mha.v_cache.narrow(1, 0..used)?.contiguous()?,
+                                1usize,
+                                0,
+                            )?;
+                        }
                     }
                     LayerAttentionState::FlowLm(StreamingMHAState {
                         k_cache,
                         v_cache,
                         current_end: used,
+                        ring: None,
                     })
                 }
             };
@@ -379,21 +532,46 @@ impl<T: WithDTypeF, B: Backend> MimiStreamingMultiheadAttention<T, B> {
             Some((in_proj, _)) => in_proj.forward(query)?,
             None => self.in_proj.forward(query)?,
         };
-        let packed = projected.reshape((b, t, 3, self.num_heads, d))?;
-        let q = packed.narrow(2, 0..1)?.contiguous()?.reshape((b, t, self.num_heads, d))?;
-        let k = packed.narrow(2, 1..2)?.contiguous()?.reshape((b, t, self.num_heads, d))?;
-        let v = packed.narrow(2, 2..3)?.contiguous()?.reshape((b, t, self.num_heads, d))?;
+        let write_pos = state.prepare_append(b, self.num_heads, t, d, projected.device())?;
+        let (q, k, v) = if let Some(q) = projected.qkv_rope_cache(
+            state.k.as_ref().unwrap(),
+            state.v.as_ref().unwrap(),
+            rope.cos(),
+            rope.sin(),
+            self.num_heads,
+            d,
+            write_pos,
+            true,
+        )? {
+            let (k, v) = state.finish_append(t)?;
+            (q, k, v)
+        } else {
+            let packed = projected.reshape((b, t, 3, self.num_heads, d))?;
+            // Split and move directly into [b, h, t, d] once, so RoPE and attention avoid the
+            // [b, t, h, d] -> [b, h, t, d] -> [b, t, h, d] -> [b, h, t, d] round-trip.
+            let q = packed
+                .narrow(2, 0..1)?
+                .reshape((b, t, self.num_heads, d))?
+                .transpose(1, 2)?
+                .contiguous()?;
+            let k = packed
+                .narrow(2, 1..2)?
+                .reshape((b, t, self.num_heads, d))?
+                .transpose(1, 2)?
+                .contiguous()?;
+            let v = packed
+                .narrow(2, 2..3)?
+                .reshape((b, t, self.num_heads, d))?
+                .transpose(1, 2)?
+                .contiguous()?;
 
-        // RoPE on [b, t, h, d]
-        let (q, k) = rope.forward(&q, &k)?;
+            // RoPE directly on [b, h, t, d]
+            let (q, k) = rope.forward_bhtd(&q, &k)?;
 
-        // To [b, h, t, d]
-        let q = q.transpose(1, 2)?.contiguous()?;
-        let k = k.transpose(1, 2)?.contiguous()?;
-        let v = v.transpose(1, 2)?.contiguous()?;
-
-        // KV cache with context trimming
-        let (k, v) = state.append(&k, &v)?;
+            // KV cache with context trimming (returns strided views; matmul consumes them directly)
+            let (k, v) = state.append(&k, &v)?;
+            (q, k, v)
+        };
 
         // Attention with causal mask
         let scale = T::from_f32(1.0 / (d as f32).sqrt());
@@ -625,6 +803,7 @@ pub struct StreamingTransformer<Q: BackendQ> {
     pub layers: Vec<StreamingTransformerLayer<Q>>,
     max_period: f32,
     head_dim: usize,
+    inv_freq: Vec<f32>,
 }
 
 impl<Q: BackendQ> StreamingTransformer<Q> {
@@ -671,7 +850,8 @@ impl<Q: BackendQ> StreamingTransformer<Q> {
             )?);
         }
 
-        Ok(Self { layers, head_dim, max_period })
+        let inv_freq = RotaryEmbedding::<Q::T, Q::B>::inv_freq(head_dim, max_period);
+        Ok(Self { layers, head_dim, max_period, inv_freq })
     }
 
     pub fn init_state(
@@ -700,7 +880,13 @@ impl<Q: BackendQ> StreamingTransformer<Q> {
         // that mask means filling a Vec on the host, uploading it and adding it per layer, all
         // to add zero.
         let mask = if seq_len == 1 {
-            None
+            // A ring hides the slots of dropped rows until new rows take them.
+            match state.layer_states.first() {
+                Some(LayerAttentionState::FlowLm(StreamingMHAState { ring: Some(r), .. })) => {
+                    r.decode_mask(x.device())?
+                }
+                _ => None,
+            }
         } else {
             match state.layer_states.first() {
                 Some(LayerAttentionState::Mimi(kv_cache)) => {
@@ -741,8 +927,7 @@ impl<Q: BackendQ> StreamingTransformer<Q> {
                 LayerAttentionState::FlowLm(mha_state) => mha_state.current_end,
             })
             .unwrap_or(0);
-        let rope =
-            RotaryEmbedding::new(self.head_dim, offset, seq_len, self.max_period, x.device())?;
+        let rope = RotaryEmbedding::from_inv_freq(&self.inv_freq, offset, seq_len, x.device())?;
         for (layer, layer_state) in self.layers.iter().zip(state.layer_states.iter_mut()) {
             x = layer.forward(&x, &rope, layer_state, mask.as_ref(), None)?;
         }
@@ -756,7 +941,7 @@ impl<Q: BackendQ> StreamingTransformer<Q> {
         len: usize,
         device: &Q::B,
     ) -> Result<RotaryEmbedding<Q::T, Q::B>> {
-        RotaryEmbedding::new(self.head_dim, 0, len, self.max_period, device)
+        RotaryEmbedding::from_inv_freq(&self.inv_freq, 0, len, device)
     }
 
     /// One token at the position `step` holds, see [`DeviceStep`]. Leaves the host-side
@@ -767,11 +952,107 @@ impl<Q: BackendQ> StreamingTransformer<Q> {
         state: &mut StreamingTransformerState<Q::T, Q::B>,
         step: &DeviceStep<Q::T, Q::B>,
     ) -> Result<Tensor<Q::T, Q::B>> {
+        if let Some(LayerAttentionState::FlowLm(StreamingMHAState { ring: Some(_), .. })) =
+            state.layer_states.first()
+        {
+            xn::bail!("a ring cache steps on the host, not through a device step")
+        }
         let mut x = x.clone();
         for (layer, layer_state) in self.layers.iter().zip(state.layer_states.iter_mut()) {
             x = layer.forward(&x, &step.rope, layer_state, None, Some(step))?;
         }
         Ok(x)
+    }
+
+    /// Makes the flow-LM cache a ring of its slots: rows stay where they are written, and
+    /// [`Self::set_ring_slot`] picks the slot of the next one. The rows cached so far stay.
+    pub fn start_ring(&self, state: &mut StreamingTransformerState<Q::T, Q::B>) -> Result<()> {
+        for layer in state.layer_states.iter_mut() {
+            let LayerAttentionState::FlowLm(mha) = layer else {
+                xn::bail!("only a flow-LM cache can be a ring")
+            };
+            let (slots, used) = (mha.k_cache.dim(1usize)?, mha.current_end);
+            let valid = (0..slots).map(|s| s < used).collect();
+            mha.ring = Some(RingSlots { valid, write: used, filled: used });
+        }
+        Ok(())
+    }
+
+    /// The slot of a ring cache's next row.
+    pub fn set_ring_slot(
+        &self,
+        state: &mut StreamingTransformerState<Q::T, Q::B>,
+        slot: usize,
+    ) -> Result<()> {
+        for layer in state.layer_states.iter_mut() {
+            let LayerAttentionState::FlowLm(StreamingMHAState { ring: Some(ring), .. }) = layer
+            else {
+                xn::bail!("not a ring cache, see start_ring")
+            };
+            if slot >= ring.valid.len() {
+                xn::bail!("slot {slot} of a {}-slot ring", ring.valid.len())
+            }
+            ring.write = slot;
+        }
+        Ok(())
+    }
+
+    /// Drops the rows in `slots` from a ring cache without moving anything: they are hidden from
+    /// attention until new rows take their slots, and every other row past the first `prefix`
+    /// slots has its key rotated back by `slots.len()` positions where it lies, so the next
+    /// position is that much lower and every distance between kept rows is unchanged. The kept
+    /// keys and values were computed with the dropped rows in view, so this is a sliding window,
+    /// not the state a sequence without them would have reached.
+    pub fn evict(
+        &self,
+        state: &mut StreamingTransformerState<Q::T, Q::B>,
+        prefix: usize,
+        slots: &[usize],
+    ) -> Result<()> {
+        let count = slots.len();
+        for layer in state.layer_states.iter_mut() {
+            let LayerAttentionState::FlowLm(mha) = layer else {
+                xn::bail!("only a flow-LM cache can evict")
+            };
+            let Some(ring) = mha.ring.as_mut() else {
+                xn::bail!("not a ring cache, see start_ring")
+            };
+            if count > mha.current_end {
+                xn::bail!("cannot evict {count} of {} positions", mha.current_end)
+            }
+            // Every slot is checked before any changes, so a refused call leaves the cache as is.
+            for &s in slots {
+                if s < prefix || !ring.valid.get(s).copied().unwrap_or(false) {
+                    xn::bail!("slot {s} holds no row past the prefix")
+                }
+            }
+            for &s in slots {
+                ring.valid[s] = false;
+            }
+            // The kept rows, a run of consecutive slots at a time.
+            let mut s = prefix;
+            while s < ring.filled {
+                if !ring.valid[s] {
+                    s += 1;
+                    continue;
+                }
+                let start = s;
+                while s < ring.filled && ring.valid[s] {
+                    s += 1;
+                }
+                let rope = RotaryEmbedding::shift_back(
+                    self.head_dim,
+                    count,
+                    s - start,
+                    self.max_period,
+                    mha.k_cache.device(),
+                )?;
+                let k = mha.k_cache.narrow(1, start..s)?.contiguous()?;
+                mha.k_cache.slice_set(&rope.rotate(&k)?, 1usize, start)?;
+            }
+            mha.current_end -= count;
+        }
+        Ok(())
     }
 }
 
@@ -889,6 +1170,7 @@ mod with_seq_budget_tests {
                 k_cache: k,
                 v_cache: v,
                 current_end: used,
+                ring: None,
             })],
         }
     }
@@ -1122,7 +1404,7 @@ mod q8_tests {
     const FF: usize = 128;
 
     /// A one-layer transformer of `kind` with random weights.
-    fn transformer(kind: Kind) -> StreamingTransformer<F32> {
+    pub(super) fn transformer(kind: Kind) -> StreamingTransformer<F32> {
         use rand::{Rng, SeedableRng};
         let mut rng = rand::rngs::StdRng::seed_from_u64(0);
         let p = "layers.0";
@@ -1187,5 +1469,168 @@ mod q8_tests {
         let kind = Kind::FlowLm { attn_dim: D, num_kv_heads: 4 };
         let err = transformer(kind).prepare_q8().err().expect("a flow LM layer was quantized");
         assert!(err.to_string().contains("Mimi"), "{err}");
+    }
+}
+
+#[cfg(test)]
+mod ring_tests {
+    use super::*;
+    use xn::CpuDevice;
+
+    fn rows(n: usize, phase: f32) -> Tensor<f32, CpuDevice> {
+        let d = 64;
+        let data = (0..n * d).map(|i| (i as f32 * 0.37 + phase).sin()).collect();
+        Tensor::from_vec(data, (1, n, d), &CpuDevice).unwrap()
+    }
+
+    #[test]
+    fn evicting_leaves_the_cache_of_a_sequence_without_them() {
+        // A 5-row prompt and 6 frame slots, whose oldest 3 frames go whenever they are full, as
+        // a session drops them: three evictions over 15 frames, the later ones wrapping round
+        // the ring so the kept frames lie in two runs. In a single layer a row's key and value
+        // depend on its own input and position alone, so every frame must see what it would
+        // have seen had the evicted frames never been there.
+        let t = q8_tests::transformer(Kind::FlowLm { attn_dim: 64, num_kv_heads: 4 });
+        let (prompt, frames) = (rows(5, 0.0), rows(15, 1.0));
+        let frame = |i: usize| frames.narrow(1, i..i + 1).unwrap().contiguous().unwrap();
+        let mut ring = t.init_state(1, 11).unwrap();
+        t.forward(&prompt, &mut ring).unwrap();
+        t.start_ring(&mut ring).unwrap();
+        let mut in_view = 0;
+        for i in 0..15 {
+            if in_view == 6 {
+                let oldest = i - in_view;
+                let slots: Vec<usize> = (0..3).map(|j| 5 + (oldest + j) % 6).collect();
+                t.evict(&mut ring, 5, &slots).unwrap();
+                in_view -= 3;
+                let LayerAttentionState::FlowLm(mha) = &ring.layer_states[0] else { panic!() };
+                assert_eq!(mha.current_end, 5 + in_view);
+            }
+            t.set_ring_slot(&mut ring, 5 + i % 6).unwrap();
+            let got: Vec<f32> = t.forward(&frame(i), &mut ring).unwrap().to_vec().unwrap();
+            in_view += 1;
+
+            let mut plain = t.init_state(1, 11).unwrap();
+            t.forward(&prompt, &mut plain).unwrap();
+            let mut want = Vec::new();
+            for j in i + 1 - in_view..=i {
+                want = t.forward(&frame(j), &mut plain).unwrap().to_vec().unwrap();
+            }
+            let err = got.iter().zip(&want).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max);
+            assert!(err < 1e-4, "frame {i}: {err}");
+        }
+    }
+
+    #[test]
+    fn misuse_of_a_ring_is_refused() {
+        let t = q8_tests::transformer(Kind::FlowLm { attn_dim: 64, num_kv_heads: 4 });
+        let mut state = t.init_state(1, 8).unwrap();
+        t.forward(&rows(4, 0.0), &mut state).unwrap();
+        assert!(t.set_ring_slot(&mut state, 4).is_err());
+        t.start_ring(&mut state).unwrap();
+        assert!(state.with_seq_budget(10).is_err());
+        t.set_ring_slot(&mut state, 4).unwrap();
+        t.forward(&rows(1, 1.0), &mut state).unwrap();
+        assert!(t.evict(&mut state, 4, &[2]).is_err());
+        assert!(t.evict(&mut state, 4, &[5]).is_err());
+        // Refused as a whole: slot 4 stays in the cache.
+        assert!(t.evict(&mut state, 4, &[4, 5]).is_err());
+        // Writing over a row still in the cache is refused too.
+        t.set_ring_slot(&mut state, 4).unwrap();
+        assert!(t.forward(&rows(1, 2.0), &mut state).is_err());
+        assert!(t.evict(&mut state, 4, &[4]).is_ok());
+        assert!(t.forward(&rows(1, 2.0), &mut state).is_ok());
+    }
+
+    #[test]
+    fn kv_cache_rolling_compaction_and_clone_isolation() {
+        // Context of 8 -> trim keeps 7, SLACK is 256, so 400 steps of 4 tokens crosses compaction
+        // multiple times. Every returned window must match the last `min(total, context - 1 + 4)`
+        // tokens written, and cloning must deep-copy storage so mutating the clone does not alter
+        // the original.
+        let mut cache = KvCache::<f32, CpuDevice>::new(8);
+        let (b, h, d) = (1, 2, 4);
+        let mut history: Vec<Vec<f32>> = Vec::new();
+        for step in 0..80usize {
+            let chunk: Vec<f32> =
+                (0..b * h * 4 * d).map(|i| (step * 1000 + i) as f32 * 0.01).collect();
+            let k = Tensor::from_vec(chunk.clone(), (b, h, 4, d), &CpuDevice).unwrap();
+            let v = Tensor::from_vec(chunk.iter().map(|x| -x).collect(), (b, h, 4, d), &CpuDevice)
+                .unwrap();
+            let (kv_k, kv_v) = cache.append(&k, &v).unwrap();
+
+            // Record per-token [h, d] slices in history.
+            for t in 0..4 {
+                let mut tok = Vec::with_capacity(h * d);
+                for hi in 0..h {
+                    let base = (hi * 4 + t) * d;
+                    tok.extend_from_slice(&chunk[base..base + d]);
+                }
+                history.push(tok);
+            }
+            let expected_len = history.len().min(7 + 4);
+            let got_k = kv_k.contiguous().unwrap().to_vec().unwrap();
+            let got_v = kv_v.contiguous().unwrap().to_vec().unwrap();
+            assert_eq!(kv_k.dims(), &[b, h, expected_len, d]);
+            let window = &history[history.len() - expected_len..];
+            for hi in 0..h {
+                for (ti, tok) in window.iter().enumerate() {
+                    let got_base = (hi * expected_len + ti) * d;
+                    assert_eq!(&got_k[got_base..got_base + d], &tok[hi * d..(hi + 1) * d]);
+                    for di in 0..d {
+                        assert_eq!(got_v[got_base + di], -tok[hi * d + di]);
+                    }
+                }
+            }
+            cache.trim().unwrap();
+            assert_eq!(cache.current_seq_len().unwrap(), history.len().min(7));
+        }
+
+        // Verify Clone deep-copies the backing buffers.
+        let mut cloned = cache.clone();
+        let probe =
+            Tensor::from_vec(vec![999.0f32; b * h * 2 * d], (b, h, 2, d), &CpuDevice).unwrap();
+        let _ = cloned.append(&probe, &probe).unwrap();
+        let orig_next =
+            Tensor::from_vec(vec![-42.0f32; b * h * d], (b, h, 1, d), &CpuDevice).unwrap();
+        let (orig_k, _) = cache.append(&orig_next, &orig_next).unwrap();
+        let orig_k_vec = orig_k.contiguous().unwrap().to_vec().unwrap();
+        assert!(!orig_k_vec.contains(&999.0));
+    }
+
+    #[test]
+    fn rope_bhtd_and_single_token_match_reference() {
+        let (b, h, d) = (1, 4, 16);
+        let inv = RotaryEmbedding::<f32, CpuDevice>::inv_freq(d, 10_000.0);
+        // Multi-token BHTD vs forward([B, T, H, D])
+        let rope_multi =
+            RotaryEmbedding::<f32, CpuDevice>::from_inv_freq(&inv, 5, 3, &CpuDevice).unwrap();
+        let q_data: Vec<f32> = (0..b * 3 * h * d).map(|i| (i as f32 * 0.13).sin()).collect();
+        let k_data: Vec<f32> = (0..b * 3 * h * d).map(|i| (i as f32 * 0.29).cos()).collect();
+        let q_bthd = Tensor::from_vec(q_data, (b, 3, h, d), &CpuDevice).unwrap();
+        let k_bthd = Tensor::from_vec(k_data, (b, 3, h, d), &CpuDevice).unwrap();
+        let (q_ref, k_ref) = rope_multi.forward(&q_bthd, &k_bthd).unwrap();
+        let q_ref = q_ref.transpose(1, 2).unwrap().contiguous().unwrap().to_vec().unwrap();
+        let k_ref = k_ref.transpose(1, 2).unwrap().contiguous().unwrap().to_vec().unwrap();
+
+        let q_bhtd = q_bthd.transpose(1, 2).unwrap().contiguous().unwrap();
+        let k_bhtd = k_bthd.transpose(1, 2).unwrap().contiguous().unwrap();
+        let (q_got, k_got) = rope_multi.forward_bhtd(&q_bhtd, &k_bhtd).unwrap();
+        assert_eq!(q_got.to_vec().unwrap(), q_ref);
+        assert_eq!(k_got.to_vec().unwrap(), k_ref);
+
+        // t == 1 fast path matches t > 1 slice at the same position.
+        let rope_one =
+            RotaryEmbedding::<f32, CpuDevice>::from_inv_freq(&inv, 6, 1, &CpuDevice).unwrap();
+        let q1 = q_bthd.narrow(1, 1..2).unwrap().contiguous().unwrap();
+        let k1 = k_bthd.narrow(1, 1..2).unwrap().contiguous().unwrap();
+        let (q1_got, k1_got) = rope_one.forward(&q1, &k1).unwrap();
+        let q1_got = q1_got.transpose(1, 2).unwrap().contiguous().unwrap().to_vec().unwrap();
+        let k1_got = k1_got.transpose(1, 2).unwrap().contiguous().unwrap().to_vec().unwrap();
+        for hi in 0..h {
+            let ref_base = (hi * 3 + 1) * d;
+            assert_eq!(&q1_got[hi * d..(hi + 1) * d], &q_ref[ref_base..ref_base + d]);
+            assert_eq!(&k1_got[hi * d..(hi + 1) * d], &k_ref[ref_base..ref_base + d]);
+        }
     }
 }

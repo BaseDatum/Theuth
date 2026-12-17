@@ -156,12 +156,12 @@ libc = "0.2"  # 53
 realfft = "3.5"
 knf-rs = "0.3"  # 53
 hound = "3.5"  # 53
-# Voice (design doc 43): `ptts` = pure-Rust Pocket TTS, crates.io 0.7.1 with a one-line in-repo patch
+# Voice (design doc 43): `ptts` = pure-Rust Pocket TTS, crates.io 0.9.0 with a one-line in-repo patch
 # (see [patch.crates-io]); `hf` = the Hugging Face `tokenizer.json` reader (tokenizers, already in the
 # graph with `fancy-regex` + `onig`); the voice crate adds `metal` on macOS. The checkpoint is Kyutai's
 # english_2026-10 with our own config.json (crates/voice/data/pocket-tts-en-2026-10). `audio` (voice
 # cloning from audio) and `hub` (hf:// downloads) stay off. `opus` = libopus for 80 ms packets on the wire.
-ptts = { version = "0.7.1", default-features = false, features = ["hf"] }
+ptts = { version = "0.9.0", default-features = false, features = ["hf"] }
 xn = "0.2.16"  # ptts's tensor library; only `set_num_threads` is called directly
 opus = "0.4"
 # Voice notes (design doc 45): `parakeet-rs` = Parakeet TDT speech-to-text on ONNX Runtime. `load-dynamic`, not
@@ -687,10 +687,10 @@ flexaudio-mic = { path = "vendor/flexaudio-mic" }
 # grows a BoringSSL provider option, or Signal's store stops needing SQLCipher.
 # Held at 0.36 (crates.io 0.39.1): presage-store-sqlite and rusqlite 0.38 (unjar) need ^0.36, sqlx-sqlite 0.9 <0.38.
 libsqlite3-sys = { path = "vendor/libsqlite3-sys" }
-# ptts (Pocket TTS, voice crate): 0.7.1 refuses Kyutai's english_2026-10 checkpoint with
+# ptts (Pocket TTS, voice crate): 0.7.1 through 0.9.0 (latest) refuse Kyutai's english_2026-10 checkpoint with
 # `1 unused tensors ["flow_lm.bos_before_voice"]` — that checkpoint opens every voice prompt
-# with a learnt BOS (`insert_bos_before_voice`), which 0.7.1 does not implement. `vendor/ptts` =
-# crates.io 0.7.1 (gradium-ai/xn-ptts 5f9522b, Cargo.lock dropped) + that tensor added to
+# with a learnt BOS (`insert_bos_before_voice`), which no release implements. `vendor/ptts` =
+# crates.io 0.9.0 (gradium-ai/xn-ptts cdb528c, Cargo.lock dropped) + that tensor added to
 # `loader::is_unused_by_tts_model`; the BOS reaches the model as row 0 of every voice file
 # (crates/voice/build-voices/from_state.py). Drop when a ptts release reads
 # `insert_bos_before_voice` (branch alex/pocket-tts-models, e614cb9), and regenerate the voices
