@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use base64::Engine;
-use formats::{Ctx, Format, Registry};
+use formats::{Ctx, Registry};
 use formats_office::{OfficeKind, create};
 use serde_json::{Value, json};
 
