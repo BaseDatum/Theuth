@@ -416,7 +416,7 @@ lane 2's seam lands; until then `chat_share_create` refuses with "needs the shar
 
 Lane 1 notes on §3/§4 shapes: `approval_wait.call_id` / `approval_done.call_id` carry the
 approval id (`ApprovalRequested` has no call id). History `id` is the entry's seq cursor
-position; `at` is `null` for stored rows except `interrupted`. `history.before` is the
+position; `at` (Unix ms) is `null` for stored rows except `interrupted`. `history.before` is the
 `first_seq` cursor of the page (pass it back as `before`). `welcome.seq` starts at 0 and each
 `event` increments it per socket; `hello.after` is accepted and ignored in v1 (a resumed guest
 re-reads history). `ChatGuest` lives in `crates/agent/src/communication.rs` (re-exported as

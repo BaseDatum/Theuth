@@ -92,7 +92,7 @@ pub enum GuestEntry {
         /// Position cursor in the session's history.
         id: String,
         /// Not known for stored rows yet; `null`.
-        at: Option<String>,
+        at: Option<u64>,
         /// Scrubbed text.
         text: String,
         /// Owner, guest or outside.
@@ -105,7 +105,7 @@ pub enum GuestEntry {
         /// Position cursor.
         id: String,
         /// `null` for stored rows.
-        at: Option<String>,
+        at: Option<u64>,
         /// Scrubbed text.
         text: String,
     },
@@ -126,19 +126,19 @@ pub enum GuestEntry {
     /// A compaction boundary (no summary).
     Compacted {
         /// `null` for stored rows.
-        at: Option<String>,
+        at: Option<u64>,
     },
     /// The agent hit an error (generic text).
     Error {
         /// `null` for stored rows.
-        at: Option<String>,
+        at: Option<u64>,
         /// [`ERROR_TEXT`].
         text: String,
     },
     /// A turn was interrupted.
     Interrupted {
-        /// When.
-        at: Option<String>,
+        /// When, Unix ms.
+        at: Option<u64>,
     },
 }
 
@@ -151,7 +151,7 @@ pub enum GuestEvent {
         /// The row's seq.
         id: String,
         /// `null`.
-        at: Option<String>,
+        at: Option<u64>,
         /// Scrubbed text.
         text: String,
         /// Owner, guest or outside.
@@ -449,7 +449,7 @@ pub fn entry(
             text: ERROR_TEXT.into(),
         }),
         HistoryEntry::Interrupted { at, .. } => Some(GuestEntry::Interrupted {
-            at: Some(at.to_rfc3339()),
+            at: Some(at.timestamp_millis().max(0) as u64),
         }),
         HistoryEntry::Advisory { .. } | HistoryEntry::Moved { .. } => None,
     }
