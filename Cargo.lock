@@ -1256,6 +1256,7 @@ dependencies = [
  "mime_guess",
  "notify-debouncer-full",
  "oauth",
+ "office-export",
  "parking_lot 0.12.5",
  "platform",
  "postcard",
@@ -20327,8 +20328,13 @@ name = "office-export"
 version = "2.49.0"
 dependencies = [
  "docx-rs",
+ "image",
  "ppt-rs",
  "pulldown-cmark",
+ "quick-xml 0.42.0",
+ "tokio",
+ "tools",
+ "zip 9.9.0",
 ]
 
 [[package]]

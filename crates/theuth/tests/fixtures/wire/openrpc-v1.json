@@ -88125,6 +88125,16 @@
             "const": "bundle",
             "description": "`.zip` bundle with PDF, rewritten Markdown, original images, rendered diagrams & tables, and a manifest.",
             "type": "string"
+          },
+          {
+            "const": "docx",
+            "description": "Word `.docx`: headings, lists, tables, code and links kept; diagrams and images as pictures.",
+            "type": "string"
+          },
+          {
+            "const": "pptx",
+            "description": "PowerPoint `.pptx`: a title slide, then one slide per `#`/`##` section.",
+            "type": "string"
           }
         ]
       },

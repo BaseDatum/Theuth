@@ -17,6 +17,8 @@ const EXT: Record<ExportFormat, { ext: string; name: string }> = {
   markdown: { ext: 'md', name: 'Markdown' },
   pdf: { ext: 'pdf', name: 'PDF' },
   bundle: { ext: 'zip', name: 'Zip' },
+  docx: { ext: 'docx', name: 'Word' },
+  pptx: { ext: 'pptx', name: 'PowerPoint' },
 }
 
 /**
@@ -38,18 +40,19 @@ export function copyMarkdown(markdown: () => Promise<string>): Promise<void> {
 }
 
 /**
- * What `doc_export` takes along: for PDF and Bundle, the diagrams mounted in document `id`'s column (`lib/doc-export`)
- * recoloured to the light palette; nothing for Markdown.
+ * What `doc_export` takes along: for PDF, Bundle, Word and PowerPoint, the diagrams mounted in document `id`'s column
+ * (`lib/doc-export`) recoloured to the light palette; nothing for Markdown.
  */
 export function docAssets(format: ExportFormat, id: string, root: Parameters<typeof mountedDiagrams>[0] = document): ExportAsset[] {
-  return format === 'pdf' || format === 'bundle' ? exportAssets(mountedDiagrams(root, id), diagramTokens(), lightTokens()) : []
+  return format === 'markdown' ? [] : exportAssets(mountedDiagrams(root, id), diagramTokens(), lightTokens())
 }
 
 /**
- * 72 §3: **Export ▸ Markdown… / PDF… / Bundle (.zip)… / Copy Markdown** in the note bar. Desktop on the local daemon:
+ * 72 §3: **Export ▸ Markdown… / PDF… / Word (.docx)… / PowerPoint (.pptx)… / Bundle (.zip)… / Copy Markdown** in the
+ * note bar. Desktop on the local daemon:
  * a save dialog, then `doc_export` writes the file and the toast reveals it. Elsewhere (web, iOS, a remote engine):
- * `doc_export` stores an artifact and the viewer opens on it. PDF and Bundle take this document's mounted single
- * diagrams along as light-palette svgs (`docAssets`); the daemon has the client draw every other diagram (mermaid,
+ * `doc_export` stores an artifact and the viewer opens on it. PDF, Word, PowerPoint and Bundle take this document's
+ * mounted single diagrams along as light-palette svgs (`docAssets`); the daemon has the client draw every other diagram (mermaid,
  * composite cards, unmounted blocks). Copy Markdown puts `doc_markdown` (what the Markdown export writes) on the
  * clipboard, everywhere alike.
  */
@@ -91,6 +94,8 @@ export function ExportMenu({ id, title, disabled }: { id: string; title: string;
       <DropdownMenuContent align="end" className="w-44">
         <DropdownMenuItem onSelect={() => void pick('markdown')}>Markdown…</DropdownMenuItem>
         <DropdownMenuItem onSelect={() => void pick('pdf')}>PDF…</DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => void pick('docx')}>Word (.docx)…</DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => void pick('pptx')}>PowerPoint (.pptx)…</DropdownMenuItem>
         <DropdownMenuItem onSelect={() => void pick('bundle')}>Bundle (.zip)…</DropdownMenuItem>
         <DropdownMenuSeparator />
         <DropdownMenuItem onSelect={() => void copyMarkdown(() => api.doc_markdown(id)).then(() => toast.message('Copied Markdown'), toastError)}>Copy Markdown</DropdownMenuItem>
