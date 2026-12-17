@@ -33,82 +33,13 @@ struct NotificationPayloadProcessorTests {
         testEncryptedBinaryEnvelope()
         testEncryptedEphemeralX25519Envelope()
         testDecryptionFailureFallsBackSafely()
+        testLaneAV2WireEnvelope()
 
         if failed > 0 {
             fputs("NotificationPayloadProcessorTests: \(passed) passed, \(failed) failed\n", stderr)
             exit(1)
         }
         
-// 6. Exact Lane A v2 APNs wire payload shape: `theuth.enc` is base64url-no-pad JSON with
-//    v=1, alg="chacha20-poly1305", epk, info="theuth-push-v1", nonce, ciphertext, aad=category,
-//    salt omitted, plaintext = { title, subtitle, body }, while `theuth` keeps session/turn/attention/engine.
-do {
-    let devicePriv = Curve25519.KeyAgreement.PrivateKey()
-    let ephPriv = Curve25519.KeyAgreement.PrivateKey()
-    let category = "theuth.needs_you"
-    let shared = try ephPriv.sharedSecretFromKeyAgreement(with: devicePriv.publicKey)
-    let derived = shared.hkdfDerivedSymmetricKey(
-        using: SHA256.self,
-        salt: Data(),
-        sharedInfo: Data("theuth-push-v1".utf8),
-        outputByteCount: 32
-    )
-    let nonceBytes = Data([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])
-    let plaintext = Data(#"{"title":"theuth · Deploy PR","subtitle":"prod","body":"Approve bash: deploy.sh?"}"#.utf8)
-    let sealed = try ChaChaPoly.seal(
-        plaintext,
-        using: derived,
-        nonce: try ChaChaPoly.Nonce(data: nonceBytes),
-        authenticating: Data(category.utf8)
-    )
-    let ctAndTag = sealed.ciphertext + sealed.tag
-    let envDict: [String: Any] = [
-        "v": 1,
-        "alg": "chacha20-poly1305",
-        "epk": base64URLEncode(ephPriv.publicKey.rawRepresentation),
-        "info": "theuth-push-v1",
-        "nonce": base64URLEncode(nonceBytes),
-        "ciphertext": base64URLEncode(ctAndTag),
-        "aad": category,
-    ]
-    let envJSON = try JSONSerialization.data(withJSONObject: envDict, options: [])
-    let encB64Url = base64URLEncode(envJSON)
-
-    let snap = MutableNotificationSnapshot(
-        title: "theuth",
-        subtitle: "",
-        body: "Needs you",
-        categoryIdentifier: category,
-        threadIdentifier: "sess-42",
-        userInfo: [
-            "theuth": [
-                "session": "sess-42",
-                "turn": "7",
-                "attention": "ask:99",
-                "engine": "eng-123",
-                "enc": encB64Url,
-            ]
-        ]
-    )
-    let out = NotificationPayloadProcessor.process(
-        snap,
-        keys: NotificationCryptoKeys(x25519PrivateKey: devicePriv.rawRepresentation)
-    )
-    assertEqual(out.title, "theuth · Deploy PR", "Lane A v2 title decrypted")
-    assertEqual(out.subtitle, "prod", "Lane A v2 subtitle decrypted")
-    assertEqual(out.body, "Approve bash: deploy.sh?", "Lane A v2 body decrypted")
-    assertEqual(out.categoryIdentifier, "theuth.needs_you", "Lane A v2 category preserved")
-    assertEqual(out.threadIdentifier, "sess-42", "Lane A v2 thread-id preserved")
-    let outTheuth = out.userInfo["theuth"] as? [String: Any]
-    assertEqual(outTheuth?["session"] as? String, "sess-42", "Lane A v2 theuth.session preserved")
-    assertEqual(outTheuth?["turn"] as? String, "7", "Lane A v2 theuth.turn preserved")
-    assertEqual(outTheuth?["attention"] as? String, "ask:99", "Lane A v2 theuth.attention preserved")
-    assertEqual(outTheuth?["engine"] as? String, "eng-123", "Lane A v2 theuth.engine preserved")
-} catch {
-    fputs("FAIL: Lane A v2 wire test threw \(error)\n", stderr)
-    exit(1)
-}
-
 print("NotificationPayloadProcessorTests: all \(passed) assertions passed")
     }
 
@@ -270,5 +201,76 @@ print("NotificationPayloadProcessorTests: all \(passed) assertions passed")
         expectEqual(out.title, "theuth", "wrong key keeps original title")
         expectEqual(out.body, "Needs you", "wrong key keeps original body")
         expectEqual(out.categoryIdentifier, "theuth.needs_you", "wrong key keeps category")
+    }
+
+    static func testLaneAV2WireEnvelope() {
+        // Exact Lane A v2 APNs wire payload shape: `theuth.enc` is base64url-no-pad JSON with
+        // v=1, alg="chacha20-poly1305", epk, info="theuth-push-v1", nonce, ciphertext, aad=category,
+        // salt omitted, plaintext = { title, subtitle, body }, while `theuth` keeps session/turn/attention/engine.
+        do {
+            let devicePriv = Curve25519.KeyAgreement.PrivateKey()
+            let ephPriv = Curve25519.KeyAgreement.PrivateKey()
+            let category = "theuth.needs_you"
+            let shared = try ephPriv.sharedSecretFromKeyAgreement(with: devicePriv.publicKey)
+            let derived = shared.hkdfDerivedSymmetricKey(
+                using: SHA256.self,
+                salt: Data(),
+                sharedInfo: Data("theuth-push-v1".utf8),
+                outputByteCount: 32
+            )
+            let nonceBytes = Data([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])
+            let plaintext = Data(#"{"title":"theuth · Deploy PR","subtitle":"prod","body":"Approve bash: deploy.sh?"}"#.utf8)
+            let sealed = try ChaChaPoly.seal(
+                plaintext,
+                using: derived,
+                nonce: try ChaChaPoly.Nonce(data: nonceBytes),
+                authenticating: Data(category.utf8)
+            )
+            let ctAndTag = sealed.ciphertext + sealed.tag
+            let envDict: [String: Any] = [
+                "v": 1,
+                "alg": "chacha20-poly1305",
+                "epk": NotificationPayloadProcessor.base64URLEncode(ephPriv.publicKey.rawRepresentation),
+                "info": "theuth-push-v1",
+                "nonce": NotificationPayloadProcessor.base64URLEncode(nonceBytes),
+                "ciphertext": NotificationPayloadProcessor.base64URLEncode(ctAndTag),
+                "aad": category,
+            ]
+            let envJSON = try JSONSerialization.data(withJSONObject: envDict, options: [])
+            let encB64Url = NotificationPayloadProcessor.base64URLEncode(envJSON)
+
+            let snap = MutableNotificationSnapshot(
+                title: "theuth",
+                subtitle: "",
+                body: "Needs you",
+                categoryIdentifier: category,
+                threadIdentifier: "sess-42",
+                userInfo: [
+                    "theuth": [
+                        "session": "sess-42",
+                        "turn": "7",
+                        "attention": "ask:99",
+                        "engine": "eng-123",
+                        "enc": encB64Url,
+                    ]
+                ]
+            )
+            let out = NotificationPayloadProcessor.process(
+                snap,
+                keys: NotificationCryptoKeys(x25519PrivateKey: devicePriv.rawRepresentation)
+            )
+            expectEqual(out.title, "theuth · Deploy PR", "Lane A v2 title decrypted")
+            expectEqual(out.subtitle, "prod", "Lane A v2 subtitle decrypted")
+            expectEqual(out.body, "Approve bash: deploy.sh?", "Lane A v2 body decrypted")
+            expectEqual(out.categoryIdentifier, "theuth.needs_you", "Lane A v2 category preserved")
+            expectEqual(out.threadIdentifier, "sess-42", "Lane A v2 thread-id preserved")
+            let outTheuth = out.userInfo["theuth"] as? [String: Any]
+            expectEqual(outTheuth?["session"] as? String ?? "", "sess-42", "Lane A v2 theuth.session preserved")
+            expectEqual(outTheuth?["turn"] as? String ?? "", "7", "Lane A v2 theuth.turn preserved")
+            expectEqual(outTheuth?["attention"] as? String ?? "", "ask:99", "Lane A v2 theuth.attention preserved")
+            expectEqual(outTheuth?["engine"] as? String ?? "", "eng-123", "Lane A v2 theuth.engine preserved")
+        } catch {
+            expect(false, "Lane A v2 wire test threw \(error)")
+        }
     }
 }
