@@ -147,3 +147,26 @@ test('the live chip keeps the queued hint, a held last chip does not steal it', 
   expect(chips.find((c) => c.includes('one'))).toContain('queued')
   expect(chips.find((c) => c.includes('two'))).not.toContain('queued')
 })
+
+/** A button's accessible name as a screen reader computes it here: `aria-label`, else its text minus `aria-hidden` parts. */
+const accessibleName = (el: Element): string => {
+  const label = el.getAttribute('aria-label')
+  if (label) return label
+  const walk = (n: Node): string =>
+    n.nodeType === Node.TEXT_NODE
+      ? (n.textContent ?? '')
+      : n instanceof Element && n.getAttribute('aria-hidden') === 'true'
+        ? ''
+        : [...n.childNodes].map(walk).join('')
+  return walk(el).replace(/\s+/g, ' ').trim()
+}
+const byRole = (role: 'button', name: RegExp) =>
+  [...host.querySelectorAll(`button, [role="${role}"]`)].filter((el) => name.test(accessibleName(el)))
+
+test('a held chip has an accessible name that announces Held with its message; a plain chip does not', async () => {
+  await queue({ id: 'a', text: 'hold this one', held: true }, { id: 'b', text: 'plain one' })
+  expect(byRole('button', /^Held: .*hold this one/)).toHaveLength(1)
+  expect(byRole('button', /plain one/).map(accessibleName)).not.toContainEqual(expect.stringMatching(/Held/))
+  // The visible marker is not announced a second time.
+  expect(byRole('button', /^Held$/)).toHaveLength(0)
+})

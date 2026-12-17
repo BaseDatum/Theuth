@@ -3,6 +3,7 @@
 // Pure: `App.tsx` feeds it, `components/launch/QuitOverlay.tsx` draws it, the tests drive it with stubs.
 
 import type { QuitProgress } from '@/lib/tauri'
+import { isRootChat } from '@/lib/remote-roots'
 import type { SessionSummary } from "@/rpc/bindings/method.agent.output"
 import type { SessionSlice } from '@/store/sessions'
 
@@ -11,7 +12,7 @@ export const DRAIN_MS = 10_000
 
 /** What the overlay reads of a session slice and of a `list_sessions` row. */
 export type QuitSlice = Pick<SessionSlice, 'running' | 'title' | 'parent' | 'resume'>
-export type QuitSummary = Pick<SessionSummary, 'id' | 'title' | 'name' | 'parent' | 'running' | 'archived'>
+export type QuitSummary = Pick<SessionSummary, 'id' | 'title' | 'name' | 'parent' | 'running' | 'archived' | 'remote_session'>
 
 /** A turn the engine drains at quit, by session; `done` once it finished or was suspended. */
 export type QuitTurn = { id: string; title: string; done: boolean }
@@ -58,7 +59,8 @@ export type QuitStep = {
 /**
  * The top-level chats with a turn in flight, sidebar order aside: a slice (fed by live events) is the truth for
  * its session, the `list_sessions` row for a session without one. Subagents end with their parent's turn and
- * archived chats are not shown, so neither gets a row.
+ * archived chats are not shown, so neither gets a row. A mirrored remote root (lib/remote-roots) is a subagent shown
+ * under its parent through its proxy: it is not a top-level chat here either.
  */
 function runningTurns(slices: Readonly<Record<string, QuitSlice>>, summaries: readonly QuitSummary[]): QuitTurn[] {
   const rows = new Map(summaries.map((s) => [s.id, s]))
@@ -66,7 +68,8 @@ function runningTurns(slices: Readonly<Record<string, QuitSlice>>, summaries: re
   return [...ids].flatMap((id) => {
     const slice = slices[id]
     const row = rows.get(id)
-    if (!(slice ? slice.running : row?.running) || (slice?.parent ?? row?.parent) != null || row?.archived) return []
+    if (!(slice ? slice.running : row?.running) || row?.archived) return []
+    if (!isRootChat({ id, parent: slice?.parent ?? row?.parent ?? null }, summaries)) return []
     return [{ id, title: slice?.title || row?.title || row?.name || 'Untitled chat', done: false }]
   })
 }
