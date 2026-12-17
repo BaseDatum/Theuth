@@ -127,12 +127,13 @@ trap 'rm -rf "$IPA_CHECK_DIR"' EXIT
 unzip -q "$IPA" -d "$IPA_CHECK_DIR"
 for bundle in "$IPA_CHECK_DIR"/Payload/*.app \
   "$IPA_CHECK_DIR"/Payload/*.app/PlugIns/ShareExtension.appex \
-  "$IPA_CHECK_DIR"/Payload/*.app/PlugIns/WidgetExtension.appex; do
+  "$IPA_CHECK_DIR"/Payload/*.app/PlugIns/WidgetExtension.appex \
+  "$IPA_CHECK_DIR"/Payload/*.app/PlugIns/NotificationServiceExtension.appex; do
   if ! codesign -d --entitlements - --xml "$bundle" 2>/dev/null | grep -q "<string>$APP_GROUP</string>"; then
     fail "signed $(basename "$bundle") in $IPA lacks the $APP_GROUP App Group entitlement"
   fi
 done
-echo "    ok: app, ShareExtension, WidgetExtension signed with $APP_GROUP"
+echo "    ok: app, ShareExtension, WidgetExtension, NotificationServiceExtension signed with $APP_GROUP"
 
 echo
 echo "done:"
