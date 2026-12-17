@@ -153,6 +153,9 @@ fn parse_inner(src: &str) -> Graph {
     if !title.is_empty() {
         g.title = Some(title);
     }
+    if src.lines().any(|l| l.trim().eq_ignore_ascii_case("left to right direction")) {
+        g.attrs.insert("direction".into(), "left to right".into());
+    }
     let any = diagram.as_any();
     if let Some(c) = any.downcast_ref::<ClassDiagram>() {
         if c.is_description() {
@@ -414,8 +417,8 @@ fn record_safe(s: &str) -> String {
 /// The normalized graph with PlantUML-like shapes and colours for layout-rs.
 fn styled(g: &Graph) -> Graph {
     let mut out = g.clone();
-    if g.attrs.get("direction").is_none() && g.diagram_type == "description" {
-        out.attrs.insert("rankdir".into(), "TB".into());
+    if g.attrs.get("direction").map(String::as_str) == Some("left to right") {
+        out.attrs.insert("rankdir".into(), "LR".into());
     }
     // layout-rs draws no clusters, so a composite state or package that is itself an edge endpoint becomes a node.
     for c in &g.clusters {

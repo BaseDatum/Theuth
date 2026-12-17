@@ -156,11 +156,7 @@ impl<'a> Lexer<'a> {
             let c = self.s[self.i];
             if c.is_ascii_whitespace() {
                 self.bump();
-            } else if c == b'/' && self.s.get(self.i + 1) == Some(&b'/') {
-                while self.i < self.s.len() && self.s[self.i] != b'\n' {
-                    self.bump();
-                }
-            } else if c == b'#' && self.at_line_start() {
+            } else if (c == b'/' && self.s.get(self.i + 1) == Some(&b'/')) || (c == b'#' && self.at_line_start()) {
                 while self.i < self.s.len() && self.s[self.i] != b'\n' {
                     self.bump();
                 }
