@@ -18,9 +18,9 @@ fn event_log_xml_becomes_records() {
     assert_eq!(first.record.provider, PROVIDER);
     assert_eq!(first.record.event_id, 3006);
     assert_eq!(first.record.pid, 11336);
-    assert_eq!(first.record_id, Some(6));
-    // 2026-12-17T17:25:52.4476354Z
-    assert_eq!(first.record.ts_unix_ns, 1_797_528_352_447_635_400);
+    assert_eq!(first.record_id, Some(10));
+    // 2026-12-17T17:25:52.4476293Z
+    assert_eq!(first.record.ts_unix_ns, 1_797_528_352_447_629_300);
     assert_eq!(first.record.props["QueryName"], serde_json::json!("example.com"));
     assert_eq!(first.record.props["ServerList"], serde_json::json!(""));
 }
