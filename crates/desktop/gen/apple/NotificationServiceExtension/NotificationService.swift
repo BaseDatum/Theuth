@@ -60,11 +60,13 @@ final class NotificationService: UNNotificationServiceExtension {
     private struct SharedKeyRecord: Decodable {
         let pushKeyB64: String?
         let mailboxKeyB64: String?
+        let devicePrivB64: String?
         let devicePrivateB64: String?
 
         enum CodingKeys: String, CodingKey {
             case pushKeyB64 = "push_key_b64"
             case mailboxKeyB64 = "mailbox_key_b64"
+            case devicePrivB64 = "device_priv_b64"
             case devicePrivateB64 = "device_private_b64"
         }
     }
@@ -127,7 +129,7 @@ final class NotificationService: UNNotificationServiceExtension {
         }
         let sym = (rec.pushKeyB64 ?? rec.mailboxKeyB64)
             .flatMap { NotificationPayloadProcessor.base64URLDecode($0) }
-        let x25519 = rec.devicePrivateB64
+        let x25519 = (rec.devicePrivB64 ?? rec.devicePrivateB64)
             .flatMap { NotificationPayloadProcessor.base64URLDecode($0) }
         if sym == nil && x25519 == nil {
             return nil

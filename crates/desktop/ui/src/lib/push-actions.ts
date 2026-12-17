@@ -20,11 +20,9 @@ import { type RpcClient, RpcError } from '@/rpc/client'
 import { type Discovery, UnsupportedCapability } from '@/rpc/discovery'
 import { scope } from '@/store/engine-scope'
 
-/** Optional opening context passed into `talk_start` when answering a `needs_you` push via "Call me". */
-export interface TalkOpenWith {
-  kind: 'needs_you'
-  attention: string
-}
+import type { TalkOpenWith } from '@/lib/ios-call'
+
+export type { TalkOpenWith }
 
 /** Normalized response returned by the engine RPC `session_speak_last`. */
 export interface SpeakLastResult {

@@ -444,4 +444,49 @@ describe('iOS CallKit-backed Talk routing', () => {
     expect(invokeMock).not.toHaveBeenCalledWith('call_start', expect.anything())
     expect(currentTalk()).toEqual(OFF)
   })
+
+  test('start() omits openWith from call_start config for standard calls and forwards it for Call me (needs_you)', async () => {
+    // 1. Standard call (no openWith): call_start payload must NOT include openWith key.
+    invokeMock.mockResolvedValueOnce({
+      active: true,
+      talkId: 'talk-std',
+      sessionId: 'sess-std',
+      engineName: 'Mac Studio',
+      state: 'listening',
+      muted: false,
+      reconnecting: false,
+      agentSubtitle: '',
+      userSubtitle: '',
+    })
+    await start(dummyApi(), 'sess-std')
+    const stdCall = invokeMock.mock.calls.find(([cmd]) => cmd === 'call_start')
+    expect(stdCall).toBeDefined()
+    const stdConfig = (stdCall![1] as { config: Record<string, unknown> }).config
+    expect('openWith' in stdConfig).toBe(false)
+
+    // End standard call cleanly.
+    handleNativeCallEvent({ kind: 'ended', reason: 'stopped' })
+    expect(currentTalk()).toEqual(OFF)
+
+    // 2. Call-me call (with openWith): call_start payload forwards openWith { kind: 'needs_you', attention }.
+    invokeMock.mockClear()
+    invokeMock.mockResolvedValueOnce({
+      active: true,
+      talkId: 'talk-ny',
+      sessionId: 'sess-ny',
+      engineName: 'Mac Studio',
+      state: 'speaking',
+      muted: false,
+      reconnecting: false,
+      agentSubtitle: '',
+      userSubtitle: '',
+    })
+    await start(dummyApi(), 'sess-ny', { openWith: { kind: 'needs_you', attention: 'attn-42' } })
+    const nyCall = invokeMock.mock.calls.find(([cmd]) => cmd === 'call_start')
+    expect(nyCall).toBeDefined()
+    const nyConfig = (nyCall![1] as { config: Record<string, unknown> }).config
+    expect(nyConfig.openWith).toEqual({ kind: 'needs_you', attention: 'attn-42' })
+    expect(currentTalk().phase).toBe('on')
+    expect(currentTalk().session).toBe('sess-ny')
+  })
 })

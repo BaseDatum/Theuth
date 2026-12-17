@@ -21,10 +21,16 @@ vi.mock('@tauri-apps/api/event', () => ({
   }),
 }))
 
-vi.mock('@/lib/platform', () => ({
-  isMobile: () => env.mobile,
-  isIos: () => env.ios,
-}))
+vi.mock('@/lib/platform', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/platform')>()
+  return {
+    ...actual,
+    isMobile: () => env.mobile,
+    isIos: () => env.ios,
+    container: () => (env.ios ? 'ios' : 'web'),
+    isIpad: () => false,
+  }
+})
 
 vi.mock('@/link/idb', () => ({
   idbGet: vi.fn(async (store: string, key: string) => env.idb.get(`${store}:${key}`)),
@@ -63,23 +69,28 @@ function fakeEngine(id: string): Engine {
     relayHost: 'relay.example.test',
     secure: true,
     pairedAt: 1_700_000_000_000,
-    kind: 'relay',
+    lastSeen: 1_700_000_000_000,
+    order: 0,
+    kind: 'engine',
   }
 }
 
 function discoveryWith(methods: { name: string; params?: { name: string }[] }[]): Discovery {
   return {
     phase: 'ready',
+    capabilities: null,
+    unavailable: new Set(),
     document: {
       openrpc: '1.3.2',
       info: { title: 'test', version: '0.0.0' },
       methods: methods.map((m) => ({
         name: m.name,
-        params: (m.params ?? []).map((p) => ({ name: p.name, schema: {} })),
-        result: { name: 'result', schema: {} },
+        params: (m.params ?? []).map((p) => ({ name: p.name, required: true, schema: {} })),
+        result: { name: 'result', schema: {}, 'x-theuth-receiverSchema': {} },
       })),
-    },
-    unavailable: new Set(),
+      components: { schemas: {} },
+      'x-theuth': { events: [], subscriptions: [] },
+    } as never,
   }
 }
 
