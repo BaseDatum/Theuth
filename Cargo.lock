@@ -9320,7 +9320,7 @@ dependencies = [
 
 [[package]]
 name = "formats-archive"
-version = "2.49.0"
+version = "2.49.1"
 dependencies = [
  "anyhow",
  "archives",
@@ -9381,7 +9381,7 @@ dependencies = [
 
 [[package]]
 name = "formats-codecs"
-version = "2.49.0"
+version = "2.49.1"
 dependencies = [
  "formats",
  "image",
@@ -9536,7 +9536,7 @@ dependencies = [
 
 [[package]]
 name = "formats-image"
-version = "2.49.0"
+version = "2.49.1"
 dependencies = [
  "formats",
  "ico",
@@ -9585,7 +9585,7 @@ dependencies = [
 
 [[package]]
 name = "formats-misc"
-version = "2.49.0"
+version = "2.49.1"
 dependencies = [
  "apache-avro",
  "bson",
@@ -9601,7 +9601,7 @@ dependencies = [
 
 [[package]]
 name = "formats-ml"
-version = "2.49.0"
+version = "2.49.1"
 dependencies = [
  "formats",
  "half",
@@ -9667,7 +9667,7 @@ dependencies = [
 
 [[package]]
 name = "formats-photo"
-version = "2.49.0"
+version = "2.49.1"
 dependencies = [
  "formats",
  "image",
@@ -13819,7 +13819,7 @@ dependencies = [
 
 [[package]]
 name = "imagecodecs"
-version = "2.49.0"
+version = "2.49.1"
 dependencies = [
  "exr",
  "flate2",
@@ -13834,7 +13834,7 @@ dependencies = [
 
 [[package]]
 name = "imagecodecs-modern"
-version = "2.49.0"
+version = "2.49.1"
 dependencies = [
  "avif-decode",
  "avif-parse",
@@ -22664,7 +22664,7 @@ dependencies = [
 
 [[package]]
 name = "photocodecs"
-version = "2.49.0"
+version = "2.49.1"
 dependencies = [
  "flashraw",
  "heifer",
