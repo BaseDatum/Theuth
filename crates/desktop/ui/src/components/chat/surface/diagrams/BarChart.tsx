@@ -6,12 +6,13 @@ import { useCallback, useMemo } from 'react'
 import type { z } from 'zod'
 import type { DiagramTokens } from '@/lib/diagram-theme'
 import { Axis, AXIS_INSET, Gridlines, MONO, type Tick, TICK_PX } from '@/lib/diagram/axes'
-import { CHART_W, ChartHost, ChartSvg, HIT, ownState, PAD, titleH, useChart } from '@/lib/diagram/chart/frame'
+import { BottomAxis, type BottomLabels, LEFT_TITLE_W, LeftAxis, type LeftLabels, labelWidth, layoutBottomLabels, layoutLeftLabels, TICK_GAP, TICK_LEN } from '@/lib/diagram/chart/category-axis'
+import { CHART_W, ChartHost, ChartSvg, HIT, ownState, PAD, type Tip, titleH, useChart } from '@/lib/diagram/chart/frame'
 import { extent, type Rect } from '@/lib/diagram/chart/geometry'
 import { seriesColor, unitPaint } from '@/lib/diagram/chart/series'
 import { describe, withUnit } from '@/lib/diagram/chart/text'
 import { LEGEND_H, Legend, type LegendItem, legendWidth } from '@/lib/diagram/legend'
-import { band, linear, niceDomain } from '@/lib/diagram/scale'
+import { type BandScale, band, linear, niceDomain } from '@/lib/diagram/scale'
 import type { DiagramHostProps, UnitState } from '@/lib/diagram/types'
 import type { Units } from '@/lib/diagram/units'
 import type { barChartProps } from '../catalog'
@@ -38,7 +39,8 @@ export interface BarChartLayout {
   /** Dumbbell connectors, one per label with both ends present. */
   links: { label: string; x1: number; y1: number; x2: number; y2: number }[]
   valueTicks: Tick[]
-  catTicks: Tick[]
+  /** Category labels: under the plot (vertical) or left of it (horizontal). */
+  catAxis: { bottom: BottomLabels; left: null } | { bottom: null; left: LeftLabels }
   /** Pixel position of the zero line along the value axis. */
   zero: number
   showValues: boolean
@@ -49,8 +51,21 @@ export interface BarChartLayout {
 
 const ROW = 28
 const PLOT_H = 200
+/** Widest share of the chart the label gutter of a horizontal bar chart takes. */
+const GUTTER_MAX = 0.4
+/** Most categories an unspecified variant turns horizontal for (one `ROW` each). */
+const AUTO_HORIZONTAL_MAX = 30
 
-/** Geometry for `p` with `hidden` series left out; tolerant of short `values` (an open fence). */
+/** Labels that read as a sequence — any digit (dates, quarters, versions), weekday or month names — stay left to right. */
+export function isOrdinal(labels: readonly string[]): boolean {
+  return labels.length > 0 && labels.every((l) => /\d/.test(l) || /^(mon|tue|wed|thu|fri|sat|sun|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?$/i.test(l.trim()))
+}
+
+/**
+ * Geometry for `p` with `hidden` series left out; tolerant of short `values` (an open fence). Category labels never
+ * overlap: under a vertical plot they go flat, wrapped or rotated (`layoutBottomLabels`); a chart without a `variant`
+ * whose non-sequence labels would need rotating is drawn horizontal instead, labels in a measured left gutter.
+ */
 export function layoutBarChart(p: BarChartData, hidden: readonly string[] = [], tokens?: DiagramTokens): BarChartLayout {
   const labels = p.labels ?? []
   const all = p.series ?? []
@@ -58,19 +73,21 @@ export function layoutBarChart(p: BarChartData, hidden: readonly string[] = [], 
   const variant = p.variant ?? 'grouped'
   const dumbbell = variant === 'dumbbell' && shown.length === 2
   const stacked = variant === 'stacked'
-  const horizontal = variant === 'horizontal'
+  const unit = p.unit ?? undefined
   const value = (si: number, li: number): number | null => {
     const v = all[si]?.values?.[li]
     return typeof v === 'number' && Number.isFinite(v) ? v : null
   }
   // Value domain: stacked sums positives and negatives separately.
   const values: number[] = []
+  let drawn = 0
   for (let li = 0; li < labels.length; li++) {
     let pos = 0
     let neg = 0
     for (const { i } of shown) {
       const v = value(i, li)
       if (v === null) continue
+      drawn++
       if (stacked) {
         if (v >= 0) pos += v
         else neg += v
@@ -78,20 +95,49 @@ export function layoutBarChart(p: BarChartData, hidden: readonly string[] = [], 
     }
     if (stacked) values.push(pos, neg)
   }
+  const showValues = drawn <= 12 && !dumbbell
   const [lo, hi] = niceDomain(...extent(values))
-  const left = p.yLabel || horizontal ? AXIS_INSET.left : AXIS_INSET.leftNoTitle
-  const bottom = (p.xLabel ? AXIS_INSET.bottom : AXIS_INSET.bottomNoTitle) + 8 + LEGEND_H
   const top = PAD + titleH(p.title) + 12
   const perLabel = dumbbell || stacked ? 1 : Math.max(1, shown.length)
-  const W = horizontal ? CHART_W : Math.max(CHART_W, left + PAD + labels.length * (perLabel * 14 + 16))
-  const plotH = horizontal ? Math.max(120, labels.length * ROW) : PLOT_H
-  const H = top + plotH + bottom
-  const plot: Rect = { x: left, y: top, w: W - left - PAD, h: plotH }
-  const cats = band(
-    labels.map((_, i) => String(i)),
-    horizontal ? [plot.y, plot.y + plot.h] : [plot.x, plot.x + plot.w],
-    0.25,
-  )
+  const ids = labels.map((_, i) => String(i))
+  const ticksOf = (cats: BandScale): Tick[] => labels.map((l, i) => ({ at: cats(String(i)) + cats.bandwidth / 2, label: l }))
+
+  // Vertical: the plot is as wide as the bars need; labels that hang past either end widen the chart, not the plot.
+  const vertical = () => {
+    const left0 = p.yLabel || unit ? AXIS_INSET.left : AXIS_INSET.leftNoTitle
+    const plotW = Math.max(CHART_W, left0 + PAD + labels.length * (perLabel * 14 + 16)) - left0 - PAD
+    const at = (left: number) => {
+      const cats = band(ids, [left, left + plotW], 0.25)
+      return { cats, axis: layoutBottomLabels(ticksOf(cats), cats.step) }
+    }
+    const first = at(left0)
+    const left = left0 + Math.max(0, Math.ceil(4 - first.axis.minX))
+    const { cats, axis } = left === left0 ? first : at(left)
+    const W = left + plotW + PAD + Math.max(0, Math.ceil(axis.maxX - (left + plotW + PAD - 4)))
+    const bottom = (p.xLabel ? AXIS_INSET.bottom : AXIS_INSET.bottomNoTitle) + axis.extra + 8 + LEGEND_H
+    const plot: Rect = { x: left, y: top, w: plotW, h: PLOT_H }
+    return { W, H: top + PLOT_H + bottom, plot, cats, catAxis: { bottom: axis, left: null } as const }
+  }
+  // Horizontal: rows `ROW` (or more for several series) apart, labels in a gutter as wide as the widest needs.
+  const sideways = () => {
+    const W = CHART_W
+    const plotH = Math.max(120, labels.length * Math.max(ROW, perLabel * 12 + 10))
+    const cats = band(ids, [top, top + plotH], 0.25)
+    const ticks = ticksOf(cats)
+    const gutter = layoutLeftLabels(ticks, cats.step, Math.floor(W * GUTTER_MAX)).width
+    const left = Math.max(AXIS_INSET.leftNoTitle, PAD + (p.yLabel ? LEFT_TITLE_W : 0) + gutter + TICK_LEN + TICK_GAP)
+    const valueW = showValues ? Math.max(0, ...values.map((v) => labelWidth(withUnit(v, unit)))) + 4 : 0
+    const bottom = (p.xLabel || unit ? AXIS_INSET.bottom : AXIS_INSET.bottomNoTitle) + 8 + LEGEND_H
+    const plot: Rect = { x: left, y: top, w: W - left - PAD - Math.ceil(valueW), h: plotH }
+    return { W, H: top + plotH + bottom, plot, cats, catAxis: { bottom: null, left: layoutLeftLabels(ticks, cats.step, Math.floor(W * GUTTER_MAX), left) } as const }
+  }
+  let horizontal = variant === 'horizontal'
+  let g = horizontal ? sideways() : vertical()
+  if (p.variant == null && !horizontal && g.catAxis.bottom?.mode === 'rotate' && labels.length <= AUTO_HORIZONTAL_MAX && !isOrdinal(labels)) {
+    horizontal = true
+    g = sideways()
+  }
+  const { W, H, plot, cats, catAxis } = g
   const val = linear([lo, hi], horizontal ? [plot.x, plot.x + plot.w] : [plot.y + plot.h, plot.y])
   const zero = val(Math.min(Math.max(0, lo), hi))
   const bars: Bar[] = []
@@ -139,14 +185,15 @@ export function layoutBarChart(p: BarChartData, hidden: readonly string[] = [], 
         at = { x: v >= 0 ? rect.x + rect.w + 4 : rect.x - 4, y: rect.y + rect.h / 2 }
       } else {
         rect = { x: across + (stacked ? 0 : 1), y: Math.min(lenA, lenB), w: thick, h: Math.abs(lenB - lenA) }
-        at = { x: rect.x + rect.w / 2, y: v >= 0 ? rect.y - 4 : rect.y + rect.h + TICK_PX }
+        // A value under a negative bar that would run into the category labels sits above the bar instead.
+        const under = rect.y + rect.h + TICK_PX
+        at = { x: rect.x + rect.w / 2, y: v >= 0 || under > plot.y + plot.h - 2 ? rect.y - 4 : under }
       }
       bars.push({ id, label, series: i, value: v, rect, at })
     })
     if (dumbbell && ends.length === 2) links.push({ label, x1: ends[0]!.x, y1: ends[0]!.y, x2: ends[1]!.x, y2: ends[1]!.y })
   }
   const valueTicks: Tick[] = val.ticks(horizontal ? 6 : 5).map((v) => ({ at: val(v), label: withUnit(v, undefined) }))
-  const catTicks: Tick[] = labels.map((l, i) => ({ at: cats(String(i)) + cats.bandwidth / 2, label: l }))
   const legend: LegendItem[] = all.map((s, i) => ({ id: s.name, label: s.name, color: tokens ? seriesColor(i, ownState(s.state), tokens) : '', shape: 'swatch' as const }))
   return {
     W,
@@ -157,9 +204,9 @@ export function layoutBarChart(p: BarChartData, hidden: readonly string[] = [], 
     bars,
     links,
     valueTicks,
-    catTicks,
+    catAxis,
     zero,
-    showValues: bars.length <= 12 && !dumbbell,
+    showValues,
     legend,
     legendX: Math.max(PAD, (W - legendWidth(legend)) / 2),
     legendY: H - LEGEND_H - 4,
@@ -193,15 +240,15 @@ export function BarChartSvg({
   return (
     <ChartSvg name="BarChart" id={id} title={p.title} desc={desc} W={l.W} H={l.H} tokens={t} interactive root={units.root}>
       <Gridlines orient={l.horizontal ? 'vertical' : 'horizontal'} at={l.valueTicks.map((k) => k.at)} span={l.horizontal ? [l.plot.y, l.plot.y + l.plot.h] : [l.plot.x, l.plot.x + l.plot.w]} tokens={t} />
-      {l.horizontal ? (
+      {l.catAxis.left ? (
         <>
-          <Axis orient="left" at={l.plot.x} span={[l.plot.y, l.plot.y + l.plot.h]} ticks={l.catTicks} tokens={t} title={p.yLabel} />
+          <LeftAxis at={l.plot.x} span={[l.plot.y, l.plot.y + l.plot.h]} labels={l.catAxis.left} tokens={t} title={p.yLabel} />
           <Axis orient="bottom" at={l.plot.y + l.plot.h} span={[l.plot.x, l.plot.x + l.plot.w]} ticks={l.valueTicks} tokens={t} title={p.xLabel ?? unit} />
         </>
       ) : (
         <>
           <Axis orient="left" at={l.plot.x} span={[l.plot.y, l.plot.y + l.plot.h]} ticks={l.valueTicks} tokens={t} title={p.yLabel ?? unit} />
-          <Axis orient="bottom" at={l.plot.y + l.plot.h} span={[l.plot.x, l.plot.x + l.plot.w]} ticks={l.catTicks} tokens={t} title={p.xLabel} />
+          <BottomAxis at={l.plot.y + l.plot.h} span={[l.plot.x, l.plot.x + l.plot.w]} labels={l.catAxis.bottom} tokens={t} title={p.xLabel} />
         </>
       )}
       {l.links.map((k) => (
@@ -256,6 +303,13 @@ export function expandHighlight(highlight: readonly string[] | undefined, ids: r
   return ids.filter((id) => highlight.includes(id) || highlight.includes(id.slice(0, id.indexOf('/'))))
 }
 
+/** The hovered bar's tooltip: its label, then its series and value (with the unit). */
+export function barTip(l: BarChartLayout, p: BarChartData, id: string): Tip | null {
+  const b = l.bars.find((x) => x.id === id)
+  if (!b) return null
+  return { title: b.label, rows: [{ label: p.series?.[b.series]?.name ?? '', value: withUnit(b.value, p.unit ?? undefined) }] }
+}
+
 export function BarChartView({ props, highlight, onSelect }: DiagramHostProps<BarChartData>) {
   const base = useMemo(() => layoutBarChart(props), [props])
   const ids = useMemo(() => barIds(base), [base])
@@ -263,14 +317,7 @@ export function BarChartView({ props, highlight, onSelect }: DiagramHostProps<Ba
   const lit = useMemo(() => expandHighlight(highlight, ids), [highlight, ids])
   const c = useChart({ ids, incident, highlight: lit, onSelect })
   const layout = useMemo(() => (c.legend.hidden.length ? layoutBarChart(props, c.legend.hidden, c.tokens) : base), [props, c.legend.hidden, c.tokens, base])
-  const tip = useCallback(
-    (id: string) => {
-      const b = layout.bars.find((x) => x.id === id)
-      if (!b) return null
-      return { title: b.label, rows: [{ label: props.series?.[b.series]?.name ?? '', value: withUnit(b.value, props.unit ?? undefined) }] }
-    },
-    [layout, props],
-  )
+  const tip = useCallback((id: string) => barTip(layout, props, id), [layout, props])
   return (
     <ChartHost name="BarChart" id={c.id} units={c.units} tip={tip}>
       <BarChartSvg props={props} layout={layout} tokens={c.tokens} units={c.units} id={c.id} legend={{ hidden: c.legend.hidden, onToggle: c.legend.toggle }} />

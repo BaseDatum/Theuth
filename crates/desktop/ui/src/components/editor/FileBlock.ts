@@ -8,7 +8,7 @@ import { isDesktop } from '@/lib/platform'
 import { useConnection } from '@/store/connection'
 
 // Read at call time, not module init: `defaultBlockSpecs` comes from the BlockNote vendor chunk (release chunk order).
-const rawFileRender = () => defaultBlockSpecs.file.implementation.render
+const rawFileRender = () => defaultBlockSpecs.file.implementation.render!
 
 export type FileKind = 'pdf' | 'document' | 'spreadsheet' | 'code' | 'archive' | 'audio' | 'video' | 'image' | 'generic'
 

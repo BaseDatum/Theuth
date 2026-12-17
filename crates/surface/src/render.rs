@@ -942,9 +942,9 @@ fn element(spec: &Spec, id: &str, width: usize, text_only: bool) -> Vec<Line> {
         // ---- 123 chart family (W2) ----
         Component::BarChart(p) => charts::bar_chart(p, width),
         Component::LineChart(p) => charts::line_chart(p, width),
-        Component::ScatterChart(p) => charts::scatter_chart(p),
-        Component::RadarChart(p) => charts::radar_chart(p),
-        Component::Waterfall(p) => charts::waterfall(p),
+        Component::ScatterChart(p) => charts::scatter_chart(p, width),
+        Component::RadarChart(p) => charts::radar_chart(p, width),
+        Component::Waterfall(p) => charts::waterfall(p, width),
         Component::Funnel(p) => charts::funnel(p, width),
         Component::Gantt(p) => charts::gantt(p, width),
         Component::Quadrant(p) => charts::quadrant(p, width),

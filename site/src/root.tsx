@@ -1,11 +1,19 @@
 import './docs.css'
+import type { SharedProps } from 'fumadocs-ui/components/dialog/search'
 import { RootProvider } from 'fumadocs-ui/provider/react-router'
 import { isRouteErrorResponse, Links, Meta, type MetaFunction, Outlet, Scripts, ScrollRestoration } from 'react-router'
-import { lazy, type ReactNode } from 'react'
+import { lazy, type ReactNode, useState } from 'react'
 import { NotFound } from './components/not-found'
 
-/** Loaded on the first ⌘K, not with the homepage: the search client and index builder are ~400 KB of JS. */
-const SearchDialog = lazy(() => import('./components/search'))
+const DocsSearchDialog = lazy(() => import('./components/search'))
+
+/** Loaded on the first ⌘K, not with the homepage: the search client and index builder are ~400 KB of JS. Fumadocs
+ *  mounts the dialog up front, so it stays unrendered (and its chunk unfetched) until search first opens. */
+function SearchDialog(props: SharedProps) {
+  const [opened, setOpened] = useState(false)
+  if (props.open && !opened) setOpened(true)
+  return opened ? <DocsSearchDialog {...props} /> : null
+}
 
 export const meta: MetaFunction = () => [
   { title: 'theuth: it keeps working when you stop' },
@@ -43,7 +51,7 @@ export function Layout({ children }: { children: ReactNode }) {
         <script dangerouslySetInnerHTML={{ __html: THEME }} />
       </head>
       <body>
-        <RootProvider theme={{ enabled: false }} search={{ SearchDialog, preload: false }}>
+        <RootProvider theme={{ enabled: false }} search={{ SearchDialog }}>
           {children}
         </RootProvider>
         <ScrollRestoration />

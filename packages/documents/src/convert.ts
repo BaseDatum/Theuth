@@ -385,11 +385,10 @@ function serializeListRunHtml(run: DocBlock[]): string {
 }
 
 function serializeImageHtml(b: Extract<DocBlock, { type: "image" }>): string {
-  const { url, name, caption, showPreview, previewWidth, textAlignment, backgroundColor } = b.props;
+  const { url, name, caption, previewWidth, textAlignment, backgroundColor } = b.props;
   const imgAttrs: string[] = [`src="${escAttr(url)}"`];
   if (name) imgAttrs.push(`alt="${escAttr(name)}"`);
   if (typeof previewWidth === "number" && previewWidth > 0) imgAttrs.push(`width="${previewWidth}"`);
-  if (showPreview === false) imgAttrs.push(`data-show-preview="false"`);
   const styleAttrs = blockStyleAttrs({ textAlignment, backgroundColor }, true);
   if (caption) {
     return `<figure${styleAttrs}><img ${imgAttrs.join(" ")}><figcaption>${escHtml(caption)}</figcaption></figure>`;
@@ -635,12 +634,11 @@ export function blocksToMarkdown(bs: DocBlock[]): string {
         break;
       }
       case "image": {
-        const { url, name, caption, showPreview, previewWidth, textAlignment, backgroundColor } = b.props;
+        const { url, name, caption, previewWidth, textAlignment, backgroundColor } = b.props;
         const needsHtml =
           !url ||
           Boolean(caption) ||
           (typeof previewWidth === "number" && previewWidth > 0) ||
-          showPreview === false ||
           (textAlignment && textAlignment !== "left") ||
           (backgroundColor && backgroundColor !== "default");
         chunk = needsHtml ? serializeImageHtml(b) : `![${name}](${escMdHref(url)})`;

@@ -15,6 +15,7 @@ const run = (fn: () => unknown) => act(async () => { await fn(); await tick() })
 
 let unmount = async () => {}
 let offset: { mockRestore(): void }
+let client: { mockRestore(): void }
 async function mount(artifacts = makeArtifacts()) {
   const host = document.createElement('div')
   document.body.append(host)
@@ -36,6 +37,8 @@ beforeEach(() => {
   vi.clearAllMocks()
   // jsdom has no layout: the scroller measures as 288px, as it does in a browser.
   offset = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(288)
+  // The virtualizer reads its viewport from `clientHeight`, rows from `offsetHeight`.
+  client = vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(288)
   Element.prototype.scrollIntoView = vi.fn()
   useSessions.setState({ sessions: {} })
   useSessions.getState().ensure('s1')
@@ -43,6 +46,7 @@ beforeEach(() => {
 })
 afterEach(async () => {
   offset.mockRestore()
+  client.mockRestore()
   await unmount()
   document.body.innerHTML = ''
 })

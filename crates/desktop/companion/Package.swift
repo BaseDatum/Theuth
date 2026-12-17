@@ -14,14 +14,15 @@ let package = Package(
         .executable(name: "Companion", targets: ["Companion"]),
     ],
     dependencies: [
-        // 1.10.0 is the last tag without `#Preview` blocks: the Command Line Tools ship no PreviewsMacros
-        // plugin, so every 2.x tag fails to compile outside Xcode. The API used (`Name`, `onKeyUp`) is identical.
-        .package(url: "https://github.com/sindresorhus/KeyboardShortcuts", exact: "1.10.0"),
+        // 2.x+ tags carry `#Preview` blocks: like SwiftStreamingMarkdown below, the package builds only with Xcode's
+        // toolchain (`scripts/bundle-companion.sh` uses xcodebuild). 3.x renamed `Name(_:default:)` to `Name(_:initial:)`.
+        .package(url: "https://github.com/sindresorhus/KeyboardShortcuts", exact: "3.1.0"),
         // 189 D4: the answer card's markdown. Its `#Preview` blocks and asset catalogs need Xcode's toolchain
         // (`scripts/bundle-companion.sh` refuses without it); the Companion executable only — TheuthKit and CompanionCore stay free of it.
-        // Tag v0.7.0, pinned by its commit: SwiftPM refuses `exact: "0.7.0"` because the package itself pins
-        // highlightswift and iosMath by revision ("depends on an unstable-version package").
-        .package(url: "https://github.com/microsoft/SwiftStreamingMarkdown", revision: "5f7c04e0558df6146f90d482edb62cb456986bda"),
+        // Pinned by commit (main 95bb755 = tag v0.7.0 + a test-dependency bump and CI action pins): SwiftPM refuses a
+        // version requirement because the package itself pins highlightswift and iosMath by revision ("depends on an
+        // unstable-version package").
+        .package(url: "https://github.com/microsoft/SwiftStreamingMarkdown", revision: "95bb755a9b23a1aea8682b9ebc912cb72b176c95"),
     ],
     targets: [
         .target(name: "TheuthKit", swiftSettings: swift5),
