@@ -198,18 +198,32 @@ async fn a_drop_with_a_file_is_held_first_then_lands_in_the_inbox_and_the_agent_
         .await
         .unwrap();
     staged.finish().await;
-    eventually("the agent's drop reads consumed", || {
-        let a_agents = a_agents.clone();
-        let id = delivered.receipt.id;
-        async move {
-            let r = a_agents
-                .ask(agent::GetPeerMessage { session: chat, id })
-                .await
-                .ok()?;
-            (r.receipt.state == PeerMessageState::Consumed).then_some(())
+    let mut last = None;
+    for _ in 0..600 {
+        let r = a_agents
+            .ask(agent::GetPeerMessage {
+                session: chat,
+                id: delivered.receipt.id,
+            })
+            .await
+            .ok();
+        let done = r
+            .as_ref()
+            .is_some_and(|r| r.receipt.state == PeerMessageState::Consumed);
+        last = r;
+        if done {
+            break;
         }
-    })
-    .await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let last = last.expect("the agent's drop is recorded");
+    assert_eq!(
+        last.receipt.state,
+        PeerMessageState::Consumed,
+        "{:?}; held on B: {:?}",
+        last.receipt,
+        b.ctx.mail_list(true).await
+    );
     let second = eventually("B's second post received its file", || {
         let b = b.ctx.clone();
         async move {
