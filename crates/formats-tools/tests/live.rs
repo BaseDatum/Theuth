@@ -93,7 +93,8 @@ async fn every_family_inspects_and_renders() {
         ("plant", "flash_separation_bfd.xml", "dexpi"),
         ("plant", "E06V01-AUD.EX01.xml", "proteus"),
         ("electronics", "ecc83-pp.kicad_pcb", "kicad_pcb"),
-        ("revit", "synthetic-architectural-2024.rvt", "rvt"),
+        // The repo's .rvt fixtures are synthetic (1x1 preview, no bodies); the family file carries a real preview.
+        ("revit", "bricks.rfa", "rvt"),
     ];
     let mut rendered = 0;
     for (family, name, want) in cases {
