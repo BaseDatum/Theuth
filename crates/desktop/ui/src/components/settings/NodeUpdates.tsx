@@ -167,7 +167,7 @@ const ACTION: Record<RowAction, { label: string; primary: boolean }> = {
 const bordered = (k: RowModel['kind']): boolean => k === 'failed' || k === 'timeout'
 
 /** The table's columns; below 600 px of pane width (`@container/settings`) the version and "How it updates" fold under the name. */
-const GRID = 'grid grid-cols-[2rem_minmax(0,1.1fr)_4.75rem_minmax(0,1fr)_auto] items-center gap-x-3 @max-[600px]/settings:grid-cols-[2rem_minmax(0,1fr)_auto]'
+const GRID = 'grid grid-cols-[2rem_minmax(0,1.1fr)_4.75rem_minmax(0,1fr)_10.5rem] items-center gap-x-3 @max-[600px]/settings:grid-cols-[2rem_minmax(0,1fr)_auto]'
 
 /** This device's own desktop app, which updates itself (Settings › General › App runs the same two calls). */
 function AppUpdater({ latest, behind }: { latest: string | null; behind: boolean }) {
