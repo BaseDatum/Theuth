@@ -68,7 +68,7 @@ export function HexPane({
                       const at = off + j
                       const lit = mark !== null && at >= mark[0] && at < mark[1]
                       return (
-                        <span key={j} className={cn(j === 8 && 'ml-[0.6ch]', lit && 'rounded-sm bg-fg-accent/20 text-foreground', b === '00' && !lit && 'text-fg-tertiary')}>
+                        <span key={j} data-mark={lit || undefined} className={cn(j === 8 && 'ml-[0.6ch]', lit && 'rounded-sm bg-fg-accent/30 font-medium text-foreground', b === '00' && !lit && 'text-fg-tertiary')}>
                           {b}
                         </span>
                       )

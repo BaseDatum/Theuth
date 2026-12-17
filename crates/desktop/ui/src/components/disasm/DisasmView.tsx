@@ -197,8 +197,11 @@ function Viewer(
     const go = async () => {
       const want = p.initialGoto ? await resolveGoto(p.initialGoto) : null
       const loc = want && 'section' in want ? want : fallback()
-      if (loc) show(loc, null)
-      else setStatus('no code section with file bytes')
+      if (loc) {
+        show(loc, null)
+        // The first place never moves the user off the tab they opened on.
+        setTab(p.initialTab ?? 'listing')
+      } else setStatus('no code section with file bytes')
     }
     void go()
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -624,7 +627,9 @@ function ListingPane({
   }
   if (!lines.length) return <Note>{st.loading ? 'Disassembling…' : 'Nothing to show.'}</Note>
   const addrW = Math.max(8, ...lines.slice(0, 1).concat(lines.slice(-1)).map((l) => (l.kind === 'insn' ? l.row.addr : l.addr).length - 2))
-  const cols = `${addrW + 1}ch ${bytes ? '25ch ' : ''}9ch minmax(14ch, 1fr) minmax(0, auto)`
+  // Operands as wide as the longest loaded (24–64ch) so the comments line up after them, as in objdump.
+  const opsW = Math.min(64, Math.max(24, ...lines.map((l) => (l.kind === 'insn' ? splitInsn(l.row.text)[1].length + 1 : 0))))
+  const cols = `${addrW + 1}ch ${bytes ? '25ch ' : ''}9ch ${opsW}ch minmax(0, 1fr)`
   return (
     <div ref={box} onScroll={onScroll} className="min-h-0 flex-1 overflow-auto font-mono text-xs leading-5" data-disasm-listing="">
       {!st.atStart && st.loading === 'backward' && <div className="sticky top-0 z-10 bg-layer-1 px-3 text-[11px] text-fg-tertiary">loading earlier…</div>}
@@ -790,7 +795,7 @@ function SidePane(p: {
   }, [p, q, truncated, debounced, server, imports, exports, imageBase, pe])
 
   const box = useRef<HTMLDivElement>(null)
-  const v = useVirtualizer({ count: items.list.length, getScrollElement: () => box.current, estimateSize: () => 36, overscan: 12, initialRect: { width: 256, height: 640 } })
+  const v = useVirtualizer({ count: items.list.length, getScrollElement: () => box.current, estimateSize: () => 40, overscan: 12, initialRect: { width: 256, height: 640 } })
   return (
     <>
       <div className="flex shrink-0 flex-wrap gap-0.5 border-b border-border-subtle p-1.5" role="tablist" aria-label="Lists">
@@ -851,12 +856,12 @@ function SidePane(p: {
                   type="button"
                   disabled={!r.on}
                   onClick={r.on}
-                  className={cn('absolute left-0 flex h-9 w-full min-w-0 flex-col justify-center px-2.5 text-left disabled:cursor-default', r.active ? 'bg-fg-accent/12' : 'enabled:hover:bg-layer-1')}
+                  className={cn('absolute left-0 flex h-10 w-full min-w-0 flex-col justify-center px-2.5 text-left disabled:cursor-default', r.active ? 'bg-fg-accent/12' : 'enabled:hover:bg-layer-1')}
                   style={{ top: it.start }}
                   data-name={r.name}
                 >
-                  <span className={cn('w-full truncate font-mono text-xs', r.active && 'text-fg-accent')}>{r.name}</span>
-                  <span className="flex w-full gap-2 font-mono text-[10px] text-fg-tertiary">
+                  <span className={cn('w-full truncate font-mono text-xs leading-[18px]', r.active && 'text-fg-accent')}>{r.name}</span>
+                  <span className="flex w-full gap-2 font-mono text-[10px] leading-[14px] text-fg-tertiary">
                     <span className="truncate">{r.sub}</span>
                     {r.aux && <span className="ml-auto shrink-0">{r.aux}</span>}
                   </span>

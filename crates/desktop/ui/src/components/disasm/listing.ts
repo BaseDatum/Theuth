@@ -89,6 +89,11 @@ export class FunctionIndex {
     return f
   }
 
+  /** Function starts of `section` strictly inside `(lo, hi)`, ascending. */
+  startsIn(section: string, lo: bigint, hi: bigint): bigint[] {
+    return (this.#by.get(section) ?? []).filter((f) => f.addr > lo && f.addr < hi).map((f) => f.addr)
+  }
+
   byName(name: string): Fn | undefined {
     return this.#names.get(name) ?? this.#names.get(`_${name}`) ?? this.all.find((f) => f.name.toLowerCase() === name.toLowerCase())
   }
@@ -192,9 +197,24 @@ export class Listing {
     }
   }
 
-  async #fetch(section: string, address: bigint, count: number): Promise<DisasmPage> {
-    const env = await this.client.query<DisasmPage>(this.#args(section, address, count), count)
-    return env.summary
+  /**
+   * One page from `address`, resynchronised at function starts: a linear sweep through padding or data can step over
+   * the next function's first byte; the page then ends before that start and the next one begins exactly there.
+   */
+  async #page(section: string, address: bigint, count: number): Promise<{ p: DisasmPage; rows: DisasmRow[]; next: bigint | null }> {
+    const p = (await this.client.query<DisasmPage>(this.#args(section, address, count), count)).summary
+    let rows = p.rows ?? []
+    let next = p.more ? big(p.next_address ?? null) : null
+    const last = rows.at(-1)
+    if (last) {
+      const starts = new Set(rows.map((r) => r.addr))
+      const missed = this.fns.startsIn(section, address, rowEnd(last)).find((f) => !starts.has(hex(f)))
+      if (missed !== undefined) {
+        rows = rows.filter((r) => (big(r.addr) ?? 0n) < missed)
+        next = missed
+      }
+    }
+    return { p, rows, next }
   }
 
   /** Rows → lines, a label line before each function start. */
@@ -225,10 +245,8 @@ export class Listing {
     const at = s && address !== undefined && address < s.addr ? s.addr : (address ?? s?.addr ?? 0n)
     this.#set({ ...EMPTY_LISTING, section, loading: 'open' })
     try {
-      const p = await this.#fetch(section, at, this.page)
+      const { p, rows, next } = await this.#page(section, at, this.page)
       if (gen !== this.#gen) return
-      const rows = p.rows ?? []
-      const next = p.more ? big(p.next_address ?? null) : null
       this.#set({
         ...this.#meta(p),
         section: p.section ?? section,
@@ -253,10 +271,8 @@ export class Listing {
     const section = st.section
     this.#set({ loading: 'forward' })
     try {
-      const p = await this.#fetch(section, st.next, this.page)
+      const { rows, next } = await this.#page(section, st.next, this.page)
       if (gen !== this.#gen) return 0
-      const rows = p.rows ?? []
-      const next = p.more ? big(p.next_address ?? null) : null
       const add = this.lines(section, rows)
       this.#set({ lines: [...this.#state.lines, ...add], next, atEnd: next === null, loading: null })
       return add.length
@@ -292,13 +308,12 @@ export class Listing {
       // Each instruction is at least one byte: `first - at` instructions always reach `first`.
       while (at < first) {
         const count = Number(first - at > BigInt(MAX_COUNT) ? BigInt(MAX_COUNT) : first - at)
-        const p = await this.#fetch(section, at, count)
+        const page = await this.#page(section, at, count)
         if (gen !== this.#gen) return 0
-        const got = (p.rows ?? []).filter((r) => (big(r.addr) ?? first) < first)
+        const got = page.rows.filter((r) => (big(r.addr) ?? first) < first)
         rows.push(...got)
-        const last = got.at(-1)
-        if (!last || !p.more || got.length < (p.rows ?? []).length) break
-        at = rowEnd(last)
+        if (!got.length || page.next === null || page.next >= first || got.length < page.rows.length) break
+        at = page.next
       }
       const add = this.lines(section, rows)
       this.#set({

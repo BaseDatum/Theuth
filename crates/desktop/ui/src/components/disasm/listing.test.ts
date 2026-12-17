@@ -122,6 +122,21 @@ describe('Listing paging', () => {
     expect(back.max_rows).toBe(0x440)
   })
 
+  test('a sweep that steps over a function start through padding resyncs there, so every function gets its label', async () => {
+    // Mach-O x86_64: `_main` ends at 0x10000061c and the sweep decodes the padding as `add [rbp+48h], dl` across
+    // 0x100000620, the first byte of `_classify`.
+    const { eng, listing } = setup(demoFat, 'x86_64', 512)
+    await listing.open('__text')
+    while (!listing.state.atEnd) await listing.forward()
+    const labels = listing.state.lines.flatMap((l) => (l.kind === 'label' ? [`${l.names.join(',')}@${l.addr}`] : []))
+    expect(labels).toEqual(['_main@0x100000600', '_classify@0x100000620', '_greet@0x100000660', '_demo_main@0x100000670'])
+    const starts = eng.calls.map((c) => c.args.args).flatMap((a) => (typeof a === 'object' && a !== null && 'address' in a ? [a.address] : []))
+    expect(starts).toContain('0x100000620')
+    // Addresses only ever increase down the listing.
+    const addrs = insnAddrs(listing).map((a) => BigInt(a))
+    expect(addrs.every((a, i) => i === 0 || a > addrs[i - 1]!)).toBe(true)
+  })
+
   test('indexOf and has find instructions inside the window only', async () => {
     const { listing } = setup(libdemo, undefined, 512)
     await listing.open('.text')

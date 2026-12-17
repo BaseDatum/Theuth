@@ -115,7 +115,7 @@ describe('DisasmView over captured formats-binary replies', () => {
     // 0x370 = 880: `85 ff` (test edi, edi) is the selection.
     const r = host.querySelector('[data-offset="880"]')!
     expect(r.textContent).toContain('85')
-    expect(r.querySelectorAll('.bg-fg-accent\\/20')).toHaveLength(2)
+    expect([...r.querySelectorAll('[data-mark]')].map((e) => e.textContent)).toEqual(['85', 'ff'])
     await tab(host, 'Strings')
     await vi.waitFor(() => expect(host.querySelector('[data-disasm-strings]')?.textContent).toContain('theuth binary fixture v1'))
   })
