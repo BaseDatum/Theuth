@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest'
 import { initialState, reduce, type GuestState } from './state'
-import type { GuestEntry } from './types'
+import type { GuestEntry, GuestEvent } from './types'
 
 const welcome = (over: Partial<{ seq: number; running: boolean }> = {}) =>
   ({ t: 'welcome', guest: 'g_me', mode: 'interact', title: 'Plan', expires_ms: 9e12, running: false, seq: 10, viewers: 1, ...over }) as const
@@ -49,7 +49,7 @@ describe('guest transcript state', () => {
   })
 
   test('tool cards upsert by call_id; a later redaction replaces the card', () => {
-    const tool = { kind: 'tool', call_id: 'c1', name: 'shell', title: 'ls', status: 'running', args: {}, result: null, files: [] } as const
+    const tool: GuestEvent = { kind: 'tool', call_id: 'c1', name: 'shell', title: 'ls', status: 'running', args: {}, result: null, files: [] }
     let s = run(welcome(), { t: 'event', seq: 11, ev: tool })
     s = reduce(s, { t: 'event', seq: 12, ev: { ...tool, status: 'ok', result: 'a b' } })
     expect(s.rows).toHaveLength(1)
