@@ -371,6 +371,23 @@ impl Transcriber {
                 }
             }
         }
+        // `voice.stt_engine: cloud`: whole clips go to the `voice.cloud` provider; a missing key
+        // or a failed request logs one line and ONNX transcribes instead.
+        if crate::mlx::selected() == crate::mlx::SttEngine::Cloud {
+            let parts: anyhow::Result<Vec<String>> = pcm
+                .chunks(PIECE)
+                .map(crate::cloud::transcribe_clip)
+                .collect();
+            match parts {
+                Ok(parts) => {
+                    return Ok(Transcript {
+                        text: parts.join(" ").trim().to_owned(),
+                        duration_ms,
+                    });
+                }
+                Err(e) => tracing::warn!("voice: {e:#}; falling back to ONNX"),
+            }
+        }
         // `voice.stt_engine: mlx` (202 §5): whole clips go to MLX when its model is downloaded,
         // ONNX otherwise and on any MLX error. Read per clip, so `set_stt_engine` applies at once.
         if let Some(m) = crate::mlx::current().filter(|m| m.installed()) {
