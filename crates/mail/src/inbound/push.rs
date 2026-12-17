@@ -86,11 +86,19 @@ async fn jmap(
     attempt: &mut u32,
     stop: &CancellationToken,
 ) -> MailResult<()> {
+    // Same session discovery and redirect trust as the JMAP backend (`jmap::JmapBackend::connect`):
+    // `jmap_client` appends `/.well-known/jmap` to the base itself.
     let base = account.jmap_session_base();
     let host = url::Url::parse(&base)
         .ok()
         .and_then(|u| u.host_str().map(str::to_owned))
         .unwrap_or_default();
+    let mut trusted = vec![host.clone()];
+    let domain = account.domain().to_ascii_lowercase();
+    if !domain.is_empty() {
+        trusted.extend(["api", "jmap", "mail", "www"].map(|s| format!("{s}.{domain}")));
+        trusted.push(domain);
+    }
     let credentials = match account.auth {
         AuthKind::Basic => Credentials::basic(account.login(), password),
         AuthKind::Bearer => Credentials::bearer(password),
@@ -103,9 +111,9 @@ async fn jmap(
     let client = Client::new()
         .credentials(credentials)
         .accept_invalid_certs(accept_invalid)
-        .follow_redirects([host])
+        .follow_redirects(trusted)
         .timeout(Duration::from_secs(30))
-        .connect(&format!("{base}/.well-known/jmap"))
+        .connect(&base)
         .await
         .map_err(|e| MailError::Network(format!("JMAP session: {e}")))?;
     if client.session().event_source_url().is_empty() {

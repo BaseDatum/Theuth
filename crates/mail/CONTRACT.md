@@ -196,11 +196,24 @@ each created id, emit for those in the inbox (`mailbox` = role or path), `rt.pub
 
 ## 8. Local test server (Stalwart)
 
-The JMAP live test and the IMAP lane can use a throwaway Stalwart (it speaks JMAP, IMAP and SMTP
-in one binary). See `tests/live/README.md` once mail-core lands it; the ignored test is
-`cargo test -p mail -- --ignored jmap_live`.
+`tests/live/README.md` starts a throwaway Stalwart v1.3.1 on 127.0.0.1 (JMAP 18481, IMAP 18143,
+submission 18587, SMTP 18025; users `alice@example.test` / `bob@example.test`, passwords there),
+provisioned by `tests/live/stalwart-provision.py`. Plain text on loopback, so IMAP/SMTP accounts
+use `tls: none`. The JMAP live test is `cargo test -p mail -- --ignored jmap_live`; Stalwart
+advertises `https://mail.example.test/jmap/` as its API URL, so that test goes through a small
+rewriting proxy (see `tests/jmap_live.rs`). The IMAP lane can add `imap_live` the same way.
 
-## 9. Inbound (`src/inbound/`, inbound lane)
+## 9. JMAP backend notes (`src/jmap/`)
+
+- Session from `<base>/.well-known/jmap`; redirects only to the base host or `api.`/`jmap.`/
+  `mail.`/`www.` + the address domain. Account = primary account for `urn:ietf:params:jmap:mail`.
+- `Message.text` is the `text/plain` body; `html_as_text` is filled only when there is no plain
+  part (HTML converted with html-to-markdown-rs). `AttachmentMeta.part` is the blob id.
+- send = `Email/set` (Drafts, `$draft`) + `EmailSubmission/set` (identity matching `address`,
+  else `*@domain`) with `onSuccessUpdateEmail` → Sent + `$seen`. Flags/mailboxes are replaced
+  whole, never patched with `false`.
+
+## 10. Inbound (`src/inbound/`, inbound lane)
 
 ```yaml
     - name: personal

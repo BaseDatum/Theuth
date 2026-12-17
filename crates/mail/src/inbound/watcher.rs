@@ -983,34 +983,82 @@ mod tests {
         assert_eq!(Intent::parse(Some("bogus")), Intent::Handle);
     }
 
-    /// Live, against a throwaway Stalwart (CONTRACT §8) with two JMAP users: one sends, the
-    /// other is watched with push (EventSource) and a 60 s poll fallback; the mail must show up
-    /// as an Attention item well before the poll would. Run with
-    /// `MAIL_LIVE_URL=http://127.0.0.1:8080 MAIL_LIVE_USER=bob@example.org MAIL_LIVE_PASS=..
-    ///  MAIL_LIVE_SENDER=alice@example.org MAIL_LIVE_SENDER_PASS=..
-    ///  cargo test -p mail -- --ignored inbound_live`.
+    /// Stalwart advertises `https://mail.example.test` in its session (API and EventSource
+    /// URLs); this loopback proxy rewrites that to itself and streams `text/event-stream`
+    /// bodies through unbuffered so push works (`tests/jmap_live.rs` buffers, which SSE can't).
+    async fn live_proxy(upstream: String) -> String {
+        use axum::body::{Body, to_bytes};
+        use axum::http::{Request, Response};
+        const ADVERTISED: &str = "https://mail.example.test";
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let me = base.clone();
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let app = axum::Router::new().fallback(move |req: Request<Body>| {
+            let (client, me, upstream) = (client.clone(), me.clone(), upstream.clone());
+            async move {
+                let (parts, body) = req.into_parts();
+                let body = to_bytes(body, usize::MAX).await.unwrap();
+                let pq = parts.uri.path_and_query().map_or("/", |p| p.as_str());
+                let mut rb = client.request(parts.method, format!("{upstream}{pq}"));
+                for (k, v) in &parts.headers {
+                    if k != "host" {
+                        rb = rb.header(k, v);
+                    }
+                }
+                let up = rb.body(body).send().await.unwrap();
+                let mut out = Response::builder().status(up.status());
+                for (k, v) in up.headers() {
+                    if k != "content-length" && k != "transfer-encoding" {
+                        out = out.header(k, v);
+                    }
+                }
+                let sse = up
+                    .headers()
+                    .get("content-type")
+                    .is_some_and(|c| c.as_bytes().starts_with(b"text/event-stream"));
+                if sse {
+                    return out.body(Body::from_stream(up.bytes_stream())).unwrap();
+                }
+                let bytes = up.bytes().await.unwrap();
+                let body = match std::str::from_utf8(&bytes) {
+                    Ok(t) if t.contains(ADVERTISED) => Body::from(t.replace(ADVERTISED, &me)),
+                    _ => Body::from(bytes),
+                };
+                out.body(body).unwrap()
+            }
+        });
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        base
+    }
+
+    /// Live, against the throwaway Stalwart of `tests/live/README.md` (alice sends, bob is
+    /// watched with push and a 60 s poll fallback): the mail must become an Attention item well
+    /// before the poll would. `cargo test -p mail -- --ignored inbound_live`;
+    /// `MAIL_LIVE_JMAP_URL` overrides `http://127.0.0.1:18481`.
     #[tokio::test]
-    #[ignore = "needs a local Stalwart; see the doc comment"]
+    #[ignore = "needs a local Stalwart: see tests/live/README.md"]
     async fn inbound_live_send_then_item_appears() {
-        let env = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("set {k}"));
-        let url = env("MAIL_LIVE_URL");
-        let jmap_account = |name: &str, address: &str| -> AccountConfig {
+        let upstream = std::env::var("MAIL_LIVE_JMAP_URL")
+            .unwrap_or_else(|_| "http://127.0.0.1:18481".into());
+        let url = live_proxy(upstream).await;
+        let jmap_account = |name: &str| -> AccountConfig {
             serde_yaml::from_str(&format!(
-                "name: {name}\naddress: {address}\nkind: jmap\njmap: {{ session_url: \"{url}\" }}\n\
+                "name: {name}\naddress: {name}@example.test\nkind: jmap\njmap: {{ session_url: \"{url}\" }}\n\
                  password: \"{{{{secret:{name}}}}}\"\nwatch: {{ enabled: true, interval_secs: 60 }}\n"
             ))
             .unwrap()
         };
-        let (receiver, sender) = (env("MAIL_LIVE_USER"), env("MAIL_LIVE_SENDER"));
+        let receiver = "bob@example.test".to_owned();
         let secrets: Arc<dyn SecretSource> = Arc::new(StaticSecrets(HashMap::from([
-            ("bob".into(), env("MAIL_LIVE_PASS")),
-            ("alice".into(), env("MAIL_LIVE_SENDER_PASS")),
+            ("bob".into(), "bob-Tangerine-Quokka-47".into()),
+            ("alice".into(), "alice-Tangerine-Quokka-47".into()),
         ])));
         let registry = Arc::new(MailRegistry::new(
-            vec![
-                jmap_account("bob", &receiver),
-                jmap_account("alice", &sender),
-            ],
+            vec![jmap_account("bob"), jmap_account("alice")],
             secrets.clone(),
             None,
         ));
