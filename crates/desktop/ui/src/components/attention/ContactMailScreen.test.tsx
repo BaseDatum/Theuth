@@ -123,7 +123,7 @@ test('Hand to agent starts one chat with the message and the saved file attached
   await flush()
   expect(api.create_session).toHaveBeenCalledTimes(1)
   expect(api.rename_session).toHaveBeenCalledWith('s-new', 'From maya')
-  const [session, text, files] = api.send_input.mock.calls[0]
+  const [session, text, files] = api.send_input.mock.calls[0] ?? []
   expect(session).toBe('s-new')
   expect(text).toBe(handText(mail))
   expect(text).toContain('the plan, as promised')

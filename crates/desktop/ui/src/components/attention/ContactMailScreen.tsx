@@ -54,7 +54,7 @@ export function ContactMailScreen({ item }: { item: AttentionItem }) {
                 {mail.files.map((f) => (
                   <li key={f.id} className="flex flex-wrap items-center gap-2 text-sm">
                     <span className="min-w-0 truncate font-medium">{f.name}</span>
-                    <span className="text-xs text-fg-tertiary">{f.size === null ? '' : fmtBytes(f.size)}</span>
+                    <span className="text-xs text-fg-tertiary">{f.size == null ? '' : fmtBytes(f.size)}</span>
                     {f.path ? (
                       <>
                         <Button size="xs" variant="outline" onClick={() => void openPath(f.path as string).catch((e: unknown) => toast(errorText(e)))}>

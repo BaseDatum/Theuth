@@ -170,7 +170,9 @@ async fn a_drop_with_a_file_is_held_first_then_lands_in_the_inbox_and_the_agent_
     })
     .await;
 
-    // The agent path: `send_message(to: "peer:<B>/~inbox", files)` from one of A's chats.
+    // The agent path: `send_message(to: "peer:<B>/~inbox", files)` from one of A's chats. A's
+    // outbound outcomes reach the supervisor registered as `AGENT_ACTOR`: A's.
+    let _name = supervise(&a_agents).await;
     let chat = a_agents
         .ask(agent::CreateSession {
             options: agent::CreateSessionOptions::default(),
