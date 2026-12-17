@@ -25,7 +25,11 @@ use kameo::actor::{Actor, ActorRef, Spawn as _};
 use kameo::message::{Context, Message};
 use kameo::reply::Reply;
 use knowledge::search::{ConceptSearchHit, HistorySearchHit};
+#[cfg(feature = "meeting")]
 use meeting::search::MeetingSearchHit;
+/// A build without the meeting recorder (the lite `t`) never fills the meetings group.
+#[cfg(not(feature = "meeting"))]
+type MeetingSearchHit = serde_json::Value;
 use runtime::{Runtime, SessionId};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -252,6 +256,20 @@ pub async fn run_with_caller(
     let q = &query;
     let sc = &scope;
     let agent_only = caller == SearchCaller::Agent;
+    #[cfg(feature = "meeting")]
+    let meetings = maybe(want(SearchCategory::Meetings), || {
+        page::<meeting::Meeting, _, _>(
+            meeting::MEETING_ACTOR,
+            "meeting",
+            meeting::search::SearchMeetingsScoped {
+                query: q.clone(),
+                limit,
+                scope: sc.clone(),
+            },
+        )
+    });
+    #[cfg(not(feature = "meeting"))]
+    let meetings = std::future::ready(None::<SearchPage<MeetingSearchHit>>);
     let (sessions, artifacts, concepts, history, notes, meetings, sources, notebooks, terminals) = tokio::join!(
         maybe(
             want(SearchCategory::Sessions),
@@ -312,19 +330,7 @@ pub async fn run_with_caller(
                 scope: sc.clone(),
             },
         )),
-        maybe(want(SearchCategory::Meetings), || page::<
-            meeting::Meeting,
-            _,
-            _,
-        >(
-            meeting::MEETING_ACTOR,
-            "meeting",
-            meeting::search::SearchMeetingsScoped {
-                query: q.clone(),
-                limit,
-                scope: sc.clone(),
-            },
-        )),
+        meetings,
         maybe(want(SearchCategory::Sources), || page::<
             document::DocumentActor,
             _,
@@ -942,10 +948,13 @@ fn redact(resp: &mut SearchResponse) {
                 .hits
                 .iter_mut()
                 .for_each(|h| text_match(&mut h.r#match)),
+            #[cfg(feature = "meeting")]
             SearchGroup::Meetings { page } => page
                 .hits
                 .iter_mut()
                 .for_each(|h| text_match(&mut h.r#match)),
+            #[cfg(not(feature = "meeting"))]
+            SearchGroup::Meetings { .. } => {}
             SearchGroup::Sources { page } | SearchGroup::Notebooks { page } => page
                 .hits
                 .iter_mut()
@@ -1122,6 +1131,9 @@ fn render(query: &str, resp: &SearchResponse, stop: Option<Stop>) -> String {
                     );
                 }
             }
+            #[cfg(not(feature = "meeting"))]
+            SearchGroup::Meetings { .. } => {}
+            #[cfg(feature = "meeting")]
             SearchGroup::Meetings { page } => {
                 header(&mut s, "Meetings", page);
                 for h in &page.hits {

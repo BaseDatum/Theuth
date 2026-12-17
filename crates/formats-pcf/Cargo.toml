@@ -1,0 +1,12 @@
+[package]
+name = "formats-pcf"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "PCF (Alias/Hexagon ISOGEN piping component file) parser, lossless writer, 3D mesh builder and isometric renderer"
+
+[dependencies]
+formats = { path = "../formats" }
+serde_json = { workspace = true }
+png = { workspace = true }

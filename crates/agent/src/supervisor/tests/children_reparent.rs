@@ -270,8 +270,12 @@ use super::*;
     /// N3 (unclaimed fallback): when no task claims a child of an archived
     /// stream, `DeliverParkedChildResult` flushes its durably parked result
     /// once to the stream's owner desk (`desk`), NEVER reopening archived `s1`.
-    #[tokio::test]
-    async fn archived_stream_unclaimed_child_result_delivers_on_flush() {
+    #[test]
+    fn archived_stream_unclaimed_child_result_delivers_on_flush() {
+        crate::with_test_registry(archived_stream_unclaimed_child_result_delivers_on_flush_body());
+    }
+
+    async fn archived_stream_unclaimed_child_result_delivers_on_flush_body() {
         let (_scratch, mut a) = agents_with(true).await;
         let store = a.store.clone();
         let (desk, _) = a.session(None, None, None, (None, None)).await.unwrap();
@@ -429,8 +433,12 @@ use super::*;
     /// engine restart + `fail_interrupted` + `deliver_spared_results` without
     /// waking archived `s1`, and is delivered exactly once to `s2` when a new
     /// `Agents` on the same store handles `ReparentChild`.
-    #[tokio::test]
-    async fn archived_stream_parked_child_result_survives_restart_and_delivers_on_reparent() {
+    #[test]
+    fn archived_stream_parked_child_result_survives_restart_and_delivers_on_reparent() {
+        crate::with_test_registry(archived_stream_parked_child_result_survives_restart_and_delivers_on_reparent_body());
+    }
+
+    async fn archived_stream_parked_child_result_survives_restart_and_delivers_on_reparent_body() {
         let (scratch, mut a1) = agents_with(true).await;
         let dir = scratch.path().to_path_buf();
         let store1 = a1.store.clone();
@@ -522,7 +530,12 @@ use super::*;
         assert_eq!(parked_before[0].text, report_body);
 
         // Simulate engine restart: stop first Agents and build a fresh Agents on the same store.
+        // The first engine's writers are gone before the second opens the file: its
+        // session actors and their tasks still hold store clones, whose in-process
+        // `session_log` seq would collide with the second store's (UNIQUE seq).
         agents1.kill();
+        agents1.wait_for_shutdown().await;
+        store1.close().await;
         drop(store1);
 
         let mut a2 = agents_on(dir, None, true).await;

@@ -130,16 +130,18 @@ describe('SessionRoute resolution (joint review #1)', () => {
 
     // Initially waiting while list_sessions is in flight: leaves=[], focused=null (mobile/narrow empty panes).
     expect(state.listSessions).toHaveBeenCalledTimes(1)
-    expect(host.querySelector('[data-panes-session="none"]')).not.toBeNull()
+    const panes = host.querySelector('[data-panes-session="none"]')
+    expect(panes).not.toBeNull()
     expect(state.routed).not.toHaveBeenCalled()
 
-    // Once list_sessions resolves with the session in the active Space, wait state clears and mounts RoutedSessionPanes.
+    // Once list_sessions resolves with the session in the active Space, wait state clears and the route's pane is shown.
     await act(async () => {
       resolveList([{ id: 's-new', parent: null, project: 'Alpha' }])
     })
     await flush()
 
-    expect(host.querySelector('[data-panes-session="s-new"]')).not.toBeNull()
+    // The same panes, not remounted (T-768): every pane in them (a running chat, a web tile) would mount again.
+    expect(host.querySelector('[data-panes-session="s-new"]')).toBe(panes)
     expect(state.routed).toHaveBeenCalledWith('s-new')
   })
 

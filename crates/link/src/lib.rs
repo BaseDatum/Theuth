@@ -507,6 +507,63 @@ impl Message<DeleteDevice> for LinkActor {
     }
 }
 impl LinkActor {
+    /// Spawn a standalone `LinkActor` connected to `relay_url` for cross-crate integration tests
+    /// (without registering the global `LINK_ACTOR` name so parallel tests remain isolated).
+    #[doc(hidden)]
+    pub fn spawn_for_widget_test(
+        rt: Runtime,
+        relay_url: String,
+        engine: Identity,
+        paired_devices: Vec<devices::Row>,
+        widget_push_budget: widgets::WidgetPushBudget,
+    ) -> ActorRef<LinkActor> {
+        let mut devices = Devices::empty();
+        for row in paired_devices {
+            devices.insert(row);
+        }
+        let state = State {
+            cfg: LinkConfig {
+                enabled: true,
+                relay: relay_url,
+                push: true,
+                ..LinkConfig::default()
+            },
+            hostname: "test-host".to_owned(),
+            identity: Some(engine),
+            devices,
+            pairing: None,
+            pending: devices::Pending::new(None, None),
+            mesh_identity: None,
+            mesh: None,
+            connected: false,
+            conns: Default::default(),
+            mesh_conns: Default::default(),
+            uplink: None,
+            mesh_uplink: None,
+            mesh_uplink_gen: 0,
+            guests: Default::default(),
+        };
+        let ctx = Ctx::new(rt.clone(), state);
+        let mut actor = LinkActor {
+            ctx: ctx.clone(),
+            config_path: rt.data_dir.join("config.yaml"),
+            uplink: None,
+            pair_timer: None,
+            follower: mesh::lease::Follower::default(),
+            mesh: None,
+            mesh_loading: false,
+            mesh_ready: true,
+            pushed: HashSet::new(),
+            push_seeded: false,
+            push_buckets: push::PushRateLimiter::default(),
+            widget_push_budget,
+        };
+        actor.start_uplink();
+        let actor_ref = LinkActor::spawn(actor);
+        ctx.set_actor(actor_ref.clone());
+        actor_ref
+    }
+
     /// D11: revoke every active device (rows stay, conns close); the count revoked. Used by
     /// [`ResetDevices`] and by an engine that sees `mesh/device_key` change (183 R1).
     pub(crate) async fn revoke_all_devices(&mut self) -> u32 {

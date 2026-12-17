@@ -54,6 +54,7 @@ kameo = { workspace = true }
 ts-rs = { workspace = true, optional = true }
 
 [dev-dependencies]
+chat-common = { workspace = true, features = ["3d"] }  # its tests render 3D previews on demand
 figment = { workspace = true }
 serde_yaml = { workspace = true }
 tempfile = "3"

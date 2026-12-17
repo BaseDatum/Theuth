@@ -1,0 +1,15 @@
+[package]
+name = "formats-iges"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+publish = false
+description = "IGES 5.3 (fixed ASCII) for the formats registry: parse, tessellate NURBS/trimmed/B-rep surfaces, render, convert, diff and edit"
+
+[dependencies]
+formats = { path = "../formats" }
+serde_json = "1"
+spade = "2.15"
+
+[dev-dependencies]
+tempfile = "3"

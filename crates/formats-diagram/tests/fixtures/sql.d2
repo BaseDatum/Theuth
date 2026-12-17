@@ -1,0 +1,17 @@
+direction: right
+
+users: {
+  shape: sql_table
+  id: int {constraint: primary_key}
+  name: varchar
+  email: varchar {constraint: unique}
+}
+
+orders: {
+  shape: sql_table
+  id: int {constraint: primary_key}
+  user_id: int {constraint: foreign_key}
+  total: decimal
+}
+
+orders.user_id -> users.id: placed by

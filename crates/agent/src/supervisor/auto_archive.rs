@@ -241,7 +241,10 @@ impl Agents {
         .await
     }
 
-    async fn running_actors_among(&self, ids: impl IntoIterator<Item = SessionId>) -> HashSet<SessionId> {
+    async fn running_actors_among(
+        &self,
+        ids: impl IntoIterator<Item = SessionId>,
+    ) -> HashSet<SessionId> {
         let mut out = HashSet::new();
         for id in ids {
             if let Some(actor) = self.live(id).cloned()
@@ -341,11 +344,8 @@ impl Agents {
             rows,
         } = snap;
         let now = chrono::Utc::now();
-        let unarchived_ids: Vec<SessionId> = rows
-            .iter()
-            .filter(|r| !r.archived)
-            .map(|r| r.id)
-            .collect();
+        let unarchived_ids: Vec<SessionId> =
+            rows.iter().filter(|r| !r.archived).map(|r| r.id).collect();
         let running_actors = self.running_actors_among(unarchived_ids).await;
 
         // 1. Inactive root chats (existing rule).
@@ -451,10 +451,7 @@ impl Agents {
             .await
             .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("session:{parent} not found"))?;
-        let descendants = store
-            .descendants(parent)
-            .await
-            .map_err(|e| e.to_string())?;
+        let descendants = store.descendants(parent).await.map_err(|e| e.to_string())?;
         let mut rows: Vec<SessionSummary> = Vec::with_capacity(1 + descendants.len());
         rows.push(parent_row.clone());
         for (_, r) in descendants {
@@ -477,9 +474,7 @@ impl Agents {
             .last_stops(&child_ids)
             .await
             .map_err(|e| e.to_string())?;
-        let running_actors = self
-            .running_actors_among(child_ids.iter().copied())
-            .await;
+        let running_actors = self.running_actors_among(child_ids.iter().copied()).await;
 
         let candidates = auto_archive::child_candidates(
             &rows,
@@ -684,7 +679,10 @@ mod tests {
     async fn sweep_archives_finished_subagents_after_delay_and_preserves_live_and_waiting() {
         let (_scratch, mut a) = super::super::tests::agents_with(true).await;
         let desk = SessionId::new();
-        a.store.create_session(desk, "m", None, None, None).await.unwrap();
+        a.store
+            .create_session(desk, "m", None, None, None)
+            .await
+            .unwrap();
         a.store.set_desk(desk, Some("theuth")).await.unwrap();
 
         let mk_child = |parent: SessionId, name: &'static str| (SessionId::new(), parent, name);
@@ -849,7 +847,11 @@ mod tests {
         }
 
         // Next sweep is a no-op (already archived).
-        assert!(a.auto_archive_round_with(&jobs, &checked_out).await.is_empty());
+        assert!(
+            a.auto_archive_round_with(&jobs, &checked_out)
+                .await
+                .is_empty()
+        );
     }
 
     /// Archived children leave `list_agents`, `list_activity`, and default
@@ -906,9 +908,11 @@ mod tests {
             .await
             .unwrap();
         let default_peers = a.directory_from(root, read, false).unwrap();
-        assert!(default_peers
-            .iter()
-            .any(|p| p.address == format!("session:{child_live}")));
+        assert!(
+            default_peers
+                .iter()
+                .any(|p| p.address == format!("session:{child_live}"))
+        );
         assert!(
             !default_peers
                 .iter()
@@ -938,7 +942,13 @@ mod tests {
         // Manual unarchive restores child to `list_agents` and default `discover_peers`.
         a.archive_session(child_arch, false).await.unwrap();
         assert!(!a.store.session(child_arch).await.unwrap().unwrap().archived);
-        assert!(a.view().agents(root).await.iter().any(|k| k.id == child_arch));
+        assert!(
+            a.view()
+                .agents(root)
+                .await
+                .iter()
+                .any(|k| k.id == child_arch)
+        );
 
         // Re-archive, then send a peer message (`Deliver`) -> automatically unarchives it!
         a.archive_session(child_arch, true).await.unwrap();
@@ -967,7 +977,11 @@ mod tests {
             "messaging an archived child via send_message must unarchive it"
         );
         assert!(
-            a.view().agents(root).await.iter().any(|k| k.id == child_arch),
+            a.view()
+                .agents(root)
+                .await
+                .iter()
+                .any(|k| k.id == child_arch),
             "unarchived child returns to list_agents"
         );
 
@@ -1006,6 +1020,10 @@ mod tests {
             let (_scratch, mut a) = super::super::tests::agents_with(true).await;
             let rt = a.rt.clone();
             let store = a.store.clone();
+            // A live jobs actor of this test's own: the process-global name
+            // otherwise points at an earlier test's (dead) one, and the bulk
+            // archive refuses when jobs do not answer.
+            let _reg = tools::registry::start(&rt).await.unwrap();
             let (desk, _) = a.session(None, None, None, (None, None)).await.unwrap();
             store.set_desk(desk, Some("theuth")).await.unwrap();
 
@@ -1100,7 +1118,10 @@ mod tests {
                 promote_after: None,
             };
             let out = tool
-                .call(crate::peers::ArchiveFinishedSubagentsArgs { session: None }, cx)
+                .call(
+                    crate::peers::ArchiveFinishedSubagentsArgs { session: None },
+                    cx,
+                )
                 .await
                 .unwrap();
             assert!(!out.is_error, "tool output error: {}", out.content);

@@ -980,6 +980,65 @@ use super::*;
         );
     }
 
+    /// 67 §8: a remote parent opening an external-harness root (`harness` +
+    /// `parent_session`/`parent_engine`) records it like a native root's
+    /// `create_durable`: on the row (restart reload) and in `remote_parent`
+    /// (peer row, `parent` addressing). A harness root without a parent
+    /// records none.
+    #[cfg(not(target_os = "ios"))]
+    #[tokio::test]
+    async fn create_session_acp_harness_records_remote_parent_like_native() {
+        let (_scratch, a) = agents().await;
+        let store = a.store.clone();
+        install_py_fake_harness(&a.rt.data_dir);
+        let work_dir = crate::test_dir("acp-remote-parent-cwd");
+        let agents = Agents::spawn(a);
+
+        let open = |parent: Option<(&str, &str)>| CreateSession {
+            options: CreateSessionOptions {
+                harness: Some("pyfake".into()),
+                cwd: Some(work_dir.path().display().to_string()),
+                parent_session: parent.map(|(s, _)| s.to_owned()),
+                parent_engine: parent.map(|(_, e)| e.to_owned()),
+                ..Default::default()
+            },
+            peer: None,
+        };
+        let child = agents
+            .ask(open(Some(("parent-sid", "engine-a"))))
+            .await
+            .unwrap()
+            .session;
+        let lone = agents.ask(open(None)).await.unwrap().session;
+
+        let row = store.session(child).await.unwrap().unwrap();
+        assert_eq!(row.agent.as_deref(), Some("pyfake"));
+        assert_eq!(row.remote_parent.as_deref(), Some("parent-sid"));
+        assert_eq!(row.remote_parent_engine.as_deref(), Some("engine-a"));
+        let row = store.session(lone).await.unwrap().unwrap();
+        assert_eq!(row.remote_parent, None);
+        assert_eq!(row.remote_parent_engine, None);
+
+        let live = agents
+            .ask(With(move |a: &mut Agents| {
+                (
+                    a.remote_parent
+                        .get(&child)
+                        .map(|p| (p.session.clone(), p.engine.clone())),
+                    a.remote_parent.contains_key(&lone),
+                )
+            }))
+            .await
+            .unwrap();
+        assert_eq!(
+            live,
+            (
+                Some(("parent-sid".to_owned(), Some("engine-a".to_owned()))),
+                false
+            )
+        );
+    }
+
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fork_stream_registers_sibling_communication_and_skips_handoff() {
@@ -1817,6 +1876,7 @@ use super::*;
         let ov = Arc::new(RecordingOverlay {
             active: parking_lot::Mutex::new(std::collections::HashMap::new()),
         });
+        let _overlay = crate::ENV_OVERLAY_TEST_LOCK.lock().await;
         tools::spawn_wrap::install_env_overlay(ov.clone());
 
         let (_scratch, mut a) = agents().await;
@@ -1859,6 +1919,7 @@ use super::*;
                 .unwrap_or_default(),
             vec!["env-a", "env-b"]
         );
+        tools::spawn_wrap::clear_env_overlay();
     }
 
 
@@ -2209,6 +2270,8 @@ use super::*;
     #[tokio::test]
     async fn external_harness_create_session_applies_envs_before_spawn_and_cleans_up_on_error() {
         let _g = crate::workspace_focus::ARCHIVE_TEST_LOCK.lock().await;
+        let _overlay = crate::ENV_OVERLAY_TEST_LOCK.lock().await;
+        tools::spawn_wrap::clear_env_overlay();
         let (scratch, a) = agents().await;
         let store = a.store.clone();
         let acp_dir = scratch.path().join("acp");

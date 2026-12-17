@@ -107,7 +107,17 @@ on a first run or model change.
 ## 6. Designed, not built
 - Lazy browser warmup on headless nodes (move the obscura isolate to the first `browser_*` call; ordering constraint
   noted in `browser::warmup`).
-- `[profile.release] strip = "symbols"`, feature-gating microsandbox `embed-binaries` and obscura `render` for a node
-  build — packaging changes, left to the release owner.
+- `[profile.release] strip = "symbols"` for the full `t` and feature-gating microsandbox `embed-binaries` — left to
+  the release owner.
+
+## 7. The lite `t` (built)
+A second compiled flavour for headless nodes: `cargo build --profile release-lite --no-default-features --features lite
+-p theuth` (`just package-lite` packs it). `theuth`'s `full` default turns on `browser` (obscura, `routes`, scrape's
+render tier), `computer`, `meeting`, `talk`, `3d`, `svg` and `cad`; `lite` keeps agent, tools, MCP, mesh, schedules,
+channels, sandboxes, voice notes and Bitwarden. A compiled-out subsystem has no plugin, RPC, tool, MCP row, TUI panel
+or bundled skill, and there is no browser warmup. `[profile.release-lite]` strips symbols and uses thin LTO.
+The release ships `theuth_<ver>_lite-<os>-<arch>.tar.gz` under the manifest key `cli-lite-<os>-<arch>`; the flavour is
+baked into `update` (`Flavor`), so a lite `t` updates only from lite keys and a full one never reads them.
+`THEUTH_FLAVOR=lite theuth-install.sh install` installs it on a node.
 - Signal linking on a non-hub engine: its control-only actor answers `signal_link` with the daemon hint; linking runs
   on the hub (or with `subsystems.signal: on`). Routing a link request to the hub is not built.

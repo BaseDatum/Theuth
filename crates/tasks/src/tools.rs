@@ -631,7 +631,7 @@ impl Tool for TaskInboxTool {
         let actor = actor()?;
         let me = caller(&actor, &cx).await;
         let filter = TaskFilter {
-            owner: Some(me),
+            owner: Some(me.clone()),
             state: Some(
                 a.state
                     .unwrap_or_else(|| vec![TaskState::Todo, TaskState::Doing, TaskState::Blocked]),
@@ -713,7 +713,12 @@ impl Tool for TaskInboxTool {
             text.push_str("inbox empty");
         }
         // 99 D6: a capped caller sees where it stands; uncapped callers and 0 see nothing.
-        if let Ok(Some(b)) = actor.ask(WriteBudgetOf(cx.session.to_string())).await
+        if let Ok(Some(b)) = actor
+            .ask(WriteBudgetOf {
+                actor: me,
+                session: cx.session.to_string(),
+            })
+            .await
             && b.used > 0
         {
             let when = if b.window_secs == 0 {
@@ -5059,6 +5064,151 @@ mod task_list_events_tests {
         assert_ne!(resolved, "user");
     }
 
+    /// Caller fail-closed through the live actors, not router hints: the
+    /// router defers (`None`), so `CallerOf` asks the real `agent::Agents`
+    /// (`IsOwnerChat`) and `schedule::Schedule` (`ScheduleFor`). The owner's
+    /// root chat is `user` and theuth's desk `agent:theuth`, both uncapped;
+    /// a subagent of the owner chat, an unknown session and a forged
+    /// non-uuid session (`"user"`) fail closed to `unknown:` and are capped;
+    /// a schedule run is `schedule:<name>` and capped.
+    #[tokio::test]
+    async fn live_caller_of_resolves_through_agents_and_schedule_actors() {
+        use runtime::Plugin as _;
+
+        let _lock = crate::tests::GLOBAL_ACTOR_LOCK.lock().await;
+        struct Unregister(
+            Vec<ActorRef<agent::Agents>>,
+            Vec<ActorRef<schedule::Schedule>>,
+        );
+        impl Drop for Unregister {
+            fn drop(&mut self) {
+                for a in &self.0 {
+                    a.kill();
+                }
+                for s in &self.1 {
+                    s.kill();
+                }
+                let mut reg = kameo::registry::ACTOR_REGISTRY
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
+                reg.remove(crate::TASKS_ACTOR);
+                reg.remove(agent::AGENT_ACTOR);
+                reg.remove(schedule::SCHEDULE_ACTOR);
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let rt = runtime::Runtime::new(figment::Figment::new(), dir.path().to_path_buf());
+        let mut guard = Unregister(Vec::new(), Vec::new());
+
+        let agents = agent::spawn_test_agents(rt.clone(), |_: &str| true)
+            .await
+            .unwrap();
+        guard.0.push(agents.clone());
+        let owner_chat = agents
+            .ask(agent::NewRootSession {
+                cwd: None,
+                scope: agent::PeerScope::Owner,
+            })
+            .await
+            .unwrap();
+        let agent_store = agent::store::Store::open(&dir.path().join("sessions.sqlite"), None)
+            .await
+            .unwrap();
+        let subagent = runtime::SessionId::new();
+        agent_store
+            .create_session(subagent, "m", Some(owner_chat), Some("helper"), None)
+            .await
+            .unwrap();
+        let unknown = runtime::SessionId::new();
+        assert!(agents.ask(agent::IsOwnerChat(owner_chat)).await.unwrap());
+        assert!(!agents.ask(agent::IsOwnerChat(subagent)).await.unwrap());
+        assert!(!agents.ask(agent::IsOwnerChat(unknown)).await.unwrap());
+
+        let sched_session = runtime::SessionId::new();
+        let sched_store = schedule::store::Store::open(&dir.path().join(schedule::DB))
+            .await
+            .unwrap();
+        sched_store
+            .insert_run(
+                "nightly-triage",
+                Some(sched_session),
+                chrono::Local::now(),
+                None,
+            )
+            .await
+            .unwrap();
+        drop(sched_store);
+        Box::new(schedule::SchedulePlugin).start(&rt).await.unwrap();
+        let sched = ActorRef::<schedule::Schedule>::lookup(schedule::SCHEDULE_ACTOR)
+            .unwrap()
+            .expect("schedule actor registered");
+        guard.1.push(sched.clone());
+        assert_eq!(
+            sched
+                .ask(schedule::ScheduleFor(sched_session))
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("nightly-triage")
+        );
+        assert_eq!(
+            sched.ask(schedule::ScheduleFor(owner_chat)).await.unwrap(),
+            None
+        );
+
+        // The router knows only theuth's desk; owner chats and schedule runs
+        // are left to the live actors.
+        let mut r = rig().await;
+        let desk = runtime::SessionId::new().to_string();
+        let router = Arc::new(MemRouter {
+            managers: r.router.managers.clone(),
+            sessions: std::collections::HashMap::from([(desk.clone(), "theuth".to_owned())]),
+            desks: std::sync::Mutex::new(std::collections::HashMap::from([(
+                "theuth".to_owned(),
+                desk.clone(),
+            )])),
+            ..Default::default()
+        });
+        r.ledger.router = Some(router);
+        let tasks_actor = Tasks::spawn(Tasks {
+            ledger: r.ledger,
+            escalations: Default::default(),
+            action_runner: Default::default(),
+        });
+        tasks_actor.register(crate::TASKS_ACTOR).unwrap();
+
+        let cases: [(String, String, bool); 6] = [
+            (owner_chat.to_string(), "user".into(), false),
+            (desk.clone(), "agent:theuth".into(), false),
+            (
+                sched_session.to_string(),
+                "schedule:nightly-triage".into(),
+                true,
+            ),
+            (subagent.to_string(), format!("unknown:{subagent}"), true),
+            (unknown.to_string(), format!("unknown:{unknown}"), true),
+            ("user".into(), "unknown:user".into(), true),
+        ];
+        for (session, want, capped) in cases {
+            let who = tasks_actor.ask(CallerOf(session.clone())).await.unwrap();
+            assert_eq!(who, want, "CallerOf({session})");
+            let budget = tasks_actor
+                .ask(crate::WriteBudgetOf {
+                    actor: who.clone(),
+                    session: session.clone(),
+                })
+                .await
+                .unwrap();
+            assert_eq!(
+                budget.is_some(),
+                capped,
+                "{who} ({session}) capped={capped}: {budget:?}"
+            );
+        }
+
+        tasks_actor.kill();
+    }
+
     /// Owner's own chat session (positively marked) and direct Inbox/RPC owner
     /// calls still resolve as `user` and pass owner-only checks.
     #[tokio::test]
@@ -5569,7 +5719,11 @@ mod task_list_events_tests {
             deck_session,
         )
         .await;
-        assert!(!listed.is_error, "deck task_list failed: {}", listed.content);
+        assert!(
+            !listed.is_error,
+            "deck task_list failed: {}",
+            listed.content
+        );
         let listed_json = listed.structured.expect("task_list structured JSON");
         assert_eq!(listed_json["total"].as_u64(), Some(3));
         assert_eq!(listed_json["count"].as_u64(), Some(3));
@@ -5927,7 +6081,11 @@ mod task_list_events_tests {
             owner_session,
         )
         .await;
-        assert!(!upd.is_error, "task_update(project) failed: {}", upd.content);
+        assert!(
+            !upd.is_error,
+            "task_update(project) failed: {}",
+            upd.content
+        );
         let moved: Task = serde_json::from_str(&upd.content).unwrap();
         assert_eq!(moved.project.as_deref(), Some("Theuth"));
         assert_eq!(moved.key.as_deref(), Some("T-2"));
@@ -6143,10 +6301,7 @@ mod task_list_events_tests {
                 "task_list",
                 serde_json::json!({ "limit": 10, "bogus_field": true }),
             ),
-            (
-                "task_inbox",
-                serde_json::json!({ "bogus_field": true }),
-            ),
+            ("task_inbox", serde_json::json!({ "bogus_field": true })),
             (
                 "task_events",
                 serde_json::json!({ "task": "T-1", "bogus_field": true }),
@@ -6182,7 +6337,14 @@ mod task_list_events_tests {
         ];
 
         for (i, (tool_name, args)) in cases.iter().enumerate() {
-            let out = invoke(&reg, &format!("unk_{i}"), tool_name, args.clone(), owner_session).await;
+            let out = invoke(
+                &reg,
+                &format!("unk_{i}"),
+                tool_name,
+                args.clone(),
+                owner_session,
+            )
+            .await;
             assert!(
                 out.is_error && out.content.contains("unknown field"),
                 "{tool_name} must refuse unknown field with a clear error, got: is_error={} content={}",
@@ -6239,12 +6401,8 @@ mod task_list_events_tests {
         router
             .sessions
             .insert(theuth_subagent.to_string(), "theuth".into());
-        router
-            .sessions
-            .insert(ops_desk.to_string(), "ops".into());
-        router
-            .sessions
-            .insert(lead_desk.to_string(), "lead".into());
+        router.sessions.insert(ops_desk.to_string(), "ops".into());
+        router.sessions.insert(lead_desk.to_string(), "lead".into());
         r.ledger.router = Some(Arc::new(router));
 
         // Helper tasks:
