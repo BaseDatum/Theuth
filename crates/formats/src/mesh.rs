@@ -8,9 +8,13 @@ use std::path::Path;
 use crate::FmtError;
 
 #[derive(Debug, Clone, Default)]
+/// A triangle mesh (Z-up).
 pub struct Mesh {
+    /// Part name (glTF node/material name).
     pub name: String,
+    /// Vertex positions.
     pub positions: Vec<[f32; 3]>,
+    /// Per-vertex normals (same length as `positions`); computed when absent.
     pub normals: Option<Vec<[f32; 3]>>,
     /// Triangle list; empty means the positions are an unindexed triangle list.
     pub indices: Vec<u32>,

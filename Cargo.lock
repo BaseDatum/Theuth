@@ -7895,6 +7895,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "formats-tools"
+version = "2.48.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "formats",
+ "kameo",
+ "runtime",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tools",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "fraction"
 version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -25776,6 +25796,7 @@ dependencies = [
  "dreaming",
  "environments",
  "figment",
+ "formats-tools",
  "guard",
  "js-runtime",
  "jsonrpsee",

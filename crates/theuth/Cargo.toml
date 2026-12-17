@@ -50,6 +50,8 @@ a2a = { workspace = true }
 update = { workspace = true }
 artifact = { workspace = true }
 svg-toolkit = { workspace = true }
+# Engineering file formats (`file_*` tools); feature `formats`.
+formats-tools = { workspace = true, optional = true }
 theuth-3d = { workspace = true }
 app = { workspace = true }
 js-runtime = { workspace = true }  # V8 platform init on the main thread for the in-process JS bundles
@@ -101,8 +103,20 @@ tempfile = "3"
 # 221 D22: release binaries ship with Bitwarden (and are AGPL-3.0 works, with the Bitwarden SDK under its GPL-3.0 option), so it is a default;
 # `--no-default-features` builds without the SDK.
 [features]
-default = ["bitwarden"]
+default = ["bitwarden", "formats"]
 bitwarden = ["dep:secrets-bitwarden", "dep:zeroize"]
+# Engineering file formats: the `file_*` tools (`formats-tools::FormatsPlugin`). Each family is its own
+# feature; the integrator adds every `formats-<family>` to `formats` once the family crate is merged.
+formats = ["dep:formats-tools"]
+formats-bim = ["formats", "formats-tools/formats-bim"]
+formats-pcf = ["formats", "formats-tools/formats-pcf"]
+formats-mech = ["formats", "formats-tools/formats-mech"]
+formats-pointcloud = ["formats", "formats-tools/formats-pointcloud"]
+formats-gis = ["formats", "formats-tools/formats-gis"]
+formats-diagram = ["formats", "formats-tools/formats-diagram"]
+formats-drawio = ["formats", "formats-tools/formats-drawio"]
+formats-data = ["formats", "formats-tools/formats-data"]
+formats-firmware = ["formats", "formats-tools/formats-firmware"]
 
 [lints]
 workspace = true

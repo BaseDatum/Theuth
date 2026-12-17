@@ -311,6 +311,21 @@ pub const CATEGORIES: &[CategoryDef] = &[
         prefixes: &[],
     },
     CategoryDef {
+        id: "file-formats",
+        label: "Engineering file formats",
+        description: "Inspect, query, render, convert, diff and edit engineering and data files (IFC, point clouds, CAD, GIS, diagrams, parquet, firmware)",
+        exact: &[
+            "file_formats",
+            "file_inspect",
+            "file_query",
+            "file_render",
+            "file_convert",
+            "file_diff",
+            "file_edit",
+        ],
+        prefixes: &[],
+    },
+    CategoryDef {
         id: "subagents",
         label: "Subagents",
         description: "Spawn, stop and archive subagents and list available models",
@@ -785,6 +800,18 @@ mod tests {
                     "model_render",
                     "model_export",
                     "scene3d_build",
+                ],
+            ),
+            (
+                "file-formats",
+                &[
+                    "file_formats",
+                    "file_inspect",
+                    "file_query",
+                    "file_render",
+                    "file_convert",
+                    "file_diff",
+                    "file_edit",
                 ],
             ),
             (
