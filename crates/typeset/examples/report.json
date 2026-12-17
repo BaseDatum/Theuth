@@ -1,0 +1,59 @@
+{
+  "title": "Platform Operations Report",
+  "subtitle": "Reliability, cost and delivery across the customer-facing platform",
+  "organisation": "Northwind Analytics",
+  "author": "Platform Operations",
+  "period": { "label": "Q3 2026", "start": "2026-07-01", "end": "2026-09-30" },
+  "kpis": [
+    { "label": "Revenue", "value": 4218000, "previous": 3765000, "prefix": "€", "better": "up" },
+    { "label": "Active customers", "value": 18420, "previous": 17310, "better": "up" },
+    { "label": "p99 latency", "value": 182, "previous": 214, "unit": "ms", "better": "down" },
+    { "label": "Monthly churn", "value": 1.8, "previous": 2.3, "unit": "%", "decimals": 1, "better": "down" }
+  ],
+  "table": {
+    "title": "Performance by region",
+    "columns": [
+      { "key": "region", "label": "Region" },
+      { "key": "revenue", "label": "Revenue (€)", "align": "right", "format": "int", "sum": true },
+      { "key": "customers", "label": "Customers", "align": "right", "format": "int", "sum": true },
+      { "key": "p99", "label": "p99 (ms)", "align": "right", "format": "int" },
+      { "key": "churn", "label": "Churn (%)", "align": "right", "format": "1" }
+    ],
+    "rows": [
+      { "region": "Europe West", "revenue": 1612000, "customers": 6930, "p99": 168, "churn": 1.5 },
+      { "region": "Europe North", "revenue": 584000, "customers": 2410, "p99": 175, "churn": 1.9 },
+      { "region": "North America", "revenue": 1395000, "customers": 5820, "p99": 191, "churn": 1.7 },
+      { "region": "Latin America", "revenue": 248000, "customers": 1270, "p99": 236, "churn": 2.8 },
+      { "region": "Asia Pacific", "revenue": 379000, "customers": 1990, "p99": 204, "churn": 2.2 }
+    ],
+    "total": true
+  },
+  "sections": [
+    {
+      "heading": "Summary",
+      "paragraphs": [
+        "Revenue grew 12 % quarter on quarter, led by Europe West and North America. The migration of the checkout service to the new cluster finished three weeks early and cut p99 latency by 15 %.",
+        "Churn fell for the third quarter in a row. Latin America remains the outlier: the payment provider outage in August accounts for most of its increase."
+      ]
+    },
+    {
+      "heading": "Highlights",
+      "bullets": [
+        "Checkout migration completed on 2 September; no customer-visible incidents.",
+        "Self-serve onboarding shipped to all regions; time to first value down from 6 to 2 days.",
+        "Infrastructure cost per customer fell 9 % after rightsizing the analytics fleet."
+      ]
+    },
+    {
+      "heading": "Risks and next quarter",
+      "paragraphs": [
+        "The payment provider contract renews in November; a second provider is in evaluation. Capacity in Asia Pacific reaches 80 % by mid-Q4 at the current growth rate."
+      ],
+      "bullets": [
+        "Add a second payment provider before the renewal date.",
+        "Provision a third availability zone in Asia Pacific.",
+        "Hold p99 latency under 200 ms in every region."
+      ]
+    }
+  ]
+}

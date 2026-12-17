@@ -30867,6 +30867,7 @@ dependencies = [
  "tracing-appender",
  "tracing-subscriber",
  "tui",
+ "typeset",
  "update",
  "voice",
  "web",

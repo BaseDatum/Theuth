@@ -115,11 +115,11 @@ impl Tool for RenderVisualTool {
     type Args = RenderVisualArgs;
 
     fn description(&self) -> String {
-        "Render a visual (`json-render`, `mermaid`, `openui`, `html`, raw `svg`, or `typst`) into \
-         PNG and/or SVG files on disk, using the same renderer the desktop app draws. Use this to \
-         produce image files you can attach to Slack/Telegram/Signal/WhatsApp via \
+        "Render a visual (`json-render`, `mermaid`, `openui`, `typst`, `html`, or raw `svg`) \
+         into PNG and/or SVG files on disk, using the same renderer the desktop app draws. Use \
+         this to produce image files you can attach to Slack/Telegram/Signal/WhatsApp via \
          `message_user(files=[...])`, pass to external tools, or inspect visually. `kind: \"svg\"` \
-         and `kind: \"typst\"` (math, tables, typeset text; page sized to the content, colours by \
+         and `kind: \"typst\"` (a ```typst block's body: math, a typeset table; themed by \
          `appearance`) render headlessly with no app connected; the other kinds require a \
          connected desktop or web app. Files are written under this session's artifacts renders \
          directory; the result names the exact absolute path(s) and attaches the PNG so you can \

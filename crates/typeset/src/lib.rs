@@ -31,7 +31,7 @@ use typst::utils::Scalar;
 use typst_layout::PagedDocument;
 
 pub use session::{DocSession, DocSessions, sessions};
-pub use skill::skill;
+pub use skill::{TEMPLATES, Template, skill};
 use world::TsWorld;
 
 /// Light or dark UI.

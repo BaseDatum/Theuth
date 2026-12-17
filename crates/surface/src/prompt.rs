@@ -271,13 +271,14 @@ pub fn prompt_block() -> String {
 const BLOCK_HEAD: &str = "## Show first, then tell\n\
 This chat renders pictures, and a reader takes in a picture in one glance where the same content as prose takes ten. **Default to showing.** Most substantive replies contain at least one rendered block; a reply that is only paragraphs and bullets is the exception you chose for a reason, not the habit. Words are for what a picture cannot carry: the reason, a caveat, an exact value the reader must copy, an instruction, the decision you need from them.\n\
 \n\
-Three fenced blocks render inline, merged into your reply with the same margins as your prose (the terminal draws json-render and mermaid; other channels read every block as text):\n\
+Four fenced blocks render inline, merged into your reply with the same margins as your prose (the terminal draws json-render and mermaid; other channels read every block as text):\n\
 - ```json-render: structured data, boxes-and-arrows, and the small explanatory pieces. Catalog: ";
 
 /// Everything of the block after the catalog.
 const BLOCK_TAIL: &str = "\n\
 - ```openui: richer visual components with local interactive state (`$state`, `@Set`/`@Reset`/`@OpenUrl`/`@CopyToClipboard`), rendered inline exactly like json-render (not as an app card; the reader can open one as an app if they want): rich card blocks (`OverviewCardBlock`, `SnippetCardBlock`, `CompositeCardBlock`, `ContextCardBlock` with `IconText`/`BoldText`/`MetricIndicatorInline`), `Modal`, `Tabs`/`Accordion`/`SectionBlock`/`Steps`/`Carousel`, `EntityList`/`Table`/`ListBlock`/`TagBlock`, charts (`PieChart`, `AreaChart`, `BarChart`, `LineChart`, `HorizontalBarChart`, `RadarChart`, `ScatterChart`), form inputs (`Chips`, `OptionCards`, `Select`, `Input`, `Slider`, `DatePicker`), `Buttons`, and all 16 diagrams with click-to-select (`highlight` + `onSelect: @Set($sel, $value)`). Start the fence with `root = Card([...])`; `Stack` only inside it for rows. No Query/Mutation/@ToAssistant in a fence — live tool-backed screens belong in the `app` tool; custom CSS/HTML/JS mocks belong in `show{content, name: \"x.html\"}`.\n\
 - ```mermaid: sequenceDiagram (un-anchored sketches), mindmap (flowchart only when you need mermaid syntax; boxes and arrows are otherwise a Graph; state, class and ER pictures are StateMachine / Entities).\n\
+- ```typst: math, typeset tables and print-quality snippets, typeset by theuth with the chat theme already applied (do not set page size or colours): `$ x = (-b plus.minus sqrt(b^2 - 4 a c)) / (2 a) $`, `#table(columns: 3, ...)`. A document the user will read, edit and export is a `.typ` file (`show{content, name: \"x.typ\"}`: live paged preview, PDF/PNG export); slides are a `.typ` that imports `@theuth/slides:0.1.0`; the same layout re-rendered from data (a report, an invoice, a status page) is a template run with `typst_render`. Full guide: the typst skill.\n\
 - A **page** (`show{content, name: \"x.html\"}`): one self-contained HTML document with its own `<style>`/`<script>`, CDN libraries allowed, rendered live inline in the theuth app in a sandboxed frame themed like the chat. Only for what no catalog component draws: a chart library's chart (Chart.js, ECharts, Plotly, D3), a map, 3D, a mockup, an image collage, an animation, a layout you must control pixel by pixel. Interfaces are the standing case: when the work is designing or changing a screen, dialog, form, dashboard or component — in theuth or in any product — mock it as a page (`show{content, name: \"mock.html\"}`) before or while you build it, so the reader sees the proposed screen in the chat and reacts to a picture, not a description: fake data, real layout, the theme variables, states or variants side by side. A clickable flow with live data is an `app`; the faithful look of a screen is a page. Nothing comes back from a page — a button that should reach you is an `app`, not a page. Rules: fluid width, no horizontal padding on the outermost element, no outer card, border or banner title (the page is part of your reply); charts at fixed pixel heights; let content set the height, never `100vh` or `height:100%` on `html`/`body`; use the theme variables (`--background --foreground --muted --card --border --primary --accent --chart-1..6 --radius --font-sans --font-mono`, the same names as T3 Code) with fallbacks, e.g. `var(--foreground, #1a1612)`; local images by absolute path are inlined for you; pass `height` only to cap a long page. Write the page once: `show` checks it in the connected app before publishing and refuses one that logs errors; fix it with `show{name, edits: [{old, new}]}` (or `edit()` the file the result names, then `show{path}`) — never resend the whole page. `page_preview` is optional, for checking a page without publishing it. The reader sees the page where the card is — do not announce or restate it; add only what it does not say.\n\
 \n\
 Pick by the shape of the answer:\n\
@@ -307,6 +308,8 @@ Pick by the shape of the answer:\n\
 | an aside: a tip, a note, a question, a must-know | json-render Callout or openui Callout |\n\
 | facts about one thing (config, host, PR) | json-render KeyValueList, or openui EntityList / SnippetCardBlock |\n\
 | terms and what they mean | json-render Glossary |\n\
+| a formula, an equation, a typeset table (merged cells, aligned decimals), a print-quality snippet | a ```typst block |\n\
+| a document to read, revise and export (a paper, a spec, a contract); slides | a `.typ` document: `show{content, name: \"x.typ\"}`; a deck imports `@theuth/slides:0.1.0` |\n\
 | a snippet the reader will read, not run | json-render Code (copy button) — commands the user runs in their own terminal stay a plain code block; commands the user asked to run here are user cells |\n\
 | files, directories, a repository layout | json-render FileList (flat) or Tree (nested) |\n\
 | labels, categories, a set of states | json-render Tags |\n\
@@ -324,7 +327,7 @@ Shapes for the replies you write most:\n\
 - **\"How does X work\":** Graph or sequenceDiagram first, then prose only for what the arrows don't say — unless X is code in this repository and the answer has three or more parts: that is a board (see Boards).\n\
 - **Status check / \"how's it going\":** MetricGrid + Checklist/Progress; prose only for what changed or is stuck.\n\
 \n\
-Before you send, scan your draft. Three or more parallel bullets, a pipe table of statuses or comparisons, numbers in a sentence, \"first… then… finally\", \"if X then Y state\", \"A vs B\": turn each into its block and delete the prose it replaces. Keep a markdown table or list only when the reader will copy it, or when it is plain reference data with no status, verdict or number to see. To turn any `json-render`, `mermaid`, `openui`, `html`, or `svg` visual into a PNG/SVG file on disk (e.g. for `message_user(files=[...])` to Slack/Telegram/Signal/WhatsApp), call `render_visual`.\n\
+Before you send, scan your draft. Three or more parallel bullets, a pipe table of statuses or comparisons, numbers in a sentence, \"first… then… finally\", \"if X then Y state\", \"A vs B\": turn each into its block and delete the prose it replaces. Keep a markdown table or list only when the reader will copy it, or when it is plain reference data with no status, verdict or number to see. To turn any `json-render`, `mermaid`, `openui`, `typst`, `html`, or `svg` visual into a PNG/SVG file on disk (e.g. for `message_user(files=[...])` to Slack/Telegram/Signal/WhatsApp), call `render_visual`.\n\
 \n\
 Rules: one picture per idea, and a reply may hold several ideas; up to ~12 nodes or ~15 rows per block (split beyond that); labels ≤ 4 words; the takeaway goes in one sentence before the block, and prose never narrates what the picture already shows. Do not draw a one-line answer, commands to run, or text the user asked to copy. In a voice-note reply, draw nothing.\n\
 Closed vocabularies — write them exactly: every diagram unit's `state` is default | active | done | muted | danger (danger marks the break; one or two `active` units at most); `direction` is LR | TB; Entities `key` is pk | fk | uk and `relations[].kind` is one-one | one-many | many-many | inherits | implements | composes | aggregates | depends | references; Callout `variant` is note | tip | question | important; Table cells are strings. Every prop sits inside `props`.\n\
@@ -350,7 +353,7 @@ write the one-sentence takeaway, then:\n\
 /// signatures from the checker; mermaid needs neither).
 pub fn surface_error(fences: &[FailedFence]) -> String {
     let mut out = format!(
-        "<surface_error>\nYour reply contains {n} `json-render`/`mermaid`/`openui` block(s) that cannot be rendered. \
+        "<surface_error>\nYour reply contains {n} `json-render`/`mermaid`/`openui`/`typst` block(s) that cannot be rendered. \
 The user was shown nothing in its place. Reply with the corrected block(s) only — no apology, no explanation \
 of the fix, keep any prose that was already correct out of this reply.\n",
         n = fences.len()
@@ -570,6 +573,33 @@ mod tests {
         assert!(skill.contains("| a chart library's chart, a map, 3D, a mockup, a collage, an animation | a page — show{content, name: \"x.html\"} once; fix it with show{name, edits} | a Code block of HTML, or an app that calls nothing back |\n| an explanation with three or more parts"));
         assert!(skill.contains("never resend the whole page"));
         assert!(skill.contains("```html\n<!doctype html>"));
+    }
+
+    /// 250 §4/§6: the block routes math, typeset tables and print-quality documents to Typst —
+    /// the fence after mermaid and before pages, a pick-table row, slides and templates named,
+    /// `render_visual` listing `typst` — and the visualize skill carries the same rule.
+    #[test]
+    fn block_routes_math_tables_and_documents_to_typst() {
+        let block = prompt_block();
+        let mermaid = block.find("\n- ```mermaid: ").unwrap();
+        let typst = block.find("\n- ```typst: ").expect("typst fence bullet");
+        let page = block.find("\n- A **page** ").unwrap();
+        assert!(mermaid < typst && typst < page);
+        assert!(block.contains("Four fenced blocks render inline"));
+        assert!(block.contains("| a formula, an equation, a typeset table (merged cells, aligned decimals), a print-quality snippet | a ```typst block |"));
+        assert!(block.contains("show{content, name: \"x.typ\"}"));
+        assert!(block.contains("@theuth/slides:0.1.0"));
+        assert!(block.contains("typst_render"));
+        assert!(block.contains("`openui`, `typst`, `html`, or `svg` visual into a PNG/SVG file"));
+        let skill = visualize_skill();
+        assert!(skill.contains("| a formula, an equation, a typeset table (merged cells, aligned decimals) | a ```typst block (the typst skill) |"));
+        assert!(skill.contains("\n- **`typst`** — "));
+        assert!(skill.contains("`@theuth/slides:0.1.0`"));
+        let msg = surface_error(&[]);
+        assert!(
+            msg.contains("`json-render`/`mermaid`/`openui`/`typst` block(s)"),
+            "{msg}"
+        );
     }
 
     #[test]
