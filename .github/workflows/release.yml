@@ -626,6 +626,13 @@ jobs:
       - name: Package macOS update payloads
         run: ./scripts/package-update-macos.sh
 
+      # The lite `t` (headless: desktop-only subsystems compiled out, stripped, thin LTO) as its own CLI
+      # tarball; release-s3.sh publishes it under `cli-lite-macos-aarch64`.
+      - name: Build and package macOS lite CLI tarball
+        env:
+          THEUTH_SIGN_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: ./scripts/package-lite.sh
+
       - name: Show sccache stats
         if: always()
         run: sccache --show-stats || true
@@ -654,6 +661,7 @@ jobs:
             target/release/dist/theuth_${{ needs.prepare.outputs.version }}_macos-aarch64.dmg
             target/release/dist/theuth_${{ needs.prepare.outputs.version }}_macos-aarch64.app.tar.gz
             target/release/dist/theuth_${{ needs.prepare.outputs.version }}_macos-aarch64.tar.gz
+            target/release/dist/theuth_${{ needs.prepare.outputs.version }}_lite-macos-aarch64.tar.gz
           if-no-files-found: error
           retention-days: 5
 
@@ -798,6 +806,10 @@ jobs:
           ./scripts/package-linux.sh
           ./scripts/stage-linux.sh
 
+      # The lite `t` for headless nodes (`cli-lite-linux-<arch>`; `THEUTH_FLAVOR=lite theuth-install.sh`).
+      - name: Build and package Linux lite CLI tarball
+        run: ./scripts/package-lite.sh
+
       - name: Show sccache stats
         if: always()
         run: sccache --show-stats || true
@@ -836,12 +848,24 @@ jobs:
           grep -qxF "$HELPER_HASH" <<<"$OUT" || { echo "::error::t --app-parser-hash did not print $HELPER_HASH"; exit 1; }
           [[ "$OUT" == *"theuth-app-parser $HELPER_HASH"* ]] || { echo "::error::$HELPER --version did not print expected hash"; exit 1; }
 
+          LITE="theuth_${VERSION}_lite-linux-${ARCH}.tar.gz"
+          LISTED="$(tar -tzf "target/release/dist/$LITE" | sed 's|^\./||' | sort | tr '\n' ' ')"
+          [[ "$LISTED" == "t $HELPER " ]] || { echo "::error::$LITE lists '$LISTED', expected 't $HELPER'"; exit 1; }
+          OUT="$(docker run --rm --platform "$DOCKER_PLATFORM" \
+            -v "$PWD/target/release/dist/$LITE:/tmp/t.tgz:ro" ubuntu:24.04 \
+            sh -c "${SMOKE_DEPS}tar -xzf /tmp/t.tgz -C /tmp && /tmp/t --version && /tmp/t --app-parser-hash")"
+          echo "$OUT"
+          [[ "$OUT" == *"$VERSION"* ]] || { echo "::error::lite t --version did not print $VERSION"; exit 1; }
+          grep -qxF "$HELPER_HASH" <<<"$OUT" || { echo "::error::lite t --app-parser-hash did not print $HELPER_HASH"; exit 1; }
+          ls -l "target/release/dist/theuth_${VERSION}_linux-${ARCH}.tar.gz" "target/release/dist/$LITE"
+
       - name: Upload Linux release artifacts
         uses: actions/upload-artifact@v7
         with:
           name: dist-linux-${{ matrix.arch }}
           path: |
             target/release/dist/theuth_${{ needs.prepare.outputs.version }}_linux-${{ matrix.arch }}.tar.gz
+            target/release/dist/theuth_${{ needs.prepare.outputs.version }}_lite-linux-${{ matrix.arch }}.tar.gz
             target/release/dist/theuth_${{ needs.prepare.outputs.version }}_linux-${{ matrix.arch }}.AppImage
             target/release/dist/theuth_${{ needs.prepare.outputs.version }}_linux-${{ matrix.arch }}.deb
             target/release/dist/theuth_${{ needs.prepare.outputs.version }}_linux-${{ matrix.arch }}.rpm
@@ -1344,10 +1368,12 @@ jobs:
         with:
           bun-version: ${{ env.BUN_VERSION }}
 
+      # tauri-cli >= 2.13.0 (tauri#16312) signs embedded app extensions with their own entitlements
+      # before the API-key cloud-signing export; 2.12.x shipped ShareExtension.appex without its App Group.
       - name: Install cargo-tauri, just, and sccache
         uses: taiki-e/install-action@v2
         with:
-          tool: tauri-cli@2.12.6,just,sccache@0.20.1
+          tool: tauri-cli@2.13.1,just,sccache@0.20.1
 
       - name: Install awscli and zstd for target/ cache
         run: |

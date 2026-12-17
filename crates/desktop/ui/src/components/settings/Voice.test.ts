@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, test, vi } from 'vitest'
 import type * as Rpc from '@/lib/rpc'
 import type { AppleState, HistoryRow, MlxState, SttEngine } from "@/rpc/bindings/method.talk.output"
-import { Dictation, Microphone, SYSTEM_DEFAULT, VoiceHistory, appleStatusText, formatDb, inputDevicesFor, mlxStatusText, phrases, timingsLine } from './Voice'
+import { Dictation, Microphone, SYSTEM_DEFAULT, VoiceHistory, appleStatusText, cloudStatusText, formatDb, inputDevicesFor, mlxStatusText, phrases, timingsLine } from './Voice'
 
 const row: HistoryRow = {
   id: 'd1',
@@ -151,6 +151,33 @@ test('appleStatusText: ready, unavailable, and visible ONNX fallback when apple 
   expect(a({ state: 'unavailable', reason: 'locale fr_FR not installed' }, 'apple')).toBe(
     'Unavailable: locale fr_FR not installed. ONNX is used as fallback.',
   )
+})
+
+test('cloudStatusText: off stays local; on names what leaves, the host, and a missing key', () => {
+  const config = {
+    provider: 'openai' as const,
+    base_url: '',
+    stt_model: 'gpt-4o-mini-transcribe',
+    tts_model: 'gpt-4o-mini-tts',
+    tts_voice: 'alloy',
+    tts_format: 'pcm' as const,
+    api_key_secret: 'openai.api_key',
+  }
+  const c = (engine: SttEngine, tts: 'local' | 'cloud', key: 'present' | 'missing' | 'not_needed' | 'unknown' = 'present') =>
+    cloudStatusText({
+      engine,
+      available: false,
+      state: { state: 'absent' },
+      apple: { available: false, state: { state: 'unavailable', reason: 'x' } },
+      cloud: { tts_engine: tts, config, host: 'api.openai.com', key },
+    })
+  expect(cloudStatusText(undefined)).toBe('')
+  expect(c('onnx', 'local')).toBe('Off: speech stays on this machine.')
+  expect(c('cloud', 'local')).toBe('Audio leaves this machine: speech recognition goes to api.openai.com (openai).')
+  expect(c('onnx', 'cloud', 'missing')).toBe(
+    'Audio leaves this machine: speech output goes to api.openai.com (openai). The key "openai.api_key" is not in the vault; the on-device engines answer until it is.',
+  )
+  expect(c('cloud', 'cloud', 'not_needed')).toBe('Audio leaves this machine: speech recognition and speech output go to api.openai.com (openai). No key is sent.')
 })
 
 test('History: rows show raw → shaped (+ polished), the debug row the four numbers', async () => {

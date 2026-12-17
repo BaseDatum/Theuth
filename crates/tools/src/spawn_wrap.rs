@@ -715,9 +715,8 @@ pub fn install_env_overlay(o: Arc<dyn EnvOverlay>) {
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(o);
 }
 
-/// Clear the installed [`EnvOverlay`] (tests).
-#[cfg(test)]
-pub(crate) fn clear_env_overlay() {
+/// Clear the installed [`EnvOverlay`] (tests that need none installed).
+pub fn clear_env_overlay() {
     *ENV_OVERLAY
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = None;

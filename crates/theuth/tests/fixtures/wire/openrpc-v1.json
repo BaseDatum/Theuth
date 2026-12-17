@@ -27449,6 +27449,94 @@
           }
         ]
       },
+      "event.mail_2enew.output.MailNew": {
+        "description": "Event `mail.new`: a message arrived in a watched mailbox. Produced by the inbound lane\n(one per new message after its baseline, never for the backlog); Attention and routines\nconsume it. Subject and sender are untrusted text. Private: external plugins never see mail.",
+        "properties": {
+          "account": {
+            "description": "The account's `name`.",
+            "type": "string"
+          },
+          "from": {
+            "description": "Sender, `Name <addr>`.",
+            "type": "string"
+          },
+          "id": {
+            "description": "Message id for `mail_read` (with `account`).",
+            "type": "string"
+          },
+          "mailbox": {
+            "description": "The mailbox it arrived in (role when it has one, e.g. `inbox`, else the path).",
+            "type": "string"
+          },
+          "received_at": {
+            "description": "Server receive time.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "subject": {
+            "description": "Subject.",
+            "type": "string"
+          },
+          "type": {
+            "const": "MailNew",
+            "type": "string"
+          }
+        },
+        "required": [
+          "account",
+          "mailbox",
+          "id",
+          "from",
+          "subject",
+          "received_at",
+          "type"
+        ],
+        "type": "object"
+      },
+      "event.mail_2enew.receiver.MailNew": {
+        "description": "Event `mail.new`: a message arrived in a watched mailbox. Produced by the inbound lane\n(one per new message after its baseline, never for the backlog); Attention and routines\nconsume it. Subject and sender are untrusted text. Private: external plugins never see mail.",
+        "properties": {
+          "account": {
+            "description": "The account's `name`.",
+            "type": "string"
+          },
+          "from": {
+            "description": "Sender, `Name <addr>`.",
+            "type": "string"
+          },
+          "id": {
+            "description": "Message id for `mail_read` (with `account`).",
+            "type": "string"
+          },
+          "mailbox": {
+            "description": "The mailbox it arrived in (role when it has one, e.g. `inbox`, else the path).",
+            "type": "string"
+          },
+          "received_at": {
+            "description": "Server receive time.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "subject": {
+            "description": "Subject.",
+            "type": "string"
+          },
+          "type": {
+            "const": "MailNew",
+            "type": "string"
+          }
+        },
+        "required": [
+          "account",
+          "mailbox",
+          "id",
+          "from",
+          "subject",
+          "received_at",
+          "type"
+        ],
+        "type": "object"
+      },
       "event.media_3acontrol.output.MediaControlRequestId": {
         "description": "Correlation id linking a [`MediaControlRequested`] event to its [`MediaControlReply`].",
         "type": "string"
@@ -136089,6 +136177,780 @@
         ],
         "type": "object"
       },
+      "method.mail.input.AccountConfig": {
+        "description": "One account in `mail.accounts`.\n\nIn `config.yaml` `password` is a vault reference `{{secret:NAME}}`, never a literal. Over the\n`mail_account_*` RPCs it is the bare secret `NAME` (see [`AccountConfig::secret_name`]).",
+        "properties": {
+          "address": {
+            "description": "The account's own address; `From:` of everything it sends.",
+            "type": "string"
+          },
+          "auth": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.mail.input.AuthKind"
+              }
+            ],
+            "default": "basic",
+            "description": "How `password` is presented. Default `basic`."
+          },
+          "display_name": {
+            "description": "`From:` display name.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "imap": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.mail.input.ImapConfig"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "IMAP settings (`kind: imap`, required)."
+          },
+          "jmap": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.mail.input.JmapConfig"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "JMAP settings (`kind: jmap`)."
+          },
+          "kind": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.mail.input.AccountKind"
+              }
+            ],
+            "default": "jmap",
+            "description": "Protocol."
+          },
+          "name": {
+            "description": "Unique handle the tools take as `account` (`[A-Za-z0-9._-]`, ≤ 64).",
+            "type": "string"
+          },
+          "password": {
+            "description": "`{{secret:NAME}}` in config; `NAME` over RPC.",
+            "type": "string"
+          },
+          "smtp": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.mail.input.SmtpConfig"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "SMTP settings (`kind: imap`, required for sending)."
+          },
+          "username": {
+            "description": "Login name. Default: `address`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "name",
+          "address",
+          "password"
+        ],
+        "type": "object"
+      },
+      "method.mail.input.AccountKind": {
+        "description": "Which protocol an account speaks.",
+        "oneOf": [
+          {
+            "const": "jmap",
+            "description": "JMAP (RFC 8620/8621): Fastmail, Stalwart, Cyrus.",
+            "type": "string"
+          },
+          {
+            "const": "imap",
+            "description": "IMAP4rev1 for reading + SMTP submission for sending: Gmail, iCloud, Proton Bridge, ...",
+            "type": "string"
+          }
+        ]
+      },
+      "method.mail.input.AuthKind": {
+        "description": "How the password secret is presented.",
+        "oneOf": [
+          {
+            "const": "basic",
+            "description": "Username + password (HTTP Basic for JMAP, `LOGIN`/`AUTH PLAIN` for IMAP/SMTP).",
+            "type": "string"
+          },
+          {
+            "const": "bearer",
+            "description": "The secret is a bearer/API token (JMAP `Authorization: Bearer`, IMAP/SMTP `XOAUTH2`).",
+            "type": "string"
+          }
+        ]
+      },
+      "method.mail.input.ImapConfig": {
+        "description": "`imap:` block of an IMAP account.",
+        "properties": {
+          "accept_invalid_certs": {
+            "default": false,
+            "description": "Skip TLS certificate checks (Proton Bridge's self-signed cert). Only honoured for loopback hosts.",
+            "type": "boolean"
+          },
+          "host": {
+            "description": "Server host name.",
+            "type": "string"
+          },
+          "port": {
+            "description": "Port (993 implicit TLS, 143 STARTTLS, 1143 Proton Bridge).",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "tls": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.mail.input.TlsMode"
+              }
+            ],
+            "default": "tls",
+            "description": "Transport security. Default `tls`."
+          }
+        },
+        "required": [
+          "host",
+          "port"
+        ],
+        "type": "object"
+      },
+      "method.mail.input.JmapConfig": {
+        "description": "`jmap:` block of a JMAP account.",
+        "properties": {
+          "accept_invalid_certs": {
+            "default": false,
+            "description": "Skip TLS certificate checks. Only honoured for loopback hosts.",
+            "type": "boolean"
+          },
+          "session_url": {
+            "default": null,
+            "description": "Where the JMAP session lives: a base URL (`https://api.fastmail.com`) or the full\n`.../.well-known/jmap` URL. Default `https://<address domain>/.well-known/jmap`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "method.mail.input.SmtpConfig": {
+        "description": "`smtp:` block of an IMAP account.",
+        "properties": {
+          "accept_invalid_certs": {
+            "default": false,
+            "description": "Skip TLS certificate checks. Only honoured for loopback hosts.",
+            "type": "boolean"
+          },
+          "host": {
+            "description": "Server host name.",
+            "type": "string"
+          },
+          "port": {
+            "description": "Port (465 implicit TLS, 587 STARTTLS, 1025 Proton Bridge).",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "tls": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.mail.input.TlsMode"
+              }
+            ],
+            "default": "tls",
+            "description": "Transport security. Default `tls`."
+          }
+        },
+        "required": [
+          "host",
+          "port"
+        ],
+        "type": "object"
+      },
+      "method.mail.input.TlsMode": {
+        "description": "Transport security for IMAP/SMTP.",
+        "oneOf": [
+          {
+            "const": "tls",
+            "description": "Implicit TLS (IMAPS 993, SMTPS 465).",
+            "type": "string"
+          },
+          {
+            "const": "starttls",
+            "description": "Plain connect, then `STARTTLS` (IMAP 143, submission 587, Proton Bridge).",
+            "type": "string"
+          },
+          {
+            "const": "none",
+            "description": "No encryption. Refused unless the host is loopback.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.mail.output.AccountConfig": {
+        "description": "One account in `mail.accounts`.\n\nIn `config.yaml` `password` is a vault reference `{{secret:NAME}}`, never a literal. Over the\n`mail_account_*` RPCs it is the bare secret `NAME` (see [`AccountConfig::secret_name`]).",
+        "properties": {
+          "address": {
+            "description": "The account's own address; `From:` of everything it sends.",
+            "type": "string"
+          },
+          "auth": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.mail.output.AuthKind"
+              }
+            ],
+            "default": "basic",
+            "description": "How `password` is presented. Default `basic`."
+          },
+          "display_name": {
+            "description": "`From:` display name.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "imap": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.mail.output.ImapConfig"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "IMAP settings (`kind: imap`, required)."
+          },
+          "jmap": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.mail.output.JmapConfig"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "JMAP settings (`kind: jmap`)."
+          },
+          "kind": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.mail.output.AccountKind"
+              }
+            ],
+            "default": "jmap",
+            "description": "Protocol."
+          },
+          "name": {
+            "description": "Unique handle the tools take as `account` (`[A-Za-z0-9._-]`, ≤ 64).",
+            "type": "string"
+          },
+          "password": {
+            "description": "`{{secret:NAME}}` in config; `NAME` over RPC.",
+            "type": "string"
+          },
+          "smtp": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.mail.output.SmtpConfig"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "SMTP settings (`kind: imap`, required for sending)."
+          },
+          "username": {
+            "description": "Login name. Default: `address`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "name",
+          "address",
+          "kind",
+          "password",
+          "auth"
+        ],
+        "type": "object"
+      },
+      "method.mail.output.AccountHealth": {
+        "description": "The answer of [`MailBackend::test`] and the `mail_account_test` RPC.",
+        "properties": {
+          "error": {
+            "description": "Why not `ok`, as [`MailError::user_message`].",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.mail.output.AccountKind"
+              }
+            ],
+            "description": "The account's protocol."
+          },
+          "mailboxes": {
+            "default": 0,
+            "description": "Mailbox count when `ok`.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "ok": {
+            "description": "Signed in and listed mailboxes.",
+            "type": "boolean"
+          },
+          "server": {
+            "description": "The server talked to (JMAP API URL, or `imap.host:port`).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ok",
+          "kind",
+          "server",
+          "mailboxes"
+        ],
+        "type": "object"
+      },
+      "method.mail.output.AccountKind": {
+        "description": "Which protocol an account speaks.",
+        "oneOf": [
+          {
+            "const": "jmap",
+            "description": "JMAP (RFC 8620/8621): Fastmail, Stalwart, Cyrus.",
+            "type": "string"
+          },
+          {
+            "const": "imap",
+            "description": "IMAP4rev1 for reading + SMTP submission for sending: Gmail, iCloud, Proton Bridge, ...",
+            "type": "string"
+          }
+        ]
+      },
+      "method.mail.output.AuthKind": {
+        "description": "How the password secret is presented.",
+        "oneOf": [
+          {
+            "const": "basic",
+            "description": "Username + password (HTTP Basic for JMAP, `LOGIN`/`AUTH PLAIN` for IMAP/SMTP).",
+            "type": "string"
+          },
+          {
+            "const": "bearer",
+            "description": "The secret is a bearer/API token (JMAP `Authorization: Bearer`, IMAP/SMTP `XOAUTH2`).",
+            "type": "string"
+          }
+        ]
+      },
+      "method.mail.output.ImapConfig": {
+        "description": "`imap:` block of an IMAP account.",
+        "properties": {
+          "accept_invalid_certs": {
+            "default": false,
+            "description": "Skip TLS certificate checks (Proton Bridge's self-signed cert). Only honoured for loopback hosts.",
+            "type": "boolean"
+          },
+          "host": {
+            "description": "Server host name.",
+            "type": "string"
+          },
+          "port": {
+            "description": "Port (993 implicit TLS, 143 STARTTLS, 1143 Proton Bridge).",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "tls": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.mail.output.TlsMode"
+              }
+            ],
+            "default": "tls",
+            "description": "Transport security. Default `tls`."
+          }
+        },
+        "required": [
+          "host",
+          "port",
+          "tls",
+          "accept_invalid_certs"
+        ],
+        "type": "object"
+      },
+      "method.mail.output.JmapConfig": {
+        "description": "`jmap:` block of a JMAP account.",
+        "properties": {
+          "accept_invalid_certs": {
+            "default": false,
+            "description": "Skip TLS certificate checks. Only honoured for loopback hosts.",
+            "type": "boolean"
+          },
+          "session_url": {
+            "default": null,
+            "description": "Where the JMAP session lives: a base URL (`https://api.fastmail.com`) or the full\n`.../.well-known/jmap` URL. Default `https://<address domain>/.well-known/jmap`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "session_url",
+          "accept_invalid_certs"
+        ],
+        "type": "object"
+      },
+      "method.mail.output.SmtpConfig": {
+        "description": "`smtp:` block of an IMAP account.",
+        "properties": {
+          "accept_invalid_certs": {
+            "default": false,
+            "description": "Skip TLS certificate checks. Only honoured for loopback hosts.",
+            "type": "boolean"
+          },
+          "host": {
+            "description": "Server host name.",
+            "type": "string"
+          },
+          "port": {
+            "description": "Port (465 implicit TLS, 587 STARTTLS, 1025 Proton Bridge).",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "tls": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.mail.output.TlsMode"
+              }
+            ],
+            "default": "tls",
+            "description": "Transport security. Default `tls`."
+          }
+        },
+        "required": [
+          "host",
+          "port",
+          "tls",
+          "accept_invalid_certs"
+        ],
+        "type": "object"
+      },
+      "method.mail.output.TlsMode": {
+        "description": "Transport security for IMAP/SMTP.",
+        "oneOf": [
+          {
+            "const": "tls",
+            "description": "Implicit TLS (IMAPS 993, SMTPS 465).",
+            "type": "string"
+          },
+          {
+            "const": "starttls",
+            "description": "Plain connect, then `STARTTLS` (IMAP 143, submission 587, Proton Bridge).",
+            "type": "string"
+          },
+          {
+            "const": "none",
+            "description": "No encryption. Refused unless the host is loopback.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.mail.receiver.AccountConfig": {
+        "description": "One account in `mail.accounts`.\n\nIn `config.yaml` `password` is a vault reference `{{secret:NAME}}`, never a literal. Over the\n`mail_account_*` RPCs it is the bare secret `NAME` (see [`AccountConfig::secret_name`]).",
+        "properties": {
+          "address": {
+            "description": "The account's own address; `From:` of everything it sends.",
+            "type": "string"
+          },
+          "auth": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.mail.receiver.AuthKind"
+              }
+            ],
+            "default": "basic",
+            "description": "How `password` is presented. Default `basic`."
+          },
+          "display_name": {
+            "description": "`From:` display name.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "imap": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.mail.receiver.ImapConfig"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "IMAP settings (`kind: imap`, required)."
+          },
+          "jmap": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.mail.receiver.JmapConfig"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "JMAP settings (`kind: jmap`)."
+          },
+          "kind": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.mail.receiver.AccountKind"
+              }
+            ],
+            "default": "jmap",
+            "description": "Protocol."
+          },
+          "name": {
+            "description": "Unique handle the tools take as `account` (`[A-Za-z0-9._-]`, ≤ 64).",
+            "type": "string"
+          },
+          "password": {
+            "description": "`{{secret:NAME}}` in config; `NAME` over RPC.",
+            "type": "string"
+          },
+          "smtp": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.mail.receiver.SmtpConfig"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "SMTP settings (`kind: imap`, required for sending)."
+          },
+          "username": {
+            "description": "Login name. Default: `address`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "name",
+          "address",
+          "password"
+        ],
+        "type": "object"
+      },
+      "method.mail.receiver.AccountHealth": {
+        "description": "The answer of [`MailBackend::test`] and the `mail_account_test` RPC.",
+        "properties": {
+          "error": {
+            "description": "Why not `ok`, as [`MailError::user_message`].",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.mail.receiver.AccountKind"
+              }
+            ],
+            "description": "The account's protocol."
+          },
+          "mailboxes": {
+            "default": 0,
+            "description": "Mailbox count when `ok`.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "ok": {
+            "description": "Signed in and listed mailboxes.",
+            "type": "boolean"
+          },
+          "server": {
+            "description": "The server talked to (JMAP API URL, or `imap.host:port`).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ok",
+          "kind",
+          "server"
+        ],
+        "type": "object"
+      },
+      "method.mail.receiver.AccountKind": {
+        "description": "Which protocol an account speaks.",
+        "oneOf": [
+          {
+            "const": "jmap",
+            "description": "JMAP (RFC 8620/8621): Fastmail, Stalwart, Cyrus.",
+            "type": "string"
+          },
+          {
+            "const": "imap",
+            "description": "IMAP4rev1 for reading + SMTP submission for sending: Gmail, iCloud, Proton Bridge, ...",
+            "type": "string"
+          }
+        ]
+      },
+      "method.mail.receiver.AuthKind": {
+        "description": "How the password secret is presented.",
+        "oneOf": [
+          {
+            "const": "basic",
+            "description": "Username + password (HTTP Basic for JMAP, `LOGIN`/`AUTH PLAIN` for IMAP/SMTP).",
+            "type": "string"
+          },
+          {
+            "const": "bearer",
+            "description": "The secret is a bearer/API token (JMAP `Authorization: Bearer`, IMAP/SMTP `XOAUTH2`).",
+            "type": "string"
+          }
+        ]
+      },
+      "method.mail.receiver.ImapConfig": {
+        "description": "`imap:` block of an IMAP account.",
+        "properties": {
+          "accept_invalid_certs": {
+            "default": false,
+            "description": "Skip TLS certificate checks (Proton Bridge's self-signed cert). Only honoured for loopback hosts.",
+            "type": "boolean"
+          },
+          "host": {
+            "description": "Server host name.",
+            "type": "string"
+          },
+          "port": {
+            "description": "Port (993 implicit TLS, 143 STARTTLS, 1143 Proton Bridge).",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "tls": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.mail.receiver.TlsMode"
+              }
+            ],
+            "default": "tls",
+            "description": "Transport security. Default `tls`."
+          }
+        },
+        "required": [
+          "host",
+          "port"
+        ],
+        "type": "object"
+      },
+      "method.mail.receiver.JmapConfig": {
+        "description": "`jmap:` block of a JMAP account.",
+        "properties": {
+          "accept_invalid_certs": {
+            "default": false,
+            "description": "Skip TLS certificate checks. Only honoured for loopback hosts.",
+            "type": "boolean"
+          },
+          "session_url": {
+            "default": null,
+            "description": "Where the JMAP session lives: a base URL (`https://api.fastmail.com`) or the full\n`.../.well-known/jmap` URL. Default `https://<address domain>/.well-known/jmap`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "method.mail.receiver.SmtpConfig": {
+        "description": "`smtp:` block of an IMAP account.",
+        "properties": {
+          "accept_invalid_certs": {
+            "default": false,
+            "description": "Skip TLS certificate checks. Only honoured for loopback hosts.",
+            "type": "boolean"
+          },
+          "host": {
+            "description": "Server host name.",
+            "type": "string"
+          },
+          "port": {
+            "description": "Port (465 implicit TLS, 587 STARTTLS, 1025 Proton Bridge).",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "tls": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.mail.receiver.TlsMode"
+              }
+            ],
+            "default": "tls",
+            "description": "Transport security. Default `tls`."
+          }
+        },
+        "required": [
+          "host",
+          "port"
+        ],
+        "type": "object"
+      },
+      "method.mail.receiver.TlsMode": {
+        "description": "Transport security for IMAP/SMTP.",
+        "oneOf": [
+          {
+            "const": "tls",
+            "description": "Implicit TLS (IMAPS 993, SMTPS 465).",
+            "type": "string"
+          },
+          {
+            "const": "starttls",
+            "description": "Plain connect, then `STARTTLS` (IMAP 143, submission 587, Proton Bridge).",
+            "type": "string"
+          },
+          {
+            "const": "none",
+            "description": "No encryption. Refused unless the host is loopback.",
+            "type": "string"
+          }
+        ]
+      },
       "method.mcp_2dserver.input.Expiry": {
         "description": "A share's lifetime, counted from going live (§7.1).",
         "oneOf": [
@@ -177366,6 +178228,55 @@
         ],
         "type": "object"
       },
+      "method.talk.input.CloudSpeech": {
+        "description": "`voice.cloud`: the provider and what to ask it for.",
+        "properties": {
+          "api_key_secret": {
+            "default": "openai.api_key",
+            "description": "Vault secret name holding the API key; empty sends no key.",
+            "type": "string"
+          },
+          "base_url": {
+            "default": "",
+            "description": "API root up to the version segment (`https://api.groq.com/openai/v1`,\n`http://localhost:8080/v1`); empty = the provider's own.",
+            "type": "string"
+          },
+          "provider": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.talk.input.Provider"
+              }
+            ],
+            "default": "openai",
+            "description": "Which provider."
+          },
+          "stt_model": {
+            "default": "gpt-4o-mini-transcribe",
+            "description": "Transcription model.",
+            "type": "string"
+          },
+          "tts_format": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.talk.input.TtsFormat"
+              }
+            ],
+            "default": "pcm",
+            "description": "Audio format asked of the speech endpoint."
+          },
+          "tts_model": {
+            "default": "gpt-4o-mini-tts",
+            "description": "Speech model.",
+            "type": "string"
+          },
+          "tts_voice": {
+            "default": "alloy",
+            "description": "Provider voice; every reply and clip speaks in it.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "method.talk.input.Destination": {
         "description": "Who reads the dictated text (153 §9.1); decides whether polish may run.",
         "oneOf": [
@@ -177661,6 +178572,36 @@
           }
         ]
       },
+      "method.talk.input.Provider": {
+        "description": "`voice.cloud.provider`: which [`Backend`] serves cloud speech.",
+        "oneOf": [
+          {
+            "const": "openai",
+            "description": "Any OpenAI-compatible API: OpenAI, Groq, local servers (oMLX).",
+            "type": "string"
+          },
+          {
+            "const": "elevenlabs",
+            "description": "ElevenLabs: streamed TTS, Scribe STT.",
+            "type": "string"
+          },
+          {
+            "const": "fish",
+            "description": "Fish Audio: TTS.",
+            "type": "string"
+          },
+          {
+            "const": "deepgram",
+            "description": "Deepgram: Nova STT, Aura TTS.",
+            "type": "string"
+          },
+          {
+            "const": "cartesia",
+            "description": "Cartesia: Sonic TTS.",
+            "type": "string"
+          }
+        ]
+      },
       "method.talk.input.Scope": {
         "description": "Per-term scope; an any-app term can be limited to one app.",
         "oneOf": [
@@ -177781,6 +178722,11 @@
             "const": "apple",
             "description": "Apple on-device SpeechAnalyzer / SpeechTranscriber (macOS 26+ / iOS 26+, default on iOS).",
             "type": "string"
+          },
+          {
+            "const": "cloud",
+            "description": "The `voice.cloud` provider (OpenAI-compatible `/audio/transcriptions`); audio leaves the\nmachine. Streaming partials stay local; a failure keeps the local text.",
+            "type": "string"
           }
         ]
       },
@@ -177843,6 +178789,36 @@
         "description": "One talk (start → stop). Time-ordered like [`SpeechId`].",
         "format": "uuid",
         "type": "string"
+      },
+      "method.talk.input.TtsEngine": {
+        "description": "`voice.tts_engine`: who speaks replies and renders clips.",
+        "oneOf": [
+          {
+            "const": "local",
+            "description": "Pocket TTS in-process.",
+            "type": "string"
+          },
+          {
+            "const": "cloud",
+            "description": "The `voice.cloud` provider's `/audio/speech`.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.talk.input.TtsFormat": {
+        "description": "What `/audio/speech` is asked to return. Either way a WAV answer (`RIFF`) is recognized.",
+        "oneOf": [
+          {
+            "const": "pcm",
+            "description": "Raw 16-bit little-endian mono at 24 kHz (OpenAI's `pcm`): streams straight to the speaker.",
+            "type": "string"
+          },
+          {
+            "const": "wav",
+            "description": "16-bit mono WAV at any rate (Groq and servers without `pcm`); resampled to 24 kHz.",
+            "type": "string"
+          }
+        ]
       },
       "method.talk.input.Variant": {
         "description": "One heard form of an entry, with its phonetic codes and usage counts.",
@@ -178025,6 +179001,104 @@
         "required": [
           "available",
           "state"
+        ],
+        "type": "object"
+      },
+      "method.talk.output.CloudSpeech": {
+        "description": "`voice.cloud`: the provider and what to ask it for.",
+        "properties": {
+          "api_key_secret": {
+            "default": "openai.api_key",
+            "description": "Vault secret name holding the API key; empty sends no key.",
+            "type": "string"
+          },
+          "base_url": {
+            "default": "",
+            "description": "API root up to the version segment (`https://api.groq.com/openai/v1`,\n`http://localhost:8080/v1`); empty = the provider's own.",
+            "type": "string"
+          },
+          "provider": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.talk.output.Provider"
+              }
+            ],
+            "default": "openai",
+            "description": "Which provider."
+          },
+          "stt_model": {
+            "default": "gpt-4o-mini-transcribe",
+            "description": "Transcription model.",
+            "type": "string"
+          },
+          "tts_format": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.talk.output.TtsFormat"
+              }
+            ],
+            "default": "pcm",
+            "description": "Audio format asked of the speech endpoint."
+          },
+          "tts_model": {
+            "default": "gpt-4o-mini-tts",
+            "description": "Speech model.",
+            "type": "string"
+          },
+          "tts_voice": {
+            "default": "alloy",
+            "description": "Provider voice; every reply and clip speaks in it.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "base_url",
+          "stt_model",
+          "tts_model",
+          "tts_voice",
+          "tts_format",
+          "api_key_secret"
+        ],
+        "type": "object"
+      },
+      "method.talk.output.CloudStatus": {
+        "description": "Cloud speech as Settings › Voice shows it (`voice_mlx_status.cloud`).",
+        "properties": {
+          "config": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.talk.output.CloudSpeech"
+              }
+            ],
+            "description": "`voice.cloud` in effect."
+          },
+          "host": {
+            "description": "Host audio goes to (`api.openai.com`), for the \"audio leaves this machine\" line.",
+            "type": "string"
+          },
+          "key": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.talk.output.KeyState"
+              }
+            ],
+            "description": "The key's state."
+          },
+          "tts_engine": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.talk.output.TtsEngine"
+              }
+            ],
+            "description": "`voice.tts_engine` in effect."
+          }
+        },
+        "required": [
+          "tts_engine",
+          "config",
+          "host",
+          "key"
         ],
         "type": "object"
       },
@@ -178537,6 +179611,31 @@
         ],
         "type": "object"
       },
+      "method.talk.output.KeyState": {
+        "description": "Whether the configured key can be read (never its value).",
+        "oneOf": [
+          {
+            "const": "not_needed",
+            "description": "`api_key_secret` is empty: requests carry no key.",
+            "type": "string"
+          },
+          {
+            "const": "present",
+            "description": "The vault holds the name.",
+            "type": "string"
+          },
+          {
+            "const": "missing",
+            "description": "The vault does not hold the name: cloud requests fall back to local.",
+            "type": "string"
+          },
+          {
+            "const": "unknown",
+            "description": "No vault in this process to ask.",
+            "type": "string"
+          }
+        ]
+      },
       "method.talk.output.Kind": {
         "description": "What kind of thing an entry's canonical is.",
         "oneOf": [
@@ -178693,6 +179792,17 @@
             "description": "MLX can run in this process; when not, `state` is `unavailable` with the reason.",
             "type": "boolean"
           },
+          "cloud": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.talk.output.CloudStatus"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Cloud speech (`voice.cloud`, `voice.tts_engine`); absent from engines without it (iOS)."
+          },
           "engine": {
             "allOf": [
               {
@@ -178835,6 +179945,36 @@
           {
             "const": "off",
             "description": "Raw model text.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.talk.output.Provider": {
+        "description": "`voice.cloud.provider`: which [`Backend`] serves cloud speech.",
+        "oneOf": [
+          {
+            "const": "openai",
+            "description": "Any OpenAI-compatible API: OpenAI, Groq, local servers (oMLX).",
+            "type": "string"
+          },
+          {
+            "const": "elevenlabs",
+            "description": "ElevenLabs: streamed TTS, Scribe STT.",
+            "type": "string"
+          },
+          {
+            "const": "fish",
+            "description": "Fish Audio: TTS.",
+            "type": "string"
+          },
+          {
+            "const": "deepgram",
+            "description": "Deepgram: Nova STT, Aura TTS.",
+            "type": "string"
+          },
+          {
+            "const": "cartesia",
+            "description": "Cartesia: Sonic TTS.",
             "type": "string"
           }
         ]
@@ -179048,6 +180188,11 @@
             "const": "apple",
             "description": "Apple on-device SpeechAnalyzer / SpeechTranscriber (macOS 26+ / iOS 26+, default on iOS).",
             "type": "string"
+          },
+          {
+            "const": "cloud",
+            "description": "The `voice.cloud` provider (OpenAI-compatible `/audio/transcriptions`); audio leaves the\nmachine. Streaming partials stay local; a failure keeps the local text.",
+            "type": "string"
           }
         ]
       },
@@ -179134,6 +180279,36 @@
           "duration_ms"
         ],
         "type": "object"
+      },
+      "method.talk.output.TtsEngine": {
+        "description": "`voice.tts_engine`: who speaks replies and renders clips.",
+        "oneOf": [
+          {
+            "const": "local",
+            "description": "Pocket TTS in-process.",
+            "type": "string"
+          },
+          {
+            "const": "cloud",
+            "description": "The `voice.cloud` provider's `/audio/speech`.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.talk.output.TtsFormat": {
+        "description": "What `/audio/speech` is asked to return. Either way a WAV answer (`RIFF`) is recognized.",
+        "oneOf": [
+          {
+            "const": "pcm",
+            "description": "Raw 16-bit little-endian mono at 24 kHz (OpenAI's `pcm`): streams straight to the speaker.",
+            "type": "string"
+          },
+          {
+            "const": "wav",
+            "description": "16-bit mono WAV at any rate (Groq and servers without `pcm`); resampled to 24 kHz.",
+            "type": "string"
+          }
+        ]
       },
       "method.talk.output.Variant": {
         "description": "One heard form of an entry, with its phonetic codes and usage counts.",
@@ -179697,6 +180872,95 @@
         ],
         "type": "object"
       },
+      "method.talk.receiver.CloudSpeech": {
+        "description": "`voice.cloud`: the provider and what to ask it for.",
+        "properties": {
+          "api_key_secret": {
+            "default": "openai.api_key",
+            "description": "Vault secret name holding the API key; empty sends no key.",
+            "type": "string"
+          },
+          "base_url": {
+            "default": "",
+            "description": "API root up to the version segment (`https://api.groq.com/openai/v1`,\n`http://localhost:8080/v1`); empty = the provider's own.",
+            "type": "string"
+          },
+          "provider": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.talk.receiver.Provider"
+              }
+            ],
+            "default": "openai",
+            "description": "Which provider."
+          },
+          "stt_model": {
+            "default": "gpt-4o-mini-transcribe",
+            "description": "Transcription model.",
+            "type": "string"
+          },
+          "tts_format": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.talk.receiver.TtsFormat"
+              }
+            ],
+            "default": "pcm",
+            "description": "Audio format asked of the speech endpoint."
+          },
+          "tts_model": {
+            "default": "gpt-4o-mini-tts",
+            "description": "Speech model.",
+            "type": "string"
+          },
+          "tts_voice": {
+            "default": "alloy",
+            "description": "Provider voice; every reply and clip speaks in it.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "method.talk.receiver.CloudStatus": {
+        "description": "Cloud speech as Settings › Voice shows it (`voice_mlx_status.cloud`).",
+        "properties": {
+          "config": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.talk.receiver.CloudSpeech"
+              }
+            ],
+            "description": "`voice.cloud` in effect."
+          },
+          "host": {
+            "description": "Host audio goes to (`api.openai.com`), for the \"audio leaves this machine\" line.",
+            "type": "string"
+          },
+          "key": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.talk.receiver.KeyState"
+              }
+            ],
+            "description": "The key's state."
+          },
+          "tts_engine": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/method.talk.receiver.TtsEngine"
+              }
+            ],
+            "description": "`voice.tts_engine` in effect."
+          }
+        },
+        "required": [
+          "tts_engine",
+          "config",
+          "host",
+          "key"
+        ],
+        "type": "object"
+      },
       "method.talk.receiver.DictationId": {
         "description": "One dictation (mic open → mic closed). Time-ordered like [`SpeechId`].",
         "format": "uuid",
@@ -180178,6 +181442,31 @@
         ],
         "type": "object"
       },
+      "method.talk.receiver.KeyState": {
+        "description": "Whether the configured key can be read (never its value).",
+        "oneOf": [
+          {
+            "const": "not_needed",
+            "description": "`api_key_secret` is empty: requests carry no key.",
+            "type": "string"
+          },
+          {
+            "const": "present",
+            "description": "The vault holds the name.",
+            "type": "string"
+          },
+          {
+            "const": "missing",
+            "description": "The vault does not hold the name: cloud requests fall back to local.",
+            "type": "string"
+          },
+          {
+            "const": "unknown",
+            "description": "No vault in this process to ask.",
+            "type": "string"
+          }
+        ]
+      },
       "method.talk.receiver.Kind": {
         "description": "What kind of thing an entry's canonical is.",
         "oneOf": [
@@ -180334,6 +181623,17 @@
             "description": "MLX can run in this process; when not, `state` is `unavailable` with the reason.",
             "type": "boolean"
           },
+          "cloud": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/method.talk.receiver.CloudStatus"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Cloud speech (`voice.cloud`, `voice.tts_engine`); absent from engines without it (iOS)."
+          },
           "engine": {
             "allOf": [
               {
@@ -180472,6 +181772,36 @@
           {
             "const": "off",
             "description": "Raw model text.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.talk.receiver.Provider": {
+        "description": "`voice.cloud.provider`: which [`Backend`] serves cloud speech.",
+        "oneOf": [
+          {
+            "const": "openai",
+            "description": "Any OpenAI-compatible API: OpenAI, Groq, local servers (oMLX).",
+            "type": "string"
+          },
+          {
+            "const": "elevenlabs",
+            "description": "ElevenLabs: streamed TTS, Scribe STT.",
+            "type": "string"
+          },
+          {
+            "const": "fish",
+            "description": "Fish Audio: TTS.",
+            "type": "string"
+          },
+          {
+            "const": "deepgram",
+            "description": "Deepgram: Nova STT, Aura TTS.",
+            "type": "string"
+          },
+          {
+            "const": "cartesia",
+            "description": "Cartesia: Sonic TTS.",
             "type": "string"
           }
         ]
@@ -180677,6 +182007,11 @@
             "const": "apple",
             "description": "Apple on-device SpeechAnalyzer / SpeechTranscriber (macOS 26+ / iOS 26+, default on iOS).",
             "type": "string"
+          },
+          {
+            "const": "cloud",
+            "description": "The `voice.cloud` provider (OpenAI-compatible `/audio/transcriptions`); audio leaves the\nmachine. Streaming partials stay local; a failure keeps the local text.",
+            "type": "string"
           }
         ]
       },
@@ -180762,6 +182097,36 @@
           "duration_ms"
         ],
         "type": "object"
+      },
+      "method.talk.receiver.TtsEngine": {
+        "description": "`voice.tts_engine`: who speaks replies and renders clips.",
+        "oneOf": [
+          {
+            "const": "local",
+            "description": "Pocket TTS in-process.",
+            "type": "string"
+          },
+          {
+            "const": "cloud",
+            "description": "The `voice.cloud` provider's `/audio/speech`.",
+            "type": "string"
+          }
+        ]
+      },
+      "method.talk.receiver.TtsFormat": {
+        "description": "What `/audio/speech` is asked to return. Either way a WAV answer (`RIFF`) is recognized.",
+        "oneOf": [
+          {
+            "const": "pcm",
+            "description": "Raw 16-bit little-endian mono at 24 kHz (OpenAI's `pcm`): streams straight to the speaker.",
+            "type": "string"
+          },
+          {
+            "const": "wav",
+            "description": "16-bit mono WAV at any rate (Groq and servers without `pcm`); resampled to 24 kHz.",
+            "type": "string"
+          }
+        ]
       },
       "method.talk.receiver.Variant": {
         "description": "One heard form of an entry, with its phonetic codes and usage counts.",
@@ -208320,6 +209685,107 @@
       "x-theuth-owner": "agent"
     },
     {
+      "name": "mail_account_delete",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "name",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "boolean"
+        },
+        "x-theuth-receiverSchema": {
+          "type": "boolean"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "mail"
+    },
+    {
+      "name": "mail_account_list",
+      "paramStructure": "by-position",
+      "params": [],
+      "result": {
+        "name": "result",
+        "schema": {
+          "items": {
+            "$ref": "#/components/schemas/method.mail.output.AccountConfig"
+          },
+          "type": "array"
+        },
+        "x-theuth-receiverSchema": {
+          "items": {
+            "$ref": "#/components/schemas/method.mail.receiver.AccountConfig"
+          },
+          "type": "array"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "mail"
+    },
+    {
+      "name": "mail_account_put",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "account",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.mail.input.AccountConfig"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "null"
+        },
+        "x-theuth-receiverSchema": {
+          "type": "null"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "mail"
+    },
+    {
+      "name": "mail_account_test",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "name",
+          "required": true,
+          "schema": {
+            "type": "string"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/method.mail.output.AccountHealth"
+        },
+        "x-theuth-receiverSchema": {
+          "$ref": "#/components/schemas/method.mail.receiver.AccountHealth"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "mail"
+    },
+    {
       "name": "mcp_app_call_tool",
       "paramStructure": "by-position",
       "params": [
@@ -217546,6 +219012,32 @@
       "x-theuth-owner": "agent"
     },
     {
+      "name": "set_cloud_speech",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "cloud",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.talk.input.CloudSpeech"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "null"
+        },
+        "x-theuth-receiverSchema": {
+          "type": "null"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "talk"
+    },
+    {
       "name": "set_communication",
       "paramStructure": "by-position",
       "params": [
@@ -219987,6 +221479,32 @@
       "x-theuth-audience": "owner",
       "x-theuth-namedParams": true,
       "x-theuth-owner": "agent"
+    },
+    {
+      "name": "set_tts_engine",
+      "paramStructure": "by-position",
+      "params": [
+        {
+          "name": "engine",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/method.talk.input.TtsEngine"
+          },
+          "x-theuth-aliases": []
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "type": "null"
+        },
+        "x-theuth-receiverSchema": {
+          "type": "null"
+        }
+      },
+      "x-theuth-audience": "owner",
+      "x-theuth-namedParams": true,
+      "x-theuth-owner": "talk"
     },
     {
       "name": "set_vision_effort",
@@ -227576,6 +229094,17 @@
         "version": 1
       },
       {
+        "exposure": "private",
+        "receiverSchema": {
+          "$ref": "#/components/schemas/event.mail_2enew.receiver.MailNew"
+        },
+        "schema": {
+          "$ref": "#/components/schemas/event.mail_2enew.output.MailNew"
+        },
+        "topic": "mail.new",
+        "version": 1
+      },
+      {
         "exposure": "internal",
         "receiverSchema": {
           "$ref": "#/components/schemas/event.media_3acontrol.receiver.MediaControlRequested"
@@ -228046,9 +229575,11 @@
       "dreaming",
       "environments",
       "external-backends",
+      "formats",
       "guard",
       "knowledge",
       "link",
+      "mail",
       "meeting",
       "mesh",
       "nodes",

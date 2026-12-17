@@ -445,8 +445,16 @@ async fn seed(rt: &runtime::Runtime, scope: &mut Scope, wait: Duration) {
     }
 }
 
+/// Builds without the meeting recorder (the lite `t`) have no meetings to seed.
+#[cfg(not(feature = "meeting"))]
+#[allow(clippy::unused_async)]
+async fn seed_meetings(_rt: &runtime::Runtime, _scope: &mut Scope, _wait: Duration) -> bool {
+    true
+}
+
 /// Every meeting's session into the meeting set, from the meeting actor. `true` when meetings
 /// are off or the list arrived.
+#[cfg(feature = "meeting")]
 async fn seed_meetings(rt: &runtime::Runtime, scope: &mut Scope, wait: Duration) -> bool {
     let cfg: meeting::MeetingConfig = rt.section("meeting").unwrap_or_default();
     if !cfg.enabled {

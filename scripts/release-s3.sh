@@ -20,7 +20,8 @@
 #                        against crates/update/pubkey.txt (sha256 vs SHA256SUMS when minisign
 #                        is not installed — cargo tauri signer has no verify subcommand)
 #   latest.json          jq; {version, platforms: {darwin-aarch64, cli-macos-aarch64, cli-linux-x86_64,
-#                        cli-linux-aarch64, and when the artifact exists: windows-x86_64 / windows-aarch64
+#                        cli-linux-aarch64, and when the artifact exists: cli-lite-macos-aarch64 /
+#                        cli-lite-linux-x86_64 / cli-lite-linux-aarch64 (scripts/package-lite.sh), windows-x86_64 / windows-aarch64
 #                        (-setup.exe), cli-windows-x86_64 / cli-windows-aarch64 (zip), linux-x86_64 /
 #                        linux-aarch64 (AppImage) — absent → one WARN, key omitted}} — written last
 #   tap bump (§5.3)      clone $THEUTH_TAP_REPO, render Formula/theuth.rb + Casks/theuth.rb,
@@ -389,16 +390,30 @@ else
   [[ ${#LINUX_APPIMAGE[@]} -gt 0 ]] || echo "    WARN: no theuth_${VERSION}_linux-*.AppImage — latest.json gets no linux-* key" >&2
 fi
 [[ -n "$ADD" ]] || fetch_windows   # just build-remote <host> windows
+# The lite CLI tarballs (scripts/package-lite.sh: the headless `t`, desktop-only subsystems compiled out).
+# Optional on a release: each present one ships under `cli-lite-<platform>`, the key only a lite `t`
+# reads (crates/update `Flavor`), so neither flavour ever installs the other. Add-arch leaves them alone.
+LITE_TGZ=()
+if [[ -z "$ADD" ]]; then
+  for p in macos-aarch64 linux-x86_64 linux-aarch64; do
+    [[ "$LINUX" != "skip" || "$p" != linux-* ]] || continue
+    f="theuth_${VERSION}_lite-${p}.tar.gz"
+    if fetch "$f"; then LITE_TGZ+=("$f"); else echo "    WARN: no $f — $MANIFEST_NAME gets no cli-lite-${p} key" >&2; fi
+  done
+fi
+LITE_LINUX_TGZ=()
+for f in ${LITE_TGZ[@]+"${LITE_TGZ[@]}"}; do [[ "$f" != *_lite-linux-* ]] || LITE_LINUX_TGZ+=("$f"); done
 
 gate 7 "each Linux tarball runs in a clean ubuntu:24.04 of its arch"
-if [[ ${#LINUX_TGZ[@]} -eq 0 ]]; then   # THEUTH_RELEASE_LINUX=skip, or a Windows-only add
+SMOKE_TGZ=(${LINUX_TGZ[@]+"${LINUX_TGZ[@]}"} ${LITE_LINUX_TGZ[@]+"${LITE_LINUX_TGZ[@]}"})
+if [[ ${#SMOKE_TGZ[@]} -eq 0 ]]; then   # THEUTH_RELEASE_LINUX=skip, or a Windows-only add
   echo "    skipped (no Linux tarballs)"
 elif [[ "${THEUTH_SKIP_LINUX_SMOKE:-0}" == "1" ]]; then
   echo "    WARNING: THEUTH_SKIP_LINUX_SMOKE=1 — Linux tarballs are NOT smoke-tested (glibc/shared-lib breakage would reach users)" >&2
 elif ! command -v docker >/dev/null 2>&1; then
   fail 7 "docker not found — install Docker Desktop, or THEUTH_SKIP_LINUX_SMOKE=1 to release without the clean-ubuntu smoke test"
 else
-  for f in "${LINUX_TGZ[@]}"; do
+  for f in "${SMOKE_TGZ[@]}"; do
     case "$f" in *linux-x86_64*) plat=linux/amd64 ;; *) plat=linux/arm64 ;; esac
     # `t` is the whole harness binary, not a CLI-only one: on Linux it links the GTK stack (the .deb's
     # Depends — libwebkit2gtk-4.1-0, libgtk-3-0 — pull the same libraries in), so a bare ubuntu:24.04
@@ -414,7 +429,7 @@ else
   done
 fi
 
-CLI_TGZS=(${LINUX_TGZ[@]+"${LINUX_TGZ[@]}"}); [[ -n "$ADD" ]] || CLI_TGZS=("$CLI_TGZ" ${LINUX_TGZ[@]+"${LINUX_TGZ[@]}"})
+CLI_TGZS=(${LINUX_TGZ[@]+"${LINUX_TGZ[@]}"}); [[ -n "$ADD" ]] || CLI_TGZS=("$CLI_TGZ" ${LINUX_TGZ[@]+"${LINUX_TGZ[@]}"} ${LITE_TGZ[@]+"${LITE_TGZ[@]}"})
 gate 8 "every CLI tarball holds exactly t + $HELPER (the Windows zip: the same two .exe); the macOS helper runs here"
 for f in ${CLI_TGZS[@]+"${CLI_TGZS[@]}"}; do
   listed="$(tar -tzf "$DIST/$f" | sed 's|^\./||' | sort | tr '\n' ' ')"
@@ -444,7 +459,7 @@ if [[ -n "$ADD" ]]; then
   SIGNED=()
   for f in ${LINUX_TGZ[@]+"${LINUX_TGZ[@]}"} ${LINUX_APPIMAGE[@]+"${LINUX_APPIMAGE[@]}"} ${WIN_SETUPS[@]+"${WIN_SETUPS[@]}"} ${WIN_ZIPS[@]+"${WIN_ZIPS[@]}"}; do skipped "$f" || SIGNED+=("$f"); done
 else
-  SIGNED=("$APP_TGZ" "$CLI_TGZ" ${LINUX_TGZ[@]+"${LINUX_TGZ[@]}"} ${LINUX_APPIMAGE[@]+"${LINUX_APPIMAGE[@]}"} ${WIN_SETUPS[@]+"${WIN_SETUPS[@]}"} ${WIN_ZIPS[@]+"${WIN_ZIPS[@]}"})
+  SIGNED=("$APP_TGZ" "$CLI_TGZ" ${LINUX_TGZ[@]+"${LINUX_TGZ[@]}"} ${LITE_TGZ[@]+"${LITE_TGZ[@]}"} ${LINUX_APPIMAGE[@]+"${LINUX_APPIMAGE[@]}"} ${WIN_SETUPS[@]+"${WIN_SETUPS[@]}"} ${WIN_ZIPS[@]+"${WIN_ZIPS[@]}"})
 fi
 # 221 B10: the licence texts go up as their own objects under <ver>/ (the CLI archives hold only `t` +
 # helper: crates/update/src/lib.rs `unpack` refuses any other entry). Release only; add-arch reuses them.
@@ -616,6 +631,10 @@ if [[ -z "$ADD" ]]; then
 fi
 for f in ${LINUX_TGZ[@]+"${LINUX_TGZ[@]}"}; do
   case "$f" in *linux-x86_64*) platform cli-linux-x86_64 "$f" ;; *) platform cli-linux-aarch64 "$f" ;; esac
+done
+# The lite `t` (theuth_<ver>_lite-<os>-<arch>.tar.gz → cli-lite-<os>-<arch>).
+for f in ${LITE_TGZ[@]+"${LITE_TGZ[@]}"}; do
+  p="${f#theuth_"${VERSION}"_lite-}"; platform "cli-lite-${p%.tar.gz}" "$f"
 done
 # Desktop updaters (Tauri: <os>-<arch>): AppImage per arch, the NSIS installer; the Windows CLI zip for `t --update`.
 for f in ${LINUX_APPIMAGE[@]+"${LINUX_APPIMAGE[@]}"}; do

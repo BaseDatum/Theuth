@@ -1347,9 +1347,16 @@ use super::*;
     /// name the exact model and effort a child actually gets when `model`/`effort`
     /// are omitted, generated from the same resolver `Agents::session` uses; non-desk
     /// sessions keep naming the user's subagent default.
-    #[tokio::test]
-    async fn desk_prompt_and_spawn_tool_match_actual_child_model_and_non_desk_keeps_subagent_default()
-    {
+    ///
+    /// Starts the process-global tools registry, so it runs under
+    /// [`crate::with_test_registry`]: a concurrent registry-starting test
+    /// otherwise races it for the registry name (`start` fails).
+    #[test]
+    fn desk_prompt_and_spawn_tool_match_actual_child_model_and_non_desk_keeps_subagent_default() {
+        crate::with_test_registry(desk_prompt_and_spawn_tool_match_actual_child_model_body());
+    }
+
+    async fn desk_prompt_and_spawn_tool_match_actual_child_model_body() {
         let (_scratch, mut a) = agents().await;
         let dir = a.rt.data_dir.clone();
         a.catalog = Arc::new(effort_catalog(&dir));

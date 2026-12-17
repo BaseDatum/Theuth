@@ -21,7 +21,7 @@ rpc = { workspace = true }
 rpc-compose = { workspace = true }
 double = { workspace = true }
 acp = { workspace = true }
-computer = { workspace = true }
+computer = { workspace = true, optional = true }
 link = { workspace = true }
 nodes = { workspace = true }
 schedule = { workspace = true }
@@ -31,14 +31,14 @@ roster = { workspace = true }
 sandbox = { workspace = true }
 artifact = { workspace = true }
 document = { workspace = true }
-meeting = { workspace = true }
+meeting = { workspace = true, optional = true }
 web = { workspace = true }
 secrets = { workspace = true }
 zeroize = { workspace = true }  # 221: typed passwords / codes wiped after use
 base64 = { workspace = true }  # 221 §12.5: OSC 52 copy of a Send link
 update = { workspace = true }
 voice = { workspace = true }
-talk = { workspace = true }
+talk = { workspace = true, optional = true }
 jsonrpsee = { workspace = true }
 chrono = { workspace = true }
 models = { workspace = true }
@@ -65,6 +65,13 @@ iso_currency = { version = "0.7.1", features = ["iterator"] }
 
 [dev-dependencies]
 toml = { workspace = true }
+
+# Desktop-only panels; the lite `t` builds without them (`theuth` `lite`).
+[features]
+default = ["computer", "meeting", "talk"]
+computer = ["dep:computer", "rpc-compose/computer"]
+meeting = ["dep:meeting", "rpc-compose/meeting"]
+talk = ["dep:talk", "rpc-compose/talk"]
 
 [lints]
 workspace = true

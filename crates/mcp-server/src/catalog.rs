@@ -229,12 +229,30 @@ struct Window {
     to: String,
 }
 
+/// The meeting recorder's payload types; plain JSON in builds without it (the lite `t`, whose
+/// catalogue drops those rows: [`is_meeting_row`]).
+#[cfg(feature = "meeting")]
+type EditOp = meeting::EditOp;
+#[cfg(not(feature = "meeting"))]
+type EditOp = Value;
+#[cfg(feature = "meeting")]
+type CachedBriefPut = meeting::CachedBriefPut;
+#[cfg(not(feature = "meeting"))]
+type CachedBriefPut = Value;
+
+/// Rows the meeting recorder serves (meetings, cached briefs, calendars): absent from the
+/// catalogue of a build without it, so a client never sees a tool the engine cannot answer.
+#[cfg_attr(feature = "meeting", allow(dead_code))]
+fn is_meeting_row(name: &str) -> bool {
+    name.starts_with("meeting_") || name.starts_with("brief_") || name.starts_with("calendar_")
+}
+
 #[derive(Deserialize, JsonSchema)]
 struct MeetingEdit {
     /// Meeting id.
     id: String,
     /// Edits, applied all-or-none.
-    ops: Vec<meeting::EditOp>,
+    ops: Vec<EditOp>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -344,6 +362,15 @@ type Row = (
 
 /// The rows, in the order clients see.
 fn table() -> Vec<Row> {
+    #[cfg_attr(feature = "meeting", allow(unused_mut))]
+    let mut rows = all_rows();
+    #[cfg(not(feature = "meeting"))]
+    rows.retain(|r| !is_meeting_row(r.0));
+    rows
+}
+
+/// Every row this crate knows, before [`table`] drops the ones the build cannot serve.
+fn all_rows() -> Vec<Row> {
     vec![
         (
             "meeting_list",
@@ -577,7 +604,7 @@ fn table() -> Vec<Row> {
         (
             "brief_put",
             "Create (no id) or update a cached brief.",
-            schema_for_type::<meeting::CachedBriefPut>(),
+            schema_for_type::<CachedBriefPut>(),
             false,
         ),
         (
@@ -989,6 +1016,13 @@ impl Catalog {
     /// One tool call; `Err(text)` is the tool's error content.
     async fn dispatch(&self, req: &CallToolRequestParams) -> Result<Out, Error> {
         use Out::{Json, Text};
+        #[cfg(not(feature = "meeting"))]
+        if is_meeting_row(&req.name) {
+            return Err(Error::Protocol(ErrorData::invalid_params(
+                format!("unknown tool {}", req.name),
+                None,
+            )));
+        }
         let v = match req.name.as_ref() {
             "meeting_list" => {
                 let a: MeetingList = args(req)?;
@@ -1303,7 +1337,7 @@ impl Catalog {
                 )
             }
             "brief_put" => {
-                let a: meeting::CachedBriefPut = args(req)?;
+                let a: CachedBriefPut = args(req)?;
                 Json(self.rpc("brief_put", vec![json!(a)]).await?)
             }
             "brief_delete" => {

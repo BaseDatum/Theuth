@@ -47,6 +47,8 @@ figment = { workspace = true }
 chrono = { workspace = true }
 
 [features]
+# The headless lite `t` (see `Flavor`): it updates only from `cli-lite-<os>-<arch>` manifest keys.
+lite = []
 ts = ["dep:ts-rs", "runtime/ts", "agent/ts"]
 
 [lints]
