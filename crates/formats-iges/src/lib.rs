@@ -24,7 +24,7 @@ pub fn register(reg: &mut formats::Registry) {
 static INFO: FormatInfo = FormatInfo {
     id: "iges",
     name: "IGES (Initial Graphics Exchange Specification) 5.3",
-    family: "mechanical",
+    family: "mech",
     extensions: &["igs", "iges"],
     used_for: "Neutral CAD exchange: NURBS curves/surfaces, trimmed surfaces, B-rep solids, wireframes, drawings",
     ops: &[Op::Inspect, Op::Query, Op::Render, Op::Convert, Op::Diff, Op::Edit],

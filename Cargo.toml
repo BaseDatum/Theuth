@@ -531,6 +531,12 @@ formats-sched = { path = "crates/formats-sched" }
 formats-plant = { path = "crates/formats-plant" }
 formats-electronics = { path = "crates/formats-electronics" }
 formats-revit = { path = "crates/formats-revit" }
+formats-iges = { path = "crates/formats-iges" }
+formats-simmesh = { path = "crates/formats-simmesh" }
+formats-plc = { path = "crates/formats-plc" }
+formats-eda = { path = "crates/formats-eda" }
+formats-syseng = { path = "crates/formats-syseng" }
+formats-simres = { path = "crates/formats-simres" }
 kurbo = "0.13"
 palette = "0.7"
 roxmltree = "0.21"

@@ -129,6 +129,12 @@ formats-sched = ["formats", "formats-tools/formats-sched"]
 formats-plant = ["formats", "formats-tools/formats-plant"]
 formats-electronics = ["formats", "formats-tools/formats-electronics"]
 formats-revit = ["formats", "formats-tools/formats-revit"]
+formats-iges = ["formats", "formats-tools/formats-iges"]
+formats-simmesh = ["formats", "formats-tools/formats-simmesh"]
+formats-plc = ["formats", "formats-tools/formats-plc"]
+formats-eda = ["formats", "formats-tools/formats-eda"]
+formats-syseng = ["formats", "formats-tools/formats-syseng"]
+formats-simres = ["formats", "formats-tools/formats-simres"]
 
 [lints]
 workspace = true
