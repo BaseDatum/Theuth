@@ -190,7 +190,7 @@ pub use registry::{
     GetEffectiveLoadout, GetLoadout, InstallResources, IsOwnerAbsent, ListToolCatalog, LoadGroup,
     RemoveResources, ResetSessionToolOverrides, RestoreApprovals, RestoreHidden, SetAllowOnly,
     SetLoadout, SetNoLan, SetNonOwnerThread, SetPromoteAfter, SetSessionToolOverride, SetTurnCap,
-    mark_non_owner_thread,
+    SetTurnDeny, mark_non_owner_thread,
 };
 pub use reminder::{
     CancelReminder, CancelReminders, RearmReminder, ReminderEvent, ReminderView, SetReminder,

@@ -531,8 +531,8 @@ pub const CATEGORIES: &[CategoryDef] = &[
     CategoryDef {
         id: "shares",
         label: "Public shares",
-        description: "Publish, list and stop public web shares",
-        exact: &[],
+        description: "Publish, list and stop public web shares and chat share links",
+        exact: &["chat_share", "chat_share_list", "chat_share_revoke"],
         prefixes: &["share_"],
     },
     CategoryDef {
@@ -1000,7 +1000,17 @@ mod tests {
             ("plugins", &["plugin_list", "plugin_install"]),
             ("environments", &["env_list", "env_put", "env_request"]),
             ("webhooks", &["event_log", "event_endpoint_create"]),
-            ("shares", &["share_list", "share_publish", "share_stop"]),
+            (
+                "shares",
+                &[
+                    "share_list",
+                    "share_publish",
+                    "share_stop",
+                    "chat_share",
+                    "chat_share_list",
+                    "chat_share_revoke",
+                ],
+            ),
             (
                 "channels",
                 &[

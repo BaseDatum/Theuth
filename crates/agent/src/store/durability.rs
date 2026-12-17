@@ -960,7 +960,7 @@ impl Store {
             .is_some_and(|s| {
                 matches!(
                     json(&s.payload)["source"].as_str(),
-                    Some("peer" | "scoped" | "contact" | "contact_full" | "contact_inbox")
+                    Some("peer" | "scoped" | "contact" | "contact_full" | "contact_inbox" | "chat_guest")
                 )
             });
         let mut kind = ResumeKind::Interrupted;

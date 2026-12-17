@@ -483,6 +483,7 @@ const DENIED_GUARDED_TOOLS: &[&str] = &[
     "plugin_approve_request",
     // Host sharing, external secret sends, and public webhook ingress/replay
     "share_publish",
+    "chat_share",
     "secret_send_create",
     "event_endpoint_create",
     "event_replay",
@@ -2298,6 +2299,7 @@ mod tests {
             "plugin_restart",
             "plugin_approve_request",
             "share_publish",
+            "chat_share",
             "secret_send_create",
             "event_endpoint_create",
         ] {
