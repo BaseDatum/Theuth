@@ -293,4 +293,5 @@ See `248-briefme-lanes/README.md`.
   read-backs as inline Yes/No (`brf:y|n:<n>`), confirmation carries Undo (`brf:u`) until `undo_until_ms`; unnumbered
   text passes to the agent unless it replies to a briefing message. Signal / WhatsApp (`brief.rs` each): same flow, no
   buttons — read-back answered "3 yes"/"3 no", undo as text; WhatsApp sends PTT Ogg Opus, Signal MP3 like its clips.
-- Not done: Slack (voice in/out and Block Kit exist; driver ready, adapter not written). Channels never call `Heard`/`Next`.
+  Slack (`brief.rs`): owner DM; MP3 clip upload + list; read-back / Undo as Block Kit buttons (`brf:y|n` value n, `brf:u`).
+- Channels never call `Heard` / `Next`: every item is answered by number, so there is no cursor to advance.
