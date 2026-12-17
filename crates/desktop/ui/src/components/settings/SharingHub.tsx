@@ -15,11 +15,14 @@ import { names, useContacts, useExports } from '@/lib/contacts'
 import { notebookKeys, useNotebooksApi } from '@/lib/notebooks-rpc'
 import { queryKeys, useApi } from '@/lib/rpc'
 import { useQuerySupport } from '@/rpc/capabilities'
+import { ChatLinksSection } from '@/components/chatshare/ChatSharesList'
+import { CHAT_SHARE_KIND_LABEL } from '@/components/chatshare/chatshare-wire'
 
 /** §2 rule: a kind whose plugin is off reads as one line, not an error. */
 const CONTACTS_OFF = 'Contacts are off — turn on agent messaging in Network'
 
 const KIND_LABEL: Record<SharingKind, string> = {
+  ...CHAT_SHARE_KIND_LABEL,
   document_member: 'Note member',
   document_link: 'Note link',
   public_share: 'Public share',
@@ -84,6 +87,7 @@ export function SharingOverviewTab() {
             </Row>
           ))}
       </Section>
+      <ChatLinksSection />
       {list.data && (
         <Section title="Last changes">
           {recent.length === 0 ? (

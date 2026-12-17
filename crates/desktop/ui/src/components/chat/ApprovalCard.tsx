@@ -57,6 +57,7 @@ import { BatchApprovalCard } from './BatchApprovalCard'
 import { DoubleCard, DoubleChip, preselect, useDoubleCard } from './DoubleChip'
 import { SharePublishApproval } from '@/components/public-share/SharePublishApproval'
 import { EnvRequestApproval } from '@/components/environments/EnvRequestCard'
+import { GuestAskedLine } from '@/components/chatshare/GuestMessage'
 
 const RISK: Record<Risk, string> = {
   read_only: 'read-only',
@@ -243,6 +244,7 @@ export const ApprovalCard = memo(function ApprovalCard({
         )}
       </div>
       {relayed && <div className="mt-0.5 text-xs text-fg-secondary">{relayedLine(approval.risk, owner, deadline)}</div>}
+      <GuestAskedLine approval={approval} />
       {envNames.length > 0 && (
         <div data-env-approval-uses="" className="mt-0.5 text-xs text-fg-secondary">
           {`Asked because this call uses ${envNames.join(', ')}.`}

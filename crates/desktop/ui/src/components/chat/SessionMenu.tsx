@@ -51,6 +51,7 @@ import { engineLabel, ownerUnreachable, parkIfOffline, routed, useOwnerOffline }
 import { RpcError } from '@/rpc/client'
 import { chatName } from '@/lib/attach'
 import { ShareDialog, SharingItems } from '@/components/settings/Contacts'
+import { ShareChatDialog, ShareChatItem } from '@/components/chatshare/ShareChatDialog'
 import { queryKeys, useApi } from '@/lib/rpc'
 import { cn } from '@/lib/utils'
 import type { AgentSummary } from "@/rpc/bindings/method.roster.output"
@@ -291,6 +292,8 @@ export function SessionMenu({ session }: { session: string }) {
   const queryClient = useQueryClient()
   // 183 §12.10: Share with contact… opens outside the menu, which unmounts its items when it closes.
   const [share, setShare] = useState(false)
+  // 251: Share chat… (a link for any browser) opens outside the menu too.
+  const [chatShare, setChatShare] = useState(false)
   const move = async (t: MoveTarget) => {
     try {
       await api.session_move(session, t.id)
@@ -630,10 +633,12 @@ export function SessionMenu({ session }: { session: string }) {
           <DropdownMenuItem onSelect={() => useToolsSheet.getState().show(session)}>Tools…</DropdownMenuItem>
           {/* 183 §12.10, lifted 2026-11-17: wherever the connected engine offers the share methods, phone and iPad included. */}
           {session && caps.can('share') && <Capability required={shareRequirements} hide><SharingItems session={session} onShare={() => setShare(true)} /></Capability>}
+          {session && <ShareChatItem here={here} onSelect={() => setChatShare(true)} />}
         </DropdownMenuContent>
       </DropdownMenu>
       {session && <RenameDialog session={session} open={rename} onOpenChange={setRename} />}
       {share && <ShareDialog session={session} title={row ? chatName(row) : 'this chat'} owner={owner} onClose={() => setShare(false)} />}
+      {chatShare && <ShareChatDialog session={session} title={row ? chatName(row) : 'this chat'} open onOpenChange={setChatShare} />}
       <PromptSheet
         session={session}
         open={sheet === 'prompt'}

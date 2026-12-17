@@ -59,6 +59,7 @@ import { TerminalViewer } from './TerminalViewer'
 import { EyeMark } from './ObservedBar'
 import { StreamHeaderPills, type StreamHeaderPillsProps } from './StreamHeaderPills'
 import { surfaceOf } from './slash'
+import { PresenceChip } from '@/components/chatshare/PresenceChip'
 // 215 C3: no `model` item — the picker lives in the chat input (`ComposerModel`).
 // The panels (terminals, browser, artifacts, CodeMap, a sandbox's desktop) live on the bar above the composer (`TrayItems`).
 // A function: the `*Requirements` are imported consts, read at render, not at module init (release chunk order).
@@ -302,15 +303,19 @@ export function Header({
       ) : (
         <LoadoutChip session={session} open={loadout} onToggle={() => setLoadout((o) => !o)} buttonRef={loadoutChip} />
       ),
-    shared: (mode) =>
-      !shared ? null : mode === 'row' ? (
-        <MenuRow icon={Contact} label="Shared" detail={shared.replace(/^Shared with /, '')} />
-      ) : (
-        <Badge variant="outline" className="max-w-64 justify-start text-fg-secondary" title={shared}>
-          <Contact aria-hidden="true" />
-          <span className="truncate">{shared}</span>
-        </Badge>
-      ),
+    shared: (mode) => (
+      <>
+        {session && <PresenceChip session={session} mode={mode} />}
+        {!shared ? null : mode === 'row' ? (
+          <MenuRow icon={Contact} label="Shared" detail={shared.replace(/^Shared with /, '')} />
+        ) : (
+          <Badge variant="outline" className="max-w-64 justify-start text-fg-secondary" title={shared}>
+            <Contact aria-hidden="true" />
+            <span className="truncate">{shared}</span>
+          </Badge>
+        )}
+      </>
+    ),
     pending: (mode) =>
       pending === 0 ? null : mode === 'row' ? (
         <MenuRow label="Pending approvals" detail={pending} className="text-warning" onSelect={() => setSheet(true)} />

@@ -4,6 +4,7 @@ import { X } from 'lucide-react'
 import { type ReactNode, useState } from 'react'
 import { CloudCreatingChip } from '@/components/cloud/CloudStatusChip'
 import { PublicSharePill } from '@/components/public-share/PublicSharePill'
+import { PhonePresence } from '@/components/chatshare/PresenceChip'
 import { DesktopViewingPill } from '@/components/window/DesktopViewingPill'
 import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet'
 import { useIsMobile } from '@/hooks/use-mobile'
@@ -86,6 +87,7 @@ function EngineLine({ defaultOpen }: { defaultOpen: boolean }) {
           <PhoneSpacePill />
           <DesktopViewingPill compact />
           <PublicSharePill compact />
+          <PhonePresence />
         </>
       }
       header={(close) => (
