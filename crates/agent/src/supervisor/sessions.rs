@@ -5,7 +5,6 @@
 
 use super::*;
 
-
 impl Message<NewRootSession> for Agents {
     type Reply = Result<SessionId, String>;
 
@@ -1221,6 +1220,20 @@ impl Message<CreateSession> for Agents {
                 )
                 .await
                 .map_err(|e| format!("{e:#}"))?;
+                // 67 §8: a remote parent opening a harness root records it
+                // like `create_durable` does for a native one (peer row,
+                // `parent` addressing, restart reload).
+                if let Some(session) = m.options.parent_session.clone() {
+                    let remote = RemoteParent {
+                        session,
+                        engine: m.options.parent_engine.clone(),
+                    };
+                    self.store
+                        .set_remote_parent(id, &remote.session, remote.engine.as_deref())
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    self.remote_parent.insert(id, remote);
+                }
                 self.store
                     .set_root_scope(id, PeerScope::Owner, None)
                     .await

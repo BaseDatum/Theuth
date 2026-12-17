@@ -3310,6 +3310,12 @@ async fn send_snapshot_chunked(
     let mut total_left_out = 0u64;
 
     loop {
+        // Tests: the per-row extraction delay is re-read per chunk, so a test
+        // can push one mid-stream chunk past the read-tx lifetime cap.
+        #[cfg(test)]
+        if let Some(delay) = *node.snapshot_per_row_delay.lock() {
+            limits.per_row_delay = delay;
+        }
         let chunk = match snapshot::extract_chunk(
             &node.store,
             Some(&db_path),
@@ -6140,6 +6146,135 @@ mod tests {
             "resume row must be cleared once chunked snapshot finishes"
         );
         assert_eq!(sync_of(&a, "B").behind_out, Some(0));
+        assert_eq!(texts(&b.store, id).await, texts(&a.store, id).await);
+        assert_eq!(texts(&b.store, id).await.len(), 25);
+    }
+
+    /// A chunk's read transaction that expires mid-stream (after some chunks
+    /// were acked) breaks the stream with the read-tx reason, the snapshot
+    /// shows `failed`, and the dialer's next stream resumes from B's last
+    /// durably acked cursor and converges — promptly, not on the one-minute
+    /// in-stream retry a non-`Broken` failure would wait for.
+    #[tokio::test]
+    async fn chunked_catchup_read_tx_expiry_mid_stream_resumes_and_converges() {
+        let switch = Arc::new(Switch::default());
+        let a = node("A", &switch).await;
+        let b = node("B", &switch).await;
+        link(&switch, &a, &b, true);
+
+        let id = SessionId::new();
+        a.store
+            .create_session(id, "m", None, None, None)
+            .await
+            .unwrap();
+        a.store.append(id, &user("seed")).await.unwrap();
+        let seed_seq = a.store.log_head();
+        until("B catches seed", || async {
+            acked(&b.store, "A", "").await == Some(seed_seq)
+        })
+        .await;
+
+        link(&switch, &a, &b, false);
+        until("stream down", || async {
+            !sync_of(&a, "B").up && !sync_of(&b, "A").up
+        })
+        .await;
+        for n in 0..24 {
+            a.store
+                .append(id, &user(&format!("expiry-msg-{n:02}")))
+                .await
+                .unwrap();
+        }
+        let head = a.store.log_head();
+        a.store.prune_log_below(head).await.unwrap();
+
+        // 25 messages at 2 rows per chunk: >= 13 chunks. After the 3rd ack the
+        // per-row delay jumps past the 300 ms lifetime cap, so the 4th chunk's
+        // read transaction expires on its first row.
+        let cap = Duration::from_millis(300);
+        let node_a = a.shipper.node().clone();
+        node_a.set_snapshot_chunk_max_rows(2);
+        node_a.set_snapshot_read_tx_max_lifetime(cap);
+        node_a.set_snapshot_per_row_delay(Duration::from_millis(5));
+        let tripped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let tripped_cb = tripped.clone();
+        let weak = Arc::downgrade(&node_a);
+        *node_a.on_snapshot_chunk_ack.lock() = Some(Arc::new(move |acked_n, _cur, done| {
+            if !done
+                && acked_n == 3
+                && !tripped_cb.swap(true, std::sync::atomic::Ordering::SeqCst)
+                && let Some(n) = weak.upgrade()
+            {
+                n.set_snapshot_per_row_delay(cap * 3);
+            }
+        }));
+
+        link(&switch, &a, &b, true);
+        until(
+            "the 4th chunk's read tx expires and breaks the stream",
+            || async {
+                let st = sync_of(&a, "B");
+                tripped.load(std::sync::atomic::Ordering::SeqCst)
+                    && st
+                        .last_error
+                        .as_deref()
+                        .is_some_and(|e| e.contains("read transaction exceeded lifetime cap"))
+                    && st
+                        .snapshot
+                        .as_ref()
+                        .is_some_and(|s| s.state == crate::types::SnapshotState::Failed)
+            },
+        )
+        .await;
+        let saved = crate::snapshot::load_resumes(&b.store, None, Some(&a.me()))
+            .await
+            .unwrap();
+        let (_, saved_cursor) = saved
+            .iter()
+            .find(|(o, _)| o.0 == "A")
+            .expect("B persisted a resume cursor for A before the expiry")
+            .clone();
+        assert!(
+            saved_cursor.table_idx >= 1 && saved_cursor.last_rowid > 0,
+            "resume cursor mid-messages: {saved_cursor:?}"
+        );
+        let chunks_before = node_a
+            .snapshot_chunks_sent
+            .load(std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(chunks_before, 3, "the expired chunk was never sent");
+
+        // The cause clears; the dialer's next stream picks up where B is.
+        *node_a.on_snapshot_chunk_ack.lock() = None;
+        node_a.set_snapshot_per_row_delay(Duration::ZERO);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        while !(acked(&b.store, "A", "").await == Some(head)
+            && acked(&a.store, "A", "B").await == Some(head))
+        {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "B did not converge within 20 s of the expiry: {:?}",
+                sync_of(&a, "B")
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+
+        assert_eq!(
+            node_a.snapshot_resumed_from.lock().first(),
+            Some(&saved_cursor),
+            "the next stream resumes from B's last durably acked chunk"
+        );
+        let resumed_chunks = node_a
+            .snapshot_chunks_sent
+            .load(std::sync::atomic::Ordering::Relaxed)
+            - chunks_before;
+        assert!(
+            resumed_chunks < 13,
+            "resumed transfer sent {resumed_chunks} chunks; expected no restart from zero"
+        );
+        assert_eq!(
+            sync_of(&a, "B").snapshot.map(|s| s.state),
+            Some(crate::types::SnapshotState::Done)
+        );
         assert_eq!(texts(&b.store, id).await, texts(&a.store, id).await);
         assert_eq!(texts(&b.store, id).await.len(), 25);
     }
