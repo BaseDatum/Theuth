@@ -432,6 +432,7 @@ fn empty_input(text: &str, files: Vec<PathBuf>) -> Input {
         already_persisted: false,
         allow_paused: false,
         origin: None,
+        guest: None,
     }
 }
 

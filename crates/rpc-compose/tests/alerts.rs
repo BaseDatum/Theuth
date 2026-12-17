@@ -149,6 +149,7 @@ async fn attention_list_masks_alerts_per_connection() {
             secret_reads: Vec::new(),
             root_session: None,
             deadline_ms: None,
+            requested_by: None,
         })
         .await
         .unwrap();

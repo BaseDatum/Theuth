@@ -319,6 +319,7 @@ impl PeerRecord {
             reply_to: self.receipt.reply_to,
             scope: self.request_scope,
             contact_mode: self.contact_mode,
+            guest: None,
         }
     }
 }
@@ -895,7 +896,15 @@ pub struct PeerOrigin {
     /// 186: the share mode when a contact's message produced the row; `None` for mesh peers.
     #[serde(default)]
     pub contact_mode: Option<ShareMode>,
+    /// 251: the chat-share guest who wrote the row through a shared link; `None` otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub guest: Option<ChatGuest>,
 }
+
+/// 251: a guest of a chat share, as attributed on their user rows (one type with the
+/// approvals' `requested_by`).
+pub use tools::approval::ChatGuest;
 
 /// 172: which channel delivered a user row (UIs show it as a chip; the model input is unchanged).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]

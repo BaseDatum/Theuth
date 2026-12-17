@@ -3692,6 +3692,7 @@ pub(crate) mod tests {
             secret_reads: Vec::new(),
             root_session: None,
             deadline_ms: None,
+            requested_by: None,
         }
     }
 
@@ -4940,6 +4941,7 @@ pub(crate) mod tests {
                 reply_to: None,
                 scope: None,
                 contact_mode: None,
+                guest: None,
             },
             text: text.into(),
             seq: 1,

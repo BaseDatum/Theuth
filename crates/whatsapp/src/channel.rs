@@ -3377,6 +3377,7 @@ mod tests {
             secret_reads: Vec::new(),
             root_session: None,
             deadline_ms: None,
+            requested_by: None,
         };
         f.chan
             .handle_event(Event::Requested(Box::new(req.clone())))

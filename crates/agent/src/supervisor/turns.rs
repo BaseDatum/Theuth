@@ -25,6 +25,105 @@ impl Message<SendInput> for Agents {
     }
 }
 
+impl Message<crate::GuestInput> for Agents {
+    type Reply = kameo::reply::DelegatedReply<Result<(), String>>;
+
+    /// 251 §5: a chat-share guest's message, admitted like a non-owner external input and
+    /// asked of the chat's native runner ([`crate::loop_::GuestTurnInput`]) off this mailbox.
+    /// Never held: while the chat cannot take it now (paused, its agent paused, draining, a
+    /// child waiting for its permit, an ACP harness) it is refused and the guest sees it
+    /// rejected.
+    async fn handle(
+        &mut self,
+        m: crate::GuestInput,
+        ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        self.self_ref.get_or_insert_with(|| ctx.actor_ref().clone());
+        let sid = m.session;
+        let admitted = self.admit_guest(m).await;
+        let me = ctx.actor_ref().clone();
+        ctx.spawn(async move {
+            let (actor, input) = admitted?;
+            let ticket = input.ticket;
+            let Err(e) = actor.ask(input).await else {
+                return Ok(());
+            };
+            let _ = me.tell(GuestIntakeFailed { session: sid, ticket }).await;
+            Err(match e {
+                SendError::HandlerError(err) => err,
+                other => format!("runner unavailable: {other}"),
+            })
+        })
+    }
+}
+
+/// `tell` (internal, 251 §5): the runner refused an admitted guest message; its ticket is
+/// owed by nobody.
+struct GuestIntakeFailed {
+    session: SessionId,
+    ticket: InputTicket,
+}
+
+impl Message<GuestIntakeFailed> for Agents {
+    type Reply = ();
+
+    async fn handle(&mut self, m: GuestIntakeFailed, _: &mut Context<Self, Self::Reply>) {
+        self.ledger.release(m.session, m.ticket);
+        self.network_input_dropped(m.ticket).await;
+        self.recheck_suppressed_for(m.session).await;
+    }
+}
+
+impl Agents {
+    /// [`crate::GuestInput`]'s checks and admission: the native runner and its message.
+    async fn admit_guest(
+        &mut self,
+        m: crate::GuestInput,
+    ) -> Result<(ActorRef<crate::loop_::Session>, crate::loop_::GuestTurnInput), String> {
+        let sid = m.session;
+        match self.store_for(sid).session(sid).await {
+            Ok(Some(_)) => {}
+            Ok(None) => return Err("no such chat".into()),
+            Err(e) => return Err(format!("store: {e:#}")),
+        }
+        self.check_session_project_active(sid).await?;
+        if self.rt.is_paused_all() || self.paused_root(sid).await.is_some() {
+            return Err("the chat is paused".into());
+        }
+        if self.draining_sessions.contains_key(&sid)
+            || self.queued.contains_key(&sid)
+            || self.parking.contains_key(&sid)
+        {
+            return Err("the chat is busy".into());
+        }
+        let actor = match self.session(Some(sid), None, None, (None, None)).await {
+            Ok((_, LiveActor::Native(a))) => a,
+            #[cfg(not(target_os = "ios"))]
+            Ok((_, LiveActor::Acp(_))) => {
+                return Err("guests can only write in theuth's own chats".into());
+            }
+            Err(e) => return Err(format!("{e:#}")),
+        };
+        let ticket = self.ledger.admit(sid, InputOrigin::External, Some(m.id));
+        self.last_input.insert(sid, Utc::now());
+        Ok((
+            actor,
+            crate::loop_::GuestTurnInput {
+                id: m.id,
+                guest: crate::ChatGuest {
+                    share: m.share,
+                    guest: m.guest,
+                    name: m.name,
+                },
+                text: m.text,
+                files: m.files,
+                ceiling: m.ceiling,
+                ticket,
+            },
+        ))
+    }
+}
+
 impl Message<OwnerSendInput> for Agents {
     type Reply = Result<SessionId, String>;
 

@@ -664,6 +664,7 @@ impl Harness {
             already_persisted: false,
             allow_paused: false,
             origin: None,
+            guest: None,
         }
     }
 

@@ -622,6 +622,7 @@ mod tests {
                 reply_to: None,
                 scope: None,
                 contact_mode: None,
+                guest: None,
             }),
             vision: None,
         };

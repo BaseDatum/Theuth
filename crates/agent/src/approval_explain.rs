@@ -452,8 +452,8 @@ pub fn parse_group_response(
 
 /// Decide whether an incoming approval is eligible for UI same-tool grouping (and should therefore
 /// wait briefly or rely on group explanation when `group_similar` is on and `explain_mode == Group`).
-/// Hard safety invariants: destructive, always_ask, human_only, secret_reads, and `share_publish`
-/// are NEVER grouped.
+/// Hard safety invariants: destructive, always_ask, human_only, secret_reads, `share_publish` and
+/// `chat_share` are NEVER grouped.
 #[must_use]
 pub fn is_groupable_approval(req: &ApprovalRequested, settings: &ApprovalUxSettings) -> bool {
     if !settings.group_similar {
@@ -464,6 +464,7 @@ pub fn is_groupable_approval(req: &ApprovalRequested, settings: &ApprovalUxSetti
         || req.human_only
         || !req.secret_reads.is_empty()
         || req.tool == "share_publish"
+        || req.tool == "chat_share"
     {
         return false;
     }
@@ -908,6 +909,7 @@ mod tests {
             secret_reads: Vec::new(),
             root_session: None,
             deadline_ms: None,
+            requested_by: None,
         }
     }
 

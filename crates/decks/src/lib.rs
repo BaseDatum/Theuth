@@ -3402,6 +3402,7 @@ async def on_action(action, args, ctx):
             secret_reads: Vec::new(),
             root_session: None,
             deadline_ms: None,
+            requested_by: None,
         });
         h.shared.on_approval_requested(&ApprovalRequested {
             id: id2,
@@ -3415,6 +3416,7 @@ async def on_action(action, args, ctx):
             secret_reads: Vec::new(),
             root_session: None,
             deadline_ms: None,
+            requested_by: None,
         });
         assert_eq!(pending_approval_id(&h.shared, &deck_id), Some(id1));
         assert_eq!(

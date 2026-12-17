@@ -337,6 +337,13 @@ pub trait Secrets: Send + Sync {
     fn max_literal_len(&self) -> usize {
         0
     }
+    /// 251 §4: bytes at the end of `text` that could be the start of a value
+    /// [`Secrets::redact`] replaces — the longest suffix that is a proper prefix of one. A
+    /// stream (a guest's view of a reply) holds them back until more text decides. The
+    /// default knows no values, so it holds every byte one could start in.
+    fn partial_tail(&self, text: &str) -> usize {
+        self.max_literal_len().saturating_sub(1).min(text.len())
+    }
     /// 225: `Some(text)` while the vault is sealed ("sky-cloud is sealed — unlock it …").
     /// Schedules defer their fires on it; the expansion itself fails with the same text.
     fn sealed(&self) -> Option<String> {
@@ -762,6 +769,11 @@ pub fn redact_spans(text: &str) -> Vec<Range<usize>> {
 /// Longest literal [`redact_spans`] can match; `0` when nothing is installed.
 pub fn max_literal_len() -> usize {
     active().map_or(0, |s| s.max_literal_len())
+}
+
+/// [`Secrets::partial_tail`] of the installed redactor; `0` when nothing is installed.
+pub fn partial_tail(text: &str) -> usize {
+    active().map_or(0, |s| s.partial_tail(text))
 }
 
 std::thread_local! {

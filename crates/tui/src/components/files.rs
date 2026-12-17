@@ -423,7 +423,7 @@ mod tests {
     fn a_message_rows_placeholders_are_receiving_lines_under_its_card() {
         let text = format!("<message from=\"peer:maya\" id=\"{EXCHANGE}\" at=\"14:31\">\nSite survey and the old drawings, as promised.\n</message>\n{}",
             engine::placeholders("peer:maya", &[zip(FileState::In(InState::Receiving)), pdf(FileState::In(InState::Receiving))]));
-        let origin = PeerOrigin { id: EXCHANGE, from: "peer:maya".into(), reply_to: None, scope: None, contact_mode: Some(agent::ShareMode::Full) };
+        let origin = PeerOrigin { id: EXCHANGE, from: "peer:maya".into(), reply_to: None, scope: None, contact_mode: Some(agent::ShareMode::Full), guest: None };
         let out = history(user(text.clone(), Some(origin)));
         let [Entry::Card { kind: CardKind::Component { group: "peer", .. }, text: words, .. }, zip_line, pdf_line] = out.as_slice() else { panic!("{out:?}") };
         assert_eq!(words.raw(), "Site survey and the old drawings, as promised.");
@@ -496,7 +496,7 @@ mod tests {
         let mut model = Model::new("m".into(), true);
         model.session = Some(session);
         model.apply(UiEvent::Wire(super::super::tests::topic("agent.peer-delivered", 1, serde_json::to_value(agent::PeerDelivered {
-            session, origin: PeerOrigin { id: EXCHANGE, from: "peer:maya".into(), reply_to: None, scope: None, contact_mode: Some(agent::ShareMode::Full) },
+            session, origin: PeerOrigin { id: EXCHANGE, from: "peer:maya".into(), reply_to: None, scope: None, contact_mode: Some(agent::ShareMode::Full), guest: None },
             text: "Site survey".into(), seq: 1, turn: runtime::TurnId::new(), files: vec![zip(FileState::In(InState::Queued))],
         }).unwrap())));
         assert!(matches!(model.entries.as_slice(), [Entry::Card { kind: CardKind::Component { group: "peer", .. }, .. }, file]
@@ -590,7 +590,7 @@ mod tests {
     fn a_notice_beside_its_message_is_a_compact_note() {
         let text = format!("<message from=\"peer:maya\" id=\"{EXCHANGE}\" at=\"14:31\">\nTwo files.\n</message>\n{}",
             engine::placeholders("peer:maya", &[zip(FileState::In(InState::Receiving)), pdf(FileState::In(InState::Receiving))]));
-        let origin = PeerOrigin { id: EXCHANGE, from: "peer:maya".into(), reply_to: None, scope: None, contact_mode: Some(agent::ShareMode::Full) };
+        let origin = PeerOrigin { id: EXCHANGE, from: "peer:maya".into(), reply_to: None, scope: None, contact_mode: Some(agent::ShareMode::Full), guest: None };
         let mut received = zip(FileState::In(InState::Received));
         received.path = Some("/r/site-survey.zip".into());
         let ended_row = HistoryEntry::Error { text: engine::ended_notice("peer:maya", &pdf(FileState::In(InState::Received))).unwrap(), context: None };

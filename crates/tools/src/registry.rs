@@ -948,6 +948,9 @@ pub struct ToolRegistry {
     allow_only: HashMap<SessionId, HashSet<String>>,
     /// The turn-scoped allowlist of a contact's turn, from [`SetAllowOnly`] with `turn`.
     turn_allow_only: HashMap<SessionId, HashSet<String>>,
+    /// 251: tools a chat-share guest's turn may not run whatever its ceiling, from
+    /// [`SetTurnDeny`]; an entry ending in `*` is a prefix. Cleared with the turn cap.
+    turn_deny: HashMap<SessionId, Vec<String>>,
     /// 16 §5 (2026-11-11): sessions a plugin runs a tool call under without the local-network
     /// grant it holds itself (a notebook source's ingest job), from [`SetNoLan`].
     no_lan: HashSet<SessionId>,
@@ -1823,6 +1826,28 @@ impl Message<SetTurnCap> for ToolRegistry {
     }
 }
 
+/// `tell` (251 §5): a turn-scoped deny set beside [`SetTurnCap`] for a chat-share guest's turn:
+/// the named tools (an entry ending in `*` is a prefix) are hidden and refused for the session
+/// itself while the turn runs. `None` ends it (turn end, cancel).
+#[derive(Clone, Debug)]
+pub struct SetTurnDeny {
+    /// The shared chat.
+    pub session: SessionId,
+    /// The deny set; `None` removes it.
+    pub tools: Option<Vec<String>>,
+}
+
+impl Message<SetTurnDeny> for ToolRegistry {
+    type Reply = ();
+
+    async fn handle(&mut self, m: SetTurnDeny, _: &mut Context<Self, Self::Reply>) {
+        match m.tools {
+            Some(t) => self.turn_deny.insert(m.session, t),
+            None => self.turn_deny.remove(&m.session),
+        };
+    }
+}
+
 /// `tell` (145 §0.4): inline calls of `session` whose body has not returned
 /// after `after` are promoted to background jobs ([`crate::Adopt`]); `None`
 /// never promotes. The agent sets it from `TalkLive.promote_after_ms` and
@@ -2129,6 +2154,7 @@ impl Message<Forget> for ToolRegistry {
             self.turn_cap.remove(s);
             self.allow_only.remove(s);
             self.turn_allow_only.remove(s);
+            self.turn_deny.remove(s);
             self.no_lan.remove(s);
             self.non_owner_thread.remove(s);
             crate::seat::forget(*s);
@@ -3139,6 +3165,13 @@ impl ToolRegistry {
     fn allowlist_admits(&self, id: SessionId, name: &str) -> bool {
         let admits = |allowed: &HashSet<String>| allowed.contains(name);
         if self.turn_allow_only.get(&id).is_some_and(|a| !admits(a)) {
+            return false;
+        }
+        let denied = |rule: &String| match rule.strip_suffix('*') {
+            Some(prefix) => name.starts_with(prefix),
+            None => rule == name,
+        };
+        if self.turn_deny.get(&id).is_some_and(|d| d.iter().any(denied)) {
             return false;
         }
         let mut cur = id;
@@ -6953,6 +6986,7 @@ pub async fn start(rt: &Runtime) -> anyhow::Result<ActorRef<ToolRegistry>> {
             turn_cap: HashMap::new(),
             allow_only: HashMap::new(),
             turn_allow_only: HashMap::new(),
+            turn_deny: HashMap::new(),
             no_lan: HashSet::new(),
             non_owner_thread: HashSet::new(),
             config_path: rt.data_dir.join("config.yaml"),
@@ -7039,6 +7073,7 @@ pub(crate) mod tests {
             turn_cap: HashMap::new(),
             allow_only: HashMap::new(),
             turn_allow_only: HashMap::new(),
+            turn_deny: HashMap::new(),
             no_lan: HashSet::new(),
             non_owner_thread: HashSet::new(),
             config_path: PathBuf::new(),
@@ -9327,6 +9362,75 @@ pub(crate) mod tests {
         let out = reg.ask(Invoke(call("touch", chat))).await.unwrap();
         assert!(!out.is_error, "mutating runs again: {out:?}");
         assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    /// 251: a chat-share guest's turn deny set refuses the named tools and prefixes whatever the
+    /// cap, on the session itself only, until cleared.
+    #[tokio::test]
+    async fn turn_deny_refuses_named_and_prefixed_tools_until_cleared() {
+        let _secrets = crate::secrets::test_secrets_read();
+        let reg = registry(vec![Arc::new(Touch), Arc::new(Echo)], None);
+        let (chat, child) = (SessionId::new(), SessionId::new());
+        reg.tell(SetParent {
+            session: child,
+            parent: chat,
+        })
+        .await
+        .unwrap();
+        reg.ask(SetApprovals {
+            session: Some(chat),
+            enabled: false,
+            clear: false,
+        })
+        .await
+        .unwrap();
+        reg.tell(SetTurnDeny {
+            session: chat,
+            tools: Some(vec!["touch".into(), "ec*".into()]),
+        })
+        .await
+        .unwrap();
+        assert!(reg.ask(Invoke(call("touch", chat))).await.unwrap().is_error);
+        assert!(reg.ask(Invoke(call("echo", chat))).await.unwrap().is_error);
+        let out = reg.ask(Invoke(call("echo", child))).await.unwrap();
+        assert!(!out.is_error, "the owner's child keeps its tools: {out:?}");
+        reg.tell(SetTurnDeny {
+            session: chat,
+            tools: None,
+        })
+        .await
+        .unwrap();
+        let out = reg.ask(Invoke(call("echo", chat))).await.unwrap();
+        assert!(!out.is_error, "cleared: {out:?}");
+    }
+
+    /// 251 §5: the guest deny set covers the secrets and shares categories, vault and every
+    /// chat_share tool, and leaves ordinary tools alone.
+    #[test]
+    fn guest_turn_deny_covers_secrets_shares_and_chat_share() {
+        let deny = crate::guest_turn_deny();
+        let denied = |name: &str| {
+            deny.iter().any(|r| match r.strip_suffix('*') {
+                Some(p) => name.starts_with(p),
+                None => r == name,
+            })
+        };
+        for t in [
+            "secret_show",
+            "secret_set",
+            "vault_read",
+            "share_publish",
+            "share_stop",
+            "chat_share",
+            "chat_share_list",
+            "chat_share_revoke",
+            "chat_share_rotate_key",
+        ] {
+            assert!(denied(t), "{t} must be denied in a guest turn");
+        }
+        for t in ["read_file", "web_search", "shell", "send_message"] {
+            assert!(!denied(t), "{t} is left to the ceiling");
+        }
     }
 
     /// Stands in for the agent's `send_message`: counts body runs.

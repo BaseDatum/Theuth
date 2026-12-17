@@ -598,7 +598,7 @@ async fn exchange_in(conn: &mut SqliteConnection, id: &str) -> anyhow::Result<Op
 /// 0065: record `origin` as history row `seq`'s `messages.peer` unless the
 /// row already has one; `true` when it wrote. The caller's (captured)
 /// transaction, so the provenance ships with the row.
-async fn peer_in(
+pub(super) async fn peer_in(
     conn: &mut SqliteConnection,
     sid: &str,
     seq: i64,

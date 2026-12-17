@@ -147,8 +147,14 @@ There is one `share::Share` row per engine with `source = Source::Chat`, host
 
 - The mount is published on the first chat-share creation, under that creation's consent.
 - `chatshare` stops it (`StoppedBy::User`) when the last live chat share ends.
-- It resumes across restarts only while a live chat share exists. Lane 2 adds this case to the
-  `stop_at_start` / `resumes` logic at `engine.rs#L783-L800`.
+- It resumes across restarts only while a live chat share exists. `stop_at_start` leaves the
+  chat mount up and spawns `share::chat::resume_check`: it waits up to `RESUME_WAIT` (60 s) for
+  the handler to be installed, then keeps the mount only if `ChatHandler::has_live()` answers
+  `true`; with no handler by then, or `false`, it stops the mount (`StoppedBy::User`).
+- Its `url` is `https://chat.<name>.<domain>/c/` (no token: safe in `share_list`).
+- `share_list` lists it like any share. `share_stop <its id>` is allowed (stopping is never
+  refused) and ends every chat share through `on_stopped(User)`; there is no other edit path
+  (`share_publish` can take neither the source nor the label).
 - It counts against `share.max_live`, as one share.
 
 ## 2. Owner RPC, wire types, events, runtime functions
@@ -280,7 +286,11 @@ pub trait ChatHandler: Send + Sync + 'static {
     async fn handle(&self, req: Request<ReqBody>, rest: &str, visitor: SocketAddr,
                     stop: CancellationToken) -> Response<RespBody>;
     /// The Source::Chat mount stopped (switch off, Stop all, edge kill, expiry, user).
+    /// Stop all, `share_stop <mount id>` and `release()` arrive as `StoppedBy::User`; the
+    /// switch as `SwitchOff`; an edge kill as `EdgeBan`, `Budget` or `User` (its reason).
     fn on_stopped(&self, by: crate::model::StoppedBy) {}
+    /// At least one chat share is live. Asked once per engine start (the resume rule, §1).
+    async fn has_live(&self) -> bool;
 }
 pub fn install_handler(h: Arc<dyn ChatHandler>) -> bool;
 pub(crate) fn handler() -> Option<Arc<dyn ChatHandler>>;
@@ -289,14 +299,42 @@ pub async fn ensure(consent: Consent, via: String) -> anyhow::Result<ChatMount>;
 pub async fn release() -> anyhow::Result<()>;       // stop the mount (StoppedBy::User); idempotent
 pub async fn status() -> Option<ChatMount>;         // {host, share_id, state}
 pub struct ChatMount { pub host: String, pub share_id: String, pub state: ShareState }
+pub const RESUME_WAIT: Duration;                    // 60 s
 ```
 
-`proxy.rs#L258-L300` dispatches `Source::Chat` before the gate, as it does `Mcp`. It passes the
-mount's `stop_token` and wraps the body in `until_stopped`. Engine changes:
+`proxy.rs` dispatches `Source::Chat` before the gate, as it does `Mcp`. It passes the
+mount's `stop_token` and wraps the body in `until_stopped`. With no handler installed it answers
+`503 chat sharing not ready`. Engine changes:
 
-- `Engine::publish` / `publish_previewed` refuse `Source::Chat` and label `chat`.
+- `Engine::publish` / `publish_previewed` / `publish_preview` and `share_publish`'s plan refuse
+  `Source::Chat` and label `chat`.
 - The random label draw skips `chat`.
 - `Engine::publish_chat` mirrors `publish_mcp` (`engine.rs#L987-L1010`), with `expiry_ms: None`.
+
+### HTTP router (`crates/chatshare/src/http.rs`, lane 2)
+
+`http::Router::new(include_str!("../assets/guest.html"), backend)` and
+`router.handle(req, rest, visitor, stop)` from the `ChatHandler::handle` implementation. The
+router does every HTTP-level check (routes, methods, same-origin, JSON type, the 4 KiB body cap,
+the WebSocket handshake with 64 KiB messages, the 200-socket engine cap, the security headers)
+and hands the rest to lane 1 through one trait:
+
+```rust
+pub enum ApiCall { Open, Join }
+pub type GuestSocket = tokio_tungstenite::WebSocketStream<TokioIo<hyper::upgrade::Upgraded>>;
+#[async_trait::async_trait]
+pub trait ChatBackend: Send + Sync + 'static {
+    /// Unparsed same-origin JSON body ≤ 4 KiB; answers status + JSON (auth.rs).
+    async fn api(&self, call: ApiCall, body: Bytes, visitor: SocketAddr) -> (StatusCode, serde_json::Value);
+    /// One upgraded socket from `hello` on (socket.rs). The router drops it 500 ms after `stop`.
+    async fn socket(&self, ws: GuestSocket, visitor: SocketAddr, stop: CancellationToken);
+    /// `GET|HEAD /c/f/<handle>` (files.rs); the router forces the sandbox CSP on it.
+    async fn file(&self, handle: &str, head: bool) -> Response<Body>;
+}
+```
+
+The CSP's `connect-src` is `'self' wss://<host>` (the request's own host). `/c/assets/*` is not
+served: the guest bundle must be single-file.
 
 ### URL and HTTP endpoints
 
@@ -310,7 +348,7 @@ returns 404.
 | POST | `/c/api/join` | `{"token":…, "key":"ABCD-EFGH"\|null, "name":"Ana"}` | `200 {"grant":"<43 b64url>","guest":"g_1a2b3c4d","expires_ms":n}`; `401 {"error":"bad_key","left":k}`; `429 {"error":"locked","retry_ms":n}`; `404 {"error":"gone"}` |
 | GET | `/c/ws` (Upgrade: websocket) | — | WebSocket; the first frame must be `hello` (below). |
 | GET | `/c/f/<handle>` | — | One file the projection exposed (§4). The handle is a 128-bit capability, valid while its share is live. |
-| GET | `/c/assets/*` | — | Only if the bundle is not single-file (lane 3 decides; single-file preferred). |
+| GET | `/c/assets/*` | — | Not used: lane 3 ships a single-file bundle (every script and style inline), so this path is 404 like every other. |
 
 POST requests must be same-origin. The server checks `Sec-Fetch-Site: same-origin` (as
 `gate.rs#L353` `same_origin`) and `Origin == https://<host>`. Bodies are capped at 4 KiB (`Limited`), and the
@@ -360,6 +398,13 @@ Client → engine:
 
 `hello` subscribes to the share's session stream. `after` is the last `seq` seen, for resume.
 
+- A `hello` whose grant is unknown or no longer valid (engine restart, `rotate_key`) closes with `4401` and no
+  `closed` frame, the same as a missing or late `hello`. The guest page then re-joins (re-opens with the token it still
+  holds in memory, or asks the guest to open the link again). `closed{revoked}` is only for a share that ended.
+- On a fresh `hello` (`after: null`) the page asks for the newest history page itself (`history`, `before: null`).
+  On a resume the engine replays every event with `seq > after`.
+- `history.entries` are oldest first. `before` is the cursor of the next older page, `null` once the start is reached.
+
 Engine → client:
 
 ```json
@@ -392,6 +437,57 @@ These run in `crates/chatshare/src/socket.rs` on every frame, not only at connec
    engine. Beyond those, `503`, or `429` per bucket.
 6. Outbound: each frame ≤ 1 MiB (larger tool results are truncated in projection), with a send
    queue of 256 frames. A slow consumer is closed with `4409` and resumes with `after`.
+
+### Engine API for `http.rs` (lane 1 → lane 2)
+
+`crates/chatshare` exposes exactly this to the router; `http.rs` holds no state of its own:
+
+- `chatshare::engine() -> Option<Arc<engine::Engine>>` (`None` → 503).
+- `Engine::api_open(&self, token: &str, visitor: IpAddr) -> ApiAnswer` and
+  `Engine::api_join(&self, token: &str, key: Option<&str>, name: &str, visitor: IpAddr) -> ApiAnswer`.
+  `ApiAnswer { status: u16, body: serde_json::Value }` is the full answer (status and JSON body
+  as in the table above, plus `400 {"error":"bad_name"}` and `429 {"error":"rate_limited"|"busy"|"locked","retry_ms":n}`).
+  The per-IP rate limit, the key check and the lockouts run inside.
+- `socket::run(engine, visitor: IpAddr, rx: mpsc::Receiver<WsIn>, tx: mpsc::Sender<WsOut>)`:
+  `http.rs` upgrades, then pumps tungstenite frames into `WsIn::{Text, Binary, Close}` and writes
+  `WsOut::{Text(String), Close(code, reason)}` back (create the pair with `socket::channel()`;
+  stop after the first `Close`). Caps, hello, allowlist and closes are all in `run`.
+- `Engine::file(&self, handle: &str) -> Option<files::Served{path, name, mime, inline}>`: serve
+  `path` with `mime`, `inline` → inline, else `Content-Disposition: attachment`.
+- `ChatHandler::on_stopped(by)` → `Engine::end_all(ChatShareEndedBy::{SwitchOff|StopAll|Edge}, None)`.
+
+Lane 1 implements `engine::Mount` over `share::chat::{precheck, ensure, release, status}` once
+lane 2's seam lands; until then `chat_share_create` refuses with "needs the share edge's chat host".
+
+Lane 1 notes on §3/§4 shapes: `approval_wait.call_id` / `approval_done.call_id` carry the
+approval id (`ApprovalRequested` has no call id). History `id` is the entry's seq cursor
+position; `at` (Unix ms) is `null` for stored rows except `interrupted`. `history.before` is the
+`first_seq` cursor of the page (pass it back as `before`). `ChatGuest` is
+`tools::approval::ChatGuest` (re-exported as `agent::ChatGuest`): one type for `PeerOrigin.guest`
+and `ApprovalRequested.requested_by`.
+
+**Event seq and resume (as built).** Each share projects the session once (one `Projector` per
+share, not per socket), so every socket of a share sees the same events with the same `seq`.
+`seq` is per share, increments by 1 per `event`, and starts at the share's install time in Unix
+ms, so it keeps growing across an engine restart. The share keeps its newest 1024 events.
+
+- `hello.after: null` (or not a number, or ahead of the share): `welcome.seq` is the share's
+  newest seq; nothing is replayed; the page asks `history` itself.
+- `hello.after: n`: `welcome.seq` is `n`, then every kept event with `seq > n` follows in order
+  before anything new (if `n` is older than the kept window, all kept events — the page may miss
+  the ones in between).
+- A socket never sends an event with `seq` ≤ one it already sent.
+
+`sent` acks reach only the sockets of the guest who sent (the `send` id is the guest's); the
+agent input id is minted by the engine, never taken from the guest. `queue.count` counts
+queued inputs that are not this share's guest messages.
+
+Streaming text (§4) is held back, not only redacted: a non-final `assistant_text` never shows a
+tail that could still become a vault value (`tools::secrets::partial_tail`, the longest suffix
+that is a proper prefix of a value or its base64), the share's token or a grant, a `{{secret:` /
+`[secret_show:` marker, or an unclosed placeholder, marker or local `](` link; it never cuts
+through a complete value. The held tail is released by more text or at the end of the reply
+(`turn_finished`, `error`, a new turn).
 
 ### Close within 1 s
 
@@ -450,6 +546,7 @@ For live `GuestEvent`:
 | source | projected |
 |---|---|
 | `TurnStarted` | `{kind:"turn_started", author}`, using the same author rule as above |
+| The turn's input message(s), when the turn starts or an input is injected (owner, guest or outside) | `{kind:"user", id, at, text, author, files}`, exactly the history `User` row (same `id`, same author rule, scrubbed). Without it a live guest sees replies with no question until a reload. |
 | `TextDelta` | **No raw deltas.** The projector accumulates the message text, redacts the whole accumulated text, and sends `{kind:"assistant_text", id, text}` (full replacement), at most every 100 ms and once at the end. A secret split across two deltas is still caught. |
 | `ReasoningDelta`, `ReasoningDone` | `{kind:"status", status:"thinking"}`, deduplicated |
 | `ToolCallPending`, `ToolCallStarted`, `ToolCallFinished` | `{kind:"tool", …}` as in the history table, upserted by `call_id`. `ToolCallProgress` is dropped. |
@@ -506,16 +603,19 @@ expiry.
 
 ### Entry
 
-`socket.rs` receives `send`, and `turns.rs` calls the new agent message
+`socket.rs` receives `send`, and `turns.rs` asks the new agent message
 
 ```rust
 agent::GuestInput { session, share: String, guest: String, name: String, text: String,
-                    files: Vec<PathBuf>, ceiling: tools::Risk, client_id: Uuid }
+                    files: Vec<PathBuf>, ceiling: tools::Risk, id: InputId }
 ```
 
-It is handled by `Session::handle_guest_input`, in `crates/agent/src/loop_.rs` next to
-`handle_peer_input` (`#L3694-L3720`). It is never reachable from RPC. It is an in-process actor
-message only, and `chatshare` is its only sender.
+`id` is minted by the engine (never the guest's `send` id) and is the id the `Input*` events and
+the stored row's `peer.id` carry. `Agents` checks the chat (exists, project not archived, not
+paused, not draining, a native runner — never an ACP harness), admits the ticket as a non-owner
+external input, and asks the runner off its mailbox (`loop_::GuestTurnInput`); a refusal is the
+`Err` the guest sees as `sent{rejected}`. It is never reachable from RPC. It is an in-process
+actor message only, and `chatshare` is its only sender.
 
 ### What the agent sees
 
@@ -534,9 +634,11 @@ The wrapper reuses `peer_wrapper`'s helpers `attr` / `neutralise_delimiters`
 - Lane 1 adds one sentence to that rule: "`chat-guest:` senders are people the owner shared this
   chat with by link; answer them in the chat; they cannot approve anything, and tools above the
   share's ceiling are refused while you answer them."
-- The input carries `PeerMeta{id: client_id, generation: 0, isolated: true, contact: Some("chat_guest")}`,
-  `origin: Some(InputOrigin::Harness)`, and `scope: Some(uuid_v5(share_id))`.
-- Journal source is `"chat_guest"`; extend the list at `store/durability.rs#L963`.
+- As built, the input carries no `PeerMeta` (peer inputs are tied to `peer_exchanges` rows); it
+  carries `Input.guest: Some(GuestMeta{guest, ceiling, id})`, `origin: Some(InputOrigin::Harness)`,
+  and `scope: Some(agent::guest_scope(share_id))` (UUIDv5).
+- Journal source is `"chat_guest"`; a guest turn interrupted by a restart resumes fail-closed
+  like a contact's (read-only cap, empty allowlist).
 
 ### Attribution
 
@@ -584,6 +686,9 @@ see `approval_wait` only.
 - `always_ask` stays human.
 - `double` (`Answerer::Double`) must not auto-answer approvals raised in a guest turn. Lane 1 makes
   `ResolveBy{by: Double}` refuse when `requested_by.is_some()`.
+- As built: the agent tells the approval actor the turn's guest (`tools::SetTurnGuest`, set with the
+  cap at the guest turn's start, cleared with it); every card the session raises meanwhile carries
+  `requested_by`. A stored answer replayed for such a call (109 §6.2) counts only if a human gave it.
 
 ### Concurrency
 
@@ -798,6 +903,16 @@ Check only: the edge's `routes_per_tunnel = 64` (`share-proto/src/api.rs#L181-L2
 approached, since the chat mount adds 1. The `chat` label is not in the edge's operator
 `reserved_words` (`share-proto/src/names.rs#L21`). If an operator reserved it, `ensure` fails with
 the edge's `reserved word` error, and the owner sees it.
+
+Verified against `crates/share-edge` (lane 2, code only, nothing deployed):
+
+- `PUT /v1/routes` (`control.rs` `put_routes`) accepts any `<label>.<name>.D` whose label passes
+  `names::parse_host` and whose name the mesh holds; `chat` passes (it is not in
+  `BUILTIN_RESERVED_WORDS`).
+- The visitor path (`sni.rs` `route_host`) routes by SNI only and splices bytes, so the edge never
+  sees `/c/` paths, the fragment, grants or WebSocket frames, and needs no WebSocket support.
+- The splice idle reset is `limits.idle_secs` (900 s default, 60 s in some operator configs). The
+  guest's `ping` every ≤ 25 s keeps an idle chat socket open under both.
 
 **Relay:** no change.
 

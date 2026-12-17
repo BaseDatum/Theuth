@@ -233,6 +233,7 @@ mod tests {
             secret_reads: Vec::new(),
             root_session: None,
             deadline_ms: None,
+            requested_by: None,
         }
     }
 

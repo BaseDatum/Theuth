@@ -429,6 +429,7 @@ fn listed_queue_carries_attached_files() {
         already_persisted: false,
         allow_paused: false,
         origin: None,
+        guest: None,
     };
     let (a, b) = (InputId::new(), InputId::new());
     let shot = PathBuf::from("/Users/sky/Desktop/preview diff.png");

@@ -91,9 +91,10 @@ pub use activity::{
 };
 pub use approval::{
     AlwaysAskWhy, Approval, ApprovalExplainState, ApprovalExplained, ApprovalId, ApprovalOutlier,
-    ApprovalRequested, ApprovalResolved, Approved, Decision, Dismiss, ForgetSession, IsHumanOnly,
-    PendingApprovals, PendingHumanOnly, RequestHumanOnly, Resolve, ResolveBy, ResolveWithReason,
-    approved, approved_scope, ask_human_only, ask_human_only_on, pending_human_only,
+    ApprovalRequested, ApprovalResolved, Approved, ChatGuest, Decision, Dismiss, ForgetSession,
+    IsHumanOnly, PendingApprovals, PendingHumanOnly, RequestHumanOnly, Resolve, ResolveBy,
+    ResolveWithReason, SetTurnGuest, approved, approved_scope, ask_human_only, ask_human_only_on,
+    pending_human_only, set_turn_guest,
 };
 pub use approval_describe::{describe_approval_args, is_obvious_approval};
 pub use ask::{
@@ -107,7 +108,7 @@ pub use builtin_profiles::{
 pub use builtins::{
     BUILTIN_CATEGORY_PREFIX, BuiltinCategory, BuiltinTool, BuiltinsConfig, CATEGORY_ALIASES,
     CategoryAlias, category_alias, category_key, category_of, expand_category_key,
-    is_known_category_or_alias, set_hides_group, set_hides_tool,
+    guest_turn_deny, is_known_category_or_alias, set_hides_group, set_hides_tool,
 };
 pub use categories::{
     CustomCategoryDef, TOOL_CATEGORY_PREFIX, ToolCategoriesConfig, ToolCategoryInfo,
@@ -190,7 +191,7 @@ pub use registry::{
     GetEffectiveLoadout, GetLoadout, InstallResources, IsOwnerAbsent, ListToolCatalog, LoadGroup,
     RemoveResources, ResetSessionToolOverrides, RestoreApprovals, RestoreHidden, SetAllowOnly,
     SetLoadout, SetNoLan, SetNonOwnerThread, SetPromoteAfter, SetSessionToolOverride, SetTurnCap,
-    mark_non_owner_thread,
+    SetTurnDeny, mark_non_owner_thread,
 };
 pub use reminder::{
     CancelReminder, CancelReminders, RearmReminder, ReminderEvent, ReminderView, SetReminder,
