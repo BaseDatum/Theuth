@@ -1,13 +1,16 @@
 //! The starter data templates (design 250 §6, `examples/`): each compiles with its sample data
 //! the two ways `typst_render` hands data over, on A4 by default and US Letter on request, and a
-//! missing `data.json` is a located error, not a blank page.
+//! missing `data.json` is a located error, not a blank page. Every example in the `typst` skill
+//! compiles too.
 //!
 //! `TYPST_PROOF_DIR=/tmp cargo test -p typeset --test examples` also writes page 1 of each as
 //! `typst-proof-template-<name>.png` into that directory.
 
 use std::collections::BTreeMap;
 
-use typeset::{CompileRequest, ExportFormat, Layout, TEMPLATES, Template, VirtualFile, compile};
+use typeset::{
+    CompileRequest, ExportFormat, Layout, TEMPLATES, Template, Theme, VirtualFile, compile, skill,
+};
 
 const A4_PT: (f64, f64) = (595.28, 841.89);
 const LETTER_PT: (f64, f64) = (612.0, 792.0);
@@ -107,4 +110,27 @@ fn page_one_exports_as_png() {
             std::fs::write(&path, &pages[0]).unwrap();
         }
     }
+}
+
+/// Every top-level ```typst example in the `typst` skill compiles as a themed chat block: a model
+/// copying one copies something that renders.
+#[test]
+fn every_skill_example_compiles() {
+    let skill = skill();
+    let mut blocks = 0;
+    let mut rest = skill.as_str();
+    while let Some(start) = rest.find("\n```typst\n") {
+        let body = &rest[start + "\n```typst\n".len()..];
+        let end = body.find("\n```\n").expect("closed fence");
+        let out = compile(&CompileRequest {
+            source: body[..end].into(),
+            layout: Layout::Inline,
+            theme: Some(Theme::light()),
+            ..CompileRequest::default()
+        });
+        assert!(out.ok, "{}\n{:?}", &body[..end], out.diagnostics);
+        blocks += 1;
+        rest = &body[end..];
+    }
+    assert_eq!(blocks, 4, "skill examples: math, themed table, document, deck");
 }
