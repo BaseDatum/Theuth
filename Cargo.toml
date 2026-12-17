@@ -345,14 +345,14 @@ anydoc = "0.2"
 mail-parser = { version = "0.11", features = ["full_encoding"] }
 cfb = "0.14"
 # Python runtime (design doc 08): pool of `monty` worker subprocesses.
-monty = "=1.6.0"
-monty-pool = "=1.6.0"
-monty-types = "=1.6.0"
-monty-fs = "=1.6.0"
+monty = "=1.7.0"
+monty-pool = "=1.7.0"
+monty-types = "=1.7.0"
+monty-fs = "=1.7.0"
 # The worker lives inside `theuth` (`t subprocess`, design doc 08 §9): the protocol state
 # machine + interpreter, and the limiting allocator it requires as the global allocator.
-monty-proto = { version = "=1.6.0", features = ["worker"] }
-monty-alloc = { version = "=1.6.0", features = ["exit-code"] }
+monty-proto = { version = "=1.7.0", features = ["worker"] }
+monty-alloc = { version = "=1.7.0", features = ["exit-code"] }
 regex = "1"
 # PTY jobs (design doc 22): wezterm's pty layer and a vt100 screen for the model.
 portable-pty = "0.9"
