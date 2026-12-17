@@ -222,7 +222,7 @@ export class Listing {
   async open(section: string, address?: bigint): Promise<void> {
     const gen = ++this.#gen
     const s = this.sect(section)
-    const at = address ?? s?.addr ?? 0n
+    const at = s && address !== undefined && address < s.addr ? s.addr : (address ?? s?.addr ?? 0n)
     this.#set({ ...EMPTY_LISTING, section, loading: 'open' })
     try {
       const p = await this.#fetch(section, at, this.page)
@@ -277,7 +277,9 @@ export class Listing {
     const section = st.section
     const first = st.first
     const s = this.sect(section)
-    const from = this.fns.prevStart(section, first) ?? s?.addr
+    const prev = this.fns.prevStart(section, first)
+    // A symbol starting before its section (Mach-O's `__mh_execute_header`) clamps to the section start.
+    const from = prev !== undefined && s && prev < s.addr ? s.addr : (prev ?? s?.addr)
     if (from === undefined || from >= first) {
       this.#set({ atStart: true })
       return 0

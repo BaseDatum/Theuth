@@ -185,9 +185,12 @@ function Viewer(
     started.current = true
     const entry = big(info.entry ?? null)
     const at = entry !== null && entry > 0n ? sectionAt(sections, entry) : undefined
-    const firstFn = [...fns.all].sort((a, b) => (a.addr < b.addr ? -1 : 1))[0]
+    // A function whose start lies inside its own code section (Mach-O's `__mh_execute_header` does not).
+    const inside = (f: { section: string; addr: bigint }) => sections.some((s) => s.code && s.name === f.section && s.addr <= f.addr && f.addr < s.addr + s.size)
+    const firstFn = fns.all.filter(inside).sort((a, b) => (a.addr < b.addr ? -1 : 1))[0]
+    const code = sections.find((s) => s.code)
     const fallback = (): Loc | null =>
-      at?.code && entry !== null ? { section: at.name, addr: hex(entry) } : firstFn ? { section: firstFn.section, addr: hex(firstFn.addr) } : sections.find((s) => s.code) ? { section: sections.find((s) => s.code)!.name, addr: hex(sections.find((s) => s.code)!.addr) } : null
+      at?.code && entry !== null ? { section: at.name, addr: hex(entry) } : firstFn ? { section: firstFn.section, addr: hex(firstFn.addr) } : code ? { section: code.name, addr: hex(code.addr) } : null
     const go = async () => {
       const want = p.initialGoto ? await resolveGoto(p.initialGoto) : null
       const loc = want && 'section' in want ? want : fallback()
