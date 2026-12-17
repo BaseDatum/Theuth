@@ -45,6 +45,7 @@ webprofile = { workspace = true }
 sandbox = { workspace = true }
 cloudnodes = { workspace = true }  # 224
 share = { workspace = true }  # 210
+chatshare = { workspace = true }  # 251
 webhooks = { workspace = true }  # 231
 async-trait = { workspace = true }
 a2a = { workspace = true }
