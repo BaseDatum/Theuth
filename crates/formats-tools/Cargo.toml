@@ -1,0 +1,43 @@
+[package]
+name = "formats-tools"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Engine plugin: the file_formats / file_inspect / file_query / file_render / file_convert / file_diff / file_edit tools over the `formats` registry"
+
+[dependencies]
+formats = { workspace = true }
+# Family crates (each exports `pub fn register(reg: &mut formats::Registry)`). The integrator adds each as
+#   formats-bim = { path = "../formats-bim", optional = true }
+# here and turns its feature below into `formats-bim = ["dep:formats-bim"]`.
+runtime = { workspace = true }
+tools = { workspace = true }
+anyhow = { workspace = true }
+async-trait = { workspace = true }
+kameo = { workspace = true }
+schemars = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+
+[features]
+# One feature per family crate; each gates its `formats_<family>::register` call in `build_registry`.
+# Placeholders until the family crates are merged (see the dependency note above).
+formats-bim = []
+formats-pcf = []
+formats-mech = []
+formats-pointcloud = []
+formats-gis = []
+formats-diagram = []
+formats-drawio = []
+formats-data = []
+formats-firmware = []
+
+[dev-dependencies]
+tempfile = "3"
+tokio-util = { workspace = true }
+
+[lints]
+workspace = true

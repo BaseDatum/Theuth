@@ -12,6 +12,7 @@ mod record;
 mod relay;
 mod stage;
 mod web;
+mod widgets;
 
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
@@ -102,6 +103,15 @@ struct Cli {
     /// APNs bundle IDs (`apns-topic`), comma-separated or repeated.
     #[arg(long, env = "THEUTH_RELAY_APNS_TOPICS", value_delimiter = ',')]
     apns_topic: Vec<String>,
+    /// Optional separate APNs sandbox `.p8` key file path or inline PEM (when primary key is prod-only).
+    #[arg(long, env = "THEUTH_RELAY_APNS_SANDBOX_KEY", hide_env_values = true)]
+    apns_sandbox_key: Option<String>,
+    /// Optional 10-char Apple APNs sandbox Key ID (required when `--apns-sandbox-key` is set).
+    #[arg(long, env = "THEUTH_RELAY_APNS_SANDBOX_KEY_ID")]
+    apns_sandbox_key_id: Option<String>,
+    /// Optional 10-char Apple APNs sandbox Team ID (defaults to `--apns-team` when omitted).
+    #[arg(long, env = "THEUTH_RELAY_APNS_SANDBOX_TEAM")]
+    apns_sandbox_team: Option<String>,
     /// FCM service-account JSON file path or inline JSON; absent file disables FCM route with a warning.
     #[arg(long, env = "THEUTH_RELAY_FCM_CREDENTIALS", hide_env_values = true)]
     fcm_credentials: Option<String>,
@@ -159,6 +169,8 @@ pub struct App {
     oauth: Arc<oauth_do::DoOauth>,
     /// Link-claim rendezvous of phone-made cloud nodes (`claim`, 224 §16.12).
     claims: Arc<claim::Claims>,
+    /// Encrypted per-device widget snapshot mailbox (`widgets`, T-822).
+    widgets: Arc<widgets::WidgetMailboxes>,
     /// Trusted appending proxy count (`--proxy-hops`).
     proxy_hops: usize,
     /// Whether TLS is terminated in-process (`--tls`).
@@ -220,6 +232,7 @@ pub(crate) fn build_router_with_stages(app: App, stages: Arc<stage::Stages>) -> 
         .route("/metrics", get(metrics))
         .merge(oauth_do::routes())
         .merge(claim::routes())
+        .merge(widgets::routes())
         .merge(push::routes());
     if has_web {
         router = router
@@ -256,6 +269,9 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         apns_key_id: cli.apns_key_id,
         apns_team: cli.apns_team,
         apns_topics: cli.apns_topic,
+        apns_sandbox_key: cli.apns_sandbox_key,
+        apns_sandbox_key_id: cli.apns_sandbox_key_id,
+        apns_sandbox_team: cli.apns_sandbox_team,
         fcm_credentials: cli.fcm_credentials,
         fcm_packages: cli.fcm_package,
         push_upstream: cli.push_upstream,
@@ -266,6 +282,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         cookie_secret: secret.clone(),
         apns_host,
         fcm_host,
+        ..Default::default()
     })?);
 
     let web = cli.web.as_deref().map(|dir| {
@@ -287,6 +304,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             cli.do_oauth_token_url,
         ))),
         claims: Arc::default(),
+        widgets: Arc::default(),
         proxy_hops: cli.proxy_hops,
         tls: tls.is_some(),
     };
@@ -363,7 +381,9 @@ async fn serve(
 }
 
 async fn metrics(State(app): State<App>) -> String {
-    app.relay.render_metrics()
+    let mut s = app.relay.render_metrics();
+    app.widgets.render_metrics(&mut s);
+    s
 }
 
 /// `/h/<id>`: device socket, or the harness uplink with `?role=harness`.

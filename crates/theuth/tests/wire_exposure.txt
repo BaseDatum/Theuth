@@ -285,3 +285,6 @@ whatsapp.events#LinkUrl dropped
 whatsapp.events#Linked public strip=number
 whatsapp.events#NotLinked public
 whatsapp.events#Unlinked public
+widgets.changed internal
+widgets.render-requested internal
+widgets.render-resolved internal

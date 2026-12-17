@@ -3,7 +3,7 @@ import { nativeWebViews } from '@/lib/web-view-native'
 
 /** 188: every tab id (its URL), one line per category in column order: what `settings()` and links may name. `registry.test.ts` holds it to `CATEGORIES`. */
 export const TAB_IDS = [
-  'appearance', 'app', 'shortcuts', 'notifications',
+  'appearance', 'app', 'widgets', 'shortcuts', 'notifications',
   'models', 'helpers', 'providers',
   'loop', 'memory', 'approvals', 'advisor', 'autoresearch', 'harnesses', 'profiles',
   'prompts', 'system',
@@ -45,7 +45,7 @@ const tab = (id: SettingsTabId, visible?: () => boolean): TabMeta => (visible ? 
 
 /** Lightweight category/tab topology matching `CATEGORIES` in `registry.ts` (verified by `registry.test.ts`). */
 export const CATEGORY_TABS: readonly CategoryMeta[] = [
-  { id: 'general', tabs: [tab('appearance'), tab('app'), tab('shortcuts'), tab('notifications', notificationsVisible)] },
+  { id: 'general', tabs: [tab('appearance'), tab('app'), tab('widgets'), tab('shortcuts'), tab('notifications', notificationsVisible)] },
   { id: 'models', tabs: [tab('models'), tab('helpers'), tab('providers')] },
   { id: 'agent', tabs: [tab('loop'), tab('memory'), tab('approvals'), tab('advisor'), tab('autoresearch'), tab('harnesses'), tab('profiles')] },
   { id: 'prompt', tabs: [tab('prompts'), tab('system')] },

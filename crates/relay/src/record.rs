@@ -4,12 +4,12 @@
 //! Layout (all integers little-endian):
 //! ```text
 //! offset 0:           ver: u8      (must be 1)
-//! offset 1:           event: u8    (1 = Response ready, 2 = Needs you, 3 = Turn failed)
+//! offset 1:           event: u8    (1 = Response ready, 2 = Needs you, 3 = Turn failed, 4 = Widget reload)
 //! offset 2:           family: u8   (1 = APNs, 2 = FCM; 3 = UnifiedPush reserved/invalid on wire)
 //! offset 3:           flags: u8    (bit 0 = APNs sandbox; must be 0 for FCM; bits 1..=7 must be 0)
 //! offset 4:           app_len: u8  (1..=155)
 //! offset 5:           app: [u8; app_len]  ([A-Za-z0-9._-]+)
-//! offset 5 + app_len: tok_len: u16 LE     (APNs: exact 32; FCM: 1..=512 printable ASCII 0x21..=0x7e)
+//! offset 5 + app_len: tok_len: u16 LE     (APNs alert: exact 32; APNs widget: 1..=256; FCM: 1..=512 printable ASCII 0x21..=0x7e)
 //! offset 7 + app_len: token: [u8; tok_len]
 //! ```
 
@@ -23,8 +23,10 @@ pub const VERSION: u8 = 1;
 pub const MAX_RECORD_LEN: usize = 674;
 /// Maximum `app` identifier length in bytes.
 pub const MAX_APP_LEN: usize = 155;
-/// Exact APNs raw device token length in bytes.
+/// Exact APNs raw device token length in bytes for alert pushes.
 pub const APNS_TOKEN_LEN: usize = 32;
+/// Maximum raw APNs WidgetKit push token length in bytes (variable length per Apple WidgetPushHandler).
+pub const MAX_APNS_WIDGET_TOKEN_LEN: usize = 256;
 /// Maximum FCM Firebase Installation ID length in bytes.
 pub const MAX_FCM_TOKEN_LEN: usize = 512;
 
@@ -34,6 +36,11 @@ pub const EVENT_RESPONSE_READY: u8 = 1;
 pub const EVENT_NEEDS_YOU: u8 = 2;
 /// Event 3: Turn failed.
 pub const EVENT_TURN_FAILED: u8 = 3;
+/// Event 4: WidgetKit content-changed reload (`apns-push-type: widgets`, topic `<bundle>.push-type.widgets`).
+pub const EVENT_WIDGET_RELOAD: u8 = 4;
+
+/// Suffix required by APNs on `apns-topic` for `apns-push-type: widgets`.
+pub const WIDGETS_TOPIC_SUFFIX: &str = ".push-type.widgets";
 
 /// Family 1: Apple Push Notification service.
 pub const FAMILY_APNS: u8 = 1;
@@ -49,7 +56,7 @@ pub const NOTIFICATION_TITLE: &str = "theuth";
 /// A validated push notification record.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Record {
-    /// Event code (`1`, `2`, or `3`).
+    /// Event code (`1`, `2`, `3`, or `4` for WidgetKit reload).
     pub event: u8,
     /// Provider family (`1` = APNs, `2` = FCM).
     pub family: u8,
@@ -57,7 +64,7 @@ pub struct Record {
     pub flags: u8,
     /// Bundle ID (APNs `apns-topic`) or Android package (`restricted_package_name`).
     pub app: String,
-    /// Raw 32-byte APNs device token or printable ASCII FCM FID.
+    /// Raw 32-byte APNs device token (or 1..=256-byte WidgetKit token) or printable ASCII FCM FID.
     pub token: Vec<u8>,
 }
 
@@ -108,7 +115,7 @@ pub fn decode(bytes: &[u8]) -> Result<Record, DecodeError> {
     let event = bytes[1];
     if !matches!(
         event,
-        EVENT_RESPONSE_READY | EVENT_NEEDS_YOU | EVENT_TURN_FAILED
+        EVENT_RESPONSE_READY | EVENT_NEEDS_YOU | EVENT_TURN_FAILED | EVENT_WIDGET_RELOAD
     ) {
         return Err(DecodeError::Malformed("invalid event"));
     }
@@ -122,6 +129,9 @@ pub fn decode(bytes: &[u8]) -> Result<Record, DecodeError> {
             }
         }
         FAMILY_FCM => {
+            if event == EVENT_WIDGET_RELOAD {
+                return Err(DecodeError::Malformed("widget reload is apns-only"));
+            }
             if flags != 0 {
                 return Err(DecodeError::Malformed("flags must be 0 for fcm"));
             }
@@ -152,6 +162,13 @@ pub fn decode(bytes: &[u8]) -> Result<Record, DecodeError> {
 
     let token_bytes = &bytes[7 + app_len..];
     match family {
+        FAMILY_APNS if event == EVENT_WIDGET_RELOAD => {
+            if tok_len == 0 || tok_len > MAX_APNS_WIDGET_TOKEN_LEN {
+                return Err(DecodeError::Malformed(
+                    "apns widget token must be 1..=256 bytes",
+                ));
+            }
+        }
         FAMILY_APNS => {
             if tok_len != APNS_TOKEN_LEN {
                 return Err(DecodeError::Malformed("apns token must be 32 bytes"));
@@ -182,7 +199,7 @@ impl Record {
     pub fn encode(&self) -> Result<Vec<u8>, DecodeError> {
         if !matches!(
             self.event,
-            EVENT_RESPONSE_READY | EVENT_NEEDS_YOU | EVENT_TURN_FAILED
+            EVENT_RESPONSE_READY | EVENT_NEEDS_YOU | EVENT_TURN_FAILED | EVENT_WIDGET_RELOAD
         ) {
             return Err(DecodeError::Malformed("invalid event"));
         }
@@ -191,11 +208,20 @@ impl Record {
                 if self.flags & !FLAG_APNS_SANDBOX != 0 {
                     return Err(DecodeError::Malformed("unknown flag bits set"));
                 }
-                if self.token.len() != APNS_TOKEN_LEN {
+                if self.event == EVENT_WIDGET_RELOAD {
+                    if self.token.is_empty() || self.token.len() > MAX_APNS_WIDGET_TOKEN_LEN {
+                        return Err(DecodeError::Malformed(
+                            "apns widget token must be 1..=256 bytes",
+                        ));
+                    }
+                } else if self.token.len() != APNS_TOKEN_LEN {
                     return Err(DecodeError::Malformed("apns token must be 32 bytes"));
                 }
             }
             FAMILY_FCM => {
+                if self.event == EVENT_WIDGET_RELOAD {
+                    return Err(DecodeError::Malformed("widget reload is apns-only"));
+                }
                 if self.flags != 0 {
                     return Err(DecodeError::Malformed("flags must be 0 for fcm"));
                 }
@@ -229,6 +255,41 @@ impl Record {
         self.family == FAMILY_APNS && (self.flags & FLAG_APNS_SANDBOX != 0)
     }
 
+    /// Whether this record is an APNs WidgetKit push (`apns-push-type: widgets`).
+    pub fn is_widget(&self) -> bool {
+        self.family == FAMILY_APNS && self.event == EVENT_WIDGET_RELOAD
+    }
+
+    /// Base bundle ID used for route lookup (strips `.push-type.widgets` for widget records).
+    pub fn route_app(&self) -> &str {
+        if self.is_widget() {
+            self.app
+                .strip_suffix(WIDGETS_TOPIC_SUFFIX)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&self.app)
+        } else {
+            &self.app
+        }
+    }
+
+    /// Wire `apns-topic` header value (`<bundle id>.push-type.widgets` for widget pushes).
+    pub fn apns_topic(&self) -> String {
+        if self.is_widget() {
+            if self.app.ends_with(WIDGETS_TOPIC_SUFFIX) {
+                self.app.clone()
+            } else {
+                format!("{}{}", self.app, WIDGETS_TOPIC_SUFFIX)
+            }
+        } else {
+            self.app.clone()
+        }
+    }
+
+    /// Wire `apns-push-type` header value (`"widgets"` or `"alert"`).
+    pub fn apns_push_type(&self) -> &'static str {
+        if self.is_widget() { "widgets" } else { "alert" }
+    }
+
     /// Fixed notification body text for this event (contract §2.3).
     pub fn body_text(&self) -> &'static str {
         match self.event {
@@ -239,12 +300,13 @@ impl Record {
         }
     }
 
-    /// Collapse ID / Android tag (`e1`, `e2`, `e3`).
+    /// Collapse ID / Android tag (`e1`, `e2`, `e3`, or `w` for widget reloads).
     pub fn collapse_id(&self) -> &'static str {
         match self.event {
             EVENT_RESPONSE_READY => "e1",
             EVENT_NEEDS_YOU => "e2",
             EVENT_TURN_FAILED => "e3",
+            EVENT_WIDGET_RELOAD => "w",
             _ => "e1",
         }
     }
@@ -371,10 +433,25 @@ mod tests {
         ));
 
         // Invalid events
-        for ev in [0u8, 4, 255] {
+        for ev in [0u8, 5, 255] {
             let mut b = valid_apns.clone();
             b[1] = ev;
             assert!(matches!(decode(&b), Err(DecodeError::Malformed(_))), "ev={ev}");
+        }
+
+        // Widget reload rejected for FCM
+        let fcm_widget = vec![1, EVENT_WIDGET_RELOAD, FAMILY_FCM, 0, 1, b'a', 1, 0, b'x'];
+        assert!(matches!(decode(&fcm_widget), Err(DecodeError::Malformed(_))));
+
+        // Widget reload APNs token length bounds (0 and 257 rejected)
+        for tlen in [0u16, 257] {
+            let mut b = vec![1, EVENT_WIDGET_RELOAD, FAMILY_APNS, 0, 1, b'a'];
+            b.extend_from_slice(&tlen.to_le_bytes());
+            b.extend_from_slice(&vec![0xaa; tlen as usize]);
+            assert!(
+                matches!(decode(&b), Err(DecodeError::Malformed(_))),
+                "widget tlen={tlen}"
+            );
         }
 
         // Invalid families (including 3 = reserved UnifiedPush)
@@ -446,5 +523,38 @@ mod tests {
         // Exceeds 674 bytes
         let over = vec![1; MAX_RECORD_LEN + 1];
         assert!(matches!(decode(&over), Err(DecodeError::Malformed(_))));
+    }
+
+    #[test]
+    fn widget_reload_roundtrip_variable_token_and_topic() {
+        let rec = Record {
+            event: EVENT_WIDGET_RELOAD,
+            family: FAMILY_APNS,
+            flags: FLAG_APNS_SANDBOX,
+            app: "io.theuth.ios".into(),
+            token: vec![0x77; 80], // variable-length WidgetKit token (>32 bytes)
+        };
+        let raw = rec.encode().unwrap();
+        let dec = decode(&raw).unwrap();
+        assert_eq!(dec, rec);
+        assert!(dec.is_widget());
+        assert!(dec.sandbox());
+        assert_eq!(dec.apns_push_type(), "widgets");
+        assert_eq!(dec.apns_topic(), "io.theuth.ios.push-type.widgets");
+        assert_eq!(dec.route_app(), "io.theuth.ios");
+        assert_eq!(dec.collapse_id(), "w");
+
+        // Explicit suffixed topic does not double-append and still resolves base route_app.
+        let rec_suffixed = Record {
+            event: EVENT_WIDGET_RELOAD,
+            family: FAMILY_APNS,
+            flags: 0,
+            app: "io.theuth.ios.push-type.widgets".into(),
+            token: vec![0x88; 32],
+        };
+        let dec2 = decode(&rec_suffixed.encode().unwrap()).unwrap();
+        assert!(!dec2.sandbox());
+        assert_eq!(dec2.apns_topic(), "io.theuth.ios.push-type.widgets");
+        assert_eq!(dec2.route_app(), "io.theuth.ios");
     }
 }
