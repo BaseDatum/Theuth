@@ -222,10 +222,13 @@ pub enum Refusal {
     Busy,
 }
 
+/// (share, IP bucket) → (wrong keys, locked out until).
+type Failures = HashMap<(String, String), (u32, Option<Instant>)>;
+
 /// Per-bucket rate and per-(share, bucket) failure state.
 pub struct Limits {
     calls: Mutex<HashMap<String, (Instant, u32)>>,
-    failures: Mutex<HashMap<(String, String), (u32, Option<Instant>)>>,
+    failures: Mutex<Failures>,
     hashing: Semaphore,
     waiting: AtomicUsize,
 }

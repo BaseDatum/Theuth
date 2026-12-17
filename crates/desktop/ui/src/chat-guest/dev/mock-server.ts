@@ -6,9 +6,9 @@
 //   bun src/chat-guest/dev/mock-server.ts [port] [path/to/guest.html]
 //
 // Links (each token is a 22-char base64url string):
-//   observe + key ABCD-EFGH   http://localhost:4790/c/#observeKeyAAAAAAAAAAA
-//   interact, no key          http://localhost:4790/c/#interactNoKeyAAAAAAAA
-//   unknown token             http://localhost:4790/c/#unknownTokenAAAAAAAAA
+//   observe + key ABCD-EFGH   http://localhost:4790/c/#observeKeyAAAAAAAAAAAA
+//   interact, no key          http://localhost:4790/c/#interactNoKeyAAAAAAAAA
+//   unknown token             http://localhost:4790/c/#unknownTokenAAAAAAAAAA
 // Controls: POST /mock/revoke (every socket gets `closed{revoked}` + 4001), POST /mock/turn (stream a live turn).
 
 import { readFileSync } from 'node:fs'
@@ -28,8 +28,8 @@ const page = process.argv[3] ?? new URL('../../../dist-chat-guest/chat-guest.htm
 
 type Share = { id: string; mode: 'observe' | 'interact'; key: string | null; title: string; live: boolean }
 const SHARES: Record<string, Share> = {
-  observeKeyAAAAAAAAAAA: { id: 's_obs', mode: 'observe', key: 'ABCDEFGH', title: 'Rollout review: payments-api', live: true },
-  interactNoKeyAAAAAAAA: { id: 's_int', mode: 'interact', key: null, title: 'Trip planning: Lisbon', live: true },
+  observeKeyAAAAAAAAAAAA: { id: 's_obs', mode: 'observe', key: 'ABCDEFGH', title: 'Rollout review: payments-api', live: true },
+  interactNoKeyAAAAAAAAA: { id: 's_int', mode: 'interact', key: null, title: 'Trip planning: Lisbon', live: true },
 }
 const grants = new Map<string, { share: Share; guest: string; name: string }>()
 const badTries = new Map<string, number>()
@@ -112,6 +112,11 @@ const HISTORY_NEWEST: GuestEntry[] = [
   },
   { kind: 'assistant', id: 'a3', at: Date.now() - 4 * 60_000, text: 'That changes production, so the owner has to approve it. I asked:' },
   { kind: 'placeholder', what: 'app', call_id: 'c4' },
+]
+
+const HISTORY_TRIP: GuestEntry[] = [
+  { kind: 'user', id: 't1', at: Date.now() - 30 * 60_000, text: 'Ana and Bo will join this chat to plan our Lisbon weekend. Keep it to public transport.', author: { kind: 'owner' }, files: [] },
+  { kind: 'assistant', id: 't2', at: Date.now() - 29 * 60_000, text: 'Sounds good. I will keep suggestions walkable or on the metro and tram 28.' },
 ]
 
 function presence(share: Share) {
@@ -223,7 +228,7 @@ Bun.serve({
           return send(ws, { t: 'pong' })
         case 'history':
           return f.before === null
-            ? send(ws, { t: 'history', entries: g.share.mode === 'observe' ? HISTORY_NEWEST : HISTORY_NEWEST.slice(0, 1), before: 'p1' })
+            ? send(ws, { t: 'history', entries: g.share.mode === 'observe' ? HISTORY_NEWEST : HISTORY_TRIP, before: g.share.mode === 'observe' ? 'p1' : null })
             : send(ws, { t: 'history', entries: HISTORY_OLDER, before: null })
         case 'send':
           if (g.share.mode !== 'interact') return send(ws, { t: 'error', code: 'not_allowed', msg: 'view only' })

@@ -51,6 +51,8 @@ pub enum CloseReason {
     SessionDeleted,
     /// The same grant opened another socket.
     Replaced,
+    /// The key was rotated: grants are gone, the page re-joins (4401, no `closed` frame).
+    Rejoin,
 }
 
 impl CloseReason {
@@ -64,6 +66,7 @@ impl CloseReason {
             Self::Stopped => "stopped",
             Self::SessionDeleted => "session_deleted",
             Self::Replaced => "replaced",
+            Self::Rejoin => "rejoin",
         }
     }
 
@@ -71,6 +74,7 @@ impl CloseReason {
     pub const fn code(self) -> u16 {
         match self {
             Self::Revoked | Self::Replaced => 4001,
+            Self::Rejoin => 4401,
             Self::Expired => 4002,
             Self::Locked => 4003,
             Self::SwitchOff | Self::Stopped => 4004,
@@ -371,6 +375,11 @@ impl Engine {
         self.live.read().get(id).cloned()
     }
 
+    /// At least one share is live (the mount's resume rule).
+    pub fn has_live(&self) -> bool {
+        !self.live.read().is_empty()
+    }
+
     /// Live shares of `session`.
     pub fn live_of(&self, session: SessionId) -> Vec<Arc<Live>> {
         self.live
@@ -641,7 +650,7 @@ impl Engine {
         self.store.set_key(id, phc.as_deref()).await?;
         self.grants.drop_share(id);
         self.limits.reset_share(id);
-        live.close_all(CloseReason::Revoked, true);
+        live.close_all(CloseReason::Rejoin, true);
         let _ = live.tx.send(Signal::GrantsDropped);
         let row = self.store.get(id).await?.context("share vanished")?;
         self.emit(&row).await;

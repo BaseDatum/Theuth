@@ -65,6 +65,8 @@ export default defineConfig({
     ],
     dedupe: ['react', 'react-dom', 'zod', 'zustand'],
   },
+  // `public/` holds the desktop app's fonts, cues and boot theme; the guest page inlines everything it needs.
+  publicDir: false,
   build: {
     outDir,
     emptyOutDir: true,

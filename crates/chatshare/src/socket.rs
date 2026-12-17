@@ -127,6 +127,9 @@ impl Out {
     }
 
     async fn closed(&self, why: CloseReason) {
+        if why == CloseReason::Rejoin {
+            return self.close(why.code(), "re-join").await;
+        }
         let _ = self
             .0
             .send(WsOut::Text(json!({"t": "closed", "reason": why.as_str()}).to_string()))
@@ -158,8 +161,10 @@ pub async fn run(engine: Arc<Engine>, visitor: IpAddr, mut rx: mpsc::Receiver<Ws
         Ok(Some(WsIn::Binary)) => return out.close(1003, "text only").await,
         _ => return out.close(4401, "hello first").await,
     };
+    // An unknown grant (restart, rotated key, ended share) closes like a missing hello: the page
+    // re-joins (§3).
     let Some(g) = engine.grants.get(&grant) else {
-        return out.closed(CloseReason::Revoked).await;
+        return out.close(4401, "unknown grant").await;
     };
     let Some(live) = engine.live(&g.share) else {
         return out.closed(CloseReason::Revoked).await;
@@ -262,7 +267,7 @@ pub async fn run(engine: Arc<Engine>, visitor: IpAddr, mut rx: mpsc::Receiver<Ws
     engine.emit_presence(&live.id).await;
     if let Some((code, reason)) = why {
         if code == 4001 {
-            out.closed(CloseReason::Revoked).await;
+            out.closed(live.reason()).await;
         } else {
             out.close(code, reason).await;
         }
@@ -302,8 +307,11 @@ impl Session<'_> {
             return self.refuse("too_large", "frame too large");
         }
         // Per-frame: the grant still exists and the share is still live.
-        if self.engine.grants.get(self.grant).is_none() || self.live.cancel_token().is_cancelled() {
+        if self.live.cancel_token().is_cancelled() {
             return Some((4001, "revoked"));
+        }
+        if self.engine.grants.get(self.grant).is_none() {
+            return Some((4401, "re-join"));
         }
         let Ok(frame) = serde_json::from_str::<Frame>(text) else {
             return self.refuse("bad_frame", "unknown frame");
@@ -440,7 +448,7 @@ impl Session<'_> {
             }
             Signal::GrantsDropped => {
                 if self.engine.grants.get(self.grant).is_none() {
-                    return Some((4001, "revoked"));
+                    return Some((4401, "re-join"));
                 }
             }
         }
@@ -649,10 +657,10 @@ mod tests {
         assert_eq!(closed, json!({"t": "closed", "reason": "revoked"}));
         assert_eq!(c.close_code().await, 4001);
         assert!(t0.elapsed() < Duration::from_secs(1), "{:?}", t0.elapsed());
-        // The grant no longer opens anything.
+        // The grant no longer opens anything: closed like a missing hello, so the page re-joins.
         let mut c2 = Client::start(&e);
         c2.say(json!({"t": "hello", "grant": grant})).await;
-        assert_eq!(c2.next_json().await["reason"], "revoked");
+        assert_eq!(c2.close_code().await, 4401);
     }
 
     #[tokio::test]
@@ -665,7 +673,7 @@ mod tests {
         let id = e.list(None, false).await.unwrap()[0].id.clone();
         let r = e.rotate_key(&id, true).await.unwrap();
         assert_ne!(r.key, key);
-        assert_eq!(c.next_json().await["reason"], "revoked");
+        assert_eq!(c.close_code().await, 4401, "rotated: the page re-joins");
         assert!(e.grants.get(&grant).is_none());
         let a = e.api_join(&token, key.as_deref(), "Ana", ip(1)).await;
         assert_eq!(a.status, 401, "the old key no longer works");

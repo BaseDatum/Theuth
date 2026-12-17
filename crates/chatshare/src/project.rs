@@ -92,7 +92,7 @@ pub enum GuestEntry {
         /// Position cursor in the session's history.
         id: String,
         /// Not known for stored rows yet; `null`.
-        at: Option<String>,
+        at: Option<u64>,
         /// Scrubbed text.
         text: String,
         /// Owner, guest or outside.
@@ -105,7 +105,7 @@ pub enum GuestEntry {
         /// Position cursor.
         id: String,
         /// `null` for stored rows.
-        at: Option<String>,
+        at: Option<u64>,
         /// Scrubbed text.
         text: String,
     },
@@ -126,19 +126,19 @@ pub enum GuestEntry {
     /// A compaction boundary (no summary).
     Compacted {
         /// `null` for stored rows.
-        at: Option<String>,
+        at: Option<u64>,
     },
     /// The agent hit an error (generic text).
     Error {
         /// `null` for stored rows.
-        at: Option<String>,
+        at: Option<u64>,
         /// [`ERROR_TEXT`].
         text: String,
     },
     /// A turn was interrupted.
     Interrupted {
-        /// When.
-        at: Option<String>,
+        /// When, Unix ms.
+        at: Option<u64>,
     },
 }
 
@@ -146,6 +146,19 @@ pub enum GuestEntry {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum GuestEvent {
+    /// The user row that opened a turn, as the history `user` entry (same id and author rule).
+    User {
+        /// The row's seq.
+        id: String,
+        /// `null`.
+        at: Option<u64>,
+        /// Scrubbed text.
+        text: String,
+        /// Owner, guest or outside.
+        author: Author,
+        /// Attachments (none live).
+        files: Vec<FileRef>,
+    },
     /// A turn started.
     TurnStarted {
         /// Who opened it.
@@ -436,7 +449,7 @@ pub fn entry(
             text: ERROR_TEXT.into(),
         }),
         HistoryEntry::Interrupted { at, .. } => Some(GuestEntry::Interrupted {
-            at: Some(at.to_rfc3339()),
+            at: Some(at.timestamp_millis().max(0) as u64),
         }),
         HistoryEntry::Advisory { .. } | HistoryEntry::Moved { .. } => None,
     }
@@ -525,7 +538,13 @@ impl Projector {
         let mut out = Vec::new();
         let mut fx = Vec::new();
         match ev {
-            AgentEvent::TurnStarted { turn, channel, .. } => {
+            AgentEvent::TurnStarted {
+                turn,
+                channel,
+                text,
+                turn_seq,
+                ..
+            } => {
                 self.flush_text(&mut out, now);
                 self.text.clear();
                 self.text_id = turn.to_string();
@@ -534,6 +553,13 @@ impl Projector {
                     Author::external()
                 } else {
                     Author::Owner
+                });
+                out.push(GuestEvent::User {
+                    id: turn_seq.to_string(),
+                    at: None,
+                    text: self.sc.scrub_markdown(text, &mut |_| None),
+                    author: author.clone(),
+                    files: Vec::new(),
                 });
                 out.push(GuestEvent::TurnStarted { author });
             }

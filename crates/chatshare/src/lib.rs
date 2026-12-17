@@ -14,6 +14,7 @@
 pub mod auth;
 pub mod engine;
 pub mod files;
+pub mod http;
 pub mod model;
 pub mod presence;
 pub mod project;
