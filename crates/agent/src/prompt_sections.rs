@@ -224,6 +224,7 @@ pub const PLUGIN_PROMPT_GROUPS: &[(&str, &[&str])] = &[
     ("voice", &[]),
     ("web", &["web"]),
     ("webhooks", &["webhooks"]),
+    ("widgets", &["decks"]),
 ];
 
 /// Tool group(s) mapped to `plugin.<plugin>`, or `None` if unmapped.
