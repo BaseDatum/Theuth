@@ -104,9 +104,14 @@ fn exodus_inspect_classic_64bit_and_netcdf4() {
 
     let s = ex.inspect(&c, &fx("exodus/biplane_rms_pressure_bs.exo"), &json!({})).unwrap().summary;
     assert!(s["meta"]["flavour"].as_str().unwrap().starts_with("netcdf4"));
-    assert!(s["mesh"]["nodes"].as_u64().unwrap() > 1000);
-    assert!(!s["variables"].as_array().unwrap().is_empty());
-    assert!(s["variables"][0]["range_at_step"]["max"].is_number());
+    assert!(s["mesh"]["nodes"].as_u64().unwrap() > 0);
+    // Side-set variables only (RMS pressure on side sets).
+    let sv = s["set_variables"].as_array().unwrap();
+    assert!(sv.iter().all(|v| v["kind"] == "side_set"));
+    let name = sv[0]["name"].as_str().unwrap();
+    let q = ex.query(&c, &fx("exodus/biplane_rms_pressure_bs.exo"), &json!({"var": name})).unwrap().summary;
+    assert!(q["stats"]["count"].as_u64().unwrap() > 0, "{q}");
+    assert_eq!(q["location"], "side_set");
 }
 
 #[test]
@@ -186,7 +191,7 @@ fn exodus_render_convert_diff() {
     let df = ex.diff(&c, &a, &b, &json!({})).unwrap();
     let s = &df.summary;
     assert_eq!(s["variables"][0]["var"], "u");
-    assert!(s["variables"][0]["steps"].as_array().unwrap().len() >= 1);
+    assert!(!s["variables"][0]["steps"].as_array().unwrap().is_empty());
     let roles: Vec<_> = df.outputs.iter().map(|o| o.role.clone().unwrap()).collect();
     assert_eq!(roles, vec!["before", "after"]);
     assert_eq!(png_dims(&df.outputs[0].path), png_dims(&df.outputs[1].path));

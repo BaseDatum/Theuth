@@ -14,14 +14,19 @@ fn perr(e: impl std::fmt::Display) -> FmtError {
     FmtError::Parse(format!("cgns: {e}"))
 }
 
+/// Text up to the first NUL, trimmed (CGNS fixed-width names are NUL/space padded, sometimes with trailing garbage).
+fn cstr(s: &str) -> String {
+    s.split('\0').next().unwrap_or("").trim().to_string()
+}
+
 fn attr_str(v: &AttrValue) -> Option<String> {
     match v {
-        AttrValue::String(s) | AttrValue::AsciiString(s) => Some(s.trim_end_matches('\0').trim().to_string()),
-        AttrValue::StringSized { value, .. } | AttrValue::AsciiStringSized { value, .. } => Some(value.trim_end_matches('\0').trim().to_string()),
-        AttrValue::StringArraySized { values, .. } | AttrValue::AsciiStringArraySized { values, .. } => values.first().map(|s| s.trim_end_matches('\0').trim().to_string()),
-        AttrValue::StringArray(v) | AttrValue::AsciiStringArray(v) | AttrValue::VarLenAsciiCharArray(v) => v.first().map(|s| s.trim_end_matches('\0').trim().to_string()),
-        AttrValue::I8Array(b) => Some(String::from_utf8_lossy(&b.iter().map(|&x| x as u8).collect::<Vec<_>>()).trim_end_matches('\0').trim().to_string()),
-        AttrValue::U8Array(b) => Some(String::from_utf8_lossy(b).trim_end_matches('\0').trim().to_string()),
+        AttrValue::String(s) | AttrValue::AsciiString(s) => Some(cstr(s)),
+        AttrValue::StringSized { value, .. } | AttrValue::AsciiStringSized { value, .. } => Some(cstr(value)),
+        AttrValue::StringArraySized { values, .. } | AttrValue::AsciiStringArraySized { values, .. } => values.first().map(|s| cstr(s)),
+        AttrValue::StringArray(v) | AttrValue::AsciiStringArray(v) | AttrValue::VarLenAsciiCharArray(v) => v.first().map(|s| cstr(s)),
+        AttrValue::I8Array(b) => Some(cstr(&String::from_utf8_lossy(&b.iter().map(|&x| x as u8).collect::<Vec<_>>()))),
+        AttrValue::U8Array(b) => Some(cstr(&String::from_utf8_lossy(b))),
         _ => None,
     }
 }
@@ -44,7 +49,7 @@ impl Node {
     fn children(&self) -> Vec<Node> {
         let mut names = self.g.groups().unwrap_or_default();
         // CGNS sets "flags" bit 1 for creation-order tracking; hdf5-pure lists by name. Keep a stable natural order.
-        names.sort_by(|a, b| natural(a).cmp(&natural(b)));
+        names.sort_by_key(|n| natural(n));
         names
             .into_iter()
             .filter_map(|n| {
@@ -65,7 +70,7 @@ impl Node {
     }
     fn data_str(&self) -> Option<String> {
         let raw = self.g.dataset(" data").ok()?.read_raw().ok()?;
-        Some(String::from_utf8_lossy(&raw).trim_end_matches(['\0', ' ']).trim().to_string())
+        Some(cstr(&String::from_utf8_lossy(&raw)))
     }
     /// Fixed-width strings of a C1 [n, width] array (Fortran order: HDF5 shape [n][width]).
     fn data_strs(&self) -> Vec<String> {
@@ -73,7 +78,7 @@ impl Node {
         let shape = ds.shape().unwrap_or_default();
         let Ok(raw) = ds.read_raw() else { return vec![] };
         let w = shape.last().copied().unwrap_or(32).max(1) as usize;
-        raw.chunks(w).map(|c| String::from_utf8_lossy(c).trim_end_matches(['\0', ' ']).trim().to_string()).collect()
+        raw.chunks(w).map(|c| cstr(&String::from_utf8_lossy(c))).collect()
     }
 }
 
@@ -208,7 +213,13 @@ struct Elem {
     nodes: Vec<u32>,
 }
 
-fn read_section(sec: &Node) -> Result<(i64, Vec<Elem>, (i64, i64), Vec<i64>), FmtError> {
+/// Boundary-section faces (global nodes, element number) waiting for their parent cell, per set index.
+type PendingFaces = (usize, Vec<(Vec<u32>, i64)>);
+
+/// (element type, elements, element range, NFACE face lists, first parent element per element).
+type Section = (i64, Vec<Elem>, (i64, i64), Vec<i64>, Vec<i64>);
+
+fn read_section(sec: &Node) -> Result<Section, FmtError> {
     let hdr = sec.data_f64().unwrap_or_default();
     let et = hdr.first().copied().unwrap_or(0.0) as i64;
     let range = sec.child("ElementRange").and_then(|r| r.data_f64()).unwrap_or_default();
@@ -262,7 +273,8 @@ fn read_section(sec: &Node) -> Result<(i64, Vec<Elem>, (i64, i64), Vec<i64>), Fm
         }
         _ => {}
     }
-    Ok((et, elems, (r0, r1), raw_faces))
+    let parents: Vec<i64> = sec.child("ParentElements").and_then(|p| p.data_f64()).unwrap_or_default().into_iter().take(n).map(|x| x as i64).collect();
+    Ok((et, elems, (r0, r1), raw_faces, parents))
 }
 
 pub fn open(path: &Path, ctx: &Ctx) -> Result<Sim, FmtError> {
@@ -352,6 +364,10 @@ pub fn open(path: &Path, ctx: &Ctx) -> Result<Sim, FmtError> {
             let mut cell_map = Vec::new();
             // Element number → node list (1-based within zone), for BC element lists.
             let mut elem_nodes: HashMap<i64, Vec<u32>> = HashMap::new();
+            // Element number → global cell (volume elements); boundary-section faces awaiting their parent cell.
+            let mut elem_cell: HashMap<i64, u32> = HashMap::new();
+            let mut pending_faces: Vec<PendingFaces> = Vec::new();
+            let mut parents_of: HashMap<i64, i64> = HashMap::new();
             let off = node_off as u32;
             if structured {
                 let (ni, nj, nk) = (vsize.first().copied().unwrap_or(1), vsize.get(1).copied().unwrap_or(1), vsize.get(2).copied().unwrap_or(1));
@@ -399,14 +415,14 @@ pub fn open(path: &Path, ctx: &Ctx) -> Result<Sim, FmtError> {
                 // Sections, in element-number order.
                 let mut secs = Vec::new();
                 for s in z.by_label("Elements_t") {
-                    let (et, elems, range, raw_faces) = read_section(&s)?;
-                    secs.push((s.name.clone(), et, elems, range, raw_faces));
+                    let (et, elems, range, raw_faces, parents) = read_section(&s)?;
+                    secs.push((s.name.clone(), et, elems, range, raw_faces, parents));
                     ctx.check_deadline()?;
                 }
                 secs.sort_by_key(|s| s.3.0);
                 // NGON faces → poly faces (keyed by element number).
                 let mut ngon_face: HashMap<i64, u32> = HashMap::new();
-                for (_, et, elems, range, _) in &secs {
+                for (_, et, elems, range, _, _) in &secs {
                     if *et == 22 {
                         for (k, e) in elems.iter().enumerate() {
                             ngon_face.insert(range.0 + k as i64, (poly.face_off.len() - 1) as u32);
@@ -416,7 +432,14 @@ pub fn open(path: &Path, ctx: &Ctx) -> Result<Sim, FmtError> {
                     }
                 }
                 let has_nface = secs.iter().any(|s| s.1 == 23);
-                for (sname, et, elems, range, raw_faces) in &secs {
+                for (_, _, _, range, _, parents) in &secs {
+                    for (k, &p) in parents.iter().enumerate() {
+                        if p > 0 {
+                            parents_of.insert(range.0 + k as i64, p);
+                        }
+                    }
+                }
+                for (sname, et, elems, range, raw_faces, _) in &secs {
                     let (tname, _, _) = etype(*et);
                     let start = mesh.ncells();
                     let is_volume = |sh: Shape| sh.dim() as usize == cell_dim || (sh == Shape::Polygon && !has_nface && cell_dim == 2);
@@ -436,20 +459,26 @@ pub fn open(path: &Path, ctx: &Ctx) -> Result<Sim, FmtError> {
                         }
                     } else {
                         let mut set_nodes = Vec::new();
+                        let mut section_faces: Vec<(Vec<u32>, i64)> = Vec::new();
                         for (k, e) in elems.iter().enumerate() {
                             let corners = if e.shape.corners() == 0 { e.nodes.len() } else { e.shape.corners().min(e.nodes.len()) };
                             let g: Vec<u32> = e.nodes[..corners].iter().map(|&x| off + x.saturating_sub(1)).collect();
                             elem_nodes.insert(range.0 + k as i64, e.nodes[..corners].to_vec());
                             if is_volume(e.shape) {
+                                elem_cell.insert(range.0 + k as i64, mesh.ncells() as u32);
                                 cell_map.push(mesh.ncells() as u32);
                                 mesh.push_cell(e.shape, &g);
                             } else {
-                                set_nodes.extend(g);
+                                set_nodes.extend_from_slice(&g);
+                                if g.len() >= 3 {
+                                    section_faces.push((g, range.0 + k as i64));
+                                }
                             }
                         }
                         if !set_nodes.is_empty() {
                             set_nodes.sort_unstable();
                             set_nodes.dedup();
+                            pending_faces.push((mesh.sets.len(), section_faces));
                             mesh.sets.push(Set {
                                 name: format!("{zone_label}/{sname}"),
                                 kind: "element_section".into(),
@@ -475,6 +504,7 @@ pub fn open(path: &Path, ctx: &Ctx) -> Result<Sim, FmtError> {
                     let pr = bc.child("PointRange").or_else(|| bc.child("ElementRange")).and_then(|r| r.data_f64());
                     let pl = bc.child("PointList").or_else(|| bc.child("ElementList")).and_then(|r| r.data_f64());
                     let mut nodes: Vec<u32> = Vec::new();
+                    let mut face_list: Vec<(Vec<u32>, u32)> = Vec::new();
                     let mut count = 0usize;
                     if structured {
                         if let Some(r) = pr {
@@ -489,6 +519,32 @@ pub fn open(path: &Path, ctx: &Ctx) -> Result<Sim, FmtError> {
                                 }
                             }
                             let get = |k: usize, v: &[usize]| v.get(k).copied().unwrap_or(1);
+                            // A constant-index plane of a 3D zone: its quads, with the adjacent cell.
+                            if d == 3 && let Some(flat) = (0..3).find(|&k| lo[k] == hi[k]) {
+                                let (a, b) = ((flat + 1) % 3, (flat + 2) % 3);
+                                let (ni, nj) = (vsize[0], vsize[1]);
+                                let nid = |ijk: [usize; 3]| off + ((ijk[0] - 1) + ni * ((ijk[1] - 1) + nj * (ijk[2] - 1))) as u32;
+                                let (ci, cj) = (ni.saturating_sub(1).max(1), nj.saturating_sub(1).max(1));
+                                let zone_cell0 = cell_map.first().copied().unwrap_or(0) as usize;
+                                for u in lo[a]..hi[a] {
+                                    for w in lo[b]..hi[b] {
+                                        let mut p = [0usize; 3];
+                                        p[flat] = lo[flat];
+                                        let mut q = |du: usize, dw: usize| {
+                                            p[a] = u + du;
+                                            p[b] = w + dw;
+                                            nid(p)
+                                        };
+                                        let quad = vec![q(0, 0), q(1, 0), q(1, 1), q(0, 1)];
+                                        let mut c = [0usize; 3];
+                                        c[flat] = lo[flat].min(vsize[flat] - 1).max(1) - 1;
+                                        c[a] = u - 1;
+                                        c[b] = w - 1;
+                                        let cell = zone_cell0 + c[0] + ci * (c[1] + cj * c[2]);
+                                        face_list.push((quad, cell as u32));
+                                    }
+                                }
+                            }
                             for kk in get(2, &lo)..=get(2, &hi) {
                                 for jj in get(1, &lo)..=get(1, &hi) {
                                     for ii in get(0, &lo)..=get(0, &hi) {
@@ -511,7 +567,12 @@ pub fn open(path: &Path, ctx: &Ctx) -> Result<Sim, FmtError> {
                         } else {
                             for i in &ids {
                                 if let Some(n) = elem_nodes.get(i) {
-                                    nodes.extend(n.iter().map(|&x| off + x.saturating_sub(1)));
+                                    let g: Vec<u32> = n.iter().map(|&x| off + x.saturating_sub(1)).collect();
+                                    nodes.extend_from_slice(&g);
+                                    if g.len() >= 3 {
+                                        let cell = parents_of.get(i).and_then(|p| elem_cell.get(p)).copied().unwrap_or(u32::MAX);
+                                        face_list.push((g, cell));
+                                    }
                                 }
                             }
                         }
@@ -522,8 +583,14 @@ pub fn open(path: &Path, ctx: &Ctx) -> Result<Sim, FmtError> {
                         Some(f) if btype == "FamilySpecified" => format!("FamilySpecified:{f}"),
                         _ => btype,
                     };
-                    mesh.sets.push(Set { name: format!("{zone_label}/{}", bc.name), kind: "bc".into(), id: mesh.sets.len() as i64, nodes, faces: count, stype, ..Default::default() });
+                    mesh.sets.push(Set { name: format!("{zone_label}/{}", bc.name), kind: "bc".into(), id: mesh.sets.len() as i64, nodes, faces: count, stype, face_list, ..Default::default() });
                 }
+            }
+            for (si, faces) in pending_faces {
+                mesh.sets[si].face_list = faces
+                    .into_iter()
+                    .map(|(g, e)| (g, parents_of.get(&e).and_then(|p| elem_cell.get(p)).copied().unwrap_or(u32::MAX)))
+                    .collect();
             }
             // Solutions.
             let mut sols = Vec::new();
@@ -604,7 +671,7 @@ pub fn open(path: &Path, ctx: &Ctx) -> Result<Sim, FmtError> {
     });
     let step_labels = times.iter().enumerate().map(|(i, t)| zones.iter().find_map(|z| z.pointers.as_ref().and_then(|p| p.get(i).cloned())).unwrap_or_else(|| format!("t={t}"))).collect();
     let reader = CgReader { file, zones, vars: cvars };
-    Ok(Sim { format: "cgns", mesh, times, step_labels, vars, globals: vec![], meta, reader: Box::new(reader) })
+    Ok(Sim { format: "cgns", mesh, times, step_labels, vars, globals: vec![], set_vars: vec![], meta, reader: Box::new(reader) })
 }
 
 impl Reader for CgReader {

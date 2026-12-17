@@ -113,6 +113,15 @@ pub fn inspect(sim: &Sim, ctx: &Ctx, args: &Value) -> Result<OpResult, FmtError>
     truncated |= vars.len() > ctx.max_rows;
     vars.truncate(ctx.max_rows);
     v["variables"] = Value::Array(vars);
+    if !sim.set_vars.is_empty() {
+        v["set_variables"] = Value::Array(
+            sim.set_vars
+                .iter()
+                .take(ctx.max_rows)
+                .map(|sv| json!({"name": sv.name, "kind": sv.kind, "sets": sv.sets.iter().filter_map(|&i| sim.mesh.sets.get(i).map(|s| s.name.clone())).collect::<Vec<_>>()}))
+                .collect(),
+        );
+    }
     if !sim.globals.is_empty() {
         v["global_variables"] = Value::Array(
             sim.globals
@@ -255,6 +264,11 @@ pub fn query(sim: &Sim, ctx: &Ctx, args: &Value) -> Result<OpResult, FmtError> {
         let rows: Vec<Vec<String>> = series.iter().enumerate().map(|(i, v)| vec![i.to_string(), fmt_num(sim.times[i]), fmt_num(*v)]).collect();
         return rows_result(ctx, json!({"var": gname, "kind": "global", "stats": Stats::of(series.iter().enumerate()).json()}), headers, rows, "global");
     }
+    if !sim.vars.iter().any(|v| v.name == name)
+        && let Some(svi) = sim.set_vars.iter().position(|v| v.name == name)
+    {
+        return query_set_var(sim, ctx, args, svi);
+    }
     let vi = sim.var_index(name)?;
     let var = &sim.vars[vi];
     let loc = var.loc;
@@ -357,13 +371,52 @@ pub fn query(sim: &Sim, ctx: &Ctx, args: &Value) -> Result<OpResult, FmtError> {
     rows_result(ctx, summary, headers, rows, &var.name)
 }
 
+/// Node-set / side-set variable values: one row per set entry (node, or element + side), on `set` or every set
+/// that stores the variable.
+fn query_set_var(sim: &Sim, ctx: &Ctx, args: &Value, svi: usize) -> Result<OpResult, FmtError> {
+    let sv = &sim.set_vars[svi];
+    let step = sim.step_arg(args, None)?;
+    let sets: Vec<usize> = match arg_str(args, "set") {
+        Some(n) => {
+            let i = sim.mesh.sets.iter().position(|s| s.name == n || s.id.to_string() == n).ok_or_else(|| FmtError::Args(format!("no set {n:?}")))?;
+            vec![i]
+        }
+        None => sv.sets.clone(),
+    };
+    let headers: Vec<String> = ["set", "entry", if sv.kind == "node_set" { "node" } else { "cell" }, "x", "y", "z", sv.name.as_str()].iter().map(|s| s.to_string()).collect();
+    let mut rows = Vec::new();
+    let mut all = Vec::new();
+    for si in sets {
+        ctx.check_deadline()?;
+        let vals = sim.reader.read_set(sim, svi, si, step)?;
+        let s = &sim.mesh.sets[si];
+        for (k, v) in vals.iter().enumerate() {
+            let (ent, p) = if sv.kind == "node_set" {
+                let n = s.nodes.get(k).copied().unwrap_or(u32::MAX);
+                (n, sim.mesh.points.get(n as usize).copied().unwrap_or([f64::NAN; 3]))
+            } else {
+                let c = s.cells.get(k).copied().unwrap_or(u32::MAX);
+                (c, if (c as usize) < sim.mesh.ncells() { sim.mesh.centroid(c as usize) } else { [f64::NAN; 3] })
+            };
+            rows.push(vec![s.name.clone(), k.to_string(), ent.to_string(), fmt_num(p[0]), fmt_num(p[1]), fmt_num(p[2]), fmt_num(*v)]);
+            all.push(*v);
+        }
+    }
+    sort_rows(&mut rows, args, 6);
+    let summary = json!({
+        "var": sv.name, "location": sv.kind, "step": step, "time": num(sim.times.get(step).copied().unwrap_or(f64::NAN)),
+        "stats": Stats::of(all.iter().enumerate()).json(),
+        "note": "node-set entries follow the sorted node list of the set",
+    });
+    rows_result(ctx, summary, headers, rows, &sv.name)
+}
+
 fn comp_headers(name: &str, nc: usize, h: &mut Vec<String>) {
     if nc == 1 {
         h.push(name.to_string());
     } else {
-        let lab = ["x", "y", "z"];
         for c in 0..nc {
-            h.push(if nc == 3 { format!("{name}_{}", lab[c]) } else { format!("{name}_{c}") });
+            h.push(if nc == 3 { format!("{name}_{}", ["x", "y", "z"][c]) } else { format!("{name}_{c}") });
         }
         h.push(format!("{name}_magnitude"));
     }
@@ -469,9 +522,9 @@ fn clip(poly: &Poly, t: f64, keep_above: bool) -> Poly {
 }
 
 /// Surface meshes for rendering/GLB: colour bands for a scalar (contour-banded for node data), or by block.
-pub fn build_scene(sim: &Sim, ctx: &Ctx, coloring: Option<&Coloring>, range: (f64, f64), keep_block: &dyn Fn(usize) -> bool) -> Result<Scene, FmtError> {
+pub fn build_scene(sim: &Sim, ctx: &Ctx, coloring: Option<&Coloring>, range: (f64, f64), pick: &Pick) -> Result<Scene, FmtError> {
     let m = &sim.mesh;
-    let surf = m.surface(ctx, keep_block)?;
+    let surf = m.surface(ctx, &*pick.keep, pick.sets.as_deref())?;
     let p32 = |i: u32| {
         let p = m.points[i as usize];
         [p[0] as f32, p[1] as f32, p[2] as f32]
@@ -549,7 +602,7 @@ pub fn build_scene(sim: &Sim, ctx: &Ctx, coloring: Option<&Coloring>, range: (f6
                             tris += 1;
                             continue;
                         }
-                        for b in b0..=b1 {
+                        for (b, bin) in bins.iter_mut().enumerate().take(b1 + 1).skip(b0) {
                             let mut poly = tri.clone();
                             if b > b0 {
                                 poly = clip(&poly, b as f64 / NB as f64, true);
@@ -558,7 +611,7 @@ pub fn build_scene(sim: &Sim, ctx: &Ctx, coloring: Option<&Coloring>, range: (f6
                                 poly = clip(&poly, (b + 1) as f64 / NB as f64, false);
                             }
                             for q in 1..poly.len().saturating_sub(1) {
-                                bins[b].extend([poly[0].0, poly[q].0, poly[q + 1].0]);
+                                bin.extend([poly[0].0, poly[q].0, poly[q + 1].0]);
                                 tris += 1;
                             }
                         }
@@ -624,7 +677,7 @@ fn png_size(bytes: &[u8]) -> (u32, u32) {
 }
 
 fn esc(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+    s.chars().filter(|c| !c.is_control()).collect::<String>().replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
 pub struct Legend<'a> {
@@ -721,19 +774,54 @@ pub fn render_schema() -> Value {
     p.insert("width".into(), json!({"type": "integer", "default": 1600, "minimum": 400, "maximum": 8192, "description": "PNG width in pixels."}));
     p.insert("range".into(), json!({"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2, "description": "Colour-scale [min, max]; default the data range on the rendered surface."}));
     p.insert("blocks".into(), json!({"type": "array", "items": {"type": "string"}, "description": "Only render these blocks/zones (names or ids)."}));
+    p.insert("sets".into(), json!({"type": "array", "items": {"type": "string"}, "description": "Draw only the faces of these sets instead of the outer boundary: OpenFOAM patches, Exodus side sets, CGNS boundary element sections or BCs (name, short name after the zone, or type such as BCWall / wall). Use to see walls inside a far-field box."}));
     p.insert("glb".into(), json!({"type": "boolean", "default": true, "description": "Also write the coloured surface as GLB."}));
     json!({"type": "object", "properties": p})
 }
 
-fn block_filter(sim: &Sim, args: &Value) -> Box<dyn Fn(usize) -> bool> {
-    match args.get("blocks").and_then(Value::as_array) {
+/// What part of the mesh surface to draw: blocks (filter) and optionally only named sets' faces.
+pub struct Pick {
+    pub keep: Box<dyn Fn(usize) -> bool>,
+    pub sets: Option<Vec<usize>>,
+}
+
+fn pick(sim: &Sim, args: &Value) -> Result<Pick, FmtError> {
+    let keep: Box<dyn Fn(usize) -> bool> = match args.get("blocks").and_then(Value::as_array) {
         Some(list) if !list.is_empty() => {
             let want: Vec<String> = list.iter().map(|v| v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string())).collect();
             let keep: Vec<bool> = sim.mesh.blocks.iter().map(|b| want.iter().any(|w| *w == b.name || *w == b.id.to_string() || *w == b.zone)).collect();
             Box::new(move |i| keep.get(i).copied().unwrap_or(false))
         }
         _ => Box::new(|_| true),
-    }
+    };
+    let sets = match args.get("sets").and_then(Value::as_array) {
+        Some(list) if !list.is_empty() => {
+            let mut idx = Vec::new();
+            for w in list.iter().filter_map(Value::as_str) {
+                let hits: Vec<usize> = sim
+                    .mesh
+                    .sets
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, s)| s.name == w || s.name.rsplit('/').next() == Some(w) || s.stype == w)
+                    .map(|(i, _)| i)
+                    .collect();
+                if hits.is_empty() {
+                    return Err(FmtError::Args(format!(
+                        "no set {w:?}; sets: {}",
+                        sim.mesh.sets.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(", ")
+                    )));
+                }
+                if hits.iter().all(|&i| sim.mesh.sets[i].face_list.is_empty() && sim.mesh.sets[i].boundary_range.is_none()) {
+                    return Err(FmtError::Args(format!("set {w:?} has no faces to draw (node set or point-range BC)")));
+                }
+                idx.extend(hits);
+            }
+            Some(idx)
+        }
+        _ => None,
+    };
+    Ok(Pick { keep, sets })
 }
 
 /// Resolve the colouring of a render: (coloring, field label, step).
@@ -748,8 +836,8 @@ pub fn coloring_for(sim: &Sim, ctx: &Ctx, args: &Value) -> Result<Option<(Colori
 }
 
 /// Range of the values that end up on the surface.
-pub fn surface_range(sim: &Sim, ctx: &Ctx, col: &Coloring, keep: &dyn Fn(usize) -> bool) -> Result<(f64, f64), FmtError> {
-    let surf = sim.mesh.surface(ctx, keep)?;
+pub fn surface_range(sim: &Sim, ctx: &Ctx, col: &Coloring, pick: &Pick) -> Result<(f64, f64), FmtError> {
+    let surf = sim.mesh.surface(ctx, &*pick.keep, pick.sets.as_deref())?;
     let mut r = (f64::INFINITY, f64::NEG_INFINITY);
     fn acc(r: &mut (f64, f64), v: f64) {
         if v.is_finite() {
@@ -789,13 +877,13 @@ fn range_arg(args: &Value) -> Option<(f64, f64)> {
 }
 
 pub fn render(sim: &Sim, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError> {
-    let keep = block_filter(sim, args);
+    let keep = pick(sim, args)?;
     let col = coloring_for(sim, ctx, args)?;
     let range = match &col {
-        Some((c, _)) => range_arg(args).map(Ok).unwrap_or_else(|| surface_range(sim, ctx, c, &*keep))?,
+        Some((c, _)) => range_arg(args).map(Ok).unwrap_or_else(|| surface_range(sim, ctx, c, &keep))?,
         None => (0.0, 1.0),
     };
-    let scene = build_scene(sim, ctx, col.as_ref().map(|c| &c.0), range, &*keep)?;
+    let scene = build_scene(sim, ctx, col.as_ref().map(|c| &c.0), range, &keep)?;
     let view = arg_str(args, "view").unwrap_or_else(|| default_view(scene.bounds)).to_string();
     let width = args.get("width").and_then(Value::as_u64).unwrap_or(1600) as u32;
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("result").to_string();
@@ -805,7 +893,7 @@ pub fn render(sim: &Sim, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResul
         title: &title,
         subtitle: &format!("{subtitle} · view {view}"),
         range: col.as_ref().map(|_| range),
-        blocks: sim.mesh.blocks.iter().enumerate().filter(|(i, _)| keep(*i)).map(|(i, b)| (b.name.clone(), PALETTE[i % PALETTE.len()])).collect(),
+        blocks: sim.mesh.blocks.iter().enumerate().filter(|(i, _)| (keep.keep)(*i)).map(|(i, b)| (b.name.clone(), PALETTE[i % PALETTE.len()])).collect(),
     };
     let png = ctx.out_path(&format!("{stem}-{}", col.as_ref().map(|c| c.0.title.as_str()).unwrap_or("blocks")), "png");
     render_png(&scene, ctx, &png, &view, width, None, &legend)?;
@@ -823,8 +911,22 @@ pub fn render(sim: &Sim, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResul
         "color_range": col.as_ref().map(|_| [num(range.0), num(range.1)]),
         "colormap": col.as_ref().map(|_| "turbo, 64 bands"),
         "bounds": {"min": scene.bounds.0, "max": scene.bounds.1},
+        "face_sets": face_sets(sim),
     });
     Ok(OpResult { summary, outputs, truncated: false })
+}
+
+/// Sets that `sets` can draw, with their types (hint for zooming in on walls).
+fn face_sets(sim: &Sim) -> Value {
+    Value::Array(
+        sim.mesh
+            .sets
+            .iter()
+            .filter(|s| !s.face_list.is_empty() || s.boundary_range.is_some())
+            .take(60)
+            .map(|s| json!({"name": s.name, "type": s.stype, "faces": s.faces}))
+            .collect(),
+    )
 }
 
 fn describe(sim: &Sim, path: &Path, col: Option<&(Coloring, usize)>) -> (String, String, Option<usize>) {
@@ -847,6 +949,7 @@ pub fn convert_schema() -> Value {
     let mut p = sel_schema();
     p.insert("var".into(), json!({"type": "string", "description": "csv/json/glb: the variable to export (csv/json default: every variable at the chosen location; glb default: colour by block). vtu always writes every variable available at the step."}));
     p.insert("location".into(), json!({"type": "string", "enum": ["node", "cell"], "description": "csv/json without var: export node or cell variables (default node when any exist)."}));
+    p.insert("sets".into(), json!({"type": "array", "items": {"type": "string"}, "description": "Draw only the faces of these sets (patches, side sets, boundary sections, BCs; name or type such as BCWallInviscid / wall) instead of the outer boundary."}));
     json!({"type": "object", "properties": p})
 }
 
@@ -935,13 +1038,13 @@ pub fn convert(sim: &Sim, ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Res
             Ok(OpResult { summary: json!({"to": "vtu", "step": step, "time": sim.times.get(step).map(|t| num(*t)), "nodes": sim.mesh.points.len(), "cells": sim.mesh.ncells(), "arrays": written, "encoding": "ascii", "note": "higher-order cells are written with their corner nodes (linear VTK types)"}), outputs: vec![Output::file(out)], truncated: false })
         }
         "glb" => {
-            let keep = block_filter(sim, args);
+            let keep = pick(sim, args)?;
             let col = coloring_for(sim, ctx, args)?;
             let range = match &col {
-                Some((c, _)) => range_arg(args).map(Ok).unwrap_or_else(|| surface_range(sim, ctx, c, &*keep))?,
+                Some((c, _)) => range_arg(args).map(Ok).unwrap_or_else(|| surface_range(sim, ctx, c, &keep))?,
                 None => (0.0, 1.0),
             };
-            let scene = build_scene(sim, ctx, col.as_ref().map(|c| &c.0), range, &*keep)?;
+            let scene = build_scene(sim, ctx, col.as_ref().map(|c| &c.0), range, &keep)?;
             let out = ctx.out_path(&stem, "glb");
             formats::mesh::write_glb(&scene.meshes, &out)?;
             Ok(OpResult { summary: json!({"to": "glb", "triangles": scene.tris, "parts": scene.meshes.len(), "color_range": col.as_ref().map(|_| [num(range.0), num(range.1)])}), outputs: vec![Output::file(out)], truncated: false })
@@ -1050,6 +1153,7 @@ pub fn diff_schema() -> Value {
     p.insert("tolerance".into(), json!({"type": "number", "default": 0.0, "description": "Absolute difference above which a node/cell counts as changed."}));
     p.insert("view".into(), json!({"type": "string", "enum": ["iso", "top", "front", "right", "bottom", "back", "left"], "description": "Camera for the before/after images."}));
     p.insert("width".into(), json!({"type": "integer", "default": 1600, "description": "Image width in pixels."}));
+    p.insert("sets".into(), json!({"type": "array", "items": {"type": "string"}, "description": "Draw only the faces of these sets (patches, side sets, boundary sections, BCs; name or type such as BCWallInviscid / wall) instead of the outer boundary."}));
     p.insert("images".into(), json!({"type": "boolean", "default": true, "description": "Write before/after PNGs on a shared colour scale and frame."}));
     json!({"type": "object", "properties": p})
 }
@@ -1198,20 +1302,20 @@ pub fn diff(a: &Sim, b: &Sim, ctx: &Ctx, pa: &Path, pb: &Path, args: &Value) -> 
         }
         let ca = coloring_for(a, ctx, &iargs)?;
         let cb = coloring_for(b, ctx, &iargs)?;
-        let keep_a = block_filter(a, args);
-        let keep_b = block_filter(b, args);
+        let keep_a = pick(a, args)?;
+        let keep_b = pick(b, args)?;
         let range = match (&ca, &cb) {
             (Some((x, _)), Some((y, _))) => match range_arg(args) {
                 Some(r) => r,
                 None => {
-                    let (r1, r2) = (surface_range(a, ctx, x, &*keep_a)?, surface_range(b, ctx, y, &*keep_b)?);
+                    let (r1, r2) = (surface_range(a, ctx, x, &keep_a)?, surface_range(b, ctx, y, &keep_b)?);
                     (r1.0.min(r2.0), r1.1.max(r2.1))
                 }
             },
             _ => (0.0, 1.0),
         };
-        let sa = build_scene(a, ctx, ca.as_ref().map(|c| &c.0), range, &*keep_a)?;
-        let sb = build_scene(b, ctx, cb.as_ref().map(|c| &c.0), range, &*keep_b)?;
+        let sa = build_scene(a, ctx, ca.as_ref().map(|c| &c.0), range, &keep_a)?;
+        let sb = build_scene(b, ctx, cb.as_ref().map(|c| &c.0), range, &keep_b)?;
         let frame = (
             [sa.bounds.0[0].min(sb.bounds.0[0]), sa.bounds.0[1].min(sb.bounds.0[1]), sa.bounds.0[2].min(sb.bounds.0[2])],
             [sa.bounds.1[0].max(sb.bounds.1[0]), sa.bounds.1[1].max(sb.bounds.1[1]), sa.bounds.1[2].max(sb.bounds.1[2])],

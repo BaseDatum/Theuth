@@ -102,6 +102,8 @@ pub struct Set {
     pub stype: String,
     /// Index range of this set's faces in `Mesh::boundary` (OpenFOAM patches).
     pub boundary_range: Option<(usize, usize)>,
+    /// Renderable faces of the set: global nodes and the adjacent cell (`u32::MAX` when unknown).
+    pub face_list: Vec<(Vec<u32>, u32)>,
 }
 
 /// Arbitrary polyhedra given by faces (OpenFOAM, CGNS NFACE_n).
@@ -126,6 +128,9 @@ pub struct BFace {
     pub cell: u32,
     pub patch: u32,
 }
+
+/// A surface polygon: global nodes, adjacent cell, and (explicit boundaries) its index in `Mesh::boundary`.
+pub type SurfFace = (Vec<u32>, u32, Option<u32>);
 
 #[derive(Default)]
 pub struct Mesh {
@@ -200,7 +205,18 @@ impl Mesh {
     /// Boundary surface: polygons (global node lists) with the owning cell and, for explicit boundaries (OpenFOAM),
     /// the index into `boundary`.
     /// 3D cells contribute faces seen by exactly one cell; 2D cells contribute themselves; 1D/0D nothing.
-    pub fn surface(&self, ctx: &Ctx, keep_block: &dyn Fn(usize) -> bool) -> Result<Vec<(Vec<u32>, u32, Option<u32>)>, FmtError> {
+    pub fn surface(&self, ctx: &Ctx, keep_block: &dyn Fn(usize) -> bool, only_sets: Option<&[usize]>) -> Result<Vec<SurfFace>, FmtError> {
+        if let Some(sets) = only_sets {
+            let mut out = Vec::new();
+            for &si in sets {
+                let s = &self.sets[si];
+                match (s.boundary_range, &self.boundary) {
+                    (Some((a, z)), Some(b)) => out.extend((a..z).map(|k| (b[k].nodes.clone(), b[k].cell, Some(k as u32)))),
+                    _ => out.extend(s.face_list.iter().map(|(n, c)| (n.clone(), *c, None))),
+                }
+            }
+            return Ok(out);
+        }
         if let Some(b) = &self.boundary {
             return Ok(b
                 .iter()
@@ -292,6 +308,20 @@ pub struct Field {
 
 pub trait Reader {
     fn read(&self, sim: &Sim, var: usize, step: usize, ctx: &Ctx) -> Result<Field, FmtError>;
+    /// Values of set variable `var` (index into `Sim::set_vars`) on set `set` at `step`: one per set entry.
+    fn read_set(&self, _sim: &Sim, _var: usize, _set: usize, _step: usize) -> Result<Vec<f64>, FmtError> {
+        Err(FmtError::Unsupported("set variables".into()))
+    }
+}
+
+/// A variable defined on node sets or side sets (Exodus `vals_nset_var` / `vals_sset_var`).
+#[derive(Clone, Debug)]
+pub struct SetVar {
+    pub name: String,
+    /// "node_set" | "side_set".
+    pub kind: String,
+    /// Set indices (into `Mesh::sets`) where the variable is stored.
+    pub sets: Vec<usize>,
 }
 
 pub struct Sim {
@@ -303,6 +333,7 @@ pub struct Sim {
     pub vars: Vec<Var>,
     /// Scalar global variables over time (Exodus).
     pub globals: Vec<(String, Vec<f64>)>,
+    pub set_vars: Vec<SetVar>,
     pub meta: Value,
     pub reader: Box<dyn Reader>,
 }

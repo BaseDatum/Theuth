@@ -180,10 +180,10 @@ impl<'a> Lex<'a> {
         }
         let raw = &self.b[self.i..end];
         let v: Vec<f64> = match (bin.label, w) {
-            (true, 4) => raw.chunks_exact(4).map(|c| i32::from_le_bytes([c[0], c[1], c[2], c[3]]) as f64).collect(),
-            (true, _) => raw.chunks_exact(8).map(|c| i64::from_le_bytes(c.try_into().unwrap_or([0; 8])) as f64).collect(),
-            (false, 4) => raw.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]) as f64).collect(),
-            (false, _) => raw.chunks_exact(8).map(|c| f64::from_le_bytes(c.try_into().unwrap_or([0; 8]))).collect(),
+            (true, 4) => raw.as_chunks::<4>().0.iter().map(|c| i32::from_le_bytes(*c) as f64).collect(),
+            (true, _) => raw.as_chunks::<8>().0.iter().map(|c| i64::from_le_bytes(*c) as f64).collect(),
+            (false, 4) => raw.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c) as f64).collect(),
+            (false, _) => raw.as_chunks::<8>().0.iter().map(|c| f64::from_le_bytes(*c)).collect(),
         };
         self.i = end;
         self.expect(b')')?;
@@ -431,8 +431,7 @@ pub fn parse(bytes: &[u8]) -> Result<FoamFile, FmtError> {
         "faceList" => None,
         c => class_bin(c),
     };
-    loop {
-        let Some(c) = lx.peek() else { break };
+    while let Some(c) = lx.peek() {
         if c.is_ascii_digit() {
             let t = lx.token().unwrap_or_default();
             let n: usize = t.parse().map_err(|_| perr(format!("bad list count {t:?}")))?;
@@ -560,7 +559,7 @@ pub fn open(path: &Path, ctx: &Ctx) -> Result<Sim, FmtError> {
     }
     let points_f = mesh_file(&pm, "points")?;
     let pts = points_f.lists.first().ok_or_else(|| perr("points: no list"))?;
-    let points: Vec<[f64; 3]> = pts.vals.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
+    let points: Vec<[f64; 3]> = pts.vals.as_chunks::<3>().0.to_vec();
     ctx.check_deadline()?;
     let faces_f = mesh_file(&pm, "faces")?;
     let (face_off, face_nodes): (Vec<usize>, Vec<u32>) = if faces_f.class() == "faceCompactList" || faces_f.lists.len() >= 2 && faces_f.lists[0].sizes.is_empty() {
@@ -651,6 +650,7 @@ pub fn open(path: &Path, ctx: &Ctx) -> Result<Sim, FmtError> {
             faces: n,
             stype: dict_word(d, "type").unwrap_or_default(),
             boundary_range: Some((k0, boundary.len())),
+            face_list: Vec::new(),
         });
     }
     mesh.boundary = Some(boundary);
@@ -740,6 +740,7 @@ pub fn open(path: &Path, ctx: &Ctx) -> Result<Sim, FmtError> {
         step_labels: tdirs.iter().map(|t| t.1.clone()).collect(),
         vars,
         globals: vec![],
+        set_vars: vec![],
         meta,
         reader: Box::new(reader),
     })

@@ -6,7 +6,7 @@ use formats::{Ctx, FmtError};
 use netcdf_reader::{NcAttrValue, NcFile, NcFormat, NcSliceInfo, NcSliceInfoElem};
 use serde_json::{Value, json};
 
-use crate::model::{Block, Field, Loc, Mesh, Reader, Set, Shape, Sim, Var};
+use crate::model::{Block, Field, Loc, Mesh, Reader, Set, SetVar, Shape, Sim, Var};
 
 fn perr(e: impl std::fmt::Display) -> FmtError {
     FmtError::Parse(format!("exodus: {e}"))
@@ -69,6 +69,8 @@ pub struct ExoReader {
     /// Per var: the exodus variable index (1-based) and kind.
     var_src: Vec<(usize, Loc)>,
     old_nodal: bool,
+    /// Per set variable: netCDF variable names aligned with `SetVar::sets`.
+    set_src: Vec<Vec<String>>,
 }
 
 fn dim_size(f: &NcFile, name: &str) -> usize {
@@ -211,6 +213,7 @@ pub fn open(path: &Path, ctx: &Ctx) -> Result<Sim, FmtError> {
         let sides = ints(&f, &format!("side_ss{s}"));
         let mut nodes = Vec::new();
         let mut cells = Vec::with_capacity(elems.len());
+        let mut face_list = Vec::new();
         for (i, &e) in elems.iter().enumerate() {
             let c = (e - 1).max(0) as usize;
             if c >= mesh.ncells() {
@@ -219,14 +222,18 @@ pub fn open(path: &Path, ctx: &Ctx) -> Result<Sim, FmtError> {
             cells.push(c as u32);
             let cn = mesh.cell(c);
             if let Some(loc) = sides.get(i).and_then(|&sd| side_nodes(mesh.shapes[c], sd as usize)) {
-                nodes.extend(loc.iter().filter_map(|&k| cn.get(k).copied()));
+                let f: Vec<u32> = loc.iter().filter_map(|&k| cn.get(k).copied()).collect();
+                nodes.extend_from_slice(&f);
+                if f.len() >= 3 {
+                    face_list.push((f, c as u32));
+                }
             }
         }
         nodes.sort_unstable();
         nodes.dedup();
         let id = ss_ids.get(s - 1).copied().unwrap_or(s as i64);
         let name = ss_names.get(s - 1).filter(|n| !n.is_empty()).cloned().unwrap_or_else(|| format!("sideset_{id}"));
-        mesh.sets.push(Set { name, kind: "side_set".into(), id, nodes, faces: elems.len(), cells, ..Default::default() });
+        mesh.sets.push(Set { name, kind: "side_set".into(), id, nodes, faces: elems.len(), cells, face_list, ..Default::default() });
     }
 
     // Time and variables.
@@ -271,11 +278,40 @@ pub fn open(path: &Path, ctx: &Ctx) -> Result<Sim, FmtError> {
         "has_node_num_map": has_var(&f, "node_num_map"),
         "has_elem_num_map": has_var(&f, "elem_num_map"),
     });
-    let reader = ExoReader { file: f, blocks, var_src, old_nodal };
-    Ok(Sim { format: "exodus", mesh, step_labels: times.iter().map(|t| format!("t={t}")).collect(), times, vars, globals, meta, reader: Box::new(reader) })
+    // Node-set and side-set variables: (name, kind, sets where stored) and their netCDF names.
+    let mut set_vars = Vec::new();
+    let mut set_src = Vec::new();
+    let nns = dim_size(&f, "num_node_sets");
+    for (kind, names_v, prefix, short, set_base) in [("node_set", "name_nset_var", "vals_nset_var", "ns", 0usize), ("side_set", "name_sset_var", "vals_sset_var", "ss", nns)] {
+        for (j, n) in names(&f, names_v).into_iter().enumerate() {
+            let mut sets = Vec::new();
+            let mut src = Vec::new();
+            let count = if kind == "node_set" { nns } else { dim_size(&f, "num_side_sets") };
+            for i in 1..=count {
+                let v = format!("{prefix}{}{short}{i}", j + 1);
+                if has_var(&f, &v) {
+                    sets.push(set_base + i - 1);
+                    src.push(v);
+                }
+            }
+            set_vars.push(SetVar { name: n, kind: kind.into(), sets });
+            set_src.push(src);
+        }
+    }
+    let reader = ExoReader { file: f, blocks, var_src, old_nodal, set_src };
+    Ok(Sim { format: "exodus", mesh, step_labels: times.iter().map(|t| format!("t={t}")).collect(), times, vars, globals, set_vars, meta, reader: Box::new(reader) })
 }
 
 impl Reader for ExoReader {
+    fn read_set(&self, sim: &Sim, var: usize, set: usize, step: usize) -> Result<Vec<f64>, FmtError> {
+        let sv = &sim.set_vars[var];
+        let k = sv.sets.iter().position(|&s| s == set).ok_or_else(|| {
+            FmtError::Args(format!("set variable {} is not stored on set {}", sv.name, sim.mesh.sets.get(set).map(|s| s.name.as_str()).unwrap_or("?")))
+        })?;
+        let name = &self.set_src[var][k];
+        Ok(self.file.read_variable_slice_as_f64(name, &slice_step(step, 2)).map_err(perr)?.iter().copied().collect())
+    }
+
     fn read(&self, sim: &Sim, var: usize, step: usize, ctx: &Ctx) -> Result<Field, FmtError> {
         let (j, loc) = self.var_src[var];
         let f = &self.file;
