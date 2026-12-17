@@ -1,9 +1,11 @@
-//! Point-cloud formats for theuth: LAS/LAZ, E57, PLY and PCD.
+//! Point-cloud formats for theuth: LAS/LAZ, COPC, E57, PLY and PCD.
 //!
 //! Every reader streams fixed-size chunks into a uniform point model (`model::P`), so inspect, query,
 //! render, convert and diff work the same for each format and never hold a whole cloud in memory
-//! (except PLY, whose parser materialises the vertex payload; it is capped).
+//! (except PLY, whose parser materialises the vertex payload; it is capped). COPC reads only the octree
+//! nodes an op needs.
 
+mod copc;
 mod model;
 mod ops;
 
@@ -13,7 +15,7 @@ use serde_json::{json, Value};
 use std::path::Path;
 
 const OPS: &[Op] = &[Op::Inspect, Op::Query, Op::Render, Op::Convert, Op::Diff];
-const TARGETS: &[&str] = &["las", "laz", "csv"];
+const TARGETS: &[&str] = &["las", "laz", "copc", "csv"];
 
 static LAS: FormatInfo = FormatInfo {
     id: "las",
@@ -21,6 +23,16 @@ static LAS: FormatInfo = FormatInfo {
     family: "pointcloud",
     extensions: &["las", "laz"],
     used_for: "Airborne/mobile LiDAR and photogrammetry point clouds: classification, returns, intensity, RGB, GPS time, CRS in VLRs",
+    ops: OPS,
+    convert_to: TARGETS,
+};
+
+static COPC: FormatInfo = FormatInfo {
+    id: "copc",
+    name: "COPC (Cloud Optimized Point Cloud, .copc.laz)",
+    family: "pointcloud",
+    extensions: &["laz"],
+    used_for: "Huge LiDAR clouds as LAZ with an octree: render reads only the levels a point budget needs, spatial queries only intersecting nodes",
     ops: OPS,
     convert_to: TARGETS,
 };
@@ -60,9 +72,9 @@ struct PointCloudFormat {
     info: &'static FormatInfo,
 }
 
-/// Register LAS/LAZ, E57, PLY and PCD.
+/// Register LAS/LAZ, COPC, E57, PLY and PCD.
 pub fn register(reg: &mut Registry) {
-    for (kind, info) in [(Kind::Las, &LAS), (Kind::E57, &E57), (Kind::Ply, &PLY), (Kind::Pcd, &PCD)] {
+    for (kind, info) in [(Kind::Las, &LAS), (Kind::Copc, &COPC), (Kind::E57, &E57), (Kind::Ply, &PLY), (Kind::Pcd, &PCD)] {
         reg.add(Box::new(PointCloudFormat { kind, info }));
     }
 }
@@ -148,8 +160,18 @@ impl Format for PointCloudFormat {
     fn sniff(&self, path: &Path, head: &[u8]) -> u8 {
         let by_ext = ext_is(path, self.info.extensions);
         let s = match self.kind {
+            // A COPC file is valid LAZ too; the COPC format claims it with a higher score.
             Kind::Las => {
-                if head.starts_with(b"LASF") {
+                if copc::is_copc(head) {
+                    80
+                } else if head.starts_with(b"LASF") {
+                    100
+                } else {
+                    0
+                }
+            }
+            Kind::Copc => {
+                if copc::is_copc(head) {
                     100
                 } else {
                     0
@@ -214,11 +236,13 @@ impl Format for PointCloudFormat {
             }),
             Op::Convert => json!({
                 "type": "object",
-                "description": "Targets: las, laz (LAS sources are copied losslessly with header, VLRs/CRS and extra bytes; others get a LAS 1.2 header, or 1.4 when classes > 31), csv",
+                "description": "Targets: las, laz (LAS/COPC sources are copied losslessly with header, VLRs/CRS and extra bytes; others get a LAS 1.2 header, or 1.4 when classes > 31), copc (LAS 1.4 point format 6/7 octree built in bounded memory, temp-file spill above 4M points; LAS flags and WKT CRS kept, extra bytes dropped), csv",
                 "properties": {
                     "filter": filter_schema(),
                     "max_points": {"type": "integer", "minimum": 1, "description": "Decimate to about this many points (uniform stride). csv default 1000000; las/laz default all"},
                     "columns": {"type": "array", "items": {"type": "string"}, "description": "csv columns (default all present)"},
+                    "copc_leaf_points": {"type": "integer", "minimum": 10, "default": 100000, "description": "copc: target points per leaf node; sets the octree depth"},
+                    "copc_memory_points": {"type": "integer", "minimum": 0, "default": 4000000, "description": "copc: above this many points, octree tiles are spilled to temp files to bound memory"},
                     "out": {"type": "string", "description": "Output path (default: <stem>.<to> in the output directory)"}
                 },
                 "additionalProperties": false
@@ -267,6 +291,9 @@ impl Format for PointCloudFormat {
 
 fn detect_kind(path: &Path) -> Option<Kind> {
     let head = formats::read_head(path).ok()?;
+    if copc::is_copc(&head) {
+        return Some(Kind::Copc);
+    }
     if head.starts_with(b"LASF") {
         return Some(Kind::Las);
     }

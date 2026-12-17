@@ -278,7 +278,7 @@ pub fn stats_pass(cloud: &Cloud, ctx: &Ctx, filter: &Filter, max_points: u64) ->
     let mut st = Stats::new(&cloud.schema);
     let mut seen = 0u64;
     let mut complete = true;
-    model::scan(cloud, ctx, &mut |pts| {
+    scan_filtered(cloud, ctx, filter, &mut |pts| {
         for p in pts {
             if filter.matches(p) {
                 st.add(p);
@@ -411,6 +411,22 @@ impl Filter {
             || f.z != (f64::NEG_INFINITY, f64::INFINITY)
             || f.intensity != (f64::NEG_INFINITY, f64::INFINITY);
         Ok(f)
+    }
+
+    /// The axis-aligned box every matching point lies in (bbox, polygon extent, z range), if limited.
+    pub fn region(&self) -> Option<[f64; 6]> {
+        let inf = f64::INFINITY;
+        let mut r = [-inf, -inf, self.z.0, inf, inf, self.z.1];
+        if let Some(b) = &self.bbox {
+            for k in 0..3 {
+                r[k] = r[k].max(b[k]);
+                r[k + 3] = r[k + 3].min(b[k + 3]);
+            }
+        }
+        if let Some((_, bb)) = &self.polygon {
+            r = [r[0].max(bb[0]), r[1].max(bb[1]), r[2], r[3].min(bb[2]), r[4].min(bb[3]), r[5]];
+        }
+        r.iter().any(|v| v.is_finite()).then_some(r)
     }
 
     pub fn is_active(&self) -> bool {
@@ -577,13 +593,63 @@ pub struct LasSink {
     w: las::Writer<std::io::BufWriter<std::fs::File>>,
     intensity_scale: f64,
     pub written: u64,
-    extended: bool,
 }
 
 /// Power-of-ten scale that keeps `extent` well inside the i32 range.
-fn pick_scale(extent: f64) -> f64 {
+pub fn pick_scale(extent: f64) -> f64 {
     let s = 10f64.powf((extent.max(1e-9) / 1e9).log10().ceil());
     s.clamp(1e-9, 0.01)
+}
+
+/// Multiplier taking the source's intensity into LAS u16 counts.
+pub fn intensity_scale(schema: &Schema, st: &Stats) -> f64 {
+    let imax = st.acc("intensity").map(|a| a.max).unwrap_or(0.0);
+    if !schema.intensity {
+        0.0
+    } else if schema.intensity_normalized || (imax > 0.0 && imax <= 1.0) {
+        65535.0
+    } else if imax > 65535.0 {
+        65535.0 / imax
+    } else {
+        1.0
+    }
+}
+
+/// A LAS point for `fmt` from the uniform model.
+pub fn to_las_point(p: &P, intensity_scale: f64, fmt: &las::point::Format) -> Result<las::Point, FmtError> {
+    use model::flag;
+    let (class, overlap) = match p.class {
+        12 => (1, true),
+        c if !fmt.is_extended && c > 31 => (1, false),
+        c => (c, p.flags & flag::OVERLAP != 0),
+    };
+    let f = |bit: u8| p.flags & bit != 0;
+    Ok(las::Point {
+        x: p.x,
+        y: p.y,
+        z: p.z,
+        intensity: (p.intensity as f64 * intensity_scale).round().clamp(0.0, 65535.0) as u16,
+        return_number: p.ret,
+        number_of_returns: p.nret,
+        classification: las::point::Classification::new(class).map_err(perr)?,
+        is_overlap: overlap,
+        is_synthetic: f(flag::SYNTHETIC),
+        is_key_point: f(flag::KEY_POINT),
+        is_withheld: f(flag::WITHHELD),
+        is_edge_of_flight_line: f(flag::EDGE),
+        scan_direction: if f(flag::LEFT_TO_RIGHT) {
+            las::point::ScanDirection::LeftToRight
+        } else {
+            las::point::ScanDirection::RightToLeft
+        },
+        user_data: p.user,
+        scan_angle: p.angle,
+        point_source_id: p.src,
+        // The writer rejects attributes the point format lacks.
+        gps_time: fmt.has_gps_time.then_some(p.gps),
+        color: fmt.has_color.then(|| las::Color::new(p.rgb[0], p.rgb[1], p.rgb[2])),
+        ..las::Point::default()
+    })
 }
 
 impl LasSink {
@@ -609,49 +675,12 @@ impl LasSink {
         b.system_identifier = format!("converted from {}", kind.id());
         let header = b.into_header().map_err(perr)?;
         let w = las::Writer::from_path(path, header).map_err(perr)?;
-        let imax = st.acc("intensity").map(|a| a.max).unwrap_or(0.0);
-        let intensity_scale = if !schema.intensity {
-            0.0
-        } else if schema.intensity_normalized || (imax > 0.0 && imax <= 1.0) {
-            65535.0
-        } else if imax > 65535.0 {
-            65535.0 / imax
-        } else {
-            1.0
-        };
-        Ok(LasSink { w, intensity_scale, written: 0, extended })
+        Ok(LasSink { w, intensity_scale: intensity_scale(schema, st), written: 0 })
     }
 
     pub fn push(&mut self, p: &P) -> Result<(), FmtError> {
-        let (class, overlap) = match p.class {
-            12 => (1, true),
-            c if !self.extended && c > 31 => (1, false),
-            c => (c, false),
-        };
-        let pt = las::Point {
-            x: p.x,
-            y: p.y,
-            z: p.z,
-            intensity: (p.intensity as f64 * self.intensity_scale).round().clamp(0.0, 65535.0) as u16,
-            return_number: p.ret,
-            number_of_returns: p.nret,
-            classification: las::point::Classification::new(class).map_err(perr)?,
-            is_overlap: overlap,
-            user_data: p.user,
-            scan_angle: p.angle,
-            point_source_id: p.src,
-            gps_time: Some(p.gps),
-            color: Some(las::Color::new(p.rgb[0], p.rgb[1], p.rgb[2])),
-            ..las::Point::default()
-        };
-        // The writer rejects attributes the point format lacks.
         let fmt = *self.w.header().point_format();
-        let pt = las::Point {
-            gps_time: if fmt.has_gps_time { pt.gps_time } else { None },
-            color: if fmt.has_color { pt.color } else { None },
-            ..pt
-        };
-        self.w.write_point(pt).map_err(perr)?;
+        self.w.write_point(to_las_point(p, self.intensity_scale, &fmt)?).map_err(perr)?;
         self.written += 1;
         Ok(())
     }
@@ -663,12 +692,16 @@ impl LasSink {
 }
 
 /// Write the filtered (and optionally strided) points of `cloud` to `out` as LAS/LAZ.
-/// LAS sources are copied record-for-record with their own header (VLRs, CRS, point format, extra bytes).
+/// LAS sources are copied record-for-record with their own header (VLRs, CRS, point format, extra bytes);
+/// a COPC source's octree VLRs are dropped since the copy is a plain LAS/LAZ.
 pub fn write_las(cloud: &Cloud, ctx: &Ctx, filter: &Filter, out: &Path, stride: u64) -> Result<u64, FmtError> {
     let stride = stride.max(1);
     let mut k = 0u64;
-    if cloud.kind == Kind::Las {
-        let header = las::Reader::from_path(&cloud.path).map_err(perr)?.header().clone();
+    if matches!(cloud.kind, Kind::Las | Kind::Copc) {
+        let mut b = las::Builder::from(las::Reader::from_path(&cloud.path).map_err(perr)?.header().clone());
+        b.vlrs.retain(|v| v.user_id != "copc");
+        b.evlrs.retain(|v| v.user_id != "copc");
+        let header = b.into_header().map_err(perr)?;
         let mut w = las::Writer::from_path(out, header).map_err(perr)?;
         let mut n = 0u64;
         model::scan_las(&cloud.path, ctx, &mut |pts, raw| {
@@ -688,7 +721,7 @@ pub fn write_las(cloud: &Cloud, ctx: &Ctx, filter: &Filter, out: &Path, stride: 
     }
     let (st, _) = stats_pass(cloud, ctx, filter, u64::MAX)?;
     let mut sink = LasSink::create(out, cloud.kind, &cloud.schema, &st)?;
-    model::scan(cloud, ctx, &mut |pts| {
+    scan_filtered(cloud, ctx, filter, &mut |pts| {
         for p in pts {
             if filter.matches(p) {
                 if k.is_multiple_of(stride) {
@@ -700,6 +733,22 @@ pub fn write_las(cloud: &Cloud, ctx: &Ctx, filter: &Filter, out: &Path, stride: 
         Ok(true)
     })?;
     sink.finish()
+}
+
+/// Stream `cloud`; COPC sources read only the octree nodes intersecting the filter's region.
+/// Returns COPC node usage (`nodes_read`, `nodes_total`) when the source is COPC.
+pub fn scan_filtered(
+    cloud: &Cloud,
+    ctx: &Ctx,
+    filter: &Filter,
+    f: &mut dyn FnMut(&[P]) -> Result<bool, FmtError>,
+) -> Result<Option<Value>, FmtError> {
+    if cloud.kind == Kind::Copc {
+        let (read, total) = crate::copc::scan(&cloud.path, ctx, None, filter.region(), f)?;
+        return Ok(Some(json!({"nodes_read": read, "nodes_total": total})));
+    }
+    model::scan(cloud, ctx, f)?;
+    Ok(None)
 }
 
 fn out_file(ctx: &Ctx, args: &Value, stem: &str, ext: &str) -> PathBuf {
@@ -784,7 +833,7 @@ pub fn query(kind: Kind, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResul
     };
     let show = ctx.max_rows as u64;
     let csv_path = ctx.out_path(&format!("{stem}-{mode}"), "csv");
-    model::scan(&cloud, ctx, &mut |pts| {
+    let copc_nodes = scan_filtered(&cloud, ctx, &filter, &mut |pts| {
         for p in pts {
             if !filter.matches(p) {
                 continue;
@@ -817,6 +866,9 @@ pub fn query(kind: Kind, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResul
     s.insert("filter_active".into(), json!(filter.is_active()));
     s.insert("total_points".into(), json!(cloud.count));
     s.insert("matched".into(), json!(st.n));
+    if let Some(n) = copc_nodes {
+        s.insert("copc_nodes".into(), n);
+    }
     s.insert("stats".into(), st.json(ctx.max_rows));
     s.insert("columns".into(), json!(cols));
     if mode == "points" {
@@ -850,7 +902,7 @@ pub fn query(kind: Kind, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResul
             "las" | "laz" => write_las(&cloud, ctx, &filter, &p, 1)?,
             "csv" => {
                 let mut c = CsvSink::create(&p, &cols)?;
-                model::scan(&cloud, ctx, &mut |pts| {
+                scan_filtered(&cloud, ctx, &filter, &mut |pts| {
                     for q in pts.iter().filter(|q| filter.matches(q)) {
                         c.push(q)?;
                     }
@@ -874,7 +926,9 @@ pub fn convert(kind: Kind, ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Re
     let filter = Filter::parse(args)?;
     let to = to.trim_start_matches('.').to_ascii_lowercase();
     let stem = stem_of(path);
-    let out = out_file(ctx, args, &stem, &to);
+    let stem = stem.strip_suffix(".copc").unwrap_or(&stem);
+    let ext = if to == "copc" { "copc.laz" } else { to.as_str() };
+    let out = out_file(ctx, args, stem, ext);
     if out.canonicalize().ok().is_some_and(|o| Some(o) == path.canonicalize().ok()) {
         return Err(FmtError::Args("output path equals the input".into()));
     }
@@ -882,6 +936,16 @@ pub fn convert(kind: Kind, ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Re
     let max = arg_u64(args, "max_points");
     let stride_for = |cap: u64| cloud.count.div_ceil(cap.max(1)).max(1);
     let n = match to.as_str() {
+        "copc" => {
+            let leaf = arg_u64(args, "copc_leaf_points").unwrap_or(crate::copc::LEAF_POINTS).max(10);
+            let mem = arg_u64(args, "copc_memory_points").unwrap_or(crate::copc::MEM_POINTS);
+            let mut summary = crate::copc::write(&cloud, ctx, &filter, &out, leaf, mem)?;
+            let n = summary["points"].as_u64().unwrap_or(0);
+            if let Value::Object(m) = summary.take() {
+                s.insert("copc".into(), Value::Object(m));
+            }
+            n
+        }
         "las" | "laz" => {
             let stride = max.map(stride_for).unwrap_or(1);
             s.insert("stride".into(), json!(stride));
@@ -894,7 +958,7 @@ pub fn convert(kind: Kind, ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Re
             let cols = select_columns(&cloud.schema, args)?;
             let mut c = CsvSink::create(&out, &cols)?;
             let mut k = 0u64;
-            model::scan(&cloud, ctx, &mut |pts| {
+            scan_filtered(&cloud, ctx, &filter, &mut |pts| {
                 for p in pts.iter().filter(|p| filter.matches(p)) {
                     if k.is_multiple_of(stride) && c.rows < cap {
                         c.push(p)?;
@@ -906,7 +970,7 @@ pub fn convert(kind: Kind, ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Re
             s.insert("sampled".into(), json!(stride > 1));
             c.finish()?
         }
-        o => return Err(FmtError::Unsupported(format!("convert {} -> {o}: targets are las, laz, csv", kind.id()))),
+        o => return Err(FmtError::Unsupported(format!("convert {} -> {o}: targets are las, laz, copc, csv", kind.id()))),
     };
     s.insert("from".into(), json!(kind.id()));
     s.insert("to".into(), json!(to));
@@ -1013,12 +1077,21 @@ pub fn colors(sample: &[P], by: ColorBy, range: (f64, f64)) -> Vec<[u8; 3]> {
     }
 }
 
-/// Stream `cloud`, keep every `stride`-th matching point.
-pub fn decimate(cloud: &Cloud, ctx: &Ctx, filter: &Filter, max_points: u64) -> Result<(Vec<P>, u64), FmtError> {
-    let stride = cloud.count.div_ceil(max_points.max(1)).max(1);
-    let mut out = Vec::with_capacity((cloud.count / stride).min(max_points) as usize + 1);
+/// Stream `cloud`, keep every `stride`-th matching point. COPC sources instead read only the octree levels
+/// (and, with a spatial filter, only the nodes) needed for `max_points`; the third value describes that choice.
+pub fn decimate(cloud: &Cloud, ctx: &Ctx, filter: &Filter, max_points: u64) -> Result<(Vec<P>, u64, Option<Value>), FmtError> {
+    let max_points = max_points.max(1);
+    let region = filter.region();
+    let (level, candidates, lod) = if cloud.kind == Kind::Copc {
+        let plan = crate::copc::plan_lod(&cloud.path, region, max_points)?;
+        (Some(plan.max_level), plan.points, Some(plan.json()))
+    } else {
+        (None, cloud.count, None)
+    };
+    let stride = candidates.div_ceil(max_points).max(1);
+    let mut out = Vec::with_capacity((candidates / stride).min(max_points) as usize + 1);
     let mut k = 0u64;
-    model::scan(cloud, ctx, &mut |pts| {
+    let mut keep = |pts: &[P]| {
         for p in pts.iter().filter(|p| filter.matches(p)) {
             if k.is_multiple_of(stride) {
                 out.push(*p);
@@ -1026,8 +1099,13 @@ pub fn decimate(cloud: &Cloud, ctx: &Ctx, filter: &Filter, max_points: u64) -> R
             k += 1;
         }
         Ok(true)
-    })?;
-    Ok((out, stride))
+    };
+    if cloud.kind == Kind::Copc {
+        crate::copc::scan(&cloud.path, ctx, level, region, &mut keep)?;
+    } else {
+        model::scan(cloud, ctx, &mut keep)?;
+    }
+    Ok((out, stride, lod))
 }
 
 pub struct View<'a> {
@@ -1068,7 +1146,7 @@ fn resolve_up(cloud: &Cloud, args: &Value, lo: [f64; 3], hi: [f64; 3]) -> Result
         o => return Err(FmtError::Args(format!("up_axis `{o}`: expected z | y | auto"))),
     }
     match cloud.kind {
-        Kind::Las => return Ok((false, "z (LAS is Z-up)")),
+        Kind::Las | Kind::Copc => return Ok((false, "z (LAS is Z-up)")),
         Kind::E57 => {
             let posed = cloud.info["scans"].as_array().is_some_and(|s| s.iter().any(|s| !s["pose"].is_null()));
             if posed {
@@ -1167,7 +1245,7 @@ pub fn render(kind: Kind, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResu
     let views = parse_views(args, &["top", "iso"])?;
     let width = arg_u64(args, "width").unwrap_or(DEFAULT_WIDTH as u64).clamp(200, 8000) as u32;
     let max_points = arg_u64(args, "max_points").unwrap_or(DEFAULT_RENDER_POINTS).clamp(1, 20_000_000);
-    let (mut sample, stride) = decimate(&cloud, ctx, &filter, max_points)?;
+    let (mut sample, stride, lod) = decimate(&cloud, ctx, &filter, max_points)?;
     if sample.is_empty() {
         return Err(FmtError::Args("no points to render (empty cloud or filter matched nothing)".into()));
     }
@@ -1189,6 +1267,7 @@ pub fn render(kind: Kind, ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResu
         "legend": legend(&sample, by, range),
         "extent": bounds_json(lo, hi),
         "up_axis": up_reason,
+        "copc_lod": lod,
         "views": views,
         "width": width,
     });
@@ -1375,7 +1454,7 @@ pub fn diff(kind: Kind, kind_b: Kind, ctx: &Ctx, a: &Path, b: &Path, args: &Valu
             let stride = cloud.count.div_ceil(max_points).max(1);
             let mut k = 0u64;
             let mut sample = Vec::new();
-            model::scan(cloud, ctx, &mut |pts| {
+            scan_filtered(cloud, ctx, &filter, &mut |pts| {
                 for p in pts.iter().filter(|p| filter.matches(p)) {
                     if let Some(i) = g.idx(p) {
                         if which == 0 {
