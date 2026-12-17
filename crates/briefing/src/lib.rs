@@ -2,7 +2,17 @@
 //! the attention queue. The [`BRIEFING_ACTOR`] actor ([`Briefing`]) owns every briefing; Rust
 //! callers (talk, channel crates) use the messages below, clients the `briefing_*` RPCs
 //! ([`rpc_module`]). Both go through the same [`engine::Engine`].
+//!
+//! Tests and lane 5's e2e build an engine without the runtime: [`engine::Engine::new`] over
+//! [`engine::Deps`] (an injected [`ports::AttentionSource`], [`ports::ActionSink`],
+//! [`ports::Clock`] and [`ports::AnswerClassifier`]), or the actor via [`Briefing::new`].
 
+pub mod classify;
+pub mod engine;
+pub mod live;
+pub mod ports;
+pub mod script;
+pub mod store;
 pub mod wire;
 
 mod rpc;
@@ -10,10 +20,13 @@ mod rpc;
 pub use rpc::rpc_module;
 pub use wire::*;
 
+use engine::{Deps, Engine};
 use kameo::Actor;
+use kameo::actor::Spawn as _;
 use kameo::message::{Context, Message};
 use runtime::Runtime;
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
 /// Registry name of the [`Briefing`] actor.
 pub const BRIEFING_ACTOR: &str = "briefing";
@@ -43,7 +56,8 @@ pub struct BriefingConfig {
     pub overview_words: u32,
     /// Per-item word budget.
     pub item_words: u32,
-    /// Below this classifier margin the answer is read back first.
+    /// Below this classifier margin the answer is read back first (0.35 until calibrated on
+    /// the first 50 labelled answers).
     pub readback_threshold: f32,
     /// Reversible actions are held this long so "undo" is a true revert.
     pub undo_ms: u64,
@@ -93,7 +107,7 @@ pub struct Undo {
     pub id: BriefingId,
 }
 
-/// `ask` → [`BriefingState`]: pause (resumable for `briefing.resume_ms`).
+/// `ask` → [`BriefingState`]: pause (resumable for `briefing.resume_ms`); commits the held action.
 #[derive(Clone, Debug)]
 pub struct Stop {
     /// The briefing.
@@ -123,103 +137,121 @@ pub struct Log {
     pub id: BriefingId,
 }
 
+/// `tell` (internal): commit held actions whose undo window passed.
+#[derive(Clone, Copy, Debug)]
+pub struct Tick;
+
 /// The [`BRIEFING_ACTOR`] actor.
 #[derive(Actor)]
 pub struct Briefing {
+    engine: Engine,
     rt: Option<Runtime>,
 }
 
 impl Briefing {
-    fn fake_step(&self, id: BriefingId, surface: BriefingSurface) -> BriefingStep {
-        let utterance = BriefingUtterance {
-            seq: 0,
-            kind: UtteranceKind::Overview,
-            item: None,
-            sentences: vec![BriefingSentence {
-                text: "Nothing needs you right now.".into(),
-                refs: vec![],
-                item: None,
-            }],
-            earcon: None,
-            expects_answer: false,
-            labels: vec![],
-            words: 5,
-            polished: false,
-        };
-        let _ = &self.rt;
-        BriefingStep {
-            state: BriefingState {
-                id,
-                surface,
-                status: BriefingStatus::Done,
-                started_ms: 0,
-                cursor: 0,
-                items: vec![],
-                said: vec![utterance.clone()],
-                heard: vec![],
-                undo_until_ms: None,
-                recap: None,
-                push_to_talk: false,
-            },
-            say: vec![utterance],
-            list: vec![],
+    /// An actor over `deps`; `rt` publishes [`BriefingEvent`]s when set.
+    #[must_use]
+    pub fn new(cfg: BriefingConfig, deps: Deps, rt: Option<Runtime>) -> Self {
+        Self {
+            engine: Engine::new(cfg, deps),
+            rt,
+        }
+    }
+
+    async fn after(&mut self, ctx: &Context<Self, impl kameo::reply::Reply>) {
+        let events = self.engine.drain_events();
+        if let Some(rt) = &self.rt {
+            for e in events {
+                rt.publish(e).await;
+            }
+        }
+        if let Some(deadline) = self.engine.next_deadline() {
+            let me = ctx.actor_ref().clone();
+            let now = ports::SystemClock.now_ms();
+            let wait = std::time::Duration::from_millis(deadline.saturating_sub(now) + 50);
+            tokio::spawn(async move {
+                tokio::time::sleep(wait).await;
+                let _ = me.tell(Tick).await;
+            });
         }
     }
 }
 
+use ports::Clock as _;
+
 impl Message<Start> for Briefing {
     type Reply = Result<BriefingStep, String>;
-    async fn handle(&mut self, m: Start, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
-        Ok(self.fake_step(BriefingId::new(), m.0.surface))
+    async fn handle(&mut self, m: Start, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        let r = self.engine.start(m.0).await;
+        self.after(ctx).await;
+        r
     }
 }
 
 impl Message<Next> for Briefing {
     type Reply = Result<BriefingStep, String>;
-    async fn handle(&mut self, m: Next, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
-        Ok(self.fake_step(m.id, BriefingSurface::Test))
+    async fn handle(&mut self, m: Next, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        let r = self.engine.next(&m.id).await;
+        self.after(ctx).await;
+        r
     }
 }
 
 impl Message<Answer> for Briefing {
     type Reply = Result<BriefingStep, String>;
-    async fn handle(&mut self, m: Answer, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
-        Ok(self.fake_step(m.0.briefing, BriefingSurface::Test))
+    async fn handle(&mut self, m: Answer, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        let r = self.engine.answer(m.0).await;
+        self.after(ctx).await;
+        r
     }
 }
 
 impl Message<Undo> for Briefing {
     type Reply = Result<BriefingStep, String>;
-    async fn handle(&mut self, m: Undo, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
-        Ok(self.fake_step(m.id, BriefingSurface::Test))
+    async fn handle(&mut self, m: Undo, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        let r = self.engine.undo(&m.id).await;
+        self.after(ctx).await;
+        r
     }
 }
 
 impl Message<Stop> for Briefing {
     type Reply = Result<BriefingState, String>;
-    async fn handle(&mut self, m: Stop, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
-        Ok(self.fake_step(m.id, BriefingSurface::Test).state)
+    async fn handle(&mut self, m: Stop, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        let r = self.engine.stop(&m.id).await;
+        self.after(ctx).await;
+        r
     }
 }
 
 impl Message<State> for Briefing {
     type Reply = Result<Option<BriefingState>, String>;
-    async fn handle(&mut self, _: State, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
-        Ok(None)
+    async fn handle(&mut self, m: State, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        Ok(self.engine.state(m.id.as_ref()))
     }
 }
 
 impl Message<Heard> for Briefing {
     type Reply = Result<(), String>;
-    async fn handle(&mut self, _: Heard, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
-        Ok(())
+    async fn handle(&mut self, m: Heard, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        let r = self.engine.heard(&m.id, m.seq);
+        self.after(ctx).await;
+        r
     }
 }
 
 impl Message<Log> for Briefing {
     type Reply = Result<Vec<BriefingLogRow>, String>;
-    async fn handle(&mut self, _: Log, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
-        Ok(vec![])
+    async fn handle(&mut self, m: Log, _: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        self.engine.log(&m.id).await
+    }
+}
+
+impl Message<Tick> for Briefing {
+    type Reply = ();
+    async fn handle(&mut self, _: Tick, ctx: &mut Context<Self, Self::Reply>) -> Self::Reply {
+        self.engine.tick().await;
+        self.after(ctx).await;
     }
 }
 
@@ -229,7 +261,9 @@ pub async fn declare_wire(rt: &Runtime) -> anyhow::Result<()> {
     rt.register_wire_event::<BriefingEvent>().await
 }
 
-/// The plugin: registers [`Briefing`] as [`BRIEFING_ACTOR`] when `briefing.enabled`.
+/// The plugin: registers [`Briefing`] as [`BRIEFING_ACTOR`] when `briefing.enabled`, over the
+/// live attention view and action paths, the decision model (keywords when not installed)
+/// and the roster sqlite.
 pub struct BriefingPlugin;
 
 #[async_trait::async_trait]
@@ -252,9 +286,26 @@ impl runtime::Plugin for BriefingPlugin {
             tracing::info!("briefing disabled by config");
             return Ok(());
         }
-        let actor = <Briefing as kameo::actor::Spawn>::spawn(Briefing {
-            rt: Some(rt.clone()),
-        });
+        let store: Arc<dyn ports::BriefingStore> =
+            match store::SqliteStore::open(&rt.data_dir.join(roster::DB)).await {
+                Ok(s) => Arc::new(s),
+                Err(e) => {
+                    tracing::warn!("briefing: store unavailable, keeping briefings in memory: {e:#}");
+                    Arc::new(ports::MemoryStore::default())
+                }
+            };
+        let classifier = classify::WithFallback::open(rt);
+        tracing::info!(classifier = %ports::AnswerClassifier::name(&classifier), "briefing ready");
+        let deps = Deps {
+            source: Arc::new(live::LiveSource),
+            sink: Arc::new(live::LiveSink),
+            clock: Arc::new(ports::SystemClock),
+            classifier: Arc::new(classifier),
+            // D8 polish is off by default; no title-model polisher is wired in this build.
+            polisher: None,
+            store,
+        };
+        let actor = Briefing::spawn(Briefing::new(cfg, deps, Some(rt.clone())));
         actor.register(BRIEFING_ACTOR)?;
         Ok(())
     }
