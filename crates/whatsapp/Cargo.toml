@@ -30,6 +30,8 @@ secrets = { workspace = true }
 surface = { workspace = true }
 link = { workspace = true }
 voice = { workspace = true }
+# 248 §5.4: "brief me" voice-note briefings (clause parser + engine messages).
+briefing = { workspace = true }
 roster = { workspace = true }
 tasks = { workspace = true }
 mesh = { workspace = true }

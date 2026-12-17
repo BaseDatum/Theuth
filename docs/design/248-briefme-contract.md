@@ -300,3 +300,21 @@ See `248-briefme-lanes/README.md`.
 - Push-to-talk = `state.push_to_talk` or a device-sink talk without AEC: VAD onsets pass only while the key is held (its text/close follow). The voice key does not *start* a briefing (it is the island's dictation key); it only drives push-to-talk while one runs. Brief me starts from the Inbox header button or by saying it in a talk.
 - Desktop start flow (`lib/briefing-talk.ts`): talk on (existing talk's session, else a draft) → `briefing_start({surface: desktop, aec, talk})` → `talk_set_responder`.
 - Client: `lib/briefing.ts` (types mirror §2 until bindings, RPCs, store, `useBriefing`); topic `briefing.events@1`. Panel: `components/briefing/BriefingPanel.tsx` (+ `BriefingDock`, `model.ts`); fixture `src/dev/briefing-fixture.html?theme=dark&hover=3.1`.
+
+### Lane 4 — channels (as built)
+
+- `crates/briefing/src/clauses.rs` (lane 4's one file; `pub mod clauses;` in `lib.rs`): `parse(text, max) → Reply
+  {BriefMe, Undo, Stop, Clauses(Vec<Clause{n,text}>), All, Unclear}` (digits, `#2`, words to twenty, ordinals; a number
+  opens a clause at the start, after punctuation / "and" / "then", or mid-speech when on the list, unused, the clause
+  before has words and the word before does not take a number — "use 2 threads" stays text); "allow all" → `ONE_BY_ONE`.
+  The shared channel driver: `trait Briefer` (+ `ActorBriefer` over `Start/Answer/Undo/Stop`), `ChannelBrief`,
+  `overview_sentences`, `list_text`, `answer_clauses` (one `Answer{item: Some(id of n)}` per clause), `press` (read-back
+  Yes/No, `AnswerSource::Button`, `label: yes|no`), `confirm_text/confirm_spoken`, `recap`; `clauses::fake::FakeBriefer`
+  (always compiled; scripted engine for channel tests).
+- Telegram (`crates/telegram/src/brief.rs`): owner's private chat only; `/brief`, "brief me" text or voice → Start →
+  Ogg Opus `sendVoice` ≤ 30 s (tail sentences dropped until it fits) then the numbered list; replies by text or voice;
+  read-backs as inline Yes/No (`brf:y|n:<n>`), confirmation carries Undo (`brf:u`) until `undo_until_ms`; unnumbered
+  text passes to the agent unless it replies to a briefing message. Signal / WhatsApp (`brief.rs` each): same flow, no
+  buttons — read-back answered "3 yes"/"3 no", undo as text; WhatsApp sends PTT Ogg Opus, Signal MP3 like its clips.
+  Slack (`brief.rs`): owner DM; MP3 clip upload + list; read-back / Undo as Block Kit buttons (`brf:y|n` value n, `brf:u`).
+- Channels never call `Heard` / `Next`: every item is answered by number, so there is no cursor to advance.
