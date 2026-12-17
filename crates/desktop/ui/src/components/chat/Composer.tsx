@@ -81,6 +81,7 @@ import { interrupt, phase, press } from '@/lib/composer-state'
 import { activePaneOf, markActiveComposer, registerComposer, shouldRefocus } from '@/lib/composer-focus'
 import * as speech from '@/lib/speech'
 import * as talk from '@/lib/talk'
+import { useTalkSettings } from '@/lib/talk-settings'
 import { label as chordLabel, matches as chord } from '@/lib/chord'
 import { useShortcuts } from '@/lib/shortcuts'
 import { cn } from '@/lib/utils'
@@ -121,7 +122,7 @@ import { OwnerOfflineCard } from './OwnerOfflineCard'
 import { PauseAllBanner } from './PauseAllBanner'
 import { RecordingBox, VoiceWave, useVoiceSource } from '@/components/voice/VoiceWave'
 import { TalkGlyph, TalkLiveGlyph } from '@/components/voice/VoiceIcons'
-import { TalkColumn, canCancelTalkOnEsc, talkOpenAction, useTalkSession } from '@/components/talk/TalkColumn'
+import { TalkCollapsedBar, TalkColumn, canCancelTalkOnEsc, isTalkCollapsible, talkOpenAction, useTalkSession } from '@/components/talk/TalkColumn'
 import { tapOrLevels } from '@/lib/visual-source'
 import { QueuedChips, withdrawInto } from './QueuedChips'
 import { COMMANDS, type Ctx, FRESH, type HarnessMenu, type SlashItem, draftSkill, isCommand, run, sendRaw, slashMenu } from './slash'
@@ -1135,6 +1136,10 @@ export function Composer({
   const pathWindows = useRef(false)
   const pathSeq = useRef(0)
   const isMobile = useIsMobile()
+  const composerCollapsed = useTalkSettings((s) => s.composerCollapsed)
+  const setComposerCollapsed = useTalkSettings((s) => s.setComposerCollapsed)
+  const canCollapseTalk = isTalkCollapsible(isMobile)
+  const talkCollapsed = talkColumn && canCollapseTalk && composerCollapsed
   // 183 R1: a narrow desktop pane (a split, a popout) gets the short placeholder by the box's own width, not the window's.
   const narrow = useNarrow(box, NARROW_BOX_PX)
   // The bar's fit: the box's content width is the bar's (`contentRect` leaves out the box's padding).
@@ -1923,7 +1928,7 @@ export function Composer({
   }, [session, nextPick, busy, starting])
 
   return (
-    <div className={cn('mx-auto w-full max-w-[768px]', compact ? 'px-2 pb-1' : 'px-4 pb-2')}>
+    <div className={cn('mx-auto w-full max-w-[768px]', compact || talkCollapsed ? 'px-2 pb-1' : 'px-4 pb-2')}>
       {!compact && <CommunicationNotice session={session} state={comm} exports={exports} />}
       {session && offline && (
         <OwnerOfflineCard
@@ -2018,6 +2023,19 @@ export function Composer({
       )}
       {!broadcast && <PauseAllBanner />}
       {strip}
+      {talkCollapsed ? (
+        <div
+          ref={box}
+          data-composer=""
+          data-tour="chat-composer"
+          data-talk-collapsed=""
+          className="relative rounded-2xl border border-border-subtle bg-elevated shadow-sm"
+          onFocusCapture={() => markActiveComposer(composerId)}
+          onPointerDownCapture={() => markActiveComposer(composerId)}
+        >
+          <TalkCollapsedBar view={talkView} onExpand={() => setComposerCollapsed(false)} />
+        </div>
+      ) : (
       <div
         ref={box}
         data-composer=""
@@ -2048,7 +2066,7 @@ export function Composer({
         {/* 215 C2: row 1, the text region at the box's full width (replaced by the inline talk column while talking). */}
         <div className="relative min-w-0">
           {talkColumn ? (
-            <TalkColumn view={talkView} compact />
+            <TalkColumn view={talkView} compact onCollapse={canCollapseTalk ? () => setComposerCollapsed(true) : undefined} />
           ) : (
             <>
               {/* 82 §C: while a voice note records the wave is the box; the textarea stays mounted underneath. */}
@@ -2468,6 +2486,7 @@ export function Composer({
             ))}
         </div>
       </div>
+      )}
       {suggestion && suggestion.reporter === me.current && <DictionarySuggestion s={suggestion} api={api} className="mt-2" />}
     </div>
   )
