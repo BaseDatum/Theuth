@@ -226,3 +226,108 @@ pub fn frame_pin(b: &Bbox, origin: [f64; 3]) -> Mesh {
         color: Some([1.0, 1.0, 1.0, 0.0]),
     }
 }
+
+/// One element offered to the camera framing.
+pub struct FrameItem {
+    pub bbox: Bbox,
+    /// Annotation-like (IfcAnnotation, IfcGrid, IfcVirtualElement): drawn when
+    /// inside the frame but never widens it.
+    pub aux: bool,
+}
+
+pub struct Framing {
+    /// Per item: drawn in the images.
+    pub drawn: Vec<bool>,
+    /// Items left out of the images, with the distance (m) of their centre to the frame.
+    pub off: Vec<(usize, f64)>,
+}
+
+/// Outliers sit further than this many median distances from the median centre.
+const OUTLIER_MEDIANS: f64 = 4.0;
+/// ... and never closer than this (small models keep everything).
+const OUTLIER_FLOOR_M: f64 = 5.0;
+
+/// Camera framing: the dense cluster of physical elements. Candidates are the
+/// non-aux items (all items when there are none); with 3 or more, those whose
+/// bbox centre lies further than max(4 × median distance, 5 m) from the
+/// per-axis median centre are outliers. The frame is the union of the
+/// remaining bboxes grown by 10 %; every item whose centre falls inside it is
+/// drawn, the rest are reported in `off`. `all` draws everything.
+pub fn choose_frame(items: &[FrameItem], all: bool) -> Framing {
+    if all || items.is_empty() {
+        return Framing { drawn: vec![true; items.len()], off: Vec::new() };
+    }
+    let mut cand: Vec<usize> = (0..items.len()).filter(|i| !items[*i].aux).collect();
+    if cand.is_empty() {
+        cand = (0..items.len()).collect();
+    }
+    if cand.len() >= 3 {
+        let centres: Vec<[f64; 3]> = cand.iter().map(|i| items[*i].bbox.center()).collect();
+        let med = [0, 1, 2].map(|a| median(centres.iter().map(|c| c[a]).collect()));
+        let dist: Vec<f64> = centres.iter().map(|c| ((c[0] - med[0]).powi(2) + (c[1] - med[1]).powi(2) + (c[2] - med[2]).powi(2)).sqrt()).collect();
+        let limit = (OUTLIER_MEDIANS * median(dist.clone())).max(OUTLIER_FLOOR_M);
+        cand = cand.into_iter().zip(dist).filter(|(_, d)| *d <= limit).map(|(i, _)| i).collect();
+    }
+    let mut frame = Bbox::empty();
+    for i in &cand {
+        frame = frame.union(&items[*i].bbox);
+    }
+    let size = frame.size();
+    let pad = [0, 1, 2].map(|a| (size[a] * 0.10).max(0.5));
+    let lo = [0, 1, 2].map(|a| frame.min[a] - pad[a]);
+    let hi = [0, 1, 2].map(|a| frame.max[a] + pad[a]);
+    let mut drawn = vec![false; items.len()];
+    let mut off = Vec::new();
+    for (i, it) in items.iter().enumerate() {
+        let c = it.bbox.center();
+        let d = (0..3).map(|a| (lo[a] - c[a]).max(c[a] - hi[a]).max(0.0).powi(2)).sum::<f64>().sqrt();
+        if d == 0.0 {
+            drawn[i] = true;
+        } else {
+            off.push((i, d));
+        }
+    }
+    Framing { drawn, off }
+}
+
+fn median(mut v: Vec<f64>) -> f64 {
+    v.sort_by(f64::total_cmp);
+    let n = v.len();
+    if n == 0 {
+        0.0
+    } else if n % 2 == 1 {
+        v[n / 2]
+    } else {
+        (v[n / 2 - 1] + v[n / 2]) / 2.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bx(c: [f64; 3], s: f64) -> FrameItem {
+        FrameItem { bbox: Bbox { min: c.map(|v| v - s), max: c.map(|v| v + s) }, aux: false }
+    }
+
+    #[test]
+    fn far_markers_leave_the_frame() {
+        let mut items = vec![bx([0.0, 0.0, 0.0], 2.0), bx([3.0, 0.0, 0.0], 2.0), bx([0.0, 4.0, 1.0], 2.0), bx([-40.0, -20.0, 0.0], 0.2)];
+        let f = choose_frame(&items, false);
+        assert_eq!(f.drawn, [true, true, true, false]);
+        assert_eq!(f.off.len(), 1);
+        assert!(f.off[0].1 > 30.0);
+        assert!(choose_frame(&items, true).drawn.iter().all(|d| *d));
+        // an annotation inside the building is drawn, one far away is not
+        items.push(FrameItem { aux: true, ..bx([1.0, 1.0, 0.0], 0.1) });
+        items.push(FrameItem { aux: true, ..bx([100.0, 0.0, 0.0], 0.1) });
+        let f = choose_frame(&items, false);
+        assert!(f.drawn[4] && !f.drawn[5]);
+    }
+
+    #[test]
+    fn two_buildings_stay_framed() {
+        let items = vec![bx([0.0, 0.0, 0.0], 3.0), bx([2.0, 0.0, 0.0], 3.0), bx([60.0, 0.0, 0.0], 3.0), bx([62.0, 0.0, 0.0], 3.0)];
+        assert!(choose_frame(&items, false).drawn.iter().all(|d| *d));
+    }
+}

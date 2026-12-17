@@ -510,6 +510,9 @@ fn round6(v: f64) -> f64 {
 
 struct Scene {
     meshes: Vec<Mesh>,
+    /// Per mesh: inside the camera frame (drawn in PNGs; the GLB keeps all).
+    in_frame: Vec<bool>,
+    off_frame: Vec<Value>,
     legend: BTreeMap<String, (String, usize)>,
     elements: usize,
     triangles: usize,
@@ -517,7 +520,51 @@ struct Scene {
     hidden: BTreeMap<String, usize>,
 }
 
-fn build_scene(m: &Model, g: &Geometry, filter: &Filter, by_style: bool) -> Scene {
+impl Scene {
+    fn framed(&self) -> Vec<Mesh> {
+        self.meshes.iter().zip(&self.in_frame).filter(|(_, f)| **f).map(|(m, _)| m.clone()).collect()
+    }
+}
+
+/// `args.frame`: "auto" (default, dense cluster of physical elements) or "all".
+fn frame_all(args: &Value) -> Result<bool, FmtError> {
+    match args.get("frame").and_then(Value::as_str) {
+        None | Some("auto") => Ok(false),
+        Some("all") => Ok(true),
+        Some(o) => Err(FmtError::Args(format!("frame must be \"auto\" or \"all\", got {o:?}"))),
+    }
+}
+
+/// Annotation-like classes that never widen the camera frame.
+fn is_aux(m: &Model, class: &str) -> bool {
+    ["IfcAnnotation", "IfcGrid", "IfcVirtualElement"].iter().any(|c| m.class_matches(class, c))
+}
+
+/// One framing item per element (keyed by express id) over `meshes`.
+fn frame_items<'a>(m: &Model, meshes: impl Iterator<Item = &'a geom::WorldMesh>) -> (Vec<u32>, Vec<geom::FrameItem>) {
+    let mut idx: HashMap<u32, usize> = HashMap::new();
+    let mut ids = Vec::new();
+    let mut items: Vec<geom::FrameItem> = Vec::new();
+    for wm in meshes {
+        let i = *idx.entry(wm.express_id).or_insert_with(|| {
+            ids.push(wm.express_id);
+            items.push(geom::FrameItem { bbox: Bbox::empty(), aux: is_aux(m, &wm.class) });
+            items.len() - 1
+        });
+        for p in &wm.positions {
+            items[i].bbox.add(*p);
+        }
+    }
+    (ids, items)
+}
+
+fn off_frame_json(m: &Model, g: &Geometry, id: u32, dist: f64) -> Value {
+    let el = m.elements.iter().find(|e| e.id == id);
+    let class = el.map(|e| e.class.clone()).or_else(|| g.meshes.iter().find(|w| w.express_id == id).map(|w| w.class.clone()));
+    json!({"global_id": el.map(|e| &e.global_id), "class": class, "name": el.and_then(|e| e.name.as_ref()), "distance_m": round3(dist)})
+}
+
+fn build_scene(m: &Model, g: &Geometry, filter: &Filter, by_style: bool, all: bool) -> Scene {
     let by_id: HashMap<u32, &Element> = m.elements.iter().map(|e| (e.id, e)).collect();
     let mut keep: HashMap<u32, bool> = HashMap::new();
     let mut picked = Vec::new();
@@ -539,10 +586,15 @@ fn build_scene(m: &Model, g: &Geometry, filter: &Filter, by_style: bool) -> Scen
         }
         picked.push(wm);
     }
+    let (ids, items) = frame_items(m, picked.iter().copied());
+    let framing = geom::choose_frame(&items, all);
+    let drawn_ids: HashSet<u32> = ids.iter().zip(&framing.drawn).filter(|(_, d)| **d).map(|(id, _)| *id).collect();
+    let off_frame = framing.off.iter().map(|(i, d)| off_frame_json(m, g, ids[*i], *d)).collect();
     let origin = if bounds.is_empty() { [0.0; 3] } else { bounds.min };
     let mut legend: BTreeMap<String, (String, usize)> = BTreeMap::new();
     let mut elems = HashSet::new();
     let mut triangles = 0;
+    let in_frame = picked.iter().map(|wm| drawn_ids.contains(&wm.express_id)).collect();
     let meshes = picked
         .into_iter()
         .map(|wm| {
@@ -555,7 +607,7 @@ fn build_scene(m: &Model, g: &Geometry, filter: &Filter, by_style: bool) -> Scen
             geom::to_render_mesh(wm, origin, color)
         })
         .collect();
-    Scene { meshes, legend, elements: elems.len(), triangles, bounds, hidden }
+    Scene { meshes, in_frame, off_frame, legend, elements: elems.len(), triangles, bounds, hidden }
 }
 
 fn scene_summary(s: &Scene, by_style: bool) -> Value {
@@ -584,11 +636,12 @@ pub fn render(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError
     let w = width(args)?;
     let by_style = args.get("color_by").and_then(Value::as_str) == Some("style");
     let filter = Filter::from_args(args, true)?;
+    let all = frame_all(args)?;
     let m = Model::load(path)?;
     ctx.check_deadline()?;
     let g = Geometry::build(&m.bytes);
     ctx.check_deadline()?;
-    let scene = build_scene(&m, &g, &filter, by_style);
+    let scene = build_scene(&m, &g, &filter, by_style, all);
     if scene.meshes.is_empty() {
         return Err(FmtError::Other("no geometry matches the filters (nothing to render)".into()));
     }
@@ -596,18 +649,22 @@ pub fn render(ctx: &Ctx, path: &Path, args: &Value) -> Result<OpResult, FmtError
     let glb = ctx.out_path(&stem, "glb");
     write_glb(&scene.meshes, &glb)?;
     let mut outputs = Vec::new();
+    let framed = scene.framed();
     for v in &views {
         ctx.check_deadline()?;
         let out = ctx.out_path(&format!("{stem}-{v}"), "png");
-        render_png(&scene.meshes, &out, v, w)?;
+        render_png(&framed, &out, v, w)?;
         outputs.push(Output::file(out).with_role(v.clone()));
     }
     outputs.push(Output::file(glb));
     let mut summary = scene_summary(&scene, by_style);
     summary["schema"] = json!(m.schema);
     summary["views"] = json!(views);
-    summary["note"] = json!("GLB is Z-up source rotated to glTF Y-up; coordinates are shifted so the model's bbox minimum is the origin (see bounds_world_m).");
-    Ok(OpResult { summary, outputs, truncated: false })
+    summary["frame"] = json!(if all { "all" } else { "auto" });
+    let truncated = scene.off_frame.len() > ctx.max_rows;
+    summary["off_frame"] = json!(scene.off_frame.iter().take(ctx.max_rows).collect::<Vec<_>>());
+    summary["note"] = json!("PNGs frame the dense cluster of physical elements; elements listed in off_frame are in the GLB but outside the images (frame: \"all\" draws everything). GLB is Z-up source rotated to glTF Y-up, shifted so the model's bbox minimum is the origin (see bounds_world_m).");
+    Ok(OpResult { summary, outputs, truncated })
 }
 
 fn stem(path: &Path) -> String {
@@ -625,7 +682,7 @@ pub fn convert(ctx: &Ctx, path: &Path, to: &str, args: &Value) -> Result<OpResul
             let filter = Filter::from_args(args, true)?;
             let g = Geometry::build(&m.bytes);
             ctx.check_deadline()?;
-            let scene = build_scene(&m, &g, &filter, by_style);
+            let scene = build_scene(&m, &g, &filter, by_style, true);
             if scene.meshes.is_empty() {
                 return Err(FmtError::Other("no geometry matches the filters".into()));
             }
@@ -825,16 +882,35 @@ pub fn diff(ctx: &Ctx, a: &Path, b: &Path, args: &Value) -> Result<OpResult, Fmt
     }
 
     let mut outputs = Vec::new();
+    let mut off_frame = Vec::new();
     if let (Some(ga), Some(gb)) = (&ga, &gb) {
         let skip = |m: &Model, class: &str| (!include_spaces && is_space_like(class)) || m.class_matches(class, "IfcOpeningElement");
-        let frame = ga.bounds().union(&gb.bounds());
+        // One framing over both versions so the two images share a camera.
+        let (ids_a, mut items) = frame_items(&ma, ga.meshes.iter().filter(|wm| !skip(&ma, &wm.class)));
+        let (ids_b, items_b) = frame_items(&mb, gb.meshes.iter().filter(|wm| !skip(&mb, &wm.class)));
+        items.extend(items_b);
+        let framing = geom::choose_frame(&items, frame_all_mode);
+        let mut frame = Bbox::empty();
+        for (it, d) in items.iter().zip(&framing.drawn) {
+            if *d {
+                frame = frame.union(&it.bbox);
+            }
+        }
+        let drawn_a: HashSet<u32> = ids_a.iter().zip(&framing.drawn).filter(|(_, d)| **d).map(|(id, _)| *id).collect();
+        let drawn_b: HashSet<u32> = ids_b.iter().zip(&framing.drawn[ids_a.len()..]).filter(|(_, d)| **d).map(|(id, _)| *id).collect();
+        for (i, d) in &framing.off {
+            let (side, m, g, id) = if *i < ids_a.len() { ("before", &ma, ga, ids_a[*i]) } else { ("after", &mb, gb, ids_b[*i - ids_a.len()]) };
+            let mut o = off_frame_json(m, g, id, *d);
+            o["side"] = json!(side);
+            off_frame.push(o);
+        }
         if !frame.is_empty() {
             let origin = frame.min;
-            for (role, m, g, st) in [("before", &ma, ga, &status_a), ("after", &mb, gb, &status_b)] {
+            for (role, m, g, st, drawn) in [("before", &ma, ga, &status_a, &drawn_a), ("after", &mb, gb, &status_b, &drawn_b)] {
                 let mut meshes: Vec<Mesh> = g
                     .meshes
                     .iter()
-                    .filter(|wm| !skip(m, &wm.class))
+                    .filter(|wm| !skip(m, &wm.class) && drawn.contains(&wm.express_id))
                     .map(|wm| geom::to_render_mesh(wm, origin, status_color(*st.get(&wm.express_id).unwrap_or(&Status::Same))))
                     .collect();
                 meshes.push(geom::frame_pin(&frame, origin));
@@ -846,8 +922,9 @@ pub fn diff(ctx: &Ctx, a: &Path, b: &Path, args: &Value) -> Result<OpResult, Fmt
     }
 
     let cap = ctx.max_rows;
-    let truncated = added.len() > cap || removed.len() > cap || changed.len() > cap;
+    let truncated = added.len() > cap || removed.len() > cap || changed.len() > cap || off_frame.len() > cap;
     let (na, nr, nc) = (added.len(), removed.len(), changed.len());
+    off_frame.truncate(cap);
     added.truncate(cap);
     removed.truncate(cap);
     changed.truncate(cap);
@@ -860,6 +937,8 @@ pub fn diff(ctx: &Ctx, a: &Path, b: &Path, args: &Value) -> Result<OpResult, Fmt
         "added": added,
         "removed": removed,
         "changed": changed,
+        "frame": if frame_all_mode { "all" } else { "auto" },
+        "off_frame": off_frame,
     });
     Ok(OpResult { summary, outputs, truncated })
 }
