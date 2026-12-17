@@ -6,7 +6,7 @@ import { QueryClientProvider } from '@tanstack/react-query'
 import { StrictMode, useEffect } from 'react'
 import { createRoot } from 'react-dom/client'
 import { type MailAccount, newForm } from '@/components/mail/form'
-import { MailAccountEditor, MailSettings } from '@/components/mail/MailSettings'
+import { MAIL_ACCOUNTS_KEY, MailAccountEditor, MailSettings } from '@/components/mail/MailSettings'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import type { Api } from '@/rpc/bindings/client'
 import type { RpcClient } from '@/rpc/client'
@@ -78,7 +78,13 @@ function Fixture() {
         <div className="@container mx-auto flex max-w-[860px] flex-col px-4 py-8">
           <MailSettings />
           <section aria-label="New mail account" className="mb-8 rounded-xl border border-border-subtle bg-layer-1 p-4 @lg:p-5">
-            <MailAccountEditor initial={filled} taken={accounts.map((a) => a.name)} sheet={false} onClose={() => undefined} />
+            <MailAccountEditor
+              initial={filled}
+              taken={accounts.map((a) => a.name)}
+              sheet={false}
+              onClose={() => undefined}
+              onSaved={() => void active().qc.invalidateQueries({ queryKey: MAIL_ACCOUNTS_KEY })}
+            />
           </section>
         </div>
       </div>
