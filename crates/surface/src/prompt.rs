@@ -596,7 +596,10 @@ mod tests {
         assert!(skill.contains("\n- **`typst`** — "));
         assert!(skill.contains("`@theuth/slides:0.1.0`"));
         let msg = surface_error(&[]);
-        assert!(msg.contains("`json-render`/`mermaid`/`openui`/`typst` block(s)"), "{msg}");
+        assert!(
+            msg.contains("`json-render`/`mermaid`/`openui`/`typst` block(s)"),
+            "{msg}"
+        );
     }
 
     #[test]

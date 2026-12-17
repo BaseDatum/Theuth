@@ -37,14 +37,16 @@ fn assert_size(name: &str, got: (f64, f64), want: (f64, f64)) {
 
 #[test]
 fn every_template_renders_its_sample_on_one_clean_a4_page() {
-    assert_eq!(
-        TEMPLATES.map(|t| t.name),
-        ["report", "invoice", "status"]
-    );
+    assert_eq!(TEMPLATES.map(|t| t.name), ["report", "invoice", "status"]);
     for t in &TEMPLATES {
         let out = compile(&with_file(t));
         assert!(out.ok, "{}: {:?}", t.name, out.diagnostics);
-        assert!(out.diagnostics.is_empty(), "{}: {:?}", t.name, out.diagnostics);
+        assert!(
+            out.diagnostics.is_empty(),
+            "{}: {:?}",
+            t.name,
+            out.diagnostics
+        );
         assert_eq!(out.pages.len(), 1, "{}", t.name);
         let p = &out.pages[0];
         assert_size(t.name, (p.width_pt, p.height_pt), A4_PT);
@@ -132,5 +134,8 @@ fn every_skill_example_compiles() {
         blocks += 1;
         rest = &body[end..];
     }
-    assert_eq!(blocks, 4, "skill examples: math, themed table, document, deck");
+    assert_eq!(
+        blocks, 4,
+        "skill examples: math, themed table, document, deck"
+    );
 }
