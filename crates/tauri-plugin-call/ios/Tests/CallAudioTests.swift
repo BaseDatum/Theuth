@@ -167,6 +167,83 @@ private func testPendingOpusBufferFifoCapacityAndClear() {
   check(buf.isEmpty && buf.drain().isEmpty, "clear discards buffered packets on flush/stop")
 }
 
+private func testCueWavDecoderParsesPcmWavAndAppliesGain() {
+  // Build a minimal valid 48 kHz mono 16-bit PCM WAV with 4 samples: [0, 16384, -16384, 32767].
+  var wav = Data()
+  let samples: [Int16] = [0, 16_384, -16_384, 32_767]
+  let dataBytes = UInt32(samples.count * 2)
+  let riffSize = UInt32(36 + dataBytes)
+  func appendU16(_ v: UInt16) {
+    wav.append(UInt8(v & 0xFF))
+    wav.append(UInt8((v >> 8) & 0xFF))
+  }
+  func appendU32(_ v: UInt32) {
+    wav.append(UInt8(v & 0xFF))
+    wav.append(UInt8((v >> 8) & 0xFF))
+    wav.append(UInt8((v >> 16) & 0xFF))
+    wav.append(UInt8((v >> 24) & 0xFF))
+  }
+  wav.append(contentsOf: Array("RIFF".utf8))
+  appendU32(riffSize)
+  wav.append(contentsOf: Array("WAVE".utf8))
+  wav.append(contentsOf: Array("fmt ".utf8))
+  appendU32(16)
+  appendU16(1) // PCM
+  appendU16(1) // mono
+  appendU32(48_000)
+  appendU32(48_000 * 2)
+  appendU16(2)
+  appendU16(16)
+  wav.append(contentsOf: Array("data".utf8))
+  appendU32(dataBytes)
+  for s in samples {
+    appendU16(UInt16(bitPattern: s))
+  }
+
+  let decoded = CueWavDecoder.decode(wavData: wav, gain: 0.5)
+  check(decoded != nil, "valid 48 kHz mono PCM WAV decodes")
+  if let d = decoded {
+    check(d.sampleRate == 48_000, "sampleRate 48 kHz")
+    check(d.channels == 1, "mono")
+    check(d.samples.count == 4, "4 decoded samples")
+    check(abs(d.samples[0] - 0.0) < 1e-4, "sample 0 == 0")
+    check(abs(d.samples[1] - 0.25) < 1e-4, "sample 1 scaled by gain 0.5")
+    check(abs(d.samples[2] + 0.25) < 1e-4, "sample 2 scaled by gain 0.5")
+    check(abs(d.samples[3] - 0.5) < 1e-3, "sample 3 scaled by gain 0.5")
+  }
+
+  // +6 dB gain (~2.0) clamps at [-1, 1] rather than overflowing.
+  let boosted = CueWavDecoder.decode(wavData: wav, gain: 2.0)
+  check(boosted != nil && boosted!.samples[3] == 1.0, "gain clamps cleanly at +1.0")
+
+  // Malformed data rejected cleanly.
+  check(CueWavDecoder.decode(wavData: Data([0, 1, 2, 3])) == nil, "short garbage returns nil")
+
+  // Real bundled set C WAV assets decode at exact 48 kHz mono frame counts (gapless 1.5 s loop).
+  let cuesDir = URL(fileURLWithPath: #filePath)
+    .deletingLastPathComponent() // Tests
+    .deletingLastPathComponent() // ios
+    .deletingLastPathComponent() // tauri-plugin-call
+    .deletingLastPathComponent() // crates
+    .appendingPathComponent("desktop/ui/public/cues")
+  let sentPath = cuesDir.appendingPathComponent("C-sent.wav").path
+  let loopPath = cuesDir.appendingPathComponent("C-thinking-loop.wav").path
+  if let sentData = try? Data(contentsOf: URL(fileURLWithPath: sentPath)),
+     let sent = CueWavDecoder.decode(wavData: sentData, gain: 1.0)
+  {
+    check(sent.sampleRate == 48_000 && sent.samples.count == 4_800, "C-sent.wav is 100 ms @ 48 kHz")
+  } else {
+    check(false, "C-sent.wav must be readable and decodable at \(sentPath)")
+  }
+  if let loopData = try? Data(contentsOf: URL(fileURLWithPath: loopPath)),
+     let loop = CueWavDecoder.decode(wavData: loopData, gain: 0.4)
+  {
+    check(loop.sampleRate == 48_000 && loop.samples.count == 72_000, "C-thinking-loop.wav is exact 1.500 s @ 48 kHz")
+  } else {
+    check(false, "C-thinking-loop.wav must be readable and decodable at \(loopPath)")
+  }
+}
+
 @main
 struct CallAudioTestsRunner {
   static func main() {
@@ -175,6 +252,7 @@ struct CallAudioTestsRunner {
     testPcmCaptureBufferChunkingAndMuteZeroing()
     testCallLifecycleDefersConnectedAndNeverEndsOnAudioEvents()
     testPendingOpusBufferFifoCapacityAndClear()
+    testCueWavDecoderParsesPcmWavAndAppliesGain()
     print("Swift CallAudioTests: \(passed) checks passed, \(failed) failed")
     exit(failed == 0 ? 0 : 1)
   }

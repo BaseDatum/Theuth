@@ -24,8 +24,7 @@ pub type OnActionCb = unsafe extern "C" fn(ctx: *mut c_void, action: i32, arg: i
 pub type OnNetworkChangeCb = unsafe extern "C" fn(ctx: *mut c_void, satisfied: i32);
 
 /// Swift → Rust currently-playing utterance callback (`speech_id` NULL when idle; `cut`: 1 on flush).
-pub type OnPlayingCb =
-    unsafe extern "C" fn(ctx: *mut c_void, speech_id: *const c_char, cut: i32);
+pub type OnPlayingCb = unsafe extern "C" fn(ctx: *mut c_void, speech_id: *const c_char, cut: i32);
 
 unsafe extern "C" {
     fn theuth_call_register_callbacks(
@@ -49,6 +48,9 @@ unsafe extern "C" {
     );
     fn theuth_call_speech_finish(speech_id: *const c_char, ok: i32);
     fn theuth_call_speech_flush();
+    fn theuth_call_play_cue(wav_ptr: *const u8, wav_len: usize, gain: f32, looping: i32);
+    fn theuth_call_stop_cue_loop(fade_ms: u32);
+    fn theuth_call_stop_cues();
 }
 
 /// Register the process-wide Rust callbacks with the Swift `CallKitManager`.
@@ -125,6 +127,31 @@ pub fn speech_finish(speech_id: &str, ok: bool) {
 /// Cut all buffered playback immediately (barge-in `Flush`).
 pub fn speech_flush() {
     unsafe { theuth_call_speech_flush() };
+}
+
+/// Play a 48 kHz mono 16-bit PCM WAV call cue through the shared TTS mixer (VPIO AEC reference).
+pub fn play_cue(wav_bytes: &[u8], gain: f32, looping: bool) {
+    if wav_bytes.is_empty() {
+        return;
+    }
+    unsafe {
+        theuth_call_play_cue(
+            wav_bytes.as_ptr(),
+            wav_bytes.len(),
+            gain,
+            i32::from(looping),
+        );
+    }
+}
+
+/// Stop any active looping call cue with a `fade_ms` fade-out ramp (0 = immediate).
+pub fn stop_cue_loop(fade_ms: u32) {
+    unsafe { theuth_call_stop_cue_loop(fade_ms) };
+}
+
+/// Stop all call cue playback immediately.
+pub fn stop_cues() {
+    unsafe { theuth_call_stop_cues() };
 }
 
 /// Decode an optional C string from Swift callbacks.

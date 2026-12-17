@@ -8049,4 +8049,239 @@ mod tests {
             "NEW_d2: u3 must not consume u0's post_cap_open"
         );
     }
+
+    /// Decode a 48 kHz mono 16-bit PCM WAV file into 16 kHz mono f32 samples (3:1 decimation
+    /// with a simple 3-tap box filter, matching the 16 kHz capture path into VAD/STT).
+    fn load_cue_wav_16k(name: &str) -> Vec<f32> {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../desktop/ui/public/cues")
+            .join(name);
+        let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+        assert!(bytes.len() >= 44 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WAVE");
+        let sr = u32::from_le_bytes([bytes[24], bytes[25], bytes[26], bytes[27]]);
+        assert_eq!(sr, 48_000, "{name} must be 48 kHz");
+        let pcm = &bytes[44..];
+        let samples_48k: Vec<f32> = pcm
+            .chunks_exact(2)
+            .map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / 32768.0)
+            .collect();
+        samples_48k
+            .chunks_exact(3)
+            .map(|t| (t[0] + t[1] + t[2]) / 3.0)
+            .collect()
+    }
+
+    #[test]
+    fn set_c_cues_do_not_trigger_vad_gate_or_late_addition_cancel_without_mic_mute() {
+        // Every Set C cue is well under `barge_in_min_ms` (400 ms), and short broadband ticks
+        // cannot hold the 160 ms continuous speech onset run (`Gate::ONSET = 10` frames @ 16 ms)
+        // when played through the shared TTS output path (even before hardware AEC removes them).
+        let one_shots = [
+            ("C-listening.wav", 120u64),
+            ("C-sent.wav", 100),
+            ("C-thinking.wav", 260),
+            ("C-done.wav", 120),
+            ("C-error.wav", 220),
+            ("C-ended.wav", 140),
+        ];
+        for (name, expected_ms) in one_shots {
+            let pcm16k = load_cue_wav_16k(name);
+            let dur_ms = (pcm16k.len() as u64 * 1000) / 16_000;
+            assert_eq!(dur_ms, expected_ms, "{name} duration");
+            assert!(
+                dur_ms < TalkConfig::default().barge_in_min_ms,
+                "{name} ({dur_ms} ms) must stay below barge_in_min_ms"
+            );
+
+            // Model an unmuted mic receiving a 20 dB AEC-attenuated residual of the cue
+            // (typical VPIO ERLE is 15-30 dB) AND verify worst-case frame-energy bursts never
+            // sustain 10 consecutive frames above threshold.
+            let mut gate = voice::vad::Gate::new();
+            let mut edges = Vec::new();
+            let padded: Vec<f32> = std::iter::repeat_n(0.0, 16_000 / 2)
+                .chain(pcm16k.iter().map(|s| s * 0.1)) // -20 dB AEC residual
+                .chain(std::iter::repeat_n(0.0, 16_000))
+                .collect();
+            for frame in padded.chunks_exact(voice::vad::FRAME) {
+                let rms = (frame.iter().map(|x| x * x).sum::<f32>() / frame.len() as f32).sqrt();
+                // Conservative upper bound: any frame with residual RMS > 0.01 scored as 1.0.
+                let p = if rms > 0.01 { 1.0 } else { 0.0 };
+                if let Some(edge) = gate.push(p) {
+                    edges.push(edge);
+                }
+            }
+            assert!(
+                edges.is_empty(),
+                "{name} AEC-residual must not open VAD gate: {edges:?}"
+            );
+        }
+
+        // Policy-level safety proof (no mic mute): enter `Thinking` (exact moment `C-sent.wav`
+        // plays), simulate a worst-case cue-length blip (100 ms, even with a hallucinated word
+        // like "you") and confirm `late_addition` NEVER fires `Action::Cancel` or submits text.
+        let (p, t0) = policy(Sink::Client);
+        let mut host = Host::new(p);
+        host.step(Input::Onset, ms(t0, 0));
+        host.step(
+            Input::Text {
+                utterance: 0,
+                text: "What is the weather?".into(),
+                is_final: true,
+            },
+            ms(t0, 500),
+        );
+        host.step(Input::Close, ms(t0, 520));
+        host.advance_to(ms(t0, 800));
+        assert_eq!(host.policy.state, State::Thinking);
+        let log_before = host.log.len();
+
+        // Cue fires at Thinking entry (t = 800 ms) — simulate worst-case 100 ms cue blip
+        // leaking into VAD + STT without muting the mic.
+        host.step(Input::Onset, ms(t0, 810));
+        host.step(
+            Input::Text {
+                utterance: 1,
+                text: "you".into(),
+                is_final: false,
+            },
+            ms(t0, 860),
+        );
+        host.step(Input::Close, ms(t0, 910));
+        host.step(
+            Input::Text {
+                utterance: 1,
+                text: "you".into(),
+                is_final: true,
+            },
+            ms(t0, 930),
+        );
+        host.advance_to(ms(t0, 3_000));
+
+        let cancels: Vec<_> = host.log[log_before..]
+            .iter()
+            .filter(|(_, a)| matches!(a, Action::Cancel(_)))
+            .collect();
+        assert!(
+            cancels.is_empty(),
+            "Set C cue blip during Thinking must NOT trigger late_addition cancel: {cancels:?}"
+        );
+        assert_eq!(host.policy.state, State::Thinking);
+        assert_eq!(host.submits().len(), 1, "no spurious submit from cue");
+    }
+
+    #[test]
+    fn set_c_cues_through_real_vad_and_stt_produce_no_transcript_or_cancel() {
+        // When the local ONNX models exist (dev machine), run the real TEN-VAD + Nemotron
+        // streaming STT (`voice::live::Utterer`) over every Set C WAV — both at full uncancelled
+        // level AND at -15 dB AEC residual, plus 4.5 s of `C-thinking-loop.wav` — and pipe any
+        // resulting Onset/Close/Text into `Policy` while in `Thinking` to verify zero transcripts
+        // and zero `late_addition` cancels with NO mic muting.
+        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+        let Some(data_dir) = home.map(|h| h.join(".theuth")) else {
+            return;
+        };
+        let model_dir = data_dir.join("models/nemotron-streaming-en");
+        if !model_dir.exists() {
+            return;
+        }
+        let Ok(mut utterer) = voice::live::Utterer::open(&model_dir, &data_dir) else {
+            return;
+        };
+
+        let loop_16k = load_cue_wav_16k("C-thinking-loop.wav");
+        let loop_3x: Vec<f32> = loop_16k
+            .iter()
+            .cycle()
+            .take(loop_16k.len() * 3)
+            .map(|s| s * 10.0_f32.powf(-8.0 / 20.0)) // -8 dB loop playback level
+            .collect();
+
+        let cases: Vec<(&str, Vec<f32>)> = vec![
+            ("C-listening.wav", load_cue_wav_16k("C-listening.wav")),
+            ("C-sent.wav", load_cue_wav_16k("C-sent.wav")),
+            ("C-thinking.wav", load_cue_wav_16k("C-thinking.wav")),
+            ("C-thinking-loop.wav (4.5s @ -8 dB)", loop_3x),
+            ("C-done.wav", load_cue_wav_16k("C-done.wav")),
+            ("C-error.wav", load_cue_wav_16k("C-error.wav")),
+            ("C-ended.wav", load_cue_wav_16k("C-ended.wav")),
+        ];
+
+        // Test BOTH uncancelled (1.0x) and AEC-attenuated (-15 dB ≈ 0.178x) through real TEN-VAD + STT.
+        for (gain_label, gain) in [
+            ("uncancelled 0 dB", 1.0_f32),
+            ("AEC residual -15 dB", 0.178_f32),
+        ] {
+            for (name, pcm) in &cases {
+                utterer.reset();
+                let (p, t0) = policy(Sink::Client);
+                let mut host = Host::new(p);
+                // Put Policy into `Thinking` (highest risk state: `late_addition` cancels turn).
+                host.step(Input::Onset, ms(t0, 0));
+                host.step(
+                    Input::Text {
+                        utterance: 0,
+                        text: "Tell me a story.".into(),
+                        is_final: true,
+                    },
+                    ms(t0, 500),
+                );
+                host.step(Input::Close, ms(t0, 520));
+                host.advance_to(ms(t0, 800));
+                assert_eq!(host.policy.state, State::Thinking);
+                let log_before = host.log.len();
+
+                // Pad 400 ms leading silence + cue + 1000 ms trailing silence, feed in 20 ms chunks.
+                let stream: Vec<f32> = std::iter::repeat_n(0.0, 6_400)
+                    .chain(pcm.iter().map(|s| s * gain))
+                    .chain(std::iter::repeat_n(0.0, 16_000))
+                    .collect();
+                let mut t_ms = 800u64;
+                let mut texts = Vec::new();
+                for chunk in stream.chunks(320) {
+                    let was_open = utterer.is_open();
+                    let pieces = utterer.chunk(chunk).expect("utterer chunk");
+                    let is_open = utterer.is_open();
+                    if !was_open && is_open {
+                        host.step(Input::Onset, ms(t0, t_ms));
+                    }
+                    for piece in pieces {
+                        if !piece.text.trim().is_empty() {
+                            texts.push(piece.text.clone());
+                        }
+                        host.step(
+                            Input::Text {
+                                utterance: piece.utterance + 1,
+                                text: piece.text,
+                                is_final: piece.is_final,
+                            },
+                            ms(t0, t_ms),
+                        );
+                    }
+                    if was_open && !is_open {
+                        host.step(Input::Close, ms(t0, t_ms));
+                    }
+                    t_ms += 20;
+                }
+                host.advance_to(ms(t0, t_ms + 1_000));
+
+                let cancels: Vec<_> = host.log[log_before..]
+                    .iter()
+                    .filter(|(_, a)| matches!(a, Action::Cancel(_)))
+                    .collect();
+                assert!(
+                    texts.is_empty(),
+                    "{name} ({gain_label}) produced unexpected transcript: {texts:?}"
+                );
+                assert!(
+                    cancels.is_empty(),
+                    "{name} ({gain_label}) triggered late_addition cancel: {cancels:?}"
+                );
+                assert_eq!(
+                    host.policy.state,
+                    State::Thinking,
+                    "{name} ({gain_label}) left Thinking state"
+                );
+            }
+        }
+    }
 }

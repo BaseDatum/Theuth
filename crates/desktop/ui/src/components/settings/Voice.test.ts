@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, test, vi } from 'vitest'
 import type * as Rpc from '@/lib/rpc'
 import type { AppleState, HistoryRow, MlxState, SttEngine } from "@/rpc/bindings/method.talk.output"
-import { Dictation, Microphone, SYSTEM_DEFAULT, VoiceHistory, appleStatusText, inputDevicesFor, mlxStatusText, phrases, timingsLine } from './Voice'
+import { Dictation, Microphone, SYSTEM_DEFAULT, VoiceHistory, appleStatusText, formatDb, inputDevicesFor, mlxStatusText, phrases, timingsLine } from './Voice'
 
 const row: HistoryRow = {
   id: 'd1',
@@ -83,11 +83,20 @@ async function render(tab: ComponentType): Promise<string> {
   return paint()
 }
 
-test('Microphone: the device list lands (the select is enabled); the turn chime sits beside it', async () => {
+test('Microphone: the device list lands (the select is enabled); Call sounds (Off/Minimal/Full) and Sound volume sit beside it', async () => {
   const html = await render(Microphone)
   // Radix renders no value text server-side (the old whole-page match on "Shure MV7" hit the debug row instead).
   expect(html).toMatch(/<button(?![^>]*\sdisabled(?:=""|\s|>))[^>]*aria-label="Input device"/)
-  expect(html).toContain('Turn chime')
+  expect(html).toContain('Call sounds')
+  expect(html).toContain('Off')
+  expect(html).toContain('Minimal')
+  expect(html).toContain('Full')
+  expect(html).toContain('Sound volume')
+  expect(html).toMatch(/<input type="range" aria-label="Call sound volume"[^>]*min="-12" max="6" step="1" value="0"/)
+  expect(html).toContain('0 dB')
+  expect(formatDb(-12)).toBe('-12 dB')
+  expect(formatDb(0)).toBe('0 dB')
+  expect(formatDb(3)).toBe('+3 dB')
 })
 
 test('Dictation: shaping + end phrases come from voice_settings (nothing remembered locally), the polish row names the chain', async () => {

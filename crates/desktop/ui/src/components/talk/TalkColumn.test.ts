@@ -16,7 +16,9 @@ vi.mock('@/lib/speech', () => ({
 vi.mock('@/lib/mic-tap', () => ({}))
 vi.mock('@/link/engines', () => ({ LOCAL: 'local', useEngines: { getState: () => ({ active: 'local' }) } }))
 vi.mock('@/lib/notify', () => ({ notify: { error: () => undefined } }))
-vi.mock('@/lib/cue', () => ({ chime: () => undefined }))
+vi.mock('@/lib/cue', () => ({
+  talkCues: { preload: () => undefined, reset: () => undefined, handle: () => false },
+}))
 vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => undefined })
 
 import { NO_SUBTITLES, OFF } from '@/lib/talk'

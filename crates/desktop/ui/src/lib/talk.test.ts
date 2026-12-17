@@ -7,12 +7,18 @@ vi.mock('@/lib/speech', () => ({
   release: () => Promise.resolve(),
   playedPosition: () => null,
   unlock: () => 'ctx',
+  outputNode: () => 'out',
+  setNativeCallActive: () => undefined,
 }))
 vi.mock('@/lib/mic-tap', () => ({}))
 vi.mock('@/link/engines', () => ({ LOCAL: 'local', useEngines: { getState: () => ({ active: 'local' }) } }))
 vi.mock('@/lib/notify', () => ({ notify: { error: () => undefined } }))
-const chime = vi.hoisted(() => vi.fn())
-vi.mock('@/lib/cue', () => ({ chime }))
+const cueCalls = vi.hoisted(() => ({
+  preload: vi.fn(),
+  reset: vi.fn(),
+  handle: vi.fn(() => false),
+}))
+vi.mock('@/lib/cue', () => ({ talkCues: cueCalls }))
 vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => undefined })
 
 import { useTalkSettings } from './talk-settings'
@@ -158,41 +164,47 @@ test('client sink: once this speaker reports Playing, the agent line follows it,
   expect(s.agent).toBe('')
 })
 
-test('the turn cue plays when the state leaves listening for thinking after Submitted, for the owner, behind talk.cue', async () => {
+test('desktop Talk feeds owned events into talkCues with current settings, and stays silent for non-owners', async () => {
+  cueCalls.preload.mockClear()
+  cueCalls.reset.mockClear()
+  cueCalls.handle.mockClear()
+  useTalkSettings.getState().setCueMode('full')
+  useTalkSettings.getState().setCueVolumeDb(-3)
+
   const state = (s: 'listening' | 'thinking' | 'speaking' | 'holding') => handle({ type: 'TalkState', id, state: s })
   await start({ talk_start: () => Promise.resolve('t') } as never, 'sess')
+  expect(cueCalls.preload).toHaveBeenCalledWith('ctx')
+
   handle({ type: 'TalkStarted', id, session: 'sess', sink: 'device', aec: 'none', since_ms: 0 })
   handle({ type: 'Heard', id, utterance: 0, text: 'hello', final: true })
   handle({ type: 'Submitted', id, text: '[spoken, 1 s] hello', interrupted: false })
-  // Committed, but the turn has not started yet.
-  expect(chime).not.toHaveBeenCalled()
   state('thinking')
-  expect(chime).toHaveBeenCalledTimes(1)
-  expect(chime).toHaveBeenCalledWith('ctx')
-  // Nothing else that leaves `listening` chimes: a barge-in resume (Holding → Speaking), a typed turn elsewhere.
-  state('speaking')
-  state('holding')
-  handle({ type: 'Resumed', id, reason: 'backchannel' })
-  state('speaking')
+  expect(cueCalls.handle).toHaveBeenCalledWith(
+    { type: 'TalkState', id, state: 'thinking' },
+    { cueMode: 'full', cueVolumeDb: -3 },
+    expect.any(Function),
+    expect.any(Function),
+  )
+
+  // Updating settings propagates on subsequent events.
+  useTalkSettings.getState().setCueMode('off')
   state('listening')
-  state('thinking')
-  expect(chime).toHaveBeenCalledTimes(1)
-  // A barge-in's own utterance, once committed, is a new turn and chimes.
-  state('listening')
-  handle({ type: 'Submitted', id, text: '[spoken, 1 s, interrupted] wait', interrupted: true })
-  state('thinking')
-  expect(chime).toHaveBeenCalledTimes(2)
-  // The setting off: silent.
-  useTalkSettings.getState().setCue(false)
-  state('listening')
-  handle({ type: 'Submitted', id, text: '[spoken, 1 s] again', interrupted: false })
-  state('thinking')
-  expect(chime).toHaveBeenCalledTimes(2)
-  useTalkSettings.getState().setCue(true)
-  // Another window attached to the talk (`mine: false`) stays silent.
+  expect(cueCalls.handle).toHaveBeenLastCalledWith(
+    { type: 'TalkState', id, state: 'listening' },
+    { cueMode: 'off', cueVolumeDb: -3 },
+    expect.any(Function),
+    expect.any(Function),
+  )
+
+  // Reset back to defaults and end our talk.
+  useTalkSettings.getState().setCueMode('full')
+  useTalkSettings.getState().setCueVolumeDb(0)
   handle({ type: 'TalkFinished', id, reason: { reason: 'stopped' } })
+
+  // Another window attached to the talk (`mine: false`) never drives cues.
+  cueCalls.handle.mockClear()
   handle({ type: 'TalkStarted', id, session: 'sess', sink: 'device', aec: 'none', since_ms: 0 })
   handle({ type: 'Submitted', id, text: '[spoken, 1 s] hello', interrupted: false })
   state('thinking')
-  expect(chime).toHaveBeenCalledTimes(2)
+  expect(cueCalls.handle).not.toHaveBeenCalled()
 })

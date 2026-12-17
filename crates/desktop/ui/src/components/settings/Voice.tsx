@@ -9,16 +9,18 @@ import { Play } from 'lucide-react'
 import { useState } from 'react'
 import { notify as toast } from '@/lib/notify'
 import { ModelCombobox } from '@/components/chat/ModelCombobox'
-import { Empty, Row, Section, useAction } from '@/components/settings/shared'
+import { Empty, Range, Row, Section, useAction } from '@/components/settings/shared'
 import { Button } from '@/components/ui/button'
 import { pcmSamples, playPcm } from '@/components/ui/DictionarySuggestion'
 import { Input } from '@/components/ui/input'
 import { VoiceBench } from '@/components/settings/VoiceBench'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { ago } from '@/lib/codemap/map'
+import { previewCue } from '@/lib/cue'
 import { queryKeys, useApi } from '@/lib/rpc'
-import { useTalkSettings } from '@/lib/talk-settings'
+import { type CueMode, MAX_CUE_VOLUME_DB, MIN_CUE_VOLUME_DB, useTalkSettings } from '@/lib/talk-settings'
 import type { DictationTimings } from "@/rpc/bindings/method.talk.output"
 import type { EndPhrases } from "@/rpc/bindings/method.talk.output"
 import type { HistoryRow } from "@/rpc/bindings/method.talk.output"
@@ -113,7 +115,18 @@ export function phrases(raw: string): string[] {
     .filter(Boolean)
 }
 
-/** Voice › Microphone: the input device and the talk view's turn chime. */
+const CUE_MODES: [CueMode, string][] = [
+  ['off', 'Off'],
+  ['minimal', 'Minimal'],
+  ['full', 'Full'],
+]
+
+/** Format a cue volume offset in dB (`-12 dB`, `0 dB`, `+3 dB`). */
+export function formatDb(db: number): string {
+  return db > 0 ? `+${db} dB` : `${db} dB`
+}
+
+/** Voice › Microphone: the input device and Talk audio cues. */
 export function Microphone() {
   const canQuery1 = useQuerySupport(["list_input_devices"])
   const canQuery1_2 = useQuerySupport(["voice_status"])
@@ -121,7 +134,10 @@ export function Microphone() {
   const devices = useQuery({ enabled: canQuery1, queryKey: keys.devices, queryFn: () => api.list_input_devices() })
   const status = useQuery({ enabled: canQuery1_2, queryKey: keys.status, queryFn: () => api.voice_status() })
   const setDevice = useAction((name: string) => api.set_input_devices(inputDevicesFor(name)), { keys: [keys.status, keys.settings] })
-  const cue = useTalkSettings((s) => s.cue)
+  const cueMode = useTalkSettings((s) => s.cueMode)
+  const cueVolumeDb = useTalkSettings((s) => s.cueVolumeDb)
+  const [draftVolumeDb, setDraftVolumeDb] = useState<number | null>(null)
+  const shownVolumeDb = draftVolumeDb ?? cueVolumeDb
 
   const preferred = status.data?.input_devices[0]
   // A preferred device the host no longer enumerates stays visible, never silently "System default".
@@ -153,8 +169,50 @@ export function Microphone() {
         </Row>
       </Section>
       <Section title="Talk">
-        <Row label="Turn chime" description="A soft two-tone chime when you stop talking and the model takes the turn.">
-          <Switch checked={cue} onCheckedChange={useTalkSettings.getState().setCue} />
+        <Row
+          label="Call sounds"
+          description="Audio ticks during Talk. Minimal plays sent, done and error; Full adds listening, thinking and ended."
+        >
+          <ToggleGroup
+            type="single"
+            variant="outline"
+            size="sm"
+            value={cueMode}
+            aria-label="Call sounds"
+            onValueChange={(v) => {
+              if (v) useTalkSettings.getState().setCueMode(v as CueMode)
+            }}
+          >
+            {CUE_MODES.map(([id, label]) => (
+              <ToggleGroupItem key={id} value={id}>
+                {label}
+              </ToggleGroupItem>
+            ))}
+          </ToggleGroup>
+        </Row>
+        <Row
+          label="Sound volume"
+          description="Cue level relative to voice (−12 to +6 dB). Follows call volume."
+        >
+          <div className="flex items-center gap-3 max-md:w-full">
+            <Range
+              aria-label="Call sound volume"
+              value={shownVolumeDb}
+              min={MIN_CUE_VOLUME_DB}
+              max={MAX_CUE_VOLUME_DB}
+              step={1}
+              disabled={cueMode === 'off'}
+              onChange={(v) => setDraftVolumeDb(v)}
+              onCommit={(v) => {
+                setDraftVolumeDb(null)
+                useTalkSettings.getState().setCueVolumeDb(v)
+                previewCue(v)
+              }}
+            />
+            <span className="w-12 shrink-0 text-right font-mono text-xs text-fg-secondary tabular-nums">
+              {formatDb(shownVolumeDb)}
+            </span>
+          </div>
         </Row>
       </Section>
     </>

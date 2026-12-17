@@ -4,7 +4,7 @@
 
 import { useSyncExternalStore } from 'react'
 import { notify as toast } from '@/lib/notify'
-import { chime } from '@/lib/cue'
+import { talkCues } from '@/lib/cue'
 import {
   IOS_CALL_SAMPLE_RATE,
   type IosCallEvent,
@@ -184,12 +184,29 @@ export function onLevels(cb: (levels: number[]) => void): () => void {
     levelSubs.delete(cb)
   }
 }
-/** A2: `Submitted` seen and the turn has not left `listening` yet — the next `thinking` is the model taking it. */
-let committed = false
 /** True while an iOS native CallKit call owns the live audio and Noise link. */
 let nativeCall = false
 /** Monotonic token incremented on every start/stop so a cancelled `start()` aborts cleanly across awaits. */
 let startEpoch = 0
+/** Deferred `speech.release('talk')` timer so a terminal `ended`/`error` cue finishes playing before suspend. */
+let releaseTimer: ReturnType<typeof setTimeout> | null = null
+
+function clearReleaseTimer(): void {
+  if (releaseTimer !== null) {
+    clearTimeout(releaseTimer)
+    releaseTimer = null
+  }
+}
+
+function cueTarget() {
+  const ctx = speech.unlock('talk')
+  return { ctx, dest: speech.outputNode() ?? undefined }
+}
+
+function readCueSettings() {
+  const { cueMode, cueVolumeDb } = useTalkSettings.getState()
+  return { cueMode, cueVolumeDb }
+}
 
 function setNativeCall(active: boolean): void {
   if (nativeCall === active) return
@@ -216,37 +233,42 @@ export function useTalk(): Talk {
   return useSyncExternalStore(subscribe, snapshot, snapshot)
 }
 
-function endAudio(): void {
+function endAudio(delayReleaseMs = 0): void {
+  clearReleaseTimer()
   if (tap) {
     closeTap(tap)
     tap = null
   }
-  void speech.release('talk')
   speech.setTalk(null)
+  if (delayReleaseMs > 0) {
+    releaseTimer = setTimeout(() => {
+      releaseTimer = null
+      void speech.release('talk')
+    }, delayReleaseMs)
+  } else {
+    void speech.release('talk')
+  }
 }
 
 /** Reducer over the events; exported for the simulator, which feeds the same path the bus does. */
 export function handle(e: SubEvent): void {
   if (e.type === 'SpeechFinished' || e.type === 'Playing') {
+    if (e.type === 'Playing' && talk.mine && !nativeCall) {
+      talkCues.handle(e, readCueSettings(), cueTarget, readCueSettings)
+    }
     set({ ...talk, subs: applySubtitles(talk.subs, e) })
     return
   }
   // Not ours: another client started one, or `TalkFinished` for a talk we never saw.
   if (talk.id !== null && e.id !== talk.id && e.type !== 'TalkStarted') return
+  const fireCues = talk.mine && !nativeCall
   switch (e.type) {
     case 'TalkStarted':
-      committed = false
+      if (fireCues) talkCues.handle(e, readCueSettings(), cueTarget, readCueSettings)
       set({ ...talk, phase: 'on', id: e.id, session: e.session, aec: e.aec, state: 'listening', subs: NO_SUBTITLES })
       return
     case 'TalkState':
-      // A2: the turn cue — the state leaves `listening` for `thinking` after the user's utterance was committed
-      // (`Submitted`). Not a typed turn elsewhere (no `Submitted`), not a barge-in resume (`Holding` → `Speaking`),
-      // never while the user speaks (the gate closed before the submit). Only the client that owns the talk chimes.
-      // On iOS native CallKit calls, never touch WebAudio (`speech.unlock`).
-      if (e.state === 'thinking' && talk.state === 'listening' && committed && talk.mine && !nativeCall && useTalkSettings.getState().cue) {
-        chime(speech.unlock('talk'))
-      }
-      if (e.state !== 'listening') committed = false
+      if (fireCues) talkCues.handle(e, readCueSettings(), cueTarget, readCueSettings)
       set({ ...talk, state: e.state, subs: applySubtitles(talk.subs, e) })
       return
     case 'TalkLevel':
@@ -256,23 +278,27 @@ export function handle(e: SubEvent): void {
       set({ ...talk, degraded: NO_AEC })
       return
     case 'Flush':
-      if (talk.mine && !nativeCall) speech.stop()
+      if (fireCues) {
+        talkCues.handle(e, readCueSettings(), cueTarget, readCueSettings)
+        speech.stop()
+      }
       return
     case 'Submitted':
-      // The user's utterance is committed; `TalkState thinking` follows and plays the cue.
-      committed = true
+      if (fireCues) talkCues.handle(e, readCueSettings(), cueTarget, readCueSettings)
       set({ ...talk, subs: applySubtitles(talk.subs, e) })
       return
     case 'TalkFinished': {
       const wasNative = nativeCall
-      committed = false
+      const playedTerminal = fireCues ? talkCues.handle(e, readCueSettings(), cueTarget, readCueSettings) : false
+      talkCues.reset()
       setNativeCall(false)
-      if (!wasNative) endAudio()
+      if (!wasNative) endAudio(playedTerminal ? 260 : 0)
       set(OFF)
       if (e.reason.reason === 'error') toast.error(e.reason.message)
       return
     }
     default:
+      if (fireCues) talkCues.handle(e, readCueSettings(), cueTarget, readCueSettings)
       set({ ...talk, subs: applySubtitles(talk.subs, e) })
   }
 }
@@ -282,7 +308,6 @@ export function handleNativeCallEvent(ev: IosCallEvent): void {
   switch (ev.kind) {
     case 'connected':
       setNativeCall(true)
-      committed = false
       set({
         ...talk,
         phase: 'on',
@@ -323,7 +348,6 @@ export function handleNativeCallEvent(ev: IosCallEvent): void {
     case 'ended':
       startEpoch++
       setNativeCall(false)
-      committed = false
       set(OFF)
       if (ev.reason !== 'stopped' && ev.reason !== 'user_ended') {
         toast.error(ev.reason)
@@ -341,7 +365,6 @@ export async function syncNativeCallStatus(): Promise<void> {
     if (talk.phase === 'starting') return
     if (nativeCall || talk.mine) {
       setNativeCall(false)
-      committed = false
       set(OFF)
     }
     return
@@ -441,6 +464,7 @@ export async function start(api: Api, session: string): Promise<void> {
       // If the user explicitly cancelled while reading IndexedDB secrets, abort before dialing CallKit.
       if (epoch !== startEpoch || snapshot().phase !== 'starting') return
       const relayUrl = `${engine.secure ? 'wss' : 'ws'}://${engine.relayHost}`
+      const { cueMode, cueVolumeDb } = useTalkSettings.getState()
       setNativeCall(true)
       const snap = await startNativeCall({
         relayUrl,
@@ -453,6 +477,8 @@ export async function start(api: Api, session: string): Promise<void> {
         deviceMldsaSeedB64: secrets.deviceMldsaSeedB64,
         ...(engine.mlkemPub !== undefined ? { engineMlkemPubB64: engine.mlkemPub } : {}),
         ...(engine.mldsaPub !== undefined ? { engineMldsaPubB64: engine.mldsaPub } : {}),
+        cueMode,
+        cueVolumeDb,
       })
       if (epoch !== startEpoch) return
       // `call_start` returns immediately with `{ talkId: null, state: 'idle' }` while the Noise WS connects.
@@ -478,8 +504,11 @@ export async function start(api: Api, session: string): Promise<void> {
     return
   }
   const remote = useEngines.getState().active !== LOCAL
-  // Inside the gesture: the context the A2 chime plays on (a relay client's tap takes the same hold again).
-  speech.unlock('talk')
+  // Inside the gesture: unlock the context and preload Set C cue WAV buffers.
+  clearReleaseTimer()
+  talkCues.reset()
+  const audioCtx = speech.unlock('talk')
+  talkCues.preload(audioCtx)
   let id: string | null = null
   try {
     const t = remote ? await openTap('talk') : null
@@ -530,7 +559,6 @@ export async function stop(api: Api): Promise<void> {
       toast.error(e instanceof Error ? e.message : String(e))
     } finally {
       setNativeCall(false)
-      committed = false
       set(OFF)
     }
     return

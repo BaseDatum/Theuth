@@ -60,6 +60,7 @@ final class CallKitManager: NSObject, CXProviderDelegate {
   private let netQueue = DispatchQueue(label: "io.theuth.ios.call.network")
 
   private let lock = NSLock()
+  private var lastOneShotCueEndUptime: Double = 0
   private var pathMonitor: NWPathMonitor?
   private var lastPathKey: String?
   private var audioObservers: [NSObjectProtocol] = []
@@ -168,20 +169,29 @@ final class CallKitManager: NSObject, CXProviderDelegate {
       log.info("endFromApp ignored: no active call")
       return
     }
-    log.info("endFromApp requesting CXEndCallAction uuid=\(uuid.uuidString, privacy: .public)")
+    let delay = remainingOneShotCueDelay()
+    log.info("endFromApp requesting CXEndCallAction uuid=\(uuid.uuidString, privacy: .public) cueDelay=\(delay)")
 
-    let action = CXEndCallAction(call: uuid)
-    callController.request(CXTransaction(action: action)) { [weak self] error in
+    let requestEnd = { [weak self] in
       guard let self else { return }
-      if let error {
-        let nsErr = error as NSError
-        self.log.error(
-          "CXEndCallAction request failed uuid=\(uuid.uuidString, privacy: .public) domain=\(nsErr.domain, privacy: .public) code=\(nsErr.code) desc=\(nsErr.localizedDescription, privacy: .public)"
-        )
-        self.forceTearDown(uuid: uuid)
-      } else {
-        self.log.info("CXEndCallAction request accepted uuid=\(uuid.uuidString, privacy: .public)")
+      let action = CXEndCallAction(call: uuid)
+      self.callController.request(CXTransaction(action: action)) { [weak self] error in
+        guard let self else { return }
+        if let error {
+          let nsErr = error as NSError
+          self.log.error(
+            "CXEndCallAction request failed uuid=\(uuid.uuidString, privacy: .public) domain=\(nsErr.domain, privacy: .public) code=\(nsErr.code) desc=\(nsErr.localizedDescription, privacy: .public)"
+          )
+          self.forceTearDown(uuid: uuid)
+        } else {
+          self.log.info("CXEndCallAction request accepted uuid=\(uuid.uuidString, privacy: .public)")
+        }
       }
+    }
+    if delay > 0 {
+      delegateQueue.asyncAfter(deadline: .now() + delay, execute: requestEnd)
+    } else {
+      requestEnd()
     }
   }
 
@@ -191,11 +201,27 @@ final class CallKitManager: NSObject, CXProviderDelegate {
       log.info("endFromRemote ignored: no active call")
       return
     }
-    log.info("endFromRemote reporting call ended uuid=\(uuid.uuidString, privacy: .public)")
-    stopAudioSessionObservers()
-    stopPathMonitor()
-    audioEngine.stop()
-    provider.reportCall(with: uuid, endedAt: Date(), reason: .remoteEnded)
+    let delay = remainingOneShotCueDelay()
+    log.info("endFromRemote reporting call ended uuid=\(uuid.uuidString, privacy: .public) cueDelay=\(delay)")
+    let finish = { [weak self] in
+      guard let self else { return }
+      if self.lifecycle.activeUUID == nil {
+        self.stopAudioSessionObservers()
+        self.stopPathMonitor()
+        self.audioEngine.stop()
+      }
+      self.provider.reportCall(with: uuid, endedAt: Date(), reason: .remoteEnded)
+    }
+    if delay > 0 {
+      delegateQueue.asyncAfter(deadline: .now() + delay, execute: finish)
+    } else {
+      finish()
+    }
+  }
+
+  private func remainingOneShotCueDelay() -> TimeInterval {
+    let rem = lock.withLock { lastOneShotCueEndUptime - ProcessInfo.processInfo.systemUptime }
+    return rem > 0.01 ? min(rem + 0.03, 0.30) : 0
   }
 
   func setMuted(_ muted: Bool) {
@@ -223,6 +249,24 @@ final class CallKitManager: NSObject, CXProviderDelegate {
 
   func speechFlush() {
     audioEngine.speechFlush()
+  }
+
+  func playCue(wav: Data, gain: Float, looping: Bool) {
+    if !looping, wav.count > 44 {
+      let duration = min(0.30, Double(wav.count - 44) / (CallAudioEngine.playbackRate * 2.0))
+      lock.withLock {
+        lastOneShotCueEndUptime = ProcessInfo.processInfo.systemUptime + duration
+      }
+    }
+    audioEngine.playCue(wavData: wav, gain: gain, looping: looping)
+  }
+
+  func stopCueLoop(fadeMs: UInt32) {
+    audioEngine.stopCueLoop(fadeMs: fadeMs)
+  }
+
+  func stopCues() {
+    audioEngine.stopCues()
   }
 
   // MARK: - CXProviderDelegate
@@ -607,4 +651,26 @@ public func theuthCallSpeechFinish(_ speechId: UnsafePointer<CChar>, _ ok: Int32
 @_cdecl("theuth_call_speech_flush")
 public func theuthCallSpeechFlush() {
   CallKitManager.shared.speechFlush()
+}
+
+@_cdecl("theuth_call_play_cue")
+public func theuthCallPlayCue(
+  _ wavPtr: UnsafePointer<UInt8>,
+  _ wavLen: Int,
+  _ gain: Float,
+  _ looping: Int32
+) {
+  guard wavLen > 0 else { return }
+  let data = Data(bytes: wavPtr, count: wavLen)
+  CallKitManager.shared.playCue(wav: data, gain: gain, looping: looping != 0)
+}
+
+@_cdecl("theuth_call_stop_cue_loop")
+public func theuthCallStopCueLoop(_ fadeMs: UInt32) {
+  CallKitManager.shared.stopCueLoop(fadeMs: fadeMs)
+}
+
+@_cdecl("theuth_call_stop_cues")
+public func theuthCallStopCues() {
+  CallKitManager.shared.stopCues()
 }

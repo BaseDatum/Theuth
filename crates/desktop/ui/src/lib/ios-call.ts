@@ -6,6 +6,7 @@ import { listen } from '@tauri-apps/api/event'
 import type { Sink, TalkEvent } from '@/rpc/bindings/event.talk_2eevents.output'
 import type { FinishReason } from '@/rpc/bindings/event.voice_2eevents.output'
 import type { State } from '@/rpc/bindings/method.talk.output'
+import type { CueMode } from '@/lib/talk-settings'
 
 /** Tauri event emitted by `ios_call.rs` when foregrounded (best-effort UI mirror). */
 export const IOS_CALL_EVENT = 'ios-call-event'
@@ -25,6 +26,8 @@ export interface CallLinkConfig {
   deviceMldsaSeedB64?: string
   engineMlkemPubB64?: string
   engineMldsaPubB64?: string
+  cueMode?: CueMode
+  cueVolumeDb?: number
 }
 
 /** Snapshot returned by `call_status` (for foreground `visibilitychange` re-sync). */

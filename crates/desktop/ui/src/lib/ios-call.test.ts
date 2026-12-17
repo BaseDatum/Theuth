@@ -73,7 +73,9 @@ vi.mock('@/link/keys', () => ({
   exportIdentitySecrets: exportSecretsMock,
 }))
 vi.mock('@/lib/notify', () => ({ notify: { error: toastErrorMock } }))
-vi.mock('@/lib/cue', () => ({ chime: vi.fn() }))
+vi.mock('@/lib/cue', () => ({
+  talkCues: { preload: vi.fn(), reset: vi.fn(), handle: vi.fn(() => false) },
+}))
 vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => undefined })
 
 import { parseIosCallEvent } from './ios-call'
@@ -143,6 +145,8 @@ describe('iOS CallKit-backed Talk routing', () => {
         deviceMldsaSeedB64: 'dev-dsa-seed-b64',
         engineMlkemPubB64: 'kem-pub-b64',
         engineMldsaPubB64: 'dsa-pub-b64',
+        cueMode: 'full',
+        cueVolumeDb: 0,
       },
     })
     expect(openTapMock).not.toHaveBeenCalled()

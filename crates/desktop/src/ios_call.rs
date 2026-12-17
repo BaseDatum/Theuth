@@ -52,6 +52,16 @@ fn call_runtime() -> &'static tokio::runtime::Runtime {
     })
 }
 
+/// Call audio cue level (`Off` / `Minimal` / `Full`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CallCueMode {
+    Off,
+    Minimal,
+    #[default]
+    Full,
+}
+
 /// Parameters required to open a native Noise session to the paired remote engine.
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -80,6 +90,12 @@ pub struct CallLinkConfig {
     /// Optional pinned 1,952-byte engine ML-DSA-65 verifying key (base64url/base64).
     #[serde(default)]
     pub engine_mldsa_pub_b64: Option<String>,
+    /// Call audio cue mode (`"off" | "minimal" | "full"`, default `"full"`).
+    #[serde(default)]
+    pub cue_mode: CallCueMode,
+    /// Call audio cue volume offset in dB (`-12..=6`, default `0`).
+    #[serde(default)]
+    pub cue_volume_db: f32,
 }
 
 impl fmt::Debug for CallLinkConfig {
@@ -101,6 +117,8 @@ impl fmt::Debug for CallLinkConfig {
             )
             .field("has_engine_mlkem_pub", &self.engine_mlkem_pub_b64.is_some())
             .field("has_engine_mldsa_pub", &self.engine_mldsa_pub_b64.is_some())
+            .field("cue_mode", &self.cue_mode)
+            .field("cue_volume_db", &self.cue_volume_db)
             .finish()
     }
 }
@@ -286,6 +304,586 @@ pub struct CallSessionHandle {
     snapshot: Arc<Mutex<CallSnapshot>>,
 }
 
+// ---------------------------------------------------------------------------
+// Set C call audio cues: embedded 48 kHz mono 16-bit WAVs + pure state machine
+// ---------------------------------------------------------------------------
+
+/// Delay before the thinking loop starts (design spec: ~1.2 s).
+pub const THINKING_LOOP_DELAY_MS: u64 = 1_200;
+/// After 30 s of continuous thinking loop, thin out to one tick every 5 s.
+pub const THINKING_LOOP_THIN_AFTER_MS: u64 = 30_000;
+/// Interval between single thinned ticks after 30 s.
+pub const THINKING_THIN_INTERVAL_MS: u64 = 5_000;
+/// Fade-out duration when agent speech begins while the thinking loop is running.
+pub const LOOP_FADE_OUT_MS: u32 = 120;
+/// Thinking loop plays −8 dB below the one-shot cues (~−22 dBFS at 0 dB offset).
+pub const LOOP_RELATIVE_DB: f32 = -8.0;
+/// Minimum user cue volume offset in dB.
+pub const MIN_CUE_VOLUME_DB: f32 = -12.0;
+/// Maximum user cue volume offset in dB.
+pub const MAX_CUE_VOLUME_DB: f32 = 6.0;
+
+const C_LISTENING_WAV: &[u8] = include_bytes!("../ui/public/cues/C-listening.wav");
+const C_SENT_WAV: &[u8] = include_bytes!("../ui/public/cues/C-sent.wav");
+const C_THINKING_WAV: &[u8] = include_bytes!("../ui/public/cues/C-thinking.wav");
+const C_THINKING_LOOP_WAV: &[u8] = include_bytes!("../ui/public/cues/C-thinking-loop.wav");
+const C_DONE_WAV: &[u8] = include_bytes!("../ui/public/cues/C-done.wav");
+const C_ERROR_WAV: &[u8] = include_bytes!("../ui/public/cues/C-error.wav");
+const C_ENDED_WAV: &[u8] = include_bytes!("../ui/public/cues/C-ended.wav");
+
+/// Which Set C earcon to play.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CueKind {
+    Listening,
+    Sent,
+    Thinking,
+    ThinkingLoop,
+    /// Single accented tick (first 500 ms of `C-thinking-loop.wav`) for thinned >30 s waits.
+    ThinkingTick,
+    Done,
+    Error,
+    Ended,
+}
+
+/// Convert a user volume offset in dB (`-12..=6`) to a linear amplitude multiplier.
+pub fn cue_db_to_gain(volume_db: f32) -> f32 {
+    let clamped = if volume_db.is_finite() {
+        volume_db.clamp(MIN_CUE_VOLUME_DB, MAX_CUE_VOLUME_DB)
+    } else {
+        0.0
+    };
+    10.0_f32.powf(clamped / 20.0)
+}
+
+/// Single-tick WAV sliced from the first 500 ms (24,000 samples @ 48 kHz) of `C-thinking-loop.wav`
+/// with a smooth 20 ms cosine fade-out.
+fn thinking_tick_wav() -> &'static [u8] {
+    static TICK: OnceLock<Vec<u8>> = OnceLock::new();
+    TICK.get_or_init(|| {
+        const HEADER: usize = 44;
+        const SAMPLES: usize = 24_000; // 0.5 s at 48 kHz
+        const FADE_OUT: usize = 960; // 20 ms
+        let src = C_THINKING_LOOP_WAV;
+        let pcm_end = (HEADER + SAMPLES * 2).min(src.len());
+        let sample_count = (pcm_end.saturating_sub(HEADER)) / 2;
+        let data_bytes = (sample_count * 2) as u32;
+        let riff_size = 36 + data_bytes;
+        let mut out = Vec::with_capacity(HEADER + data_bytes as usize);
+        out.extend_from_slice(&src[..HEADER.min(src.len())]);
+        if out.len() >= HEADER {
+            out[4..8].copy_from_slice(&riff_size.to_le_bytes());
+            out[40..44].copy_from_slice(&data_bytes.to_le_bytes());
+        }
+        for i in 0..sample_count {
+            let off = HEADER + i * 2;
+            let s = i16::from_le_bytes([src[off], src[off + 1]]) as f32;
+            let from_end = sample_count - 1 - i;
+            let env = if from_end < FADE_OUT {
+                0.5 - 0.5 * (std::f32::consts::PI * from_end as f32 / FADE_OUT as f32).cos()
+            } else {
+                1.0
+            };
+            let v = (s * env).round().clamp(i16::MIN as f32, i16::MAX as f32) as i16;
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        out
+    })
+}
+
+/// Embedded 48 kHz mono 16-bit PCM WAV bytes for `kind`.
+pub fn cue_wav_bytes(kind: CueKind) -> &'static [u8] {
+    match kind {
+        CueKind::Listening => C_LISTENING_WAV,
+        CueKind::Sent => C_SENT_WAV,
+        CueKind::Thinking => C_THINKING_WAV,
+        CueKind::ThinkingLoop => C_THINKING_LOOP_WAV,
+        CueKind::ThinkingTick => thinking_tick_wav(),
+        CueKind::Done => C_DONE_WAV,
+        CueKind::Error => C_ERROR_WAV,
+        CueKind::Ended => C_ENDED_WAV,
+    }
+}
+
+/// Pure commands produced by [`CueStateMachine`] for execution by [`CallController`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CueCommand {
+    PlayOneShot { kind: CueKind, gain: f32 },
+    StartLoop { gain: f32 },
+    StopLoop { fade_ms: u32 },
+    ArmThinkingTimer { delay_ms: u64 },
+    CancelThinkingTimer,
+    ArmThinTimer { delay_ms: u64 },
+    CancelThinTimer,
+}
+
+/// Pure, deterministic state machine mapping Talk / Call lifecycle events to Set C audio cues.
+///
+/// Guarantees:
+/// - `listening` plays once on call open (and on `Reattached`), in `Full` mode.
+/// - `sent` plays on `Listening → Thinking` after `Submitted`, in `Minimal` and `Full`.
+/// - `thinking_loop` starts ONLY after 1.2 s (`THINKING_LOOP_DELAY_MS`) of waiting in `Full` mode,
+///   thins after 30 s to one quiet tick every 5 s, and stops with a 120 ms fade when speech begins.
+/// - `done` plays when returning to `listening` after a completed turn (gated on native playback
+///   draining when speech played), never after an interrupt, barge-in, or late-addition cancel.
+/// - Nothing ever fires while the user is speaking.
+#[derive(Clone, Debug)]
+pub struct CueStateMachine {
+    mode: CallCueMode,
+    gain: f32,
+    loop_gain: f32,
+    state: String,
+    listening_played: bool,
+    committed: bool,
+    user_speaking: bool,
+    user_spoke_in_turn: bool,
+    speech_playing: bool,
+    pending_done: bool,
+    pending_working_cue: bool,
+    waiting_for_loop: bool,
+    loop_playing: bool,
+    thinned: bool,
+    terminal_cue_played: bool,
+}
+
+impl CueStateMachine {
+    pub fn new(mode: CallCueMode, volume_db: f32) -> Self {
+        let gain = cue_db_to_gain(volume_db);
+        let loop_gain = gain * 10.0_f32.powf(LOOP_RELATIVE_DB / 20.0);
+        Self {
+            mode,
+            gain,
+            loop_gain,
+            state: "idle".to_owned(),
+            listening_played: false,
+            committed: false,
+            user_speaking: false,
+            user_spoke_in_turn: false,
+            speech_playing: false,
+            pending_done: false,
+            pending_working_cue: false,
+            waiting_for_loop: false,
+            loop_playing: false,
+            thinned: false,
+            terminal_cue_played: false,
+        }
+    }
+
+    fn allows_minimal(&self) -> bool {
+        matches!(self.mode, CallCueMode::Minimal | CallCueMode::Full)
+    }
+
+    fn allows_full(&self) -> bool {
+        matches!(self.mode, CallCueMode::Full)
+    }
+
+    fn stop_thinking(&mut self, fade_ms: u32, out: &mut Vec<CueCommand>) {
+        if self.waiting_for_loop {
+            self.waiting_for_loop = false;
+            out.push(CueCommand::CancelThinkingTimer);
+        }
+        if self.loop_playing || self.thinned {
+            let was_looping = self.loop_playing;
+            self.loop_playing = false;
+            self.thinned = false;
+            out.push(CueCommand::CancelThinTimer);
+            if was_looping {
+                out.push(CueCommand::StopLoop { fade_ms });
+            }
+        }
+    }
+
+    fn arm_thinking_loop(&mut self, out: &mut Vec<CueCommand>) {
+        if !self.allows_full()
+            || self.user_speaking
+            || self.speech_playing
+            || self.loop_playing
+            || self.thinned
+            || self.waiting_for_loop
+        {
+            return;
+        }
+        self.waiting_for_loop = true;
+        out.push(CueCommand::ArmThinkingTimer {
+            delay_ms: THINKING_LOOP_DELAY_MS,
+        });
+    }
+
+    pub fn on_connected(&mut self, state: &str) -> Vec<CueCommand> {
+        let mut out = Vec::new();
+        self.state = state.to_owned();
+        if !self.listening_played && self.allows_full() && !self.user_speaking {
+            self.listening_played = true;
+            out.push(CueCommand::PlayOneShot {
+                kind: CueKind::Listening,
+                gain: self.gain,
+            });
+        }
+        out
+    }
+
+    pub fn on_reconnecting(&mut self, attempt: u32) -> Vec<CueCommand> {
+        let mut out = Vec::new();
+        self.stop_thinking(0, &mut out);
+        self.pending_done = false;
+        self.pending_working_cue = false;
+        self.speech_playing = false;
+        if attempt == 1 && self.allows_minimal() && !self.user_speaking {
+            out.push(CueCommand::PlayOneShot {
+                kind: CueKind::Error,
+                gain: self.gain,
+            });
+        }
+        out
+    }
+
+    pub fn on_reattached(&mut self, state: &str) -> Vec<CueCommand> {
+        let mut out = Vec::new();
+        self.state = state.to_owned();
+        if self.allows_full() && !self.user_speaking {
+            self.listening_played = true;
+            out.push(CueCommand::PlayOneShot {
+                kind: CueKind::Listening,
+                gain: self.gain,
+            });
+        }
+        out
+    }
+
+    pub fn on_talk_event(&mut self, event: &serde_json::Value) -> Vec<CueCommand> {
+        let mut out = Vec::new();
+        let Some(kind) = event.get("type").and_then(|v| v.as_str()) else {
+            return out;
+        };
+        match kind {
+            "TalkStarted" => {
+                self.committed = false;
+                self.user_speaking = false;
+                self.user_spoke_in_turn = false;
+                self.pending_done = false;
+                self.pending_working_cue = false;
+                self.state = "listening".to_owned();
+                if !self.listening_played && self.allows_full() {
+                    self.listening_played = true;
+                    out.push(CueCommand::PlayOneShot {
+                        kind: CueKind::Listening,
+                        gain: self.gain,
+                    });
+                }
+            }
+            "Heard" => {
+                let text = event
+                    .get("text")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
+                let is_final = event
+                    .get("final")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                if !text.is_empty() {
+                    if !is_final {
+                        self.user_speaking = true;
+                        self.pending_done = false;
+                        self.stop_thinking(0, &mut out);
+                    } else {
+                        self.user_speaking = false;
+                    }
+                    if matches!(
+                        self.state.as_str(),
+                        "thinking" | "working" | "speaking" | "holding"
+                    ) {
+                        self.user_spoke_in_turn = true;
+                        self.pending_done = false;
+                        self.stop_thinking(0, &mut out);
+                    }
+                }
+            }
+            "Submitted" => {
+                self.committed = true;
+                self.user_speaking = false;
+                self.user_spoke_in_turn = false;
+                self.pending_done = false;
+            }
+            "Holding" => {
+                self.user_speaking = true;
+                self.user_spoke_in_turn = true;
+                self.pending_done = false;
+                self.pending_working_cue = false;
+                self.stop_thinking(0, &mut out);
+            }
+            "Resumed" => {
+                self.user_speaking = false;
+                self.user_spoke_in_turn = false;
+            }
+            "Interrupted" | "Flush" => {
+                self.user_spoke_in_turn = true;
+                self.pending_done = false;
+                self.pending_working_cue = false;
+                self.speech_playing = false;
+                self.stop_thinking(0, &mut out);
+            }
+            "Saying" => {
+                self.stop_thinking(LOOP_FADE_OUT_MS, &mut out);
+            }
+            "TalkState" => {
+                let Some(next) = event.get("state").and_then(|v| v.as_str()) else {
+                    return out;
+                };
+                let prev = std::mem::replace(&mut self.state, next.to_owned());
+                match next {
+                    "thinking" => {
+                        let was_committed = std::mem::take(&mut self.committed);
+                        self.pending_done = false;
+                        self.pending_working_cue = false;
+                        self.user_spoke_in_turn = false;
+                        if prev == "listening" && was_committed {
+                            self.user_speaking = false;
+                            if self.allows_minimal() {
+                                out.push(CueCommand::PlayOneShot {
+                                    kind: CueKind::Sent,
+                                    gain: self.gain,
+                                });
+                            }
+                            self.arm_thinking_loop(&mut out);
+                        } else if prev != "thinking" && prev != "working" {
+                            self.arm_thinking_loop(&mut out);
+                        }
+                    }
+                    "working" => {
+                        self.committed = false;
+                        self.pending_done = false;
+                        if prev == "speaking" {
+                            if self.speech_playing {
+                                self.pending_working_cue = true;
+                            } else if !self.user_speaking {
+                                if self.allows_full() {
+                                    out.push(CueCommand::PlayOneShot {
+                                        kind: CueKind::Thinking,
+                                        gain: self.gain,
+                                    });
+                                }
+                                self.arm_thinking_loop(&mut out);
+                            }
+                        } else if prev == "thinking" {
+                            // Keep existing 1.2 s timer or running loop alive.
+                            self.arm_thinking_loop(&mut out);
+                        } else {
+                            self.arm_thinking_loop(&mut out);
+                        }
+                    }
+                    "speaking" => {
+                        self.committed = false;
+                        self.pending_done = false;
+                        self.pending_working_cue = false;
+                        self.stop_thinking(LOOP_FADE_OUT_MS, &mut out);
+                    }
+                    "holding" | "interrupted" => {
+                        self.committed = false;
+                        self.user_speaking = true;
+                        self.user_spoke_in_turn = true;
+                        self.pending_done = false;
+                        self.pending_working_cue = false;
+                        self.stop_thinking(0, &mut out);
+                    }
+                    "listening" => {
+                        self.stop_thinking(0, &mut out);
+                        self.pending_working_cue = false;
+                        let from_active_turn =
+                            matches!(prev.as_str(), "speaking" | "thinking" | "working");
+                        if from_active_turn && !self.user_speaking && !self.user_spoke_in_turn {
+                            if self.speech_playing {
+                                self.pending_done = true;
+                            } else if self.allows_minimal() {
+                                out.push(CueCommand::PlayOneShot {
+                                    kind: CueKind::Done,
+                                    gain: self.gain,
+                                });
+                            }
+                        }
+                        self.user_spoke_in_turn = false;
+                    }
+                    "idle" => {
+                        self.committed = false;
+                        self.pending_done = false;
+                        self.pending_working_cue = false;
+                        self.stop_thinking(0, &mut out);
+                    }
+                    _ => {}
+                }
+            }
+            "TalkFinished" => {
+                self.stop_thinking(0, &mut out);
+                self.pending_done = false;
+                self.pending_working_cue = false;
+                self.speech_playing = false;
+                let reason = event
+                    .get("reason")
+                    .and_then(|r| r.get("reason"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("stopped");
+                let is_error = matches!(reason, "error" | "disconnected");
+                if !self.terminal_cue_played {
+                    if is_error && self.allows_minimal() {
+                        self.terminal_cue_played = true;
+                        out.push(CueCommand::PlayOneShot {
+                            kind: CueKind::Error,
+                            gain: self.gain,
+                        });
+                    } else if !is_error && self.allows_full() {
+                        self.terminal_cue_played = true;
+                        out.push(CueCommand::PlayOneShot {
+                            kind: CueKind::Ended,
+                            gain: self.gain,
+                        });
+                    }
+                }
+            }
+            _ => {}
+        }
+        out
+    }
+
+    pub fn on_speech_audio(&mut self) -> Vec<CueCommand> {
+        let mut out = Vec::new();
+        self.speech_playing = true;
+        self.stop_thinking(LOOP_FADE_OUT_MS, &mut out);
+        out
+    }
+
+    pub fn on_playing(&mut self, speech: Option<&str>, cut: bool) -> Vec<CueCommand> {
+        let mut out = Vec::new();
+        if speech.is_some() {
+            self.speech_playing = true;
+            self.stop_thinking(LOOP_FADE_OUT_MS, &mut out);
+            return out;
+        }
+        self.speech_playing = false;
+        if cut {
+            self.pending_done = false;
+            self.pending_working_cue = false;
+            return out;
+        }
+        if self.pending_done
+            && self.state == "listening"
+            && !self.user_speaking
+            && !self.user_spoke_in_turn
+        {
+            self.pending_done = false;
+            if self.allows_minimal() {
+                out.push(CueCommand::PlayOneShot {
+                    kind: CueKind::Done,
+                    gain: self.gain,
+                });
+            }
+        } else if self.pending_working_cue && self.state == "working" && !self.user_speaking {
+            self.pending_working_cue = false;
+            if self.allows_full() {
+                out.push(CueCommand::PlayOneShot {
+                    kind: CueKind::Thinking,
+                    gain: self.gain,
+                });
+            }
+            self.arm_thinking_loop(&mut out);
+        }
+        out
+    }
+
+    pub fn on_thinking_timer(&mut self) -> Vec<CueCommand> {
+        let mut out = Vec::new();
+        if !self.waiting_for_loop {
+            return out;
+        }
+        self.waiting_for_loop = false;
+        if matches!(self.state.as_str(), "thinking" | "working")
+            && !self.user_speaking
+            && !self.speech_playing
+            && self.allows_full()
+        {
+            self.loop_playing = true;
+            self.thinned = false;
+            out.push(CueCommand::StartLoop {
+                gain: self.loop_gain,
+            });
+            out.push(CueCommand::ArmThinTimer {
+                delay_ms: THINKING_LOOP_THIN_AFTER_MS,
+            });
+        }
+        out
+    }
+
+    pub fn on_thin_timer(&mut self) -> Vec<CueCommand> {
+        let mut out = Vec::new();
+        if !matches!(self.state.as_str(), "thinking" | "working")
+            || self.user_speaking
+            || self.speech_playing
+            || !self.allows_full()
+        {
+            self.loop_playing = false;
+            self.thinned = false;
+            return out;
+        }
+        if !self.thinned && self.loop_playing {
+            self.loop_playing = false;
+            self.thinned = true;
+            out.push(CueCommand::StopLoop {
+                fade_ms: LOOP_FADE_OUT_MS,
+            });
+            out.push(CueCommand::ArmThinTimer {
+                delay_ms: THINKING_THIN_INTERVAL_MS,
+            });
+        } else if self.thinned {
+            out.push(CueCommand::PlayOneShot {
+                kind: CueKind::ThinkingTick,
+                gain: self.loop_gain,
+            });
+            out.push(CueCommand::ArmThinTimer {
+                delay_ms: THINKING_THIN_INTERVAL_MS,
+            });
+        }
+        out
+    }
+
+    pub fn on_ended(&mut self, reason: &str) -> Vec<CueCommand> {
+        let mut out = Vec::new();
+        self.stop_thinking(0, &mut out);
+        self.pending_done = false;
+        self.pending_working_cue = false;
+        self.speech_playing = false;
+        if !self.terminal_cue_played {
+            let normal = matches!(reason, "stopped" | "user_ended");
+            if normal && self.allows_full() {
+                self.terminal_cue_played = true;
+                out.push(CueCommand::PlayOneShot {
+                    kind: CueKind::Ended,
+                    gain: self.gain,
+                });
+            } else if !normal && self.allows_minimal() {
+                self.terminal_cue_played = true;
+                out.push(CueCommand::PlayOneShot {
+                    kind: CueKind::Error,
+                    gain: self.gain,
+                });
+            }
+        }
+        out
+    }
+
+    pub fn on_stop_from_app(&mut self) -> Vec<CueCommand> {
+        let mut out = Vec::new();
+        self.stop_thinking(0, &mut out);
+        self.pending_done = false;
+        self.pending_working_cue = false;
+        if !self.terminal_cue_played && self.allows_full() {
+            self.terminal_cue_played = true;
+            out.push(CueCommand::PlayOneShot {
+                kind: CueKind::Ended,
+                gain: self.gain,
+            });
+        }
+        out
+    }
+}
+
 /// Native CallKit + audio engine bridge implemented by `tauri-plugin-call` on iOS
 /// and by a mock in host lifecycle tests.
 pub(crate) trait CallAudioBridge: Send + Sync {
@@ -298,6 +896,9 @@ pub(crate) trait CallAudioBridge: Send + Sync {
     fn speech_audio(&self, id: &str, seq: u32, opus_bytes: &[u8]);
     fn speech_finish(&self, id: &str, ok: bool);
     fn speech_flush(&self);
+    fn play_cue(&self, wav_bytes: &[u8], gain: f32, looping: bool);
+    fn stop_cue_loop(&self, fade_ms: u32);
+    fn stop_cues(&self);
 }
 
 /// Thread-safe UI event mirror callback (no-op when `WKWebView` is suspended).
@@ -316,6 +917,27 @@ struct ActiveCall {
     generation: u64,
     handle: CallSessionHandle,
     app_ending: bool,
+    cues: CueStateMachine,
+    rt: tokio::runtime::Handle,
+    thinking_timer: Option<tokio::task::JoinHandle<()>>,
+    thin_timer: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl ActiveCall {
+    fn cancel_timers(&mut self) {
+        if let Some(h) = self.thinking_timer.take() {
+            h.abort();
+        }
+        if let Some(h) = self.thin_timer.take() {
+            h.abort();
+        }
+    }
+}
+
+impl Drop for ActiveCall {
+    fn drop(&mut self) {
+        self.cancel_timers();
+    }
 }
 
 /// Event name emitted to the WebView when foregrounded (best-effort mirror; live calls
@@ -340,6 +962,8 @@ impl CallController {
     ) -> Result<CallSnapshot, String> {
         let engine_name = config.engine_name.clone();
         let session_id = config.session_id.clone();
+        let cue_mode = config.cue_mode;
+        let cue_volume_db = config.cue_volume_db;
 
         // Reserve active call slot atomically and prepare the session handle BEFORE calling
         // CallKit `start_outgoing`, so any immediate `on_native_call_failed` callback on
@@ -357,13 +981,17 @@ impl CallController {
             let on_event: Arc<dyn Fn(CallEvent) + Send + Sync> = Arc::new(move |ev| {
                 ctrl.handle_session_event(generation, ev);
             });
-            let (handle, prepared) = CallSession::prepare(config, timing, on_event)
-                .map_err(|e| e.to_string())?;
+            let (handle, prepared) =
+                CallSession::prepare(config, timing, on_event).map_err(|e| e.to_string())?;
             let snap = handle.status();
             *active = Some(ActiveCall {
                 generation,
                 handle,
                 app_ending: false,
+                cues: CueStateMachine::new(cue_mode, cue_volume_db),
+                rt: rt.clone(),
+                thinking_timer: None,
+                thin_timer: None,
             });
             (generation, prepared, snap)
         };
@@ -389,14 +1017,99 @@ impl CallController {
         Ok(snap)
     }
 
-    pub(crate) fn start(
-        self: &Arc<Self>,
-        config: CallLinkConfig,
-    ) -> Result<CallSnapshot, String> {
+    pub(crate) fn start(self: &Arc<Self>, config: CallLinkConfig) -> Result<CallSnapshot, String> {
         self.start_on(call_runtime().handle(), config, CallTiming::default())
     }
 
-    fn handle_session_event(&self, generation: u64, ev: CallEvent) {
+    fn run_cue_step(
+        self: &Arc<Self>,
+        generation: Option<u64>,
+        step: impl FnOnce(&mut CueStateMachine) -> Vec<CueCommand>,
+    ) {
+        let cmds = {
+            let mut guard = self.active.lock();
+            let Some(active) = guard.as_mut() else {
+                return;
+            };
+            if let Some(expected_gen) = generation
+                && active.generation != expected_gen
+            {
+                return;
+            }
+            let cmds = step(&mut active.cues);
+            let active_gen = active.generation;
+            for cmd in &cmds {
+                match *cmd {
+                    CueCommand::ArmThinkingTimer { delay_ms } => {
+                        if let Some(old) = active.thinking_timer.take() {
+                            old.abort();
+                        }
+                        let ctrl = Arc::clone(self);
+                        active.thinking_timer = Some(active.rt.spawn(async move {
+                            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                            ctrl.on_thinking_timer(active_gen);
+                        }));
+                    }
+                    CueCommand::CancelThinkingTimer => {
+                        if let Some(old) = active.thinking_timer.take() {
+                            old.abort();
+                        }
+                    }
+                    CueCommand::ArmThinTimer { delay_ms } => {
+                        if let Some(old) = active.thin_timer.take() {
+                            old.abort();
+                        }
+                        let ctrl = Arc::clone(self);
+                        active.thin_timer = Some(active.rt.spawn(async move {
+                            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                            ctrl.on_thin_timer(active_gen);
+                        }));
+                    }
+                    CueCommand::CancelThinTimer => {
+                        if let Some(old) = active.thin_timer.take() {
+                            old.abort();
+                        }
+                    }
+                    CueCommand::PlayOneShot { .. }
+                    | CueCommand::StartLoop { .. }
+                    | CueCommand::StopLoop { .. } => {}
+                }
+            }
+            cmds
+        };
+        self.dispatch_bridge_cues(&cmds);
+    }
+
+    fn dispatch_bridge_cues(&self, cmds: &[CueCommand]) {
+        for cmd in cmds {
+            match *cmd {
+                CueCommand::PlayOneShot { kind, gain } => {
+                    self.bridge.play_cue(cue_wav_bytes(kind), gain, false);
+                }
+                CueCommand::StartLoop { gain } => {
+                    self.bridge
+                        .play_cue(cue_wav_bytes(CueKind::ThinkingLoop), gain, true);
+                }
+                CueCommand::StopLoop { fade_ms } => {
+                    self.bridge.stop_cue_loop(fade_ms);
+                }
+                CueCommand::ArmThinkingTimer { .. }
+                | CueCommand::CancelThinkingTimer
+                | CueCommand::ArmThinTimer { .. }
+                | CueCommand::CancelThinTimer => {}
+            }
+        }
+    }
+
+    fn on_thinking_timer(self: &Arc<Self>, generation: u64) {
+        self.run_cue_step(Some(generation), |sm| sm.on_thinking_timer());
+    }
+
+    fn on_thin_timer(self: &Arc<Self>, generation: u64) {
+        self.run_cue_step(Some(generation), |sm| sm.on_thin_timer());
+    }
+
+    fn handle_session_event(self: &Arc<Self>, generation: u64, ev: CallEvent) {
         match ev {
             CallEvent::Connected {
                 talk_id,
@@ -405,6 +1118,7 @@ impl CallController {
             } => {
                 tracing::info!(generation, %talk_id, %session_id, %state, "ios_call: connected");
                 self.bridge.report_connected();
+                self.run_cue_step(Some(generation), |sm| sm.on_connected(&state));
                 (self.ui_emit)(
                     CALL_EVENT_NAME,
                     serde_json::json!({
@@ -416,6 +1130,7 @@ impl CallController {
                 );
             }
             CallEvent::Reconnecting { attempt } => {
+                self.run_cue_step(Some(generation), |sm| sm.on_reconnecting(attempt));
                 (self.ui_emit)(
                     CALL_EVENT_NAME,
                     serde_json::json!({
@@ -425,6 +1140,7 @@ impl CallController {
                 );
             }
             CallEvent::Reattached { talk_id, state } => {
+                self.run_cue_step(Some(generation), |sm| sm.on_reattached(&state));
                 (self.ui_emit)(
                     CALL_EVENT_NAME,
                     serde_json::json!({
@@ -438,6 +1154,7 @@ impl CallController {
                 if event.get("type").and_then(|v| v.as_str()) == Some("Flush") {
                     self.bridge.speech_flush();
                 }
+                self.run_cue_step(Some(generation), |sm| sm.on_talk_event(&event));
                 (self.ui_emit)(
                     CALL_EVENT_NAME,
                     serde_json::json!({
@@ -472,6 +1189,7 @@ impl CallController {
                                 "ios_call: first SpeechAudio packet -> native engine"
                             );
                         }
+                        self.run_cue_step(Some(generation), |sm| sm.on_speech_audio());
                         self.bridge.speech_audio(&id, seq, &bytes);
                     }
                     Err(e) => {
@@ -505,15 +1223,18 @@ impl CallController {
                 );
             }
             CallEvent::Ended { reason } => {
-                let end_remote = {
+                let (end_remote, cmds) = {
                     let mut guard = self.active.lock();
                     if guard.as_ref().is_some_and(|a| a.generation == generation) {
-                        let old = guard.take().expect("checked");
-                        !old.app_ending
+                        let mut old = guard.take().expect("checked");
+                        old.cancel_timers();
+                        let cmds = old.cues.on_ended(&reason);
+                        (!old.app_ending, cmds)
                     } else {
-                        false
+                        (false, Vec::new())
                     }
                 };
+                self.dispatch_bridge_cues(&cmds);
                 if end_remote {
                     self.bridge.end_call_remote();
                 }
@@ -529,16 +1250,19 @@ impl CallController {
     }
 
     pub(crate) fn stop_from_app(&self) {
-        let handle = {
+        let (had_active, cmds) = {
             let mut guard = self.active.lock();
             let Some(active) = guard.as_mut() else {
                 return;
             };
             active.app_ending = true;
+            active.cancel_timers();
+            let cmds = active.cues.on_stop_from_app();
             active.handle.stop();
-            guard.take()
+            (guard.take().is_some(), cmds)
         };
-        if handle.is_some() {
+        self.dispatch_bridge_cues(&cmds);
+        if had_active {
             self.bridge.end_call();
         }
     }
@@ -582,8 +1306,10 @@ impl CallController {
 
     pub(crate) fn on_native_user_ended(&self) {
         let active = self.active.lock().take();
-        if let Some(a) = active {
+        if let Some(mut a) = active {
+            a.cancel_timers();
             a.handle.stop();
+            self.bridge.stop_cues();
             (self.ui_emit)(
                 CALL_EVENT_NAME,
                 serde_json::json!({
@@ -619,9 +1345,14 @@ impl CallController {
 
     pub(crate) fn on_native_call_failed(&self) {
         let active = self.active.lock().take();
-        tracing::warn!(had_active = active.is_some(), "ios_call: native CallKit call_failed");
-        if let Some(a) = active {
+        tracing::warn!(
+            had_active = active.is_some(),
+            "ios_call: native CallKit call_failed"
+        );
+        if let Some(mut a) = active {
+            a.cancel_timers();
             a.handle.stop();
+            self.bridge.stop_cues();
             (self.ui_emit)(
                 CALL_EVENT_NAME,
                 serde_json::json!({
@@ -633,7 +1364,10 @@ impl CallController {
     }
 
     pub(crate) fn on_native_audio_activated(&self) {
-        tracing::info!(active = self.active.lock().is_some(), "ios_call: CallKit AVAudioSession activated");
+        tracing::info!(
+            active = self.active.lock().is_some(),
+            "ios_call: CallKit AVAudioSession activated"
+        );
         (self.ui_emit)(
             CALL_EVENT_NAME,
             serde_json::json!({
@@ -643,7 +1377,10 @@ impl CallController {
     }
 
     pub(crate) fn on_native_audio_deactivated(&self) {
-        tracing::info!(active = self.active.lock().is_some(), "ios_call: CallKit AVAudioSession deactivated");
+        tracing::info!(
+            active = self.active.lock().is_some(),
+            "ios_call: CallKit AVAudioSession deactivated"
+        );
         (self.ui_emit)(
             CALL_EVENT_NAME,
             serde_json::json!({
@@ -658,7 +1395,8 @@ impl CallController {
         }
     }
 
-    pub(crate) fn on_native_playing(&self, speech: Option<String>, cut: bool) {
+    pub(crate) fn on_native_playing(self: &Arc<Self>, speech: Option<String>, cut: bool) {
+        self.run_cue_step(None, |sm| sm.on_playing(speech.as_deref(), cut));
         (self.ui_emit)(
             CALL_EVENT_NAME,
             serde_json::json!({
@@ -715,6 +1453,15 @@ mod ios_bridge {
         fn speech_flush(&self) {
             native::speech_flush();
         }
+        fn play_cue(&self, wav_bytes: &[u8], gain: f32, looping: bool) {
+            native::play_cue(wav_bytes, gain, looping);
+        }
+        fn stop_cue_loop(&self, fade_ms: u32) {
+            native::stop_cue_loop(fade_ms);
+        }
+        fn stop_cues(&self) {
+            native::stop_cues();
+        }
     }
 
     static CONTROLLER: OnceLock<Arc<CallController>> = OnceLock::new();
@@ -757,17 +1504,16 @@ mod ios_bridge {
         let Some(ctrl) = CONTROLLER.get() else {
             return;
         };
-        tracing::info!(satisfied = (satisfied != 0), "ios_call: NWPathMonitor path changed");
+        tracing::info!(
+            satisfied = (satisfied != 0),
+            "ios_call: NWPathMonitor path changed"
+        );
         if satisfied != 0 {
             ctrl.on_native_network_change();
         }
     }
 
-    unsafe extern "C" fn on_playing_cb(
-        _ctx: *mut c_void,
-        speech_id: *const c_char,
-        cut: i32,
-    ) {
+    unsafe extern "C" fn on_playing_cb(_ctx: *mut c_void, speech_id: *const c_char, cut: i32) {
         let Some(ctrl) = CONTROLLER.get() else {
             return;
         };
@@ -974,7 +1720,12 @@ impl CallSession {
         config: CallLinkConfig,
         on_event: Arc<dyn Fn(CallEvent) + Send + Sync>,
     ) -> anyhow::Result<CallSessionHandle> {
-        Self::start_on(call_runtime().handle(), config, CallTiming::default(), on_event)
+        Self::start_on(
+            call_runtime().handle(),
+            config,
+            CallTiming::default(),
+            on_event,
+        )
     }
 }
 
@@ -1218,10 +1969,11 @@ async fn connect_encrypted(
             .map_err(|e| ConnectErr::Fatal(format!("bad subprotocol: {e}")))?,
     );
 
-    let (mut ws, _) = tokio::time::timeout(timing.dial_timeout, tokio_tungstenite::connect_async(req))
-        .await
-        .map_err(|_| ConnectErr::Transient("relay connect timed out".to_owned()))?
-        .map_err(|e| ConnectErr::Transient(format!("relay connect failed: {e}")))?;
+    let (mut ws, _) =
+        tokio::time::timeout(timing.dial_timeout, tokio_tungstenite::connect_async(req))
+            .await
+            .map_err(|_| ConnectErr::Transient("relay connect timed out".to_owned()))?
+            .map_err(|e| ConnectErr::Transient(format!("relay connect failed: {e}")))?;
 
     // Wait for PRESENCE 1.
     let presence = tokio::time::timeout(timing.handshake_timeout, async {
@@ -1232,7 +1984,9 @@ async fn connect_encrypted(
                     return Err(ConnectErr::Fatal("refused".to_owned()));
                 }
                 Some((OP_CLOSE, _)) | None => {
-                    return Err(ConnectErr::Transient("relay closed before presence".to_owned()));
+                    return Err(ConnectErr::Transient(
+                        "relay closed before presence".to_owned(),
+                    ));
                 }
                 Some(_) => {}
             }
@@ -1253,7 +2007,15 @@ async fn connect_encrypted(
             let (hs, msg1) =
                 initiator::session_v3(&parsed.identity, &parsed.engine_pub, kem, dsa, 0)
                     .map_err(|e| ConnectErr::Fatal(format!("session_v3: {e}")))?;
-            complete_v3(&mut ws, hs, &msg1, &parsed.identity, dsa, timing.handshake_timeout).await?
+            complete_v3(
+                &mut ws,
+                hs,
+                &msg1,
+                &parsed.identity,
+                dsa,
+                timing.handshake_timeout,
+            )
+            .await?
         }
         (None, Some(_)) => {
             return Err(ConnectErr::Fatal(
@@ -1448,7 +2210,10 @@ async fn subscribe_talk_events(
     ctx: &mut EventDispatch<'_>,
 ) -> Result<(), String> {
     let topics = serde_json::json!([["talk.events", "voice.events"], session_id, false]);
-    match conn.call_rpc("subscribe_topics", topics, timeout, ctx).await? {
+    match conn
+        .call_rpc("subscribe_topics", topics, timeout, ctx)
+        .await?
+    {
         Ok(_) => Ok(()),
         Err((-32601, _)) => {
             // Fallback for older engines without `subscribe_topics`.
@@ -1627,7 +2392,14 @@ async fn run_session(
         }
     };
 
-    if let Err(e) = subscribe_talk_events(&mut conn, &parsed.session_id, timing.handshake_timeout, &mut ctx).await {
+    if let Err(e) = subscribe_talk_events(
+        &mut conn,
+        &parsed.session_id,
+        timing.handshake_timeout,
+        &mut ctx,
+    )
+    .await
+    {
         tracing::warn!(error = %e, "ios_call: subscribe failed");
         let _ = conn.ws.close(None).await;
         finish_session(&snapshot, &on_event, &e);
@@ -1681,7 +2453,17 @@ async fn run_session(
     let mut current_conn = Some(conn);
     loop {
         if let Some(c) = current_conn.take() {
-            match pump_connection(c, &talk_id, timing, &mut audio_rx, &net_notify, &stop, &mut ctx).await {
+            match pump_connection(
+                c,
+                &talk_id,
+                timing,
+                &mut audio_rx,
+                &net_notify,
+                &stop,
+                &mut ctx,
+            )
+            .await
+            {
                 PumpOutcome::Stopped => {
                     finish_session(&snapshot, &on_event, "stopped");
                     return;
@@ -1744,9 +2526,13 @@ async fn run_session(
                 }
             };
 
-            if let Err(e) =
-                subscribe_talk_events(&mut next_conn, &parsed.session_id, timing.handshake_timeout, &mut ctx)
-                    .await
+            if let Err(e) = subscribe_talk_events(
+                &mut next_conn,
+                &parsed.session_id,
+                timing.handshake_timeout,
+                &mut ctx,
+            )
+            .await
             {
                 tracing::debug!(attempt, error = %e, "ios_call: resubscribe failed");
                 let _ = next_conn.ws.close(None).await;
@@ -1989,19 +2775,18 @@ mod tests {
                         let mut dec_buf = vec![0u8; MAX_MSG];
                         let mut sub_id: Option<u64> = None;
 
-                        let send_json =
-                            |transport: &mut snow::TransportState,
-                             enc_buf: &mut [u8],
-                             val: &serde_json::Value|
-                             -> Vec<Message> {
-                                let text = serde_json::to_vec(val).unwrap();
-                                split(&text)
-                                    .map(|rec| {
-                                        let n = transport.write_message(&rec, enc_buf).unwrap();
-                                        device_frame(OP_DATA, &enc_buf[..n])
-                                    })
-                                    .collect()
-                            };
+                        let send_json = |transport: &mut snow::TransportState,
+                                         enc_buf: &mut [u8],
+                                         val: &serde_json::Value|
+                         -> Vec<Message> {
+                            let text = serde_json::to_vec(val).unwrap();
+                            split(&text)
+                                .map(|rec| {
+                                    let n = transport.write_message(&rec, enc_buf).unwrap();
+                                    device_frame(OP_DATA, &enc_buf[..n])
+                                })
+                                .collect()
+                        };
 
                         if conn_num == 1 {
                             let _ = ws.send(Message::Ping(b"relay-ping".to_vec().into())).await;
@@ -2044,7 +2829,8 @@ mod tests {
                                         serde_json::from_slice(&msg_bytes).unwrap();
                                     let rpc_id = req["id"].clone();
                                     let method = req["method"].as_str().unwrap_or("");
-                                    let params = req["params"].as_array().cloned().unwrap_or_default();
+                                    let params =
+                                        req["params"].as_array().cloned().unwrap_or_default();
 
                                     let mut replies: Vec<serde_json::Value> = Vec::new();
                                     match method {
@@ -2060,7 +2846,8 @@ mod tests {
                                             let session =
                                                 params[0].as_str().unwrap_or("").to_owned();
                                             let tid = uuid::Uuid::now_v7().to_string();
-                                            *talk_slot.lock() = Some((tid.clone(), session.clone()));
+                                            *talk_slot.lock() =
+                                                Some((tid.clone(), session.clone()));
                                             replies.push(serde_json::json!({
                                                 "jsonrpc": "2.0",
                                                 "id": rpc_id,
@@ -2116,8 +2903,10 @@ mod tests {
                                         "talk_audio" => {
                                             let pcm_b64 = params[1].as_str().unwrap_or("");
                                             let pcm = STANDARD.decode(pcm_b64).unwrap_or_default();
-                                            let played_seq =
-                                                params.get(2).and_then(|v| v.as_u64()).map(|n| n as u32);
+                                            let played_seq = params
+                                                .get(2)
+                                                .and_then(|v| v.as_u64())
+                                                .map(|n| n as u32);
                                             let played_speech = params
                                                 .get(3)
                                                 .and_then(|v| v.as_str())
@@ -2276,6 +3065,8 @@ mod tests {
             device_mldsa_seed_b64: Some(b64(mldsa.seed())),
             engine_mlkem_pub_b64: Some(mock.engine_mlkem_pub.clone()),
             engine_mldsa_pub_b64: Some(mock.engine_mldsa_pub.clone()),
+            cue_mode: CallCueMode::Full,
+            cue_volume_db: 0.0,
         };
 
         let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
@@ -2418,6 +3209,8 @@ mod tests {
             device_mldsa_seed_b64: None,
             engine_mlkem_pub_b64: None,
             engine_mldsa_pub_b64: None,
+            cue_mode: CallCueMode::Full,
+            cue_volume_db: 0.0,
         };
 
         let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
@@ -2480,10 +3273,25 @@ mod tests {
             device_mldsa_seed_b64: Some("SUPER_SECRET_DSA".into()),
             engine_mlkem_pub_b64: None,
             engine_mldsa_pub_b64: None,
+            cue_mode: CallCueMode::Full,
+            cue_volume_db: 0.0,
         };
         let dbg = format!("{cfg:?}");
         assert!(!dbg.contains("SUPER_SECRET"));
         assert!(cfg.parse().is_err());
+    }
+
+    #[derive(Clone, Debug, PartialEq)]
+    enum BridgeCueCall {
+        Play {
+            len: usize,
+            gain: f32,
+            looping: bool,
+        },
+        StopLoop {
+            fade_ms: u32,
+        },
+        StopAll,
     }
 
     #[derive(Default)]
@@ -2497,6 +3305,7 @@ mod tests {
         speech_packets: Mutex<Vec<(String, u32, Vec<u8>)>>,
         speech_finishes: Mutex<Vec<(String, bool)>>,
         flushes: AtomicU32,
+        cues: Mutex<Vec<BridgeCueCall>>,
     }
 
     impl CallAudioBridge for MockBridge {
@@ -2530,6 +3339,19 @@ mod tests {
         fn speech_flush(&self) {
             self.flushes.fetch_add(1, Ordering::SeqCst);
         }
+        fn play_cue(&self, wav_bytes: &[u8], gain: f32, looping: bool) {
+            self.cues.lock().push(BridgeCueCall::Play {
+                len: wav_bytes.len(),
+                gain,
+                looping,
+            });
+        }
+        fn stop_cue_loop(&self, fade_ms: u32) {
+            self.cues.lock().push(BridgeCueCall::StopLoop { fade_ms });
+        }
+        fn stop_cues(&self) {
+            self.cues.lock().push(BridgeCueCall::StopAll);
+        }
     }
 
     #[tokio::test]
@@ -2560,6 +3382,8 @@ mod tests {
             device_mldsa_seed_b64: None,
             engine_mlkem_pub_b64: None,
             engine_mldsa_pub_b64: None,
+            cue_mode: CallCueMode::Full,
+            cue_volume_db: 0.0,
         };
 
         // 1. App starts call -> CallKit starts outgoing & reports connected once talk_start succeeds.
@@ -2639,5 +3463,533 @@ mod tests {
         assert!(!ctrl.is_active());
 
         mock.shutdown.cancel();
+    }
+
+    #[test]
+    fn bundled_set_c_wav_assets_are_48khz_mono_16bit_pcm_and_loop_is_gapless_wav() {
+        let expected: &[(CueKind, usize)] = &[
+            (CueKind::Listening, 5_760),     // 120 ms
+            (CueKind::Sent, 4_800),          // 100 ms
+            (CueKind::Thinking, 12_480),     // 260 ms
+            (CueKind::ThinkingLoop, 72_000), // 1.500 s exact gapless WAV
+            (CueKind::ThinkingTick, 24_000), // 500 ms thinned tick
+            (CueKind::Done, 5_760),          // 120 ms
+            (CueKind::Error, 10_560),        // 220 ms
+            (CueKind::Ended, 6_720),         // 140 ms
+        ];
+        for &(kind, expected_samples) in expected {
+            let wav = cue_wav_bytes(kind);
+            assert!(wav.len() >= 44, "{kind:?} header missing");
+            assert_eq!(&wav[0..4], b"RIFF", "{kind:?} RIFF");
+            assert_eq!(&wav[8..12], b"WAVE", "{kind:?} WAVE");
+            let fmt = u16::from_le_bytes([wav[20], wav[21]]);
+            let ch = u16::from_le_bytes([wav[22], wav[23]]);
+            let sr = u32::from_le_bytes([wav[24], wav[25], wav[26], wav[27]]);
+            let bps = u16::from_le_bytes([wav[34], wav[35]]);
+            let data_bytes = u32::from_le_bytes([wav[40], wav[41], wav[42], wav[43]]) as usize;
+            assert_eq!(fmt, 1, "{kind:?} must be PCM WAV");
+            assert_eq!(ch, 1, "{kind:?} must be mono");
+            assert_eq!(sr, 48_000, "{kind:?} must be 48 kHz");
+            assert_eq!(bps, 16, "{kind:?} must be 16-bit");
+            assert_eq!(data_bytes / 2, expected_samples, "{kind:?} sample count");
+            assert_eq!(wav.len(), 44 + data_bytes, "{kind:?} exact file length");
+        }
+    }
+
+    #[test]
+    fn cue_state_machine_full_turn_lifecycle_and_playback_drained_done() {
+        let mut sm = CueStateMachine::new(CallCueMode::Full, 0.0);
+
+        // 1. Call connects -> listening plays ONCE; subsequent TalkStarted / TalkState(listening) do not repeat it.
+        let cmds = sm.on_connected("listening");
+        assert_eq!(
+            cmds,
+            vec![CueCommand::PlayOneShot {
+                kind: CueKind::Listening,
+                gain: 1.0
+            }]
+        );
+        assert!(
+            sm.on_talk_event(&serde_json::json!({ "type": "TalkStarted", "id": "t1" }))
+                .is_empty()
+        );
+        assert!(
+            sm.on_talk_event(&serde_json::json!({ "type": "TalkState", "state": "listening" }))
+                .is_empty()
+        );
+
+        // 2. User speaks -> nothing plays during user speech.
+        assert!(
+            sm.on_talk_event(&serde_json::json!({
+                "type": "Heard",
+                "utterance": 0,
+                "text": "what time is it",
+                "final": false
+            }))
+            .is_empty()
+        );
+        assert!(
+            sm.on_talk_event(&serde_json::json!({
+                "type": "Heard",
+                "utterance": 0,
+                "text": "what time is it?",
+                "final": true
+            }))
+            .is_empty()
+        );
+
+        // 3. Turn committed -> Submitted itself is silent; Listening -> Thinking fires `sent` and arms 1.2 s timer.
+        assert!(
+            sm.on_talk_event(&serde_json::json!({
+                "type": "Submitted",
+                "text": "what time is it?",
+                "interrupted": false
+            }))
+            .is_empty()
+        );
+        let cmds = sm.on_talk_event(&serde_json::json!({
+            "type": "TalkState",
+            "state": "thinking"
+        }));
+        assert_eq!(
+            cmds,
+            vec![
+                CueCommand::PlayOneShot {
+                    kind: CueKind::Sent,
+                    gain: 1.0
+                },
+                CueCommand::ArmThinkingTimer {
+                    delay_ms: THINKING_LOOP_DELAY_MS
+                },
+            ]
+        );
+
+        // 4. After 1.2 s -> thinking loop starts at -8 dB and arms 30 s thinning timer.
+        let cmds = sm.on_thinking_timer();
+        assert_eq!(cmds.len(), 2);
+        match cmds[0] {
+            CueCommand::StartLoop { gain } => {
+                assert!((gain - 10.0_f32.powf(-8.0 / 20.0)).abs() < 1e-4);
+            }
+            other => panic!("expected StartLoop, got {other:?}"),
+        }
+        assert_eq!(
+            cmds[1],
+            CueCommand::ArmThinTimer {
+                delay_ms: THINKING_LOOP_THIN_AFTER_MS
+            }
+        );
+
+        // 5. Speech starts -> loop fades out over 120 ms.
+        let cmds = sm.on_talk_event(&serde_json::json!({
+            "type": "Saying",
+            "speech": "sp-1",
+            "text": "It is noon."
+        }));
+        assert_eq!(
+            cmds,
+            vec![
+                CueCommand::CancelThinTimer,
+                CueCommand::StopLoop {
+                    fade_ms: LOOP_FADE_OUT_MS
+                }
+            ]
+        );
+        assert!(
+            sm.on_talk_event(&serde_json::json!({ "type": "TalkState", "state": "speaking" }))
+                .is_empty()
+        );
+        assert!(sm.on_speech_audio().is_empty());
+        assert!(sm.on_playing(Some("sp-1"), false).is_empty());
+
+        // 6. Synthesis finishes and policy returns to listening while native playback is still draining:
+        //    `done` MUST wait for `on_playing(None, cut=false)`!
+        assert!(
+            sm.on_talk_event(&serde_json::json!({ "type": "TalkState", "state": "listening" }))
+                .is_empty()
+        );
+        let cmds = sm.on_playing(None, false);
+        assert_eq!(
+            cmds,
+            vec![CueCommand::PlayOneShot {
+                kind: CueKind::Done,
+                gain: 1.0
+            }]
+        );
+
+        // 7. Call ends normally -> `ended` fires once.
+        let cmds = sm.on_talk_event(&serde_json::json!({
+            "type": "TalkFinished",
+            "reason": { "reason": "stopped" }
+        }));
+        assert_eq!(
+            cmds,
+            vec![CueCommand::PlayOneShot {
+                kind: CueKind::Ended,
+                gain: 1.0
+            }]
+        );
+        // Subsequent Ended does not double-fire.
+        assert!(sm.on_ended("stopped").is_empty());
+    }
+
+    #[test]
+    fn cue_state_machine_fast_reply_never_starts_thinking_loop_and_thinning_works_after_30s() {
+        let mut sm = CueStateMachine::new(CallCueMode::Full, 0.0);
+        let _ = sm.on_connected("listening");
+        let _ = sm.on_talk_event(
+            &serde_json::json!({ "type": "Submitted", "text": "hi", "interrupted": false }),
+        );
+        let _ = sm.on_talk_event(&serde_json::json!({ "type": "TalkState", "state": "thinking" }));
+
+        // Fast reply arrives before 1.2 s -> cancels timer, never starts loop.
+        let cmds =
+            sm.on_talk_event(&serde_json::json!({ "type": "TalkState", "state": "speaking" }));
+        assert_eq!(cmds, vec![CueCommand::CancelThinkingTimer]);
+        assert!(sm.on_thinking_timer().is_empty());
+
+        // Speaking -> Working (tool call after pre-tool sentence) plays `thinking` one-shot + arms 1.2 s timer.
+        let cmds =
+            sm.on_talk_event(&serde_json::json!({ "type": "TalkState", "state": "working" }));
+        assert_eq!(
+            cmds,
+            vec![
+                CueCommand::PlayOneShot {
+                    kind: CueKind::Thinking,
+                    gain: 1.0
+                },
+                CueCommand::ArmThinkingTimer {
+                    delay_ms: THINKING_LOOP_DELAY_MS
+                }
+            ]
+        );
+
+        // 1.2 s passes -> loop starts.
+        let cmds = sm.on_thinking_timer();
+        assert!(matches!(cmds[0], CueCommand::StartLoop { .. }));
+
+        // 30 s passes -> continuous loop fades out, thinned 5 s timer armed.
+        let cmds = sm.on_thin_timer();
+        assert_eq!(
+            cmds,
+            vec![
+                CueCommand::StopLoop {
+                    fade_ms: LOOP_FADE_OUT_MS
+                },
+                CueCommand::ArmThinTimer {
+                    delay_ms: THINKING_THIN_INTERVAL_MS
+                },
+            ]
+        );
+
+        // 5 s later -> single quiet ThinkingTick plays + re-arms 5 s timer.
+        let cmds = sm.on_thin_timer();
+        assert_eq!(cmds.len(), 2);
+        assert!(matches!(
+            cmds[0],
+            CueCommand::PlayOneShot {
+                kind: CueKind::ThinkingTick,
+                ..
+            }
+        ));
+        assert_eq!(
+            cmds[1],
+            CueCommand::ArmThinTimer {
+                delay_ms: THINKING_THIN_INTERVAL_MS
+            }
+        );
+    }
+
+    #[test]
+    fn cue_state_machine_never_fires_during_user_speech_barge_in_or_late_addition() {
+        let mut sm = CueStateMachine::new(CallCueMode::Full, 0.0);
+        let _ = sm.on_connected("listening");
+
+        // Turn 1: user submits, thinking loop starts, then user speaks (late addition).
+        let _ = sm.on_talk_event(
+            &serde_json::json!({ "type": "Submitted", "text": "tell me", "interrupted": false }),
+        );
+        let _ = sm.on_talk_event(&serde_json::json!({ "type": "TalkState", "state": "thinking" }));
+        let _ = sm.on_thinking_timer();
+
+        // User starts speaking while thinking -> loop stops immediately (fade_ms: 0), NO other cue.
+        let cmds = sm.on_talk_event(&serde_json::json!({
+            "type": "Heard",
+            "utterance": 1,
+            "text": "wait actually",
+            "final": false
+        }));
+        assert_eq!(
+            cmds,
+            vec![
+                CueCommand::CancelThinTimer,
+                CueCommand::StopLoop { fade_ms: 0 }
+            ]
+        );
+        // Late-addition cancel transitions Thinking -> Listening while user is speaking: NO `done` cue!
+        assert!(
+            sm.on_talk_event(&serde_json::json!({ "type": "Flush" }))
+                .is_empty()
+        );
+        assert!(
+            sm.on_talk_event(&serde_json::json!({ "type": "TalkState", "state": "listening" }))
+                .is_empty()
+        );
+
+        // Turn 2: user submits, agent speaks, user barges in -> Holding -> Flush -> Interrupted -> Listening.
+        let _ = sm.on_talk_event(&serde_json::json!({ "type": "Submitted", "text": "wait actually", "interrupted": false }));
+        let _ = sm.on_talk_event(&serde_json::json!({ "type": "TalkState", "state": "thinking" }));
+        let _ = sm.on_talk_event(&serde_json::json!({ "type": "TalkState", "state": "speaking" }));
+        let _ = sm.on_speech_audio();
+        let _ = sm.on_playing(Some("sp-2"), false);
+
+        assert!(
+            sm.on_talk_event(&serde_json::json!({ "type": "Holding", "since_speech_ms": 400 }))
+                .is_empty()
+        );
+        assert!(
+            sm.on_talk_event(&serde_json::json!({ "type": "TalkState", "state": "holding" }))
+                .is_empty()
+        );
+        assert!(
+            sm.on_talk_event(&serde_json::json!({ "type": "Flush" }))
+                .is_empty()
+        );
+        assert!(sm.on_playing(None, true).is_empty());
+        assert!(
+            sm.on_talk_event(&serde_json::json!({ "type": "Interrupted", "heard_sentences": 0, "dropped_sentences": 1 }))
+                .is_empty()
+        );
+        assert!(
+            sm.on_talk_event(&serde_json::json!({ "type": "TalkState", "state": "listening" }))
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn cue_state_machine_modes_off_minimal_full_and_reconnect_and_volume_gain() {
+        // Off plays nothing at all.
+        let mut off = CueStateMachine::new(CallCueMode::Off, 0.0);
+        assert!(off.on_connected("listening").is_empty());
+        assert!(
+            off.on_talk_event(
+                &serde_json::json!({ "type": "Submitted", "text": "x", "interrupted": false })
+            )
+            .is_empty()
+        );
+        assert!(
+            off.on_talk_event(&serde_json::json!({ "type": "TalkState", "state": "thinking" }))
+                .is_empty()
+        );
+        assert!(
+            off.on_talk_event(&serde_json::json!({ "type": "TalkState", "state": "listening" }))
+                .is_empty()
+        );
+        assert!(off.on_reconnecting(1).is_empty());
+        assert!(off.on_ended("error").is_empty());
+
+        // Minimal plays only sent, done, error (no listening, no thinking loop, no ended), at +6 dB gain.
+        let mut min = CueStateMachine::new(CallCueMode::Minimal, 6.0);
+        let expected_gain = cue_db_to_gain(6.0);
+        assert!((expected_gain - 1.9952623).abs() < 1e-4);
+        assert!(min.on_connected("listening").is_empty());
+        let _ = min.on_talk_event(
+            &serde_json::json!({ "type": "Submitted", "text": "x", "interrupted": false }),
+        );
+        assert_eq!(
+            min.on_talk_event(&serde_json::json!({ "type": "TalkState", "state": "thinking" })),
+            vec![CueCommand::PlayOneShot {
+                kind: CueKind::Sent,
+                gain: expected_gain
+            }]
+        );
+        assert_eq!(
+            min.on_talk_event(&serde_json::json!({ "type": "TalkState", "state": "listening" })),
+            vec![CueCommand::PlayOneShot {
+                kind: CueKind::Done,
+                gain: expected_gain
+            }]
+        );
+        // Reconnecting attempt 1 plays error once; attempt 2 silent; Reattached silent in Minimal.
+        assert_eq!(
+            min.on_reconnecting(1),
+            vec![CueCommand::PlayOneShot {
+                kind: CueKind::Error,
+                gain: expected_gain
+            }]
+        );
+        assert!(min.on_reconnecting(2).is_empty());
+        assert!(min.on_reattached("listening").is_empty());
+        assert!(min.on_ended("stopped").is_empty());
+
+        // Full plays listening on Reattached and error on unexpected disconnect.
+        let mut full = CueStateMachine::new(CallCueMode::Full, -12.0);
+        let low_gain = cue_db_to_gain(-12.0);
+        assert!((low_gain - 0.25118864).abs() < 1e-4);
+        assert_eq!(
+            full.on_connected("listening"),
+            vec![CueCommand::PlayOneShot {
+                kind: CueKind::Listening,
+                gain: low_gain
+            }]
+        );
+        assert_eq!(
+            full.on_reconnecting(1),
+            vec![CueCommand::PlayOneShot {
+                kind: CueKind::Error,
+                gain: low_gain
+            }]
+        );
+        assert_eq!(
+            full.on_reattached("listening"),
+            vec![CueCommand::PlayOneShot {
+                kind: CueKind::Listening,
+                gain: low_gain
+            }]
+        );
+        assert_eq!(
+            full.on_ended("network dropped"),
+            vec![CueCommand::PlayOneShot {
+                kind: CueKind::Error,
+                gain: low_gain
+            }]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn controller_fires_thinking_loop_only_after_1200ms_and_stops_on_speech() {
+        let bridge = Arc::new(MockBridge::default());
+        let ctrl = CallController::new(bridge.clone(), Arc::new(|_, _| {}));
+
+        // Seed an active call directly on the paused Tokio runtime to test real timer scheduling.
+        let (audio_tx, _audio_rx) = mpsc::channel(4);
+        let handle = CallSessionHandle {
+            audio_tx,
+            net_notify: Arc::new(Notify::new()),
+            stop: CancellationToken::new(),
+            snapshot: Arc::new(Mutex::new(CallSnapshot::default())),
+        };
+        *ctrl.active.lock() = Some(ActiveCall {
+            generation: 1,
+            handle,
+            app_ending: false,
+            cues: CueStateMachine::new(CallCueMode::Full, 0.0),
+            rt: tokio::runtime::Handle::current(),
+            thinking_timer: None,
+            thin_timer: None,
+        });
+
+        ctrl.handle_session_event(
+            1,
+            CallEvent::Connected {
+                talk_id: "t1".into(),
+                session_id: "s1".into(),
+                state: "listening".into(),
+            },
+        );
+        ctrl.handle_session_event(
+            1,
+            CallEvent::TalkEvent {
+                event: serde_json::json!({ "type": "Submitted", "text": "hello", "interrupted": false }),
+            },
+        );
+        ctrl.handle_session_event(
+            1,
+            CallEvent::TalkEvent {
+                event: serde_json::json!({ "type": "TalkState", "state": "thinking" }),
+            },
+        );
+        // Let the spawned sleep task register its 1200 ms timer at t = 0 before advancing paused time.
+        tokio::task::yield_now().await;
+
+        // At 1100 ms: listening + sent have played, thinking loop MUST NOT have started yet!
+        tokio::time::advance(Duration::from_millis(1_100)).await;
+        tokio::task::yield_now().await;
+        {
+            let cues = bridge.cues.lock();
+            assert_eq!(
+                cues.len(),
+                2,
+                "only listening + sent before 1.2 s: {cues:?}"
+            );
+            assert_eq!(
+                cues[0],
+                BridgeCueCall::Play {
+                    len: C_LISTENING_WAV.len(),
+                    gain: 1.0,
+                    looping: false
+                }
+            );
+            assert_eq!(
+                cues[1],
+                BridgeCueCall::Play {
+                    len: C_SENT_WAV.len(),
+                    gain: 1.0,
+                    looping: false
+                }
+            );
+        }
+
+        // Advance past 1200 ms -> thinking loop starts with looping=true!
+        tokio::time::advance(Duration::from_millis(150)).await;
+        tokio::task::yield_now().await;
+        {
+            let cues = bridge.cues.lock();
+            assert_eq!(cues.len(), 3, "thinking loop starts after 1.2 s: {cues:?}");
+            match cues[2] {
+                BridgeCueCall::Play {
+                    len,
+                    gain,
+                    looping: true,
+                } => {
+                    assert_eq!(len, C_THINKING_LOOP_WAV.len());
+                    assert!((gain - 10.0_f32.powf(-8.0 / 20.0)).abs() < 1e-4);
+                }
+                ref other => panic!("expected looping ThinkingLoop, got {other:?}"),
+            }
+        }
+
+        // Speech starts -> loop stops with 120 ms fade!
+        ctrl.handle_session_event(
+            1,
+            CallEvent::TalkEvent {
+                event: serde_json::json!({ "type": "Saying", "speech": "sp-1", "text": "Hi." }),
+            },
+        );
+        assert_eq!(
+            bridge.cues.lock().last(),
+            Some(&BridgeCueCall::StopLoop {
+                fade_ms: LOOP_FADE_OUT_MS
+            })
+        );
+
+        // Return to listening after native playback drains -> `done` fires!
+        ctrl.handle_session_event(
+            1,
+            CallEvent::SpeechAudio {
+                id: "sp-1".into(),
+                session: "s1".into(),
+                seq: 0,
+                opus: STANDARD.encode([1u8, 2, 3]),
+            },
+        );
+        ctrl.on_native_playing(Some("sp-1".into()), false);
+        ctrl.handle_session_event(
+            1,
+            CallEvent::TalkEvent {
+                event: serde_json::json!({ "type": "TalkState", "state": "listening" }),
+            },
+        );
+        // Not yet drained -> no done cue yet.
+        assert_eq!(bridge.cues.lock().len(), 4);
+        ctrl.on_native_playing(None, false);
+        assert_eq!(
+            bridge.cues.lock().last(),
+            Some(&BridgeCueCall::Play {
+                len: C_DONE_WAV.len(),
+                gain: 1.0,
+                looping: false
+            })
+        );
     }
 }

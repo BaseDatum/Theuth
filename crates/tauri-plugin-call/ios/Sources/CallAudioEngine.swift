@@ -36,6 +36,12 @@ final class CallAudioEngine {
 
   private var engine: AVAudioEngine?
   private var player: AVAudioPlayerNode?
+  private var cuePlayer: AVAudioPlayerNode?
+  private var cueGeneration: UInt64 = 0
+  private var cueLooping: Bool = false
+  private var activeLoopCue: (wavData: Data, gain: Float)?
+  private var pendingCue: (wavData: Data, gain: Float, looping: Bool)?
+  private var cueFadeTimer: DispatchSourceTimer?
   private var inputTapInstalled: Bool = false
   private var inputConverter: AVAudioConverter?
   private var inputConverterSourceFormat: AVAudioFormat?
@@ -68,11 +74,15 @@ final class CallAudioEngine {
     set {
       stateLock.withLock { _held = newValue }
       audioQueue.async { [weak self] in
-        guard let self, let p = self.player else { return }
+        guard let self else { return }
         if newValue {
-          p.pause()
+          self.player?.pause()
+          self.cuePlayer?.pause()
         } else if self.engine?.isRunning == true {
-          p.play()
+          self.player?.play()
+          if self.cueLooping {
+            self.cuePlayer?.play()
+          }
         }
       }
     }
@@ -157,7 +167,141 @@ final class CallAudioEngine {
     }
   }
 
+  /// Play a 48 kHz mono 16-bit PCM WAV call cue on the second `AVAudioPlayerNode` attached to
+  /// `mainMixerNode` (same VPIO echo-cancellation reference as TTS; never mutes the mic).
+  func playCue(wavData: Data, gain: Float, looping: Bool) {
+    audioQueue.async { [weak self] in
+      guard let self else { return }
+      guard let cp = self.cuePlayer, self.engine?.isRunning == true else {
+        self.pendingCue = (wavData: wavData, gain: gain, looping: looping)
+        return
+      }
+      self.scheduleCueLocked(wavData: wavData, gain: gain, looping: looping, cuePlayer: cp)
+    }
+  }
+
+  /// Stop any active looping cue (fading out over `fadeMs` ms when > 0). Leaves one-shots untouched.
+  func stopCueLoop(fadeMs: UInt32) {
+    audioQueue.async { [weak self] in
+      guard let self else { return }
+      if self.pendingCue?.looping == true {
+        self.pendingCue = nil
+      }
+      guard self.cueLooping else { return }
+      self.activeLoopCue = nil
+      self.cueLooping = false
+      self.cancelCueFadeLocked()
+      self.cueGeneration &+= 1
+      let gen = self.cueGeneration
+      guard let cp = self.cuePlayer else { return }
+      if fadeMs == 0 {
+        cp.stop()
+        cp.volume = 1.0
+        return
+      }
+      let steps = max(1, Int(fadeMs / 20))
+      let stepNs = UInt64(max(1, Int(fadeMs) / steps)) * 1_000_000
+      let startVol = cp.volume
+      var step = 0
+      let timer = DispatchSource.makeTimerSource(queue: self.audioQueue)
+      timer.schedule(deadline: .now(), repeating: .nanoseconds(Int(stepNs)))
+      timer.setEventHandler { [weak self] in
+        guard let self, self.cueGeneration == gen else {
+          timer.cancel()
+          return
+        }
+        step += 1
+        if step >= steps {
+          timer.cancel()
+          if self.cueFadeTimer === timer {
+            self.cueFadeTimer = nil
+          }
+          self.cuePlayer?.stop()
+          self.cuePlayer?.volume = 1.0
+        } else {
+          let frac = Float(steps - step) / Float(steps)
+          self.cuePlayer?.volume = startVol * frac
+        }
+      }
+      self.cueFadeTimer = timer
+      timer.resume()
+    }
+  }
+
+  /// Stop all cue playback and clear any queued cue (call teardown).
+  func stopCues() {
+    audioQueue.async { [weak self] in
+      guard let self else { return }
+      self.pendingCue = nil
+      self.activeLoopCue = nil
+      self.cueLooping = false
+      self.cancelCueFadeLocked()
+      self.cueGeneration &+= 1
+      self.cuePlayer?.stop()
+      self.cuePlayer?.volume = 1.0
+    }
+  }
+
   // MARK: - Private (`audioQueue` isolated)
+
+  private func cancelCueFadeLocked() {
+    cueFadeTimer?.cancel()
+    cueFadeTimer = nil
+  }
+
+  private func scheduleCueLocked(
+    wavData: Data,
+    gain: Float,
+    looping: Bool,
+    cuePlayer cp: AVAudioPlayerNode
+  ) {
+    guard let decoded = CueWavDecoder.decode(wavData: wavData, gain: gain),
+          decoded.sampleRate == Self.playbackRate,
+          !decoded.samples.isEmpty
+    else {
+      log.warning("playCue ignored: invalid or non-48kHz WAV bytes=\(wavData.count)")
+      return
+    }
+    guard let buf = AVAudioPCMBuffer(
+      pcmFormat: playbackFormat,
+      frameCapacity: AVAudioFrameCount(decoded.samples.count)
+    ), let dst = buf.floatChannelData?[0] else {
+      return
+    }
+    buf.frameLength = AVAudioFrameCount(decoded.samples.count)
+    decoded.samples.withUnsafeBufferPointer { src in
+      if let base = src.baseAddress {
+        dst.update(from: base, count: decoded.samples.count)
+      }
+    }
+
+    cancelCueFadeLocked()
+    cueGeneration &+= 1
+    cp.volume = 1.0
+
+    if looping {
+      cueLooping = true
+      activeLoopCue = (wavData: wavData, gain: gain)
+      cp.scheduleBuffer(buf, at: nil, options: [.loops, .interrupts], completionHandler: nil)
+    } else {
+      cueLooping = false
+      activeLoopCue = nil
+      cp.scheduleBuffer(buf, at: nil, options: [.interrupts], completionHandler: nil)
+    }
+    if !cp.isPlaying && !isHeld {
+      cp.play()
+    }
+  }
+
+  private func drainPendingCueLocked() {
+    guard let cp = cuePlayer, engine?.isRunning == true else { return }
+    if let pending = pendingCue {
+      pendingCue = nil
+      scheduleCueLocked(wavData: pending.wavData, gain: pending.gain, looping: pending.looping, cuePlayer: cp)
+    } else if cueLooping, let loop = activeLoopCue {
+      scheduleCueLocked(wavData: loop.wavData, gain: loop.gain, looping: true, cuePlayer: cp)
+    }
+  }
 
   private func startLocked() {
     if stateLock.withLock({ _running }), engine?.isRunning == true {
@@ -166,12 +310,14 @@ final class CallAudioEngine {
         installInputTapLocked(engine: eng)
       }
       drainPendingOpusLocked()
+      drainPendingCueLocked()
       return
     }
     tearDownEngineLocked(resetQueue: false)
 
     let eng = AVAudioEngine()
     let pl = AVAudioPlayerNode()
+    let cuePl = AVAudioPlayerNode()
 
     // Enable hardware voice processing (AEC + AGC + noise suppression) on the input node.
     // On iOS Simulator VPIO may not be supported; fall back gracefully so Simulator calls still run.
@@ -184,7 +330,8 @@ final class CallAudioEngine {
     }
 
     eng.attach(pl)
-    connectPlaybackGraphLocked(engine: eng, player: pl)
+    eng.attach(cuePl)
+    connectPlaybackGraphLocked(engine: eng, player: pl, cuePlayer: cuePl)
 
     installInputTapLocked(engine: eng)
 
@@ -208,9 +355,11 @@ final class CallAudioEngine {
       }
       if !isHeld {
         pl.play()
+        cuePl.play()
       }
       engine = eng
       player = pl
+      cuePlayer = cuePl
       loggedFirstCapture = false
       stateLock.withLock { _running = true }
 
@@ -220,22 +369,29 @@ final class CallAudioEngine {
         "AVAudioEngine started vpio=\(vpioEnabled) tapInstalled=\(self.inputTapInstalled) playerPlaying=\(pl.isPlaying) inRate=\(inFmt.sampleRate) inCh=\(inFmt.channelCount) outRate=\(outFmt.sampleRate) outCh=\(outFmt.channelCount)"
       )
       drainPendingOpusLocked()
+      drainPendingCueLocked()
     } catch {
       log.error("AVAudioEngine start failed: \(error.localizedDescription, privacy: .public)")
       tearDownEngineLocked(resetQueue: false)
     }
   }
 
-  private func connectPlaybackGraphLocked(engine eng: AVAudioEngine, player pl: AVAudioPlayerNode) {
+  private func connectPlaybackGraphLocked(
+    engine eng: AVAudioEngine,
+    player pl: AVAudioPlayerNode,
+    cuePlayer cuePl: AVAudioPlayerNode
+  ) {
     let mixer = eng.mainMixerNode
     eng.connect(pl, to: mixer, format: playbackFormat)
+    eng.connect(cuePl, to: mixer, format: playbackFormat)
     eng.connect(mixer, to: eng.outputNode, format: nil)
     pl.volume = 1.0
+    cuePl.volume = 1.0
     mixer.outputVolume = 1.0
   }
 
   private func restartAfterConfigChangeLocked() {
-    guard let eng = engine, let pl = player else { return }
+    guard let eng = engine, let pl = player, let cuePl = cuePlayer else { return }
     log.info("AVAudioEngineConfigurationChange received; reconnecting graph and restarting")
     if inputTapInstalled {
       eng.inputNode.removeTap(onBus: 0)
@@ -245,7 +401,8 @@ final class CallAudioEngine {
     inputConverterSourceFormat = nil
 
     eng.disconnectNodeOutput(pl)
-    connectPlaybackGraphLocked(engine: eng, player: pl)
+    eng.disconnectNodeOutput(cuePl)
+    connectPlaybackGraphLocked(engine: eng, player: pl, cuePlayer: cuePl)
     installInputTapLocked(engine: eng)
 
     do {
@@ -258,12 +415,14 @@ final class CallAudioEngine {
       }
       if !isHeld {
         pl.play()
+        cuePl.play()
       }
       let outFmt = eng.outputNode.inputFormat(forBus: 0)
       log.info(
         "AVAudioEngine restarted after config change running=\(eng.isRunning) tapInstalled=\(self.inputTapInstalled) playerPlaying=\(pl.isPlaying) outRate=\(outFmt.sampleRate) outCh=\(outFmt.channelCount)"
       )
       drainPendingOpusLocked()
+      drainPendingCueLocked()
     } catch {
       log.error(
         "AVAudioEngine restart after route change failed (\(error.localizedDescription, privacy: .public)); rebuilding engine"
@@ -396,11 +555,17 @@ final class CallAudioEngine {
     log.info("stopLocked tearing down AVAudioEngine")
     stateLock.withLock { _running = false }
     pendingOpus.clear()
+    pendingCue = nil
+    activeLoopCue = nil
+    cueLooping = false
+    cancelCueFadeLocked()
+    cueGeneration &+= 1
     loggedSpeechIds.removeAll()
     tearDownEngineLocked(resetQueue: true)
   }
 
   private func tearDownEngineLocked(resetQueue: Bool) {
+    cancelCueFadeLocked()
     if let obs = configObserver {
       NotificationCenter.default.removeObserver(obs)
       configObserver = nil
@@ -411,10 +576,12 @@ final class CallAudioEngine {
         inputTapInstalled = false
       }
       player?.stop()
+      cuePlayer?.stop()
       eng.stop()
     }
     engine = nil
     player = nil
+    cuePlayer = nil
     inputTapInstalled = false
     inputConverter = nil
     inputConverterSourceFormat = nil
