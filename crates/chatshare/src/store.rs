@@ -335,7 +335,7 @@ mod tests {
         assert!(!s.get("a").await.unwrap().unwrap().is_live(10));
         s.set_key("a", None).await.unwrap();
         let a = s.get("a").await.unwrap().unwrap();
-        assert_eq!((a.bad_tries, a.locked_ms, a.key_phc), (0, None, None));
+        assert_eq!((a.bad_tries, a.locked_ms, a.key_phc.clone()), (0, None, None));
         assert!(a.is_live(10));
     }
 }
