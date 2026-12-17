@@ -161,7 +161,10 @@ impl runtime::Plugin for FormatsPlugin {
     async fn start(self: Box<Self>, rt: &Runtime) -> anyhow::Result<()> {
         let formats = registry();
         if !formats.is_empty() {
-            tools::fs::set_binary_inspector(Arc::new(ReadFileInspector(formats)));
+            tools::fs::set_binary_inspector(Arc::new(ReadFileInspector(formats.clone())));
+        }
+        if let Some(source) = RegistryText::new(formats) {
+            tools::docsearch::register_source(Arc::new(source));
         }
         let rt = rt.clone();
         tokio::spawn(async move {
@@ -204,6 +207,64 @@ impl tools::fs::BinaryInspector for ReadFileInspector {
 
     fn format_id(&self, path: &Path) -> Option<String> {
         self.0.detect(path).ok().map(|f| f.info().id.to_owned())
+    }
+}
+
+/// `grep`'s document mode over the formats that implement `text` (spreadsheet cells, SQLite rows, subtitle
+/// cues, …): a file is claimed when such a format lists its extension and sniffs its head.
+pub struct RegistryText {
+    reg: Arc<Registry>,
+    exts: std::collections::HashSet<&'static str>,
+}
+
+impl RegistryText {
+    /// `None` when no registered format implements `text`.
+    pub fn new(reg: Arc<Registry>) -> Option<Self> {
+        let exts: std::collections::HashSet<&'static str> =
+            reg.iter().filter(|f| f.has_text()).flat_map(|f| f.info().extensions.iter().copied()).collect();
+        (!exts.is_empty()).then_some(Self { reg, exts })
+    }
+
+    /// The text format reading a file with extension `ext` and head `head`: the best sniff wins.
+    fn pick(&self, ext: &str, head: &[u8]) -> Option<&dyn Format> {
+        if !self.exts.contains(ext) {
+            return None;
+        }
+        let probe = PathBuf::from(format!("file.{ext}"));
+        self.reg
+            .iter()
+            .filter(|f| f.has_text() && f.info().extensions.contains(&ext))
+            .map(|f| (f.sniff(&probe, head), f))
+            .filter(|(s, _)| *s > 0)
+            .max_by_key(|(s, _)| *s)
+            .map(|(_, f)| f)
+    }
+}
+
+impl tools::docsearch::TextSource for RegistryText {
+    fn claims(&self, ext: &str, head: &[u8]) -> bool {
+        self.pick(ext, head).is_some()
+    }
+
+    fn extract(&self, path: &Path, deadline: Instant, max_text: usize) -> Result<Vec<tools::docsearch::Unit>, tools::docsearch::Skip> {
+        use tools::docsearch::{Skip, Unit};
+        let ext = formats::ext_of(path);
+        let head = formats::read_head(path).map_err(|_| Skip::Unreadable)?;
+        let f = self.pick(&ext, &head).ok_or(Skip::Unsupported)?;
+        let ctx = Ctx {
+            out_dir: std::env::temp_dir().join("theuth-grep-text"),
+            deadline,
+            max_rows: Ctx::DEFAULT_MAX_ROWS,
+            max_text,
+        };
+        match f.text(&ctx, path) {
+            Ok(units) => Ok(units.into_iter().map(|u| Unit { loc: u.loc, text: u.text, numbered: u.numbered }).collect()),
+            Err(FmtError::Unsupported(_)) => Err(Skip::Unsupported),
+            Err(FmtError::Encrypted(_)) => Err(Skip::Encrypted),
+            Err(FmtError::TooLarge(_)) => Err(Skip::TooLarge),
+            Err(FmtError::Timeout) => Err(Skip::TimedOut),
+            Err(_) => Err(Skip::Unreadable),
+        }
     }
 }
 

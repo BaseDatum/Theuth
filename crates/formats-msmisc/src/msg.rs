@@ -133,7 +133,7 @@ fn html_body(m: &Outlook) -> Option<String> {
 }
 
 /// Crude HTML → text: drop tags, `<script>`/`<style>` bodies, decode the common entities, squeeze blank lines.
-fn strip_html(html: &str) -> String {
+pub(crate) fn strip_html(html: &str) -> String {
     let mut out = String::with_capacity(html.len() / 2);
     let lower = html.to_ascii_lowercase();
     let mut i = 0;
