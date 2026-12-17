@@ -149,11 +149,36 @@ function Page() {
       <div className="@container/settings flex h-dvh min-w-0 flex-col bg-background text-foreground">
         <TabBand tabs={compute.tabs.map((t) => ({ id: t.id, label: t.label, icon: t.icon }))} value={tab} onValueChange={setTab} inset={false} />
         <div className="min-h-0 min-w-0 flex-1 overflow-y-auto">
-          <div className="mx-auto w-full max-w-[720px] px-4 pt-4 pb-8 md:px-6">{tab === 'updates' ? <UpdatesTab /> : <NodesTab focus="333" />}</div>
+          <div className="mx-auto w-full max-w-[720px] px-4 pt-4 pb-8 md:px-6">{tab === 'updates' ? <UpdatesTab desktopApp /> : <NodesTab focus={null} defaultOpen={['333', 'sky']} />}</div>
         </div>
       </div>
     </StoresProvider>
   )
+}
+
+/**
+ * `?measure=1`: after the first paint, every row's descendants are checked against the row's own box and the page against
+ * the window; the result is written to `#overflow` as JSON (read it with `chrome --headless --dump-dom`). Truncated text is
+ * not overflow (its box stays inside the row); a box that sticks out of its row, or a page wider than the window, is.
+ */
+if (query.get('measure') === '1') {
+  setTimeout(() => {
+    const offenders: string[] = []
+    const rows = [...document.querySelectorAll<HTMLElement>('[data-mesh-node], [data-node-update]')]
+    for (const row of rows) {
+      const box = row.getBoundingClientRect()
+      for (const el of row.querySelectorAll<HTMLElement>('*')) {
+        const r = el.getBoundingClientRect()
+        if (r.width === 0 || el.closest('.sr-only')) continue
+        if (r.right > box.right + 0.5 || r.left < box.left - 0.5) offenders.push(`${row.dataset.meshNode ?? row.dataset.nodeUpdate}: <${el.tagName.toLowerCase()} class="${el.className}"> ${Math.round(r.left)}..${Math.round(r.right)} outside ${Math.round(box.left)}..${Math.round(box.right)}`)
+      }
+    }
+    const summaries = [...document.querySelectorAll<HTMLElement>('[data-node-summary]')].map((el) => [el.dataset.nodeSummary, Math.round(el.getBoundingClientRect().height)])
+    const out = document.createElement('pre')
+    out.id = 'overflow'
+    out.textContent = JSON.stringify({ width: innerWidth, pageScrollWidth: document.documentElement.scrollWidth, rows: rows.length, summaries, offenders })
+    document.body.append(out)
+  }, 2500)
 }
 
 const root = createRootRoute({

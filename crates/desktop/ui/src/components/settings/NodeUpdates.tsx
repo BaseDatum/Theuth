@@ -26,6 +26,7 @@ import {
   pullCommand,
   vee,
 } from '@/components/settings/node-update'
+import type { TabProps } from '@/components/settings/types'
 import { useMesh } from '@/components/tasks/queries'
 import { Button } from '@/components/ui/button'
 import { forEngine, isEngineCallError } from '@/lib/engine-call'
@@ -342,19 +343,19 @@ function NodeUpdateRow({
 const byRank = (self: (s: NodeUpdateStatus) => boolean) => (a: NodeUpdateStatus, b: NodeUpdateStatus) =>
   Number(self(b)) - Number(self(a)) || (a.name ?? a.peer).localeCompare(b.name ?? b.peer)
 
-/** Settings › Compute › Updates. */
-export function UpdatesTab() {
+/** Settings › Compute › Updates. `desktopApp`: this device is the desktop app whose updater runs here (fixtures set it). */
+export function UpdatesTab({ desktopApp = isTauri() }: Partial<TabProps> & { desktopApp?: boolean }) {
   const mesh = useMesh()
   if (mesh.isPending) return <Empty>Loading…</Empty>
   if (mesh.isError) return <Empty>{mesh.error.message}</Empty>
-  return <NodeUpdates status={mesh.data} />
+  return <NodeUpdates status={mesh.data} desktopApp={desktopApp} />
 }
 
 /**
  * Every node's version, how it updates and its one action, against the mesh's latest release (the newest any node's
  * updater has seen), so a mesh that is behind is not green just because its nodes agree with each other.
  */
-export function NodeUpdates({ status: mesh }: { status: MeshStatus }) {
+export function NodeUpdates({ status: mesh, desktopApp = isTauri() }: { status: MeshStatus; desktopApp?: boolean }) {
   const api = useApi()
   const scope = useScope()
   const qc = useQueryClient()
@@ -481,7 +482,7 @@ export function NodeUpdates({ status: mesh }: { status: MeshStatus }) {
               win={windows[r.peer]}
               owner={!ownerRefused}
               latest={latest}
-              appHere={self && isTauri() && scope.id === LOCAL}
+              appHere={self && desktopApp && scope.id === LOCAL}
               startError={errors[r.peer] ?? null}
               onAction={act}
             />
