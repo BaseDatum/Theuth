@@ -6702,6 +6702,95 @@ mod tests {
     }
 
     #[test]
+    fn post_cap_backchannel_in_speaking_stays_dropped() {
+        // A post-cap Close+Final of "yeah", "okay" or "yes" while the assistant
+        // is Speaking its reply is a backchannel: no Pause, StopSpeech,
+        // Cancel or Submit, and the reply keeps playing (unlike Thinking,
+        // where there is no speech to protect).
+        let cap_ms = 1700 + OPEN_GATE_CAP.as_millis() as u64;
+        for at in [cap_ms + 200, cap_ms + 3_000] {
+            for word in ["yeah", "okay", "yes"] {
+                let (mut p, t0) = policy(Sink::Device);
+                let _ids = speaking(&mut p, t0, &["Let me check the release build quickly."]);
+                let mut host = Host::new(p);
+                host.step(Input::Onset, ms(t0, 1700));
+                host.step(
+                    Input::Text {
+                        utterance: 1,
+                        text: "Stop.".into(),
+                        is_final: true,
+                    },
+                    ms(t0, 2200),
+                );
+                let mut t = 2300u64;
+                while t < cap_ms {
+                    host.step(
+                        Input::Text {
+                            utterance: 2,
+                            text: "and keep going with the build".into(),
+                            is_final: false,
+                        },
+                        ms(t0, t),
+                    );
+                    t += 500;
+                }
+                host.advance_to(ms(t0, cap_ms + 40));
+                assert_eq!(host.submits().len(), 1);
+                assert_eq!(host.submits()[0].1, "[spoken, 1 s, interrupted] Stop.");
+                host.step(Input::TurnStarted(8), ms(t0, cap_ms + 50));
+                host.step(
+                    Input::Delta("Okay, stopping now.".into()),
+                    ms(t0, cap_ms + 100),
+                );
+                host.step(Input::TurnFinished("end_turn".into()), ms(t0, cap_ms + 148));
+                let reply_id = host
+                    .log
+                    .iter()
+                    .rev()
+                    .find_map(|(_, a)| match a {
+                        Action::Speak { index, .. } => {
+                            let id = SpeechId::new();
+                            host.policy.spoken(*index, id);
+                            Some(id)
+                        }
+                        _ => None,
+                    })
+                    .expect("expected Speak for reply to Stop.");
+                host.step(Input::SpeechStarted(reply_id), ms(t0, cap_ms + 168));
+                host.step(Input::Close, ms(t0, at));
+                assert_eq!(
+                    host.policy.state,
+                    State::Speaking,
+                    "{word:?} at {at}: expected Speaking before post-cap Final"
+                );
+                let log_before = host.log.len();
+                host.step(
+                    Input::Text {
+                        utterance: 2,
+                        text: word.into(),
+                        is_final: true,
+                    },
+                    ms(t0, at),
+                );
+                host.advance_to(ms(t0, 60_000));
+                let after = &host.log[log_before..];
+                assert!(
+                    !after.iter().any(|(_, a)| matches!(
+                        a,
+                        Action::Pause
+                            | Action::StopSpeech
+                            | Action::Cancel(_)
+                            | Action::Submit { .. }
+                    )),
+                    "{word:?} at {at}: post-cap backchannel in Speaking must stay dropped, got: {after:?}"
+                );
+                assert_eq!(host.submits().len(), 1, "{word:?} at {at}");
+                assert_eq!(host.policy.state, State::Speaking, "{word:?} at {at}");
+            }
+        }
+    }
+
+    #[test]
     fn post_cap_backchannel_in_working_matches_fresh_working_drop() {
         // B1 (Working): a fresh backchannel while Working is dropped (no Steer,
         // Cancel or Submit), and a post-cap Close+Final backchannel in Working

@@ -71,3 +71,4 @@ workspace = true
 figment = { workspace = true }
 wiremock = { workspace = true }
 tempfile = "3"
+tools = { workspace = true, features = ["test-support"] }

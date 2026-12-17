@@ -515,6 +515,13 @@ fn is_user(actor: &str) -> bool {
     actor == "user" || actor.starts_with("user@")
 }
 
+/// The callers the cross-task write cap never applies to (99 D1): the user,
+/// `system` and theuth's own desk. [`Ledger::charge`] and
+/// [`Ledger::write_budget`] both key on this.
+fn uncapped_actor(actor: &str) -> bool {
+    is_user(actor) || actor == "system" || actor.strip_prefix("agent:") == Some(UNCAPPED_AGENT)
+}
+
 /// 182 M2a: an owner's write before the engine's first sync with the mesh.
 pub const NOT_SYNCED: &str = "this machine is still catching up with the others (first sync after a restart); try again in a minute";
 
@@ -1205,10 +1212,7 @@ impl Ledger {
         let Some(session) = session else {
             return Ok(());
         };
-        if is_user(actor)
-            || actor == "system"
-            || actor.strip_prefix("agent:") == Some(UNCAPPED_AGENT)
-        {
+        if uncapped_actor(actor) {
             return Ok(());
         }
         let agent = self.capped_agent(session);
@@ -1492,9 +1496,15 @@ impl Ledger {
         key.and_then(|k| self.delivered.remove(&k))
     }
 
-    /// Where `session` stands against the cap (D6); `None` = uncapped.
-    pub async fn write_budget(&self, session: &str) -> R<Option<crate::WriteBudget>> {
-        if self.capped_agent(session).is_none() {
+    /// Where `actor` in `session` stands against the cap (D6); `None` =
+    /// uncapped. Agrees with [`Self::charge`]: a non-agent caller
+    /// (`unknown:`, `schedule:`, `deck:`) is capped, so it sees its budget.
+    pub async fn write_budget(
+        &self,
+        actor: &str,
+        session: &str,
+    ) -> R<Option<crate::WriteBudget>> {
+        if uncapped_actor(actor) {
             return Ok(None);
         }
         let window_secs = self.cfg.cross_task_write_window_secs;
@@ -4149,6 +4159,25 @@ impl Ledger {
             .into_iter()
             .next()
             .ok_or_else(|| format!("no task is blocked on {decision}"))?;
+        // The escalation's target answers it (the user, top of the line, may
+        // answer any). Packet-less escalations went to the owner's manager;
+        // pre-106 packets carry no target and stay open to any caller.
+        if !is_user(actor) && actor != "system" {
+            let target = match self.store.packet(decision).await.map_err(db)? {
+                Some(p) => p.to,
+                None => match &t.owner {
+                    Owner::Agent(a) => Some(self.manager_of(a).to_string()),
+                    other => Some(other.to_string()),
+                },
+            };
+            if let Some(target) = target
+                && target != actor
+            {
+                return Err(format!(
+                    "{decision} was escalated to {target}; only they (or the user) can decide it (caller: {actor})"
+                ));
+            }
+        }
         self.say(&t, actor, &format!("**decision** (`{decision}`): {answer}"))
             .await;
         let blockers = t
@@ -8829,7 +8858,16 @@ pub(crate) mod tests {
     }
 
     async fn used(r: &Rig, session: &str) -> u32 {
-        r.ledger.write_budget(session).await.unwrap().unwrap().used
+        let actor = r
+            .ledger
+            .agent_for(session)
+            .map_or_else(|| format!("unknown:{session}"), |a| format!("agent:{a}"));
+        r.ledger
+            .write_budget(&actor, session)
+            .await
+            .unwrap()
+            .unwrap()
+            .used
     }
 
     /// A router with the `rig()` wiring plus `extra` (`(kind, from, to)`;
@@ -8899,7 +8937,7 @@ pub(crate) mod tests {
             for t in &tasks {
                 retitle(&mut r, t, actor, session).await.unwrap();
             }
-            assert_eq!(r.ledger.write_budget(session).await.unwrap(), None);
+            assert_eq!(r.ledger.write_budget(actor, session).await.unwrap(), None);
         }
     }
 
@@ -8973,7 +9011,7 @@ pub(crate) mod tests {
         let a = r.task("agent:lead").await;
         retitle(&mut r, &a, "agent:ops", "s-ops").await.unwrap();
         assert_eq!(
-            r.ledger.write_budget("s-ops").await.unwrap(),
+            r.ledger.write_budget("agent:ops", "s-ops").await.unwrap(),
             Some(crate::WriteBudget {
                 used: 1,
                 cap: 20,
@@ -12736,11 +12774,21 @@ pub(crate) mod tests {
             .unwrap();
 
         assert_eq!(
-            r.ledger.write_budget("s0-ops").await.unwrap().unwrap().used,
+            r.ledger
+                .write_budget("agent:ops", "s0-ops")
+                .await
+                .unwrap()
+                .unwrap()
+                .used,
             2
         );
         assert_eq!(
-            r.ledger.write_budget("s1-ops").await.unwrap().unwrap().used,
+            r.ledger
+                .write_budget("agent:ops", "s1-ops")
+                .await
+                .unwrap()
+                .unwrap()
+                .used,
             2
         );
 
@@ -14580,9 +14628,23 @@ pub(crate) mod tests {
             .unwrap_err();
         assert!(e.starts_with("tasks.cross_task_write_cap"), "{e}");
         assert!(e.contains("as non-owner caller `unknown:s-ghost`"), "{e}");
+        // write_budget agrees with charge: the capped non-agent caller sees
+        // where it stands.
+        assert_eq!(
+            r.ledger
+                .write_budget("unknown:s-ghost", "s-ghost")
+                .await
+                .unwrap(),
+            Some(crate::WriteBudget {
+                used: 1,
+                cap: 1,
+                window_secs: r.ledger.cfg.cross_task_write_window_secs
+            })
+        );
         // owner (`user`) remains uncapped across the same tasks
         retitle(&mut r, &a, "user", "s-user").await.unwrap();
         retitle(&mut r, &b, "user", "s-user").await.unwrap();
+        assert_eq!(r.ledger.write_budget("user", "s-user").await.unwrap(), None);
     }
 
     #[tokio::test]
@@ -14608,6 +14670,31 @@ pub(crate) mod tests {
                 .is_empty(),
             "schedule caller must not see waiting_on_user items"
         );
+    }
+
+    #[tokio::test]
+    async fn answer_decision_is_refused_unless_caller_is_the_target() {
+        let mut r = rig().await;
+        let (t, decision) = escalated_to_user(&mut r, false).await;
+        for actor in ["agent:lead", "agent:ops", "unknown:s-ghost", "schedule:nightly"] {
+            let e = r
+                .ledger
+                .answer_decision(&decision, "spend", actor, None)
+                .await
+                .unwrap_err();
+            assert_eq!(
+                e,
+                format!(
+                    "{decision} was escalated to user; only they (or the user) can decide it (caller: {actor})"
+                )
+            );
+            assert_eq!(r.ledger.get(&t.id).await.unwrap().blockers, vec![decision.clone()]);
+        }
+        r.ledger
+            .answer_decision(&decision, "spend", "user", None)
+            .await
+            .unwrap();
+        assert!(r.ledger.get(&t.id).await.unwrap().blockers.is_empty());
     }
 
     #[tokio::test]
