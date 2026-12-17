@@ -264,6 +264,32 @@ pub(crate) fn with_test_registry<F: Future>(body: F) -> F::Output {
     out
 }
 
+/// Run the first life of an engine-restart test on its own runtime and drop
+/// that runtime before returning, so every actor and turn task it spawned is
+/// dead — as after a process exit — before the second `Agents` boots on the
+/// same store. Dropping only the first `Agents` (or killing its actor) left
+/// its session actors running on the shared test runtime, where a turn they
+/// opened raced the second boot's reconciliation (T-769). The body closes its
+/// store last, so a write already in flight finishes before the second opens.
+#[cfg(test)]
+pub(crate) fn first_life<F>(body: F) -> F::Output
+where
+    F: Future + Send + 'static,
+    F::Output: Send + 'static,
+{
+    let owns = OWNS_REGISTRY.with(|o| o.get());
+    std::thread::spawn(move || {
+        OWNS_REGISTRY.with(|o| o.set(owns));
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("first-life runtime")
+            .block_on(body)
+    })
+    .join()
+    .unwrap_or_else(|p| std::panic::resume_unwind(p))
+}
+
 /// A test scratch directory `theuth-<tag>-*` under `$TMPDIR`, removed on drop
 /// — on a passing test and on a panic alike (141 R3 T15 / R4: leaked
 /// `theuth-*` test dirs filled the shared machine's disk). Bind it before

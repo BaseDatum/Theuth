@@ -1193,6 +1193,7 @@ mod tests {
             username: None,
             password: "{{secret:g}}".into(),
             auth: AuthKind::Bearer,
+            watch: None,
         };
         let Err(MailError::Unsupported(m)) = ImapBackend::connect(&a, "token").await else {
             panic!("bearer must be refused before connecting");

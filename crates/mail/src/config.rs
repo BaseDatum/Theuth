@@ -153,6 +153,10 @@ pub struct AccountConfig {
     /// How `password` is presented. Default `basic`.
     #[serde(default)]
     pub auth: AuthKind,
+    /// Inbound watching (Attention items, `mail.new`, `on: event` routines). Absent = on,
+    /// `INBOX`, poll fallback every 300 s ([`crate::inbound::WatchConfig`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watch: Option<crate::inbound::WatchConfig>,
 }
 
 /// The `NAME` of a `{{secret:NAME}}` reference, or `None` when `s` is not exactly one.
@@ -353,6 +357,7 @@ mod tests {
             username: None,
             password: password.into(),
             auth: AuthKind::Basic,
+            watch: None,
         }
     }
 

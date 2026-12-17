@@ -37,6 +37,14 @@ tokio = { workspace = true }
 tracing = { workspace = true }
 url = { workspace = true }
 uuid = { workspace = true }
+# inbound (src/inbound): Attention items, routines, hand-off sessions, push wakers
+agent = { workspace = true }
+roster = { workspace = true }
+schedule = { workspace = true }
+kameo = { workspace = true }
+platform = { workspace = true }
+tokio-util = { workspace = true }
+base64 = { workspace = true }
 
 [dev-dependencies]
 axum = { workspace = true }
