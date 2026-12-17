@@ -555,7 +555,8 @@ fn draw_symbol(w: &mut W, item: &Node, libs: &HashMap<&str, &Node>, refs: &HashM
     let mut reference = ref_base.clone();
     let tf = |p: (f64, f64)| place(p, at, mirror);
     let gfx = lib_gfx(libs, key);
-    let outer = std::mem::replace(&mut w.bb, BBox::empty());
+    let outer = w.bb;
+    w.bb = BBox::empty();
     if let Some(g) = &gfx {
         if g.units > 1 && !g.power {
             reference.push_str(&unit_suffix(unit));
