@@ -704,6 +704,10 @@ mod tests {
         let dev_keys = MailboxKeys::derive_device(&dev.private, &eng.public).unwrap();
 
         assert_eq!(eng_keys.engine_id, "e06Qm75__kTEZaIgA31gjuNYl9Me-XLwf3SJLLD3PxM");
+        assert_eq!(
+            b64(&dev.public),
+            "D6poTtKIZ7l_Smot7l34zpdOdrcBjj8iocTPJnhXDyA"
+        );
         assert_eq!(eng_keys.device_id, "D6poTtKI");
         assert_eq!(
             b64(eng_keys.enc_key.as_slice()),

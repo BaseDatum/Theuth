@@ -3432,6 +3432,19 @@ impl Message<Update> for AcpChild {
                         w.abort();
                     }
                 }
+                // A new tool call or thinking after a usage-limit resume is
+                // progress: the limit lifted, so a later limit is a fresh one,
+                // not a re-park of a persisting one. Message text does not
+                // count: omp delivers the 429 itself as a message chunk.
+                if turn.usage_parks > 0
+                    && turn.parked_until.is_none()
+                    && matches!(
+                        update,
+                        SessionUpdate::ToolCall(_) | SessionUpdate::AgentThoughtChunk(_)
+                    )
+                {
+                    turn.usage_parks = 0;
+                }
                 if turn.continuation {
                     if let Some(q) = turn.quiet.take() {
                         q.abort();
@@ -9876,6 +9889,31 @@ reports:
             )),
             "usage-limit error naming the reset: {evs:?}"
         );
+    }
+
+    /// A turn that makes progress (a new tool call) after each resume is not
+    /// stuck on a persisting limit: progress resets the re-park count, so more
+    /// than `MAX_USAGE_REPARKS` re-parks with progress between them still park.
+    #[tokio::test]
+    async fn acp_usage_limit_progress_between_parks_resets_the_repark_cap() {
+        let t0 = 1_800_000_000_000u64;
+        let (mut rig, clock) = rig_at(t0).await;
+        rig.actor.tell(user_input("work")).await.unwrap();
+        let (mut p, _) = rig.fake.prompt().await;
+        for n in 0..=MAX_USAGE_REPARKS + 1 {
+            usage_limit_error(&rig, &p, "3h");
+            next_resume_at(&mut rig).await;
+            clock.advance(Duration::from_secs(3 * 3600));
+            let (next, text) = rig.fake.prompt().await;
+            assert_eq!(text, USAGE_LIMIT_CONTINUE, "re-prompt after park {n}");
+            rig.fake.update(SessionUpdate::ToolCall(ToolCall::new(
+                format!("c{n}"),
+                "read",
+            )));
+            p = next;
+        }
+        usage_limit_error(&rig, &p, "3h");
+        next_resume_at(&mut rig).await;
     }
 
     /// 01a25be2: the user's Stop during a park ends it at once as `cancelled`

@@ -125,6 +125,9 @@ pub enum Input {
     Tools(u32),
     /// `ApprovalRequested` on the talk's session: a one-line, pre-redacted summary (145 §0.6).
     Approval(String),
+    /// Agent `StatusChanged` on the talk's session: the `set_status` line, spoken as
+    /// harness speech behind the sentence playing; newest wins while one waits.
+    Status(String),
 }
 
 /// What the actor does.
@@ -250,6 +253,18 @@ pub struct Sentence {
     first_packet_at: Option<Instant>,
 }
 
+impl Sentence {
+    /// Still to be heard: queued, playing, or (client sink) synthesized but not yet
+    /// confirmed played on the client.
+    fn unheard(&self, sink: Sink) -> bool {
+        match self.status {
+            Status::Queued | Status::Playing => true,
+            Status::Played => sink == Sink::Client && !self.remote_played,
+            Status::Dropped => false,
+        }
+    }
+}
+
 /// The turn ledger (76 §4.6): what was generated and what was heard.
 #[derive(Debug, Default)]
 pub struct Ledger {
@@ -274,11 +289,12 @@ impl Ledger {
 
     /// Anything still to be heard.
     fn busy(&self, sink: Sink) -> bool {
-        self.sentences.iter().any(|s| match s.status {
-            Status::Queued | Status::Playing => true,
-            Status::Played => sink == Sink::Client && !s.remote_played,
-            Status::Dropped => false,
-        })
+        self.sentences.iter().any(|s| s.unheard(sink))
+    }
+
+    /// Sentences still to be heard: the one being heard and those queued behind it.
+    fn waiting(&self, sink: Sink) -> usize {
+        self.sentences.iter().filter(|s| s.unheard(sink)).count()
     }
 
     /// Sentences the user heard in full (76 §4.6). Device: the leading run of
@@ -636,6 +652,10 @@ pub struct Policy {
     /// `State::Listening` held an open gate, so its `TurnFinished` does not
     /// tear down the live utterance and an empty-gate cap expiry releases into it.
     deferred_turn: Option<i64>,
+    /// The newest `set_status` line waiting for its turn to be spoken (newest wins).
+    status_pending: Option<String>,
+    /// The last status line handed to the speaker; an identical one is skipped.
+    status_said: Option<String>,
 }
 
 impl Policy {
@@ -670,6 +690,8 @@ impl Policy {
             fallback_grace: FallbackGrace::Pending,
             post_cap_open: None,
             deferred_turn: None,
+            status_pending: None,
+            status_said: None,
         }
     }
 
@@ -757,6 +779,7 @@ impl Policy {
             self.record_echo_tail(text, now);
         }
         self.sync_playback_timeout(out);
+        self.release_status(out);
         self.maybe_listen(out);
         self.maybe_work(out);
     }
@@ -779,6 +802,7 @@ impl Policy {
         if let Some(s) = self.ledger.sentences.get_mut(index) {
             s.status = Status::Dropped;
             self.sync_playback_timeout(&mut out);
+            self.release_status(&mut out);
             self.maybe_listen(&mut out);
             self.maybe_work(&mut out);
             self.sync_window(&mut out);
@@ -906,6 +930,7 @@ impl Policy {
                         self.record_echo_tail(text, now);
                     }
                     self.sync_playback_timeout(&mut out);
+                    self.release_status(&mut out);
                     self.maybe_listen(&mut out);
                     self.maybe_work(&mut out);
                 }
@@ -923,6 +948,7 @@ impl Policy {
                     self.record_echo_tail(text, now);
                 }
                 self.sync_playback_timeout(&mut out);
+                self.release_status(&mut out);
                 self.maybe_listen(&mut out);
                 self.maybe_work(&mut out);
             }
@@ -941,6 +967,7 @@ impl Policy {
                     out.push(Action::Announced(text));
                 }
             }
+            Input::Status(text) => self.status(&text, &mut out),
         }
         self.sync_window(&mut out);
         out
@@ -955,7 +982,59 @@ impl Policy {
             if before != after {
                 out.push(Action::VadThreshold(after));
             }
+            // The user's floor: a status still waiting is stale.
+            if state == State::Listening {
+                self.status_pending = None;
+            }
         }
+    }
+
+    /// The agent's `set_status` line, spoken as harness speech while a turn of
+    /// the talk runs. A line equal to the last one spoken is skipped (and drops a
+    /// pending one: the newest is what is already said); otherwise it becomes the
+    /// pending status, replacing an older one, and is spoken once it is next.
+    fn status(&mut self, text: &str, out: &mut Vec<Action>) {
+        if self.state == State::Listening {
+            return;
+        }
+        let mut line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if line.is_empty() {
+            return;
+        }
+        if !line.ends_with(['.', '?', '!', '…']) {
+            line.push('.');
+        }
+        if self.status_said.as_deref() == Some(line.as_str()) {
+            self.status_pending = None;
+            return;
+        }
+        self.status_pending = Some(line);
+        self.release_status(out);
+    }
+
+    /// Speak the pending status once at most the sentence being heard is ahead
+    /// of it: it queues behind that one and never cuts it off.
+    fn release_status(&mut self, out: &mut Vec<Action>) {
+        if self.status_pending.is_some()
+            && matches!(
+                self.state,
+                State::Thinking | State::Working | State::Speaking
+            )
+            && self.ledger.waiting(self.sink) <= 1
+        {
+            self.say_status(out);
+        }
+    }
+
+    /// Hand the pending status to the speaker and announce it.
+    fn say_status(&mut self, out: &mut Vec<Action>) {
+        let Some(line) = self.status_pending.take() else {
+            return;
+        };
+        if let Some(text) = self.say(line.clone(), true, out) {
+            out.push(Action::Announced(text));
+        }
+        self.status_said = Some(line);
     }
 
     /// The gate's speech threshold in the current state (76 §4.4 hysteresis).
@@ -1813,6 +1892,10 @@ impl Policy {
     /// Hand one sentence to the speaker through the envelope guard (145 §0.7):
     /// ledger entry, then `Speak`. Returns the text as spoken, `None` if dropped.
     fn say(&mut self, text: String, harness: bool, out: &mut Vec<Action>) -> Option<String> {
+        // The model's next sentence comes after the status it set before it.
+        if !harness {
+            self.say_status(out);
+        }
         let text = guard(&text)?;
         self.ledger.sentences.push(Sentence {
             text: text.clone(),
@@ -8283,5 +8366,193 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// `Speak` index in `a` reported spoken as a fresh id.
+    fn spoke(p: &mut Policy, a: &[Action]) -> SpeechId {
+        let index = a
+            .iter()
+            .find_map(|a| match a {
+                Action::Speak { index, .. } => Some(*index),
+                _ => None,
+            })
+            .expect("a Speak");
+        let id = SpeechId::new();
+        p.spoken(index, id);
+        id
+    }
+
+    fn status(p: &mut Policy, text: &str, at: Instant) -> Vec<Action> {
+        p.step(Input::Status(text.into()), at)
+    }
+
+    /// A `set_status` while the turn works is spoken at once as harness speech
+    /// (never part of the heard prefix), read as a sentence.
+    #[test]
+    fn status_is_spoken_at_once_as_harness_speech() {
+        let (mut p, t0) = thinking();
+        p.step(Input::Tools(1), ms(t0, 900));
+        assert_eq!(p.state, State::Working);
+        let a = status(&mut p, "Briefing the review agents", ms(t0, 1000));
+        let line = "Briefing the review agents.";
+        assert_eq!(
+            a[..2],
+            [
+                Action::Speak {
+                    index: 0,
+                    text: line.into()
+                },
+                Action::Announced(line.into()),
+            ]
+        );
+        assert!(p.ledger.sentences[0].harness);
+        // Snake_case reads with spaces; a line already punctuated is left alone.
+        let (mut p, t0) = thinking();
+        let a = status(&mut p, "Running cargo_test now?", ms(t0, 1000));
+        assert_eq!(said(&a), vec!["Running cargo test now?"]);
+    }
+
+    /// Queued behind the sentence playing (never cut off); while one waits, a
+    /// newer status replaces the pending one, and only the newest follows.
+    #[test]
+    fn status_queues_behind_speech_and_the_newest_wins() {
+        let (mut p, t0) = thinking();
+        let first = playing(&mut p, t0, "Let me look. ");
+        let a = status(&mut p, "Reading the talk policy", ms(t0, 1200));
+        assert_eq!(said(&a), vec!["Reading the talk policy."]);
+        assert!(!a.contains(&Action::StopSpeech));
+        spoke(&mut p, &a);
+        assert!(said(&status(&mut p, "Running the talk tests", ms(t0, 1300))).is_empty());
+        assert!(said(&status(&mut p, "Fixing the failing test", ms(t0, 1400))).is_empty());
+        let a = p.step(
+            Input::SpeechFinished {
+                speech: first,
+                done: true,
+            },
+            ms(t0, 2000),
+        );
+        assert_eq!(said(&a), vec!["Fixing the failing test."]);
+        // The model's next sentence follows its own statuses, in order.
+        let a = p.step(Input::Delta("All green. ".into()), ms(t0, 2100));
+        assert_eq!(said(&a), vec!["All green."]);
+
+        // Client sink: a sentence synthesized but still playing on the client
+        // is still the one being heard.
+        let (mut p, t0) = policy(Sink::Client);
+        p.step(Input::Onset, t0);
+        final_text(&mut p, 0, "Go.", ms(t0, 500));
+        p.step(Input::Timer(Timer::EndOfTurn), ms(t0, 750));
+        p.step(Input::TurnStarted(7), ms(t0, 800));
+        let first = playing(&mut p, t0, "Let me look. ");
+        p.step(
+            Input::Packet {
+                speech: first,
+                seq: 3,
+            },
+            ms(t0, 1150),
+        );
+        p.step(
+            Input::SpeechFinished {
+                speech: first,
+                done: true,
+            },
+            ms(t0, 1200),
+        );
+        let a = status(&mut p, "Reading the talk policy", ms(t0, 1300));
+        assert_eq!(said(&a), vec!["Reading the talk policy."]);
+        let s1 = spoke(&mut p, &a);
+        p.step(Input::SpeechStarted(s1), ms(t0, 1310));
+        p.step(Input::Packet { speech: s1, seq: 5 }, ms(t0, 1320));
+        p.step(
+            Input::SpeechFinished {
+                speech: s1,
+                done: true,
+            },
+            ms(t0, 1330),
+        );
+        assert!(said(&status(&mut p, "Running the talk tests", ms(t0, 1400))).is_empty());
+        let a = p.step(
+            Input::PlayedSeq {
+                seq: 3,
+                speech: Some(first),
+            },
+            ms(t0, 2000),
+        );
+        assert_eq!(said(&a), vec!["Running the talk tests."]);
+    }
+
+    /// A status identical to the last one spoken is skipped; a newest status
+    /// equal to it also drops the one pending (it is stale).
+    #[test]
+    fn status_identical_to_the_last_spoken_is_skipped() {
+        let (mut p, t0) = thinking();
+        let a = status(&mut p, "Reading the policy", ms(t0, 1000));
+        assert_eq!(said(&a), vec!["Reading the policy."]);
+        let id = spoke(&mut p, &a);
+        p.step(Input::SpeechStarted(id), ms(t0, 1100));
+        p.step(
+            Input::SpeechFinished {
+                speech: id,
+                done: true,
+            },
+            ms(t0, 2000),
+        );
+        assert!(said(&status(&mut p, "Reading the policy", ms(t0, 2100))).is_empty());
+        assert_eq!(
+            said(&status(&mut p, "Writing the tests", ms(t0, 2200))),
+            vec!["Writing the tests."]
+        );
+
+        let (mut p, t0) = thinking();
+        let first = playing(&mut p, t0, "Let me look. ");
+        let a = status(&mut p, "Reading the policy", ms(t0, 1200));
+        spoke(&mut p, &a);
+        assert!(said(&status(&mut p, "Running the tests", ms(t0, 1300))).is_empty());
+        assert!(said(&status(&mut p, "Reading the policy", ms(t0, 1400))).is_empty());
+        let a = p.step(
+            Input::SpeechFinished {
+                speech: first,
+                done: true,
+            },
+            ms(t0, 2000),
+        );
+        assert!(said(&a).is_empty());
+    }
+
+    /// A barge-in cuts status speech like the reply's: the queue stops, the
+    /// pending status is dropped, and none of it is kept as the model's words.
+    #[test]
+    fn barge_in_drops_status_speech() {
+        let (mut p, t0) = thinking();
+        let first = playing(&mut p, t0, "Let me look. ");
+        let a = status(&mut p, "Reading the policy", ms(t0, 1200));
+        spoke(&mut p, &a);
+        status(&mut p, "Running the tests", ms(t0, 1300));
+        let a = p.commit(Some(Played {
+            id: Some(first),
+            seq: 1,
+            samples: 0,
+        }));
+        assert!(a.contains(&Action::StopSpeech));
+        assert!(a.contains(&Action::Cancel(Some(String::new()))));
+        assert_eq!(p.state, State::Listening);
+        let a = p.step(
+            Input::SpeechFinished {
+                speech: first,
+                done: false,
+            },
+            ms(t0, 1500),
+        );
+        assert!(said(&a).is_empty());
+        // The user holds the floor: a status now is not spoken.
+        assert!(said(&status(&mut p, "Fixing the test", ms(t0, 1600))).is_empty());
+    }
+
+    /// No turn of the talk is running (`Listening`): a status is not spoken.
+    #[test]
+    fn status_while_listening_is_silent() {
+        let (mut p, t0) = policy(Sink::Device);
+        p.start();
+        assert!(status(&mut p, "Reading the policy", t0).is_empty());
     }
 }
