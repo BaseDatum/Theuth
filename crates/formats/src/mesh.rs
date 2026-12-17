@@ -47,7 +47,7 @@ pub fn write_glb(meshes: &[Mesh], out: &Path) -> Result<(), FmtError> {
     let mut children = Vec::new();
 
     let mut push_view = |bin: &mut Vec<u8>, bytes: &[u8], target: u32| -> usize {
-        while bin.len() % 4 != 0 {
+        while !bin.len().is_multiple_of(4) {
             bin.push(0);
         }
         let off = bin.len();
@@ -100,7 +100,7 @@ pub fn write_glb(meshes: &[Mesh], out: &Path) -> Result<(), FmtError> {
         children.push(nodes.len() - 1);
     }
     nodes[0]["children"] = json!(children);
-    while bin.len() % 4 != 0 {
+    while !bin.len().is_multiple_of(4) {
         bin.push(0);
     }
 
@@ -118,7 +118,7 @@ pub fn write_glb(meshes: &[Mesh], out: &Path) -> Result<(), FmtError> {
         doc["buffers"] = json!([{"byteLength": bin.len()}]);
     }
     let mut js = serde_json::to_vec(&doc).map_err(|e| FmtError::Other(e.to_string()))?;
-    while js.len() % 4 != 0 {
+    while !js.len().is_multiple_of(4) {
         js.push(b' ');
     }
     let total = 12 + 8 + js.len() + if bin.is_empty() { 0 } else { 8 + bin.len() };
@@ -145,7 +145,7 @@ pub fn write_glb(meshes: &[Mesh], out: &Path) -> Result<(), FmtError> {
 /// Area-weighted vertex normals.
 fn smooth_normals(pos: &[[f32; 3]], idx: &[u32]) -> Vec<[f32; 3]> {
     let mut n = vec![[0f32; 3]; pos.len()];
-    for t in idx.chunks_exact(3) {
+    for t in idx.as_chunks::<3>().0 {
         let (a, b, c) = (pos[t[0] as usize], pos[t[1] as usize], pos[t[2] as usize]);
         let fnrm = cross(sub(b, a), sub(c, a));
         for &i in t {
