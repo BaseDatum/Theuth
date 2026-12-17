@@ -1,13 +1,26 @@
-//! Mechanical CAD and mesh formats: STEP (AP203/AP214/AP242, `.stpz` gzip), glTF/GLB, OBJ, STL, 3MF.
+//! Mechanical CAD and mesh formats: STEP (AP203/AP214/AP242, `.stpz` gzip), glTF/GLB, OBJ, STL, 3MF, and the
+//! imported scene formats: PLY meshes, OFF, 3DS, AMF, COLLADA, FBX, USD (usda/usdc/usdz), VRML97 / X3D classic
+//! (`.wrl`, `.wrz`, `.x3dv`, `.x3dvz`) and X3D XML (`.x3d`, `.x3dz`).
 //!
 //! STEP is tessellated by `stepmesh` (closed solids in millimetres, assembly placements applied); its header,
 //! units and product structure are read from the Part 21 exchange directly. Every format loads into a Z-up
-//! [`model::Scene`] of named parts, so measurement, rendering, conversion and diff are shared.
+//! [`model::Scene`] of named parts, so measurement, rendering, conversion and diff are shared. Imported formats
+//! keep geometry, material colour and the node hierarchy (flattened into world-space parts); skinning,
+//! animation, scripts and USD variants beyond the default selection are out of scope.
 
+mod amf;
+mod dae;
+mod fbx;
+mod import;
 mod meshio;
 mod model;
+mod off;
+mod ply;
 mod step;
 mod stepgeom;
+mod tds;
+mod usd;
+mod vrml;
 mod vtk;
 mod vtkzlib;
 
@@ -20,7 +33,7 @@ use serde_json::{Map, Value, json};
 use model::{Part, Scene, Stats, palette, part_keys, r, r3, stats};
 
 pub fn register(reg: &mut Registry) {
-    for k in [Kind::Step, Kind::Gltf, Kind::Obj, Kind::Stl, Kind::ThreeMf] {
+    for k in ALL_KINDS {
         reg.add(Box::new(Mech(k)));
     }
     reg.add(Box::new(vtk::VtkFormat));
@@ -33,7 +46,33 @@ enum Kind {
     Obj,
     Stl,
     ThreeMf,
+    PlyMesh,
+    Off,
+    ThreeDs,
+    Amf,
+    Dae,
+    Fbx,
+    Usd,
+    Vrml,
+    X3d,
 }
+
+const ALL_KINDS: [Kind; 14] = [
+    Kind::Step,
+    Kind::Gltf,
+    Kind::Obj,
+    Kind::Stl,
+    Kind::ThreeMf,
+    Kind::PlyMesh,
+    Kind::Off,
+    Kind::ThreeDs,
+    Kind::Amf,
+    Kind::Dae,
+    Kind::Fbx,
+    Kind::Usd,
+    Kind::Vrml,
+    Kind::X3d,
+];
 
 struct Mech(Kind);
 
@@ -82,6 +121,87 @@ static THREEMF: FormatInfo = FormatInfo {
     family: "mech",
     extensions: &["3mf"],
     used_for: "Additive-manufacturing packages: build items, objects, components, materials, units, measurements, renders and conversion",
+    ops: OPS,
+    convert_to: CONVERT_TO,
+};
+static PLY_MESH: FormatInfo = FormatInfo {
+    id: "ply-mesh",
+    name: "PLY (Polygon File Format / Stanford) mesh",
+    family: "mech",
+    extensions: &["ply"],
+    used_for: "PLY files with faces (scans, photogrammetry, Stanford models): triangle counts, bounds, watertightness, vertex colours, renders and conversion; vertex-only PLY is the `ply` point cloud",
+    ops: OPS,
+    convert_to: CONVERT_TO,
+};
+static OFF: FormatInfo = FormatInfo {
+    id: "off",
+    name: "OFF (Object File Format)",
+    family: "mech",
+    extensions: &["off"],
+    used_for: "Geomview / computational-geometry polygon meshes (OFF, COFF, NOFF, ...): counts, bounds, measurements, renders and conversion",
+    ops: OPS,
+    convert_to: CONVERT_TO,
+};
+static THREEDS: FormatInfo = FormatInfo {
+    id: "3ds",
+    name: "3D Studio (.3ds)",
+    family: "mech",
+    extensions: &["3ds"],
+    used_for: "Legacy 3ds Max / 3D Studio scenes: named objects, triangle meshes, local transforms, material colours, renders and conversion",
+    ops: OPS,
+    convert_to: CONVERT_TO,
+};
+static AMF: FormatInfo = FormatInfo {
+    id: "amf",
+    name: "AMF (Additive Manufacturing File Format, ISO/ASTM 52915)",
+    family: "mech",
+    extensions: &["amf"],
+    used_for: "3D-printing packages (plain or zipped XML): objects, volumes, materials, units, constellations, measurements, renders and conversion",
+    ops: OPS,
+    convert_to: CONVERT_TO,
+};
+static DAE: FormatInfo = FormatInfo {
+    id: "dae",
+    name: "COLLADA (.dae)",
+    family: "mech",
+    extensions: &["dae"],
+    used_for: "COLLADA scenes: node hierarchy, geometries, materials, unit and up-axis, triangle counts, bounds, renders and conversion to GLB/STL/OBJ",
+    ops: OPS,
+    convert_to: CONVERT_TO,
+};
+static FBX: FormatInfo = FormatInfo {
+    id: "fbx",
+    name: "Autodesk FBX (binary and ASCII)",
+    family: "mech",
+    extensions: &["fbx"],
+    used_for: "FBX scenes from DCC tools and game engines: models, meshes, materials, unit scale and up-axis, bounds, renders and conversion (no skinning/animation)",
+    ops: OPS,
+    convert_to: CONVERT_TO,
+};
+static USD: FormatInfo = FormatInfo {
+    id: "usd",
+    name: "Universal Scene Description (usda, usdc, usdz)",
+    family: "mech",
+    extensions: &["usd", "usda", "usdc", "usdz"],
+    used_for: "OpenUSD stages and USDZ packages: prim hierarchy, meshes and gprims, display colours, metersPerUnit and upAxis, renders and conversion (composition resolved; no skinning/animation)",
+    ops: OPS,
+    convert_to: CONVERT_TO,
+};
+static VRML: FormatInfo = FormatInfo {
+    id: "vrml",
+    name: "VRML97 / X3D classic encoding (.wrl, .wrz, .x3dv, .x3dvz)",
+    family: "mech",
+    extensions: &["wrl", "vrml", "wrz", "x3dv", "x3dvz"],
+    used_for: "VRML and X3D classic-encoding scenes (plain or gzipped): Transform hierarchy, IndexedFaceSet/IndexedTriangleSet and primitive shapes, material colours, renders and conversion (scripts, PROTOs and routes ignored)",
+    ops: OPS,
+    convert_to: CONVERT_TO,
+};
+static X3D: FormatInfo = FormatInfo {
+    id: "x3d",
+    name: "X3D XML encoding (.x3d, .x3dz)",
+    family: "mech",
+    extensions: &["x3d", "x3dz"],
+    used_for: "X3D XML scenes (plain or gzipped): Transform hierarchy, IndexedFaceSet/IndexedTriangleSet and primitive shapes, material colours, renders and conversion (scripts, PROTOs and routes ignored)",
     ops: OPS,
     convert_to: CONVERT_TO,
 };
@@ -140,6 +260,21 @@ impl Mech {
             }
             Kind::ThreeMf => {
                 let (scene, meta) = meshio::load_3mf(path, ctx)?;
+                Ok(Loaded { scene, meta, truncated: false })
+            }
+            k => {
+                let (scene, meta) = match k {
+                    Kind::PlyMesh => ply::load(path, ctx)?,
+                    Kind::Off => off::load(path, ctx)?,
+                    Kind::ThreeDs => tds::load(path, ctx)?,
+                    Kind::Amf => amf::load(path, ctx)?,
+                    Kind::Dae => dae::load(path, ctx)?,
+                    Kind::Fbx => fbx::load(path, ctx)?,
+                    Kind::Usd => usd::load(path, ctx)?,
+                    Kind::Vrml => vrml::load_classic(path, ctx)?,
+                    Kind::X3d => vrml::load_xml(path, ctx)?,
+                    Kind::Step | Kind::Gltf | Kind::Obj | Kind::Stl | Kind::ThreeMf => unreachable!("handled above"),
+                };
                 Ok(Loaded { scene, meta, truncated: false })
             }
         }
@@ -386,6 +521,15 @@ impl Format for Mech {
             Kind::Obj => &OBJ,
             Kind::Stl => &STL,
             Kind::ThreeMf => &THREEMF,
+            Kind::PlyMesh => &PLY_MESH,
+            Kind::Off => &OFF,
+            Kind::ThreeDs => &THREEDS,
+            Kind::Amf => &AMF,
+            Kind::Dae => &DAE,
+            Kind::Fbx => &FBX,
+            Kind::Usd => &USD,
+            Kind::Vrml => &VRML,
+            Kind::X3d => &X3D,
         }
     }
 
@@ -437,6 +581,15 @@ impl Format for Mech {
                     0
                 }
             }
+            Kind::PlyMesh => ply::sniff(head),
+            Kind::Off => off::sniff(head),
+            Kind::ThreeDs => tds::sniff(path, head),
+            Kind::Amf => amf::sniff(path, head),
+            Kind::Dae => dae::sniff(head),
+            Kind::Fbx => fbx::sniff(head),
+            Kind::Usd => usd::sniff(head),
+            Kind::Vrml => vrml::sniff_classic(path, head),
+            Kind::X3d => vrml::sniff_xml(path, head),
         }
     }
 
@@ -837,12 +990,12 @@ fn bbox32(s: &Stats) -> ([f32; 3], [f32; 3]) {
 /// The format of this crate that best matches `path`.
 fn mech_for(path: &Path) -> Result<Mech, FmtError> {
     let head = formats::read_head(path)?;
-    [Kind::Step, Kind::Gltf, Kind::Obj, Kind::Stl, Kind::ThreeMf]
+    ALL_KINDS
         .into_iter()
         .map(Mech)
         .map(|m| (m.sniff(path, &head), m))
         .filter(|(s, _)| *s > 0)
         .max_by_key(|(s, _)| *s)
         .map(|(_, m)| m)
-        .ok_or_else(|| FmtError::Unsupported(format!("{} is not a STEP, glTF, OBJ, STL or 3MF file", path.display())))
+        .ok_or_else(|| FmtError::Unsupported(format!("{} is not a mesh or scene file this crate reads", path.display())))
 }
