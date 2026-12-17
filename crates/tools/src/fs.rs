@@ -934,17 +934,24 @@ async fn list_dir(path: &Path) -> anyhow::Result<String> {
     Ok(entries.join("\n"))
 }
 
-/// Whether `grep` also searches inside documents and archives.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+/// Whether `grep` also searches inside documents and archives: `auto` (default) searches text
+/// files as plain text plus documents and archives, `only` searches documents and archives only,
+/// `off` searches plain text only (documents and archives are skipped as binary).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Documents {
-    /// Text files as plain text, plus documents and archives (default).
+    /// Text files plus documents and archives.
     #[default]
     Auto,
-    /// Only documents and archives; plain text files are skipped.
+    /// Documents and archives only.
     Only,
-    /// Plain text only; documents and archives are skipped as binary.
+    /// Plain text only.
     Off,
+}
+
+/// `documents` as an inline string enum (tool schemas carry no `$ref`).
+fn documents_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({ "type": "string", "enum": ["auto", "only", "off"] })
 }
 
 /// Arguments for [`Grep`].
@@ -964,6 +971,7 @@ pub struct GrepArgs {
     /// Search inside documents and archives: `auto` (default: text files plus documents), `only`
     /// (documents and archives only), `off` (plain text only).
     #[serde(default)]
+    #[schemars(schema_with = "documents_schema")]
     pub documents: Option<Documents>,
 }
 
