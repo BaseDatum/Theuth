@@ -24,8 +24,9 @@ use crate::types::{ProcBytes, ProcRef};
 
 /// The sampler command.
 pub(super) const NETTOP: &str = "/usr/bin/nettop";
-/// Its arguments: per process, one sample, raw numbers, two columns.
-pub(super) const NETTOP_ARGS: [&str; 6] = ["-P", "-L", "1", "-x", "-J", "bytes_in,bytes_out"];
+/// Its arguments: per process, one sample, no name resolution (without `-n` nettop itself floods the resolver with
+/// reverse lookups, measured as ~770 queries a minute), raw numbers, two columns.
+pub(super) const NETTOP_ARGS: [&str; 7] = ["-P", "-L", "1", "-n", "-x", "-J", "bytes_in,bytes_out"];
 /// Shortest time between two sample starts.
 pub(super) const SAMPLE_EVERY: Duration = Duration::from_secs(5);
 /// A one-shot child still running after this long is stuck and killed.

@@ -110,7 +110,7 @@ pub const REGISTRY: &[ListDef] = &[
         note: None,
     },
     ListDef {
-        id: "doh",
+        id: DOH_LIST_ID,
         title: "Public DNS-over-HTTPS servers (domains + IPs)",
         urls: &[
             "https://raw.githubusercontent.com/dibdot/DoH-IP-blocklists/master/doh-domains.txt",
@@ -219,6 +219,14 @@ const AUTO_CHECK: Duration = Duration::from_secs(3600);
 /// Licence shown for the user's own lists.
 pub const USER_LICENCE: &str = "user's own list";
 const INDEX: &str = "index.json";
+
+/// Id of the public DNS-over-HTTPS resolver list: a hit names a DoH resolver (the DNS bypass check), not a threat.
+pub const DOH_LIST_ID: &str = "doh";
+
+/// Whether `hit` is a threat-list hit (every list but [`DOH_LIST_ID`]).
+pub fn is_threat(hit: &ListHit) -> bool {
+    hit.list != DOH_LIST_ID
+}
 
 // ----- registrable domain -----
 

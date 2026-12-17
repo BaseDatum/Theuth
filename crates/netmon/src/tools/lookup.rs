@@ -9,9 +9,10 @@ use serde_json::{Value, json};
 
 use super::NetmonCtx;
 use crate::cards::{self, Tone};
+use crate::enrich::lists::is_threat;
 use crate::enrich::{Enricher, LookupOpts, LookupResult, Target, rdap};
 use crate::store::{SeenKind, Store};
-use crate::types::SourceReport;
+use crate::types::{ListHit, SourceReport};
 
 /// Most targets per call.
 pub const MAX_TARGETS: usize = 32;
@@ -152,12 +153,17 @@ pub async fn run_lookup(
 }
 
 fn hits_text(r: &LookupResult) -> String {
-    let hits = r.all_hits();
-    if hits.is_empty() {
-        return "no list hits".into();
+    let (threats, doh): (Vec<&ListHit>, Vec<&ListHit>) = r.all_hits().into_iter().partition(|h| is_threat(h));
+    let mut parts = Vec::new();
+    if !threats.is_empty() {
+        let hits: Vec<String> =
+            threats.iter().map(|h| format!("{} lists {} ({})", h.list, h.entry, h.licence)).collect();
+        parts.push(format!("LIST HIT: {}", hits.join("; ")));
     }
-    let parts: Vec<String> = hits.iter().map(|h| format!("{} lists {} ({})", h.list, h.entry, h.licence)).collect();
-    format!("LIST HIT: {}", parts.join("; "))
+    if let Some(h) = doh.first() {
+        parts.push(format!("a public DNS-over-HTTPS resolver ({} list, {})", h.list, h.licence));
+    }
+    if parts.is_empty() { "no list hits".into() } else { parts.join("; ") }
 }
 
 fn scope_name(s: crate::types::AddrScope) -> String {
@@ -312,14 +318,14 @@ fn render(
                 hit_cell(&hits),
             ]);
         }
-        for h in r.all_hits() {
+        for h in r.all_hits().into_iter().filter(|h| is_threat(h)) {
             if alerts.len() < MAX_ALERTS {
                 let msg = format!("{} lists {} for {} (licence: {})", h.list, h.entry, r.target, h.licence);
                 alerts.push(cards::alert(Tone::Error, "Threat list hit", &msg));
             }
         }
     }
-    let total_hits: usize = results.iter().map(|r| r.all_hits().len()).sum();
+    let total_hits: usize = results.iter().map(|r| r.all_hits().into_iter().filter(|h| is_threat(h)).count()).sum();
     let shows_geo = results.iter().any(LookupResult::shows_geo);
     if shows_geo {
         lines.push(format!("Country/ASN: {} ({}).", provider.attribution(), provider.licence()));

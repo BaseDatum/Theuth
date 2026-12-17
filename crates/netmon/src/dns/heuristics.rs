@@ -81,8 +81,8 @@ pub const MAX_TRACKED: usize = 20_000;
 /// Most findings kept in memory (oldest dropped first; core's store keeps the full record).
 pub const MAX_FINDINGS: usize = 10_000;
 
-/// Id of the enrich lane's DoH list (dibdot/DoH-IP-blocklists: domains and addresses).
-pub const DOH_LIST: &str = "doh";
+/// Id of the DoH resolver list (dibdot/DoH-IP-blocklists: domains and addresses).
+pub const DOH_LIST: &str = crate::enrich::lists::DOH_LIST_ID;
 
 /// Well-known public DoH endpoints. Names are also checked against the [`DOH_LIST`] (`Enrich::lookup_domain`); this
 /// built-in set covers hashed names (the list cannot be searched by hash) and machines without the list.

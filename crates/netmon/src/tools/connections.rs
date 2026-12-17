@@ -401,7 +401,11 @@ fn where_(r: &ConnRow) -> String {
         v.push(r.as_name.as_ref().map_or_else(|| format!("AS{n}"), |a| format!("AS{n} {a}")));
     }
     for h in &r.threat_hits {
-        v.push(format!("LISTED on {} ({})", h.list, h.entry));
+        v.push(if crate::enrich::lists::is_threat(h) {
+            format!("LISTED on {} ({})", h.list, h.entry)
+        } else {
+            "public DNS-over-HTTPS resolver".to_owned()
+        });
     }
     if v.is_empty() { String::new() } else { format!(" [{}]", v.join(", ")) }
 }

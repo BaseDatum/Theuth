@@ -5,8 +5,10 @@
 //! - the first non-empty poll only primes the baseline (those bytes happened before monitoring started);
 //! - a key seen for the first time after that counts in full (a new process or socket started since the
 //!   last poll);
-//! - a counter that went down was reset (source restart, interface reset, pid reused by a same-named
-//!   process): the new value counts in full;
+//! - a counter that went down counts nothing for that poll and is the new baseline: per-process sources sum
+//!   the counters of the sockets open now (macOS `nettop`), so a closed socket lowers the sum; a real reset
+//!   (interface reset, pid reused by a same-named process) loses at most one poll's bytes this way, where
+//!   counting the whole new value would report every closed socket's lifetime traffic again;
 //! - keys not reported for `ttl_ms` are forgotten (process exit, closed socket), and at most `cap` keys are
 //!   kept (oldest dropped first).
 //!
@@ -53,11 +55,7 @@ impl<K: Hash + Eq + Clone, const N: usize> Counters<K, N> {
         for (key, values) in samples {
             any = true;
             let delta = match self.last.get(&key) {
-                Some(l) if values.iter().zip(&l.values).all(|(v, p)| v >= p) => {
-                    std::array::from_fn(|i| values[i] - l.values[i])
-                }
-                // Reset: the counter went down, so everything it shows is new.
-                Some(_) => values,
+                Some(l) => std::array::from_fn(|i| values[i].saturating_sub(l.values[i])),
                 None if self.primed => values,
                 None => [0; N],
             };
@@ -120,11 +118,11 @@ mod tests {
     }
 
     #[test]
-    fn counter_reset_counts_the_new_value() {
+    fn counter_going_down_is_the_new_baseline() {
         let mut c = C::new(60_000, 100);
         c.poll(0, [((1, "curl"), [1_000, 1_000])]);
-        // One counter going down means the source restarted: everything shown is new.
-        assert_eq!(c.poll(1_000, [((1, "curl"), [40, 2_000])]), vec![((1, "curl"), [40, 2_000])]);
+        // A socket of the process closed (its bytes left the sum): nothing new in, 1000 new out.
+        assert_eq!(c.poll(1_000, [((1, "curl"), [40, 2_000])]), vec![((1, "curl"), [0, 1_000])]);
         assert_eq!(c.poll(2_000, [((1, "curl"), [50, 2_010])]), vec![((1, "curl"), [10, 10])]);
     }
 
@@ -137,8 +135,8 @@ mod tests {
         assert_eq!(c.len(), 2);
         c.poll(6_500, [((7, "python"), [30, 0])]);
         assert_eq!(c.len(), 1, "curl exited and was forgotten after the ttl");
-        // Same name, same pid, smaller counter: a restarted process, counted in full.
-        assert_eq!(c.poll(7_000, [((7, "python"), [5, 1])]), vec![((7, "python"), [5, 1])]);
+        // Same name, same pid, a smaller counter: the new baseline; only the counter that grew counts.
+        assert_eq!(c.poll(7_000, [((7, "python"), [5, 1])]), vec![((7, "python"), [0, 1])]);
     }
 
     #[test]

@@ -196,7 +196,11 @@ fn render(since_text: &str, since: i64, kind: NewKind, f: Found) -> ToolOutput {
             text.push_str(&format!(", {} in / {} out", b(t.bytes_in), b(t.bytes_out)));
         }
         for h in &t.list_hits {
-            text.push_str(&format!(" [on list {} ({})]", h.list, h.licence));
+            text.push_str(&if crate::enrich::lists::is_threat(h) {
+                format!(" [on list {} ({})]", h.list, h.licence)
+            } else {
+                " [public DNS-over-HTTPS resolver]".to_owned()
+            });
         }
     }
     let truncated = f.total > f.items.len();

@@ -149,12 +149,12 @@ fn tick_polls_sources_and_spawned_actor_stops() {
 }
 
 #[test]
-fn process_counters_become_usage_with_resets() {
+fn process_counters_become_usage_and_drops_are_new_baselines() {
     let mut o = Observers::default();
     o.proc_bytes.push(Script::new(vec![
         vec![pb(1, "curl", 1_000, 100)],
         vec![pb(1, "curl", 1_500, 150), pb(2, "ssh", 10, 20)],
-        // curl's counter went down (source restarted): 200/10 are new bytes.
+        // curl's counter went down (a socket closed): nothing new, 200/10 is the new baseline.
         vec![pb(1, "curl", 200, 10), pb(2, "ssh", 10, 20)],
     ]));
     let mut a = NetmonActor::new(o);
@@ -162,8 +162,8 @@ fn process_counters_become_usage_with_resets() {
         a.tick_at(T0 + 10_000 + i * 1_000);
     }
     let r = a.handle().usage_at(T0 + 13_000, 60_000, UsageGroup::Process, Direction::Both, 10);
-    assert_eq!(keys(&r), [("curl", 700, 60), ("ssh", 10, 20)]);
-    assert_eq!((r.total_in, r.total_out), (710, 80));
+    assert_eq!(keys(&r), [("curl", 500, 50), ("ssh", 10, 20)]);
+    assert_eq!((r.total_in, r.total_out), (510, 70));
     assert_eq!(r.resolution, "1s");
     // Interface grouping sees nothing: no interface source.
     let r = a.handle().usage_at(T0 + 13_000, 60_000, UsageGroup::Interface, Direction::Both, 10);

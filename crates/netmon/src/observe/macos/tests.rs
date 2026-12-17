@@ -164,10 +164,11 @@ fn nettop_source_samples_and_its_child_dies_with_it() {
     };
     assert!(rows.iter().any(|r| r.proc_.pid == 1 && r.proc_.name == "launchd"), "{rows:#?}");
     assert!(src.starts() >= 1);
-    // The next one-shot child starts right after the ~5 s sample.
-    let until = Instant::now() + Duration::from_secs(3);
+    // The next one-shot child starts SAMPLE_EVERY after the previous start and lives for tens of milliseconds
+    // (`-n`: no name resolution).
+    let until = Instant::now() + super::nettop::SAMPLE_EVERY + Duration::from_secs(3);
     while src.child_pid().is_none() && Instant::now() < until {
-        std::thread::sleep(Duration::from_millis(50));
+        std::thread::sleep(Duration::from_millis(1));
     }
     let pid = src.child_pid().expect("nettop running") as i32;
     drop(src);
