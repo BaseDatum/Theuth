@@ -328,3 +328,120 @@ fn deadline_is_respected() {
     ctx.deadline = std::time::Instant::now();
     assert!(matches!(fmt(&reg).query(&ctx, &p, &json!({})), Err(FmtError::Timeout)));
 }
+
+/// World-space (feet, Z-up) boxes of the GLB's element nodes, keyed by node name, with their IFC class.
+fn glb_boxes(glb: &Path) -> Vec<(String, String, [f64; 3], [f64; 3])> {
+    let b = std::fs::read(glb).unwrap();
+    let n = u32::from_le_bytes(b[12..16].try_into().unwrap()) as usize;
+    let d: Value = serde_json::from_slice(&b[20..20 + n]).unwrap();
+    let mut out = Vec::new();
+    for node in d["nodes"].as_array().unwrap() {
+        let (Some(mesh), Some(ty)) = (node["mesh"].as_u64(), node["extras"]["ifcType"].as_str()) else { continue };
+        let acc = &d["accessors"][d["meshes"][mesh as usize]["primitives"][0]["attributes"]["POSITION"].as_u64().unwrap() as usize];
+        let v = |k: &str| -> [f64; 3] { std::array::from_fn(|i| acc[k][i].as_f64().unwrap()) };
+        let (lo, hi) = (v("min"), v("max"));
+        let m: Vec<f64> = match node["matrix"].as_array() {
+            Some(a) => a.iter().map(|x| x.as_f64().unwrap()).collect(),
+            None => vec![1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.],
+        };
+        let (mut wlo, mut whi) = ([f64::MAX; 3], [f64::MIN; 3]);
+        for c in 0..8 {
+            let p = [if c & 1 == 0 { lo[0] } else { hi[0] }, if c & 2 == 0 { lo[1] } else { hi[1] }, if c & 4 == 0 { lo[2] } else { hi[2] }];
+            for r in 0..3 {
+                let w = m[r] * p[0] + m[4 + r] * p[1] + m[8 + r] * p[2] + m[12 + r];
+                wlo[r] = wlo[r].min(w);
+                whi[r] = whi[r].max(w);
+            }
+        }
+        out.push((node["name"].as_str().unwrap_or("").to_string(), ty.to_string(), wlo, whi));
+    }
+    out
+}
+
+/// The 2023 office sample's one desk (M_Desk 312290) lies outside the building. This test proves that is the
+/// source model, not a placement bug: the desk is on Level 0, the raw partition record holds the same centre the
+/// GLB draws (no transform applied twice or dropped), and Revit's own plan thumbnail shows the desk at the very
+/// pixels the same plan mapping predicts, apart from the building outline.
+#[test]
+fn desk_placement_matches_revit_thumbnail() {
+    let Some(p) = sample("office2023.rvt") else { return };
+    let reg = registry();
+    let f = fmt(&reg);
+    let (ctx, _t) = ctx();
+    let glb = f.convert(&ctx, &p, "glb", &json!({})).unwrap();
+    let boxes = glb_boxes(&glb.outputs[0].path);
+    let desk = boxes.iter().find(|b| b.1 == "IFCFURNITURE" && b.0.ends_with(":312290")).expect("desk 312290");
+    let building: Vec<_> = boxes.iter().filter(|b| ["IFCWALL", "IFCCURTAINWALL", "IFCSLAB", "IFCPLATE"].contains(&b.1.as_str())).collect();
+    let (mut blo, mut bhi) = ([f64::MAX; 3], [f64::MIN; 3]);
+    for b in &building {
+        for i in 0..3 {
+            blo[i] = blo[i].min(b.2[i]);
+            bhi[i] = bhi[i].max(b.3[i]);
+        }
+    }
+    let slab_top = building.iter().filter(|b| b.1 == "IFCSLAB").map(|b| b.3[2]).fold(f64::MIN, f64::max);
+
+    // On the storey: Level 0 is at 0 m, the slab's top is there, and the desk stands on it.
+    let st = f.query(&ctx, &p, &json!({"source": "storeys", "name": "Level 0"})).unwrap();
+    assert_eq!(st.summary["rows"][0]["elevation_m"], "0");
+    assert!(slab_top.abs() < 1e-3 && desk.2[2].abs() < 1e-3, "desk z {} slab top {slab_top}", desk.2[2]);
+    // Outside the building in plan: wholly to its -X side, within its Y range.
+    assert!(desk.3[0] < blo[0] - 15.0, "desk {:?} building min x {}", desk.3, blo[0]);
+    assert!(desk.2[1] > blo[1] && desk.3[1] < bhi[1]);
+
+    // The raw element record's bbox centre is the GLB's centre: no transform dropped or applied twice.
+    let rec = f.query(&ctx, &p, &json!({"source": "records", "id": 312290})).unwrap();
+    let fields = rec.summary["rows"][0]["fields"].as_str().unwrap().to_string();
+    let field = |k: &str| -> f64 {
+        fields.split("; ").find_map(|kv| kv.strip_prefix(&format!("{k}="))).unwrap_or_else(|| panic!("{k} in {fields}")).parse().unwrap()
+    };
+    assert!((field("m_locationX") - (desk.2[0] + desk.3[0]) / 2.0).abs() < 0.01);
+    assert!((field("m_locationY") - (desk.2[1] + desk.3[1]) / 2.0).abs() < 0.01);
+
+    // Revit's own plan thumbnail: map model XY to pixels with the building outline's uniform scale.
+    let prev = f.convert(&ctx, &p, "png", &json!({})).unwrap();
+    let dec = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(&prev.outputs[0].path).unwrap()));
+    let mut reader = dec.read_info().unwrap();
+    let mut buf = vec![0; reader.output_buffer_size().unwrap()];
+    let info = reader.next_frame(&mut buf).unwrap();
+    let (w, h, bpp) = (info.width as i64, info.height as i64, info.color_type.samples() as i64);
+    let dark = |x: i64, y: i64| x >= 0 && y >= 0 && x < w && y < h && buf[((y * w + x) * bpp) as usize] < 128;
+    // The building outline: the largest 8-connected set of dark pixels.
+    let mut seen = vec![false; (w * h) as usize];
+    let mut best: Vec<(i64, i64)> = vec![];
+    for y0 in 0..h {
+        for x0 in 0..w {
+            if !dark(x0, y0) || seen[(y0 * w + x0) as usize] {
+                continue;
+            }
+            let (mut comp, mut stack) = (vec![], vec![(x0, y0)]);
+            seen[(y0 * w + x0) as usize] = true;
+            while let Some((x, y)) = stack.pop() {
+                comp.push((x, y));
+                for (dx, dy) in [(-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)] {
+                    let (nx, ny) = (x + dx, y + dy);
+                    if dark(nx, ny) && !seen[(ny * w + nx) as usize] {
+                        seen[(ny * w + nx) as usize] = true;
+                        stack.push((nx, ny));
+                    }
+                }
+            }
+            if comp.len() > best.len() {
+                best = comp;
+            }
+        }
+    }
+    let px_lo = best.iter().map(|p| p.0).min().unwrap() as f64;
+    let px_hi = best.iter().map(|p| p.0).max().unwrap() as f64;
+    let py_lo = best.iter().map(|p| p.1).min().unwrap() as f64;
+    let s = (px_hi - px_lo) / (bhi[0] - blo[0]);
+    let to_px = |x: f64, y: f64| (px_lo + (x - blo[0]) * s, py_lo + (bhi[1] - y) * s);
+    let (x0, y1) = to_px(desk.2[0], desk.2[1]);
+    let (x1, y0) = to_px(desk.3[0], desk.3[1]);
+    let in_building = |x: i64, y: i64| best.contains(&(x, y));
+    let hits: Vec<(i64, i64)> = ((y0 - 1.5).floor() as i64..=(y1 + 1.5).ceil() as i64)
+        .flat_map(|y| ((x0 - 1.5).floor() as i64..=(x1 + 1.5).ceil() as i64).map(move |x| (x, y)))
+        .filter(|&(x, y)| dark(x, y) && !in_building(x, y))
+        .collect();
+    assert!(hits.len() >= 3, "Revit's thumbnail has no mark where the desk maps ({x0:.1}..{x1:.1}, {y0:.1}..{y1:.1})");
+}

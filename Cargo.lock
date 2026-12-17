@@ -8194,6 +8194,7 @@ name = "formats-revit"
 version = "0.1.0"
 dependencies = [
  "formats",
+ "png",
  "rvt",
  "serde_json",
  "tempfile",
