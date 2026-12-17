@@ -1,0 +1,20 @@
+[package]
+name = "formats-revit"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+publish = false
+description = "Autodesk Revit (.rvt/.rfa/.rte/.rft) for the formats registry: metadata, previews, elements and geometry via the clean-room rvt crate (experimental)"
+
+[features]
+default = ["rvt"]
+# The rvt reader is experimental upstream; without it the crate registers nothing.
+rvt = ["dep:rvt"]
+
+[dependencies]
+formats = { path = "../formats" }
+serde_json = "1"
+rvt = { version = "=0.29.0", optional = true }
+
+[dev-dependencies]
+tempfile = "3"
