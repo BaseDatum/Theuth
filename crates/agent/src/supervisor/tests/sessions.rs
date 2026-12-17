@@ -1817,6 +1817,7 @@ use super::*;
         let ov = Arc::new(RecordingOverlay {
             active: parking_lot::Mutex::new(std::collections::HashMap::new()),
         });
+        let _overlay = crate::ENV_OVERLAY_TEST_LOCK.lock().await;
         tools::spawn_wrap::install_env_overlay(ov.clone());
 
         let (_scratch, mut a) = agents().await;
@@ -1859,6 +1860,7 @@ use super::*;
                 .unwrap_or_default(),
             vec!["env-a", "env-b"]
         );
+        tools::spawn_wrap::clear_env_overlay();
     }
 
 
@@ -2209,6 +2211,8 @@ use super::*;
     #[tokio::test]
     async fn external_harness_create_session_applies_envs_before_spawn_and_cleans_up_on_error() {
         let _g = crate::workspace_focus::ARCHIVE_TEST_LOCK.lock().await;
+        let _overlay = crate::ENV_OVERLAY_TEST_LOCK.lock().await;
+        tools::spawn_wrap::clear_env_overlay();
         let (scratch, a) = agents().await;
         let store = a.store.clone();
         let acp_dir = scratch.path().join("acp");

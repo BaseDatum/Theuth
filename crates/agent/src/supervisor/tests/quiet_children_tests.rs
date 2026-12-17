@@ -1516,8 +1516,12 @@
         /// N1's `last_stop` filter in `rebuild_peer_waits`, and leaves idle
         /// children with a persisted reminder alone.
         #[cfg(not(target_os = "ios"))]
-        #[tokio::test]
-        async fn restart_reconciles_suppressed_child_and_closes_wait() {
+        #[test]
+        fn restart_reconciles_suppressed_child_and_closes_wait() {
+            crate::with_test_registry(restart_reconciles_suppressed_child_and_closes_wait_body());
+        }
+
+        async fn restart_reconciles_suppressed_child_and_closes_wait_body() {
             let scratch = crate::test_dir("quiet-r3-b3-restart");
             let dir = scratch.path().to_path_buf();
             let mut a1 = agents_on(dir.clone(), Some("b"), true).await;
@@ -1999,8 +2003,12 @@
         /// reminder, restoring its `SuppressedCandidate` and idle backstop so
         /// cancelling that reminder after restart still wakes the parent.
         #[cfg(not(target_os = "ios"))]
-        #[tokio::test]
-        async fn probe_r3_boot_skipped_reminder_cancelled_strands_parent() {
+        #[test]
+        fn probe_r3_boot_skipped_reminder_cancelled_strands_parent() {
+            crate::with_test_registry(probe_r3_boot_skipped_reminder_cancelled_strands_parent_body());
+        }
+
+        async fn probe_r3_boot_skipped_reminder_cancelled_strands_parent_body() {
             let scratch = crate::test_dir("quiet-probe-r3-boot-rem-cancel");
             let dir = scratch.path().to_path_buf();
             let mut a1 = agents_on(dir.clone(), Some("b"), true).await;
@@ -2071,8 +2079,12 @@
         /// persists a `child_result` wait when suppressed on pending work so
         /// boot reconciliation delivers it after a restart.
         #[cfg(not(target_os = "ios"))]
-        #[tokio::test]
-        async fn probe_r3_followup_suppressed_restart_strands_parent() {
+        #[test]
+        fn probe_r3_followup_suppressed_restart_strands_parent() {
+            crate::with_test_registry(probe_r3_followup_suppressed_restart_strands_parent_body());
+        }
+
+        async fn probe_r3_followup_suppressed_restart_strands_parent_body() {
             let scratch = crate::test_dir("quiet-probe-r3-followup-restart");
             let dir = scratch.path().to_path_buf();
             let mut a1 = agents_on(dir.clone(), Some("b"), true).await;
@@ -2166,8 +2178,12 @@
         /// `self.activity.waits` as pending work so a child waiting on a
         /// sibling with an open turn is not delivered early on boot.
         #[cfg(not(target_os = "ios"))]
-        #[tokio::test]
-        async fn probe_r3_boot_reconcile_early_delivery_with_active_wait_peer() {
+        #[test]
+        fn probe_r3_boot_reconcile_early_delivery_with_active_wait_peer() {
+            crate::with_test_registry(probe_r3_boot_reconcile_early_delivery_with_active_wait_peer_body());
+        }
+
+        async fn probe_r3_boot_reconcile_early_delivery_with_active_wait_peer_body() {
             let scratch = crate::test_dir("quiet-probe-r3-wait-peer-early");
             let dir = scratch.path().to_path_buf();
             let mut a1 = agents_on(dir.clone(), Some("b"), true).await;
