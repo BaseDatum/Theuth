@@ -58,6 +58,7 @@ typst-layout = { workspace = true }
 typst-pdf = { workspace = true }
 typst-render = { workspace = true }
 resvg = { workspace = true }
+typeset = { workspace = true }  # 250: Typst display surfaces (`.typ` kind, typst_* RPC, render_visual typst)
 similar = { workspace = true }  # 212: show_diff file_a/file_b
 symphonia = { workspace = true }  # media-kit: audio metadata probe and waveform peaks
 ts-rs = { workspace = true, optional = true }

@@ -505,7 +505,8 @@ pub(crate) fn artifact_read_path(a: &artifact::Artifact) -> Option<std::path::Pa
         | Kind::Csv
         | Kind::App
         | Kind::Mermaid
-        | Kind::Scene => Some(a.path.clone()),
+        | Kind::Scene
+        | Kind::Typst => Some(a.path.clone()),
         Kind::Archive => Some(artifact::archive::sidecar(&a.path)),
         Kind::Model => a.preview.clone(),
         Kind::Image | Kind::Video | Kind::Audio | Kind::Svg | Kind::Pdf | Kind::File => None,
@@ -527,7 +528,7 @@ pub(crate) fn artifact_text(
     let path = a.path.display().to_string();
     let unreadable = |e: &dyn std::fmt::Display| format!("cannot read {path}: {e}");
     let md = match a.kind {
-        Kind::Markdown | Kind::Text | Kind::Html | Kind::App => match bytes {
+        Kind::Markdown | Kind::Text | Kind::Html | Kind::App | Kind::Typst => match bytes {
             Err(e) => unreadable(&e),
             Ok(b) => {
                 let s = String::from_utf8_lossy(b);
