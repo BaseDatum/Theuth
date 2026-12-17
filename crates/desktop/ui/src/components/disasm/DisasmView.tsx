@@ -617,6 +617,12 @@ function ListingPane({
     if (el.scrollTop + el.clientHeight > el.scrollHeight - 30 * ROW) void listing.forward()
     if (el.scrollTop < 10 * ROW) void listing.backward()
   }
+  // A page that does not fill the box (or a resync that ended one early) never scrolls: grow until it does.
+  useEffect(() => {
+    const el = box.current
+    if (!el || !listing || st.loading || st.error) return
+    if (!st.atEnd && el.scrollHeight - el.scrollTop - el.clientHeight < 30 * ROW) void listing.forward()
+  }, [listing, lines.length, st.loading, st.atEnd, st.error])
   if (st.error && !lines.length) {
     return (
       <Note danger>

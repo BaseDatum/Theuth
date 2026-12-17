@@ -1,6 +1,7 @@
 # Disassembly tile: engine contract
 
-Status: engine side built (crate `formats-binary`, format id `binary`); the tile UI is a later lane. This document fixes
+Status: engine side built (crate `formats-binary`, format id `binary`); the tile is built on it
+(`crates/desktop/ui/src/components/disasm`, T-856), calling these tools through `session_call_tool`. This document fixes
 the request and response shapes the tile calls so the UI can be built without reading the crate.
 
 ## Transport
