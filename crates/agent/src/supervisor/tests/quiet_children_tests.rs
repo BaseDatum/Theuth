@@ -2092,20 +2092,26 @@
             // Restart -> Turn 2's suppressed final MUST be reconciled to parent.
             let a2 = agents_on(dir.clone(), Some("b"), true).await;
             let store2 = a2.store.clone();
+            let open_at_boot = store2.open_turns(crate::store::Scope::Here).await.unwrap();
             let agents2 = Agents::spawn(a2);
             agents2.ask(ActivityRegistered).await.unwrap();
 
             let mut rows = store2.peer_records(p, None, 20).await.unwrap();
             rows.retain(|r| r.receipt.to == format!("session:{p}"));
+            let waits = store2.child_waits(crate::store::Scope::Here).await.unwrap();
+            let last_stop = store2.last_stop(child).await.unwrap();
+            let reminders = store2.reminders().await.unwrap().len();
             assert_eq!(
                 rows.len(),
                 2,
-                "follow-up suppressed final lost across restart (no child_waits row): {rows:?}"
+                "follow-up suppressed final lost across restart (no child_waits row): {rows:?}\n\
+                 open_at_boot={open_at_boot:?}\nwaits={waits:?}\nlast_stop={last_stop:?}\n\
+                 reminders={reminders}"
             );
         }
 
-        /// The engine life before the restart: its runtime, and with it the
-        /// child's session actor still running the follow-up, dies on return.
+        /// The engine life before the restart: its runtime, and every actor it
+        /// spawned, dies on return.
         async fn probe_r3_followup_first_life(dir: PathBuf) -> (SessionId, SessionId) {
             let mut a1 = agents_on(dir, Some("b"), true).await;
             let (p, _) = in_turn(&mut a1).await;
@@ -2159,6 +2165,22 @@
                     turn: TurnId::new(),
                 });
             }
+            // The child's real actor runs its own turn for that input (it ends
+            // `error`: no registry). Let it settle before Turn 2 is staged: an
+            // open turn at the restart is resumable boot work that rightly holds
+            // the result, which is not this scenario (T-769).
+            let actor = a1.sessions.get(&child).expect("child live").actor.clone();
+            tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    let open = a1.store.open_turns(crate::store::Scope::Here).await.unwrap();
+                    if !actor.is_running().await && !open.iter().any(|(s, _, _)| *s == child) {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect("child's own follow-up turn settles");
             let op = dummy_op(child, tools::Kind::Command("in-memory task2 op"));
             a1.ledger.admit_op(&op);
             let t2 = TurnId::new();
