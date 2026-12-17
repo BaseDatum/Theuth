@@ -241,3 +241,31 @@ if docker exists on 333 (it does not as of 2026-12-17: report unverified). Windo
 - docx/pptx → PNG/PDF render: no chosen layout engine → gap (rdocx 0.18 is the candidate for docx later).
 - Deck → pptx: stretch.
 - Linux proof: no docker on 333 → unverified unless the owner names a Linux node.
+
+## 12. As built (integration, 2026-12-17)
+
+Branch `th/office-integ` merges the five lanes (xlsx 233fb1078, docx 7473ffe63, pptx 78da613ce, msmisc 79763d3dc,
+exports fe24c6342) onto this contract.
+
+- **`office_create`** (`crates/formats-tools/src/office.rs`, feature `formats-office`): args `{kind, spec, path?,
+  overwrite?, timeout_secs?}`. Default output `<data_dir>/artifacts/formats/<session>/<slug of properties.title, or
+  workbook|document|presentation>.<ext>`, `-2`, `-3`, … when taken. `path` must be absolute; no extension adds the
+  kind's; an extension of another kind is refused; missing parent directories are made. An existing path is refused
+  unless `overwrite: true`, which makes the call **destructive** (`risk_for`); otherwise **mutating**. The file is
+  written to a hidden sibling scratch name with the same extension and renamed into place, so a bad spec or a
+  timeout never leaves a half-written file and never clobbers the old one. Empty/null spec → error carrying
+  `spec_schema(kind)` (also as `structured.spec_schema`). Returns `{path, kind, summary, warnings, bytes}`.
+  Registered in `register_on`; the prompt paragraph names it (and, with `formats-msmisc`, msg→eml attachments and
+  Access `args.password`).
+- **`formats_office::check_package(bytes)`**: the §9c structure check as a library function (content-type parts
+  exist, internal relationship targets exist, every XML part parses); used by the integration tests.
+- docx `append`/`insert_after` renumber the new `wp:docPr` ids above the document's largest, so appended pictures
+  never duplicate an existing drawing id.
+- `crates/artifact/src/rpc_hub.rs`: app-menu exports to docx/pptx are annotated like PDF (they use the mounted
+  diagram SVG assets).
+- Tests: `crates/formats-tools/tests/office_tool.rs` (args, default path, overwrite/risk, path rules, empty/bad specs,
+  one create per kind incl. a .dotx) and `tests/office_conformance.rs` (the three acceptance files through
+  `office_create`, then file_inspect/file_query/file_convert/file_edit and `tools::doc::to_markdown`). Both are
+  `cfg(feature = "formats-office")`: run them with `cargo test -p formats-tools --features formats-office`.
+- Known limits: pptx `remove_slide` leaves the removed slide's media/chart parts in the package (valid, not
+  garbage-collected); Quick Look previews do not draw pptx charts; docx/pptx render stays a gap (§11).
