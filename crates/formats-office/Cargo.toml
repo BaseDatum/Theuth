@@ -26,6 +26,8 @@ ppt-rs = { version = "0.2.39", default-features = false, features = ["pdf-native
 
 [dev-dependencies]
 tempfile = "3"
+tools = { workspace = true }
+tokio = { workspace = true }  # drives tools::doc::to_markdown (async) in pptx read-back tests
 
 [lints]
 workspace = true
